@@ -2,10 +2,10 @@
 
 Original artwork. Every mark and the wordmark are hand-built SVG geometry (the wordmark is monoline strokes, no font files), so no third-party typeface or artwork licence applies.
 
-| Asset                     | Source (edit this)                                     | Exported                                                                                       |
-| ------------------------- | ------------------------------------------------------ | ---------------------------------------------------------------------------------------------- |
+| Asset                     | Source (edit this)                                     | Exported                                                                                      |
+| ------------------------- | ------------------------------------------------------ | --------------------------------------------------------------------------------------------- |
 | App icon / mark           | `assets/brand/src/mark.svg`, `mark-dark.svg`           | `assets/brand/png/icons/<size>x<size>.png`, `public/logo/icons/*`, `packages/desktop/build/*` |
-| Lockup (mark + wordmark)  | `assets/brand/src/lockup-light.svg`, `lockup-dark.svg` | n/a                                                                                            |
+| Lockup (mark + wordmark)  | `assets/brand/src/lockup-light.svg`, `lockup-dark.svg` | n/a                                                                                           |
 | README banner             | `assets/brand/src/banner-light.svg`, `banner-dark.svg` | `assets/brand/png/banner-{light,dark}.png`                                                    |
 | Social preview (1280x640) | `assets/brand/src/social-preview-{light,dark}.svg`     | `assets/brand/png/social-preview-{light,dark}.png`                                            |
 
