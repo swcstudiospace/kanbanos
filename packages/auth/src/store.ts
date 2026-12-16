@@ -221,7 +221,13 @@ export class EncryptedFileCredentialStore implements CredentialStore {
   private readonly kdf: KdfParams;
   private readonly lockTuning: LockTuning;
   private readonly mutex = new Mutex();
-  private readonly keyCache = new Map<string, Buffer>();
+  // ECMAScript-private: derived key material must not be reachable through
+  // util.inspect, Object.keys or JSON serialisation of the store.
+  #keyCache = new Map<string, Buffer>();
+
+  [Symbol.for("nodejs.util.inspect.custom")](): string {
+    return "EncryptedFileCredentialStore { credentials: <redacted> }";
+  }
 
   constructor(options: EncryptedFileCredentialStoreOptions) {
     const kdf = options.kdf ?? DEFAULT_KDF;
@@ -314,17 +320,17 @@ export class EncryptedFileCredentialStore implements CredentialStore {
 
   private async deriveKey(salt: Buffer, kdf: KdfParams): Promise<Buffer> {
     const cacheId = `${salt.toString("base64")}|${kdf.N}|${kdf.r}|${kdf.p}`;
-    const cached = this.keyCache.get(cacheId);
+    const cached = this.#keyCache.get(cacheId);
     if (cached !== undefined) return cached;
     const key = await deriveScryptKey(this.passphrase.reveal(), salt, kdf);
-    this.keyCache.set(cacheId, key);
+    this.#keyCache.set(cacheId, key);
     // Bound retained key material: evict (and wipe) the oldest derivations so a
     // long-lived process cannot accumulate keys for every replaced envelope salt.
-    while (this.keyCache.size > MAX_DERIVED_KEY_CACHE) {
-      const oldest = this.keyCache.keys().next().value;
+    while (this.#keyCache.size > MAX_DERIVED_KEY_CACHE) {
+      const oldest = this.#keyCache.keys().next().value;
       if (oldest === undefined) break;
-      this.keyCache.get(oldest)?.fill(0);
-      this.keyCache.delete(oldest);
+      this.#keyCache.get(oldest)?.fill(0);
+      this.#keyCache.delete(oldest);
     }
     return key;
   }
@@ -447,6 +453,10 @@ export interface KeychainCredentialStoreOptions {
 }
 
 export class KeychainCredentialStore implements CredentialStore {
+  [Symbol.for("nodejs.util.inspect.custom")](): string {
+    return "KeychainCredentialStore { credentials: <redacted> }";
+  }
+
   private readonly mutex = new Mutex();
   private readonly lockDir: string | undefined;
   private readonly lockTuning: LockTuning;

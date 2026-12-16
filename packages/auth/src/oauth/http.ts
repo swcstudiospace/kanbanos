@@ -33,17 +33,15 @@ export const MAX_RESPONSE_BODY_BYTES = 1_048_576;
 /** Reads a response body with a byte cap, cancelling the stream once the cap is exceeded. */
 async function readBodyBounded(response: Response): Promise<string> {
   if (response.body === null) {
-    // No stream to cap mid-read: refuse up front when the declared length already
-    // exceeds the cap, and verify the real byte count (not UTF-16 length) after.
+    // A null body carries no bytes by definition; never fall back to text()
+    // here, which would buffer an unbounded payload before any cap could apply
+    // on a non-conforming FetchLike. A declared length above the cap is a
+    // protocol error even though no stream is exposed.
     const declared = Number(response.headers.get("content-length"));
     if (Number.isFinite(declared) && declared > MAX_RESPONSE_BODY_BYTES) {
       throw new AuthError("protocol_error", "token endpoint response is too large");
     }
-    const text = await response.text();
-    if (new TextEncoder().encode(text).byteLength > MAX_RESPONSE_BODY_BYTES) {
-      throw new AuthError("protocol_error", "token endpoint response is too large");
-    }
-    return text;
+    return "";
   }
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];

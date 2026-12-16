@@ -44,6 +44,11 @@ type Outcome =
  * time) and the Host header (DNS-rebinding guard); always closes the server when it settles.
  */
 export function startLoopbackServer(options: LoopbackOptions): Promise<LoopbackSession> {
+  if (options.expectedState.length === 0) {
+    // An empty state would let any local caller forge a callback with `state=`
+    // and no knowledge of any secret.
+    throw new AuthError("illegal_state", "loopback expectedState must not be empty");
+  }
   const path = options.path ?? "/callback";
   const server = createServer();
   let port = 0;
