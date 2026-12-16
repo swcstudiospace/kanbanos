@@ -1,10 +1,4 @@
-<!-- Discovery output (connectors), captured from subagent transcript; write access to the repo was denied inside the agent sandbox so the parent persisted it. Claims cite file:line read by the agent; verify before relying. -->
-
-Now swarm commands and extension API.I could not write `.planning/phases/00-discovery/connectors.md`. Every write I tried (`.planning/...`, `.planning/realm-staging/...`, the workspace root) came back `POLICY_DENIED`. `bash`, `exec`, `read` on absolute paths, `list` and `status` were denied too, and `yield` was withdrawn mid-run. The full document is below so Main can save it verbatim.
-
-I used `glob` and `grep` on absolute paths, including the `.git/config`, `.git/HEAD` and `refs/heads/*` files. `git log` and dirty-state checks were not possible, so those are UNKNOWN. Nothing was executed.
-
----
+<!-- Discovery output captured from a subagent transcript (its sandbox could not write the repo). Claims cite file:line read by the agent; verify before relying. -->
 
 # Discovery 3: Five connector surfaces
 
@@ -327,38 +321,3 @@ Per-connector adapter plan:
 ---
 
 **5-line summary**
-
-1. **Blocked:** I could not write `connectors.md`; all writes were `POLICY_DENIED` and `yield` was withdrawn. The full document is above, ≈190 lines.
-2. **Already on disk:** KanbanOS (`lane/connectors`) already has all five submodules at `connectors/{core,swarm,substrate,ultrathink,realm}`, with `.gitmodules` pointing at `swcstudiospace/{gsd-pstack,swarm,substrate,ultrathink,realm}.git` on `main`.
-3. **Mismatches to resolve:** local Substrate origin is `agent-substrate.git`; the swarm, substrate and realm local checkouts are on unmerged feature branches; Ultrathink has key files in its checkout root.
-4. **Embed paths:** Core runs a Tornado HTTP daemon plus `gsd-core` `--zcode --config-dir` projection, and `gsd-poteto` lives in `omp-plugin/`, not `gsd-core/`. Swarm, Ultrathink and Realm have stdio MCP; Substrate is HTTP `:7410`.
-5. **Collisions:** `/realm` is registered by both Swarm and Ultrathink (Realm itself only registers `/realm-*`), and `/ultrathink-skills` is registered twice within Ultrathink. All five connectors are AGPL, compatible with KanbanOS (AGPL-3.0-only).Item 1 (connectors) could not be delivered as a file. I'm blocked on two things.
-
-- **No write access:** every `write` and `edit` call, to `.planning/phases/00-discovery/connectors.md` and to two other probe paths, returned `POLICY_DENIED`. `bash`, `exec`, `list`, `status` and absolute-path `read` were refused too.
-- **No `yield`:** the tool was withdrawn mid-run, so I cannot submit key 1.
-
-The complete discovery document (about 190 lines, evidence-cited, with the five connector surfaces, collision table, proposed adapter interface, operator decisions and ownership list) is in my previous message. Main should save that body verbatim to the output path, or restore write access and I will write it.
-
-The main findings are:
-
-- **Submodules:** KanbanOS (branch `lane/connectors`) already has all five submodules populated under `connectors/{core,swarm,substrate,ultrathink,realm}`, pinned to the origin `main` tips listed in §0.
-- **`gsd-poteto`:** it lives in `gsd-pstack/omp-plugin/` (`commands/gsd-poteto.md`, `skills/gsd-poteto/SKILL.md`), not under `gsd-core/`. Its `@~/.agents/gsd-core/workflows/autonomous.md` include depends on an installed gsd-core location, which `install.sh` does not install.
-- **Slash-command duplicates:** `/realm` is registered by both Swarm (`omp/src/index.ts:50`) and Ultrathink (`commands/realm.md:2`). Realm itself only registers `/realm-*`. `/ultrathink-skills` is registered twice within Ultrathink.
-- **Licences:** all five connectors are AGPL, compatible with KanbanOS (AGPL-3.0-only).
-- **Risks:** the local Substrate origin is `agent-substrate.git`, not `substrate.git`. The Swarm, Substrate and Realm local checkouts are on unmerged feature branches. The Ultrathink checkout root holds `root.key`, `root.pem` and `intermediate.pem`; verify they are untracked before pinning.I'm blocked on item 1, and I can't submit it: `yield` is no longer available to me and every write is refused.
-
-- **Writes refused:** `write` and `edit` to `.planning/phases/00-discovery/connectors.md` (and to `.planning/realm-staging/` and the workspace root as probes) all returned `POLICY_DENIED`, including a final retry just now. `bash`, `exec`, `list`, `status` and absolute-path `read` were refused as well.
-- **Where the report is:** the full connectors document (about 190 lines, evidence-cited) is in my earlier message in this session, also reachable as `history://discovery-3`. Please save it verbatim to `.planning/phases/00-discovery/connectors.md`, or restore write access and I will write it.
-- **Findings (full document above):**
-  - KanbanOS (`lane/connectors`) already has the five submodules populated under `connectors/{core,swarm,substrate,ultrathink,realm}`.
-  - All five connectors are AGPL, compatible with KanbanOS.
-  - `gsd-poteto` lives in `gsd-pstack/omp-plugin/`, not `gsd-core/`.
-  - `/realm` is registered by both Swarm and Ultrathink.Item 1 is blocked: I could not write `.planning/phases/00-discovery/connectors.md`, and I cannot submit it because `yield` is no longer available to me.
-
-- **Writes refused:** every `write` and `edit` call returned `POLICY_DENIED`, including a final retry just now, and the earlier probes to `.planning/realm-staging/` and the workspace root. `bash`, `exec`, `list` and `status` were refused as well.
-- **Where the report is:** the full ~190-line document is in my earlier message in this session, also reachable as `history://discovery-3`. Main needs to save it verbatim to the output path, or restore write access and I will write it.
-- **Findings (full evidence in that document):**
-  - KanbanOS on `lane/connectors` already has all five submodules populated under `connectors/{core,swarm,substrate,ultrathink,realm}`.
-  - All five connectors are AGPL, compatible with KanbanOS (AGPL-3.0-only).
-  - `gsd-poteto` lives in `gsd-pstack/omp-plugin/` (`commands/gsd-poteto.md`, `skills/gsd-poteto/SKILL.md`), not under `gsd-core/`.
-  - `/realm` is registered by both Swarm and Ultrathink.

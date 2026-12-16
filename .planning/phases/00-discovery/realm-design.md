@@ -1,17 +1,4 @@
-<!-- Discovery output (realm-design), captured from subagent transcript; write access to the repo was denied inside the agent sandbox so the parent persisted it. Claims cite file:line read by the agent; verify before relying. -->
-
-Now read key source: dispatch header, states, controller, runtime/session-execution, egress, git-broker, spawn-env, sessions, reap.The ADR is written but not saved to disk. Every realm tool (`write`, `edit`, `read`, `exec`, `bash`, `list`, `status`, `kb_search`) returned `POLICY_DENIED`, and my write to `agent://Main` was refused too. I could not create `.planning/phases/00-discovery/realm-design.md`, and `yield` is no longer available, so the full text is below. Please write it to that path; it is about 150 lines. I did not diagnose why the realm tools are denied. `glob` and `grep` still worked, so the research is complete.
-
-1. **Realm identity is the workspace root, not the session.** The session id is the first 13 hex characters of a SHA-256 of the canonical path, and concurrent sessions must have disjoint trees. Overlapping trees fail with `LOCK_CONFLICT`. "One Realm per session" therefore needs a session-private sibling worktree, for subagents too.
-2. **There is a narrow seam.** The tools already refuse to run without an injected `ExecutionPort` or `FileSystemPort`, and `create-app.ts:605-641` is the composition root where Realm-backed ports can replace them. The agent CLI itself is spawned at `kanbanosAgentProcessManager.ts:1270`.
-3. **More than 25 other host spawn or fs sites bypass those ports.** They include `node_repl` (its own docs say it is not a trust boundary), stdio MCP servers, plugin installers, the workflow runtimes and direct `node:fs` use in the tool handlers. They need a registry allowlist plus a static guard test.
-4. **Realm has gaps against what KanbanOS needs.**
-   - Exec takes only `{argv}` or `{shell, script}`, with no cwd, env, stdin or background, and a hard 30 s limit per call.
-   - Policy (egress, credentials, workspace roots) is one document per daemon, so a child Realm cannot get narrower egress today.
-   - There is no idle TTL or lease, so GC has to be built on the KanbanOS side.
-   - The `HOST_IDS` enum contains `zcode` but not `kanbanos`.
-   - Remote isolation would have to run on the remote host, between connect stages 2 and 3.
-5. **Decisions for you.** Section 7 of the document lists 13 decisions, each with a recommended default.
+<!-- Discovery output captured from a subagent transcript (its sandbox could not write the repo). Claims cite file:line read by the agent; verify before relying. -->
 
 # Realm isolation design (draft ADR, discovery-4)
 
@@ -217,37 +204,3 @@ Realm runs ON the target host (Linux, rootless Podman 5, OpenShell, digest-pinne
 - `packages/desktop/src/main/index.ts` (boot hook per spec) and `packages/desktop/src/host/**` (lease owner, UI state events); `packages/ui` (status label).
 - `packages/shared/src/kanbanos-protocol/index.ts`: Realm state and refusal types.
 - `specs/realm-isolation.md` (new, required before code per `KB/AGENTS.md:3`) and the S5 engineering test under `apps/kanbanos-cli/tests/`.
-- Vendored `agent-realm` submodule changes, as a separate lane: `src/contract/tools.schema.json`, `src/tools/dispatch.ts`, `src/core/policy.schema.json`, `src/host/types.ts`.I could not write `.planning/phases/00-discovery/realm-design.md`. The glob confirms the directory does not exist. Every realm tool I have returns `POLICY_DENIED` (`write`, `edit`, `exec`, `bash`, `status`, `read`, `list`). `yield` is no longer in my tool list, so I could not submit the item through it either. The full ADR markdown is in my previous message; please write it to that path.
-
-1. **Realm identity is the workspace root, not the session.** Concurrent sessions must have disjoint trees, and overlap fails with `LOCK_CONFLICT`. "One Realm per session" therefore needs a session-private sibling worktree, for subagents too.
-2. **The execution seam is narrow.** The `ExecutionPort` and `FileSystemPort` injected at `create-app.ts:605-641` carry model tool execution, and the CLI spawn is at `kanbanosAgentProcessManager.ts:1270`. More than 25 other spawn and fs sites bypass those ports, including `node_repl`, stdio MCP, plugin installers and workflow runtimes. They need a registry allowlist plus a static guard test.
-3. **Realm has gaps against what KanbanOS needs.**
-   - Exec has no cwd, env, stdin or background support and a hard 30 s limit.
-   - Policy is one document per daemon, so child Realms cannot get narrower egress today.
-   - There is no lease or idle GC.
-   - The host-id enum has `zcode` but no `kanbanos`.
-   - Remote isolation has to run on the remote host, between connect stages 2 and 3 in `connect.ts`.
-4. **Fail-closed and the dev override.** A Realm failure means a read-only, no-exec session with no host fallback. Realm may be off for the current dev session via `KANBANOS_REALM=off`, honoured only in a development runtime and never persisted.
-5. **Operator decisions.** Section 7 of the ADR lists 13 decisions, each with a recommended default. Section 8 has the proposed file ownership for an implementation lane.I still can't write `.planning/phases/00-discovery/realm-design.md`. A fresh `read` probe was denied, as was my earlier `write`. All realm tools return `POLICY_DENIED`, and `yield` is no longer in my tool list, so I cannot submit the item.
-
-The full ADR (about 150 lines, with 13 operator decisions and recommended defaults) is in my earlier message in this thread. Someone with a working write path needs to save it to that file.
-
-The main findings, as before:
-
-- **Realm identity is the workspace root.** Two sessions cannot share a tree (overlap fails with `LOCK_CONFLICT`), so "one Realm per session" needs a session-private sibling worktree, subagents included.
-- **Execution seam:** `ExecutionPort` and `FileSystemPort` injected at `create-app.ts:605-641`, plus the CLI spawn at `kanbanosAgentProcessManager.ts:1270`.
-- **Bypasses:** more than 25 other spawn and fs sites (`node_repl`, stdio MCP, plugins, workflow runtimes) bypass those ports and need an allowlist plus a static guard test.
-- **Realm gaps:**
-  - exec has no cwd/env/stdin/background support and a 30 s hard limit;
-  - policy is one document per daemon, so child Realms cannot narrow egress;
-  - there is no lease or idle GC;
-  - the host-id enum has no `kanbanos`.
-- **Fail-closed and dev override:** failure means read-only/no-exec with no host fallback. Realm off for the current dev session is `KANBANOS_REALM=off`, honoured only in a development runtime and never persisted.I could not write `.planning/phases/00-discovery/realm-design.md`. Every realm tool I have returns `POLICY_DENIED` (`write`, `edit`, `read`, `exec`, `bash`, `status`). This includes a final write of a short stub just now, and a message to `agent://Main` earlier. The `yield` tool is also no longer in my tool list, so I cannot submit the item.
-
-The full ADR text (about 150 lines) is in my earlier message in this thread, for Main to save at that path. Its main findings:
-
-1. **Realm identity is the workspace root, not the session.** Concurrent sessions must have disjoint trees. One Realm per session (and per subagent) therefore needs its own sibling worktree.
-2. **The execution seam is narrow.** The `ExecutionPort` and `FileSystemPort` injected at `create-app.ts:605-641` carry model tool execution, and the CLI spawn is at `kanbanosAgentProcessManager.ts:1270`. More than 25 other spawn and fs sites bypass those ports and need a registry allowlist plus a static guard test.
-3. **Realm has gaps against what KanbanOS needs.** Exec has no cwd, env, stdin or background support and a 30 s hard limit. Policy is one document per daemon, so child Realms cannot get narrower egress. There is no lease or idle GC. The host-id enum has no `kanbanos`.
-4. **Fail-closed and dev override.** A Realm failure means a read-only, no-exec session with no host fallback. Realm off for the current dev session is `KANBANOS_REALM=off`, honoured only in a development runtime and never persisted.
-5. **Operator decisions.** Section 7 of the ADR lists 13, each with a recommended default.

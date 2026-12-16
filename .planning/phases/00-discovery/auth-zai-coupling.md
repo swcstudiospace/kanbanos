@@ -1,8 +1,4 @@
-<!-- Discovery output (auth-zai-coupling), captured from subagent transcript; write access to the repo was denied inside the agent sandbox so the parent persisted it. Claims cite file:line read by the agent; verify before relying. -->
-
-The output file `.planning/phases/00-discovery/auth-zai-coupling.md` was **not written**. Every write path was refused with `POLICY_DENIED`: `write`, `edit`, `bash` and `exec`. `eval` and `yield` were withdrawn partway through, so I also couldn't submit the workpool item. The investigation itself is done, using `grep` and `glob`, which stayed available. The full report is below, written to be saved verbatim as that file (about 200 lines).
-
----
+<!-- Discovery output captured from a subagent transcript (its sandbox could not write the repo). Claims cite file:line read by the agent; verify before relying. -->
 
 # Auth + Z.AI coupling inventory (discovery-2)
 
@@ -221,31 +217,3 @@ Order: L1, then L2 and L3 in parallel, then L4, then L5, L6 and L7 in parallel, 
 2. A hidden gateway rewrites direct Z.AI model calls through ZCode (`official-coding-plan-gateway.ts:8-11`); it must be removed to keep the optional Z.AI provider working.
 3. Existing keyring, AES-GCM, lock and MCP single-flight code is reusable; `@kanbanos/auth` should wrap it and take its OAuth flows from oh-my-pi.
 4. Ten operator decisions are listed in §7, and eight file-disjoint lanes in §8.
-5. The output file was not written and `yield` was unavailable; Main needs to save the report above.I could not save `.planning/phases/00-discovery/auth-zai-coupling.md`, and I could not submit the workpool item (key 1). Every write-capable tool (`write`, `edit`, `bash`, `exec`) was refused with `POLICY_DENIED` on each retry, including this turn. `yield` was withdrawn mid-session, and the `.planning/phases/00-discovery` directory does not exist, so nothing was written.
-
-The complete report is in my previous message, laid out as the file would be. Main needs to save it to that path and record item 1 as done.
-
-- **Z.AI coupling:** login goes through `zcode.z.ai`, and the ZCode JWT is the bearer for about 20 hosted features. Of the 21 inventory rows, most are REMOVE, a few are RELOCATE, and the login and token-store rows are REPLACE. KEEP is limited to plain `api.z.ai` and `open.bigmodel.cn` model access with user-supplied API keys.
-- **Hidden coupling:** the CLI reroutes direct Z.AI model calls through the ZCode gateway (`official-coding-plan-gateway.ts:8-11`). It must be removed for the optional Z.AI provider to work.
-- **`@kanbanos/auth` design:** a new `packages/auth` that wraps the existing credential-security cipher (keyring plus AES-256-GCM) and generalizes the MCP single-flight refresh. OAuth flows are ported from oh-my-pi.
-- **Operator input:** ten decisions, each with a recommended default, are in §7 of the report.
-- **Lanes:** eight file-disjoint implementation lanes, L1 to L8, are in §8, with the suggested order.I'm still blocked on the deliverable: `.planning/phases/00-discovery/auth-zai-coupling.md` was not written. `write` was refused with `POLICY_DENIED` again this turn, as were `edit`, `bash` and `exec` earlier. `yield` was withdrawn from my tools mid-session, so item 1 is not submitted, and the `.planning/phases/00-discovery` directory does not exist.
-
-Main needs to save the report from my earlier message to that path and mark item 1 done.
-
-The report covers:
-
-- **Inventory:** 21 rows classifying every Z.AI/ZCode runtime dependency as REMOVE, REPLACE, KEEP-AS-OPTIONAL-ZAI-PROVIDER, or RELOCATE, with `file:line` evidence.
-- **`@kanbanos/auth` design:** the credential union, secret redaction, store backends, PKCE and device-code OAuth, single-flight refresh, multi-profile and the state machine.
-- **Migration:** how the existing `credentials.json` stores move over.
-- **Decisions and lanes:** ten operator decisions with recommended defaults, and eight file-disjoint implementation lanes.I could not call `yield`: it was removed from my tool list partway through the session, and the system notice listed it as no longer available. Item 1 is therefore not submitted.
-
-The output file `.planning/phases/00-discovery/auth-zai-coupling.md` was not written either. `write`, `edit`, `bash` and `exec` were all refused with `POLICY_DENIED` on every attempt, including this turn.
-
-The full discovery report is in my earlier message, laid out as the file. Main needs to save it to that path and mark item 1 done. It contains:
-
-- a 21-row Z.AI/ZCode coupling inventory, each row classified as REMOVE, REPLACE, KEEP-AS-OPTIONAL-ZAI-PROVIDER or RELOCATE with `file:line` evidence;
-- the proposed `@kanbanos/auth` module design;
-- the credential-store migration plan;
-- ten operator decisions, each with a recommended default;
-- eight file-disjoint implementation lanes.

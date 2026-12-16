@@ -1,3 +1,4 @@
+import { normalizeCommandName } from "./adapter.js";
 import { CONNECTOR_IDS } from "./contract.js";
 import type {
   ConnectorAdapter,
@@ -153,7 +154,7 @@ export class ConnectorRegistry {
     const controller = new AbortController();
     let timer: NodeJS.Timeout | undefined;
     let surface: ConnectorSurface = {
-      slashCommands: manifest.codeCommands.map(({ name }) => ({ name })),
+      slashCommands: manifest.codeCommands.map(({ name }) => ({ name: normalizeCommandName(name) })),
     };
     try {
       const timeout = new Promise<"timeout">((resolve) => {

@@ -44,9 +44,9 @@ for (const connector of lock.connectors) {
 const applied = [];
 try {
   for (const entry of plan) {
+    applied.push(entry); // before the work, so a partial step (checkout done, add failed) is also rolled back
     run(entry.dir, "checkout", "--quiet", entry.target);
     run(root, "add", "--", entry.connector.submodulePath);
-    applied.push(entry);
   }
 } catch (error) {
   for (const entry of applied.reverse()) {

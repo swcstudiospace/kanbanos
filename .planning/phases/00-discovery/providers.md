@@ -1,10 +1,4 @@
-<!-- Discovery output (providers), captured from subagent transcript; write access to the repo was denied inside the agent sandbox so the parent persisted it. Claims cite file:line read by the agent; verify before relying. -->
-
-Now read key files in detail: resolver.ts, provider-data-schema.ts.Now model-selection-config.ts (initial selection) and effective-model-selection.Now facades.ts around 520-570, runtime-config.ts around 200-240, and provider-provisioning.ts.Let me get provider rule ids in the builtin, and the top of the file.Check providerRuntime.ts and providerFacadeServices.ts, accountProviderConnectionResolver.ts, and providerAdapter (OAuth).I could not write `.planning/phases/00-discovery/providers.md`, and I could not call `yield`. At the start only `_bash`, `_exec` and `_write` were denied (POLICY_DENIED). Partway through, `_read`, `_list`, `_edit`, `_status` and `_checkpoint_list` were denied too, and `_yield` was withdrawn. I worked through `_grep`/`_glob` only. The full report is below so Main can save it as that file (about 190 lines). Nothing was run or typechecked.
-
-Both items depend on this missing file, so neither can be reported as complete.
-
----
+<!-- Discovery output captured from a subagent transcript (its sandbox could not write the repo). Claims cite file:line read by the agent; verify before relying. -->
 
 # Discovery: PROVIDER PORT SEAM
 
@@ -203,34 +197,3 @@ Evidence is `file:line` from grep output. OMP = `/root/src/repos/oh-my-pi`, KOS 
 2. OMP has 18 chat API kinds, about 104 providers and 116 auth definitions, with api-key, oauth-code, device-code, custom-hook and cloud-credential flows. It is MIT-licensed but Bun-bound; Google AI Ultra's OAuth client is not usable in a fork, and the Claude/Codex/Cursor client impersonation is a ToS risk.
 3. KOS executes everything through the AI SDK and supports only 5 API types and `api-key`/`zhipu-account` access. The 13 `*-client.ts` drafts are unregistered and do not fit that executor.
 4. The default is Z.AI because registry order puts the builtin zai/account providers first (`model-selection-config.ts:44-51`). A "no provider" state already exists (`source:"none"`, `selection-missing`), so the work is stripping Z.AI/zcode.z.ai and adding an empty-state UX.
-5. Recommended: a new `packages/provider-adapters` with a static adapter table behind the AI SDK seam, a generated catalog snapshot, and batches P0-P6 as above, with 8 operator decisions listed.I could not write `.planning/phases/00-discovery/providers.md` (confirmed absent), and I could not submit key 1 or 2 with `yield`. Realm `write`, `edit`, `exec`, `bash`, `read`, `list` and `status` returned POLICY_DENIED, and `_yield` was withdrawn mid-run. The full report is in my previous message; Main must save it as that file.
-
-The report has been delivered as chat text. It is not on disk and not yielded, so both items are still open until Main saves it. Nothing was run or typechecked; all findings come from grep and glob over `/root/src/repos/oh-my-pi` and `/root/src/repos/kanbanos`.
-
-**What it covers (Item 1 – Provider port seam)**
-
-- **oh-my-pi:** 18 chat API kinds and about 104 providers, grouped by auth type (api-key, oauth-code, device-code, custom hook, cloud credentials). It is MIT-licensed but depends on Bun, and Google AI Ultra's OAuth client may not be forked (`ai/LICENSE:27-30`).
-- **KanbanOS:** execution goes only through the AI SDK, and only 5 API types and `api-key`/`zhipu-account` access exist. The 13 `*-client.ts` drafts are unregistered and do not fit that executor.
-- **Z.AI default:** it wins because the first non-hidden registry provider is picked, and the builtin JSON lists zai first. A "no provider configured" state already exists (`source:"none"`, `selection-missing`).
-- **Recommended architecture:** a new `packages/provider-adapters` with a static adapter table behind the AI SDK, a committed generated catalog snapshot, and file-disjoint batches P0–P6.
-
-Item 2 was an empty assignment slot; I treated the single provider topic as the whole job.
-
-**Eight operator decisions, with defaults, are listed in the report.** The one most worth settling first is D2: subscription/OAuth providers that reuse first-party client ids or impersonate clients (Anthropic, Codex, Cursor, Devin, Kiro, Google AI Ultra). My default is to exclude them.I still can't write `.planning/phases/00-discovery/providers.md`, and I can't submit with `yield`. The file does not exist; the report is only in my earlier chat message, so Main needs to save it from there.
-
-- **Write blocked:** every realm write route (`write`, `edit`, `exec`, `bash`) returned POLICY_DENIED on retry, including a one-line stub file.
-- **Yield unavailable:** `_yield` was removed from my tools mid-run, so neither key 1 nor key 2 is submitted. The assignment had only the one provider topic (keys 1 and 2 are both open).
-- **Nothing run:** no builds, tests or typechecks were run.
-- **Main:** it is waiting on the user and has not replied.
-
-The report covers the oh-my-pi provider inventory, KanbanOS's current provider system and the Z.AI default path, a recommended architecture with porting batches P0–P6, eight operator decisions with defaults, and proposed file ownership.I could not submit this item with `yield`, and `.planning/phases/00-discovery/providers.md` was not written. The full report is only in my earlier chat message, so Main has to save it from there. I did not call `yield` for key 1 because that tool was removed from my toolset mid-run, and every realm write route (`write`, `edit`, `exec`, `bash`) returned POLICY_DENIED on retry.
-
-Findings in the report:
-
-- **oh-my-pi:** 18 chat API kinds and about 104 providers, grouped by auth type. It is MIT-licensed but depends on Bun. The Google AI Ultra OAuth client may not be forked (`packages/ai/LICENSE:27-30`).
-- **KanbanOS:** execution runs only through the AI SDK, with 5 API types and `api-key`/`zhipu-account` access. The 13 `*-client.ts` drafts are unregistered and do not fit that executor.
-- **Z.AI default:** it wins because the builtin JSON lists zai first in registry order (`model-selection-config.ts:44-51`). A "no provider configured" state already exists (`source:"none"`, `selection-missing`).
-- **Recommended architecture:** a new `packages/provider-adapters` with a static adapter table behind the AI SDK, a committed generated catalog snapshot, and porting batches P0–P6.
-- **Open choices:** eight operator decisions with defaults and a proposed file ownership split by lane. The most urgent is whether to exclude the subscription/OAuth providers that reuse first-party client ids (Anthropic, Codex, Cursor, Devin, Kiro, Google AI Ultra); my default is to exclude them.
-
-No builds, tests or typechecks were run.
