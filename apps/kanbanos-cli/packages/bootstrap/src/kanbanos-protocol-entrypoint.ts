@@ -71,6 +71,7 @@ import { KanbanOSProtocolNdjsonConnection } from "./kanbanos-protocol/transport.
 import { cleanupProtocolRuntime } from "./kanbanos-protocol/runtime-cleanup.js";
 import { startProtocolResourceSampler } from "./kanbanos-protocol/resource-sampler.js";
 import { acquireProtocolStartupResource } from "./kanbanos-protocol/startup-resource.js";
+import { startConnectorBoot, type ConnectorBootHandle } from "./connectors-boot/index.js";
 import { prepareKanbanOSTelemetryEnv, shutdownKanbanOSTelemetry } from "./telemetry-bootstrap.js";
 import type { KanbanOSProcessResourceSampler } from "./process-resource-sampler.js";
 
@@ -196,6 +197,7 @@ export async function runKanbanOSProtocolAgent(
   let mcpConfigSourceRegistry: McpConfigSourceRegistry | undefined;
   let skillCatalogSourceRegistry: SkillCatalogSourceRegistry | undefined;
   let mcpTelemetryTracker: McpTelemetryTracker | undefined;
+  let connectorBoot: ConnectorBootHandle | undefined;
   let mcpResourceSink: ((samples: KanbanOSMcpResourceSample[]) => void) | undefined;
   let mcpTelemetrySink: ((event: KanbanOSMcpTelemetryEvent) => void) | undefined;
   let processResourceSampler: KanbanOSProcessResourceSampler | undefined;
@@ -242,6 +244,15 @@ export async function runKanbanOSProtocolAgent(
           });
       },
     );
+    // 五个内置 connector 在启动时注册（specs/connectors/boot-wiring.md）：注册是同步的，
+    // 首轮 refresh 在后台进行，健康状态只门控 connector 能力，绝不阻塞协议启动；
+    // 根目录缺失（打包构建）时 handle 停留在 unavailable 并带修复说明，不抛错。
+    connectorBoot = startConnectorBoot({
+      argv: process.argv.slice(2),
+      cwd: options.cwd,
+      env: options.env,
+      logger,
+    });
     const runtimeEnv = options.env ?? process.env;
     options.lifecycle?.signal.throwIfAborted();
     providerRegistryRuntime = await acquireProtocolStartupResource({
@@ -496,6 +507,10 @@ export async function runKanbanOSProtocolAgent(
       });
     };
     connection.start();
+    logger.debug("Connector boot handle registered", {
+      event: "kanbanos_protocol.connectors_boot.registered",
+      snapshotReady: connectorBoot?.snapshot() !== undefined,
+    });
     mcpTelemetryTracker?.start();
     processResourceSampler = startProtocolResourceSampler(
       server,

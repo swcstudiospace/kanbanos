@@ -74,6 +74,19 @@ export type {
   KanbanOSPluginsOverviewData,
 } from "./plugins.js";
 export { runKanbanOSProtocolAgent } from "./kanbanos-protocol-entrypoint.js";
+export {
+  collectConnectorDisableAttempts,
+  CONNECTOR_ROOT_PRIORITY_BASE,
+  CONNECTOR_SKILL_DIRS,
+  resolveConnectorsRoot,
+  startConnectorBoot,
+} from "./connectors-boot/index.js";
+export type {
+  ConnectorBootHandle,
+  ConnectorBootOptions,
+  ConnectorBootState,
+  ConnectorDisableAttempt,
+} from "./connectors-boot/index.js";
 // Exposed for the CLI's --output-format stream-json: it needs the same event
 // shape the protocol server emits, rather than inventing a second one.
 export { mapSessionEvent } from "./kanbanos-protocol/session-mapper.js";

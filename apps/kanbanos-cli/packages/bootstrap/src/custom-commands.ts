@@ -5,6 +5,7 @@ import type {
   CustomCommandContent,
   CustomCommandDiagnostic,
   CustomCommandLoadOutcome,
+  CustomCommandRoot,
   Logger,
 } from "@kanbanos/contracts";
 import { resolveKanbanOSPlugins, type ResolveKanbanOSPluginsOptions } from "./plugins.js";
@@ -23,6 +24,8 @@ export interface ListKanbanOSCustomCommandsOptions {
   userConfigPath?: string;
   workingDirectory?: string;
   additionalDirectories?: readonly string[];
+  /** 内置 connector 命令根（connectors-boot 的 handle.commandRoots()）；优先级排在所有用户/项目根之前。 */
+  connectorCommandRoots?: readonly CustomCommandRoot[];
 }
 
 export interface InspectKanbanOSCustomCommandOptions extends ListKanbanOSCustomCommandsOptions {
@@ -98,7 +101,7 @@ async function createCustomCommandDiscovery(options: ListKanbanOSCustomCommandsO
   });
   return {
     adapter: createNodeCustomCommandAdapter({
-      extraResolvedRoots: pluginOutcome.commandRoots,
+      extraResolvedRoots: [...(options.connectorCommandRoots ?? []), ...pluginOutcome.commandRoots],
       disabledPaths: collectDisabledPaths(configResult.config.commandOverrides),
       homeDirectory: options.homeDirectory,
       additionalDirectories: options.additionalDirectories,
