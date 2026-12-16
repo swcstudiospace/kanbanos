@@ -33,12 +33,16 @@ describe("loopback receiver", () => {
     await expect(httpGet(session.redirectUri)).rejects.toBeInstanceOf(Error);
   });
 
-  it("rejects a state mismatch and closes the server", async () => {
+  it("ignores a state mismatch without settling, and still completes", async () => {
     const session = await startLoopbackServer({ expectedState: "expected", timeoutMs: 5000 });
     const response = await httpGet(`${session.redirectUri}?code=abc&state=forged`);
     expect(response.status).toBe(400);
     expect(response.body).toContain("could not be completed");
-    await expect(session.result).rejects.toMatchObject({ code: "state_mismatch" });
+    // The forged request did not settle the flow: a genuine callback still succeeds.
+    const ok = await httpGet(`${session.redirectUri}?code=abc&state=expected`);
+    expect(ok.status).toBe(200);
+    const result = await session.result;
+    expect(result.code.reveal()).toBe("abc");
     await expect(httpGet(session.redirectUri)).rejects.toBeInstanceOf(Error);
   });
 
@@ -48,11 +52,14 @@ describe("loopback receiver", () => {
     await expect(session.result).rejects.toMatchObject({ code: "access_denied" });
   });
 
-  it("rejects an error parameter that arrives without a matching state", async () => {
+  it("ignores an error parameter that arrives without a matching state", async () => {
     const session = await startLoopbackServer({ expectedState: "s", timeoutMs: 5000 });
     const response = await httpGet(`${session.redirectUri}?error=access_denied`);
     expect(response.status).toBe(400);
-    await expect(session.result).rejects.toMatchObject({ code: "state_mismatch" });
+    // Not settled by the unauthenticated request: the same error with the correct
+    // state is what settles the flow.
+    await httpGet(`${session.redirectUri}?error=access_denied&state=s`);
+    await expect(session.result).rejects.toMatchObject({ code: "access_denied" });
   });
 
   it("times out and closes", async () => {

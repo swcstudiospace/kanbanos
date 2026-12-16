@@ -136,19 +136,14 @@ export function startLoopbackServer(options: LoopbackOptions): Promise<LoopbackS
       sendPage(res, 405, FAILURE_PAGE);
       return;
     }
-    // State is verified before ANY settlement — including error returns (RFC 6749
-    // section 4.1.2.1): an unauthenticated local request must not be able to terminate
-    // the flow by hitting /callback without proving knowledge of the state.
+    // State gates settlement: a callback is only acted on (success OR error return,
+    // RFC 6749 section 4.1.2.1) when it proves knowledge of the state. A request with a
+    // missing/mismatched state is answered 400 and otherwise IGNORED — it must not be
+    // able to terminate the flow, or any unauthenticated local process could kill a
+    // sign-in in progress by guessing the callback path.
     const state = url.searchParams.get("state");
     if (state === null || !statesMatch(options.expectedState, state)) {
-      fail(
-        res,
-        400,
-        new AuthError(
-          "state_mismatch",
-          "authorization callback state did not match; possible forged request",
-        ),
-      );
+      sendPage(res, 400, FAILURE_PAGE);
       return;
     }
     const errorParam = url.searchParams.get("error");

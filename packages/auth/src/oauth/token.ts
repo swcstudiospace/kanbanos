@@ -18,6 +18,8 @@ export interface TokenDeps {
 }
 
 const DEFAULT_EXPIRES_IN_SEC = 3600;
+/** Ten years: a generous ceiling that keeps `nowMs + expiresInSec * 1000` finite. */
+const MAX_EXPIRES_IN_SEC = 315_360_000;
 
 /** Parses a successful token response (RFC 6749 §5.1) into a credential. */
 export function parseTokenResponse(
@@ -37,7 +39,12 @@ export function parseTokenResponse(
   let expiresInSec = DEFAULT_EXPIRES_IN_SEC;
   if (rawExpires !== undefined) {
     const parsed = typeof rawExpires === "string" ? Number(rawExpires) : rawExpires;
-    if (typeof parsed !== "number" || !Number.isFinite(parsed) || parsed <= 0) {
+    if (
+      typeof parsed !== "number" ||
+      !Number.isFinite(parsed) ||
+      parsed <= 0 ||
+      parsed > MAX_EXPIRES_IN_SEC
+    ) {
       throw new AuthError("protocol_error", "token response has an invalid expires_in");
     }
     expiresInSec = parsed;

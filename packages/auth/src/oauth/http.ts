@@ -127,10 +127,13 @@ export async function postForm(
   let text: string;
   try {
     text = await Promise.race([readBodyBounded(response), deadline]);
-  } catch {
+  } catch (error) {
     if (timedOut) {
       throw new AuthError("offline", "network response timed out");
     }
+    // Deliberate AuthErrors from the bounded read (e.g. the body-size cap's
+    // protocol_error) keep their code; only transport failures become "offline".
+    if (error instanceof AuthError) throw error;
     throw new AuthError("offline", "network response could not be read");
   } finally {
     cleanup();
