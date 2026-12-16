@@ -105,8 +105,13 @@ export class RefreshManager {
       // Bound the total time spent holding the lock: the retry loop below must
       // finish well inside the lock's stale window, or a slow-but-live holder
       // (this process) would be stale-taken-over and refreshes could duplicate.
+      // The network budget therefore reserves room for the persist step: a store
+      // update can itself wait up to the store lock's maxWaitMs (15s default) on
+      // a contended store, and that wait is part of the hold.
       const staleAfterMs = this.options.lock?.staleAfterMs ?? 30_000;
-      const holdDeadline = this.options.now() + Math.max(1_000, staleAfterMs - 5_000);
+      const STORE_LOCK_RESERVE_MS = 15_000;
+      const holdDeadline =
+        this.options.now() + Math.max(1_000, staleAfterMs - STORE_LOCK_RESERVE_MS - 2_000);
       try {
         // Another process may have refreshed while we waited for the lock.
         let current = this.requireOAuth(await this.options.store.get(key));

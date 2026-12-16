@@ -34,6 +34,10 @@ export function buildAuthorizationUrl(params: AuthorizationUrlParams): string {
   url.searchParams.set("redirect_uri", params.redirectUri);
   if (params.scopes.length > 0) {
     url.searchParams.set("scope", params.scopes.join(" "));
+  } else {
+    // `scope` is a protected param: an endpoint-embedded scope must not survive
+    // when the caller asked for none.
+    url.searchParams.delete("scope");
   }
   url.searchParams.set("state", params.state);
   url.searchParams.set("code_challenge", params.codeChallenge);

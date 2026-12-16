@@ -96,14 +96,24 @@ export const TRANSITIONS: TransitionTable = {
   },
 };
 
+function echoState(state: AuthState): string {
+  return (AUTH_STATES as readonly string[]).includes(state) ? state : "<invalid>";
+}
+
+function echoEvent(event: AuthEvent): string {
+  return (AUTH_EVENTS as readonly string[]).includes(event) ? event : "<invalid>";
+}
+
 export class IllegalTransitionError extends AuthError {
   readonly state: AuthState;
   readonly event: AuthEvent;
 
   constructor(state: AuthState, event: AuthEvent) {
+    // Only allow-listed values are echoed: a runtime caller can pass arbitrary
+    // (secret-shaped) strings, and error messages end up in logs.
     super(
       "illegal_state",
-      `illegal auth transition: event "${event}" is not allowed in state "${state}"`,
+      `illegal auth transition: event "${echoEvent(event)}" is not allowed in state "${echoState(state)}"`,
     );
     this.name = "IllegalTransitionError";
     this.state = state;
@@ -164,7 +174,7 @@ const DESCRIPTIONS: Readonly<Record<AuthState, AuthStateDescription>> = {
 
 export function describe(state: AuthState): AuthStateDescription {
   if (!Object.hasOwn(DESCRIPTIONS, state)) {
-    throw new AuthError("illegal_state", `unknown auth state: ${String(state)}`);
+    throw new AuthError("illegal_state", `unknown auth state: ${echoState(state)}`);
   }
   return DESCRIPTIONS[state];
 }
