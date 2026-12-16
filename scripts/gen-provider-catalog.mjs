@@ -512,13 +512,15 @@ function normalizeManageUrl(value) {
 }
 
 function endpointKey(apiType, baseUrl) {
-  // KanbanOS appends /v1 to Anthropic roots itself, so ".../v1" and the bare root are one endpoint.
   // The base URL is canonical (lowercase host, no trailing dot, no default port);
   // only the scheme/host part is case-folded here — the path keeps its case.
-  let key = baseUrl
+  // Anthropic spellings are NOT folded: existing templates keep the upstream
+  // spelling verbatim (e.g. https://api.anthropic.com/v1) because the consuming
+  // runtimes append only /messages, so ".../v1" and the bare root are genuinely
+  // different endpoints.
+  const key = baseUrl
     .replace(/^([a-z][a-z0-9+.-]*:\/\/[^/]+)/i, (origin) => origin.toLowerCase())
     .replace(/\/+$/, "");
-  if (apiType === "anthropic-messages") key = key.replace(/\/v1$/i, "");
   return `${apiType}\n${key}`;
 }
 
@@ -637,6 +639,7 @@ function analyzeProvider({
   models,
   existingTemplateIds,
   existingEndpoints,
+  generatedEndpoints,
   usedTemplateIds,
 }) {
   const name = typeof auth?.name === "string" && auth.name.trim() ? auth.name.trim() : providerId;
@@ -669,6 +672,20 @@ function analyzeProvider({
       skips.nonChat += 1;
       continue;
     }
+    if (
+      model.kind === undefined &&
+      (!isRecord(model.identity) || model.identity.class === "unknown") &&
+      positiveInt(model.contextWindow) === undefined &&
+      positiveInt(model.maxTokens) === undefined
+    ) {
+      // Rows in this catalog carry no kind. Media-generation rows (video, voice,
+      // image) are identifiable by the absence of every chat signal: the upstream
+      // identity classifier leaves them "unknown" and they publish neither a
+      // context window nor an output limit. Importing them as chat models would
+      // list e.g. wan2.2 video and aura-2 voice models as chat builtinModelIds.
+      skips.nonChat += 1;
+      continue;
+    }
     if (typeof model.requestModelId === "string" && model.requestModelId !== model.id) {
       skips.wireModelId += 1;
       continue;
@@ -692,7 +709,9 @@ function analyzeProvider({
       skips.badEndpoint += 1;
       continue;
     }
-    const existing = existingEndpoints.get(endpointKey(apiType, baseUrl));
+    const existing =
+      existingEndpoints.get(endpointKey(apiType, baseUrl)) ??
+      generatedEndpoints.get(endpointKey(apiType, baseUrl));
     if (existing !== undefined) {
       skips.duplicateEndpoint += 1;
       duplicateOf.add(existing);
@@ -704,11 +723,7 @@ function analyzeProvider({
     const key = endpointKey(apiType, baseUrl);
     let group = groups.get(key);
     if (!group) {
-      // Anthropic templates carry the bare root: the runtime appends /v1 itself,
-      // so a first-seen "/v1" spelling must not survive into the template.
-      const canonicalBaseUrl =
-        apiType === "anthropic-messages" ? baseUrl.replace(/\/v1$/i, "") : baseUrl;
-      group = { apiType, baseUrl: canonicalBaseUrl, models: [] };
+      group = { apiType, baseUrl, models: [] };
       groups.set(key, group);
     }
     group.models.push(model);
@@ -819,6 +834,9 @@ function generate(source, baseRelease) {
   );
   const { existingTemplateIds, existingEndpoints } = collectExistingTemplates(baseRelease);
   const usedTemplateIds = new Set();
+  // Endpoints generated earlier in THIS run: duplicate detection must cover them
+  // too, or two providers sharing an endpoint each get a template for it.
+  const generatedEndpoints = new Map();
 
   const results = [];
   const templateRules = [];
@@ -832,9 +850,17 @@ function generate(source, baseRelease) {
       models: row ? decodeProviderModels(catalog, row) : [],
       existingTemplateIds,
       existingEndpoints,
+      generatedEndpoints,
       usedTemplateIds,
     });
     results.push(analysis.summary);
+    for (const rule of analysis.templateRules) {
+      const api = rule.config?.api;
+      if (isRecord(api) && typeof api.type === "string" && typeof api.baseUrl === "string") {
+        const key = endpointKey(api.type, api.baseUrl);
+        if (!generatedEndpoints.has(key)) generatedEndpoints.set(key, rule.templateId);
+      }
+    }
     templateRules.push(...analysis.templateRules);
     templateModelRules.push(...analysis.templateModelRules);
   }
