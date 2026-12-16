@@ -1,6 +1,6 @@
 import { createCipheriv, createDecipheriv, randomBytes, scrypt } from "node:crypto";
 import type { FileHandle } from "node:fs/promises";
-import { mkdir, open } from "node:fs/promises";
+import { chmod, mkdir, open, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { writeFileAtomic } from "#auth/atomic-file";
 import { decodeCredential, encodeCredential, profileKey } from "#auth/credential";
@@ -273,8 +273,15 @@ export class EncryptedFileCredentialStore implements CredentialStore {
     fn: (entries: Map<string, StoredEntry>) => { changed: boolean; result: T },
   ): Promise<T> {
     return this.mutex.run(async () => {
+      const dirPath = dirname(this.filePath);
       try {
-        await mkdir(dirname(this.filePath), { recursive: true, mode: 0o700 });
+        await mkdir(dirPath, { recursive: true, mode: 0o700 });
+        // mkdir's mode only applies to directories it creates: a pre-existing
+        // group/world-accessible directory is tightened to the documented 0700.
+        const stats = await stat(dirPath);
+        if ((stats.mode & 0o077) !== 0) {
+          await chmod(dirPath, 0o700);
+        }
       } catch {
         throw new AuthError("store_unavailable", "could not create credential directory");
       }
@@ -509,7 +516,10 @@ export class KeychainCredentialStore implements CredentialStore {
         await this.call(() => this.backend.set(this.service, account, encoded));
         const index = await this.readIndex();
         if (!index.some((item) => profileKey(item) === account)) {
-          await this.writeIndex([...index, { providerId: key.providerId, profileId: key.profileId }]);
+          await this.writeIndex([
+            ...index,
+            { providerId: key.providerId, profileId: key.profileId },
+          ]);
         }
       }),
     );

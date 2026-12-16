@@ -75,12 +75,74 @@ async function tryCreate(
       JSON.stringify({ pid: options.pid ?? process.pid, createdAt: options.now(), nonce }),
     );
   } catch {
-    await unlink(lockPath).catch(() => undefined);
-    throw new AuthError("store_unavailable", "could not write refresh lock file");
-  } finally {
+    // Remove only the file this call created (identified by inode), never a lock that a
+    // stale takeover or a new holder placed at the path in the meantime.
+    const ino = await handle.stat().then(
+      (stats) => stats.ino,
+      () => undefined,
+    );
     await handle.close().catch(() => undefined);
+    if (ino !== undefined) {
+      await deleteCapturedLock(lockPath, options.now, (info) => info?.ino === ino);
+    }
+    throw new AuthError("store_unavailable", "could not write refresh lock file");
   }
+  await handle.close().catch(() => undefined);
   return true;
+}
+
+/**
+ * Atomically captures the file currently at `lockPath` by renaming it to a private path
+ * (at most one caller can capture a given file) and returns the captured file's info.
+ * Returns undefined when no file exists at the path.
+ */
+async function captureLockFile(
+  lockPath: string,
+  now: () => number,
+): Promise<{ capturePath: string; info: LockInfo | undefined } | undefined> {
+  const capturePath = `${lockPath}.capture-${randomBytes(8).toString("hex")}`;
+  try {
+    await rename(lockPath, capturePath);
+  } catch (error) {
+    if (errnoCode(error) === "ENOENT") return undefined;
+    throw new AuthError("store_unavailable", "could not capture refresh lock file");
+  }
+  const info = await inspectLock(capturePath, now).catch(() => undefined);
+  return { capturePath, info };
+}
+
+/** Puts a captured file back at `lockPath` without clobbering a newer lock. */
+async function restoreCapturedLock(capturePath: string, lockPath: string): Promise<void> {
+  try {
+    await link(capturePath, lockPath);
+  } catch (error) {
+    if (errnoCode(error) !== "EEXIST") {
+      throw new AuthError("store_unavailable", "could not restore refresh lock file");
+    }
+    // A newer lock already occupies the path; the captured holder's release() is
+    // identity-guarded, so dropping the capture cannot delete the newer lock.
+  }
+  await unlink(capturePath).catch(() => undefined);
+}
+
+/**
+ * Deletes the file at `lockPath` only when the captured file satisfies `matches`.
+ * Any other file is restored untouched. This is the only deletion path for lock files:
+ * nothing ever unlinks the live path after a mere inspection.
+ */
+async function deleteCapturedLock(
+  lockPath: string,
+  now: () => number,
+  matches: (info: LockInfo | undefined) => boolean,
+): Promise<boolean> {
+  const captured = await captureLockFile(lockPath, now);
+  if (captured === undefined) return false;
+  if (matches(captured.info)) {
+    await unlink(captured.capturePath).catch(() => undefined);
+    return true;
+  }
+  await restoreCapturedLock(captured.capturePath, lockPath);
+  return false;
 }
 
 /**
@@ -101,44 +163,25 @@ async function removeIfStale(
   const info = await inspectLock(lockPath, now);
   if (info === undefined) return true;
   if (info.ageMs < staleAfterMs) return false;
-  const capturePath = `${lockPath}.stale-${randomBytes(8).toString("hex")}`;
-  try {
-    await rename(lockPath, capturePath);
-  } catch (error) {
-    if (errnoCode(error) === "ENOENT") return true;
-    throw new AuthError("store_unavailable", "could not capture stale refresh lock file");
-  }
-  const captured = await inspectLock(capturePath, now).catch(() => undefined);
-  const isInspectedFile =
-    captured !== undefined &&
-    captured.ino === info.ino &&
-    captured.nonce === info.nonce &&
-    captured.ageMs >= staleAfterMs;
-  if (isInspectedFile) {
-    await unlink(capturePath).catch(() => undefined);
-    return true;
-  }
-  // Captured a different (fresh) lock: put it back without clobbering any newer lock.
-  try {
-    await link(capturePath, lockPath);
-  } catch (error) {
-    if (errnoCode(error) !== "EEXIST") {
-      throw new AuthError("store_unavailable", "could not restore refresh lock file");
-    }
-    // A newer lock already occupies the path. The captured holder's release() is
-    // nonce-guarded, so dropping the capture cannot delete the newer lock.
-  }
-  await unlink(capturePath).catch(() => undefined);
-  return false;
+  const deleted = await deleteCapturedLock(
+    lockPath,
+    now,
+    (captured) =>
+      captured !== undefined &&
+      captured.ino === info.ino &&
+      captured.nonce === info.nonce &&
+      captured.ageMs >= staleAfterMs,
+  );
+  // Deleted: the stale lock is gone. Not deleted: a different file was captured and
+  // restored (or the path was already empty, which also means creation can proceed).
+  return deleted || (await inspectLock(lockPath, now).catch(() => undefined)) === undefined;
 }
 
 async function release(lockPath: string, nonce: string, now: () => number): Promise<void> {
-  // Best effort: the stale-lock TTL covers failures here. Only delete our own lock.
+  // Best effort: the stale-lock TTL covers failures here. Only the captured file whose
+  // nonce matches ours is deleted; any other holder's lock is restored untouched.
   try {
-    const info = await inspectLock(lockPath, now);
-    if (info !== undefined && info.nonce === nonce) {
-      await unlink(lockPath);
-    }
+    await deleteCapturedLock(lockPath, now, (info) => info?.nonce === nonce);
   } catch {
     // ignored by design; see comment above
   }
@@ -161,19 +204,22 @@ export async function acquireFileLock(
   await mkdir(dirname(lockPath), { recursive: true, mode: 0o700 });
   const startedAt = options.now();
   const nonce = randomBytes(8).toString("hex");
+  let firstAttempt = true;
   for (;;) {
-    if (await tryCreate(lockPath, nonce, options)) {
-      return () => release(lockPath, nonce, options.now);
-    }
-    if (await removeIfStale(lockPath, staleAfterMs, options.now)) {
-      continue;
-    }
-    if (options.now() - startedAt >= maxWaitMs) {
+    // The wait bound is checked on every iteration (not only when a fresh lock is
+    // being held), and every iteration sleeps: repeated stale takeovers by other
+    // waiters can neither busy-spin this loop nor push it past maxWaitMs.
+    if (!firstAttempt && options.now() - startedAt >= maxWaitMs) {
       throw new AuthError(
         "lock_timeout",
         "timed out waiting for another process to finish refreshing credentials",
       );
     }
+    firstAttempt = false;
+    if (await tryCreate(lockPath, nonce, options)) {
+      return () => release(lockPath, nonce, options.now);
+    }
+    await removeIfStale(lockPath, staleAfterMs, options.now);
     await options.sleep(Math.max(1, Math.round(pollMs * (0.5 + random()))));
   }
 }

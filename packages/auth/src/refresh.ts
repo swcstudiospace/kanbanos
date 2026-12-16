@@ -90,14 +90,14 @@ export class RefreshManager {
   private async refreshIfNeeded(key: ProfileKey): Promise<OAuthCredential> {
     const first = this.requireOAuth(await this.options.store.get(key));
     if (this.isFresh(first)) return first;
-    if (first.refreshToken === undefined) {
-      throw new AuthError(
-        "reauth_required",
-        "the access token expired and no refresh token is available",
-      );
-    }
     this.emit(key, "token_expiring");
     try {
+      if (first.refreshToken === undefined) {
+        throw new AuthError(
+          "reauth_required",
+          "the access token expired and no refresh token is available",
+        );
+      }
       const release = await acquireFileLock(
         join(this.options.lockDir, `${profileFileStem(key)}.lock`),
         { now: this.options.now, sleep: this.options.sleep, ...this.options.lock },
