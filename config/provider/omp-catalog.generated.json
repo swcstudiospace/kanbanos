@@ -7733,7 +7733,7 @@
         },
         "optionSpecs": {
           "maxOutputTokens": {
-            "max": 4096
+            "max": 4095
           },
           "reasoningLevel": {
             "values": ["disabled"],
@@ -24306,7 +24306,7 @@
         },
         "optionSpecs": {
           "maxOutputTokens": {
-            "max": 262144
+            "max": 256000
           },
           "reasoningLevel": {
             "values": ["disabled"],
@@ -30183,7 +30183,7 @@
         },
         "optionSpecs": {
           "maxOutputTokens": {
-            "max": 58982
+            "max": 1800
           }
         }
       }
@@ -30203,7 +30203,7 @@
         },
         "optionSpecs": {
           "maxOutputTokens": {
-            "max": 58982
+            "max": 1800
           }
         }
       }
@@ -30223,7 +30223,7 @@
         },
         "optionSpecs": {
           "maxOutputTokens": {
-            "max": 58982
+            "max": 1800
           }
         }
       }
@@ -35736,7 +35736,7 @@
         },
         "optionSpecs": {
           "maxOutputTokens": {
-            "max": 32768
+            "max": 8192
           }
         }
       }
@@ -38118,7 +38118,7 @@
         },
         "optionSpecs": {
           "maxOutputTokens": {
-            "max": 163840
+            "max": 131072
           },
           "reasoningLevel": {
             "values": ["disabled"],
@@ -40882,7 +40882,7 @@
         },
         "optionSpecs": {
           "maxOutputTokens": {
-            "max": 16384
+            "max": 8192
           }
         }
       }
@@ -41209,7 +41209,7 @@
         },
         "optionSpecs": {
           "maxOutputTokens": {
-            "max": 262144
+            "max": 256000
           },
           "reasoningLevel": {
             "values": ["disabled"],
@@ -41232,7 +41232,7 @@
         },
         "optionSpecs": {
           "maxOutputTokens": {
-            "max": 262144
+            "max": 256000
           },
           "reasoningLevel": {
             "values": ["disabled"],
@@ -41255,7 +41255,7 @@
         },
         "optionSpecs": {
           "maxOutputTokens": {
-            "max": 262144
+            "max": 256000
           },
           "reasoningLevel": {
             "values": ["disabled"],
@@ -41278,7 +41278,7 @@
         },
         "optionSpecs": {
           "maxOutputTokens": {
-            "max": 262144
+            "max": 256000
           },
           "reasoningLevel": {
             "values": ["disabled"],
@@ -45090,7 +45090,7 @@
         },
         "optionSpecs": {
           "maxOutputTokens": {
-            "max": 235929
+            "max": 64000
           },
           "reasoningLevel": {
             "values": ["disabled"],
@@ -49839,7 +49839,7 @@
         },
         "optionSpecs": {
           "maxOutputTokens": {
-            "max": 4096
+            "max": 4000
           },
           "reasoningLevel": {
             "values": ["disabled"],
@@ -55166,7 +55166,7 @@
         },
         "optionSpecs": {
           "maxOutputTokens": {
-            "max": 1048576
+            "max": 1000000
           },
           "reasoningLevel": {
             "values": ["disabled"],
@@ -55560,7 +55560,7 @@
         },
         "optionSpecs": {
           "maxOutputTokens": {
-            "max": 65536
+            "max": 32000
           },
           "reasoningLevel": {
             "values": ["disabled"],
@@ -56423,7 +56423,7 @@
         },
         "optionSpecs": {
           "maxOutputTokens": {
-            "max": 262144
+            "max": 256000
           }
         }
       }
@@ -71026,7 +71026,7 @@
         },
         "optionSpecs": {
           "maxOutputTokens": {
-            "max": 262144
+            "max": 256000
           },
           "reasoningLevel": {
             "values": ["disabled"],
@@ -71049,7 +71049,7 @@
         },
         "optionSpecs": {
           "maxOutputTokens": {
-            "max": 262144
+            "max": 256000
           }
         }
       }
@@ -71337,7 +71337,7 @@
         },
         "optionSpecs": {
           "maxOutputTokens": {
-            "max": 262144
+            "max": 256000
           }
         }
       }
@@ -72462,7 +72462,7 @@
         },
         "optionSpecs": {
           "maxOutputTokens": {
-            "max": 40960
+            "max": 32000
           },
           "reasoningLevel": {
             "values": ["disabled"],

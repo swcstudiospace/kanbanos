@@ -21,8 +21,9 @@
  * checkout it can only verify that the Built-in files contain the committed fragment; pass
  * `--require-source` to make a missing checkout a failure (CI jobs that have the reference).
  */
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { pathToFileURL } from "node:url";
@@ -34,6 +35,12 @@ const UPSTREAM = Object.freeze({
   repository: "https://github.com/can1357/oh-my-pi",
   commit: "16d329db66903ffacaf09dbe5855d89d45025f6b",
   license: "MIT",
+  // Content pins for the two catalog inputs at UPSTREAM.commit. The checkout in
+  // .reference/ carries no .git metadata, so the commit label is verified
+  // through the exact bytes it must contain; when a real git checkout is used,
+  // its HEAD is verified against the commit as well (see loadSource).
+  modelsJsonSha256: "a9e332d2b157bc3e25c288cec84ed859bc5054d64d0ffb58e5c106be4d46b90f",
+  rulesJsonSha256: "76d8c767fa572bbfacccfaec0cf37c44f2587cbe910f373fbce50fcc2f3c9b8e",
 });
 const DEFAULT_OMP_DIR = ".reference/oh-my-pi";
 const TEMPLATE_PREFIX = "omp-";
@@ -338,14 +345,57 @@ async function loadSource(ompDir) {
   if (!isRecord(rules) || !isRecord(rules.auth) || !Array.isArray(rules.auth.providers)) {
     throw new Error("Unsupported oh-my-pi rules.json layout (expected auth.providers[])");
   }
+  const digests = { models: sha256(text.models), rules: sha256(text.rules) };
+  // Provenance: the report, the fragment and THIRD_PARTY/NOTICE.md all label this
+  // source with UPSTREAM.commit and UPSTREAM.license, so verify both before any
+  // output is produced — the pinned content digests in every environment, the
+  // LICENSE text, and the git HEAD when the checkout carries .git metadata.
+  if (digests.models !== UPSTREAM.modelsJsonSha256 || digests.rules !== UPSTREAM.rulesJsonSha256) {
+    throw new Error(
+      `oh-my-pi checkout at ${root} does not match pinned upstream commit ${UPSTREAM.commit} ` +
+        `(models.json sha256 ${digests.models}, rules.json sha256 ${digests.rules})`,
+    );
+  }
+  const licenseText = text.license.replace(/\r\n/g, "\n").trimEnd();
+  if (!licenseText.includes("MIT License")) {
+    throw new Error(`oh-my-pi LICENSE at ${root} is not the MIT License`);
+  }
+  const gitHead = await readGitHead(root);
+  if (gitHead !== null && gitHead !== UPSTREAM.commit) {
+    throw new Error(
+      `oh-my-pi checkout at ${root} is at commit ${gitHead}, expected ${UPSTREAM.commit}`,
+    );
+  }
   return {
     root,
     catalogVersion: String(JSON.parse(text.packageJson).version ?? "unknown"),
     models: JSON.parse(text.models),
     rules,
-    license: text.license.replace(/\r\n/g, "\n").trimEnd(),
-    digests: { models: sha256(text.models), rules: sha256(text.rules) },
+    license: licenseText,
+    digests,
   };
+}
+
+/** HEAD commit of a git checkout, or null when it carries no usable .git metadata. */
+async function readGitHead(root) {
+  // Only trust rev-parse when the checkout has its own .git: without one, git
+  // walks up and reports the KanbanOS repository's HEAD instead.
+  const hasOwnGit = await stat(resolve(root, ".git")).then(
+    () => true,
+    () => false,
+  );
+  if (!hasOwnGit) return null;
+  try {
+    const { stdout } = await new Promise((resolvePromise, rejectPromise) => {
+      execFile("git", ["-C", root, "rev-parse", "HEAD"], (error, out) =>
+        error ? rejectPromise(error) : resolvePromise({ stdout: out }),
+      );
+    });
+    const head = stdout.trim();
+    return /^[0-9a-f]{40}$/.test(head) ? head : null;
+  } catch {
+    return null;
+  }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -358,8 +408,6 @@ function isLocalHostname(hostname) {
   const host = hostname.toLowerCase().replace(/\.$/, "");
   if (host === "localhost" || host.endsWith(".localhost")) return true;
   if (host.endsWith(".local") || host.endsWith(".internal") || host.endsWith(".lan")) return true;
-  // A single-label hostname resolves inside the local network by definition.
-  if (!host.includes(".")) return true;
   if (host === "0.0.0.0") return true;
   if (host.includes(":")) {
     // IPv6 literal (URL hostnames arrive bracket-stripped in practice, but be
@@ -372,6 +420,9 @@ function isLocalHostname(hostname) {
     if (/^f[cd][0-9a-f]{0,2}$/.test(firstHextet)) return true;
     return false;
   }
+  // A single-label hostname resolves inside the local network by definition.
+  // (Checked after the IPv6 branch: canonical IPv6 literals contain no dots.)
+  if (!host.includes(".")) return true;
   const octets = /^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(host);
   if (!octets) return false;
   const first = Number(octets[1]);
@@ -381,7 +432,14 @@ function isLocalHostname(hostname) {
     first === 127 ||
     (first === 192 && second === 168) ||
     (first === 172 && second >= 16 && second <= 31) ||
-    (first === 169 && second === 254)
+    (first === 169 && second === 254) ||
+    // CGNAT shared address space, benchmarking, documentation ranges, reserved.
+    (first === 100 && second >= 64 && second <= 127) ||
+    (first === 198 && (second === 18 || second === 19)) ||
+    /^192\.0\.2\./.test(host) ||
+    /^198\.51\.100\./.test(host) ||
+    /^203\.0\.113\./.test(host) ||
+    first >= 240
   );
 }
 
@@ -496,13 +554,17 @@ function buildModelConfig(model) {
     },
     ...(model.supportsTools === false ? { supportsToolCall: false } : {}),
   };
-  // Output cannot exceed the context window; use it as the cap when the catalog has no explicit limit.
+  // Output cannot exceed the context window: use it as the cap when the catalog
+  // has no explicit limit, and clamp an explicit limit that exceeds it.
   let maxOutput = positiveInt(model.maxTokens);
   if (
     maxOutput === undefined &&
     contextWindow !== undefined &&
     contextWindow < DEFAULT_MAX_OUTPUT_TOKENS
   ) {
+    maxOutput = contextWindow;
+  }
+  if (maxOutput !== undefined && contextWindow !== undefined && maxOutput > contextWindow) {
     maxOutput = contextWindow;
   }
   const optionSpecs = {
@@ -603,7 +665,11 @@ function analyzeProvider({
     const key = endpointKey(apiType, baseUrl);
     let group = groups.get(key);
     if (!group) {
-      group = { apiType, baseUrl, models: [] };
+      // Anthropic templates carry the bare root: the runtime appends /v1 itself,
+      // so a first-seen "/v1" spelling must not survive into the template.
+      const canonicalBaseUrl =
+        apiType === "anthropic-messages" ? baseUrl.replace(/\/v1$/, "") : baseUrl;
+      group = { apiType, baseUrl: canonicalBaseUrl, models: [] };
       groups.set(key, group);
     }
     group.models.push(model);
