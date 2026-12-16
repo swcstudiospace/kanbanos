@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import type { FileHandle } from "node:fs/promises";
-import { link, mkdir, open, readFile, rename, stat, unlink } from "node:fs/promises";
-import { dirname } from "node:path";
+import { link, mkdir, open, readdir, readFile, rename, stat, unlink } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import { AuthError } from "#auth/errors";
 import { errnoCode, isRecord } from "#auth/util";
 import type { SleepFn } from "#auth/util";
@@ -28,6 +28,8 @@ interface LockInfo {
   readonly ageMs: number;
   readonly nonce: string | undefined;
   readonly ino: number;
+  /** True once the holder has tombstoned the lock (release in progress). */
+  readonly released: boolean;
 }
 
 async function inspectLock(lockPath: string, now: () => number): Promise<LockInfo | undefined> {
@@ -50,12 +52,17 @@ async function inspectLock(lockPath: string, now: () => number): Promise<LockInf
       typeof parsed["createdAt"] === "number" &&
       typeof parsed["nonce"] === "string"
     ) {
-      return { ageMs: now() - parsed["createdAt"], nonce: parsed["nonce"], ino };
+      return {
+        ageMs: now() - parsed["createdAt"],
+        nonce: parsed["nonce"],
+        ino,
+        released: parsed["released"] === true,
+      };
     }
   } catch {
     // fall through: unreadable content (e.g. holder crashed between create and write)
   }
-  return { ageMs: now() - mtimeMs, nonce: undefined, ino };
+  return { ageMs: now() - mtimeMs, nonce: undefined, ino, released: false };
 }
 
 async function tryCreate(
@@ -134,6 +141,30 @@ async function deleteCapturedLock(
 }
 
 /**
+ * Quarantined capture files (see deleteCapturedLock) are swept once they are older
+ * than the stale window: by then any holder they belonged to is definitionally
+ * stale, so unlinking the orphan cannot destroy a live lock. This bounds the
+ * on-disk footprint of the quarantine path.
+ */
+async function sweepCaptureFiles(
+  lockPath: string,
+  staleAfterMs: number,
+  now: () => number,
+): Promise<void> {
+  const dir = dirname(lockPath);
+  const prefix = `${basename(lockPath)}.capture-`;
+  const entries = await readdir(dir).catch(() => [] as string[]);
+  for (const entry of entries) {
+    if (!entry.startsWith(prefix)) continue;
+    const candidate = join(dir, entry);
+    const stats = await stat(candidate).catch(() => undefined);
+    if (stats !== undefined && now() - stats.mtimeMs >= staleAfterMs) {
+      await unlink(candidate).catch(() => undefined);
+    }
+  }
+}
+
+/**
  * Returns true when the lock is gone (removed now or already absent) and creation should
  * be retried.
  *
@@ -149,6 +180,16 @@ async function removeIfStale(
 ): Promise<boolean> {
   const info = await inspectLock(lockPath, now);
   if (info === undefined) return true;
+  await sweepCaptureFiles(lockPath, staleAfterMs, now);
+  if (info.released) {
+    // A tombstone is not a live lock: its holder has already left the critical
+    // section, so capturing it cannot displace anyone.
+    return deleteCapturedLock(
+      lockPath,
+      now,
+      (captured) => captured !== undefined && captured.released && captured.nonce === info.nonce,
+    );
+  }
   if (info.ageMs < staleAfterMs) return false;
   const deleted = await deleteCapturedLock(
     lockPath,
@@ -165,9 +206,33 @@ async function removeIfStale(
 }
 
 async function release(lockPath: string, nonce: string, now: () => number): Promise<void> {
-  // Best effort: the stale-lock TTL covers failures here. Only the captured file whose
-  // nonce matches ours is deleted; any other holder's lock is restored untouched.
+  // Best effort: the stale-lock TTL covers failures here.
   try {
+    // Tombstone first: rewrite OUR file in place (verified by inode + nonce through
+    // an open handle) to mark the lock released. From that instant the lock is
+    // semantically free — waiters may capture the tombstone immediately — so the
+    // capture-delete below never displaces a live holder, and any file created at
+    // the path afterwards belongs to a new holder and is never our deletion target.
+    const handle = await open(lockPath, "r+").catch(() => undefined);
+    if (handle !== undefined) {
+      try {
+        const info = await inspectLock(lockPath, now).catch(() => undefined);
+        const stats = await handle.stat().catch(() => undefined);
+        if (
+          info !== undefined &&
+          stats !== undefined &&
+          info.nonce === nonce &&
+          info.ino === stats.ino &&
+          !info.released
+        ) {
+          await handle.writeFile(
+            JSON.stringify({ pid: process.pid, createdAt: now(), nonce, released: true }),
+          );
+        }
+      } finally {
+        await handle.close().catch(() => undefined);
+      }
+    }
     await deleteCapturedLock(lockPath, now, (info) => info?.nonce === nonce);
   } catch {
     // ignored by design; see comment above

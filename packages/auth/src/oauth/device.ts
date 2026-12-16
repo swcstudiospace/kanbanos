@@ -79,7 +79,9 @@ export async function requestDeviceAuthorization(
     typeof deviceCode !== "string" ||
     deviceCode === "" ||
     typeof userCode !== "string" ||
+    userCode === "" ||
     typeof verificationUri !== "string" ||
+    verificationUri === "" ||
     expiresInSec === undefined
   ) {
     throw new AuthError("protocol_error", "device authorization response is incomplete");
