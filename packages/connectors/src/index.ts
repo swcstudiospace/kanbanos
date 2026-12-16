@@ -1,0 +1,10 @@
+export * from "./contract.js";
+export { loadConnectorManifests, parseConnectorLock } from "./manifest.js";
+export { createConnectorAdapter, defaultAdapterDeps, normalizeCommandName, parseFrontmatter } from "./adapter.js";
+export type { AdapterDeps } from "./adapter.js";
+export { ConnectorRegistry } from "./registry.js";
+export type { ConnectorRegistryOptions } from "./registry.js";
+export { aggregateSlashCommands, DEFAULT_OWNERSHIP, DEFAULT_PRECEDENCE } from "./collisions.js";
+export type { AggregateOptions, AggregateResult, AggregatedCommand, CollisionReport } from "./collisions.js";
+export { defaultExec, meetsMinimum, parseVersion, probeRuntime, RUNTIME_REQUIREMENTS } from "./prerequisites.js";
+export type { Exec, ExecResult, RuntimeProbe, Version } from "./prerequisites.js";

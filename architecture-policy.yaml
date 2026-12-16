@@ -25,6 +25,15 @@ modules:
       - packages/session-control/src/testing/index.ts
     layers: { contract: contract, domain: domain, app: application }
     owner: conversation
+  - id: connectors
+    roots: [packages/connectors/src, packages/connectors/vitest.config.ts]
+    managed: true
+    requires: []
+    publicEntrypoints:
+      - packages/connectors/src/index.ts
+      - packages/connectors/src/contract.ts
+    layers: { contract: contract.ts }
+    owner: platform
   - id: app-control-protocol
     roots: [packages/shared/src/app-control]
     managed: true

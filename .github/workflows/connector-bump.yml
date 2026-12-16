@@ -1,0 +1,48 @@
+name: Connector bump
+
+# Opens a PR that moves the pinned connector submodules to their upstream main. Never merges anything:
+# the PR goes through the normal required checks and review gate like any other change.
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          # CONNECTOR_BUMP_TOKEN (PAT or app token) lets the bump PR trigger the required checks;
+          # pushes made with GITHUB_TOKEN do not start workflows.
+          token: ${{ secrets.CONNECTOR_BUMP_TOKEN || github.token }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.14.0
+      - name: Bump pins
+        run: node scripts/bump-connectors.mjs
+      - name: Open PR when pins changed
+        env:
+          GH_TOKEN: ${{ secrets.CONNECTOR_BUMP_TOKEN || github.token }}
+        run: |
+          if git diff --cached --quiet && git diff --quiet; then
+            echo "connectors already up to date"
+            exit 0
+          fi
+          node scripts/check-connectors-lock.mjs
+          branch="chore/bump-connectors-$(date +%Y%m%d)"
+          git config user.name "kanbanos-connector-bump"
+          git config user.email "connector-bump@users.noreply.github.com"
+          git checkout -b "$branch"
+          git add connectors
+          git commit -m "chore(connectors): bump pinned connector submodules"
+          git push --force-with-lease origin "$branch"
+          gh pr create --base main --head "$branch" \
+            --title "chore(connectors): bump pinned connector submodules" \
+            --body "Automated bump of connector pins (see commit for old/new SHAs). Review the upstream diffs and licenses before merging. This PR is never auto-merged."

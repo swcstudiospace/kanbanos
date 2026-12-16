@@ -1,0 +1,134 @@
+{
+  "version": 1,
+  "note": "Pins mirror the submodule gitlinks. Bump with scripts/bump-connectors.mjs; verify with scripts/check-connectors-lock.mjs. Never edit submodule contents.",
+  "connectors": [
+    {
+      "id": "core",
+      "displayName": "Core (GSD)",
+      "submodulePath": "connectors/core",
+      "url": "https://github.com/swcstudiospace/gsd-pstack.git",
+      "license": "AGPL-3.0-only",
+      "runtimes": [
+        "python",
+        "node"
+      ],
+      "checkoutMarker": "omp-plugin/commands/gsd-poteto.md",
+      "codeCommands": [],
+      "commandDirs": [
+        "gsd-core/commands/gsd",
+        "omp-plugin/commands"
+      ],
+      "pinnedSha": "5a1c401158cbef63bac3915ff0f09791839338d2"
+    },
+    {
+      "id": "swarm",
+      "displayName": "Swarm",
+      "submodulePath": "connectors/swarm",
+      "url": "https://github.com/swcstudiospace/swarm.git",
+      "license": "AGPL-3.0",
+      "runtimes": [
+        "python",
+        "bun"
+      ],
+      "checkoutMarker": "omp/src/index.ts",
+      "codeCommands": [
+        {
+          "name": "swarm",
+          "source": "omp/src/index.ts"
+        },
+        {
+          "name": "swarm-status",
+          "source": "omp/src/index.ts"
+        },
+        {
+          "name": "swarm-health",
+          "source": "omp/src/index.ts"
+        },
+        {
+          "name": "swarm-results",
+          "source": "omp/src/index.ts"
+        },
+        {
+          "name": "realm",
+          "source": "omp/src/index.ts"
+        }
+      ],
+      "commandDirs": [],
+      "pinnedSha": "e46402b9972f0f85a5d6f477f64e3d3b93d3c85f"
+    },
+    {
+      "id": "substrate",
+      "displayName": "Substrate",
+      "submodulePath": "connectors/substrate",
+      "url": "https://github.com/swcstudiospace/substrate.git",
+      "license": "AGPL-3.0",
+      "runtimes": [
+        "bun"
+      ],
+      "checkoutMarker": "packages/projector/omp/substrate-status.ts",
+      "codeCommands": [
+        {
+          "name": "substrate",
+          "source": "packages/projector/omp/substrate-status.ts"
+        }
+      ],
+      "commandDirs": [],
+      "pinnedSha": "ed71d3d6560809043efe26ce40dab3e0acc8b4eb"
+    },
+    {
+      "id": "ultrathink",
+      "displayName": "Ultrathink",
+      "submodulePath": "connectors/ultrathink",
+      "url": "https://github.com/swcstudiospace/ultrathink.git",
+      "license": "AGPL-3.0-or-later",
+      "runtimes": [
+        "bun"
+      ],
+      "checkoutMarker": "commands/ultrathink-on.md",
+      "codeCommands": [],
+      "commandDirs": [
+        "commands"
+      ],
+      "pinnedSha": "8e5cdc998d8b6d6cf050db1252cd47cdfd71f657"
+    },
+    {
+      "id": "realm",
+      "displayName": "Realm",
+      "submodulePath": "connectors/realm",
+      "url": "https://github.com/swcstudiospace/realm.git",
+      "license": "AGPL-3.0-only",
+      "runtimes": [
+        "node"
+      ],
+      "checkoutMarker": "src/omp/plugin.ts",
+      "codeCommands": [
+        {
+          "name": "realm-retry",
+          "source": "src/omp/plugin.ts"
+        },
+        {
+          "name": "realm-heal",
+          "source": "src/omp/plugin.ts"
+        },
+        {
+          "name": "realm-down",
+          "source": "src/omp/plugin.ts"
+        },
+        {
+          "name": "realm-up",
+          "source": "src/omp/plugin.ts"
+        },
+        {
+          "name": "realm-off",
+          "source": "src/omp/plugin.ts"
+        },
+        {
+          "name": "realm-on",
+          "source": "src/omp/plugin.ts"
+        }
+      ],
+      "commandDirs": [],
+      "pinnedSha": "b9ff3282c163a72d0275b321b01a914af748a2ae"
+    }
+  ]
+}

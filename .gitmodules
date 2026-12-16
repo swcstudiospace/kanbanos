@@ -1,0 +1,20 @@
+[submodule "connectors/core"]
+	path = connectors/core
+	url = https://github.com/swcstudiospace/gsd-pstack.git
+	branch = main
+[submodule "connectors/swarm"]
+	path = connectors/swarm
+	url = https://github.com/swcstudiospace/swarm.git
+	branch = main
+[submodule "connectors/substrate"]
+	path = connectors/substrate
+	url = https://github.com/swcstudiospace/substrate.git
+	branch = main
+[submodule "connectors/ultrathink"]
+	path = connectors/ultrathink
+	url = https://github.com/swcstudiospace/ultrathink.git
+	branch = main
+[submodule "connectors/realm"]
+	path = connectors/realm
+	url = https://github.com/swcstudiospace/realm.git
+	branch = main

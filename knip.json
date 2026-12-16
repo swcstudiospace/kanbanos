@@ -4,5 +4,11 @@
   "workspaces": {
     ".": {}
   },
-  "ignore": [".agents/**", ".claude/**", "docs/**", "packages/ui/src/components/**"]
+  "ignore": [
+    ".agents/**",
+    ".claude/**",
+    "docs/**",
+    "packages/ui/src/components/**",
+    "connectors/**"
+  ]
 }
