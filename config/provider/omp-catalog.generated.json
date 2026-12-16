@@ -3681,8 +3681,6 @@
           "baseUrl": "https://zenmux.ai/api/v1"
         },
         "builtinModelIds": [
-          "alibaba/happywan",
-          "alibaba/happywan-prime",
           "atria-asi/atria-dawn",
           "atria-asi/atria-dawn-preview",
           "baidu/ernie-5.0-thinking-preview",
@@ -62018,52 +62016,6 @@
         "optionSpecs": {
           "maxOutputTokens": {
             "max": 128000
-          }
-        }
-      }
-    },
-    {
-      "templateId": "omp-zenmux-chat",
-      "modelId": "alibaba/happywan",
-      "config": {
-        "properties": {
-          "contextWindow": 20000,
-          "inputFormat": {
-            "supportsText": true,
-            "supportsImage": true,
-            "supportsAudio": false
-          }
-        },
-        "optionSpecs": {
-          "maxOutputTokens": {
-            "max": 20000
-          },
-          "reasoningLevel": {
-            "values": ["disabled"],
-            "map": "{}"
-          }
-        }
-      }
-    },
-    {
-      "templateId": "omp-zenmux-chat",
-      "modelId": "alibaba/happywan-prime",
-      "config": {
-        "properties": {
-          "contextWindow": 20000,
-          "inputFormat": {
-            "supportsText": true,
-            "supportsImage": true,
-            "supportsAudio": false
-          }
-        },
-        "optionSpecs": {
-          "maxOutputTokens": {
-            "max": 20000
-          },
-          "reasoningLevel": {
-            "values": ["disabled"],
-            "map": "{}"
           }
         }
       }

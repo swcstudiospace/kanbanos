@@ -61,6 +61,7 @@ const NON_CHAT_ID_MARKERS = Object.freeze([
   "omnihuman",
   "flux",
   "wan2",
+  "happywan",
   "aura-",
   "act_two",
   "-ocr",
