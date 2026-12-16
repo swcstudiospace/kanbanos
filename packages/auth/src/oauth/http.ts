@@ -1,0 +1,129 @@
+import { AuthError } from "#auth/errors";
+import { isRecord } from "#auth/util";
+
+export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
+
+export interface HttpResult {
+  readonly status: number;
+  readonly ok: boolean;
+  readonly body: unknown;
+  readonly retryAfterMs: number | undefined;
+}
+
+export function parseRetryAfter(value: string | null, nowMs: number): number | undefined {
+  if (value === null) return undefined;
+  const trimmed = value.trim();
+  if (/^\d+$/.test(trimmed)) return Number(trimmed) * 1000;
+  const date = Date.parse(trimmed);
+  if (Number.isNaN(date)) return undefined;
+  return Math.max(0, date - nowMs);
+}
+
+export interface PostFormOptions {
+  readonly now: () => number;
+  readonly signal?: AbortSignal;
+}
+
+/** POSTs an urlencoded form. Network failures become AuthError("offline"); no cause is retained. */
+export async function postForm(
+  fetchFn: FetchLike,
+  url: string,
+  params: Readonly<Record<string, string>>,
+  options: PostFormOptions,
+): Promise<HttpResult> {
+  let response: Response;
+  try {
+    response = await fetchFn(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        Accept: "application/json",
+      },
+      body: new URLSearchParams(params).toString(),
+      signal: options.signal,
+    });
+  } catch {
+    if (options.signal?.aborted === true) {
+      throw new AuthError("aborted", "request aborted");
+    }
+    throw new AuthError("offline", "network request failed");
+  }
+  let text: string;
+  try {
+    text = await response.text();
+  } catch {
+    throw new AuthError("offline", "network response could not be read");
+  }
+  let body: unknown;
+  try {
+    body = text.length > 0 ? JSON.parse(text) : undefined;
+  } catch {
+    body = undefined;
+  }
+  return {
+    status: response.status,
+    ok: response.ok,
+    body,
+    retryAfterMs: parseRetryAfter(response.headers.get("retry-after"), options.now()),
+  };
+}
+
+const KNOWN_OAUTH_ERRORS: ReadonlySet<string> = new Set([
+  "invalid_request",
+  "invalid_client",
+  "invalid_grant",
+  "unauthorized_client",
+  "unsupported_grant_type",
+  "invalid_scope",
+  "authorization_pending",
+  "slow_down",
+  "access_denied",
+  "expired_token",
+  "temporarily_unavailable",
+  "server_error",
+  "bad_verification_code",
+  "incorrect_client_credentials",
+  "incorrect_device_code",
+]);
+
+/**
+ * Returns the RFC 6749 `error` code of a response body, restricted to a known allow-list so
+ * server-controlled text is never echoed. Returns undefined when the body has no `error`.
+ */
+export function oauthErrorCode(body: unknown): string | undefined {
+  if (!isRecord(body)) return undefined;
+  const code = body["error"];
+  if (typeof code !== "string") return undefined;
+  return KNOWN_OAUTH_ERRORS.has(code) ? code : "unknown_error";
+}
+
+/** Maps a failed OAuth endpoint response to an AuthError. Never includes server-provided text. */
+export function throwForOAuthFailure(result: HttpResult, endpointLabel: string): never {
+  if (result.status === 429) {
+    throw new AuthError("rate_limited", `${endpointLabel} rate limited the request`, {
+      retryAfterMs: result.retryAfterMs,
+    });
+  }
+  const code = oauthErrorCode(result.body);
+  if (code === "invalid_grant") {
+    throw new AuthError(
+      "reauth_required",
+      "the authorization grant was rejected or has been revoked; sign in again",
+    );
+  }
+  if (code === "invalid_client" || code === "unauthorized_client" || result.status === 401) {
+    throw new AuthError(
+      "invalid_credential",
+      `${endpointLabel} rejected the client credentials (${code ?? "HTTP 401"})`,
+    );
+  }
+  if (result.status >= 500 || code === "temporarily_unavailable" || code === "server_error") {
+    throw new AuthError("server_error", `${endpointLabel} is unavailable (HTTP ${result.status})`, {
+      retryAfterMs: result.retryAfterMs,
+    });
+  }
+  throw new AuthError(
+    "protocol_error",
+    `${endpointLabel} rejected the request (HTTP ${result.status}${code === undefined ? "" : `, ${code}`})`,
+  );
+}

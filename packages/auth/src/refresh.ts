@@ -1,0 +1,158 @@
+import { join } from "node:path";
+import { profileFileStem, profileKey } from "#auth/credential";
+import type { Credential, OAuthCredential, ProfileKey } from "#auth/credential";
+import { AuthError } from "#auth/errors";
+import { acquireFileLock } from "#auth/lock";
+import type { LockTuning } from "#auth/lock";
+import type { FetchLike } from "#auth/oauth/http";
+import { refreshAccessToken } from "#auth/oauth/token";
+import type { TokenEndpointConfig } from "#auth/oauth/token";
+import type { AuthEvent } from "#auth/state-machine";
+import type { CredentialStore } from "#auth/store";
+import type { SleepFn } from "#auth/util";
+
+export interface RefreshManagerOptions {
+  readonly store: CredentialStore;
+  /** Directory holding `<stem>.lock` files shared by all processes. */
+  readonly lockDir: string;
+  readonly endpoint: (providerId: string) => TokenEndpointConfig;
+  readonly fetch: FetchLike;
+  readonly now: () => number;
+  readonly sleep: SleepFn;
+  /** Refresh when the token expires within this window. Default 60s. */
+  readonly skewMs?: number;
+  readonly lock?: LockTuning;
+  /** Feeds the auth state machine (see state-machine.ts). Errors thrown by it are ignored. */
+  readonly onEvent?: (key: ProfileKey, event: AuthEvent) => void;
+}
+
+const DEFAULT_SKEW_MS = 60_000;
+
+/**
+ * Keeps OAuth credentials fresh.
+ *  - single-flight per profile inside the process (shared in-flight promise);
+ *  - cross-process mutual exclusion via a lockfile, then RE-READ of the store: if another process
+ *    already refreshed, no network call is made;
+ *  - the rotated refresh token is persisted BEFORE the new access token is returned;
+ *  - `invalid_grant` clears the dead refresh token (persisted) so later calls fail fast with
+ *    `reauth_required` instead of hitting the network again.
+ */
+export class RefreshManager {
+  private readonly inflight = new Map<string, Promise<OAuthCredential>>();
+  private readonly skewMs: number;
+
+  constructor(private readonly options: RefreshManagerOptions) {
+    this.skewMs = options.skewMs ?? DEFAULT_SKEW_MS;
+  }
+
+  getFreshCredential(key: ProfileKey): Promise<OAuthCredential> {
+    const id = profileKey(key);
+    const existing = this.inflight.get(id);
+    if (existing !== undefined) return existing;
+    const promise = this.refreshIfNeeded(key).finally(() => {
+      this.inflight.delete(id);
+    });
+    this.inflight.set(id, promise);
+    return promise;
+  }
+
+  private isFresh(credential: OAuthCredential): boolean {
+    return credential.expiresAt - this.skewMs > this.options.now();
+  }
+
+  private requireOAuth(credential: Credential | undefined): OAuthCredential {
+    if (credential === undefined) {
+      throw new AuthError("invalid_credential", "no stored credential for this profile");
+    }
+    if (credential.kind !== "oauth") {
+      throw new AuthError("invalid_credential", "this profile does not hold an OAuth credential");
+    }
+    return credential;
+  }
+
+  private emit(key: ProfileKey, event: AuthEvent): void {
+    try {
+      this.options.onEvent?.(key, event);
+    } catch {
+      // observer failures must never affect credential handling
+    }
+  }
+
+  private emitFailure(key: ProfileKey, error: unknown): void {
+    if (error instanceof AuthError) {
+      if (error.code === "reauth_required") return this.emit(key, "refresh_failed_invalid_grant");
+      if (error.code === "offline") return this.emit(key, "network_lost");
+      if (error.code === "rate_limited") return this.emit(key, "rate_limited");
+    }
+    this.emit(key, "refresh_failed_transient");
+  }
+
+  private async refreshIfNeeded(key: ProfileKey): Promise<OAuthCredential> {
+    const first = this.requireOAuth(await this.options.store.get(key));
+    if (this.isFresh(first)) return first;
+    if (first.refreshToken === undefined) {
+      throw new AuthError(
+        "reauth_required",
+        "the access token expired and no refresh token is available",
+      );
+    }
+    this.emit(key, "token_expiring");
+    try {
+      const release = await acquireFileLock(
+        join(this.options.lockDir, `${profileFileStem(key)}.lock`),
+        { now: this.options.now, sleep: this.options.sleep, ...this.options.lock },
+      );
+      try {
+        // Another process may have refreshed while we waited for the lock.
+        const current = this.requireOAuth(await this.options.store.get(key));
+        if (this.isFresh(current)) {
+          this.emit(key, "refresh_succeeded");
+          return current;
+        }
+        const refreshToken = current.refreshToken;
+        if (refreshToken === undefined) {
+          throw new AuthError(
+            "reauth_required",
+            "the access token expired and no refresh token is available",
+          );
+        }
+        let refreshed: OAuthCredential;
+        try {
+          refreshed = await refreshAccessToken(
+            this.options.endpoint(key.providerId),
+            { refreshToken, scopes: current.scopes },
+            { fetch: this.options.fetch, now: this.options.now },
+          );
+        } catch (error) {
+          if (error instanceof AuthError && error.code === "reauth_required") {
+            await this.dropDeadRefreshToken(key, current);
+          }
+          throw error;
+        }
+        // Persist the rotated refresh token before anyone can use the new access token.
+        await this.options.store.set(key, refreshed);
+        this.emit(key, "refresh_succeeded");
+        return refreshed;
+      } finally {
+        await release();
+      }
+    } catch (error) {
+      this.emitFailure(key, error);
+      throw error;
+    }
+  }
+
+  private async dropDeadRefreshToken(key: ProfileKey, current: OAuthCredential): Promise<void> {
+    try {
+      await this.options.store.set(key, {
+        kind: "oauth",
+        accessToken: current.accessToken,
+        expiresAt: current.expiresAt,
+        scopes: current.scopes,
+        tokenType: current.tokenType,
+      });
+    } catch {
+      // Best effort: the caller still receives reauth_required for this attempt.
+    }
+  }
+}
