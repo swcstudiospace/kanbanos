@@ -42,6 +42,8 @@ export class ConnectorRegistry {
   readonly #warn: (warning: ConnectorWarning) => void;
   #snapshot: ConnectorSnapshot;
   #inflight: Promise<ConnectorSnapshot> | undefined;
+  #startedRounds = 0;
+  #appliedRound = 0;
 
   constructor(options: ConnectorRegistryOptions) {
     const adapters = new Map<ConnectorId, ConnectorAdapter>();
@@ -82,17 +84,19 @@ export class ConnectorRegistry {
    * produces an `unavailable` status with the reason, and the other connectors are unaffected.
    */
   refresh(signal?: AbortSignal): Promise<ConnectorSnapshot> {
-    // Concurrent callers share one probe round, so a slower earlier round can never overwrite a newer snapshot.
+    // A caller-supplied signal belongs to that caller alone, so such calls never join (or lead) a shared round.
+    if (signal !== undefined) return this.#refreshOnce(signal);
+    // Signal-less callers share one probe round.
     if (this.#inflight === undefined) {
-      const round = this.#refreshOnce(signal).finally(() => {
+      this.#inflight = this.#refreshOnce(undefined).finally(() => {
         this.#inflight = undefined;
       });
-      this.#inflight = round;
     }
     return this.#inflight;
   }
 
-  async #refreshOnce(signal?: AbortSignal): Promise<ConnectorSnapshot> {
+  async #refreshOnce(signal: AbortSignal | undefined): Promise<ConnectorSnapshot> {
+    const generation = ++this.#startedRounds;
     const entries = await Promise.all(
       CONNECTOR_IDS.map(async (id): Promise<[ConnectorId, ConnectorSnapshotEntry]> => {
         const adapter = this.#adapters.get(id);
@@ -100,8 +104,14 @@ export class ConnectorRegistry {
         return [id, await this.#probeOne(adapter, signal)];
       }),
     );
-    this.#snapshot = Object.fromEntries(entries) as ConnectorSnapshot;
-    return this.#snapshot;
+    const snapshot = Object.fromEntries(entries) as ConnectorSnapshot;
+    // An aborted round measured nothing meaningful, and a round that started earlier than one already applied
+    // must not overwrite the newer snapshot.
+    if (signal?.aborted !== true && generation > this.#appliedRound) {
+      this.#appliedRound = generation;
+      this.#snapshot = snapshot;
+    }
+    return signal?.aborted === true ? this.#snapshot : snapshot;
   }
 
   /**

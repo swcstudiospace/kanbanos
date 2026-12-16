@@ -119,6 +119,27 @@ describe("refresh coordination", () => {
     expect(probes).toBe(2);
   });
 
+  it("a call with its own AbortSignal runs its own round and an aborted round leaves the snapshot untouched", async () => {
+    const controller = new AbortController();
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let slow = true;
+    const registry = new ConnectorRegistry({
+      adapters: all({ core: async () => { if (slow) await gate; return ready; } }),
+      repoRoot: "/r",
+    });
+    const before = registry.snapshot();
+    const aborted = registry.refresh(controller.signal);
+    controller.abort();
+    slow = false;
+    release?.();
+    await aborted;
+    expect(registry.snapshot()).toBe(before);
+    const fresh = await registry.refresh();
+    expect(fresh.core.status.state).toBe("ready");
+    expect(registry.snapshot()).toBe(fresh);
+  });
+
   it("a throwing onWarning callback cannot make refresh() reject", async () => {
     const registry = new ConnectorRegistry({
       adapters: all({ swarm: async () => { throw new Error("boom"); } }),
