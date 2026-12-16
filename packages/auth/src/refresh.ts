@@ -45,7 +45,7 @@ export class RefreshManager {
     this.skewMs = options.skewMs ?? DEFAULT_SKEW_MS;
   }
 
-  getFreshCredential(key: ProfileKey): Promise<OAuthCredential> {
+  async getFreshCredential(key: ProfileKey): Promise<OAuthCredential> {
     const id = profileKey(key);
     const existing = this.inflight.get(id);
     if (existing !== undefined) return existing;
@@ -144,12 +144,22 @@ export class RefreshManager {
 
   private async dropDeadRefreshToken(key: ProfileKey, current: OAuthCredential): Promise<void> {
     try {
+      // Re-read before writing: a concurrent sign-in may have stored a NEW credential
+      // (store.set does not take this manager's lock) while the doomed refresh was in
+      // flight. Only strip the refresh token when the stored one is still the token
+      // that just failed; never clobber a newer credential with the stale snapshot.
+      const stored = await this.options.store.get(key);
+      if (stored === undefined || stored.kind !== "oauth") return;
+      const liveRefresh = stored.refreshToken?.reveal();
+      if (liveRefresh === undefined) return;
+      const failedRefresh = current.refreshToken?.reveal();
+      if (failedRefresh !== undefined && liveRefresh !== failedRefresh) return;
       await this.options.store.set(key, {
         kind: "oauth",
-        accessToken: current.accessToken,
-        expiresAt: current.expiresAt,
-        scopes: current.scopes,
-        tokenType: current.tokenType,
+        accessToken: stored.accessToken,
+        expiresAt: stored.expiresAt,
+        scopes: stored.scopes,
+        tokenType: stored.tokenType,
       });
     } catch {
       // Best effort: the caller still receives reauth_required for this attempt.

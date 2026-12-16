@@ -235,7 +235,7 @@ export class EncryptedFileCredentialStore implements CredentialStore {
     this.lockTuning = options.lock ?? {};
   }
 
-  get(key: ProfileKey): Promise<Credential | undefined> {
+  async get(key: ProfileKey): Promise<Credential | undefined> {
     const id = profileKey(key);
     return this.mutex.run(async () => {
       const loaded = await this.load();
@@ -244,7 +244,7 @@ export class EncryptedFileCredentialStore implements CredentialStore {
     });
   }
 
-  set(key: ProfileKey, credential: Credential): Promise<void> {
+  async set(key: ProfileKey, credential: Credential): Promise<void> {
     const id = profileKey(key);
     const entry: StoredEntry = {
       providerId: key.providerId,
@@ -257,7 +257,7 @@ export class EncryptedFileCredentialStore implements CredentialStore {
     });
   }
 
-  delete(key: ProfileKey): Promise<boolean> {
+  async delete(key: ProfileKey): Promise<boolean> {
     const id = profileKey(key);
     return this.mutate((entries) => {
       const removed = entries.delete(id);
@@ -506,7 +506,7 @@ export class KeychainCredentialStore implements CredentialStore {
     );
   }
 
-  get(key: ProfileKey): Promise<Credential | undefined> {
+  async get(key: ProfileKey): Promise<Credential | undefined> {
     const account = profileKey(key);
     return this.mutex.run(async () => {
       const text = await this.call(() => this.backend.get(this.service, account));
@@ -514,32 +514,62 @@ export class KeychainCredentialStore implements CredentialStore {
     });
   }
 
-  set(key: ProfileKey, credential: Credential): Promise<void> {
+  async set(key: ProfileKey, credential: Credential): Promise<void> {
     const account = profileKey(key);
     const encoded = encodeCredential(credential);
     return this.mutex.run(() =>
       this.withIndexLock(async () => {
+        const previous = await this.call(() => this.backend.get(this.service, account));
         await this.call(() => this.backend.set(this.service, account, encoded));
-        const index = await this.readIndex();
-        if (!index.some((item) => profileKey(item) === account)) {
-          await this.writeIndex([
-            ...index,
-            { providerId: key.providerId, profileId: key.profileId },
-          ]);
+        try {
+          const index = await this.readIndex();
+          if (!index.some((item) => profileKey(item) === account)) {
+            await this.writeIndex([
+              ...index,
+              { providerId: key.providerId, profileId: key.profileId },
+            ]);
+          }
+        } catch (error) {
+          // Roll the credential write back: an index failure must not leave an
+          // orphaned credential that list() can never see.
+          try {
+            if (previous === null) {
+              await this.call(() => this.backend.delete(this.service, account));
+            } else {
+              await this.call(() => this.backend.set(this.service, account, previous));
+            }
+          } catch {
+            // best effort; the original error still propagates
+          }
+          throw error;
         }
       }),
     );
   }
 
-  delete(key: ProfileKey): Promise<boolean> {
+  async delete(key: ProfileKey): Promise<boolean> {
     const account = profileKey(key);
     return this.mutex.run(() =>
       this.withIndexLock(async () => {
+        const previous = await this.call(() => this.backend.get(this.service, account));
         const removed = await this.call(() => this.backend.delete(this.service, account));
-        const index = await this.readIndex();
-        const remaining = index.filter((item) => profileKey(item) !== account);
-        if (remaining.length !== index.length) {
-          await this.writeIndex(remaining);
+        try {
+          const index = await this.readIndex();
+          const remaining = index.filter((item) => profileKey(item) !== account);
+          if (remaining.length !== index.length) {
+            await this.writeIndex(remaining);
+          }
+        } catch (error) {
+          // Roll the credential deletion back: a ghost index entry whose get()
+          // returns undefined is worse than reporting the delete as failed.
+          if (removed && previous !== null) {
+            try {
+              await this.call(() => this.backend.set(this.service, account, previous));
+            } catch {
+              // best effort; the original error still propagates
+            }
+          }
+          throw error;
         }
         return removed;
       }),
