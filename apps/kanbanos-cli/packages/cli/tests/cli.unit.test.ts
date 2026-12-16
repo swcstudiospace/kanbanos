@@ -626,8 +626,10 @@ test("borrows one process provider registry for a headless prompt and disposes i
     startProcessProviderRegistryRuntime: async (_env, options) => {
       runtimeStarts += 1;
       // Bundled-only 装配不再注入刷新回调；仍验证唯一 Runtime 和旧配置迁移路径。
-      assert.equal(options?.standalone?.onBuiltinRefreshError, undefined);
-      assert.equal(options?.standalone?.onBuiltinRefreshResult, undefined);
+      // The fields were removed from the options type; probe them structurally.
+      const standalone = options?.standalone as Record<string, unknown> | undefined;
+      assert.equal(standalone?.onBuiltinRefreshError, undefined);
+      assert.equal(standalone?.onBuiltinRefreshResult, undefined);
       assert.deepEqual(
         {
           standalone: {
@@ -6511,8 +6513,10 @@ test("reuses one process provider registry across TUI app replacements", async (
     startProcessProviderRegistryRuntime: async (_env, options) => {
       runtimeStarts += 1;
       // Bundled-only 装配不再注入刷新回调；仍验证唯一 Runtime 和旧配置迁移路径。
-      assert.equal(options?.standalone?.onBuiltinRefreshError, undefined);
-      assert.equal(options?.standalone?.onBuiltinRefreshResult, undefined);
+      // The fields were removed from the options type; probe them structurally.
+      const standalone = options?.standalone as Record<string, unknown> | undefined;
+      assert.equal(standalone?.onBuiltinRefreshError, undefined);
+      assert.equal(standalone?.onBuiltinRefreshResult, undefined);
       assert.deepEqual(
         {
           standalone: {
