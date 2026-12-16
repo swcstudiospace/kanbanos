@@ -253,7 +253,11 @@ export async function acquireFileLock(
   const maxWaitMs = options.maxWaitMs ?? 15_000;
   const pollMs = options.pollMs ?? 50;
   const random = options.random ?? Math.random;
-  await mkdir(dirname(lockPath), { recursive: true, mode: 0o700 });
+  try {
+    await mkdir(dirname(lockPath), { recursive: true, mode: 0o700 });
+  } catch {
+    throw new AuthError("store_unavailable", "could not create refresh lock directory");
+  }
   const startedAt = options.now();
   const nonce = randomBytes(8).toString("hex");
   let firstAttempt = true;

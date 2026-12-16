@@ -17,6 +17,18 @@ export interface CredentialStore {
   set(key: ProfileKey, credential: Credential): Promise<void>;
   delete(key: ProfileKey): Promise<boolean>;
   list(providerId?: string): Promise<ProfileKey[]>;
+  /**
+   * Atomic read-modify-write: `updater` runs with the currently stored credential
+   * while the store's mutation lock (in-process AND cross-process) is held, so no
+   * concurrent writer — including a sign-in that never takes a caller's lock — can
+   * interleave between the read and the write. Return the next credential to
+   * persist it (resolves true), or undefined to leave the entry untouched
+   * (resolves false).
+   */
+  update(
+    key: ProfileKey,
+    updater: (current: Credential | undefined) => Credential | undefined,
+  ): Promise<boolean>;
 }
 
 /** Serialises async operations within one process. */
@@ -50,6 +62,20 @@ export class MemoryCredentialStore implements CredentialStore {
 
   async delete(key: ProfileKey): Promise<boolean> {
     return this.entries.delete(profileKey(key));
+  }
+
+  async update(
+    key: ProfileKey,
+    updater: (current: Credential | undefined) => Credential | undefined,
+  ): Promise<boolean> {
+    const id = profileKey(key);
+    const next = updater(this.entries.get(id)?.credential);
+    if (next === undefined) return false;
+    this.entries.set(id, {
+      key: { providerId: key.providerId, profileId: key.profileId },
+      credential: next,
+    });
+    return true;
   }
 
   async list(providerId?: string): Promise<ProfileKey[]> {
@@ -270,6 +296,26 @@ export class EncryptedFileCredentialStore implements CredentialStore {
     return this.mutate((entries) => {
       const removed = entries.delete(id);
       return { changed: removed, result: removed };
+    });
+  }
+
+  update(
+    key: ProfileKey,
+    updater: (current: Credential | undefined) => Credential | undefined,
+  ): Promise<boolean> {
+    const id = profileKey(key);
+    return this.mutate((entries) => {
+      const existing = entries.get(id);
+      const next = updater(
+        existing === undefined ? undefined : decodeCredential(existing.credential),
+      );
+      if (next === undefined) return { changed: false, result: false };
+      entries.set(id, {
+        providerId: key.providerId,
+        profileId: key.profileId,
+        credential: encodeCredential(next),
+      });
+      return { changed: true, result: true };
     });
   }
 
@@ -592,6 +638,43 @@ export class KeychainCredentialStore implements CredentialStore {
           throw error;
         }
         return removed;
+      }),
+    );
+  }
+
+  update(
+    key: ProfileKey,
+    updater: (current: Credential | undefined) => Credential | undefined,
+  ): Promise<boolean> {
+    const account = profileKey(key);
+    return this.mutex.run(() =>
+      this.withIndexLock(async () => {
+        const previous = await this.call(() => this.backend.get(this.service, account));
+        const next = updater(previous === null ? undefined : decodeCredential(previous));
+        if (next === undefined) return false;
+        await this.call(() => this.backend.set(this.service, account, encodeCredential(next)));
+        try {
+          const index = await this.readIndex();
+          if (!index.some((item) => profileKey(item) === account)) {
+            await this.writeIndex([
+              ...index,
+              { providerId: key.providerId, profileId: key.profileId },
+            ]);
+          }
+        } catch (error) {
+          // Same rollback as set(): an index failure must not leave an orphan.
+          try {
+            if (previous === null) {
+              await this.call(() => this.backend.delete(this.service, account));
+            } else {
+              await this.call(() => this.backend.set(this.service, account, previous));
+            }
+          } catch {
+            // best effort; the original error still propagates
+          }
+          throw error;
+        }
+        return true;
       }),
     );
   }

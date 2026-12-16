@@ -109,10 +109,11 @@ describe("RefreshManager", () => {
       get: (k) => inner.get(k),
       delete: (k) => inner.delete(k),
       list: (p) => inner.list(p),
-      set: async (k, credential) => {
+      set: (k, credential) => inner.set(k, credential),
+      update: async (k, updater) => {
         setStarted = true;
         await gate;
-        await inner.set(k, credential);
+        return inner.update(k, updater);
       },
     };
     const { manager } = await setup({ store: slowStore });
@@ -147,6 +148,7 @@ describe("RefreshManager", () => {
       set: (k, c) => inner.set(k, c),
       delete: (k) => inner.delete(k),
       list: (p) => inner.list(p),
+      update: (k, updater) => inner.update(k, updater),
     };
     const { manager, fetcher } = await setup({ store: racing });
     const credential = await manager.getFreshCredential(key);

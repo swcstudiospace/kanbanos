@@ -136,23 +136,27 @@ export class RefreshManager {
             }
             throw error;
           }
-          // Re-read before persisting: a concurrent sign-in (store.set does not take
-          // this lock) may have replaced the credential while the token request was
-          // in flight. Never clobber a newer credential with the refreshed older
-          // one, and never return it dead either: loop and refresh the newer one.
-          const latest = await this.options.store.get(key);
+          // Persist atomically: a concurrent sign-in (store.set does not take this
+          // lock) may have replaced the credential while the token request was in
+          // flight. update() runs the comparison under the store's own mutation
+          // lock, so the check and the write cannot be interleaved. On a mismatch
+          // nothing is written; loop and refresh the newer credential instead of
+          // clobbering it or returning it dead.
+          let latest: Credential | undefined;
+          const persisted = await this.options.store.update(key, (stored) => {
+            latest = stored;
+            if (stored === undefined || stored.kind !== "oauth") return undefined;
+            return stored.refreshToken?.reveal() === refreshToken.reveal() ? refreshed : undefined;
+          });
+          if (persisted) {
+            this.emit(key, "refresh_succeeded");
+            return refreshed;
+          }
           if (latest === undefined || latest.kind !== "oauth") {
             throw new AuthError(
               "invalid_credential",
               "the credential was removed while it was being refreshed",
             );
-          }
-          if (latest.refreshToken?.reveal() === refreshToken.reveal()) {
-            // Persist the rotated refresh token before anyone can use the new
-            // access token.
-            await this.options.store.set(key, refreshed);
-            this.emit(key, "refresh_succeeded");
-            return refreshed;
           }
           current = latest;
         }
@@ -167,22 +171,24 @@ export class RefreshManager {
 
   private async dropDeadRefreshToken(key: ProfileKey, current: OAuthCredential): Promise<void> {
     try {
-      // Re-read before writing: a concurrent sign-in may have stored a NEW credential
-      // (store.set does not take this manager's lock) while the doomed refresh was in
-      // flight. Only strip the refresh token when the stored one is still the token
-      // that just failed; never clobber a newer credential with the stale snapshot.
-      const stored = await this.options.store.get(key);
-      if (stored === undefined || stored.kind !== "oauth") return;
-      const liveRefresh = stored.refreshToken?.reveal();
-      if (liveRefresh === undefined) return;
+      // Atomic compare-and-strip: a concurrent sign-in may have stored a NEW
+      // credential (store.set does not take this manager's lock) while the doomed
+      // refresh was in flight. update() checks the live refresh token under the
+      // store's mutation lock and only then writes, so a newer credential can
+      // never be clobbered by the stale snapshot.
       const failedRefresh = current.refreshToken?.reveal();
-      if (failedRefresh !== undefined && liveRefresh !== failedRefresh) return;
-      await this.options.store.set(key, {
-        kind: "oauth",
-        accessToken: stored.accessToken,
-        expiresAt: stored.expiresAt,
-        scopes: stored.scopes,
-        tokenType: stored.tokenType,
+      await this.options.store.update(key, (stored) => {
+        if (stored === undefined || stored.kind !== "oauth") return undefined;
+        const liveRefresh = stored.refreshToken?.reveal();
+        if (liveRefresh === undefined) return undefined;
+        if (failedRefresh !== undefined && liveRefresh !== failedRefresh) return undefined;
+        return {
+          kind: "oauth",
+          accessToken: stored.accessToken,
+          expiresAt: stored.expiresAt,
+          scopes: stored.scopes,
+          tokenType: stored.tokenType,
+        };
       });
     } catch {
       // Best effort: the caller still receives reauth_required for this attempt.
