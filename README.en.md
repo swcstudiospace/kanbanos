@@ -2,8 +2,8 @@
 
 <div align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/dist/banner-dark.png">
-    <img src="assets/brand/dist/banner-light.png" alt="KanbanOS: agent kanban for any model, isolated by default." width="100%" />
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/png/banner-dark.png">
+    <img src="assets/brand/png/banner-light.png" alt="KanbanOS: agent kanban for any model, isolated by default." width="100%" />
   </picture>
 </div>
 <p align="center">
