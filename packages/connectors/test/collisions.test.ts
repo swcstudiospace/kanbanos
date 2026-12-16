@@ -65,6 +65,11 @@ describe("aggregateSlashCommands", () => {
     ]);
   });
 
+  it("withholds a version_mismatch connector (unpinned code) while still listing its commands", () => {
+    const { commands } = aggregateSlashCommands(snapshot({ swarm: ["swarm"] }, { swarm: "version_mismatch" }), { builtinNames: none });
+    expect(commands[0]).toMatchObject({ qualified: "swarm:swarm", available: false });
+  });
+
   it("keeps degraded connectors' commands available", () => {
     const { commands } = aggregateSlashCommands(snapshot({ swarm: ["swarm"] }, { swarm: "degraded" }), { builtinNames: none });
     expect(commands[0]?.available).toBe(true);

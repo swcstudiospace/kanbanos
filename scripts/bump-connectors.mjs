@@ -22,8 +22,8 @@ for (const id of wanted) {
   }
 }
 
-// Phase 1 (read-only): resolve every target before touching anything, so a failure cannot leave a
-// half-applied bump.
+// Phase 1: initialise checkouts (restoring the current pin) and fetch. No pin, index entry or lock text
+// changes here, so a failure in this phase leaves nothing to roll back.
 const plan = [];
 for (const connector of lock.connectors) {
   if (wanted.size > 0 && !wanted.has(connector.id)) continue;

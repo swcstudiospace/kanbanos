@@ -40,7 +40,7 @@ jobs:
           git config user.name "kanbanos-connector-bump"
           git config user.email "connector-bump@users.noreply.github.com"
           git checkout -b "$branch"
-          git add connectors
+          git add connectors/connectors.lock.json
           git commit -m "chore(connectors): bump pinned connector submodules"
           # Bot-owned branch: a rerun replaces it, and the existing PR (if any) is updated instead of duplicated.
           git push --force origin "$branch"

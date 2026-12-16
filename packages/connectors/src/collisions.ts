@@ -26,7 +26,7 @@ export interface AggregatedCommand {
   readonly bare?: string;
   readonly connector: ConnectorId;
   readonly description?: string;
-  /** False when the owning connector is unavailable; the command stays listed with the reason. */
+  /** False when the owning connector is unavailable or at an unpinned version; the command stays listed with the reason. */
   readonly available: boolean;
   readonly unavailableReason?: string;
 }
@@ -95,7 +95,8 @@ export function aggregateSlashCommands(snapshot: ConnectorSnapshot, options: Agg
   const commands: AggregatedCommand[] = [];
   for (const id of CONNECTOR_IDS) {
     const { status, surface } = snapshot[id];
-    const available = status.state !== "unavailable";
+    // A mismatched pin is unvetted code: its commands stay listed but are not usable until the pin is restored.
+    const available = status.state !== "unavailable" && status.state !== "version_mismatch";
     for (const command of surface.slashCommands) {
       commands.push({
         qualified: `${id}:${command.name}`,
@@ -103,7 +104,7 @@ export function aggregateSlashCommands(snapshot: ConnectorSnapshot, options: Agg
         connector: id,
         ...(command.description === undefined ? {} : { description: command.description }),
         available,
-        ...(available ? {} : { unavailableReason: status.reasons.join("; ") || `${id} is unavailable` }),
+        ...(available ? {} : { unavailableReason: status.reasons.join("; ") || `${id} is ${status.state === "version_mismatch" ? "at an unpinned version" : "unavailable"}` }),
       });
     }
   }
