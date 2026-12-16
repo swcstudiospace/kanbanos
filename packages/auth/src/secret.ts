@@ -88,9 +88,9 @@ function walk(value: unknown, secrets: readonly Secret[], seen: WeakSet<object>)
     if (value instanceof Error) {
       const code = (value as { code?: unknown }).code;
       return {
-        name: value.name,
+        name: redactString(value.name, secrets),
         message: redactString(value.message, secrets),
-        ...(typeof code === "string" ? { code } : {}),
+        ...(typeof code === "string" ? { code: redactString(code, secrets) } : {}),
       };
     }
     if (Array.isArray(value)) {

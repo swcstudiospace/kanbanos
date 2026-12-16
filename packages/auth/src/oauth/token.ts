@@ -37,7 +37,7 @@ export function parseTokenResponse(
   let expiresInSec = DEFAULT_EXPIRES_IN_SEC;
   if (rawExpires !== undefined) {
     const parsed = typeof rawExpires === "string" ? Number(rawExpires) : rawExpires;
-    if (typeof parsed !== "number" || !Number.isFinite(parsed) || parsed < 0) {
+    if (typeof parsed !== "number" || !Number.isFinite(parsed) || parsed <= 0) {
       throw new AuthError("protocol_error", "token response has an invalid expires_in");
     }
     expiresInSec = parsed;

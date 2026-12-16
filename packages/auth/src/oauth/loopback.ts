@@ -136,6 +136,21 @@ export function startLoopbackServer(options: LoopbackOptions): Promise<LoopbackS
       sendPage(res, 405, FAILURE_PAGE);
       return;
     }
+    // State is verified before ANY settlement — including error returns (RFC 6749
+    // section 4.1.2.1): an unauthenticated local request must not be able to terminate
+    // the flow by hitting /callback without proving knowledge of the state.
+    const state = url.searchParams.get("state");
+    if (state === null || !statesMatch(options.expectedState, state)) {
+      fail(
+        res,
+        400,
+        new AuthError(
+          "state_mismatch",
+          "authorization callback state did not match; possible forged request",
+        ),
+      );
+      return;
+    }
     const errorParam = url.searchParams.get("error");
     if (errorParam !== null) {
       fail(
@@ -148,24 +163,8 @@ export function startLoopbackServer(options: LoopbackOptions): Promise<LoopbackS
       return;
     }
     const code = url.searchParams.get("code");
-    const state = url.searchParams.get("state");
-    if (code === null || code === "" || state === null) {
-      fail(
-        res,
-        400,
-        new AuthError("protocol_error", "authorization callback is missing code or state"),
-      );
-      return;
-    }
-    if (!statesMatch(options.expectedState, state)) {
-      fail(
-        res,
-        400,
-        new AuthError(
-          "state_mismatch",
-          "authorization callback state did not match; possible forged request",
-        ),
-      );
+    if (code === null || code === "") {
+      fail(res, 400, new AuthError("protocol_error", "authorization callback is missing code"));
       return;
     }
     sendPage(res, 200, SUCCESS_PAGE, () => {

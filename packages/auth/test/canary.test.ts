@@ -171,7 +171,7 @@ describe("canary secret never leaks", () => {
   it("through loopback errors", async () => {
     const session = await startLoopbackServer({ expectedState: "s", timeoutMs: 5000 });
     expect(
-      await get(`${session.redirectUri}?error=access_denied&error_description=${CANARY}`),
+      await get(`${session.redirectUri}?error=access_denied&error_description=${CANARY}&state=s`),
     ).toBe(400);
     const error = await capture(session.result);
     expect(error).toMatchObject({ code: "access_denied" });

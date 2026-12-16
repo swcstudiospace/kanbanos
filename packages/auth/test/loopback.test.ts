@@ -44,8 +44,15 @@ describe("loopback receiver", () => {
 
   it("rejects an error parameter without echoing server text", async () => {
     const session = await startLoopbackServer({ expectedState: "s", timeoutMs: 5000 });
-    await httpGet(`${session.redirectUri}?error=access_denied&error_description=nope`);
+    await httpGet(`${session.redirectUri}?error=access_denied&error_description=nope&state=s`);
     await expect(session.result).rejects.toMatchObject({ code: "access_denied" });
+  });
+
+  it("rejects an error parameter that arrives without a matching state", async () => {
+    const session = await startLoopbackServer({ expectedState: "s", timeoutMs: 5000 });
+    const response = await httpGet(`${session.redirectUri}?error=access_denied`);
+    expect(response.status).toBe(400);
+    await expect(session.result).rejects.toMatchObject({ code: "state_mismatch" });
   });
 
   it("times out and closes", async () => {

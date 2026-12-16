@@ -19,6 +19,40 @@ export function parseRetryAfter(value: string | null, nowMs: number): number | u
   return Math.max(0, date - nowMs);
 }
 
+/** Hard cap on a token-endpoint response body; anything larger is a protocol error. */
+export const MAX_RESPONSE_BODY_BYTES = 1_048_576;
+
+/** Reads a response body with a byte cap, cancelling the stream once the cap is exceeded. */
+async function readBodyBounded(response: Response): Promise<string> {
+  if (response.body === null) {
+    const text = await response.text();
+    if (text.length > MAX_RESPONSE_BODY_BYTES) {
+      throw new AuthError("protocol_error", "token endpoint response is too large");
+    }
+    return text;
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > MAX_RESPONSE_BODY_BYTES) {
+      await reader.cancel().catch(() => undefined);
+      throw new AuthError("protocol_error", "token endpoint response is too large");
+    }
+    chunks.push(value);
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(merged);
+}
+
 export interface PostFormOptions {
   readonly now: () => number;
   readonly signal?: AbortSignal;
@@ -43,9 +77,14 @@ export async function postForm(
   const timeoutMs = options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
   const controller = new AbortController();
   let timedOut = false;
+  let rejectDeadline: ((error: AuthError) => void) | undefined;
+  const deadline = new Promise<never>((_resolve, reject) => {
+    rejectDeadline = reject;
+  });
   const timer = setTimeout(() => {
     timedOut = true;
     controller.abort();
+    rejectDeadline?.(new AuthError("offline", "network request timed out"));
   }, timeoutMs);
   timer.unref?.();
   const forwardAbort = (): void => controller.abort();
@@ -54,20 +93,29 @@ export async function postForm(
   } else {
     options.signal?.addEventListener("abort", forwardAbort, { once: true });
   }
-  let response: Response;
-  try {
-    response = await fetchFn(url, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/x-www-form-urlencoded",
-        Accept: "application/json",
-      },
-      body: new URLSearchParams(params).toString(),
-      signal: controller.signal,
-    });
-  } catch {
+  const cleanup = (): void => {
     clearTimeout(timer);
     options.signal?.removeEventListener("abort", forwardAbort);
+  };
+  // The deadline is RACED against the fetch, not only signalled into it: a FetchLike
+  // that ignores its AbortSignal still cannot hang the caller (and, through it, the
+  // refresh lock) past timeoutMs.
+  let response: Response;
+  try {
+    response = await Promise.race([
+      fetchFn(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          Accept: "application/json",
+        },
+        body: new URLSearchParams(params).toString(),
+        signal: controller.signal,
+      }),
+      deadline,
+    ]);
+  } catch {
+    cleanup();
     if (timedOut) {
       throw new AuthError("offline", "network request timed out");
     }
@@ -78,15 +126,14 @@ export async function postForm(
   }
   let text: string;
   try {
-    text = await response.text();
+    text = await Promise.race([readBodyBounded(response), deadline]);
   } catch {
     if (timedOut) {
       throw new AuthError("offline", "network response timed out");
     }
     throw new AuthError("offline", "network response could not be read");
   } finally {
-    clearTimeout(timer);
-    options.signal?.removeEventListener("abort", forwardAbort);
+    cleanup();
   }
   let body: unknown;
   try {

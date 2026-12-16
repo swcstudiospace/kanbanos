@@ -89,7 +89,13 @@ function isValidKdf(kdf: KdfParams): boolean {
     kdf.r <= 8 &&
     Number.isInteger(kdf.p) &&
     kdf.p >= 1 &&
-    kdf.p <= 4
+    kdf.p <= 4 &&
+    // Cost bounds, applied to parameters read from the unauthenticated file envelope
+    // BEFORE any derivation runs: scrypt memory is ~128*N*r bytes and work is ~N*r*p,
+    // so a replaced credential file cannot force an oversized derivation on every read.
+    // The defaults (N=2^17, r=8, p=1) sit inside both bounds.
+    128 * kdf.N * kdf.r <= 256 * 2 ** 20 &&
+    kdf.N * kdf.r * kdf.p <= 2 ** 21
   );
 }
 
