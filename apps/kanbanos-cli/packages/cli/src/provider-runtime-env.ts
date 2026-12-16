@@ -33,8 +33,12 @@ export async function prepareCliProviderRuntimeEnv(
   const explicitPersonal = options.env[KANBANOS_PERSONAL_PROVIDER_CONFIG_FILE_ENV]?.trim();
   const dataBaseDir = options.dataBaseDir ?? options.env.KANBANOS_DATA_BASE_DIR?.trim() ?? homedir();
   if (explicitKanbanOSBuiltin && explicitPersonal) {
+    // 显式注入的文件就是调用方指定的 Built-in 来源；同时声明为 Bundled 路径，
+    // 让下游 Standalone Runtime 的 bundled-only 选择有明确依据，而不是把
+    // CONFIG 路径默认为随包文件（旧 Active 缓存路径也可能从这里进来）。
     return {
       [KANBANOS_BUILTIN_PROVIDER_CONFIG_FILE_ENV]: explicitKanbanOSBuiltin,
+      [KANBANOS_BUILTIN_PROVIDER_BUNDLED_CONFIG_FILE_ENV]: explicitKanbanOSBuiltin,
       [KANBANOS_PERSONAL_PROVIDER_CONFIG_FILE_ENV]: explicitPersonal,
     };
   }

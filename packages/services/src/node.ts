@@ -1664,6 +1664,11 @@ export function createLocalServices(options: {
   const providerConfigLog = createServiceLogger("provider-config");
   const providerConfigRuntime = createProviderConfigRuntime({
     kanbanosBuiltinFilePath: options.kanbanosBuiltinProviderConfigFilePath,
+    onKanbanOSBuiltinRefreshError: (error) => {
+      // 远端刷新已下线，但该回调仍是后台 Built-in 检查监听器（如账号恢复）
+      // 失败的唯一出口；不接住就会静默吞掉后台故障。
+      providerConfigLog.warn(undefined, "KanbanOS Built-in 后台检查失败", { error });
+    },
     onPersonalConfigRecovery: (event) => {
       providerConfigLog.warn(
         undefined,

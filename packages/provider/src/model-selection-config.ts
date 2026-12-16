@@ -42,6 +42,10 @@ export function resolveInitialModelSelection(input: {
 
   // 不再按 Registry 顺序推荐首个模型（此前 Z.AI 因排在最前而被默认选中）：
   // 默认模型只能来自用户保存的 configured default，否则返回 none，保持“未配置模型”状态，由用户自行选择。
+  // 消费者已按 preferredSelection 可缺席设计（类型本就是可选）：facades 在 none 时省略
+  // preferredSelection；app-control 在无选择时抛 typed unavailable 错误；automation 解析为
+  // null 并要求显式选模型；bots 草稿回退为不预选。恢复“首个模型兜底”会让 Z.AI 再次被静默
+  // 设为默认，与“Z.AI 只是普通可选 provider”的产品决定冲突，因此不恢复兜底。
   return { source: "none" };
 }
 

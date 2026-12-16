@@ -33,6 +33,7 @@ test("preserves explicitly injected provider runtime paths", async () => {
 
   assert.deepEqual(prepared, {
     [KANBANOS_BUILTIN_PROVIDER_CONFIG_FILE_ENV]: "/injected/kanbanos-builtin.json",
+    KANBANOS_BUILTIN_PROVIDER_BUNDLED_CONFIG_FILE: "/injected/kanbanos-builtin.json",
     [KANBANOS_PERSONAL_PROVIDER_CONFIG_FILE_ENV]: "/injected/personal.json",
   });
 });
