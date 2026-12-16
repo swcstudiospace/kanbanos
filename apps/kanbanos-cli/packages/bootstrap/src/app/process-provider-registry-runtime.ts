@@ -5,18 +5,11 @@ import {
   type AccountProviderConfigSnapshot,
   type AccountProviderStates,
 } from "@kanbanos/provider";
-import {
-  isBuiltinModelProviderId,
-  resolveRuntimeKanbanOSEndpointOrigin,
-  KANBANOS_VERSION,
-} from "@kanbanos/shared";
-import { dirname, join } from "node:path";
+import { isBuiltinModelProviderId } from "@kanbanos/shared";
 import {
   NodeModelSelectionConfigRepository,
   NodeProviderRegistryRuntime,
   resolveNodeProviderRuntimePaths,
-  downloadKanbanOSBuiltinRelease,
-  resolveKanbanOSBuiltinClientPlatform,
   KANBANOS_BUILTIN_PROVIDER_BUNDLED_CONFIG_FILE_ENV,
   type KanbanOSBuiltinRefreshEvent,
 } from "@kanbanos/provider-node";
@@ -61,30 +54,9 @@ export async function startProcessProviderRegistryRuntime(
     : undefined;
   const runtime = new NodeProviderRegistryRuntime({
     ...paths,
-    ...(bundledFile
-      ? {
-          kanbanosBuiltinFilePath: bundledFile,
-          kanbanosBuiltinActiveFilePath: paths.kanbanosBuiltinFilePath,
-          kanbanosBuiltinRemote: {
-            controlFilePath: join(
-              dirname(paths.kanbanosBuiltinFilePath),
-              "kanbanos-builtin-refresh.json",
-            ),
-            resolveEndpointKey: () => resolveRuntimeKanbanOSEndpointOrigin(env),
-            fetchRelease: (endpointOrigin, signal, { reuseUrl }) =>
-              downloadKanbanOSBuiltinRelease({
-                endpointOrigin,
-                signal,
-                appVersion: KANBANOS_VERSION,
-                platform: resolveKanbanOSBuiltinClientPlatform(),
-                request: options.standalone?.request ?? globalThis.fetch,
-                resolveKanbanOSJwtToken: () => credentialStore?.load("kanbanosjwttoken"),
-                ...(reuseUrl ? { reuseUrl } : {}),
-              }),
-            onRefreshResult: options.standalone?.onBuiltinRefreshResult,
-          },
-        }
-      : {}),
+    // 随包 Bundled 文件是唯一来源：不再接入 CDN 远端刷新，也不再使用 Active 缓存
+    // （旧缓存 revision 更高时会盖过随包 catalog）。
+    ...(bundledFile ? { kanbanosBuiltinFilePath: bundledFile } : {}),
     onKanbanOSBuiltinRefreshError: options.standalone?.onBuiltinRefreshError,
     accountSource,
     ...(credentialStore
