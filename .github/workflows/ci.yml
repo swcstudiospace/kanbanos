@@ -43,7 +43,7 @@ jobs:
         with:
           node-version: 24.14.0
           cache: pnpm
-      - name: Install (retried: pnpm hoisted installs occasionally lose a rename race)
+      - name: Install (retried; pnpm hoisted installs sometimes lose a rename race)
         run: |
           n=0
           until pnpm install --frozen-lockfile --ignore-scripts; do
@@ -67,7 +67,7 @@ jobs:
         with:
           node-version: 24.14.0
           cache: pnpm
-      - name: Install (retried: pnpm hoisted installs occasionally lose a rename race)
+      - name: Install (retried; pnpm hoisted installs sometimes lose a rename race)
         run: |
           n=0
           until pnpm install --frozen-lockfile --ignore-scripts; do
@@ -93,7 +93,7 @@ jobs:
         with:
           node-version: 24.14.0
           cache: pnpm
-      - name: Install (retried: pnpm hoisted installs occasionally lose a rename race)
+      - name: Install (retried; pnpm hoisted installs sometimes lose a rename race)
         run: |
           n=0
           until pnpm install --frozen-lockfile --ignore-scripts; do
@@ -117,7 +117,7 @@ jobs:
         with:
           node-version: 24.14.0
           cache: pnpm
-      - name: Install (retried: pnpm hoisted installs occasionally lose a rename race)
+      - name: Install (retried; pnpm hoisted installs sometimes lose a rename race)
         run: |
           n=0
           until pnpm install --frozen-lockfile --ignore-scripts; do
