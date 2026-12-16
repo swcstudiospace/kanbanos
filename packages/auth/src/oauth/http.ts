@@ -10,13 +10,21 @@ export interface HttpResult {
   readonly retryAfterMs: number | undefined;
 }
 
+/** One hour: a server-supplied wait longer than this is not honoured literally. */
+export const MAX_RETRY_AFTER_MS = 3_600_000;
+
 export function parseRetryAfter(value: string | null, nowMs: number): number | undefined {
   if (value === null) return undefined;
   const trimmed = value.trim();
-  if (/^\d+$/.test(trimmed)) return Number(trimmed) * 1000;
+  if (/^\d+$/.test(trimmed)) {
+    // Clamp before multiplying out: an unbounded digit string would otherwise
+    // yield Infinity (or an absurd wait), which timer scheduling clamps to ~1ms
+    // and would hammer the rate-limited endpoint instead of backing off.
+    return Math.min(Number(trimmed) * 1000, MAX_RETRY_AFTER_MS);
+  }
   const date = Date.parse(trimmed);
   if (Number.isNaN(date)) return undefined;
-  return Math.max(0, date - nowMs);
+  return Math.min(Math.max(0, date - nowMs), MAX_RETRY_AFTER_MS);
 }
 
 /** Hard cap on a token-endpoint response body; anything larger is a protocol error. */

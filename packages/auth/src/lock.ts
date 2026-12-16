@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import type { FileHandle } from "node:fs/promises";
-import { link, mkdir, open, readFile, stat, unlink } from "node:fs/promises";
+import { link, mkdir, open, readFile, rename, stat, unlink } from "node:fs/promises";
 import { dirname } from "node:path";
 import { AuthError } from "#auth/errors";
 import { errnoCode, isRecord } from "#auth/util";
@@ -93,12 +93,14 @@ async function tryCreate(
 
 /**
  * Deletes the file at `lockPath` only when it is exactly the file that satisfies
- * `matches`. The candidate is pinned with a hard LINK: the original file stays at
- * `lockPath` the whole time (the path is never emptied, and no restore step exists
- * that could clobber or orphan a newer lock), its identity is verified through the
- * link, and the live path is unlinked only after a final re-check that the path
- * still holds that same file (inode + nonce). This is the only deletion path for
- * lock files: nothing ever unlinks the live path after a mere inspection.
+ * `matches`. The file is captured with an ATOMIC rename to a private path: the
+ * rename itself is the identity test, so the file we then inspect and (on a match)
+ * delete is provably the file that occupied the path at the capture instant —
+ * there is no check-then-unlink window in which a newer lock could be destroyed.
+ * On a mismatch the captured file is restored with `link` (which refuses to
+ * clobber a lock created in the capture window); if the path is already occupied,
+ * the captured file is quarantined under its capture name and never unlinked, so
+ * this path never destroys another holder's lock file.
  */
 async function deleteCapturedLock(
   lockPath: string,
@@ -107,38 +109,38 @@ async function deleteCapturedLock(
 ): Promise<boolean> {
   const capturePath = `${lockPath}.capture-${randomBytes(8).toString("hex")}`;
   try {
-    await link(lockPath, capturePath);
+    await rename(lockPath, capturePath);
   } catch (error) {
     if (errnoCode(error) === "ENOENT") return false;
-    throw new AuthError("store_unavailable", "could not pin refresh lock file");
+    throw new AuthError("store_unavailable", "could not capture refresh lock file");
+  }
+  const info = await inspectLock(capturePath, now).catch(() => undefined);
+  if (info !== undefined && matches(info)) {
+    await unlink(capturePath).catch(() => undefined);
+    return true;
   }
   try {
-    const info = await inspectLock(capturePath, now).catch(() => undefined);
-    if (info === undefined || !matches(info)) return false;
-    const current = await inspectLock(lockPath, now).catch(() => undefined);
-    if (current === undefined || current.ino !== info.ino || current.nonce !== info.nonce) {
-      return false;
-    }
-    await unlink(lockPath).catch((error: unknown) => {
-      if (errnoCode(error) !== "ENOENT") {
-        throw new AuthError("store_unavailable", "could not remove refresh lock file");
-      }
-    });
-    return true;
-  } finally {
+    await link(capturePath, lockPath);
     await unlink(capturePath).catch(() => undefined);
+  } catch (error) {
+    if (errnoCode(error) !== "EEXIST") {
+      throw new AuthError("store_unavailable", "could not restore refresh lock file");
+    }
+    // A newer lock occupies the path: the captured file stays quarantined under
+    // its capture name (never unlinked). Its holder's release() is identity-
+    // guarded and the stale TTL bounds whatever it might still do.
   }
+  return false;
 }
 
 /**
  * Returns true when the lock is gone (removed now or already absent) and creation should
  * be retried.
  *
- * Takeover never unlinks the live path on inspection alone: the inspected file is
- * pinned with a hard link, its identity (inode + nonce) is verified through the link
- * and again at the path itself, and only then is the path unlinked. The path is
- * never emptied speculatively, so no third waiter can slip a new lock into a
- * capture window and no restore step can clobber a newer lock.
+ * Takeover never unlinks the live path on inspection alone: the file is captured
+ * with an atomic rename (see deleteCapturedLock), its identity (inode + nonce) is
+ * verified on the capture, and only the verified capture is deleted. A mismatched
+ * capture is restored without clobbering, or quarantined — never destroyed.
  */
 async function removeIfStale(
   lockPath: string,
@@ -174,7 +176,7 @@ async function release(lockPath: string, nonce: string, now: () => number): Prom
 
 /**
  * Cross-process advisory lock based on exclusive file creation (`wx`).
- * Stale takeover is link-pinned identity deletion (see removeIfStale): a waiter only
+ * Stale takeover is rename-capture identity deletion (see removeIfStale): a waiter only
  * ever deletes the exact file it inspected. Callers must still re-validate state
  * after acquiring (RefreshManager re-reads the store).
  */

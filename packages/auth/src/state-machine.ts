@@ -112,6 +112,11 @@ export class IllegalTransitionError extends AuthError {
 }
 
 export function transition(state: AuthState, event: AuthEvent): AuthState {
+  // Own-property check on the state as well as the event: an untrusted runtime
+  // value such as "__proto__" must not resolve through the prototype chain.
+  if (!Object.hasOwn(TRANSITIONS, state)) {
+    throw new IllegalTransitionError(state, event);
+  }
   const row = TRANSITIONS[state];
   if (row === undefined || !Object.hasOwn(row, event)) {
     throw new IllegalTransitionError(state, event);
@@ -158,5 +163,8 @@ const DESCRIPTIONS: Readonly<Record<AuthState, AuthStateDescription>> = {
 };
 
 export function describe(state: AuthState): AuthStateDescription {
+  if (!Object.hasOwn(DESCRIPTIONS, state)) {
+    throw new AuthError("illegal_state", `unknown auth state: ${String(state)}`);
+  }
   return DESCRIPTIONS[state];
 }
