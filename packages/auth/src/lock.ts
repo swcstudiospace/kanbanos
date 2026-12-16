@@ -130,6 +130,11 @@ async function deleteCapturedLock(
   try {
     const pinned = await inspectLock(pinPath, now).catch(() => undefined);
     if (pinned === undefined || !matches(pinned)) return false;
+    // Re-verify the path itself still holds the pinned inode immediately before
+    // the capture: if a successor has already replaced the file, abort without
+    // touching the path at all.
+    const atPath = await inspectLock(lockPath, now).catch(() => undefined);
+    if (atPath === undefined || atPath.ino !== pinned.ino) return false;
     const capturePath = `${lockPath}.capture-${randomBytes(8).toString("hex")}`;
     try {
       await rename(lockPath, capturePath);

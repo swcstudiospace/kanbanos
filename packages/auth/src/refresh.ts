@@ -102,6 +102,11 @@ export class RefreshManager {
         join(this.options.lockDir, `${profileFileStem(key)}.lock`),
         { now: this.options.now, sleep: this.options.sleep, ...this.options.lock },
       );
+      // Bound the total time spent holding the lock: the retry loop below must
+      // finish well inside the lock's stale window, or a slow-but-live holder
+      // (this process) would be stale-taken-over and refreshes could duplicate.
+      const staleAfterMs = this.options.lock?.staleAfterMs ?? 30_000;
+      const holdDeadline = this.options.now() + Math.max(1_000, staleAfterMs - 5_000);
       try {
         // Another process may have refreshed while we waited for the lock.
         let current = this.requireOAuth(await this.options.store.get(key));
@@ -123,12 +128,19 @@ export class RefreshManager {
               "the credential kept changing while it was being refreshed",
             );
           }
+          const remainingMs = holdDeadline - this.options.now();
+          if (remainingMs <= 0) {
+            throw new AuthError(
+              "lock_timeout",
+              "refresh did not finish inside the lock stale window",
+            );
+          }
           let refreshed: OAuthCredential;
           try {
             refreshed = await refreshAccessToken(
               this.options.endpoint(key.providerId),
               { refreshToken, scopes: current.scopes },
-              { fetch: this.options.fetch, now: this.options.now },
+              { fetch: this.options.fetch, now: this.options.now, timeoutMs: remainingMs },
             );
           } catch (error) {
             if (error instanceof AuthError && error.code === "reauth_required") {

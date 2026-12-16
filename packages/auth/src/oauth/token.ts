@@ -15,6 +15,7 @@ export interface TokenDeps {
   readonly fetch: FetchLike;
   readonly now: () => number;
   readonly signal?: AbortSignal;
+  readonly timeoutMs?: number;
 }
 
 const DEFAULT_EXPIRES_IN_SEC = 3600;
@@ -89,7 +90,7 @@ async function requestToken(
     deps.fetch,
     config.tokenEndpoint,
     { ...clientParams(config), ...params },
-    { now: deps.now, signal: deps.signal },
+    { now: deps.now, signal: deps.signal, timeoutMs: deps.timeoutMs },
   );
   // Some providers (e.g. GitHub) report OAuth errors with HTTP 200.
   if (!result.ok || oauthErrorCode(result.body) !== undefined) {

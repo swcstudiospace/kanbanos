@@ -79,7 +79,12 @@ function isSensitiveKey(key: string): boolean {
     .split(/[^A-Za-z0-9]+/)
     .filter((word) => word.length > 0)
     .map((word) => word.toLowerCase());
-  return words.some((word) => SENSITIVE_KEY_WORDS.has(word));
+  return words.some((word) => {
+    if (SENSITIVE_KEY_WORDS.has(word)) return true;
+    // Plural forms (apiKeys, accessTokens, clientSecrets) split to plural words;
+    // singularise before lookup so they are caught too.
+    return word.length > 1 && word.endsWith("s") && SENSITIVE_KEY_WORDS.has(word.slice(0, -1));
+  });
 }
 
 /** Masks known secrets (exact values) and common credential shapes inside free text. */

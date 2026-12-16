@@ -84,11 +84,27 @@ export function profileFileStem(key: ProfileKey): string {
 }
 
 /** JSON text of a credential with secrets revealed. ONLY for encrypted/keychain persistence. */
+function encodeInvalid(message: string): never {
+  throw new AuthError("invalid_credential", message);
+}
+
 export function encodeCredential(credential: Credential): string {
   switch (credential.kind) {
-    case "api_key":
-      return JSON.stringify({ kind: "api_key", key: credential.key.reveal() });
+    case "api_key": {
+      const key = credential.key.reveal();
+      if (key === "") encodeInvalid("api key credential must not be empty");
+      return JSON.stringify({ kind: "api_key", key });
+    }
     case "oauth":
+      if (credential.accessToken.reveal() === "") {
+        encodeInvalid("oauth access token must not be empty");
+      }
+      if (credential.refreshToken !== undefined && credential.refreshToken.reveal() === "") {
+        encodeInvalid("oauth refresh token must not be empty");
+      }
+      if (!Number.isFinite(credential.expiresAt)) {
+        encodeInvalid("oauth expiresAt must be a finite timestamp");
+      }
       return JSON.stringify({
         kind: "oauth",
         accessToken: credential.accessToken.reveal(),
