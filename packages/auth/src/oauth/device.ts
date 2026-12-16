@@ -54,6 +54,9 @@ export async function requestDeviceAuthorization(
   deps: DeviceRequestDeps,
 ): Promise<DeviceAuthorization> {
   const params: Record<string, string> = { client_id: config.clientId };
+  if (config.clientSecret !== undefined) {
+    params["client_secret"] = config.clientSecret.reveal();
+  }
   if (config.scopes !== undefined && config.scopes.length > 0) {
     params["scope"] = config.scopes.join(" ");
   }

@@ -595,14 +595,21 @@ export class KeychainCredentialStore implements CredentialStore {
 
   /** Verifies the keychain is usable (write / read / delete round trip). Never throws. */
   async probe(): Promise<{ ok: true } | { ok: false; reason: string }> {
-    try {
-      await this.backend.set(this.service, KEYCHAIN_PROBE_ACCOUNT, "ok");
-      const value = await this.backend.get(this.service, KEYCHAIN_PROBE_ACCOUNT);
-      await this.backend.delete(this.service, KEYCHAIN_PROBE_ACCOUNT);
-      return value === "ok" ? { ok: true } : { ok: false, reason: "round trip mismatch" };
-    } catch {
-      return { ok: false, reason: "backend raised an error" };
-    }
+    // Process-unique probe account under the in-process mutex: concurrent probes in
+    // this or other processes must never delete each other's round-trip entry and
+    // falsely report the keychain unavailable (which would split credentials across
+    // backends via the factory's fallback).
+    return this.mutex.run(async () => {
+      const account = `${KEYCHAIN_PROBE_ACCOUNT}-${process.pid}-${randomBytes(4).toString("hex")}`;
+      try {
+        await this.backend.set(this.service, account, "ok");
+        const value = await this.backend.get(this.service, account);
+        await this.backend.delete(this.service, account);
+        return value === "ok" ? { ok: true } : { ok: false, reason: "round trip mismatch" };
+      } catch {
+        return { ok: false, reason: "backend raised an error" };
+      }
+    });
   }
 }
 

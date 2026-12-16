@@ -104,51 +104,58 @@ export class RefreshManager {
       );
       try {
         // Another process may have refreshed while we waited for the lock.
-        const current = this.requireOAuth(await this.options.store.get(key));
-        if (this.isFresh(current)) {
-          this.emit(key, "refresh_succeeded");
-          return current;
-        }
-        const refreshToken = current.refreshToken;
-        if (refreshToken === undefined) {
-          throw new AuthError(
-            "reauth_required",
-            "the access token expired and no refresh token is available",
-          );
-        }
-        let refreshed: OAuthCredential;
-        try {
-          refreshed = await refreshAccessToken(
-            this.options.endpoint(key.providerId),
-            { refreshToken, scopes: current.scopes },
-            { fetch: this.options.fetch, now: this.options.now },
-          );
-        } catch (error) {
-          if (error instanceof AuthError && error.code === "reauth_required") {
-            await this.dropDeadRefreshToken(key, current);
-          }
-          throw error;
-        }
-        // Re-read before persisting: a concurrent sign-in (store.set does not take
-        // this lock) may have replaced the credential while the token request was in
-        // flight. Never clobber a newer credential with the refreshed older one.
-        const latest = await this.options.store.get(key);
-        if (latest === undefined || latest.kind !== "oauth") {
-          throw new AuthError(
-            "invalid_credential",
-            "the credential was removed while it was being refreshed",
-          );
-        }
-        if (latest.refreshToken?.reveal() !== refreshToken.reveal()) {
-          if (this.isFresh(latest)) {
+        let current = this.requireOAuth(await this.options.store.get(key));
+        for (let attempt = 0; ; attempt++) {
+          if (this.isFresh(current)) {
             this.emit(key, "refresh_succeeded");
+            return current;
           }
-          return latest;
+          const refreshToken = current.refreshToken;
+          if (refreshToken === undefined) {
+            throw new AuthError(
+              "reauth_required",
+              "the access token expired and no refresh token is available",
+            );
+          }
+          if (attempt >= 3) {
+            throw new AuthError(
+              "invalid_credential",
+              "the credential kept changing while it was being refreshed",
+            );
+          }
+          let refreshed: OAuthCredential;
+          try {
+            refreshed = await refreshAccessToken(
+              this.options.endpoint(key.providerId),
+              { refreshToken, scopes: current.scopes },
+              { fetch: this.options.fetch, now: this.options.now },
+            );
+          } catch (error) {
+            if (error instanceof AuthError && error.code === "reauth_required") {
+              await this.dropDeadRefreshToken(key, current);
+            }
+            throw error;
+          }
+          // Re-read before persisting: a concurrent sign-in (store.set does not take
+          // this lock) may have replaced the credential while the token request was
+          // in flight. Never clobber a newer credential with the refreshed older
+          // one, and never return it dead either: loop and refresh the newer one.
+          const latest = await this.options.store.get(key);
+          if (latest === undefined || latest.kind !== "oauth") {
+            throw new AuthError(
+              "invalid_credential",
+              "the credential was removed while it was being refreshed",
+            );
+          }
+          if (latest.refreshToken?.reveal() === refreshToken.reveal()) {
+            // Persist the rotated refresh token before anyone can use the new
+            // access token.
+            await this.options.store.set(key, refreshed);
+            this.emit(key, "refresh_succeeded");
+            return refreshed;
+          }
+          current = latest;
         }
-        // Persist the rotated refresh token before anyone can use the new access token.
-        await this.options.store.set(key, refreshed);
-        this.emit(key, "refresh_succeeded");
-        return refreshed;
       } finally {
         await release();
       }
