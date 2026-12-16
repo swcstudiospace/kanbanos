@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "revision": 57,
+  "revision": 58,
   "config": {
     "providerConfigRules": {
       "templateRules": [
@@ -1211,7 +1211,6 @@
               "meta/muse-spark-open",
               "moonshotai/kimi-k3.1-pro",
               "motif-technologies/motif-3",
-              "nvidia/nvidia-nemotron-3.5-transcribe-30b-a4b",
               "openai/gpt-oss-120b",
               "qwen/qwen3.8-27b",
               "zai-org/glm-5.3",
@@ -1298,7 +1297,6 @@
               "glm-4.7",
               "glm-5",
               "glm-5.1",
-              "glm-ocr",
               "gpt-3.5-turbo",
               "gpt-3.5-turbo-0125",
               "gpt-3.5-turbo-0613",
@@ -1324,9 +1322,7 @@
               "gpt-4o-mini",
               "gpt-4o-mini-2024-07-18",
               "gpt-4o-mini-search-preview",
-              "gpt-4o-mini-transcribe",
               "gpt-4o-search-preview",
-              "gpt-4o-transcribe",
               "gpt-5",
               "gpt-5-2025-08-07",
               "gpt-5-chat",
@@ -1358,7 +1354,6 @@
               "grok-4-fast-reasoning",
               "meta-llama/Llama-3.3-70B-Instruct-Turbo",
               "meta-llama/llama-3.3-70b-versatile",
-              "minimax-music",
               "minimax/MiniMax-Text-01",
               "minimax/hailuo-02",
               "minimax/hailuo-2.3",
@@ -1373,12 +1368,7 @@
               "minimax/m2-7-highspeed",
               "minimax/m2-her",
               "minimax/minimax-m3",
-              "minimax/music-1.5",
-              "minimax/music-2.0",
-              "minimax/music-2.6",
-              "minimax/music-cover",
               "mistral-nemo",
-              "mistral-ocr-latest",
               "moonshot/kimi-k2-0905-preview",
               "moonshot/kimi-k2-5",
               "moonshot/kimi-k2-6",
@@ -2320,7 +2310,6 @@
               "Gemma-4-31B-MeroMero",
               "Gemma-4-31B-MeroMero-v2",
               "Gemma-4-31B-MeroMero-v2:thinking",
-              "Gemma-4-31B-Musica-v1",
               "Gemma-4-31B-Novelist",
               "Gemma-4-31B-Pantheon-Reasoning-1.1",
               "Gemma-4-31B-Queen",
@@ -2417,7 +2406,6 @@
               "Qwen3.5-27B-Marvin-V2-Derestricted-Lite",
               "Qwen3.5-27B-Melinoe-Derestricted",
               "Qwen3.5-27B-Melinoe-Derestricted-Lite",
-              "Qwen3.5-27B-Musica-v1",
               "Qwen3.5-27B-NaNovel-Derestricted",
               "Qwen3.5-27B-NaNovel-Derestricted-Lite",
               "Qwen3.5-27B-Omega-Evolution-v2.0-Derestricted",
@@ -2791,7 +2779,6 @@
               "gemma-4-26b-a4b-it-darksoul",
               "gemma-4-26b-a4b-it-luminous",
               "gemma-4-26b-a4b-it-moonlight",
-              "gemma-4-26b-a4b-it-musica",
               "gemma-4-26b-a4b-it-opusdistill",
               "gemma-4-26b-a4b-it-shadowsiren",
               "gemma-4-26b-a4b-uncensored",
@@ -2852,7 +2839,6 @@
               "google/gemma-4-26b-a4b-it-darksoul",
               "google/gemma-4-26b-a4b-it-luminous",
               "google/gemma-4-26b-a4b-it-moonlight",
-              "google/gemma-4-26b-a4b-it-musica",
               "google/gemma-4-26b-a4b-it-opusdistill",
               "google/gemma-4-26b-a4b-it-shadowsiren",
               "google/gemma-4-26b-a4b-it:thinking",
@@ -4851,8 +4837,6 @@
             "builtinModelIds": [
               "alibaba/happywan",
               "alibaba/happywan-prime",
-              "alibaba/wan3.0-video",
-              "alibaba/wan3.0-video-prime",
               "atria-asi/atria-dawn",
               "atria-asi/atria-dawn-preview",
               "baidu/ernie-5.0-thinking-preview",
@@ -4860,7 +4844,6 @@
               "baidu/ernie-5.5-flash-preview",
               "baidu/ernie-x1.1-preview",
               "baidu/unlimited-svg",
-              "bfl/flux-3-video",
               "bytedance/doubao-seed-1.8",
               "bytedance/doubao-seed-2.0-code",
               "bytedance/doubao-seed-2.0-lite",
@@ -4872,10 +4855,6 @@
               "bytedance/doubao-seed-character",
               "bytedance/doubao-seed-code",
               "bytedance/doubao-seed-evolving",
-              "bytedance/doubao-seed-tts-3.0",
-              "bytedance/doubao-seedance-2.0",
-              "bytedance/doubao-seedance-2.5",
-              "bytedance/doubao-seedance-2.5-flash",
               "cloudflare/clef",
               "cloudflare/clef-flash",
               "cloudflare/clef-omni",
@@ -4903,7 +4882,6 @@
               "google/gemini-3-pro-preview",
               "google/gemini-3.1-flash-lite",
               "google/gemini-3.1-flash-lite-preview",
-              "google/gemini-3.1-flash-tts-preview",
               "google/gemini-3.1-pro-preview",
               "google/gemini-3.5-flash",
               "google/gemini-3.5-flash-free",
@@ -4911,13 +4889,10 @@
               "google/gemini-3.6-flash",
               "google/gemini-3.7-flash",
               "google/gemini-3.8-flash",
-              "google/gemini-3.8-flash-lite-tts",
-              "google/gemini-3.8-flash-tts",
               "google/gemini-4-argon",
               "google/gemini-4-carbon",
               "google/gemini-4-hydrogen",
               "google/gemini-4-neon",
-              "google/gemini-embedding-2",
               "google/gemma-3-12b-it",
               "google/gemma-4-26b-a4b-it",
               "google/gemma-4-31b-it",
@@ -5049,14 +5024,8 @@
               "openai/gpt-image-2.5-sunburst",
               "openai/gpt-image-2.6-flare",
               "openai/gpt-image-2.6-sunburst",
-              "openai/gpt-transcribe",
               "openai/o4-mini",
-              "openai/text-embedding-3-large",
-              "openai/text-embedding-3-small",
-              "qwen/qwen-audio-3.0-tts-plus",
               "qwen/qwen-audio-3.1-asr-flash",
-              "qwen/qwen-audio-3.1-tts-flash",
-              "qwen/qwen-audio-3.1-tts-next",
               "qwen/qwen3-14b",
               "qwen/qwen3-235b-a22b-2507",
               "qwen/qwen3-235b-a22b-thinking-2507",
@@ -5065,10 +5034,7 @@
               "qwen/qwen3-coder-plus",
               "qwen/qwen3-max",
               "qwen/qwen3-max-preview",
-              "qwen/qwen3-rerank",
-              "qwen/qwen3-vl-embedding",
               "qwen/qwen3-vl-plus",
-              "qwen/qwen3-vl-rerank",
               "qwen/qwen3.5-flash",
               "qwen/qwen3.5-plus",
               "qwen/qwen3.6-flash",
@@ -5128,7 +5094,6 @@
               "x-ai/grok-code-fast-1",
               "x-ai/grok-imagine-image-2.0",
               "x-ai/grok-voice-stt-1.0",
-              "x-ai/grok-voice-tts-1.0",
               "xiaomi/mimo-v2-flash",
               "xiaomi/mimo-v2-flash-free",
               "xiaomi/mimo-v2-omni",
@@ -13724,25 +13689,6 @@
         },
         {
           "templateId": "omp-aiand",
-          "modelId": "nvidia/nvidia-nemotron-3.5-transcribe-30b-a4b",
-          "config": {
-            "properties": {
-              "contextWindow": 65536,
-              "inputFormat": {
-                "supportsText": true,
-                "supportsImage": false,
-                "supportsAudio": false
-              }
-            },
-            "optionSpecs": {
-              "maxOutputTokens": {
-                "max": 65536
-              }
-            }
-          }
-        },
-        {
-          "templateId": "omp-aiand",
           "modelId": "openai/gpt-oss-120b",
           "config": {
             "properties": {
@@ -15096,25 +15042,6 @@
         },
         {
           "templateId": "omp-aimlapi",
-          "modelId": "glm-ocr",
-          "config": {
-            "properties": {
-              "inputFormat": {
-                "supportsText": true,
-                "supportsImage": false,
-                "supportsAudio": false
-              }
-            },
-            "optionSpecs": {
-              "reasoningLevel": {
-                "values": ["disabled"],
-                "map": "{}"
-              }
-            }
-          }
-        },
-        {
-          "templateId": "omp-aimlapi",
           "modelId": "gpt-3.5-turbo",
           "config": {
             "properties": {
@@ -15654,29 +15581,6 @@
         },
         {
           "templateId": "omp-aimlapi",
-          "modelId": "gpt-4o-mini-transcribe",
-          "config": {
-            "properties": {
-              "contextWindow": 16000,
-              "inputFormat": {
-                "supportsText": true,
-                "supportsImage": false,
-                "supportsAudio": false
-              }
-            },
-            "optionSpecs": {
-              "maxOutputTokens": {
-                "max": 2000
-              },
-              "reasoningLevel": {
-                "values": ["disabled"],
-                "map": "{}"
-              }
-            }
-          }
-        },
-        {
-          "templateId": "omp-aimlapi",
           "modelId": "gpt-4o-search-preview",
           "config": {
             "properties": {
@@ -15687,29 +15591,6 @@
               }
             },
             "optionSpecs": {
-              "reasoningLevel": {
-                "values": ["disabled"],
-                "map": "{}"
-              }
-            }
-          }
-        },
-        {
-          "templateId": "omp-aimlapi",
-          "modelId": "gpt-4o-transcribe",
-          "config": {
-            "properties": {
-              "contextWindow": 16000,
-              "inputFormat": {
-                "supportsText": true,
-                "supportsImage": false,
-                "supportsAudio": false
-              }
-            },
-            "optionSpecs": {
-              "maxOutputTokens": {
-                "max": 2000
-              },
               "reasoningLevel": {
                 "values": ["disabled"],
                 "map": "{}"
@@ -16367,25 +16248,6 @@
         },
         {
           "templateId": "omp-aimlapi",
-          "modelId": "minimax-music",
-          "config": {
-            "properties": {
-              "inputFormat": {
-                "supportsText": true,
-                "supportsImage": false,
-                "supportsAudio": false
-              }
-            },
-            "optionSpecs": {
-              "reasoningLevel": {
-                "values": ["disabled"],
-                "map": "{}"
-              }
-            }
-          }
-        },
-        {
-          "templateId": "omp-aimlapi",
           "modelId": "minimax/MiniMax-Text-01",
           "config": {
             "properties": {
@@ -16652,82 +16514,6 @@
         },
         {
           "templateId": "omp-aimlapi",
-          "modelId": "minimax/music-1.5",
-          "config": {
-            "properties": {
-              "inputFormat": {
-                "supportsText": true,
-                "supportsImage": false,
-                "supportsAudio": false
-              }
-            },
-            "optionSpecs": {
-              "reasoningLevel": {
-                "values": ["disabled"],
-                "map": "{}"
-              }
-            }
-          }
-        },
-        {
-          "templateId": "omp-aimlapi",
-          "modelId": "minimax/music-2.0",
-          "config": {
-            "properties": {
-              "inputFormat": {
-                "supportsText": true,
-                "supportsImage": false,
-                "supportsAudio": false
-              }
-            },
-            "optionSpecs": {
-              "reasoningLevel": {
-                "values": ["disabled"],
-                "map": "{}"
-              }
-            }
-          }
-        },
-        {
-          "templateId": "omp-aimlapi",
-          "modelId": "minimax/music-2.6",
-          "config": {
-            "properties": {
-              "inputFormat": {
-                "supportsText": true,
-                "supportsImage": false,
-                "supportsAudio": false
-              }
-            },
-            "optionSpecs": {
-              "reasoningLevel": {
-                "values": ["disabled"],
-                "map": "{}"
-              }
-            }
-          }
-        },
-        {
-          "templateId": "omp-aimlapi",
-          "modelId": "minimax/music-cover",
-          "config": {
-            "properties": {
-              "inputFormat": {
-                "supportsText": true,
-                "supportsImage": false,
-                "supportsAudio": false
-              }
-            },
-            "optionSpecs": {
-              "reasoningLevel": {
-                "values": ["disabled"],
-                "map": "{}"
-              }
-            }
-          }
-        },
-        {
-          "templateId": "omp-aimlapi",
           "modelId": "mistral-nemo",
           "config": {
             "properties": {
@@ -16742,25 +16528,6 @@
               "maxOutputTokens": {
                 "max": 128000
               },
-              "reasoningLevel": {
-                "values": ["disabled"],
-                "map": "{}"
-              }
-            }
-          }
-        },
-        {
-          "templateId": "omp-aimlapi",
-          "modelId": "mistral-ocr-latest",
-          "config": {
-            "properties": {
-              "inputFormat": {
-                "supportsText": true,
-                "supportsImage": false,
-                "supportsAudio": false
-              }
-            },
-            "optionSpecs": {
               "reasoningLevel": {
                 "values": ["disabled"],
                 "map": "{}"
@@ -28567,25 +28334,6 @@
         },
         {
           "templateId": "omp-nanogpt",
-          "modelId": "Gemma-4-31B-Musica-v1",
-          "config": {
-            "properties": {
-              "inputFormat": {
-                "supportsText": true,
-                "supportsImage": false,
-                "supportsAudio": false
-              }
-            },
-            "optionSpecs": {
-              "reasoningLevel": {
-                "values": ["disabled"],
-                "map": "{}"
-              }
-            }
-          }
-        },
-        {
-          "templateId": "omp-nanogpt",
           "modelId": "Gemma-4-31B-Novelist",
           "config": {
             "properties": {
@@ -30424,25 +30172,6 @@
         {
           "templateId": "omp-nanogpt",
           "modelId": "Qwen3.5-27B-Melinoe-Derestricted-Lite",
-          "config": {
-            "properties": {
-              "inputFormat": {
-                "supportsText": true,
-                "supportsImage": false,
-                "supportsAudio": false
-              }
-            },
-            "optionSpecs": {
-              "reasoningLevel": {
-                "values": ["disabled"],
-                "map": "{}"
-              }
-            }
-          }
-        },
-        {
-          "templateId": "omp-nanogpt",
-          "modelId": "Qwen3.5-27B-Musica-v1",
           "config": {
             "properties": {
               "inputFormat": {
@@ -37938,25 +37667,6 @@
         },
         {
           "templateId": "omp-nanogpt",
-          "modelId": "gemma-4-26b-a4b-it-musica",
-          "config": {
-            "properties": {
-              "contextWindow": 262144,
-              "inputFormat": {
-                "supportsText": true,
-                "supportsImage": true,
-                "supportsAudio": false
-              }
-            },
-            "optionSpecs": {
-              "maxOutputTokens": {
-                "max": 32768
-              }
-            }
-          }
-        },
-        {
-          "templateId": "omp-nanogpt",
           "modelId": "gemma-4-26b-a4b-it-opusdistill",
           "config": {
             "properties": {
@@ -39131,25 +38841,6 @@
         {
           "templateId": "omp-nanogpt",
           "modelId": "google/gemma-4-26b-a4b-it-moonlight",
-          "config": {
-            "properties": {
-              "contextWindow": 262144,
-              "inputFormat": {
-                "supportsText": true,
-                "supportsImage": true,
-                "supportsAudio": false
-              }
-            },
-            "optionSpecs": {
-              "maxOutputTokens": {
-                "max": 32768
-              }
-            }
-          }
-        },
-        {
-          "templateId": "omp-nanogpt",
-          "modelId": "google/gemma-4-26b-a4b-it-musica",
           "config": {
             "properties": {
               "contextWindow": 262144,
@@ -71881,44 +71572,6 @@
         },
         {
           "templateId": "omp-zenmux-chat",
-          "modelId": "alibaba/wan3.0-video",
-          "config": {
-            "properties": {
-              "contextWindow": 20000,
-              "inputFormat": {
-                "supportsText": true,
-                "supportsImage": true,
-                "supportsAudio": false
-              }
-            },
-            "optionSpecs": {
-              "maxOutputTokens": {
-                "max": 20000
-              }
-            }
-          }
-        },
-        {
-          "templateId": "omp-zenmux-chat",
-          "modelId": "alibaba/wan3.0-video-prime",
-          "config": {
-            "properties": {
-              "contextWindow": 20000,
-              "inputFormat": {
-                "supportsText": true,
-                "supportsImage": true,
-                "supportsAudio": false
-              }
-            },
-            "optionSpecs": {
-              "maxOutputTokens": {
-                "max": 20000
-              }
-            }
-          }
-        },
-        {
-          "templateId": "omp-zenmux-chat",
           "modelId": "atria-asi/atria-dawn",
           "config": {
             "properties": {
@@ -72040,25 +71693,6 @@
               "reasoningLevel": {
                 "values": ["disabled"],
                 "map": "{}"
-              }
-            }
-          }
-        },
-        {
-          "templateId": "omp-zenmux-chat",
-          "modelId": "bfl/flux-3-video",
-          "config": {
-            "properties": {
-              "contextWindow": 12800,
-              "inputFormat": {
-                "supportsText": true,
-                "supportsImage": true,
-                "supportsAudio": false
-              }
-            },
-            "optionSpecs": {
-              "maxOutputTokens": {
-                "max": 12800
               }
             }
           }
@@ -72267,94 +71901,6 @@
                 "supportsText": true,
                 "supportsImage": true,
                 "supportsAudio": false
-              }
-            }
-          }
-        },
-        {
-          "templateId": "omp-zenmux-chat",
-          "modelId": "bytedance/doubao-seed-tts-3.0",
-          "config": {
-            "properties": {
-              "inputFormat": {
-                "supportsText": true,
-                "supportsImage": false,
-                "supportsAudio": false
-              }
-            },
-            "optionSpecs": {
-              "reasoningLevel": {
-                "values": ["disabled"],
-                "map": "{}"
-              }
-            }
-          }
-        },
-        {
-          "templateId": "omp-zenmux-chat",
-          "modelId": "bytedance/doubao-seedance-2.0",
-          "config": {
-            "properties": {
-              "contextWindow": 12800,
-              "inputFormat": {
-                "supportsText": true,
-                "supportsImage": true,
-                "supportsAudio": false
-              }
-            },
-            "optionSpecs": {
-              "maxOutputTokens": {
-                "max": 12800
-              },
-              "reasoningLevel": {
-                "values": ["disabled"],
-                "map": "{}"
-              }
-            }
-          }
-        },
-        {
-          "templateId": "omp-zenmux-chat",
-          "modelId": "bytedance/doubao-seedance-2.5",
-          "config": {
-            "properties": {
-              "contextWindow": 12800,
-              "inputFormat": {
-                "supportsText": true,
-                "supportsImage": true,
-                "supportsAudio": false
-              }
-            },
-            "optionSpecs": {
-              "maxOutputTokens": {
-                "max": 12800
-              },
-              "reasoningLevel": {
-                "values": ["disabled"],
-                "map": "{}"
-              }
-            }
-          }
-        },
-        {
-          "templateId": "omp-zenmux-chat",
-          "modelId": "bytedance/doubao-seedance-2.5-flash",
-          "config": {
-            "properties": {
-              "contextWindow": 12800,
-              "inputFormat": {
-                "supportsText": true,
-                "supportsImage": true,
-                "supportsAudio": false
-              }
-            },
-            "optionSpecs": {
-              "maxOutputTokens": {
-                "max": 12800
-              },
-              "reasoningLevel": {
-                "values": ["disabled"],
-                "map": "{}"
               }
             }
           }
@@ -72876,29 +72422,6 @@
         },
         {
           "templateId": "omp-zenmux-chat",
-          "modelId": "google/gemini-3.1-flash-tts-preview",
-          "config": {
-            "properties": {
-              "contextWindow": 8192,
-              "inputFormat": {
-                "supportsText": true,
-                "supportsImage": false,
-                "supportsAudio": false
-              }
-            },
-            "optionSpecs": {
-              "maxOutputTokens": {
-                "max": 8192
-              },
-              "reasoningLevel": {
-                "values": ["disabled"],
-                "map": "{}"
-              }
-            }
-          }
-        },
-        {
-          "templateId": "omp-zenmux-chat",
           "modelId": "google/gemini-3.1-pro-preview",
           "config": {
             "properties": {
@@ -73032,52 +72555,6 @@
         },
         {
           "templateId": "omp-zenmux-chat",
-          "modelId": "google/gemini-3.8-flash-lite-tts",
-          "config": {
-            "properties": {
-              "contextWindow": 8192,
-              "inputFormat": {
-                "supportsText": true,
-                "supportsImage": false,
-                "supportsAudio": false
-              }
-            },
-            "optionSpecs": {
-              "maxOutputTokens": {
-                "max": 8192
-              },
-              "reasoningLevel": {
-                "values": ["disabled"],
-                "map": "{}"
-              }
-            }
-          }
-        },
-        {
-          "templateId": "omp-zenmux-chat",
-          "modelId": "google/gemini-3.8-flash-tts",
-          "config": {
-            "properties": {
-              "contextWindow": 8192,
-              "inputFormat": {
-                "supportsText": true,
-                "supportsImage": false,
-                "supportsAudio": false
-              }
-            },
-            "optionSpecs": {
-              "maxOutputTokens": {
-                "max": 8192
-              },
-              "reasoningLevel": {
-                "values": ["disabled"],
-                "map": "{}"
-              }
-            }
-          }
-        },
-        {
-          "templateId": "omp-zenmux-chat",
           "modelId": "google/gemini-4-argon",
           "config": {
             "properties": {
@@ -73148,29 +72625,6 @@
             "optionSpecs": {
               "maxOutputTokens": {
                 "max": 943718
-              }
-            }
-          }
-        },
-        {
-          "templateId": "omp-zenmux-chat",
-          "modelId": "google/gemini-embedding-2",
-          "config": {
-            "properties": {
-              "contextWindow": 8192,
-              "inputFormat": {
-                "supportsText": true,
-                "supportsImage": true,
-                "supportsAudio": false
-              }
-            },
-            "optionSpecs": {
-              "maxOutputTokens": {
-                "max": 8192
-              },
-              "reasoningLevel": {
-                "values": ["disabled"],
-                "map": "{}"
               }
             }
           }
@@ -75804,29 +75258,6 @@
         },
         {
           "templateId": "omp-zenmux-chat",
-          "modelId": "openai/gpt-transcribe",
-          "config": {
-            "properties": {
-              "contextWindow": 15000,
-              "inputFormat": {
-                "supportsText": true,
-                "supportsImage": false,
-                "supportsAudio": false
-              }
-            },
-            "optionSpecs": {
-              "maxOutputTokens": {
-                "max": 15000
-              },
-              "reasoningLevel": {
-                "values": ["disabled"],
-                "map": "{}"
-              }
-            }
-          }
-        },
-        {
-          "templateId": "omp-zenmux-chat",
           "modelId": "openai/o4-mini",
           "config": {
             "properties": {
@@ -75846,113 +75277,10 @@
         },
         {
           "templateId": "omp-zenmux-chat",
-          "modelId": "openai/text-embedding-3-large",
-          "config": {
-            "properties": {
-              "contextWindow": 8192,
-              "inputFormat": {
-                "supportsText": true,
-                "supportsImage": false,
-                "supportsAudio": false
-              }
-            },
-            "optionSpecs": {
-              "maxOutputTokens": {
-                "max": 8192
-              },
-              "reasoningLevel": {
-                "values": ["disabled"],
-                "map": "{}"
-              }
-            }
-          }
-        },
-        {
-          "templateId": "omp-zenmux-chat",
-          "modelId": "openai/text-embedding-3-small",
-          "config": {
-            "properties": {
-              "contextWindow": 8192,
-              "inputFormat": {
-                "supportsText": true,
-                "supportsImage": false,
-                "supportsAudio": false
-              }
-            },
-            "optionSpecs": {
-              "maxOutputTokens": {
-                "max": 8192
-              },
-              "reasoningLevel": {
-                "values": ["disabled"],
-                "map": "{}"
-              }
-            }
-          }
-        },
-        {
-          "templateId": "omp-zenmux-chat",
-          "modelId": "qwen/qwen-audio-3.0-tts-plus",
-          "config": {
-            "properties": {
-              "inputFormat": {
-                "supportsText": true,
-                "supportsImage": false,
-                "supportsAudio": false
-              }
-            },
-            "optionSpecs": {
-              "reasoningLevel": {
-                "values": ["disabled"],
-                "map": "{}"
-              }
-            }
-          }
-        },
-        {
-          "templateId": "omp-zenmux-chat",
           "modelId": "qwen/qwen-audio-3.1-asr-flash",
           "config": {
             "properties": {
               "contextWindow": 1000000,
-              "inputFormat": {
-                "supportsText": true,
-                "supportsImage": false,
-                "supportsAudio": false
-              }
-            },
-            "optionSpecs": {
-              "reasoningLevel": {
-                "values": ["disabled"],
-                "map": "{}"
-              }
-            }
-          }
-        },
-        {
-          "templateId": "omp-zenmux-chat",
-          "modelId": "qwen/qwen-audio-3.1-tts-flash",
-          "config": {
-            "properties": {
-              "inputFormat": {
-                "supportsText": true,
-                "supportsImage": false,
-                "supportsAudio": false
-              }
-            },
-            "optionSpecs": {
-              "reasoningLevel": {
-                "values": ["disabled"],
-                "map": "{}"
-              }
-            }
-          }
-        },
-        {
-          "templateId": "omp-zenmux-chat",
-          "modelId": "qwen/qwen-audio-3.1-tts-next",
-          "config": {
-            "properties": {
               "inputFormat": {
                 "supportsText": true,
                 "supportsImage": false,
@@ -76136,52 +75464,6 @@
         },
         {
           "templateId": "omp-zenmux-chat",
-          "modelId": "qwen/qwen3-rerank",
-          "config": {
-            "properties": {
-              "contextWindow": 8192,
-              "inputFormat": {
-                "supportsText": true,
-                "supportsImage": false,
-                "supportsAudio": false
-              }
-            },
-            "optionSpecs": {
-              "maxOutputTokens": {
-                "max": 8192
-              },
-              "reasoningLevel": {
-                "values": ["disabled"],
-                "map": "{}"
-              }
-            }
-          }
-        },
-        {
-          "templateId": "omp-zenmux-chat",
-          "modelId": "qwen/qwen3-vl-embedding",
-          "config": {
-            "properties": {
-              "contextWindow": 8192,
-              "inputFormat": {
-                "supportsText": true,
-                "supportsImage": true,
-                "supportsAudio": false
-              }
-            },
-            "optionSpecs": {
-              "maxOutputTokens": {
-                "max": 8192
-              },
-              "reasoningLevel": {
-                "values": ["disabled"],
-                "map": "{}"
-              }
-            }
-          }
-        },
-        {
-          "templateId": "omp-zenmux-chat",
           "modelId": "qwen/qwen3-vl-plus",
           "config": {
             "properties": {
@@ -76190,26 +75472,6 @@
                 "supportsText": true,
                 "supportsImage": true,
                 "supportsAudio": false
-              }
-            }
-          }
-        },
-        {
-          "templateId": "omp-zenmux-chat",
-          "modelId": "qwen/qwen3-vl-rerank",
-          "config": {
-            "properties": {
-              "contextWindow": 1000000,
-              "inputFormat": {
-                "supportsText": true,
-                "supportsImage": true,
-                "supportsAudio": false
-              }
-            },
-            "optionSpecs": {
-              "reasoningLevel": {
-                "values": ["disabled"],
-                "map": "{}"
               }
             }
           }
@@ -77321,29 +76583,6 @@
         {
           "templateId": "omp-zenmux-chat",
           "modelId": "x-ai/grok-voice-stt-1.0",
-          "config": {
-            "properties": {
-              "contextWindow": 15000,
-              "inputFormat": {
-                "supportsText": true,
-                "supportsImage": false,
-                "supportsAudio": false
-              }
-            },
-            "optionSpecs": {
-              "maxOutputTokens": {
-                "max": 15000
-              },
-              "reasoningLevel": {
-                "values": ["disabled"],
-                "map": "{}"
-              }
-            }
-          }
-        },
-        {
-          "templateId": "omp-zenmux-chat",
-          "modelId": "x-ai/grok-voice-tts-1.0",
           "config": {
             "properties": {
               "contextWindow": 15000,

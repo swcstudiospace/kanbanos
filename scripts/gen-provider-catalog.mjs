@@ -46,6 +46,32 @@ const UPSTREAM = Object.freeze({
 });
 const DEFAULT_OMP_DIR = ".reference/oh-my-pi";
 const TEMPLATE_PREFIX = "omp-";
+/** Model-id substrings that mark non-chat modalities in the upstream catalog. */
+const NON_CHAT_ID_MARKERS = Object.freeze([
+  "embedding",
+  "rerank",
+  "transcribe",
+  "-tts",
+  "tts-",
+  "-video",
+  "video-",
+  "whisper",
+  "seedance",
+  "dreamina",
+  "omnihuman",
+  "flux",
+  "wan2",
+  "aura-",
+  "act_two",
+  "-ocr",
+  "music",
+  "sora-",
+  "veo-",
+  "runway/",
+  "stable-diffusion",
+  "-speech",
+  "speech-",
+]);
 
 const OUTPUT_PATHS = Object.freeze({
   fragment: "config/provider/omp-catalog.generated.json",
@@ -669,6 +695,17 @@ function analyzeProvider({
   const nativeAuthApis = Array.isArray(auth.nativeAuthApis) ? auth.nativeAuthApis : [];
   for (const model of models) {
     if (model.kind !== undefined && model.kind !== "chat") {
+      skips.nonChat += 1;
+      continue;
+    }
+    if (NON_CHAT_ID_MARKERS.some((marker) => model.id.toLowerCase().includes(marker))) {
+      // Modality is spelled in the model id for the gateway catalogs: embedding,
+      // rerank, transcription, TTS, video and media-generation families are not
+      // chat models even when the row publishes a context window (the upstream
+      // rules apply the same idea in their per-provider exclude lists). Markers
+      // are chosen against the pinned catalog: every match is a media model —
+      // deliberately NOT bare "audio"/"image"/"kling", which also match chat
+      // models (gpt-4o-audio-preview, inkling).
       skips.nonChat += 1;
       continue;
     }
