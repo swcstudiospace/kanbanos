@@ -529,7 +529,6 @@ import { AccountProviderApiClient } from "./model-provider/accountProviderApiCli
 import { createAccountProjectTokenClient } from "./model-provider/accountProjectTokenClient.js";
 import { AccountProviderApiKeyResolver } from "./model-provider/accountProviderApiKeyResolver.js";
 import { createProviderConfigRuntime } from "./model-provider/providerConfigRuntime.js";
-import { fetchKanbanOSBuiltinRemoteRelease } from "./model-provider/kanbanosBuiltinRemoteConfig.js";
 import {
   createProviderRuntimeFromConfigRuntime,
   type ProviderRuntime,
@@ -548,7 +547,6 @@ import {
 import { createProviderProvisioningTarget } from "./model-provider/providerProvisioningTarget.js";
 import { IProviderProvisioningTargetService } from "./model-provider/providerProvisioning.js";
 import { buildOffPeakModelSelectionView } from "./model-provider/offPeakModelSelectionView.js";
-import { resolveClientConfigPlatform } from "./runtime-tools/clientPlatform.js";
 import {
   createAccountRequestAuthService,
   type IAccountRequestAuthService,
@@ -1664,32 +1662,12 @@ export function createLocalServices(options: {
     }),
   );
   const providerConfigLog = createServiceLogger("provider-config");
-  const clientConfigPlatform = resolveClientConfigPlatform();
   const providerConfigRuntime = createProviderConfigRuntime({
     kanbanosBuiltinFilePath: options.kanbanosBuiltinProviderConfigFilePath,
-    kanbanosBuiltinEnvironment: {
-      environmentConfigRoot: resolveAppConfigDir(),
-      platform: clientConfigPlatform,
-      appVersion: KANBANOS_VERSION,
-      resolveEndpointOrigin: resolveCurrentKanbanOSEndpointOrigin,
-      onRefreshResult: (event) => {
-        if (event.result === "updated")
-          providerConfigLog.info(undefined, "KanbanOS Built-in CDN 配置已更新", event);
-        else providerConfigLog.debug(undefined, "KanbanOS Built-in 刷新检查", event);
-      },
-      fetchRelease: (endpointOrigin, signal, { reuseUrl }) =>
-        fetchKanbanOSBuiltinRemoteRelease({
-          apiClient,
-          resolveKanbanOSJwtToken: () => credentialService.load("kanbanosjwttoken"),
-          endpointOrigin,
-          signal,
-          appVersion: KANBANOS_VERSION,
-          platform: clientConfigPlatform,
-          reuseUrl,
-        }),
-    },
     onKanbanOSBuiltinRefreshError: (error) => {
-      providerConfigLog.warn(undefined, "KanbanOS Built-in Config 远端刷新失败", { error });
+      // 远端刷新已下线，但该回调仍是后台 Built-in 检查监听器（如账号恢复）
+      // 失败的唯一出口；不接住就会静默吞掉后台故障。
+      providerConfigLog.warn(undefined, "KanbanOS Built-in 后台检查失败", { error });
     },
     onPersonalConfigRecovery: (event) => {
       providerConfigLog.warn(

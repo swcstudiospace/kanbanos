@@ -6,7 +6,7 @@ import {
 
 export type InitialModelSelectionResolution =
   | {
-      readonly source: "configured-default" | "registry-fallback";
+      readonly source: "configured-default";
       readonly selection: ModelSelection;
     }
   | { readonly source: "none" };
@@ -30,7 +30,7 @@ export function resolveInitialModelSelection(input: {
   readonly registry: ProviderRegistryView;
 }): InitialModelSelectionResolution {
   // 这里只构造 Host 的初始推荐，不解析已有会话意图。失效默认是可丢弃偏好，
-  // 应继续按 Registry 顺序推荐；不能把历史选择留空的规则误用于新草稿初始化。
+  // 保持未选择，由用户重新选择；不能把历史选择留空的规则误用于新草稿初始化。
   if (input.configuredDefault) {
     if (isSelectable(input.registry, input.configuredDefault)) {
       return {
@@ -40,17 +40,12 @@ export function resolveInitialModelSelection(input: {
     }
   }
 
-  // 仅用于全新草稿的 Host 初始推荐；历史未绑定状态不能进入这个初始化分支。
-  for (const provider of input.registry.providers) {
-    if (provider.config.visibility === "hidden") continue;
-    for (const model of provider.models) {
-      const selection = completeNewModelSelection(input.registry, {
-        providerId: provider.providerId,
-        modelId: model.modelId,
-      });
-      if (selection) return { source: "registry-fallback", selection: freezeSelection(selection) };
-    }
-  }
+  // 不再按 Registry 顺序推荐首个模型（此前 Z.AI 因排在最前而被默认选中）：
+  // 默认模型只能来自用户保存的 configured default，否则返回 none，保持“未配置模型”状态，由用户自行选择。
+  // 消费者已按 preferredSelection 可缺席设计（类型本就是可选）：facades 在 none 时省略
+  // preferredSelection；app-control 在无选择时抛 typed unavailable 错误；automation 解析为
+  // null 并要求显式选模型；bots 草稿回退为不预选。恢复“首个模型兜底”会让 Z.AI 再次被静默
+  // 设为默认，与“Z.AI 只是普通可选 provider”的产品决定冲突，因此不恢复兜底。
   return { source: "none" };
 }
 

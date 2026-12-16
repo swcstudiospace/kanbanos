@@ -1,5 +1,4 @@
 import type { ToolSearchMode } from "@kanbanos/contracts";
-import { createCliProviderRefreshReporter } from "./provider-runtime-env.js";
 import { extname } from "node:path";
 import { formatJson, type PresentationSurface } from "@kanbanos/core";
 import type { RunContext, GlobalOptions } from "@kanbanos/shared-types";
@@ -229,7 +228,6 @@ export const runPrompt = async (
         ? {}
         : {
             standalone: {
-              ...createCliProviderRefreshReporter(ctx.stderr),
               ...(deps.userConfigPath ? { legacyCliUserConfigFilePath: deps.userConfigPath } : {}),
             },
           },
