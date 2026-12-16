@@ -8,9 +8,27 @@ export interface AuthorizationUrlParams {
   readonly extraParams?: Readonly<Record<string, string>>;
 }
 
+/** Parameters owned by this builder; `extraParams` may never override them. */
+const PROTECTED_PARAMS: ReadonlySet<string> = new Set([
+  "response_type",
+  "client_id",
+  "redirect_uri",
+  "scope",
+  "state",
+  "code_challenge",
+  "code_challenge_method",
+]);
+
 /** Authorization-code + PKCE (S256) request URL. */
 export function buildAuthorizationUrl(params: AuthorizationUrlParams): string {
   const url = new URL(params.authorizationEndpoint);
+  // Extra params are applied first and protected names are skipped, so a caller-supplied
+  // extra can never override `state` or downgrade/remove the PKCE challenge.
+  for (const [name, value] of Object.entries(params.extraParams ?? {})) {
+    if (!PROTECTED_PARAMS.has(name)) {
+      url.searchParams.set(name, value);
+    }
+  }
   url.searchParams.set("response_type", "code");
   url.searchParams.set("client_id", params.clientId);
   url.searchParams.set("redirect_uri", params.redirectUri);
@@ -20,8 +38,5 @@ export function buildAuthorizationUrl(params: AuthorizationUrlParams): string {
   url.searchParams.set("state", params.state);
   url.searchParams.set("code_challenge", params.codeChallenge);
   url.searchParams.set("code_challenge_method", "S256");
-  for (const [name, value] of Object.entries(params.extraParams ?? {})) {
-    url.searchParams.set(name, value);
-  }
   return url.toString();
 }

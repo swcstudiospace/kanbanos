@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import type { FileHandle } from "node:fs/promises";
-import { mkdir, open, readFile, stat, unlink } from "node:fs/promises";
+import { link, mkdir, open, readFile, rename, stat, unlink } from "node:fs/promises";
 import { dirname } from "node:path";
 import { AuthError } from "#auth/errors";
 import { errnoCode, isRecord } from "#auth/util";
@@ -27,14 +27,18 @@ export type ReleaseLock = () => Promise<void>;
 interface LockInfo {
   readonly ageMs: number;
   readonly nonce: string | undefined;
+  readonly ino: number;
 }
 
 async function inspectLock(lockPath: string, now: () => number): Promise<LockInfo | undefined> {
   let text: string;
   let mtimeMs: number;
+  let ino: number;
   try {
     text = await readFile(lockPath, "utf8");
-    mtimeMs = (await stat(lockPath)).mtimeMs;
+    const stats = await stat(lockPath);
+    mtimeMs = stats.mtimeMs;
+    ino = stats.ino;
   } catch (error) {
     if (errnoCode(error) === "ENOENT") return undefined;
     throw new AuthError("store_unavailable", "could not inspect refresh lock file");
@@ -46,12 +50,12 @@ async function inspectLock(lockPath: string, now: () => number): Promise<LockInf
       typeof parsed["createdAt"] === "number" &&
       typeof parsed["nonce"] === "string"
     ) {
-      return { ageMs: now() - parsed["createdAt"], nonce: parsed["nonce"] };
+      return { ageMs: now() - parsed["createdAt"], nonce: parsed["nonce"], ino };
     }
   } catch {
     // fall through: unreadable content (e.g. holder crashed between create and write)
   }
-  return { ageMs: Date.now() - mtimeMs, nonce: undefined };
+  return { ageMs: now() - mtimeMs, nonce: undefined, ino };
 }
 
 async function tryCreate(
@@ -79,7 +83,16 @@ async function tryCreate(
   return true;
 }
 
-/** Returns true when the lock is gone (removed now or already absent) and creation should be retried. */
+/**
+ * Returns true when the lock is gone (removed now or already absent) and creation should
+ * be retried.
+ *
+ * Takeover never unlinks the live path directly: the file that was inspected is captured
+ * by an atomic rename to a private path (at most one waiter can capture a given file),
+ * its identity (inode + nonce) is verified there, and only the captured file is deleted.
+ * If the capture turns out to be a different, fresh lock, it is restored with `link`,
+ * which refuses to clobber a newer lock that appeared in the meantime.
+ */
 async function removeIfStale(
   lockPath: string,
   staleAfterMs: number,
@@ -88,16 +101,35 @@ async function removeIfStale(
   const info = await inspectLock(lockPath, now);
   if (info === undefined) return true;
   if (info.ageMs < staleAfterMs) return false;
-  // Re-check immediately before unlinking so we do not delete a lock that was retaken meanwhile.
-  const again = await inspectLock(lockPath, now);
-  if (again === undefined) return true;
-  if (again.nonce !== info.nonce || again.ageMs < staleAfterMs) return false;
-  await unlink(lockPath).catch((error: unknown) => {
-    if (errnoCode(error) !== "ENOENT") {
-      throw new AuthError("store_unavailable", "could not remove stale refresh lock file");
+  const capturePath = `${lockPath}.stale-${randomBytes(8).toString("hex")}`;
+  try {
+    await rename(lockPath, capturePath);
+  } catch (error) {
+    if (errnoCode(error) === "ENOENT") return true;
+    throw new AuthError("store_unavailable", "could not capture stale refresh lock file");
+  }
+  const captured = await inspectLock(capturePath, now).catch(() => undefined);
+  const isInspectedFile =
+    captured !== undefined &&
+    captured.ino === info.ino &&
+    captured.nonce === info.nonce &&
+    captured.ageMs >= staleAfterMs;
+  if (isInspectedFile) {
+    await unlink(capturePath).catch(() => undefined);
+    return true;
+  }
+  // Captured a different (fresh) lock: put it back without clobbering any newer lock.
+  try {
+    await link(capturePath, lockPath);
+  } catch (error) {
+    if (errnoCode(error) !== "EEXIST") {
+      throw new AuthError("store_unavailable", "could not restore refresh lock file");
     }
-  });
-  return true;
+    // A newer lock already occupies the path. The captured holder's release() is
+    // nonce-guarded, so dropping the capture cannot delete the newer lock.
+  }
+  await unlink(capturePath).catch(() => undefined);
+  return false;
 }
 
 async function release(lockPath: string, nonce: string, now: () => number): Promise<void> {
@@ -114,8 +146,9 @@ async function release(lockPath: string, nonce: string, now: () => number): Prom
 
 /**
  * Cross-process advisory lock based on exclusive file creation (`wx`).
- * Residual race: two waiters observing the same stale lock may both try to take over; callers
- * must re-validate state after acquiring (RefreshManager re-reads the store).
+ * Stale takeover is rename-capture based (see removeIfStale): a waiter only ever deletes
+ * the exact file it inspected. Callers must still re-validate state after acquiring
+ * (RefreshManager re-reads the store).
  */
 export async function acquireFileLock(
   lockPath: string,

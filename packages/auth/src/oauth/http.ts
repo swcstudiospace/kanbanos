@@ -22,7 +22,16 @@ export function parseRetryAfter(value: string | null, nowMs: number): number | u
 export interface PostFormOptions {
   readonly now: () => number;
   readonly signal?: AbortSignal;
+  /** Per-request timeout. Default DEFAULT_REQUEST_TIMEOUT_MS. */
+  readonly timeoutMs?: number;
 }
+
+/**
+ * Default bound for one form POST, body read included. It stays well under the refresh
+ * lock's 30s stale window, so a hung token endpoint can never outlive the lock that
+ * serialises refresh across processes.
+ */
+export const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
 
 /** POSTs an urlencoded form. Network failures become AuthError("offline"); no cause is retained. */
 export async function postForm(
@@ -31,6 +40,20 @@ export async function postForm(
   params: Readonly<Record<string, string>>,
   options: PostFormOptions,
 ): Promise<HttpResult> {
+  const timeoutMs = options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  timer.unref?.();
+  const forwardAbort = (): void => controller.abort();
+  if (options.signal?.aborted === true) {
+    controller.abort();
+  } else {
+    options.signal?.addEventListener("abort", forwardAbort, { once: true });
+  }
   let response: Response;
   try {
     response = await fetchFn(url, {
@@ -40,9 +63,14 @@ export async function postForm(
         Accept: "application/json",
       },
       body: new URLSearchParams(params).toString(),
-      signal: options.signal,
+      signal: controller.signal,
     });
   } catch {
+    clearTimeout(timer);
+    options.signal?.removeEventListener("abort", forwardAbort);
+    if (timedOut) {
+      throw new AuthError("offline", "network request timed out");
+    }
     if (options.signal?.aborted === true) {
       throw new AuthError("aborted", "request aborted");
     }
@@ -52,7 +80,13 @@ export async function postForm(
   try {
     text = await response.text();
   } catch {
+    if (timedOut) {
+      throw new AuthError("offline", "network response timed out");
+    }
     throw new AuthError("offline", "network response could not be read");
+  } finally {
+    clearTimeout(timer);
+    options.signal?.removeEventListener("abort", forwardAbort);
   }
   let body: unknown;
   try {

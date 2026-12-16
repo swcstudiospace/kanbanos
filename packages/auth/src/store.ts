@@ -1,7 +1,7 @@
 import { createCipheriv, createDecipheriv, randomBytes, scrypt } from "node:crypto";
 import type { FileHandle } from "node:fs/promises";
 import { mkdir, open } from "node:fs/promises";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import { writeFileAtomic } from "#auth/atomic-file";
 import { decodeCredential, encodeCredential, profileKey } from "#auth/credential";
 import type { Credential, ProfileKey } from "#auth/credential";
@@ -10,6 +10,7 @@ import { acquireFileLock } from "#auth/lock";
 import type { LockTuning } from "#auth/lock";
 import type { Secret } from "#auth/secret";
 import { defaultSleep, errnoCode, isRecord } from "#auth/util";
+import type { SleepFn } from "#auth/util";
 
 export interface CredentialStore {
   get(key: ProfileKey): Promise<Credential | undefined>;
@@ -409,13 +410,51 @@ const KEYCHAIN_INDEX_ACCOUNT = "__index__";
 const KEYCHAIN_PROBE_ACCOUNT = "__probe__";
 export const DEFAULT_KEYCHAIN_SERVICE = "kanbanos-auth";
 
+export interface KeychainCredentialStoreOptions {
+  /**
+   * Directory for the cross-process index lock file. When provided, `set`/`delete`
+   * serialise their credential + `__index__` updates across processes with the same
+   * file lock the encrypted-file store uses; without it only the in-process mutex
+   * applies and concurrent processes can lose or ghost index entries.
+   */
+  readonly lockDir?: string;
+  readonly lock?: LockTuning;
+  readonly now?: () => number;
+  readonly sleep?: SleepFn;
+}
+
 export class KeychainCredentialStore implements CredentialStore {
   private readonly mutex = new Mutex();
+  private readonly lockDir: string | undefined;
+  private readonly lockTuning: LockTuning;
+  private readonly lockNow: () => number;
+  private readonly lockSleep: SleepFn;
 
   constructor(
     private readonly backend: KeychainBackend,
     private readonly service: string = DEFAULT_KEYCHAIN_SERVICE,
-  ) {}
+    options: KeychainCredentialStoreOptions = {},
+  ) {
+    this.lockDir = options.lockDir;
+    this.lockTuning = options.lock ?? {};
+    this.lockNow = options.now ?? Date.now;
+    this.lockSleep = options.sleep ?? defaultSleep;
+  }
+
+  /** Runs `fn` under the cross-process index lock when a lock directory is configured. */
+  private async withIndexLock<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.lockDir === undefined) return fn();
+    const release = await acquireFileLock(join(this.lockDir, "keychain-index.lock"), {
+      now: this.lockNow,
+      sleep: this.lockSleep,
+      ...this.lockTuning,
+    });
+    try {
+      return await fn();
+    } finally {
+      await release();
+    }
+  }
 
   private async call<T>(fn: () => Promise<T>): Promise<T> {
     try {
@@ -465,26 +504,30 @@ export class KeychainCredentialStore implements CredentialStore {
   set(key: ProfileKey, credential: Credential): Promise<void> {
     const account = profileKey(key);
     const encoded = encodeCredential(credential);
-    return this.mutex.run(async () => {
-      await this.call(() => this.backend.set(this.service, account, encoded));
-      const index = await this.readIndex();
-      if (!index.some((item) => profileKey(item) === account)) {
-        await this.writeIndex([...index, { providerId: key.providerId, profileId: key.profileId }]);
-      }
-    });
+    return this.mutex.run(() =>
+      this.withIndexLock(async () => {
+        await this.call(() => this.backend.set(this.service, account, encoded));
+        const index = await this.readIndex();
+        if (!index.some((item) => profileKey(item) === account)) {
+          await this.writeIndex([...index, { providerId: key.providerId, profileId: key.profileId }]);
+        }
+      }),
+    );
   }
 
   delete(key: ProfileKey): Promise<boolean> {
     const account = profileKey(key);
-    return this.mutex.run(async () => {
-      const removed = await this.call(() => this.backend.delete(this.service, account));
-      const index = await this.readIndex();
-      const remaining = index.filter((item) => profileKey(item) !== account);
-      if (remaining.length !== index.length) {
-        await this.writeIndex(remaining);
-      }
-      return removed;
-    });
+    return this.mutex.run(() =>
+      this.withIndexLock(async () => {
+        const removed = await this.call(() => this.backend.delete(this.service, account));
+        const index = await this.readIndex();
+        const remaining = index.filter((item) => profileKey(item) !== account);
+        if (remaining.length !== index.length) {
+          await this.writeIndex(remaining);
+        }
+        return removed;
+      }),
+    );
   }
 
   list(providerId?: string): Promise<ProfileKey[]> {
@@ -533,7 +576,10 @@ export async function createCredentialStore(
 ): Promise<CreatedCredentialStore> {
   const warnings: string[] = [];
   if (options.keychain !== undefined) {
-    const keychainStore = new KeychainCredentialStore(options.keychain, options.keychainService);
+    const keychainStore = new KeychainCredentialStore(options.keychain, options.keychainService, {
+      lockDir: dirname(options.filePath),
+      ...(options.lock !== undefined ? { lock: options.lock } : {}),
+    });
     const probe = await keychainStore.probe();
     if (probe.ok) {
       return { store: keychainStore, backend: "keychain", warnings };
