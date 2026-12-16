@@ -41,6 +41,8 @@ const UPSTREAM = Object.freeze({
   // its HEAD is verified against the commit as well (see loadSource).
   modelsJsonSha256: "a9e332d2b157bc3e25c288cec84ed859bc5054d64d0ffb58e5c106be4d46b90f",
   rulesJsonSha256: "76d8c767fa572bbfacccfaec0cf37c44f2587cbe910f373fbce50fcc2f3c9b8e",
+  licenseSha256: "6ff52a8ec408181e0f769effbdb493cac6df0dcb0841bccdde6ccc04d8d01f6a",
+  catalogVersion: "19.6.1",
 });
 const DEFAULT_OMP_DIR = ".reference/oh-my-pi";
 const TEMPLATE_PREFIX = "omp-";
@@ -357,8 +359,14 @@ async function loadSource(ompDir) {
     );
   }
   const licenseText = text.license.replace(/\r\n/g, "\n").trimEnd();
-  if (!licenseText.includes("MIT License")) {
-    throw new Error(`oh-my-pi LICENSE at ${root} is not the MIT License`);
+  if (!licenseText.includes("MIT License") || sha256(licenseText) !== UPSTREAM.licenseSha256) {
+    throw new Error(`oh-my-pi LICENSE at ${root} does not match the pinned MIT License text`);
+  }
+  const catalogVersion = String(JSON.parse(text.packageJson).version ?? "unknown");
+  if (catalogVersion !== UPSTREAM.catalogVersion) {
+    throw new Error(
+      `oh-my-pi catalog version ${catalogVersion} does not match pinned ${UPSTREAM.catalogVersion}`,
+    );
   }
   const gitHead = await readGitHead(root);
   if (gitHead !== null && gitHead !== UPSTREAM.commit) {
@@ -368,7 +376,7 @@ async function loadSource(ompDir) {
   }
   return {
     root,
-    catalogVersion: String(JSON.parse(text.packageJson).version ?? "unknown"),
+    catalogVersion,
     models: JSON.parse(text.models),
     rules,
     license: licenseText,
@@ -412,12 +420,32 @@ function isLocalHostname(hostname) {
   if (host.includes(":")) {
     // IPv6 literal (URL hostnames arrive bracket-stripped in practice, but be
     // liberal): loopback, unspecified, link-local fe80::/10 and unique-local
-    // fc00::/7 are never public endpoints.
+    // fc00::/7 are never public endpoints. Ranges are compared numerically —
+    // hextets are not fixed-width strings.
     const v6 = host.replace(/^\[|\]$/g, "");
     if (v6 === "::1" || v6 === "0:0:0:0:0:0:0:1" || v6 === "::") return true;
-    const firstHextet = v6.split(":")[0] ?? "";
-    if (/^fe[89ab]$/.test(firstHextet)) return true;
-    if (/^f[cd][0-9a-f]{0,2}$/.test(firstHextet)) return true;
+    // IPv4-mapped forms (::ffff:127.0.0.1, ::ffff:7f00:1) inherit the IPv4 verdict.
+    const mapped = /^::ffff:(.+)$/.exec(v6);
+    if (mapped) {
+      const tail = mapped[1];
+      if (tail.includes(".")) return isLocalHostname(tail);
+      const hexParts = tail.split(":");
+      if (hexParts.length === 2) {
+        const hi = parseInt(hexParts[0], 16);
+        const lo = parseInt(hexParts[1], 16);
+        if (Number.isFinite(hi) && Number.isFinite(lo)) {
+          return isLocalHostname(
+            `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`,
+          );
+        }
+      }
+      return true;
+    }
+    const firstHextet = parseInt(v6.split(":")[0] ?? "", 16);
+    if (Number.isFinite(firstHextet)) {
+      if (firstHextet >= 0xfe80 && firstHextet <= 0xfebf) return true;
+      if (firstHextet >= 0xfc00 && firstHextet <= 0xfdff) return true;
+    }
     return false;
   }
   // A single-label hostname resolves inside the local network by definition.
@@ -457,7 +485,14 @@ function normalizeBaseUrl(value) {
   if (url.protocol !== "https:") return null;
   if (url.username || url.password || url.search || url.hash) return null;
   if (isLocalHostname(url.hostname)) return null;
-  return trimmed.replace(/\/+$/, "");
+  // Canonical form: URL has already lowercased scheme/host and dropped the
+  // default port; additionally drop a trailing dot on the host so differently
+  // spelled spellings of one endpoint share one form (path case is preserved —
+  // paths are case-sensitive).
+  if (url.hostname.endsWith(".")) {
+    url.hostname = url.hostname.slice(0, -1);
+  }
+  return url.href.replace(/\/+$/, "");
 }
 
 function normalizeManageUrl(value) {
@@ -478,8 +513,12 @@ function normalizeManageUrl(value) {
 
 function endpointKey(apiType, baseUrl) {
   // KanbanOS appends /v1 to Anthropic roots itself, so ".../v1" and the bare root are one endpoint.
-  let key = baseUrl.toLowerCase().replace(/\/+$/, "");
-  if (apiType === "anthropic-messages") key = key.replace(/\/v1$/, "");
+  // The base URL is canonical (lowercase host, no trailing dot, no default port);
+  // only the scheme/host part is case-folded here — the path keeps its case.
+  let key = baseUrl
+    .replace(/^([a-z][a-z0-9+.-]*:\/\/[^/]+)/i, (origin) => origin.toLowerCase())
+    .replace(/\/+$/, "");
+  if (apiType === "anthropic-messages") key = key.replace(/\/v1$/i, "");
   return `${apiType}\n${key}`;
 }
 
@@ -668,7 +707,7 @@ function analyzeProvider({
       // Anthropic templates carry the bare root: the runtime appends /v1 itself,
       // so a first-seen "/v1" spelling must not survive into the template.
       const canonicalBaseUrl =
-        apiType === "anthropic-messages" ? baseUrl.replace(/\/v1$/, "") : baseUrl;
+        apiType === "anthropic-messages" ? baseUrl.replace(/\/v1$/i, "") : baseUrl;
       group = { apiType, baseUrl: canonicalBaseUrl, models: [] };
       groups.set(key, group);
     }
