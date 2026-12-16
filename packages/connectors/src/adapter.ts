@@ -1,0 +1,159 @@
+import { readdir, readFile, stat } from "node:fs/promises";
+import { join } from "node:path";
+
+import type {
+  ConnectorAdapter,
+  ConnectorManifest,
+  ConnectorSlashCommand,
+  ConnectorStatus,
+  ConnectorSurface,
+  ProbeContext,
+} from "./contract.js";
+import { defaultExec, probeRuntime } from "./prerequisites.js";
+import type { Exec } from "./prerequisites.js";
+
+export interface AdapterDeps {
+  readonly exec: Exec;
+  readonly now: () => Date;
+  readonly exists: (path: string) => Promise<boolean>;
+  readonly listDir: (path: string) => Promise<readonly string[]>;
+  readonly readText: (path: string) => Promise<string>;
+}
+
+export const defaultAdapterDeps: AdapterDeps = {
+  exec: defaultExec,
+  now: () => new Date(),
+  exists: async (path) => {
+    try {
+      await stat(path);
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  listDir: async (path) => {
+    try {
+      return await readdir(path);
+    } catch {
+      return [];
+    }
+  },
+  readText: (path) => readFile(path, "utf8"),
+};
+
+const CHECKOUT_REMEDIATION = "Run `git submodule update --init --recursive` in the KanbanOS checkout.";
+
+interface Frontmatter {
+  readonly name?: string;
+  readonly description?: string;
+}
+
+/** Minimal `---` frontmatter reader: only single-line `name:` and `description:` values are needed. */
+export function parseFrontmatter(markdown: string): Frontmatter {
+  const lines = markdown.split(/\r?\n/);
+  if (lines[0]?.trim() !== "---") return {};
+  const fields: { name?: string; description?: string } = {};
+  for (const line of lines.slice(1)) {
+    if (line.trim() === "---") break;
+    const match = /^(name|description):\s*(.*)$/.exec(line);
+    if (match === null) continue;
+    const value = (match[2] ?? "").trim().replace(/^["']|["']$/g, "");
+    if (value.length === 0) continue;
+    if (match[1] === "name") fields.name = value;
+    else fields.description = value.slice(0, 200);
+  }
+  return fields;
+}
+
+/** `gsd:add-tests` and `gsd-add-tests` are the same slash command. */
+export function normalizeCommandName(raw: string): string {
+  return raw.trim().replace(/^\/+/, "").replace(/:/g, "-");
+}
+
+export function createConnectorAdapter(
+  manifest: ConnectorManifest,
+  deps: AdapterDeps = defaultAdapterDeps,
+): ConnectorAdapter {
+  const root = (ctx: ProbeContext): string => join(ctx.repoRoot, manifest.submodulePath);
+
+  async function probe(ctx: ProbeContext): Promise<ConnectorStatus> {
+    const checkedAt = deps.now().toISOString();
+    const dir = root(ctx);
+    if (!(await deps.exists(join(dir, manifest.checkoutMarker)))) {
+      return {
+        state: "unavailable",
+        reasons: [`${manifest.submodulePath} is not checked out`],
+        remediation: CHECKOUT_REMEDIATION,
+        checkedAt,
+      };
+    }
+    const missing: string[] = [];
+    for (const required of manifest.requiredPaths) {
+      if (!(await deps.exists(join(dir, required)))) missing.push(required);
+    }
+    if (missing.length > 0) {
+      return {
+        state: "unavailable",
+        reasons: [`${manifest.submodulePath} is incomplete; missing ${missing.join(", ")} (nested submodule not initialised?)`],
+        remediation: CHECKOUT_REMEDIATION,
+        checkedAt,
+      };
+    }
+
+    const head = await deps.exec("git", ["-C", dir, "rev-parse", "HEAD"], { timeoutMs: 5000, signal: ctx.signal });
+    const checkedOut = head.code === 0 ? head.stdout.trim() : undefined;
+    if (checkedOut !== undefined && checkedOut !== manifest.pinnedSha) {
+      return {
+        state: "version_mismatch",
+        version: checkedOut.slice(0, 12),
+        reasons: [`checked out ${checkedOut.slice(0, 12)} but KanbanOS pins ${manifest.pinnedSha.slice(0, 12)}`],
+        remediation: "Run `git submodule update --init --recursive` to restore the pinned commit.",
+        checkedAt,
+      };
+    }
+
+    const probes = await Promise.all(manifest.runtimes.map((runtime) => probeRuntime(runtime, deps.exec, ctx.signal, manifest.runtimeMinimums[runtime])));
+    const failed = probes.filter((p) => !p.ok);
+    if (failed.length === 0) {
+      return { state: "ready", version: manifest.pinnedSha.slice(0, 12), reasons: [], checkedAt };
+    }
+    const reasons = failed.flatMap((p) => (p.reason === undefined ? [] : [p.reason]));
+    const remediation = failed.flatMap((p) => (p.install === undefined ? [] : [p.install])).join("; ");
+    return {
+      state: failed.length === probes.length ? "unavailable" : "degraded",
+      version: manifest.pinnedSha.slice(0, 12),
+      reasons,
+      ...(remediation.length > 0 ? { remediation } : {}),
+      checkedAt,
+    };
+  }
+
+  async function surface(ctx: ProbeContext): Promise<ConnectorSurface> {
+    const byName = new Map<string, ConnectorSlashCommand>();
+    for (const command of manifest.codeCommands) {
+      byName.set(normalizeCommandName(command.name), { name: normalizeCommandName(command.name) });
+    }
+    for (const commandDir of manifest.commandDirs) {
+      const dir = join(root(ctx), commandDir);
+      const entries = (await deps.listDir(dir)).filter((entry) => entry.endsWith(".md")).sort();
+      for (const entry of entries) {
+        let frontmatter: Frontmatter = {};
+        try {
+          frontmatter = parseFrontmatter(await deps.readText(join(dir, entry)));
+        } catch {
+          // An unreadable command file is skipped; the checkout probe reports real checkout problems.
+          continue;
+        }
+        const name = normalizeCommandName(frontmatter.name ?? entry.slice(0, -".md".length));
+        if (name.length === 0 || byName.has(name)) continue;
+        byName.set(name, {
+          name,
+          ...(frontmatter.description === undefined ? {} : { description: frontmatter.description }),
+        });
+      }
+    }
+    return { slashCommands: [...byName.values()].sort((a, b) => a.name.localeCompare(b.name)) };
+  }
+
+  return { manifest, probe, surface };
+}

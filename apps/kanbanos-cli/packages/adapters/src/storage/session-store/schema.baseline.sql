@@ -78,6 +78,11 @@ CREATE TABLE input_history (
         time_created integer not null
       , attachments text);
 
+CREATE TABLE kanbanos_database_identity (
+      scope TEXT PRIMARY KEY,
+      identity TEXT NOT NULL
+    );
+
 CREATE TABLE local_setting (
         scope text not null,
         scope_id text not null,
@@ -415,11 +420,6 @@ CREATE TABLE workflow_run (
         time_updated integer not null,
         time_completed integer
       );
-
-CREATE TABLE kanbanos_database_identity (
-      scope TEXT PRIMARY KEY,
-      identity TEXT NOT NULL
-    );
 
 CREATE INDEX dwf_actor_run_idx on dwf_actor(run_id);
 

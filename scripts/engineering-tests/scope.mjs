@@ -32,8 +32,17 @@ async function resolvePushBase(root, head, remote) {
 
 async function firstPushBase(root, head) {
   // 首次推送没有 remote SHA；只使用已确认的集成分支，缺失时严格报错，不猜测其他分支。
-  const staging = await commit(root, "origin/staging");
-  return (await git(root, ["merge-base", staging, head])).toString().trim();
+  // KanbanOS 在 main 上集成；origin/staging 仅在存在时优先（沿用上游的双分支流程）。
+  let lastError;
+  for (const ref of ["origin/staging", "origin/main"]) {
+    try {
+      const integration = await commit(root, ref);
+      return (await git(root, ["merge-base", integration, head])).toString().trim();
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError;
 }
 
 /** 只解析比较基线；改动文件与关联测试全部由 Vitest 官方选择。 */

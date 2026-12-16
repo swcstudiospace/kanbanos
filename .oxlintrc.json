@@ -227,6 +227,7 @@
     "packages/formal-proof",
     "apps/kanbanos-cli",
     "packages/kanbanos-cua",
-    "docs/electron"
+    "docs/electron",
+    "connectors"
   ]
 }

@@ -7,3 +7,6 @@ apps/kanbanos-cli/
 # oxfmt 解析会报错；只排除这两个文件，其余 graphs fixture 仍参与格式检查。
 apps/kanbanos-cli/packages/dynamic-workflow/tests/graphs/control-flow-for-await.ts
 apps/kanbanos-cli/packages/dynamic-workflow/tests/graphs/async-promise-for-await-of.ts
+
+# Pinned connector submodules are third-party checkouts; never reformat them.
+connectors/

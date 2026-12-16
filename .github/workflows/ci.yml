@@ -43,7 +43,15 @@ jobs:
         with:
           node-version: 24.14.0
           cache: pnpm
-      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Install (retried; pnpm hoisted installs sometimes lose a rename race)
+        run: |
+          n=0
+          until pnpm install --frozen-lockfile --ignore-scripts; do
+            n=$((n + 1))
+            if [ "$n" -ge 3 ]; then exit 1; fi
+            find . -name node_modules -type d -prune -exec rm -rf {} +
+            sleep 5
+          done
       - run: pnpm typecheck
 
   lint:
@@ -59,7 +67,15 @@ jobs:
         with:
           node-version: 24.14.0
           cache: pnpm
-      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Install (retried; pnpm hoisted installs sometimes lose a rename race)
+        run: |
+          n=0
+          until pnpm install --frozen-lockfile --ignore-scripts; do
+            n=$((n + 1))
+            if [ "$n" -ge 3 ]; then exit 1; fi
+            find . -name node_modules -type d -prune -exec rm -rf {} +
+            sleep 5
+          done
       - run: pnpm lint
       - run: pnpm fmt:check
 
@@ -77,5 +93,38 @@ jobs:
         with:
           node-version: 24.14.0
           cache: pnpm
-      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Install (retried; pnpm hoisted installs sometimes lose a rename race)
+        run: |
+          n=0
+          until pnpm install --frozen-lockfile --ignore-scripts; do
+            n=$((n + 1))
+            if [ "$n" -ge 3 ]; then exit 1; fi
+            find . -name node_modules -type d -prune -exec rm -rf {} +
+            sleep 5
+          done
       - run: pnpm architecture:check
+
+  connectors:
+    name: connectors
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.14.0
+          cache: pnpm
+      - name: Install (retried; pnpm hoisted installs sometimes lose a rename race)
+        run: |
+          n=0
+          until pnpm install --frozen-lockfile --ignore-scripts; do
+            n=$((n + 1))
+            if [ "$n" -ge 3 ]; then exit 1; fi
+            find . -name node_modules -type d -prune -exec rm -rf {} +
+            sleep 5
+          done
+      - run: node scripts/check-connectors-lock.mjs
+      - run: pnpm --filter @kanbanos/connectors test
