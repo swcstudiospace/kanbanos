@@ -65,6 +65,8 @@ export function startLoopbackServer(options: LoopbackOptions): Promise<LoopbackS
   result.catch(() => undefined);
 
   let closed: Promise<void> | undefined;
+  let drainTimer: ReturnType<typeof setTimeout> | undefined;
+  let forceClose: (() => void) | undefined;
   const shutdown = (force: boolean): Promise<void> => {
     if (closed === undefined) {
       closed = new Promise<void>((resolve) => {
@@ -72,13 +74,24 @@ export function startLoopbackServer(options: LoopbackOptions): Promise<LoopbackS
           resolve();
           return;
         }
-        server.close(() => resolve());
+        server.close(() => {
+          if (drainTimer !== undefined) clearTimeout(drainTimer);
+          resolve();
+        });
+        server.closeIdleConnections();
+        forceClose = () => server.closeAllConnections();
         if (force) {
-          server.closeAllConnections();
+          forceClose();
         } else {
-          server.closeIdleConnections();
+          // Bounded drain: a connection holding a partial request must not hang
+          // shutdown — and with it settlement, whose own timeout has already been
+          // cleared — forever. Anything still open after the bound is destroyed.
+          drainTimer = setTimeout(() => server.closeAllConnections(), 250);
+          drainTimer.unref?.();
         }
       });
+    } else if (force) {
+      forceClose?.();
     }
     return closed;
   };

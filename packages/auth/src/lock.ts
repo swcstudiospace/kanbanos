@@ -100,44 +100,63 @@ async function tryCreate(
 
 /**
  * Deletes the file at `lockPath` only when it is exactly the file that satisfies
- * `matches`. The file is captured with an ATOMIC rename to a private path: the
- * rename itself is the identity test, so the file we then inspect and (on a match)
- * delete is provably the file that occupied the path at the capture instant —
- * there is no check-then-unlink window in which a newer lock could be destroyed.
- * On a mismatch the captured file is restored with `link` (which refuses to
- * clobber a lock created in the capture window); if the path is already occupied,
- * the captured file is quarantined under its capture name and never unlinked, so
- * this path never destroys another holder's lock file.
+ * `matches`, combining a hard-link PIN with an atomic rename CAPTURE:
+ *
+ *  1. The candidate is pinned with `link` — the path keeps pointing at the same
+ *     inode while its identity (inode + nonce) is verified through the pin.
+ *  2. The path is then captured with an atomic rename and the captured file's
+ *     inode is re-verified against the pin before anything is unlinked, so the
+ *     deletion provably targets the verified file and nothing else.
+ *  3. On an identity mismatch the capture is restored with `link` (which refuses
+ *     to clobber a successor's lock) or quarantined for the TTL sweep — never
+ *     destroyed.
+ *
+ * Callers only ever target files that are not live locks: the caller's own
+ * tombstone (release), another holder's tombstone (already released), or a lock
+ * older than the stale TTL, whose holder the protocol defines as presumed-dead.
  */
 async function deleteCapturedLock(
   lockPath: string,
   now: () => number,
   matches: (info: LockInfo | undefined) => boolean,
 ): Promise<boolean> {
-  const capturePath = `${lockPath}.capture-${randomBytes(8).toString("hex")}`;
+  const pinPath = `${lockPath}.pin-${randomBytes(8).toString("hex")}`;
   try {
-    await rename(lockPath, capturePath);
+    await link(lockPath, pinPath);
   } catch (error) {
     if (errnoCode(error) === "ENOENT") return false;
-    throw new AuthError("store_unavailable", "could not capture refresh lock file");
-  }
-  const info = await inspectLock(capturePath, now).catch(() => undefined);
-  if (info !== undefined && matches(info)) {
-    await unlink(capturePath).catch(() => undefined);
-    return true;
+    throw new AuthError("store_unavailable", "could not pin refresh lock file");
   }
   try {
-    await link(capturePath, lockPath);
-    await unlink(capturePath).catch(() => undefined);
-  } catch (error) {
-    if (errnoCode(error) !== "EEXIST") {
-      throw new AuthError("store_unavailable", "could not restore refresh lock file");
+    const pinned = await inspectLock(pinPath, now).catch(() => undefined);
+    if (pinned === undefined || !matches(pinned)) return false;
+    const capturePath = `${lockPath}.capture-${randomBytes(8).toString("hex")}`;
+    try {
+      await rename(lockPath, capturePath);
+    } catch (error) {
+      if (errnoCode(error) === "ENOENT") return false;
+      throw new AuthError("store_unavailable", "could not capture refresh lock file");
     }
-    // A newer lock occupies the path: the captured file stays quarantined under
-    // its capture name (never unlinked). Its holder's release() is identity-
-    // guarded and the stale TTL bounds whatever it might still do.
+    const captured = await inspectLock(capturePath, now).catch(() => undefined);
+    if (captured !== undefined && captured.ino === pinned.ino && captured.nonce === pinned.nonce) {
+      await unlink(capturePath).catch(() => undefined);
+      return true;
+    }
+    try {
+      await link(capturePath, lockPath);
+      await unlink(capturePath).catch(() => undefined);
+    } catch (error) {
+      if (errnoCode(error) !== "EEXIST") {
+        throw new AuthError("store_unavailable", "could not restore refresh lock file");
+      }
+      // A newer lock occupies the path: the captured file stays quarantined
+      // under its capture name (never unlinked here); the TTL sweep removes it
+      // once it is older than the stale window.
+    }
+    return false;
+  } finally {
+    await unlink(pinPath).catch(() => undefined);
   }
-  return false;
 }
 
 /**
