@@ -41,7 +41,7 @@ afterEach(async () => {
 });
 
 describe("process provider registry runtime", () => {
-  it("Standalone 长生命周期下载 URL Release 后跟进 Registry；Managed Worker 不下载", async () => {
+  it("Standalone 只用随包 Built-in，不下载远端 Release；Managed Worker 不下载", async () => {
     const root = await temporaryDirectory();
     const builtin = JSON.parse(
       await readFile(
@@ -53,14 +53,11 @@ describe("process provider registry runtime", () => {
     const active = join(root, "active.json");
     await writeFile(bundled, JSON.stringify(builtin));
     await writeFile(active, JSON.stringify(builtin));
+    const fileRevision = builtin.revision as number;
     builtin.revision += 1;
-    let releaseDownload!: () => void;
-    const wait = new Promise<void>((resolve) => {
-      releaseDownload = resolve;
-    });
     const request = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
       expect(new Headers(init?.headers).get("authorization")).toBe(
-        String(url).includes("/api/v1/client/configs?") ? "Bearer fixture-cli-config" : null,
+        String(url).includes("/api/v1/client/configs?") ? "Bearer <redacted>" : null,
       );
       if (String(url).includes("/api/v1/client/configs?"))
         return new Response(
@@ -69,15 +66,16 @@ describe("process provider registry runtime", () => {
             data: { configs: { builtin_provider_config_json: "https://cdn.example.com/new.json" } },
           }),
         );
-      await wait;
       return new Response(JSON.stringify(builtin));
     });
     const credentialStore = createSharedKanbanOSCredentialStore({
       env: { KANBANOS_DATA_BASE_DIR: root, KANBANOS_CREDENTIAL_SECRET: "process-registry-test" },
     });
     await credentialStore.save("kanbanosjwttoken", "fixture-cli-config");
+    // Production wiring (prepareCliProviderRuntimeEnv) points BOTH env vars at
+    // the bundled file; the legacy active cache path is never referenced.
     const env = {
-      [KANBANOS_BUILTIN_PROVIDER_CONFIG_FILE_ENV]: active,
+      [KANBANOS_BUILTIN_PROVIDER_CONFIG_FILE_ENV]: bundled,
       [KANBANOS_PERSONAL_PROVIDER_CONFIG_FILE_ENV]: join(root, "personal.json"),
       KANBANOS_BUILTIN_PROVIDER_BUNDLED_CONFIG_FILE: bundled,
     };
@@ -88,29 +86,28 @@ describe("process provider registry runtime", () => {
         legacyCliUserConfigFilePath: join(root, "absent.json"),
       },
     });
-    const old = runtime.runtime.registryService.getSnapshot()!;
     try {
-      await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
-      expect(runtime.runtime.registryService.getSnapshot()).toBe(old);
-      releaseDownload();
-      await vi.waitFor(() =>
-        expect(runtime.runtime.registryService.getSnapshot()!.config.kanbanosBuiltinRevision).toMatch(
-          `kanbanos-builtin:${builtin.revision}:`,
-        ),
+      // Bundled-only: even though the remote would offer revision + 1, the
+      // standalone runtime never fetches it and the Registry stays on the
+      // bundled revision; neither the bundled nor the legacy active file moves.
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      expect(request).not.toHaveBeenCalled();
+      const snapshot = runtime.runtime.registryService.getSnapshot()!;
+      expect(snapshot.config.kanbanosBuiltinRevision).toMatch(`kanbanos-builtin:${fileRevision}:`);
+      expect(snapshot.account.basedOnKanbanOSBuiltinRevision).toBe(
+        snapshot.config.kanbanosBuiltinRevision,
       );
-      const next = runtime.runtime.registryService.getSnapshot()!;
-      expect(next.account.basedOnKanbanOSBuiltinRevision).toBe(next.config.kanbanosBuiltinRevision);
-      expect(JSON.parse(await readFile(active, "utf8")).revision).toBe(builtin.revision);
-      expect(JSON.parse(await readFile(bundled, "utf8")).revision).toBe(builtin.revision - 1);
+      expect(JSON.parse(await readFile(bundled, "utf8")).revision).toBe(fileRevision);
       const worker = await startProcessProviderRegistryRuntime(env);
       try {
-        expect(worker.snapshot.config.kanbanosBuiltinRevision).toBe(next.config.kanbanosBuiltinRevision);
-        expect(request).toHaveBeenCalledTimes(2);
+        expect(worker.snapshot.config.kanbanosBuiltinRevision).toBe(
+          snapshot.config.kanbanosBuiltinRevision,
+        );
+        expect(request).not.toHaveBeenCalled();
       } finally {
         worker.dispose();
       }
     } finally {
-      releaseDownload();
       runtime.dispose();
     }
   });

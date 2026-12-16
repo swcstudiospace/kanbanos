@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import {
   KANBANOS_BUILTIN_PROVIDER_CONFIG_FILE_ENV,
@@ -52,11 +52,14 @@ test("resolves the development KanbanOS Built-in Config and shared Personal Conf
     dataBaseDir: join(root, "home"),
     entrypoint,
     env: {},
-    appVersion: "test-version",
-    platform: "test-platform",
   });
 
-  assertActiveConfigPath(prepared[KANBANOS_BUILTIN_PROVIDER_CONFIG_FILE_ENV], join(root, "home"));
+  // Bundled-only: the config-file env now names the bundled file itself; there is
+  // no platform/version/endpoint Active cache anymore.
+  assert.equal(
+    prepared[KANBANOS_BUILTIN_PROVIDER_CONFIG_FILE_ENV],
+    await realpath(kanbanosBuiltinFilePath),
+  );
   assert.equal(
     prepared[KANBANOS_PERSONAL_PROVIDER_CONFIG_FILE_ENV],
     join(root, "home/.kanbanos/v2/provider_config.json"),
@@ -68,8 +71,6 @@ test("resolves the development KanbanOS Built-in Config and shared Personal Conf
     dataBaseDir: join(root, "home"),
     entrypoint,
     env: {},
-    appVersion: "test-version",
-    platform: "test-platform",
   });
   assert.equal(loginPrepared[KANBANOS_BUILTIN_PROVIDER_CONFIG_FILE_ENV], activeFilePath);
   const logoutPrepared = await prepareCliProviderRuntimeEnv({
@@ -77,8 +78,6 @@ test("resolves the development KanbanOS Built-in Config and shared Personal Conf
     dataBaseDir: join(root, "home"),
     entrypoint,
     env: {},
-    appVersion: "test-version",
-    platform: "test-platform",
   });
   assert.equal(logoutPrepared[KANBANOS_BUILTIN_PROVIDER_CONFIG_FILE_ENV], activeFilePath);
   // 临时目录本身可能经过软链接（macOS 的 /tmp、/var），随包配置报告的是真实路径。
@@ -89,7 +88,7 @@ test("resolves the development KanbanOS Built-in Config and shared Personal Conf
   await assert.rejects(access(join(dirname(activeFilePath!), "kanbanos-builtin-refresh.json")));
 });
 
-test("materializes the SEA config in the fixed environment resource path, separate from downloads", async () => {
+test("materializes the SEA config in the fixed environment resource path", async () => {
   const root = await temporaryDirectory();
   const kanbanosBuiltinContent = EMPTY_RELEASE;
   let reads = 0;
@@ -106,13 +105,10 @@ test("materializes the SEA config in the fixed environment resource path, separa
       },
       isSea: () => true,
     },
-    appVersion: "test-version",
-    platform: "test-platform",
   });
 
   const kanbanosBuiltinFilePath = prepared[KANBANOS_BUILTIN_PROVIDER_CONFIG_FILE_ENV];
   assert.ok(kanbanosBuiltinFilePath);
-  assertActiveConfigPath(kanbanosBuiltinFilePath, root);
   assert.deepEqual(
     JSON.parse(await readFile(kanbanosBuiltinFilePath, "utf8")),
     JSON.parse(kanbanosBuiltinContent),
@@ -127,7 +123,8 @@ test("materializes the SEA config in the fixed environment resource path, separa
     "bundled",
     "kanbanos-builtin.json",
   );
-  assert.notEqual(resource, kanbanosBuiltinFilePath);
+  // Bundled-only: the materialized resource IS the config file (no Active cache copy).
+  assert.equal(resource, kanbanosBuiltinFilePath);
   assert.deepEqual(JSON.parse(await readFile(resource, "utf8")), JSON.parse(kanbanosBuiltinContent));
   assert.equal(prepared.KANBANOS_BUILTIN_PROVIDER_BUNDLED_CONFIG_FILE, resource);
   await assert.rejects(access(join(dirname(kanbanosBuiltinFilePath), "kanbanos-builtin-refresh.json")));
@@ -156,17 +153,6 @@ async function temporaryDirectory(): Promise<string> {
   const directory = await mkdtemp(join(tmpdir(), "kanbanos-cli-provider-runtime-"));
   temporaryDirectories.push(directory);
   return directory;
-}
-
-function assertActiveConfigPath(filePath: string | undefined, dataBaseDir: string): void {
-  assert.ok(filePath);
-  // 不能用斜杠正则误拒绝 Windows；逐层校验仍包含环境、平台、版本和 Endpoint。
-  assert.equal(
-    dirname(dirname(filePath)),
-    join(dataBaseDir, ".kanbanos", "v2", "runtime", "provider", "test-platform", "test-version"),
-  );
-  assert.match(basename(dirname(filePath)), /^endpoint-[a-f0-9]{32}$/u);
-  assert.equal(basename(filePath), "kanbanos-builtin.json");
 }
 
 const EMPTY_RELEASE =

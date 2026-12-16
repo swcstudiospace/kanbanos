@@ -11,7 +11,6 @@ import {
   NodeProviderRegistryRuntime,
   resolveNodeProviderRuntimePaths,
   KANBANOS_BUILTIN_PROVIDER_BUNDLED_CONFIG_FILE_ENV,
-  type KanbanOSBuiltinRefreshEvent,
 } from "@kanbanos/provider-node";
 import {
   createSharedKanbanOSCredentialStore,
@@ -30,8 +29,6 @@ export interface ProcessProviderRegistryRuntimeOptions {
     readonly legacyCliUserConfigFilePath?: string;
     readonly onAccountInitializationError?: (error: unknown) => void;
     readonly request?: typeof fetch;
-    readonly onBuiltinRefreshError?: (error: unknown) => void;
-    readonly onBuiltinRefreshResult?: (event: KanbanOSBuiltinRefreshEvent) => void;
   };
 }
 
@@ -57,7 +54,6 @@ export async function startProcessProviderRegistryRuntime(
     // 随包 Bundled 文件是唯一来源：不再接入 CDN 远端刷新，也不再使用 Active 缓存
     // （旧缓存 revision 更高时会盖过随包 catalog）。
     ...(bundledFile ? { kanbanosBuiltinFilePath: bundledFile } : {}),
-    onKanbanOSBuiltinRefreshError: options.standalone?.onBuiltinRefreshError,
     accountSource,
     ...(credentialStore
       ? {

@@ -8,31 +8,10 @@ import {
   KANBANOS_BUILTIN_PROVIDER_BUNDLED_CONFIG_FILE_ENV,
   KANBANOS_BUILTIN_PROVIDER_CONFIG_FILE_ENV,
   KANBANOS_PERSONAL_PROVIDER_CONFIG_FILE_ENV,
-  type KanbanOSBuiltinRefreshEvent,
 } from "@kanbanos/provider-node";
 import type { CliEnv } from "./env.js";
 
 export const SEA_KANBANOS_BUILTIN_PROVIDER_CONFIG_ASSET_KEY = "kanbanos-provider/kanbanos-builtin.json";
-
-export function createCliProviderRefreshReporter(
-  stderr: Pick<NodeJS.WriteStream, "write"> = process.stderr,
-) {
-  return {
-    onBuiltinRefreshError(error: unknown) {
-      stderr.write(
-        `KanbanOS Built-in 刷新失败: ${error instanceof Error ? error.message : "unknown error"}\n`,
-      );
-    },
-    onBuiltinRefreshResult(event: KanbanOSBuiltinRefreshEvent) {
-      // TTL 检查不是生产事件；成功更新才默认留痕，不能输出 CDN URL 查询参数或内容。
-      if (event.result === "updated" || process.env.NODE_ENV !== "production") {
-        stderr.write(
-          `KanbanOS Built-in ${event.result}${event.reason ? ` (${event.reason})` : ""}${event.revision === undefined ? "" : ` revision=${event.revision} source=CDN`}\n`,
-        );
-      }
-    },
-  };
-}
 
 type SeaProviderConfigAssets = Pick<typeof import("node:sea"), "getAsset" | "isSea">;
 
@@ -42,8 +21,6 @@ interface PrepareCliProviderRuntimeEnvOptions {
   readonly dataBaseDir?: string;
   readonly entrypoint?: string;
   readonly sea?: SeaProviderConfigAssets;
-  readonly appVersion?: string;
-  readonly platform?: string;
 }
 
 /** 为运行 Core 或写入模型选择的 CLI Entry 定位同一 Environment 的 Provider Config。 */

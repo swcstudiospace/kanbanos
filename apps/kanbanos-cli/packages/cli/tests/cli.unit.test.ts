@@ -625,9 +625,9 @@ test("borrows one process provider registry for a headless prompt and disposes i
     userConfigPath: "/tmp/kanbanos-legacy-cli.json",
     startProcessProviderRegistryRuntime: async (_env, options) => {
       runtimeStarts += 1;
-      // 刷新回调是当前 CLI 装配的一部分，仍验证唯一 Runtime 和旧配置迁移路径。
-      assert.equal(typeof options?.standalone?.onBuiltinRefreshError, "function");
-      assert.equal(typeof options?.standalone?.onBuiltinRefreshResult, "function");
+      // Bundled-only 装配不再注入刷新回调；仍验证唯一 Runtime 和旧配置迁移路径。
+      assert.equal(options?.standalone?.onBuiltinRefreshError, undefined);
+      assert.equal(options?.standalone?.onBuiltinRefreshResult, undefined);
       assert.deepEqual(
         {
           standalone: {
@@ -6510,9 +6510,9 @@ test("reuses one process provider registry across TUI app replacements", async (
     userConfigPath: "/tmp/kanbanos-legacy-tui.json",
     startProcessProviderRegistryRuntime: async (_env, options) => {
       runtimeStarts += 1;
-      // 刷新回调是当前 CLI 装配的一部分，仍验证唯一 Runtime 和旧配置迁移路径。
-      assert.equal(typeof options?.standalone?.onBuiltinRefreshError, "function");
-      assert.equal(typeof options?.standalone?.onBuiltinRefreshResult, "function");
+      // Bundled-only 装配不再注入刷新回调；仍验证唯一 Runtime 和旧配置迁移路径。
+      assert.equal(options?.standalone?.onBuiltinRefreshError, undefined);
+      assert.equal(options?.standalone?.onBuiltinRefreshResult, undefined);
       assert.deepEqual(
         {
           standalone: {
