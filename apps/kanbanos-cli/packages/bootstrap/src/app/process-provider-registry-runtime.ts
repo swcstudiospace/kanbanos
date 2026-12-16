@@ -29,6 +29,8 @@ export interface ProcessProviderRegistryRuntimeOptions {
     readonly legacyCliUserConfigFilePath?: string;
     readonly onAccountInitializationError?: (error: unknown) => void;
     readonly request?: typeof fetch;
+    /** 后台 Built-in 检查监听器失败的出口；缺省写 stderr，不能静默吞掉。 */
+    readonly onBuiltinRefreshError?: (error: unknown) => void;
   };
 }
 
@@ -54,6 +56,19 @@ export async function startProcessProviderRegistryRuntime(
     // 随包 Bundled 文件是唯一来源：不再接入 CDN 远端刷新，也不再使用 Active 缓存
     // （旧缓存 revision 更高时会盖过随包 catalog）。
     ...(bundledFile ? { kanbanosBuiltinFilePath: bundledFile } : {}),
+    // #checkBackground 把检查监听器（如 disposeRecovery）的失败都路由到这个回调；
+    // Standalone 必须给出出口，否则账号恢复失败会被静默吞掉。
+    ...(options.standalone
+      ? {
+          onKanbanOSBuiltinRefreshError:
+            options.standalone.onBuiltinRefreshError ??
+            ((error: unknown) => {
+              process.stderr.write(
+                `KanbanOS Built-in 后台检查失败: ${error instanceof Error ? error.message : "unknown error"}\n`,
+              );
+            }),
+        }
+      : {}),
     accountSource,
     ...(credentialStore
       ? {
