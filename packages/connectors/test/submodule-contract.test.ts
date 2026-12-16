@@ -10,19 +10,23 @@ const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 
 /**
  * Drift guard: every code-registered command the lock file claims must still appear in the pinned
- * checkout's source. Runs only where submodules are checked out (CI uses recursive checkout).
+ * checkout's source. Locally it runs only where submodules are checked out, but CI uses recursive
+ * checkout, so in CI a missing/renamed checkoutMarker is a failure, never a silent skip.
  */
+const IN_CI = process.env.CI !== undefined && process.env.CI !== "" && process.env.CI !== "false";
 describe("pinned submodules match the lock file", async () => {
   const manifests = await loadConnectorManifests(join(ROOT, "connectors/connectors.lock.json"));
   for (const manifest of manifests) {
     const checkedOut = existsSync(join(ROOT, manifest.submodulePath, manifest.checkoutMarker));
     for (const command of manifest.codeCommands) {
-      it.skipIf(!checkedOut)(`${manifest.id}: "${command.name}" is registered in ${command.source}`, async () => {
+      it.skipIf(!checkedOut && !IN_CI)(`${manifest.id}: "${command.name}" is registered in ${command.source}`, async () => {
+        expect(checkedOut, `${manifest.id}: checkout marker ${manifest.checkoutMarker} missing in CI`).toBe(true);
         const source = await readFile(join(ROOT, manifest.submodulePath, command.source), "utf8");
         expect(source).toContain(`"${command.name}"`);
       });
     }
-    it.skipIf(!checkedOut)(`${manifest.id}: command directories exist`, () => {
+    it.skipIf(!checkedOut && !IN_CI)(`${manifest.id}: command directories exist`, () => {
+      expect(checkedOut, `${manifest.id}: checkout marker ${manifest.checkoutMarker} missing in CI`).toBe(true);
       for (const dir of manifest.commandDirs) {
         expect(existsSync(join(ROOT, manifest.submodulePath, dir))).toBe(true);
       }
@@ -34,7 +38,8 @@ describe("slash commands from the real pins", async () => {
   const manifests = await loadConnectorManifests(join(ROOT, "connectors/connectors.lock.json"));
   const present = manifests.every((m) => existsSync(join(ROOT, m.submodulePath, m.checkoutMarker)));
 
-  it.skipIf(!present)("/realm resolves to exactly one bare owner and every connector keeps a qualified copy", async () => {
+  it.skipIf(!present && !IN_CI)("/realm resolves to exactly one bare owner and every connector keeps a qualified copy", async () => {
+    expect(present, "a connector checkout marker is missing in CI").toBe(true);
     const { createConnectorAdapter } = await import("../src/adapter.js");
     const { aggregateSlashCommands } = await import("../src/collisions.js");
     const ctx = { repoRoot: ROOT, signal: new AbortController().signal };

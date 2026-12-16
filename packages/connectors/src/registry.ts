@@ -107,11 +107,14 @@ export class ConnectorRegistry {
     const snapshot = Object.fromEntries(entries) as ConnectorSnapshot;
     // An aborted round measured nothing meaningful, and a round that started earlier than one already applied
     // must not overwrite the newer snapshot.
-    if (signal?.aborted !== true && generation > this.#appliedRound) {
+    const applied = signal?.aborted !== true && generation > this.#appliedRound;
+    if (applied) {
       this.#appliedRound = generation;
       this.#snapshot = snapshot;
     }
-    return signal?.aborted === true ? this.#snapshot : snapshot;
+    // 修复：被更新一代取代的轮次不得把自己的旧快照返回给调用方，否则并发 refresh() 的调用方
+    // 会拿到与 registry.snapshot() 不一致的过期结果。未应用的轮次统一返回当前快照。
+    return applied ? snapshot : this.#snapshot;
   }
 
   /**

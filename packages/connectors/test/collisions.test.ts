@@ -70,6 +70,34 @@ describe("aggregateSlashCommands", () => {
     expect(commands[0]).toMatchObject({ qualified: "swarm:swarm", available: false });
   });
 
+  it("gives the bare alias to an available loser when the precedence winner is unavailable", () => {
+    const { commands, collisions } = aggregateSlashCommands(
+      snapshot({ core: ["shared"], swarm: ["shared"] }, { core: "unavailable" }),
+      { builtinNames: none },
+    );
+    expect(commands.find((c) => c.connector === "swarm")?.bare).toBe("shared");
+    expect(commands.find((c) => c.connector === "core")?.bare).toBeUndefined();
+    expect(collisions).toEqual([{ name: "shared", winner: "swarm", losers: ["core"], reason: "precedence" }]);
+  });
+
+  it("gives the bare alias to an available loser when the ownership winner is version_mismatch", () => {
+    const { commands, collisions } = aggregateSlashCommands(
+      snapshot({ swarm: ["realm"], ultrathink: ["realm"] }, { swarm: "version_mismatch" }),
+      { builtinNames: none },
+    );
+    expect(commands.find((c) => c.connector === "ultrathink")?.bare).toBe("realm");
+    expect(collisions[0]).toMatchObject({ winner: "ultrathink", reason: "ownership" });
+  });
+
+  it("assigns no bare alias when every provider is unavailable", () => {
+    const { commands } = aggregateSlashCommands(
+      snapshot({ core: ["shared"], swarm: ["shared"] }, { core: "unavailable", swarm: "unavailable" }),
+      { builtinNames: none },
+    );
+    expect(commands.every((c) => c.bare === undefined)).toBe(true);
+    expect(commands.map((c) => c.qualified)).toEqual(["core:shared", "swarm:shared"]);
+  });
+
   it("keeps degraded connectors' commands available", () => {
     const { commands } = aggregateSlashCommands(snapshot({ swarm: ["swarm"] }, { swarm: "degraded" }), { builtinNames: none });
     expect(commands[0]?.available).toBe(true);

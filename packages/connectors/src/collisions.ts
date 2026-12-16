@@ -76,12 +76,22 @@ export function aggregateSlashCommands(snapshot: ConnectorSnapshot, options: Agg
       continue;
     }
     const designated = ownership[name];
-    const winner =
+    const byPrecedence = [...ids].sort((a, b) => rank(a) - rank(b));
+    const ranked =
       designated !== undefined && ids.includes(designated)
-        ? designated
-        : [...ids].sort((a, b) => rank(a) - rank(b))[0];
+        ? [designated, ...byPrecedence.filter((id) => id !== designated)]
+        : byPrecedence;
+    // 修复：裸名必须指向可用的命令。原逻辑把裸名给所有权/优先级胜者却不看可用性，
+    // 不可用（unavailable/version_mismatch）的胜者占着裸名，可用的落选者反而没有裸名。
+    // 改为按 所有权→优先级 顺序取第一个可用者；全部不可用时不分配裸名（仍保留 qualified 名）。
+    const isAvailable = (id: ConnectorId): boolean => {
+      const state = snapshot[id].status.state;
+      return state !== "unavailable" && state !== "version_mismatch";
+    };
+    const bareWinner = ranked.find(isAvailable);
+    const winner = bareWinner ?? ranked[0];
     if (winner === undefined) continue;
-    bareOwner.set(name, winner);
+    if (bareWinner !== undefined) bareOwner.set(name, bareWinner);
     if (ids.length > 1) {
       collisions.push({
         name,

@@ -140,6 +140,34 @@ describe("refresh coordination", () => {
     expect(registry.snapshot()).toBe(fresh);
   });
 
+  it("a superseded round returns the current snapshot, not its own stale result", async () => {
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let calls = 0;
+    const stale: ConnectorStatus = { state: "degraded", reasons: ["stale round"], checkedAt: "t" };
+    const registry = new ConnectorRegistry({
+      adapters: all({
+        core: async () => {
+          calls++;
+          if (calls === 1) {
+            await gate;
+            return stale;
+          }
+          return ready;
+        },
+      }),
+      repoRoot: "/r",
+    });
+    const slow = registry.refresh(new AbortController().signal);
+    const fresh = await registry.refresh(new AbortController().signal);
+    expect(fresh.core.status.state).toBe("ready");
+    release?.();
+    const slowResult = await slow;
+    expect(slowResult).toBe(fresh);
+    expect(slowResult).toBe(registry.snapshot());
+    expect(slowResult.core.status.state).toBe("ready");
+  });
+
   it("a throwing onWarning callback cannot make refresh() reject", async () => {
     const registry = new ConnectorRegistry({
       adapters: all({ swarm: async () => { throw new Error("boom"); } }),
