@@ -56,7 +56,9 @@ describe("connectors.lock.json", () => {
   });
 
   it("rejects paths that escape the submodule and unknown runtimes", () => {
-    expect(() => parseConnectorLock(lock([entry("core", { checkoutMarker: "../x" }), ...allFive().slice(1)]))).toThrow(/without "\.\."/);
+    for (const bad of ["../x", "/abs", "C:\\x", "a\\..\\b", "a//b", "a/../b"]) {
+      expect(() => parseConnectorLock(lock([entry("core", { checkoutMarker: bad }), ...allFive().slice(1)]))).toThrow(/relative POSIX path/);
+    }
     expect(() => parseConnectorLock(lock([entry("core", { runtimes: ["ruby"] }), ...allFive().slice(1)]))).toThrow(/unknown runtime "ruby"/);
   });
 });

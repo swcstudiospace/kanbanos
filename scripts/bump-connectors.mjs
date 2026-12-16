@@ -29,8 +29,10 @@ for (const connector of lock.connectors) {
   if (wanted.size > 0 && !wanted.has(connector.id)) continue;
   const dir = join(root, connector.submodulePath);
   run(root, "submodule", "update", "--init", "--recursive", "--", connector.submodulePath);
+  // FETCH_HEAD, not origin/main: a fetch of a named branch does not reliably update the tracking ref
+  // (shallow or single-branch clones), and a stale ref would silently bump to an old commit.
   run(dir, "fetch", "--quiet", "origin", "main");
-  const target = run(dir, "rev-parse", "origin/main");
+  const target = run(dir, "rev-parse", "FETCH_HEAD");
   if (target === connector.pinnedSha) {
     console.log(`${connector.id}: already at ${target.slice(0, 12)}`);
     continue;
@@ -39,8 +41,10 @@ for (const connector of lock.connectors) {
   plan.push({ connector, dir, target, count });
 }
 
-// Phase 2: apply gitlinks; if any step fails, roll every applied connector back to its previous pin so
-// the index never disagrees with connectors.lock.json. The lock is written once, last, and only on change.
+// Phase 2: apply gitlinks and write the lock. Any failure (including a failed lock write) rolls every
+// applied connector back to its previous pin and restores the lock text, so the index and
+// connectors.lock.json never disagree. Rollback is best-effort per connector and reports what it could not undo.
+const originalLockText = readFileSync(lockPath, "utf8");
 const applied = [];
 try {
   for (const entry of plan) {
@@ -48,13 +52,32 @@ try {
     run(entry.dir, "checkout", "--quiet", entry.target);
     run(root, "add", "--", entry.connector.submodulePath);
   }
+  const next = structuredClone(lock);
+  for (const { connector, target } of plan)
+    next.connectors.find((c) => c.id === connector.id).pinnedSha = target;
+  writeFileSync(lockPath, `${JSON.stringify(next, null, 2)}\n`);
 } catch (error) {
-  for (const entry of applied.reverse()) {
-    run(entry.dir, "checkout", "--quiet", entry.connector.pinnedSha);
-    run(root, "add", "--", entry.connector.submodulePath);
+  const failures = [];
+  for (const entry of [...applied].reverse()) {
+    try {
+      run(entry.dir, "checkout", "--quiet", entry.connector.pinnedSha);
+      run(root, "add", "--", entry.connector.submodulePath);
+    } catch (rollbackError) {
+      failures.push(
+        `${entry.connector.id}: ${rollbackError instanceof Error ? rollbackError.message : rollbackError}`,
+      );
+    }
   }
+  try {
+    writeFileSync(lockPath, originalLockText);
+  } catch (restoreError) {
+    failures.push(`lock: ${restoreError instanceof Error ? restoreError.message : restoreError}`);
+  }
+  console.error(`bump failed: ${error instanceof Error ? error.message : error}`);
   console.error(
-    `bump failed, rolled back ${applied.length} connector(s): ${error instanceof Error ? error.message : error}`,
+    failures.length === 0
+      ? `rolled back ${applied.length} connector(s) and restored the lock`
+      : `ROLLBACK INCOMPLETE, fix by hand (git submodule update; git checkout connectors/connectors.lock.json):\n${failures.join("\n")}`,
   );
   process.exit(1);
 }
@@ -62,9 +85,7 @@ for (const { connector, target, count } of plan) {
   console.log(
     `${connector.id}: ${connector.pinnedSha.slice(0, 12)} -> ${target.slice(0, 12)} (${count} commits)`,
   );
-  connector.pinnedSha = target;
 }
-if (plan.length > 0) writeFileSync(lockPath, `${JSON.stringify(lock, null, 2)}\n`);
 console.log(
   plan.length === 0
     ? "no connector changed"

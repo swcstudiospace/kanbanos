@@ -27,9 +27,15 @@ function strArray(obj: Record<string, unknown>, key: string, where: string): str
   return value as string[];
 }
 
+/** POSIX-style path relative to the submodule: no absolute, drive-qualified, UNC or backslash forms, no "..". */
 function relativePath(value: string, where: string): string {
-  if (value.startsWith("/") || value.split("/").includes("..")) {
-    throw new Error(`${where}: "${value}" must be a relative path without ".."`);
+  if (
+    value.startsWith("/") ||
+    value.includes("\\") ||
+    /^[A-Za-z]:/.test(value) ||
+    value.split("/").some((segment) => segment === ".." || segment === "")
+  ) {
+    throw new Error(`${where}: "${value}" must be a relative POSIX path without "..", empty segments or backslashes`);
   }
   return value;
 }
