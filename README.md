@@ -1,12 +1,11 @@
 # KanbanOS
 
 <div align="center">
-  <img src="public/logo/kanbanos-banner.svg" alt="KanbanOS — autonomous programming, natively orchestrated. Ultrathink prompt uplift, Swarm sessions, Substrate, Realm and Core built into the runtime. No base provider: bring your own keys." width="100%" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/png/banner-dark.png">
+    <img src="assets/brand/png/banner-light.png" alt="KanbanOS: agent kanban for any model, isolated by default." width="100%" />
+  </picture>
 </div>
-<p align="center">
-  <a href="https://applink.feishu.cn/client/chat/chatter/add_by_link?link_token=47ag983c-8fcb-4d6d-814b-5395193a712c&amp;qr_code=true">飞书社群</a> ·
-  <a href="https://discord.gg/z9aBcQXZQ3">Discord</a>
-</p>
 <p align="center">
   简体中文 | <a href="README.en.md">English</a>
 </p>
