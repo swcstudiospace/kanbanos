@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "revision": 54,
+  "revision": 55,
   "config": {
     "providerConfigRules": {
       "templateRules": [
@@ -2250,8 +2250,7 @@
           },
           "config": {
             "access": {
-              "type": "api-key",
-              "apiKeyManagementUrl": "https://huggingface.co/settings/tokens/new?ownUserPermissions=inference.serverless.write&tokenType=fineGrained"
+              "type": "api-key"
             },
             "api": {
               "type": "openai-chat-completions",
@@ -4539,8 +4538,7 @@
           },
           "config": {
             "access": {
-              "type": "api-key",
-              "apiKeyManagementUrl": "https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai-gateway%2Fapi-keys&title=AI+Gateway+API+Keys"
+              "type": "api-key"
             },
             "api": {
               "type": "anthropic-messages",

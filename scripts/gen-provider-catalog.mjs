@@ -353,10 +353,25 @@ async function loadSource(ompDir) {
 // ---------------------------------------------------------------------------------------------
 
 function isLocalHostname(hostname) {
-  const host = hostname.toLowerCase();
+  // A trailing dot is a fully-qualified spelling of the same host
+  // ("localhost.", "127.0.0.1."): strip it before any comparison.
+  const host = hostname.toLowerCase().replace(/\.$/, "");
   if (host === "localhost" || host.endsWith(".localhost")) return true;
   if (host.endsWith(".local") || host.endsWith(".internal") || host.endsWith(".lan")) return true;
-  if (host === "::1" || host === "[::1]" || host === "0.0.0.0") return true;
+  // A single-label hostname resolves inside the local network by definition.
+  if (!host.includes(".")) return true;
+  if (host === "0.0.0.0") return true;
+  if (host.includes(":")) {
+    // IPv6 literal (URL hostnames arrive bracket-stripped in practice, but be
+    // liberal): loopback, unspecified, link-local fe80::/10 and unique-local
+    // fc00::/7 are never public endpoints.
+    const v6 = host.replace(/^\[|\]$/g, "");
+    if (v6 === "::1" || v6 === "0:0:0:0:0:0:0:1" || v6 === "::") return true;
+    const firstHextet = v6.split(":")[0] ?? "";
+    if (/^fe[89ab]$/.test(firstHextet)) return true;
+    if (/^f[cd][0-9a-f]{0,2}$/.test(firstHextet)) return true;
+    return false;
+  }
   const octets = /^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(host);
   if (!octets) return false;
   const first = Number(octets[1]);
@@ -391,7 +406,13 @@ function normalizeManageUrl(value) {
   if (typeof value !== "string") return undefined;
   try {
     const url = new URL(value.trim());
-    return url.protocol === "https:" ? url.href : undefined;
+    // Same policy as normalizeBaseUrl: a management URL shipped in the catalog
+    // must be a public https URL without embedded credentials, query or
+    // fragment — never a local/private address.
+    if (url.protocol !== "https:") return undefined;
+    if (url.username || url.password || url.search || url.hash) return undefined;
+    if (isLocalHostname(url.hostname)) return undefined;
+    return url.href;
   } catch {
     return undefined;
   }
@@ -576,7 +597,10 @@ function analyzeProvider({
       duplicateOf.add(existing);
       continue;
     }
-    const key = `${apiType}\n${baseUrl}`;
+    // Group by the canonical endpoint key (case-insensitive, slash- and
+    // /v1-normalised), matching the duplicate detection above: rows that spell
+    // the same endpoint differently must collapse into one template group.
+    const key = endpointKey(apiType, baseUrl);
     let group = groups.get(key);
     if (!group) {
       group = { apiType, baseUrl, models: [] };
