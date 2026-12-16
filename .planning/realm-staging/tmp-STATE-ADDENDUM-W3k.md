@@ -1,0 +1,9 @@
+# STATE Addendum W3k — google + azure drafts; remaining kinds status
+
+Append to tmp-STATE.md + W3\* addenda. All drafts UNVERIFIED/UNREGISTERED (grep read-back only; no typecheck/runtime in realm).
+
+- NEW packages/provider-node/src/google-client.ts (sha 0a63b796…, 6916 B): GoogleClient, x-goog-api-key (google.ts:43), default base generativelanguage.googleapis.com/v1beta (:16), GET /models (strip `models/` prefix), POST /models/{model}:generateContent (HOST-VERIFY action suffix + response shape), systemInstruction passthrough, text-part join, status→code mapping.
+- NEW packages/provider-node/src/azure-openai-responses-client.ts (sha f4d6b360…, 7274 B): AzureOpenAIResponsesClient, resourceName→https://{resource}.openai.azure.com/openai/v1 (:260), `api-key` header never Bearer (:297-299,:321), POST /responses?api-version= (:329, default 2024-10-21 per openai-completions.ts:2224), output_text/output-text join, NO listModels (deployments host-configured). Entra auth out of scope.
+- Draft ports now 6/18: ollama-chat, openrouter, openai-completions, anthropic-messages, google-generative-ai, azure-openai-responses.
+- Remaining 12 — host-blocked with reason (not stubbed): openai-responses (Responses state/streaming — host port next after above verify), bedrock-converse-stream (needs AWS SigV4 signer + credential chain), google-vertex (GCP OAuth token acquisition), google-interactions (protocol host-verify), kiro-api (protocol host-verify), openai-codex-responses (OAuth + websocket + compaction), cursor-agent / factory-droid-agent / gitlab-duo-agent / devin-agent (agent protocols), antigravity-acp (ACP transport), apple-foundation-models (on-device framework, macOS-only).
+- Host checklist per draft (unchanged): typecheck vs RegistryProviderConfig shapes → architecture adopt → register via provider-registry-runtime + credential-security store → mocked tests per kind → PR CI green before "ported" claim.

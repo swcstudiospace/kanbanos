@@ -1,0 +1,93 @@
+# Five-tool runtime boot
+
+Status: specification, 2026-12-15. Implementation is host work after Waves 5–6 port the tools into this repository. Decisions: HITL answer 2026-12-15, boot activation `eager`. Tool set: the five Q8 native defaults (Realm, Ultrathink, Substrate, Swarm, Poteto).
+
+## Product rules
+
+- The five native tools start at desktop app boot. Boot is eager, not first use.
+- Boot never blocks the main window. The window opens without awaiting any tool. Each tool's state reaches the renderer when it settles.
+- Each tool has one state: `idle`, `starting`, `ready`, `unavailable(reason)`, or `failed(reason, retryable)`. `unavailable` means a prerequisite is missing. It is not retried in a loop; it is re-probed on user action or when the prerequisite changes.
+- Reasons are machine-readable: `not-bundled`, `missing-prerequisite:<name>`, `credentials-missing`, `platform-unsupported`, `daemon-unreachable`. Each reason maps to a user-facing next step.
+- Boot performs no model call, creates no sandbox, and writes nothing to a remote service.
+- Realm: boot ensures the control daemon only, with `daemon/ensure` semantics (start once, only when the socket is absent). Sandboxes are created per session. Quit closes the client and never sends `down`; the sandbox lasts until `realm down` (agent-realm runtime contract).
+- Realm is verified on Linux only (agent-realm). Other platforms report `unavailable(platform-unsupported)`.
+- Substrate uses bring-your-own credentials (Q7). No KanbanOS-issued tokens. A missing credential gives `unavailable(credentials-missing)`. Reconnect uses bounded backoff (Q6), shows offline honestly, and never overwrites local pairing data.
+- Ultrathink, Swarm and Poteto register at boot. Poteto keeps manual `/gsd-poteto` (Q8). Swarm and Ultrathink create their runs on demand, not at boot.
+
+## Ownership and boundaries
+
+| Tool       | Business-state owner                      | Main's job at boot                      | Boot prerequisite probe                                     |
+| ---------- | ----------------------------------------- | --------------------------------------- | ----------------------------------------------------------- |
+| Realm      | Realm daemon (agent-realm)                | ensure the daemon; track its handle     | rootless Podman 5.x, OpenShell gateway, digest-pinned image |
+| Substrate  | Substrate service in `packages/services`  | start the connection supervisor         | credential present; pairing record readable                 |
+| Ultrathink | Ultrathink service in `packages/services` | register the uplift handler             | none at boot (see open question 1)                          |
+| Swarm      | Swarm service in `packages/services`      | load the agent roster                   | prerequisites of the selected engine                        |
+| Poteto     | Poteto service in `packages/services`     | register the workflow and `/gsd-poteto` | GSD tooling present in the workspace                        |
+
+Rules (OmegaCode AGENTS.md):
+
+- Main owns windows, native operations, process supervision and message forwarding. The supervisor keeps process handles and per-tool state only. It holds no task or session state.
+- Services receive each tool through an injected port. A Service never imports a Runtime implementation directly.
+- The renderer reads tool states through `packages/ui` hooks and `IPlatformService`. It never calls `window.kanbanos`.
+- Boot takes no lease and writes no owner record. Realm's owner/lease and Swarm's stale-run guards are unchanged.
+- Logging: services use `createServiceLogger(scope)`. Lifecycle events are `info`. A recoverable failure is `warn`. A non-recoverable one, such as a handshake failure, is `error`.
+
+## State and boot order
+
+```mermaid
+stateDiagram-v2
+    [*] --> idle
+    idle --> starting: app ready
+    starting --> ready: probe passed
+    starting --> unavailable: prerequisite missing
+    starting --> failed: start error
+    failed --> starting: bounded backoff
+    unavailable --> starting: user re-probe
+    ready --> failed: connection lost
+    ready --> idle: app quit, no down sent
+```
+
+```mermaid
+sequenceDiagram
+    participant App as main ready block
+    participant Sup as boot supervisor
+    participant Tool as each tool service
+    participant UI as renderer
+    App->>UI: open main window (not awaited)
+    App->>Sup: startFiveTools() after registration
+    Sup->>Tool: probe and start, each under withTimeout
+    Tool-->>Sup: ready, unavailable(reason), or failed(reason)
+    Sup-->>UI: tool state event per tool
+```
+
+Hook point: `startFiveTools()` is called from the existing `app.whenReady()` block in `packages/desktop/src/main/index.ts` (line 2630). The existing ARMS await in `appARMSBootstrap.ts` stays on the window path. The supervisor is not awaited there.
+
+## Acceptance
+
+1. Given all prerequisites are present, when the app starts, then the window is visible before any tool is `ready`, and all five reach `ready`.
+2. Given Podman is absent, when boot runs, then Realm reports `unavailable(missing-prerequisite:podman)`, the other four start normally, and no retry timer runs for Realm.
+3. Given no Substrate credential, then Substrate reports `unavailable(credentials-missing)`. Saving a credential and re-probing moves it to `starting`.
+4. Given the Substrate endpoint is unreachable, then reconnect attempts are bounded with jitter, the UI shows offline, and local pairing data is unchanged.
+5. Given Swarm or Poteto code is not bundled, then that tool reports `unavailable(not-bundled)` and the window still opens.
+6. Given the app quits, then Realm receives no `down`, the client closes, and sandboxes keep running until `realm down`.
+7. Given an E2E run (`KANBANOS_E2E_RUN_ID` set), then boot opens no listeners and starts no pairing. This mirrors the existing guard at `packages/desktop/src/main/index.ts:1369`.
+
+## Validation (host)
+
+- `pnpm typecheck`, `pnpm lint` (React hooks rules where hooks change), `pnpm architecture:check --changed`, `pnpm verify:pre-push`.
+- Engineering and E2E tests only. App business unit tests are retired (AGENTS.md). Scenarios 1, 2, 3 and 6 run as desktop E2E, or as a scripted boot against a real Podman and a real Substrate endpoint, with the observed state table recorded in the PR body.
+- Greptile 5/5 with green CI before merge (Q2).
+
+## Sequencing
+
+The five tools are not in this repository yet. No integration code for Ultrathink, Poteto, Substrate, Swarm or Realm exists under `packages/` or `apps/`. The only hits for those names are unrelated: a JS VM "realm" in `packages/core` and the design term "Substrate" in `packages/design-plugin` skills. Waves 5–6 port them first. The supervisor and the state contract land first, with `not-bundled` as the honest state for each tool. Each tool moves to `ready` when its port lands, so every intermediate build stays truthful.
+
+## Open questions (host)
+
+1. Ultrathink with no provider key: `ready-degraded` or `unavailable(credentials-missing)`? Proposed default: `unavailable`.
+2. Boot budget per tool for `withTimeout`. The host sets the constant and records the measured value.
+3. Realm daemon location and supervision in packaged builds on macOS and Windows. Unverified; Linux only today.
+
+## Naming
+
+`KANBANOS_E2E_RUN_ID` and other `KANBANOS_*` names stay readable until the Wave 3 rename (Step 3 of `tmp-REBRAND-EXECUTION.md`).

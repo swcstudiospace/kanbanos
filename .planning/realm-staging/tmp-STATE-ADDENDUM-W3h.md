@@ -1,0 +1,9 @@
+# STATE Addendum W3h — ollama-chat draft port (UNVERIFIED, unregistered)
+
+Append to tmp-STATE.md + W3\* addenda.
+
+- NEW files (write-tool, subdir creation denied PATH_ESCAPE so placed at existing src level): packages/provider-node/src/ollama-client.ts (sha 3a6c9e51…, 5934 B), packages/provider-node/src/ollama-provider.ts (sha 9316d97c…, 2937 B).
+- Content: OllamaClient (listModels GET /api/tags, chat POST /api/chat stream:false, timeout AbortController, caller-signal link, status→code mapping 401/403 auth-failed, 429 rate-limited, 5xx provider-unavailable, malformed JSON/shape detection, optional Bearer key never logged) + descriptor factory (templateId `ollama-chat`, no fake model defaults). Grounded in oh-my-pi ollama.ts:589,605,626 + api-registry.ts:31; MIT provenance headers in both files. pi-catalog/pi-utils imports NOT copied.
+- Verification status: grep read-back only. Runtime smoke BLOCKED: exec node import → EACCES (sandbox user cannot read write-tool owner-only files). Typecheck NOT run (no pnpm/node_modules). Treat as DRAFT — do not enable.
+- HOST CHECKLIST before registration: (1) pnpm typecheck fix vs RegistryProviderConfig/RegistryModelConfig exact shapes (resolver.ts:168-172; optionSpecs.reasoningLevel required); (2) architecture:adopt new files; (3) wire via provider-registry-runtime.ts + config-service (credential via credential-security bound store, separate namespace, keyless default); (4) mocked-transport tests: tags success/filtering, chat success, 401/429/500 mapping, timeout, malformed JSON, empty model; (5) knip/export-usage check; (6) UI provider entry only after (1)–(5) green in PR CI.
+- Pattern for remaining 17 kinds: same staged method — source read → adapted new files → host typecheck+mocked tests → register. No provider marked ported until host CI green.

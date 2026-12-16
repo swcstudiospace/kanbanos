@@ -1,0 +1,19 @@
+{
+  "$schema": "./node_modules/oxfmt/configuration_schema.json",
+  "ignorePatterns": [
+    ".gitlab/**/*.yml",
+    "apps/kanbanos-cli/tests/gb2312.js",
+    "docs/electron/docs/fiddles/**/*.html",
+    "packages/kanbanos-cua/**",
+    "packages/desktop/src/renderer/src/plugin-sandbox/genUiTweakRuntime.js",
+    "apps/kanbanos-cli/packages/visualize-plugin/skills/visualize/assets/**",
+    "apps/kanbanos-cli/packages/design-plugin/skills/design/design-resources/**",
+    "THIRD-PARTY-NOTICES.md",
+    "third-party/inventory.json",
+    "third-party/upstream/**",
+    "third-party/native-search/licenses/**",
+    "third-party/runtime/*.txt",
+    "docs/knip/docs/LICENSE",
+    "docs/knip/docs/licenses/**"
+  ]
+}

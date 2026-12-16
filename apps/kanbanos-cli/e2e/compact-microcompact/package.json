@@ -1,0 +1,11 @@
+{
+  "name": "kanbanos-compact-microcompact-e2e",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dry-run": "node run.mjs --dry-run",
+    "e2e": "node run.mjs",
+    "docker:build": "docker build -f Dockerfile -t kanbanos-compact-microcompact ../..",
+    "docker:e2e": "docker run --rm -e KANBANOS_API_KEY kanbanos-compact-microcompact"
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "extensionName": { "message": "KanbanOS Browser Bridge" },
+  "extensionDescription": {
+    "message": "Lets the KanbanOS desktop app control the Chrome tabs it opens, using this Chrome profile's sign-ins."
+  },
+  "popupTitle": { "message": "KanbanOS Browser Bridge" },
+  "statusConnected": { "message": "Connected to KanbanOS" },
+  "statusDisconnected": { "message": "KanbanOS is not running" },
+  "statusConnecting": { "message": "Looking for KanbanOS…" },
+  "controlledTabs": {
+    "message": "Tabs controlled by KanbanOS: $COUNT$",
+    "placeholders": { "count": { "content": "$1" } }
+  },
+  "popupHint": {
+    "message": "KanbanOS opens its tabs in a \"KanbanOS\" tab group. Chrome shows a debugging bar while KanbanOS controls a tab; click Cancel there to stop it."
+  },
+  "reconnect": { "message": "Reconnect" }
+}
