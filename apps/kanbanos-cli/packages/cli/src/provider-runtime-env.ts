@@ -5,14 +5,11 @@ import {
   materializeKanbanOSBuiltinProviderConfig,
   NodeKanbanOSBuiltinProviderConfigSource,
   PERSONAL_PROVIDER_CONFIG_FILE_NAME,
-  resolveKanbanOSBuiltinCachePaths,
-  resolveKanbanOSBuiltinClientPlatform,
   KANBANOS_BUILTIN_PROVIDER_BUNDLED_CONFIG_FILE_ENV,
   KANBANOS_BUILTIN_PROVIDER_CONFIG_FILE_ENV,
   KANBANOS_PERSONAL_PROVIDER_CONFIG_FILE_ENV,
   type KanbanOSBuiltinRefreshEvent,
 } from "@kanbanos/provider-node";
-import { resolveRuntimeKanbanOSEndpointOrigin, KANBANOS_VERSION } from "@kanbanos/shared";
 import type { CliEnv } from "./env.js";
 
 export const SEA_KANBANOS_BUILTIN_PROVIDER_CONFIG_ASSET_KEY = "kanbanos-provider/kanbanos-builtin.json";
@@ -74,18 +71,9 @@ export async function prepareCliProviderRuntimeEnv(
     }));
   const personalFilePath =
     explicitPersonal ?? join(dataBaseDir, ".kanbanos", "v2", PERSONAL_PROVIDER_CONFIG_FILE_NAME);
-  const appVersion = options.appVersion ?? KANBANOS_VERSION;
-  const platform = options.platform ?? resolveKanbanOSBuiltinClientPlatform();
-  const kanbanosEndpointOrigin = resolveRuntimeKanbanOSEndpointOrigin(options.env);
-  const cachePaths = resolveKanbanOSBuiltinCachePaths({
-    environmentConfigRoot: join(dataBaseDir, ".kanbanos", "v2"),
-    platform,
-    appVersion,
-    kanbanosEndpointOrigin,
-  });
+  // 只校验并使用随包 Bundled 文件；不再维护 CDN 的 Active 缓存。
   const source = new NodeKanbanOSBuiltinProviderConfigSource({
     bundledFilePath: kanbanosBuiltinFilePath,
-    activeFilePath: cachePaths.activeFilePath,
     watch: false,
   });
   // 入口只准备资源和路径；下载由 Prompt/TUI 长生命周期 Runtime 持有并取消。
@@ -96,7 +84,7 @@ export async function prepareCliProviderRuntimeEnv(
   }
 
   return {
-    [KANBANOS_BUILTIN_PROVIDER_CONFIG_FILE_ENV]: cachePaths.activeFilePath,
+    [KANBANOS_BUILTIN_PROVIDER_CONFIG_FILE_ENV]: kanbanosBuiltinFilePath,
     [KANBANOS_BUILTIN_PROVIDER_BUNDLED_CONFIG_FILE_ENV]: kanbanosBuiltinFilePath,
     [KANBANOS_PERSONAL_PROVIDER_CONFIG_FILE_ENV]: personalFilePath,
   };
