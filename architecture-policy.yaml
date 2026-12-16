@@ -25,6 +25,15 @@ modules:
       - packages/session-control/src/testing/index.ts
     layers: { contract: contract, domain: domain, app: application }
     owner: conversation
+  - id: auth
+    roots: [packages/auth/src, packages/auth/vitest.config.ts]
+    managed: true
+    requires: []
+    publicEntrypoints:
+      - packages/auth/src/index.ts
+      - packages/auth/src/contract.ts
+    layers: { adapters: . }
+    owner: platform
   - id: connectors
     roots: [packages/connectors/src, packages/connectors/vitest.config.ts]
     managed: true
@@ -1093,7 +1102,7 @@ modules:
     publicEntrypoints:
       - apps/kanbanos-cli/packages/core/src/runtime/conversation-quote-context/contract.ts
       - apps/kanbanos-cli/packages/core/src/runtime/helpers/conversation-quotes.ts
-    layers: { domain: . }
+    layers: { adapters: . }
     owner: agent
   - id: tool-search-comparison
     roots:
@@ -1105,7 +1114,7 @@ modules:
     publicEntrypoints:
       - apps/kanbanos-cli/tools/prompt-trajectory/src/tool-search-comparison-contract/contract.ts
       - apps/kanbanos-cli/tools/prompt-trajectory/src/tool-search-comparison.ts
-    layers: { domain: . }
+    layers: { adapters: . }
     owner: agent
   - id: window-topic-resource-relay
     roots:
