@@ -53,6 +53,35 @@ const PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
 const SENSITIVE_KEY =
   /^(?:authorization|proxy-authorization|x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|token|secret|password|passphrase|cookie|set-cookie)$/i;
 
+const SENSITIVE_KEY_WORDS: ReadonlySet<string> = new Set([
+  "authorization",
+  "auth",
+  "token",
+  "secret",
+  "password",
+  "passphrase",
+  "credential",
+  "credentials",
+  "cookie",
+  "key",
+]);
+
+/**
+ * A key is sensitive when it matches a known credential name exactly, or when any of
+ * its words (camelCase / snake_case / kebab-case split) is a credential word — so
+ * `authToken`, `secretAccessKey` and `x-api-key` are all caught, while `monkey` or
+ * `keyboard` are not.
+ */
+function isSensitiveKey(key: string): boolean {
+  if (SENSITIVE_KEY.test(key)) return true;
+  const words = key
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .split(/[^A-Za-z0-9]+/)
+    .filter((word) => word.length > 0)
+    .map((word) => word.toLowerCase());
+  return words.some((word) => SENSITIVE_KEY_WORDS.has(word));
+}
+
 /** Masks known secrets (exact values) and common credential shapes inside free text. */
 export function redactString(text: string, secrets: readonly Secret[] = []): string {
   let out = text;
@@ -99,7 +128,9 @@ function walk(value: unknown, secrets: readonly Secret[], seen: WeakSet<object>)
     if (value instanceof Map) {
       return Array.from(value.entries()).map(([k, v]: [unknown, unknown]) => [
         walk(k, secrets, seen),
-        walk(v, secrets, seen),
+        typeof k === "string" && isSensitiveKey(k) && v !== undefined && v !== null
+          ? REDACTED
+          : walk(v, secrets, seen),
       ]);
     }
     if (value instanceof Set) {
@@ -108,7 +139,7 @@ function walk(value: unknown, secrets: readonly Secret[], seen: WeakSet<object>)
     const entries: Array<[string, unknown]> = [];
     for (const [key, child] of Object.entries(value)) {
       const masked =
-        SENSITIVE_KEY.test(key) && child !== undefined && child !== null
+        isSensitiveKey(key) && child !== undefined && child !== null
           ? REDACTED
           : walk(child, secrets, seen);
       entries.push([key, masked]);
