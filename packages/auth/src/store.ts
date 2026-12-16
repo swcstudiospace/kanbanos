@@ -77,6 +77,8 @@ const KEY_BYTES = 32;
 const SALT_BYTES = 16;
 const IV_BYTES = 12;
 const TAG_BYTES = 16;
+/** Bound on retained derived keys; the envelope salt changes whenever the file is replaced. */
+const MAX_DERIVED_KEY_CACHE = 4;
 
 function isValidKdf(kdf: KdfParams): boolean {
   return (
@@ -316,6 +318,14 @@ export class EncryptedFileCredentialStore implements CredentialStore {
     if (cached !== undefined) return cached;
     const key = await deriveScryptKey(this.passphrase.reveal(), salt, kdf);
     this.keyCache.set(cacheId, key);
+    // Bound retained key material: evict (and wipe) the oldest derivations so a
+    // long-lived process cannot accumulate keys for every replaced envelope salt.
+    while (this.keyCache.size > MAX_DERIVED_KEY_CACHE) {
+      const oldest = this.keyCache.keys().next().value;
+      if (oldest === undefined) break;
+      this.keyCache.get(oldest)?.fill(0);
+      this.keyCache.delete(oldest);
+    }
     return key;
   }
 

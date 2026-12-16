@@ -129,6 +129,22 @@ export class RefreshManager {
           }
           throw error;
         }
+        // Re-read before persisting: a concurrent sign-in (store.set does not take
+        // this lock) may have replaced the credential while the token request was in
+        // flight. Never clobber a newer credential with the refreshed older one.
+        const latest = await this.options.store.get(key);
+        if (latest === undefined || latest.kind !== "oauth") {
+          throw new AuthError(
+            "invalid_credential",
+            "the credential was removed while it was being refreshed",
+          );
+        }
+        if (latest.refreshToken?.reveal() !== refreshToken.reveal()) {
+          if (this.isFresh(latest)) {
+            this.emit(key, "refresh_succeeded");
+          }
+          return latest;
+        }
         // Persist the rotated refresh token before anyone can use the new access token.
         await this.options.store.set(key, refreshed);
         this.emit(key, "refresh_succeeded");

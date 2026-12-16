@@ -36,9 +36,16 @@ const DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
 const DEFAULT_INTERVAL_SEC = 5;
 const SLOW_DOWN_STEP_MS = 5000;
 
-function positiveNumber(value: unknown): number | undefined {
+/** Device codes are short-lived (RFC 8628); a day is a generous ceiling. */
+const MAX_DEVICE_EXPIRES_IN_SEC = 86_400;
+/** Polling intervals beyond five minutes are treated as server error, not honoured. */
+const MAX_INTERVAL_SEC = 300;
+
+function positiveNumber(value: unknown, max: number): number | undefined {
   const parsed = typeof value === "string" ? Number(value) : value;
-  return typeof parsed === "number" && Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+  return typeof parsed === "number" && Number.isFinite(parsed) && parsed > 0 && parsed <= max
+    ? parsed
+    : undefined;
 }
 
 /** RFC 8628 §3.1/3.2. */
@@ -64,7 +71,7 @@ export async function requestDeviceAuthorization(
   const deviceCode = body["device_code"];
   const userCode = body["user_code"];
   const verificationUri = body["verification_uri"] ?? body["verification_url"];
-  const expiresInSec = positiveNumber(body["expires_in"]);
+  const expiresInSec = positiveNumber(body["expires_in"], MAX_DEVICE_EXPIRES_IN_SEC);
   if (
     typeof deviceCode !== "string" ||
     deviceCode === "" ||
@@ -80,7 +87,7 @@ export async function requestDeviceAuthorization(
     userCode,
     verificationUri,
     expiresInSec,
-    intervalSec: positiveNumber(body["interval"]) ?? DEFAULT_INTERVAL_SEC,
+    intervalSec: positiveNumber(body["interval"], MAX_INTERVAL_SEC) ?? DEFAULT_INTERVAL_SEC,
   };
   return typeof complete === "string" ? { ...base, verificationUriComplete: complete } : base;
 }

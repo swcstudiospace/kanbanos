@@ -33,6 +33,20 @@ export type Credential = ApiKeyCredential | OAuthCredential | CloudCredential;
 
 const MAX_ID_LENGTH = 256;
 
+function hasLoneSurrogate(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = text.charCodeAt(i + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return true;
+      i++;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function hasControlCharacter(text: string): boolean {
   for (const ch of text) {
     const code = ch.codePointAt(0) ?? 0;
@@ -47,7 +61,8 @@ export function assertProfileKey(key: ProfileKey): void {
       typeof part !== "string" ||
       part.length === 0 ||
       part.length > MAX_ID_LENGTH ||
-      hasControlCharacter(part)
+      hasControlCharacter(part) ||
+      hasLoneSurrogate(part)
     ) {
       throw new AuthError(
         "invalid_credential",
