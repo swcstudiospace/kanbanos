@@ -72,6 +72,13 @@ const NON_CHAT_ID_MARKERS = Object.freeze([
   "stable-diffusion",
   "-speech",
   "speech-",
+  "-image",
+  "klingai/",
+  "-asr",
+  "asr-",
+  "-stt",
+  "stt-",
+  "voicemail",
 ]);
 
 const OUTPUT_PATHS = Object.freeze({
@@ -755,9 +762,11 @@ function analyzeProvider({
       duplicateOf.add(existing);
       continue;
     }
-    // Group by the canonical endpoint key (case-insensitive, slash- and
-    // /v1-normalised), matching the duplicate detection above: rows that spell
-    // the same endpoint differently must collapse into one template group.
+    // Group by the canonical endpoint key (canonical origin, trailing-slash
+    // trimmed; path spelling — including a trailing /v1 — is significant),
+    // matching the duplicate detection above: rows that spell the same endpoint
+    // differently only in origin casing, default port or host dot collapse into
+    // one template group.
     const key = endpointKey(apiType, baseUrl);
     let group = groups.get(key);
     if (!group) {
@@ -855,7 +864,11 @@ function collectExistingTemplates(base) {
     existingTemplateIds.add(rule.templateId);
     const api = rule.config?.api;
     if (isRecord(api) && typeof api.type === "string" && typeof api.baseUrl === "string") {
-      const key = endpointKey(api.type, api.baseUrl);
+      // Canonicalise existing baseUrls exactly like generated ones (default port
+      // dropped, trailing host dot stripped): a hand-written template spelled
+      // https://host.:443/v1 must dedupe against the generated https://host/v1.
+      const canonical = normalizeBaseUrl(api.baseUrl) ?? api.baseUrl;
+      const key = endpointKey(api.type, canonical);
       if (!existingEndpoints.has(key)) existingEndpoints.set(key, rule.templateId);
     }
   }
@@ -1123,7 +1136,7 @@ async function runWrite(options) {
   const source = await loadSource(options.ompDir);
   if (!source) {
     throw new Error(
-      `oh-my-pi reference checkout not found at ${resolve(repositoryRoot, options.ompDir)}; pass --omp-dir <path>`,
+      `oh-my-pi reference checkout not found at ${resolve(repositoryRoot, options.ompDir)}; run \`pnpm fetch:provider-reference\` or pass --omp-dir <path>`,
     );
   }
   // Coverage is decided against the production file; the test twin receives the same fragment.
@@ -1182,7 +1195,7 @@ async function runCheck(options) {
   const source = await loadSource(options.ompDir);
   if (!source && options.requireSource) {
     throw new Error(
-      `oh-my-pi reference checkout not found at ${resolve(repositoryRoot, options.ompDir)} (--require-source)`,
+      `oh-my-pi reference checkout not found at ${resolve(repositoryRoot, options.ompDir)} (--require-source); run \`pnpm fetch:provider-reference\``,
     );
   }
   const problems = [];
