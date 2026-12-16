@@ -1,6 +1,6 @@
 # First-party auth
 
-Public entrypoint: `@kanbanos/auth` (`index.ts`). No runtime dependencies and no dependency on any ZCode/Z.AI endpoint.
+Public entrypoint: `@kanbanos/auth` (`index.ts`). No runtime dependencies and no dependency on any third-party vendor endpoint.
 
 - **Secrets never print.** `Secret` is opaque; `toString`, `toJSON` and `util.inspect` yield `[REDACTED]`. `redactString` / `redactDeep` mask tokens and credential-shaped keys. A canary test asserts no module leaks a seeded secret into JSON, inspect output or error messages.
 - **Credential storage.** `CredentialStore` has memory, encrypted-file (AES-256-GCM, scrypt-derived key, 0600 file / 0700 dir, tamper detection, atomic write) and keychain-backed implementations (the concrete OS keychain backend is injected). There is no plaintext-on-disk path.
