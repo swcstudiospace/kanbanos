@@ -33,11 +33,16 @@ describe("aggregateSlashCommands", () => {
     expect(collisions).toEqual([]);
   });
 
-  it("resolves /realm to Realm by ownership and keeps the other copies reachable by qualified name", () => {
-    const { commands, collisions } = aggregateSlashCommands(snapshot({ swarm: ["realm"], ultrathink: ["realm"], realm: ["realm"] }), { builtinNames: none });
-    expect(collisions).toEqual([{ name: "realm", winner: "realm", losers: ["ultrathink", "swarm"], reason: "ownership" }]);
-    expect(commands.filter((c) => c.bare === "realm").map((c) => c.connector)).toEqual(["realm"]);
-    expect(commands.map((c) => c.qualified)).toEqual(["realm:realm", "swarm:realm", "ultrathink:realm"]);
+  it("resolves /realm to Swarm by default ownership (Ultrathink copy stays reachable by qualified name)", () => {
+    const { commands, collisions } = aggregateSlashCommands(snapshot({ swarm: ["realm"], ultrathink: ["realm"] }), { builtinNames: none });
+    expect(collisions).toEqual([{ name: "realm", winner: "swarm", losers: ["ultrathink"], reason: "ownership" }]);
+    expect(commands.filter((c) => c.bare === "realm").map((c) => c.connector)).toEqual(["swarm"]);
+    expect(commands.map((c) => c.qualified)).toEqual(["swarm:realm", "ultrathink:realm"]);
+  });
+
+  it("a Realm-owned /realm wins when ownership says so", () => {
+    const { collisions } = aggregateSlashCommands(snapshot({ swarm: ["realm"], realm: ["realm"] }), { builtinNames: none, ownership: { realm: "realm" } });
+    expect(collisions[0]).toMatchObject({ winner: "realm", losers: ["swarm"], reason: "ownership" });
   });
 
   it("falls back to precedence when there is no designated owner", () => {

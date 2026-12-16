@@ -28,7 +28,7 @@ const plan = [];
 for (const connector of lock.connectors) {
   if (wanted.size > 0 && !wanted.has(connector.id)) continue;
   const dir = join(root, connector.submodulePath);
-  run(root, "submodule", "update", "--init", "--", connector.submodulePath);
+  run(root, "submodule", "update", "--init", "--recursive", "--", connector.submodulePath);
   run(dir, "fetch", "--quiet", "origin", "main");
   const target = run(dir, "rev-parse", "origin/main");
   if (target === connector.pinnedSha) {
@@ -39,10 +39,26 @@ for (const connector of lock.connectors) {
   plan.push({ connector, dir, target, count });
 }
 
-// Phase 2: apply gitlinks, then write the lock once, and only when a pin changed.
-for (const { connector, dir, target, count } of plan) {
-  run(dir, "checkout", "--quiet", target);
-  run(root, "add", "--", connector.submodulePath);
+// Phase 2: apply gitlinks; if any step fails, roll every applied connector back to its previous pin so
+// the index never disagrees with connectors.lock.json. The lock is written once, last, and only on change.
+const applied = [];
+try {
+  for (const entry of plan) {
+    run(entry.dir, "checkout", "--quiet", entry.target);
+    run(root, "add", "--", entry.connector.submodulePath);
+    applied.push(entry);
+  }
+} catch (error) {
+  for (const entry of applied.reverse()) {
+    run(entry.dir, "checkout", "--quiet", entry.connector.pinnedSha);
+    run(root, "add", "--", entry.connector.submodulePath);
+  }
+  console.error(
+    `bump failed, rolled back ${applied.length} connector(s): ${error instanceof Error ? error.message : error}`,
+  );
+  process.exit(1);
+}
+for (const { connector, target, count } of plan) {
   console.log(
     `${connector.id}: ${connector.pinnedSha.slice(0, 12)} -> ${target.slice(0, 12)} (${count} commits)`,
   );

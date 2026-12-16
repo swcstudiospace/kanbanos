@@ -4,8 +4,13 @@ import type { ConnectorId, ConnectorSnapshot } from "./contract.js";
 /** Default precedence when two connectors register the same bare command name. */
 export const DEFAULT_PRECEDENCE: readonly ConnectorId[] = ["core", "ultrathink", "swarm", "substrate", "realm"];
 
-/** Command names with a designated owner regardless of precedence. Realm owns `/realm`. */
-export const DEFAULT_OWNERSHIP: Readonly<Record<string, ConnectorId>> = { realm: "realm" };
+/**
+ * Command names with a designated owner regardless of precedence. Realm itself registers only `realm-*`
+ * commands; `/realm` (status/attach/detach) is implemented by Swarm's code-registered command, while
+ * Ultrathink ships a markdown copy. Until a Realm-owned `/realm` exists, Swarm owns the bare name and
+ * the Ultrathink copy stays reachable as `ultrathink:realm`.
+ */
+export const DEFAULT_OWNERSHIP: Readonly<Record<string, ConnectorId>> = { realm: "swarm" };
 
 export interface AggregateOptions {
   /** Names of KanbanOS built-in slash commands. A connector command never shadows one. */

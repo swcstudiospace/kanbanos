@@ -121,7 +121,8 @@ export class ConnectorRegistry {
       });
       const work = (async (): Promise<ConnectorSnapshotEntry> => {
         const status = await adapter.probe(ctx);
-        const surface = status.state === "unavailable" ? EMPTY_SURFACE : await adapter.surface(ctx);
+        // Always discover: an unavailable connector's commands stay listed (as unavailable) in the aggregate.
+        const surface = await adapter.surface(ctx);
         return { manifest, status, surface };
       })();
       work.catch(() => undefined); // the race below observes failures; avoid an unhandled rejection after a timeout
@@ -151,7 +152,8 @@ export class ConnectorRegistry {
         remediation: "Retry; if it persists check the connector checkout and prerequisites.",
         checkedAt: this.#now().toISOString(),
       },
-      surface: EMPTY_SURFACE,
+      // Code-registered commands are known statically, so they stay listed as unavailable.
+      surface: { slashCommands: manifest.codeCommands.map(({ name }) => ({ name })) },
     };
   }
 }

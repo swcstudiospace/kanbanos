@@ -48,7 +48,6 @@ describe("ConnectorRegistry refresh", () => {
     });
     const snap = await registry.refresh();
     expect(snap.swarm.status).toMatchObject({ state: "unavailable", reasons: ["health probe failed: boom"] });
-    expect(snap.swarm.surface.slashCommands).toEqual([]);
     expect(snap.core.status.state).toBe("ready");
     expect(warnings).toEqual([{ kind: "probe_failed", id: "swarm", message: "boom" }]);
   });
@@ -75,10 +74,21 @@ describe("ConnectorRegistry refresh", () => {
     }
   });
 
-  it("does not surface commands for an unavailable connector", async () => {
-    const down: ConnectorStatus = { state: "unavailable", reasons: ["not checked out"], checkedAt: "t" };
+  it("keeps an unavailable connector's commands discoverable so they can be listed as unavailable", async () => {
+    const down: ConnectorStatus = { state: "unavailable", reasons: ["bun missing"], checkedAt: "t" };
     const snap = await new ConnectorRegistry({ adapters: all({ realm: async () => down }), repoRoot: "/r" }).refresh();
-    expect(snap.realm.surface.slashCommands).toEqual([]);
+    expect(snap.realm.status.state).toBe("unavailable");
+    expect(snap.realm.surface.slashCommands).toEqual([{ name: "realm-cmd" }]);
+  });
+
+  it("a failed probe falls back to the statically known code commands", async () => {
+    const withCommands: ConnectorAdapter = {
+      ...adapter("swarm", async () => { throw new Error("boom"); }),
+      manifest: manifest("swarm", { codeCommands: [{ name: "swarm", source: "x.ts" }] }),
+    };
+    const adapters = [withCommands, ...all().filter((a) => a.manifest.id !== "swarm")];
+    const snap = await new ConnectorRegistry({ adapters, repoRoot: "/r" }).refresh();
+    expect(snap.swarm.surface.slashCommands).toEqual([{ name: "swarm" }]);
   });
 });
 

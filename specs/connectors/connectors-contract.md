@@ -24,7 +24,7 @@ Owner module: `packages/connectors` (`@kanbanos/connectors`). Design discovery: 
 | 4 | Some runtimes missing => `degraded`; all missing => `unavailable` | `adapter.test.ts` |
 | 5 | A throwing or hung probe isolates to its connector; `refresh()` never rejects | `registry.test.ts` |
 | 6 | Disable request from any source is not honored and is reported | `registry.test.ts` |
-| 7 | `/realm` owned by Realm; precedence fallback; built-in never shadowed | `collisions.test.ts` |
+| 7 | `/realm` owned by Swarm; precedence fallback; built-in never shadowed | `collisions.test.ts` |
 | 8 | Commands of an unavailable connector stay listed as unavailable with reason | `collisions.test.ts` |
 | 9 | Lock-declared code commands still exist in the pinned sources | `submodule-contract.test.ts` |
 
