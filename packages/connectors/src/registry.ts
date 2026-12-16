@@ -41,6 +41,7 @@ export class ConnectorRegistry {
   readonly #now: () => Date;
   readonly #warn: (warning: ConnectorWarning) => void;
   #snapshot: ConnectorSnapshot;
+  #inflight: Promise<ConnectorSnapshot> | undefined;
 
   constructor(options: ConnectorRegistryOptions) {
     const adapters = new Map<ConnectorId, ConnectorAdapter>();
@@ -59,7 +60,15 @@ export class ConnectorRegistry {
     this.#repoRoot = options.repoRoot;
     this.#timeoutMs = options.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
     this.#now = options.now ?? (() => new Date());
-    this.#warn = options.onWarning ?? (() => undefined);
+    const onWarning = options.onWarning ?? (() => undefined);
+    // A throwing host callback must never break health reporting.
+    this.#warn = (warning) => {
+      try {
+        onWarning(warning);
+      } catch {
+        // ignored: warnings are advisory
+      }
+    };
     this.#snapshot = this.#initialSnapshot();
   }
 
@@ -72,7 +81,18 @@ export class ConnectorRegistry {
    * Probes every connector concurrently. Never rejects: a probe that throws or exceeds the timeout
    * produces an `unavailable` status with the reason, and the other connectors are unaffected.
    */
-  async refresh(signal?: AbortSignal): Promise<ConnectorSnapshot> {
+  refresh(signal?: AbortSignal): Promise<ConnectorSnapshot> {
+    // Concurrent callers share one probe round, so a slower earlier round can never overwrite a newer snapshot.
+    if (this.#inflight === undefined) {
+      const round = this.#refreshOnce(signal).finally(() => {
+        this.#inflight = undefined;
+      });
+      this.#inflight = round;
+    }
+    return this.#inflight;
+  }
+
+  async #refreshOnce(signal?: AbortSignal): Promise<ConnectorSnapshot> {
     const entries = await Promise.all(
       CONNECTOR_IDS.map(async (id): Promise<[ConnectorId, ConnectorSnapshotEntry]> => {
         const adapter = this.#adapters.get(id);

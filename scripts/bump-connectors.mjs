@@ -50,6 +50,8 @@ try {
   for (const entry of plan) {
     applied.push(entry); // before the work, so a partial step (checkout done, add failed) is also rolled back
     run(entry.dir, "checkout", "--quiet", entry.target);
+    // Nested submodules (Core: gsd-core, plugins) must follow the new pin or local probes diverge from CI.
+    run(entry.dir, "submodule", "update", "--init", "--recursive");
     run(root, "add", "--", entry.connector.submodulePath);
   }
   const next = structuredClone(lock);
@@ -61,6 +63,7 @@ try {
   for (const entry of [...applied].reverse()) {
     try {
       run(entry.dir, "checkout", "--quiet", entry.connector.pinnedSha);
+      run(entry.dir, "submodule", "update", "--init", "--recursive");
       run(root, "add", "--", entry.connector.submodulePath);
     } catch (rollbackError) {
       failures.push(

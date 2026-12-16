@@ -105,6 +105,31 @@ describe("ConnectorRegistry refresh", () => {
   });
 });
 
+describe("refresh coordination", () => {
+  it("concurrent refresh calls share one probe round", async () => {
+    let probes = 0;
+    const registry = new ConnectorRegistry({
+      adapters: all({ core: async () => { probes++; return ready; } }),
+      repoRoot: "/r",
+    });
+    const [a, b] = await Promise.all([registry.refresh(), registry.refresh()]);
+    expect(a).toBe(b);
+    expect(probes).toBe(1);
+    await registry.refresh();
+    expect(probes).toBe(2);
+  });
+
+  it("a throwing onWarning callback cannot make refresh() reject", async () => {
+    const registry = new ConnectorRegistry({
+      adapters: all({ swarm: async () => { throw new Error("boom"); } }),
+      repoRoot: "/r",
+      onWarning: () => { throw new Error("logger down"); },
+    });
+    await expect(registry.refresh()).resolves.toBeDefined();
+    expect(registry.snapshot().swarm.status.state).toBe("unavailable");
+  });
+});
+
 describe("disable requests", () => {
   it("are never honored: the connector stays registered with unchanged status, and the attempt is reported", async () => {
     const warnings: ConnectorWarning[] = [];
