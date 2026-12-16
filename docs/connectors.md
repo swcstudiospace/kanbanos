@@ -34,4 +34,4 @@ Never edit files inside `connectors/*`; propose changes upstream.
 
 ## Runtime prerequisites
 
-Python 3.11+ (Core, Swarm), Bun 1.1+ (Swarm, Substrate, Ultrathink), Node.js 22.13+ (Realm). A missing prerequisite shows the connector as `degraded` or `unavailable` with an install hint; it never blocks app start.
+Minimum versions are declared per connector in `connectors/connectors.lock.json` (`runtimeMinimums`): Core needs Python 3.11 and Node 24, Swarm Python 3.12 and Bun 1.1, Substrate Bun 1.4, Ultrathink Bun 1.2, Realm Node 22.13. A missing or too-old runtime shows the connector as `degraded` (some runtimes missing) or `unavailable` (all missing) with an install hint; it never blocks app start.

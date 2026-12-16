@@ -31,6 +31,19 @@ describe("probeRuntime", () => {
     expect(probe).toMatchObject({ ok: true, version: "3.12.1" });
   });
 
+  it("tries every candidate: python3 too old but python current is accepted", async () => {
+    const probe = await probeRuntime("python", answering({ python3: "Python 3.9.2", python: "Python 3.12.1" }), signal);
+    expect(probe).toMatchObject({ ok: true, version: "3.12.1" });
+  });
+
+  it("honours a per-connector minimum (Swarm needs Python 3.12)", async () => {
+    const exec = answering({ python3: "Python 3.11.9" });
+    expect((await probeRuntime("python", exec, signal)).ok).toBe(true);
+    const strict = await probeRuntime("python", exec, signal, "3.12");
+    expect(strict.ok).toBe(false);
+    expect(strict.reason).toContain("3.12.0 or newer is required");
+  });
+
   it("reports an old version with what is needed", async () => {
     const probe = await probeRuntime("python", answering({ python3: "Python 3.9.2" }), signal);
     expect(probe.ok).toBe(false);

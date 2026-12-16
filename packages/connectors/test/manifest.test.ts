@@ -46,6 +46,15 @@ describe("connectors.lock.json", () => {
     expect(() => parseConnectorLock(lock([entry("core", { pinnedSha: "abc" }), ...allFive().slice(1)]))).toThrow(/40-char/);
   });
 
+  it("requires at least one runtime and validates per-runtime minimums", () => {
+    const rest = allFive().slice(1);
+    expect(() => parseConnectorLock(lock([entry("core", { runtimes: [] }), ...rest]))).toThrow(/at least one runtime/);
+    expect(() => parseConnectorLock(lock([entry("core", { runtimeMinimums: { bun: "1.0" } }), ...rest]))).toThrow(/not one of the connector's runtimes/);
+    expect(() => parseConnectorLock(lock([entry("core", { runtimeMinimums: { node: "latest" } }), ...rest]))).toThrow(/must be a version/);
+    const [core] = parseConnectorLock(lock([entry("core", { runtimeMinimums: { node: "24.0" } }), ...rest]));
+    expect(core?.runtimeMinimums).toEqual({ node: "24.0" });
+  });
+
   it("rejects paths that escape the submodule and unknown runtimes", () => {
     expect(() => parseConnectorLock(lock([entry("core", { checkoutMarker: "../x" }), ...allFive().slice(1)]))).toThrow(/without "\.\."/);
     expect(() => parseConnectorLock(lock([entry("core", { runtimes: ["ruby"] }), ...allFive().slice(1)]))).toThrow(/unknown runtime "ruby"/);

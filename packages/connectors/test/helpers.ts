@@ -14,6 +14,7 @@ export function manifest(id: ConnectorId, overrides: Partial<ConnectorManifest> 
     pinnedSha: SHA,
     license: "AGPL-3.0-only",
     runtimes: ["node"],
+    runtimeMinimums: {},
     builtin: true,
     removable: false,
     checkoutMarker: "marker.txt",

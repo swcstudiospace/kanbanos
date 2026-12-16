@@ -77,21 +77,28 @@ export async function probeRuntime(
   runtime: ConnectorRuntime,
   exec: Exec,
   signal: AbortSignal,
+  minimumOverride?: string,
 ): Promise<RuntimeProbe> {
   const requirement = RUNTIME_REQUIREMENTS[runtime];
-  const needed = requirement.minimum.join(".");
+  const minimum = (minimumOverride === undefined ? undefined : parseVersion(minimumOverride)) ?? requirement.minimum;
+  const needed = minimum.join(".");
+  // Every candidate is tried: `python3` may be too old while `python` is current (or the reverse).
+  let tooOld: { readonly version: string } | undefined;
   for (const command of requirement.commands) {
     const result = await exec(command, ["--version"], { timeoutMs: 5000, signal });
     if (result.code !== 0) continue;
     const version = parseVersion(`${result.stdout}\n${result.stderr}`);
     if (version === undefined) continue;
     const text = version.join(".");
-    if (meetsMinimum(version, requirement.minimum)) return { runtime, ok: true, version: text };
+    if (meetsMinimum(version, minimum)) return { runtime, ok: true, version: text };
+    if (tooOld === undefined) tooOld = { version: text };
+  }
+  if (tooOld !== undefined) {
     return {
       runtime,
       ok: false,
-      version: text,
-      reason: `${requirement.label} ${text} found, ${needed} or newer is required`,
+      version: tooOld.version,
+      reason: `${requirement.label} ${tooOld.version} found, ${needed} or newer is required`,
       install: requirement.install,
     };
   }

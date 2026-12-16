@@ -81,3 +81,6 @@ packages/desktop/build/generated/
 
 # Local reference checkouts (read-only upstream sources used while porting)
 .reference/
+
+# Runtime swarm event log (generated)
+.swarm/

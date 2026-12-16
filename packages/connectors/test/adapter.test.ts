@@ -40,6 +40,16 @@ describe("connector adapter probe", () => {
     expect(status.reasons).toHaveLength(2);
   });
 
+  it("applies the connector's own runtime minimum", async () => {
+    const deps = fakeDeps(
+      { files: new Map([[marker, ""]]) },
+      { "git rev-parse": { code: 0, stdout: SHA }, "node --version": { code: 0, stdout: "v22.13.0" } },
+    );
+    const strict = await adapterFor("core", deps, { runtimeMinimums: { node: "24.0" } }).probe(ctx);
+    expect(strict.state).toBe("unavailable");
+    expect(strict.reasons[0]).toContain("24.0.0 or newer is required");
+  });
+
   it("does not fail when git is unavailable (packaged build without .git)", async () => {
     const deps = fakeDeps({ files: new Map([[marker, ""]]) }, { "node --version": { code: 0, stdout: "v24.1.0" } });
     expect((await adapterFor("core", deps).probe(ctx)).state).toBe("ready");

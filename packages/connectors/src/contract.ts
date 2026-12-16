@@ -31,6 +31,8 @@ export interface ConnectorManifest {
   readonly pinnedSha: string;
   readonly license: string;
   readonly runtimes: readonly ConnectorRuntime[];
+  /** Per-runtime minimum versions (`"3.12"`); a runtime without an entry uses the global default. */
+  readonly runtimeMinimums: Readonly<Partial<Record<ConnectorRuntime, string>>>;
   /** Always true: connectors are built in. */
   readonly builtin: true;
   /** Always false: connectors cannot be removed or disabled. */

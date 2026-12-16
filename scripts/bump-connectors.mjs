@@ -22,7 +22,9 @@ for (const id of wanted) {
   }
 }
 
-let bumped = 0;
+// Phase 1 (read-only): resolve every target before touching anything, so a failure cannot leave a
+// half-applied bump.
+const plan = [];
 for (const connector of lock.connectors) {
   if (wanted.size > 0 && !wanted.has(connector.id)) continue;
   const dir = join(root, connector.submodulePath);
@@ -34,17 +36,21 @@ for (const connector of lock.connectors) {
     continue;
   }
   const count = run(dir, "rev-list", "--count", `${connector.pinnedSha}..${target}`);
+  plan.push({ connector, dir, target, count });
+}
+
+// Phase 2: apply gitlinks, then write the lock once, and only when a pin changed.
+for (const { connector, dir, target, count } of plan) {
   run(dir, "checkout", "--quiet", target);
   run(root, "add", "--", connector.submodulePath);
   console.log(
     `${connector.id}: ${connector.pinnedSha.slice(0, 12)} -> ${target.slice(0, 12)} (${count} commits)`,
   );
   connector.pinnedSha = target;
-  bumped++;
 }
-writeFileSync(lockPath, `${JSON.stringify(lock, null, 2)}\n`);
+if (plan.length > 0) writeFileSync(lockPath, `${JSON.stringify(lock, null, 2)}\n`);
 console.log(
-  bumped === 0
+  plan.length === 0
     ? "no connector changed"
-    : `${bumped} connector(s) bumped; run node scripts/check-connectors-lock.mjs and the connector tests, then open a PR`,
+    : `${plan.length} connector(s) bumped; run node scripts/check-connectors-lock.mjs and the connector tests, then open a PR`,
 );

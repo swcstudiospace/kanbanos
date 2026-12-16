@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 
 import { CONNECTOR_IDS } from "./contract.js";
 import type { CodeCommand, ConnectorId, ConnectorManifest, ConnectorRuntime } from "./contract.js";
+import { parseVersion } from "./prerequisites.js";
 
 const RUNTIMES: readonly ConnectorRuntime[] = ["python", "bun", "node"];
 const SHA_RE = /^[0-9a-f]{40}$/;
@@ -45,6 +46,26 @@ function parseCodeCommand(value: unknown, where: string): CodeCommand {
   };
 }
 
+function parseRuntimeMinimums(
+  value: unknown,
+  runtimes: readonly ConnectorRuntime[],
+  where: string,
+): Partial<Record<ConnectorRuntime, string>> {
+  if (value === undefined) return {};
+  if (!isRecord(value)) throw new Error(`${where}: "runtimeMinimums" must be an object`);
+  const result: Partial<Record<ConnectorRuntime, string>> = {};
+  for (const [runtime, minimum] of Object.entries(value)) {
+    if (!runtimes.includes(runtime as ConnectorRuntime)) {
+      throw new Error(`${where}: runtimeMinimums.${runtime} is not one of the connector's runtimes`);
+    }
+    if (typeof minimum !== "string" || parseVersion(minimum) === undefined) {
+      throw new Error(`${where}: runtimeMinimums.${runtime} must be a version like "3.12"`);
+    }
+    result[runtime as ConnectorRuntime] = minimum;
+  }
+  return result;
+}
+
 /** Parses and validates `connectors/connectors.lock.json`. Throws with a precise location on any defect. */
 export function parseConnectorLock(text: string): readonly ConnectorManifest[] {
   const root: unknown = JSON.parse(text);
@@ -62,12 +83,15 @@ export function parseConnectorLock(text: string): readonly ConnectorManifest[] {
     seen.add(id);
     const pinnedSha = str(entry, "pinnedSha", where);
     if (!SHA_RE.test(pinnedSha)) throw new Error(`${where}: pinnedSha must be a 40-char lowercase hex SHA`);
-    const runtimes = strArray(entry, "runtimes", where).map((runtime) => {
+    const runtimeNames = strArray(entry, "runtimes", where);
+    if (runtimeNames.length === 0) throw new Error(`${where}: "runtimes" must list at least one runtime`);
+    const runtimes = runtimeNames.map((runtime) => {
       if (!(RUNTIMES as readonly string[]).includes(runtime)) {
         throw new Error(`${where}: unknown runtime "${runtime}"`);
       }
       return runtime as ConnectorRuntime;
     });
+    const runtimeMinimums = parseRuntimeMinimums(entry["runtimeMinimums"], runtimes, where);
     const codeCommandsRaw = entry["codeCommands"];
     if (!Array.isArray(codeCommandsRaw)) throw new Error(`${where}: "codeCommands" must be an array`);
     manifests.push({
@@ -78,6 +102,7 @@ export function parseConnectorLock(text: string): readonly ConnectorManifest[] {
       pinnedSha,
       license: str(entry, "license", where),
       runtimes,
+      runtimeMinimums,
       builtin: true,
       removable: false,
       checkoutMarker: relativePath(str(entry, "checkoutMarker", where), where),

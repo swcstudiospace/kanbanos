@@ -100,7 +100,7 @@ export function createConnectorAdapter(
       };
     }
 
-    const probes = await Promise.all(manifest.runtimes.map((runtime) => probeRuntime(runtime, deps.exec, ctx.signal)));
+    const probes = await Promise.all(manifest.runtimes.map((runtime) => probeRuntime(runtime, deps.exec, ctx.signal, manifest.runtimeMinimums[runtime])));
     const failed = probes.filter((p) => !p.ok);
     if (failed.length === 0) {
       return { state: "ready", version: manifest.pinnedSha.slice(0, 12), reasons: [], checkedAt };
