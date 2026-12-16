@@ -36,13 +36,16 @@ jobs:
             exit 0
           fi
           node scripts/check-connectors-lock.mjs
-          branch="chore/bump-connectors-$(date +%Y%m%d)"
+          branch="chore/bump-connectors"
           git config user.name "kanbanos-connector-bump"
           git config user.email "connector-bump@users.noreply.github.com"
           git checkout -b "$branch"
           git add connectors
           git commit -m "chore(connectors): bump pinned connector submodules"
-          git push --force-with-lease origin "$branch"
-          gh pr create --base main --head "$branch" \
-            --title "chore(connectors): bump pinned connector submodules" \
-            --body "Automated bump of connector pins (see commit for old/new SHAs). Review the upstream diffs and licenses before merging. This PR is never auto-merged."
+          # Bot-owned branch: a rerun replaces it, and the existing PR (if any) is updated instead of duplicated.
+          git push --force origin "$branch"
+          if [ "$(gh pr list --head "$branch" --state open --json number --jq 'length')" = "0" ]; then
+            gh pr create --base main --head "$branch" \
+              --title "chore(connectors): bump pinned connector submodules" \
+              --body "Automated bump of connector pins (see commit for old/new SHAs). Review the upstream diffs and licenses before merging. This PR is never auto-merged."
+          fi

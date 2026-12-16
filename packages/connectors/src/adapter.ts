@@ -87,6 +87,18 @@ export function createConnectorAdapter(
         checkedAt,
       };
     }
+    const missing: string[] = [];
+    for (const required of manifest.requiredPaths) {
+      if (!(await deps.exists(join(dir, required)))) missing.push(required);
+    }
+    if (missing.length > 0) {
+      return {
+        state: "unavailable",
+        reasons: [`${manifest.submodulePath} is incomplete; missing ${missing.join(", ")} (nested submodule not initialised?)`],
+        remediation: CHECKOUT_REMEDIATION,
+        checkedAt,
+      };
+    }
 
     const head = await deps.exec("git", ["-C", dir, "rev-parse", "HEAD"], { timeoutMs: 5000, signal: ctx.signal });
     const checkedOut = head.code === 0 ? head.stdout.trim() : undefined;

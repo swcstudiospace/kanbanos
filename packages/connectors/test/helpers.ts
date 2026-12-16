@@ -18,6 +18,7 @@ export function manifest(id: ConnectorId, overrides: Partial<ConnectorManifest> 
     builtin: true,
     removable: false,
     checkoutMarker: "marker.txt",
+    requiredPaths: [],
     codeCommands: [],
     commandDirs: [],
     ...overrides,

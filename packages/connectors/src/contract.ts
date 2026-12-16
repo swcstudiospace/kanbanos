@@ -39,6 +39,8 @@ export interface ConnectorManifest {
   readonly removable: false;
   /** Path (relative to the submodule) whose presence proves the checkout is populated. */
   readonly checkoutMarker: string;
+  /** Further paths (e.g. nested submodule content) that must exist for the checkout to count as complete. */
+  readonly requiredPaths: readonly string[];
   /** Slash commands the connector registers in code, with the source file that proves each one. */
   readonly codeCommands: readonly CodeCommand[];
   /** Directories (relative to the submodule) of markdown slash commands (`<name>.md`). */

@@ -14,6 +14,13 @@ describe("connector adapter probe", () => {
     expect(status.remediation).toContain("git submodule update --init --recursive");
   });
 
+  it("is unavailable when a nested submodule is not initialised, even though the marker exists", async () => {
+    const deps = fakeDeps({ files: new Map([[marker, ""]]) }, { "git rev-parse": { code: 0, stdout: SHA }, "node --version": { code: 0, stdout: "v24.1.0" } });
+    const status = await adapterFor("core", deps, { requiredPaths: ["gsd-core/commands/gsd/add-tests.md"] }).probe(ctx);
+    expect(status.state).toBe("unavailable");
+    expect(status.reasons[0]).toContain("gsd-core/commands/gsd/add-tests.md");
+  });
+
   it("reports version_mismatch when the checkout differs from the pin", async () => {
     const deps = fakeDeps({ files: new Map([[marker, ""]]) }, { "git rev-parse": { code: 0, stdout: `${"c".repeat(40)}\n` } });
     const status = await adapterFor("core", deps).probe(ctx);

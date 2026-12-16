@@ -20,6 +20,7 @@ export interface ConnectorRegistryOptions {
 
 const DEFAULT_PROBE_TIMEOUT_MS = 15_000;
 const EMPTY_SURFACE: ConnectorSurface = { slashCommands: [] };
+const SURFACE_FALLBACK_TIMEOUT_MS = 1000;
 
 function isConnectorId(value: string): value is ConnectorId {
   return (CONNECTOR_IDS as readonly string[]).includes(value);
@@ -130,20 +131,44 @@ export class ConnectorRegistry {
       if (result === "timeout") {
         controller.abort(new Error("probe timeout"));
         this.#warn({ kind: "probe_timeout", id: manifest.id, timeoutMs: this.#timeoutMs });
-        return this.#failed(manifest, `health probe timed out after ${this.#timeoutMs} ms`);
+        return await this.#failed(adapter, `health probe timed out after ${this.#timeoutMs} ms`);
       }
       return result;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.#warn({ kind: "probe_failed", id: manifest.id, message });
-      return this.#failed(manifest, `health probe failed: ${message}`);
+      return await this.#failed(adapter, `health probe failed: ${message}`);
     } finally {
       if (timer !== undefined) clearTimeout(timer);
       outer?.removeEventListener("abort", onOuterAbort);
     }
   }
 
-  #failed(manifest: ConnectorSnapshotEntry["manifest"], reason: string): ConnectorSnapshotEntry {
+  /**
+   * Status for a connector whose probe failed. The surface is still discovered (bounded, isolated) so its
+   * commands stay listed as unavailable; if that also fails, only statically known code commands remain.
+   */
+  async #failed(adapter: ConnectorAdapter, reason: string): Promise<ConnectorSnapshotEntry> {
+    const { manifest } = adapter;
+    const controller = new AbortController();
+    let timer: NodeJS.Timeout | undefined;
+    let surface: ConnectorSurface = {
+      slashCommands: manifest.codeCommands.map(({ name }) => ({ name })),
+    };
+    try {
+      const timeout = new Promise<"timeout">((resolve) => {
+        timer = setTimeout(() => resolve("timeout"), SURFACE_FALLBACK_TIMEOUT_MS);
+      });
+      const discovery = adapter.surface({ repoRoot: this.#repoRoot, signal: controller.signal });
+      discovery.catch(() => undefined);
+      const discovered = await Promise.race([discovery, timeout]);
+      if (discovered !== "timeout") surface = discovered;
+      else controller.abort(new Error("surface timeout"));
+    } catch {
+      // keep the static fallback
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
     return {
       manifest,
       status: {
@@ -152,8 +177,7 @@ export class ConnectorRegistry {
         remediation: "Retry; if it persists check the connector checkout and prerequisites.",
         checkedAt: this.#now().toISOString(),
       },
-      // Code-registered commands are known statically, so they stay listed as unavailable.
-      surface: { slashCommands: manifest.codeCommands.map(({ name }) => ({ name })) },
+      surface,
     };
   }
 }

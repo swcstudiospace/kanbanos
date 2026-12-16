@@ -81,9 +81,22 @@ describe("ConnectorRegistry refresh", () => {
     expect(snap.realm.surface.slashCommands).toEqual([{ name: "realm-cmd" }]);
   });
 
+  it("a failed probe still discovers markdown commands through surface()", async () => {
+    const failing: ConnectorAdapter = {
+      manifest: manifest("core"),
+      probe: async () => { throw new Error("boom"); },
+      surface: async () => ({ slashCommands: [{ name: "gsd-poteto" }] }),
+    };
+    const adapters = [failing, ...all().filter((a) => a.manifest.id !== "core")];
+    const snap = await new ConnectorRegistry({ adapters, repoRoot: "/r" }).refresh();
+    expect(snap.core.status.state).toBe("unavailable");
+    expect(snap.core.surface.slashCommands).toEqual([{ name: "gsd-poteto" }]);
+  });
+
   it("a failed probe falls back to the statically known code commands", async () => {
     const withCommands: ConnectorAdapter = {
-      ...adapter("swarm", async () => { throw new Error("boom"); }),
+      probe: async () => { throw new Error("boom"); },
+      surface: async () => { throw new Error("surface also broken"); },
       manifest: manifest("swarm", { codeCommands: [{ name: "swarm", source: "x.ts" }] }),
     };
     const adapters = [withCommands, ...all().filter((a) => a.manifest.id !== "swarm")];

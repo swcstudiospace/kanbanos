@@ -106,6 +106,9 @@ export function parseConnectorLock(text: string): readonly ConnectorManifest[] {
       builtin: true,
       removable: false,
       checkoutMarker: relativePath(str(entry, "checkoutMarker", where), where),
+      requiredPaths: (entry["requiredPaths"] === undefined ? [] : strArray(entry, "requiredPaths", where)).map((p) =>
+        relativePath(p, where),
+      ),
       codeCommands: codeCommandsRaw.map((command, i) => parseCodeCommand(command, `${where}.codeCommands[${i}]`)),
       commandDirs: strArray(entry, "commandDirs", where).map((dir) => relativePath(dir, where)),
     });

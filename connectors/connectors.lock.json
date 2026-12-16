@@ -22,7 +22,10 @@
       "runtimeMinimums": {
         "python": "3.11",
         "node": "24.0"
-      }
+      },
+      "requiredPaths": [
+        "gsd-core/commands/gsd/add-tests.md"
+      ]
     },
     {
       "id": "swarm",
@@ -62,7 +65,8 @@
       "runtimeMinimums": {
         "python": "3.12",
         "bun": "1.1"
-      }
+      },
+      "requiredPaths": []
     },
     {
       "id": "substrate",
@@ -84,7 +88,8 @@
       "pinnedSha": "ed71d3d6560809043efe26ce40dab3e0acc8b4eb",
       "runtimeMinimums": {
         "bun": "1.4.0"
-      }
+      },
+      "requiredPaths": []
     },
     {
       "id": "ultrathink",
@@ -103,7 +108,8 @@
       "pinnedSha": "8e5cdc998d8b6d6cf050db1252cd47cdfd71f657",
       "runtimeMinimums": {
         "bun": "1.2"
-      }
+      },
+      "requiredPaths": []
     },
     {
       "id": "realm",
@@ -145,7 +151,8 @@
       "pinnedSha": "b9ff3282c163a72d0275b321b01a914af748a2ae",
       "runtimeMinimums": {
         "node": "22.13"
-      }
+      },
+      "requiredPaths": []
     }
   ]
 }
