@@ -26,6 +26,8 @@ export interface AggregatedCommand {
   readonly bare?: string;
   readonly connector: ConnectorId;
   readonly description?: string;
+  /** Origin of the winning surface entry for this connector/name, when the surface reports it. */
+  readonly source?: "code" | "markdown";
   /** False when the owning connector is unavailable or at an unpinned version; the command stays listed with the reason. */
   readonly available: boolean;
   readonly unavailableReason?: string;
@@ -113,6 +115,7 @@ export function aggregateSlashCommands(snapshot: ConnectorSnapshot, options: Agg
         ...(bareOwner.get(command.name) === id ? { bare: command.name } : {}),
         connector: id,
         ...(command.description === undefined ? {} : { description: command.description }),
+        ...(command.source === undefined ? {} : { source: command.source }),
         available,
         ...(available ? {} : { unavailableReason: status.reasons.join("; ") || `${id} is ${status.state === "version_mismatch" ? "at an unpinned version" : "unavailable"}` }),
       });

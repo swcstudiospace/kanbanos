@@ -137,7 +137,10 @@ export function createConnectorAdapter(
   async function surface(ctx: ProbeContext): Promise<ConnectorSurface> {
     const byName = new Map<string, ConnectorSlashCommand>();
     for (const command of manifest.codeCommands) {
-      byName.set(normalizeCommandName(command.name), { name: normalizeCommandName(command.name) });
+      byName.set(normalizeCommandName(command.name), {
+        name: normalizeCommandName(command.name),
+        source: "code",
+      });
     }
     for (const commandDir of manifest.commandDirs) {
       const dir = join(root(ctx), commandDir);
@@ -157,6 +160,7 @@ export function createConnectorAdapter(
         if (name.length === 0 || byName.has(name)) continue;
         byName.set(name, {
           name,
+          source: "markdown",
           ...(frontmatter.description === undefined ? {} : { description: frontmatter.description }),
         });
       }

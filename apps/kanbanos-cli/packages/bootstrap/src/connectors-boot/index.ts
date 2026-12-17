@@ -418,6 +418,7 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
   };
 
   let refreshTimer: ReturnType<typeof setInterval> | undefined;
+  let bootClosed = false;
   let settleRootsReady!: () => void;
   const rootsReady = new Promise<void>((resolvePromise) => {
     settleRootsReady = resolvePromise;
@@ -495,7 +496,7 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
       // roots of subsequent sessions and per-call listings, as documented.
       // The timer is unref'd: it never keeps the process alive.
       const refreshIntervalMs = options.refreshIntervalMs ?? 30_000;
-      if (refreshIntervalMs > 0) {
+      if (refreshIntervalMs > 0 && !bootClosed) {
         refreshTimer = setInterval(() => {
           void runRefresh();
         }, refreshIntervalMs);
@@ -582,6 +583,9 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
     const byRoot = new Map<string, Map<string, string>>();
     if (repoRoot === undefined) return byRoot;
     const shadowed = new Set(result.shadowedBuiltins);
+    const claimedBare = new Set(
+      result.commands.flatMap((command) => (command.bare === undefined ? [] : [command.bare])),
+    );
     for (const command of result.commands) {
       if (command.bare !== undefined) continue;
       const name = command.qualified.slice(command.connector.length + 1);
@@ -589,6 +593,14 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
       // through the caller's connectorShadowedCommandNames channel, so a
       // connector copy can never occupy a builtin name in any spelling.
       if (shadowed.has(name)) continue;
+      // Only a genuine MARKDOWN collision loser is renamed: the bare name
+      // must actually be claimed by another command (a sole-provider
+      // unavailable command has no winner and keeps its bare discovery),
+      // the command must be available, and its aggregate entry must be the
+      // markdown file itself — for a code-command loser the qualified name
+      // resolves to the code command, so renaming a same-named markdown
+      // file would make discovery's qualified copy shadow the real one.
+      if (!claimedBare.has(name) || !command.available || command.source === "code") continue;
       const manifest = manifestById(command.connector);
       if (manifest === undefined) continue;
       for (const commandDir of manifest.commandDirs) {
@@ -629,6 +641,10 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
     state: () => state,
     refresh: runRefresh,
     close: () => {
+      // Flag first: a close() landing while the first refresh round is
+      // still pending must also stop that round from arming the timer
+      // afterwards.
+      bootClosed = true;
       if (refreshTimer !== undefined) {
         clearInterval(refreshTimer);
         refreshTimer = undefined;
