@@ -113,6 +113,14 @@ export interface ConnectorBootOptions {
   readonly deps?: Partial<ConnectorBootDeps>;
 }
 
+/** Surfaces derived from a single ConnectorSnapshot (see ConnectorBootHandle.sessionSurfaces). */
+export interface ConnectorSessionSurfaces {
+  readonly aggregate?: AggregateResult;
+  readonly commandRoots: readonly CustomCommandRoot[];
+  readonly skillRoots: readonly SkillRoot[];
+  readonly collisionLosersByRoot: ReadonlyMap<string, ReadonlySet<string>>;
+}
+
 export interface ConnectorBootHandle {
   /** Latest snapshot, or `undefined` while starting / when no registry could be built. */
   snapshot(): ConnectorSnapshot | undefined;
@@ -146,6 +154,13 @@ export interface ConnectorBootHandle {
    * aggregate table. Empty before the first snapshot exists.
    */
   collisionLosersByRoot(builtinNames: ReadonlySet<string>): ReadonlyMap<string, ReadonlySet<string>>;
+  /**
+   * All session/listing surfaces derived from ONE snapshot capture, so a
+   * refresh landing mid-assembly cannot mix roots, shadowed names and the
+   * collision map from different snapshots. `aggregate` is absent only
+   * when no snapshot exists yet (roots are then empty too).
+   */
+  sessionSurfaces(builtinNames: ReadonlySet<string>): ConnectorSessionSurfaces;
   /** Routes a late disable attempt (config reload, flag) to the registry. Never honored. */
   requestDisable(id: string, source: string): void;
 }
@@ -469,11 +484,78 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
   // snapshot exists, so the pre-snapshot window cannot leak empty roots
   // into a session; roots are re-read per session, so connectors join
   // later sessions as soon as a snapshot marks them ready.
-  const isRootEligible = (id: ConnectorId): boolean => {
-    const snapshot = registry?.snapshot();
+  const isRootEligible = (id: ConnectorId, snapshot: ConnectorSnapshot | undefined): boolean => {
     if (snapshot === undefined) return false;
     const entryState = snapshot[id]?.status.state;
     return entryState === "ready" || entryState === "degraded";
+  };
+
+  const buildCommandRoots = (snapshot: ConnectorSnapshot | undefined): readonly CustomCommandRoot[] => {
+    if (repoRoot === undefined) return [];
+    const roots: CustomCommandRoot[] = [];
+    let priority = CONNECTOR_ROOT_PRIORITY_BASE;
+    for (const id of DEFAULT_PRECEDENCE) {
+      const manifest = manifestById(id);
+      if (manifest === undefined || !isRootEligible(id, snapshot)) continue;
+      for (const commandDir of manifest.commandDirs) {
+        const path = containedJoin(repoRoot, manifest.submodulePath, commandDir);
+        if (path === undefined) continue;
+        roots.push({
+          path,
+          scope: "system",
+          // The contracts have no "connector" command source; externally provided
+          // roots enter discovery through the plugin channel, so "plugin" is the
+          // honest existing value. See delivery notes.
+          source: "plugin",
+          priority,
+        });
+        priority += ROOT_PRIORITY_STEP;
+      }
+    }
+    return roots;
+  };
+
+  const buildSkillRoots = (snapshot: ConnectorSnapshot | undefined): readonly SkillRoot[] => {
+    if (repoRoot === undefined) return [];
+    const roots: SkillRoot[] = [];
+    let priority = CONNECTOR_ROOT_PRIORITY_BASE;
+    for (const id of DEFAULT_PRECEDENCE) {
+      const manifest = manifestById(id);
+      if (manifest === undefined || !isRootEligible(id, snapshot)) continue;
+      for (const skillDir of CONNECTOR_SKILL_DIRS[id]) {
+        const path = containedJoin(repoRoot, manifest.submodulePath, skillDir);
+        if (path === undefined) continue;
+        roots.push({ path, scope: "system", source: "bundled", priority });
+        priority += ROOT_PRIORITY_STEP;
+      }
+    }
+    return roots;
+  };
+
+  const buildCollisionLosersByRoot = (
+    snapshot: ConnectorSnapshot,
+    result: AggregateResult,
+  ): ReadonlyMap<string, ReadonlySet<string>> => {
+    const byRoot = new Map<string, ReadonlySet<string>>();
+    if (repoRoot === undefined) return byRoot;
+    const shadowed = new Set(result.shadowedBuiltins);
+    for (const command of result.commands) {
+      if (command.bare !== undefined) continue;
+      const name = command.qualified.slice(command.connector.length + 1);
+      // Builtin-shadowed names are withheld globally by the caller via
+      // connectorShadowedCommandNames; this map covers only collisions
+      // where another connector owns the bare name.
+      if (shadowed.has(name)) continue;
+      const manifest = manifestById(command.connector);
+      if (manifest === undefined) continue;
+      for (const commandDir of manifest.commandDirs) {
+        const path = containedJoin(repoRoot, manifest.submodulePath, commandDir);
+        if (path === undefined) continue;
+        const existing = byRoot.get(path);
+        byRoot.set(path, new Set([...(existing ?? []), name]));
+      }
+    }
+    return byRoot;
   };
 
   return {
@@ -500,78 +582,32 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
         return registry?.snapshot();
       }
     },
-    commandRoots: () => {
-      if (repoRoot === undefined) return [];
-      const roots: CustomCommandRoot[] = [];
-      let priority = CONNECTOR_ROOT_PRIORITY_BASE;
-      for (const id of DEFAULT_PRECEDENCE) {
-        const manifest = manifestById(id);
-        if (manifest === undefined || !isRootEligible(id)) continue;
-        for (const commandDir of manifest.commandDirs) {
-          const path = containedJoin(repoRoot, manifest.submodulePath, commandDir);
-          if (path === undefined) continue;
-          roots.push({
-            path,
-            scope: "system",
-            // The contracts have no "connector" command source; externally provided
-            // roots enter discovery through the plugin channel, so "plugin" is the
-            // honest existing value. See delivery notes.
-            source: "plugin",
-            priority,
-          });
-          priority += ROOT_PRIORITY_STEP;
-        }
-      }
-      return roots;
-    },
-    skillRoots: () => {
-      if (repoRoot === undefined) return [];
-      const roots: SkillRoot[] = [];
-      let priority = CONNECTOR_ROOT_PRIORITY_BASE;
-      for (const id of DEFAULT_PRECEDENCE) {
-        const manifest = manifestById(id);
-        if (manifest === undefined || !isRootEligible(id)) continue;
-        for (const skillDir of CONNECTOR_SKILL_DIRS[id]) {
-          const path = containedJoin(repoRoot, manifest.submodulePath, skillDir);
-          if (path === undefined) continue;
-          roots.push({
-            path,
-            scope: "system",
-            source: "bundled",
-            priority,
-          });
-          priority += ROOT_PRIORITY_STEP;
-        }
-      }
-      return roots;
-    },
+    commandRoots: () => buildCommandRoots(registry?.snapshot()),
+    skillRoots: () => buildSkillRoots(registry?.snapshot()),
     aggregate: (builtinNames) => {
       const snapshot = registry?.snapshot();
       return snapshot === undefined ? undefined : aggregateSlashCommands(snapshot, { builtinNames });
     },
     collisionLosersByRoot: (builtinNames) => {
-      const byRoot = new Map<string, ReadonlySet<string>>();
       const snapshot = registry?.snapshot();
-      if (snapshot === undefined || repoRoot === undefined) return byRoot;
-      const result = aggregateSlashCommands(snapshot, { builtinNames });
-      const shadowed = new Set(result.shadowedBuiltins);
-      for (const command of result.commands) {
-        if (command.bare !== undefined) continue;
-        const name = command.qualified.slice(command.connector.length + 1);
-        // Builtin-shadowed names are withheld globally by the caller via
-        // connectorShadowedCommandNames; this map covers only collisions
-        // where another connector owns the bare name.
-        if (shadowed.has(name)) continue;
-        const manifest = manifestById(command.connector);
-        if (manifest === undefined) continue;
-        for (const commandDir of manifest.commandDirs) {
-          const path = containedJoin(repoRoot, manifest.submodulePath, commandDir);
-          if (path === undefined) continue;
-          const existing = byRoot.get(path);
-          byRoot.set(path, new Set([...(existing ?? []), name]));
-        }
+      if (snapshot === undefined) return new Map();
+      return buildCollisionLosersByRoot(snapshot, aggregateSlashCommands(snapshot, { builtinNames }));
+    },
+    sessionSurfaces: (builtinNames) => {
+      // ONE snapshot capture for every surface: a refresh landing between
+      // separate reads would otherwise mix roots, shadowed names and the
+      // collision map from different snapshots in a single session/listing.
+      const snapshot = registry?.snapshot();
+      if (snapshot === undefined) {
+        return { commandRoots: [], skillRoots: [], collisionLosersByRoot: new Map() };
       }
-      return byRoot;
+      const aggregate = aggregateSlashCommands(snapshot, { builtinNames });
+      return {
+        aggregate,
+        commandRoots: buildCommandRoots(snapshot),
+        skillRoots: buildSkillRoots(snapshot),
+        collisionLosersByRoot: buildCollisionLosersByRoot(snapshot, aggregate),
+      };
     },
     requestDisable: (id, source) => {
       pendingDisableAttempts.push({ id, source });

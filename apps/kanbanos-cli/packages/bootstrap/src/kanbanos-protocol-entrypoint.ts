@@ -415,14 +415,13 @@ export async function runKanbanOSProtocolAgent(
       // surfaces as session assembly, evaluated per call so they track
       // the latest snapshot's health gating and shadowed builtins.
       connectorSlashCommandOptions: () => {
-        const listingAggregate = connectorBoot?.aggregate(
-          new Set(RESERVED_KANBANOS_SLASH_COMMAND_NAMES),
-        );
+        // One snapshot capture per listing: roots, shadowed names and the
+        // collision map must describe the same connector health state.
+        const surfaces = connectorBoot?.sessionSurfaces(new Set(RESERVED_KANBANOS_SLASH_COMMAND_NAMES));
         return {
-          connectorCommandRoots: connectorBoot?.commandRoots() ?? [],
-          connectorShadowedCommandNames: new Set(listingAggregate?.shadowedBuiltins ?? []),
-          connectorCollisionLoserNamesByRoot:
-            connectorBoot?.collisionLosersByRoot(new Set(RESERVED_KANBANOS_SLASH_COMMAND_NAMES)) ?? new Map(),
+          connectorCommandRoots: surfaces?.commandRoots ?? [],
+          connectorShadowedCommandNames: new Set(surfaces?.aggregate?.shadowedBuiltins ?? []),
+          connectorCollisionLoserNamesByRoot: surfaces?.collisionLosersByRoot ?? new Map(),
         };
       },
       createKanbanOSApp: async (appOptions = {}) => {
@@ -435,9 +434,8 @@ export async function runKanbanOSProtocolAgent(
         // a later snapshot marks unavailable drops out of subsequent
         // sessions via the handle's health filter.
         await connectorBoot?.rootsReady;
-        const aggregate = connectorBoot?.aggregate(
-          new Set(RESERVED_KANBANOS_SLASH_COMMAND_NAMES),
-        );
+        const surfaces = connectorBoot?.sessionSurfaces(new Set(RESERVED_KANBANOS_SLASH_COMMAND_NAMES));
+        const aggregate = surfaces?.aggregate;
         if (aggregate !== undefined && (aggregate.collisions.length > 0 || aggregate.shadowedBuiltins.length > 0)) {
           logger.debug("Connector command aggregation", {
             event: "kanbanos_protocol.connectors_boot.aggregate",
@@ -457,11 +455,10 @@ export async function runKanbanOSProtocolAgent(
           // them. The aggregate's shadowedBuiltins are applied here too —
           // connector commands whose bare name belongs to a KanbanOS
           // built-in are excluded from session command discovery.
-          connectorSkillRoots: connectorBoot?.skillRoots() ?? [],
-          connectorCommandRoots: connectorBoot?.commandRoots() ?? [],
+          connectorSkillRoots: surfaces?.skillRoots ?? [],
+          connectorCommandRoots: surfaces?.commandRoots ?? [],
           connectorShadowedCommandNames: new Set(aggregate?.shadowedBuiltins ?? []),
-          connectorCollisionLoserNamesByRoot:
-            connectorBoot?.collisionLosersByRoot(new Set(RESERVED_KANBANOS_SLASH_COMMAND_NAMES)) ?? new Map(),
+          connectorCollisionLoserNamesByRoot: surfaces?.collisionLosersByRoot ?? new Map(),
           // 只读同进程已应用快照；不为子任务另发 Host RPC，也不在 ModelFactory 偷换模型。
           resolveEffectiveModelSelection:
             createProtocolEffectiveModelSelectionResolver(modelSelectionFacade),

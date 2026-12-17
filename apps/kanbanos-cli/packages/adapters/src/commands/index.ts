@@ -29,6 +29,7 @@ const SAFE_FRONTMATTER_KEYS = new Set([
   "description",
   "disable-noninteractive",
   "model",
+  "name",
   "skills",
 ]);
 
@@ -189,7 +190,16 @@ export class NodeCustomCommandAdapter implements CustomCommandPort {
       return null;
     }
 
-    const name = commandNameFromPath(path, root.path);
+    const frontmatter = extractFrontmatter(rawContent);
+    const parsed = frontmatter ? parseFlatYaml(frontmatter, path, diagnostics) : emptyFrontmatter();
+    // frontmatter `name` 优先于路径名，与 @kanbanos/connectors 的 surface 命名保持一致
+    // （如 Core 的 `name: gsd:help` → `gsd-help`）：否则聚合表的 shadowed/落选扣留名单
+    // 按聚合名键控，永远匹配不上发现侧的路径名，裸名副本还会遮蔽用户命令。
+    const frontmatterName = parseScalar(parsed.values.name);
+    const name =
+      frontmatterName !== undefined
+        ? normalizeCommandName(frontmatterName).replace(/:/g, "-")
+        : commandNameFromPath(path, root.path);
     if (!COMMAND_NAME_PATTERN.test(name)) {
       diagnostics.push({
         code: "custom_command_invalid_name",
@@ -201,8 +211,6 @@ export class NodeCustomCommandAdapter implements CustomCommandPort {
       return null;
     }
 
-    const frontmatter = extractFrontmatter(rawContent);
-    const parsed = frontmatter ? parseFlatYaml(frontmatter, path, diagnostics) : emptyFrontmatter();
     const body = stripFrontmatter(rawContent).trim();
     const description = parseScalar(parsed.values.description) ?? extractDescription(body);
     if (!description) {

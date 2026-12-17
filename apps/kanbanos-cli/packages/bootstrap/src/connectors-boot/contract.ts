@@ -31,6 +31,7 @@ export type {
   ConnectorBootOptions,
   ConnectorBootState,
   ConnectorDisableAttempt,
+  ConnectorSessionSurfaces,
 } from "./index.js";
 export {
   collectConnectorDisableAttempts,
