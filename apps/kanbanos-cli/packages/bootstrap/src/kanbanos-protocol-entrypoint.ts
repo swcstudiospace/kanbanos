@@ -410,8 +410,15 @@ export async function runKanbanOSProtocolAgent(
     );
     options.lifecycle?.signal.throwIfAborted();
     const server = (serverForCleanup = new KanbanOSProtocolAgentServer({
-      createKanbanOSApp: (appOptions = {}) =>
-        createKanbanOSApp({
+      createKanbanOSApp: async (appOptions = {}) => {
+        // Connector roots exist only after the boot handle settles; sessions
+        // are created per request, so awaiting the (already-settled) ready
+        // promise here costs nothing after the first settle and guarantees
+        // connector commands/skills are part of every session's catalog.
+        await connectorBoot?.ready;
+        return createKanbanOSApp({
+          connectorSkillRoots: connectorBoot?.skillRoots() ?? [],
+          connectorCommandRoots: connectorBoot?.commandRoots() ?? [],
           ...applyProtocolProviderRegistry(
             applyProtocolPresentationSurface(appOptions, presentationSurface),
             activeProviderRegistryRuntime.runtime.registryService,
@@ -446,7 +453,8 @@ export async function runKanbanOSProtocolAgent(
           sourceTitle: "electron",
           onToolExecResource: (params) =>
             connection.send({ method: kanbanosProtocolNotifications.toolExecResource, params }),
-        }),
+        });
+      },
       pluginPreparation,
       pluginDiscovery,
       cwd: options.cwd,
@@ -507,9 +515,14 @@ export async function runKanbanOSProtocolAgent(
       });
     };
     connection.start();
-    logger.debug("Connector boot handle registered", {
-      event: "kanbanos_protocol.connectors_boot.registered",
-      snapshotReady: connectorBoot?.snapshot() !== undefined,
+    // The boot handle settles asynchronously; log its real state when it
+    // does instead of a synchronous snapshot probe that is always false.
+    void connectorBoot?.ready.then(() => {
+      logger.debug("Connector boot handle settled", {
+        event: "kanbanos_protocol.connectors_boot.settled",
+        state: connectorBoot?.state().kind,
+        snapshotReady: connectorBoot?.snapshot() !== undefined,
+      });
     });
     mcpTelemetryTracker?.start();
     processResourceSampler = startProtocolResourceSampler(

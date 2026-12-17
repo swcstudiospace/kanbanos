@@ -828,7 +828,7 @@ export async function createKanbanOSApp(options: KanbanOSAppOptions): Promise<Ka
       logger,
       modelFactory,
       permissionService,
-      pluginSkillRoots: pluginOutcome.skillRoots,
+      pluginSkillRoots: [...(options.connectorSkillRoots ?? []), ...pluginOutcome.skillRoots],
       prepareUserExecutionBoundary,
       getRuntime,
       runtimeConfig,
@@ -908,7 +908,7 @@ export async function createKanbanOSApp(options: KanbanOSAppOptions): Promise<Ka
                   // 不各自冻结一份。
                   modelFactory,
                   permissionService,
-                  pluginSkillRoots: pluginOutcome.skillRoots,
+                  pluginSkillRoots: [...(options.connectorSkillRoots ?? []), ...pluginOutcome.skillRoots],
                   runtime: getRuntime(),
                   runtimeConfig,
                   sessionId,
@@ -1147,6 +1147,7 @@ export async function createKanbanOSApp(options: KanbanOSAppOptions): Promise<Ka
           return builtin.prompt;
         }
         return await resolveKanbanOSCustomCommandPrompt(text, {
+          connectorCommandRoots: options.connectorCommandRoots,
           additionalDirectories: options.additionalDirectories,
           env: options.env,
           logger,

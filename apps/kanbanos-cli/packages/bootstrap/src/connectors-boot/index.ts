@@ -217,11 +217,22 @@ export async function resolveConnectorsRoot(input: {
       reason: `${CONNECTORS_ROOT_ENV}=${override} does not contain ${CONNECTORS_LOCK_RELATIVE_PATH}`,
     };
   }
-  for (const startDir of [input.cwd, input.moduleDir]) {
+  // Trust order: the CLI module's own tree is walked BEFORE the working
+  // directory. Roots resolved here become scope:"system" command/skill roots,
+  // so a lock planted in an untrusted working directory must not win over
+  // the installed tree; the cwd walk remains as a dev-checkout fallback.
+  for (const startDir of [input.moduleDir, input.cwd]) {
     const root = await walkUpForLock(startDir, input.pathExists);
     if (root !== undefined) return { root };
   }
-  return { reason: `no ${CONNECTORS_LOCK_RELATIVE_PATH} found above the working directory or the CLI module` };
+  return { reason: `no ${CONNECTORS_LOCK_RELATIVE_PATH} found above the CLI module or the working directory` };
+}
+
+/** Joins segments under `root`, returning undefined when the result escapes it. */
+function containedJoin(root: string, ...segments: string[]): string | undefined {
+  const base = resolve(root);
+  const joined = resolve(base, ...segments);
+  return joined === base || joined.startsWith(`${base}/`) ? joined : undefined;
 }
 
 export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBootHandle {
@@ -360,13 +371,23 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
     snapshot: () => registry?.snapshot(),
     state: () => state,
     refresh: async () => {
-      if (registry === undefined) await ready;
-      const activeRegistry = registry;
-      if (activeRegistry === undefined) return undefined;
-      const snapshot = await activeRegistry.refresh();
-      state = { kind: "active", snapshot };
-      logSnapshot(snapshot);
-      return snapshot;
+      // Contract: never rejects. A failed refresh round keeps the last known
+      // snapshot and state; the failure is logged, not propagated.
+      try {
+        if (registry === undefined) await ready;
+        const activeRegistry = registry;
+        if (activeRegistry === undefined) return undefined;
+        const snapshot = await activeRegistry.refresh();
+        state = { kind: "active", snapshot };
+        logSnapshot(snapshot);
+        return snapshot;
+      } catch (error) {
+        logger.warn("Connector refresh failed; keeping the last known snapshot", {
+          event: "kanbanos.connectors.refresh_failed",
+          reason: error instanceof Error ? error.message : String(error),
+        });
+        return registry?.snapshot();
+      }
     },
     commandRoots: () => {
       if (repoRoot === undefined) return [];
@@ -376,8 +397,10 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
         const manifest = manifestById(id);
         if (manifest === undefined) continue;
         for (const commandDir of manifest.commandDirs) {
+          const path = containedJoin(repoRoot, manifest.submodulePath, commandDir);
+          if (path === undefined) continue;
           roots.push({
-            path: join(repoRoot, manifest.submodulePath, commandDir),
+            path,
             scope: "system",
             // The contracts have no "connector" command source; externally provided
             // roots enter discovery through the plugin channel, so "plugin" is the
@@ -398,8 +421,10 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
         const manifest = manifestById(id);
         if (manifest === undefined) continue;
         for (const skillDir of CONNECTOR_SKILL_DIRS[id]) {
+          const path = containedJoin(repoRoot, manifest.submodulePath, skillDir);
+          if (path === undefined) continue;
           roots.push({
-            path: join(repoRoot, manifest.submodulePath, skillDir),
+            path,
             scope: "system",
             source: "bundled",
             priority,

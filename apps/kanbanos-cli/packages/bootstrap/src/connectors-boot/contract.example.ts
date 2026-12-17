@@ -6,7 +6,7 @@
 import { collectConnectorDisableAttempts, startConnectorBoot } from "./contract.js";
 import type { Logger } from "@kanbanos/contracts";
 
-export function exampleBootConnectors(logger: Logger): void {
+export async function exampleBootConnectors(logger: Logger): Promise<void> {
   const handle = startConnectorBoot({
     env: process.env,
     argv: process.argv.slice(2),
@@ -17,14 +17,16 @@ export function exampleBootConnectors(logger: Logger): void {
       argv: process.argv.slice(2),
     }),
   });
-  // 不等待 ready：刷新在后台进行，启动路径只拿 handle。
+  // 根在 ready 落定之后才存在：落定前 commandRoots()/skillRoots() 恒为 []。
+  // 会话装配点（kanbanos-protocol-entrypoint.ts）先 await handle.ready 再读根；
+  // 启动路径本身不等待，刷新在后台进行。
+  const state = await handle.ready;
+  if (state.kind === "unavailable") {
+    // state.reason / state.remediation 说明如何恢复；启动不因此失败。
+    return;
+  }
   const skillRoots = handle.skillRoots();
   const commandRoots = handle.commandRoots();
   void skillRoots;
   void commandRoots;
-  void handle.ready.then((state) => {
-    if (state.kind === "unavailable") {
-      // state.reason / state.remediation 说明如何恢复；启动不因此失败。
-    }
-  });
 }

@@ -41,6 +41,7 @@ export async function createAppSkillPort(input: {
     configPaths: [...projectPaths.map((ref) => ref.path), ...(userPath ? [userPath] : [])],
     userConfigPath: userPath,
     pluginStorageRoot: options.pluginStorageRoot ?? getPluginStorageRoot(input.cliStorageRoot),
+    connectorRoots: input.options.connectorSkillRoots ?? [],
     pluginRoots: input.pluginOutcome.plugins,
     defaultEnabledPlugins: new Set(DEFAULT_ENABLED_OFFICIAL_PLUGIN_IDS),
     bundledRoots: input.bundledSkillRoots,

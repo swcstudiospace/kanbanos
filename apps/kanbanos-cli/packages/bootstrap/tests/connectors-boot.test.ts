@@ -331,4 +331,20 @@ describe("resolveConnectorsRoot", () => {
     expect(bad.root).toBeUndefined();
     expect(bad.reason).toContain("KANBANOS_CONNECTORS_ROOT");
   });
+
+  it("walks the module tree before the working directory when both contain a lock", async () => {
+    // Trust rule: roots resolved here become scope:"system" roots, so the
+    // installed module tree wins over a lock planted in the working directory.
+    const bothLocks = async (path: string): Promise<boolean> =>
+      path === "/modroot/connectors/connectors.lock.json" ||
+      path === "/cwdroot/connectors/connectors.lock.json";
+    await expect(
+      resolveConnectorsRoot({
+        env: {},
+        cwd: "/cwdroot/workspace",
+        moduleDir: "/modroot/cli/bootstrap",
+        pathExists: bothLocks,
+      }),
+    ).resolves.toEqual({ root: "/modroot" });
+  });
 });
