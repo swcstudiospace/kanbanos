@@ -28,8 +28,8 @@ export interface ListKanbanOSCustomCommandsOptions {
   connectorCommandRoots?: readonly CustomCommandRoot[];
   /** 被 KanbanOS 内置命令遮蔽的 connector 命令名（aggregate() 的 shadowedBuiltins）；命名的命令若来自 connector 根则被排除——内置命令永不被 connector 命令遮蔽。 */
   connectorShadowedCommandNames?: ReadonlySet<string>;
-  /** aggregate() 碰撞落选名单（按根路径）：裸名已判给另一 connector 的命令，其 markdown 副本不得在发现中绑定裸名（见 ConnectorBootHandle.collisionLosersByRoot）。 */
-  connectorCollisionLoserNamesByRoot?: ReadonlyMap<string, ReadonlySet<string>>;
+  /** aggregate() qualified 改名表（按根路径）：裸名已判给内置/另一 connector 的命令，其 markdown 副本在发现中改名为 qualified 名（见 ConnectorBootHandle.qualifiedNamesByRoot）。 */
+  connectorQualifiedCommandNamesByRoot?: ReadonlyMap<string, ReadonlyMap<string, string>>;
 }
 
 export interface InspectKanbanOSCustomCommandOptions extends ListKanbanOSCustomCommandsOptions {
@@ -48,7 +48,7 @@ export async function listKanbanOSCustomCommands(
   const outcome = await discovery.adapter.discoverCommands({
     workingDirectory: discovery.workingDirectory,
   });
-  if (options.connectorShadowedCommandNames === undefined && options.connectorCollisionLoserNamesByRoot === undefined) return outcome;
+  if (options.connectorShadowedCommandNames === undefined && options.connectorQualifiedCommandNamesByRoot === undefined) return outcome;
   return {
     ...outcome,
     commands: outcome.commands.filter(
@@ -57,12 +57,11 @@ export async function listKanbanOSCustomCommands(
   };
 }
 
-/** True when the command must be withheld: it came from a connector root and its bare name is owned by a KanbanOS built-in, or the aggregate assigned the bare name to another connector (collision loser for this root). */
+/** True when the command must be withheld: it came from a connector root and its bare name is owned by a KanbanOS built-in. (Collision losers are not withheld — discovery renames them to their qualified name; see connectorQualifiedCommandNamesByRoot.) */
 function isShadowedConnectorCommand(
   command: { name: string; rootPath: string },
   options: ListKanbanOSCustomCommandsOptions,
 ): boolean {
-  if (options.connectorCollisionLoserNamesByRoot?.get(command.rootPath)?.has(command.name)) return true;
   const shadowed = options.connectorShadowedCommandNames;
   if (shadowed === undefined || !shadowed.has(command.name)) return false;
   return (options.connectorCommandRoots ?? []).some((root) => root.path === command.rootPath);
@@ -134,7 +133,7 @@ async function createCustomCommandDiscovery(options: ListKanbanOSCustomCommandsO
       extraResolvedRoots: [...(options.connectorCommandRoots ?? []), ...pluginOutcome.commandRoots],
       // shadowedBuiltins 对每个 connector 根生效，碰撞落选名单按根生效；
       // 两者合并为按根扣留名单交给 adapter 在去重前剔除（后置过滤会误杀胜者副本）。
-      withheldRootCommandNames: buildWithheldRootCommandNames(options),
+      qualifiedRootCommandNames: buildQualifiedRootCommandNames(options),
       frontmatterNameRoots: new Set((options.connectorCommandRoots ?? []).map((root) => root.path)),
       disabledPaths: collectDisabledPaths(configResult.config.commandOverrides),
       homeDirectory: options.homeDirectory,
@@ -144,24 +143,12 @@ async function createCustomCommandDiscovery(options: ListKanbanOSCustomCommandsO
   };
 }
 
-function buildWithheldRootCommandNames(
+function buildQualifiedRootCommandNames(
   options: ListKanbanOSCustomCommandsOptions,
-): ReadonlyMap<string, ReadonlySet<string>> {
-  const byRoot = new Map<string, Set<string>>();
-  const add = (rootPath: string, names: Iterable<string>): void => {
-    const existing = byRoot.get(rootPath) ?? new Set<string>();
-    for (const name of names) existing.add(name);
-    byRoot.set(rootPath, existing);
-  };
-  if (options.connectorShadowedCommandNames !== undefined) {
-    for (const root of options.connectorCommandRoots ?? []) {
-      add(root.path, options.connectorShadowedCommandNames);
-    }
-  }
-  for (const [rootPath, names] of options.connectorCollisionLoserNamesByRoot ?? []) {
-    add(rootPath, names);
-  }
-  return byRoot;
+): ReadonlyMap<string, ReadonlyMap<string, string>> {
+  // 改名表由 boot handle 按聚合结果给出（已含 shadowedBuiltins 与碰撞落选者）；
+  // 这里只做透传，shadowed 名单本身仍由 isShadowedConnectorCommand 后置兜底。
+  return options.connectorQualifiedCommandNamesByRoot ?? new Map();
 }
 
 function normalizeCommandName(name: string): string {

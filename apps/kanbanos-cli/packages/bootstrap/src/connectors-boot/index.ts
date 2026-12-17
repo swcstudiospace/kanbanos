@@ -120,7 +120,7 @@ export interface ConnectorSessionSurfaces {
   readonly aggregate?: AggregateResult;
   readonly commandRoots: readonly CustomCommandRoot[];
   readonly skillRoots: readonly SkillRoot[];
-  readonly collisionLosersByRoot: ReadonlyMap<string, ReadonlySet<string>>;
+  readonly qualifiedNamesByRoot: ReadonlyMap<string, ReadonlyMap<string, string>>;
 }
 
 export interface ConnectorBootHandle {
@@ -148,14 +148,15 @@ export interface ConnectorBootHandle {
   /** Aggregated slash-command table for the latest snapshot; `undefined` before the first snapshot exists. */
   aggregate(builtinNames: ReadonlySet<string>): AggregateResult | undefined;
   /**
-   * Per-root command names withheld from markdown discovery because the
-   * aggregate assigned the bare name to another connector (ownership /
-   * precedence collision losers): keyed by command-root path. A loser's
-   * markdown copy must not bind the bare name in discovery; it stays
-   * reachable only under its qualified `<connector>:<name>` in the
-   * aggregate table. Empty before the first snapshot exists.
+   * Per-root qualified renames from the aggregate: for every aggregated
+   * command that did NOT win its bare name (builtin-shadowed or a
+   * collision loser), maps root path -> bare name -> qualified
+   * `<connector>:<name>`. Discovery renames those markdown copies to the
+   * qualified name instead of dropping them, so they stay reachable
+   * exactly as the aggregate table promises. Empty before the first
+   * snapshot exists.
    */
-  collisionLosersByRoot(builtinNames: ReadonlySet<string>): ReadonlyMap<string, ReadonlySet<string>>;
+  qualifiedNamesByRoot(builtinNames: ReadonlySet<string>): ReadonlyMap<string, ReadonlyMap<string, string>>;
   /**
    * All session/listing surfaces derived from ONE snapshot capture, so a
    * refresh landing mid-assembly cannot mix roots, shadowed names and the
@@ -566,27 +567,23 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
     return roots;
   };
 
-  const buildCollisionLosersByRoot = (
+  const buildQualifiedNamesByRoot = (
     snapshot: ConnectorSnapshot,
     result: AggregateResult,
-  ): ReadonlyMap<string, ReadonlySet<string>> => {
-    const byRoot = new Map<string, ReadonlySet<string>>();
+  ): ReadonlyMap<string, ReadonlyMap<string, string>> => {
+    const byRoot = new Map<string, Map<string, string>>();
     if (repoRoot === undefined) return byRoot;
-    const shadowed = new Set(result.shadowedBuiltins);
     for (const command of result.commands) {
       if (command.bare !== undefined) continue;
       const name = command.qualified.slice(command.connector.length + 1);
-      // Builtin-shadowed names are withheld globally by the caller via
-      // connectorShadowedCommandNames; this map covers only collisions
-      // where another connector owns the bare name.
-      if (shadowed.has(name)) continue;
       const manifest = manifestById(command.connector);
       if (manifest === undefined) continue;
       for (const commandDir of manifest.commandDirs) {
         const path = containedJoin(repoRoot, manifest.submodulePath, commandDir);
         if (path === undefined) continue;
-        const existing = byRoot.get(path);
-        byRoot.set(path, new Set([...(existing ?? []), name]));
+        const existing = byRoot.get(path) ?? new Map<string, string>();
+        existing.set(name, command.qualified);
+        byRoot.set(path, existing);
       }
     }
     return byRoot;
@@ -624,10 +621,10 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
       const snapshot = registry?.snapshot();
       return snapshot === undefined ? undefined : aggregateSlashCommands(snapshot, { builtinNames });
     },
-    collisionLosersByRoot: (builtinNames) => {
+    qualifiedNamesByRoot: (builtinNames) => {
       const snapshot = registry?.snapshot();
       if (snapshot === undefined) return new Map();
-      return buildCollisionLosersByRoot(snapshot, aggregateSlashCommands(snapshot, { builtinNames }));
+      return buildQualifiedNamesByRoot(snapshot, aggregateSlashCommands(snapshot, { builtinNames }));
     },
     sessionSurfaces: (builtinNames) => {
       // ONE snapshot capture for every surface: a refresh landing between
@@ -635,14 +632,14 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
       // collision map from different snapshots in a single session/listing.
       const snapshot = registry?.snapshot();
       if (snapshot === undefined) {
-        return { commandRoots: [], skillRoots: [], collisionLosersByRoot: new Map() };
+        return { commandRoots: [], skillRoots: [], qualifiedNamesByRoot: new Map() };
       }
       const aggregate = aggregateSlashCommands(snapshot, { builtinNames });
       return {
         aggregate,
         commandRoots: buildCommandRoots(snapshot),
         skillRoots: buildSkillRoots(snapshot),
-        collisionLosersByRoot: buildCollisionLosersByRoot(snapshot, aggregate),
+        qualifiedNamesByRoot: buildQualifiedNamesByRoot(snapshot, aggregate),
       };
     },
     requestDisable: (id, source) => {

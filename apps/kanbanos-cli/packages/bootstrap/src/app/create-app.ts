@@ -1149,7 +1149,7 @@ export async function createKanbanOSApp(options: KanbanOSAppOptions): Promise<Ka
         return await resolveKanbanOSCustomCommandPrompt(text, {
           connectorCommandRoots: options.connectorCommandRoots,
           connectorShadowedCommandNames: options.connectorShadowedCommandNames,
-          connectorCollisionLoserNamesByRoot: options.connectorCollisionLoserNamesByRoot,
+          connectorQualifiedCommandNamesByRoot: options.connectorQualifiedCommandNamesByRoot,
           additionalDirectories: options.additionalDirectories,
           env: options.env,
           logger,
