@@ -35,6 +35,7 @@ import type { McpPort, McpToolCatalogPort, ModelSelection } from "@kanbanos/cont
 import type { PresentationSurface } from "@kanbanos/core";
 import type { RunKanbanOSProtocolAgentOptions, KanbanOSAppOptions } from "./app/types.js";
 import { createKanbanOSApp } from "./app/create-app.js";
+import { RESERVED_KANBANOS_SLASH_COMMAND_NAMES } from "./slash-command-surface.js";
 import {
   createNodeReplBrowserBroker,
   type NodeReplBrowserBroker,
@@ -71,6 +72,7 @@ import { KanbanOSProtocolNdjsonConnection } from "./kanbanos-protocol/transport.
 import { cleanupProtocolRuntime } from "./kanbanos-protocol/runtime-cleanup.js";
 import { startProtocolResourceSampler } from "./kanbanos-protocol/resource-sampler.js";
 import { acquireProtocolStartupResource } from "./kanbanos-protocol/startup-resource.js";
+import { startConnectorBoot, type ConnectorBootHandle } from "./connectors-boot/index.js";
 import { prepareKanbanOSTelemetryEnv, shutdownKanbanOSTelemetry } from "./telemetry-bootstrap.js";
 import type { KanbanOSProcessResourceSampler } from "./process-resource-sampler.js";
 
@@ -196,6 +198,7 @@ export async function runKanbanOSProtocolAgent(
   let mcpConfigSourceRegistry: McpConfigSourceRegistry | undefined;
   let skillCatalogSourceRegistry: SkillCatalogSourceRegistry | undefined;
   let mcpTelemetryTracker: McpTelemetryTracker | undefined;
+  let connectorBoot: ConnectorBootHandle | undefined;
   let mcpResourceSink: ((samples: KanbanOSMcpResourceSample[]) => void) | undefined;
   let mcpTelemetrySink: ((event: KanbanOSMcpTelemetryEvent) => void) | undefined;
   let processResourceSampler: KanbanOSProcessResourceSampler | undefined;
@@ -242,6 +245,14 @@ export async function runKanbanOSProtocolAgent(
           });
       },
     );
+    // 五个内置 connector 在启动时注册（specs/connectors/boot-wiring.md）：注册是同步的，
+    // 首轮 refresh 在后台进行，健康状态只门控 connector 能力，绝不阻塞协议启动；
+    // 根目录缺失（打包构建）时 handle 停留在 unavailable 并带修复说明，不抛错。
+    connectorBoot = startConnectorBoot({
+      argv: process.argv.slice(2),
+      env: options.env,
+      logger,
+    });
     const runtimeEnv = options.env ?? process.env;
     options.lifecycle?.signal.throwIfAborted();
     providerRegistryRuntime = await acquireProtocolStartupResource({
@@ -399,13 +410,57 @@ export async function runKanbanOSProtocolAgent(
     );
     options.lifecycle?.signal.throwIfAborted();
     const server = (serverForCleanup = new KanbanOSProtocolAgentServer({
-      createKanbanOSApp: (appOptions = {}) =>
-        createKanbanOSApp({
+      // Protocol slash-command listings (session snapshot, workspace
+      // presentation, v4 workspace config) read the same boot-handle
+      // surfaces as session assembly, evaluated per call so they track
+      // the latest snapshot's health gating and shadowed builtins.
+      connectorSlashCommandOptions: () => {
+        // One snapshot capture per listing: roots, shadowed names and the
+        // collision map must describe the same connector health state.
+        const surfaces = connectorBoot?.sessionSurfaces(new Set(RESERVED_KANBANOS_SLASH_COMMAND_NAMES));
+        return {
+          connectorCommandRoots: surfaces?.commandRoots ?? [],
+          connectorShadowedCommandNames: new Set(surfaces?.aggregate?.shadowedBuiltins ?? []),
+          connectorQualifiedCommandNamesByRoot: surfaces?.qualifiedNamesByRoot ?? new Map(),
+          connectorWithheldCommandNamesByRoot: surfaces?.withheldNamesByRoot ?? new Map(),
+        };
+      },
+      createKanbanOSApp: async (appOptions = {}) => {
+        // Await rootsReady: it settles once the first refresh round has
+        // produced a snapshot, so health gating is decided by observed
+        // state even for the first session. The wait is bounded by the
+        // resolution deadline plus the first probe round (each capped by
+        // its timeout); later refresh rounds never block
+        // session creation. Roots are re-read per session, so a connector
+        // a later snapshot marks unavailable drops out of subsequent
+        // sessions via the handle's health filter.
+        await connectorBoot?.rootsReady;
+        const surfaces = connectorBoot?.sessionSurfaces(new Set(RESERVED_KANBANOS_SLASH_COMMAND_NAMES));
+        const aggregate = surfaces?.aggregate;
+        if (aggregate !== undefined && (aggregate.collisions.length > 0 || aggregate.shadowedBuiltins.length > 0)) {
+          logger.debug("Connector command aggregation", {
+            event: "kanbanos_protocol.connectors_boot.aggregate",
+            collisions: aggregate.collisions.map((collision) => collision.name),
+            shadowedBuiltins: [...aggregate.shadowedBuiltins],
+          });
+        }
+        return createKanbanOSApp({
           ...applyProtocolProviderRegistry(
             applyProtocolPresentationSurface(appOptions, presentationSurface),
             activeProviderRegistryRuntime.runtime.registryService,
             activeProviderRegistryRuntime.configuredDefaultModelSelection,
           ),
+          // Connector roots come AFTER the appOptions spreads on purpose:
+          // they are the boot handle's authoritative system roots, and a
+          // caller-supplied appOptions field must never silently replace
+          // them. The aggregate's shadowedBuiltins are applied here too —
+          // connector commands whose bare name belongs to a KanbanOS
+          // built-in are excluded from session command discovery.
+          connectorSkillRoots: surfaces?.skillRoots ?? [],
+          connectorCommandRoots: surfaces?.commandRoots ?? [],
+          connectorShadowedCommandNames: new Set(aggregate?.shadowedBuiltins ?? []),
+          connectorQualifiedCommandNamesByRoot: surfaces?.qualifiedNamesByRoot ?? new Map(),
+          connectorWithheldCommandNamesByRoot: surfaces?.withheldNamesByRoot ?? new Map(),
           // 只读同进程已应用快照；不为子任务另发 Host RPC，也不在 ModelFactory 偷换模型。
           resolveEffectiveModelSelection:
             createProtocolEffectiveModelSelectionResolver(modelSelectionFacade),
@@ -435,7 +490,8 @@ export async function runKanbanOSProtocolAgent(
           sourceTitle: "electron",
           onToolExecResource: (params) =>
             connection.send({ method: kanbanosProtocolNotifications.toolExecResource, params }),
-        }),
+        });
+      },
       pluginPreparation,
       pluginDiscovery,
       cwd: options.cwd,
@@ -496,6 +552,15 @@ export async function runKanbanOSProtocolAgent(
       });
     };
     connection.start();
+    // The boot handle settles asynchronously; log its real state when it
+    // does instead of a synchronous snapshot probe that is always false.
+    void connectorBoot?.ready.then(() => {
+      logger.debug("Connector boot handle settled", {
+        event: "kanbanos_protocol.connectors_boot.settled",
+        state: connectorBoot?.state().kind,
+        snapshotReady: connectorBoot?.snapshot() !== undefined,
+      });
+    });
     mcpTelemetryTracker?.start();
     processResourceSampler = startProtocolResourceSampler(
       server,
@@ -518,6 +583,7 @@ export async function runKanbanOSProtocolAgent(
     });
     throw error;
   } finally {
+    connectorBoot?.close();
     credentialCipherBridge?.dispose();
     options.lifecycle?.requestShutdown();
     await officialCommandEndpoint?.close().catch((error: unknown) => {

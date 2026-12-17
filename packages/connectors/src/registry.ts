@@ -187,7 +187,10 @@ export class ConnectorRegistry {
     const controller = new AbortController();
     let timer: NodeJS.Timeout | undefined;
     let surface: ConnectorSurface = {
-      slashCommands: manifest.codeCommands.map(({ name }) => ({ name: normalizeCommandName(name) })),
+      slashCommands: manifest.codeCommands.map(({ name }) => ({
+        name: normalizeCommandName(name),
+        source: "code" as const,
+      })),
     };
     try {
       const timeout = new Promise<"timeout">((resolve) => {

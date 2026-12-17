@@ -57,6 +57,8 @@ export interface SkillCatalogSourceOptions {
   defaultEnabledPlugins?: ReadonlySet<string>;
   /** 随 CLI 内置的 skill 根；不监听。 */
   bundledRoots: readonly SkillRoot[];
+  /** 内置 connector 的 skill 根（system scope、负优先级）；排在插件与内置根之前，不监听。 */
+  connectorRoots?: readonly SkillRoot[];
   /** 会话期间固定的禁用路径（动态工作流关闭时的内置 skill）。 */
   fixedDisabledPaths?: readonly string[];
   /** 不提供的插件（终端会话没有内联视图宿主时的 visualize）。 */
@@ -187,6 +189,9 @@ function catalogKey(options: SkillCatalogSourceOptions): string {
           ]),
         [...(options.defaultEnabledPlugins ?? [])].toSorted(),
         options.bundledRoots.map((root) => [root.path, root.priority, root.scope, root.source]),
+        // connector 根同样是加载器输入：不进键时，共用同一 registry 的会话会按首个会话的
+        // connector 根命中缓存，后续会话拿不到健康门控变化后的技能根（与 bundledRoots 同理）。
+        (options.connectorRoots ?? []).map((root) => [root.path, root.priority, root.scope, root.source]),
         [...(options.fixedDisabledPaths ?? [])].toSorted(),
         [...(options.excludedPluginIds ?? [])].toSorted(),
       ]),
@@ -298,7 +303,11 @@ export function createSkillCatalogLoader(
       homeDirectory: options.homeDirectory,
       additionalDirectories: options.additionalDirectories,
       extraRoots: merged.skills?.roots ?? [],
-      extraResolvedRoots: [...pluginRoots, ...options.bundledRoots],
+      extraResolvedRoots: [
+        ...(options.connectorRoots ?? []),
+        ...pluginRoots,
+        ...options.bundledRoots,
+      ],
       disabledPaths: [
         ...Object.entries(merged.skillOverrides ?? {})
           .filter(([, override]) => override.enable === false)

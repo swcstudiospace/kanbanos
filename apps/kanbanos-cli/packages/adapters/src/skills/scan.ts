@@ -26,8 +26,8 @@ import type { Dirent } from "node:fs";
 // SKILL.md 文件三个粒度全部拒绝链接（拒绝即无逃逸，无需判定链接指向何处）。
 // 用户级技能根（~/.kanbanos/skills 的 symlink 导入是受支持功能）保持默认跟随。
 
-import { lstat, readdir, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { lstat, readdir, realpath, stat } from "node:fs/promises";
+import { join, sep } from "node:path";
 import { SKILL_FILE_NAME, shouldWalkSkillDirectoryEntry } from "@kanbanos/shared";
 
 export interface ScanSkillFilesOptions {
@@ -37,6 +37,12 @@ export interface ScanSkillFilesOptions {
    * 链接即拒绝逃逸，无需 realpath 判定指向。
    */
   followSymbolicLinks?: boolean;
+  /**
+   * 跟随符号链接但只限根内（bundled/connector 根）：链接的 realpath 必须落在
+   * 根的 realpath 内，逃逸链接按不可加载跳过。用户级根不传（导入功能保持
+   * 无限制跟随）；plugin 根传 followSymbolicLinks: false（直接拒绝链接）。
+   */
+  containSymbolicLinks?: boolean;
   /** 插件入口自身是技能时停止，不探测其附属目录。 */
   stopAtSkill?: boolean;
   readDirectory?: (path: string) => Promise<Dirent[]>;
@@ -62,13 +68,26 @@ export async function scanSkillFilesUnderRoot(
   const followSymlinks = options.followSymbolicLinks ?? true;
   // 根自身是链接（含 junction）时，插件扫描直接判空。
   if (!followSymlinks && (await isSymbolicLink(rootPath))) return [];
+  // containment 模式：根的 realpath 只算一次，之后每个被跟随的链接都与它比对。
+  const contain = options.containSymbolicLinks === true;
+  const realRoot = contain ? await realpath(rootPath).catch(() => undefined) : undefined;
+  // Fail closed: when containment is requested but the root's real path
+  // cannot be established, NO symlink is loadable — passing an undefined
+  // predicate here would silently re-enable unrestricted following.
+  const withinRoot = async (path: string): Promise<boolean> => {
+    if (realRoot === undefined) return false;
+    const realTarget = await realpath(path).catch(() => undefined);
+    return (
+      realTarget !== undefined && (realTarget === realRoot || realTarget.startsWith(`${realRoot}${sep}`))
+    );
+  };
 
   if ((await pathKind(rootPath, options.observe)) !== "directory") return [];
 
   const files: string[] = [];
   const own = join(rootPath, SKILL_FILE_NAME);
   // 根自身无 SKILL.md 是常态，继续扫一层子目录。
-  if (await isLoadableSkillFile(own, followSymlinks, options.observe)) {
+  if (await isLoadableSkillFile(own, followSymlinks, options.observe, contain ? withinRoot : undefined)) {
     files.push(own);
     // 单技能的 scripts、agents 等附属目录不是隐式入口，避免额外发现和无效 IO。
     if (options.stopAtSkill) return files;
@@ -83,10 +102,19 @@ export async function scanSkillFilesUnderRoot(
     // 子目录命中的路径必须校验文件真实存在：分类目录（如 skills/engineering/）
     // 不是技能目录，拼出来的路径不存在；parseSkill 本会静默跳过，但计数与
     // 组件枚举都消费该结果，不校验会把「不存在的技能」算进来。
+    // containment 模式下，子目录本身是逃逸链接时整条跳过（不进入、不探测）。
+    if (contain && entry.isSymbolicLink() && !(await withinRoot(join(rootPath, entry.name)))) {
+      continue;
+    }
     const candidate = join(rootPath, entry.name, SKILL_FILE_NAME);
     let loadable: boolean;
     try {
-      loadable = await isLoadableSkillFile(candidate, followSymlinks, options.observe);
+      loadable = await isLoadableSkillFile(
+        candidate,
+        followSymlinks,
+        options.observe,
+        contain ? withinRoot : undefined,
+      );
     } catch (error) {
       // 没有传回调的调用方靠这里的抛出区分「读不了」与「不存在」，必须原样抛出（见文件头的错误契约）。
       // 修复前（2026-11-23）：用户技能根下有一个读不出来的条目，整个根返回空，同根其他技能全部不可用。
@@ -107,8 +135,13 @@ async function isLoadableSkillFile(
   path: string,
   followSymlinks: boolean,
   observe?: ScanSkillFilesOptions["observe"],
+  withinRoot?: (path: string) => Promise<boolean>,
 ): Promise<boolean> {
   if (!followSymlinks && (await isSymbolicLink(path))) return false;
+  // containment 模式：文件级链接必须指向根内，否则按不可加载跳过。
+  if (withinRoot !== undefined && (await isSymbolicLink(path)) && !(await withinRoot(path))) {
+    return false;
+  }
   return (await pathKind(path, observe)) === "file";
 }
 

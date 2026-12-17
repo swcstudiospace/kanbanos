@@ -354,6 +354,7 @@ export class KanbanOSProtocolAgentServer {
     this.logger = createProtocolLogger(resolvedDeps);
     this.context = {
       assertServing: () => this.runtimeResources.assertServing(),
+      connectorSlashCommandOptions: deps.connectorSlashCommandOptions,
       deps: resolvedDeps,
       logger: this.logger,
       appRuntimePreferences: {

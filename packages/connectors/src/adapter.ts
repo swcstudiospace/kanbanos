@@ -53,21 +53,50 @@ export function parseFrontmatter(markdown: string): Frontmatter {
   const lines = markdown.split(/\r?\n/);
   if (lines[0]?.trim() !== "---") return {};
   const fields: { name?: string; description?: string } = {};
+  let closed = false;
   for (const line of lines.slice(1)) {
-    if (line.trim() === "---") break;
-    const match = /^(name|description):\s*(.*)$/.exec(line);
+    if (line.trim() === "---") {
+      closed = true;
+      break;
+    }
+    // Allow whitespace before the colon, matching the CLI's parseFlatYaml
+    // (which trims the key): `name : gsd:help` must key identically on both
+    // sides or the aggregate rename/withhold maps silently miss the file.
+    const match = /^(name|description)\s*:\s*(.*)$/.exec(line);
     if (match === null) continue;
-    const value = (match[2] ?? "").trim().replace(/^["']|["']$/g, "");
-    if (value.length === 0) continue;
+    // Matched-pair quote stripping only, mirroring the CLI's parseScalar:
+    // an unbalanced quote stays part of the name on both sides, so the
+    // aggregate and discovery derive the same name for such files.
+    const rawValue = (match[2] ?? "").trim();
+    const value =
+      (rawValue.startsWith('"') && rawValue.endsWith('"')) ||
+      (rawValue.startsWith("'") && rawValue.endsWith("'"))
+        ? rawValue.slice(1, -1).trim()
+        : rawValue;
+    // Last occurrence wins — including an empty one, which clears the key.
+    // This mirrors the CLI's parseFlatYaml (values are overwritten, and an
+    // empty `name:` falls back to the path-derived name there); skipping
+    // empty values here would keep an earlier name the CLI has discarded,
+    // and the withhold/rename maps keyed by the aggregate name would miss
+    // the file in discovery.
     if (match[1] === "name") fields.name = value;
     else fields.description = value.slice(0, 200);
   }
+  // An unterminated block is not frontmatter at all: the CLI's
+  // extractFrontmatter returns null without a closing delimiter, so body
+  // `name:` lines must not leak into the aggregate name here either.
+  if (!closed) return {};
+  if (fields.name !== undefined && fields.name.length === 0) delete fields.name;
+  if (fields.description !== undefined && fields.description.length === 0) delete fields.description;
   return fields;
 }
 
 /** `gsd:add-tests` and `gsd-add-tests` are the same slash command. */
 export function normalizeCommandName(raw: string): string {
-  return raw.trim().replace(/^\/+/, "").replace(/:/g, "-");
+  // Lowercase, matching the CLI discovery adapter's normalizeCommandName:
+  // aggregate names key the discovery withholding sets, so both sides must
+  // fold case identically or a mixed-case frontmatter name slips past them.
+  return raw.trim().replace(/^\/+/, "").replace(/:/g, "-").toLowerCase();
 }
 
 export function createConnectorAdapter(
@@ -131,11 +160,17 @@ export function createConnectorAdapter(
   async function surface(ctx: ProbeContext): Promise<ConnectorSurface> {
     const byName = new Map<string, ConnectorSlashCommand>();
     for (const command of manifest.codeCommands) {
-      byName.set(normalizeCommandName(command.name), { name: normalizeCommandName(command.name) });
+      byName.set(normalizeCommandName(command.name), {
+        name: normalizeCommandName(command.name),
+        source: "code",
+      });
     }
     for (const commandDir of manifest.commandDirs) {
       const dir = join(root(ctx), commandDir);
-      const entries = (await deps.listDir(dir)).filter((entry) => entry.endsWith(".md")).sort();
+      // Extension match is case-insensitive, matching CLI discovery's
+      // scanMarkdownFiles: a `PLAN.MD` file must enter the aggregate or it
+      // can bind a bare builtin name in discovery with no withhold entry.
+      const entries = (await deps.listDir(dir)).filter((entry) => entry.toLowerCase().endsWith(".md")).sort();
       for (const entry of entries) {
         let frontmatter: Frontmatter = {};
         try {
@@ -148,6 +183,7 @@ export function createConnectorAdapter(
         if (name.length === 0 || byName.has(name)) continue;
         byName.set(name, {
           name,
+          source: "markdown",
           ...(frontmatter.description === undefined ? {} : { description: frontmatter.description }),
         });
       }

@@ -2,8 +2,8 @@
 // Node Custom Command Adapter
 // ============================================================
 
-import { open, readdir, readFile, stat } from "node:fs/promises";
-import { basename, relative, resolve } from "node:path";
+import { open, readdir, readFile, realpath, stat } from "node:fs/promises";
+import { basename, relative, resolve, sep } from "node:path";
 import type {
   CustomCommandContent,
   CustomCommandDiagnostic,
@@ -29,6 +29,7 @@ const SAFE_FRONTMATTER_KEYS = new Set([
   "description",
   "disable-noninteractive",
   "model",
+  "name",
   "skills",
 ]);
 
@@ -36,13 +37,36 @@ export interface NodeCustomCommandAdapterOptions extends CustomCommandRootResolu
   // 被禁用的命令 .md 绝对路径集合（来自 config.json 的 command.<path>.enable=false）。
   // 命中的命令在发现阶段直接剔除，使 discover/load/inspect 全链路保持一致。
   disabledPaths?: Iterable<string>;
+  // 按根路径的聚合改名表（connector 聚合判定裸名不属于该命令时，把它改名为
+  // 聚合的 qualified 名 `<connector>:<name>`）：必须在去重之前改名，命令以
+  // qualified 名留在发现结果里可被 load/list 触达，裸名则归聚合胜者。
+  // 键为根的绝对路径，值为 原名 -> qualified 名。
+  qualifiedRootCommandNames?: ReadonlyMap<string, ReadonlyMap<string, string>>;
+  // 按根路径扣留的命令名集合（connector 聚合的 shadowedBuiltins）：裸名属于
+  // KanbanOS 内置的 connector 命令整体扣留（不改名、不出现），与碰撞落选者的
+  // qualified 改名不同。必须在去重之前剔除，理由同改名表。
+  withheldRootCommandNames?: ReadonlyMap<string, ReadonlySet<string>>;
+  // 仅这些根（绝对路径）下的顶层 .md 允许用 frontmatter `name` 覆盖路径名——即 connector 根：
+  // 聚合 surface 按 frontmatter 名命名，发现侧必须同名才能让扣留名单生效。用户/项目/插件根
+  // 不在此列，frontmatter 名与文件名不一致时保持路径名，避免既有命令静默改名。
+  frontmatterNameRoots?: ReadonlySet<string>;
 }
 
 export class NodeCustomCommandAdapter implements CustomCommandPort {
   private readonly disabledPaths: ReadonlySet<string>;
+  private readonly qualifiedRootCommandNames: ReadonlyMap<string, ReadonlyMap<string, string>>;
+  private readonly withheldRootCommandNames: ReadonlyMap<string, ReadonlySet<string>>;
+  private readonly frontmatterNameRoots: ReadonlySet<string>;
 
   constructor(private readonly options: NodeCustomCommandAdapterOptions = {}) {
     this.disabledPaths = new Set(Array.from(options.disabledPaths ?? [], (path) => resolve(path)));
+    this.qualifiedRootCommandNames = new Map(
+      Array.from(options.qualifiedRootCommandNames ?? [], ([rootPath, names]) => [resolve(rootPath), names]),
+    );
+    this.withheldRootCommandNames = new Map(
+      Array.from(options.withheldRootCommandNames ?? [], ([rootPath, names]) => [resolve(rootPath), names]),
+    );
+    this.frontmatterNameRoots = new Set(Array.from(options.frontmatterNameRoots ?? [], (path) => resolve(path)));
   }
 
   async discoverCommands(
@@ -67,18 +91,35 @@ export class NodeCustomCommandAdapter implements CustomCommandPort {
         if (!parsed) continue;
         // 命中 config 禁用名单的命令不进入可用集合
         if (this.disabledPaths.has(resolve(parsed.path))) continue;
-        totalDiscovered++;
-        if (selected.has(parsed.name)) {
+        // shadowedBuiltins（裸名属于 KanbanOS 内置）在去重前整体扣留：
+        // 不改名、不出现——内置名永不被 connector 命令以任何拼写占用。
+        if (this.withheldRootCommandNames.get(resolve(root.path))?.has(parsed.name)) {
           diagnostics.push({
-            code: "custom_command_duplicate_name",
+            code: "custom_command_withheld_by_connector_aggregate",
             commandName: parsed.name,
-            message: `Duplicate custom command ignored: ${parsed.name}`,
+            message: `Custom command withheld by connector aggregate: ${parsed.name}`,
             path,
             severity: "warning",
           });
           continue;
         }
-        selected.set(parsed.name, parsed);
+        // 碰撞落选者（裸名归属另一 connector）在去重前改名为 qualified 名：
+        // 命令不消失、不占裸名，且可按 qualified 名 load。
+        const qualifiedName = this.qualifiedRootCommandNames.get(resolve(root.path))?.get(parsed.name);
+        const effective =
+          qualifiedName !== undefined && qualifiedName !== parsed.name ? { ...parsed, name: qualifiedName } : parsed;
+        totalDiscovered++;
+        if (selected.has(effective.name)) {
+          diagnostics.push({
+            code: "custom_command_duplicate_name",
+            commandName: effective.name,
+            message: `Duplicate custom command ignored: ${effective.name}`,
+            path,
+            severity: "warning",
+          });
+          continue;
+        }
+        selected.set(effective.name, effective);
       }
     }
 
@@ -136,7 +177,15 @@ export class NodeCustomCommandAdapter implements CustomCommandPort {
     try {
       const info = await stat(root.path);
       if (!info.isDirectory()) return [];
-      return await scanMarkdownFiles(root.path, diagnostics);
+      // Symlink containment applies to connector roots only: they become
+      // system-scope roots from a pinned checkout. User/project roots keep
+      // the established symlink-following behavior (imported commands).
+      return await scanMarkdownFiles(
+        root.path,
+        diagnostics,
+        0,
+        this.frontmatterNameRoots.has(resolve(root.path)),
+      );
     } catch (error) {
       if (isNotFoundError(error)) return [];
       diagnostics.push({
@@ -169,7 +218,22 @@ export class NodeCustomCommandAdapter implements CustomCommandPort {
       return null;
     }
 
-    const name = commandNameFromPath(path, root.path);
+    const frontmatter = extractFrontmatter(rawContent);
+    const parsed = frontmatter ? parseFlatYaml(frontmatter, path, diagnostics) : emptyFrontmatter();
+    // frontmatter `name` 优先于路径名，与 @kanbanos/connectors 的 surface 命名保持一致
+    // （如 Core 的 `name: gsd:help` → `gsd-help`）：否则聚合表的 shadowed/落选扣留名单
+    // 按聚合名键控，永远匹配不上发现侧的路径名，裸名副本还会遮蔽用户命令。
+    // 适用范围严格受限：仅 frontmatterNameRoots 指定根（connector 根）的顶层文件——
+    // 聚合 surface 只读顶层 .md，嵌套文件若也改名会绕开聚合扣留；其他根保持路径名，
+    // 既有命令不静默改名。空 frontmatter 名按未声明处理，回退路径名。
+    const frontmatterName = parseScalar(parsed.values.name)?.trim();
+    const isFrontmatterNameRoot = this.frontmatterNameRoots.has(resolve(root.path));
+    const isTopLevelFile = !relative(resolve(root.path), path).includes(sep);
+    const honorsFrontmatterName = isFrontmatterNameRoot && isTopLevelFile;
+    const name =
+      honorsFrontmatterName && frontmatterName !== undefined && frontmatterName.length > 0
+        ? normalizeCommandName(frontmatterName).replace(/:/g, "-")
+        : commandNameFromPath(path, root.path, isFrontmatterNameRoot && isTopLevelFile);
     if (!COMMAND_NAME_PATTERN.test(name)) {
       diagnostics.push({
         code: "custom_command_invalid_name",
@@ -181,8 +245,6 @@ export class NodeCustomCommandAdapter implements CustomCommandPort {
       return null;
     }
 
-    const frontmatter = extractFrontmatter(rawContent);
-    const parsed = frontmatter ? parseFlatYaml(frontmatter, path, diagnostics) : emptyFrontmatter();
     const body = stripFrontmatter(rawContent).trim();
     const description = parseScalar(parsed.values.description) ?? extractDescription(body);
     if (!description) {
@@ -197,6 +259,20 @@ export class NodeCustomCommandAdapter implements CustomCommandPort {
     }
 
     for (const key of parsed.keys) {
+      // `name` is in SAFE_FRONTMATTER_KEYS because connector roots honor it;
+      // on roots where it is NOT honored, keep the unknown-key diagnostic so
+      // a user who expected the frontmatter name to win is not silently
+      // ignored (the path name still wins there).
+      if (key === "name" && !honorsFrontmatterName) {
+        diagnostics.push({
+          code: "custom_command_unknown_frontmatter",
+          commandName: name,
+          message: `Unknown custom command frontmatter key: ${key}`,
+          path,
+          severity: "warning",
+        });
+        continue;
+      }
       if (SAFE_FRONTMATTER_KEYS.has(key)) continue;
       diagnostics.push({
         code: "custom_command_unknown_frontmatter",
@@ -235,9 +311,19 @@ async function scanMarkdownFiles(
   directory: string,
   diagnostics: CustomCommandDiagnostic[],
   depth = 0,
+  containSymlinks = false,
+  realRoot?: string,
 ): Promise<string[]> {
   if (depth > MAX_SCAN_DEPTH) return [];
   try {
+    // Symlink containment (connector roots only): a symlinked dir/file
+    // inside such a root must not pull commands from outside it — the root
+    // becomes a system-scope root, so an escaping symlink in a pinned
+    // checkout would otherwise be scanned as built-in commands. The root's
+    // real path is computed once and every symlink target checked against it.
+    const containedRoot = containSymlinks
+      ? (realRoot ?? (await realpath(directory).catch(() => resolve(directory))))
+      : undefined;
     const entries = await readdir(directory, { withFileTypes: true });
     const results: string[] = [];
     for (const entry of entries) {
@@ -253,9 +339,26 @@ async function scanMarkdownFiles(
           // 悬空 symlink 或无权限：跳过该条目，继续扫描其余命令
           continue;
         }
+        const realTarget =
+          containedRoot === undefined ? undefined : await realpath(path).catch(() => undefined);
+        if (
+          containedRoot !== undefined &&
+          (realTarget === undefined ||
+            (realTarget !== containedRoot && !realTarget.startsWith(`${containedRoot}${sep}`)))
+        ) {
+          diagnostics.push({
+            code: "custom_command_symlink_outside_root",
+            message: `Custom command path escapes its root through a symlink: ${path}`,
+            path,
+            severity: "warning",
+          });
+          continue;
+        }
       }
       if (isDirectory) {
-        results.push(...(await scanMarkdownFiles(path, diagnostics, depth + 1)));
+        results.push(
+          ...(await scanMarkdownFiles(path, diagnostics, depth + 1, containSymlinks, containedRoot)),
+        );
       } else if (isFile && entry.name.toLowerCase().endsWith(COMMAND_EXTENSION)) {
         results.push(path);
       }
@@ -273,10 +376,20 @@ async function scanMarkdownFiles(
   }
 }
 
-function commandNameFromPath(path: string, rootPath: string): string {
+function commandNameFromPath(path: string, rootPath: string, foldBasenameColon = false): string {
   const relativePath = relative(rootPath, path);
   const withoutExtension = relativePath.slice(0, -COMMAND_EXTENSION.length);
-  return normalizeCommandName(withoutExtension.split(/[\\/]+/).join(":"));
+  // 仅 connector 根的顶层文件（foldBasenameColon）把文件名段内的 `:` 折
+  // 为 `-`，与 @kanbanos/connectors 的聚合命名对齐（顶层文件 `gsd:help.md`
+  // 与聚合名 `gsd-help` 必须一致，否则聚合改名/扣留表按 `-` 键控时静默
+  // 漏过）。嵌套文件与非 connector 根保持既有拼写，避免静默改名；子目录
+  // 段之间的 `:` 是既有命名空间分隔符（`frontend:review`），一律不变。
+  const segments = withoutExtension.split(/[\\/]+/);
+  if (foldBasenameColon) {
+    const last = segments.length - 1;
+    segments[last] = (segments[last] ?? "").replace(/:/g, "-");
+  }
+  return normalizeCommandName(segments.join(":"));
 }
 
 function normalizeCommandName(name: string): string {

@@ -65,6 +65,8 @@ export interface ConnectorStatus {
 export interface ConnectorSlashCommand {
   readonly name: string;
   readonly description?: string;
+  /** Origin of the surface entry: a manifest code command, or a markdown file in a command dir. */
+  readonly source?: "code" | "markdown";
 }
 
 /** What a connector contributes to the host. Discovered from the checkout, not hand-maintained. */

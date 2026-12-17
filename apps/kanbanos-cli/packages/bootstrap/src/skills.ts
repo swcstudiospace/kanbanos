@@ -1,7 +1,13 @@
 import { resolve } from "node:path";
 import { createConfigWithPluginMigrations, resolvePath } from "@kanbanos/adapters/config";
 import { createNodeSkillAdapter } from "@kanbanos/adapters/skills";
-import type { Logger, SkillContent, SkillDiagnostic, SkillLoadOutcome } from "@kanbanos/contracts";
+import type {
+  Logger,
+  SkillContent,
+  SkillDiagnostic,
+  SkillLoadOutcome,
+  SkillRoot,
+} from "@kanbanos/contracts";
 import { resolveBundledSkillRoots } from "./app/bundled-skills.js";
 import { getCliStorageRoot } from "./app/paths.js";
 import { filterVisualizeSkillRoots } from "./app/visualize-skill-gate.js";
@@ -16,6 +22,8 @@ export interface ListKanbanOSSkillsOptions {
   env?: NodeJS.ProcessEnv;
   /** 协议宿主草稿目录使用；CLI 命令缺省关闭。 */
   includeVisualize?: boolean;
+  /** 内置 connector 技能根（connectors-boot 的 handle.skillRoots()）；优先级排在所有用户/项目根之前。 */
+  connectorSkillRoots?: readonly SkillRoot[];
   logger?: Logger;
   projectConfigPath?: string;
   skipUserConfig?: boolean;
@@ -130,6 +138,7 @@ async function createSkillDiscovery(options: ListKanbanOSSkillsOptions): Promise
     skillPort: createNodeSkillAdapter({
       extraRoots: configResult.config.skills.roots,
       extraResolvedRoots: [
+        ...(options.connectorSkillRoots ?? []),
         ...filterVisualizeSkillRoots(pluginOutcome.skillRoots, options.includeVisualize),
         ...bundledSkillRoots,
       ],
