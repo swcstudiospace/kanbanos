@@ -61,10 +61,17 @@ export function parseFrontmatter(markdown: string): Frontmatter {
     const match = /^(name|description)\s*:\s*(.*)$/.exec(line);
     if (match === null) continue;
     const value = (match[2] ?? "").trim().replace(/^["']|["']$/g, "");
-    if (value.length === 0) continue;
+    // Last occurrence wins — including an empty one, which clears the key.
+    // This mirrors the CLI's parseFlatYaml (values are overwritten, and an
+    // empty `name:` falls back to the path-derived name there); skipping
+    // empty values here would keep an earlier name the CLI has discarded,
+    // and the withhold/rename maps keyed by the aggregate name would miss
+    // the file in discovery.
     if (match[1] === "name") fields.name = value;
     else fields.description = value.slice(0, 200);
   }
+  if (fields.name !== undefined && fields.name.length === 0) delete fields.name;
+  if (fields.description !== undefined && fields.description.length === 0) delete fields.description;
   return fields;
 }
 
