@@ -5,37 +5,13 @@ import {
   materializeKanbanOSBuiltinProviderConfig,
   NodeKanbanOSBuiltinProviderConfigSource,
   PERSONAL_PROVIDER_CONFIG_FILE_NAME,
-  resolveKanbanOSBuiltinCachePaths,
-  resolveKanbanOSBuiltinClientPlatform,
   KANBANOS_BUILTIN_PROVIDER_BUNDLED_CONFIG_FILE_ENV,
   KANBANOS_BUILTIN_PROVIDER_CONFIG_FILE_ENV,
   KANBANOS_PERSONAL_PROVIDER_CONFIG_FILE_ENV,
-  type KanbanOSBuiltinRefreshEvent,
 } from "@kanbanos/provider-node";
-import { resolveRuntimeKanbanOSEndpointOrigin, KANBANOS_VERSION } from "@kanbanos/shared";
 import type { CliEnv } from "./env.js";
 
 export const SEA_KANBANOS_BUILTIN_PROVIDER_CONFIG_ASSET_KEY = "kanbanos-provider/kanbanos-builtin.json";
-
-export function createCliProviderRefreshReporter(
-  stderr: Pick<NodeJS.WriteStream, "write"> = process.stderr,
-) {
-  return {
-    onBuiltinRefreshError(error: unknown) {
-      stderr.write(
-        `KanbanOS Built-in 刷新失败: ${error instanceof Error ? error.message : "unknown error"}\n`,
-      );
-    },
-    onBuiltinRefreshResult(event: KanbanOSBuiltinRefreshEvent) {
-      // TTL 检查不是生产事件；成功更新才默认留痕，不能输出 CDN URL 查询参数或内容。
-      if (event.result === "updated" || process.env.NODE_ENV !== "production") {
-        stderr.write(
-          `KanbanOS Built-in ${event.result}${event.reason ? ` (${event.reason})` : ""}${event.revision === undefined ? "" : ` revision=${event.revision} source=CDN`}\n`,
-        );
-      }
-    },
-  };
-}
 
 type SeaProviderConfigAssets = Pick<typeof import("node:sea"), "getAsset" | "isSea">;
 
@@ -45,8 +21,6 @@ interface PrepareCliProviderRuntimeEnvOptions {
   readonly dataBaseDir?: string;
   readonly entrypoint?: string;
   readonly sea?: SeaProviderConfigAssets;
-  readonly appVersion?: string;
-  readonly platform?: string;
 }
 
 /** 为运行 Core 或写入模型选择的 CLI Entry 定位同一 Environment 的 Provider Config。 */
@@ -59,8 +33,12 @@ export async function prepareCliProviderRuntimeEnv(
   const explicitPersonal = options.env[KANBANOS_PERSONAL_PROVIDER_CONFIG_FILE_ENV]?.trim();
   const dataBaseDir = options.dataBaseDir ?? options.env.KANBANOS_DATA_BASE_DIR?.trim() ?? homedir();
   if (explicitKanbanOSBuiltin && explicitPersonal) {
+    // 显式注入的文件就是调用方指定的 Built-in 来源；同时声明为 Bundled 路径，
+    // 让下游 Standalone Runtime 的 bundled-only 选择有明确依据，而不是把
+    // CONFIG 路径默认为随包文件（旧 Active 缓存路径也可能从这里进来）。
     return {
       [KANBANOS_BUILTIN_PROVIDER_CONFIG_FILE_ENV]: explicitKanbanOSBuiltin,
+      [KANBANOS_BUILTIN_PROVIDER_BUNDLED_CONFIG_FILE_ENV]: explicitKanbanOSBuiltin,
       [KANBANOS_PERSONAL_PROVIDER_CONFIG_FILE_ENV]: explicitPersonal,
     };
   }
@@ -74,18 +52,9 @@ export async function prepareCliProviderRuntimeEnv(
     }));
   const personalFilePath =
     explicitPersonal ?? join(dataBaseDir, ".kanbanos", "v2", PERSONAL_PROVIDER_CONFIG_FILE_NAME);
-  const appVersion = options.appVersion ?? KANBANOS_VERSION;
-  const platform = options.platform ?? resolveKanbanOSBuiltinClientPlatform();
-  const kanbanosEndpointOrigin = resolveRuntimeKanbanOSEndpointOrigin(options.env);
-  const cachePaths = resolveKanbanOSBuiltinCachePaths({
-    environmentConfigRoot: join(dataBaseDir, ".kanbanos", "v2"),
-    platform,
-    appVersion,
-    kanbanosEndpointOrigin,
-  });
+  // 只校验并使用随包 Bundled 文件；不再维护 CDN 的 Active 缓存。
   const source = new NodeKanbanOSBuiltinProviderConfigSource({
     bundledFilePath: kanbanosBuiltinFilePath,
-    activeFilePath: cachePaths.activeFilePath,
     watch: false,
   });
   // 入口只准备资源和路径；下载由 Prompt/TUI 长生命周期 Runtime 持有并取消。
@@ -96,7 +65,7 @@ export async function prepareCliProviderRuntimeEnv(
   }
 
   return {
-    [KANBANOS_BUILTIN_PROVIDER_CONFIG_FILE_ENV]: cachePaths.activeFilePath,
+    [KANBANOS_BUILTIN_PROVIDER_CONFIG_FILE_ENV]: kanbanosBuiltinFilePath,
     [KANBANOS_BUILTIN_PROVIDER_BUNDLED_CONFIG_FILE_ENV]: kanbanosBuiltinFilePath,
     [KANBANOS_PERSONAL_PROVIDER_CONFIG_FILE_ENV]: personalFilePath,
   };

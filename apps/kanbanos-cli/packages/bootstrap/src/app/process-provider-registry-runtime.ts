@@ -5,20 +5,12 @@ import {
   type AccountProviderConfigSnapshot,
   type AccountProviderStates,
 } from "@kanbanos/provider";
-import {
-  isBuiltinModelProviderId,
-  resolveRuntimeKanbanOSEndpointOrigin,
-  KANBANOS_VERSION,
-} from "@kanbanos/shared";
-import { dirname, join } from "node:path";
+import { isBuiltinModelProviderId } from "@kanbanos/shared";
 import {
   NodeModelSelectionConfigRepository,
   NodeProviderRegistryRuntime,
   resolveNodeProviderRuntimePaths,
-  downloadKanbanOSBuiltinRelease,
-  resolveKanbanOSBuiltinClientPlatform,
   KANBANOS_BUILTIN_PROVIDER_BUNDLED_CONFIG_FILE_ENV,
-  type KanbanOSBuiltinRefreshEvent,
 } from "@kanbanos/provider-node";
 import {
   createSharedKanbanOSCredentialStore,
@@ -37,8 +29,8 @@ export interface ProcessProviderRegistryRuntimeOptions {
     readonly legacyCliUserConfigFilePath?: string;
     readonly onAccountInitializationError?: (error: unknown) => void;
     readonly request?: typeof fetch;
+    /** 后台 Built-in 检查监听器失败的出口；缺省写 stderr，不能静默吞掉。 */
     readonly onBuiltinRefreshError?: (error: unknown) => void;
-    readonly onBuiltinRefreshResult?: (event: KanbanOSBuiltinRefreshEvent) => void;
   };
 }
 
@@ -61,31 +53,22 @@ export async function startProcessProviderRegistryRuntime(
     : undefined;
   const runtime = new NodeProviderRegistryRuntime({
     ...paths,
-    ...(bundledFile
+    // 随包 Bundled 文件是唯一来源：不再接入 CDN 远端刷新，也不再使用 Active 缓存
+    // （旧缓存 revision 更高时会盖过随包 catalog）。
+    ...(bundledFile ? { kanbanosBuiltinFilePath: bundledFile } : {}),
+    // #checkBackground 把检查监听器（如 disposeRecovery）的失败都路由到这个回调；
+    // Standalone 必须给出出口，否则账号恢复失败会被静默吞掉。
+    ...(options.standalone
       ? {
-          kanbanosBuiltinFilePath: bundledFile,
-          kanbanosBuiltinActiveFilePath: paths.kanbanosBuiltinFilePath,
-          kanbanosBuiltinRemote: {
-            controlFilePath: join(
-              dirname(paths.kanbanosBuiltinFilePath),
-              "kanbanos-builtin-refresh.json",
-            ),
-            resolveEndpointKey: () => resolveRuntimeKanbanOSEndpointOrigin(env),
-            fetchRelease: (endpointOrigin, signal, { reuseUrl }) =>
-              downloadKanbanOSBuiltinRelease({
-                endpointOrigin,
-                signal,
-                appVersion: KANBANOS_VERSION,
-                platform: resolveKanbanOSBuiltinClientPlatform(),
-                request: options.standalone?.request ?? globalThis.fetch,
-                resolveKanbanOSJwtToken: () => credentialStore?.load("kanbanosjwttoken"),
-                ...(reuseUrl ? { reuseUrl } : {}),
-              }),
-            onRefreshResult: options.standalone?.onBuiltinRefreshResult,
-          },
+          onKanbanOSBuiltinRefreshError:
+            options.standalone.onBuiltinRefreshError ??
+            ((error: unknown) => {
+              process.stderr.write(
+                `KanbanOS Built-in 后台检查失败: ${error instanceof Error ? error.message : "unknown error"}\n`,
+              );
+            }),
         }
       : {}),
-    onKanbanOSBuiltinRefreshError: options.standalone?.onBuiltinRefreshError,
     accountSource,
     ...(credentialStore
       ? {

@@ -8,7 +8,6 @@ import {
   KANBANOS_BUILTIN_PROVIDER_CONFIG_FILE_ENV,
   KANBANOS_PERSONAL_PROVIDER_CONFIG_FILE_ENV,
   downloadKanbanOSBuiltinRelease,
-  type KanbanOSBuiltinRefreshEvent,
 } from "@kanbanos/provider-node";
 import { createSharedKanbanOSCredentialStore } from "@kanbanos/adapters/auth";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -307,9 +306,8 @@ describe("Built-in 远端刷新节奏", () => {
     }
   }, CASE_TIMEOUT_MS);
 
-  it("独立 CLI 运行时按服务端间隔排期，到期复查时 URL 不变不下载 CDN", async () => {
+  it("独立 CLI 运行时只用随包配置：不请求远端、不写刷新控制文件", async () => {
     const remote = await createRemote();
-    const events: KanbanOSBuiltinRefreshEvent[] = [];
     const credentialStore = createSharedKanbanOSCredentialStore({
       env: { KANBANOS_DATA_BASE_DIR: remote.root },
     });
@@ -318,41 +316,26 @@ describe("Built-in 远端刷新节奏", () => {
       [KANBANOS_PERSONAL_PROVIDER_CONFIG_FILE_ENV]: join(remote.root, "personal.json"),
       [KANBANOS_BUILTIN_PROVIDER_BUNDLED_CONFIG_FILE_ENV]: remote.bundled,
     };
-    const start = () =>
-      startProcessProviderRegistryRuntime(env, {
-        standalone: {
-          credentialStore,
-          request: remote.request,
-          legacyCliUserConfigFilePath: join(remote.root, "absent.json"),
-          onBuiltinRefreshResult: (event) => events.push(event),
-        },
-      });
-
-    const before = Date.now();
-    const first = await start();
+    const started = await startProcessProviderRegistryRuntime(env, {
+      standalone: {
+        credentialStore,
+        request: remote.request,
+        legacyCliUserConfigFilePath: join(remote.root, "absent.json"),
+      },
+    });
     try {
-      await vi.waitFor(() => expect(events.map((event) => event.result)).toEqual(["updated"]));
-      const control = await readControl(remote.controlFile);
-      expect(control.nextEligibleAt as number).toBeGreaterThanOrEqual(before + MINUTE_MS);
-      expect(control.nextEligibleAt as number).toBeLessThanOrEqual(Date.now() + MINUTE_MS);
-      expect(control.releaseUrl).toBe(remote.remote.url);
+      // The runtime serves the BUNDLED revision (the remote offers revision + 1
+      // and is never consulted), and no refresh control file appears.
+      const config = await started.runtime.configService.read();
+      const bundledRevision = (
+        JSON.parse(await readFile(remote.bundled, "utf8")) as { revision: number }
+      ).revision;
+      expect(config.kanbanosBuiltinRevision).toMatch(`kanbanos-builtin:${bundledRevision}:`);
+      expect(remote.configRequests).toHaveLength(0);
+      expect(remote.cdnRequests).toHaveLength(0);
+      await expect(readFile(remote.controlFile, "utf8")).rejects.toThrow();
     } finally {
-      first.dispose();
-    }
-
-    // 模拟下一次定时检查：只把到期时间提前，保留上次下载的 URL 记录。
-    await writeFile(
-      remote.controlFile,
-      JSON.stringify({ ...(await readControl(remote.controlFile)), nextEligibleAt: 0 }),
-    );
-    const second = await start();
-    try {
-      await vi.waitFor(() => expect(events).toHaveLength(2));
-      expect(events[1]?.result).toBe("unchanged");
-      expect(remote.configRequests).toHaveLength(2);
-      expect(remote.cdnRequests).toHaveLength(1);
-    } finally {
-      second.dispose();
+      started.dispose();
     }
   }, CASE_TIMEOUT_MS);
 });

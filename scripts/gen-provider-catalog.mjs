@@ -1,0 +1,1269 @@
+#!/usr/bin/env node
+/* eslint-disable max-lines -- provider catalog 生成器需集中维护 catalog 解析、模板映射与模型规则生成的一致口径，拆分后易漂移。 */
+/**
+ * Provider catalog generator (Tier A: API-key providers on wire APIs KanbanOS already speaks).
+ *
+ * Input  (MIT, data only):  <omp-dir>/catalog/src/models.json        compact model catalog
+ *                           <omp-dir>/catalog/src/compat/rules.json  compiled auth / provider rules
+ *                           <omp-dir>/LICENSE, <omp-dir>/catalog/package.json
+ * Output (all committed):   config/provider/omp-catalog.generated.json  generated fragment (omp-* templates)
+ *                           config/provider/omp-catalog.report.md       what was generated / covered / skipped
+ *                           THIRD_PARTY/oh-my-pi/NOTICE.md              MIT notice + upstream commit
+ *                           config/provider/kanbanos-builtin.json       omp-* entries merged in (revision bumped)
+ *                           config/provider/kanbanos-builtin.test.json  same merge for the test twin
+ *
+ * Merge rule: every template / template-model rule whose templateId starts with "omp-" is owned by this
+ * script. A run drops all of them from the Built-in files and appends the freshly generated ones, so the
+ * run is idempotent and never touches hand-written entries. The revision is bumped only when the merged
+ * content actually changed.
+ *
+ * `--check` never writes: it exits 1 when committed output is stale. Without the oh-my-pi reference
+ * checkout it can only verify that the Built-in files contain the committed fragment; pass
+ * `--require-source` to make a missing checkout a failure (CI jobs that have the reference).
+ */
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { pathToFileURL } from "node:url";
+
+const repositoryRoot = resolve(import.meta.dirname, "..");
+
+const UPSTREAM = Object.freeze({
+  name: "oh-my-pi",
+  repository: "https://github.com/can1357/oh-my-pi",
+  commit: "16d329db66903ffacaf09dbe5855d89d45025f6b",
+  license: "MIT",
+  // Content pins for the two catalog inputs at UPSTREAM.commit. The checkout in
+  // .reference/ carries no .git metadata, so the commit label is verified
+  // through the exact bytes it must contain; when a real git checkout is used,
+  // its HEAD is verified against the commit as well (see loadSource).
+  modelsJsonSha256: "a9e332d2b157bc3e25c288cec84ed859bc5054d64d0ffb58e5c106be4d46b90f",
+  rulesJsonSha256: "76d8c767fa572bbfacccfaec0cf37c44f2587cbe910f373fbce50fcc2f3c9b8e",
+  licenseSha256: "6ff52a8ec408181e0f769effbdb493cac6df0dcb0841bccdde6ccc04d8d01f6a",
+  catalogVersion: "19.6.1",
+});
+const DEFAULT_OMP_DIR = ".reference/oh-my-pi";
+const TEMPLATE_PREFIX = "omp-";
+/** Model-id substrings that mark non-chat modalities in the upstream catalog. */
+const NON_CHAT_ID_MARKERS = Object.freeze([
+  "embedding",
+  "rerank",
+  "transcribe",
+  "-tts",
+  "tts-",
+  "-video",
+  "video-",
+  "whisper",
+  "seedance",
+  "dreamina",
+  "omnihuman",
+  "flux",
+  "wan2",
+  "happywan",
+  "aura-",
+  "act_two",
+  "-ocr",
+  "music",
+  "sora-",
+  "veo-",
+  "runway/",
+  "stable-diffusion",
+  "-speech",
+  "speech-",
+  "-image",
+  "klingai/",
+  "-asr",
+  "asr-",
+  "-stt",
+  "stt-",
+  "voicemail",
+]);
+
+const OUTPUT_PATHS = Object.freeze({
+  fragment: "config/provider/omp-catalog.generated.json",
+  report: "config/provider/omp-catalog.report.md",
+  notice: "THIRD_PARTY/oh-my-pi/NOTICE.md",
+});
+const MERGE_TARGETS = Object.freeze([
+  "config/provider/kanbanos-builtin.json",
+  "config/provider/kanbanos-builtin.test.json",
+]);
+
+/** oh-my-pi wire API -> KanbanOS ProviderApiType. Everything else is not executable by KanbanOS today. */
+const API_TYPE_BY_OMP_API = new Map([
+  ["openai-completions", "openai-chat-completions"],
+  ["openai-responses", "openai-responses"],
+  ["anthropic-messages", "anthropic-messages"],
+  ["google-generative-ai", "google-generative-ai"],
+]);
+const API_TYPE_META = Object.freeze({
+  "openai-chat-completions": { suffix: "chat", label: "Chat Completions" },
+  "openai-responses": { suffix: "responses", label: "Responses" },
+  "anthropic-messages": { suffix: "messages", label: "Anthropic Messages" },
+  "google-generative-ai": { suffix: "gemini", label: "Gemini API" },
+});
+
+/**
+ * oh-my-pi provider id -> KanbanOS templates that already serve it. Ids missing from the current
+ * Built-in file are ignored, so a stale entry here can never hide a provider.
+ */
+const COVERED_BY_EXISTING = new Map([
+  ["openai", ["openai"]],
+  ["anthropic", ["anthropic"]],
+  ["xai", ["xai"]],
+  ["google", ["google"]],
+  ["deepseek", ["deepseek"]],
+  ["stepfun", ["stepfun"]],
+  ["moonshot", ["moonshot-kimi"]],
+  ["openrouter", ["openrouter"]],
+  ["siliconflow-cn", ["siliconflow-cn"]],
+  [
+    "opencode-go",
+    ["opencode-go-responses", "opencode-go-messages", "opencode-go-chat", "opencode-go-google"],
+  ],
+  [
+    "opencode-zen",
+    ["opencode-zen-responses", "opencode-zen-messages", "opencode-zen-chat", "opencode-zen-google"],
+  ],
+  ["zai", ["zai-standard-api"]],
+  ["zai-coding-plan", ["zai-api"]],
+  ["zhipu-coding-plan", ["bigmodel-api"]],
+  ["minimax-code", ["minimax"]],
+  ["minimax-code-cn", ["minimax-m-plan-cn"]],
+  ["kimi-code", ["kimi-code-cn"]],
+  ["kimi-code-global", ["kimi-code-intl"]],
+  ["xiaomi", ["xiaomi-mimo"]],
+  ["alibaba-coding-plan", ["qwen-coding-plan-cn"]],
+  ["alibaba-token-plan", ["qwen-token-plan-team-cn"]],
+]);
+
+/** Providers that reuse a first-party client id, impersonate a vendor CLI or bridge to an agent runtime. */
+const TIER_D_PROVIDER_IDS = new Set([
+  "anthropic-long-lived",
+  "openai-codex",
+  "openai-codex-device",
+  "google-ai-ultra",
+  "github-copilot",
+  "cursor",
+  "devin",
+  "devin-cli",
+  "devin-windsurf",
+  "kiro",
+  "antigravity-cli",
+  "factory-droid",
+  "gitlab-duo",
+  "gitlab-duo-agent",
+  "muse-code",
+  "xai-oauth",
+  "qwen-portal",
+  "apple",
+]);
+
+const REASON_TITLES = Object.freeze({
+  "first-party-client":
+    "Agent bridge or first-party client impersonation (Tier D, excluded by policy)",
+  "oauth-login": "OAuth authorization-code login (Tier C, needs a new access type)",
+  "device-login": "Device-code login (Tier C, needs a new access type)",
+  "custom-login": "Custom or hook-based login (Tier C)",
+  keyless: "Keyless, local or optional-key endpoints (needs an optional-key access type)",
+  "credential-hook": "Credentials resolved by a cloud hook (Tier B: bedrock, vertex, azure style)",
+  "structured-credential": "Structured multi-field credential (Tier B)",
+  "no-credential-source": "No credential source declared",
+  disabled: "Disabled upstream",
+  "no-auth-policy": "No auth policy in the upstream rules",
+  "no-models": "No bundled chat models (search or utility credentials, discovery-only providers)",
+  "no-eligible-models": "No model on a supported wire API with a usable public endpoint",
+});
+const REASON_ORDER = Object.freeze(Object.keys(REASON_TITLES));
+
+const DEFAULT_MAX_OUTPUT_TOKENS = 128000;
+const JSON_PRINT_WIDTH = 100;
+
+const HELP = `Usage: node scripts/gen-provider-catalog.mjs [options]
+
+Generates config/provider/omp-catalog.generated.json, omp-catalog.report.md,
+THIRD_PARTY/oh-my-pi/NOTICE.md and merges the omp-* templates into
+config/provider/kanbanos-builtin(.test).json.
+
+Options:
+  --check            Do not write; exit 1 if committed output is stale
+  --omp-dir <path>   oh-my-pi checkout (default: ${DEFAULT_OMP_DIR})
+  --require-source   With --check: fail when the oh-my-pi checkout is missing
+  -h, --help         Show this help
+`;
+
+// ---------------------------------------------------------------------------------------------
+// small helpers
+// ---------------------------------------------------------------------------------------------
+
+function compareStrings(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function sha256(text) {
+  return createHash("sha256").update(text).digest("hex");
+}
+
+function positiveInt(value) {
+  return typeof value === "number" && Number.isFinite(value) && value >= 1
+    ? Math.floor(value)
+    : undefined;
+}
+
+/** Plain-JSON round trip: drops undefined values so generated data compares equal to parsed files. */
+function toPlainJson(value) {
+  return JSON.parse(JSON.stringify(value));
+}
+
+async function readTextIfExists(path) {
+  try {
+    return await readFile(path, "utf8");
+  } catch (error) {
+    if (isRecord(error) && error.code === "ENOENT") return null;
+    throw error;
+  }
+}
+
+async function writeText(path, content) {
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, content, "utf8");
+}
+
+function normalizeMarkdown(text) {
+  // Formatters re-wrap tables and pad separators; compare content, not layout.
+  return text.replace(/\r\n/g, "\n").replace(/-{3,}/g, "---").replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Prettier-like JSON: objects always expanded, primitive arrays inline when they fit.
+ * Layout is cosmetic: the repository formatter (`pnpm fmt`) is authoritative and --check compares data.
+ */
+function formatJson(value, indent = "", lead = 0) {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  const next = `${indent}  `;
+  if (Array.isArray(value)) {
+    if (value.length === 0) return "[]";
+    if (value.every((entry) => entry === null || typeof entry !== "object")) {
+      const inline = `[${value.map((entry) => JSON.stringify(entry)).join(", ")}]`;
+      if (lead + inline.length + 1 <= JSON_PRINT_WIDTH) return inline;
+    }
+    const items = value.map((entry) => `${next}${formatJson(entry, next, next.length)}`);
+    return `[\n${items.join(",\n")}\n${indent}]`;
+  }
+  const keys = Object.keys(value);
+  if (keys.length === 0) return "{}";
+  const members = keys.map((key) => {
+    const prefix = `${next}${JSON.stringify(key)}: `;
+    return `${prefix}${formatJson(value[key], next, prefix.length)}`;
+  });
+  return `{\n${members.join(",\n")}\n${indent}}`;
+}
+
+function formatJsonFile(value) {
+  return `${formatJson(value)}\n`;
+}
+
+// ---------------------------------------------------------------------------------------------
+// oh-my-pi compact catalog decoding (mirrors catalog/src/model-catalog-format.ts, version 1)
+// ---------------------------------------------------------------------------------------------
+
+function openCatalog(data) {
+  if (
+    !isRecord(data) ||
+    data.version !== 1 ||
+    !Array.isArray(data.keys) ||
+    !Array.isArray(data.nodes) ||
+    !Array.isArray(data.booleanShapes) ||
+    !Array.isArray(data.providers)
+  ) {
+    throw new Error("Unsupported oh-my-pi models.json layout (expected compact catalog version 1)");
+  }
+  return { data, cache: new Map() };
+}
+
+function setOwn(target, key, value) {
+  Object.defineProperty(target, key, {
+    value,
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  });
+}
+
+function decodeValue(catalog, value) {
+  // References are one-element arrays; everything else is a JSON scalar. [-1] is an explicit undefined.
+  if (!Array.isArray(value)) return value;
+  const id = value[0];
+  if (id === -1) return undefined;
+  if (catalog.cache.has(id)) return catalog.cache.get(id);
+  const node = catalog.data.nodes[id];
+  if (!Array.isArray(node)) throw new Error(`Invalid catalog node reference: ${String(id)}`);
+  let result;
+  if (node[0] === 1) {
+    result = node[1].map((entry) => decodeValue(catalog, entry));
+  } else {
+    result = {};
+    decodeObjectInto(catalog, result, node);
+  }
+  catalog.cache.set(id, result);
+  return result;
+}
+
+function decodeObjectInto(catalog, target, node) {
+  const properties = node[1];
+  for (let index = 0; index < properties.length; index += 2) {
+    setOwn(
+      target,
+      catalog.data.keys[properties[index]],
+      decodeValue(catalog, properties[index + 1]),
+    );
+  }
+  const shape = catalog.data.booleanShapes[node[2]] ?? [];
+  const masks = node[3] ?? [];
+  for (let index = 0; index < shape.length; index += 1) {
+    const word = masks[index >>> 5] ?? 0;
+    setOwn(target, catalog.data.keys[shape[index]], ((word >>> (index % 32)) & 1) !== 0);
+  }
+}
+
+/** Materializes one provider's model rows. Compat deltas are intentionally ignored. */
+function decodeProviderModels(catalog, providerRow) {
+  const encodedConstants = providerRow[1];
+  const rows = providerRow[2];
+  const constants = decodeValue(catalog, encodedConstants);
+  const models = [];
+  for (const row of rows) {
+    const id = row[0];
+    const encoded = row[1];
+    if (!Array.isArray(encoded) || typeof encoded[0] !== "number" || encoded[0] < 0) {
+      throw new Error(`Invalid compact model row: ${String(id)}`);
+    }
+    const node = catalog.data.nodes[encoded[0]];
+    if (!Array.isArray(node) || node[0] !== 0) {
+      throw new Error(`Invalid compact model row: ${String(id)}`);
+    }
+    const model = { id, ...(isRecord(constants) ? constants : {}) };
+    decodeObjectInto(catalog, model, node);
+    models.push(model);
+  }
+  return models;
+}
+
+// ---------------------------------------------------------------------------------------------
+// source loading
+// ---------------------------------------------------------------------------------------------
+
+/** Returns null when the checkout is absent; throws when it is present but incomplete. */
+async function loadSource(ompDir) {
+  const root = resolve(repositoryRoot, ompDir);
+  const files = {
+    models: resolve(root, "catalog/src/models.json"),
+    rules: resolve(root, "catalog/src/compat/rules.json"),
+    license: resolve(root, "LICENSE"),
+    packageJson: resolve(root, "catalog/package.json"),
+  };
+  const entries = await Promise.all(
+    Object.entries(files).map(async ([key, path]) => [key, path, await readTextIfExists(path)]),
+  );
+  const missing = entries.filter(([, , text]) => text === null).map(([, path]) => path);
+  if (missing.length === entries.length) return null;
+  if (missing.length > 0) {
+    throw new Error(`Incomplete oh-my-pi checkout at ${root}; missing: ${missing.join(", ")}`);
+  }
+  const text = Object.fromEntries(entries.map(([key, , content]) => [key, content]));
+  const rules = JSON.parse(text.rules);
+  if (!isRecord(rules) || !isRecord(rules.auth) || !Array.isArray(rules.auth.providers)) {
+    throw new Error("Unsupported oh-my-pi rules.json layout (expected auth.providers[])");
+  }
+  const digests = { models: sha256(text.models), rules: sha256(text.rules) };
+  // Provenance: the report, the fragment and THIRD_PARTY/NOTICE.md all label this
+  // source with UPSTREAM.commit and UPSTREAM.license, so verify both before any
+  // output is produced — the pinned content digests in every environment, the
+  // LICENSE text, and the git HEAD when the checkout carries .git metadata.
+  if (digests.models !== UPSTREAM.modelsJsonSha256 || digests.rules !== UPSTREAM.rulesJsonSha256) {
+    throw new Error(
+      `oh-my-pi checkout at ${root} does not match pinned upstream commit ${UPSTREAM.commit} ` +
+        `(models.json sha256 ${digests.models}, rules.json sha256 ${digests.rules})`,
+    );
+  }
+  const licenseText = text.license.replace(/\r\n/g, "\n").trimEnd();
+  if (!licenseText.includes("MIT License") || sha256(licenseText) !== UPSTREAM.licenseSha256) {
+    throw new Error(`oh-my-pi LICENSE at ${root} does not match the pinned MIT License text`);
+  }
+  const catalogVersion = String(JSON.parse(text.packageJson).version ?? "unknown");
+  if (catalogVersion !== UPSTREAM.catalogVersion) {
+    throw new Error(
+      `oh-my-pi catalog version ${catalogVersion} does not match pinned ${UPSTREAM.catalogVersion}`,
+    );
+  }
+  const gitHead = await readGitHead(root);
+  if (gitHead !== null && gitHead !== UPSTREAM.commit) {
+    throw new Error(
+      `oh-my-pi checkout at ${root} is at commit ${gitHead}, expected ${UPSTREAM.commit}`,
+    );
+  }
+  return {
+    root,
+    catalogVersion,
+    models: JSON.parse(text.models),
+    rules,
+    license: licenseText,
+    digests,
+  };
+}
+
+/** HEAD commit of a git checkout, or null when it carries no usable .git metadata. */
+async function readGitHead(root) {
+  // Only trust rev-parse when the checkout has its own .git: without one, git
+  // walks up and reports the KanbanOS repository's HEAD instead.
+  const hasOwnGit = await stat(resolve(root, ".git")).then(
+    () => true,
+    () => false,
+  );
+  if (!hasOwnGit) return null;
+  try {
+    const { stdout } = await new Promise((resolvePromise, rejectPromise) => {
+      execFile("git", ["-C", root, "rev-parse", "HEAD"], (error, out) =>
+        error ? rejectPromise(error) : resolvePromise({ stdout: out }),
+      );
+    });
+    const head = stdout.trim();
+    return /^[0-9a-f]{40}$/.test(head) ? head : null;
+  } catch {
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// provider analysis
+// ---------------------------------------------------------------------------------------------
+
+function isLocalHostname(hostname) {
+  // A trailing dot is a fully-qualified spelling of the same host
+  // ("localhost.", "127.0.0.1."): strip it before any comparison.
+  const host = hostname.toLowerCase().replace(/\.$/, "");
+  if (host === "localhost" || host.endsWith(".localhost")) return true;
+  if (host.endsWith(".local") || host.endsWith(".internal") || host.endsWith(".lan")) return true;
+  if (host === "0.0.0.0") return true;
+  if (host.includes(":")) {
+    // IPv6 literal (URL hostnames arrive bracket-stripped in practice, but be
+    // liberal): loopback, unspecified, link-local fe80::/10 and unique-local
+    // fc00::/7 are never public endpoints. Ranges are compared numerically —
+    // hextets are not fixed-width strings.
+    const v6 = host.replace(/^\[|\]$/g, "");
+    if (v6 === "::1" || v6 === "0:0:0:0:0:0:0:1" || v6 === "::") return true;
+    // IPv4-mapped forms (::ffff:127.0.0.1, ::ffff:7f00:1) inherit the IPv4 verdict.
+    const mapped = /^::ffff:(.+)$/.exec(v6);
+    if (mapped) {
+      const tail = mapped[1];
+      if (tail.includes(".")) return isLocalHostname(tail);
+      const hexParts = tail.split(":");
+      if (hexParts.length === 2) {
+        const hi = parseInt(hexParts[0], 16);
+        const lo = parseInt(hexParts[1], 16);
+        if (Number.isFinite(hi) && Number.isFinite(lo)) {
+          return isLocalHostname(
+            `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`,
+          );
+        }
+      }
+      return true;
+    }
+    const firstHextet = parseInt(v6.split(":")[0] ?? "", 16);
+    if (Number.isFinite(firstHextet)) {
+      if (firstHextet >= 0xfe80 && firstHextet <= 0xfebf) return true;
+      if (firstHextet >= 0xfc00 && firstHextet <= 0xfdff) return true;
+    }
+    return false;
+  }
+  // A single-label hostname resolves inside the local network by definition.
+  // (Checked after the IPv6 branch: canonical IPv6 literals contain no dots.)
+  if (!host.includes(".")) return true;
+  const octets = /^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(host);
+  if (!octets) return false;
+  const first = Number(octets[1]);
+  const second = Number(octets[2]);
+  return (
+    first === 10 ||
+    first === 127 ||
+    (first === 192 && second === 168) ||
+    (first === 172 && second >= 16 && second <= 31) ||
+    (first === 169 && second === 254) ||
+    // CGNAT shared address space, benchmarking, documentation ranges, reserved.
+    (first === 100 && second >= 64 && second <= 127) ||
+    (first === 198 && (second === 18 || second === 19)) ||
+    /^192\.0\.2\./.test(host) ||
+    /^198\.51\.100\./.test(host) ||
+    /^203\.0\.113\./.test(host) ||
+    first >= 240
+  );
+}
+
+/** Public https endpoint without credentials, query or placeholders; null otherwise. */
+function normalizeBaseUrl(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || /[{}<>$\s]/.test(trimmed)) return null;
+  let url;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:") return null;
+  if (url.username || url.password || url.search || url.hash) return null;
+  if (isLocalHostname(url.hostname)) return null;
+  // Canonical form: URL has already lowercased scheme/host and dropped the
+  // default port; additionally drop a trailing dot on the host so differently
+  // spelled spellings of one endpoint share one form (path case is preserved —
+  // paths are case-sensitive).
+  if (url.hostname.endsWith(".")) {
+    url.hostname = url.hostname.slice(0, -1);
+  }
+  return url.href.replace(/\/+$/, "");
+}
+
+function normalizeManageUrl(value) {
+  if (typeof value !== "string") return undefined;
+  try {
+    const url = new URL(value.trim());
+    // Same policy as normalizeBaseUrl: a management URL shipped in the catalog
+    // must be a public https URL without embedded credentials, query or
+    // fragment — never a local/private address.
+    if (url.protocol !== "https:") return undefined;
+    if (url.username || url.password || url.search || url.hash) return undefined;
+    if (isLocalHostname(url.hostname)) return undefined;
+    return url.href;
+  } catch {
+    return undefined;
+  }
+}
+
+function endpointKey(apiType, baseUrl) {
+  // The base URL is canonical (lowercase host, no trailing dot, no default port);
+  // only the scheme/host part is case-folded here — the path keeps its case.
+  // Anthropic spellings are NOT folded: existing templates keep the upstream
+  // spelling verbatim (e.g. https://api.anthropic.com/v1) because the consuming
+  // runtimes append only /messages, so ".../v1" and the bare root are genuinely
+  // different endpoints.
+  const key = baseUrl
+    .replace(/^([a-z][a-z0-9+.-]*:\/\/[^/]+)/i, (origin) => origin.toLowerCase())
+    .replace(/\/+$/, "");
+  return `${apiType}\n${key}`;
+}
+
+function envVarsOf(auth, providerRule) {
+  if (auth && isRecord(auth.env) && Array.isArray(auth.env.vars)) return [...auth.env.vars];
+  if (providerRule && Array.isArray(providerRule.envVars)) return [...providerRule.envVars];
+  return [];
+}
+
+function createRowSkips() {
+  return {
+    nonChat: 0,
+    wireModelId: 0,
+    customHeaders: 0,
+    nativeAuth: 0,
+    badEndpoint: 0,
+    duplicateEndpoint: 0,
+    unsupportedApi: new Map(),
+  };
+}
+
+function describeRowSkips(skips) {
+  const parts = [];
+  if (skips.nonChat > 0) parts.push(`${skips.nonChat} non-chat runner kind`);
+  if (skips.wireModelId > 0) parts.push(`${skips.wireModelId} wire-id alias`);
+  if (skips.customHeaders > 0) parts.push(`${skips.customHeaders} need custom headers`);
+  if (skips.nativeAuth > 0) parts.push(`${skips.nativeAuth} need native cloud auth`);
+  if (skips.badEndpoint > 0) parts.push(`${skips.badEndpoint} without a public https endpoint`);
+  if (skips.duplicateEndpoint > 0) {
+    parts.push(`${skips.duplicateEndpoint} on an endpoint an existing template already serves`);
+  }
+  for (const [api, count] of [...skips.unsupportedApi].sort((a, b) => compareStrings(a[0], b[0]))) {
+    parts.push(`${count} on unsupported API \`${api}\``);
+  }
+  return parts.join(", ");
+}
+
+function classifyAuthBlocker(providerId, auth, providerRule) {
+  if (!auth) return { reason: "no-auth-policy", detail: "" };
+  if (auth.disabled !== undefined) return { reason: "disabled", detail: String(auth.disabled) };
+  const login = isRecord(auth.login) ? auth.login : undefined;
+  if (TIER_D_PROVIDER_IDS.has(providerId)) {
+    return { reason: "first-party-client", detail: login ? `login: ${login.kind}` : "" };
+  }
+  if (login && login.kind !== "api-key") {
+    if (login.kind === "oauth-code") return { reason: "oauth-login", detail: "" };
+    if (login.kind === "device-code") return { reason: "device-login", detail: "" };
+    if (login.kind === "none") return { reason: "keyless", detail: "login: none" };
+    return { reason: "custom-login", detail: `login: ${String(login.kind)}` };
+  }
+  if (auth.allowsMissingApiKey === true) return { reason: "keyless", detail: "key optional" };
+  if (isRecord(auth.env) && typeof auth.env.hook === "string") {
+    return { reason: "credential-hook", detail: `hook: ${auth.env.hook}` };
+  }
+  if (auth.apiKeyFormat === "structured") return { reason: "structured-credential", detail: "" };
+  if (auth.deviceBound === true) return { reason: "custom-login", detail: "device-bound" };
+  if (!login && envVarsOf(auth, providerRule).length === 0) {
+    return { reason: "no-credential-source", detail: "" };
+  }
+  return null;
+}
+
+function buildModelConfig(model) {
+  const contextWindow = positiveInt(model.contextWindow);
+  const input = Array.isArray(model.input) ? model.input : ["text"];
+  const properties = {
+    ...(contextWindow === undefined ? {} : { contextWindow }),
+    inputFormat: {
+      supportsText: true,
+      supportsImage: input.includes("image"),
+      supportsAudio: input.includes("audio"),
+    },
+    ...(model.supportsTools === false ? { supportsToolCall: false } : {}),
+  };
+  // Output cannot exceed the context window: use it as the cap when the catalog
+  // has no explicit limit, and clamp an explicit limit that exceeds it.
+  let maxOutput = positiveInt(model.maxTokens);
+  if (
+    maxOutput === undefined &&
+    contextWindow !== undefined &&
+    contextWindow < DEFAULT_MAX_OUTPUT_TOKENS
+  ) {
+    maxOutput = contextWindow;
+  }
+  if (maxOutput !== undefined && contextWindow !== undefined && maxOutput > contextWindow) {
+    maxOutput = contextWindow;
+  }
+  const optionSpecs = {
+    ...(maxOutput === undefined ? {} : { maxOutputTokens: { max: maxOutput } }),
+    // Non-reasoning models must not receive thinking parameters: pin the only level to "disabled"
+    // with an empty option map. Reasoning models inherit the API-type maps of the Built-in rules.
+    ...(model.reasoning === true ? {} : { reasoningLevel: { values: ["disabled"], map: "{}" } }),
+  };
+  return {
+    properties,
+    ...(Object.keys(optionSpecs).length > 0 ? { optionSpecs } : {}),
+  };
+}
+
+function orderModelIds(models, defaultModel) {
+  const ids = models.map((model) => model.id).sort(compareStrings);
+  if (typeof defaultModel === "string" && ids.includes(defaultModel)) {
+    return [defaultModel, ...ids.filter((id) => id !== defaultModel)];
+  }
+  return ids;
+}
+
+function sanitizeTemplateId(raw) {
+  return raw.toLowerCase().replace(/[^a-z0-9._-]+/g, "-");
+}
+
+function analyzeProvider({
+  providerId,
+  auth,
+  providerRule,
+  models,
+  existingTemplateIds,
+  existingEndpoints,
+  generatedEndpoints,
+  usedTemplateIds,
+}) {
+  const name = typeof auth?.name === "string" && auth.name.trim() ? auth.name.trim() : providerId;
+  const skipped = (reason, detail = "") => ({
+    summary: { providerId, name, status: "skipped", reason, detail },
+    templateRules: [],
+    templateModelRules: [],
+  });
+
+  const coveredIds = (COVERED_BY_EXISTING.get(providerId) ?? []).filter((id) =>
+    existingTemplateIds.has(id),
+  );
+  if (coveredIds.length > 0) {
+    return {
+      summary: { providerId, name, status: "covered", templates: coveredIds },
+      templateRules: [],
+      templateModelRules: [],
+    };
+  }
+  if (models.length === 0) return skipped("no-models");
+  const blocker = classifyAuthBlocker(providerId, auth, providerRule);
+  if (blocker) return skipped(blocker.reason, blocker.detail);
+
+  const skips = createRowSkips();
+  const groups = new Map();
+  const duplicateOf = new Set();
+  const nativeAuthApis = Array.isArray(auth.nativeAuthApis) ? auth.nativeAuthApis : [];
+  for (const model of models) {
+    if (model.kind !== undefined && model.kind !== "chat") {
+      skips.nonChat += 1;
+      continue;
+    }
+    if (NON_CHAT_ID_MARKERS.some((marker) => model.id.toLowerCase().includes(marker))) {
+      // Modality is spelled in the model id for the gateway catalogs: embedding,
+      // rerank, transcription, TTS, video and media-generation families are not
+      // chat models even when the row publishes a context window (the upstream
+      // rules apply the same idea in their per-provider exclude lists). Markers
+      // are chosen against the pinned catalog: every match is a media model —
+      // deliberately NOT bare "audio"/"image"/"kling", which also match chat
+      // models (gpt-4o-audio-preview, inkling).
+      skips.nonChat += 1;
+      continue;
+    }
+    if (
+      model.kind === undefined &&
+      (!isRecord(model.identity) || model.identity.class === "unknown") &&
+      positiveInt(model.contextWindow) === undefined &&
+      positiveInt(model.maxTokens) === undefined
+    ) {
+      // Rows in this catalog carry no kind. Media-generation rows (video, voice,
+      // image) are identifiable by the absence of every chat signal: the upstream
+      // identity classifier leaves them "unknown" and they publish neither a
+      // context window nor an output limit. Importing them as chat models would
+      // list e.g. wan2.2 video and aura-2 voice models as chat builtinModelIds.
+      skips.nonChat += 1;
+      continue;
+    }
+    if (typeof model.requestModelId === "string" && model.requestModelId !== model.id) {
+      skips.wireModelId += 1;
+      continue;
+    }
+    if (isRecord(model.headers) && Object.keys(model.headers).length > 0) {
+      skips.customHeaders += 1;
+      continue;
+    }
+    const api = typeof model.api === "string" ? model.api : "(none)";
+    const apiType = API_TYPE_BY_OMP_API.get(api);
+    if (apiType === undefined) {
+      skips.unsupportedApi.set(api, (skips.unsupportedApi.get(api) ?? 0) + 1);
+      continue;
+    }
+    if (nativeAuthApis.includes(api)) {
+      skips.nativeAuth += 1;
+      continue;
+    }
+    const baseUrl = normalizeBaseUrl(model.baseUrl);
+    if (baseUrl === null) {
+      skips.badEndpoint += 1;
+      continue;
+    }
+    const existing =
+      existingEndpoints.get(endpointKey(apiType, baseUrl)) ??
+      generatedEndpoints.get(endpointKey(apiType, baseUrl));
+    if (existing !== undefined) {
+      skips.duplicateEndpoint += 1;
+      duplicateOf.add(existing);
+      continue;
+    }
+    // Group by the canonical endpoint key (canonical origin, trailing-slash
+    // trimmed; path spelling — including a trailing /v1 — is significant),
+    // matching the duplicate detection above: rows that spell the same endpoint
+    // differently only in origin casing, default port or host dot collapse into
+    // one template group.
+    const key = endpointKey(apiType, baseUrl);
+    let group = groups.get(key);
+    if (!group) {
+      group = { apiType, baseUrl, models: [] };
+      groups.set(key, group);
+    }
+    group.models.push(model);
+  }
+
+  if (groups.size === 0) {
+    if (duplicateOf.size > 0) {
+      return {
+        summary: {
+          providerId,
+          name,
+          status: "covered",
+          templates: [...duplicateOf].sort(compareStrings),
+        },
+        templateRules: [],
+        templateModelRules: [],
+      };
+    }
+    return skipped("no-eligible-models", describeRowSkips(skips));
+  }
+
+  const manageUrl =
+    isRecord(auth.login) && auth.login.kind === "api-key"
+      ? normalizeManageUrl(auth.login.authUrl)
+      : undefined;
+  const orderedGroups = [...groups.values()].sort(
+    (a, b) => compareStrings(a.apiType, b.apiType) || compareStrings(a.baseUrl, b.baseUrl),
+  );
+  const templateRules = [];
+  const templateModelRules = [];
+  const templates = [];
+  for (const group of orderedGroups) {
+    const meta = API_TYPE_META[group.apiType];
+    const single = orderedGroups.length === 1;
+    let templateId = sanitizeTemplateId(
+      single ? `${TEMPLATE_PREFIX}${providerId}` : `${TEMPLATE_PREFIX}${providerId}-${meta.suffix}`,
+    );
+    for (
+      let attempt = 2;
+      usedTemplateIds.has(templateId) || existingTemplateIds.has(templateId);
+      attempt += 1
+    ) {
+      templateId = sanitizeTemplateId(`${TEMPLATE_PREFIX}${providerId}-${meta.suffix}-${attempt}`);
+    }
+    usedTemplateIds.add(templateId);
+    const sameApiCount = orderedGroups.filter((other) => other.apiType === group.apiType).length;
+    const label = sameApiCount > 1 ? `${meta.label}, ${new URL(group.baseUrl).host}` : meta.label;
+    const displayName = single ? name : `${name} (${label})`;
+    templateRules.push({
+      templateId,
+      templateNameMap: { "zh-CN": displayName, "en-US": displayName },
+      config: {
+        access: {
+          type: "api-key",
+          ...(manageUrl === undefined ? {} : { apiKeyManagementUrl: manageUrl }),
+        },
+        api: { type: group.apiType, baseUrl: group.baseUrl },
+        builtinModelIds: orderModelIds(group.models, providerRule?.defaultModel),
+      },
+    });
+    for (const model of [...group.models].sort((a, b) => compareStrings(a.id, b.id))) {
+      templateModelRules.push({ templateId, modelId: model.id, config: buildModelConfig(model) });
+    }
+    templates.push({
+      templateId,
+      name: displayName,
+      apiType: group.apiType,
+      baseUrl: group.baseUrl,
+      modelCount: group.models.length,
+    });
+  }
+  return {
+    summary: {
+      providerId,
+      name,
+      status: "generated",
+      envVars: envVarsOf(auth, providerRule),
+      templates,
+      rowSkips: describeRowSkips(skips),
+    },
+    templateRules,
+    templateModelRules,
+  };
+}
+
+function collectExistingTemplates(base) {
+  const existingTemplateIds = new Set();
+  const existingEndpoints = new Map();
+  for (const rule of base.config.providerConfigRules.templateRules) {
+    if (rule.templateId.startsWith(TEMPLATE_PREFIX)) continue;
+    existingTemplateIds.add(rule.templateId);
+    const api = rule.config?.api;
+    if (isRecord(api) && typeof api.type === "string" && typeof api.baseUrl === "string") {
+      // Canonicalise existing baseUrls exactly like generated ones (default port
+      // dropped, trailing host dot stripped): a hand-written template spelled
+      // https://host.:443/v1 must dedupe against the generated https://host/v1.
+      const canonical = normalizeBaseUrl(api.baseUrl) ?? api.baseUrl;
+      const key = endpointKey(api.type, canonical);
+      if (!existingEndpoints.has(key)) existingEndpoints.set(key, rule.templateId);
+    }
+  }
+  return { existingTemplateIds, existingEndpoints };
+}
+
+function generate(source, baseRelease) {
+  const catalog = openCatalog(source.models);
+  const authById = new Map(source.rules.auth.providers.map((auth) => [auth.id, auth]));
+  const providerRules = isRecord(source.rules.providers) ? source.rules.providers : {};
+  const providerRows = new Map(catalog.data.providers.map((row) => [row[0], row]));
+  const providerIds = [...new Set([...providerRows.keys(), ...authById.keys()])].sort(
+    compareStrings,
+  );
+  const { existingTemplateIds, existingEndpoints } = collectExistingTemplates(baseRelease);
+  const usedTemplateIds = new Set();
+  // Endpoints generated earlier in THIS run: duplicate detection must cover them
+  // too, or two providers sharing an endpoint each get a template for it.
+  const generatedEndpoints = new Map();
+
+  const results = [];
+  const templateRules = [];
+  const templateModelRules = [];
+  for (const providerId of providerIds) {
+    const row = providerRows.get(providerId);
+    const analysis = analyzeProvider({
+      providerId,
+      auth: authById.get(providerId),
+      providerRule: providerRules[providerId],
+      models: row ? decodeProviderModels(catalog, row) : [],
+      existingTemplateIds,
+      existingEndpoints,
+      generatedEndpoints,
+      usedTemplateIds,
+    });
+    results.push(analysis.summary);
+    for (const rule of analysis.templateRules) {
+      const api = rule.config?.api;
+      if (isRecord(api) && typeof api.type === "string" && typeof api.baseUrl === "string") {
+        const key = endpointKey(api.type, api.baseUrl);
+        if (!generatedEndpoints.has(key)) generatedEndpoints.set(key, rule.templateId);
+      }
+    }
+    templateRules.push(...analysis.templateRules);
+    templateModelRules.push(...analysis.templateModelRules);
+  }
+
+  const fragment = toPlainJson({
+    $comment:
+      "Generated by scripts/gen-provider-catalog.mjs from oh-my-pi (MIT). Do not edit by hand; see THIRD_PARTY/oh-my-pi/NOTICE.md.",
+    source: {
+      name: UPSTREAM.name,
+      repository: UPSTREAM.repository,
+      commit: UPSTREAM.commit,
+      license: UPSTREAM.license,
+      catalogPackage: "@oh-my-pi/pi-catalog",
+      catalogVersion: source.catalogVersion,
+      modelsJsonSha256: source.digests.models,
+      rulesJsonSha256: source.digests.rules,
+    },
+    templateRules,
+    templateModelRules,
+  });
+  return {
+    fragment,
+    results,
+    report: renderReport(source, results, fragment),
+    notice: renderNotice(source),
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// rendering
+// ---------------------------------------------------------------------------------------------
+
+function renderReport(source, results, fragment) {
+  const generated = results.filter((result) => result.status === "generated");
+  const covered = results.filter((result) => result.status === "covered");
+  const skipped = results.filter((result) => result.status === "skipped");
+  const lines = [
+    "# oh-my-pi provider catalog import report",
+    "",
+    "Generated by `scripts/gen-provider-catalog.mjs`. Do not edit by hand.",
+    "",
+    `- Source: ${UPSTREAM.name} at \`${UPSTREAM.commit}\` (\`@oh-my-pi/pi-catalog\` ${source.catalogVersion}, ${UPSTREAM.license})`,
+    `- Providers examined: ${results.length}`,
+    `- Generated: ${generated.length} providers, ${fragment.templateRules.length} templates, ${fragment.templateModelRules.length} model rules`,
+    `- Already covered by existing KanbanOS templates: ${covered.length}`,
+    `- Skipped: ${skipped.length}`,
+    "",
+    "Scope is Tier A only: providers that authenticate with a pasted API key and serve a wire API KanbanOS already speaks (`openai-chat-completions`, `openai-responses`, `anthropic-messages`, `google-generative-ai`). Cloud-credential providers (Tier B), login-flow providers (Tier C) and agent bridges or first-party client impersonation (Tier D) are listed below and are never generated.",
+    "",
+    "The API key environment variable names are upstream facts shown for reference; KanbanOS stores the key per provider and does not read these variables from templates.",
+    "",
+    "## Generated providers",
+    "",
+  ];
+  if (generated.length === 0) lines.push("None.", "");
+  for (const result of generated) {
+    lines.push(`### ${result.name} (\`${result.providerId}\`)`, "");
+    if (result.envVars.length > 0) {
+      lines.push(`- API key env: ${result.envVars.map((name) => `\`${name}\``).join(", ")}`);
+    }
+    for (const template of result.templates) {
+      lines.push(
+        `- \`${template.templateId}\`: \`${template.apiType}\` at \`${template.baseUrl}\`, ${template.modelCount} models`,
+      );
+    }
+    if (result.rowSkips) lines.push(`- Rows skipped: ${result.rowSkips}`);
+    lines.push("");
+  }
+  lines.push("## Already covered", "");
+  if (covered.length === 0) lines.push("None.", "");
+  else {
+    for (const result of covered) {
+      lines.push(
+        `- \`${result.providerId}\` (${result.name}): ${result.templates.map((id) => `\`${id}\``).join(", ")}`,
+      );
+    }
+    lines.push("");
+  }
+  lines.push("## Skipped providers", "");
+  for (const reason of REASON_ORDER) {
+    const group = skipped.filter((result) => result.reason === reason);
+    if (group.length === 0) continue;
+    lines.push(`### ${REASON_TITLES[reason]} (${group.length})`, "");
+    for (const result of group) {
+      const detail = result.detail ? `: ${result.detail}` : "";
+      lines.push(`- \`${result.providerId}\` (${result.name})${detail}`);
+    }
+    lines.push("");
+  }
+  return `${lines.join("\n").trimEnd()}\n`;
+}
+
+function renderNotice(source) {
+  const lines = [
+    "# Third-party notice: oh-my-pi provider catalog",
+    "",
+    "The generated provider catalog is derived from data published by oh-my-pi:",
+    "`config/provider/omp-catalog.generated.json`, `config/provider/omp-catalog.report.md`, and the `omp-*` provider templates and model rules merged into `config/provider/kanbanos-builtin.json` and `config/provider/kanbanos-builtin.test.json`.",
+    "",
+    `- Project: ${UPSTREAM.name}, ${UPSTREAM.repository}`,
+    `- Upstream commit: \`${UPSTREAM.commit}\``,
+    `- Package: \`@oh-my-pi/pi-catalog\` ${source.catalogVersion}, files \`catalog/src/models.json\` and \`catalog/src/compat/rules.json\``,
+    `- License: ${UPSTREAM.license}`,
+    "",
+    "## Modifications",
+    "",
+    "Only data is used; no oh-my-pi source code is copied or executed. Provider identifiers, display names, endpoints, model identifiers, context windows, output limits, input modalities and reasoning flags are converted by `scripts/gen-provider-catalog.mjs` into KanbanOS Built-in provider configuration. Providers that need OAuth or device logins, cloud credentials, agent bridges or first-party client identities are not imported.",
+    "",
+    "## Not included",
+    "",
+    "The upstream Google AI Ultra sign-in uses an OAuth client approved for oh-my-pi only. Neither that client, any other first-party OAuth client identifier, nor any vendor CLI impersonation logic is used.",
+    "",
+    "## License text",
+    "",
+    "```text",
+    source.license,
+    "```",
+  ];
+  return `${lines.join("\n")}\n`;
+}
+
+// ---------------------------------------------------------------------------------------------
+// merge into Built-in release files
+// ---------------------------------------------------------------------------------------------
+
+function mergeRelease(base, fragment) {
+  const providerRules = base.config.providerConfigRules;
+  const modelRules = base.config.modelConfigRules;
+  const keptTemplates = providerRules.templateRules.filter(
+    (rule) => !rule.templateId.startsWith(TEMPLATE_PREFIX),
+  );
+  const keptModelRules = modelRules.templateModelRules.filter(
+    (rule) => !rule.templateId.startsWith(TEMPLATE_PREFIX),
+  );
+  const keptIds = new Set(keptTemplates.map((rule) => rule.templateId));
+  for (const rule of fragment.templateRules) {
+    if (keptIds.has(rule.templateId)) {
+      throw new Error(
+        `Generated templateId collides with a hand-written template: ${rule.templateId}`,
+      );
+    }
+  }
+  return {
+    ...base,
+    config: {
+      ...base.config,
+      providerConfigRules: {
+        ...providerRules,
+        templateRules: [...keptTemplates, ...fragment.templateRules],
+      },
+      modelConfigRules: {
+        ...modelRules,
+        templateModelRules: [...keptModelRules, ...fragment.templateModelRules],
+      },
+    },
+  };
+}
+
+let releaseDecoderPromise;
+
+/** Same full Release validation the build and the runtime use (see scripts/builtin-provider-config.mjs). */
+async function validateRelease(release, label) {
+  releaseDecoderPromise ??= (async () => {
+    const { tsImport } = await import("tsx/esm/api");
+    const module = await tsImport(
+      pathToFileURL(
+        resolve(repositoryRoot, "packages/provider-node/src/kanbanos-builtin-release.ts"),
+      ).href,
+      import.meta.url,
+    );
+    return module.decodeKanbanOSBuiltinRelease;
+  })();
+  const decode = await releaseDecoderPromise;
+  try {
+    decode(release);
+  } catch (error) {
+    throw new Error(`Merged Built-in release failed validation: ${label}`, { cause: error });
+  }
+}
+
+async function loadTargets() {
+  return Promise.all(
+    MERGE_TARGETS.map(async (relativePath) => {
+      const path = resolve(repositoryRoot, relativePath);
+      const text = await readTextIfExists(path);
+      if (text === null) throw new Error(`Missing Built-in provider config: ${relativePath}`);
+      return { relativePath, path, json: JSON.parse(text) };
+    }),
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
+// entry points
+// ---------------------------------------------------------------------------------------------
+
+function parseArgs(argv) {
+  const options = { check: false, requireSource: false, help: false, ompDir: DEFAULT_OMP_DIR };
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    if (arg === "--check") options.check = true;
+    else if (arg === "--require-source") options.requireSource = true;
+    else if (arg === "--help" || arg === "-h") options.help = true;
+    else if (arg === "--omp-dir") {
+      const value = argv[index + 1];
+      if (!value) throw new Error("--omp-dir requires a path");
+      options.ompDir = value;
+      index += 1;
+    } else if (arg.startsWith("--omp-dir=")) options.ompDir = arg.slice("--omp-dir=".length);
+    else throw new Error(`Unknown argument: ${arg}\n\n${HELP}`);
+  }
+  return options;
+}
+
+function summarize(generated) {
+  const providers = generated.results;
+  const count = (status) => providers.filter((result) => result.status === status).length;
+  return `oh-my-pi catalog: ${providers.length} providers examined, ${count("generated")} generated (${generated.fragment.templateRules.length} templates, ${generated.fragment.templateModelRules.length} model rules), ${count("covered")} already covered, ${count("skipped")} skipped`;
+}
+
+async function runWrite(options) {
+  const targets = await loadTargets();
+  const source = await loadSource(options.ompDir);
+  if (!source) {
+    throw new Error(
+      `oh-my-pi reference checkout not found at ${resolve(repositoryRoot, options.ompDir)}; run \`pnpm fetch:provider-reference\` or pass --omp-dir <path>`,
+    );
+  }
+  // Coverage is decided against the production file; the test twin receives the same fragment.
+  const generated = generate(source, targets[0].json);
+
+  // Validate every merged release before writing anything.
+  const merges = [];
+  for (const target of targets) {
+    const candidate = toPlainJson(mergeRelease(target.json, generated.fragment));
+    if (isDeepStrictEqual(candidate, target.json)) {
+      merges.push({ target, candidate: null });
+      continue;
+    }
+    candidate.revision = target.json.revision + 1;
+    await validateRelease(candidate, target.relativePath);
+    merges.push({ target, candidate });
+  }
+
+  const log = [];
+  const fragmentPath = resolve(repositoryRoot, OUTPUT_PATHS.fragment);
+  const committedFragmentText = await readTextIfExists(fragmentPath);
+  const fragmentUnchanged =
+    committedFragmentText !== null &&
+    isDeepStrictEqual(JSON.parse(committedFragmentText), generated.fragment);
+  if (!fragmentUnchanged) await writeText(fragmentPath, formatJsonFile(generated.fragment));
+  log.push(`${OUTPUT_PATHS.fragment}: ${fragmentUnchanged ? "unchanged" : "written"}`);
+
+  for (const [key, content] of [
+    [OUTPUT_PATHS.report, generated.report],
+    [OUTPUT_PATHS.notice, generated.notice],
+  ]) {
+    const path = resolve(repositoryRoot, key);
+    const current = await readTextIfExists(path);
+    const unchanged = current !== null && normalizeMarkdown(current) === normalizeMarkdown(content);
+    if (!unchanged) await writeText(path, content);
+    log.push(`${key}: ${unchanged ? "unchanged" : "written"}`);
+  }
+
+  for (const { target, candidate } of merges) {
+    if (candidate === null) {
+      log.push(`${target.relativePath}: unchanged (revision ${target.json.revision})`);
+      continue;
+    }
+    await writeText(target.path, formatJsonFile(candidate));
+    log.push(
+      `${target.relativePath}: merged (revision ${target.json.revision} -> ${candidate.revision})`,
+    );
+  }
+
+  process.stdout.write(`${summarize(generated)}\n${log.map((line) => `  ${line}`).join("\n")}\n`);
+  process.stdout.write("Run `pnpm fmt` to apply the repository formatter to the written files.\n");
+}
+
+async function runCheck(options) {
+  const targets = await loadTargets();
+  const source = await loadSource(options.ompDir);
+  if (!source && options.requireSource) {
+    throw new Error(
+      `oh-my-pi reference checkout not found at ${resolve(repositoryRoot, options.ompDir)} (--require-source); run \`pnpm fetch:provider-reference\``,
+    );
+  }
+  const problems = [];
+  const generated = source ? generate(source, targets[0].json) : null;
+
+  const committedFragmentText = await readTextIfExists(
+    resolve(repositoryRoot, OUTPUT_PATHS.fragment),
+  );
+  const committedFragment =
+    committedFragmentText === null ? null : JSON.parse(committedFragmentText);
+  if (committedFragment === null) problems.push(`${OUTPUT_PATHS.fragment} is missing`);
+  if (generated) {
+    if (committedFragment !== null && !isDeepStrictEqual(committedFragment, generated.fragment)) {
+      problems.push(`${OUTPUT_PATHS.fragment} is stale relative to the oh-my-pi catalog`);
+    }
+    for (const [key, content] of [
+      [OUTPUT_PATHS.report, generated.report],
+      [OUTPUT_PATHS.notice, generated.notice],
+    ]) {
+      const current = await readTextIfExists(resolve(repositoryRoot, key));
+      if (current === null) problems.push(`${key} is missing`);
+      else if (normalizeMarkdown(current) !== normalizeMarkdown(content)) {
+        problems.push(`${key} is stale`);
+      }
+    }
+  } else {
+    process.stdout.write(
+      "oh-my-pi checkout not found: skipped source freshness, verifying committed merge only\n",
+    );
+  }
+
+  const fragment = generated ? generated.fragment : committedFragment;
+  if (fragment !== null) {
+    for (const target of targets) {
+      const candidate = toPlainJson(mergeRelease(target.json, fragment));
+      if (!isDeepStrictEqual(candidate, target.json)) {
+        problems.push(`${target.relativePath} does not contain the current omp-* catalog entries`);
+      }
+    }
+  }
+
+  if (problems.length > 0) {
+    process.stderr.write(
+      `Provider catalog is stale:\n${problems.map((problem) => `  - ${problem}`).join("\n")}\nRun: node scripts/gen-provider-catalog.mjs\n`,
+    );
+    process.exitCode = 1;
+    return;
+  }
+  process.stdout.write(
+    `Provider catalog is up to date${generated ? ` (${summarize(generated)})` : ""}\n`,
+  );
+}
+
+async function main() {
+  const options = parseArgs(process.argv.slice(2));
+  if (options.help) {
+    process.stdout.write(HELP);
+    return;
+  }
+  if (options.check) await runCheck(options);
+  else await runWrite(options);
+}
+
+main().catch((error) => {
+  const cause =
+    error instanceof Error && error.cause instanceof Error
+      ? `\n  cause: ${error.cause.message}`
+      : "";
+  process.stderr.write(`${error instanceof Error ? error.message : String(error)}${cause}\n`);
+  process.exitCode = 1;
+});

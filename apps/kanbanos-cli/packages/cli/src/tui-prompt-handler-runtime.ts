@@ -5,7 +5,6 @@
 import type { KanbanOSAppOptions } from "@kanbanos/bootstrap";
 import { loadBootstrapModule } from "./bootstrap-loader.js";
 import { loadCliDotenv } from "./env.js";
-import { createCliProviderRefreshReporter } from "./provider-runtime-env.js";
 import { resolveResumeSession } from "./resume.js";
 import type { CliResumeRequest, RunDependencies } from "./cli-types.js";
 
@@ -76,7 +75,6 @@ export async function prepareTuiAppRuntime(
       ? {}
       : {
           standalone: {
-            ...createCliProviderRefreshReporter(),
             ...(deps.userConfigPath ? { legacyCliUserConfigFilePath: deps.userConfigPath } : {}),
           },
         },
