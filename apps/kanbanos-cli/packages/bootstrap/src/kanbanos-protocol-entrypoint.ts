@@ -581,6 +581,7 @@ export async function runKanbanOSProtocolAgent(
     });
     throw error;
   } finally {
+    connectorBoot?.close();
     credentialCipherBridge?.dispose();
     options.lifecycle?.requestShutdown();
     await officialCommandEndpoint?.close().catch((error: unknown) => {

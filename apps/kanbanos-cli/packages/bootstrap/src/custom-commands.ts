@@ -64,7 +64,12 @@ function isShadowedConnectorCommand(
 ): boolean {
   const shadowed = options.connectorShadowedCommandNames;
   if (shadowed === undefined || !shadowed.has(command.name)) return false;
-  return (options.connectorCommandRoots ?? []).some((root) => root.path === command.rootPath);
+  // Both sides are resolve()-normalized: a root spelled with a trailing
+  // separator, `..` segments or a symlinked alias must still match the
+  // adapter-reported rootPath, or this backstop silently stops filtering.
+  return (options.connectorCommandRoots ?? []).some(
+    (root) => resolve(root.path) === resolve(command.rootPath),
+  );
 }
 
 export async function inspectKanbanOSCustomCommand(

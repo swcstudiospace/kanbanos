@@ -141,6 +141,8 @@ export interface ConnectorBootHandle {
   readonly rootsReady: Promise<void>;
   /** Runs another refresh round. Resolves `undefined` when no registry exists. Never rejects. */
   refresh(): Promise<ConnectorSnapshot | undefined>;
+  /** Stops the background re-probe timer. Idempotent; the handle stays readable afterwards. */
+  close(): void;
   /** Built-in command roots derived from the lock, ahead of all user/project roots. Empty until the lock is loaded. */
   commandRoots(): readonly CustomCommandRoot[];
   /** Built-in skill roots (see `CONNECTOR_SKILL_DIRS`), ahead of all user/project roots. Empty until the lock is loaded. */
@@ -327,6 +329,9 @@ function containedJoin(root: string, ...segments: string[]): string | undefined 
 
 /** Races a promise against an explicit deadline; the loser keeps running in the background but its result is discarded. */
 async function withDeadline<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  // An exhausted budget fails deterministically instead of racing the work
+  // against setTimeout(0), which could spuriously lose to a readable result.
+  if (!(ms > 0)) throw new Error(`${label} timed out after ${ms}ms`);
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
@@ -412,6 +417,7 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
     }
   };
 
+  let refreshTimer: ReturnType<typeof setInterval> | undefined;
   let settleRootsReady!: () => void;
   const rootsReady = new Promise<void>((resolvePromise) => {
     settleRootsReady = resolvePromise;
@@ -490,9 +496,10 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
       // The timer is unref'd: it never keeps the process alive.
       const refreshIntervalMs = options.refreshIntervalMs ?? 30_000;
       if (refreshIntervalMs > 0) {
-        setInterval(() => {
+        refreshTimer = setInterval(() => {
           void runRefresh();
-        }, refreshIntervalMs).unref();
+        }, refreshIntervalMs);
+        refreshTimer.unref();
       }
       return state;
     } catch (error) {
@@ -621,6 +628,12 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
     snapshot: () => registry?.snapshot(),
     state: () => state,
     refresh: runRefresh,
+    close: () => {
+      if (refreshTimer !== undefined) {
+        clearInterval(refreshTimer);
+        refreshTimer = undefined;
+      }
+    },
     commandRoots: () => buildCommandRoots(registry?.snapshot()),
     skillRoots: () => buildSkillRoots(registry?.snapshot()),
     aggregate: (builtinNames) => {
