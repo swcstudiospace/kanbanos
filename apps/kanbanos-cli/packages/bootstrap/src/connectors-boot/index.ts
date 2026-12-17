@@ -394,15 +394,19 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
   const manifestById = (id: ConnectorId): ConnectorManifest | undefined =>
     manifests.find((manifest) => manifest.id === id);
 
-  // Health gating: once a snapshot exists, a connector whose latest state
-  // is unavailable (or at an unpinned version) contributes no roots. Before
-  // the first snapshot, roots register from the lock alone — registration
-  // is not a health claim, and session creation never waits for probes.
+  // Health gating: a connector contributes roots only while its latest
+  // snapshot state is ready or degraded. Before the first snapshot lands
+  // (states "starting" / no registry yet) NO roots are contributed:
+  // session creation never waits for probes (see rootsReady), and a
+  // connector whose health is unknown — or known bad (unavailable /
+  // version_mismatch) — must not inject system-scope roots into the
+  // sessions created in that window. Roots are re-read per session, so
+  // connectors join later sessions as soon as a snapshot marks them ready.
   const isRootEligible = (id: ConnectorId): boolean => {
     const snapshot = registry?.snapshot();
-    if (snapshot === undefined) return true;
+    if (snapshot === undefined) return false;
     const entryState = snapshot[id]?.status.state;
-    return entryState !== "unavailable" && entryState !== "version_mismatch";
+    return entryState === "ready" || entryState === "degraded";
   };
 
   return {

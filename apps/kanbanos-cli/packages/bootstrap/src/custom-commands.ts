@@ -26,6 +26,8 @@ export interface ListKanbanOSCustomCommandsOptions {
   additionalDirectories?: readonly string[];
   /** 内置 connector 命令根（connectors-boot 的 handle.commandRoots()）；优先级排在所有用户/项目根之前。 */
   connectorCommandRoots?: readonly CustomCommandRoot[];
+  /** 被 KanbanOS 内置命令遮蔽的 connector 命令名（aggregate() 的 shadowedBuiltins）；命名的命令若来自 connector 根则被排除——内置命令永不被 connector 命令遮蔽。 */
+  connectorShadowedCommandNames?: ReadonlySet<string>;
 }
 
 export interface InspectKanbanOSCustomCommandOptions extends ListKanbanOSCustomCommandsOptions {
@@ -41,9 +43,26 @@ export async function listKanbanOSCustomCommands(
   options: ListKanbanOSCustomCommandsOptions = {},
 ): Promise<CustomCommandLoadOutcome> {
   const discovery = await createCustomCommandDiscovery(options);
-  return await discovery.adapter.discoverCommands({
+  const outcome = await discovery.adapter.discoverCommands({
     workingDirectory: discovery.workingDirectory,
   });
+  if (options.connectorShadowedCommandNames === undefined) return outcome;
+  return {
+    ...outcome,
+    commands: outcome.commands.filter(
+      (command) => !isShadowedConnectorCommand(command, options),
+    ),
+  };
+}
+
+/** True when the command came from a connector root and its bare name is owned by a KanbanOS built-in. */
+function isShadowedConnectorCommand(
+  command: { name: string; rootPath: string },
+  options: ListKanbanOSCustomCommandsOptions,
+): boolean {
+  const shadowed = options.connectorShadowedCommandNames;
+  if (shadowed === undefined || !shadowed.has(command.name)) return false;
+  return (options.connectorCommandRoots ?? []).some((root) => root.path === command.rootPath);
 }
 
 export async function inspectKanbanOSCustomCommand(
@@ -54,7 +73,11 @@ export async function inspectKanbanOSCustomCommand(
   const adapter = discovery.adapter;
   const outcome = await adapter.discoverCommands({ workingDirectory });
   const normalizedName = normalizeCommandName(options.name);
-  if (!outcome.commands.some((command) => command.name === normalizedName)) {
+  if (
+    !outcome.commands.some(
+      (command) => command.name === normalizedName && !isShadowedConnectorCommand(command, options),
+    )
+  ) {
     throw new Error(`Custom command not found: ${options.name}`);
   }
 
@@ -71,10 +94,14 @@ export async function loadKanbanOSCustomCommand(
   options: InspectKanbanOSCustomCommandOptions,
 ): Promise<CustomCommandContent> {
   const discovery = await createCustomCommandDiscovery(options);
-  return await discovery.adapter.loadCommand({
+  const command = await discovery.adapter.loadCommand({
     name: normalizeCommandName(options.name),
     workingDirectory: discovery.workingDirectory,
   });
+  if (isShadowedConnectorCommand(command.metadata, options)) {
+    throw new Error(`Custom command not found: ${options.name}`);
+  }
+  return command;
 }
 
 async function createCustomCommandDiscovery(options: ListKanbanOSCustomCommandsOptions) {

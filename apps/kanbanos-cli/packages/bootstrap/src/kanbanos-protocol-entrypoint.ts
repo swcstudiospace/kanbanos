@@ -428,13 +428,20 @@ export async function runKanbanOSProtocolAgent(
           });
         }
         return createKanbanOSApp({
-          connectorSkillRoots: connectorBoot?.skillRoots() ?? [],
-          connectorCommandRoots: connectorBoot?.commandRoots() ?? [],
           ...applyProtocolProviderRegistry(
             applyProtocolPresentationSurface(appOptions, presentationSurface),
             activeProviderRegistryRuntime.runtime.registryService,
             activeProviderRegistryRuntime.configuredDefaultModelSelection,
           ),
+          // Connector roots come AFTER the appOptions spreads on purpose:
+          // they are the boot handle's authoritative system roots, and a
+          // caller-supplied appOptions field must never silently replace
+          // them. The aggregate's shadowedBuiltins are applied here too —
+          // connector commands whose bare name belongs to a KanbanOS
+          // built-in are excluded from session command discovery.
+          connectorSkillRoots: connectorBoot?.skillRoots() ?? [],
+          connectorCommandRoots: connectorBoot?.commandRoots() ?? [],
+          connectorShadowedCommandNames: new Set(aggregate?.shadowedBuiltins ?? []),
           // 只读同进程已应用快照；不为子任务另发 Host RPC，也不在 ModelFactory 偷换模型。
           resolveEffectiveModelSelection:
             createProtocolEffectiveModelSelectionResolver(modelSelectionFacade),
