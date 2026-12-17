@@ -28,6 +28,8 @@ export interface ListKanbanOSCustomCommandsOptions {
   connectorCommandRoots?: readonly CustomCommandRoot[];
   /** 被 KanbanOS 内置命令遮蔽的 connector 命令名（aggregate() 的 shadowedBuiltins）；命名的命令若来自 connector 根则被排除——内置命令永不被 connector 命令遮蔽。 */
   connectorShadowedCommandNames?: ReadonlySet<string>;
+  /** aggregate() 碰撞落选名单（按根路径）：裸名已判给另一 connector 的命令，其 markdown 副本不得在发现中绑定裸名（见 ConnectorBootHandle.collisionLosersByRoot）。 */
+  connectorCollisionLoserNamesByRoot?: ReadonlyMap<string, ReadonlySet<string>>;
 }
 
 export interface InspectKanbanOSCustomCommandOptions extends ListKanbanOSCustomCommandsOptions {
@@ -46,7 +48,7 @@ export async function listKanbanOSCustomCommands(
   const outcome = await discovery.adapter.discoverCommands({
     workingDirectory: discovery.workingDirectory,
   });
-  if (options.connectorShadowedCommandNames === undefined) return outcome;
+  if (options.connectorShadowedCommandNames === undefined && options.connectorCollisionLoserNamesByRoot === undefined) return outcome;
   return {
     ...outcome,
     commands: outcome.commands.filter(
@@ -55,11 +57,12 @@ export async function listKanbanOSCustomCommands(
   };
 }
 
-/** True when the command came from a connector root and its bare name is owned by a KanbanOS built-in. */
+/** True when the command must be withheld: it came from a connector root and its bare name is owned by a KanbanOS built-in, or the aggregate assigned the bare name to another connector (collision loser for this root). */
 function isShadowedConnectorCommand(
   command: { name: string; rootPath: string },
   options: ListKanbanOSCustomCommandsOptions,
 ): boolean {
+  if (options.connectorCollisionLoserNamesByRoot?.get(command.rootPath)?.has(command.name)) return true;
   const shadowed = options.connectorShadowedCommandNames;
   if (shadowed === undefined || !shadowed.has(command.name)) return false;
   return (options.connectorCommandRoots ?? []).some((root) => root.path === command.rootPath);

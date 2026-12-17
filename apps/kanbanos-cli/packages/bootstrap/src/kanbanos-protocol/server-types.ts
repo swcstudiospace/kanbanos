@@ -52,6 +52,7 @@ export interface KanbanOSProtocolAgentDependencies {
   connectorSlashCommandOptions?: () => {
     connectorCommandRoots?: readonly CustomCommandRoot[];
     connectorShadowedCommandNames?: ReadonlySet<string>;
+    connectorCollisionLoserNamesByRoot?: ReadonlyMap<string, ReadonlySet<string>>;
   };
   pluginActivationPort?: PluginActivationPort;
   pluginPreparation?: KanbanOSAppOptions["pluginPreparation"];

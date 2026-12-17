@@ -11,7 +11,9 @@ the implementation is `index.ts`.
   `connectors/connectors.lock.json` are registered via
   `@kanbanos/connectors` (`createConnectorAdapter` + `ConnectorRegistry`).
 - Registration is synchronous and cheap; the first refresh runs in the
-  background and never blocks startup. A slow, failing, or missing
+  background and never blocks agent startup itself; the first session
+  creation awaits the first round via `rootsReady` (bounded by the
+  per-connector probe timeout). A slow, failing, or missing
   connector degrades only itself.
 - Connectors are always registered and cannot be disabled. Disable
   attempts from env, CLI flags, or caller-supplied config are collected

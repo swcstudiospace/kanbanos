@@ -10,8 +10,9 @@
  *   都被收集并交给 handle.requestDisable，后者从不执行禁用，只记录日志。
  * - handle.ready 在首轮刷新落定后 resolve（从不 reject）；snapshot() 在
  *   registry 建成前返回 undefined；refresh() 从不 reject。
- * - handle.rootsReady 在根与 lock 清单已知时（任何健康探测之前）resolve；
- *   会话装配只等 rootsReady，绝不等 ready——探测延迟不阻塞会话创建。
+ * - handle.rootsReady 在首轮刷新落定、首个 snapshot 存在时 resolve（解析失败时
+ *   在 state 落定为 unavailable 后 resolve）；会话装配只等 rootsReady——等待由
+ *   每 connector 的探测超时界定，后续刷新不阻塞会话创建；启动本身不等待。
  *   根解析只走模块自身的目录树（+ 显式选项 / env 覆盖），从不走工作目录：
  *   解析出的根是 scope:"system" 根，不可采信未受信工作区里的 lock。
  * - commandRoots() / skillRoots() 返回的根带 system scope 与负优先级，

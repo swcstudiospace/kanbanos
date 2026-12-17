@@ -135,6 +135,15 @@ export interface ConnectorBootHandle {
   skillRoots(): readonly SkillRoot[];
   /** Aggregated slash-command table for the latest snapshot; `undefined` before the first snapshot exists. */
   aggregate(builtinNames: ReadonlySet<string>): AggregateResult | undefined;
+  /**
+   * Per-root command names withheld from markdown discovery because the
+   * aggregate assigned the bare name to another connector (ownership /
+   * precedence collision losers): keyed by command-root path. A loser's
+   * markdown copy must not bind the bare name in discovery; it stays
+   * reachable only under its qualified `<connector>:<name>` in the
+   * aggregate table. Empty before the first snapshot exists.
+   */
+  collisionLosersByRoot(builtinNames: ReadonlySet<string>): ReadonlyMap<string, ReadonlySet<string>>;
   /** Routes a late disable attempt (config reload, flag) to the registry. Never honored. */
   requestDisable(id: string, source: string): void;
 }
@@ -345,12 +354,14 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
               pathExists: deps.pathExists,
             });
       if (resolved.root === undefined) {
-        settleRootsReady();
+        // State first, then settle: a caller awaiting rootsReady must
+        // observe the final state, never a stale "starting".
         state = {
           kind: "unavailable",
           reason: resolved.reason ?? "connectors root could not be resolved",
           remediation: UNAVAILABLE_REMEDIATION,
         };
+        settleRootsReady();
         logger.warn("Connectors unavailable; agent startup continues without them", {
           event: "kanbanos.connectors.unavailable",
           reason: state.kind === "unavailable" ? state.reason : "",
@@ -372,8 +383,10 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
         connectorIds: [...CONNECTOR_IDS],
         event: "kanbanos.connectors.registered",
       });
-      // Background refresh: `ready` tracks it for tests and late consumers, but the
-      // entrypoint never awaits it — degraded boot is mandatory.
+      // First refresh round: `ready` resolves with it, and rootsReady
+      // settles with it too — session assembly awaits rootsReady (bounded
+      // by the per-connector probe timeout), while agent startup itself
+      // never awaits either promise. Later rounds run in the background.
       const snapshot = await registry.refresh();
       state = { kind: "active", snapshot };
       logSnapshot(snapshot);
@@ -382,9 +395,9 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
       settleRootsReady();
       return state;
     } catch (error) {
-      settleRootsReady();
       const message = error instanceof Error ? error.message : String(error);
       state = { kind: "unavailable", reason: message, remediation: UNAVAILABLE_REMEDIATION };
+      settleRootsReady();
       logger.warn("Connectors unavailable; agent startup continues without them", {
         event: "kanbanos.connectors.unavailable",
         reason: message,
@@ -485,6 +498,30 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
     aggregate: (builtinNames) => {
       const snapshot = registry?.snapshot();
       return snapshot === undefined ? undefined : aggregateSlashCommands(snapshot, { builtinNames });
+    },
+    collisionLosersByRoot: (builtinNames) => {
+      const byRoot = new Map<string, ReadonlySet<string>>();
+      const snapshot = registry?.snapshot();
+      if (snapshot === undefined || repoRoot === undefined) return byRoot;
+      const result = aggregateSlashCommands(snapshot, { builtinNames });
+      const shadowed = new Set(result.shadowedBuiltins);
+      for (const command of result.commands) {
+        if (command.bare !== undefined) continue;
+        const name = command.qualified.slice(command.connector.length + 1);
+        // Builtin-shadowed names are withheld globally by the caller via
+        // connectorShadowedCommandNames; this map covers only collisions
+        // where another connector owns the bare name.
+        if (shadowed.has(name)) continue;
+        const manifest = manifestById(command.connector);
+        if (manifest === undefined) continue;
+        for (const commandDir of manifest.commandDirs) {
+          const path = containedJoin(repoRoot, manifest.submodulePath, commandDir);
+          if (path === undefined) continue;
+          const existing = byRoot.get(path);
+          byRoot.set(path, new Set([...(existing ?? []), name]));
+        }
+      }
+      return byRoot;
     },
     requestDisable: (id, source) => {
       pendingDisableAttempts.push({ id, source });

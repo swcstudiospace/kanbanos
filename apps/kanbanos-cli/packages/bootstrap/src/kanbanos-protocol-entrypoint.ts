@@ -35,7 +35,7 @@ import type { McpPort, McpToolCatalogPort, ModelSelection } from "@kanbanos/cont
 import type { PresentationSurface } from "@kanbanos/core";
 import type { RunKanbanOSProtocolAgentOptions, KanbanOSAppOptions } from "./app/types.js";
 import { createKanbanOSApp } from "./app/create-app.js";
-import { APP_PROTOCOL_VISIBLE_BUILTIN_SLASH_COMMAND_NAMES } from "./slash-command-surface.js";
+import { RESERVED_KANBANOS_SLASH_COMMAND_NAMES } from "./slash-command-surface.js";
 import {
   createNodeReplBrowserBroker,
   type NodeReplBrowserBroker,
@@ -416,11 +416,13 @@ export async function runKanbanOSProtocolAgent(
       // the latest snapshot's health gating and shadowed builtins.
       connectorSlashCommandOptions: () => {
         const listingAggregate = connectorBoot?.aggregate(
-          new Set(APP_PROTOCOL_VISIBLE_BUILTIN_SLASH_COMMAND_NAMES),
+          new Set(RESERVED_KANBANOS_SLASH_COMMAND_NAMES),
         );
         return {
           connectorCommandRoots: connectorBoot?.commandRoots() ?? [],
           connectorShadowedCommandNames: new Set(listingAggregate?.shadowedBuiltins ?? []),
+          connectorCollisionLoserNamesByRoot:
+            connectorBoot?.collisionLosersByRoot(new Set(RESERVED_KANBANOS_SLASH_COMMAND_NAMES)) ?? new Map(),
         };
       },
       createKanbanOSApp: async (appOptions = {}) => {
@@ -433,7 +435,7 @@ export async function runKanbanOSProtocolAgent(
         // sessions via the handle's health filter.
         await connectorBoot?.rootsReady;
         const aggregate = connectorBoot?.aggregate(
-          new Set(APP_PROTOCOL_VISIBLE_BUILTIN_SLASH_COMMAND_NAMES),
+          new Set(RESERVED_KANBANOS_SLASH_COMMAND_NAMES),
         );
         if (aggregate !== undefined && (aggregate.collisions.length > 0 || aggregate.shadowedBuiltins.length > 0)) {
           logger.debug("Connector command aggregation", {
@@ -457,6 +459,8 @@ export async function runKanbanOSProtocolAgent(
           connectorSkillRoots: connectorBoot?.skillRoots() ?? [],
           connectorCommandRoots: connectorBoot?.commandRoots() ?? [],
           connectorShadowedCommandNames: new Set(aggregate?.shadowedBuiltins ?? []),
+          connectorCollisionLoserNamesByRoot:
+            connectorBoot?.collisionLosersByRoot(new Set(RESERVED_KANBANOS_SLASH_COMMAND_NAMES)) ?? new Map(),
           // 只读同进程已应用快照；不为子任务另发 Host RPC，也不在 ModelFactory 偷换模型。
           resolveEffectiveModelSelection:
             createProtocolEffectiveModelSelectionResolver(modelSelectionFacade),

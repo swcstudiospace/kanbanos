@@ -16,10 +16,11 @@ export async function exampleBootConnectors(logger: Logger): Promise<void> {
       argv: process.argv.slice(2),
     }),
   });
-  // 根在 rootsReady 落定之后才存在：落定前 commandRoots()/skillRoots() 恒为 []。
+  // 根在 rootsReady 落定之后才可信：rootsReady 在首轮刷新落定、首个 snapshot
+  // 存在时才落定（解析失败时在 state 落定为 unavailable 后落定）。
   // 会话装配点（kanbanos-protocol-entrypoint.ts）await handle.rootsReady 再读根
-  // ——rootsReady 在根与 lock 已知时（任何健康探测之前）落定，所以探测延迟
-  // 不阻塞会话创建；启动路径本身不等待，刷新在后台进行。
+  // ——等待由每 connector 的探测超时界定，后续刷新不阻塞会话创建；
+  // 启动路径本身不等待 rootsReady。
   await handle.rootsReady;
   if (handle.state().kind === "unavailable") {
     // state.reason / state.remediation 说明如何恢复；启动不因此失败。

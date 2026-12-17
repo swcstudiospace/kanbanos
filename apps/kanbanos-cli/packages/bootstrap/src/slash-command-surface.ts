@@ -15,7 +15,8 @@ export const APP_PROTOCOL_VISIBLE_BUILTIN_SLASH_COMMAND_NAMES = [
 // Plan 由 Composer 本地操作提供，保留名称以防自定义命令接管该入口。
 const EXTRA_RESERVED_SLASH_COMMAND_NAMES = ["compress", "plan"] as const;
 
-const RESERVED_SLASH_COMMAND_NAMES = new Set(
+/** 全部内置/保留名（帮助条目名 + 别名 + 额外保留名）：aggregate() 的 builtinNames 应传这一份，而非仅面板可见子集。 */
+export const RESERVED_KANBANOS_SLASH_COMMAND_NAMES: ReadonlySet<string> = new Set(
   BUILTIN_KANBANOS_SLASH_COMMAND_HELP_ENTRIES.flatMap((entry) => [
     entry.name,
     ...(entry.aliases ?? []),
@@ -27,5 +28,5 @@ export function normalizeKanbanOSSlashCommandName(name: string): string {
 }
 
 export function isReservedKanbanOSSlashCommandName(name: string): boolean {
-  return RESERVED_SLASH_COMMAND_NAMES.has(normalizeKanbanOSSlashCommandName(name));
+  return RESERVED_KANBANOS_SLASH_COMMAND_NAMES.has(normalizeKanbanOSSlashCommandName(name));
 }
