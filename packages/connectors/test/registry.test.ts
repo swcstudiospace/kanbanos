@@ -101,7 +101,7 @@ describe("ConnectorRegistry refresh", () => {
     };
     const adapters = [withCommands, ...all().filter((a) => a.manifest.id !== "swarm")];
     const snap = await new ConnectorRegistry({ adapters, repoRoot: "/r" }).refresh();
-    expect(snap.swarm.surface.slashCommands).toEqual([{ name: "swarm" }]);
+    expect(snap.swarm.surface.slashCommands).toEqual([{ name: "swarm", source: "code" }]);
   });
 });
 

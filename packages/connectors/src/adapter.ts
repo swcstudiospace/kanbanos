@@ -65,9 +65,8 @@ export function parseFrontmatter(markdown: string): Frontmatter {
     // aggregate and discovery derive the same name for such files.
     const rawValue = (match[2] ?? "").trim();
     const value =
-      rawValue.length >= 2 &&
-      ((rawValue.startsWith('"') && rawValue.endsWith('"')) ||
-        (rawValue.startsWith("'") && rawValue.endsWith("'")))
+      (rawValue.startsWith('"') && rawValue.endsWith('"')) ||
+      (rawValue.startsWith("'") && rawValue.endsWith("'"))
         ? rawValue.slice(1, -1).trim()
         : rawValue;
     // Last occurrence wins — including an empty one, which clears the key.

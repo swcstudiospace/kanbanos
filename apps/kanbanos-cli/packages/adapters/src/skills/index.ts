@@ -315,6 +315,9 @@ export function scanSkillRoot(
 ): Promise<string[]> {
   return scanSkillFilesUnderRoot(root.path, {
     followSymbolicLinks: root.source !== "plugin",
+    // bundled（connector）根以 system 作用域加载：符号链接只允许指向根内，
+    // 与 connector 命令根的 scanMarkdownFiles containment 同一信任边界。
+    ...(root.source === "bundled" ? { containSymbolicLinks: true } : {}),
     stopAtSkill: root.source === "plugin",
     ...options,
   });
