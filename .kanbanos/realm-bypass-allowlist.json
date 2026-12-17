@@ -1,0 +1,98 @@
+{
+  "version": 1,
+  "note": "Known direct spawn / tool-layer fs sites in apps/kanbanos-cli, enumerated 2026-12-17 at b0f7a405 by grep over the guard's scan roots. In Realm mode the model-reachable ones are unregistered (specs/realm/realm-isolation.md rule 6); the rest are the port implementations themselves or host infrastructure. Entries shrink as sites are re-homed: a listed path that stops matching fails scripts/check-realm-bypass.mjs. Never edit connectors/* to change this list.",
+  "entries": [
+    {
+      "id": "node-execution-adapter",
+      "class": "spawn",
+      "reason": "The host NodeExecutionAdapter behind ExecutionPort (spawn, process tree, shell-init snapshot, output encoding, fs adapter's ripgrep worker). In Realm mode create-app injects the Realm ports instead, so this implementation is unreachable from model tools; it stays for off/read-only host sessions.",
+      "owner": "Lane E: Realm isolation (guard); boot wiring lane (injection)",
+      "paths": [
+        "apps/kanbanos-cli/packages/adapters/src/exec/execution-adapter-types.ts",
+        "apps/kanbanos-cli/packages/adapters/src/exec/node-execution-adapter-process.ts",
+        "apps/kanbanos-cli/packages/adapters/src/exec/node-execution-adapter-run.ts",
+        "apps/kanbanos-cli/packages/adapters/src/exec/outputEncoding.ts",
+        "apps/kanbanos-cli/packages/adapters/src/exec/process-tree.ts",
+        "apps/kanbanos-cli/packages/adapters/src/exec/shell-init-snapshot.ts",
+        "apps/kanbanos-cli/packages/adapters/src/fs/index.ts"
+      ]
+    },
+    {
+      "id": "stdio-mcp-transport",
+      "class": "spawn",
+      "reason": "Stdio MCP server transport and its process-tree helper. Model-configured stdio MCP servers are UNREGISTERED in Realm mode (operator ruling, 2026-12-16); the transport stays for non-Realm sessions.",
+      "owner": "Lane E: Realm isolation (guard); MCP lane (re-homing)",
+      "paths": [
+        "apps/kanbanos-cli/packages/adapters/src/mcp/stdio-transport.ts",
+        "apps/kanbanos-cli/packages/adapters/src/mcp/process-tree.ts"
+      ]
+    },
+    {
+      "id": "plugin-marketplace-installer",
+      "class": "spawn",
+      "reason": "Plugin marketplace installer spawns git/archive tooling on the host. Plugin installers are UNREGISTERED in Realm mode (operator ruling, 2026-12-16).",
+      "owner": "Lane E: Realm isolation (guard); plugins lane (re-homing)",
+      "paths": ["apps/kanbanos-cli/packages/adapters/src/plugins/marketplace.ts"]
+    },
+    {
+      "id": "host-adapters-infra",
+      "class": "spawn",
+      "reason": "Host infrastructure spawns that are not model tools: browser launch for auth, git snapshot for context, device process probe, workspace hook-trust store. They run outside the tool layer; in Realm mode none of them may be triggered by a model tool call (audited by the S2 registry lane).",
+      "owner": "Lane E: Realm isolation (guard)",
+      "paths": [
+        "apps/kanbanos-cli/packages/adapters/src/auth/browser.ts",
+        "apps/kanbanos-cli/packages/adapters/src/context/git-snapshot.ts",
+        "apps/kanbanos-cli/packages/adapters/src/device/process-probe-shared.ts",
+        "apps/kanbanos-cli/packages/adapters/src/storage/workspace-hook-trust-store.ts"
+      ]
+    },
+    {
+      "id": "workflow-script-runtimes",
+      "class": "spawn",
+      "reason": "Workflow script runtimes spawn child processes for user/model workflow scripts. Workflow script runners are UNREGISTERED in Realm mode (operator ruling, 2026-12-16) until re-homed into the Realm.",
+      "owner": "Lane E: Realm isolation (guard); workflow lane (re-homing)",
+      "paths": [
+        "apps/kanbanos-cli/packages/bootstrap/src/app/script-workflow-meta.ts",
+        "apps/kanbanos-cli/packages/bootstrap/src/app/script-workflow-process.ts",
+        "apps/kanbanos-cli/packages/dynamic-workflow-runtime/src/harness.ts"
+      ]
+    },
+    {
+      "id": "node-repl-host",
+      "class": "spawn",
+      "reason": "node_repl runs model JS in a Worker inside the CLI process and is explicitly not a trust boundary. UNREGISTERED in Realm mode (operator ruling, 2026-12-16).",
+      "owner": "Lane E: Realm isolation (guard); node_repl lane (re-homing)",
+      "paths": ["apps/kanbanos-cli/packages/node-repl-host/src/server.ts"]
+    },
+    {
+      "id": "device-plugins-android-ios",
+      "class": "spawn",
+      "reason": "Android emulator / iOS simulator plugins spawn emulator and screenshot tooling on the host. CUA/android/ios tooling is UNREGISTERED in Realm mode (operator ruling, 2026-12-16).",
+      "owner": "Lane E: Realm isolation (guard); device plugins lane (re-homing)",
+      "paths": [
+        "apps/kanbanos-cli/packages/android-emulator-plugin/src/lib/run.ts",
+        "apps/kanbanos-cli/packages/android-emulator-plugin/src/providers/avd.ts",
+        "apps/kanbanos-cli/packages/android-emulator-plugin/src/providers/screenshot.ts",
+        "apps/kanbanos-cli/packages/ios-simulator-plugin/src/lib/run.ts"
+      ]
+    },
+    {
+      "id": "tool-layer-host-fs",
+      "class": "tool-fs",
+      "reason": "Tool-layer handlers reading/writing host fs directly instead of through FileSystemPort (ADR bypass list: bash image/task output, workflow drafts/paths, saved workflows, bash cwd/git safety policies). In Realm mode these handlers are unregistered or re-homed behind the Realm FS port by the S2 lane; until then they are the enumerated, reviewed exception set.",
+      "owner": "Lane E: Realm isolation (guard); S2 registry lane (re-homing)",
+      "paths": [
+        "apps/kanbanos-cli/packages/core/src/tool/handlers/bash-cmd-readonly-policy.ts",
+        "apps/kanbanos-cli/packages/core/src/tool/handlers/bash-cwd-policy.ts",
+        "apps/kanbanos-cli/packages/core/src/tool/handlers/bash-git-runtime-safety.ts",
+        "apps/kanbanos-cli/packages/core/src/tool/handlers/bash-image-output.ts",
+        "apps/kanbanos-cli/packages/core/src/tool/handlers/fill-workflow-hole-resolve.ts",
+        "apps/kanbanos-cli/packages/core/src/tool/handlers/saved-workflows/store.ts",
+        "apps/kanbanos-cli/packages/core/src/tool/handlers/task-output-bash.ts",
+        "apps/kanbanos-cli/packages/core/src/tool/handlers/task-output-projection.ts",
+        "apps/kanbanos-cli/packages/core/src/tool/handlers/workflow-drafts.ts",
+        "apps/kanbanos-cli/packages/core/src/tool/handlers/workflow-path-source.ts"
+      ]
+    }
+  ]
+}

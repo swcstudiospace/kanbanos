@@ -43,6 +43,14 @@ modules:
       - packages/connectors/src/contract.ts
     layers: { contract: contract.ts }
     owner: platform
+  - id: realm-client
+    roots: [packages/realm-client/src, packages/realm-client/vitest.config.ts]
+    managed: true
+    requires: []
+    publicEntrypoints:
+      - packages/realm-client/src/index.ts
+    layers: { contract: . }
+    owner: platform
   - id: app-control-protocol
     roots: [packages/shared/src/app-control]
     managed: true

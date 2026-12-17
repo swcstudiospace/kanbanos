@@ -31,6 +31,7 @@
     "dep:graph": "node scripts/dependency-graph.mjs",
     "dep:refs": "node scripts/dep-refs.mjs",
     "audit:agent-remnants": "node scripts/audit-kanbanos-agent-remnants.mjs",
+    "check:realm-bypass": "node scripts/check-realm-bypass.mjs",
     "audit:conversation-session-coverage": "node scripts/audit-conversation-session-case-coverage.mjs --check",
     "audit:conversation-session-complete": "node scripts/audit-conversation-session-case-coverage.mjs --check --require-complete",
     "test:e2e": "pnpm --filter @kanbanos/desktop test:e2e",
