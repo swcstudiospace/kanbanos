@@ -36,13 +36,21 @@ export interface NodeCustomCommandAdapterOptions extends CustomCommandRootResolu
   // 被禁用的命令 .md 绝对路径集合（来自 config.json 的 command.<path>.enable=false）。
   // 命中的命令在发现阶段直接剔除，使 discover/load/inspect 全链路保持一致。
   disabledPaths?: Iterable<string>;
+  // 按根路径扣留的命令名集合（connector 聚合的 shadowedBuiltins / 碰撞落选名单）。
+  // 必须在去重之前剔除：后置过滤会让落选副本先占名、再被滤掉，胜者副本已被去重丢弃，
+  // 裸名反而消失。键为根的绝对路径，值为该根下被扣留的命令名。
+  withheldRootCommandNames?: ReadonlyMap<string, ReadonlySet<string>>;
 }
 
 export class NodeCustomCommandAdapter implements CustomCommandPort {
   private readonly disabledPaths: ReadonlySet<string>;
+  private readonly withheldRootCommandNames: ReadonlyMap<string, ReadonlySet<string>>;
 
   constructor(private readonly options: NodeCustomCommandAdapterOptions = {}) {
     this.disabledPaths = new Set(Array.from(options.disabledPaths ?? [], (path) => resolve(path)));
+    this.withheldRootCommandNames = new Map(
+      Array.from(options.withheldRootCommandNames ?? [], ([rootPath, names]) => [resolve(rootPath), names]),
+    );
   }
 
   async discoverCommands(
@@ -67,6 +75,18 @@ export class NodeCustomCommandAdapter implements CustomCommandPort {
         if (!parsed) continue;
         // 命中 config 禁用名单的命令不进入可用集合
         if (this.disabledPaths.has(resolve(parsed.path))) continue;
+        // 扣留名单（connector 聚合判定裸名归属他人/内置）在去重前剔除，
+        // 否则落选副本先占名再被后置过滤，胜者副本已被去重丢弃。
+        if (this.withheldRootCommandNames.get(resolve(root.path))?.has(parsed.name)) {
+          diagnostics.push({
+            code: "custom_command_withheld_by_connector_aggregate",
+            commandName: parsed.name,
+            message: `Custom command withheld by connector aggregate: ${parsed.name}`,
+            path,
+            severity: "warning",
+          });
+          continue;
+        }
         totalDiscovered++;
         if (selected.has(parsed.name)) {
           diagnostics.push({

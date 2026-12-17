@@ -132,12 +132,35 @@ async function createCustomCommandDiscovery(options: ListKanbanOSCustomCommandsO
   return {
     adapter: createNodeCustomCommandAdapter({
       extraResolvedRoots: [...(options.connectorCommandRoots ?? []), ...pluginOutcome.commandRoots],
+      // shadowedBuiltins 对每个 connector 根生效，碰撞落选名单按根生效；
+      // 两者合并为按根扣留名单交给 adapter 在去重前剔除（后置过滤会误杀胜者副本）。
+      withheldRootCommandNames: buildWithheldRootCommandNames(options),
       disabledPaths: collectDisabledPaths(configResult.config.commandOverrides),
       homeDirectory: options.homeDirectory,
       additionalDirectories: options.additionalDirectories,
     }),
     workingDirectory,
   };
+}
+
+function buildWithheldRootCommandNames(
+  options: ListKanbanOSCustomCommandsOptions,
+): ReadonlyMap<string, ReadonlySet<string>> {
+  const byRoot = new Map<string, Set<string>>();
+  const add = (rootPath: string, names: Iterable<string>): void => {
+    const existing = byRoot.get(rootPath) ?? new Set<string>();
+    for (const name of names) existing.add(name);
+    byRoot.set(rootPath, existing);
+  };
+  if (options.connectorShadowedCommandNames !== undefined) {
+    for (const root of options.connectorCommandRoots ?? []) {
+      add(root.path, options.connectorShadowedCommandNames);
+    }
+  }
+  for (const [rootPath, names] of options.connectorCollisionLoserNamesByRoot ?? []) {
+    add(rootPath, names);
+  }
+  return byRoot;
 }
 
 function normalizeCommandName(name: string): string {

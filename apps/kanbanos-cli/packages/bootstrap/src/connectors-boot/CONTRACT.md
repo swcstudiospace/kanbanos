@@ -13,7 +13,7 @@ the implementation is `index.ts`.
 - Registration is synchronous and cheap; the first refresh runs in the
   background and never blocks agent startup itself; the first session
   creation awaits the first round via `rootsReady` (bounded by the
-  per-connector probe timeout). A slow, failing, or missing
+  resolution deadline plus the per-connector probe timeout). A slow, failing, or missing
   connector degrades only itself.
 - Connectors are always registered and cannot be disabled. Disable
   attempts from env, CLI flags, or caller-supplied config are collected
@@ -26,7 +26,8 @@ the implementation is `index.ts`.
   KanbanOS built-in command name.
 - Root resolution trusts only the CLI module's own tree (plus the
   explicit option / `KANBANOS_CONNECTORS_ROOT` override) — never the
-  working directory — and joined root paths are containment-checked
+  working directory, and never above the owning package's root when
+  installed under `node_modules` — and joined root paths are containment-checked
   (separator- and symlink-aware). Roots are health-gated on the latest
   snapshot: only `ready`/`degraded` connectors contribute roots, and
   the aggregate's `shadowedBuiltins` are applied in session command

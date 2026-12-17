@@ -19,7 +19,8 @@ export type CustomCommandDiagnosticCode =
   | "custom_command_root_not_found"
   | "custom_command_scan_failed"
   | "custom_command_too_large"
-  | "custom_command_unknown_frontmatter";
+  | "custom_command_unknown_frontmatter"
+  | "custom_command_withheld_by_connector_aggregate";
 
 export interface CustomCommandRoot {
   /** 附加目录能力的目录限定名；不是项目身份。 */

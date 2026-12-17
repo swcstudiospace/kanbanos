@@ -108,6 +108,8 @@ export interface ConnectorBootOptions {
   /** Disable attempts already collected from a config file by the caller (see `collectConnectorDisableAttempts`). */
   readonly disabledConnectors?: readonly ConnectorDisableAttempt[];
   readonly probeTimeoutMs?: number;
+  /** Deadline for root resolution + lock read (the pre-probe phase of rootsReady). Defaults to probeTimeoutMs ?? 15_000. */
+  readonly resolutionTimeoutMs?: number;
   readonly deps?: Partial<ConnectorBootDeps>;
 }
 
@@ -202,13 +204,33 @@ export function collectConnectorDisableAttempts(input: {
   return attempts;
 }
 
+/**
+ * The highest directory the lock walk may inspect. In a dev checkout that
+ * is the filesystem root (depth-capped below). When the module lives
+ * under a `node_modules` directory, the trusted tree ends at the owning
+ * package's root: everything above `node_modules` is the consuming
+ * workspace, and a lock planted there must never be adopted as
+ * scope:"system" roots.
+ */
+function trustedWalkCeiling(startDir: string): string {
+  const resolved = resolve(startDir);
+  const segments = resolved.split(sep);
+  const nodeModulesIndex = segments.lastIndexOf("node_modules");
+  if (nodeModulesIndex === -1) return resolve(sep);
+  const scoped = segments[nodeModulesIndex + 1]?.startsWith("@") ?? false;
+  const packageSegments = segments.slice(0, nodeModulesIndex + (scoped ? 3 : 2));
+  return packageSegments.join(sep) || resolve(sep);
+}
+
 async function walkUpForLock(
   startDir: string,
   pathExists: (path: string) => Promise<boolean>,
 ): Promise<string | undefined> {
+  const ceiling = trustedWalkCeiling(startDir);
   let current = resolve(startDir);
   for (let depth = 0; depth < 16; depth++) {
     if (await pathExists(join(current, CONNECTORS_LOCK_RELATIVE_PATH))) return current;
+    if (current === ceiling) return undefined;
     const parent = dirname(current);
     if (parent === current) return undefined;
     current = parent;
@@ -264,6 +286,21 @@ function containedJoin(root: string, ...segments: string[]): string | undefined 
     // Either path does not exist (yet); the lexical check above stands.
   }
   return joined;
+}
+
+/** Races a promise against an explicit deadline; the loser keeps running in the background but its result is discarded. */
+async function withDeadline<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_resolvePromise, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBootHandle {
@@ -343,16 +380,25 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
     settleRootsReady = resolvePromise;
   });
 
+  const resolutionTimeoutMs = options.resolutionTimeoutMs ?? options.probeTimeoutMs ?? 15_000;
   const ready = (async (): Promise<ConnectorBootState> => {
     try {
+      // The resolution phase has no natural bound (a hung mount or slow FS
+      // would stall pathExists/readTextFile forever), so it runs under an
+      // explicit deadline: on expiry the catch path settles rootsReady in
+      // the unavailable state instead of hanging session assembly.
       const resolved: { root?: string; reason?: string } =
         options.connectorsRoot !== undefined
           ? { root: resolve(options.connectorsRoot) }
-          : await resolveConnectorsRoot({
-              env,
-              moduleDir: options.moduleDir ?? dirname(fileURLToPath(import.meta.url)),
-              pathExists: deps.pathExists,
-            });
+          : await withDeadline(
+              resolveConnectorsRoot({
+                env,
+                moduleDir: options.moduleDir ?? dirname(fileURLToPath(import.meta.url)),
+                pathExists: deps.pathExists,
+              }),
+              resolutionTimeoutMs,
+              "connectors root resolution",
+            );
       if (resolved.root === undefined) {
         // State first, then settle: a caller awaiting rootsReady must
         // observe the final state, never a stale "starting".
@@ -370,7 +416,11 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
         return state;
       }
       repoRoot = resolved.root;
-      const lockText = await deps.readTextFile(join(repoRoot, CONNECTORS_LOCK_RELATIVE_PATH));
+      const lockText = await withDeadline(
+        deps.readTextFile(join(repoRoot, CONNECTORS_LOCK_RELATIVE_PATH)),
+        resolutionTimeoutMs,
+        "connectors lock read",
+      );
       manifests = parseConnectorLock(lockText);
       registry = new ConnectorRegistry({
         adapters: manifests.map((manifest) => createConnectorAdapter(manifest, deps.adapterDeps)),

@@ -429,7 +429,8 @@ export async function runKanbanOSProtocolAgent(
         // Await rootsReady: it settles once the first refresh round has
         // produced a snapshot, so health gating is decided by observed
         // state even for the first session. The wait is bounded by the
-        // per-connector probe timeout; later refresh rounds never block
+        // resolution deadline plus the first probe round (each capped by
+        // its timeout); later refresh rounds never block
         // session creation. Roots are re-read per session, so a connector
         // a later snapshot marks unavailable drops out of subsequent
         // sessions via the handle's health filter.
