@@ -10,6 +10,7 @@ import {
   type SessionTaskType,
   type SessionStorePort,
   type TraceContext,
+  type CustomCommandRoot,
 } from "@kanbanos/contracts";
 import type { McpTelemetryTracker } from "@kanbanos/adapters";
 import type { SessionDataFilesPort } from "@kanbanos/adapters/storage";
@@ -43,6 +44,15 @@ export interface ParamsSchema<T> {
 }
 
 export interface KanbanOSProtocolAgentDependencies {
+  /**
+   * Connector boot surfaces for protocol slash-command listing (session snapshot,
+   * workspace presentation, v4 workspace config). Evaluated per call so listings
+   * track the boot handle's latest snapshot instead of freezing at server start.
+   */
+  connectorSlashCommandOptions?: () => {
+    connectorCommandRoots?: readonly CustomCommandRoot[];
+    connectorShadowedCommandNames?: ReadonlySet<string>;
+  };
   pluginActivationPort?: PluginActivationPort;
   pluginPreparation?: KanbanOSAppOptions["pluginPreparation"];
   pluginDiscovery?: KanbanOSAppOptions["pluginDiscovery"];
@@ -144,6 +154,8 @@ export interface KanbanOSProtocolClientRequestOptions {
 }
 
 export interface KanbanOSProtocolAgentServerContext {
+  /** See KanbanOSProtocolAgentDependencies.connectorSlashCommandOptions; absent when no connector boot is wired. */
+  connectorSlashCommandOptions?: KanbanOSProtocolAgentDependencies["connectorSlashCommandOptions"];
   /** 本 stdio Host 已确认能接收目录来源字段；随进程关闭失效，不存目录缓存。 */
   sessionDirectorySourceEnabled?: boolean;
   sessionWorkspaceRoutingEnabled?: boolean;

@@ -189,6 +189,9 @@ function catalogKey(options: SkillCatalogSourceOptions): string {
           ]),
         [...(options.defaultEnabledPlugins ?? [])].toSorted(),
         options.bundledRoots.map((root) => [root.path, root.priority, root.scope, root.source]),
+        // connector 根同样是加载器输入：不进键时，共用同一 registry 的会话会按首个会话的
+        // connector 根命中缓存，后续会话拿不到健康门控变化后的技能根（与 bundledRoots 同理）。
+        (options.connectorRoots ?? []).map((root) => [root.path, root.priority, root.scope, root.source]),
         [...(options.fixedDisabledPaths ?? [])].toSorted(),
         [...(options.excludedPluginIds ?? [])].toSorted(),
       ]),

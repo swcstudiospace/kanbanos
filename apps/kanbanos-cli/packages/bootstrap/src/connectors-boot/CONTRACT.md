@@ -29,9 +29,15 @@ the implementation is `index.ts`.
   snapshot: only `ready`/`degraded` connectors contribute roots, and
   the aggregate's `shadowedBuiltins` are applied in session command
   discovery so a connector command never shadows a KanbanOS built-in.
-- `rootsReady` settles when the root and lock manifests are known,
-  before any health probe runs; session assembly awaits `rootsReady`,
-  never `ready`, so probe latency never blocks session creation.
+- `rootsReady` settles once the first refresh round has produced a
+  snapshot (or when resolution fails); session assembly awaits
+  `rootsReady`, so health gating is decided by observed state even for
+  the first session. The wait is bounded by the per-connector probe
+  timeout; later refresh rounds never block session creation.
+- Protocol slash-command listings (session snapshot, workspace
+  presentation, v4 workspace config) receive the handle's command roots
+  and the aggregate's `shadowedBuiltins` through the server context's
+  `connectorSlashCommandOptions` provider, evaluated per call.
 - If no connectors root resolves, boot continues in the `unavailable`
   state with a reason and remediation; no synthetic snapshot is
   fabricated.

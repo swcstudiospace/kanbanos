@@ -410,12 +410,27 @@ export async function runKanbanOSProtocolAgent(
     );
     options.lifecycle?.signal.throwIfAborted();
     const server = (serverForCleanup = new KanbanOSProtocolAgentServer({
+      // Protocol slash-command listings (session snapshot, workspace
+      // presentation, v4 workspace config) read the same boot-handle
+      // surfaces as session assembly, evaluated per call so they track
+      // the latest snapshot's health gating and shadowed builtins.
+      connectorSlashCommandOptions: () => {
+        const listingAggregate = connectorBoot?.aggregate(
+          new Set(APP_PROTOCOL_VISIBLE_BUILTIN_SLASH_COMMAND_NAMES),
+        );
+        return {
+          connectorCommandRoots: connectorBoot?.commandRoots() ?? [],
+          connectorShadowedCommandNames: new Set(listingAggregate?.shadowedBuiltins ?? []),
+        };
+      },
       createKanbanOSApp: async (appOptions = {}) => {
-        // Await only rootsReady — the lock-derived roots — never `ready`:
-        // the first refresh round runs health probes, and session creation
-        // must not block on probe latency. Roots are re-read per session,
-        // so a connector a later snapshot marks unavailable drops out of
-        // subsequent sessions via the handle's health filter.
+        // Await rootsReady: it settles once the first refresh round has
+        // produced a snapshot, so health gating is decided by observed
+        // state even for the first session. The wait is bounded by the
+        // per-connector probe timeout; later refresh rounds never block
+        // session creation. Roots are re-read per session, so a connector
+        // a later snapshot marks unavailable drops out of subsequent
+        // sessions via the handle's health filter.
         await connectorBoot?.rootsReady;
         const aggregate = connectorBoot?.aggregate(
           new Set(APP_PROTOCOL_VISIBLE_BUILTIN_SLASH_COMMAND_NAMES),

@@ -118,10 +118,13 @@ export interface ConnectorBootHandle {
   /** Resolves with the state after the first refresh round settles. Never rejects. */
   readonly ready: Promise<ConnectorBootState>;
   /**
-   * Resolves as soon as the connectors root and lock manifests are known —
-   * BEFORE any health probe runs — or when resolution fails (roots stay
-   * empty). Session assembly awaits this, never `ready`: probe latency must
-   * not block session creation. Never rejects.
+   * Resolves when the first refresh round has settled — i.e. a real
+   * snapshot exists and health gating in `commandRoots()`/`skillRoots()`
+   * is decided by observed state, not by the pre-snapshot window — or when
+   * resolution fails (roots stay empty). Session assembly awaits this, so
+   * even the first session receives the health-gated roots; the wait is
+   * bounded by the per-connector probe timeout, and later refresh rounds
+   * never block session creation. Never rejects.
    */
   readonly rootsReady: Promise<void>;
   /** Runs another refresh round. Resolves `undefined` when no registry exists. Never rejects. */
@@ -358,9 +361,6 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
       repoRoot = resolved.root;
       const lockText = await deps.readTextFile(join(repoRoot, CONNECTORS_LOCK_RELATIVE_PATH));
       manifests = parseConnectorLock(lockText);
-      // Roots are derivable from the lock alone; release session assembly
-      // now, before the first probe round runs.
-      settleRootsReady();
       registry = new ConnectorRegistry({
         adapters: manifests.map((manifest) => createConnectorAdapter(manifest, deps.adapterDeps)),
         repoRoot,
@@ -377,6 +377,9 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
       const snapshot = await registry.refresh();
       state = { kind: "active", snapshot };
       logSnapshot(snapshot);
+      // The first snapshot now exists: health gating is meaningful, so
+      // session assembly may proceed (see the rootsReady contract above).
+      settleRootsReady();
       return state;
     } catch (error) {
       settleRootsReady();
@@ -396,12 +399,13 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
 
   // Health gating: a connector contributes roots only while its latest
   // snapshot state is ready or degraded. Before the first snapshot lands
-  // (states "starting" / no registry yet) NO roots are contributed:
-  // session creation never waits for probes (see rootsReady), and a
+  // (states "starting" / no registry yet) NO roots are contributed: a
   // connector whose health is unknown — or known bad (unavailable /
-  // version_mismatch) — must not inject system-scope roots into the
-  // sessions created in that window. Roots are re-read per session, so
-  // connectors join later sessions as soon as a snapshot marks them ready.
+  // version_mismatch) — must not inject system-scope roots. Session
+  // assembly awaits rootsReady, which settles only once the first
+  // snapshot exists, so the pre-snapshot window cannot leak empty roots
+  // into a session; roots are re-read per session, so connectors join
+  // later sessions as soon as a snapshot marks them ready.
   const isRootEligible = (id: ConnectorId): boolean => {
     const snapshot = registry?.snapshot();
     if (snapshot === undefined) return false;

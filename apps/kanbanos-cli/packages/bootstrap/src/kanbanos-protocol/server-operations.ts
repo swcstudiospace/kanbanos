@@ -4231,6 +4231,9 @@ async function snapshotWithDiagnostics(
     persistedGoalVerificationEvents,
     session,
     slashCommandOptions: {
+      // connector 命令根与 shadowed 名单与 session 装配同源（boot handle），按调用求值，
+      // 否则 connector 命令可执行却不出现在 session snapshot 的 `/` 目录里。
+      ...context.connectorSlashCommandOptions?.(),
       pluginPreparation: context.deps?.pluginPreparation,
       pluginDiscovery: context.deps?.pluginDiscovery,
       workspaceIdentity: record.workspace.workspaceIdentity,
