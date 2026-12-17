@@ -135,6 +135,7 @@ async function createCustomCommandDiscovery(options: ListKanbanOSCustomCommandsO
       // shadowedBuiltins 对每个 connector 根生效，碰撞落选名单按根生效；
       // 两者合并为按根扣留名单交给 adapter 在去重前剔除（后置过滤会误杀胜者副本）。
       withheldRootCommandNames: buildWithheldRootCommandNames(options),
+      frontmatterNameRoots: new Set((options.connectorCommandRoots ?? []).map((root) => root.path)),
       disabledPaths: collectDisabledPaths(configResult.config.commandOverrides),
       homeDirectory: options.homeDirectory,
       additionalDirectories: options.additionalDirectories,

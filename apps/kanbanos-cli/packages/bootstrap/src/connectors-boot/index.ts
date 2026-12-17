@@ -295,10 +295,28 @@ function containedJoin(root: string, ...segments: string[]): string | undefined 
   const base = resolve(root);
   const joined = resolve(base, ...segments);
   if (!isWithinDir(base, joined)) return undefined;
+  // Symlink-aware recheck: resolve the longest EXISTING ancestor of the
+  // joined path (the leaf itself may not exist yet) and require its real
+  // path to stay inside the real base — a symlinked intermediate segment
+  // escaping the root is detected even for not-yet-existing leaves.
   try {
-    if (!isWithinDir(realpathSync(base), realpathSync(joined))) return undefined;
+    const realBase = realpathSync(base);
+    let ancestor = joined;
+    const rest: string[] = [];
+    for (;;) {
+      try {
+        const realAncestor = realpathSync(ancestor);
+        if (!isWithinDir(realBase, realAncestor)) return undefined;
+        break;
+      } catch {
+        const parent = dirname(ancestor);
+        if (parent === ancestor) break;
+        rest.unshift(ancestor.slice(parent.length + 1));
+        ancestor = parent;
+      }
+    }
   } catch {
-    // Either path does not exist (yet); the lexical check above stands.
+    // The base itself does not exist (yet); the lexical check above stands.
   }
   return joined;
 }
@@ -396,6 +414,10 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
   });
 
   const resolutionTimeoutMs = options.resolutionTimeoutMs ?? options.probeTimeoutMs ?? 15_000;
+  // ONE deadline shared by root resolution and the lock read: the two
+  // steps together — never each — are bounded by resolutionTimeoutMs.
+  const resolutionDeadline = Date.now() + resolutionTimeoutMs;
+  const resolutionRemainingMs = (): number => Math.max(0, resolutionDeadline - Date.now());
   const ready = (async (): Promise<ConnectorBootState> => {
     try {
       // The resolution phase has no natural bound (a hung mount or slow FS
@@ -411,7 +433,7 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
                 moduleDir: options.moduleDir ?? dirname(fileURLToPath(import.meta.url)),
                 pathExists: deps.pathExists,
               }),
-              resolutionTimeoutMs,
+              resolutionRemainingMs(),
               "connectors root resolution",
             );
       if (resolved.root === undefined) {
@@ -433,7 +455,7 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
       repoRoot = resolved.root;
       const lockText = await withDeadline(
         deps.readTextFile(join(repoRoot, CONNECTORS_LOCK_RELATIVE_PATH)),
-        resolutionTimeoutMs,
+        resolutionRemainingMs(),
         "connectors lock read",
       );
       manifests = parseConnectorLock(lockText);

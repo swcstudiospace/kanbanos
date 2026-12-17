@@ -3,7 +3,7 @@
 // ============================================================
 
 import { open, readdir, readFile, stat } from "node:fs/promises";
-import { basename, relative, resolve } from "node:path";
+import { basename, relative, resolve, sep } from "node:path";
 import type {
   CustomCommandContent,
   CustomCommandDiagnostic,
@@ -41,17 +41,23 @@ export interface NodeCustomCommandAdapterOptions extends CustomCommandRootResolu
   // 必须在去重之前剔除：后置过滤会让落选副本先占名、再被滤掉，胜者副本已被去重丢弃，
   // 裸名反而消失。键为根的绝对路径，值为该根下被扣留的命令名。
   withheldRootCommandNames?: ReadonlyMap<string, ReadonlySet<string>>;
+  // 仅这些根（绝对路径）下的顶层 .md 允许用 frontmatter `name` 覆盖路径名——即 connector 根：
+  // 聚合 surface 按 frontmatter 名命名，发现侧必须同名才能让扣留名单生效。用户/项目/插件根
+  // 不在此列，frontmatter 名与文件名不一致时保持路径名，避免既有命令静默改名。
+  frontmatterNameRoots?: ReadonlySet<string>;
 }
 
 export class NodeCustomCommandAdapter implements CustomCommandPort {
   private readonly disabledPaths: ReadonlySet<string>;
   private readonly withheldRootCommandNames: ReadonlyMap<string, ReadonlySet<string>>;
+  private readonly frontmatterNameRoots: ReadonlySet<string>;
 
   constructor(private readonly options: NodeCustomCommandAdapterOptions = {}) {
     this.disabledPaths = new Set(Array.from(options.disabledPaths ?? [], (path) => resolve(path)));
     this.withheldRootCommandNames = new Map(
       Array.from(options.withheldRootCommandNames ?? [], ([rootPath, names]) => [resolve(rootPath), names]),
     );
+    this.frontmatterNameRoots = new Set(Array.from(options.frontmatterNameRoots ?? [], (path) => resolve(path)));
   }
 
   async discoverCommands(
@@ -195,9 +201,14 @@ export class NodeCustomCommandAdapter implements CustomCommandPort {
     // frontmatter `name` 优先于路径名，与 @kanbanos/connectors 的 surface 命名保持一致
     // （如 Core 的 `name: gsd:help` → `gsd-help`）：否则聚合表的 shadowed/落选扣留名单
     // 按聚合名键控，永远匹配不上发现侧的路径名，裸名副本还会遮蔽用户命令。
-    const frontmatterName = parseScalar(parsed.values.name);
+    // 适用范围严格受限：仅 frontmatterNameRoots 指定根（connector 根）的顶层文件——
+    // 聚合 surface 只读顶层 .md，嵌套文件若也改名会绕开聚合扣留；其他根保持路径名，
+    // 既有命令不静默改名。空 frontmatter 名按未声明处理，回退路径名。
+    const frontmatterName = parseScalar(parsed.values.name)?.trim();
+    const honorsFrontmatterName =
+      this.frontmatterNameRoots.has(resolve(root.path)) && !relative(resolve(root.path), path).includes(sep);
     const name =
-      frontmatterName !== undefined
+      honorsFrontmatterName && frontmatterName !== undefined && frontmatterName.length > 0
         ? normalizeCommandName(frontmatterName).replace(/:/g, "-")
         : commandNameFromPath(path, root.path);
     if (!COMMAND_NAME_PATTERN.test(name)) {
