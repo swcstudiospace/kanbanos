@@ -10,18 +10,18 @@ export async function exampleBootConnectors(logger: Logger): Promise<void> {
   const handle = startConnectorBoot({
     env: process.env,
     argv: process.argv.slice(2),
-    cwd: process.cwd(),
     logger,
     disabledConnectors: collectConnectorDisableAttempts({
       env: process.env,
       argv: process.argv.slice(2),
     }),
   });
-  // 根在 ready 落定之后才存在：落定前 commandRoots()/skillRoots() 恒为 []。
-  // 会话装配点（kanbanos-protocol-entrypoint.ts）先 await handle.ready 再读根；
-  // 启动路径本身不等待，刷新在后台进行。
-  const state = await handle.ready;
-  if (state.kind === "unavailable") {
+  // 根在 rootsReady 落定之后才存在：落定前 commandRoots()/skillRoots() 恒为 []。
+  // 会话装配点（kanbanos-protocol-entrypoint.ts）await handle.rootsReady 再读根
+  // ——rootsReady 在根与 lock 已知时（任何健康探测之前）落定，所以探测延迟
+  // 不阻塞会话创建；启动路径本身不等待，刷新在后台进行。
+  await handle.rootsReady;
+  if (handle.state().kind === "unavailable") {
     // state.reason / state.remediation 说明如何恢复；启动不因此失败。
     return;
   }

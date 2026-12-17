@@ -1,5 +1,6 @@
 import { readFile, stat } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
+import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -101,8 +102,7 @@ export interface ConnectorBootOptions {
   readonly connectorsRoot?: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly argv?: readonly string[];
-  readonly cwd?: string;
-  /** Directory of this module; the dev-checkout walk starts here as a fallback. */
+  /** Directory of this module; root discovery walks up from here (never from the working directory). */
   readonly moduleDir?: string;
   readonly logger: Logger;
   /** Disable attempts already collected from a config file by the caller (see `collectConnectorDisableAttempts`). */
@@ -117,6 +117,13 @@ export interface ConnectorBootHandle {
   state(): ConnectorBootState;
   /** Resolves with the state after the first refresh round settles. Never rejects. */
   readonly ready: Promise<ConnectorBootState>;
+  /**
+   * Resolves as soon as the connectors root and lock manifests are known —
+   * BEFORE any health probe runs — or when resolution fails (roots stay
+   * empty). Session assembly awaits this, never `ready`: probe latency must
+   * not block session creation. Never rejects.
+   */
+  readonly rootsReady: Promise<void>;
   /** Runs another refresh round. Resolves `undefined` when no registry exists. Never rejects. */
   refresh(): Promise<ConnectorSnapshot | undefined>;
   /** Built-in command roots derived from the lock, ahead of all user/project roots. Empty until the lock is loaded. */
@@ -200,12 +207,15 @@ async function walkUpForLock(
 /**
  * Resolves the directory that contains `connectors/connectors.lock.json`.
  * An explicit `KANBANOS_CONNECTORS_ROOT` that does not contain the lock is an error
- * (reported, never silently ignored); without an override, the working directory and
- * then the module directory are walked up to the checkout root.
+ * (reported, never silently ignored); without an override, ONLY the CLI module's
+ * own tree is walked up to the checkout root. The working directory is never
+ * walked: resolved roots become scope:"system" command/skill roots, so a lock
+ * planted in an untrusted workspace must not be adopted — a packaged build
+ * that fails to bundle `connectors/` degrades to `unavailable` with the
+ * remediation instead of trusting whatever checkout the user happens to open.
  */
 export async function resolveConnectorsRoot(input: {
   readonly env?: NodeJS.ProcessEnv;
-  readonly cwd: string;
   readonly moduleDir: string;
   readonly pathExists: (path: string) => Promise<boolean>;
 }): Promise<{ readonly root?: string; readonly reason?: string }> {
@@ -217,22 +227,31 @@ export async function resolveConnectorsRoot(input: {
       reason: `${CONNECTORS_ROOT_ENV}=${override} does not contain ${CONNECTORS_LOCK_RELATIVE_PATH}`,
     };
   }
-  // Trust order: the CLI module's own tree is walked BEFORE the working
-  // directory. Roots resolved here become scope:"system" command/skill roots,
-  // so a lock planted in an untrusted working directory must not win over
-  // the installed tree; the cwd walk remains as a dev-checkout fallback.
-  for (const startDir of [input.moduleDir, input.cwd]) {
-    const root = await walkUpForLock(startDir, input.pathExists);
-    if (root !== undefined) return { root };
-  }
-  return { reason: `no ${CONNECTORS_LOCK_RELATIVE_PATH} found above the CLI module or the working directory` };
+  const root = await walkUpForLock(input.moduleDir, input.pathExists);
+  if (root !== undefined) return { root };
+  return { reason: `no ${CONNECTORS_LOCK_RELATIVE_PATH} found above the CLI module` };
 }
 
-/** Joins segments under `root`, returning undefined when the result escapes it. */
+function isWithinDir(base: string, candidate: string): boolean {
+  return candidate === base || candidate.startsWith(`${base}${sep}`);
+}
+
+/**
+ * Joins segments under `root`, returning undefined when the result escapes
+ * it. The check is separator-aware (Windows-safe) and, when both paths exist
+ * on disk, repeated on their real paths so a symlinked segment cannot
+ * escape either. The lexical joined path is returned, not the real path.
+ */
 function containedJoin(root: string, ...segments: string[]): string | undefined {
   const base = resolve(root);
   const joined = resolve(base, ...segments);
-  return joined === base || joined.startsWith(`${base}/`) ? joined : undefined;
+  if (!isWithinDir(base, joined)) return undefined;
+  try {
+    if (!isWithinDir(realpathSync(base), realpathSync(joined))) return undefined;
+  } catch {
+    // Either path does not exist (yet); the lexical check above stands.
+  }
+  return joined;
 }
 
 export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBootHandle {
@@ -307,6 +326,11 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
     }
   };
 
+  let settleRootsReady!: () => void;
+  const rootsReady = new Promise<void>((resolvePromise) => {
+    settleRootsReady = resolvePromise;
+  });
+
   const ready = (async (): Promise<ConnectorBootState> => {
     try {
       const resolved: { root?: string; reason?: string } =
@@ -314,11 +338,11 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
           ? { root: resolve(options.connectorsRoot) }
           : await resolveConnectorsRoot({
               env,
-              cwd: options.cwd ?? process.cwd(),
               moduleDir: options.moduleDir ?? dirname(fileURLToPath(import.meta.url)),
               pathExists: deps.pathExists,
             });
       if (resolved.root === undefined) {
+        settleRootsReady();
         state = {
           kind: "unavailable",
           reason: resolved.reason ?? "connectors root could not be resolved",
@@ -334,6 +358,9 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
       repoRoot = resolved.root;
       const lockText = await deps.readTextFile(join(repoRoot, CONNECTORS_LOCK_RELATIVE_PATH));
       manifests = parseConnectorLock(lockText);
+      // Roots are derivable from the lock alone; release session assembly
+      // now, before the first probe round runs.
+      settleRootsReady();
       registry = new ConnectorRegistry({
         adapters: manifests.map((manifest) => createConnectorAdapter(manifest, deps.adapterDeps)),
         repoRoot,
@@ -352,6 +379,7 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
       logSnapshot(snapshot);
       return state;
     } catch (error) {
+      settleRootsReady();
       const message = error instanceof Error ? error.message : String(error);
       state = { kind: "unavailable", reason: message, remediation: UNAVAILABLE_REMEDIATION };
       logger.warn("Connectors unavailable; agent startup continues without them", {
@@ -366,8 +394,20 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
   const manifestById = (id: ConnectorId): ConnectorManifest | undefined =>
     manifests.find((manifest) => manifest.id === id);
 
+  // Health gating: once a snapshot exists, a connector whose latest state
+  // is unavailable (or at an unpinned version) contributes no roots. Before
+  // the first snapshot, roots register from the lock alone — registration
+  // is not a health claim, and session creation never waits for probes.
+  const isRootEligible = (id: ConnectorId): boolean => {
+    const snapshot = registry?.snapshot();
+    if (snapshot === undefined) return true;
+    const entryState = snapshot[id]?.status.state;
+    return entryState !== "unavailable" && entryState !== "version_mismatch";
+  };
+
   return {
     ready,
+    rootsReady,
     snapshot: () => registry?.snapshot(),
     state: () => state,
     refresh: async () => {
@@ -395,7 +435,7 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
       let priority = CONNECTOR_ROOT_PRIORITY_BASE;
       for (const id of DEFAULT_PRECEDENCE) {
         const manifest = manifestById(id);
-        if (manifest === undefined) continue;
+        if (manifest === undefined || !isRootEligible(id)) continue;
         for (const commandDir of manifest.commandDirs) {
           const path = containedJoin(repoRoot, manifest.submodulePath, commandDir);
           if (path === undefined) continue;
@@ -419,7 +459,7 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
       let priority = CONNECTOR_ROOT_PRIORITY_BASE;
       for (const id of DEFAULT_PRECEDENCE) {
         const manifest = manifestById(id);
-        if (manifest === undefined) continue;
+        if (manifest === undefined || !isRootEligible(id)) continue;
         for (const skillDir of CONNECTOR_SKILL_DIRS[id]) {
           const path = containedJoin(repoRoot, manifest.submodulePath, skillDir);
           if (path === undefined) continue;

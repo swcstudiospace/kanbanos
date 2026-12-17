@@ -10,6 +10,10 @@
  *   都被收集并交给 handle.requestDisable，后者从不执行禁用，只记录日志。
  * - handle.ready 在首轮刷新落定后 resolve（从不 reject）；snapshot() 在
  *   registry 建成前返回 undefined；refresh() 从不 reject。
+ * - handle.rootsReady 在根与 lock 清单已知时（任何健康探测之前）resolve；
+ *   会话装配只等 rootsReady，绝不等 ready——探测延迟不阻塞会话创建。
+ *   根解析只走模块自身的目录树（+ 显式选项 / env 覆盖），从不走工作目录：
+ *   解析出的根是 scope:"system" 根，不可采信未受信工作区里的 lock。
  * - commandRoots() / skillRoots() 返回的根带 system scope 与负优先级，
  *   排在所有用户/项目根之前，connector 命令（如 /gsd-poteto）不可被遮蔽；
  *   aggregate(builtinNames) 永不遮蔽 KanbanOS 内置命令名。
@@ -45,7 +49,6 @@ export interface CliConnectorsBootContract {
   }): ConnectorDisableAttempt[];
   resolveConnectorsRoot(input: {
     readonly env?: NodeJS.ProcessEnv;
-    readonly cwd: string;
     readonly moduleDir: string;
     readonly pathExists: (path: string) => Promise<boolean>;
   }): Promise<{ readonly root?: string; readonly reason?: string }>;

@@ -200,7 +200,6 @@ describe("startConnectorBoot", () => {
     const { logger, records } = fakeLogger();
     const handle = boot({
       env: { KANBANOS_CONNECTORS_ROOT: "/packaged/without/connectors" },
-      cwd: "/elsewhere",
       moduleDir: "/elsewhere/module",
       logger,
       deps: {
@@ -303,13 +302,12 @@ describe("collectConnectorDisableAttempts", () => {
 });
 
 describe("resolveConnectorsRoot", () => {
-  it("prefers the env override and otherwise walks up to the lock", async () => {
+  it("prefers the env override and otherwise walks the module tree up to the lock", async () => {
     const onlyLock = async (path: string): Promise<boolean> =>
       path === join(ROOT, "connectors/connectors.lock.json");
     await expect(
       resolveConnectorsRoot({
         env: { KANBANOS_CONNECTORS_ROOT: ROOT },
-        cwd: "/elsewhere",
         moduleDir: "/elsewhere/module",
         pathExists: onlyLock,
       }),
@@ -317,14 +315,12 @@ describe("resolveConnectorsRoot", () => {
     await expect(
       resolveConnectorsRoot({
         env: {},
-        cwd: join(ROOT, "apps/kanbanos-cli/packages/bootstrap"),
-        moduleDir: "/elsewhere/module",
+        moduleDir: join(ROOT, "apps/kanbanos-cli/packages/bootstrap/src/connectors-boot"),
         pathExists: onlyLock,
       }),
     ).resolves.toEqual({ root: ROOT });
     const bad = await resolveConnectorsRoot({
       env: { KANBANOS_CONNECTORS_ROOT: "/bad" },
-      cwd: "/elsewhere",
       moduleDir: "/elsewhere/module",
       pathExists: onlyLock,
     });
@@ -332,19 +328,18 @@ describe("resolveConnectorsRoot", () => {
     expect(bad.reason).toContain("KANBANOS_CONNECTORS_ROOT");
   });
 
-  it("walks the module tree before the working directory when both contain a lock", async () => {
-    // Trust rule: roots resolved here become scope:"system" roots, so the
-    // installed module tree wins over a lock planted in the working directory.
-    const bothLocks = async (path: string): Promise<boolean> =>
-      path === "/modroot/connectors/connectors.lock.json" ||
+  it("never adopts a lock from the working directory tree", async () => {
+    // Trust rule: resolved roots become scope:"system" roots. A packaged
+    // build whose module tree has no lock degrades to unavailable instead
+    // of trusting a lock planted in whatever workspace the user opened.
+    const cwdOnlyLock = async (path: string): Promise<boolean> =>
       path === "/cwdroot/connectors/connectors.lock.json";
-    await expect(
-      resolveConnectorsRoot({
-        env: {},
-        cwd: "/cwdroot/workspace",
-        moduleDir: "/modroot/cli/bootstrap",
-        pathExists: bothLocks,
-      }),
-    ).resolves.toEqual({ root: "/modroot" });
+    const result = await resolveConnectorsRoot({
+      env: {},
+      moduleDir: "/packaged/cli/bootstrap",
+      pathExists: cwdOnlyLock,
+    });
+    expect(result.root).toBeUndefined();
+    expect(result.reason).toContain("CLI module");
   });
 });

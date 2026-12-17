@@ -35,6 +35,7 @@ import type { McpPort, McpToolCatalogPort, ModelSelection } from "@kanbanos/cont
 import type { PresentationSurface } from "@kanbanos/core";
 import type { RunKanbanOSProtocolAgentOptions, KanbanOSAppOptions } from "./app/types.js";
 import { createKanbanOSApp } from "./app/create-app.js";
+import { APP_PROTOCOL_VISIBLE_BUILTIN_SLASH_COMMAND_NAMES } from "./slash-command-surface.js";
 import {
   createNodeReplBrowserBroker,
   type NodeReplBrowserBroker,
@@ -249,7 +250,6 @@ export async function runKanbanOSProtocolAgent(
     // 根目录缺失（打包构建）时 handle 停留在 unavailable 并带修复说明，不抛错。
     connectorBoot = startConnectorBoot({
       argv: process.argv.slice(2),
-      cwd: options.cwd,
       env: options.env,
       logger,
     });
@@ -411,11 +411,22 @@ export async function runKanbanOSProtocolAgent(
     options.lifecycle?.signal.throwIfAborted();
     const server = (serverForCleanup = new KanbanOSProtocolAgentServer({
       createKanbanOSApp: async (appOptions = {}) => {
-        // Connector roots exist only after the boot handle settles; sessions
-        // are created per request, so awaiting the (already-settled) ready
-        // promise here costs nothing after the first settle and guarantees
-        // connector commands/skills are part of every session's catalog.
-        await connectorBoot?.ready;
+        // Await only rootsReady — the lock-derived roots — never `ready`:
+        // the first refresh round runs health probes, and session creation
+        // must not block on probe latency. Roots are re-read per session,
+        // so a connector a later snapshot marks unavailable drops out of
+        // subsequent sessions via the handle's health filter.
+        await connectorBoot?.rootsReady;
+        const aggregate = connectorBoot?.aggregate(
+          new Set(APP_PROTOCOL_VISIBLE_BUILTIN_SLASH_COMMAND_NAMES),
+        );
+        if (aggregate !== undefined && (aggregate.collisions.length > 0 || aggregate.shadowedBuiltins.length > 0)) {
+          logger.debug("Connector command aggregation", {
+            event: "kanbanos_protocol.connectors_boot.aggregate",
+            collisions: aggregate.collisions.map((collision) => collision.name),
+            shadowedBuiltins: [...aggregate.shadowedBuiltins],
+          });
+        }
         return createKanbanOSApp({
           connectorSkillRoots: connectorBoot?.skillRoots() ?? [],
           connectorCommandRoots: connectorBoot?.commandRoots() ?? [],

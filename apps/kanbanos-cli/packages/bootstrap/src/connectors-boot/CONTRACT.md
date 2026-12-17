@@ -22,6 +22,15 @@ the implementation is `index.ts`.
   priorities, ahead of configured/user/project roots, so connector
   commands and skills cannot be shadowed; `aggregate()` never shadows a
   KanbanOS built-in command name.
+- Root resolution trusts only the CLI module's own tree (plus the
+  explicit option / `KANBANOS_CONNECTORS_ROOT` override) — never the
+  working directory — and joined root paths are containment-checked
+  (separator- and symlink-aware). Once a snapshot exists, roots are
+  health-gated: a connector that is `unavailable` or at a
+  `version_mismatch` contributes no roots.
+- `rootsReady` settles when the root and lock manifests are known,
+  before any health probe runs; session assembly awaits `rootsReady`,
+  never `ready`, so probe latency never blocks session creation.
 - If no connectors root resolves, boot continues in the `unavailable`
   state with a reason and remediation; no synthetic snapshot is
   fabricated.
