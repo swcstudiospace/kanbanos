@@ -343,7 +343,9 @@ export class RealmFileSystemPortImpl extends RealmPortBase implements RealmFileS
       });
     }
     const content =
-      request.lineEndings === "CRLF" ? request.content.replace(/\n/g, "\r\n") : request.content;
+      request.lineEndings === "CRLF"
+        ? request.content.replace(/\r\n/g, "\n").replace(/\n/g, "\r\n")
+        : request.content;
     const value = await this.callTool({ tool: "write", input: { path: relative, content } });
     if (
       !isRecord(value) ||

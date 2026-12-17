@@ -126,4 +126,25 @@ describe("reconcileRealmLeases", () => {
     expect(result.failures.map((f) => f.action.kind)).toContain("down_realm");
     expect((await store.list()).map((r) => r.sessionId)).toEqual(["s1"]);
   });
+
+  it("does not remove the worktree of a session whose down failed, but still removes orphans", async () => {
+    const store = createMemoryLeaseStore([lease({ ...expired, sessionState: "terminal" })]);
+    const removed: string[] = [];
+    const result = await reconcileRealmLeases(
+      store,
+      { now: () => NOW },
+      ["/repo/app.kanbanos-worktrees/ghost"],
+      {
+        downRealm: async () => {
+          throw new Error("daemon unreachable");
+        },
+        removeWorktree: async (path) => {
+          removed.push(path);
+        },
+      },
+    );
+    expect(result.failures.map((f) => f.action.kind)).toContain("down_realm");
+    expect(removed).toEqual(["/repo/app.kanbanos-worktrees/ghost"]);
+    expect((await store.list()).map((r) => r.sessionId)).toEqual(["s1"]);
+  });
 });

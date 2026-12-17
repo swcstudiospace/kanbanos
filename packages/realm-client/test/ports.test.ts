@@ -69,6 +69,9 @@ describe("RealmExecutionPort", () => {
     await expect(
       executionPort.run({ command: argv, env: { unset: ["PATH"] } }),
     ).rejects.toMatchObject({ code: "unsupported_env" });
+    await expect(
+      executionPort.run({ command: argv, env: { base: "inherit" } }),
+    ).rejects.toMatchObject({ code: "unsupported_env" });
     await expect(executionPort.run({ command: argv, stdin: "data" })).rejects.toMatchObject({
       code: "unsupported_stdin",
     });
@@ -173,6 +176,19 @@ describe("RealmFileSystemPort", () => {
     });
     expect(result.bytesWritten).toBe(4);
     expect(caller.calls).toEqual([{ tool: "write", input: { path: "a.txt", content: "a\r\nb" } }]);
+  });
+
+  it("writing CRLF does not double-encode content that already has CRLF line endings", async () => {
+    const caller = new FakeCaller(() => done("write", { sha256: "cafe", bytes: 4, warning: null }));
+    const { fileSystemPort } = ports(caller);
+    await fileSystemPort.writeTextFile({
+      path: `${WORKTREE}/a.txt`,
+      content: "a\r\nb\nc",
+      lineEndings: "CRLF",
+    });
+    expect(caller.calls).toEqual([
+      { tool: "write", input: { path: "a.txt", content: "a\r\nb\r\nc" } },
+    ]);
   });
 
   it("lists a directory through the Realm list tool with contract kinds", async () => {

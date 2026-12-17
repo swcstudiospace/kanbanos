@@ -189,7 +189,8 @@ export interface ReconcileResult {
 /**
  * Applies a plan through the injected store/effects. A failed `down` or removal keeps
  * that session's lease row, so the next boot retries instead of losing track of a live
- * sandbox; failures are reported, never swallowed.
+ * sandbox; a failed `down` also skips that session's worktree removal, because the
+ * Realm may still be live. Failures are reported, never swallowed.
  */
 export async function reconcileRealmLeases(
   store: LeaseStore,
@@ -209,7 +210,12 @@ export async function reconcileRealmLeases(
         const lease = bySession.get(action.sessionId);
         if (lease !== undefined) await effects.downRealm(lease);
       } else if (action.kind === "remove_worktree") {
-        await effects.removeWorktree(action.worktreePath);
+        // A session whose `down` just failed may still be live in the Realm:
+        // removing its worktree would delete the tree out from under a running
+        // sandbox. Orphan removals carry no sessionId and always run.
+        if (action.sessionId === undefined || !failedSessions.has(action.sessionId)) {
+          await effects.removeWorktree(action.worktreePath);
+        }
       } else if (action.kind === "drop_lease") {
         if (!failedSessions.has(action.sessionId)) await store.remove(action.sessionId);
       }

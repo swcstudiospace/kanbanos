@@ -9,9 +9,14 @@
  *   spawn   — imports/requires/dynamic imports of child_process, worker_threads or node-pty
  *             in the src trees of the CLI packages that can spawn for the model or its
  *             configuration (core, adapters, bootstrap, workflow runtimes, node-repl-host,
- *             android/ios/CUA plugin packages).
+ *             android/ios/CUA plugin packages). Every import form counts: `from`,
+ *             `require()`, dynamic `import()` and side-effect `import "..."`.
  *   tool-fs — imports of node:fs in apps/kanbanos-cli/packages/core/src/tool (tool layer
  *             only; adapters/bootstrap fs use is infrastructure, governed by port substitution).
+ *
+ * Files scanned: tracked AND untracked (not git-ignored) files under the roots, in
+ * every JS/TS source extension (.ts/.tsx/.js/.jsx/.mjs/.cjs) — a brand-new file is
+ * exactly the case this guard exists for, so it must not wait for `git add`.
  *
  * Allowlist: .kanbanos/realm-bypass-allowlist.json, per-file entries with a reason and
  * an owner. A stale entry (a listed path that no longer matches) fails the run, so the
@@ -38,8 +43,9 @@ const SPAWN_ROOTS = [
 ];
 const FS_ROOTS = [`${CLI_PACKAGES}/core/src/tool`];
 const SPAWN_PATTERN =
-  /(?:from\s+|require\(|import\()\s*["'](?:node:)?(?:child_process|worker_threads|node-pty)["']/;
-const FS_PATTERN = /(?:from\s+|require\(|import\()\s*["']node:fs(?:\/promises)?["']/;
+  /(?:from\s+|require\s*\(|import\s*\(|import\s+)\s*["'](?:node:)?(?:child_process|worker_threads|node-pty)["']/;
+const FS_PATTERN =
+  /(?:from\s+|require\s*\(|import\s*\(|import\s+)\s*["']node:fs(?:\/promises)?["']/;
 const SELF = new Set(["scripts/check-realm-bypass.mjs", ".kanbanos/realm-bypass-allowlist.json"]);
 
 function git(...args) {
@@ -73,12 +79,20 @@ function entryFor(cls, path) {
   return entries.find((e) => e.class === cls && e.paths.includes(path));
 }
 
-const files = git("ls-files", "-z").toString("utf8").split("\0").filter(Boolean);
+const files = [
+  ...new Set([
+    ...git("ls-files", "-z").toString("utf8").split("\0").filter(Boolean),
+    ...git("ls-files", "-z", "--others", "--exclude-standard")
+      .toString("utf8")
+      .split("\0")
+      .filter(Boolean),
+  ]),
+];
 const violations = [];
 const listing = [];
 for (const path of files) {
   if (SELF.has(path)) continue;
-  if (!/\.tsx?$/.test(path)) continue;
+  if (!/\.(?:ts|tsx|js|jsx|mjs|cjs)$/.test(path)) continue;
   const classes = [];
   if (SPAWN_ROOTS.some((prefix) => path === prefix || path.startsWith(`${prefix}/`)))
     classes.push(["spawn", SPAWN_PATTERN]);

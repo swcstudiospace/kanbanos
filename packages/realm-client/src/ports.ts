@@ -253,12 +253,14 @@ export class RealmExecutionPortImpl extends RealmPortBase implements RealmExecut
     }
     if (
       request.env !== undefined &&
-      ((request.env.set !== undefined && Object.keys(request.env.set).length > 0) ||
+      (request.env.base === "inherit" ||
+        (request.env.set !== undefined && Object.keys(request.env.set).length > 0) ||
         (request.env.unset !== undefined && request.env.unset.length > 0))
     ) {
       throw new RealmRefusal({
         code: "unsupported_env",
-        message: "Realm exec crosses no environment variables; env set/unset is refused (UR-1)",
+        message:
+          "Realm exec crosses no environment variables; env base=inherit and env set/unset are refused (UR-1)",
       });
     }
     if (request.stdin !== undefined) {
