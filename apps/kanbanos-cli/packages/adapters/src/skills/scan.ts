@@ -69,10 +69,11 @@ export async function scanSkillFilesUnderRoot(
   // 根自身是链接（含 junction）时，插件扫描直接判空。
   if (!followSymlinks && (await isSymbolicLink(rootPath))) return [];
   // containment 模式：根的 realpath 只算一次，之后每个被跟随的链接都与它比对。
-  const realRoot =
-    options.containSymbolicLinks === true
-      ? await realpath(rootPath).catch(() => undefined)
-      : undefined;
+  const contain = options.containSymbolicLinks === true;
+  const realRoot = contain ? await realpath(rootPath).catch(() => undefined) : undefined;
+  // Fail closed: when containment is requested but the root's real path
+  // cannot be established, NO symlink is loadable — passing an undefined
+  // predicate here would silently re-enable unrestricted following.
   const withinRoot = async (path: string): Promise<boolean> => {
     if (realRoot === undefined) return false;
     const realTarget = await realpath(path).catch(() => undefined);
@@ -86,7 +87,7 @@ export async function scanSkillFilesUnderRoot(
   const files: string[] = [];
   const own = join(rootPath, SKILL_FILE_NAME);
   // 根自身无 SKILL.md 是常态，继续扫一层子目录。
-  if (await isLoadableSkillFile(own, followSymlinks, options.observe, realRoot === undefined ? undefined : withinRoot)) {
+  if (await isLoadableSkillFile(own, followSymlinks, options.observe, contain ? withinRoot : undefined)) {
     files.push(own);
     // 单技能的 scripts、agents 等附属目录不是隐式入口，避免额外发现和无效 IO。
     if (options.stopAtSkill) return files;
@@ -102,11 +103,7 @@ export async function scanSkillFilesUnderRoot(
     // 不是技能目录，拼出来的路径不存在；parseSkill 本会静默跳过，但计数与
     // 组件枚举都消费该结果，不校验会把「不存在的技能」算进来。
     // containment 模式下，子目录本身是逃逸链接时整条跳过（不进入、不探测）。
-    if (
-      realRoot !== undefined &&
-      entry.isSymbolicLink() &&
-      !(await withinRoot(join(rootPath, entry.name)))
-    ) {
+    if (contain && entry.isSymbolicLink() && !(await withinRoot(join(rootPath, entry.name)))) {
       continue;
     }
     const candidate = join(rootPath, entry.name, SKILL_FILE_NAME);
@@ -116,7 +113,7 @@ export async function scanSkillFilesUnderRoot(
         candidate,
         followSymlinks,
         options.observe,
-        realRoot === undefined ? undefined : withinRoot,
+        contain ? withinRoot : undefined,
       );
     } catch (error) {
       // 没有传回调的调用方靠这里的抛出区分「读不了」与「不存在」，必须原样抛出（见文件头的错误契约）。

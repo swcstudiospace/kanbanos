@@ -53,8 +53,12 @@ export function parseFrontmatter(markdown: string): Frontmatter {
   const lines = markdown.split(/\r?\n/);
   if (lines[0]?.trim() !== "---") return {};
   const fields: { name?: string; description?: string } = {};
+  let closed = false;
   for (const line of lines.slice(1)) {
-    if (line.trim() === "---") break;
+    if (line.trim() === "---") {
+      closed = true;
+      break;
+    }
     // Allow whitespace before the colon, matching the CLI's parseFlatYaml
     // (which trims the key): `name : gsd:help` must key identically on both
     // sides or the aggregate rename/withhold maps silently miss the file.
@@ -78,6 +82,10 @@ export function parseFrontmatter(markdown: string): Frontmatter {
     if (match[1] === "name") fields.name = value;
     else fields.description = value.slice(0, 200);
   }
+  // An unterminated block is not frontmatter at all: the CLI's
+  // extractFrontmatter returns null without a closing delimiter, so body
+  // `name:` lines must not leak into the aggregate name here either.
+  if (!closed) return {};
   if (fields.name !== undefined && fields.name.length === 0) delete fields.name;
   if (fields.description !== undefined && fields.description.length === 0) delete fields.description;
   return fields;
