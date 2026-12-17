@@ -32,6 +32,9 @@ the implementation is `index.ts`.
   snapshot: only `ready`/`degraded` connectors contribute roots, and
   the aggregate's `shadowedBuiltins` are applied in session command
   discovery so a connector command never shadows a KanbanOS built-in.
+- The boot handle re-probes in the background every `refreshIntervalMs`
+  (default 30s) after the first round; later snapshots supersede earlier
+  ones for subsequent sessions and per-call listings.
 - `rootsReady` settles once the first refresh round has produced a
   snapshot (or when resolution fails); session assembly awaits
   `rootsReady`, so health gating is decided by observed state even for

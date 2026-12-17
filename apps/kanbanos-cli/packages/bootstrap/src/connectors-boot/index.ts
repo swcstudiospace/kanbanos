@@ -110,6 +110,8 @@ export interface ConnectorBootOptions {
   readonly probeTimeoutMs?: number;
   /** Deadline for root resolution + lock read (the pre-probe phase of rootsReady). Defaults to probeTimeoutMs ?? 15_000. */
   readonly resolutionTimeoutMs?: number;
+  /** Background re-probe cadence after the first refresh round. Defaults to 30_000; 0 disables. */
+  readonly refreshIntervalMs?: number;
   readonly deps?: Partial<ConnectorBootDeps>;
 }
 
@@ -480,6 +482,16 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
       // The first snapshot now exists: health gating is meaningful, so
       // session assembly may proceed (see the rootsReady contract above).
       settleRootsReady();
+      // Background re-probes: health is not frozen at the first round. A
+      // connector that recovers (or breaks) after startup changes the
+      // roots of subsequent sessions and per-call listings, as documented.
+      // The timer is unref'd: it never keeps the process alive.
+      const refreshIntervalMs = options.refreshIntervalMs ?? 30_000;
+      if (refreshIntervalMs > 0) {
+        setInterval(() => {
+          void runRefresh();
+        }, refreshIntervalMs).unref();
+      }
       return state;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -580,30 +592,32 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
     return byRoot;
   };
 
+  // Contract: never rejects. A failed refresh round keeps the last known
+  // snapshot and state; the failure is logged, not propagated.
+  const runRefresh = async (): Promise<ConnectorSnapshot | undefined> => {
+    try {
+      if (registry === undefined) await ready;
+      const activeRegistry = registry;
+      if (activeRegistry === undefined) return undefined;
+      const snapshot = await activeRegistry.refresh();
+      state = { kind: "active", snapshot };
+      logSnapshot(snapshot);
+      return snapshot;
+    } catch (error) {
+      logger.warn("Connector refresh failed; keeping the last known snapshot", {
+        event: "kanbanos.connectors.refresh_failed",
+        reason: error instanceof Error ? error.message : String(error),
+      });
+      return registry?.snapshot();
+    }
+  };
+
   return {
     ready,
     rootsReady,
     snapshot: () => registry?.snapshot(),
     state: () => state,
-    refresh: async () => {
-      // Contract: never rejects. A failed refresh round keeps the last known
-      // snapshot and state; the failure is logged, not propagated.
-      try {
-        if (registry === undefined) await ready;
-        const activeRegistry = registry;
-        if (activeRegistry === undefined) return undefined;
-        const snapshot = await activeRegistry.refresh();
-        state = { kind: "active", snapshot };
-        logSnapshot(snapshot);
-        return snapshot;
-      } catch (error) {
-        logger.warn("Connector refresh failed; keeping the last known snapshot", {
-          event: "kanbanos.connectors.refresh_failed",
-          reason: error instanceof Error ? error.message : String(error),
-        });
-        return registry?.snapshot();
-      }
-    },
+    refresh: runRefresh,
     commandRoots: () => buildCommandRoots(registry?.snapshot()),
     skillRoots: () => buildSkillRoots(registry?.snapshot()),
     aggregate: (builtinNames) => {

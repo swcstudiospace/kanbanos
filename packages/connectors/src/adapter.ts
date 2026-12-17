@@ -67,7 +67,10 @@ export function parseFrontmatter(markdown: string): Frontmatter {
 
 /** `gsd:add-tests` and `gsd-add-tests` are the same slash command. */
 export function normalizeCommandName(raw: string): string {
-  return raw.trim().replace(/^\/+/, "").replace(/:/g, "-");
+  // Lowercase, matching the CLI discovery adapter's normalizeCommandName:
+  // aggregate names key the discovery withholding sets, so both sides must
+  // fold case identically or a mixed-case frontmatter name slips past them.
+  return raw.trim().replace(/^\/+/, "").replace(/:/g, "-").toLowerCase();
 }
 
 export function createConnectorAdapter(
