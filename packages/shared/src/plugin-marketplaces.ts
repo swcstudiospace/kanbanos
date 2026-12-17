@@ -37,16 +37,10 @@ export const DEFAULT_ENABLED_OFFICIAL_PLUGIN_IDS: ReadonlySet<string> = new Set(
 ]);
 
 export const DEFAULT_PLUGIN_MARKETPLACES: DefaultPluginMarketplace[] = [
-  {
-    // KanbanOS 官方唯一市场：本地 seed 分片与 CDN 分片在 Agent storage 内合并。
-    // CDN manifest 的 name 必须与该 canonical id 一致。
-    id: KANBANOS_OFFICIAL_PLUGIN_MARKETPLACE_ID,
-    source: "https://cdn-zcode.z.ai/zcode/official-plugin/marketplace.json",
-    name: KANBANOS_OFFICIAL_PLUGIN_MARKETPLACE_ID,
-    description:
-      "Official KanbanOS plugins marketplace: built-in and community plugins for KanbanOS.",
-    pluginCount: 0,
-  },
+  // The KanbanOS official marketplace has no remote source by default: its
+  // manifest used to be served from the vendor CDN, which was removed. Local
+  // seed plugins keep working under the same marketplace id; a remote
+  // marketplace can be added by the user.
   {
     id: CLAUDE_OFFICIAL_PLUGIN_MARKETPLACE_ID,
     source: "anthropics/claude-plugins-official",

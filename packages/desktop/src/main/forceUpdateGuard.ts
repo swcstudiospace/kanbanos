@@ -175,6 +175,13 @@ export async function resolveDesktopForceUpdateRequirement(options: {
       },
     });
 
+  // KanbanOS has no hosted client-config backend, so there is no remote
+  // force-update requirement to fetch: without an explicitly injected config
+  // source this check is a no-op and never performs a network call.
+  if (!options.fetchRemoteConfig) {
+    return null;
+  }
+
   try {
     const remoteConfig = await fetchRemoteForceUpdateConfig(
       options.endpointOrigin,

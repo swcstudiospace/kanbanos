@@ -2,11 +2,10 @@ import { KANBANOS_VERSION, type KanbanOSEnv } from "@kanbanos/shared";
 
 declare const __KANBANOS_REMOTE_CDN_RELEASE_ROOTS__: readonly string[] | undefined;
 
-const REMOTE_CDN_RELEASE_ROOTS = {
-  domestic: "https://cdn.codegeex.cn/zcode/electron/releases",
-  // 开发构建未注入 CDN_DOMAIN 时也须使用当前发布域名，避免仍请求旧域名。
-  overseas: "https://cdn-zcode.z.ai/zcode/electron/releases",
-} as const;
+// No remote-asset CDN is configured by default: KanbanOS ships no
+// vendor CDN default. Release roots must be injected at build time
+// (__KANBANOS_REMOTE_CDN_RELEASE_ROOTS__) or supplied via overrideBaseUrl;
+// otherwise remote assets are "not configured" and resolve to no base URLs.
 const TEST_REMOTE_CDN_RELEASE_ROOT = "http://intranet.example.invalid:12345/ssh-remote-assets";
 
 export interface ResolveRemoteCdnOptions {
@@ -49,9 +48,6 @@ export function resolveRemoteCdnBaseUrls(options: ResolveRemoteCdnOptions = {}):
     return [normalizeBaseUrl(overrideBaseUrl)];
   }
 
-  const orderedReleaseRoots = shouldPreferDomesticRemoteCdn(options)
-    ? [REMOTE_CDN_RELEASE_ROOTS.domestic, REMOTE_CDN_RELEASE_ROOTS.overseas]
-    : [REMOTE_CDN_RELEASE_ROOTS.overseas, REMOTE_CDN_RELEASE_ROOTS.domestic];
   const version = options.version ?? KANBANOS_VERSION;
 
   if (options.env === "test") {
@@ -70,7 +66,7 @@ export function resolveRemoteCdnBaseUrls(options: ResolveRemoteCdnOptions = {}):
     );
   }
 
-  return orderedReleaseRoots.map((releaseRoot) => `${releaseRoot}/${version}`);
+  return [];
 }
 
 export function resolvePrimaryRemoteCdnBaseUrl(

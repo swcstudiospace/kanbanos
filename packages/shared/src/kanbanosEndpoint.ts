@@ -5,13 +5,8 @@ export const TEST_KANBANOS_ENDPOINT_ORIGIN = "https://zcode.z.ai";
 export const CODING_PLAN_LOCAL_WEBVIEW_ORIGIN = "http://localhost:3000";
 export const DEFAULT_BIGMODEL_API_ORIGIN = "https://bigmodel.cn";
 export const TEST_BIGMODEL_API_ORIGIN = "https://bigmodel.cn";
-export const DEFAULT_ZAI_OAUTH_ORIGIN = "https://chat.z.ai";
-export const TEST_ZAI_OAUTH_ORIGIN = "https://chat.z.ai";
 export const DEFAULT_ZAI_BUSINESS_BASE_URL = "https://api.z.ai";
 export const TEST_ZAI_BUSINESS_BASE_URL = "https://api.z.ai";
-export const DEFAULT_ZAI_OAUTH_CLIENT_ID = "client_P8X5CMWmlaRO9gyO-KSqtg";
-export const TEST_ZAI_OAUTH_CLIENT_ID = "client_P8X5CMWmlaRO9gyO-KSqtg";
-export const DEFAULT_WEB_REMOTE_CONTROL_RELAY_WS_URL = "wss://zcode.z.ai/api/v1/remote/ws2";
 export const WEB_REMOTE_CONTROL_V4_MIN_APP_VERSION = "3.4.0";
 
 export interface BuildKanbanOSEndpointUrlsOptions {
@@ -293,12 +288,12 @@ export function resolveZaiOAuthOrigin(env: RuntimeZaiEndpointEnv = {}): string {
     "ZAI_TEST_OAUTH_ORIGIN",
     "ZAI_PRODUCTION_OAUTH_ORIGIN",
   );
-  const fallbackOrigin =
-    kanbanosEnv === "production" ? DEFAULT_ZAI_OAUTH_ORIGIN : TEST_ZAI_OAUTH_ORIGIN;
+  const configuredOrigin = readRuntimeEnvValue(env, "ZAI_OAUTH_ORIGIN") ?? scopedOrigin;
 
-  return normalizeKanbanOSEndpointOrigin(
-    readRuntimeEnvValue(env, "ZAI_OAUTH_ORIGIN") ?? scopedOrigin ?? fallbackOrigin,
-  );
+  // No hosted OAuth origin is configured by default: the vendor login was
+  // removed and Z.AI remains an optional api-key model provider. An empty
+  // string means "not configured"; callers must not build OAuth URLs from it.
+  return configuredOrigin ? normalizeKanbanOSEndpointOrigin(configuredOrigin) : "";
 }
 
 export function resolveZaiBusinessBaseUrl(env: RuntimeZaiEndpointEnv = {}): string {
@@ -325,14 +320,13 @@ export function resolveZaiOAuthClientId(env: RuntimeZaiEndpointEnv = {}): string
     "ZAI_TEST_OAUTH_CLIENT_ID",
     "ZAI_PRODUCTION_OAUTH_CLIENT_ID",
   );
-  const fallbackClientId =
-    kanbanosEnv === "production" ? DEFAULT_ZAI_OAUTH_CLIENT_ID : TEST_ZAI_OAUTH_CLIENT_ID;
-
+  // No built-in OAuth client id: the vendor login client id was removed. An
+  // empty string means OAuth is not configured for this provider.
   return (
     readRuntimeEnvValue(env, "ZAI_OAUTH_CLIENT_ID") ??
     scopedClientId ??
     readRuntimeEnvValue(env, "ZAI_OAUTH_APP_ID") ??
-    fallbackClientId
+    ""
   );
 }
 

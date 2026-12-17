@@ -11,14 +11,11 @@ const execFileAsync = promisify(execFile);
 const LINUX_SUDO_PROBE_TIMEOUT_MS = 3_000;
 import {
   DEFAULT_LOCALE,
-  DEFAULT_KANBANOS_ENDPOINT_ORIGIN,
-  TEST_KANBANOS_ENDPOINT_ORIGIN,
   PlatformChannels,
   KANBANOS_VERSION,
   desktopMenuMessageIds,
   formatDesktopMenuMessage,
   getDesktopMenuMessage,
-  resolveRuntimeKanbanOSEndpointOrigin,
   type ElectronReleaseChannel,
   type Locale,
   type PostUpdateReleaseNotesPayload,
@@ -27,7 +24,8 @@ import {
 } from "@kanbanos/shared";
 import { logger } from "./logger.js";
 import { readWindowsAuthenticodeSignature } from "../../scripts/powershell-command.mjs";
-import { ManifestUpdateProvider, getElectronReleasePlatform } from "./manifestUpdateProvider.js";
+// The vendor manifest update provider was removed; updates use GitHub Releases
+// (see applyGitHubUpdateProvider below and electron-builder.config.js).
 
 export const CHECK_FOR_UPDATE_MENU_ID = "check-for-update";
 const AUTO_UPDATE_POLL_INTERVAL_MS = 15 * 60 * 1000;
@@ -1067,42 +1065,30 @@ async function syncAutoUpdateCheckChannelFromSettings(
   activeAutoUpdateCheckChannel = nextChannel;
 }
 
-function applyManifestUpdateProvider(options: InitAutoUpdaterOptions): void {
-  // 在更新器装配边界再次约束，避免内部调用绕过启动配置解析。
-  const manifestUrl = app.isPackaged ? undefined : options.updateFeedSource?.url.trim();
+function applyGitHubUpdateProvider(options: InitAutoUpdaterOptions): void {
+  // Updates come from public GitHub Releases of swcstudiospace/kanbanos; no
+  // KanbanOS/vendor backend and no authorization header are involved. The
+  // electron-builder `publish: github` config in electron-builder.config.js is
+  // the matching packaging-side configuration. No token is embedded: a private
+  // repo would not be readable by this provider, by design.
+  const devFeedUrl = app.isPackaged ? undefined : options.updateFeedSource?.url.trim();
+  if (devFeedUrl) {
+    autoUpdater.setFeedURL({
+      provider: "generic",
+      url: devFeedUrl,
+      useMultipleRangeRequest: false,
+    });
+    logger.info(
+      `[auto-update] generic dev update feed applied url=${redactUpdateFeedUrlForLog(devFeedUrl)}`,
+    );
+    return;
+  }
   autoUpdater.setFeedURL({
-    provider: "custom",
-    updateProvider: ManifestUpdateProvider,
-    endpointOrigin: DEFAULT_KANBANOS_ENDPOINT_ORIGIN,
-    ...(manifestUrl ? { manifestUrl } : {}),
-    releasePlatform: getElectronReleasePlatform(),
-    deviceMid: options.deviceMid,
-    resolveKanbanOSJwtToken: options.resolveKanbanOSJwtToken,
-    resolveEndpointOrigin: async () => {
-      const origin = await (
-        options.resolveEndpointOrigin ?? (() => resolveRuntimeKanbanOSEndpointOrigin(process.env))
-      )();
-      // 通用后端覆盖不是更新发布授权；正式包只允许既有官方 HTTPS 入口。
-      if (
-        app.isPackaged &&
-        origin !== DEFAULT_KANBANOS_ENDPOINT_ORIGIN &&
-        origin !== TEST_KANBANOS_ENDPOINT_ORIGIN
-      ) {
-        return DEFAULT_KANBANOS_ENDPOINT_ORIGIN;
-      }
-      return origin;
-    },
-    resolveReleaseChannel: async () => {
-      const channel = await resolveUpdateReleaseChannel(options.settingService);
-      if (!isUpdateTargetLocked()) availableUpdateChannel = channel;
-      return channel;
-    },
+    provider: "github",
+    owner: "swcstudiospace",
+    repo: "kanbanos",
   });
-  logger.info(
-    manifestUrl
-      ? `[auto-update] service manifest provider applied platform=${getElectronReleasePlatform()} manifestUrl=${redactUpdateFeedUrlForLog(manifestUrl)}`
-      : `[auto-update] service manifest provider applied platform=${getElectronReleasePlatform()}`,
-  );
+  logger.info("[auto-update] github update provider applied repo=swcstudiospace/kanbanos");
 }
 
 function pickFallbackReleaseNotesMarkdown(
@@ -1922,7 +1908,7 @@ export async function initAutoUpdater(options: InitAutoUpdaterOptions = {}): Pro
     // 保留上游的哈希校验；下载回调不再验签，唯一验签关口是退出前的 quitAndInstallUpdate。
     autoUpdater.verifyUpdateCodeSignature = async () => null;
   }
-  applyManifestUpdateProvider(options);
+  applyGitHubUpdateProvider(options);
 
   const triggerCheckForUpdates = (reason: string) => {
     if (quitAndInstallState !== "idle") return;
