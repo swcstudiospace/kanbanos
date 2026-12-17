@@ -850,9 +850,9 @@ describe("stageRelease", () => {
       "browser-use",
       "document-skills",
       "ios-simulator",
+      "kanbanos-guide",
       "restore-legacy-sessions",
       "skill-creator",
-      "kanbanos-guide",
     ]);
     expect(manifest.components?.some((component) => component.id === "official-plugins")).toBe(
       true,
