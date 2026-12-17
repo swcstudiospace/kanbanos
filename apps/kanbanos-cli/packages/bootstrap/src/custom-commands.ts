@@ -50,11 +50,11 @@ export async function listKanbanOSCustomCommands(
   const outcome = await discovery.adapter.discoverCommands({
     workingDirectory: discovery.workingDirectory,
   });
-  if (options.connectorShadowedCommandNames === undefined && options.connectorQualifiedCommandNamesByRoot === undefined) return outcome;
+  if (options.connectorShadowedCommandNames === undefined && options.connectorQualifiedCommandNamesByRoot === undefined && options.connectorWithheldCommandNamesByRoot === undefined) return outcome;
   return {
     ...outcome,
     commands: outcome.commands.filter(
-      (command) => !isShadowedConnectorCommand(command, options),
+      (command) => !isShadowedConnectorCommand(command, options) && !isWithheldConnectorCommand(command, options),
     ),
   };
 }
@@ -74,6 +74,17 @@ function isShadowedConnectorCommand(
   );
 }
 
+/** True when the command came from a connector root and its name is on that root's withheld list (code-command markdown twins). The adapter already withholds these in discovery/load via the merged withheld map; this is the same defence-in-depth backstop as isShadowedConnectorCommand, so list/inspect/load all reject a withheld twin even if a caller's adapter was built without the tables. Root matching is resolve()-normalized on both sides, for the same reason as the shadowed backstop. */
+function isWithheldConnectorCommand(
+  command: { name: string; rootPath: string },
+  options: ListKanbanOSCustomCommandsOptions,
+): boolean {
+  for (const [rootPath, names] of options.connectorWithheldCommandNamesByRoot ?? []) {
+    if (resolve(rootPath) === resolve(command.rootPath) && names.has(command.name)) return true;
+  }
+  return false;
+}
+
 export async function inspectKanbanOSCustomCommand(
   options: InspectKanbanOSCustomCommandOptions,
 ): Promise<KanbanOSCustomCommandInspection> {
@@ -84,7 +95,7 @@ export async function inspectKanbanOSCustomCommand(
   const normalizedName = normalizeCommandName(options.name);
   if (
     !outcome.commands.some(
-      (command) => command.name === normalizedName && !isShadowedConnectorCommand(command, options),
+      (command) => command.name === normalizedName && !isShadowedConnectorCommand(command, options) && !isWithheldConnectorCommand(command, options),
     )
   ) {
     throw new Error(`Custom command not found: ${options.name}`);
@@ -107,7 +118,7 @@ export async function loadKanbanOSCustomCommand(
     name: normalizeCommandName(options.name),
     workingDirectory: discovery.workingDirectory,
   });
-  if (isShadowedConnectorCommand(command.metadata, options)) {
+  if (isShadowedConnectorCommand(command.metadata, options) || isWithheldConnectorCommand(command.metadata, options)) {
     throw new Error(`Custom command not found: ${options.name}`);
   }
   return command;

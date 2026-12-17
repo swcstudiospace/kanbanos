@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import type { CustomCommandRoot } from "@kanbanos/contracts";
 import { createNodeCustomCommandAdapter } from "../src/commands/index.js";
 
 describe("NodeCustomCommandAdapter", () => {
@@ -282,5 +283,48 @@ it("附加目录命令使用目录限定名并保留原 cwd 命令", async () =>
     ).toContain(extra);
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("connector aggregate maps bind discovery and load identically (qualified rename + withheld twin)", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "kanbanos-commands-aggregate-"));
+  const winnerRoot = join(dir, "core");
+  const loserRoot = join(dir, "swarm");
+  try {
+    await mkdir(winnerRoot, { recursive: true });
+    await mkdir(loserRoot, { recursive: true });
+    const file = (name: string, body: string) =>
+      ["---", `name: ${name}`, `description: ${name} description`, "---", "", body].join("\n");
+    await writeFile(join(winnerRoot, "help.md"), file("help", "winner help body"));
+    await writeFile(join(loserRoot, "help.md"), file("help", "loser help body"));
+    await writeFile(join(loserRoot, "twin.md"), file("twin", "code twin markdown body"));
+
+    const roots: CustomCommandRoot[] = [
+      { path: winnerRoot, scope: "system", source: "plugin", priority: 1 },
+      { path: loserRoot, scope: "system", source: "plugin", priority: 2 },
+    ];
+    const adapter = createNodeCustomCommandAdapter({
+      homeDirectory: join(dir, "home"),
+      qualifiedRootCommandNames: new Map([[loserRoot, new Map([["help", "swarm:help"]])]]),
+      withheldRootCommandNames: new Map([[loserRoot, new Set(["twin"])]]),
+      frontmatterNameRoots: new Set([winnerRoot, loserRoot]),
+    });
+
+    const outcome = await adapter.discoverCommands({ roots, workingDirectory: dir });
+    expect(outcome.commands.map((command) => command.name).sort()).toEqual(["help", "swarm:help"]);
+
+    // 裸名归胜者、qualified 名触达落选者：list 与 load 必须同名同源。
+    expect((await adapter.loadCommand({ name: "help", roots, workingDirectory: dir })).content).toBe(
+      "winner help body",
+    );
+    expect(
+      (await adapter.loadCommand({ name: "swarm:help", roots, workingDirectory: dir })).content,
+    ).toBe("loser help body");
+    // 被扣留的代码命令 markdown 孪生既不出现在发现里，也不能按裸名直接 load。
+    await expect(
+      adapter.loadCommand({ name: "twin", roots, workingDirectory: dir }),
+    ).rejects.toThrow(/not found/);
+  } finally {
+    await rm(dir, { force: true, recursive: true });
   }
 });
