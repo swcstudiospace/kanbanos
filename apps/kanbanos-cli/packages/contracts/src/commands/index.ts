@@ -20,6 +20,7 @@ export type CustomCommandDiagnosticCode =
   | "custom_command_scan_failed"
   | "custom_command_too_large"
   | "custom_command_unknown_frontmatter"
+  | "custom_command_symlink_outside_root"
   | "custom_command_withheld_by_connector_aggregate";
 
 export interface CustomCommandRoot {

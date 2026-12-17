@@ -30,6 +30,8 @@ export interface ListKanbanOSCustomCommandsOptions {
   connectorShadowedCommandNames?: ReadonlySet<string>;
   /** aggregate() qualified 改名表（按根路径）：裸名已判给内置/另一 connector 的命令，其 markdown 副本在发现中改名为 qualified 名（见 ConnectorBootHandle.qualifiedNamesByRoot）。 */
   connectorQualifiedCommandNamesByRoot?: ReadonlyMap<string, ReadonlyMap<string, string>>;
+  /** aggregate() 代码命令扣留表（按根路径）：与代码命令同名的 markdown 文件在发现中扣留（见 ConnectorBootHandle.withheldNamesByRoot）。 */
+  connectorWithheldCommandNamesByRoot?: ReadonlyMap<string, ReadonlySet<string>>;
 }
 
 export interface InspectKanbanOSCustomCommandOptions extends ListKanbanOSCustomCommandsOptions {
@@ -166,6 +168,12 @@ function buildWithheldRootCommandNames(
     for (const root of options.connectorCommandRoots ?? []) {
       byRoot.set(root.path, options.connectorShadowedCommandNames);
     }
+  }
+  // 代码命令的 markdown 孪生按根扣留（与 shadowed 合并到同一根的集合）。
+  for (const [rootPath, names] of options.connectorWithheldCommandNamesByRoot ?? []) {
+    const merged = new Set(byRoot.get(rootPath) ?? []);
+    for (const name of names) merged.add(name);
+    byRoot.set(rootPath, merged);
   }
   return byRoot;
 }

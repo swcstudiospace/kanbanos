@@ -60,7 +60,16 @@ export function parseFrontmatter(markdown: string): Frontmatter {
     // sides or the aggregate rename/withhold maps silently miss the file.
     const match = /^(name|description)\s*:\s*(.*)$/.exec(line);
     if (match === null) continue;
-    const value = (match[2] ?? "").trim().replace(/^["']|["']$/g, "");
+    // Matched-pair quote stripping only, mirroring the CLI's parseScalar:
+    // an unbalanced quote stays part of the name on both sides, so the
+    // aggregate and discovery derive the same name for such files.
+    const rawValue = (match[2] ?? "").trim();
+    const value =
+      rawValue.length >= 2 &&
+      ((rawValue.startsWith('"') && rawValue.endsWith('"')) ||
+        (rawValue.startsWith("'") && rawValue.endsWith("'")))
+        ? rawValue.slice(1, -1).trim()
+        : rawValue;
     // Last occurrence wins — including an empty one, which clears the key.
     // This mirrors the CLI's parseFlatYaml (values are overwritten, and an
     // empty `name:` falls back to the path-derived name there); skipping

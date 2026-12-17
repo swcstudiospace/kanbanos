@@ -422,6 +422,7 @@ export async function runKanbanOSProtocolAgent(
           connectorCommandRoots: surfaces?.commandRoots ?? [],
           connectorShadowedCommandNames: new Set(surfaces?.aggregate?.shadowedBuiltins ?? []),
           connectorQualifiedCommandNamesByRoot: surfaces?.qualifiedNamesByRoot ?? new Map(),
+          connectorWithheldCommandNamesByRoot: surfaces?.withheldNamesByRoot ?? new Map(),
         };
       },
       createKanbanOSApp: async (appOptions = {}) => {
@@ -459,6 +460,7 @@ export async function runKanbanOSProtocolAgent(
           connectorCommandRoots: surfaces?.commandRoots ?? [],
           connectorShadowedCommandNames: new Set(aggregate?.shadowedBuiltins ?? []),
           connectorQualifiedCommandNamesByRoot: surfaces?.qualifiedNamesByRoot ?? new Map(),
+          connectorWithheldCommandNamesByRoot: surfaces?.withheldNamesByRoot ?? new Map(),
           // 只读同进程已应用快照；不为子任务另发 Host RPC，也不在 ModelFactory 偷换模型。
           resolveEffectiveModelSelection:
             createProtocolEffectiveModelSelectionResolver(modelSelectionFacade),

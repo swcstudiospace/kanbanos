@@ -1150,6 +1150,7 @@ export async function createKanbanOSApp(options: KanbanOSAppOptions): Promise<Ka
           connectorCommandRoots: options.connectorCommandRoots,
           connectorShadowedCommandNames: options.connectorShadowedCommandNames,
           connectorQualifiedCommandNamesByRoot: options.connectorQualifiedCommandNamesByRoot,
+          connectorWithheldCommandNamesByRoot: options.connectorWithheldCommandNamesByRoot,
           additionalDirectories: options.additionalDirectories,
           env: options.env,
           logger,

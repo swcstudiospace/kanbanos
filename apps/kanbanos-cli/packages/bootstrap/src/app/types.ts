@@ -238,6 +238,7 @@ export interface KanbanOSAppOptions {
   /** 被 KanbanOS 内置命令遮蔽的 connector 命令名（connectors-boot aggregate() 的 shadowedBuiltins）；这些名字在 connector 根中发现到的命令不进入会话命令面。 */
   connectorShadowedCommandNames?: ReadonlySet<string>;
   connectorQualifiedCommandNamesByRoot?: ReadonlyMap<string, ReadonlyMap<string, string>>;
+  connectorWithheldCommandNamesByRoot?: ReadonlyMap<string, ReadonlySet<string>>;
   mcpPort?: McpPort;
   /** protocol host 注入的进程级 catalog；不持有 live MCP client。 */
   mcpToolCatalogPort?: McpToolCatalogPort;

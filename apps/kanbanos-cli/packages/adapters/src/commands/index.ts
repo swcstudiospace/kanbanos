@@ -2,7 +2,7 @@
 // Node Custom Command Adapter
 // ============================================================
 
-import { open, readdir, readFile, stat } from "node:fs/promises";
+import { open, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { basename, relative, resolve, sep } from "node:path";
 import type {
   CustomCommandContent,
@@ -177,7 +177,15 @@ export class NodeCustomCommandAdapter implements CustomCommandPort {
     try {
       const info = await stat(root.path);
       if (!info.isDirectory()) return [];
-      return await scanMarkdownFiles(root.path, diagnostics);
+      // Symlink containment applies to connector roots only: they become
+      // system-scope roots from a pinned checkout. User/project roots keep
+      // the established symlink-following behavior (imported commands).
+      return await scanMarkdownFiles(
+        root.path,
+        diagnostics,
+        0,
+        this.frontmatterNameRoots.has(resolve(root.path)),
+      );
     } catch (error) {
       if (isNotFoundError(error)) return [];
       diagnostics.push({
@@ -220,12 +228,12 @@ export class NodeCustomCommandAdapter implements CustomCommandPort {
     // 既有命令不静默改名。空 frontmatter 名按未声明处理，回退路径名。
     const frontmatterName = parseScalar(parsed.values.name)?.trim();
     const isFrontmatterNameRoot = this.frontmatterNameRoots.has(resolve(root.path));
-    const honorsFrontmatterName =
-      isFrontmatterNameRoot && !relative(resolve(root.path), path).includes(sep);
+    const isTopLevelFile = !relative(resolve(root.path), path).includes(sep);
+    const honorsFrontmatterName = isFrontmatterNameRoot && isTopLevelFile;
     const name =
       honorsFrontmatterName && frontmatterName !== undefined && frontmatterName.length > 0
         ? normalizeCommandName(frontmatterName).replace(/:/g, "-")
-        : commandNameFromPath(path, root.path, isFrontmatterNameRoot);
+        : commandNameFromPath(path, root.path, isFrontmatterNameRoot && isTopLevelFile);
     if (!COMMAND_NAME_PATTERN.test(name)) {
       diagnostics.push({
         code: "custom_command_invalid_name",
@@ -303,9 +311,19 @@ async function scanMarkdownFiles(
   directory: string,
   diagnostics: CustomCommandDiagnostic[],
   depth = 0,
+  containSymlinks = false,
+  realRoot?: string,
 ): Promise<string[]> {
   if (depth > MAX_SCAN_DEPTH) return [];
   try {
+    // Symlink containment (connector roots only): a symlinked dir/file
+    // inside such a root must not pull commands from outside it — the root
+    // becomes a system-scope root, so an escaping symlink in a pinned
+    // checkout would otherwise be scanned as built-in commands. The root's
+    // real path is computed once and every symlink target checked against it.
+    const containedRoot = containSymlinks
+      ? (realRoot ?? (await realpath(directory).catch(() => resolve(directory))))
+      : undefined;
     const entries = await readdir(directory, { withFileTypes: true });
     const results: string[] = [];
     for (const entry of entries) {
@@ -321,9 +339,26 @@ async function scanMarkdownFiles(
           // 悬空 symlink 或无权限：跳过该条目，继续扫描其余命令
           continue;
         }
+        const realTarget =
+          containedRoot === undefined ? undefined : await realpath(path).catch(() => undefined);
+        if (
+          containedRoot !== undefined &&
+          (realTarget === undefined ||
+            (realTarget !== containedRoot && !realTarget.startsWith(`${containedRoot}${sep}`)))
+        ) {
+          diagnostics.push({
+            code: "custom_command_symlink_outside_root",
+            message: `Custom command path escapes its root through a symlink: ${path}`,
+            path,
+            severity: "warning",
+          });
+          continue;
+        }
       }
       if (isDirectory) {
-        results.push(...(await scanMarkdownFiles(path, diagnostics, depth + 1)));
+        results.push(
+          ...(await scanMarkdownFiles(path, diagnostics, depth + 1, containSymlinks, containedRoot)),
+        );
       } else if (isFile && entry.name.toLowerCase().endsWith(COMMAND_EXTENSION)) {
         results.push(path);
       }
@@ -344,11 +379,11 @@ async function scanMarkdownFiles(
 function commandNameFromPath(path: string, rootPath: string, foldBasenameColon = false): string {
   const relativePath = relative(rootPath, path);
   const withoutExtension = relativePath.slice(0, -COMMAND_EXTENSION.length);
-  // 仅 connector 根（foldBasenameColon）把文件名段内的 `:` 折为 `-`，与
-  // @kanbanos/connectors 的聚合命名对齐（顶层文件 `gsd:help.md` 与聚合名
-  // `gsd-help` 必须一致，否则聚合改名/扣留表按 `-` 键控时静默漏过）。
-  // 其他根保持既有拼写，避免用户/项目命令被静默改名；子目录段之间的 `:`
-  // 是既有命名空间分隔符（`frontend:review`），一律保持不变。
+  // 仅 connector 根的顶层文件（foldBasenameColon）把文件名段内的 `:` 折
+  // 为 `-`，与 @kanbanos/connectors 的聚合命名对齐（顶层文件 `gsd:help.md`
+  // 与聚合名 `gsd-help` 必须一致，否则聚合改名/扣留表按 `-` 键控时静默
+  // 漏过）。嵌套文件与非 connector 根保持既有拼写，避免静默改名；子目录
+  // 段之间的 `:` 是既有命名空间分隔符（`frontend:review`），一律不变。
   const segments = withoutExtension.split(/[\\/]+/);
   if (foldBasenameColon) {
     const last = segments.length - 1;

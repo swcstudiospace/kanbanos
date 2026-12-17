@@ -121,6 +121,7 @@ export interface ConnectorSessionSurfaces {
   readonly commandRoots: readonly CustomCommandRoot[];
   readonly skillRoots: readonly SkillRoot[];
   readonly qualifiedNamesByRoot: ReadonlyMap<string, ReadonlyMap<string, string>>;
+  readonly withheldNamesByRoot: ReadonlyMap<string, ReadonlySet<string>>;
 }
 
 export interface ConnectorBootHandle {
@@ -160,6 +161,14 @@ export interface ConnectorBootHandle {
    * snapshot exists.
    */
   qualifiedNamesByRoot(builtinNames: ReadonlySet<string>): ReadonlyMap<string, ReadonlyMap<string, string>>;
+  /**
+   * Per-root withheld names from the aggregate: names whose aggregate entry
+   * is a CODE command. The connector surface hides a same-named markdown
+   * file behind its code command, so that file must be withheld in
+   * discovery — renamed or not, it can never represent the qualified name
+   * (which resolves to the code command) nor claim the bare name.
+   */
+  withheldNamesByRoot(builtinNames: ReadonlySet<string>): ReadonlyMap<string, ReadonlySet<string>>;
   /**
    * All session/listing surfaces derived from ONE snapshot capture, so a
    * refresh landing mid-assembly cannot mix roots, shadowed names and the
@@ -576,6 +585,28 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
     return roots;
   };
 
+  const buildWithheldNamesByRoot = (
+    snapshot: ConnectorSnapshot,
+    result: AggregateResult,
+  ): ReadonlyMap<string, ReadonlySet<string>> => {
+    const byRoot = new Map<string, Set<string>>();
+    if (repoRoot === undefined) return byRoot;
+    for (const command of result.commands) {
+      if (command.source !== "code") continue;
+      const name = command.qualified.slice(command.connector.length + 1);
+      const manifest = manifestById(command.connector);
+      if (manifest === undefined) continue;
+      for (const commandDir of manifest.commandDirs) {
+        const path = containedJoin(repoRoot, manifest.submodulePath, commandDir);
+        if (path === undefined) continue;
+        const existing = byRoot.get(path) ?? new Set<string>();
+        existing.add(name);
+        byRoot.set(path, existing);
+      }
+    }
+    return byRoot;
+  };
+
   const buildQualifiedNamesByRoot = (
     snapshot: ConnectorSnapshot,
     result: AggregateResult,
@@ -661,13 +692,18 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
       if (snapshot === undefined) return new Map();
       return buildQualifiedNamesByRoot(snapshot, aggregateSlashCommands(snapshot, { builtinNames }));
     },
+    withheldNamesByRoot: (builtinNames) => {
+      const snapshot = registry?.snapshot();
+      if (snapshot === undefined) return new Map();
+      return buildWithheldNamesByRoot(snapshot, aggregateSlashCommands(snapshot, { builtinNames }));
+    },
     sessionSurfaces: (builtinNames) => {
       // ONE snapshot capture for every surface: a refresh landing between
       // separate reads would otherwise mix roots, shadowed names and the
       // collision map from different snapshots in a single session/listing.
       const snapshot = registry?.snapshot();
       if (snapshot === undefined) {
-        return { commandRoots: [], skillRoots: [], qualifiedNamesByRoot: new Map() };
+        return { commandRoots: [], skillRoots: [], qualifiedNamesByRoot: new Map(), withheldNamesByRoot: new Map() };
       }
       const aggregate = aggregateSlashCommands(snapshot, { builtinNames });
       return {
@@ -675,6 +711,7 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
         commandRoots: buildCommandRoots(snapshot),
         skillRoots: buildSkillRoots(snapshot),
         qualifiedNamesByRoot: buildQualifiedNamesByRoot(snapshot, aggregate),
+        withheldNamesByRoot: buildWithheldNamesByRoot(snapshot, aggregate),
       };
     },
     requestDisable: (id, source) => {
