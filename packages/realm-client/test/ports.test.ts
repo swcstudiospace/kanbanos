@@ -191,6 +191,54 @@ describe("RealmFileSystemPort", () => {
     ]);
   });
 
+  it("refuses createParents writes: Realm write creates no parent directories", async () => {
+    const caller = new FakeCaller(() => done("write", { sha256: "cafe", bytes: 1, warning: null }));
+    const { fileSystemPort } = ports(caller);
+    await expect(
+      fileSystemPort.writeTextFile({
+        path: `${WORKTREE}/sub/a.txt`,
+        content: "x",
+        createParents: true,
+      }),
+    ).rejects.toMatchObject({ code: "unsupported_operation" });
+    expect(caller.calls).toEqual([]);
+  });
+
+  it("refuses a truncated binary read even when the caller set maxBytes", async () => {
+    const caller = new FakeCaller(() =>
+      done("read", { status: "found", content: [1, 2, 3], sha256: "beef", truncated: true }),
+    );
+    const { fileSystemPort } = ports(caller);
+    const error = await fileSystemPort
+      .readBinaryFile({ path: `${WORKTREE}/a.bin`, maxBytes: 3 })
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(FileSystemPortError);
+    expect(error).toMatchObject({ code: "too_large" });
+  });
+
+  it("rejects list entries whose names are not single path segments", async () => {
+    const caller = new FakeCaller(() =>
+      done("list", { status: "found", entries: [{ name: "../evil", kind: "file" }] }),
+    );
+    const { fileSystemPort } = ports(caller);
+    await expect(fileSystemPort.listDirectory({ path: WORKTREE })).rejects.toMatchObject({
+      code: "malformed_tool_result",
+    });
+  });
+
+  it("refuses a negative range offset instead of slicing from the end", async () => {
+    const caller = new FakeCaller(() =>
+      done("read", { status: "found", content: [97], sha256: "beef", truncated: false }),
+    );
+    const { fileSystemPort } = ports(caller);
+    const error = await fileSystemPort
+      .readTextFileRange({ path: `${WORKTREE}/a.txt`, offsetLine: -1 })
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(FileSystemPortError);
+    expect(error).toMatchObject({ code: "invalid_path" });
+    expect(caller.calls).toEqual([]);
+  });
+
   it("lists a directory through the Realm list tool with contract kinds", async () => {
     const caller = new FakeCaller(() =>
       done("list", {

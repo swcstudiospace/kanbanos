@@ -17,6 +17,8 @@
  * Files scanned: tracked AND untracked (not git-ignored) files under the roots, in
  * every JS/TS source extension (.ts/.tsx/.js/.jsx/.mjs/.cjs) — a brand-new file is
  * exactly the case this guard exists for, so it must not wait for `git add`.
+ * Specifiers are matched in full: subpath forms (`node:child_process/promises`,
+ * `fs/promises`), the bare `fs` specifier and backtick dynamic imports all count.
  *
  * Allowlist: .kanbanos/realm-bypass-allowlist.json, per-file entries with a reason and
  * an owner. A stale entry (a listed path that no longer matches) fails the run, so the
@@ -43,9 +45,9 @@ const SPAWN_ROOTS = [
 ];
 const FS_ROOTS = [`${CLI_PACKAGES}/core/src/tool`];
 const SPAWN_PATTERN =
-  /(?:from\s+|require\s*\(|import\s*\(|import\s+)\s*["'](?:node:)?(?:child_process|worker_threads|node-pty)["']/;
+  /(?:from\s+|require\s*\(|import\s*\(|import\s+)\s*["'`](?:node:)?(?:child_process|worker_threads|node-pty)(?:\/[^"'`]*)?["'`]/;
 const FS_PATTERN =
-  /(?:from\s+|require\s*\(|import\s*\(|import\s+)\s*["']node:fs(?:\/promises)?["']/;
+  /(?:from\s+|require\s*\(|import\s*\(|import\s+)\s*["'`](?:node:)?fs(?:\/[^"'`]*)?["'`]/;
 const SELF = new Set(["scripts/check-realm-bypass.mjs", ".kanbanos/realm-bypass-allowlist.json"]);
 
 function git(...args) {

@@ -255,12 +255,17 @@ export class RealmFileSystemPortImpl extends RealmPortBase implements RealmFileS
         message: `file exceeds the ${request.maxBytes}-byte guard`,
       });
     }
-    if (truncated && request.maxBytes === undefined) {
-      // A capped read with no caller guard would silently return a partial file.
+    if (truncated) {
+      // A truncated read is partial content: returning it as a complete file
+      // would corrupt silently. Whichever cap bit — the caller's maxBytes or
+      // the Realm read cap — the honest answer is too_large.
       throw new FileSystemPortError({
         code: "too_large",
         path: request.path,
-        message: `file exceeds the Realm read cap of ${REALM_READ_CAP_BYTES} bytes (UR-4)`,
+        message:
+          request.maxBytes !== undefined
+            ? `file exceeds the ${request.maxBytes}-byte guard`
+            : `file exceeds the Realm read cap of ${REALM_READ_CAP_BYTES} bytes (UR-4)`,
       });
     }
     return {
@@ -279,6 +284,20 @@ export class RealmFileSystemPortImpl extends RealmPortBase implements RealmFileS
     readonly limitLines?: number;
     readonly maxBytes?: number;
   }): Promise<FileSystemReadTextRangeResult> {
+    // A negative or fractional offset would slice from the end / mid-line and
+    // report a startLine <= 0; refuse before any tool call instead.
+    for (const [name, value] of [
+      ["offsetLine", request.offsetLine],
+      ["limitLines", request.limitLines],
+    ] as const) {
+      if (value !== undefined && (!Number.isInteger(value) || value < 0)) {
+        throw new FileSystemPortError({
+          code: "invalid_path",
+          path: request.path,
+          message: `${name} must be a non-negative integer, got ${value}`,
+        });
+      }
+    }
     const full = await this.readTextFile({
       path: request.path,
       encoding: request.encoding,
@@ -335,6 +354,13 @@ export class RealmFileSystemPortImpl extends RealmPortBase implements RealmFileS
         message: "atomic write is not a Realm write guarantee (UR-3)",
       });
     }
+    if (request.createParents === true) {
+      throw new RealmRefusal({
+        code: "unsupported_operation",
+        message:
+          "createParents is not a Realm write guarantee: Realm has no mkdir tool and its write creates no parent directories (UR-3)",
+      });
+    }
     if (request.symlinkFreeBase !== undefined) {
       throw new RealmRefusal({
         code: "unsupported_operation",
@@ -382,6 +408,18 @@ export class RealmFileSystemPortImpl extends RealmPortBase implements RealmFileS
     if (value["status"] !== "found" || !Array.isArray(value["entries"])) throw malformed("list");
     const entries = value["entries"].map((entry) => {
       if (!isRecord(entry) || typeof entry["name"] !== "string") throw malformed("list");
+      const entryName = entry["name"];
+      // Entry names come from the daemon: anything that is not a single path
+      // segment ("../evil", "a/b", an absolute path) would forge a path
+      // outside the listed directory in the returned listing.
+      if (
+        entryName === "" ||
+        entryName === "." ||
+        entryName === ".." ||
+        entryName.includes("/") ||
+        entryName.includes("\\")
+      )
+        throw malformed("list");
       const kind: FileSystemNodeKind =
         entry["kind"] === "dir"
           ? "directory"
@@ -390,7 +428,7 @@ export class RealmFileSystemPortImpl extends RealmPortBase implements RealmFileS
             : entry["kind"] === "symlink"
               ? "symlink"
               : "other";
-      return { kind, name: entry["name"], path: join(request.path, entry["name"]) };
+      return { kind, name: entryName, path: join(request.path, entryName) };
     });
     return {
       durationMs: this.now() - started,
