@@ -149,8 +149,9 @@ export interface ConnectorBootHandle {
   aggregate(builtinNames: ReadonlySet<string>): AggregateResult | undefined;
   /**
    * Per-root qualified renames from the aggregate: for every aggregated
-   * command that did NOT win its bare name (builtin-shadowed or a
-   * collision loser), maps root path -> bare name -> qualified
+   * command that lost its bare name to another connector (collision
+   * losers only — builtin-shadowed names are withheld outright, never
+   * renamed), maps root path -> bare name -> qualified
    * `<connector>:<name>`. Discovery renames those markdown copies to the
    * qualified name instead of dropping them, so they stay reachable
    * exactly as the aggregate table promises. Empty before the first
@@ -573,9 +574,14 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
   ): ReadonlyMap<string, ReadonlyMap<string, string>> => {
     const byRoot = new Map<string, Map<string, string>>();
     if (repoRoot === undefined) return byRoot;
+    const shadowed = new Set(result.shadowedBuiltins);
     for (const command of result.commands) {
       if (command.bare !== undefined) continue;
       const name = command.qualified.slice(command.connector.length + 1);
+      // Builtin-shadowed names are NOT renamed: they are withheld outright
+      // through the caller's connectorShadowedCommandNames channel, so a
+      // connector copy can never occupy a builtin name in any spelling.
+      if (shadowed.has(name)) continue;
       const manifest = manifestById(command.connector);
       if (manifest === undefined) continue;
       for (const commandDir of manifest.commandDirs) {

@@ -134,6 +134,7 @@ async function createCustomCommandDiscovery(options: ListKanbanOSCustomCommandsO
       // shadowedBuiltins 对每个 connector 根生效，碰撞落选名单按根生效；
       // 两者合并为按根扣留名单交给 adapter 在去重前剔除（后置过滤会误杀胜者副本）。
       qualifiedRootCommandNames: buildQualifiedRootCommandNames(options),
+      withheldRootCommandNames: buildWithheldRootCommandNames(options),
       frontmatterNameRoots: new Set((options.connectorCommandRoots ?? []).map((root) => root.path)),
       disabledPaths: collectDisabledPaths(configResult.config.commandOverrides),
       homeDirectory: options.homeDirectory,
@@ -146,9 +147,22 @@ async function createCustomCommandDiscovery(options: ListKanbanOSCustomCommandsO
 function buildQualifiedRootCommandNames(
   options: ListKanbanOSCustomCommandsOptions,
 ): ReadonlyMap<string, ReadonlyMap<string, string>> {
-  // 改名表由 boot handle 按聚合结果给出（已含 shadowedBuiltins 与碰撞落选者）；
-  // 这里只做透传，shadowed 名单本身仍由 isShadowedConnectorCommand 后置兜底。
+  // 改名表由 boot handle 按聚合结果给出（仅碰撞落选者）；这里只做透传。
   return options.connectorQualifiedCommandNamesByRoot ?? new Map();
+}
+
+function buildWithheldRootCommandNames(
+  options: ListKanbanOSCustomCommandsOptions,
+): ReadonlyMap<string, ReadonlySet<string>> {
+  // shadowedBuiltins 对每个 connector 根生效：adapter 在去重前整体扣留，
+  // isShadowedConnectorCommand 的后置过滤只是兜底。
+  const byRoot = new Map<string, ReadonlySet<string>>();
+  if (options.connectorShadowedCommandNames !== undefined) {
+    for (const root of options.connectorCommandRoots ?? []) {
+      byRoot.set(root.path, options.connectorShadowedCommandNames);
+    }
+  }
+  return byRoot;
 }
 
 function normalizeCommandName(name: string): string {

@@ -42,6 +42,10 @@ export interface NodeCustomCommandAdapterOptions extends CustomCommandRootResolu
   // qualified 名留在发现结果里可被 load/list 触达，裸名则归聚合胜者。
   // 键为根的绝对路径，值为 原名 -> qualified 名。
   qualifiedRootCommandNames?: ReadonlyMap<string, ReadonlyMap<string, string>>;
+  // 按根路径扣留的命令名集合（connector 聚合的 shadowedBuiltins）：裸名属于
+  // KanbanOS 内置的 connector 命令整体扣留（不改名、不出现），与碰撞落选者的
+  // qualified 改名不同。必须在去重之前剔除，理由同改名表。
+  withheldRootCommandNames?: ReadonlyMap<string, ReadonlySet<string>>;
   // 仅这些根（绝对路径）下的顶层 .md 允许用 frontmatter `name` 覆盖路径名——即 connector 根：
   // 聚合 surface 按 frontmatter 名命名，发现侧必须同名才能让扣留名单生效。用户/项目/插件根
   // 不在此列，frontmatter 名与文件名不一致时保持路径名，避免既有命令静默改名。
@@ -51,12 +55,16 @@ export interface NodeCustomCommandAdapterOptions extends CustomCommandRootResolu
 export class NodeCustomCommandAdapter implements CustomCommandPort {
   private readonly disabledPaths: ReadonlySet<string>;
   private readonly qualifiedRootCommandNames: ReadonlyMap<string, ReadonlyMap<string, string>>;
+  private readonly withheldRootCommandNames: ReadonlyMap<string, ReadonlySet<string>>;
   private readonly frontmatterNameRoots: ReadonlySet<string>;
 
   constructor(private readonly options: NodeCustomCommandAdapterOptions = {}) {
     this.disabledPaths = new Set(Array.from(options.disabledPaths ?? [], (path) => resolve(path)));
     this.qualifiedRootCommandNames = new Map(
       Array.from(options.qualifiedRootCommandNames ?? [], ([rootPath, names]) => [resolve(rootPath), names]),
+    );
+    this.withheldRootCommandNames = new Map(
+      Array.from(options.withheldRootCommandNames ?? [], ([rootPath, names]) => [resolve(rootPath), names]),
     );
     this.frontmatterNameRoots = new Set(Array.from(options.frontmatterNameRoots ?? [], (path) => resolve(path)));
   }
@@ -83,8 +91,20 @@ export class NodeCustomCommandAdapter implements CustomCommandPort {
         if (!parsed) continue;
         // 命中 config 禁用名单的命令不进入可用集合
         if (this.disabledPaths.has(resolve(parsed.path))) continue;
-        // 聚合改名（裸名归属他人/内置的 connector 命令）在去重前改名为
-        // qualified 名：命令不消失、不占裸名，且可按 qualified 名 load。
+        // shadowedBuiltins（裸名属于 KanbanOS 内置）在去重前整体扣留：
+        // 不改名、不出现——内置名永不被 connector 命令以任何拼写占用。
+        if (this.withheldRootCommandNames.get(resolve(root.path))?.has(parsed.name)) {
+          diagnostics.push({
+            code: "custom_command_withheld_by_connector_aggregate",
+            commandName: parsed.name,
+            message: `Custom command withheld by connector aggregate: ${parsed.name}`,
+            path,
+            severity: "warning",
+          });
+          continue;
+        }
+        // 碰撞落选者（裸名归属另一 connector）在去重前改名为 qualified 名：
+        // 命令不消失、不占裸名，且可按 qualified 名 load。
         const qualifiedName = this.qualifiedRootCommandNames.get(resolve(root.path))?.get(parsed.name);
         const effective =
           qualifiedName !== undefined && qualifiedName !== parsed.name ? { ...parsed, name: qualifiedName } : parsed;
@@ -199,12 +219,13 @@ export class NodeCustomCommandAdapter implements CustomCommandPort {
     // 聚合 surface 只读顶层 .md，嵌套文件若也改名会绕开聚合扣留；其他根保持路径名，
     // 既有命令不静默改名。空 frontmatter 名按未声明处理，回退路径名。
     const frontmatterName = parseScalar(parsed.values.name)?.trim();
+    const isFrontmatterNameRoot = this.frontmatterNameRoots.has(resolve(root.path));
     const honorsFrontmatterName =
-      this.frontmatterNameRoots.has(resolve(root.path)) && !relative(resolve(root.path), path).includes(sep);
+      isFrontmatterNameRoot && !relative(resolve(root.path), path).includes(sep);
     const name =
       honorsFrontmatterName && frontmatterName !== undefined && frontmatterName.length > 0
         ? normalizeCommandName(frontmatterName).replace(/:/g, "-")
-        : commandNameFromPath(path, root.path);
+        : commandNameFromPath(path, root.path, isFrontmatterNameRoot);
     if (!COMMAND_NAME_PATTERN.test(name)) {
       diagnostics.push({
         code: "custom_command_invalid_name",
@@ -306,16 +327,19 @@ async function scanMarkdownFiles(
   }
 }
 
-function commandNameFromPath(path: string, rootPath: string): string {
+function commandNameFromPath(path: string, rootPath: string, foldBasenameColon = false): string {
   const relativePath = relative(rootPath, path);
   const withoutExtension = relativePath.slice(0, -COMMAND_EXTENSION.length);
-  // 与 @kanbanos/connectors 的 normalizeCommandName 对齐：文件名段内的 `:`
-  // 折为 `-`（顶层文件 `gsd:help.md` 与聚合名 `gsd-help` 必须一致，否则聚合
-  // 改名/扣留表按 `-` 键控时静默漏过）；子目录段之间的 `:` 是既有命名空间
-  // 分隔符（`frontend:review`），保持不变。
+  // 仅 connector 根（foldBasenameColon）把文件名段内的 `:` 折为 `-`，与
+  // @kanbanos/connectors 的聚合命名对齐（顶层文件 `gsd:help.md` 与聚合名
+  // `gsd-help` 必须一致，否则聚合改名/扣留表按 `-` 键控时静默漏过）。
+  // 其他根保持既有拼写，避免用户/项目命令被静默改名；子目录段之间的 `:`
+  // 是既有命名空间分隔符（`frontend:review`），一律保持不变。
   const segments = withoutExtension.split(/[\\/]+/);
-  const last = segments.length - 1;
-  segments[last] = (segments[last] ?? "").replace(/:/g, "-");
+  if (foldBasenameColon) {
+    const last = segments.length - 1;
+    segments[last] = (segments[last] ?? "").replace(/:/g, "-");
+  }
   return normalizeCommandName(segments.join(":"));
 }
 
