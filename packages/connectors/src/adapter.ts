@@ -55,7 +55,10 @@ export function parseFrontmatter(markdown: string): Frontmatter {
   const fields: { name?: string; description?: string } = {};
   for (const line of lines.slice(1)) {
     if (line.trim() === "---") break;
-    const match = /^(name|description):\s*(.*)$/.exec(line);
+    // Allow whitespace before the colon, matching the CLI's parseFlatYaml
+    // (which trims the key): `name : gsd:help` must key identically on both
+    // sides or the aggregate rename/withhold maps silently miss the file.
+    const match = /^(name|description)\s*:\s*(.*)$/.exec(line);
     if (match === null) continue;
     const value = (match[2] ?? "").trim().replace(/^["']|["']$/g, "");
     if (value.length === 0) continue;
@@ -138,7 +141,10 @@ export function createConnectorAdapter(
     }
     for (const commandDir of manifest.commandDirs) {
       const dir = join(root(ctx), commandDir);
-      const entries = (await deps.listDir(dir)).filter((entry) => entry.endsWith(".md")).sort();
+      // Extension match is case-insensitive, matching CLI discovery's
+      // scanMarkdownFiles: a `PLAN.MD` file must enter the aggregate or it
+      // can bind a bare builtin name in discovery with no withhold entry.
+      const entries = (await deps.listDir(dir)).filter((entry) => entry.toLowerCase().endsWith(".md")).sort();
       for (const entry of entries) {
         let frontmatter: Frontmatter = {};
         try {

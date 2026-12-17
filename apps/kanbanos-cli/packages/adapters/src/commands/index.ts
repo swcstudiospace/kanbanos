@@ -251,6 +251,20 @@ export class NodeCustomCommandAdapter implements CustomCommandPort {
     }
 
     for (const key of parsed.keys) {
+      // `name` is in SAFE_FRONTMATTER_KEYS because connector roots honor it;
+      // on roots where it is NOT honored, keep the unknown-key diagnostic so
+      // a user who expected the frontmatter name to win is not silently
+      // ignored (the path name still wins there).
+      if (key === "name" && !honorsFrontmatterName) {
+        diagnostics.push({
+          code: "custom_command_unknown_frontmatter",
+          commandName: name,
+          message: `Unknown custom command frontmatter key: ${key}`,
+          path,
+          severity: "warning",
+        });
+        continue;
+      }
       if (SAFE_FRONTMATTER_KEYS.has(key)) continue;
       diagnostics.push({
         code: "custom_command_unknown_frontmatter",
