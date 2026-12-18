@@ -299,6 +299,14 @@ export class ZaiProviderAdapter implements OAuthProviderAdapter {
     params: OAuthCallbackParams,
     context: OAuthProviderContext,
   ): Promise<OAuthTokenSet> {
+    // 未配置时失败关闭（review fix R5-2）：与 buildAuthorizeUrl 同一契约。
+    // 轮询/回调路径可以绕过 buildAuthorizeUrl 直接走到 exchangeToken，
+    // 未配置的 provider 不得把授权码 POST 到默认 tokenUrl。
+    if (!this.config.authorizeUrl || !this.config.appId || !this.config.tokenUrl) {
+      throw new Error(
+        "Z.AI OAuth is not configured (authorize URL, client id or token URL missing)",
+      );
+    }
     // 后端 OAuth token 路由排查时，原日志只记录了 404 结果，看不到客户端实际请求形态。
     // 这里记录 method/url/headers/body 结构，同时脱敏一次性 code，避免敏感授权码落盘。
     log.info(undefined, "token request", {
