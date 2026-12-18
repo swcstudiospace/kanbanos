@@ -315,8 +315,11 @@ function applySelectedKanbanOSEnvLinks(env: Record<string, string>): Record<stri
   // Not-configured values are omitted, never propagated as "": an empty
   // ZAI_OAUTH_ORIGIN / ZAI_OAUTH_CLIENT_ID downstream reads as a configured
   // (but broken) value instead of "Z.AI OAuth is not configured" (fix F5).
-  const zaiOAuthOrigin = env.ZAI_OAUTH_ORIGIN ?? resolveZaiOAuthOrigin(endpointEnv);
-  const zaiOAuthClientId = env.ZAI_OAUTH_CLIENT_ID ?? resolveZaiOAuthClientId(endpointEnv);
+  // The direct reads are trimmed before the ?? fallback (review fix
+  // R2-4): ?? only skips null/undefined, so a whitespace-only value would
+  // otherwise survive as a "configured" blank and be propagated below.
+  const zaiOAuthOrigin = env.ZAI_OAUTH_ORIGIN?.trim() || resolveZaiOAuthOrigin(endpointEnv);
+  const zaiOAuthClientId = env.ZAI_OAUTH_CLIENT_ID?.trim() || resolveZaiOAuthClientId(endpointEnv);
   const linked: Record<string, string> = {
     ...env,
     KANBANOS_BASE_URL: env.KANBANOS_BASE_URL ?? resolveRuntimeKanbanOSEndpointOrigin(endpointEnv),

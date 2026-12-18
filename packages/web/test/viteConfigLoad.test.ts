@@ -61,7 +61,7 @@ describe("web Vite config", () => {
     );
   });
 
-  it("显式 KANBANOS_ENV=production 时注入生产 ZAI OAuth 和 API 链接", async () => {
+  it("显式 KANBANOS_ENV=production 时注入生产 API 链接，未配置的 ZAI OAuth 注入空值", async () => {
     vi.stubEnv("KANBANOS_ENV", "production");
     const webRoot = resolve(import.meta.dirname, "..");
     const configFile = resolve(webRoot, "vite.config.ts");
@@ -78,7 +78,8 @@ describe("web Vite config", () => {
     );
 
     expect(result?.config.define).toMatchObject({
-      "import.meta.env.VITE_ZAI_OAUTH_CLIENT_ID": JSON.stringify("client_P8X5CMWmlaRO9gyO-KSqtg"),
+      "import.meta.env.VITE_ZAI_OAUTH_CLIENT_ID": JSON.stringify(""),
+      "import.meta.env.VITE_ZAI_OAUTH_ORIGIN": JSON.stringify(""),
       "import.meta.env.VITE_KANBANOS_BASE_URL": JSON.stringify("https://zcode.z.ai"),
     });
   });
@@ -104,7 +105,7 @@ describe("web Vite config", () => {
   const isWindows = process.platform === "win32";
 
   (isWindows ? it.skip : it)(
-    "uses the same public ZAI OAuth origin in local development mode",
+    "injects empty ZAI OAuth defines in local development mode when unconfigured",
     async () => {
       vi.stubEnv("KANBANOS_ENV", "");
       vi.stubEnv("KANBANOS_BASE_URL", "");
@@ -125,9 +126,9 @@ describe("web Vite config", () => {
       );
 
       expect(result?.config.define).toMatchObject({
-        "import.meta.env.VITE_ZAI_OAUTH_CLIENT_ID": JSON.stringify("client_P8X5CMWmlaRO9gyO-KSqtg"),
+        "import.meta.env.VITE_ZAI_OAUTH_CLIENT_ID": JSON.stringify(""),
         "import.meta.env.VITE_KANBANOS_BASE_URL": JSON.stringify("https://zcode.z.ai"),
-        "import.meta.env.VITE_ZAI_OAUTH_ORIGIN": JSON.stringify("https://chat.z.ai"),
+        "import.meta.env.VITE_ZAI_OAUTH_ORIGIN": JSON.stringify(""),
       });
     },
   );

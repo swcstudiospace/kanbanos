@@ -52,6 +52,7 @@ let activeAutoUpdateCheckChannel: ElectronReleaseChannel | null = null;
 let settlingAutoUpdateCheckId: number | null = null;
 let availableUpdateReleaseNotes: PostUpdateReleaseNotesPayload | null = null;
 let availableUpdateChannel: ElectronReleaseChannel = "stable";
+let githubUpdateProviderActive = false;
 let downloadingUpdateVersion: string | null = null;
 let downloadingUpdateReleaseNotes: PostUpdateReleaseNotesPayload | null = null;
 let downloadingUpdateChannel: ElectronReleaseChannel | null = null;
@@ -307,6 +308,7 @@ function beginAutoUpdateCheck(): number {
   autoUpdateCheckGeneration += 1;
   activeAutoUpdateCheckId = autoUpdateCheckGeneration;
   activeAutoUpdateCheckChannel = availableUpdateChannel;
+  applyReleaseChannelToUpdater(availableUpdateChannel);
   settlingAutoUpdateCheckId = null;
   return activeAutoUpdateCheckId;
 }
@@ -1079,6 +1081,28 @@ async function syncAutoUpdateCheckChannelFromSettings(
   // 如果 begin 阶段仍用默认 stable 作为 expected channel，冷启动 preview 结果会被误判为 stale。
   availableUpdateChannel = nextChannel;
   activeAutoUpdateCheckChannel = nextChannel;
+  applyReleaseChannelToUpdater(nextChannel);
+}
+
+/**
+ * Maps the KanbanOS release channel onto the electron-updater channel the
+ * GitHub provider fetches (review fix R2-1). electron-updater resolves the
+ * channel manifest (<channel>.yml) from the matching release track:
+ * "latest" is the stable track — the only one /releases/latest serves —
+ * and "preview" is the prerelease track. Before this mapping existed the
+ * provider was applied without any channel, so it always fetched the
+ * default "latest" channel: preview users silently received stable builds
+ * while the result mapping labelled them by the requested channel (F2).
+ * Prereleases are eligible only on the preview track. No-op unless the
+ * GitHub provider is the applied one (the generic dev feed is not
+ * channel-scoped).
+ */
+function applyReleaseChannelToUpdater(channel: ElectronReleaseChannel): void {
+  if (!githubUpdateProviderActive) {
+    return;
+  }
+  autoUpdater.channel = channel === "preview" ? "preview" : "latest";
+  autoUpdater.allowPrerelease = channel === "preview";
 }
 
 function applyGitHubUpdateProvider(options: InitAutoUpdaterOptions): void {
@@ -1089,6 +1113,7 @@ function applyGitHubUpdateProvider(options: InitAutoUpdaterOptions): void {
   // repo would not be readable by this provider, by design.
   const devFeedUrl = app.isPackaged ? undefined : options.updateFeedSource?.url.trim();
   if (devFeedUrl) {
+    githubUpdateProviderActive = false;
     autoUpdater.setFeedURL({
       provider: "generic",
       url: devFeedUrl,
@@ -1099,6 +1124,8 @@ function applyGitHubUpdateProvider(options: InitAutoUpdaterOptions): void {
     );
     return;
   }
+  githubUpdateProviderActive = true;
+  applyReleaseChannelToUpdater(availableUpdateChannel);
   autoUpdater.setFeedURL({
     provider: "github",
     owner: "swcstudiospace",
