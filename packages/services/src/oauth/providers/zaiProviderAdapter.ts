@@ -302,7 +302,14 @@ export class ZaiProviderAdapter implements OAuthProviderAdapter {
     // 未配置时失败关闭（review fix R5-2）：与 buildAuthorizeUrl 同一契约。
     // 轮询/回调路径可以绕过 buildAuthorizeUrl 直接走到 exchangeToken，
     // 未配置的 provider 不得把授权码 POST 到默认 tokenUrl。
-    if (!this.config.authorizeUrl || !this.config.appId || !this.config.tokenUrl) {
+    // CN 区不使用本地 authorizeUrl（授权走服务端 init，buildAuthorizeUrl 对
+    // CN 直接抛错），故 CN 只按 appId/tokenUrl 判断（review fix R6-1）。
+    const requiresLocalAuthorizeUrl = this.providerId !== ZAI_CN_PROVIDER_ID;
+    if (
+      (requiresLocalAuthorizeUrl && !this.config.authorizeUrl) ||
+      !this.config.appId ||
+      !this.config.tokenUrl
+    ) {
       throw new Error(
         "Z.AI OAuth is not configured (authorize URL, client id or token URL missing)",
       );
