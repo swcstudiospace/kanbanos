@@ -2445,7 +2445,6 @@ export function checkForUpdateMenuClick(originWindow?: BrowserWindow | null) {
   }
 
   manualCheckWebContentsId = targetWindow.webContents.id;
-  const manualCheckChannel = getAutoUpdaterReleaseChannelForCurrentState();
   // 已发现的版本继续显示，检查结果回来后再替换，避免菜单先闪成“正在检查”。
   if (!hasVisibleUpdateTarget(menuState)) {
     setAutoUpdaterMenuState({ kind: "checking", enabled: false });
@@ -2458,6 +2457,10 @@ export function checkForUpdateMenuClick(originWindow?: BrowserWindow | null) {
       autoUpdaterSettingService,
       "manual check",
     );
+    // 通道同步后再取手动检查通道（review fix R4-1）：冷启动时同步前的通道还是
+    // 默认 stable，用它清 skipped 版本会清错通道，同步后的 preview 结果会被
+    // 当作已跳过而压掉。
+    const manualCheckChannel = getAutoUpdaterReleaseChannelForCurrentState();
     await clearSkippedUpdateVersionForManualCheck(manualCheckChannel, autoUpdaterSettingService);
     if (isUpdateTargetLocked()) return;
     await autoUpdater.checkForUpdates();
