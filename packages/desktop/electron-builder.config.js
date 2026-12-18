@@ -13,7 +13,7 @@ import {
 import { loadBuiltinProviderConfig } from "../../scripts/builtin-provider-config.mjs";
 import { noticesFileName, stageElectronNotices } from "../../scripts/third-party-notices.mjs";
 import { resolveNativeSearchReleasePlan } from "../../scripts/native-search-tools-config.mjs";
-import { getBuildMetadata } from "./scripts/build-metadata.mjs";
+import { getBuildMetadata, isPrereleaseVersion } from "./scripts/build-metadata.mjs";
 import { collectRuntimeModuleClosureEntries } from "./scripts/runtime-dependency-closure.mjs";
 import {
   resolvePackagedNodePtyPrebuildPath,
@@ -57,6 +57,10 @@ import {
 } from "./scripts/patch-nsis-install-section.mjs";
 
 const buildMetadata = getBuildMetadata();
+// 发布轨道跟随版本（review fix R10-2）：prerelease 版本以 prerelease 发布，
+// GitHub 才会给该 Release 打 prerelease 标记，/releases/latest（stable
+// 客户端的更新来源）才不会把预览版推给 stable 客户端。
+const publishReleaseType = isPrereleaseVersion(buildMetadata.appVersion) ? "prerelease" : "release";
 const targetPlatform = getTargetPlatform();
 // 修复原因：Windows Chrome 导入入口已暂时隐藏，默认安装包不应继续携带、签名或校验原生 helper。
 // 代码和完整供应链保留在显式 opt-in 后，便于未来恢复而不影响当前发布流程。
@@ -653,10 +657,9 @@ export default {
   extraMetadata: {
     version: buildMetadata.appVersion,
     kanbanosProductFlavor: desktopProductIdentity.flavor,
-    homepage: "https://zcode.z.ai",
+    homepage: "https://github.com/swcstudiospace/kanbanos",
     author: {
       name: "KanbanOS",
-      email: "dev@zcode.z.ai",
     },
   },
   // macOS 签名阶段会对 Electron Framework 下每个语言包逐个 codesign。
@@ -1072,7 +1075,7 @@ export default {
     // 与 /usr/share/icons/hicolor/*/apps/kanbanos.png 保持一致。
     executableName: desktopProductIdentity.linuxExecutableName,
     category: "Development",
-    maintainer: "KanbanOS <dev@zcode.z.ai>",
+    maintainer: "KanbanOS",
   },
   deb: {
     // 生产版与 Preview 必须是两个 dpkg package；只改可执行名仍会让安装器把另一版本当成升级替换。
@@ -1128,13 +1131,13 @@ export default {
   },
   detectUpdateChannel: false,
   publish: {
-    provider: "generic",
+    provider: "github",
+    owner: "swcstudiospace",
+    repo: "kanbanos",
+    releaseType: publishReleaseType,
     // 当前 OSS/CDN 对多 Range 请求返回 206，但 Content-Type 仍是 application/x-msdownload，
     // electron-updater 会因缺少 multipart/byteranges 直接回退整包下载。关闭 multiple range 后仍走差分，
     // 只是按单 Range 顺序拉取差异块，避免 Windows 用户更新时从约 15MB 退化成 300MB+ 全量包。
     useMultipleRangeRequest: false,
-    // 新客户端运行时使用服务端 manifest provider；这里仅保留 electron-builder 必需的
-    // generic publish 占位，避免打包产物继续携带可配置的旧 stable feed。
-    url: "http://localhost:8081",
   },
 };

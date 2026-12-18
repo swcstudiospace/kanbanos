@@ -7,17 +7,16 @@ import preinstalledToolCatalog from "@desktop/preinstalled-tools/catalog.json" w
 
 declare const __KANBANOS_PREINSTALL_TEST_BUILD__: boolean;
 
-const PREINSTALLED_TOOLS_CDN_BASE_URL = "https://cdn-zcode.z.ai/zcode/preinstalled-tools";
 const PREINSTALLED_TOOLS_CDN_BASE_URL_ENV = "KANBANOS_PREINSTALLED_TOOLS_CDN_BASE_URL";
 
-/** 设置了覆盖变量就按书写顺序使用候选；默认仅使用已经部署资源的官方 CDN。 */
+/** 设置了覆盖变量就按书写顺序使用候选；未配置时没有默认 CDN，工具退化为无下载目标（not configured）。 */
 function resolvePreinstalledToolsCdnBaseUrls(): string[] {
   const override = process.env[PREINSTALLED_TOOLS_CDN_BASE_URL_ENV]
     ?.split(",")
     .map((value) => value.trim())
     .filter(Boolean);
   if (override?.length) return override;
-  return [PREINSTALLED_TOOLS_CDN_BASE_URL];
+  return [];
 }
 
 /**

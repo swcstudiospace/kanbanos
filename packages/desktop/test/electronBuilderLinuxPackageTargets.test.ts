@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import desktopBuilderConfig from "../electron-builder.config.js";
+import { getBuildMetadata, isPrereleaseVersion } from "../scripts/build-metadata.mjs";
 import { resolveDesktopProductIdentity } from "../scripts/desktop-product-identity.mjs";
 
 // Linux 打包目标契约：rpm 是 deb 之外的安装分发格式，不能改变既有更新链路。
@@ -8,6 +9,17 @@ import { resolveDesktopProductIdentity } from "../scripts/desktop-product-identi
 describe("electron-builder Linux 打包目标", () => {
   it("prerelease 也生成统一的 latest.yml", () => {
     expect(desktopBuilderConfig.detectUpdateChannel).toBe(false);
+  });
+
+  it("publish releaseType 跟随版本轨道，prerelease 版本不发布为正式版", () => {
+    expect(isPrereleaseVersion("4.2.0")).toBe(false);
+    expect(isPrereleaseVersion("4.3.0-preview.1")).toBe(true);
+    expect(isPrereleaseVersion("4.3.0-beta.2+build.5")).toBe(true);
+    expect(isPrereleaseVersion("4.3.0+build-1")).toBe(false);
+    const publish = desktopBuilderConfig.publish as { releaseType?: string } | undefined;
+    expect(publish?.releaseType).toBe(
+      isPrereleaseVersion(getBuildMetadata().appVersion) ? "prerelease" : "release",
+    );
   });
 
   it("Linux 同时产出 AppImage、deb、rpm 与 pacman 安装包", () => {

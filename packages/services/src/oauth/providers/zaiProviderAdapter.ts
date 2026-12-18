@@ -237,9 +237,14 @@ export class ZaiProviderAdapter implements OAuthProviderAdapter {
     this.apiClient = apiClient;
     this.businessTokenResolver = new ZaiBusinessTokenResolver({
       apiClient,
-      // 测试 OAuth app 返回的 ZAI access_token 需要打到测试业务域换业务 token；
-      // 如果继续硬编码生产 api.z.ai，本地测试登录会在 OAuth token 成功后失败。
-      loginUrl: config.businessLoginUrl ?? "https://api.z.ai/api/auth/z/login",
+      // No vendor fallback (review fix F4): the business-login URL comes only
+      // from explicit configuration (env ZAI_BUSINESS_LOGIN_URL, e.g. a test
+      // business domain). The previous hardcoded production
+      // https://api.z.ai/api/auth/z/login fallback silently sent OAuth
+      // tokens to the vendor endpoint whenever config was absent; unset now
+      // means the exchange is not configured and the resolver throws
+      // zai_business_login_not_configured.
+      loginUrl: config.businessLoginUrl,
       timeoutMs: ZAI_BUSINESS_TOKEN_TIMEOUT_MS,
     });
   }
@@ -261,6 +266,12 @@ export class ZaiProviderAdapter implements OAuthProviderAdapter {
   buildAuthorizeUrl(context: OAuthProviderContext): string {
     if (this.providerId === ZAI_CN_PROVIDER_ID)
       throw new Error("中国区授权必须使用服务端 init 返回的 URL");
+    // 未配置的 Z.AI OAuth 不得拼出授权 URL（review fix R3-2，与 Web 端 R2-2
+    // 同一契约）：authorizeUrl/appId 为空时明确失败，而不是生成 client_id
+    // 为空的坏 URL。授权无法开始，exchangeToken 也就无从被调用。
+    if (!this.config.authorizeUrl || !this.config.appId) {
+      throw new Error("Z.AI OAuth is not configured (authorize URL or client id missing)");
+    }
     const query = new URLSearchParams({
       redirect_uri: context.redirectUri,
       response_type: "code",
@@ -288,6 +299,22 @@ export class ZaiProviderAdapter implements OAuthProviderAdapter {
     params: OAuthCallbackParams,
     context: OAuthProviderContext,
   ): Promise<OAuthTokenSet> {
+    // 未配置时失败关闭（review fix R5-2）：与 buildAuthorizeUrl 同一契约。
+    // 轮询/回调路径可以绕过 buildAuthorizeUrl 直接走到 exchangeToken，
+    // 未配置的 provider 不得把授权码 POST 到默认 tokenUrl。
+    // CN 区既不用本地 authorizeUrl 也不用本地 appId（授权走服务端 init，
+    // buildAuthorizeUrl 对 CN 直接抛错；交换报文只带 provider/code/
+    // redirect_uri/state），故 CN 只按 tokenUrl 判断（review fix R6-1/R7-1）。
+    const isCnProvider = this.providerId === ZAI_CN_PROVIDER_ID;
+    if (
+      isCnProvider
+        ? !this.config.tokenUrl
+        : !this.config.authorizeUrl || !this.config.appId || !this.config.tokenUrl
+    ) {
+      throw new Error(
+        "Z.AI OAuth is not configured (authorize URL, client id or token URL missing)",
+      );
+    }
     // 后端 OAuth token 路由排查时，原日志只记录了 404 结果，看不到客户端实际请求形态。
     // 这里记录 method/url/headers/body 结构，同时脱敏一次性 code，避免敏感授权码落盘。
     log.info(undefined, "token request", {
@@ -379,6 +406,16 @@ export class ZaiProviderAdapter implements OAuthProviderAdapter {
       const profile = this.lastBackendUserProfile.profile;
       this.lastBackendUserProfile = null;
       return profile;
+    }
+
+    // userinfoUrl 为空时失败关闭（review fix R9-3）：只显式配置了
+    // ZAI_OAUTH_AUTHORIZE_URL 而没有 origin/userinfo URL 时，
+    // resolveZaiUserinfoUrl 给出 ""，不得把空 URL 交给 readApiJson。
+    // 守卫必须在后端 profile 缓存之后（review fix R11-1）：缓存里的
+    // profile 由后端 token 交换直接返回，不需要 userinfo 请求，
+    // 不能被未配置的 userinfoUrl 挡住。
+    if (!this.config.userinfoUrl) {
+      throw new Error("Z.AI OAuth is not configured (userinfo URL missing)");
     }
 
     if (this.providerId === ZAI_CN_PROVIDER_ID) {

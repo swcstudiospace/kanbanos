@@ -4,17 +4,12 @@ import {
   buildKanbanOSEndpointUrls,
   getForceUpdateMinimalVersionFromConfig,
   resolveForceUpdateRequirement,
-  resolveOptionalKanbanOSAuthorization,
   type ForceUpdateRequirement,
   type Locale,
   type KanbanOSJwtTokenResolver,
 } from "@kanbanos/shared";
 import { requestForceAutoUpdate, type ForceAutoUpdateState } from "./autoUpdater.js";
 import { showForceUpdatePrompt } from "./forceUpdatePrompt.js";
-
-const KANBANOS_CLIENT_CONFIG_API_PATH = "/api/v1/client/configs";
-const FORCE_UPDATE_CONFIG_REQUEST_TIMEOUT_MS = 10_000;
-const FORCE_UPDATE_CONFIG_MAX_RESPONSE_BYTES = 1024 * 1024;
 
 export interface ForceUpdateDialogText {
   title: string;
@@ -47,17 +42,6 @@ export interface ForceUpdateGuardOptions {
   onBlocked?: (requirement: ForceUpdateRequirement) => void;
 }
 
-export function resolveForceUpdateClientConfigUrl(
-  endpointOrigin = DEFAULT_KANBANOS_ENDPOINT_ORIGIN,
-): string {
-  const url = new URL(
-    `${buildKanbanOSEndpointUrls(endpointOrigin).origin}${KANBANOS_CLIENT_CONFIG_API_PATH}`,
-  );
-  url.searchParams.set("app_version", KANBANOS_VERSION);
-  url.searchParams.set("platform", `${process.platform}-${process.arch}`);
-  return url.toString();
-}
-
 function getForceUpdateMinimalVersionFromClientConfig(config: unknown): string | undefined {
   if (typeof config !== "object" || config === null) {
     return undefined;
@@ -74,88 +58,6 @@ function getForceUpdateMinimalVersionFromClientConfig(config: unknown): string |
     throw new Error(`KanbanOS client config failed: ${envelope.code}`);
   }
   return getForceUpdateMinimalVersionFromConfig(envelope.data?.configs);
-}
-
-async function fetchRemoteForceUpdateConfig(
-  endpointOrigin?: string,
-  fetchRemoteConfig?: () => Promise<unknown>,
-  resolveKanbanOSJwtToken?: KanbanOSJwtTokenResolver,
-): Promise<unknown> {
-  if (fetchRemoteConfig) {
-    return fetchRemoteConfig();
-  }
-
-  const { net } = await import("electron");
-  const authorization = await resolveOptionalKanbanOSAuthorization(resolveKanbanOSJwtToken);
-  return new Promise<unknown>((resolve, reject) => {
-    let request: ReturnType<typeof net.request>;
-    let timer: ReturnType<typeof setTimeout>;
-    let data = "";
-    let receivedBytes = 0;
-    let settled = false;
-
-    const fail = (error: Error) => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      clearTimeout(timer);
-      request?.abort();
-      reject(error);
-    };
-
-    const finish = (value: unknown) => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      clearTimeout(timer);
-      resolve(value);
-    };
-
-    timer = setTimeout(() => {
-      fail(new Error("force update config request timeout"));
-    }, FORCE_UPDATE_CONFIG_REQUEST_TIMEOUT_MS);
-    timer.unref?.();
-
-    request = net.request(resolveForceUpdateClientConfigUrl(endpointOrigin));
-    // 同一 URL 可返回不同身份的配置，不能由 Chromium 的匿名 HTTP 缓存绕过本次登录头。
-    request.setHeader("Cache-Control", "no-cache");
-    if (authorization) request.setHeader("Authorization", authorization);
-    request.on("redirect", () => fail(new Error("force update config redirect rejected")));
-    request.on("response", (response) => {
-      const statusCode = response.statusCode ?? 0;
-      if (statusCode < 200 || statusCode >= 300) {
-        // 启动前强更 gate 不能把 4xx/5xx/HTML 错页当正常配置解析，统一走离线降级路径。
-        fail(new Error(`force update config request failed with status ${statusCode}`));
-        return;
-      }
-
-      response.on("data", (chunk) => {
-        receivedBytes += Buffer.byteLength(chunk);
-        if (receivedBytes > FORCE_UPDATE_CONFIG_MAX_RESPONSE_BYTES) {
-          // 远端配置在主窗口创建前读取，必须限制响应体，避免异常响应撑爆 main 进程内存。
-          fail(new Error("force update config response too large"));
-          return;
-        }
-        data += chunk.toString();
-      });
-      response.on("end", () => {
-        try {
-          finish(JSON.parse(data));
-        } catch (error) {
-          fail(error instanceof Error ? error : new Error(String(error)));
-        }
-      });
-      response.on("error", (error) => {
-        fail(error instanceof Error ? error : new Error(String(error)));
-      });
-    });
-    request.on("error", (error) => {
-      fail(error instanceof Error ? error : new Error(String(error)));
-    });
-    request.end();
-  });
 }
 
 export async function resolveDesktopForceUpdateRequirement(options: {
@@ -175,12 +77,15 @@ export async function resolveDesktopForceUpdateRequirement(options: {
       },
     });
 
+  // KanbanOS has no hosted client-config backend, so there is no remote
+  // force-update requirement to fetch: without an explicitly injected config
+  // source this check is a no-op and never performs a network call.
+  if (!options.fetchRemoteConfig) {
+    return null;
+  }
+
   try {
-    const remoteConfig = await fetchRemoteForceUpdateConfig(
-      options.endpointOrigin,
-      options.fetchRemoteConfig,
-      options.resolveKanbanOSJwtToken,
-    );
+    const remoteConfig = await options.fetchRemoteConfig();
     const remoteRequirement = resolveFromConfig(remoteConfig);
     if (remoteRequirement) {
       return remoteRequirement;

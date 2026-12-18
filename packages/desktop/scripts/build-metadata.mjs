@@ -57,6 +57,19 @@ function normalizeVersion(version) {
   return normalized || version;
 }
 
+// 版本轨道判断（review fix R10-2）：semver 的 prerelease 段（"-" 之后、
+// "+" 构建元数据之前）非空即为 prerelease 版本。electron-builder 的
+// publish.releaseType 必须跟随这个轨道，写死 "release" 会让预览版以
+// 正式版形式发布到 GitHub，stable 客户端会经 /releases/latest 拿到它。
+export function isPrereleaseVersion(version) {
+  if (typeof version !== "string" || version.length === 0) {
+    return false;
+  }
+  const core = normalizeVersion(version).split("+")[0];
+  const dashIndex = core.indexOf("-");
+  return dashIndex > 0 && dashIndex < core.length - 1;
+}
+
 function resolveInstalledPackageVersion(packageName, fallbackVersion) {
   try {
     const packageJsonPath = require.resolve(`${packageName}/package.json`, { paths: [desktopDir] });

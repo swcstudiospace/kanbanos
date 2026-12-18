@@ -42,20 +42,20 @@ export function RewardsWebview({ onClose }: { onClose: () => void }) {
     : "zai-light";
   const env = import.meta.env;
   const policy = { dev: env.DEV, e2e: env.VITE_KANBANOS_E2E_STORE_BRIDGE === "1" };
-  const [url] = useState(() =>
-    buildRewardsUrl(
-      resolveRewardsOrigin({
-        ...policy,
-        env: KANBANOS_ENV,
-        override:
-          typeof env.VITE_REWARDS_WEBVIEW_ORIGIN === "string"
-            ? env.VITE_REWARDS_WEBVIEW_ORIGIN
-            : undefined,
-      }),
-      locale,
-      theme,
-    ),
-  );
+  // `null` means rewards is not configured (no trusted origin): the surface
+  // renders its load-failed state instead of pointing the webview at an
+  // implicit local origin.
+  const [url] = useState<string | null>(() => {
+    const rewardsOrigin = resolveRewardsOrigin({
+      ...policy,
+      env: KANBANOS_ENV,
+      override:
+        typeof env.VITE_REWARDS_WEBVIEW_ORIGIN === "string"
+          ? env.VITE_REWARDS_WEBVIEW_ORIGIN
+          : undefined,
+    });
+    return rewardsOrigin ? buildRewardsUrl(rewardsOrigin, locale, theme) : null;
+  });
   const view = useRef<ElectronWebviewTag | null>(null);
   const cleanup = useRef<(() => void) | null>(null);
   const generation = useRef(0);
@@ -65,8 +65,12 @@ export function RewardsWebview({ onClose }: { onClose: () => void }) {
   const latest = useRef({ theme, locale, userId });
   // 读取后的身份比较覆盖 React effect 尚未执行的窗口，不能让旧账号写入新页面。
   latest.current = { theme, locale, userId };
-  const [error, setError] = useState(false);
-  const [navigation, setNavigation] = useState({ loading: true, back: false, forward: false });
+  const [error, setError] = useState(url === null);
+  const [navigation, setNavigation] = useState({
+    loading: url !== null,
+    back: false,
+    forward: false,
+  });
   const inject = useCallback(async () => {
     const element = view.current;
     if (!element || !ready.current) return;
@@ -287,19 +291,23 @@ export function RewardsWebview({ onClose }: { onClose: () => void }) {
           >
             {intl.formatMessage({ id: "common.refresh" })}
           </Button>
-          <Button variant="ghost" onClick={() => void platform.openExternal(url)}>
-            {intl.formatMessage({ id: "rewards.openWebsite" })}
-          </Button>
+          {url && (
+            <Button variant="ghost" onClick={() => void platform.openExternal(url)}>
+              {intl.formatMessage({ id: "rewards.openWebsite" })}
+            </Button>
+          )}
         </div>
       )}
       {/* 网页视口必须铺满窗口；限宽交给网站内容，否则滚动条也会被居中内缩。 */}
-      <webview
-        ref={attach}
-        src={url}
-        partition={REWARDS_PARTITION}
-        className="min-h-0 w-full flex-1 bg-background"
-        data-testid="rewards-webview"
-      />
+      {url && (
+        <webview
+          ref={attach}
+          src={url}
+          partition={REWARDS_PARTITION}
+          className="min-h-0 w-full flex-1 bg-background"
+          data-testid="rewards-webview"
+        />
+      )}
     </section>
   );
 }

@@ -22,21 +22,27 @@ interface CachedZaiBusinessToken {
 
 interface ZaiBusinessTokenResolverOptions {
   apiClient: ApiClient;
-  loginUrl: string;
+  /**
+   * Explicitly configured business-login URL (env `ZAI_BUSINESS_LOGIN_URL`).
+   * There is deliberately no default: the vendor-hosted login endpoint was
+   * removed with the vendor login flow (review fix F4), so an unset value
+   * means the business-token exchange is not configured.
+   */
+  loginUrl?: string;
   timeoutMs: number;
   now?: () => number;
 }
 
 export class ZaiBusinessTokenResolver {
   private readonly apiClient: ApiClient;
-  private readonly loginUrl: string;
+  private readonly loginUrl: string | undefined;
   private readonly timeoutMs: number;
   private readonly now: () => number;
   private cachedToken: CachedZaiBusinessToken | null = null;
 
   constructor(options: ZaiBusinessTokenResolverOptions) {
     this.apiClient = options.apiClient;
-    this.loginUrl = options.loginUrl;
+    this.loginUrl = options.loginUrl?.trim() ? options.loginUrl : undefined;
     this.timeoutMs = options.timeoutMs;
     this.now = options.now ?? Date.now;
   }
@@ -45,6 +51,9 @@ export class ZaiBusinessTokenResolver {
     const normalizedToken = oauthAccessToken.trim();
     if (!normalizedToken) {
       throw new Error("zai_oauth_required");
+    }
+    if (!this.loginUrl) {
+      throw new Error("zai_business_login_not_configured");
     }
 
     const cachedToken = this.cachedToken;
@@ -68,9 +77,13 @@ export class ZaiBusinessTokenResolver {
   }
 
   private async exchangeBusinessToken(oauthAccessToken: string): Promise<string> {
+    const loginUrl = this.loginUrl;
+    if (!loginUrl) {
+      throw new Error("zai_business_login_not_configured");
+    }
     let payload: ZaiBusinessLoginEnvelope;
     try {
-      payload = await readApiJson<ZaiBusinessLoginEnvelope>(this.apiClient, this.loginUrl, {
+      payload = await readApiJson<ZaiBusinessLoginEnvelope>(this.apiClient, loginUrl, {
         method: "POST",
         timeoutMs: this.timeoutMs,
         headers: {

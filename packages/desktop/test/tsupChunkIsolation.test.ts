@@ -131,8 +131,8 @@ describe("desktop tsup chunk isolation", () => {
         OSS_PATH_PREFIX: "kanbanos/electron/releases",
       }),
     ).toEqual([
-      "https://cdn-zcode.z.ai/zcode/electron/releases",
-      "https://cdn.zcode-ai.com/zcode/electron/releases",
+      "https://cdn-zcode.z.ai/kanbanos/electron/releases",
+      "https://cdn.zcode-ai.com/kanbanos/electron/releases",
     ]);
   });
 

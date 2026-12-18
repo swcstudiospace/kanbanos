@@ -184,6 +184,14 @@ export class ZaiWebOAuthProvider {
       return `${this.config.bigmodelAuthorizeUrl}?${query.toString()}`;
     }
 
+    // 未配置的 Z.AI OAuth 不得拼出授权 URL（review fix R2-2）：origin/clientId
+    // 为空时明确失败，而不是把用户送到空地址或厂商默认入口。
+    if (!this.config.authorizeUrl || !this.config.clientId) {
+      throw new Error(
+        "Z.AI OAuth is not configured for this web client (authorize URL or client id missing)",
+      );
+    }
+
     const query = new URLSearchParams({
       redirect_uri: redirectUri,
       response_type: "code",

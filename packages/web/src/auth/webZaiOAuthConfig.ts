@@ -27,7 +27,12 @@ function normalizeZaiOAuthOrigin(value: string): string {
 }
 
 function buildZaiOAuthAuthorizeUrl(origin: string | undefined): string {
-  return `${normalizeZaiOAuthOrigin(origin?.trim() || "https://chat.z.ai")}/api/oauth/authorize`;
+  const trimmed = origin?.trim();
+  // No vendor fallback (review fix R2-2): the hosted Z.AI login origin was
+  // removed with the decoupling, so an unconfigured origin yields an empty
+  // authorize URL and ZaiWebOAuthProvider refuses to start a login from it —
+  // the provider is simply not configured, never silently the vendor's.
+  return trimmed ? `${normalizeZaiOAuthOrigin(trimmed)}/api/oauth/authorize` : "";
 }
 
 /**
@@ -55,7 +60,8 @@ export function createWebZaiOAuthConfig(env: WebImportMetaEnv = {}): WebZaiOAuth
     authorizeUrl: buildZaiOAuthAuthorizeUrl(env.VITE_ZAI_OAUTH_ORIGIN),
     tokenUrl: "/api/v1/oauth/token",
     // client_id 会出现在授权 URL 中，属于公开配置；这里允许 VITE_ 注入，但不能放 secret/token。
-    clientId: env.VITE_ZAI_OAUTH_CLIENT_ID?.trim() || "client_P8X5CMWmlaRO9gyO-KSqtg",
+    // 无内置默认 client id（review fix R2-2）：未注入即未配置，与 origin 一起为空。
+    clientId: env.VITE_ZAI_OAUTH_CLIENT_ID?.trim() || "",
     bigmodelAuthorizeUrl: buildBigModelAuthorizeUrl(env.VITE_BIGMODEL_OAUTH_ORIGIN),
     // BigModel 用 appId 而不是 client_id，且默认值就是桌面端在用的 "kanbanos"。
     bigmodelAppId: env.VITE_BIGMODEL_OAUTH_APP_ID?.trim() || "kanbanos",

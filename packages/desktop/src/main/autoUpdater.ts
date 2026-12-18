@@ -11,14 +11,11 @@ const execFileAsync = promisify(execFile);
 const LINUX_SUDO_PROBE_TIMEOUT_MS = 3_000;
 import {
   DEFAULT_LOCALE,
-  DEFAULT_KANBANOS_ENDPOINT_ORIGIN,
-  TEST_KANBANOS_ENDPOINT_ORIGIN,
   PlatformChannels,
   KANBANOS_VERSION,
   desktopMenuMessageIds,
   formatDesktopMenuMessage,
   getDesktopMenuMessage,
-  resolveRuntimeKanbanOSEndpointOrigin,
   type ElectronReleaseChannel,
   type Locale,
   type PostUpdateReleaseNotesPayload,
@@ -27,7 +24,8 @@ import {
 } from "@kanbanos/shared";
 import { logger } from "./logger.js";
 import { readWindowsAuthenticodeSignature } from "../../scripts/powershell-command.mjs";
-import { ManifestUpdateProvider, getElectronReleasePlatform } from "./manifestUpdateProvider.js";
+// The vendor manifest update provider was removed; updates use GitHub Releases
+// (see applyGitHubUpdateProvider below and electron-builder.config.js).
 
 export const CHECK_FOR_UPDATE_MENU_ID = "check-for-update";
 const AUTO_UPDATE_POLL_INTERVAL_MS = 15 * 60 * 1000;
@@ -54,6 +52,7 @@ let activeAutoUpdateCheckChannel: ElectronReleaseChannel | null = null;
 let settlingAutoUpdateCheckId: number | null = null;
 let availableUpdateReleaseNotes: PostUpdateReleaseNotesPayload | null = null;
 let availableUpdateChannel: ElectronReleaseChannel = "stable";
+let githubUpdateProviderActive = false;
 let downloadingUpdateVersion: string | null = null;
 let downloadingUpdateReleaseNotes: PostUpdateReleaseNotesPayload | null = null;
 let downloadingUpdateChannel: ElectronReleaseChannel | null = null;
@@ -288,11 +287,28 @@ function readUpdateInfoReleaseChannel(
     : null;
 }
 
+/**
+ * The release channel an update result belongs to (review fix F2). The
+ * deleted ManifestUpdateProvider stamped `kanbanosReleaseChannel` onto the
+ * UpdateInfo it returned; electron-updater's GitHub provider cannot stamp
+ * custom fields, so on the github-provider path the channel is restored
+ * from the check itself: `activeAutoUpdateCheckChannel` is the channel the
+ * in-flight check was begun (and settings-synced) for, which is exactly
+ * what the manifest provider used to stamp. A stamped value, when one is
+ * present, still wins so stale-result detection keeps working.
+ */
+function resolveUpdateInfoReleaseChannel(info: UpdateDownloadedInfoLike): ElectronReleaseChannel {
+  return (
+    readUpdateInfoReleaseChannel(info) ?? activeAutoUpdateCheckChannel ?? availableUpdateChannel
+  );
+}
+
 function beginAutoUpdateCheck(): number {
   checkForUpdatesInFlight = true;
   autoUpdateCheckGeneration += 1;
   activeAutoUpdateCheckId = autoUpdateCheckGeneration;
   activeAutoUpdateCheckChannel = availableUpdateChannel;
+  applyReleaseChannelToUpdater(availableUpdateChannel);
   settlingAutoUpdateCheckId = null;
   return activeAutoUpdateCheckId;
 }
@@ -1065,44 +1081,66 @@ async function syncAutoUpdateCheckChannelFromSettings(
   // 如果 begin 阶段仍用默认 stable 作为 expected channel，冷启动 preview 结果会被误判为 stale。
   availableUpdateChannel = nextChannel;
   activeAutoUpdateCheckChannel = nextChannel;
+  applyReleaseChannelToUpdater(nextChannel);
 }
 
-function applyManifestUpdateProvider(options: InitAutoUpdaterOptions): void {
-  // 在更新器装配边界再次约束，避免内部调用绕过启动配置解析。
-  const manifestUrl = app.isPackaged ? undefined : options.updateFeedSource?.url.trim();
+/**
+ * Maps the KanbanOS release channel onto the electron-updater settings
+ * the GitHub provider actually consumes (review fixes R2-1 and R9-1).
+ * Packaging emits a single latest.yml for every build —
+ * electron-builder.config.js pins detectUpdateChannel: false
+ * ("prereleases also generate the unified latest.yml", pinned by
+ * electronBuilderLinuxPackageTargets.test.ts) — so there is no
+ * per-channel manifest to fetch and the updater channel must stay at
+ * its default: setting a custom channel would make the provider look
+ * for <channel>.yml, which packaging never produces. The tracks are
+ * differentiated by prerelease eligibility instead: a stable check
+ * resolves /releases/latest (the newest non-prerelease release),
+ * while a preview check sets allowPrerelease so the provider also
+ * considers prerelease releases; for a prerelease tag the provider
+ * first tries the tag-derived channel file and falls back to
+ * latest.yml, the file packaging actually ships. Before R2-1 the
+ * provider was applied with neither setting touched, so preview users
+ * silently received stable builds while the result mapping labelled
+ * them by the requested channel (F2). No-op unless the GitHub
+ * provider is the applied one (the generic dev feed has no prerelease
+ * eligibility to toggle).
+ */
+function applyReleaseChannelToUpdater(channel: ElectronReleaseChannel): void {
+  if (!githubUpdateProviderActive) {
+    return;
+  }
+  autoUpdater.channel = null;
+  autoUpdater.allowPrerelease = channel === "preview";
+}
+
+function applyGitHubUpdateProvider(options: InitAutoUpdaterOptions): void {
+  // Updates come from public GitHub Releases of swcstudiospace/kanbanos; no
+  // KanbanOS/vendor backend and no authorization header are involved. The
+  // electron-builder `publish: github` config in electron-builder.config.js is
+  // the matching packaging-side configuration. No token is embedded: a private
+  // repo would not be readable by this provider, by design.
+  const devFeedUrl = app.isPackaged ? undefined : options.updateFeedSource?.url.trim();
+  if (devFeedUrl) {
+    githubUpdateProviderActive = false;
+    autoUpdater.setFeedURL({
+      provider: "generic",
+      url: devFeedUrl,
+      useMultipleRangeRequest: false,
+    });
+    logger.info(
+      `[auto-update] generic dev update feed applied url=${redactUpdateFeedUrlForLog(devFeedUrl)}`,
+    );
+    return;
+  }
+  githubUpdateProviderActive = true;
+  applyReleaseChannelToUpdater(availableUpdateChannel);
   autoUpdater.setFeedURL({
-    provider: "custom",
-    updateProvider: ManifestUpdateProvider,
-    endpointOrigin: DEFAULT_KANBANOS_ENDPOINT_ORIGIN,
-    ...(manifestUrl ? { manifestUrl } : {}),
-    releasePlatform: getElectronReleasePlatform(),
-    deviceMid: options.deviceMid,
-    resolveKanbanOSJwtToken: options.resolveKanbanOSJwtToken,
-    resolveEndpointOrigin: async () => {
-      const origin = await (
-        options.resolveEndpointOrigin ?? (() => resolveRuntimeKanbanOSEndpointOrigin(process.env))
-      )();
-      // 通用后端覆盖不是更新发布授权；正式包只允许既有官方 HTTPS 入口。
-      if (
-        app.isPackaged &&
-        origin !== DEFAULT_KANBANOS_ENDPOINT_ORIGIN &&
-        origin !== TEST_KANBANOS_ENDPOINT_ORIGIN
-      ) {
-        return DEFAULT_KANBANOS_ENDPOINT_ORIGIN;
-      }
-      return origin;
-    },
-    resolveReleaseChannel: async () => {
-      const channel = await resolveUpdateReleaseChannel(options.settingService);
-      if (!isUpdateTargetLocked()) availableUpdateChannel = channel;
-      return channel;
-    },
+    provider: "github",
+    owner: "swcstudiospace",
+    repo: "kanbanos",
   });
-  logger.info(
-    manifestUrl
-      ? `[auto-update] service manifest provider applied platform=${getElectronReleasePlatform()} manifestUrl=${redactUpdateFeedUrlForLog(manifestUrl)}`
-      : `[auto-update] service manifest provider applied platform=${getElectronReleasePlatform()}`,
-  );
+  logger.info("[auto-update] github update provider applied repo=swcstudiospace/kanbanos");
 }
 
 function pickFallbackReleaseNotesMarkdown(
@@ -1922,7 +1960,7 @@ export async function initAutoUpdater(options: InitAutoUpdaterOptions = {}): Pro
     // 保留上游的哈希校验；下载回调不再验签，唯一验签关口是退出前的 quitAndInstallUpdate。
     autoUpdater.verifyUpdateCodeSignature = async () => null;
   }
-  applyManifestUpdateProvider(options);
+  applyGitHubUpdateProvider(options);
 
   const triggerCheckForUpdates = (reason: string) => {
     if (quitAndInstallState !== "idle") return;
@@ -2001,7 +2039,7 @@ export async function initAutoUpdater(options: InitAutoUpdaterOptions = {}): Pro
         return;
       }
 
-      const channel = infoChannel ?? availableUpdateChannel;
+      const channel = resolveUpdateInfoReleaseChannel(info);
       const skipped = await isSkippedUpdateVersion(info.version, channel, options.settingService);
       if (isUpdateTargetLocked()) return;
       if (skipped) {
@@ -2281,8 +2319,14 @@ export function requestForceAutoUpdate(
 
   const checkId = beginAutoUpdateCheck();
   setAutoUpdaterMenuState({ kind: "checking", enabled: false });
-  autoUpdater
-    .checkForUpdates()
+  // 手动/强制检查也必须先按设置同步通道（review fix R3-1）：冷启动时
+  // availableUpdateChannel 还是默认 stable，不同步会让 preview 用户从这些
+  // 入口查到 stable 结果；与 triggerCheckForUpdates 的检查路径保持一致。
+  (async () => {
+    await syncAutoUpdateCheckChannelFromSettings(checkId, autoUpdaterSettingService, reason);
+    if (isUpdateTargetLocked()) return;
+    await autoUpdater.checkForUpdates();
+  })()
     .catch((err) => {
       if (isUpdateTargetLocked()) return;
       const message = err instanceof Error ? err.message : String(err);
@@ -2333,8 +2377,12 @@ export function requestAutoUpdateCheckWithoutWindow(reason = "force-update") {
 
   const checkId = beginAutoUpdateCheck();
   setAutoUpdaterMenuState({ kind: "checking", enabled: false });
-  autoUpdater
-    .checkForUpdates()
+  // 同 requestForceAutoUpdate：先按设置同步通道再检查（review fix R3-1）。
+  (async () => {
+    await syncAutoUpdateCheckChannelFromSettings(checkId, autoUpdaterSettingService, reason);
+    if (isUpdateTargetLocked()) return;
+    await autoUpdater.checkForUpdates();
+  })()
     .catch((err) => {
       if (isUpdateTargetLocked()) return;
       logger.error(`[auto-update] ${reason} check failed:`, err);
@@ -2406,13 +2454,22 @@ export function checkForUpdateMenuClick(originWindow?: BrowserWindow | null) {
   }
 
   manualCheckWebContentsId = targetWindow.webContents.id;
-  const manualCheckChannel = getAutoUpdaterReleaseChannelForCurrentState();
   // 已发现的版本继续显示，检查结果回来后再替换，避免菜单先闪成“正在检查”。
   if (!hasVisibleUpdateTarget(menuState)) {
     setAutoUpdaterMenuState({ kind: "checking", enabled: false });
   }
   const checkId = beginAutoUpdateCheck();
   (async () => {
+    // 菜单手动检查同样先按设置同步通道（review fix R3-1）。
+    await syncAutoUpdateCheckChannelFromSettings(
+      checkId,
+      autoUpdaterSettingService,
+      "manual check",
+    );
+    // 通道同步后再取手动检查通道（review fix R4-1）：冷启动时同步前的通道还是
+    // 默认 stable，用它清 skipped 版本会清错通道，同步后的 preview 结果会被
+    // 当作已跳过而压掉。
+    const manualCheckChannel = getAutoUpdaterReleaseChannelForCurrentState();
     await clearSkippedUpdateVersionForManualCheck(manualCheckChannel, autoUpdaterSettingService);
     if (isUpdateTargetLocked()) return;
     await autoUpdater.checkForUpdates();

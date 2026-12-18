@@ -1,9 +1,9 @@
 import {
   ZAI_PROVIDER_ID,
   ZAI_CN_PROVIDER_ID,
-  buildRuntimeZaiBusinessUrl,
   buildRuntimeZaiOAuthUrl,
   resolveZaiOAuthClientId,
+  resolveZaiOAuthOrigin,
 } from "@kanbanos/shared";
 import type { OAuthProviderRuntimeConfig } from "../runtimeConfig.js";
 import {
@@ -16,15 +16,16 @@ import {
 export const ZAI_OAUTH_PROVIDER_CONFIG: Omit<OAuthProviderRuntimeConfig, "appSecret"> = {
   id: ZAI_PROVIDER_ID,
   displayName: "Z.ai",
-  enabled: true,
+  // Z.AI is an optional api-key model provider in KanbanOS; the vendor-hosted
+  // OAuth login was removed, so this OAuth provider is disabled and
+  // unconfigured by default. URLs and the client id can still be supplied
+  // explicitly via env (see createZaiProviderRuntimeConfig).
+  enabled: false,
   order: 1,
-  // ZAI 当前 OAuth 授权入口使用 /api/oauth 前缀，继续走 /auth/oauth 会打开旧入口。
-  authorizeUrl: "https://chat.z.ai/api/oauth/authorize",
-  tokenUrl: "https://zcode.z.ai/api/v1/oauth/token",
-  userinfoUrl: "https://chat.z.ai/api/oauth/userinfo",
-  businessLoginUrl: "https://api.z.ai/api/auth/z/login",
-  // 生产 client_id 不是 secret，但保留 fallback 可以避免未配置 env 的旧构建直接无法登录。
-  appId: "client_P8X5CMWmlaRO9gyO-KSqtg",
+  authorizeUrl: "",
+  tokenUrl: "",
+  userinfoUrl: "",
+  appId: "",
   redirectUri: "kanbanos://oauth/callback",
 };
 
@@ -34,13 +35,13 @@ export function createZaiProviderRuntimeConfig(env: NodeJS.ProcessEnv): OAuthPro
     enabled: readBoolean(env, "ZAI_OAUTH_ENABLED", ZAI_OAUTH_PROVIDER_CONFIG.enabled),
     authorizeUrl:
       readEnv(env, "ZAI_OAUTH_AUTHORIZE_URL") ??
-      buildRuntimeZaiOAuthUrl(env, "/api/oauth/authorize"),
+      (resolveZaiOAuthOrigin(env) ? buildRuntimeZaiOAuthUrl(env, "/api/oauth/authorize") : ""),
     tokenUrl:
       readEnv(env, "ZAI_OAUTH_TOKEN_URL") ?? buildKanbanOSApiUrlFromEnv(env, "/api/v1/oauth/token"),
     userinfoUrl: resolveZaiUserinfoUrl(env),
-    businessLoginUrl:
-      readEnv(env, "ZAI_BUSINESS_LOGIN_URL") ??
-      buildRuntimeZaiBusinessUrl(env, "/api/auth/z/login"),
+    // No business-token exchange: the /api/auth/z/login exchange was part of
+    // the removed vendor login flow. Only an explicit env override remains.
+    businessLoginUrl: readEnv(env, "ZAI_BUSINESS_LOGIN_URL"),
     appId:
       // client_id 是公开 OAuth app 标识，按环境覆盖，避免测试/生产 OAuth 应用混用。
       resolveZaiOAuthClientId(env),
@@ -50,7 +51,8 @@ export function createZaiProviderRuntimeConfig(env: NodeJS.ProcessEnv): OAuthPro
 
 export function resolveZaiUserinfoUrl(env: NodeJS.ProcessEnv): string {
   return (
-    readEnv(env, "ZAI_OAUTH_USERINFO_URL") ?? buildRuntimeZaiOAuthUrl(env, "/api/oauth/userinfo")
+    readEnv(env, "ZAI_OAUTH_USERINFO_URL") ??
+    (resolveZaiOAuthOrigin(env) ? buildRuntimeZaiOAuthUrl(env, "/api/oauth/userinfo") : "")
   );
 }
 
