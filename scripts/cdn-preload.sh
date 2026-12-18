@@ -77,14 +77,20 @@ parse_csv_values() {
 while IFS= read -r value; do CDN_DOMAIN_TARGETS+=("$value"); done < <(parse_csv_values "$CDN_DOMAIN_RAW")
 while IFS= read -r value; do CDN_PRELOAD_PROFILE_TARGETS+=("$value"); done < <(parse_csv_values "$CDN_PRELOAD_PROFILE_RAW")
 
-if [[ ${#CDN_DOMAIN_TARGETS[@]} -eq 0 ]]; then
-  echo "Error: CDN_DOMAIN must contain at least one domain" >&2
-  exit 1
-fi
+# 域名与 profile 的一致性校验只属于提交阶段（review fix R3-3）：monitor 阶段
+# 只读提交阶段写下的任务清单，按清单里存的 target index 取 profile 查询状态，
+# 从不解析域名。内置默认域名移除后，未设置 CDN_DOMAIN 的 monitor job 不应被
+# 这条提交阶段校验挡住。
+if [[ "$PHASE" == "submit" ]]; then
+  if [[ ${#CDN_DOMAIN_TARGETS[@]} -eq 0 ]]; then
+    echo "Error: CDN_DOMAIN must contain at least one domain" >&2
+    exit 1
+  fi
 
-if [[ ${#CDN_PRELOAD_PROFILE_TARGETS[@]} -ne 0 && ${#CDN_PRELOAD_PROFILE_TARGETS[@]} -ne 1 && ${#CDN_PRELOAD_PROFILE_TARGETS[@]} -ne ${#CDN_DOMAIN_TARGETS[@]} ]]; then
-  echo "Error: CDN_PRELOAD_PROFILE must contain one value or match CDN_DOMAIN count (${#CDN_DOMAIN_TARGETS[@]}), got ${#CDN_PRELOAD_PROFILE_TARGETS[@]}" >&2
-  exit 1
+  if [[ ${#CDN_PRELOAD_PROFILE_TARGETS[@]} -ne 0 && ${#CDN_PRELOAD_PROFILE_TARGETS[@]} -ne 1 && ${#CDN_PRELOAD_PROFILE_TARGETS[@]} -ne ${#CDN_DOMAIN_TARGETS[@]} ]]; then
+    echo "Error: CDN_PRELOAD_PROFILE must contain one value or match CDN_DOMAIN count (${#CDN_DOMAIN_TARGETS[@]}), got ${#CDN_PRELOAD_PROFILE_TARGETS[@]}" >&2
+    exit 1
+  fi
 fi
 
 target_preload_profile_at() {

@@ -266,6 +266,12 @@ export class ZaiProviderAdapter implements OAuthProviderAdapter {
   buildAuthorizeUrl(context: OAuthProviderContext): string {
     if (this.providerId === ZAI_CN_PROVIDER_ID)
       throw new Error("中国区授权必须使用服务端 init 返回的 URL");
+    // 未配置的 Z.AI OAuth 不得拼出授权 URL（review fix R3-2，与 Web 端 R2-2
+    // 同一契约）：authorizeUrl/appId 为空时明确失败，而不是生成 client_id
+    // 为空的坏 URL。授权无法开始，exchangeToken 也就无从被调用。
+    if (!this.config.authorizeUrl || !this.config.appId) {
+      throw new Error("Z.AI OAuth is not configured (authorize URL or client id missing)");
+    }
     const query = new URLSearchParams({
       redirect_uri: context.redirectUri,
       response_type: "code",

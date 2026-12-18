@@ -2310,8 +2310,14 @@ export function requestForceAutoUpdate(
 
   const checkId = beginAutoUpdateCheck();
   setAutoUpdaterMenuState({ kind: "checking", enabled: false });
-  autoUpdater
-    .checkForUpdates()
+  // 手动/强制检查也必须先按设置同步通道（review fix R3-1）：冷启动时
+  // availableUpdateChannel 还是默认 stable，不同步会让 preview 用户从这些
+  // 入口查到 stable 结果；与 triggerCheckForUpdates 的检查路径保持一致。
+  (async () => {
+    await syncAutoUpdateCheckChannelFromSettings(checkId, autoUpdaterSettingService, reason);
+    if (isUpdateTargetLocked()) return;
+    await autoUpdater.checkForUpdates();
+  })()
     .catch((err) => {
       if (isUpdateTargetLocked()) return;
       const message = err instanceof Error ? err.message : String(err);
@@ -2362,8 +2368,12 @@ export function requestAutoUpdateCheckWithoutWindow(reason = "force-update") {
 
   const checkId = beginAutoUpdateCheck();
   setAutoUpdaterMenuState({ kind: "checking", enabled: false });
-  autoUpdater
-    .checkForUpdates()
+  // 同 requestForceAutoUpdate：先按设置同步通道再检查（review fix R3-1）。
+  (async () => {
+    await syncAutoUpdateCheckChannelFromSettings(checkId, autoUpdaterSettingService, reason);
+    if (isUpdateTargetLocked()) return;
+    await autoUpdater.checkForUpdates();
+  })()
     .catch((err) => {
       if (isUpdateTargetLocked()) return;
       logger.error(`[auto-update] ${reason} check failed:`, err);
@@ -2442,6 +2452,12 @@ export function checkForUpdateMenuClick(originWindow?: BrowserWindow | null) {
   }
   const checkId = beginAutoUpdateCheck();
   (async () => {
+    // 菜单手动检查同样先按设置同步通道（review fix R3-1）。
+    await syncAutoUpdateCheckChannelFromSettings(
+      checkId,
+      autoUpdaterSettingService,
+      "manual check",
+    );
     await clearSkippedUpdateVersionForManualCheck(manualCheckChannel, autoUpdaterSettingService);
     if (isUpdateTargetLocked()) return;
     await autoUpdater.checkForUpdates();
