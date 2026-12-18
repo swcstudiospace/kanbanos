@@ -322,8 +322,14 @@ function applySelectedKanbanOSEnvLinks(env: Record<string, string>): Record<stri
   const zaiOAuthClientId = env.ZAI_OAUTH_CLIENT_ID?.trim() || resolveZaiOAuthClientId(endpointEnv);
   const linked: Record<string, string> = {
     ...env,
-    KANBANOS_BASE_URL: env.KANBANOS_BASE_URL ?? resolveRuntimeKanbanOSEndpointOrigin(endpointEnv),
-    ZAI_BUSINESS_BASE_URL: env.ZAI_BUSINESS_BASE_URL ?? resolveZaiBusinessBaseUrl(endpointEnv),
+    // Same trim-or-resolve treatment for the remaining direct reads
+    // (review fix R8-2): an empty/whitespace value (e.g. copied from an
+    // example .env assignment) must resolve to the default instead of
+    // propagating "" into the linked child env.
+    KANBANOS_BASE_URL:
+      env.KANBANOS_BASE_URL?.trim() || resolveRuntimeKanbanOSEndpointOrigin(endpointEnv),
+    ZAI_BUSINESS_BASE_URL:
+      env.ZAI_BUSINESS_BASE_URL?.trim() || resolveZaiBusinessBaseUrl(endpointEnv),
   };
   if (zaiOAuthOrigin) linked.ZAI_OAUTH_ORIGIN = zaiOAuthOrigin;
   else delete linked.ZAI_OAUTH_ORIGIN;
