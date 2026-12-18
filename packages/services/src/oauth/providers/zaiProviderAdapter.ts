@@ -402,6 +402,12 @@ export class ZaiProviderAdapter implements OAuthProviderAdapter {
     tokenSet: OAuthTokenSet,
     _context: OAuthProviderContext,
   ): Promise<OAuthUserProfile> {
+    // userinfoUrl 为空时失败关闭（review fix R9-3）：只显式配置了
+    // ZAI_OAUTH_AUTHORIZE_URL 而没有 origin/userinfo URL 时，
+    // resolveZaiUserinfoUrl 给出 ""，不得把空 URL 交给 readApiJson。
+    if (!this.config.userinfoUrl) {
+      throw new Error("Z.AI OAuth is not configured (userinfo URL missing)");
+    }
     if (this.lastBackendUserProfile?.state === _context.state) {
       const profile = this.lastBackendUserProfile.profile;
       this.lastBackendUserProfile = null;

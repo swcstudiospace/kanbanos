@@ -1085,23 +1085,32 @@ async function syncAutoUpdateCheckChannelFromSettings(
 }
 
 /**
- * Maps the KanbanOS release channel onto the electron-updater channel the
- * GitHub provider fetches (review fix R2-1). electron-updater resolves the
- * channel manifest (<channel>.yml) from the matching release track:
- * "latest" is the stable track — the only one /releases/latest serves —
- * and "preview" is the prerelease track. Before this mapping existed the
- * provider was applied without any channel, so it always fetched the
- * default "latest" channel: preview users silently received stable builds
- * while the result mapping labelled them by the requested channel (F2).
- * Prereleases are eligible only on the preview track. No-op unless the
- * GitHub provider is the applied one (the generic dev feed is not
- * channel-scoped).
+ * Maps the KanbanOS release channel onto the electron-updater settings
+ * the GitHub provider actually consumes (review fixes R2-1 and R9-1).
+ * Packaging emits a single latest.yml for every build —
+ * electron-builder.config.js pins detectUpdateChannel: false
+ * ("prereleases also generate the unified latest.yml", pinned by
+ * electronBuilderLinuxPackageTargets.test.ts) — so there is no
+ * per-channel manifest to fetch and the updater channel must stay at
+ * its default: setting a custom channel would make the provider look
+ * for <channel>.yml, which packaging never produces. The tracks are
+ * differentiated by prerelease eligibility instead: a stable check
+ * resolves /releases/latest (the newest non-prerelease release),
+ * while a preview check sets allowPrerelease so the provider also
+ * considers prerelease releases; for a prerelease tag the provider
+ * first tries the tag-derived channel file and falls back to
+ * latest.yml, the file packaging actually ships. Before R2-1 the
+ * provider was applied with neither setting touched, so preview users
+ * silently received stable builds while the result mapping labelled
+ * them by the requested channel (F2). No-op unless the GitHub
+ * provider is the applied one (the generic dev feed has no prerelease
+ * eligibility to toggle).
  */
 function applyReleaseChannelToUpdater(channel: ElectronReleaseChannel): void {
   if (!githubUpdateProviderActive) {
     return;
   }
-  autoUpdater.channel = channel === "preview" ? "preview" : "latest";
+  autoUpdater.channel = null;
   autoUpdater.allowPrerelease = channel === "preview";
 }
 
