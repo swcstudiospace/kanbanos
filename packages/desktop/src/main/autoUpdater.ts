@@ -286,6 +286,22 @@ function readUpdateInfoReleaseChannel(
     : null;
 }
 
+/**
+ * The release channel an update result belongs to (review fix F2). The
+ * deleted ManifestUpdateProvider stamped `kanbanosReleaseChannel` onto the
+ * UpdateInfo it returned; electron-updater's GitHub provider cannot stamp
+ * custom fields, so on the github-provider path the channel is restored
+ * from the check itself: `activeAutoUpdateCheckChannel` is the channel the
+ * in-flight check was begun (and settings-synced) for, which is exactly
+ * what the manifest provider used to stamp. A stamped value, when one is
+ * present, still wins so stale-result detection keeps working.
+ */
+function resolveUpdateInfoReleaseChannel(info: UpdateDownloadedInfoLike): ElectronReleaseChannel {
+  return (
+    readUpdateInfoReleaseChannel(info) ?? activeAutoUpdateCheckChannel ?? availableUpdateChannel
+  );
+}
+
 function beginAutoUpdateCheck(): number {
   checkForUpdatesInFlight = true;
   autoUpdateCheckGeneration += 1;
@@ -1987,7 +2003,7 @@ export async function initAutoUpdater(options: InitAutoUpdaterOptions = {}): Pro
         return;
       }
 
-      const channel = infoChannel ?? availableUpdateChannel;
+      const channel = resolveUpdateInfoReleaseChannel(info);
       const skipped = await isSkippedUpdateVersion(info.version, channel, options.settingService);
       if (isUpdateTargetLocked()) return;
       if (skipped) {

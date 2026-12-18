@@ -292,7 +292,9 @@ export function resolveZaiOAuthOrigin(env: RuntimeZaiEndpointEnv = {}): string {
 
   // No hosted OAuth origin is configured by default: the vendor login was
   // removed and Z.AI remains an optional api-key model provider. An empty
-  // string means "not configured"; callers must not build OAuth URLs from it.
+  // string means "not configured"; the URL builders below refuse it with
+  // ZaiOAuthNotConfiguredError, and env propagation omits the key entirely
+  // (see desktopRuntimeEnv) so "" is never mistaken for a configured value.
   return configuredOrigin ? normalizeKanbanOSEndpointOrigin(configuredOrigin) : "";
 }
 
@@ -330,13 +332,35 @@ export function resolveZaiOAuthClientId(env: RuntimeZaiEndpointEnv = {}): string
   );
 }
 
+/**
+ * Typed not-configured failure for the Z.AI OAuth surface (review fix F5).
+ * Building an OAuth URL without a configured origin is a configuration
+ * error, not a generic endpoint-normalization failure: callers can catch
+ * this class (or check `resolveZaiOAuthOrigin(env) === ""` first) and treat
+ * the provider as not configured.
+ */
+export class ZaiOAuthNotConfiguredError extends Error {
+  readonly code = "zai_oauth_not_configured";
+  constructor(message = "Z.AI OAuth origin is not configured") {
+    super(message);
+    this.name = "ZaiOAuthNotConfiguredError";
+  }
+}
+
 export function buildZaiOAuthUrl(origin: string, path: string): string {
+  if (!origin.trim()) {
+    throw new ZaiOAuthNotConfiguredError();
+  }
   const normalizedPath = path.startsWith("/") ? path : `/${path}`;
   return `${normalizeKanbanOSEndpointOrigin(origin)}${normalizedPath}`;
 }
 
 export function buildRuntimeZaiOAuthUrl(env: RuntimeZaiEndpointEnv = {}, path: string): string {
-  return buildZaiOAuthUrl(resolveZaiOAuthOrigin(env), path);
+  const origin = resolveZaiOAuthOrigin(env);
+  if (!origin) {
+    throw new ZaiOAuthNotConfiguredError();
+  }
+  return buildZaiOAuthUrl(origin, path);
 }
 
 export function buildRuntimeZaiBusinessUrl(env: RuntimeZaiEndpointEnv = {}, path: string): string {

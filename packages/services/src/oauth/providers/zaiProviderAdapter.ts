@@ -237,9 +237,14 @@ export class ZaiProviderAdapter implements OAuthProviderAdapter {
     this.apiClient = apiClient;
     this.businessTokenResolver = new ZaiBusinessTokenResolver({
       apiClient,
-      // 测试 OAuth app 返回的 ZAI access_token 需要打到测试业务域换业务 token；
-      // 如果继续硬编码生产 api.z.ai，本地测试登录会在 OAuth token 成功后失败。
-      loginUrl: config.businessLoginUrl ?? "https://api.z.ai/api/auth/z/login",
+      // No vendor fallback (review fix F4): the business-login URL comes only
+      // from explicit configuration (env ZAI_BUSINESS_LOGIN_URL, e.g. a test
+      // business domain). The previous hardcoded production
+      // https://api.z.ai/api/auth/z/login fallback silently sent OAuth
+      // tokens to the vendor endpoint whenever config was absent; unset now
+      // means the exchange is not configured and the resolver throws
+      // zai_business_login_not_configured.
+      loginUrl: config.businessLoginUrl,
       timeoutMs: ZAI_BUSINESS_TOKEN_TIMEOUT_MS,
     });
   }

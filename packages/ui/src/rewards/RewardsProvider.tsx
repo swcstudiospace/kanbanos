@@ -29,14 +29,22 @@ export function RewardsProvider({ children, desktop }: { children: ReactNode; de
   const pendingLogin = useRef<number | null>(null);
   const openPage = useCallback(async () => {
     if (desktop) setOpened(true);
-    else
+    else {
+      const rewardsOrigin = resolveRewardsOrigin({ env: KANBANOS_ENV });
+      if (!rewardsOrigin) {
+        // Rewards is not configured (no trusted origin): opening is a no-op
+        // rather than navigating to an implicit local origin.
+        logger.warn("[rewards] open skipped: rewards origin is not configured");
+        return;
+      }
       await platform.openExternal(
         buildRewardsUrl(
-          resolveRewardsOrigin({ env: KANBANOS_ENV }),
+          rewardsOrigin,
           locale,
           resolveTheme(theme) === "dark" ? "zai-dark" : "zai-light",
         ),
       );
+    }
   }, [desktop, platform, locale, theme]);
   const open = useCallback(async () => {
     if (!user) {

@@ -312,13 +312,21 @@ function applySelectedKanbanOSEnvLinks(env: Record<string, string>): Record<stri
     KANBANOS_ENV,
   };
 
-  return {
+  // Not-configured values are omitted, never propagated as "": an empty
+  // ZAI_OAUTH_ORIGIN / ZAI_OAUTH_CLIENT_ID downstream reads as a configured
+  // (but broken) value instead of "Z.AI OAuth is not configured" (fix F5).
+  const zaiOAuthOrigin = env.ZAI_OAUTH_ORIGIN ?? resolveZaiOAuthOrigin(endpointEnv);
+  const zaiOAuthClientId = env.ZAI_OAUTH_CLIENT_ID ?? resolveZaiOAuthClientId(endpointEnv);
+  const linked: Record<string, string> = {
     ...env,
     KANBANOS_BASE_URL: env.KANBANOS_BASE_URL ?? resolveRuntimeKanbanOSEndpointOrigin(endpointEnv),
-    ZAI_OAUTH_ORIGIN: env.ZAI_OAUTH_ORIGIN ?? resolveZaiOAuthOrigin(endpointEnv),
     ZAI_BUSINESS_BASE_URL: env.ZAI_BUSINESS_BASE_URL ?? resolveZaiBusinessBaseUrl(endpointEnv),
-    ZAI_OAUTH_CLIENT_ID: env.ZAI_OAUTH_CLIENT_ID ?? resolveZaiOAuthClientId(endpointEnv),
   };
+  if (zaiOAuthOrigin) linked.ZAI_OAUTH_ORIGIN = zaiOAuthOrigin;
+  else delete linked.ZAI_OAUTH_ORIGIN;
+  if (zaiOAuthClientId) linked.ZAI_OAUTH_CLIENT_ID = zaiOAuthClientId;
+  else delete linked.ZAI_OAUTH_CLIENT_ID;
+  return linked;
 }
 
 function resolveHostProcessNodeEnv(): KanbanOSRuntimeEnv {
