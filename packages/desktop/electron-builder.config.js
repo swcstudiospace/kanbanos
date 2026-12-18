@@ -13,7 +13,7 @@ import {
 import { loadBuiltinProviderConfig } from "../../scripts/builtin-provider-config.mjs";
 import { noticesFileName, stageElectronNotices } from "../../scripts/third-party-notices.mjs";
 import { resolveNativeSearchReleasePlan } from "../../scripts/native-search-tools-config.mjs";
-import { getBuildMetadata } from "./scripts/build-metadata.mjs";
+import { getBuildMetadata, isPrereleaseVersion } from "./scripts/build-metadata.mjs";
 import { collectRuntimeModuleClosureEntries } from "./scripts/runtime-dependency-closure.mjs";
 import {
   resolvePackagedNodePtyPrebuildPath,
@@ -57,6 +57,10 @@ import {
 } from "./scripts/patch-nsis-install-section.mjs";
 
 const buildMetadata = getBuildMetadata();
+// 发布轨道跟随版本（review fix R10-2）：prerelease 版本以 prerelease 发布，
+// GitHub 才会给该 Release 打 prerelease 标记，/releases/latest（stable
+// 客户端的更新来源）才不会把预览版推给 stable 客户端。
+const publishReleaseType = isPrereleaseVersion(buildMetadata.appVersion) ? "prerelease" : "release";
 const targetPlatform = getTargetPlatform();
 // 修复原因：Windows Chrome 导入入口已暂时隐藏，默认安装包不应继续携带、签名或校验原生 helper。
 // 代码和完整供应链保留在显式 opt-in 后，便于未来恢复而不影响当前发布流程。
@@ -1130,7 +1134,7 @@ export default {
     provider: "github",
     owner: "swcstudiospace",
     repo: "kanbanos",
-    releaseType: "release",
+    releaseType: publishReleaseType,
     // 当前 OSS/CDN 对多 Range 请求返回 206，但 Content-Type 仍是 application/x-msdownload，
     // electron-updater 会因缺少 multipart/byteranges 直接回退整包下载。关闭 multiple range 后仍走差分，
     // 只是按单 Range 顺序拉取差异块，避免 Windows 用户更新时从约 15MB 退化成 300MB+ 全量包。
