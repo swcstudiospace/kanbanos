@@ -1,8 +1,8 @@
 # STATE — current position
 
-Last updated: 2026-12-17 (Muse takeover of Omp session 01a27f3d).
+Last updated: 2026-12-18 (Muse takeover of Omp session 01a27f3d — COMPLETE).
 
-## Takeover (2026-12-17) — see .planning/phases/01-takeover/takeover-summary.md
+## Takeover (2026-12-17 → 2026-12-18) — see .planning/phases/01-takeover/takeover-summary.md
 
 - Wave 1 (connectors): DONE — PR #2 merged `b0f7a405` at 5/5 + green CI.
 - Wave 2 (auth + provider catalog + registry wiring): DONE — PR #5 merged
@@ -10,12 +10,20 @@ Last updated: 2026-12-17 (Muse takeover of Omp session 01a27f3d).
   ultrathink-review 5/5 with all CI green and post-merge main CI success.
   Umbrella PR #3 closed as superseded (diff exceeded the review tool's
   512 KiB cap).
-- Wave 3 (onboarding spec): PR #4 OPEN, CI green, review 2/5 — the verbatim
-  spec's internal findings cannot pass the 5/5 gate and the brief requires
-  it verbatim. Blocked on the owner's ruling; not merged, not rewritten.
-- Wave 4 (Boot / Realm / Zai lanes): IN PROGRESS — all three lane
-  deliverables drafted from the original briefs; application and gating
-  proceed Boot → Realm → Zai, one PR per lane.
+- Wave 3 (onboarding spec): DONE — the owner ruled on 2026-12-17
+  (13:23 AEDT): "Amend the spec to match the code, then gate PR #4
+  normally." The spec was amended to match the code and PR #4 merged
+  `7daff3bd` at 5/5 + green CI.
+- Wave 4 (Boot / Realm / Zai lanes): DONE — PR #9 (Boot) merged
+  `e0d36fc5`, PR #10 (Realm) merged `3f60ac0f`, PR #11 (Zai) merged
+  `16234639`, each at ultrathink-review 5/5 with all CI green and
+  post-merge main CI success (PR #11: round 13 scored 5/5; post-merge
+  main CI run 50220935287 completed success).
+
+The takeover is complete: all four waves are merged to main at the
+5/5 + green-CI gate. No owner exception was used on any PR; Greptile
+was never invoked. Carried follow-ups (not blockers) are recorded in
+the takeover summary's closing section.
 
 ## Autonogrammer upgrade (pre-takeover programme)
 
