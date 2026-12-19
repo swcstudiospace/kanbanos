@@ -77,14 +77,14 @@ Plans:
 **Success Criteria** (what must be TRUE):
 
 1. U1a: CLI five-tool supervisor: concurrent starts, timeout/backoff, idle/starting/ready/unavailable/failed state machine, persisted toggle override
-2. U3c: Slash commands (uniform on/off/status per tool) and Core router (every prompt, visible disable-able record); Ultrathink via control.json with kanbanos host id; Realm to KANBANOS_REALM without widening policy
+2. U3c: Slash commands (`/toolkit on|off|status`; connector-native realm-on/off and ultrathink-on/off unchanged) and Core router (every prompt, visible disable-able record); Ultrathink via control.json with kanbanos host id; Realm to KANBANOS_REALM without widening policy
 3. U5d: Desktop relay + renderer tool-status UI: non-awaited startFiveTools() at app.whenReady, per-tool status and toggles
    **Plans**: 3 plans
 
 Plans:
 
-- [ ] 03-01: U1a — SPE-52288 — files: apps/kanbanos-cli/packages/bootstrap/src/connectors-boot/index.ts, kanbanos-protocol-entrypoint.ts, packages/connectors/src/supervisor/\*
-- [ ] 03-02: U3c — SPE-52295 — files: packages/connectors/src/commands/\*, CLI UserPromptSubmit hook seam
+- [ ] 03-01: U1a — SPE-52288 — files: apps/kanbanos-cli/packages/bootstrap/src/connectors-boot/index.ts, kanbanos-protocol-entrypoint.ts, packages/connectors/src/supervisor/\* — protocol half merged PR #19 (`toolkit/snapshot`, `toolkit/toggle`, connector status codes, toolkit state mapper); eager supervisor/backoff pending
+- [ ] 03-02: U3c — SPE-52295 — files: packages/connectors/src/commands/\*, CLI UserPromptSubmit hook seam — `/toolkit on|off|status` composer command and Core router pending (spec ruling 2 amended: one owned surface, no `/<tool>-on|off` aliases)
 - [ ] 03-03: U5d — SPE-52296 — files: packages/desktop/src/main/index.ts, packages/ui/src/settings/ToolStatus\*
 
 ### Phase 4: Provider import completion (all live oh-my-pi providers)
