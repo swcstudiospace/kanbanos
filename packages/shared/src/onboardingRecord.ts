@@ -32,6 +32,25 @@ export const onboardingDecisionSchema = z.object({
   decidedAt: z.string().min(1),
 });
 
+/**
+ * 供应商（provider）引导步骤的设备级状态。凭据是设备级事实，因此不按 userId 分条。
+ * 文件 version 仍是 2：`providers` 是向后兼容的可选字段——旧版本读文件时忽略它，
+ * 旧版本写文件时丢掉它，丢失只会让渲染层按 provider 可用性重新推导，不会损坏记录。
+ * 字段缺失表示"尚未决定"，由渲染层按 hasUsableProvider 推导（有可用 provider → completed）。
+ * 记录不保存 provider id 或任何凭据。
+ */
+export const onboardingProvidersStatusSchema = z.enum([
+  "pending",
+  "completed",
+  "skipped",
+  "partial",
+]);
+
+export const onboardingProvidersRecordSchema = z.object({
+  status: onboardingProvidersStatusSchema,
+  updatedAt: z.string().min(1),
+});
+
 const onboardingRecordFileV1Schema = z.object({
   version: z.literal(1),
   deviceMid: z.string().min(1),
@@ -43,6 +62,7 @@ const onboardingRecordFileV2Schema = z.object({
   deviceMid: z.string().min(1),
   entries: z.array(onboardingRecordEntrySchema),
   decisions: z.array(onboardingDecisionSchema),
+  providers: onboardingProvidersRecordSchema.optional(),
 });
 
 /** v1 无需启动迁移；读取时补空 decisions，后续业务写入时自然落为 v2。 */
@@ -54,6 +74,8 @@ export const onboardingRecordFileSchema = z
 
 export type OnboardingRecordEntry = z.infer<typeof onboardingRecordEntrySchema>;
 export type OnboardingDecision = z.infer<typeof onboardingDecisionSchema>;
+export type OnboardingProvidersStatus = z.infer<typeof onboardingProvidersStatusSchema>;
+export type OnboardingProvidersRecord = z.infer<typeof onboardingProvidersRecordSchema>;
 
 /** appendRecord 的入参：userId 由服务端（host）补全，调用方不传。 */
 export type OnboardingRecordEntryInput = Omit<OnboardingRecordEntry, "userId" | "uploadState">;

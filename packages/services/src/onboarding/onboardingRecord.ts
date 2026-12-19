@@ -1,4 +1,6 @@
 import type {
+  OnboardingProvidersRecord,
+  OnboardingProvidersStatus,
   OnboardingRecordEntry,
   OnboardingRecordEntryInput,
   OnboardingRecordFile,
@@ -50,6 +52,13 @@ export interface IOnboardingRecordService {
       Pick<OnboardingRecordEntryInput, "memoryEnabled" | "proactiveSuggestionsEnabled">
     >,
   ): Promise<void>;
+  /** 设备级 provider 引导状态；从未记录（或文件不存在/损坏）返回 null，由调用方按 provider 可用性推导。 */
+  getProvidersStatus(): Promise<OnboardingProvidersRecord | null>;
+  /**
+   * 写入设备级 provider 引导状态（文件不存在时与 appendRecord 一样创建并固化 deviceMid）。
+   * 不影响 entries/decisions，因此不改变 shouldOnboard 的判定。
+   */
+  setProvidersStatus(deviceMid: string, status: OnboardingProvidersStatus): Promise<void>;
   /** 读取整份记录文件（后续上传服务器使用）；文件不存在返回 null。 */
   getRecords(): Promise<OnboardingRecordFile | null>;
   /** 删除记录文件（调试用）。 */
@@ -72,6 +81,8 @@ export const IOnboardingRecordService = createServiceDescriptor<IOnboardingRecor
 
 export type {
   OnboardingDecision,
+  OnboardingProvidersRecord,
+  OnboardingProvidersStatus,
   OnboardingRecordEntry,
   OnboardingRecordEntryInput,
   OnboardingRecordFile,
