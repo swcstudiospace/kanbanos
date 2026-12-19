@@ -111,6 +111,7 @@ export function createConnectorAdapter(
     if (!(await deps.exists(join(dir, manifest.checkoutMarker)))) {
       return {
         state: "unavailable",
+        code: "not-checked-out",
         reasons: [`${manifest.submodulePath} is not checked out`],
         remediation: CHECKOUT_REMEDIATION,
         checkedAt,
@@ -123,6 +124,7 @@ export function createConnectorAdapter(
     if (missing.length > 0) {
       return {
         state: "unavailable",
+        code: "incomplete-checkout",
         reasons: [`${manifest.submodulePath} is incomplete; missing ${missing.join(", ")} (nested submodule not initialised?)`],
         remediation: CHECKOUT_REMEDIATION,
         checkedAt,
@@ -134,6 +136,7 @@ export function createConnectorAdapter(
     if (checkedOut !== undefined && checkedOut !== manifest.pinnedSha) {
       return {
         state: "version_mismatch",
+        code: "pin-mismatch",
         version: checkedOut.slice(0, 12),
         reasons: [`checked out ${checkedOut.slice(0, 12)} but KanbanOS pins ${manifest.pinnedSha.slice(0, 12)}`],
         remediation: "Run `git submodule update --init --recursive` to restore the pinned commit.",
@@ -148,8 +151,10 @@ export function createConnectorAdapter(
     }
     const reasons = failed.flatMap((p) => (p.reason === undefined ? [] : [p.reason]));
     const remediation = failed.flatMap((p) => (p.install === undefined ? [] : [p.install])).join("; ");
+    const everyRuntimeFailed = failed.length === probes.length;
     return {
-      state: failed.length === probes.length ? "unavailable" : "degraded",
+      state: everyRuntimeFailed ? "unavailable" : "degraded",
+      code: everyRuntimeFailed ? "prerequisite-missing" : "prerequisite-partial",
       version: manifest.pinnedSha.slice(0, 12),
       reasons,
       ...(remediation.length > 0 ? { remediation } : {}),

@@ -40,7 +40,6 @@ describe("toolkit protocol validators", () => {
       kanbanosToolkitToggleParamsSchema.safeParse({
         tool: "poteto",
         enabled: false,
-        scope: "session",
         source: "ui",
       }).success,
     ).toBe(false);

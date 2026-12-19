@@ -161,6 +161,8 @@ export class ConnectorRegistry {
     const source = this.#overrides.get(manifest.id)?.source ?? "default";
     const status: ConnectorStatus = {
       state: "disabled",
+      code: "disabled",
+      toggleSource: source,
       reasons: [`disabled by ${source}`],
       checkedAt: this.#now().toISOString(),
     };
@@ -251,6 +253,7 @@ export class ConnectorRegistry {
       manifest,
       status: {
         state: "unavailable",
+        code: "probe-failed",
         reasons: [reason],
         remediation: "Retry; if it persists check the connector checkout and prerequisites.",
         checkedAt: this.#now().toISOString(),
