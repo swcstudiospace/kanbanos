@@ -1,0 +1,293 @@
+// 工具包（Core / Ultrathink / Substrate / Swarm / Realm）启动、开关与 Control Centre 的线格式。
+// 规格：specs/five-tools-boot-runtime.md、specs/provider-onboarding.md、specs/agentic-kanban-board.md。
+// 与 trace.ts 同级的独立文件：App（services/ui）与 CLI（bootstrap）共用这里的严格 schema，index.ts 统一导出。
+// 凭据字段只出现在请求里，任何 result / 事件 / 日志都不得回显。
+import { z } from "zod";
+
+const nonEmptyString = z.string().trim().min(1);
+
+// ── 五个工具与状态机 ──
+export const KANBANOS_TOOLKIT_TOOL_IDS = [
+  "core",
+  "ultrathink",
+  "substrate",
+  "swarm",
+  "realm",
+] as const;
+export const kanbanosToolkitToolIdSchema = z.enum(KANBANOS_TOOLKIT_TOOL_IDS);
+export type KanbanOSToolkitToolId = z.infer<typeof kanbanosToolkitToolIdSchema>;
+
+/** 机器可读的不可用原因；每个原因对应一条面向用户的下一步（规格「Product rules」）。 */
+export const kanbanosToolkitUnavailableReasonSchema = z.enum([
+  "not-bundled",
+  "missing-prerequisite",
+  "credentials-missing",
+  "platform-unsupported",
+  "daemon-unreachable",
+]);
+export type KanbanOSToolkitUnavailableReason = z.infer<
+  typeof kanbanosToolkitUnavailableReasonSchema
+>;
+
+export const kanbanosToolkitToolStateSchema = z.discriminatedUnion("state", [
+  z.object({ state: z.literal("idle") }).strict(),
+  z.object({ state: z.literal("starting") }).strict(),
+  z.object({ state: z.literal("ready") }).strict(),
+  z
+    .object({
+      state: z.literal("unavailable"),
+      reason: kanbanosToolkitUnavailableReasonSchema,
+      /** `missing-prerequisite` 时的前置条件名（如 `python>=3.12`）。 */
+      prerequisite: nonEmptyString.optional(),
+    })
+    .strict(),
+  z
+    .object({
+      state: z.literal("failed"),
+      reason: nonEmptyString,
+      retryable: z.boolean(),
+    })
+    .strict(),
+  z.object({ state: z.literal("disabled"), source: nonEmptyString }).strict(),
+]);
+export type KanbanOSToolkitToolState = z.infer<typeof kanbanosToolkitToolStateSchema>;
+
+export const kanbanosToolkitToolEntrySchema = z
+  .object({
+    id: kanbanosToolkitToolIdSchema,
+    status: kanbanosToolkitToolStateSchema,
+    version: nonEmptyString.optional(),
+    checkedAt: nonEmptyString,
+    /** 用户是否可用 slash 命令关闭（五个工具均为 true）。 */
+    toggleable: z.boolean(),
+  })
+  .strict();
+export type KanbanOSToolkitToolEntry = z.infer<typeof kanbanosToolkitToolEntrySchema>;
+
+const toolkitToolsRecordSchema = z
+  .object({
+    core: kanbanosToolkitToolEntrySchema,
+    ultrathink: kanbanosToolkitToolEntrySchema,
+    substrate: kanbanosToolkitToolEntrySchema,
+    swarm: kanbanosToolkitToolEntrySchema,
+    realm: kanbanosToolkitToolEntrySchema,
+  })
+  .strict();
+
+export const kanbanosToolkitSnapshotSchema = z
+  .object({ tools: toolkitToolsRecordSchema, generatedAt: nonEmptyString })
+  .strict();
+export type KanbanOSToolkitSnapshot = z.infer<typeof kanbanosToolkitSnapshotSchema>;
+
+export const kanbanosToolkitToggleParamsSchema = z
+  .object({
+    tool: kanbanosToolkitToolIdSchema,
+    enabled: z.boolean(),
+    /** `session` 只影响当前会话；`project` 持久化到项目。 */
+    scope: z.enum(["session", "project"]),
+    /** 触发来源，如 `slash:/realm-off`、`ui:settings`。 */
+    source: nonEmptyString,
+  })
+  .strict();
+export type KanbanOSToolkitToggleParams = z.infer<typeof kanbanosToolkitToggleParamsSchema>;
+
+export const kanbanosToolkitToggleResultSchema = z
+  .object({ applied: z.boolean(), entry: kanbanosToolkitToolEntrySchema })
+  .strict();
+export type KanbanOSToolkitToggleResult = z.infer<typeof kanbanosToolkitToggleResultSchema>;
+
+// ── Core 自动路由记录（每条提示词一条，可见、可关闭）──
+export const kanbanosCoreRouteRecordSchema = z
+  .object({
+    sessionId: nonEmptyString,
+    promptId: nonEmptyString,
+    /** 命中的 Core 套件入口；`none` 表示未触发。 */
+    route: nonEmptyString,
+    routed: z.boolean(),
+    at: nonEmptyString,
+  })
+  .strict();
+export type KanbanOSCoreRouteRecord = z.infer<typeof kanbanosCoreRouteRecordSchema>;
+
+// ── Swarm 名册与健康 ──
+export const kanbanosSwarmRosterEntrySchema = z
+  .object({
+    id: nonEmptyString,
+    name: nonEmptyString,
+    description: z.string(),
+    tools: z.array(nonEmptyString),
+    skills: z.array(nonEmptyString),
+  })
+  .strict();
+export type KanbanOSSwarmRosterEntry = z.infer<typeof kanbanosSwarmRosterEntrySchema>;
+
+export const kanbanosSwarmHealthSchema = z
+  .object({
+    status: z.enum(["down", "starting", "ok", "port-collision", "draining"]),
+    /** Phoenix 回环端口（127.0.0.1）；未监听时缺席。 */
+    port: z.number().int().min(1).max(65535).optional(),
+    roster: z.array(kanbanosSwarmRosterEntrySchema),
+    /** 名册中被隔离的畸形条目（id 或原因），不会让整个名册失败。 */
+    quarantined: z.array(z.object({ id: z.string(), reason: nonEmptyString }).strict()),
+  })
+  .strict();
+export type KanbanOSSwarmHealth = z.infer<typeof kanbanosSwarmHealthSchema>;
+
+// ── Substrate 会话接入与 Live Session Steering ──
+export const kanbanosSubstrateAttachStateSchema = z.enum([
+  "attaching",
+  "attached",
+  "needs-credentials",
+  "offline",
+  "detached",
+]);
+export type KanbanOSSubstrateAttachState = z.infer<typeof kanbanosSubstrateAttachStateSchema>;
+
+export const kanbanosSubstrateAttachStatusSchema = z
+  .object({
+    sessionId: nonEmptyString,
+    state: kanbanosSubstrateAttachStateSchema,
+    /** 接入后 Substrate 侧的 Agent 标识。 */
+    agentId: nonEmptyString.optional(),
+    /** 暂停后不再自动应用 steering（规格：自动应用，可暂停）。 */
+    steeringPaused: z.boolean(),
+  })
+  .strict();
+export type KanbanOSSubstrateAttachStatus = z.infer<typeof kanbanosSubstrateAttachStatusSchema>;
+
+export const kanbanosSteeringRequestSchema = z
+  .object({
+    requestId: nonEmptyString,
+    targetSessionId: nonEmptyString,
+    fromAgentId: nonEmptyString,
+    message: nonEmptyString.max(8_000),
+  })
+  .strict();
+export type KanbanOSSteeringRequest = z.infer<typeof kanbanosSteeringRequestSchema>;
+
+export const kanbanosSteeringPauseParamsSchema = z
+  .object({ sessionId: nonEmptyString, paused: z.boolean() })
+  .strict();
+export type KanbanOSSteeringPauseParams = z.infer<typeof kanbanosSteeringPauseParamsSchema>;
+
+// ── Provider 登录（首次启动引导与设置共用）──
+export const kanbanosProviderAuthKindSchema = z.enum([
+  "api-key",
+  "oauth-code",
+  "device-code",
+  "cloud-credential",
+  "custom",
+  "local",
+]);
+export type KanbanOSProviderAuthKind = z.infer<typeof kanbanosProviderAuthKindSchema>;
+
+export const kanbanosProviderLoginBeginParamsSchema = z
+  .object({ providerId: nonEmptyString, authKind: kanbanosProviderAuthKindSchema })
+  .strict();
+export type KanbanOSProviderLoginBeginParams = z.infer<
+  typeof kanbanosProviderLoginBeginParamsSchema
+>;
+
+export const kanbanosProviderLoginBeginResultSchema = z
+  .object({
+    loginId: nonEmptyString,
+    /** device-code：用户访问的地址与代码；oauth-code：授权地址。 */
+    verificationUri: z.string().url().optional(),
+    userCode: nonEmptyString.optional(),
+    intervalSeconds: z.number().int().min(1).optional(),
+    expiresAt: nonEmptyString.optional(),
+  })
+  .strict();
+export type KanbanOSProviderLoginBeginResult = z.infer<
+  typeof kanbanosProviderLoginBeginResultSchema
+>;
+
+export const kanbanosProviderLoginPollParamsSchema = z.object({ loginId: nonEmptyString }).strict();
+export type KanbanOSProviderLoginPollParams = z.infer<typeof kanbanosProviderLoginPollParamsSchema>;
+
+export const kanbanosProviderLoginPollResultSchema = z
+  .object({
+    status: z.enum(["pending", "slow_down", "complete", "expired", "denied", "cancelled"]),
+    /** `slow_down` 时调用方应采用的新间隔。 */
+    intervalSeconds: z.number().int().min(1).optional(),
+  })
+  .strict();
+export type KanbanOSProviderLoginPollResult = z.infer<typeof kanbanosProviderLoginPollResultSchema>;
+
+export const kanbanosProviderLoginCancelParamsSchema = z
+  .object({ loginId: nonEmptyString })
+  .strict();
+export type KanbanOSProviderLoginCancelParams = z.infer<
+  typeof kanbanosProviderLoginCancelParamsSchema
+>;
+
+/** 凭据只在请求里出现；result 只回报结论。 */
+export const kanbanosProviderValidateParamsSchema = z
+  .object({
+    providerId: nonEmptyString,
+    fields: z.record(nonEmptyString, z.string()),
+  })
+  .strict();
+export type KanbanOSProviderValidateParams = z.infer<typeof kanbanosProviderValidateParamsSchema>;
+
+export const kanbanosProviderValidateResultSchema = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("configured") }).strict(),
+  z
+    .object({ status: z.literal("partial"), missingFields: z.array(nonEmptyString).min(1) })
+    .strict(),
+  z
+    .object({
+      status: z.literal("invalid"),
+      reason: z.enum(["rejected", "network", "unsupported"]),
+    })
+    .strict(),
+]);
+export type KanbanOSProviderValidateResult = z.infer<typeof kanbanosProviderValidateResultSchema>;
+
+// ── Control Centre 看板快照 ──
+export const KANBANOS_BOARD_COLUMNS = [
+  "failed",
+  "blocked",
+  "running",
+  "done",
+  "backlog",
+  "unclassified",
+] as const;
+export const kanbanosBoardColumnSchema = z.enum(KANBANOS_BOARD_COLUMNS);
+export type KanbanOSBoardColumn = z.infer<typeof kanbanosBoardColumnSchema>;
+
+export const kanbanosBoardSnapshotParamsSchema = z
+  .object({ workspaceKey: nonEmptyString, includeArchived: z.boolean().optional() })
+  .strict();
+export type KanbanOSBoardSnapshotParams = z.infer<typeof kanbanosBoardSnapshotParamsSchema>;
+
+export const kanbanosBoardSnapshotResultSchema = z
+  .object({
+    columns: z.array(
+      z
+        .object({
+          column: kanbanosBoardColumnSchema,
+          taskIds: z.array(nonEmptyString),
+        })
+        .strict(),
+    ),
+    /** 会话已失联或长时间无活动的任务，叠加在列之上的标记。 */
+    staleTaskIds: z.array(nonEmptyString),
+    generatedAt: nonEmptyString,
+  })
+  .strict();
+export type KanbanOSBoardSnapshotResult = z.infer<typeof kanbanosBoardSnapshotResultSchema>;
+
+// ── 方法名（独立于 legacy 方法表；handler 随各 lane 接入）──
+export const KANBANOS_TOOLKIT_METHODS = {
+  toolkitSnapshot: "toolkit/snapshot",
+  toolkitToggle: "toolkit/toggle",
+  swarmHealth: "swarm/health",
+  substrateAttachStatus: "substrate/attachStatus",
+  substrateSteeringPause: "substrate/steeringPause",
+  providerLoginBegin: "provider/loginBegin",
+  providerLoginPoll: "provider/loginPoll",
+  providerLoginCancel: "provider/loginCancel",
+  providerValidate: "provider/validate",
+  boardSnapshot: "board/snapshot",
+} as const;

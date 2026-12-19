@@ -5,6 +5,8 @@ import { appControlProtocol, appControlCancelMethod } from "../app-control/contr
 // Bot 反向回复的名字解析/待澄清结果与 App、CLI 使用同一严格 schema。
 export { channelReplyRequestSchema, channelReplyResultSchema } from "../channel-mention.js";
 export { kanbanosProtocolTraceSchema, type KanbanOSProtocolTrace } from "./trace.js";
+// 工具包启动/开关、Provider 登录与 Control Centre 看板的线格式（规格见 toolkit.ts 头注释）。
+export * from "./toolkit.js";
 // 扩展进程 P2 的插件只读查询（plugins/readUserOptions、plugins/mentionItems）。
 export * from "./plugin-host-queries/contract.js";
 import {

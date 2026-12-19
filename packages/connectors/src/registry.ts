@@ -1,7 +1,8 @@
 import { normalizeCommandName } from "./adapter.js";
-import { CONNECTOR_IDS } from "./contract.js";
+import { CONNECTOR_IDS, resolveConnectorEnabled } from "./contract.js";
 import type {
   ConnectorAdapter,
+  ConnectorEnabledOverride,
   ConnectorId,
   ConnectorSnapshot,
   ConnectorSnapshotEntry,
@@ -30,9 +31,10 @@ function isConnectorId(value: string): value is ConnectorId {
 /**
  * Registry of the five built-in connectors.
  *
- * Invariants enforced here (not in UI): every connector is registered at construction, there is no
- * API to disable, remove or replace one, and a failing connector yields an `unavailable` status instead
- * of an exception. Health gates capabilities; it never blocks boot.
+ * Invariants enforced here (not in UI): every connector is registered at construction, none can be removed
+ * or replaced, a user toggle only flips enablement (a disabled connector is never probed), and a failing
+ * connector yields an `unavailable` status instead of an exception. Health gates capabilities; it never
+ * blocks boot.
  */
 export class ConnectorRegistry {
   readonly #adapters: ReadonlyMap<ConnectorId, ConnectorAdapter>;
@@ -40,6 +42,7 @@ export class ConnectorRegistry {
   readonly #timeoutMs: number;
   readonly #now: () => Date;
   readonly #warn: (warning: ConnectorWarning) => void;
+  readonly #overrides = new Map<ConnectorId, ConnectorEnabledOverride>();
   #snapshot: ConnectorSnapshot;
   #inflight: Promise<ConnectorSnapshot> | undefined;
   #startedRounds = 0;
@@ -101,6 +104,7 @@ export class ConnectorRegistry {
       CONNECTOR_IDS.map(async (id): Promise<[ConnectorId, ConnectorSnapshotEntry]> => {
         const adapter = this.#adapters.get(id);
         if (adapter === undefined) throw new Error(`unreachable: adapter ${id} missing after construction`);
+        if (!this.isEnabled(id)) return [id, this.#disabledEntry(adapter)];
         return [id, await this.#probeOne(adapter, signal)];
       }),
     );
@@ -117,17 +121,54 @@ export class ConnectorRegistry {
     return applied ? snapshot : this.#snapshot;
   }
 
+  /** Effective enablement of one connector (default plus the user's override). */
+  isEnabled(id: ConnectorId): boolean {
+    const adapter = this.#adapters.get(id);
+    if (adapter === undefined) return false;
+    return resolveConnectorEnabled(adapter.manifest, this.#overrides.get(id));
+  }
+
+  /** The user's current toggles, for persistence by the host. */
+  overrides(): ReadonlyMap<ConnectorId, ConnectorEnabledOverride> {
+    return new Map(this.#overrides);
+  }
+
   /**
-   * Records a request (UI, config file, env var or CLI flag) to disable a connector. The request is never
-   * honored; it is logged and reported to `onWarning`. Unknown ids are reported separately.
+   * Applies a user toggle (slash command, config file, env var or CLI flag). Disabling takes effect on the
+   * snapshot immediately; enabling takes effect on the next `refresh()` (the caller re-probes). Unknown ids
+   * and non-toggleable connectors are reported and refused. Returns whether the toggle was applied.
    */
-  requestDisable(id: string, source: string): { readonly honored: false } {
-    this.#warn(
-      isConnectorId(id)
-        ? { kind: "disable_attempt_ignored", id, source }
-        : { kind: "unknown_connector_in_config", id, source },
-    );
-    return { honored: false };
+  setEnabled(id: string, enabled: boolean, source: string): { readonly applied: boolean } {
+    if (!isConnectorId(id)) {
+      this.#warn({ kind: "unknown_connector_in_config", id, source });
+      return { applied: false };
+    }
+    const adapter = this.#adapters.get(id);
+    if (adapter === undefined || !adapter.manifest.userToggleable) {
+      this.#warn({ kind: "toggle_refused", id, source });
+      return { applied: false };
+    }
+    this.#overrides.set(id, { enabled, source });
+    this.#warn({ kind: "toggle_applied", id, enabled, source });
+    if (!enabled) {
+      this.#snapshot = { ...this.#snapshot, [id]: this.#disabledEntry(adapter) } as ConnectorSnapshot;
+    }
+    return { applied: true };
+  }
+
+  #disabledEntry(adapter: ConnectorAdapter): ConnectorSnapshotEntry {
+    const { manifest } = adapter;
+    const source = this.#overrides.get(manifest.id)?.source ?? "default";
+    const status: ConnectorStatus = {
+      state: "disabled",
+      reasons: [`disabled by ${source}`],
+      checkedAt: this.#now().toISOString(),
+    };
+    // Statically known commands stay listed (as unavailable) so the aggregate never loses a command name.
+    const surface: ConnectorSurface = {
+      slashCommands: manifest.codeCommands.map(({ name }) => ({ name: normalizeCommandName(name), source: "code" as const })),
+    };
+    return { manifest, status, surface };
   }
 
   #initialSnapshot(): ConnectorSnapshot {

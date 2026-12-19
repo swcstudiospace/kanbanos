@@ -36,6 +36,7 @@ describe("connectors.lock.json", () => {
     for (const m of manifests) {
       expect(m.builtin).toBe(true);
       expect(m.removable).toBe(false);
+      expect(m.defaultEnabled && m.userToggleable).toBe(true);
     }
   });
 

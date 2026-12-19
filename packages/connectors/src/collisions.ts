@@ -88,7 +88,7 @@ export function aggregateSlashCommands(snapshot: ConnectorSnapshot, options: Agg
     // 改为按 所有权→优先级 顺序取第一个可用者；全部不可用时不分配裸名（仍保留 qualified 名）。
     const isAvailable = (id: ConnectorId): boolean => {
       const state = snapshot[id].status.state;
-      return state !== "unavailable" && state !== "version_mismatch";
+      return state !== "unavailable" && state !== "version_mismatch" && state !== "disabled";
     };
     const bareWinner = ranked.find(isAvailable);
     const winner = bareWinner ?? ranked[0];
@@ -108,7 +108,7 @@ export function aggregateSlashCommands(snapshot: ConnectorSnapshot, options: Agg
   for (const id of CONNECTOR_IDS) {
     const { status, surface } = snapshot[id];
     // A mismatched pin is unvetted code: its commands stay listed but are not usable until the pin is restored.
-    const available = status.state !== "unavailable" && status.state !== "version_mismatch";
+    const available = status.state !== "unavailable" && status.state !== "version_mismatch" && status.state !== "disabled";
     for (const command of surface.slashCommands) {
       commands.push({
         qualified: `${id}:${command.name}`,
@@ -117,7 +117,7 @@ export function aggregateSlashCommands(snapshot: ConnectorSnapshot, options: Agg
         ...(command.description === undefined ? {} : { description: command.description }),
         ...(command.source === undefined ? {} : { source: command.source }),
         available,
-        ...(available ? {} : { unavailableReason: status.reasons.join("; ") || `${id} is ${status.state === "version_mismatch" ? "at an unpinned version" : "unavailable"}` }),
+        ...(available ? {} : { unavailableReason: status.reasons.join("; ") || `${id} is ${status.state === "version_mismatch" ? "at an unpinned version" : status.state === "disabled" ? "disabled" : "unavailable"}` }),
       });
     }
   }

@@ -9,8 +9,8 @@ export async function bootConnectors(adapters: readonly ConnectorAdapter[], repo
     onWarning: (warning) => console.warn(`connector warning: ${warning.kind}`),
   });
   const snapshot = await registry.refresh();
-  // A disable request from any surface is recorded and ignored.
-  registry.requestDisable("realm", "cli:--disable-realm");
+  // A user toggle from any surface (slash command, config, env, flag) is applied and recorded.
+  registry.setEnabled("realm", false, "cli:--disable-realm");
   const { commands } = aggregateSlashCommands(snapshot, { builtinNames: new Set(["help", "mcp"]) });
   return commands.length;
 }

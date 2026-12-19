@@ -7,7 +7,7 @@
  * - startConnectorBoot 同步返回 handle，首轮 registry.refresh() 在后台进行，
  *   绝不阻塞启动；connector 慢、失败或缺失只降级它自己。
  * - connectors 永远注册、不可禁用：任何经 env / flag / 配置到达的禁用尝试
- *   都被收集并交给 handle.requestDisable，后者从不执行禁用，只记录日志。
+ *   都被收集并作为用户开关交给 handle.setEnabled：被禁用的连接器不再探测，状态为 disabled，并记录日志。
  * - handle.ready 在首轮刷新落定后 resolve（从不 reject）；snapshot() 在
  *   registry 建成前返回 undefined；refresh() 从不 reject。
  * - handle.rootsReady 在首轮刷新落定、首个 snapshot 存在时 resolve（解析失败时

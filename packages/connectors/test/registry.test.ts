@@ -179,16 +179,33 @@ describe("refresh coordination", () => {
   });
 });
 
-describe("disable requests", () => {
-  it("are never honored: the connector stays registered with unchanged status, and the attempt is reported", async () => {
+describe("user toggles", () => {
+  it("disabling skips the probe, reports `disabled` with the source, and re-enabling restores the probe on refresh", async () => {
     const warnings: ConnectorWarning[] = [];
     const registry = new ConnectorRegistry({ adapters: all(), repoRoot: "/r", onWarning: (w) => warnings.push(w) });
     await registry.refresh();
-    expect(registry.requestDisable("ultrathink", "config:connectors.ultrathink.enabled=false")).toEqual({ honored: false });
-    expect(registry.requestDisable("--disable-realm", "cli")).toEqual({ honored: false });
-    expect(registry.snapshot().ultrathink.status.state).toBe("ready");
+    expect(registry.setEnabled("ultrathink", false, "slash:/ultrathink-off")).toEqual({ applied: true });
+    expect(registry.snapshot().ultrathink.status).toMatchObject({ state: "disabled", reasons: ["disabled by slash:/ultrathink-off"] });
+    expect(registry.isEnabled("ultrathink")).toBe(false);
+    expect((await registry.refresh()).ultrathink.status.state).toBe("disabled");
+    expect(registry.setEnabled("ultrathink", true, "slash:/ultrathink-on")).toEqual({ applied: true });
+    expect((await registry.refresh()).ultrathink.status.state).toBe("ready");
     expect(warnings).toEqual([
-      { kind: "disable_attempt_ignored", id: "ultrathink", source: "config:connectors.ultrathink.enabled=false" },
+      { kind: "toggle_applied", id: "ultrathink", enabled: false, source: "slash:/ultrathink-off" },
+      { kind: "toggle_applied", id: "ultrathink", enabled: true, source: "slash:/ultrathink-on" },
+    ]);
+  });
+
+  it("refuses unknown ids and non-toggleable connectors without changing state", async () => {
+    const warnings: ConnectorWarning[] = [];
+    const pinned = { ...adapter("core"), manifest: { ...manifest("core"), userToggleable: false } as ConnectorAdapter["manifest"] };
+    const registry = new ConnectorRegistry({ adapters: [pinned, ...all().slice(1)], repoRoot: "/r", onWarning: (w) => warnings.push(w) });
+    await registry.refresh();
+    expect(registry.setEnabled("core", false, "cli")).toEqual({ applied: false });
+    expect(registry.setEnabled("--disable-realm", false, "cli")).toEqual({ applied: false });
+    expect(registry.snapshot().core.status.state).toBe("ready");
+    expect(warnings).toEqual([
+      { kind: "toggle_refused", id: "core", source: "cli" },
       { kind: "unknown_connector_in_config", id: "--disable-realm", source: "cli" },
     ]);
   });

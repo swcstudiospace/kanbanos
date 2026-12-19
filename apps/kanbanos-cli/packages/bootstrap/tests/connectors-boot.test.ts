@@ -221,7 +221,7 @@ describe("startConnectorBoot", () => {
     expect(records.some((record) => record.context?.event === "kanbanos.connectors.unavailable")).toBe(true);
   });
 
-  it("ignores and logs disable attempts from env and flags; every connector stays ready", async () => {
+  it("applies disable requests from env and flags as user toggles; the other connector stays ready", async () => {
     const files = fakeFiles();
     const { logger, records } = fakeLogger();
     const handle = boot({
@@ -235,11 +235,24 @@ describe("startConnectorBoot", () => {
     expect(state.kind).toBe("active");
     const snapshot = handle.snapshot();
     if (snapshot === undefined) throw new Error("snapshot missing after ready");
-    expect(CONNECTOR_IDS.map((id) => snapshot[id].status.state)).toEqual(Array(5).fill("ready"));
-    const ignored = records
-      .filter((record) => record.context?.event === "kanbanos.connectors.disable_attempt_ignored")
+    expect(CONNECTOR_IDS.map((id) => snapshot[id].status.state)).toEqual(
+      CONNECTOR_IDS.map((id) => (id === "substrate" ? "ready" : "disabled")),
+    );
+    const applied = records
+      .filter((record) => record.context?.event === "kanbanos.connectors.toggle_applied")
       .map((record) => record.context?.connectorId);
-    expect(ignored).toEqual(expect.arrayContaining(["core", "swarm", "realm", "ultrathink"]));
+    expect(applied).toEqual(expect.arrayContaining(["core", "swarm", "realm", "ultrathink"]));
+  });
+
+  it("re-enables a disabled connector through the handle and re-probes it", async () => {
+    const files = fakeFiles();
+    const { logger } = fakeLogger();
+    const handle = boot({ connectorsRoot: ROOT, argv: ["--disable-connector=realm"], logger, deps: depsFor(files) });
+    await handle.ready;
+    expect(handle.snapshot()?.realm.status.state).toBe("disabled");
+    handle.setEnabled("realm", true, "slash:/realm-on");
+    await handle.refresh();
+    expect(handle.snapshot()?.realm.status.state).toBe("ready");
   });
 });
 
