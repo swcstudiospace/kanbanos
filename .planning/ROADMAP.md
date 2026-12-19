@@ -66,7 +66,7 @@ Plans:
 
 - [x] 02-01: U0a — SPE-52287 — files: packages/shared/src/kanbanos-protocol/index.ts, packages/connectors/src/contract.ts — merged PR #14
 - [x] 02-02: U0b — SPE-52289 — files: specs/provider-onboarding.md, specs/five-tools-boot-runtime.md, specs/agentic-kanban-board.md — merged PR #14
-- [ ] 02-03: U0c — SPE-52291 — files: config/provider/gen-provider-catalog.mjs, config/provider/omp-catalog.report.md
+- [x] 02-03: U0c — SPE-52291 — files: config/provider/gen-provider-catalog.mjs, config/provider/omp-catalog.report.md — merged PR #28 (auth-kind ledger omp-provider-coverage.generated.json; inception/yolo-auto recorded as excluded; API-key tier output byte-identical)
 - [ ] 02-04: Q1 — SPE-52290 — files: apps/kanbanos-cli, package.json, packages/desktop/scripts
 
 ### Phase 3: Five-tool boot runtime, toggles & Core routing
@@ -83,7 +83,7 @@ Plans:
 
 Plans:
 
-- [ ] 03-01: U1a — SPE-52288 — files: apps/kanbanos-cli/packages/bootstrap/src/connectors-boot/index.ts, kanbanos-protocol-entrypoint.ts, packages/connectors/src/supervisor/\* — protocol half merged PR #19 (`toolkit/snapshot`, `toolkit/toggle`, connector status codes, toolkit state mapper); eager supervisor/backoff pending
+- [x] 03-01: U1a — SPE-52288 — files: apps/kanbanos-cli/packages/bootstrap/src/connectors-boot/index.ts, kanbanos-protocol-entrypoint.ts, packages/connectors/src/supervisor/\* — protocol half merged PR #19 (`toolkit/snapshot`, `toolkit/toggle`, connector status codes, toolkit state mapper); eager supervisor/backoff pending — supervisor/backoff merged PR #24 (failing probes retried after 2 s doubling to the 30 s cadence)
 - [ ] 03-02: U3c — SPE-52295 — files: packages/connectors/src/commands/\*, CLI UserPromptSubmit hook seam — Core prompt router merged PR #22 (internal UserPromptSubmit hook via `AgentRuntimeDeps.internalHooks`, visible hook row); no `/toolkit` composer command or per-tool aliases (Settings switch is the toggle surface)
 - [x] 03-03: U5d — SPE-52296 — Settings switches + Host replay merged PR #21; — files: packages/desktop/src/main/index.ts, packages/ui/src/settings/ToolStatus\*
 
@@ -104,12 +104,12 @@ Plans:
 
 Plans:
 
-- [ ] 04-01: U1b — SPE-52292 — files: packages/auth/src/\*, credential store module — guard merged PR #16 (multi-field credentials, device poller, PKCE and loopback already existed in packages/auth)
+- [x] 04-01: U1b — SPE-52292 — files: packages/auth/src/\*, credential store module — guard merged PR #16 (multi-field credentials, device poller, PKCE and loopback already existed in packages/auth)
 - [ ] 04-02: U2a — SPE-52294 — files: new auth-hook + catalog fragments
 - [ ] 04-03: U2b — SPE-52293 — files: new auth-hook + catalog fragments
 - [ ] 04-04: U2c — SPE-52298 — files: new auth-hook + catalog fragments
 - [ ] 04-05: U2d — SPE-52297 — files: new auth-hook + catalog fragments
-- [ ] 04-06: U5b — SPE-52301 — files: generated catalog, config/provider/omp-catalog.report.md, check script
+- [x] 04-06: U5b — SPE-52301 — files: generated catalog, config/provider/omp-catalog.report.md, check script — merged PR #28; `check:provider-catalog --require-complete` is not enabled in CI because 21 login-required providers (S1–S4) are not imported yet
 
 ### Phase 5: First-boot provider onboarding UI
 
@@ -124,8 +124,8 @@ Plans:
 
 Plans:
 
-- [ ] 05-01: U1c — SPE-52299 — files: packages/shared/src/onboardingRecord.ts, packages/services/src/onboarding/onboardingRecordService.ts
-- [ ] 05-02: U5a — SPE-52300 — files: packages/ui/src/onboarding/OnboardingDialog.tsx, packages/ui/src/onboarding/providers/\*, packages/ui/src/settings/ModelProviderSection.tsx, locales
+- [x] 05-01: U1c — SPE-52299 — files: packages/shared/src/onboardingRecord.ts, packages/services/src/onboarding/onboardingRecordService.ts — merged PR #25 as an additive optional `providers` field on the v2 record (no version bump; renderer derives absence from provider availability)
+- [ ] 05-02: U5a — SPE-52300 — files: packages/ui/src/onboarding/OnboardingDialog.tsx, packages/ui/src/onboarding/providers/\*, packages/ui/src/settings/ModelProviderSection.tsx, locales — PARTIAL, PR #29: searchable all-API-key-providers step at first boot (WelcomeScreen) and gate change (any usable provider satisfies it, owner ruling). Open: other auth kinds, provider/validate before saving, skipped/partial status and Settings resume, search in the Settings picker
 
 ### Phase 6: Swarm roster, runtime reach & Substrate session attach
 
@@ -159,9 +159,9 @@ Plans:
 Plans:
 
 - [x] 07-01: U1d — SPE-52308 — files: packages/shared/src/board/deriveBoardColumns.ts — merged PR #15
-- [ ] 07-02: U4a — SPE-52307 — files: packages/ui/src/app-shell/types.js, packages/ui/src/board/\*
-- [ ] 07-03: U5c — SPE-52304 — files: packages/ui/src/board/ControlCentre/\*
-- [ ] 07-04: U6 — SPE-52306 — files: packages/ui/src/board/sources/\*, board move-intent handlers
+- [ ] 07-02: U4a — SPE-52307 — files: packages/ui/src/app-shell/types.js, packages/ui/src/board/\* — PARTIAL, PR #26: board main view, sidebar entry, derived columns, stale marker, mobile switcher. Open: sessions-working-it/subagent children, last assistant preview, plan/goal progress on cards
+- [ ] 07-03: U5c — SPE-52304 — files: packages/ui/src/board/ControlCentre/\* — PARTIAL, PR #27: Task window with recap, sessions and issues via TaskIssueSource (null source = honest not-connected state). Open: session timeline, plan/goal progress, interrupt control
+- [ ] 07-04: U6 — SPE-52306 — files: packages/ui/src/board/sources/\*, board move-intent handlers — NOT STARTED. Owner ruling 2026-12-19: link a task to its tracker issues through ids stored on the task (set at kickoff or linked in the Task window); sub-issues come from the tracker parent links
 
 ### Phase 8: Hardening, E2E/CUA & milestone closeout
 
