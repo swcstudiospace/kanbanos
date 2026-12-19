@@ -106,6 +106,7 @@ import type {
   WorkspaceGenerateTextInput,
   WorkspaceHookPolicyProvider,
   WorkspaceHookReviewTarget,
+  HookRegistration,
 } from "@kanbanos/core";
 import type {
   BackgroundBashOutputResult,
@@ -239,6 +240,8 @@ export interface KanbanOSAppOptions {
   connectorShadowedCommandNames?: ReadonlySet<string>;
   connectorQualifiedCommandNamesByRoot?: ReadonlyMap<string, ReadonlyMap<string, string>>;
   connectorWithheldCommandNamesByRoot?: ReadonlyMap<string, ReadonlySet<string>>;
+  /** 协议宿主注入的内置 Hook（Core 提示词路由）；直接交给 runtime 的 HookRunner，不经配置/信任链。 */
+  internalHooks?: readonly HookRegistration[];
   mcpPort?: McpPort;
   /** protocol host 注入的进程级 catalog；不持有 live MCP client。 */
   mcpToolCatalogPort?: McpToolCatalogPort;
@@ -252,7 +255,9 @@ export interface KanbanOSAppOptions {
   mcpPortFactory?: (input: { workingDirectory?: string }) => McpPort;
   permissionBroker?: PermissionBrokerPort;
   eventSink?: SessionEventSink;
-  onOffPeakLifecycleEvent?: (event: import("@kanbanos/shared").OffPeakLifecycleNotification) => void;
+  onOffPeakLifecycleEvent?: (
+    event: import("@kanbanos/shared").OffPeakLifecycleNotification,
+  ) => void;
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform | string;
   projectConfigPath?: string;
@@ -610,7 +615,9 @@ export interface KanbanOSApp {
    * {@link listDynamicWorkflowRunEvents}；journal 无枚举窄查询时回空列表（诚实答案——
    * 内存 journal 的 run 本就不会活过进程）。`resumable` 按 resume 门的同一个谓词算好。
    */
-  getWorkflowActivityHistory?(): Promise<import("@kanbanos/contracts").DynamicWorkflowActivityHistory>;
+  getWorkflowActivityHistory?(): Promise<
+    import("@kanbanos/contracts").DynamicWorkflowActivityHistory
+  >;
   listDynamicWorkflowRuns?(input: { limit?: number }): Promise<DynamicWorkflowRunSessionSummary[]>;
   /**
    * workflow run 的冷回放：本会话名下、`excludeRunIds`

@@ -73,6 +73,7 @@ import { cleanupProtocolRuntime } from "./kanbanos-protocol/runtime-cleanup.js";
 import { startProtocolResourceSampler } from "./kanbanos-protocol/resource-sampler.js";
 import { acquireProtocolStartupResource } from "./kanbanos-protocol/startup-resource.js";
 import { startConnectorBoot, type ConnectorBootHandle } from "./connectors-boot/index.js";
+import { createCorePromptRouterHook } from "./core-prompt-router.js";
 import { prepareKanbanOSTelemetryEnv, shutdownKanbanOSTelemetry } from "./telemetry-bootstrap.js";
 import type { KanbanOSProcessResourceSampler } from "./process-resource-sampler.js";
 
@@ -431,12 +432,21 @@ export async function runKanbanOSProtocolAgent(
       connectorSlashCommandOptions: () => {
         // One snapshot capture per listing: roots, shadowed names and the
         // collision map must describe the same connector health state.
-        const surfaces = connectorBoot?.sessionSurfaces(new Set(RESERVED_KANBANOS_SLASH_COMMAND_NAMES));
+        const surfaces = connectorBoot?.sessionSurfaces(
+          new Set(RESERVED_KANBANOS_SLASH_COMMAND_NAMES),
+        );
         return {
           connectorCommandRoots: surfaces?.commandRoots ?? [],
           connectorShadowedCommandNames: new Set(surfaces?.aggregate?.shadowedBuiltins ?? []),
           connectorQualifiedCommandNamesByRoot: surfaces?.qualifiedNamesByRoot ?? new Map(),
           connectorWithheldCommandNamesByRoot: surfaces?.withheldNamesByRoot ?? new Map(),
+          // Core 路由：每条提示词自动过 Core 套件路由，无需斜杠命令；Core 被关闭/不可用时路由停用。
+          internalHooks: [
+            createCorePromptRouterHook({
+              isCoreReady: () => connectorBoot?.snapshot()?.core.status.state === "ready",
+              connectorsRoot: () => connectorBoot?.connectorsRoot(),
+            }),
+          ],
         };
       },
       createKanbanOSApp: async (appOptions = {}) => {
@@ -449,9 +459,14 @@ export async function runKanbanOSProtocolAgent(
         // a later snapshot marks unavailable drops out of subsequent
         // sessions via the handle's health filter.
         await connectorBoot?.rootsReady;
-        const surfaces = connectorBoot?.sessionSurfaces(new Set(RESERVED_KANBANOS_SLASH_COMMAND_NAMES));
+        const surfaces = connectorBoot?.sessionSurfaces(
+          new Set(RESERVED_KANBANOS_SLASH_COMMAND_NAMES),
+        );
         const aggregate = surfaces?.aggregate;
-        if (aggregate !== undefined && (aggregate.collisions.length > 0 || aggregate.shadowedBuiltins.length > 0)) {
+        if (
+          aggregate !== undefined &&
+          (aggregate.collisions.length > 0 || aggregate.shadowedBuiltins.length > 0)
+        ) {
           logger.debug("Connector command aggregation", {
             event: "kanbanos_protocol.connectors_boot.aggregate",
             collisions: aggregate.collisions.map((collision) => collision.name),

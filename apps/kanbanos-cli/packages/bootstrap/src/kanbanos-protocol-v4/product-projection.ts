@@ -2441,10 +2441,8 @@ export class ProductProjection {
       (execution) => execution.hookRunId === payload.hookRunId,
     );
     const descriptor = payload.descriptor;
-    if (
-      !previousExecution &&
-      (descriptor?.clientVisible !== true || descriptor.sourceKind === "internal")
-    ) {
+    // 内置 Hook 默认 clientVisible=false（mailbox 等）；只有显式声明可见的（Core 路由记录）才进时间线。
+    if (!previousExecution && descriptor?.clientVisible !== true) {
       return [];
     }
     const state = this.hookExecutionState(event.type);
