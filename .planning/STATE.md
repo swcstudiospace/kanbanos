@@ -30,3 +30,11 @@ the takeover summary's closing section.
 Waves 1–9 as recorded in ROADMAP.md (SPE-48372+). That record is unchanged
 by the takeover; the takeover's progress is the addendum in ROADMAP.md and
 the phase record above.
+
+## Milestone v2.0 — Control Centre & Toolkit Boot (2026-12-19)
+
+Phases 2–8 in ROADMAP.md; tracker map in `.planning/milestones/v2.0-tracker-map.md`; execution plan in `.planning/milestones/v2.0-ultrathink-plan.md`.
+
+HITL rulings (owner, 2026-12-19): import all live oh-my-pi providers, all enabled (inception, yolo-auto excluded as shut down); all five tools toggleable by slash command; fifth tool is Core (Poteto = its runner), amend specs/five-tools-boot-runtime.md; board columns derived from live session state (no new Host table); tracker sync two-way; Tier-D providers all enabled without extra consent screen; Substrate steering applied automatically (with a pause control); Core routes every prompt. Merge gate: all CI green, no review gate, merge-commit method.
+
+Position: Wave 1 dispatched (lanes contracts, quality, creds, board).

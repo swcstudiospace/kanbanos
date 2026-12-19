@@ -26,3 +26,153 @@ The Omp session that was executing work in this repo died on a 429 at 03:34 AEDT
 | 2    | Auth package (PR #5), provider catalog (PR #6), registry wiring (PR #7); umbrella PR #3 closed as superseded (diff over the review tool 512 KiB cap) | Each 5/5 + green CI; merged `8ca8d432` / `c3c3220d` / `8582c21f`; post-merge main CI success                                 | Done   |
 | 3    | Onboarding spec verbatim from the dead session record (PR #4)                                                                                        | Owner ruled 2026-12-17: amend the spec to match the code, then gate normally; amended spec 5/5 + green CI, merged `7daff3bd` | Done   |
 | 4    | Boot / Realm / Zai lanes from the dead author briefs                                                                                                 | Each lane 5/5 + green CI; merged `e0d36fc5` / `3f60ac0f` / `16234639`; post-merge main CI success                            | Done   |
+
+---
+
+# Milestone v2.0 — Control Centre & Toolkit Boot
+
+Commissioned 2026-12-19. Source: Ultrathink session dbc07c0c-57be-4591-99f7-ede4a13c5535 (graph `ut-dbc07c0c`), HITL rulings 2026-12-19 recorded in STATE.md. Tracker: Linear SPE-52279 (Task) → phase issues → unit sub-issues, mirrored in Notion (Agent Task Graph). Merge gate (owner ruling): every PR merges to main with all CI checks green (legacy-names, typecheck, lint, architecture, connectors); no review gate.
+
+## Overview
+
+Import every live oh-my-pi provider with first-boot onboarding; auto-load Core, Ultrathink, Substrate, Swarm and Realm at boot (all toggleable by slash command; Core routes every prompt without a slash); Swarm roster plus Rust/Elixir runtime reach; Substrate per-session attach with auto (pausable) steering; an Agentic Kanban Control Centre.
+
+## Phases
+
+- [ ] **Phase 2: Contracts, specs & quality baseline** - Spec-first foundation: typed protocol messages, toggleable connector contract, specs for provider onboarding / five-tool boot (Core) / board, catalog auth-kind discriminator, CLI quality baseline.
+- [ ] **Phase 3: Five-tool boot runtime, toggles & Core routing** - Core, Ultrathink, Substrate, Swarm, Realm load eagerly at boot without blocking the window; per-tool state; slash-command toggles for all five; Core intent-routes every prompt without a slash command.
+- [ ] **Phase 4: Provider import completion (all live oh-my-pi providers)** - Import every remaining live oh-my-pi provider (OAuth-code/PKCE, device-code, cloud-credential, custom multi-field, local/optional-key); all enabled per owner ruling; credentials never logged.
+- [ ] **Phase 5: First-boot provider onboarding UI** - Skippable first-boot provider onboarding (second layer in OnboardingDialog), search, auth-kind sub-forms, all states, a11y, i18n, re-entry from settings; onboardingRecord v3 migration.
+- [ ] **Phase 6: Swarm roster, runtime reach & Substrate session attach** - All 30 Swarm agents + swarm\_\* tools/skills callable as subagents; Rust/Elixir runtime (gsd-nif Phoenix loopback) supervised and reachable; Substrate attaches to every session as an Agent with auto Live Session Steering (pausable).
+- [ ] **Phase 7: Agentic Kanban Control Centre** - Board main view with columns derived from live session state, session-per-task cards, expanded Task window (recap, timeline, Issues/Sub-Issues), two-way Linear/Notion issue source.
+- [ ] **Phase 8: Hardening, E2E/CUA & milestone closeout** - E2E/CUA for onboarding, boot degradation, toggle round-trip, board states; docs; milestone audit; main CI green.
+
+## Phase Details
+
+### Phase 2: Contracts, specs & quality baseline
+
+**Goal**: Spec-first foundation: typed protocol messages, toggleable connector contract, specs for provider onboarding / five-tool boot (Core) / board, catalog auth-kind discriminator, CLI quality baseline.
+**Depends on**: Nothing (first phase)
+**Requirements**: [U0a, U0b, U0c, Q1]
+**Success Criteria** (what must be TRUE):
+
+1. U0a: Protocol and connector contract: typed tool-state/toggle/roster/steering/provider-login/board messages; connectors contract defaultEnabled/userToggleable replacing builtin:true/removable:false
+2. U0b: Specs: provider-onboarding, five-tools-boot-runtime amendment (Core replaces Poteto, all five toggleable, Core every-prompt routing, auto steering with pause), agentic-kanban-board
+3. U0c: Catalog auth-kind discriminator + record inception/yolo-auto as excluded; API-key tier output byte-identical
+4. Q1: Quality baseline: fix apps/kanbanos-cli cli.unit.test.ts TS2741, stabilise process-provider-registry-runtime flaky test, retire stale auto-update-source-security-smoke, ensure CLI is in the typecheck gate
+   **Plans**: 4 plans
+
+Plans:
+
+- [ ] 02-01: U0a — SPE-52287 — files: packages/shared/src/kanbanos-protocol/index.ts, packages/connectors/src/contract.ts
+- [ ] 02-02: U0b — SPE-52289 — files: specs/provider-onboarding.md, specs/five-tools-boot-runtime.md, specs/agentic-kanban-board.md
+- [ ] 02-03: U0c — SPE-52291 — files: config/provider/gen-provider-catalog.mjs, config/provider/omp-catalog.report.md
+- [ ] 02-04: Q1 — SPE-52290 — files: apps/kanbanos-cli, package.json, packages/desktop/scripts
+
+### Phase 3: Five-tool boot runtime, toggles & Core routing
+
+**Goal**: Core, Ultrathink, Substrate, Swarm, Realm load eagerly at boot without blocking the window; per-tool state; slash-command toggles for all five; Core intent-routes every prompt without a slash command.
+**Depends on**: Phase 2
+**Requirements**: [U1a, U3c, U5d]
+**Success Criteria** (what must be TRUE):
+
+1. U1a: CLI five-tool supervisor: concurrent starts, timeout/backoff, idle/starting/ready/unavailable/failed state machine, persisted toggle override
+2. U3c: Slash commands (uniform on/off/status per tool) and Core router (every prompt, visible disable-able record); Ultrathink via control.json with kanbanos host id; Realm to KANBANOS_REALM without widening policy
+3. U5d: Desktop relay + renderer tool-status UI: non-awaited startFiveTools() at app.whenReady, per-tool status and toggles
+   **Plans**: 3 plans
+
+Plans:
+
+- [ ] 03-01: U1a — SPE-52288 — files: apps/kanbanos-cli/packages/bootstrap/src/connectors-boot/index.ts, kanbanos-protocol-entrypoint.ts, packages/connectors/src/supervisor/\*
+- [ ] 03-02: U3c — SPE-52295 — files: packages/connectors/src/commands/\*, CLI UserPromptSubmit hook seam
+- [ ] 03-03: U5d — SPE-52296 — files: packages/desktop/src/main/index.ts, packages/ui/src/settings/ToolStatus\*
+
+### Phase 4: Provider import completion (all live oh-my-pi providers)
+
+**Goal**: Import every remaining live oh-my-pi provider (OAuth-code/PKCE, device-code, cloud-credential, custom multi-field, local/optional-key); all enabled per owner ruling; credentials never logged.
+**Depends on**: Phase 2
+**Requirements**: [U1b, U2a, U2b, U2c, U2d, U5b]
+**Success Criteria** (what must be TRUE):
+
+1. U1b: Credential store multi-field extension, shared device-code poller (cancel/expiry/slow_down), redaction helpers, no-token-logging CI grep gate
+2. U2a: Slice S1 device-code: github-copilot, gitlab-duo, gitlab-duo-agent, qwen-portal
+3. U2b: Slice S2 OAuth-code/PKCE: cursor, devin, openai-codex, xai-oauth, google-ai-ultra, antigravity-cli, muse-code (loopback callback bound to initiating window + manual paste)
+4. U2c: Slice S3 custom multi-field: cloudflare-ai-gateway, cloudflare-workers-ai, kilo, mistral, snowflake
+5. U2d: Slice S4 cloud + optional-key/local: amazon-bedrock, google-vertex, bedrock-mantle, local, web
+6. U5b: Catalog regeneration + completeness check failing when a live omp provider is neither present nor excluded
+   **Plans**: 6 plans
+
+Plans:
+
+- [ ] 04-01: U1b — SPE-52292 — files: packages/auth/src/\*, credential store module
+- [ ] 04-02: U2a — SPE-52294 — files: new auth-hook + catalog fragments
+- [ ] 04-03: U2b — SPE-52293 — files: new auth-hook + catalog fragments
+- [ ] 04-04: U2c — SPE-52298 — files: new auth-hook + catalog fragments
+- [ ] 04-05: U2d — SPE-52297 — files: new auth-hook + catalog fragments
+- [ ] 04-06: U5b — SPE-52301 — files: generated catalog, config/provider/omp-catalog.report.md, check script
+
+### Phase 5: First-boot provider onboarding UI
+
+**Goal**: Skippable first-boot provider onboarding (second layer in OnboardingDialog), search, auth-kind sub-forms, all states, a11y, i18n, re-entry from settings; onboardingRecord v3 migration.
+**Depends on**: Phase 2, Phase 4 (catalog)
+**Requirements**: [U1c, U5a]
+**Success Criteria** (what must be TRUE):
+
+1. U1c: onboardingRecord v3: additive providers status + partial flag, v2 migration marks configured users completed
+2. U5a: Onboarding provider step UI with curated list, search, per-auth-kind forms, loading/empty/validating/invalid/offline/partial states, a11y, onboarding.providers.\* i18n, settings re-entry
+   **Plans**: 2 plans
+
+Plans:
+
+- [ ] 05-01: U1c — SPE-52299 — files: packages/shared/src/onboardingRecord.ts, packages/services/src/onboarding/onboardingRecordService.ts
+- [ ] 05-02: U5a — SPE-52300 — files: packages/ui/src/onboarding/OnboardingDialog.tsx, packages/ui/src/onboarding/providers/\*, packages/ui/src/settings/ModelProviderSection.tsx, locales
+
+### Phase 6: Swarm roster, runtime reach & Substrate session attach
+
+**Goal**: All 30 Swarm agents + swarm\_\* tools/skills callable as subagents; Rust/Elixir runtime (gsd-nif Phoenix loopback) supervised and reachable; Substrate attaches to every session as an Agent with auto Live Session Steering (pausable).
+**Depends on**: Phase 3
+**Requirements**: [U3a, U3b]
+**Success Criteria** (what must be TRUE):
+
+1. U3a: Swarm roster loader, Phoenix loopback supervision 127.0.0.1:4041 with per-boot bearer + port-collision fallback, swarm\_\* tools exposed, drain-on-off
+2. U3b: Substrate attach: idempotent non-blocking SessionStart hook, merged MCP entry for 127.0.0.1:7410, credentials-missing state, auto steering with pause control
+   **Plans**: 2 plans
+
+Plans:
+
+- [ ] 06-01: U3a — SPE-52302 — files: packages/connectors/src/swarm/\*
+- [ ] 06-02: U3b — SPE-52303 — files: packages/connectors/src/substrate/\*, apps/kanbanos-cli/packages/bootstrap/src/mcp-config.ts
+
+### Phase 7: Agentic Kanban Control Centre
+
+**Goal**: Board main view with columns derived from live session state, session-per-task cards, expanded Task window (recap, timeline, Issues/Sub-Issues), two-way Linear/Notion issue source.
+**Depends on**: Phase 2 (U1d/U4a/U5c need only existing protocol)
+**Requirements**: [U1d, U4a, U5c, U6]
+**Success Criteria** (what must be TRUE):
+
+1. U1d: Pure deriveBoardColumns (Failed>Blocked>Running>Done>Backlog, Unclassified, stale overlay) + fixtures
+2. U4a: Board main view: WorkspaceMainView 'board', columns, cards, virtualisation, mobile + reduced-motion
+3. U5c: Expanded Task window: recap, session timeline, controls, issues/sub-issues via TaskIssueSource
+4. U6: Two-way Linear/Notion TaskIssueSource, column-move intents with visible illegal-move rejection, GSD phase mirror
+   **Plans**: 4 plans
+
+Plans:
+
+- [ ] 07-01: U1d — SPE-52308 — files: packages/shared/src/board/deriveBoardColumns.ts
+- [ ] 07-02: U4a — SPE-52307 — files: packages/ui/src/app-shell/types.js, packages/ui/src/board/\*
+- [ ] 07-03: U5c — SPE-52304 — files: packages/ui/src/board/ControlCentre/\*
+- [ ] 07-04: U6 — SPE-52306 — files: packages/ui/src/board/sources/\*, board move-intent handlers
+
+### Phase 8: Hardening, E2E/CUA & milestone closeout
+
+**Goal**: E2E/CUA for onboarding, boot degradation, toggle round-trip, board states; docs; milestone audit; main CI green.
+**Depends on**: Phases 2-7
+**Requirements**: [H1]
+**Success Criteria** (what must be TRUE):
+
+1. H1: E2E/CUA scenarios + redaction gate + docs + milestone audit
+   **Plans**: 1 plans
+
+Plans:
+
+- [ ] 08-01: H1 — SPE-52305 — files: packages/desktop/test/e2e, docs/
