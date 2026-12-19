@@ -75,7 +75,7 @@
     "doctor:macos-release": "bash scripts/doctor-macos-release-app.sh",
     "connectors:check": "node scripts/check-connectors-lock.mjs && pnpm --filter @kanbanos/connectors test",
     "connectors:bump": "node scripts/bump-connectors.mjs",
-    "lint": "oxlint && node scripts/architecture/session-control-boundary.mjs && node scripts/check-document-libreoffice.mjs && node scripts/check-document-python.mjs",
+    "lint": "oxlint && node scripts/check-no-token-logging.mjs && node scripts/architecture/session-control-boundary.mjs && node scripts/check-document-libreoffice.mjs && node scripts/check-document-python.mjs",
     "lint:fix": "oxlint --fix --fix-suggestions",
     "bootstrap": "node scripts/bootstrap.mjs",
     "bootstrap:with-remote": "node scripts/bootstrap.mjs --with-remote",
