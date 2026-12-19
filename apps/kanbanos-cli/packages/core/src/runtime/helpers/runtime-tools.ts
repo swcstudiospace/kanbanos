@@ -128,7 +128,8 @@ function createRuntimeHookRunner(
         })
       : undefined);
 
-  if (!deps.sessionMailboxPort) {
+  const internalHooks = deps.internalHooks ?? [];
+  if (!deps.sessionMailboxPort && internalHooks.length === 0) {
     return hookRunner;
   }
 
@@ -139,27 +140,30 @@ function createRuntimeHookRunner(
     },
     logger: runtime.logger,
   });
-  for (const hook of createSessionMailboxHookRegistrations({
-    enqueuePendingInput: async (input, traceContext) => {
-      const result = await runtime.steerTurn({
-        delivery: "guide",
-        expectedTurnId: traceContext.turnId,
-        input,
-        traceContext,
-      });
-      if (result.kind === "rejected") {
-        runtime.logger?.warn("Session mailbox input was not queued", {
-          ...traceContextToLogContext(traceContext),
-          event: "session.mailbox.queue_rejected",
-          module: "core.runtime",
-          reason: result.reason,
-          status: "completed",
-        });
-      }
-    },
-    mailbox: deps.sessionMailboxPort,
-    sessionId,
-  })) {
+  const mailboxHooks = deps.sessionMailboxPort
+    ? createSessionMailboxHookRegistrations({
+        enqueuePendingInput: async (input, traceContext) => {
+          const result = await runtime.steerTurn({
+            delivery: "guide",
+            expectedTurnId: traceContext.turnId,
+            input,
+            traceContext,
+          });
+          if (result.kind === "rejected") {
+            runtime.logger?.warn("Session mailbox input was not queued", {
+              ...traceContextToLogContext(traceContext),
+              event: "session.mailbox.queue_rejected",
+              module: "core.runtime",
+              reason: result.reason,
+              status: "completed",
+            });
+          }
+        },
+        mailbox: deps.sessionMailboxPort,
+        sessionId,
+      })
+    : [];
+  for (const hook of [...mailboxHooks, ...internalHooks]) {
     if ("register" in hookRunner && typeof hookRunner.register === "function") {
       hookRunner.register(hook);
     }

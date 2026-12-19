@@ -2,7 +2,10 @@ import type { ToolSearchExecutionContext, ToolSearchMode } from "@kanbanos/contr
 import type { SessionControlBinding } from "../tool/session-control/contract.js";
 import type { ExecutionState, RequestVerificationReason } from "@kanbanos/shared";
 import type { GetAgentDefinitions, LoadAgentDefinitions } from "../subagent/definitions.js";
-import type { RuntimeInputPresentation, TurnExecutionModelFallbackReason } from "@kanbanos/contracts";
+import type {
+  RuntimeInputPresentation,
+  TurnExecutionModelFallbackReason,
+} from "@kanbanos/contracts";
 /* eslint-disable max-lines -- Runtime 类型集中承载 core/runtime 对外结构，拆分需要单独迁移。 */
 import { PermissionService, ToolScheduler } from "./deps.js";
 import type {
@@ -125,6 +128,7 @@ import type { RuntimeTaskRegistry } from "../runtime-task/registry.js";
 import type { BashTimeoutPolicy } from "../tool/bash-timeout-policy.js";
 import type { PresentationSurface } from "../context/types.js";
 import type { WorkspaceHookRuntimeAdmissionPort } from "../hooks/workspace-hook-runtime-admission.js";
+import type { HookRegistration } from "../hooks/types.js";
 
 // -----------------------------------------------
 // Agent Runtime
@@ -385,6 +389,11 @@ export interface AgentRuntimeDeps {
   eventStore: SessionEventStorePort;
   sessionStore?: SessionStorePort;
   sessionMailboxPort?: SessionMailboxPort;
+  /**
+   * 宿主注入的内置 Hook（如 Core 提示词路由）。与 sessionMailbox 的内置 Hook 一样注册进 runtime 的 HookRunner，
+   * 不经过配置/信任链；是否对客户端可见由各自 descriptor.clientVisible 决定。
+   */
+  internalHooks?: readonly HookRegistration[];
   modelFactory: RuntimeModelFactory;
   /** 可选宿主能力：解析未来执行的显式意图；不用于修改已冻结 Model。 */
   resolveEffectiveModelSelection?: EffectiveModelSelectionResolver;

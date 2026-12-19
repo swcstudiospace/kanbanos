@@ -908,7 +908,10 @@ export async function createKanbanOSApp(options: KanbanOSAppOptions): Promise<Ka
                   // 不各自冻结一份。
                   modelFactory,
                   permissionService,
-                  pluginSkillRoots: [...(options.connectorSkillRoots ?? []), ...pluginOutcome.skillRoots],
+                  pluginSkillRoots: [
+                    ...(options.connectorSkillRoots ?? []),
+                    ...pluginOutcome.skillRoots,
+                  ],
                   runtime: getRuntime(),
                   runtimeConfig,
                   sessionId,
@@ -1061,6 +1064,7 @@ export async function createKanbanOSApp(options: KanbanOSAppOptions): Promise<Ka
       eventStore: options.eventStore ?? createInMemorySessionEventStore(),
       sessionStore,
       sessionMailboxPort,
+      ...(options.internalHooks ? { internalHooks: options.internalHooks } : {}),
       logger,
       executionPort,
       workspaceHookAdmission: workspaceHookRuntimeSecurity?.admission,

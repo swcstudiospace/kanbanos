@@ -144,6 +144,8 @@ export interface ConnectorBootHandle {
   refresh(): Promise<ConnectorSnapshot | undefined>;
   /** Stops the background re-probe timer. Idempotent; the handle stays readable afterwards. */
   close(): void;
+  /** Resolved directory that contains `connectors/`; `undefined` until resolution succeeds (or when it cannot). */
+  connectorsRoot(): string | undefined;
   /** Built-in command roots derived from the lock, ahead of all user/project roots. Empty until the lock is loaded. */
   commandRoots(): readonly CustomCommandRoot[];
   /** Built-in skill roots (see `CONNECTOR_SKILL_DIRS`), ahead of all user/project roots. Empty until the lock is loaded. */
@@ -160,7 +162,9 @@ export interface ConnectorBootHandle {
    * exactly as the aggregate table promises. Empty before the first
    * snapshot exists.
    */
-  qualifiedNamesByRoot(builtinNames: ReadonlySet<string>): ReadonlyMap<string, ReadonlyMap<string, string>>;
+  qualifiedNamesByRoot(
+    builtinNames: ReadonlySet<string>,
+  ): ReadonlyMap<string, ReadonlyMap<string, string>>;
   /**
    * Per-root withheld names from the aggregate: names whose aggregate entry
    * is a CODE command. The connector surface hides a same-named markdown
@@ -371,11 +375,13 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
   let registry: ConnectorRegistry | undefined;
   let manifests: readonly ConnectorManifest[] = [];
   let repoRoot: string | undefined;
-  const pendingToggles: { id: string; enabled: boolean; source: string }[] = attempts.map((attempt) => ({
-    id: attempt.id,
-    enabled: false,
-    source: attempt.source,
-  }));
+  const pendingToggles: { id: string; enabled: boolean; source: string }[] = attempts.map(
+    (attempt) => ({
+      id: attempt.id,
+      enabled: false,
+      source: attempt.source,
+    }),
+  );
 
   const applyToggles = (): void => {
     if (registry === undefined) return;
@@ -395,10 +401,13 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
         state: entry.status.state,
         ...(entry.status.version === undefined ? {} : { version: entry.status.version }),
         ...(entry.status.reasons.length === 0 ? {} : { reasons: [...entry.status.reasons] }),
-        ...(entry.status.remediation === undefined ? {} : { remediation: entry.status.remediation }),
+        ...(entry.status.remediation === undefined
+          ? {}
+          : { remediation: entry.status.remediation }),
       };
       if (entry.status.state === "ready") logger.info("Connector ready", context);
-      else if (entry.status.state === "disabled") logger.info("Connector disabled by user toggle", context);
+      else if (entry.status.state === "disabled")
+        logger.info("Connector disabled by user toggle", context);
       else logger.warn("Connector not ready", context);
     }
   };
@@ -561,7 +570,9 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
     return entryState === "ready" || entryState === "degraded";
   };
 
-  const buildCommandRoots = (snapshot: ConnectorSnapshot | undefined): readonly CustomCommandRoot[] => {
+  const buildCommandRoots = (
+    snapshot: ConnectorSnapshot | undefined,
+  ): readonly CustomCommandRoot[] => {
     if (repoRoot === undefined) return [];
     const roots: CustomCommandRoot[] = [];
     let priority = CONNECTOR_ROOT_PRIORITY_BASE;
@@ -703,12 +714,17 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
     skillRoots: () => buildSkillRoots(registry?.snapshot()),
     aggregate: (builtinNames) => {
       const snapshot = registry?.snapshot();
-      return snapshot === undefined ? undefined : aggregateSlashCommands(snapshot, { builtinNames });
+      return snapshot === undefined
+        ? undefined
+        : aggregateSlashCommands(snapshot, { builtinNames });
     },
     qualifiedNamesByRoot: (builtinNames) => {
       const snapshot = registry?.snapshot();
       if (snapshot === undefined) return new Map();
-      return buildQualifiedNamesByRoot(snapshot, aggregateSlashCommands(snapshot, { builtinNames }));
+      return buildQualifiedNamesByRoot(
+        snapshot,
+        aggregateSlashCommands(snapshot, { builtinNames }),
+      );
     },
     withheldNamesByRoot: (builtinNames) => {
       const snapshot = registry?.snapshot();
@@ -721,7 +737,12 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
       // collision map from different snapshots in a single session/listing.
       const snapshot = registry?.snapshot();
       if (snapshot === undefined) {
-        return { commandRoots: [], skillRoots: [], qualifiedNamesByRoot: new Map(), withheldNamesByRoot: new Map() };
+        return {
+          commandRoots: [],
+          skillRoots: [],
+          qualifiedNamesByRoot: new Map(),
+          withheldNamesByRoot: new Map(),
+        };
       }
       const aggregate = aggregateSlashCommands(snapshot, { builtinNames });
       return {
@@ -732,6 +753,7 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
         withheldNamesByRoot: buildWithheldNamesByRoot(snapshot, aggregate),
       };
     },
+    connectorsRoot: () => repoRoot,
     setEnabled: (id, enabled, source) => {
       pendingToggles.push({ id, enabled, source });
       applyToggles();
