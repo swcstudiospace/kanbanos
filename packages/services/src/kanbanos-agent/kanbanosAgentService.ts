@@ -116,6 +116,7 @@ import {
   kanbanosToolkitSnapshotSchema,
   kanbanosToolkitToggleResultSchema,
   KANBANOS_TOOLKIT_TOOL_IDS,
+  type KanbanOSToolkitToolId,
   kanbanosWorkspaceMcpTrustResultSchema,
   kanbanosPermissionRequestParamsSchema,
   kanbanosBrowserListParamsSchema,
