@@ -54,7 +54,10 @@ export function useProviderAvailabilityLoginEntryGuard({
         : modelSelectionView;
       const availability = resolveProviderAvailabilityState({ modelSelectionView: refreshedView });
       const { hasUsableProvider, providerCount } = availability;
-      const shouldOpenLoginEntry = !providerFamilyDomain || (!user && !hasUsableProvider);
+      // 任意可用 provider 即满足入口守卫（v2.0 owner 裁定）：providerFamilyDomain 是 Zhipu 家族概念，
+      // 只配置了其它 provider（OpenAI、Anthropic、Built-in 目录里的任意供应商）的用户不应被它挡在登录入口外。
+      // 没有可用 provider 时规则不变：未选家族域，或未登录，都要引导。
+      const shouldOpenLoginEntry = !hasUsableProvider && (!providerFamilyDomain || !user);
 
       // 未登录且没有可用模型配置时必须引导用户连接账号或填写 API Key。
       // 启动检查、API Key 设置回流等入口统一走这里，避免各处复制判断后语义分叉。
