@@ -2,6 +2,7 @@ import { memo, useEffect, useMemo, useState } from "react";
 import type { KanbanOSTaskMeta } from "@kanbanos/shared";
 import { useKanbanOSIntl } from "@/i18n/IntlProvider.js";
 import { buildBoardView } from "@/board/boardModel.js";
+import type { BoardColumnId } from "@kanbanos/shared";
 import { COLUMN_LABEL_ID } from "@/board/columnLabels.js";
 import { TaskWindow } from "@/board/TaskWindow.js";
 
