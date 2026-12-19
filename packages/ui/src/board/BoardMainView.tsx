@@ -2,19 +2,11 @@ import { memo, useEffect, useMemo, useState } from "react";
 import type { KanbanOSTaskMeta } from "@kanbanos/shared";
 import { useKanbanOSIntl } from "@/i18n/IntlProvider.js";
 import { buildBoardView } from "@/board/boardModel.js";
-import type { BoardColumnId } from "@kanbanos/shared";
+import { COLUMN_LABEL_ID } from "@/board/columnLabels.js";
+import { TaskWindow } from "@/board/TaskWindow.js";
 
 /** 陈旧标记随时间推进：一分钟一次足够，卡片本身只在任务变化时重渲染。 */
 const NOW_TICK_MS = 60_000;
-
-const COLUMN_LABEL_ID: Record<BoardColumnId, string> = {
-  failed: "board.column.failed",
-  blocked: "board.column.blocked",
-  running: "board.column.running",
-  done: "board.column.done",
-  backlog: "board.column.backlog",
-  unclassified: "board.column.unclassified",
-};
 
 export interface BoardMainViewProps {
   readonly tasks: readonly KanbanOSTaskMeta[];
@@ -44,10 +36,14 @@ export const BoardMainView = memo(function BoardMainView({
   const nowMs = useNowMs();
   const view = useMemo(() => buildBoardView(tasks, nowMs), [tasks, nowMs]);
   // 窄屏（< md）一次只显示一列，由切换器选择；md 以上所有列并排。
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [mobileColumn, setMobileColumn] = useState<BoardColumnId>("running");
   const visibleMobileColumn = view.columns.some((entry) => entry.column === mobileColumn)
     ? mobileColumn
     : (view.columns[0]?.column ?? "running");
+
+  const selectedTask =
+    selectedTaskId === null ? undefined : tasks.find((task) => task.taskId === selectedTaskId);
 
   if (tasks.length === 0) {
     return (
@@ -111,7 +107,7 @@ export const BoardMainView = memo(function BoardMainView({
                       >
                         <button
                           type="button"
-                          onClick={() => onOpenTask(task)}
+                          onClick={() => setSelectedTaskId(task.taskId)}
                           aria-current={task.taskId === activeTaskId ? "true" : undefined}
                           data-testid="board-card"
                           className={`flex w-full flex-col gap-1 rounded-xl border border-card-border p-3 text-left transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none ${task.taskId === activeTaskId ? "bg-card-selected" : "bg-card"}`}
@@ -144,6 +140,25 @@ export const BoardMainView = memo(function BoardMainView({
           );
         })}
       </div>
+      {selectedTask ? (
+        <TaskWindow
+          task={selectedTask}
+          column={
+            view.columns.find((entry) =>
+              entry.tasks.some((candidate) => candidate.taskId === selectedTask.taskId),
+            )?.column ?? "unclassified"
+          }
+          stale={view.staleTaskIds.has(selectedTask.taskId)}
+          childSessions={tasks.filter(
+            (candidate) => candidate.forkedFromTaskId === selectedTask.taskId,
+          )}
+          onClose={() => setSelectedTaskId(null)}
+          onOpenSession={(session) => {
+            setSelectedTaskId(null);
+            onOpenTask(session);
+          }}
+        />
+      ) : null}
     </div>
   );
 });
