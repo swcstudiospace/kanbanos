@@ -8,6 +8,8 @@
  *                           <omp-dir>/LICENSE, <omp-dir>/catalog/package.json
  * Output (all committed):   config/provider/omp-catalog.generated.json  generated fragment (omp-* templates)
  *                           config/provider/omp-catalog.report.md       what was generated / covered / skipped
+ *                           config/provider/omp-provider-coverage.generated.json
+ *                                                                       every examined provider: authKind + disposition
  *                           THIRD_PARTY/oh-my-pi/NOTICE.md              MIT notice + upstream commit
  *                           config/provider/kanbanos-builtin.json       omp-* entries merged in (revision bumped)
  *                           config/provider/kanbanos-builtin.test.json  same merge for the test twin
@@ -84,6 +86,7 @@ const NON_CHAT_ID_MARKERS = Object.freeze([
 const OUTPUT_PATHS = Object.freeze({
   fragment: "config/provider/omp-catalog.generated.json",
   report: "config/provider/omp-catalog.report.md",
+  coverage: "config/provider/omp-provider-coverage.generated.json",
   notice: "THIRD_PARTY/oh-my-pi/NOTICE.md",
 });
 const MERGE_TARGETS = Object.freeze([
@@ -184,6 +187,7 @@ const JSON_PRINT_WIDTH = 100;
 const HELP = `Usage: node scripts/gen-provider-catalog.mjs [options]
 
 Generates config/provider/omp-catalog.generated.json, omp-catalog.report.md,
+omp-provider-coverage.generated.json (the per-provider import ledger),
 THIRD_PARTY/oh-my-pi/NOTICE.md and merges the omp-* templates into
 config/provider/kanbanos-builtin(.test).json.
 
@@ -191,6 +195,7 @@ Options:
   --check            Do not write; exit 1 if committed output is stale
   --omp-dir <path>   oh-my-pi checkout (default: ${DEFAULT_OMP_DIR})
   --require-source   With --check: fail when the oh-my-pi checkout is missing
+  --require-complete With --check: also fail while any login-required provider is not yet imported
   -h, --help         Show this help
 `;
 
@@ -935,6 +940,7 @@ function generate(source, baseRelease) {
   return {
     fragment,
     results,
+    coverage: buildCoverage(source, results, authById),
     report: renderReport(source, results, fragment),
     notice: renderNotice(source),
   };
@@ -943,6 +949,129 @@ function generate(source, baseRelease) {
 // ---------------------------------------------------------------------------------------------
 // rendering
 // ---------------------------------------------------------------------------------------------
+
+/** Dispositions that count as "not yet imported": the owner ruling is to import every live provider. */
+const COVERAGE_DISPOSITIONS = Object.freeze(["generated", "covered", "login-required", "excluded"]);
+const COVERAGE_AUTH_KINDS = Object.freeze([
+  "api-key",
+  "oauth-code",
+  "device-code",
+  "cloud-credential",
+  "custom",
+  "local",
+  "none",
+]);
+/** Skip reasons that are a property of the provider, not of a missing KanbanOS login implementation. */
+const EXCLUDED_REASONS = new Set([
+  "disabled",
+  "no-models",
+  "no-eligible-models",
+  "no-credential-source",
+  "no-auth-policy",
+]);
+
+/** Auth kind the onboarding sub-form needs. Mirrors the order in classifyAuthBlocker. */
+function authKindOf(auth) {
+  if (!isRecord(auth)) return "none";
+  const login = isRecord(auth.login) ? auth.login : undefined;
+  if (login && login.kind !== "api-key") {
+    if (login.kind === "oauth-code") return "oauth-code";
+    if (login.kind === "device-code") return "device-code";
+    if (login.kind === "none") return "none";
+    return "custom";
+  }
+  if (auth.allowsMissingApiKey === true) return "local";
+  if (isRecord(auth.env) && typeof auth.env.hook === "string") return "cloud-credential";
+  if (auth.apiKeyFormat === "structured") return "cloud-credential";
+  if (auth.deviceBound === true) return "custom";
+  return "api-key";
+}
+
+/**
+ * The import ledger: one entry per examined provider. `generated` and `covered` are present in the Built-in
+ * catalog; `excluded` has a recorded reason; `login-required` is a live provider whose login KanbanOS does not
+ * implement yet, so it is neither present nor excluded and `--check --require-complete` fails while any remain.
+ */
+function buildCoverage(source, results, authById) {
+  const providers = results
+    .map((result) => {
+      const authKind = authKindOf(authById.get(result.providerId));
+      if (result.status === "generated" || result.status === "covered") {
+        return { id: result.providerId, name: result.name, disposition: result.status, authKind };
+      }
+      return {
+        id: result.providerId,
+        name: result.name,
+        disposition: EXCLUDED_REASONS.has(result.reason) ? "excluded" : "login-required",
+        authKind,
+        reason: result.reason,
+        ...(result.detail ? { detail: result.detail } : {}),
+      };
+    })
+    .sort((a, b) => compareStrings(a.id, b.id));
+  return toPlainJson({
+    $comment:
+      "Generated by scripts/gen-provider-catalog.mjs from oh-my-pi (MIT). Do not edit by hand. Import ledger: every examined provider with its auth kind and whether it is present, excluded (with a reason) or still login-required.",
+    source: {
+      name: UPSTREAM.name,
+      commit: UPSTREAM.commit,
+      catalogVersion: source.catalogVersion,
+    },
+    providers,
+  });
+}
+
+/** Problems that make a coverage ledger unusable, independent of the upstream checkout. */
+function coverageProblems(coverage, requireComplete) {
+  const problems = [];
+  const providers = Array.isArray(coverage?.providers) ? coverage.providers : null;
+  if (providers === null) return [`${OUTPUT_PATHS.coverage} has no providers array`];
+  const seen = new Set();
+  let previousId = "";
+  for (const entry of providers) {
+    if (!isRecord(entry) || typeof entry.id !== "string" || entry.id === "") {
+      problems.push(`${OUTPUT_PATHS.coverage} has an entry without an id`);
+      continue;
+    }
+    if (seen.has(entry.id))
+      problems.push(`${OUTPUT_PATHS.coverage}: duplicate provider ${entry.id}`);
+    seen.add(entry.id);
+    if (compareStrings(previousId, entry.id) > 0) {
+      problems.push(`${OUTPUT_PATHS.coverage}: ${entry.id} is out of order`);
+    }
+    previousId = entry.id;
+    if (!COVERAGE_DISPOSITIONS.includes(entry.disposition)) {
+      problems.push(
+        `${OUTPUT_PATHS.coverage}: ${entry.id} has unknown disposition ${String(entry.disposition)}`,
+      );
+    }
+    if (!COVERAGE_AUTH_KINDS.includes(entry.authKind)) {
+      problems.push(
+        `${OUTPUT_PATHS.coverage}: ${entry.id} has unknown authKind ${String(entry.authKind)}`,
+      );
+    }
+    if (
+      entry.disposition === "excluded" &&
+      !(typeof entry.reason === "string" && entry.reason !== "")
+    ) {
+      problems.push(`${OUTPUT_PATHS.coverage}: excluded provider ${entry.id} has no reason`);
+    }
+    if (entry.disposition === "login-required" && entry.authKind === "none") {
+      problems.push(
+        `${OUTPUT_PATHS.coverage}: ${entry.id} is login-required but has no login kind`,
+      );
+    }
+  }
+  if (requireComplete) {
+    const pending = providers.filter((entry) => entry?.disposition === "login-required");
+    if (pending.length > 0) {
+      problems.push(
+        `${pending.length} live providers are not imported yet (login-required): ${pending.map((entry) => entry.id).join(", ")}`,
+      );
+    }
+  }
+  return problems;
+}
 
 function renderReport(source, results, fragment) {
   const generated = results.filter((result) => result.status === "generated");
@@ -1108,11 +1237,18 @@ async function loadTargets() {
 // ---------------------------------------------------------------------------------------------
 
 function parseArgs(argv) {
-  const options = { check: false, requireSource: false, help: false, ompDir: DEFAULT_OMP_DIR };
+  const options = {
+    check: false,
+    requireSource: false,
+    requireComplete: false,
+    help: false,
+    ompDir: DEFAULT_OMP_DIR,
+  };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === "--check") options.check = true;
     else if (arg === "--require-source") options.requireSource = true;
+    else if (arg === "--require-complete") options.requireComplete = true;
     else if (arg === "--help" || arg === "-h") options.help = true;
     else if (arg === "--omp-dir") {
       const value = argv[index + 1];
@@ -1128,7 +1264,7 @@ function parseArgs(argv) {
 function summarize(generated) {
   const providers = generated.results;
   const count = (status) => providers.filter((result) => result.status === status).length;
-  return `oh-my-pi catalog: ${providers.length} providers examined, ${count("generated")} generated (${generated.fragment.templateRules.length} templates, ${generated.fragment.templateModelRules.length} model rules), ${count("covered")} already covered, ${count("skipped")} skipped`;
+  return `oh-my-pi catalog: ${providers.length} providers examined, ${count("generated")} generated (${generated.fragment.templateRules.length} templates, ${generated.fragment.templateModelRules.length} model rules), ${count("covered")} already covered, ${count("skipped")} skipped, ${generated.coverage.providers.filter((entry) => entry.disposition === "login-required").length} login-required (not yet imported)`;
 }
 
 async function runWrite(options) {
@@ -1163,6 +1299,14 @@ async function runWrite(options) {
     isDeepStrictEqual(JSON.parse(committedFragmentText), generated.fragment);
   if (!fragmentUnchanged) await writeText(fragmentPath, formatJsonFile(generated.fragment));
   log.push(`${OUTPUT_PATHS.fragment}: ${fragmentUnchanged ? "unchanged" : "written"}`);
+
+  const coveragePath = resolve(repositoryRoot, OUTPUT_PATHS.coverage);
+  const committedCoverageText = await readTextIfExists(coveragePath);
+  const coverageUnchanged =
+    committedCoverageText !== null &&
+    isDeepStrictEqual(JSON.parse(committedCoverageText), generated.coverage);
+  if (!coverageUnchanged) await writeText(coveragePath, formatJsonFile(generated.coverage));
+  log.push(`${OUTPUT_PATHS.coverage}: ${coverageUnchanged ? "unchanged" : "written"}`);
 
   for (const [key, content] of [
     [OUTPUT_PATHS.report, generated.report],
@@ -1207,9 +1351,19 @@ async function runCheck(options) {
   const committedFragment =
     committedFragmentText === null ? null : JSON.parse(committedFragmentText);
   if (committedFragment === null) problems.push(`${OUTPUT_PATHS.fragment} is missing`);
+  const committedCoverageText = await readTextIfExists(
+    resolve(repositoryRoot, OUTPUT_PATHS.coverage),
+  );
+  const committedCoverage =
+    committedCoverageText === null ? null : JSON.parse(committedCoverageText);
+  if (committedCoverage === null) problems.push(`${OUTPUT_PATHS.coverage} is missing`);
+  else problems.push(...coverageProblems(committedCoverage, options.requireComplete));
   if (generated) {
     if (committedFragment !== null && !isDeepStrictEqual(committedFragment, generated.fragment)) {
       problems.push(`${OUTPUT_PATHS.fragment} is stale relative to the oh-my-pi catalog`);
+    }
+    if (committedCoverage !== null && !isDeepStrictEqual(committedCoverage, generated.coverage)) {
+      problems.push(`${OUTPUT_PATHS.coverage} is stale relative to the oh-my-pi catalog`);
     }
     for (const [key, content] of [
       [OUTPUT_PATHS.report, generated.report],
