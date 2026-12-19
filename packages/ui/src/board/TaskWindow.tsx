@@ -1,0 +1,168 @@
+import type { ReactNode } from "react";
+import type { BoardColumnId, KanbanOSTaskMeta } from "@kanbanos/shared";
+import { Button } from "@/components/ui/button.js";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog.js";
+import { useKanbanOSIntl } from "@/i18n/IntlProvider.js";
+import { buildTaskIssueTree, type TaskIssueNode } from "@/board/taskIssueSource.js";
+import { useTaskIssues } from "@/board/useTaskIssues.js";
+import { COLUMN_LABEL_ID } from "@/board/columnLabels.js";
+
+export interface TaskWindowProps {
+  readonly task: KanbanOSTaskMeta;
+  readonly column: BoardColumnId;
+  readonly stale: boolean;
+  /** 同一任务派生出的子会话（forkedFromTaskId 指向本任务）。 */
+  readonly childSessions: readonly KanbanOSTaskMeta[];
+  readonly onClose: () => void;
+  readonly onOpenSession: (task: KanbanOSTaskMeta) => void;
+}
+
+function Field({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="flex items-baseline justify-between gap-4 py-1.5">
+      <dt className="shrink-0 text-xs text-muted-foreground">{label}</dt>
+      <dd className="min-w-0 truncate text-sm text-foreground">{children}</dd>
+    </div>
+  );
+}
+
+function IssueTree({ nodes }: { nodes: readonly TaskIssueNode[] }) {
+  return (
+    <ul className="flex flex-col gap-1">
+      {nodes.map(({ issue, children }) => (
+        <li key={issue.id}>
+          <div className="flex items-baseline justify-between gap-3 text-sm">
+            <span className="min-w-0 truncate">
+              <span className="text-muted-foreground">{issue.identifier}</span>{" "}
+              {issue.url ? (
+                <a
+                  href={issue.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-foreground underline-offset-2 hover:underline"
+                >
+                  {issue.title}
+                </a>
+              ) : (
+                <span className="text-foreground">{issue.title}</span>
+              )}
+            </span>
+            <span className="shrink-0 text-xs text-muted-foreground">{issue.state}</span>
+          </div>
+          {children.length > 0 ? (
+            <div className="ml-4 mt-1 border-l border-border pl-3">
+              <IssueTree nodes={children} />
+            </div>
+          ) : null}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/**
+ * 展开的任务窗口：由任务元数据推导的回顾（不调用模型）、参与的会话、Issues / Sub-Issues。
+ * 一个任务就是一个会话（taskId == sessionId）；子会话来自 forkedFromTaskId。
+ */
+export function TaskWindow({
+  task,
+  column,
+  stale,
+  childSessions,
+  onClose,
+  onOpenSession,
+}: TaskWindowProps) {
+  const { intl, locale } = useKanbanOSIntl();
+  const { state: issues, retry } = useTaskIssues(task.taskId);
+  const formatTime = (ms: number) =>
+    new Date(ms).toLocaleString(locale, {
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  const title = task.title || intl.formatMessage({ id: "board.card.untitled" });
+
+  return (
+    <Dialog open onOpenChange={(open) => (open ? undefined : onClose())}>
+      <DialogContent
+        className="max-h-[calc(100vh-6rem)] max-w-xl overflow-y-auto"
+        data-testid="board-task-window"
+      >
+        <DialogTitle>{title}</DialogTitle>
+        <DialogDescription>
+          {intl.formatMessage({ id: COLUMN_LABEL_ID[column] })}
+          {stale ? ` · ${intl.formatMessage({ id: "board.card.stale" })}` : ""}
+        </DialogDescription>
+
+        <section aria-labelledby="board-task-recap">
+          <h3 id="board-task-recap" className="text-sm font-medium text-foreground">
+            {intl.formatMessage({ id: "board.window.recap" })}
+          </h3>
+          <dl className="mt-1 divide-y divide-border">
+            <Field label={intl.formatMessage({ id: "board.window.lastActivity" })}>
+              {formatTime(task.updatedAt)}
+            </Field>
+            <Field label={intl.formatMessage({ id: "board.window.started" })}>
+              {formatTime(task.createdAt)}
+            </Field>
+            {task.pendingInteraction ? (
+              <Field label={intl.formatMessage({ id: "board.window.waitingOn" })}>
+                {task.pendingInteraction.toolName
+                  ? `${task.pendingInteraction.kind} · ${task.pendingInteraction.toolName}`
+                  : task.pendingInteraction.kind}
+              </Field>
+            ) : null}
+            {task.model ? (
+              <Field label={intl.formatMessage({ id: "board.window.model" })}>{task.model}</Field>
+            ) : null}
+          </dl>
+        </section>
+
+        <section aria-labelledby="board-task-sessions">
+          <h3 id="board-task-sessions" className="text-sm font-medium text-foreground">
+            {intl.formatMessage({ id: "board.window.sessions" })}
+          </h3>
+          <ul className="mt-1 flex flex-col gap-1">
+            {[task, ...childSessions].map((session) => (
+              <li key={session.taskId} className="flex items-center justify-between gap-3">
+                <span className="min-w-0 truncate text-sm text-foreground">
+                  {session.taskId === task.taskId
+                    ? intl.formatMessage({ id: "board.window.thisSession" })
+                    : session.title || intl.formatMessage({ id: "board.card.untitled" })}
+                </span>
+                <Button variant="ghost" size="sm" onClick={() => onOpenSession(session)}>
+                  {intl.formatMessage({ id: "board.window.openSession" })}
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </section>
+
+        <section aria-labelledby="board-task-issues" data-testid="board-task-issues">
+          <h3 id="board-task-issues" className="text-sm font-medium text-foreground">
+            {intl.formatMessage({ id: "board.window.issues" })}
+          </h3>
+          <div className="mt-1 text-sm text-muted-foreground" aria-live="polite">
+            {issues.status === "not-connected" ? (
+              <p>{intl.formatMessage({ id: "board.issues.notConnected" })}</p>
+            ) : issues.status === "loading" ? (
+              <p>{intl.formatMessage({ id: "board.issues.loading" })}</p>
+            ) : issues.status === "error" ? (
+              <div className="flex items-center justify-between gap-3">
+                <p>{intl.formatMessage({ id: "board.issues.error" })}</p>
+                <Button variant="ghost" size="sm" onClick={retry}>
+                  {intl.formatMessage({ id: "board.issues.retry" })}
+                </Button>
+              </div>
+            ) : issues.issues.length === 0 ? (
+              <p>{intl.formatMessage({ id: "board.issues.empty" })}</p>
+            ) : (
+              <IssueTree nodes={buildTaskIssueTree(issues.issues)} />
+            )}
+          </div>
+        </section>
+      </DialogContent>
+    </Dialog>
+  );
+}
