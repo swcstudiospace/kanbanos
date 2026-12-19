@@ -1,0 +1,103 @@
+import { CONNECTOR_IDS, type ConnectorId, type ConnectorSnapshot, type ConnectorStatus } from "@kanbanos/connectors";
+import { kanbanosToolkitSnapshotSchema } from "@kanbanos/shared";
+import { describe, expect, it } from "vitest";
+import { getToolkitSnapshot, toggleToolkitTool } from "../src/kanbanos-protocol/toolkit.js";
+import type {
+  KanbanOSProtocolAgentServerContext,
+  KanbanOSProtocolToolkitPort,
+} from "../src/kanbanos-protocol/server-types.js";
+
+const CHECKED_AT = "2026-12-19T00:00:00.000Z";
+
+function status(state: ConnectorStatus["state"], patch: Partial<ConnectorStatus> = {}): ConnectorStatus {
+  return { state, reasons: [], checkedAt: CHECKED_AT, ...patch };
+}
+
+function snapshotWith(overrides: Partial<Record<ConnectorId, ConnectorStatus>> = {}): ConnectorSnapshot {
+  return Object.fromEntries(
+    CONNECTOR_IDS.map((id) => [
+      id,
+      {
+        manifest: { id, userToggleable: true },
+        status: overrides[id] ?? status("ready"),
+        surface: { slashCommands: [] },
+      },
+    ]),
+  ) as unknown as ConnectorSnapshot;
+}
+
+function contextWith(toolkit?: KanbanOSProtocolToolkitPort): KanbanOSProtocolAgentServerContext {
+  return { toolkit } as unknown as KanbanOSProtocolAgentServerContext;
+}
+
+describe("toolkit/snapshot", () => {
+  it("reports all five tools from the boot snapshot and validates against the wire schema", async () => {
+    const snapshot = snapshotWith({
+      swarm: status("unavailable", { code: "prerequisite-missing", reasons: ["elixir not found"] }),
+      realm: status("disabled", { code: "disabled", toggleSource: "slash:/toolkit" }),
+    });
+    const result = await getToolkitSnapshot(contextWith({ snapshot: async () => snapshot, toggle: async () => snapshot }), {});
+    expect(kanbanosToolkitSnapshotSchema.parse(result)).toEqual(result);
+    expect(result.tools.core.status).toEqual({ state: "ready" });
+    expect(result.tools.swarm.status).toEqual({
+      state: "unavailable",
+      reason: "missing-prerequisite",
+      prerequisite: "elixir not found",
+    });
+    expect(result.tools.realm.status).toEqual({ state: "disabled", source: "slash:/toolkit" });
+  });
+
+  it("returns every tool as not-bundled when the connectors root could not be resolved", async () => {
+    const result = await getToolkitSnapshot(contextWith({ snapshot: async () => undefined, toggle: async () => undefined }), {});
+    expect(Object.values(result.tools).map((tool) => tool.status)).toEqual(
+      Array(5).fill({ state: "unavailable", reason: "not-bundled" }),
+    );
+  });
+
+  it("rejects unknown params", async () => {
+    await expect(getToolkitSnapshot(contextWith(), { workspace: "x" })).rejects.toMatchObject({ code: -32602 });
+  });
+});
+
+describe("toolkit/toggle", () => {
+  it("applies an off then on round trip and reports the re-probed state", async () => {
+    let enabled = true;
+    const calls: string[] = [];
+    const port: KanbanOSProtocolToolkitPort = {
+      snapshot: async () => snapshotWith(),
+      toggle: async (id, next, source) => {
+        calls.push(`${id}:${next}:${source}`);
+        enabled = next;
+        return snapshotWith({
+          [id]: enabled ? status("ready") : status("disabled", { code: "disabled", toggleSource: source }),
+        });
+      },
+    };
+    const off = await toggleToolkitTool(contextWith(port), { tool: "realm", enabled: false, source: "slash:/toolkit" });
+    expect(off).toMatchObject({ applied: true, entry: { id: "realm", status: { state: "disabled", source: "slash:/toolkit" } } });
+    const on = await toggleToolkitTool(contextWith(port), { tool: "realm", enabled: true, source: "slash:/toolkit" });
+    expect(on).toMatchObject({ applied: true, entry: { id: "realm", status: { state: "ready" } } });
+    expect(calls).toEqual(["realm:false:slash:/toolkit", "realm:true:slash:/toolkit"]);
+  });
+
+  it("is not applied without a toolkit port or a resolved connectors root", async () => {
+    const params = { tool: "core", enabled: false, source: "ui:settings" };
+    expect(await toggleToolkitTool(contextWith(undefined), params)).toMatchObject({ applied: false });
+    const unresolved = await toggleToolkitTool(contextWith({ snapshot: async () => undefined, toggle: async () => undefined }), params);
+    expect(unresolved).toMatchObject({ applied: false, entry: { status: { state: "unavailable", reason: "not-bundled" } } });
+  });
+
+  it("reports an enable of an unavailable tool as applied with the unavailable state", async () => {
+    const port: KanbanOSProtocolToolkitPort = {
+      snapshot: async () => snapshotWith(),
+      toggle: async () => snapshotWith({ substrate: status("unavailable", { code: "not-checked-out", reasons: ["connectors/substrate is not checked out"] }) }),
+    };
+    const result = await toggleToolkitTool(contextWith(port), { tool: "substrate", enabled: true, source: "host:preferences" });
+    expect(result).toMatchObject({ applied: true, entry: { status: { state: "unavailable", reason: "not-bundled" } } });
+  });
+
+  it("rejects an unknown tool id and a missing source", async () => {
+    await expect(toggleToolkitTool(contextWith(), { tool: "poteto", enabled: true, source: "ui" })).rejects.toMatchObject({ code: -32602 });
+    await expect(toggleToolkitTool(contextWith(), { tool: "core", enabled: true })).rejects.toMatchObject({ code: -32602 });
+  });
+});

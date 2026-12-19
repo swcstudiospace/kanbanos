@@ -79,13 +79,18 @@ export const kanbanosToolkitSnapshotSchema = z
   .strict();
 export type KanbanOSToolkitSnapshot = z.infer<typeof kanbanosToolkitSnapshotSchema>;
 
+export const kanbanosToolkitSnapshotParamsSchema = z.object({}).strict();
+export type KanbanOSToolkitSnapshotParams = z.infer<typeof kanbanosToolkitSnapshotParamsSchema>;
+
+/**
+ * 开关只改本 CLI 进程内的 connector 覆盖（`registry.setEnabled`）。跨重启的持久化归 Host 的偏好存储：
+ * Host 在启动时用同一方法重放已保存的开关（`source: "host:preferences"`），CLI 不自建持久化。
+ */
 export const kanbanosToolkitToggleParamsSchema = z
   .object({
     tool: kanbanosToolkitToolIdSchema,
     enabled: z.boolean(),
-    /** `session` 只影响当前会话；`project` 持久化到项目。 */
-    scope: z.enum(["session", "project"]),
-    /** 触发来源，如 `slash:/realm-off`、`ui:settings`。 */
+    /** 触发来源，如 `slash:/toolkit`、`ui:settings`、`host:preferences`。 */
     source: nonEmptyString,
   })
   .strict();

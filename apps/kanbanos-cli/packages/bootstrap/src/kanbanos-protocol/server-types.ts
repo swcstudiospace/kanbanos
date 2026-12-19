@@ -13,6 +13,7 @@ import {
   type CustomCommandRoot,
 } from "@kanbanos/contracts";
 import type { McpTelemetryTracker } from "@kanbanos/adapters";
+import type { ConnectorId, ConnectorSnapshot } from "@kanbanos/connectors";
 import type { SessionDataFilesPort } from "@kanbanos/adapters/storage";
 import type { WorkspaceHookPolicyProvider } from "@kanbanos/core";
 import type { AccountProviderConfigSnapshot } from "@kanbanos/provider";
@@ -55,6 +56,11 @@ export interface KanbanOSProtocolAgentDependencies {
     connectorQualifiedCommandNamesByRoot?: ReadonlyMap<string, ReadonlyMap<string, string>>;
     connectorWithheldCommandNamesByRoot?: ReadonlyMap<string, ReadonlySet<string>>;
   };
+  /**
+   * 五个内置工具（= 内置 connector）的快照与开关端口；缺席时 toolkit/snapshot 返回全部 not-bundled，
+   * toolkit/toggle 不落地。快照 undefined 表示 connectors 根无法解析（打包构建缺 connectors/）。
+   */
+  toolkit?: KanbanOSProtocolToolkitPort;
   pluginActivationPort?: PluginActivationPort;
   pluginPreparation?: KanbanOSAppOptions["pluginPreparation"];
   pluginDiscovery?: KanbanOSAppOptions["pluginDiscovery"];
@@ -155,7 +161,16 @@ export interface KanbanOSProtocolClientRequestOptions {
   reannounceIntervalMs?: number;
 }
 
+export interface KanbanOSProtocolToolkitPort {
+  /** 首轮探测结束后的最新快照。 */
+  snapshot(): Promise<ConnectorSnapshot | undefined>;
+  /** 应用开关；启用会重新探测，返回开关后的快照。 */
+  toggle(id: ConnectorId, enabled: boolean, source: string): Promise<ConnectorSnapshot | undefined>;
+}
+
 export interface KanbanOSProtocolAgentServerContext {
+  /** See KanbanOSProtocolAgentDependencies.toolkit. */
+  toolkit?: KanbanOSProtocolToolkitPort;
   /** See KanbanOSProtocolAgentDependencies.connectorSlashCommandOptions; absent when no connector boot is wired. */
   connectorSlashCommandOptions?: KanbanOSProtocolAgentDependencies["connectorSlashCommandOptions"];
   /** 本 stdio Host 已确认能接收目录来源字段；随进程关闭失效，不存目录缓存。 */

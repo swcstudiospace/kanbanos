@@ -7,6 +7,12 @@ export { channelReplyRequestSchema, channelReplyResultSchema } from "../channel-
 export { kanbanosProtocolTraceSchema, type KanbanOSProtocolTrace } from "./trace.js";
 // 工具包启动/开关、Provider 登录与 Control Centre 看板的线格式（规格见 toolkit.ts 头注释）。
 export * from "./toolkit.js";
+import {
+  kanbanosToolkitSnapshotParamsSchema,
+  kanbanosToolkitSnapshotSchema,
+  kanbanosToolkitToggleParamsSchema,
+  kanbanosToolkitToggleResultSchema,
+} from "./toolkit.js";
 // 扩展进程 P2 的插件只读查询（plugins/readUserOptions、plugins/mentionItems）。
 export * from "./plugin-host-queries/contract.js";
 import {
@@ -4527,6 +4533,9 @@ export const kanbanosProtocolMethods = {
   sessionLifecycleStop: "session/lifecycle/stop",
   sessionLifecycleRestart: "session/lifecycle/restart",
   runtimeCapabilities: "runtime/capabilities",
+  // 五个内置工具（Core/Ultrathink/Substrate/Swarm/Realm）的状态快照与开关（specs/five-tools-boot-runtime.md）。
+  toolkitSnapshot: "toolkit/snapshot",
+  toolkitToggle: "toolkit/toggle",
   computerUseOperationEvent: "computer-use/operation-event",
   sessionCreate: "session/create",
   sessionResume: "session/resume",
@@ -4678,6 +4687,14 @@ export const kanbanosProtocolEmptyResultSchema = z.object({}).strict();
 // 最新 V4 主链已不再依赖旧版全量方法表；这里仅保留仍被兼容测试和 browser broker
 // 消费的最小契约集合，避免重新引入已移除的 legacy 方法。
 export const kanbanosProtocolSessionMethodContracts = {
+  [kanbanosProtocolMethods.toolkitSnapshot]: {
+    params: kanbanosToolkitSnapshotParamsSchema,
+    result: kanbanosToolkitSnapshotSchema,
+  },
+  [kanbanosProtocolMethods.toolkitToggle]: {
+    params: kanbanosToolkitToggleParamsSchema,
+    result: kanbanosToolkitToggleResultSchema,
+  },
   [kanbanosProtocolMethods.mcpUiOpenInstance]: {
     params: kanbanosMcpUiOpenInstanceParamsSchema,
     result: kanbanosMcpUiOpenInstanceResultSchema,

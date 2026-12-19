@@ -59,8 +59,25 @@ export interface CodeCommand {
   readonly source: string;
 }
 
+/**
+ * Machine-readable cause behind a non-ready state. `reasons` stays human text; consumers that must branch
+ * (the toolkit protocol maps these to user-facing next steps) read `code` and never parse the text.
+ */
+export type ConnectorStatusCode =
+  | "not-checked-out"
+  | "incomplete-checkout"
+  | "pin-mismatch"
+  | "prerequisite-missing"
+  | "prerequisite-partial"
+  | "probe-failed"
+  | "disabled";
+
 export interface ConnectorStatus {
   readonly state: ConnectorState;
+  /** Present on every non-ready, non-starting state. */
+  readonly code?: ConnectorStatusCode;
+  /** Who turned the connector off (`slash:/realm-off`, `env:...`); only on `disabled`. */
+  readonly toggleSource?: string;
   readonly version?: string;
   /** Human-readable causes, e.g. "python >= 3.11 not found". Empty only when `ready`. */
   readonly reasons: readonly string[];

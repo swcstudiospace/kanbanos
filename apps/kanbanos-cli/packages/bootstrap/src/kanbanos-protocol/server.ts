@@ -94,6 +94,7 @@ import {
   updatePluginMarketplace,
   validatePlugin,
 } from "./plugins.js";
+import { getToolkitSnapshot, toggleToolkitTool } from "./toolkit.js";
 import {
   getPluginReferenceCatalog,
   resolveSuggestedPluginReference,
@@ -355,6 +356,7 @@ export class KanbanOSProtocolAgentServer {
     this.context = {
       assertServing: () => this.runtimeResources.assertServing(),
       connectorSlashCommandOptions: deps.connectorSlashCommandOptions,
+      toolkit: deps.toolkit,
       deps: resolvedDeps,
       logger: this.logger,
       appRuntimePreferences: {
@@ -929,6 +931,10 @@ export class KanbanOSProtocolAgentServer {
         return await claimMcpUiAppToolCall(this.context, request.params);
       case kanbanosProtocolMethods.mcpUiResolveAppToolCall:
         return await resolveMcpUiAppToolCall(this.context, request.params);
+      case kanbanosProtocolMethods.toolkitSnapshot:
+        return await getToolkitSnapshot(this.context, request.params);
+      case kanbanosProtocolMethods.toolkitToggle:
+        return await toggleToolkitTool(this.context, request.params);
       case kanbanosProtocolMethods.pluginsList:
         return await listPlugins(this.context, request.params);
       case kanbanosProtocolMethods.pluginsReferenceCatalogWithCategory:

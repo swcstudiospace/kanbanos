@@ -410,6 +410,19 @@ export async function runKanbanOSProtocolAgent(
     );
     options.lifecycle?.signal.throwIfAborted();
     const server = (serverForCleanup = new KanbanOSProtocolAgentServer({
+      // 五个工具就是五个内置 connector：快照与开关都经 boot handle，CLI 不另存状态。
+      toolkit: {
+        snapshot: async () => {
+          await connectorBoot?.rootsReady;
+          return connectorBoot?.snapshot();
+        },
+        toggle: async (id, enabled, source) => {
+          await connectorBoot?.ready;
+          connectorBoot?.setEnabled(id, enabled, source);
+          // 启用后必须等重新探测结束，调用方才能看到 ready/unavailable 而不是停在 disabled。
+          return (await connectorBoot?.refresh()) ?? connectorBoot?.snapshot();
+        },
+      },
       // Protocol slash-command listings (session snapshot, workspace
       // presentation, v4 workspace config) read the same boot-handle
       // surfaces as session assembly, evaluated per call so they track
