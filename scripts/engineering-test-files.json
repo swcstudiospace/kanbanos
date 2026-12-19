@@ -129,6 +129,7 @@
   "packages/desktop/test/remoteAssetHttpProxy.test.ts",
   "packages/desktop/test/remoteProjectE2EActions.test.ts",
   "packages/desktop/test/remoteRendererReadyEvidence.test.ts",
+  "packages/desktop/test/onboardingProvidersStatus.test.ts",
   "packages/desktop/test/remoteStartupProfile.test.ts",
   "packages/desktop/test/remoteToolExecutionEvidence.test.ts",
   "packages/desktop/test/run-production-build.test.ts",

@@ -29,7 +29,7 @@ stateDiagram-v2
 
 ## Record
 
-`onboardingRecord` v3 is additive: `providers: { status: pending|completed|skipped|partial, updatedAt }`. Migration v2→v3 sets `completed` when a usable provider exists, otherwise `pending`. The record stores no provider ids or credentials.
+The provider step state is one additive, optional field on the existing onboarding record file: `providers: { status: pending|completed|skipped|partial, updatedAt }`. It is device-level (credentials are device-level), not per user. The file `version` stays 2: older builds ignore the field when reading and drop it when rewriting, which only makes the renderer derive it again, so there is no migration step and a downgrade cannot corrupt the record. An absent field means "not decided yet": the renderer derives it from provider availability (a usable provider means `completed` and the step is never shown; none means `pending`) and persists the result through `IOnboardingRecordService.setProvidersStatus`. The record stores no provider ids or credentials.
 
 ## States and quality bar
 

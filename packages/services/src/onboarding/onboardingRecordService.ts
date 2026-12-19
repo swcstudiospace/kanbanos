@@ -7,6 +7,8 @@ import {
 } from "@kanbanos/shared";
 import { appSettingsOccupationEnum } from "@kanbanos/shared";
 import type {
+  OnboardingProvidersRecord,
+  OnboardingProvidersStatus,
   OnboardingRecordEntry,
   OnboardingRecordEntryInput,
   OnboardingRecordFile,
@@ -229,6 +231,21 @@ export function createOnboardingRecordService(
           ...file.entries[index],
           ...patch,
         });
+        await atomicWriteText(filePath, JSON.stringify(file, null, 2));
+      });
+    },
+
+    async getProvidersStatus(): Promise<OnboardingProvidersRecord | null> {
+      const file = await readRecordFile(getRecordFile());
+      return file?.providers ?? null;
+    },
+
+    async setProvidersStatus(deviceMid: string, status: OnboardingProvidersStatus): Promise<void> {
+      await enqueueWrite(async () => {
+        const filePath = getRecordFile();
+        // deviceMid 以文件内已有值为权威（同 appendRecord）。
+        const file = (await readRecordFile(filePath)) ?? createFile(deviceMid);
+        file.providers = { status, updatedAt: new Date().toISOString() };
         await atomicWriteText(filePath, JSON.stringify(file, null, 2));
       });
     },
