@@ -31,7 +31,6 @@ Waves 1–9 as recorded in ROADMAP.md (SPE-48372+). That record is unchanged
 by the takeover; the takeover's progress is the addendum in ROADMAP.md and
 the phase record above.
 
-
 ## Milestone v2.0 — Control Centre & Toolkit Boot (2026-12-19)
 
 Phases 2–8 in ROADMAP.md; tracker map in `.planning/milestones/v2.0-tracker-map.md`; execution plan in `.planning/milestones/v2.0-ultrathink-plan.md`.
