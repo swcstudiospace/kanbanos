@@ -8,3 +8,5 @@ export { aggregateSlashCommands, DEFAULT_OWNERSHIP, DEFAULT_PRECEDENCE } from ".
 export type { AggregateOptions, AggregateResult, AggregatedCommand, CollisionReport } from "./collisions.js";
 export { defaultExec, meetsMinimum, parseVersion, probeRuntime, RUNTIME_REQUIREMENTS } from "./prerequisites.js";
 export type { Exec, ExecResult, RuntimeProbe, Version } from "./prerequisites.js";
+export * from "./swarm-roster.js";
+export * from "./substrate-attach.js";
