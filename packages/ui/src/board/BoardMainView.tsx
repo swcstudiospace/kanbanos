@@ -40,7 +40,7 @@ export const BoardMainView = memo(function BoardMainView({
   activeTaskId,
   onOpenTask,
 }: BoardMainViewProps) {
-  const { intl } = useKanbanOSIntl();
+  const { intl, locale } = useKanbanOSIntl();
   const nowMs = useNowMs();
   const view = useMemo(() => buildBoardView(tasks, nowMs), [tasks, nowMs]);
   // 窄屏（< md）一次只显示一列，由切换器选择；md 以上所有列并排。
@@ -121,7 +121,7 @@ export const BoardMainView = memo(function BoardMainView({
                           </span>
                           <span className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
                             <time dateTime={new Date(task.updatedAt).toISOString()}>
-                              {intl.formatDate(task.updatedAt, {
+                              {new Date(task.updatedAt).toLocaleString(locale, {
                                 month: "short",
                                 day: "numeric",
                                 hour: "2-digit",
