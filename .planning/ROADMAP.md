@@ -64,8 +64,8 @@ Import every live oh-my-pi provider with first-boot onboarding; auto-load Core, 
 
 Plans:
 
-- [ ] 02-01: U0a — SPE-52287 — files: packages/shared/src/kanbanos-protocol/index.ts, packages/connectors/src/contract.ts
-- [ ] 02-02: U0b — SPE-52289 — files: specs/provider-onboarding.md, specs/five-tools-boot-runtime.md, specs/agentic-kanban-board.md
+- [x] 02-01: U0a — SPE-52287 — files: packages/shared/src/kanbanos-protocol/index.ts, packages/connectors/src/contract.ts — merged PR #14
+- [x] 02-02: U0b — SPE-52289 — files: specs/provider-onboarding.md, specs/five-tools-boot-runtime.md, specs/agentic-kanban-board.md — merged PR #14
 - [ ] 02-03: U0c — SPE-52291 — files: config/provider/gen-provider-catalog.mjs, config/provider/omp-catalog.report.md
 - [ ] 02-04: Q1 — SPE-52290 — files: apps/kanbanos-cli, package.json, packages/desktop/scripts
 
@@ -104,7 +104,7 @@ Plans:
 
 Plans:
 
-- [ ] 04-01: U1b — SPE-52292 — files: packages/auth/src/\*, credential store module
+- [ ] 04-01: U1b — SPE-52292 — files: packages/auth/src/\*, credential store module — guard merged PR #16 (multi-field credentials, device poller, PKCE and loopback already existed in packages/auth)
 - [ ] 04-02: U2a — SPE-52294 — files: new auth-hook + catalog fragments
 - [ ] 04-03: U2b — SPE-52293 — files: new auth-hook + catalog fragments
 - [ ] 04-04: U2c — SPE-52298 — files: new auth-hook + catalog fragments
@@ -140,8 +140,8 @@ Plans:
 
 Plans:
 
-- [ ] 06-01: U3a — SPE-52302 — files: packages/connectors/src/swarm/\*
-- [ ] 06-02: U3b — SPE-52303 — files: packages/connectors/src/substrate/\*, apps/kanbanos-cli/packages/bootstrap/src/mcp-config.ts
+- [ ] 06-01: U3a — SPE-52302 — files: packages/connectors/src/swarm/\* — roster loader merged PR #17; Phoenix supervision + swarm\_\* exposure pending
+- [ ] 06-02: U3b — SPE-52303 — files: packages/connectors/src/substrate/\*, apps/kanbanos-cli/packages/bootstrap/src/mcp-config.ts — attach decision + MCP entry merged PR #17; SessionStart hook + steering pending
 
 ### Phase 7: Agentic Kanban Control Centre
 
@@ -158,7 +158,7 @@ Plans:
 
 Plans:
 
-- [ ] 07-01: U1d — SPE-52308 — files: packages/shared/src/board/deriveBoardColumns.ts
+- [x] 07-01: U1d — SPE-52308 — files: packages/shared/src/board/deriveBoardColumns.ts — merged PR #15
 - [ ] 07-02: U4a — SPE-52307 — files: packages/ui/src/app-shell/types.js, packages/ui/src/board/\*
 - [ ] 07-03: U5c — SPE-52304 — files: packages/ui/src/board/ControlCentre/\*
 - [ ] 07-04: U6 — SPE-52306 — files: packages/ui/src/board/sources/\*, board move-intent handlers
