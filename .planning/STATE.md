@@ -37,4 +37,8 @@ Phases 2–8 in ROADMAP.md; tracker map in `.planning/milestones/v2.0-tracker-ma
 
 HITL rulings (owner, 2026-12-19): import all live oh-my-pi providers, all enabled (inception, yolo-auto excluded as shut down); all five tools toggleable by slash command; fifth tool is Core (Poteto = its runner), amend specs/five-tools-boot-runtime.md; board columns derived from live session state (no new Host table); tracker sync two-way; Tier-D providers all enabled without extra consent screen; Substrate steering applied automatically (with a pause control); Core routes every prompt. Merge gate: all CI green, no review gate, merge-commit method.
 
-Position: Wave 1 dispatched (lanes contracts, quality, creds, board).
+Position (2026-12-19): PRs #13 (planning), #14 (toggleable connectors, toolkit protocol schemas, v2.0 specs), #15 (board column derivation), #16 (token-logging gate), #17 (Swarm roster loader + Substrate attach decision) merged to main with all CI green, no review gate.
+
+Environment finding: spawned subagents cannot edit in this environment (bash/eval/edit POLICY_DENIED; Realm tools only see the bound /workspace checkout), so units were implemented inline by the orchestrator.
+
+Remaining (not started or partial): Q1 quality baseline (CLI TS2741 needs the CLI workspace deps installed to reproduce); U0c auth-kind discriminator; Phase 3 supervisor/toggle slash commands/Core router/desktop relay + ToolStatus UI; Phase 4 provider slices S1–S4 + completeness check; Phase 5 onboarding record v3 + UI; Phase 6 Phoenix supervision, SessionStart hook, steering; Phase 7 board view, task window, two-way issue source; Phase 8 hardening.
