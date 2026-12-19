@@ -244,6 +244,43 @@ describe("startConnectorBoot", () => {
     expect(applied).toEqual(expect.arrayContaining(["core", "swarm", "realm", "ultrathink"]));
   });
 
+  it("re-probes a failing connector on a short backoff instead of waiting the steady interval", async () => {
+    const files = fakeFiles();
+    const { logger } = fakeLogger();
+    const deps = depsFor(files);
+    const baseExec = deps.adapterDeps.exec;
+    let swarmDown = true;
+    const adapterDeps: AdapterDeps = {
+      ...deps.adapterDeps,
+      exec: async (...args: Parameters<Exec>) => {
+        const [command, commandArgs] = args;
+        if (swarmDown && command === "git" && commandArgs.some((arg) => arg.endsWith("connectors/swarm"))) {
+          throw new Error("daemon not up");
+        }
+        return baseExec(...args);
+      },
+    };
+    // Steady cadence is a minute: only the failure backoff can recover swarm inside this test.
+    const handle = boot({
+      connectorsRoot: ROOT,
+      logger,
+      deps: { ...deps, adapterDeps },
+      refreshIntervalMs: 60_000,
+      failureRetryInitialMs: 20,
+    });
+    try {
+      await handle.ready;
+      expect(handle.snapshot()?.swarm.status.state).not.toBe("ready");
+      swarmDown = false;
+      for (let i = 0; i < 100 && handle.snapshot()?.swarm.status.state !== "ready"; i++) {
+        await new Promise((resolveWait) => setTimeout(resolveWait, 20));
+      }
+      expect(handle.snapshot()?.swarm.status.state).toBe("ready");
+    } finally {
+      handle.close();
+    }
+  });
+
   it("re-enables a disabled connector through the handle and re-probes it", async () => {
     const files = fakeFiles();
     const { logger } = fakeLogger();

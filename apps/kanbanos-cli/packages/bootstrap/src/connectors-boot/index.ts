@@ -9,7 +9,10 @@ import {
   ConnectorRegistry,
   createConnectorAdapter,
   DEFAULT_PRECEDENCE,
+  DEFAULT_PROBE_RETRY_INITIAL_MS,
   defaultAdapterDeps,
+  hasRetryableFailure,
+  nextProbeDelayMs,
   parseConnectorLock,
 } from "@kanbanos/connectors";
 import type {
@@ -110,8 +113,13 @@ export interface ConnectorBootOptions {
   readonly probeTimeoutMs?: number;
   /** Deadline for root resolution + lock read (the pre-probe phase of rootsReady). Defaults to probeTimeoutMs ?? 15_000. */
   readonly resolutionTimeoutMs?: number;
-  /** Background re-probe cadence after the first refresh round. Defaults to 30_000; 0 disables. */
+  /** Steady background re-probe cadence after the first refresh round. Defaults to 30_000; 0 disables. */
   readonly refreshIntervalMs?: number;
+  /**
+   * Delay before the first retry while a tool is retryably failing; it doubles per failing round up to
+   * `refreshIntervalMs` (see `nextProbeDelayMs`). Defaults to 2_000.
+   */
+  readonly failureRetryInitialMs?: number;
   readonly deps?: Partial<ConnectorBootDeps>;
 }
 
@@ -392,6 +400,32 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
     }
   };
 
+  const steadyRefreshMs = options.refreshIntervalMs ?? 30_000;
+  const retryInitialMs = options.failureRetryInitialMs ?? DEFAULT_PROBE_RETRY_INITIAL_MS;
+
+  // 连续失败轮数：只有可重试的失败（探测抛错/超时）才计数，其余状态一律清零。
+  const noteRound = (snapshot: ConnectorSnapshot): void => {
+    failureStreak = hasRetryableFailure(snapshot) ? failureStreak + 1 : 0;
+  };
+
+  // One self-rescheduling timer instead of a fixed interval: the next delay depends on the latest snapshot
+  // (backoff while a tool is retryably failing) and rounds can never overlap. The timer is unref'd, so it
+  // never keeps the process alive; close() stops it even while a round is in flight.
+  const scheduleNextRefresh = (): void => {
+    if (steadyRefreshMs <= 0 || bootClosed) return;
+    const snapshot = registry?.snapshot();
+    if (snapshot === undefined) return;
+    const delay = nextProbeDelayMs(snapshot, failureStreak, {
+      steadyMs: steadyRefreshMs,
+      retryInitialMs,
+    });
+    refreshTimer = setTimeout(() => {
+      refreshTimer = undefined;
+      void runRefresh().then(scheduleNextRefresh);
+    }, delay);
+    refreshTimer.unref();
+  };
+
   const logSnapshot = (snapshot: ConnectorSnapshot): void => {
     for (const id of CONNECTOR_IDS) {
       const entry = snapshot[id];
@@ -453,7 +487,8 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
     }
   };
 
-  let refreshTimer: ReturnType<typeof setInterval> | undefined;
+  let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+  let failureStreak = 0;
   let bootClosed = false;
   let settleRootsReady!: () => void;
   const rootsReady = new Promise<void>((resolvePromise) => {
@@ -531,13 +566,8 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
       // connector that recovers (or breaks) after startup changes the
       // roots of subsequent sessions and per-call listings, as documented.
       // The timer is unref'd: it never keeps the process alive.
-      const refreshIntervalMs = options.refreshIntervalMs ?? 30_000;
-      if (refreshIntervalMs > 0 && !bootClosed) {
-        refreshTimer = setInterval(() => {
-          void runRefresh();
-        }, refreshIntervalMs);
-        refreshTimer.unref();
-      }
+      noteRound(snapshot);
+      scheduleNextRefresh();
       return state;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -683,6 +713,7 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
       if (activeRegistry === undefined) return undefined;
       const snapshot = await activeRegistry.refresh();
       state = { kind: "active", snapshot };
+      noteRound(snapshot);
       logSnapshot(snapshot);
       return snapshot;
     } catch (error) {
@@ -706,7 +737,7 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
       // afterwards.
       bootClosed = true;
       if (refreshTimer !== undefined) {
-        clearInterval(refreshTimer);
+        clearTimeout(refreshTimer);
         refreshTimer = undefined;
       }
     },
