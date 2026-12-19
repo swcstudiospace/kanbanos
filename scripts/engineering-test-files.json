@@ -181,6 +181,7 @@
   "scripts/check-document-python.test.ts",
   "packages/desktop/test/credential-keyring-assets.test.ts",
   "packages/desktop/test/stdioTapCredentialRedaction.test.ts",
+  "scripts/check-no-token-logging.test.mjs",
   "scripts/preinstalled-tools/catalog.test.ts",
   "scripts/test/audit-conversation-session-json-out.test.mjs"
 ]
