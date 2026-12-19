@@ -1,4 +1,4 @@
-import { Blocks, CalendarClock } from "lucide-react";
+import { Blocks, CalendarClock, Kanban } from "lucide-react";
 import { memo } from "react";
 import { TID_AUTOMATIONS_OPEN } from "@kanbanos/shared/test-ids";
 import type { ProjectSidebarProps } from "@/project-sidebar/contract.js";
@@ -21,6 +21,8 @@ export const ProjectSidebarNavigation = memo(function ProjectSidebarNavigation({
     | "automationsActive"
     | "onOpenPluginStore"
     | "pluginStoreActive"
+    | "onOpenBoard"
+    | "boardActive"
     | "webRemoteControlWorkspaceSwitcher"
     | "navPrimarySlot"
     | "workspacePath"
@@ -52,6 +54,19 @@ export const ProjectSidebarNavigation = memo(function ProjectSidebarNavigation({
         >
           <CalendarClock className="size-4" />
           {intl.formatMessage({ id: "workspace.openScheduledSettings" })}
+        </Button>
+      ) : null}
+      {!props.isWebRemoteControl && props.onOpenBoard ? (
+        <Button
+          variant="ghost"
+          size="lg"
+          className={`w-full justify-start gap-2 ${props.boardActive ? "bg-selected text-foreground" : ""}`}
+          aria-pressed={props.boardActive ?? false}
+          data-testid="board-sidebar-open"
+          onClick={() => props.onOpenBoard?.()}
+        >
+          <Kanban className="size-4" />
+          {intl.formatMessage({ id: "workspace.openBoard" })}
         </Button>
       ) : null}
       {!props.isWebRemoteControl ? (

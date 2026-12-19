@@ -1,0 +1,149 @@
+import { memo, useEffect, useMemo, useState } from "react";
+import type { KanbanOSTaskMeta } from "@kanbanos/shared";
+import { useKanbanOSIntl } from "@/i18n/IntlProvider.js";
+import { buildBoardView } from "@/board/boardModel.js";
+import type { BoardColumnId } from "@kanbanos/shared";
+
+/** 陈旧标记随时间推进：一分钟一次足够，卡片本身只在任务变化时重渲染。 */
+const NOW_TICK_MS = 60_000;
+
+const COLUMN_LABEL_ID: Record<BoardColumnId, string> = {
+  failed: "board.column.failed",
+  blocked: "board.column.blocked",
+  running: "board.column.running",
+  done: "board.column.done",
+  backlog: "board.column.backlog",
+  unclassified: "board.column.unclassified",
+};
+
+export interface BoardMainViewProps {
+  readonly tasks: readonly KanbanOSTaskMeta[];
+  readonly activeTaskId?: string | null;
+  readonly onOpenTask: (task: KanbanOSTaskMeta) => void;
+}
+
+function useNowMs(): number {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), NOW_TICK_MS);
+    return () => clearInterval(timer);
+  }, []);
+  return nowMs;
+}
+
+/**
+ * 看板主视图：列由 CLI 的会话状态推导（Failed > Blocked > Running > Done > Backlog），
+ * 一张卡片对应一个会话（任务）。点击卡片打开该会话。窄屏下列横向滚动并吸附。
+ */
+export const BoardMainView = memo(function BoardMainView({
+  tasks,
+  activeTaskId,
+  onOpenTask,
+}: BoardMainViewProps) {
+  const { intl } = useKanbanOSIntl();
+  const nowMs = useNowMs();
+  const view = useMemo(() => buildBoardView(tasks, nowMs), [tasks, nowMs]);
+  // 窄屏（< md）一次只显示一列，由切换器选择；md 以上所有列并排。
+  const [mobileColumn, setMobileColumn] = useState<BoardColumnId>("running");
+  const visibleMobileColumn = view.columns.some((entry) => entry.column === mobileColumn)
+    ? mobileColumn
+    : (view.columns[0]?.column ?? "running");
+
+  if (tasks.length === 0) {
+    return (
+      <p className="px-6 py-10 text-center text-sm text-muted-foreground" data-testid="board-empty">
+        {intl.formatMessage({ id: "board.empty" })}
+      </p>
+    );
+  }
+
+  return (
+    <div className="flex h-full min-h-0 flex-col" data-testid="board-main-view">
+      <div
+        role="group"
+        aria-label={intl.formatMessage({ id: "board.columnSwitcher" })}
+        className="flex gap-1 overflow-x-auto px-4 pt-3 md:hidden"
+      >
+        {view.columns.map(({ column, tasks: columnTasks }) => (
+          <button
+            key={column}
+            type="button"
+            aria-pressed={column === visibleMobileColumn}
+            onClick={() => setMobileColumn(column)}
+            className={`shrink-0 rounded-full px-3 py-1 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none ${column === visibleMobileColumn ? "bg-selected text-foreground" : "text-muted-foreground hover:bg-hover"}`}
+          >
+            {intl.formatMessage({ id: COLUMN_LABEL_ID[column] })} {columnTasks.length}
+          </button>
+        ))}
+      </div>
+      <div className="flex min-h-0 flex-1 gap-3 overflow-x-auto p-4 md:p-6">
+        {view.columns.map(({ column, tasks: columnTasks }) => {
+          const headingId = `board-column-${column}`;
+          return (
+            <section
+              key={column}
+              aria-labelledby={headingId}
+              data-testid={`board-column-${column}`}
+              className={`min-h-0 w-full shrink-0 flex-col rounded-xl border border-border bg-surface md:flex md:w-72 ${column === visibleMobileColumn ? "flex" : "hidden"}`}
+            >
+              <h2
+                id={headingId}
+                className="flex items-center justify-between px-3 py-2 text-sm font-medium text-foreground"
+              >
+                <span>{intl.formatMessage({ id: COLUMN_LABEL_ID[column] })}</span>
+                <span className="text-xs text-muted-foreground" aria-hidden="true">
+                  {columnTasks.length}
+                </span>
+              </h2>
+              <ul className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2">
+                {columnTasks.length === 0 ? (
+                  <li className="px-2 py-3 text-xs text-muted-foreground">
+                    {intl.formatMessage({ id: "board.column.empty" })}
+                  </li>
+                ) : (
+                  columnTasks.map((task) => {
+                    const stale = view.staleTaskIds.has(task.taskId);
+                    return (
+                      <li
+                        key={task.taskId}
+                        // 长列的离屏卡片跳过布局与绘制，是看板的渲染虚拟化。
+                        className="[contain-intrinsic-size:auto_72px] [content-visibility:auto]"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onOpenTask(task)}
+                          aria-current={task.taskId === activeTaskId ? "true" : undefined}
+                          data-testid="board-card"
+                          className={`flex w-full flex-col gap-1 rounded-xl border border-card-border p-3 text-left transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none ${task.taskId === activeTaskId ? "bg-card-selected" : "bg-card"}`}
+                        >
+                          <span className="line-clamp-2 text-sm text-foreground">
+                            {task.title || intl.formatMessage({ id: "board.card.untitled" })}
+                          </span>
+                          <span className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                            <time dateTime={new Date(task.updatedAt).toISOString()}>
+                              {intl.formatDate(task.updatedAt, {
+                                month: "short",
+                                day: "numeric",
+                                hour: "2-digit",
+                                minute: "2-digit",
+                              })}
+                            </time>
+                            {stale ? (
+                              <span className="rounded border border-border px-1.5 py-0.5">
+                                {intl.formatMessage({ id: "board.card.stale" })}
+                              </span>
+                            ) : null}
+                          </span>
+                        </button>
+                      </li>
+                    );
+                  })
+                )}
+              </ul>
+            </section>
+          );
+        })}
+      </div>
+    </div>
+  );
+});
