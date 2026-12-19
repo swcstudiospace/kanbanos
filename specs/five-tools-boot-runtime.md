@@ -47,6 +47,8 @@ stateDiagram-v2
     ready --> idle: app quit, no down sent
 ```
 
+Re-probe cadence (CLI connector boot, `packages/connectors/src/probe-schedule.ts`): a healthy toolkit is re-checked every 30 s. While any tool is `failed` with `retryable: true` (the probe threw or timed out), the next round runs after 2 s and the delay doubles on each further failing round until it reaches the 30 s cadence; the streak resets as soon as no tool is retryably failing. `unavailable` (not bundled, missing prerequisite) and `disabled` never shorten the cadence, because a retry cannot fix them. Rounds never overlap: the next one is scheduled when the previous settles, and `close()` cancels it.
+
 ```mermaid
 sequenceDiagram
     participant App as main ready block
