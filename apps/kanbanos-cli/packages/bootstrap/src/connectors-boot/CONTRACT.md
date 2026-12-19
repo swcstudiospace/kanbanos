@@ -17,9 +17,9 @@ the implementation is `index.ts`.
   connector degrades only itself.
 - Connectors are always registered and cannot be disabled. Disable
   attempts from env, CLI flags, or caller-supplied config are collected
-  (`collectConnectorDisableAttempts`) and routed to
-  `registry.requestDisable`, which never honors them and logs
-  `kanbanos.connectors.disable_attempt_ignored`.
+  (`collectConnectorDisableAttempts`) and applied as user toggles through
+  `registry.setEnabled`, logging `kanbanos.connectors.toggle_applied`; the
+  disabled connector is not probed and reports state `disabled`.
 - Connector command and skill roots carry `scope: "system"` and negative
   priorities, ahead of configured/user/project roots, so connector
   commands and skills cannot be shadowed; `aggregate()` never shadows a

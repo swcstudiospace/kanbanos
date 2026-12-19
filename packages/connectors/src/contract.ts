@@ -2,9 +2,10 @@
  * Built-in connector contract.
  *
  * KanbanOS ships five connectors as git submodules under `connectors/`. They are registered at boot and
- * cannot be disabled: the registry exposes no disable/unregister API, and configuration that tries to
- * disable one is ignored with a logged warning. "Non-disableable" is a product-integrity policy, not a
- * security boundary. Health gates a connector's capabilities, never application start.
+ * enabled by default, but each can be toggled by the user (slash command, env var, CLI flag or config):
+ * a disabled connector stays registered, is never probed, and reports the `disabled` state with the source
+ * of the toggle. Connectors are still not removable (they ship with the app). Health gates a connector's
+ * capabilities, never application start.
  */
 
 export const CONNECTOR_IDS = ["core", "swarm", "substrate", "ultrathink", "realm"] as const;
@@ -16,7 +17,8 @@ export type ConnectorState =
   | "ready"
   | "degraded"
   | "unavailable"
-  | "version_mismatch";
+  | "version_mismatch"
+  | "disabled";
 
 export type ConnectorRuntime = "python" | "bun" | "node";
 
@@ -35,8 +37,12 @@ export interface ConnectorManifest {
   readonly runtimeMinimums: Readonly<Partial<Record<ConnectorRuntime, string>>>;
   /** Always true: connectors are built in. */
   readonly builtin: true;
-  /** Always false: connectors cannot be removed or disabled. */
+  /** Always false: connectors ship with the app and cannot be uninstalled (they can be toggled off). */
   readonly removable: false;
+  /** Whether the connector starts enabled before any user override is applied. */
+  readonly defaultEnabled: boolean;
+  /** Whether the user may toggle the connector off. All five built-in connectors are toggleable. */
+  readonly userToggleable: boolean;
   /** Path (relative to the submodule) whose presence proves the checkout is populated. */
   readonly checkoutMarker: string;
   /** Further paths (e.g. nested submodule content) that must exist for the checkout to count as complete. */
@@ -96,7 +102,24 @@ export interface ConnectorSnapshotEntry {
 export type ConnectorSnapshot = Readonly<Record<ConnectorId, ConnectorSnapshotEntry>>;
 
 export type ConnectorWarning =
-  | { readonly kind: "disable_attempt_ignored"; readonly id: ConnectorId; readonly source: string }
+  | { readonly kind: "toggle_applied"; readonly id: ConnectorId; readonly enabled: boolean; readonly source: string }
+  | { readonly kind: "toggle_refused"; readonly id: ConnectorId; readonly source: string }
   | { readonly kind: "unknown_connector_in_config"; readonly id: string; readonly source: string }
   | { readonly kind: "probe_failed"; readonly id: ConnectorId; readonly message: string }
   | { readonly kind: "probe_timeout"; readonly id: ConnectorId; readonly timeoutMs: number };
+
+/** A user's persisted choice for one connector; absence means "use `defaultEnabled`". */
+export interface ConnectorEnabledOverride {
+  readonly enabled: boolean;
+  /** Where the choice came from, e.g. `slash:/realm-off`, `env:KANBANOS_DISABLE_CONNECTORS`, `flag:--disable-connector`. */
+  readonly source: string;
+}
+
+/** Effective enablement: a toggleable connector follows its override, otherwise `defaultEnabled`. */
+export function resolveConnectorEnabled(
+  manifest: Pick<ConnectorManifest, "defaultEnabled" | "userToggleable">,
+  override: ConnectorEnabledOverride | undefined,
+): boolean {
+  if (override === undefined || !manifest.userToggleable) return manifest.defaultEnabled;
+  return override.enabled;
+}

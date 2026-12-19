@@ -1,0 +1,105 @@
+import { describe, expect, it } from "vitest";
+import {
+  kanbanosBoardSnapshotResultSchema,
+  kanbanosProviderValidateResultSchema,
+  kanbanosSteeringRequestSchema,
+  kanbanosSwarmHealthSchema,
+  kanbanosToolkitSnapshotSchema,
+  kanbanosToolkitToggleParamsSchema,
+  kanbanosToolkitToolStateSchema,
+} from "../src/kanbanos-protocol/index.js";
+
+const entry = (id: string, status: unknown) => ({
+  id,
+  status,
+  checkedAt: "2026-12-19T00:00:00Z",
+  toggleable: true,
+});
+
+describe("toolkit protocol validators", () => {
+  it("accepts a full five-tool snapshot", () => {
+    const snapshot = {
+      generatedAt: "2026-12-19T00:00:00Z",
+      tools: {
+        core: entry("core", { state: "ready" }),
+        ultrathink: entry("ultrathink", { state: "ready" }),
+        substrate: entry("substrate", { state: "unavailable", reason: "credentials-missing" }),
+        swarm: entry("swarm", { state: "failed", reason: "port in use", retryable: true }),
+        realm: entry("realm", { state: "disabled", source: "slash:/realm-off" }),
+      },
+    };
+    expect(kanbanosToolkitSnapshotSchema.safeParse(snapshot).success).toBe(true);
+  });
+
+  it("rejects a snapshot missing a tool, an unknown tool id, or an unknown unavailable reason", () => {
+    const tools = { core: entry("core", { state: "ready" }) };
+    expect(kanbanosToolkitSnapshotSchema.safeParse({ generatedAt: "t", tools }).success).toBe(
+      false,
+    );
+    expect(
+      kanbanosToolkitToggleParamsSchema.safeParse({
+        tool: "poteto",
+        enabled: false,
+        scope: "session",
+        source: "ui",
+      }).success,
+    ).toBe(false);
+    expect(
+      kanbanosToolkitToolStateSchema.safeParse({ state: "unavailable", reason: "because" }).success,
+    ).toBe(false);
+  });
+
+  it("rejects extra keys so a credential can never ride along in a result", () => {
+    expect(
+      kanbanosProviderValidateResultSchema.safeParse({ status: "configured", apiKey: "sk-x" })
+        .success,
+    ).toBe(false);
+    expect(
+      kanbanosProviderValidateResultSchema.safeParse({ status: "partial", missingFields: [] })
+        .success,
+    ).toBe(false);
+  });
+
+  it("bounds steering messages and validates swarm health ports", () => {
+    expect(
+      kanbanosSteeringRequestSchema.safeParse({
+        requestId: "r",
+        targetSessionId: "s",
+        fromAgentId: "a",
+        message: "x".repeat(8_001),
+      }).success,
+    ).toBe(false);
+    expect(
+      kanbanosSwarmHealthSchema.safeParse({
+        status: "ok",
+        port: 70_000,
+        roster: [],
+        quarantined: [],
+      }).success,
+    ).toBe(false);
+    expect(
+      kanbanosSwarmHealthSchema.safeParse({
+        status: "port-collision",
+        roster: [],
+        quarantined: [{ id: "a07", reason: "bad manifest entry" }],
+      }).success,
+    ).toBe(true);
+  });
+
+  it("only allows the derived board columns", () => {
+    expect(
+      kanbanosBoardSnapshotResultSchema.safeParse({
+        columns: [{ column: "review", taskIds: [] }],
+        staleTaskIds: [],
+        generatedAt: "t",
+      }).success,
+    ).toBe(false);
+    expect(
+      kanbanosBoardSnapshotResultSchema.safeParse({
+        columns: [{ column: "unclassified", taskIds: ["t1"] }],
+        staleTaskIds: ["t1"],
+        generatedAt: "t",
+      }).success,
+    ).toBe(true);
+  });
+});

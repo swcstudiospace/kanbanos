@@ -111,6 +111,8 @@ export function parseConnectorLock(text: string): readonly ConnectorManifest[] {
       runtimeMinimums,
       builtin: true,
       removable: false,
+      defaultEnabled: true,
+      userToggleable: true,
       checkoutMarker: relativePath(str(entry, "checkoutMarker", where), where),
       requiredPaths: (entry["requiredPaths"] === undefined ? [] : strArray(entry, "requiredPaths", where)).map((p) =>
         relativePath(p, where),

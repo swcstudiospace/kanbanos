@@ -105,7 +105,7 @@ export interface ConnectorBootOptions {
   /** Directory of this module; root discovery walks up from here (never from the working directory). */
   readonly moduleDir?: string;
   readonly logger: Logger;
-  /** Disable attempts already collected from a config file by the caller (see `collectConnectorDisableAttempts`). */
+  /** Disable requests already collected from a config file by the caller (see `collectConnectorDisableAttempts`); each is applied as a user toggle. */
   readonly disabledConnectors?: readonly ConnectorDisableAttempt[];
   readonly probeTimeoutMs?: number;
   /** Deadline for root resolution + lock read (the pre-probe phase of rootsReady). Defaults to probeTimeoutMs ?? 15_000. */
@@ -176,8 +176,11 @@ export interface ConnectorBootHandle {
    * when no snapshot exists yet (roots are then empty too).
    */
   sessionSurfaces(builtinNames: ReadonlySet<string>): ConnectorSessionSurfaces;
-  /** Routes a late disable attempt (config reload, flag) to the registry. Never honored. */
-  requestDisable(id: string, source: string): void;
+  /**
+   * Applies a user toggle (slash command, config reload, flag) to the registry. A disable takes effect on the
+   * snapshot immediately; an enable triggers a refresh round so the connector is probed again.
+   */
+  setEnabled(id: string, enabled: boolean, source: string): void;
 }
 
 function isTruthyEnv(value: string | undefined): boolean {
@@ -186,7 +189,7 @@ function isTruthyEnv(value: string | undefined): boolean {
 }
 
 /**
- * Collects connector disable attempts from env vars and CLI flags. There is no
+ * Collects connector disable requests from env vars and CLI flags (applied as user toggles). There is no
  * `connectors` key in the CLI config schema (`adapters/src/config/schema.ts`, verified),
  * so config-file attempts can only arrive through the caller-supplied `configDisabled`
  * list; env and flags are the seams that exist today.
@@ -368,12 +371,18 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
   let registry: ConnectorRegistry | undefined;
   let manifests: readonly ConnectorManifest[] = [];
   let repoRoot: string | undefined;
-  const pendingDisableAttempts: ConnectorDisableAttempt[] = [...attempts];
+  const pendingToggles: { id: string; enabled: boolean; source: string }[] = attempts.map((attempt) => ({
+    id: attempt.id,
+    enabled: false,
+    source: attempt.source,
+  }));
 
-  const applyDisableAttempts = (): void => {
+  const applyToggles = (): void => {
     if (registry === undefined) return;
-    for (const attempt of pendingDisableAttempts.splice(0)) {
-      registry.requestDisable(attempt.id, attempt.source);
+    for (const toggle of pendingToggles.splice(0)) {
+      const { applied } = registry.setEnabled(toggle.id, toggle.enabled, toggle.source);
+      // 启用一个此前被禁用的连接器后需要重新探测，否则快照会一直停在 disabled。
+      if (applied && toggle.enabled) void registry.refresh();
     }
   };
 
@@ -389,21 +398,30 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
         ...(entry.status.remediation === undefined ? {} : { remediation: entry.status.remediation }),
       };
       if (entry.status.state === "ready") logger.info("Connector ready", context);
+      else if (entry.status.state === "disabled") logger.info("Connector disabled by user toggle", context);
       else logger.warn("Connector not ready", context);
     }
   };
 
   const onWarning = (warning: ConnectorWarning): void => {
     switch (warning.kind) {
-      case "disable_attempt_ignored":
-        logger.warn("Connector disable attempt ignored; connectors are built in and cannot be disabled", {
+      case "toggle_applied":
+        logger.info("Connector toggle applied", {
           connectorId: warning.id,
-          event: "kanbanos.connectors.disable_attempt_ignored",
+          event: "kanbanos.connectors.toggle_applied",
+          enabled: warning.enabled,
+          source: warning.source,
+        });
+        return;
+      case "toggle_refused":
+        logger.warn("Connector toggle refused; this connector is not user-toggleable", {
+          connectorId: warning.id,
+          event: "kanbanos.connectors.toggle_refused",
           source: warning.source,
         });
         return;
       case "unknown_connector_in_config":
-        logger.warn("Unknown connector named in a disable attempt; ignored", {
+        logger.warn("Unknown connector named in a toggle request; ignored", {
           connectorId: warning.id,
           event: "kanbanos.connectors.unknown_connector",
           source: warning.source,
@@ -485,7 +503,7 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
         ...(options.probeTimeoutMs === undefined ? {} : { probeTimeoutMs: options.probeTimeoutMs }),
         onWarning,
       });
-      applyDisableAttempts();
+      applyToggles();
       logger.info("Connectors registered", {
         connectorIds: [...CONNECTOR_IDS],
         event: "kanbanos.connectors.registered",
@@ -714,9 +732,9 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
         withheldNamesByRoot: buildWithheldNamesByRoot(snapshot, aggregate),
       };
     },
-    requestDisable: (id, source) => {
-      pendingDisableAttempts.push({ id, source });
-      applyDisableAttempts();
+    setEnabled: (id, enabled, source) => {
+      pendingToggles.push({ id, enabled, source });
+      applyToggles();
     },
   };
 }

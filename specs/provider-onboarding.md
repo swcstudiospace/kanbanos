@@ -1,0 +1,40 @@
+# Provider onboarding (first boot and re-entry)
+
+Status: specification, 2026-12-19 (milestone v2.0 phases 4–5). Owner rulings: import every live oh-my-pi provider, all enabled; no extra consent screen for Tier-D login flows.
+
+## Product rules
+
+- On first boot a user with no usable provider sees a skippable provider step as a second layer inside `OnboardingDialog` (after the occupation step). Users who already have a usable provider never see it (v2 record migration marks them completed).
+- The step lists the curated providers first, then all providers behind search. Each provider is configured by an auth-kind sub-form: `api-key`, `oauth-code` (authorization URL + loopback callback bound to the initiating window, manual paste fallback), `device-code` (user code + verification URL + cancellable polling), `cloud-credential` (multi-field), `custom` (multi-field), `local` (endpoint, optional key).
+- Skip is always available. A skipped or partially configured onboarding resumes from Settings → Models (`ModelProviderSection` / `ProviderTemplatePicker`), which opens the same sub-forms. The blocking provider gate (`useProviderAvailabilityLoginEntryGuard` → `WelcomeScreen`) is unchanged.
+- Credentials are validated through `provider/validate` before being persisted; they are stored only in the existing credential store (per-provider multi-field records). They never appear in results, events, logs, screenshots or the onboarding record.
+
+## State machine
+
+```mermaid
+stateDiagram-v2
+    [*] --> pending: fresh profile, no usable provider
+    [*] --> completed: v2 profile with a usable provider
+    pending --> inProgress: open step
+    inProgress --> validating: submit / poll
+    validating --> configured: ok
+    validating --> invalid: rejected | network
+    invalid --> inProgress: edit and retry
+    inProgress --> skipped: Skip
+    configured --> completed: Continue
+    configured --> partial: some providers incomplete
+    skipped --> pending: re-entry from Settings
+    partial --> inProgress: re-entry from Settings
+```
+
+## Record
+
+`onboardingRecord` v3 is additive: `providers: { status: pending|completed|skipped|partial, updatedAt }`. Migration v2→v3 sets `completed` when a usable provider exists, otherwise `pending`. The record stores no provider ids or credentials.
+
+## States and quality bar
+
+Loading (catalog), empty (search), validating, success, invalid credential, network failure, offline, partially configured, cancelled device code, expired code, `slow_down`. Keyboard navigable, labelled inputs, focus management on step change, visible focus, contrast per DESIGN.md, reduced-motion safe, themed, all strings under `onboarding.providers.*` in every locale.
+
+## Acceptance (CUA / browser scenarios)
+
+fresh → configure valid key → completed; skip → resume from Settings; invalid key shows error and stays; offline shows retry; device-code cancel leaves no stored credential; v2 migration shows no step; re-entry from Settings. No unit tests for App business logic (retired); engineering checks: catalog completeness (every live oh-my-pi provider present or excluded with a reason), no token logging gate.
