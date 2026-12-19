@@ -2880,6 +2880,7 @@ export function createLocalServices(options: {
               settings.askUserQuestionAutoResolutionEnabled !== false,
             modelIoFullRetentionEnabled: settings.modelIoFullRetentionEnabled === true,
             pluginAutoRecommendationEnabled: settings.pluginAutoRecommendationEnabled === true,
+            toolkitDisabledTools: settings.toolkitDisabledTools ?? [],
           };
         },
         warn: (message) => botLog.warn(message),

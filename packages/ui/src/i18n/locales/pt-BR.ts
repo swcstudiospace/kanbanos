@@ -4256,6 +4256,16 @@ const ptBR: Record<string, string> = {
   "settings.pluginAutoRecommendationDescription":
     "Permite que o agente encontre e recomende plugins nas conversas. Quando desativado, você ainda pode instalar plugins nas Configurações. Aplica-se a partir da sua próxima mensagem. A instalação exige confirmação.",
   "settings.pluginAutoRecommendationSaveError": "Não foi possível salvar. Tente novamente.",
+  "settings.toolkit.state.loading": "Verificando…",
+  "settings.toolkit.state.ready": "Em execução",
+  "settings.toolkit.state.starting": "Iniciando…",
+  "settings.toolkit.state.disabled": "Desativado",
+  "settings.toolkit.state.disabledBy": "Desativado por {source}",
+  "settings.toolkit.state.notBundled": "Não incluído nesta versão",
+  "settings.toolkit.state.needsPrerequisite": "Requer {prerequisite}",
+  "settings.toolkit.state.unavailable": "Indisponível",
+  "settings.toolkit.state.failed": "Falha: {reason}",
+  "settings.toolkit.saveError": "Não foi possível salvar. Tente novamente.",
   "settings.askUserQuestionAutoResolution": "Continuar perguntas automaticamente",
   "settings.askUserQuestionAutoResolutionDescription":
     "Quando ativado, as perguntas do agente continuam automaticamente após 5 minutos sem resposta. Quando desativado, as perguntas atuais e futuras aguardam sua resposta.",

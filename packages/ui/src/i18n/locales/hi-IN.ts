@@ -4092,6 +4092,16 @@ const hiIN: Record<string, string> = {
   "settings.pluginAutoRecommendationDescription":
     "एजेंट को बातचीत में प्लगइन खोजने और सुझाने दें। यह विकल्प बंद होने पर भी आप सेटिंग्स से प्लगइन इंस्टॉल कर सकते हैं। बदलाव आपके अगले मैसेज से लागू होगा। इंस्टॉल करने के लिए पुष्टि ज़रूरी है।",
   "settings.pluginAutoRecommendationSaveError": "सहेजा नहीं जा सका। फिर कोशिश करें।",
+  "settings.toolkit.state.loading": "जाँच हो रही है…",
+  "settings.toolkit.state.ready": "चल रहा है",
+  "settings.toolkit.state.starting": "शुरू हो रहा है…",
+  "settings.toolkit.state.disabled": "बंद है",
+  "settings.toolkit.state.disabledBy": "{source} द्वारा बंद किया गया",
+  "settings.toolkit.state.notBundled": "इस संस्करण में शामिल नहीं",
+  "settings.toolkit.state.needsPrerequisite": "{prerequisite} आवश्यक है",
+  "settings.toolkit.state.unavailable": "उपलब्ध नहीं",
+  "settings.toolkit.state.failed": "विफल: {reason}",
+  "settings.toolkit.saveError": "सहेजा नहीं जा सका। फिर कोशिश करें।",
   "settings.askUserQuestionAutoResolution": "सवाल का जवाब न मिलने पर अपने आप आगे बढ़ें",
   "settings.askUserQuestionAutoResolutionDescription":
     "चालू होने पर एजेंट अपने सवाल का जवाब 5 मिनट तक न मिलने पर अपने आप आगे बढ़ता है। बंद होने पर एजेंट मौजूदा और आगे के सवालों पर आपके जवाब का इंतज़ार करता है।",

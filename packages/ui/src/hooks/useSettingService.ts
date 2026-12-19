@@ -163,7 +163,8 @@ export function useSettings(options: { cacheKey?: string; services?: IServiceAcc
       if (
         typeof patch.askUserQuestionAutoResolutionEnabled === "boolean" ||
         typeof patch.modelIoFullRetentionEnabled === "boolean" ||
-        typeof patch.pluginAutoRecommendationEnabled === "boolean"
+        typeof patch.pluginAutoRecommendationEnabled === "boolean" ||
+        Array.isArray(patch.toolkitDisabledTools)
       ) {
         const currentSettings = getSettingsSnapshot(cacheKey).settings;
         const preferences = {
@@ -176,6 +177,8 @@ export function useSettings(options: { cacheKey?: string; services?: IServiceAcc
           modelIoFullRetentionEnabled:
             patch.modelIoFullRetentionEnabled ??
             currentSettings?.modelIoFullRetentionEnabled === true,
+          toolkitDisabledTools:
+            patch.toolkitDisabledTools ?? currentSettings?.toolkitDisabledTools ?? [],
         };
         const syncResults = await Promise.allSettled([
           kanbanosAgentService.syncAppRuntimePreferences(preferences),

@@ -113,6 +113,9 @@ import {
   KANBANOS_PROTOCOL_NAME,
   KANBANOS_PROTOCOL_VERSION,
   kanbanosMcpListResultSchema,
+  kanbanosToolkitSnapshotSchema,
+  kanbanosToolkitToggleResultSchema,
+  KANBANOS_TOOLKIT_TOOL_IDS,
   kanbanosWorkspaceMcpTrustResultSchema,
   kanbanosPermissionRequestParamsSchema,
   kanbanosBrowserListParamsSchema,
@@ -1708,6 +1711,13 @@ export function createKanbanOSAgentService(
   >();
   const activeClientsByWorkspaceKey = new Map<string, ActiveWorkspaceClient>();
   const interactionPreferenceSyncByClient = new WeakMap<KanbanOSProtocolClient, Promise<void>>();
+  // 工具开关的重放与偏好同步分开串行：toolkit/toggle 要等 connector 探测，不能拖住 client 就绪。
+  const toolkitSyncByClient = new WeakMap<KanbanOSProtocolClient, Promise<void>>();
+  // 每个 CLI 已被我们关闭的工具；只对差异发 toolkit/toggle，CLI 自己因 env/flag 关闭的工具不在此集合。
+  const toolkitDisabledAppliedByClient = new WeakMap<
+    KanbanOSProtocolClient,
+    Set<KanbanOSToolkitToolId>
+  >();
   let latestAppRuntimePreferences: KanbanOSAgentAppRuntimePreferences | undefined;
   /** 服务端「提供」的进程内单次读取；见 resolveDynamicWorkflowGate 的注释。 */
   let dynamicWorkflowOffer: Promise<DynamicWorkflowClientConfig | undefined> | undefined;
@@ -2107,6 +2117,44 @@ export function createKanbanOSAgentService(
         });
       }),
     );
+  }
+
+  /** 把用户关闭的工具集合重放到一个 CLI；同一 client 串行，失败只记日志（旧 CLI 没有该方法）。 */
+  function enqueueToolkitPreferenceSync(
+    client: KanbanOSProtocolClient,
+    disabledTools: readonly KanbanOSToolkitToolId[],
+  ): Promise<void> {
+    const desired = new Set(disabledTools);
+    const previous = toolkitSyncByClient.get(client) ?? Promise.resolve();
+    const current = previous.then(async () => {
+      const applied =
+        toolkitDisabledAppliedByClient.get(client) ?? new Set<KanbanOSToolkitToolId>();
+      toolkitDisabledAppliedByClient.set(client, applied);
+      for (const tool of KANBANOS_TOOLKIT_TOOL_IDS) {
+        const wantDisabled = desired.has(tool);
+        if (wantDisabled === applied.has(tool)) continue;
+        try {
+          await client.request(
+            kanbanosProtocolMethods.toolkitToggle,
+            { tool, enabled: !wantDisabled, source: "host:preferences" },
+            kanbanosToolkitToggleResultSchema,
+          );
+        } catch (error) {
+          // 旧 CLI 没有 toolkit/toggle：保持其全部启用的缺省，不算失败。
+          if (isProtocolMethodNotFoundError(error)) return;
+          throw error;
+        }
+        if (wantDisabled) applied.add(tool);
+        else applied.delete(tool);
+      }
+    });
+    const settled = current.catch((error: unknown) => {
+      logger.warn(undefined, "内置工具开关重放失败", {
+        errorMessage: error instanceof Error ? error.message : String(error),
+      });
+    });
+    toolkitSyncByClient.set(client, settled);
+    return settled;
   }
 
   function enqueueInteractionPreferenceSync(params: {
@@ -4101,6 +4149,11 @@ export function createKanbanOSAgentService(
       dynamicWorkflowPolicyMode: "disabled",
     };
     activeClientsByWorkspaceKey.set(workspaceKey, entry);
+    // 不等探测：开关重放对 session 启动不是前置条件，失败在函数内已记日志。
+    void enqueueToolkitPreferenceSync(
+      client,
+      latestAppRuntimePreferences?.toolkitDisabledTools ?? [],
+    );
     const interactionPreferencesReady = (async () => {
       let appliedSnapshot: KanbanOSAgentAppRuntimePreferences | undefined;
       while (latestAppRuntimePreferences && latestAppRuntimePreferences !== appliedSnapshot) {
@@ -4768,6 +4821,7 @@ export function createKanbanOSAgentService(
         ...preferences,
         modelIoFullRetentionEnabled: preferences.modelIoFullRetentionEnabled === true,
         pluginAutoRecommendationEnabled: preferences.pluginAutoRecommendationEnabled === true,
+        toolkitDisabledTools: preferences.toolkitDisabledTools ?? [],
       };
       latestAppRuntimePreferences = normalizedPreferences;
       const activeClients = [...activeClientsByWorkspaceKey.values()];
@@ -4779,6 +4833,28 @@ export function createKanbanOSAgentService(
             workspace: entry.workspace,
           }),
         ),
+      );
+      // 用户主动切换工具：等所有在线 CLI 应用完，调用方随后读到的快照才是新状态。
+      await Promise.all(
+        activeClients.map((entry) =>
+          enqueueToolkitPreferenceSync(
+            entry.client,
+            normalizedPreferences.toolkitDisabledTools ?? [],
+          ),
+        ),
+      );
+    },
+
+    async getToolkitSnapshot() {
+      const client = await getPluginManagementClient();
+      await enqueueToolkitPreferenceSync(
+        client,
+        latestAppRuntimePreferences?.toolkitDisabledTools ?? [],
+      );
+      return client.request(
+        kanbanosProtocolMethods.toolkitSnapshot,
+        {},
+        kanbanosToolkitSnapshotSchema,
       );
     },
 

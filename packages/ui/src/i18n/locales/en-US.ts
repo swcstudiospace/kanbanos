@@ -4237,6 +4237,16 @@ const enUS: Record<string, string> = {
   "settings.pluginAutoRecommendationDescription":
     "Let the agent find and recommend plugins in conversations. When off, you can still install plugins in Settings. Applies from your next message. Installation requires confirmation.",
   "settings.pluginAutoRecommendationSaveError": "Could not save. Try again.",
+  "settings.toolkit.state.loading": "Checking…",
+  "settings.toolkit.state.ready": "Running",
+  "settings.toolkit.state.starting": "Starting…",
+  "settings.toolkit.state.disabled": "Turned off",
+  "settings.toolkit.state.disabledBy": "Turned off by {source}",
+  "settings.toolkit.state.notBundled": "Not included in this build",
+  "settings.toolkit.state.needsPrerequisite": "Needs {prerequisite}",
+  "settings.toolkit.state.unavailable": "Unavailable",
+  "settings.toolkit.state.failed": "Failed: {reason}",
+  "settings.toolkit.saveError": "Could not save. Try again.",
   "settings.askUserQuestionAutoResolution": "Automatically continue questions",
   "settings.askUserQuestionAutoResolutionDescription":
     "When enabled, Agent questions automatically continue after 5 minutes without an answer. When disabled, current and future questions wait for your response.",
