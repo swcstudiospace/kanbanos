@@ -32,6 +32,7 @@ import type {
   KanbanOSTaskTokenUsageResult,
 } from "@kanbanos/shared";
 import type { DynamicWorkflowMode } from "@kanbanos/shared";
+import type { KanbanOSToolkitSnapshot, KanbanOSToolkitToolId } from "@kanbanos/shared";
 import type { KanbanOSAutomation, KanbanOSAutomationRun } from "@kanbanos/shared";
 import type {
   KanbanOSStorageStartupState,
@@ -689,6 +690,8 @@ export interface KanbanOSAgentAppRuntimePreferences {
   askUserQuestionAutoResolutionEnabled: boolean;
   modelIoFullRetentionEnabled?: boolean;
   pluginAutoRecommendationEnabled?: boolean;
+  /** 用户关闭的内置工具；Host 把它重放成每个 CLI 的 toolkit/toggle，缺省全部启用。 */
+  toolkitDisabledTools?: readonly KanbanOSToolkitToolId[];
 }
 
 export interface KanbanOSAgentLocalRuntimeChildProcesses {
@@ -718,6 +721,11 @@ export interface IKanbanOSAgentService {
    * 同步 App 全局运行时偏好到所有已活动 workspace；不得为此启动空闲 Agent。
    */
   syncAppRuntimePreferences(preferences: KanbanOSAgentAppRuntimePreferences): Promise<void>;
+  /**
+   * 五个内置工具（Core/Ultrathink/Substrate/Swarm/Realm）的当前状态。Host 先把用户关闭的工具重放到
+   * 管理面 CLI，再读 toolkit/snapshot，所以返回值总是「用户偏好 + 探测事实」。
+   */
+  getToolkitSnapshot(): Promise<KanbanOSToolkitSnapshot>;
   /**
    * 动态工作流用户选择变化的信号（docs/dynamic-workflow/launch.md「The user's choice」）：Host 重新计算
    * 生效模式并串行重发 workspace/updateDynamicWorkflowPolicy。有本机设置权威的 Host 以设置文件为准；

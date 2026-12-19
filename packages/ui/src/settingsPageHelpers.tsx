@@ -49,6 +49,7 @@ import { isImeComposingKeyEvent } from "@/lib/imeComposition.js";
 import { logger } from "@/logger.js";
 import { ProactiveSuggestionsSetting } from "@/settings/ProactiveSuggestionsSetting.js";
 import { PluginAutoRecommendationSetting } from "@/settings/PluginAutoRecommendationSetting.js";
+import { ToolkitSettings } from "@/settings/ToolkitSettings.js";
 import { DynamicWorkflowModeSetting } from "@/settings/DynamicWorkflowModeSetting.js";
 import { normalizeInterfaceMode, type InterfaceMode } from "@/lib/interfaceMode.js";
 import {
@@ -1060,6 +1061,7 @@ export function AgentBehaviorSectionContent({
         />
         {/* docs/dynamic-workflow/launch.md「The user's choice」：服务端未提供时整行不渲染。 */}
         {hasServices ? <PluginAutoRecommendationSetting /> : null}
+        {hasServices ? <ToolkitSettings /> : null}
         {hasServices ? <DynamicWorkflowModeSetting /> : null}
         <SettingsRow
           searchId="settings.modelIoFullRetention"

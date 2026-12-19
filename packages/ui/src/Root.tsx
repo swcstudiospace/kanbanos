@@ -23,6 +23,7 @@ import {
   APP_RUNTIME_PREFERENCES_CHANGED_BROADCAST_CHANNEL,
   DesktopCommandIds,
   appRuntimePreferencesChangedBroadcastPayloadSchema,
+  kanbanosToolkitToolIdSchema,
 } from "@kanbanos/shared";
 import { TooltipProvider } from "@/components/ui/tooltip.js";
 import { Button } from "@/components/ui/button.js";
@@ -405,16 +406,23 @@ function RootInner({
     services.kanbanosAgentService,
   ]);
 
+  // 数组每次读设置都是新引用；用稳定的字符串键驱动 effect，避免无变化时重复重放。
+  const toolkitDisabledToolsKey = (appSettings?.toolkitDisabledTools ?? []).join(",");
+
   useEffect(() => {
     if (!appSettings) {
       return;
     }
+    const toolkitDisabledTools = kanbanosToolkitToolIdSchema
+      .array()
+      .parse(toolkitDisabledToolsKey === "" ? [] : toolkitDisabledToolsKey.split(","));
     void services.kanbanosAgentService
       .syncAppRuntimePreferences({
         askUserQuestionAutoResolutionEnabled:
           appSettings.askUserQuestionAutoResolutionEnabled !== false,
         modelIoFullRetentionEnabled: appSettings.modelIoFullRetentionEnabled === true,
         pluginAutoRecommendationEnabled: appSettings.pluginAutoRecommendationEnabled === true,
+        toolkitDisabledTools,
       })
       .catch((error) => {
         logger.warn("[settings] 初始化运行时偏好失败", error);
@@ -425,6 +433,7 @@ function RootInner({
           appSettings.askUserQuestionAutoResolutionEnabled !== false,
         modelIoFullRetentionEnabled: appSettings.modelIoFullRetentionEnabled === true,
         pluginAutoRecommendationEnabled: appSettings.pluginAutoRecommendationEnabled === true,
+        toolkitDisabledTools,
       })
       .catch((error) => {
         logger.warn("[settings] 初始化 Bot 运行时偏好失败", error);
@@ -433,6 +442,7 @@ function RootInner({
     appSettings?.askUserQuestionAutoResolutionEnabled,
     appSettings?.modelIoFullRetentionEnabled,
     appSettings?.pluginAutoRecommendationEnabled,
+    toolkitDisabledToolsKey,
     services.botsService,
     services.kanbanosAgentService,
   ]);

@@ -3943,6 +3943,16 @@ const zhCN: Record<string, string> = {
   "settings.pluginAutoRecommendationDescription":
     "允许 Agent 在对话中查找和推荐插件。关闭后仍可在设置页手动安装。从下一条输入生效，安装仍需确认。",
   "settings.pluginAutoRecommendationSaveError": "保存失败，请重试。",
+  "settings.toolkit.state.loading": "检查中…",
+  "settings.toolkit.state.ready": "运行中",
+  "settings.toolkit.state.starting": "启动中…",
+  "settings.toolkit.state.disabled": "已关闭",
+  "settings.toolkit.state.disabledBy": "已由 {source} 关闭",
+  "settings.toolkit.state.notBundled": "此版本未包含",
+  "settings.toolkit.state.needsPrerequisite": "需要 {prerequisite}",
+  "settings.toolkit.state.unavailable": "不可用",
+  "settings.toolkit.state.failed": "失败：{reason}",
+  "settings.toolkit.saveError": "保存失败，请重试。",
   "settings.askUserQuestionAutoResolution": "提问自动继续",
   "settings.askUserQuestionAutoResolutionDescription":
     "开启后，Agent 提问 5 分钟未回答会自动继续；关闭后，当前和后续提问会一直等待你的回答。",

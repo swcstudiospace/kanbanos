@@ -419,7 +419,8 @@ export async function runKanbanOSProtocolAgent(
         toggle: async (id, enabled, source) => {
           await connectorBoot?.ready;
           connectorBoot?.setEnabled(id, enabled, source);
-          // 启用后必须等重新探测结束，调用方才能看到 ready/unavailable 而不是停在 disabled。
+          // 关闭立即体现在快照里；启用后必须等重新探测结束，调用方才能看到 ready/unavailable 而不是停在 disabled。
+          if (!enabled) return connectorBoot?.snapshot();
           return (await connectorBoot?.refresh()) ?? connectorBoot?.snapshot();
         },
       },

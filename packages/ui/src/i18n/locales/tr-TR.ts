@@ -4230,6 +4230,16 @@ const trTR: Record<string, string> = {
   "settings.pluginAutoRecommendationDescription":
     "Ajanın sohbetlerde eklenti bulup önermesine izin verir. Kapalıyken de Ayarlar'dan eklenti yükleyebilirsiniz. Değişiklik bir sonraki mesajınızdan itibaren geçerlidir. Yükleme için onayınız gerekir.",
   "settings.pluginAutoRecommendationSaveError": "Kaydedilemedi. Tekrar deneyin.",
+  "settings.toolkit.state.loading": "Denetleniyor…",
+  "settings.toolkit.state.ready": "Çalışıyor",
+  "settings.toolkit.state.starting": "Başlatılıyor…",
+  "settings.toolkit.state.disabled": "Kapalı",
+  "settings.toolkit.state.disabledBy": "{source} tarafından kapatıldı",
+  "settings.toolkit.state.notBundled": "Bu sürümde yok",
+  "settings.toolkit.state.needsPrerequisite": "{prerequisite} gerekli",
+  "settings.toolkit.state.unavailable": "Kullanılamıyor",
+  "settings.toolkit.state.failed": "Başarısız: {reason}",
+  "settings.toolkit.saveError": "Kaydedilemedi. Tekrar deneyin.",
   "settings.askUserQuestionAutoResolution": "Yanıtlanmayan sorularda otomatik devam et",
   "settings.askUserQuestionAutoResolutionDescription":
     "Bu ayar açıkken ajan, sorusuna 5 dakika içinde yanıt gelmezse otomatik olarak devam eder. Kapalıyken hem mevcut soru hem de sonraki sorular için yanıtınızı bekler.",

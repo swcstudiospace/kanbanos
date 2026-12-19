@@ -4220,6 +4220,16 @@ const idID: Record<string, string> = {
   "settings.pluginAutoRecommendationDescription":
     "Izinkan agen mencari dan merekomendasikan plugin dalam percakapan. Jika dinonaktifkan, Anda tetap dapat menginstal plugin melalui Pengaturan. Perubahan berlaku mulai pesan Anda berikutnya. Instalasi memerlukan konfirmasi.",
   "settings.pluginAutoRecommendationSaveError": "Gagal menyimpan. Coba lagi.",
+  "settings.toolkit.state.loading": "Memeriksa…",
+  "settings.toolkit.state.ready": "Berjalan",
+  "settings.toolkit.state.starting": "Memulai…",
+  "settings.toolkit.state.disabled": "Dimatikan",
+  "settings.toolkit.state.disabledBy": "Dimatikan oleh {source}",
+  "settings.toolkit.state.notBundled": "Tidak disertakan dalam versi ini",
+  "settings.toolkit.state.needsPrerequisite": "Memerlukan {prerequisite}",
+  "settings.toolkit.state.unavailable": "Tidak tersedia",
+  "settings.toolkit.state.failed": "Gagal: {reason}",
+  "settings.toolkit.saveError": "Gagal menyimpan. Coba lagi.",
   "settings.askUserQuestionAutoResolution": "Lanjutkan otomatis jika pertanyaan belum dijawab",
   "settings.askUserQuestionAutoResolutionDescription":
     "Jika diaktifkan, agen otomatis melanjutkan tugas setelah pertanyaannya tidak dijawab selama 5 menit. Jika dinonaktifkan, agen menunggu jawaban Anda untuk pertanyaan saat ini dan berikutnya.",

@@ -1,0 +1,142 @@
+import { useCallback, useEffect, useState } from "react";
+import {
+  KANBANOS_TOOLKIT_TOOL_IDS,
+  type KanbanOSToolkitSnapshot,
+  type KanbanOSToolkitToolEntry,
+  type KanbanOSToolkitToolId,
+} from "@kanbanos/shared";
+import { Switch } from "@/components/ui/switch.js";
+import { toast } from "@/components/ui/toast.js";
+import { useSettings } from "@/hooks/useSettingService.js";
+import { useBaseWorkspaceServices } from "@/hooks/useWorkspaceServices.js";
+import { useKanbanOSIntl } from "@/i18n/IntlProvider.js";
+import { logger } from "@/logger.js";
+import { SettingsRow } from "@/settings/SettingsPageParts.js";
+
+// 工具名是产品专名，不走 i18n。
+const TOOL_LABELS: Record<KanbanOSToolkitToolId, string> = {
+  core: "Core",
+  ultrathink: "Ultrathink",
+  substrate: "Substrate",
+  swarm: "Swarm",
+  realm: "Realm",
+};
+
+/** 启动中的工具在探测结束前会变状态；按此间隔重读，直到没有 starting。 */
+const STARTING_POLL_MS = 2000;
+/** Host 偏好重放使用的来源；其它来源（env/flag）关闭的工具不能在这里打开。 */
+const HOST_PREFERENCES_SOURCE = "host:preferences";
+
+type Intl = ReturnType<typeof useKanbanOSIntl>["intl"];
+
+function describeStatus(intl: Intl, entry: KanbanOSToolkitToolEntry | undefined): string {
+  if (!entry) return intl.formatMessage({ id: "settings.toolkit.state.loading" });
+  const { status } = entry;
+  switch (status.state) {
+    case "ready":
+      return intl.formatMessage({ id: "settings.toolkit.state.ready" });
+    case "idle":
+    case "starting":
+      return intl.formatMessage({ id: "settings.toolkit.state.starting" });
+    case "disabled":
+      return status.source === HOST_PREFERENCES_SOURCE
+        ? intl.formatMessage({ id: "settings.toolkit.state.disabled" })
+        : intl.formatMessage(
+            { id: "settings.toolkit.state.disabledBy" },
+            { source: status.source },
+          );
+    case "unavailable":
+      if (status.reason === "not-bundled") {
+        return intl.formatMessage({ id: "settings.toolkit.state.notBundled" });
+      }
+      if (status.reason === "missing-prerequisite" && status.prerequisite) {
+        return intl.formatMessage(
+          { id: "settings.toolkit.state.needsPrerequisite" },
+          { prerequisite: status.prerequisite },
+        );
+      }
+      return intl.formatMessage({ id: "settings.toolkit.state.unavailable" });
+    case "failed":
+      return intl.formatMessage({ id: "settings.toolkit.state.failed" }, { reason: status.reason });
+  }
+}
+
+/** 五个内置工具的状态与开关；开关只写设置，Host 把设置重放到每个 CLI（toolkit/toggle）。 */
+export function ToolkitSettings() {
+  const { intl } = useKanbanOSIntl();
+  const services = useBaseWorkspaceServices();
+  const { kanbanosAgentService } = services;
+  const { settings, loading, update } = useSettings({ services });
+  const [snapshot, setSnapshot] = useState<KanbanOSToolkitSnapshot | undefined>();
+  const [saving, setSaving] = useState(false);
+
+  const refresh = useCallback(async () => {
+    try {
+      setSnapshot(await kanbanosAgentService.getToolkitSnapshot());
+    } catch (error) {
+      logger.warn("[settings] 读取内置工具状态失败", { error: String(error) });
+    }
+  }, [kanbanosAgentService]);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  const anyStarting =
+    snapshot !== undefined &&
+    KANBANOS_TOOLKIT_TOOL_IDS.some((id) => {
+      const state = snapshot.tools[id].status.state;
+      return state === "starting" || state === "idle";
+    });
+  useEffect(() => {
+    if (!anyStarting) return undefined;
+    const timer = setTimeout(() => void refresh(), STARTING_POLL_MS);
+    return () => clearTimeout(timer);
+  }, [anyStarting, snapshot, refresh]);
+
+  const disabledTools = settings?.toolkitDisabledTools ?? [];
+  const save = async (tool: KanbanOSToolkitToolId, enabled: boolean) => {
+    const next = enabled
+      ? disabledTools.filter((id) => id !== tool)
+      : [...new Set([...disabledTools, tool])];
+    setSaving(true);
+    try {
+      await update({ toolkitDisabledTools: next });
+      await refresh();
+    } catch (error) {
+      logger.warn("[settings] 保存内置工具开关失败", { error: String(error) });
+      toast(intl.formatMessage({ id: "settings.toolkit.saveError" }));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <>
+      {KANBANOS_TOOLKIT_TOOL_IDS.map((tool) => {
+        const entry = snapshot?.tools[tool];
+        const status = entry?.status;
+        const turnedOffElsewhere =
+          status?.state === "disabled" && status.source !== HOST_PREFERENCES_SOURCE;
+        const checked = status ? status.state !== "disabled" : !disabledTools.includes(tool);
+        return (
+          <SettingsRow
+            key={tool}
+            controlLayout="wide"
+            label={TOOL_LABELS[tool]}
+            description={describeStatus(intl, entry)}
+            control={
+              <Switch
+                data-testid={`settings-toolkit-${tool}`}
+                aria-label={TOOL_LABELS[tool]}
+                checked={checked}
+                disabled={loading || saving || turnedOffElsewhere || entry?.toggleable === false}
+                onCheckedChange={(enabled) => void save(tool, enabled)}
+              />
+            }
+          />
+        );
+      })}
+    </>
+  );
+}
