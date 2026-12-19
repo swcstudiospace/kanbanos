@@ -27,6 +27,7 @@ import { useOAuth } from "./hooks/useOAuth.js";
 import { usePlatform } from "./hooks/usePlatform.js";
 import { useKanbanOSIntl } from "./i18n/IntlProvider.js";
 import { LoginApiKeyForm } from "./login/LoginApiKeyForm.js";
+import { ProviderOnboardingForm } from "./login/ProviderOnboardingForm.js";
 import { ThemeHeroVisual } from "./openWorkspacePageThemeHero.js";
 import { useKanbanOSStore } from "./store/StoreProvider.js";
 import { DesktopOverlayWindowControls } from "@/DesktopOverlayWindowControls.js";
@@ -252,7 +253,9 @@ export function LoginPanel({ active, onComplete }: LoginPanelProps) {
   const loginEntryRequest = useKanbanOSStore((s) => s.loginEntryRequest);
   const clearLoginEntryRequest = useKanbanOSStore((s) => s.clearLoginEntryRequest);
   const markLoginEntryAttemptStatus = useKanbanOSStore((s) => s.markLoginEntryAttemptStatus);
-  const [loginMode, setLoginMode] = useState<"providers" | "apiKey">("providers");
+  const [loginMode, setLoginMode] = useState<"providers" | "apiKey" | "otherProviders">(
+    "providers",
+  );
   // 先用 navigator.language 同步给出初值，再用宿主读到的系统首选语言校正（macOS 上前者可能不准）。
   const [loginRegion, setLoginRegion] = useState<SingleLoginRegion>(() =>
     resolveLoginRegionForSystemLanguage(readNavigatorLanguage()),
@@ -562,6 +565,17 @@ export function LoginPanel({ active, onComplete }: LoginPanelProps) {
                 >
                   {intl.formatMessage({ id: "login.useApiKey" })}
                 </Button>
+                <Button
+                  variant="ghost"
+                  className="mt-1.5 h-9 w-full rounded-lg text-ui-base"
+                  size="lg"
+                  data-testid="login-other-providers-button"
+                  onClick={() => {
+                    setLoginMode("otherProviders");
+                  }}
+                >
+                  {intl.formatMessage({ id: "login.otherProviders.button" })}
+                </Button>
                 {/* 当前区域停用时仍保留切换入口，不能把用户锁在不可用区域。 */}
                 <div className="mt-4 flex h-7 w-full items-center justify-center">
                   <button
@@ -598,6 +612,16 @@ export function LoginPanel({ active, onComplete }: LoginPanelProps) {
             onSkipped={() => {
               resetApiKeyForm();
               return onComplete("skip");
+            }}
+          />
+        ) : null}
+
+        {status === "idle" && loginMode === "otherProviders" ? (
+          <ProviderOnboardingForm
+            onCancel={() => setLoginMode("providers")}
+            onSaved={() => {
+              resetApiKeyForm();
+              return onComplete("apiKey");
             }}
           />
         ) : null}
