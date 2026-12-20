@@ -3,7 +3,11 @@ import {
   buildTaskIssueTree,
   flattenLinearIssueNodes,
   flattenNotionChildPages,
+  groupTaskIssuesByState,
+  LINEAR_COLUMN_STATE,
   mapNotionPage,
+  pickLinearStateId,
+  planLinearColumnMove,
   normalizeLinkedIssues,
   parseLinkedIssueInput,
   type TaskIssue,
@@ -236,5 +240,58 @@ describe("mapNotionPage / flattenNotionChildPages", () => {
       { id: "p2", identifier: "p2", title: "", state: "", parentId: "root" },
     ]);
     expect(flattenNotionChildPages({}, "root")).toEqual([]);
+  });
+});
+
+describe("planLinearColumnMove / pickLinearStateId / groupTaskIssuesByState", () => {
+  const linear = { source: "linear" as const, id: "SPE-1", identifier: "SPE-1" };
+
+  it("maps each column to its Linear state and rejects unclassified or unlinked moves", () => {
+    expect(LINEAR_COLUMN_STATE).toEqual({
+      failed: "Canceled",
+      blocked: "Blocked",
+      running: "In Progress",
+      done: "Done",
+      backlog: "Backlog",
+    });
+    expect(planLinearColumnMove("done", [linear])).toEqual({
+      ok: true,
+      issueRefs: ["SPE-1"],
+      targetState: "Done",
+    });
+    expect(planLinearColumnMove("unclassified", [linear])).toEqual({
+      ok: false,
+      reason: "column-not-mappable",
+    });
+    expect(planLinearColumnMove("done", [{ source: "notion", id: "p1" }])).toEqual({
+      ok: false,
+      reason: "no-linear-link",
+    });
+    expect(planLinearColumnMove("done")).toEqual({ ok: false, reason: "no-linear-link" });
+  });
+
+  it("picks the workflow state id case-insensitively and returns null when absent", () => {
+    const states = [
+      { id: "s1", name: "Todo" },
+      { id: "s2", name: " in progress " },
+    ];
+    expect(pickLinearStateId(states, "In Progress")).toBe("s2");
+    expect(pickLinearStateId(states, "Done")).toBeNull();
+  });
+
+  it("groups issues by state keeping first-seen order", () => {
+    const issue = (id: string, state: string) => ({ id, identifier: id, title: id, state });
+    expect(
+      groupTaskIssuesByState([
+        issue("a", "Done"),
+        issue("b", "Todo"),
+        issue("c", "Done"),
+        issue("d", ""),
+      ]),
+    ).toEqual([
+      { state: "Done", issues: [issue("a", "Done"), issue("c", "Done")] },
+      { state: "Todo", issues: [issue("b", "Todo")] },
+      { state: "", issues: [issue("d", "")] },
+    ]);
   });
 });

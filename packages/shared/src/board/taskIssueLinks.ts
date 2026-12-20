@@ -1,6 +1,7 @@
 // 任务与外部跟踪器 Issue 的关联：纯粹的数据规则，供任务索引仓库与任务窗口共用。
 // owner 裁定（2026-12-19）：关联存在 task 上；子 Issue 来自跟踪器的父子链接，不在这里存。
 import type { KanbanOSTaskLinkedIssue } from "../kanbanos-task-types-core.js";
+import type { BoardColumnId } from "./deriveBoardColumns.js";
 
 const LINEAR_IDENTIFIER = /^[A-Za-z][A-Za-z0-9]{0,9}-\d+$/;
 const NOTION_ID_CHARS = /^[0-9a-fA-F]{32}$/;
@@ -256,4 +257,70 @@ export function flattenNotionChildPages(payload: unknown, parentId: string): Tas
     children.push({ id: block.id, identifier: block.id, title, state: "", parentId });
   }
   return children;
+}
+
+/** 看板列 → Linear 工作流状态名（owner 裁定 2026-12-19：全映射；unclassified 不可移动）。 */
+export const LINEAR_COLUMN_STATE: Readonly<Record<Exclude<BoardColumnId, "unclassified">, string>> =
+  {
+    failed: "Canceled",
+    blocked: "Blocked",
+    running: "In Progress",
+    done: "Done",
+    backlog: "Backlog",
+  };
+
+export type LinearMoveRejection = "no-linear-link" | "column-not-mappable";
+
+export type LinearMovePlan =
+  | { readonly ok: true; readonly issueRefs: readonly string[]; readonly targetState: string }
+  | { readonly ok: false; readonly reason: LinearMoveRejection };
+
+/**
+ * 看板列移动 → Linear 目标状态。没有 Linear 关联或列没有映射时（含 unclassified）判为非法移动：
+ * 调用方必须拒绝并什么都不写。
+ */
+export function planLinearColumnMove(
+  column: BoardColumnId,
+  linkedIssues: readonly KanbanOSTaskLinkedIssue[] = [],
+): LinearMovePlan {
+  const linear = linkedIssues.filter((issue) => issue.source === "linear");
+  if (linear.length === 0) return { ok: false, reason: "no-linear-link" };
+  if (column === "unclassified") return { ok: false, reason: "column-not-mappable" };
+  return {
+    ok: true,
+    issueRefs: linear.map((issue) => issue.identifier ?? issue.id),
+    targetState: LINEAR_COLUMN_STATE[column],
+  };
+}
+
+export interface LinearWorkflowState {
+  readonly id: string;
+  readonly name: string;
+}
+
+/** 在线性团队的 workflow states 里按名字（不区分大小写）找目标状态 id；找不到返回 null。 */
+export function pickLinearStateId(
+  states: readonly LinearWorkflowState[],
+  targetName: string,
+): string | null {
+  const wanted = targetName.trim().toLocaleLowerCase();
+  const match = states.find((state) => state.name.trim().toLocaleLowerCase() === wanted);
+  return match ? match.id : null;
+}
+
+export interface TaskIssueStateGroup {
+  /** 原始 state 名；空字符串表示来源没有给状态（界面自行展示）。 */
+  readonly state: string;
+  readonly issues: readonly TaskIssue[];
+}
+
+/** 按 state 分组（保持首次出现顺序），用于任务窗口的 GSD phase 状态镜像。 */
+export function groupTaskIssuesByState(issues: readonly TaskIssue[]): TaskIssueStateGroup[] {
+  const groups = new Map<string, TaskIssue[]>();
+  for (const issue of issues) {
+    const siblings = groups.get(issue.state) ?? [];
+    siblings.push(issue);
+    groups.set(issue.state, siblings);
+  }
+  return [...groups.entries()].map(([state, grouped]) => ({ state, issues: grouped }));
 }
