@@ -41,9 +41,17 @@ The daemon client supports `up({graphId, tenancy})`; the CLI's `up` accepts only
 
 There is no one-shot CLI subcommand for a single tool call (dispatch exists via the daemon socket, MCP and ACP only); KanbanOS injects its tool transport (`RealmToolCaller`) for this reason. Requested: `realm tool <name> --json <input>`, or a documented stable NDJSON `tool` method shape on the control channel (request envelope, selection, correlation id) that external clients may rely on.
 
+**Closed client-side (Dual-Harness Wave 3, 2026-12-20).** The realm plugin now supplies a real `RealmToolCaller`: a held labelled MCP connection (`realm mcp --workspace <ws> --host <label>`, JSON-RPC initialize → status-tool settle poll → tools/list discovery → tools/call) injected through `RealmCliClientOptions.toolCaller`. The one-shot CLI subcommand remains an upstream nice-to-have and is no longer a blocker. Evidence (receipted positive invocations, negative no-session proof, blocked-surface probe, live discovery fingerprint): `.planning/phases/02-dual-harness/wave3-realm-plugin.md` and `.planning/phases/02-dual-harness/wave3-ur8-evidence.json`.
+
 ## UR-9: Re-probe of sandbox workspace writability
 
 The 2026-12-15 probe (earlier Realm build) found exec running as uid 1001 with
 `/workspace` root-owned 755 (exec could not write), no `.git` and no `gh` in the image.
 Requested: a published receipt for the current line covering exec write to `/workspace`,
 `git` availability, and package-install egress to an allowlisted registry.
+
+**Re-probe 2026-12-20 (Dual-Harness Wave 3, live agent-realm 0.18.51):** on scratch workspace
+`/root/src/ur9-scratch-1797777244` exec ran as `uid=1001(sandbox)`; `/workspace` was root-owned
+mode 755; creating `/workspace/ur9-proof.txt` failed with `Permission denied`; `git version 2.39.5`
+is present, no `.git` in the non-git workspace; `gh: not found`. Receipt:
+`.planning/phases/02-dual-harness/wave3-realm-plugin.md` (STEP 0 §O3). UR-9 remains open.

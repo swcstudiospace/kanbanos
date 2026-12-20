@@ -1690,6 +1690,7 @@ export async function createKanbanOSApp(options: KanbanOSAppOptions): Promise<Ka
             },
           }),
       ...createPluginFacadeForApp({ configResult, options, workingDirectory }),
+      ...(options.realmPlugin === undefined ? {} : { realmPlugin: options.realmPlugin }),
       getPluginReferenceCatalog: () => pluginReferenceCatalog,
       getSkillCatalog: async () => {
         // Skill 目录属于 context 初始化结果。冷恢复必须先恢复 Session 边界，再读取

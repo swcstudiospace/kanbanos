@@ -1,0 +1,588 @@
+{
+  "serverInfo": {
+    "name": "agent-realm",
+    "version": "0.18.51"
+  },
+  "tools": [
+    {
+      "name": "exec",
+      "title": "Run command",
+      "description": "Run a sandboxed workload while the realm is active. Pass argv, or {shell: true, script} when the policy sets shellEnabled to true; argv [\"sh\", \"-c\", script] runs a shell without that setting.",
+      "inputSchema": {
+        "type": "object",
+        "description": "Run a command. Two forms, exactly one: argv form { argv } (the program and its arguments, run directly) or shell form { shell: true, script } (a shell script, only when the policy allows it).",
+        "additionalProperties": false,
+        "properties": {
+          "argv": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string"
+            },
+            "description": "Argv form: the program and its arguments. Do not combine with shell or script."
+          },
+          "shell": {
+            "const": true,
+            "description": "Shell form: set to true, and give script. Do not combine with argv."
+          },
+          "script": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Shell form: the script to run."
+          }
+        }
+      },
+      "annotations": {
+        "title": "Run command",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "run_code",
+      "title": "Run code",
+      "description": "Run a snippet (code) or a workspace file (path) in TypeScript, Python, Rust, Elixir, PHP or C#, while the realm is active. The toolchains are baked into the sandbox image and run offline. Rust is compile-checked only: execution is unavailable in the noexec sandbox.",
+      "inputSchema": {
+        "type": "object",
+        "description": "Run code in one language. Give exactly one of code (an inline snippet) or path (a workspace file); the dispatcher refuses both or neither.",
+        "additionalProperties": false,
+        "required": ["language"],
+        "properties": {
+          "language": {
+            "type": "string",
+            "enum": ["typescript", "python", "rust", "elixir", "php", "csharp"],
+            "description": "The language to run."
+          },
+          "code": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 65536,
+            "description": "An inline snippet to run. Do not combine with path."
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "description": "A workspace-relative file to run: no leading slash or drive, no .. segment. Do not combine with code.",
+            "maxLength": 4096
+          },
+          "args": {
+            "type": "array",
+            "maxItems": 32,
+            "items": {
+              "type": "string",
+              "maxLength": 4096
+            },
+            "description": "Arguments passed to the program."
+          }
+        }
+      },
+      "annotations": {
+        "title": "Run code",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "read",
+      "title": "Read file",
+      "description": "Read a workspace file, capped at maxBytes.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "maxBytes"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Workspace-relative path, no leading slash or drive, no .. segment"
+          },
+          "maxBytes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1048576
+          }
+        }
+      },
+      "annotations": {
+        "title": "Read file",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "write",
+      "title": "Write file",
+      "description": "Atomically write a workspace file.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "content"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Workspace-relative path, no leading slash or drive, no .. segment"
+          },
+          "content": {
+            "type": "string"
+          },
+          "ifMatchSha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "64 lowercase hex chars"
+          }
+        }
+      },
+      "annotations": {
+        "title": "Write file",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "edit",
+      "title": "Edit file",
+      "description": "Replace the single occurrence of find in a workspace file, through the write path.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "find", "replace"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Workspace-relative path, no leading slash or drive, no .. segment"
+          },
+          "find": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Text to find; it must occur exactly once in the file."
+          },
+          "replace": {
+            "type": "string",
+            "description": "Text spliced in place of the single occurrence."
+          },
+          "ifMatchSha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "64 lowercase hex chars"
+          }
+        }
+      },
+      "annotations": {
+        "title": "Edit file",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "list",
+      "title": "List directory",
+      "description": "List a workspace directory to the given depth.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "depth"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Workspace-relative path, no leading slash or drive, no .. segment"
+          },
+          "depth": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "annotations": {
+        "title": "List directory",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "status",
+      "title": "Realm status",
+      "description": "Return the lifecycle state with its shared display mapping.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "annotations": {
+        "title": "Realm status",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "retry",
+      "title": "Retry session start",
+      "description": "Retry session creation from error state.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "annotations": {
+        "title": "Retry session start",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "checkpoint_create",
+      "title": "Create checkpoint",
+      "description": "Snapshot the workspace to a checkpoint id (requires a stopped sandbox).",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$",
+            "description": "Checkpoint id to reserve."
+          }
+        }
+      },
+      "annotations": {
+        "title": "Create checkpoint",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "checkpoint_restore",
+      "title": "Restore checkpoint",
+      "description": "Restore a checkpoint over the workspace (requires a stopped sandbox).",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$",
+            "description": "Checkpoint id to restore."
+          }
+        }
+      },
+      "annotations": {
+        "title": "Restore checkpoint",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "checkpoint_list",
+      "title": "List checkpoints",
+      "description": "List the bound session's checkpoints.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "annotations": {
+        "title": "List checkpoints",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "rollback",
+      "title": "Roll back writes",
+      "description": "Undo writes back to a checkpoint-chain seq or a call's correlation id; dryRun plans only.",
+      "inputSchema": {
+        "type": "object",
+        "description": "Roll back earlier writes by reverse-order replay. Give exactly one of seq or correlationId: seq is the checkpoint-chain sequence to roll back to (that call is kept), correlationId addresses a call by its audit correlation id and undoes that call too. dryRun returns the plan and mutates nothing.",
+        "additionalProperties": false,
+        "properties": {
+          "seq": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Chain sequence to roll back to; records above it are undone."
+          },
+          "correlationId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "description": "Correlation id of the call to undo, and every call after it."
+          },
+          "dryRun": {
+            "type": "boolean",
+            "description": "Plan only: mutate nothing."
+          }
+        }
+      },
+      "annotations": {
+        "title": "Roll back writes",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "heal",
+      "title": "Heal realm",
+      "description": "Diagnose the realm and apply the typed repairs of its failing checks, bounded; dryRun plans only.",
+      "inputSchema": {
+        "type": "object",
+        "description": "Run the bounded self-healing loop: diagnose, apply the typed repair of each failing check, re-diagnose. dryRun plans the repairs and mutates nothing.",
+        "additionalProperties": false,
+        "properties": {
+          "dryRun": {
+            "type": "boolean",
+            "description": "Plan only: mutate nothing."
+          }
+        }
+      },
+      "annotations": {
+        "title": "Heal realm",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "skills_list",
+      "title": "List skills",
+      "description": "List host-local skills, optionally filtered by a literal query.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "description": "Literal text to find, matched case-insensitively"
+          }
+        }
+      },
+      "annotations": {
+        "title": "List skills",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "skills_read",
+      "title": "Read skill",
+      "description": "Read one host-local skill by name, capped at 64 KiB.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+            "description": "One basename-safe name: no path separator, no leading dot"
+          }
+        }
+      },
+      "annotations": {
+        "title": "Read skill",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "lessons_search",
+      "title": "Search lessons",
+      "description": "Search lessons for a literal query: host-local by default, or substrate memory with source \"substrate\".",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["query"],
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "description": "Literal text to find, matched case-insensitively"
+          },
+          "source": {
+            "type": "string",
+            "enum": ["local", "substrate"]
+          }
+        }
+      },
+      "annotations": {
+        "title": "Search lessons",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "lessons_read",
+      "title": "Read lesson",
+      "description": "Read one host-local lesson by name, capped at 64 KiB.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+            "description": "One basename-safe name: no path separator, no leading dot"
+          }
+        }
+      },
+      "annotations": {
+        "title": "Read lesson",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "kb_search",
+      "title": "Search workspace knowledge",
+      "description": "Search the bound workspace's markdown files for a literal query.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["query"],
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "description": "Literal text to find, matched case-insensitively"
+          }
+        }
+      },
+      "annotations": {
+        "title": "Search workspace knowledge",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "git",
+      "title": "Git operation",
+      "description": "Run one git operation on the bound workspace, daemon-side: status, diff, log, branch_list, branch_create, checkout, add, commit, fetch, pull (fast-forward only) or push. Network ops act on origin's current branch and require the gitCredentials allowlist.",
+      "inputSchema": {
+        "type": "object",
+        "description": "Daemon-side git on the bound workspace. Give op and exactly that op's fields: status, diff (staged, path), log (limit), branch_list take no other fields; branch_create takes name and optional from; checkout takes name; add takes paths; commit takes message and optional paths; fetch, pull and push take none and act on origin's current branch only. No other operation exists: no merge, rebase, reset or force-push.",
+        "additionalProperties": false,
+        "required": ["op"],
+        "properties": {
+          "op": {
+            "type": "string",
+            "enum": [
+              "status",
+              "diff",
+              "log",
+              "branch_list",
+              "branch_create",
+              "checkout",
+              "add",
+              "commit",
+              "fetch",
+              "pull",
+              "push"
+            ]
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255,
+            "description": "Branch or ref name (branch_create, checkout)."
+          },
+          "from": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255,
+            "description": "Start point of a new branch (branch_create)."
+          },
+          "message": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "description": "The whole commit message (commit)."
+          },
+          "paths": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 100,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Workspace-relative path, no leading slash or drive, no .. segment"
+            },
+            "description": "Workspace-relative paths (add, commit)."
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Workspace-relative path (diff)."
+          },
+          "staged": {
+            "type": "boolean",
+            "description": "Diff the index instead of the worktree (diff)."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "description": "Most log entries to return (log)."
+          }
+        }
+      },
+      "annotations": {
+        "title": "Git operation",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    }
+  ]
+}

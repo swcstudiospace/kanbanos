@@ -35,6 +35,7 @@
     "@kanbanos/i18n": "workspace:*",
     "@kanbanos/provider": "workspace:*",
     "@kanbanos/provider-node": "workspace:*",
+    "@kanbanos/realm-client": "workspace:*",
     "@kanbanos/session-control": "workspace:*",
     "@kanbanos/shared": "workspace:*",
     "@kanbanos/telemetry": "workspace:*",

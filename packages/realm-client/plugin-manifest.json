@@ -1,0 +1,157 @@
+{
+  "id": "realm",
+  "name": "Realm",
+  "version": "0.1.0",
+  "contract": {
+    "version_range": "^1.0.0",
+    "fingerprint_algorithm": "sha256-canon-v1"
+  },
+  "surface": {
+    "kind": "mcp-stdio",
+    "reference": "connectors/realm (pinned submodule checkout); MCP server `realm mcp` and ACP agent `realm acp` over stdio; lifecycle via the realm CLI (dist/src/cli/main.js)",
+    "transports": ["mcp", "acp"],
+    "identity": {
+      "host_label": "muse-ssh"
+    }
+  },
+  "capabilities": {
+    "mode": "discovered",
+    "ttl_seconds": 900,
+    "on_drift": "refuse-and-rediscover",
+    "pinned_tools": ["exec", "read", "write", "list", "status", "retry", "git"]
+  },
+  "blocked_surfaces": [
+    {
+      "tool": "run_code",
+      "reason": "Admitted to no reviewed allowlist; unadmitted server growth is refused until separately admitted",
+      "source": "CONTRACT.md §7.3 (Realm rows); CENSUS.md §4.5",
+      "enforcement": "refuse-and-report"
+    },
+    {
+      "tool": "edit",
+      "reason": "Admitted to no reviewed allowlist (MCP form); refused until separately admitted. Note: realm-client's frozen tool copy carries the edit shape — the shape existing is not admission",
+      "source": "CONTRACT.md §7.3 (Realm rows); CENSUS.md §4.5",
+      "enforcement": "refuse-and-report"
+    },
+    {
+      "tool": "checkpoint_create",
+      "reason": "MCP form admitted to no reviewed allowlist; the CLI checkpoint forms remain available through the surface's own CLI seam, not the plugin's tool set",
+      "source": "CONTRACT.md §7.3 (Realm rows); CENSUS.md §4.5",
+      "enforcement": "refuse-and-report"
+    },
+    {
+      "tool": "checkpoint_restore",
+      "reason": "MCP form admitted to no reviewed allowlist; the CLI checkpoint forms remain available through the surface's own CLI seam, not the plugin's tool set",
+      "source": "CONTRACT.md §7.3 (Realm rows); CENSUS.md §4.5",
+      "enforcement": "refuse-and-report"
+    },
+    {
+      "tool": "checkpoint_list",
+      "reason": "MCP form admitted to no reviewed allowlist; the CLI checkpoint forms remain available through the surface's own CLI seam, not the plugin's tool set",
+      "source": "CONTRACT.md §7.3 (Realm rows); CENSUS.md §4.5",
+      "enforcement": "refuse-and-report"
+    },
+    {
+      "tool": "rollback",
+      "reason": "Admitted to no reviewed allowlist; unadmitted server growth is refused until separately admitted",
+      "source": "CONTRACT.md §7.3 (Realm rows); CENSUS.md §4.5",
+      "enforcement": "refuse-and-report"
+    },
+    {
+      "tool": "heal",
+      "reason": "Admitted to no reviewed allowlist; unadmitted server growth is refused until separately admitted",
+      "source": "CONTRACT.md §7.3 (Realm rows); CENSUS.md §4.5",
+      "enforcement": "refuse-and-report"
+    },
+    {
+      "tool": "skills_list",
+      "reason": "Admitted to no reviewed allowlist; unadmitted server growth is refused until separately admitted",
+      "source": "CONTRACT.md §7.3 (Realm rows); CENSUS.md §4.5",
+      "enforcement": "refuse-and-report"
+    },
+    {
+      "tool": "skills_read",
+      "reason": "Admitted to no reviewed allowlist; unadmitted server growth is refused until separately admitted",
+      "source": "CONTRACT.md §7.3 (Realm rows); CENSUS.md §4.5",
+      "enforcement": "refuse-and-report"
+    },
+    {
+      "tool": "lessons_search",
+      "reason": "Admitted to no reviewed allowlist; unadmitted server growth is refused until separately admitted",
+      "source": "CONTRACT.md §7.3 (Realm rows); CENSUS.md §4.5",
+      "enforcement": "refuse-and-report"
+    },
+    {
+      "tool": "lessons_read",
+      "reason": "Admitted to no reviewed allowlist; unadmitted server growth is refused until separately admitted",
+      "source": "CONTRACT.md §7.3 (Realm rows); CENSUS.md §4.5",
+      "enforcement": "refuse-and-report"
+    },
+    {
+      "tool": "kb_search",
+      "reason": "Admitted to no reviewed allowlist; unadmitted server growth is refused until separately admitted",
+      "source": "CONTRACT.md §7.3 (Realm rows); CENSUS.md §4.5",
+      "enforcement": "refuse-and-report"
+    },
+    {
+      "tool": "realm_anchor_publish",
+      "reason": "Admitted-but-unexercised on Muse's connector; first real anchor submission needs the owner's separate authorisation — the plugin declares it blocked until that gate is exercised through its own ruling",
+      "source": "CONTRACT.md §7.3 (Realm rows); CENSUS.md §4.5",
+      "enforcement": "refuse-and-report"
+    },
+    {
+      "tool": "realm_host_token_rotate",
+      "reason": "Admitted-but-unexercised on Muse's connector; rotation retires the capability key every live host pins against — first exercise belongs to a planned keyring rotation, not a plugin call",
+      "source": "CONTRACT.md §7.3 (Realm rows); CENSUS.md §4.5",
+      "enforcement": "refuse-and-report"
+    },
+    {
+      "tool": "realm_host_setup",
+      "reason": "Admitted-but-unexercised on Muse's connector; setup has no dry-run or scratch form and targets live hosts' real config homes — blocked in the plugin until its own first-exercise ruling",
+      "source": "CONTRACT.md §7.3 (Realm rows); CENSUS.md §4.5",
+      "enforcement": "refuse-and-report"
+    },
+    {
+      "tool": "realm_checkpoint_record_pair",
+      "reason": "Admitted-but-unexercised on Muse's connector; a proof would write a fabricated realm-substrate pairing into the record — first real use belongs to the Substrate pairing flow",
+      "source": "CONTRACT.md §7.3 (Realm rows); CENSUS.md §4.5",
+      "enforcement": "refuse-and-report"
+    }
+  ],
+  "health": {
+    "session_required": true,
+    "session_kind": "held designated session + per-session broker, labelled host",
+    "degraded_modes": []
+  },
+  "events": {
+    "emits": ["health.changed", "capability.drift", "invocation.receipt", "lifecycle.attempt"],
+    "subscribes": []
+  },
+  "async_jobs": {
+    "supported": false
+  },
+  "receipts": {
+    "required": true,
+    "fields": [
+      "correlation_id",
+      "caller",
+      "plugin_id",
+      "tool",
+      "outcome",
+      "duration_ms",
+      "error_code",
+      "detail"
+    ]
+  },
+  "ownership": {
+    "owned_record_classes": [
+      "KanbanOS connector runtime health — registry snapshot (OWNERSHIP.md row 5)",
+      "KanbanOS Realm session placement + lease rows (OWNERSHIP.md row 7)",
+      "Plugin invocation receipts, KanbanOS side (CONTRACT.md §5.4; OWNERSHIP.md provenance: Space/programme receipt discipline)"
+    ]
+  },
+  "conformance": {
+    "checklist": "CONTRACT.md#13-conformance-checklist-v1",
+    "last_run": "2026-12-20"
+  }
+}
