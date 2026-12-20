@@ -36,6 +36,15 @@ export const BoardMainView = memo(function BoardMainView({
   const { intl, locale } = useKanbanOSIntl();
   const nowMs = useNowMs();
   const view = useMemo(() => buildBoardView(tasks, nowMs), [tasks, nowMs]);
+  // 「哪些会话在做这个任务」：forkedFromTaskId 指向本任务的分支/子会话数（含子代理会话）。
+  const childCountByParent = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const task of tasks) {
+      if (task.forkedFromTaskId === undefined) continue;
+      counts.set(task.forkedFromTaskId, (counts.get(task.forkedFromTaskId) ?? 0) + 1);
+    }
+    return counts;
+  }, [tasks]);
   // 窄屏（< md）一次只显示一列，由切换器选择；md 以上所有列并排。
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [mobileColumn, setMobileColumn] = useState<BoardColumnId>("running");
@@ -116,6 +125,35 @@ export const BoardMainView = memo(function BoardMainView({
                           <span className="line-clamp-2 text-sm text-foreground">
                             {task.title || intl.formatMessage({ id: "board.card.untitled" })}
                           </span>
+                          {task.target ? (
+                            <span
+                              className="text-xs text-muted-foreground"
+                              data-testid="board-card-goal"
+                            >
+                              {intl.formatMessage(
+                                { id: "board.card.goal" },
+                                {
+                                  status: intl.formatMessage({
+                                    id: `board.goal.status.${task.target.status}`,
+                                  }),
+                                },
+                              )}
+                              {task.target.tokenBudget === null
+                                ? null
+                                : ` · ${task.target.tokensUsed}/${task.target.tokenBudget}`}
+                            </span>
+                          ) : null}
+                          {(childCountByParent.get(task.taskId) ?? 0) > 0 ? (
+                            <span
+                              className="text-xs text-muted-foreground"
+                              data-testid="board-card-children"
+                            >
+                              {intl.formatMessage(
+                                { id: "board.card.children" },
+                                { count: childCountByParent.get(task.taskId) ?? 0 },
+                              )}
+                            </span>
+                          ) : null}
                           <span className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
                             <time dateTime={new Date(task.updatedAt).toISOString()}>
                               {new Date(task.updatedAt).toLocaleString(locale, {
