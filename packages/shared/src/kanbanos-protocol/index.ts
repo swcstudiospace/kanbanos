@@ -8,6 +8,13 @@ export { kanbanosProtocolTraceSchema, type KanbanOSProtocolTrace } from "./trace
 // 工具包启动/开关、Provider 登录与 Control Centre 看板的线格式（规格见 toolkit.ts 头注释）。
 export * from "./toolkit.js";
 import {
+  kanbanosProviderLoginBeginParamsSchema,
+  kanbanosProviderLoginBeginResultSchema,
+  kanbanosProviderLoginCancelParamsSchema,
+  kanbanosProviderLoginPollParamsSchema,
+  kanbanosProviderLoginPollResultSchema,
+  kanbanosProviderValidateParamsSchema,
+  kanbanosProviderValidateResultSchema,
   kanbanosToolkitSnapshotParamsSchema,
   kanbanosToolkitSnapshotSchema,
   kanbanosToolkitToggleParamsSchema,
@@ -4536,6 +4543,11 @@ export const kanbanosProtocolMethods = {
   // 五个内置工具（Core/Ultrathink/Substrate/Swarm/Realm）的状态快照与开关（specs/five-tools-boot-runtime.md）。
   toolkitSnapshot: "toolkit/snapshot",
   toolkitToggle: "toolkit/toggle",
+  // Provider 登录会话（首次启动引导与设置共用；规格 specs/provider-onboarding.md）。
+  providerLoginBegin: "provider/loginBegin",
+  providerLoginPoll: "provider/loginPoll",
+  providerLoginCancel: "provider/loginCancel",
+  providerValidate: "provider/validate",
   computerUseOperationEvent: "computer-use/operation-event",
   sessionCreate: "session/create",
   sessionResume: "session/resume",
@@ -4694,6 +4706,22 @@ export const kanbanosProtocolSessionMethodContracts = {
   [kanbanosProtocolMethods.toolkitToggle]: {
     params: kanbanosToolkitToggleParamsSchema,
     result: kanbanosToolkitToggleResultSchema,
+  },
+  [kanbanosProtocolMethods.providerLoginBegin]: {
+    params: kanbanosProviderLoginBeginParamsSchema,
+    result: kanbanosProviderLoginBeginResultSchema,
+  },
+  [kanbanosProtocolMethods.providerLoginPoll]: {
+    params: kanbanosProviderLoginPollParamsSchema,
+    result: kanbanosProviderLoginPollResultSchema,
+  },
+  [kanbanosProtocolMethods.providerLoginCancel]: {
+    params: kanbanosProviderLoginCancelParamsSchema,
+    result: kanbanosProtocolEmptyResultSchema,
+  },
+  [kanbanosProtocolMethods.providerValidate]: {
+    params: kanbanosProviderValidateParamsSchema,
+    result: kanbanosProviderValidateResultSchema,
   },
   [kanbanosProtocolMethods.mcpUiOpenInstance]: {
     params: kanbanosMcpUiOpenInstanceParamsSchema,
