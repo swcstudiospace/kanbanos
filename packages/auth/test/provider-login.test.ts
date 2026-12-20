@@ -108,8 +108,9 @@ describe("ProviderLoginEngine — device-code", () => {
     const done = await engine.poll({ loginId: begin.loginId });
     expect(done.status).toBe("complete");
     expect(done.credential?.accessToken.reveal()).toBe("at-1");
-    await expect(engine.poll({ loginId: begin.loginId })).rejects.toMatchObject({
-      code: "protocol_error",
+    // Repeated polls are idempotent while the terminal result is retained.
+    await expect(engine.poll({ loginId: begin.loginId })).resolves.toMatchObject({
+      status: "complete",
     });
   });
 
@@ -138,8 +139,8 @@ describe("ProviderLoginEngine — device-code", () => {
     await expect(engine.poll({ loginId: cancelled.loginId })).resolves.toEqual({
       status: "cancelled",
     });
-    await expect(engine.poll({ loginId: cancelled.loginId })).rejects.toMatchObject({
-      code: "protocol_error",
+    await expect(engine.poll({ loginId: cancelled.loginId })).resolves.toEqual({
+      status: "cancelled",
     });
 
     const denied = await engine.begin(deviceFlow);
@@ -151,9 +152,8 @@ describe("ProviderLoginEngine — device-code", () => {
     await expect(engine.poll({ loginId: expiring.loginId })).resolves.toEqual({
       status: "expired",
     });
-    // The expired session is gone; the lazy sweep on the next begin also drops stale sessions.
-    await expect(engine.poll({ loginId: expiring.loginId })).rejects.toMatchObject({
-      code: "protocol_error",
+    await expect(engine.poll({ loginId: expiring.loginId })).resolves.toEqual({
+      status: "expired",
     });
     const swept = await engine.begin({ ...deviceFlow, timeoutMs: 1000 });
     clock.advance(2000);
@@ -355,8 +355,8 @@ describe("ProviderLoginEngine — oauth-code", () => {
     await expect(polling).resolves.toMatchObject({ status: "complete" });
     await expect(cancelling).resolves.toBeUndefined();
     // The completed login is not also reported as cancelled.
-    await expect(engine.poll({ loginId: begin.loginId })).rejects.toMatchObject({
-      code: "protocol_error",
+    await expect(engine.poll({ loginId: begin.loginId })).resolves.toMatchObject({
+      status: "complete",
     });
   });
 

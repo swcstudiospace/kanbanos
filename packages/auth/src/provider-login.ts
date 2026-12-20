@@ -24,6 +24,8 @@ import { Secret } from "#auth/secret";
 
 /** A login session lives ten minutes unless the rule says otherwise. */
 const DEFAULT_LOGIN_TIMEOUT_MS = 10 * 60 * 1000;
+/** 终态结果至少保留这么久，让瞬时超时后的重复 poll 仍能拿到同一终态。 */
+const TERMINAL_RETENTION_MS = 5 * 60 * 1000;
 const LOOPBACK_PATH = "/callback";
 
 /** Declarative device-code rule (from the generated provider login rules). */
@@ -148,8 +150,11 @@ function parseCallbackUrl(raw: string): CallbackOutcome {
 /** Login session state machine for declarative device-code and oauth-code flows. */
 export class ProviderLoginEngine {
   private readonly sessions = new Map<string, Session>();
-  /** 已取消的会话只剩 loginId，直到截止时间后随 sweep 清掉（poll 观察一次后也立即清掉）。 */
-  private readonly cancelledIds = new Map<string, number>();
+  /** 终态结果（complete/denied/expired/cancelled）保留到截止时间：重复 poll 幂等返回同一状态。 */
+  private readonly terminal = new Map<
+    string,
+    { readonly result: ProviderLoginPoll; readonly deadlineAt: number }
+  >();
   /** 同一 loginId 一次只处理一个在途 poll：并发 poll 直接得到 pending，授权码只兑换一次。 */
   private readonly inFlight = new Map<string, Promise<void>>();
 
@@ -226,10 +231,9 @@ export class ProviderLoginEngine {
         },
       );
     }
-    this.sessions.set(loginId, session);
-    return {
-      loginId,
-      verificationUri: buildAuthorizationUrl({
+    let verificationUri: string;
+    try {
+      verificationUri = buildAuthorizationUrl({
         authorizationEndpoint: flow.authorizationEndpoint,
         clientId: flow.clientId,
         redirectUri: session.redirectUri,
@@ -239,13 +243,22 @@ export class ProviderLoginEngine {
         ...(flow.extraAuthorizeParams === undefined
           ? {}
           : { extraParams: flow.extraAuthorizeParams }),
-      }),
-      expiresAt: new Date(deadlineAt).toISOString(),
-    };
+      });
+    } catch (error) {
+      // A malformed rule must not strand a bound loopback receiver or a registered session.
+      await this.closeLoopback(session).catch(() => undefined);
+      throw error;
+    }
+    this.sessions.set(loginId, session);
+    return { loginId, verificationUri, expiresAt: new Date(deadlineAt).toISOString() };
   }
 
   async poll(input: ProviderLoginPollInput): Promise<ProviderLoginPoll> {
-    if (this.cancelledIds.delete(input.loginId)) return { status: "cancelled" };
+    const terminal = this.terminal.get(input.loginId);
+    if (terminal !== undefined) {
+      if (this.deps.now() < terminal.deadlineAt) return terminal.result;
+      this.terminal.delete(input.loginId);
+    }
     const session = this.sessions.get(input.loginId);
     if (session === undefined) {
       await this.sweepExpired();
@@ -262,7 +275,7 @@ export class ProviderLoginEngine {
     try {
       if (this.deps.now() >= session.deadlineAt) {
         await this.dispose(session);
-        return { status: "expired" };
+        return this.finish(session, { status: "expired" });
       }
       if (session.kind === "device-code") {
         if (input.callbackUrl !== undefined) {
@@ -283,10 +296,10 @@ export class ProviderLoginEngine {
     if (inFlight !== undefined) await inFlight;
     const session = this.sessions.get(loginId);
     if (session === undefined) return;
-    // Drop the session (and with it the device code / PKCE verifier) at once; keep only the id
-    // until the next poll or the deadline so the caller can observe `cancelled`.
+    // Drop the session (and with it the device code / PKCE verifier) at once; record the terminal
+    // result until the deadline so the caller's next poll observes `cancelled`.
     await this.dispose(session);
-    this.cancelledIds.set(loginId, session.deadlineAt);
+    this.finish(session, { status: "cancelled" });
   }
 
   private async pollDevice(session: DeviceSession): Promise<ProviderLoginPoll> {
@@ -297,7 +310,7 @@ export class ProviderLoginEngine {
     switch (outcome.status) {
       case "complete":
         this.sessions.delete(session.loginId);
-        return { status: "complete", credential: outcome.credential };
+        return this.finish(session, { status: "complete", credential: outcome.credential });
       case "pending":
         return { status: "pending" };
       case "slow_down":
@@ -305,10 +318,10 @@ export class ProviderLoginEngine {
         return { status: "slow_down", intervalSeconds: Math.ceil(session.intervalMs / 1000) };
       case "denied":
         await this.dispose(session);
-        return { status: "denied" };
+        return this.finish(session, { status: "denied" });
       case "expired":
         await this.dispose(session);
-        return { status: "expired" };
+        return this.finish(session, { status: "expired" });
     }
   }
 
@@ -322,9 +335,9 @@ export class ProviderLoginEngine {
     if (session.callbackError !== undefined) {
       const error = session.callbackError;
       await this.dispose(session);
-      if (error.code === "access_denied") return { status: "denied" };
+      if (error.code === "access_denied") return this.finish(session, { status: "denied" });
       // The loopback receiver settles only on a state-valid callback: its timeout is the session expiring.
-      if (error.code === "timeout") return { status: "expired" };
+      if (error.code === "timeout") return this.finish(session, { status: "expired" });
       throw error;
     }
     if (session.callback !== undefined) {
@@ -343,7 +356,7 @@ export class ProviderLoginEngine {
     }
     if (outcome.kind === "error") {
       await this.dispose(session);
-      if (outcome.error === "access_denied") return { status: "denied" };
+      if (outcome.error === "access_denied") return this.finish(session, { status: "denied" });
       throw new AuthError("protocol_error", "the authorization server returned an error");
     }
     let credential: OAuthCredential;
@@ -367,7 +380,7 @@ export class ProviderLoginEngine {
     this.sessions.delete(session.loginId);
     // The credential is already won; a loopback shutdown failure must not drop it.
     await this.closeLoopback(session).catch(() => undefined);
-    return { status: "complete", credential };
+    return this.finish(session, { status: "complete", credential });
   }
 
   private async dispose(session: Session): Promise<void> {
@@ -381,11 +394,20 @@ export class ProviderLoginEngine {
     if (loopback !== undefined) await loopback.close();
   }
 
-  /** Lazy sweep: drops sessions and cancelled ids whose deadline has passed (no timer / unref'd handle). */
+  /** Records a terminal poll result so repeated polls are idempotent (at least TERMINAL_RETENTION_MS). */
+  private finish(session: SessionBase, result: ProviderLoginPoll): ProviderLoginPoll {
+    this.terminal.set(session.loginId, {
+      result,
+      deadlineAt: Math.max(session.deadlineAt, this.deps.now() + TERMINAL_RETENTION_MS),
+    });
+    return result;
+  }
+
+  /** Lazy sweep: drops sessions and terminal results whose deadline has passed (no timer / unref'd handle). */
   private async sweepExpired(): Promise<void> {
     const nowMs = this.deps.now();
-    for (const [loginId, deadlineAt] of this.cancelledIds) {
-      if (nowMs >= deadlineAt) this.cancelledIds.delete(loginId);
+    for (const [loginId, entry] of this.terminal) {
+      if (nowMs >= entry.deadlineAt) this.terminal.delete(loginId);
     }
     for (const session of this.sessions.values()) {
       if (nowMs >= session.deadlineAt && !this.inFlight.has(session.loginId)) {
