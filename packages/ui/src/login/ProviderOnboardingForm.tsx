@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { isApiKeyAccess, resolveProviderTemplateName } from "@kanbanos/provider";
-import { toZhOrEnLocale, type KanbanOSProviderLoginCatalogProvider } from "@kanbanos/shared";
+import { toZhOrEnLocale } from "@kanbanos/shared";
 import { ArrowLeftIcon, LoaderCircle, SearchIcon, TriangleAlertIcon } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert.js";
 import { Button } from "@/components/ui/button.js";
@@ -12,7 +12,7 @@ import { useServices } from "@/hooks/useServices.js";
 import { useKanbanOSIntl } from "@/i18n/IntlProvider.js";
 import { logger } from "@/logger.js";
 import { buildLoginApiKeyDefaultModelPreferenceFromSelection } from "@/login/LoginApiKeyForm.helpers.js";
-import { ProviderLoginForm } from "@/login/ProviderLoginForm.js";
+import { ProviderLoginSection } from "@/login/ProviderLoginSection.js";
 import { ProviderLogo } from "@/settings/model-provider-section/ProviderLogo.js";
 import { useKanbanOSStore } from "@/store/StoreProvider.js";
 
@@ -30,7 +30,7 @@ interface ProviderOnboardingFormProps {
 export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboardingFormProps) {
   const { intl, locale } = useKanbanOSIntl();
   const platform = usePlatform();
-  const { kanbanosAgentService, modelSelectionService, providerSettingsService } = useServices();
+  const { modelSelectionService, providerSettingsService } = useServices();
   const onboardingRecord = useOnboardingRecordService();
   const markApiKeyLoginSuccess = useKanbanOSStore((state) => state.markApiKeyLoginSuccess);
   const providerSettingsRead = useProviderSettingsView();
@@ -39,26 +39,6 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
   const [apiKeyValue, setApiKeyValue] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [loginProviders, setLoginProviders] = useState<
-    readonly KanbanOSProviderLoginCatalogProvider[]
-  >([]);
-  const [selectedLoginId, setSelectedLoginId] = useState<string | null>(null);
-
-  // 登录类供应商目录（provider/loginCatalog）；读取失败只记录告警，不阻塞 API Key 列表。
-  useEffect(() => {
-    let cancelled = false;
-    void kanbanosAgentService
-      .getProviderLoginCatalog()
-      .then((catalog) => {
-        if (!cancelled) setLoginProviders(catalog.providers);
-      })
-      .catch((cause: unknown) => {
-        logger.warn("[provider-onboarding] 读取登录供应商目录失败", { error: String(cause) });
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [kanbanosAgentService]);
 
   const providerSettingsState = providerSettingsRead.state;
   const templates = useMemo(() => {
@@ -81,17 +61,6 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
           template.templateId.toLowerCase().includes(normalizedQuery),
       )
     : templates;
-  const selectedLoginProvider =
-    selectedLoginId === null
-      ? undefined
-      : loginProviders.find((entry) => entry.id === selectedLoginId);
-  const visibleLoginProviders = normalizedQuery
-    ? loginProviders.filter(
-        (entry) =>
-          entry.name.toLocaleLowerCase(locale).includes(normalizedQuery) ||
-          entry.id.toLowerCase().includes(normalizedQuery),
-      )
-    : loginProviders;
   const selected = templates.find(({ template }) => template.templateId === selectedTemplateId);
   const selectedAccess = selected?.template.config.access;
   const apiKeyUrl = isApiKeyAccess(selectedAccess) ? selectedAccess.apiKeyManagementUrl : undefined;
@@ -187,12 +156,6 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
           </Button>
         </div>
       </div>
-    );
-  }
-
-  if (selectedLoginProvider) {
-    return (
-      <ProviderLoginForm provider={selectedLoginProvider} onBack={() => setSelectedLoginId(null)} />
     );
   }
 
@@ -326,36 +289,7 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
           ))}
         </ul>
       )}
-      {visibleLoginProviders.length > 0 ? (
-        <div className="flex flex-col gap-1.5" data-testid="provider-onboarding-login-section">
-          <h3 className="text-ui-sm font-medium text-foreground-subtle">
-            {intl.formatMessage({ id: "login.providers.title" })}
-          </h3>
-          <ul className="flex max-h-56 flex-col gap-1.5 overflow-y-auto" role="list">
-            {visibleLoginProviders.map((entry) => (
-              <li key={entry.id}>
-                <button
-                  type="button"
-                  data-testid={`provider-onboarding-login-${entry.id}`}
-                  disabled={!entry.supported}
-                  title={entry.supported ? undefined : entry.reason}
-                  onClick={() => setSelectedLoginId(entry.id)}
-                  className="flex min-h-11 w-full min-w-0 items-center gap-3 rounded-lg border border-border bg-surface px-3 py-2 text-left transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60 motion-reduce:transition-none"
-                >
-                  <span className="min-w-0 flex-1 truncate text-ui-base text-foreground">
-                    {entry.name}
-                  </span>
-                  {entry.supported ? null : (
-                    <span className="shrink-0 text-ui-xs text-foreground-subtlest">
-                      {intl.formatMessage({ id: "login.providers.unsupported" })}
-                    </span>
-                  )}
-                </button>
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
+      <ProviderLoginSection normalizedQuery={normalizedQuery} locale={locale} />
     </div>
   );
 }

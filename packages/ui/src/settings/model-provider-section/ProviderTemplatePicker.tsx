@@ -15,6 +15,7 @@ import { Button } from "@/components/ui/button.js";
 import { ControlHintTooltip } from "@/ControlHintTooltip.js";
 import { useKanbanOSIntl } from "@/i18n/IntlProvider.js";
 import { logger } from "@/logger.js";
+import { ProviderLoginSection } from "@/login/ProviderLoginSection.js";
 import { ProviderLogo } from "./ProviderLogo.js";
 import { useProviderDetailFeedback } from "./ProviderDetailFeedback.js";
 
@@ -175,6 +176,7 @@ export function ProviderTemplatePicker({
           );
         })}
       </div>
+      <ProviderLoginSection normalizedQuery={normalizedQuery} locale={locale} />
     </section>
   );
 }
