@@ -28,6 +28,8 @@ import { usePlatform } from "./hooks/usePlatform.js";
 import { useKanbanOSIntl } from "./i18n/IntlProvider.js";
 import { LoginApiKeyForm } from "./login/LoginApiKeyForm.js";
 import { ProviderOnboardingForm } from "./login/ProviderOnboardingForm.js";
+import { useOnboardingRecordService } from "@/hooks/useOnboardingRecordService.js";
+import { logger } from "@/logger.js";
 import { ThemeHeroVisual } from "./openWorkspacePageThemeHero.js";
 import { useKanbanOSStore } from "./store/StoreProvider.js";
 import { DesktopOverlayWindowControls } from "@/DesktopOverlayWindowControls.js";
@@ -455,6 +457,21 @@ export function LoginPanel({ active, onComplete }: LoginPanelProps) {
     setLoginMode("providers");
   }, []);
 
+  // 引导记录的 provider 步骤状态：跳过记 skipped，保存成功记 completed（ProviderOnboardingForm 内已记）。
+  // 只写步骤状态，不写供应商 id 或凭据；写失败不影响登录流程。
+  const onboardingRecord = useOnboardingRecordService();
+  const recordProvidersStatus = useCallback(
+    (status: "completed" | "skipped") => {
+      if (!onboardingRecord) return;
+      void onboardingRecord
+        .setProvidersStatus(platform.getDeviceId(), status)
+        .catch((cause: unknown) => {
+          logger.warn("[login-entry] 写入 provider 步骤状态失败", { error: String(cause) });
+        });
+    },
+    [onboardingRecord, platform],
+  );
+
   const handleCopyLoginLink = useCallback(async () => {
     if (!authorizeUrl || typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
       toast(intl.formatMessage({ id: "login.oauth.copyLinkFailed" }));
@@ -606,10 +623,12 @@ export function LoginPanel({ active, onComplete }: LoginPanelProps) {
           <LoginApiKeyForm
             onCancel={() => setLoginMode("providers")}
             onSaved={() => {
+              recordProvidersStatus("completed");
               resetApiKeyForm();
               return onComplete("apiKey");
             }}
             onSkipped={() => {
+              recordProvidersStatus("skipped");
               resetApiKeyForm();
               return onComplete("skip");
             }}
