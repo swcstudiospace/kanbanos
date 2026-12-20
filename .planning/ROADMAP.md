@@ -179,4 +179,4 @@ Plans:
 
 ## Dual-Harness programme — Wave 3: Realm plugin
 
-**Status (2026-12-20):** STEP 0 report, build, contract conformance C-01…C-16, and the live UR-8 transport proof are complete on branch `lane/realm-plugin`. One PR open, unmerged (merge authority is Ove's per brief §7.4/§9). UR-8 closed client-side; UR-6 (`kanbanos` host id) and UR-9 (sandbox workspace writability) remain open upstream. Evidence: `.planning/phases/02-dual-harness/wave3-realm-plugin.md`, `wave3-ur8-evidence.json`, `wave3-c02-evidence.json`, `wave3-baseline-catalogue.json`, `wave3-conformance-evidence.json`.
+**Status (2026-12-20):** STEP 0 report, build, contract conformance C-01…C-16, and the live UR-8 transport proof are complete on branch `lane/realm-plugin`. PR #47 open, CI green (5/5 jobs), mergeable CLEAN, unmerged (merge authority is Ove's per brief §7.4/§9). UR-8 closed client-side; UR-6 (`kanbanos` host id) and UR-9 (sandbox workspace writability) remain open upstream. Evidence: `.planning/phases/02-dual-harness/wave3-realm-plugin.md`, `wave3-ur8-evidence.json`, `wave3-c02-evidence.json`, `wave3-baseline-catalogue.json`, `wave3-conformance-evidence.json`.

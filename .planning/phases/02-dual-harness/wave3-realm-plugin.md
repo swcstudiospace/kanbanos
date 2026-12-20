@@ -153,5 +153,14 @@ Provider catalog is generated to `config/provider/*.json` by `scripts/gen-provid
 - `node scripts/check-legacy-names.mjs` → ok; `node --test scripts/test/source-size-policy.test.mjs` → pass.
 - `node scripts/check-realm-bypass.mjs` → **pre-existing failure** on `bootstrap/src/core-prompt-router.ts:5` (origin/main commit `77666f64`), untouched by this wave; no new scanned spawn/fs sites in our changes.
 - Targeted `oxfmt` on all changed files → clean; full-repo `pnpm fmt:check` did not complete within the local timeout (CI runs it).
-- Root `pnpm typecheck`: see CI result (running locally; recorded in PR).
+- Root `pnpm typecheck` → PASS in PR CI (3m04s); full `pnpm fmt:check` → PASS in PR CI lint job; CI jobs `architecture`, `connectors`, `legacy-names`, `lint`, `typecheck` all green.
+- Local root `pnpm typecheck` did not complete within the 25-minute local window (baseline build); CI carries it and passed.
 - Frozen-schema check: client's 5 frozen shapes match pinned `connectors/realm/src/contract/tools.schema.json`; pinned (18 tools, no `git`) vs live (19 tools, with `git`) drift reported in STEP 0.
+
+### Delivery (PR #47)
+
+- **Branch:** `lane/realm-plugin` (merged with `origin/main` 5af2a2a1 before opening; commits `d95b6a16` STEP 0 report, `3862b0d6` Wave 3 build, `ccdd05dd` merge main).
+- **PR:** https://github.com/swcstudiospace/kanbanos/pull/47 — state **OPEN**, `mergeable: MERGEABLE`, `mergeStateStatus: CLEAN`.
+- **CI (run 50650508269):** ✅ legacy-names, ✅ typecheck (3m04s), ✅ lint, ✅ architecture, ✅ connectors — all SUCCESS.
+- **Merge authority:** per brief §7.4/§9, the PR is opened, not merged; merge is Ove's decision. No review-gate check is configured in this repo's `.github/workflows` (ci.yml + connector-bump.yml only).
+- **Tracker sync:** Linear graph `ut-3d040bb1ae-a2af1ef0` node issues SP-52843…SPE-52849 moved to **In Review** with link `PR #47`; sub-issues left untouched. Notion was not updated — workspace payment-restricted (`restricted_resource`) and `tracking.notion` was empty.
