@@ -23,6 +23,8 @@ type LoginPhase =
   | {
       readonly status: "waiting";
       readonly login: KanbanOSProviderLoginBeginResult;
+      /** begin 必给的授权/验证地址（协议里可选，缺失时按失败处理，不进 waiting）。 */
+      readonly verificationUri: string;
       /** 自定义 scheme 重定向（如 vscode://…）：需要用户粘贴回调地址。 */
       readonly manual: boolean;
       readonly intervalSeconds: number;
@@ -85,21 +87,38 @@ export function ProviderLoginForm({ provider, onBack, onComplete }: ProviderLogi
         providerId: provider.id,
         authKind: provider.authKind,
       });
+      const verificationUri = login.verificationUri;
+      if (verificationUri === undefined) {
+        cancelSession(login.loginId);
+        setPhase({
+          status: "failed",
+          detail: "provider login did not return a verification URL",
+        });
+        return;
+      }
       loginIdRef.current = login.loginId;
       setPhase({
         status: "waiting",
         login,
-        manual: needsManualCallback(login.verificationUri),
+        verificationUri,
+        manual: needsManualCallback(verificationUri),
         intervalSeconds: Math.max(login.intervalSeconds ?? 5, 1),
       });
-      if (isValidExternalUrl(login.verificationUri)) platform.openExternal(login.verificationUri);
+      if (isValidExternalUrl(verificationUri)) platform.openExternal(verificationUri);
     } catch (error) {
       setPhase({
         status: "failed",
         detail: error instanceof Error ? error.message : String(error),
       });
     }
-  }, [kanbanosAgentService, platform, provider.authKind, provider.id, provider.supported]);
+  }, [
+    cancelSession,
+    kanbanosAgentService,
+    platform,
+    provider.authKind,
+    provider.id,
+    provider.supported,
+  ]);
 
   useEffect(() => {
     void start();
@@ -247,11 +266,11 @@ export function ProviderLoginForm({ provider, onBack, onComplete }: ProviderLogi
               )}
             </p>
           ) : null}
-          {isValidExternalUrl(phase.login.verificationUri) ? (
+          {isValidExternalUrl(phase.verificationUri) ? (
             <button
               type="button"
               className="self-start text-ui-sm text-brand underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              onClick={() => platform.openExternal(phase.login.verificationUri)}
+              onClick={() => platform.openExternal(phase.verificationUri)}
             >
               {intl.formatMessage({ id: "login.providers.open" })}
             </button>
