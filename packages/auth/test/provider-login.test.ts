@@ -246,6 +246,63 @@ describe("ProviderLoginEngine — oauth-code", () => {
     );
   });
 
+  it("coalesces concurrent polls so an authorization code is exchanged only once", async () => {
+    const clock = fakeClock();
+    let release: (response: Response) => void = () => undefined;
+    const gate = new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+    let tokenCalls = 0;
+    const fn = async (url: string): Promise<Response> => {
+      if (url !== "https://idp.test/token") throw new Error(`unexpected url ${url}`);
+      tokenCalls += 1;
+      return gate;
+    };
+    const engine = new ProviderLoginEngine({
+      fetch: fn,
+      now: clock.now,
+      randomBytes: testRandom(),
+    });
+    const begin = await engine.begin(manualFlow);
+    const state = new URL(begin.verificationUri).searchParams.get("state");
+    if (state === null) throw new Error("authorize URL missing state");
+    const callbackUrl = `vscode://gitlab.gitlab-workflow/authentication?code=once&state=${state}`;
+
+    const first = engine.poll({ loginId: begin.loginId, callbackUrl });
+    await expect(engine.poll({ loginId: begin.loginId, callbackUrl })).resolves.toEqual({
+      status: "pending",
+    });
+    release(jsonResponse(200, tokenBody));
+    await expect(first).resolves.toMatchObject({ status: "complete" });
+    expect(tokenCalls).toBe(1);
+  });
+
+  it("rejects a callbackUrl on a device-code session", async () => {
+    const clock = fakeClock();
+    const { fn } = fakeFetch((call) =>
+      call.url === "https://idp.test/device"
+        ? jsonResponse(200, {
+            device_code: "dc",
+            user_code: "U",
+            verification_uri: "https://idp.test/activate",
+            expires_in: 900,
+          })
+        : jsonResponse(400, { error: "authorization_pending" }),
+    );
+    const engine = new ProviderLoginEngine({
+      fetch: fn,
+      now: clock.now,
+      randomBytes: testRandom(),
+    });
+    const begin = await engine.begin(deviceFlow);
+    await expect(
+      engine.poll({
+        loginId: begin.loginId,
+        callbackUrl: "https://example.test/cb?code=x&state=y",
+      }),
+    ).rejects.toMatchObject({ code: "protocol_error" });
+  });
+
   it("validates state on error callbacks, reports denied, and rejects unknown sessions", async () => {
     const clock = fakeClock();
     const { fn } = fakeFetch(() => {

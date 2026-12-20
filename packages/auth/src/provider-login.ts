@@ -150,6 +150,8 @@ export class ProviderLoginEngine {
   private readonly sessions = new Map<string, Session>();
   /** 已取消的会话只剩 loginId，直到截止时间后随 sweep 清掉（poll 观察一次后也立即清掉）。 */
   private readonly cancelledIds = new Map<string, number>();
+  /** 同一 loginId 一次只处理一个在途 poll：并发 poll 直接得到 pending，授权码只兑换一次。 */
+  private readonly pollingInFlight = new Set<string>();
 
   constructor(private readonly deps: ProviderLoginEngineDeps) {}
 
@@ -244,6 +246,7 @@ export class ProviderLoginEngine {
 
   async poll(input: ProviderLoginPollInput): Promise<ProviderLoginPoll> {
     if (this.cancelledIds.delete(input.loginId)) return { status: "cancelled" };
+    if (this.pollingInFlight.has(input.loginId)) return { status: "pending" };
     const session = this.sessions.get(input.loginId);
     if (session === undefined) {
       await this.sweepExpired();
@@ -253,9 +256,23 @@ export class ProviderLoginEngine {
       await this.dispose(session);
       return { status: "expired" };
     }
-    return session.kind === "device-code"
-      ? this.pollDevice(session)
-      : this.pollOAuth(session, input.callbackUrl);
+    if (session.kind === "device-code") {
+      if (input.callbackUrl !== undefined) {
+        throw new AuthError("protocol_error", "callbackUrl is only valid for oauth-code logins");
+      }
+      this.pollingInFlight.add(input.loginId);
+      try {
+        return await this.pollDevice(session);
+      } finally {
+        this.pollingInFlight.delete(input.loginId);
+      }
+    }
+    this.pollingInFlight.add(input.loginId);
+    try {
+      return await this.pollOAuth(session, input.callbackUrl);
+    } finally {
+      this.pollingInFlight.delete(input.loginId);
+    }
   }
 
   async cancel(loginId: string): Promise<void> {
@@ -336,13 +353,14 @@ export class ProviderLoginEngine {
       { fetch: this.deps.fetch, now: this.deps.now },
     );
     this.sessions.delete(session.loginId);
-    await this.closeLoopback(session);
+    // The credential is already won; a loopback shutdown failure must not drop it.
+    await this.closeLoopback(session).catch(() => undefined);
     return { status: "complete", credential };
   }
 
   private async dispose(session: Session): Promise<void> {
     this.sessions.delete(session.loginId);
-    if (session.kind === "oauth-code") await this.closeLoopback(session);
+    if (session.kind === "oauth-code") await this.closeLoopback(session).catch(() => undefined);
   }
 
   private async closeLoopback(session: OAuthSession): Promise<void> {
