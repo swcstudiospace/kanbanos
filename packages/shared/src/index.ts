@@ -435,3 +435,4 @@ export * from "./conversation-share-tool-presentation.js";
 export * from "./board/deriveBoardColumns.js";
 export * from "./board/boardKeyboardMove.js";
 export * from "./board/taskIssueLinks.js";
+export * from "./providerLoginRules.js";
