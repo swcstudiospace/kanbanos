@@ -151,7 +151,7 @@ export class ProviderLoginEngine {
   /** 已取消的会话只剩 loginId，直到截止时间后随 sweep 清掉（poll 观察一次后也立即清掉）。 */
   private readonly cancelledIds = new Map<string, number>();
   /** 同一 loginId 一次只处理一个在途 poll：并发 poll 直接得到 pending，授权码只兑换一次。 */
-  private readonly pollingInFlight = new Set<string>();
+  private readonly inFlight = new Map<string, Promise<void>>();
 
   constructor(private readonly deps: ProviderLoginEngineDeps) {}
 
@@ -251,34 +251,36 @@ export class ProviderLoginEngine {
       await this.sweepExpired();
       throw new AuthError("protocol_error", "unknown or already finished login session");
     }
-    if (this.deps.now() >= session.deadlineAt) {
-      await this.dispose(session);
-      return { status: "expired" };
-    }
-    // Checked after the terminal states above: a coalesced poll must not mask expired/completed.
-    if (this.pollingInFlight.has(input.loginId)) return { status: "pending" };
-    if (session.kind === "device-code") {
-      if (input.callbackUrl !== undefined) {
-        throw new AuthError("protocol_error", "callbackUrl is only valid for oauth-code logins");
-      }
-      this.pollingInFlight.add(input.loginId);
-      try {
-        return await this.pollDevice(session);
-      } finally {
-        this.pollingInFlight.delete(input.loginId);
-      }
-    }
-    this.pollingInFlight.add(input.loginId);
+    // Checked before expiry/terminal state: a concurrent poll must neither repeat the exchange nor
+    // dispose a session another poll is still settling (cancel/sweep wait for this promise).
+    if (this.inFlight.has(input.loginId)) return { status: "pending" };
+    let release = (): void => undefined;
+    const done = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.inFlight.set(input.loginId, done);
     try {
+      if (this.deps.now() >= session.deadlineAt) {
+        await this.dispose(session);
+        return { status: "expired" };
+      }
+      if (session.kind === "device-code") {
+        if (input.callbackUrl !== undefined) {
+          throw new AuthError("protocol_error", "callbackUrl is only valid for oauth-code logins");
+        }
+        return await this.pollDevice(session);
+      }
       return await this.pollOAuth(session, input.callbackUrl);
     } finally {
-      this.pollingInFlight.delete(input.loginId);
+      this.inFlight.delete(input.loginId);
+      release();
     }
   }
 
   async cancel(loginId: string): Promise<void> {
-    // No sweep here: cancelling a session that is already past its deadline still records the
-    // cancellation so the caller's next poll observes `cancelled` (not an unknown-session error).
+    // A poll already settling this login wins: wait for it, then cancel only if the session survived.
+    const inFlight = this.inFlight.get(loginId);
+    if (inFlight !== undefined) await inFlight;
     const session = this.sessions.get(loginId);
     if (session === undefined) return;
     // Drop the session (and with it the device code / PKCE verifier) at once; keep only the id
@@ -386,7 +388,9 @@ export class ProviderLoginEngine {
       if (nowMs >= deadlineAt) this.cancelledIds.delete(loginId);
     }
     for (const session of this.sessions.values()) {
-      if (nowMs >= session.deadlineAt) await this.dispose(session);
+      if (nowMs >= session.deadlineAt && !this.inFlight.has(session.loginId)) {
+        await this.dispose(session);
+      }
     }
   }
 }

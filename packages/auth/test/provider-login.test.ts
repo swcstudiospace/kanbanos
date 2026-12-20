@@ -329,6 +329,37 @@ describe("ProviderLoginEngine — oauth-code", () => {
     expect(tokenCalls).toBe(1);
   });
 
+  it("cancel waits for an in-flight poll and does not override its completed outcome", async () => {
+    const clock = fakeClock();
+    let release: (response: Response) => void = () => undefined;
+    const gate = new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+    const fn = async (url: string): Promise<Response> => {
+      if (url !== "https://idp.test/token") throw new Error(`unexpected url ${url}`);
+      return gate;
+    };
+    const engine = new ProviderLoginEngine({
+      fetch: fn,
+      now: clock.now,
+      randomBytes: testRandom(),
+    });
+    const begin = await engine.begin(manualFlow);
+    const state = new URL(begin.verificationUri).searchParams.get("state");
+    if (state === null) throw new Error("authorize URL missing state");
+    const callbackUrl = `vscode://gitlab.gitlab-workflow/authentication?code=winner&state=${state}`;
+
+    const polling = engine.poll({ loginId: begin.loginId, callbackUrl });
+    const cancelling = engine.cancel(begin.loginId);
+    release(jsonResponse(200, tokenBody));
+    await expect(polling).resolves.toMatchObject({ status: "complete" });
+    await expect(cancelling).resolves.toBeUndefined();
+    // The completed login is not also reported as cancelled.
+    await expect(engine.poll({ loginId: begin.loginId })).rejects.toMatchObject({
+      code: "protocol_error",
+    });
+  });
+
   it("rejects a callbackUrl on a device-code session", async () => {
     const clock = fakeClock();
     const { fn } = fakeFetch((call) =>
