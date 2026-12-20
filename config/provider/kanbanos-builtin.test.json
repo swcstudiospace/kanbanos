@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "revision": 60,
+  "revision": 61,
   "config": {
     "providerConfigRules": {
       "templateRules": [
@@ -3727,6 +3727,24 @@
               "baseUrl": "https://qianfan.baidubce.com/v2"
             },
             "builtinModelIds": ["deepseek-v3.2"]
+          }
+        },
+        {
+          "templateId": "omp-qwen-portal",
+          "templateNameMap": {
+            "zh-CN": "Qwen Portal",
+            "en-US": "Qwen Portal"
+          },
+          "config": {
+            "access": {
+              "type": "api-key",
+              "apiKeyManagementUrl": "https://chat.qwen.ai/"
+            },
+            "api": {
+              "type": "openai-chat-completions",
+              "baseUrl": "https://portal.qwen.ai/v1"
+            },
+            "builtinModelIds": ["coder-model", "vision-model"]
           }
         },
         {
@@ -55687,6 +55705,52 @@
             "optionSpecs": {
               "maxOutputTokens": {
                 "max": 32768
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-qwen-portal",
+          "modelId": "coder-model",
+          "config": {
+            "properties": {
+              "contextWindow": 128000,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": false,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 8192
+              },
+              "reasoningLevel": {
+                "values": ["disabled"],
+                "map": "{}"
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-qwen-portal",
+          "modelId": "vision-model",
+          "config": {
+            "properties": {
+              "contextWindow": 128000,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 8192
+              },
+              "reasoningLevel": {
+                "values": ["disabled"],
+                "map": "{}"
               }
             }
           }

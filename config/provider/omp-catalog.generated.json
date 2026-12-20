@@ -2576,6 +2576,24 @@
       }
     },
     {
+      "templateId": "omp-qwen-portal",
+      "templateNameMap": {
+        "zh-CN": "Qwen Portal",
+        "en-US": "Qwen Portal"
+      },
+      "config": {
+        "access": {
+          "type": "api-key",
+          "apiKeyManagementUrl": "https://chat.qwen.ai/"
+        },
+        "api": {
+          "type": "openai-chat-completions",
+          "baseUrl": "https://portal.qwen.ai/v1"
+        },
+        "builtinModelIds": ["coder-model", "vision-model"]
+      }
+    },
+    {
       "templateId": "omp-refuseless",
       "templateNameMap": {
         "zh-CN": "Refuseless",
@@ -46046,6 +46064,52 @@
         "optionSpecs": {
           "maxOutputTokens": {
             "max": 32768
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-qwen-portal",
+      "modelId": "coder-model",
+      "config": {
+        "properties": {
+          "contextWindow": 128000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 8192
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-qwen-portal",
+      "modelId": "vision-model",
+      "config": {
+        "properties": {
+          "contextWindow": 128000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 8192
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
           }
         }
       }
