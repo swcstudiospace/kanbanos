@@ -296,10 +296,10 @@ export class ProviderLoginEngine {
     if (inFlight !== undefined) await inFlight;
     const session = this.sessions.get(loginId);
     if (session === undefined) return;
-    // Drop the session (and with it the device code / PKCE verifier) at once; record the terminal
-    // result until the deadline so the caller's next poll observes `cancelled`.
-    await this.dispose(session);
+    // Record the terminal result first so a poll interleaved with the disposal below (which awaits
+    // the loopback shutdown) observes `cancelled` instead of an unknown-session error.
     this.finish(session, { status: "cancelled" });
+    await this.dispose(session);
   }
 
   private async pollDevice(session: DeviceSession): Promise<ProviderLoginPoll> {
