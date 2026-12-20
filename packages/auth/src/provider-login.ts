@@ -95,7 +95,7 @@ export interface ProviderLoginEngineDeps {
 interface SessionBase {
   readonly loginId: string;
   readonly providerId: string;
-  readonly deadlineAt: number;
+  deadlineAt: number;
 }
 
 interface DeviceSession extends SessionBase {
@@ -155,7 +155,6 @@ export class ProviderLoginEngine {
 
   async begin(flow: ProviderLoginFlow): Promise<ProviderLoginBegin> {
     await this.sweepExpired();
-    const nowMs = this.deps.now();
     const timeoutMs = flow.timeoutMs ?? DEFAULT_LOGIN_TIMEOUT_MS;
     const loginId = `login-${generateState(this.deps.randomBytes ?? randomBytes)}`;
     if (flow.kind === "device-code") {
@@ -169,7 +168,8 @@ export class ProviderLoginEngine {
         fetch: this.deps.fetch,
         now: this.deps.now,
       });
-      const deadlineAt = nowMs + Math.min(authorization.expiresInSec * 1000, timeoutMs);
+      // Deadline counts from when the device code was actually issued (after the network call).
+      const deadlineAt = this.deps.now() + Math.min(authorization.expiresInSec * 1000, timeoutMs);
       this.sessions.set(loginId, {
         kind: "device-code",
         loginId,
@@ -190,7 +190,7 @@ export class ProviderLoginEngine {
 
     const state = generateState(this.deps.randomBytes ?? randomBytes);
     const pkce = createPkcePair(this.deps.randomBytes ?? randomBytes);
-    const deadlineAt = nowMs + timeoutMs;
+    let deadlineAt = this.deps.now() + timeoutMs;
     const session: OAuthSession = {
       kind: "oauth-code",
       loginId,
@@ -207,6 +207,10 @@ export class ProviderLoginEngine {
         timeoutMs,
         path: LOOPBACK_PATH,
       });
+      // The receiver starts its own timeout clock at server start; measure the session deadline
+      // from the same point so the two clocks agree.
+      deadlineAt = this.deps.now() + timeoutMs;
+      session.deadlineAt = deadlineAt;
       session.loopback = loopback;
       session.redirectUri = loopback.redirectUri;
       // The receiver settles independently of poll(); record its outcome for the next poll.
@@ -298,6 +302,8 @@ export class ProviderLoginEngine {
       const error = session.callbackError;
       await this.dispose(session);
       if (error.code === "access_denied") return { status: "denied" };
+      // The loopback receiver settles only on a state-valid callback: its timeout is the session expiring.
+      if (error.code === "timeout") return { status: "expired" };
       throw error;
     }
     if (session.callback !== undefined) {

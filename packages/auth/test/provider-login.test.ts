@@ -189,6 +189,10 @@ describe("ProviderLoginEngine — oauth-code", () => {
     expect(redirectUri).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/callback$/);
 
     await expect(engine.poll({ loginId: begin.loginId })).resolves.toEqual({ status: "pending" });
+    // A forged callback is ignored by the receiver and must not end the live login.
+    const forged = await httpGet(`${redirectUri}?code=forged&state=wrong`);
+    expect(forged.status).toBe(400);
+    await expect(engine.poll({ loginId: begin.loginId })).resolves.toEqual({ status: "pending" });
     const callback = await httpGet(`${redirectUri}?code=abc-123&state=${state}`);
     expect(callback.status).toBe(200);
 
