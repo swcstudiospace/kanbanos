@@ -912,6 +912,12 @@ export default {
       to: "config/provider/kanbanos-builtin.json",
     },
     {
+      // Provider 登录流规则（device-code / oauth-code 端点、clientId、scopes、hook 引用）。
+      // 与 Built-in Config 同目录发布：登录端口按 KANBANOS_BUILTIN_PROVIDER_CONFIG_FILE 的同目录兄弟文件解析。
+      from: resolve(workspaceRoot, "config/provider/omp-provider-login.generated.json"),
+      to: "config/provider/omp-provider-login.generated.json",
+    },
+    {
       // 应用图标：打包后放入 resources 目录，主进程通过 process.resourcesPath 加载
       from: "build/icon.png",
       to: "icon.png",
