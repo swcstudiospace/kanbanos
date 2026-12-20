@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  KANBANOS_TOOLKIT_METHODS,
   kanbanosBoardSnapshotResultSchema,
+  kanbanosProtocolMethods,
+  kanbanosProtocolSessionMethodContracts,
+  kanbanosProviderLoginBeginResultSchema,
+  kanbanosProviderLoginPollResultSchema,
   kanbanosProviderValidateResultSchema,
   kanbanosSteeringRequestSchema,
   kanbanosSwarmHealthSchema,
@@ -45,6 +50,45 @@ describe("toolkit protocol validators", () => {
     ).toBe(false);
     expect(
       kanbanosToolkitToolStateSchema.safeParse({ state: "unavailable", reason: "because" }).success,
+    ).toBe(false);
+  });
+
+  it("registers the provider login methods and their param/result contracts", () => {
+    expect(kanbanosProtocolMethods.providerLoginBegin).toBe(
+      KANBANOS_TOOLKIT_METHODS.providerLoginBegin,
+    );
+    expect(kanbanosProtocolMethods.providerLoginPoll).toBe(
+      KANBANOS_TOOLKIT_METHODS.providerLoginPoll,
+    );
+    expect(kanbanosProtocolMethods.providerLoginCancel).toBe(
+      KANBANOS_TOOLKIT_METHODS.providerLoginCancel,
+    );
+    expect(kanbanosProtocolMethods.providerValidate).toBe(
+      KANBANOS_TOOLKIT_METHODS.providerValidate,
+    );
+    for (const method of [
+      kanbanosProtocolMethods.providerLoginBegin,
+      kanbanosProtocolMethods.providerLoginPoll,
+      kanbanosProtocolMethods.providerLoginCancel,
+      kanbanosProtocolMethods.providerValidate,
+    ] as const) {
+      expect(kanbanosProtocolSessionMethodContracts[method]).toBeDefined();
+    }
+    expect(
+      kanbanosProviderLoginBeginResultSchema.safeParse({
+        loginId: "login-1",
+        verificationUri: "https://idp.test/activate",
+        userCode: "WDJB-MJHT",
+        intervalSeconds: 5,
+        expiresAt: "2026-12-20T00:00:00.000Z",
+      }).success,
+    ).toBe(true);
+    expect(kanbanosProviderLoginPollResultSchema.safeParse({ status: "pending" }).success).toBe(
+      true,
+    );
+    expect(
+      kanbanosProviderLoginPollResultSchema.safeParse({ status: "complete", accessToken: "sk-x" })
+        .success,
     ).toBe(false);
   });
 
