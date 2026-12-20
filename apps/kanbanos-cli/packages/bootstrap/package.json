@@ -27,6 +27,7 @@
   },
   "dependencies": {
     "@kanbanos/adapters": "workspace:*",
+    "@kanbanos/auth": "workspace:*",
     "@kanbanos/connectors": "workspace:*",
     "@kanbanos/contracts": "workspace:*",
     "@kanbanos/core": "workspace:*",

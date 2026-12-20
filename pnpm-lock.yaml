@@ -345,6 +345,9 @@ importers:
       '@kanbanos/adapters':
         specifier: workspace:*
         version: link:../adapters
+      '@kanbanos/auth':
+        specifier: workspace:*
+        version: link:../../../../packages/auth
       '@kanbanos/connectors':
         specifier: workspace:*
         version: link:../../../../packages/connectors

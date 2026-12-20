@@ -207,7 +207,13 @@ export type KanbanOSProviderLoginBeginResult = z.infer<
   typeof kanbanosProviderLoginBeginResultSchema
 >;
 
-export const kanbanosProviderLoginPollParamsSchema = z.object({ loginId: nonEmptyString }).strict();
+export const kanbanosProviderLoginPollParamsSchema = z
+  .object({
+    loginId: nonEmptyString,
+    /** oauth-code 手动回填：用户从浏览器复制的回调 URL（自定义 scheme 重定向，如 vscode://…）。 */
+    callbackUrl: nonEmptyString.optional(),
+  })
+  .strict();
 export type KanbanOSProviderLoginPollParams = z.infer<typeof kanbanosProviderLoginPollParamsSchema>;
 
 export const kanbanosProviderLoginPollResultSchema = z

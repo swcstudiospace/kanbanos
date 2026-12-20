@@ -53,6 +53,7 @@ import { scheduleStartupLogRetentionCleanup } from "./log-retention.js";
 import { resolveProcessProviderEndpointRoutingPort } from "./provider-endpoint-routing.js";
 import { StartupTimer, startupNow } from "./startup-logging.js";
 import { installKanbanOSProtocolAiSdkWarningLogger } from "./kanbanos-protocol/ai-sdk-warning-logger.js";
+import { createProviderLoginPortFromEnv } from "./provider-login-port.js";
 import {
   createOfficialCommandAuthHeadersPort,
   createOfficialMcpAuthHeadersPort,
@@ -437,8 +438,10 @@ export async function runKanbanOSProtocolAgent(
       activeProviderRegistryRuntime.runtime.registryService,
     );
     options.lifecycle?.signal.throwIfAborted();
+    const providerLoginPort = await createProviderLoginPortFromEnv({ env: options.env ?? process.env });
     const server = (serverForCleanup = new KanbanOSProtocolAgentServer({
       // 五个工具就是五个内置 connector：快照与开关都经 boot handle，CLI 不另存状态。
+      providerLogin: providerLoginPort,
       toolkit: {
         snapshot: async () => {
           await connectorBoot?.rootsReady;

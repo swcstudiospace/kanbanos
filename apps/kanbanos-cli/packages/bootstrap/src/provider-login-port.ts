@@ -1,0 +1,202 @@
+// providerLogin 协议端口的实现：生成的登录规则 + @kanbanos/auth 的 ProviderLoginEngine +
+// 共享凭据库（凭据只写凭据库，不进结果、日志或错误信息）。
+// 规格：specs/provider-onboarding.md。
+import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import {
+  createSharedKanbanOSCredentialStore,
+  type SharedKanbanOSCredentialStore,
+} from "@kanbanos/adapters";
+import { ProviderLoginEngine, type OAuthCredential } from "@kanbanos/auth";
+import { KANBANOS_BUILTIN_PROVIDER_CONFIG_FILE_ENV } from "@kanbanos/provider-node";
+import {
+  declarativeProviderLoginFlow,
+  providerLoginRulesFileSchema,
+  type KanbanOSProviderLoginBeginParams,
+  type KanbanOSProviderLoginBeginResult,
+  type KanbanOSProviderLoginCancelParams,
+  type KanbanOSProviderLoginPollParams,
+  type KanbanOSProviderLoginPollResult,
+  type KanbanOSProviderValidateParams,
+  type KanbanOSProviderValidateResult,
+  type ProviderLoginFlowMapping,
+  type ProviderLoginRulesFile,
+} from "@kanbanos/shared";
+import {
+  ProtocolRequestError,
+  type KanbanOSProtocolProviderLoginPort,
+} from "./kanbanos-protocol/server-types.js";
+
+export const KANBANOS_PROVIDER_LOGIN_RULES_FILE_ENV = "KANBANOS_PROVIDER_LOGIN_RULES_FILE";
+const LOGIN_RULES_FILE_NAME = "omp-provider-login.generated.json";
+const CREDENTIAL_KEY_PREFIX = "provider";
+
+/** 登录完成后的凭据落盘回调；token 值只到这里，不进结果文本或日志。 */
+export type ProviderLoginCredentialSink = (
+  providerId: string,
+  credential: OAuthCredential,
+) => Promise<void>;
+
+/**
+ * 登录规则文件路径：显式 env 优先；否则取内置 Provider 配置的同目录兄弟文件
+ * （config/provider/omp-provider-login.generated.json 与 kanbanos-builtin.json 同目录发布）。
+ */
+export function resolveProviderLoginRulesPath(
+  env: Readonly<Record<string, string | undefined>>,
+): string | undefined {
+  const explicit = env[KANBANOS_PROVIDER_LOGIN_RULES_FILE_ENV]?.trim();
+  if (explicit) return explicit;
+  const builtin = env[KANBANOS_BUILTIN_PROVIDER_CONFIG_FILE_ENV]?.trim();
+  if (!builtin) return undefined;
+  return join(dirname(builtin), LOGIN_RULES_FILE_NAME);
+}
+
+/** 读取并校验登录规则文件；缺失或损坏返回 undefined（登录端口缺席，协议按未配置拒绝）。 */
+export async function loadProviderLoginRules(
+  filePath: string,
+): Promise<ProviderLoginRulesFile | undefined> {
+  if (!existsSync(filePath)) return undefined;
+  try {
+    return providerLoginRulesFileSchema.parse(JSON.parse(await readFile(filePath, "utf8")));
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * 本地字段完整性校验：空值字段进入 missingFields；没有任何字段时把通用必填字段 apiKey 视为缺失。
+ * 供应商侧的拒绝（rejected/network）由各登录流程与后续 validate 探测负责。
+ */
+export function validateProviderFields(
+  params: KanbanOSProviderValidateParams,
+): KanbanOSProviderValidateResult {
+  const keys = Object.keys(params.fields);
+  if (keys.length === 0) return { status: "partial", missingFields: ["apiKey"] };
+  const missing = keys.filter((key) => (params.fields[key] ?? "").trim().length === 0).sort();
+  if (missing.length > 0) return { status: "partial", missingFields: missing };
+  return { status: "configured" };
+}
+
+/** 共享凭据库写入：access/refresh token、过期时间与 scopes 按 provider 命名空间保存。 */
+export function createSharedCredentialSink(
+  store: Pick<SharedKanbanOSCredentialStore, "updateMany">,
+): ProviderLoginCredentialSink {
+  return async (providerId, credential) => {
+    const prefix = `${CREDENTIAL_KEY_PREFIX}:${providerId}`;
+    await store.updateMany({
+      [`${prefix}:access_token`]: credential.accessToken.reveal(),
+      [`${prefix}:refresh_token`]: credential.refreshToken?.reveal() ?? null,
+      [`${prefix}:expires_at`]: String(credential.expiresAt),
+      [`${prefix}:token_type`]: credential.tokenType,
+      [`${prefix}:scopes`]: credential.scopes.join(" "),
+    });
+  };
+}
+
+function unsupportedLoginMessage(
+  providerId: string,
+  mapping: Extract<ProviderLoginFlowMapping, { ok: false }>,
+): string {
+  switch (mapping.reason) {
+    case "hook":
+      return `Provider ${providerId} login needs hooks: ${mapping.hooks.join(", ")}`;
+    case "keyless":
+      return `Provider ${providerId} needs no credentials`;
+    case "missing-field":
+      return `Provider ${providerId} login rule is missing fields: ${mapping.missing.join(", ")}`;
+  }
+}
+
+export interface CreateProviderLoginPortOptions {
+  readonly rules: ProviderLoginRulesFile;
+  readonly onCredential: ProviderLoginCredentialSink;
+  readonly fetchFn?: (input: string, init?: RequestInit) => Promise<Response>;
+  readonly now?: () => number;
+  readonly randomBytes?: (size: number) => Buffer;
+}
+
+/**
+ * 协议端口：provider/loginBegin|loginPoll|loginCancel|validate。
+ * 只接受声明式规则（device-code / oauth-code）；依赖 oh-my-pi hook 的 provider 拒绝并说明需要哪些 hook。
+ */
+export function createProviderLoginPort(
+  options: CreateProviderLoginPortOptions,
+): KanbanOSProtocolProviderLoginPort {
+  const entryById = new Map(options.rules.providers.map((entry) => [entry.id, entry] as const));
+  const providerByLoginId = new Map<string, string>();
+  const engine = new ProviderLoginEngine({
+    fetch: options.fetchFn ?? ((input, init) => fetch(input, init)),
+    now: options.now ?? (() => Date.now()),
+    ...(options.randomBytes === undefined ? {} : { randomBytes: options.randomBytes }),
+  });
+
+  return {
+    async begin(
+      params: KanbanOSProviderLoginBeginParams,
+    ): Promise<KanbanOSProviderLoginBeginResult> {
+      const entry = entryById.get(params.providerId);
+      if (entry === undefined) {
+        throw new ProtocolRequestError(-32602, `Unknown provider: ${params.providerId}`);
+      }
+      if (entry.authKind !== params.authKind) {
+        throw new ProtocolRequestError(
+          -32602,
+          `Provider ${params.providerId} does not use auth kind ${params.authKind}`,
+        );
+      }
+      const mapping = declarativeProviderLoginFlow(entry);
+      if (!mapping.ok) {
+        throw new ProtocolRequestError(-32023, unsupportedLoginMessage(params.providerId, mapping));
+      }
+      const started = await engine.begin(mapping.flow);
+      providerByLoginId.set(started.loginId, entry.id);
+      return started;
+    },
+
+    async poll(params: KanbanOSProviderLoginPollParams): Promise<KanbanOSProviderLoginPollResult> {
+      const result = await engine.poll({
+        loginId: params.loginId,
+        ...(params.callbackUrl === undefined ? {} : { callbackUrl: params.callbackUrl }),
+      });
+      if (result.status === "complete") {
+        const providerId = providerByLoginId.get(params.loginId);
+        providerByLoginId.delete(params.loginId);
+        if (providerId !== undefined && result.credential !== undefined) {
+          await options.onCredential(providerId, result.credential);
+        }
+      } else if (result.status !== "pending" && result.status !== "slow_down") {
+        providerByLoginId.delete(params.loginId);
+      }
+      return {
+        status: result.status,
+        ...(result.intervalSeconds === undefined
+          ? {}
+          : { intervalSeconds: result.intervalSeconds }),
+      };
+    },
+
+    async cancel(params: KanbanOSProviderLoginCancelParams): Promise<void> {
+      providerByLoginId.delete(params.loginId);
+      await engine.cancel(params.loginId);
+    },
+
+    async validate(
+      params: KanbanOSProviderValidateParams,
+    ): Promise<KanbanOSProviderValidateResult> {
+      return validateProviderFields(params);
+    },
+  };
+}
+
+/** 按 env 组装端口：找不到登录规则时返回 undefined（入口据此不挂载端口）。 */
+export async function createProviderLoginPortFromEnv(options: {
+  readonly env: Readonly<Record<string, string | undefined>>;
+}): Promise<KanbanOSProtocolProviderLoginPort | undefined> {
+  const rulesPath = resolveProviderLoginRulesPath(options.env);
+  if (rulesPath === undefined) return undefined;
+  const rules = await loadProviderLoginRules(rulesPath);
+  if (rules === undefined) return undefined;
+  const store = createSharedKanbanOSCredentialStore({ env: { ...options.env } });
+  return createProviderLoginPort({ rules, onCredential: createSharedCredentialSink(store) });
+}
