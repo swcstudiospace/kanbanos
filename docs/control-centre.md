@@ -1,0 +1,63 @@
+# Control Centre (agentic Kanban board)
+
+The Control Centre is a `board` main view next to Chat, Automations and the Plugin Marketplace. It is reachable from the sidebar ("Control Centre") and shows one card per task/session with columns derived from live session state. Specification: `specs/agentic-kanban-board.md`.
+
+## Columns
+
+Columns are a pure derivation (`packages/shared/src/board/deriveBoardColumns.ts`) over the session summary already shown in the sidebar; the board adds no task cache and no Host table. Precedence, top to bottom:
+
+| Column       | When                                                             |
+| ------------ | ---------------------------------------------------------------- |
+| Failed       | session phase `error`, or a failed goal                          |
+| Blocked      | a pending interaction waiting on the user                        |
+| Running      | phase `running` / `prewarming`, background work, or compact work |
+| Done         | `completedSuccess` / `completedInterrupted`                      |
+| Backlog      | draft session with no turn yet                                   |
+| Unclassified | anything else; the column is hidden while empty                  |
+
+A card whose session is disconnected or running without activity for 15 minutes (or its own last-activity age when idle) gets a "No recent activity" marker; the marker never changes the column. Below `md` the columns collapse into a switcher.
+
+## Cards
+
+A card shows the task title, the last activity time, the goal status and token usage when the task has a goal (`task.target`), and the number of sub-sessions forked from the task (`forkedFromTaskId`). Off-screen cards use `content-visibility: auto`.
+
+## Task window
+
+Selecting a card opens the Task window:
+
+- **Recap** derived from task metadata (no model call): last activity, start time, what it is waiting on (pending interaction), model, goal objective/status/tokens.
+- **Sessions**: this task's session and the child sessions forked from it; each row opens the session in the chat view.
+- **Issues and sub-issues**: see below.
+
+## Linked issues
+
+A task can carry `linkedIssues` (stored in the task's `meta_json`; no schema migration): `{ source: "linear" | "notion", id, identifier?, url? }`. Links are added by hand in the Task window ("Linear issue" accepts `SPE-12345` or a `linear.app` issue URL; "Notion page" accepts a `notion.so` / `notion.site` URL or a page id) and are removed there too. Dedupe is on `source` + `id`.
+
+## Tracker sources (read)
+
+The Task window asks a `TaskIssueSource` for the task's issues (`packages/ui/src/board/taskIssueSource.ts`). `BoardPage` provides a composite Linear + Notion source:
+
+- **Linear** (`linearIssueSource.ts`): Linear GraphQL, `issue(id)` plus two levels of `children`, mapped into the issue tree.
+- **Notion** (`notionIssueSource.ts`): `GET /v1/pages/{id}` for title/state and `GET /v1/blocks/{id}/children` where `child_page` blocks become sub-issues.
+
+No request is made when the task has no link for that tracker. The credentials live in the existing `ICredentialService` under `integration:linear:apiKey` (Linear personal API key) and `integration:notion:token` (Notion integration token). When a linked tracker has no saved credential the Task window shows a small form, saves the value to the credential service and retries; missing credentials never appear in logs or error messages. A missing credential shows as "not configured"; any other failure shows an error with Retry.
+
+When issues load, the Task window lists them grouped by state ("Status by phase") and as a tree; that grouping is the GSD phase mirror.
+
+## Moving a card (Linear write-back)
+
+Dropping a card on a column, or using the Move control in the Task window, moves the task's linked Linear issues to the column's workflow state:
+
+| Column  | Linear workflow state |
+| ------- | --------------------- |
+| Failed  | Canceled              |
+| Blocked | Blocked               |
+| Running | In Progress           |
+| Done    | Done                  |
+| Backlog | Backlog               |
+
+`unclassified` has no state. A move is validated before anything is written: no Linear link, an unmappable column, or a team without the named state is rejected with a visible message and zero `issueUpdate` calls. Without a Linear credential nothing is sent. Notion write-back, configurable state names and keyboard moves on the board are not implemented; the Task window Move select is the keyboard path.
+
+## Not implemented yet
+
+Drag/keyboard column moves beyond the Task window select, last assistant preview on cards, the session timeline and interrupt control in the Task window, Notion status write-back, configurable column→state mapping, linking issues at kickoff time.
