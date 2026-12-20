@@ -44,13 +44,18 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
   const templates = useMemo(() => {
     if (providerSettingsState.status !== "ready") return [];
     const zhOrEn = toZhOrEnLocale(locale);
-    return providerSettingsState.view.providerTemplates
-      .filter((template) => isApiKeyAccess(template.config.access))
-      .map((template) => ({
-        template,
-        label: resolveProviderTemplateName(template.templateId, template, zhOrEn),
-      }))
-      .toSorted((left, right) => left.label.localeCompare(right.label, locale));
+    return (
+      providerSettingsState.view.providerTemplates
+        // 需要登录（loginKind）的供应商走 ProviderLoginSection，不在 API Key 列表里出现。
+        .filter(
+          (template) => isApiKeyAccess(template.config.access) && template.config.loginKind == null,
+        )
+        .map((template) => ({
+          template,
+          label: resolveProviderTemplateName(template.templateId, template, zhOrEn),
+        }))
+        .toSorted((left, right) => left.label.localeCompare(right.label, locale))
+    );
   }, [providerSettingsState, locale]);
 
   const normalizedQuery = query.trim().toLocaleLowerCase(locale);

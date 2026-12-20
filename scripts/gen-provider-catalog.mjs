@@ -598,10 +598,43 @@ function describeRowSkips(skips) {
   return parts.join(", ");
 }
 
+/**
+ * Login 规则里引用的 hook 名（口径与 packages/shared/src/providerLoginRules.ts 的
+ * collectLoginRuleHooks 一致）：custom login hook、afterExchange、端点 url hook。
+ */
+function loginRuleHooks(login) {
+  if (!isRecord(login)) return [];
+  const hooks = new Set();
+  const add = (value) => {
+    if (typeof value === "string" && value.trim()) hooks.add(value.trim());
+  };
+  add(login.hook);
+  add(login.afterExchange);
+  for (const endpoint of ["authorizeUrl", "device", "token"]) {
+    const block = login[endpoint];
+    if (!isRecord(block)) continue;
+    add(block.hook);
+    if (isRecord(block.url)) add(block.url.hook);
+  }
+  return [...hooks].sort();
+}
+
+/**
+ * 声明式登录（oauth-code / device-code 且不引用任何 hook）：KanbanOS 的登录引擎可以直接执行，
+ * 因此生成带 loginKind 的模板，而不是按 login-required 跳过。
+ */
+function declarativeLoginKind(auth) {
+  const login = isRecord(auth?.login) ? auth.login : undefined;
+  if (!login || (login.kind !== "oauth-code" && login.kind !== "device-code")) return undefined;
+  return loginRuleHooks(login).length === 0 ? login.kind : undefined;
+}
+
 function classifyAuthBlocker(providerId, auth, providerRule) {
   if (!auth) return { reason: "no-auth-policy", detail: "" };
   if (auth.disabled !== undefined) return { reason: "disabled", detail: String(auth.disabled) };
   const login = isRecord(auth.login) ? auth.login : undefined;
+  // 声明式登录（无 hook）由 KanbanOS 登录引擎直接执行：生成带 loginKind 的模板（规格 provider-onboarding）。
+  if (declarativeLoginKind(auth) !== undefined) return null;
   // Owner ruling 2026-12-19: import every live provider. A Tier-D provider that authenticates with a pasted
   // API key (login kind api-key, e.g. qwen-portal) is an ordinary API-key provider; only first-party client
   // impersonation / CLI bridge logins stay excluded by policy.
@@ -705,6 +738,7 @@ function analyzeProvider({
   if (models.length === 0) return skipped("no-models");
   const blocker = classifyAuthBlocker(providerId, auth, providerRule);
   if (blocker) return skipped(blocker.reason, blocker.detail);
+  const declarativeKind = declarativeLoginKind(auth);
 
   const skips = createRowSkips();
   const groups = new Map();
@@ -798,6 +832,13 @@ function analyzeProvider({
         templateModelRules: [],
       };
     }
+    if (declarativeKind !== undefined) {
+      // 声明式登录供应商没有可执行模型时仍是 login-required（登录已实现、模型层未接入），不是排除。
+      return skipped(
+        declarativeKind === "oauth-code" ? "oauth-login" : "device-login",
+        describeRowSkips(skips),
+      );
+    }
     return skipped("no-eligible-models", describeRowSkips(skips));
   }
 
@@ -838,6 +879,7 @@ function analyzeProvider({
         },
         api: { type: group.apiType, baseUrl: group.baseUrl },
         builtinModelIds: orderModelIds(group.models, providerRule?.defaultModel),
+        ...(declarativeKind === undefined ? {} : { loginKind: declarativeKind }),
       },
     });
     for (const model of [...group.models].sort((a, b) => compareStrings(a.id, b.id))) {
@@ -1002,9 +1044,18 @@ function authKindOf(auth) {
 function buildCoverage(source, results, authById) {
   const providers = results
     .map((result) => {
-      const authKind = authKindOf(authById.get(result.providerId));
+      const auth = authById.get(result.providerId);
+      const authKind = authKindOf(auth);
+      const loginKind = declarativeLoginKind(auth);
+      const loginKindField = loginKind === undefined ? {} : { loginKind };
       if (result.status === "generated" || result.status === "covered") {
-        return { id: result.providerId, name: result.name, disposition: result.status, authKind };
+        return {
+          id: result.providerId,
+          name: result.name,
+          disposition: result.status,
+          authKind,
+          ...loginKindField,
+        };
       }
       return {
         id: result.providerId,
@@ -1013,6 +1064,7 @@ function buildCoverage(source, results, authById) {
         authKind,
         reason: result.reason,
         ...(result.detail ? { detail: result.detail } : {}),
+        ...loginKindField,
       };
     })
     .sort((a, b) => compareStrings(a.id, b.id));
@@ -1036,7 +1088,8 @@ function buildCoverage(source, results, authById) {
  */
 function buildLoginRules(source, coverage, authById) {
   const providers = coverage.providers
-    .filter((entry) => entry.disposition === "login-required")
+    // login-required 的规则等待实现；已生成模板的声明式登录供应商（loginKind）的规则仍供登录引擎使用。
+    .filter((entry) => entry.disposition === "login-required" || entry.loginKind !== undefined)
     .map((entry) => {
       const auth = authById.get(entry.id);
       const login = isRecord(auth?.login) ? auth.login : null;
@@ -1100,6 +1153,15 @@ function coverageProblems(coverage, requireComplete) {
     ) {
       problems.push(`${OUTPUT_PATHS.coverage}: excluded provider ${entry.id} has no reason`);
     }
+    if (
+      entry.loginKind !== undefined &&
+      entry.loginKind !== "device-code" &&
+      entry.loginKind !== "oauth-code"
+    ) {
+      problems.push(
+        `${OUTPUT_PATHS.coverage}: ${entry.id} has unknown loginKind ${String(entry.loginKind)}`,
+      );
+    }
     if (entry.disposition === "login-required" && entry.authKind === "none") {
       problems.push(
         `${OUTPUT_PATHS.coverage}: ${entry.id} is login-required but has no login kind`,
@@ -1151,6 +1213,7 @@ function renderReport(source, results, fragment, loginRules) {
       );
     }
     if (result.rowSkips) lines.push(`- Rows skipped: ${result.rowSkips}`);
+    if (result.loginKind) lines.push(`- Sign-in flow: \`${result.loginKind}\``);
     lines.push("");
   }
   lines.push("## Already covered", "");

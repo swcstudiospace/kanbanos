@@ -30,9 +30,10 @@ describe("provider login rules (generated)", () => {
         ),
         "utf8",
       ),
-    ) as { providers: { id: string; disposition: string }[] };
+    ) as { providers: { id: string; disposition: string; loginKind?: string }[] };
+    // 规则文件覆盖 login-required 的供应商，以及已有模板/被排除但带声明式 loginKind 的供应商。
     const loginRequired = coverage.providers
-      .filter((entry) => entry.disposition === "login-required")
+      .filter((entry) => entry.disposition === "login-required" || entry.loginKind !== undefined)
       .map((entry) => entry.id);
     expect(rulesFile.providers.map((entry) => entry.id)).toEqual([...loginRequired].sort());
     expect(new Set(rulesFile.providers.map((entry) => entry.id)).size).toBe(

@@ -23,6 +23,8 @@ export const zhipuAccountModeDataSchema = z.enum([
   "highspeed",
 ]);
 export const providerVisibilityDataSchema = z.enum(["visible", "hidden"]);
+/** 需要登录（device-code / oauth-code）供应商的登录流类型；npm-key 与 zhipu-account 不设此字段。 */
+export const providerLoginKindDataSchema = z.enum(["device-code", "oauth-code"]);
 export const providerLogoDataSchema = z
   .object({ type: z.literal("builtin"), key: z.string().min(1) })
   .strict();
@@ -95,6 +97,7 @@ export const providerConfigDataSchema = z
     personalModelIds: modelIdsDataSchema,
     modelOrder: modelIdsDataSchema,
     visibility: providerVisibilityDataSchema.nullable().optional(),
+    loginKind: providerLoginKindDataSchema.nullable().optional(),
   })
   .strict();
 export const completeProviderConfigDataSchema = providerConfigDataSchema.extend({

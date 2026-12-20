@@ -264,28 +264,35 @@ Live providers whose login KanbanOS does not implement yet. Their declarative lo
 - `google-ai-ultra` (Sign in with Google (AI Ultra)): custom — custom
 - `google-vertex` (Google Vertex AI): cloud-credential — hook: google-vertex-adc
 - `kilo` (Kilo Gateway): custom — custom
+- `kimi-code` (Kimi Code (China)): device-code — device-code
+- `kimi-code-global` (Kimi Code (Global)): device-code — device-code
 - `local` (Local models): local — keyless
 - `mistral` (Mistral): custom — custom
 - `muse-code` (Muse Code (Subscription)): device-code — device-code
 - `openai-codex` (ChatGPT Plus/Pro (Codex Subscription)): oauth-code — oauth-code
+- `openrouter` (OpenRouter): oauth-code — oauth-code
 - `snowflake` (Snowflake Cortex): custom — custom
+- `stencil` (Stencil (invite only)): oauth-code — oauth-code
 - `web` (Web search engines): local — keyless
 - `xai-oauth` (xAI Grok OAuth (SuperGrok or X Premium+)): device-code — device-code
 
 ## Skipped providers
 
-### Agent bridge or first-party client impersonation (Tier D, excluded by policy) (10)
+### Agent bridge or first-party client impersonation (Tier D, excluded by policy) (9)
 
 - `antigravity-cli` (Antigravity CLI (Gemini, Claude, GPT-OSS)): login: custom
 - `cursor` (Cursor (Claude, GPT, etc.)): login: custom
 - `devin` (Devin): login: oauth-code
 - `github-copilot` (GitHub Copilot): login: custom
 - `gitlab-duo` (GitLab Duo Non-Agentic): login: oauth-code
-- `gitlab-duo-agent` (GitLab Duo Agent): login: oauth-code
 - `google-ai-ultra` (Sign in with Google (AI Ultra)): login: custom
 - `muse-code` (Muse Code (Subscription)): login: device-code
 - `openai-codex` (ChatGPT Plus/Pro (Codex Subscription)): login: oauth-code
 - `xai-oauth` (xAI Grok OAuth (SuperGrok or X Premium+)): login: device-code
+
+### OAuth authorization-code login (Tier C, needs a new access type) (1)
+
+- `gitlab-duo-agent` (GitLab Duo Agent): 1 on unsupported API `gitlab-duo-agent`
 
 ### Custom or hook-based login (Tier C) (5)
 

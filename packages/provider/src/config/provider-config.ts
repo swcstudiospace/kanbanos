@@ -10,6 +10,7 @@ import {
   type providerGroupDataSchema,
   type zhipuAccountModeDataSchema,
   type providerVisibilityDataSchema,
+  type providerLoginKindDataSchema,
   type providerLogoDataSchema,
   type apiKeyAccessDataSchema,
   type zhipuAccountAccessDataSchema,
@@ -124,6 +125,8 @@ export function isApiKeyAccess<T extends { readonly type: string }>(
 
 export type ProviderVisibility = z.infer<typeof providerVisibilityDataSchema>;
 
+export type ProviderLoginKind = z.infer<typeof providerLoginKindDataSchema>;
+
 export type ProviderLogoRef = Readonly<z.infer<typeof providerLogoDataSchema>>;
 
 export type ProviderApiConfigInput = Readonly<z.infer<typeof providerApiDataSchema>>;
@@ -179,6 +182,7 @@ export class ProviderConfig extends ConfigOverlay<ProviderConfig> {
   readonly personalModelIds?: ProviderConfigObject["personalModelIds"];
   readonly modelOrder?: ProviderConfigObject["modelOrder"];
   readonly visibility?: ProviderConfigObject["visibility"];
+  readonly loginKind?: ProviderConfigObject["loginKind"];
 
   constructor(input: ProviderConfigInput = {}) {
     super();
@@ -190,6 +194,7 @@ export class ProviderConfig extends ConfigOverlay<ProviderConfig> {
     this.personalModelIds = freezeModelIds(input.personalModelIds);
     this.modelOrder = freezeModelIds(input.modelOrder);
     this.visibility = input.visibility;
+    this.loginKind = input.loginKind;
     Object.freeze(this);
   }
 
@@ -203,6 +208,7 @@ export class ProviderConfig extends ConfigOverlay<ProviderConfig> {
       personalModelIds: this.overlayValue(this.personalModelIds, next.personalModelIds),
       modelOrder: this.overlayValue(this.modelOrder, next.modelOrder),
       visibility: this.overlayValue(this.visibility, next.visibility),
+      loginKind: this.overlayValue(this.loginKind, next.loginKind),
     });
   }
 
@@ -227,6 +233,7 @@ export class ProviderConfig extends ConfigOverlay<ProviderConfig> {
       personalModelIds: this.personalModelIds,
       modelOrder: this.modelOrder,
       visibility: this.visibility,
+      loginKind: this.loginKind,
     });
   }
 
@@ -241,6 +248,7 @@ export class ProviderConfig extends ConfigOverlay<ProviderConfig> {
       personalModelIds: source?.personalModelIds,
       modelOrder: source?.modelOrder,
       visibility: this.visibility,
+      loginKind: this.loginKind,
     });
   }
 
@@ -259,6 +267,7 @@ export class ProviderConfig extends ConfigOverlay<ProviderConfig> {
       personalModelIds: this.personalModelIds,
       modelOrder: this.modelOrder,
       visibility: this.visibility,
+      loginKind: this.loginKind,
     });
   }
 }
