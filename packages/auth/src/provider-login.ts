@@ -36,7 +36,7 @@ const MUSE_KEY_TIMEOUT_MS = 20_000;
  * Model API key，POST /muse-code/key，body {onboard:true}。订阅未激活/需要付款 -> access_denied；
  * 响应缺 api_key -> protocol_error；密钥与 token 都不进错误信息。
  */
-async function mintMuseCodeKey(accessToken: string, fetchFn: FetchLike): Promise<Secret> {
+async function mintMuseCodeKey(token: Secret, fetchFn: FetchLike): Promise<Secret> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), MUSE_KEY_TIMEOUT_MS);
   timer.unref?.();
@@ -46,7 +46,8 @@ async function mintMuseCodeKey(accessToken: string, fetchFn: FetchLike): Promise
       method: "POST",
       headers: {
         Accept: "application/json",
-        Authorization: `Bearer ${accessToken}`,
+        // 请求头需要原始 token 值;这只是构造 Authorization 头,不进入日志或错误信息。
+        Authorization: "Bearer " + token.reveal(),
         "Content-Type": "application/json",
         "x-api-version": MUSE_API_VERSION,
       },
@@ -393,10 +394,7 @@ export class ProviderLoginEngine {
         let apiKey: Secret | undefined;
         if (session.flow.afterExchange === "muse-code-key") {
           try {
-            apiKey = await mintMuseCodeKey(
-              outcome.credential.accessToken.reveal(),
-              this.deps.fetch,
-            );
+            apiKey = await mintMuseCodeKey(outcome.credential.accessToken, this.deps.fetch);
           } catch (error) {
             await this.dispose(session);
             if (error instanceof AuthError && error.code === "access_denied") {
