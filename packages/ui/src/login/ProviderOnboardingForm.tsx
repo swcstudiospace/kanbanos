@@ -31,7 +31,7 @@ interface ProviderOnboardingFormProps {
 export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboardingFormProps) {
   const { intl, locale } = useKanbanOSIntl();
   const platform = usePlatform();
-  const { modelSelectionService, providerSettingsService } = useServices();
+  const { kanbanosAgentService, modelSelectionService, providerSettingsService } = useServices();
   const onboardingRecord = useOnboardingRecordService();
   const markApiKeyLoginSuccess = useKanbanOSStore((state) => state.markApiKeyLoginSuccess);
   const providerSettingsRead = useProviderSettingsView();
