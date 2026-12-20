@@ -267,6 +267,133 @@
       }
     },
     {
+      "id": "kimi-code",
+      "name": "Kimi Code (China)",
+      "authKind": "device-code",
+      "login": {
+        "kind": "device-code",
+        "scopes": [],
+        "scopeSeparator": " ",
+        "clientId": {
+          "value": "17e5f671-d194-4dfb-9706-5516cb48c098"
+        },
+        "baseUrl": {
+          "value": "https://auth.kimi.com",
+          "env": ["KIMI_CODE_OAUTH_HOST", "KIMI_OAUTH_HOST"]
+        },
+        "headersHook": "kimi-fingerprint",
+        "device": {
+          "url": {
+            "value": "{base}/api/oauth/device_authorization"
+          },
+          "body": "form",
+          "standard": true,
+          "params": {},
+          "headers": {}
+        },
+        "token": {
+          "url": {
+            "value": "{base}/api/oauth/token"
+          },
+          "body": "form",
+          "standard": true,
+          "params": {},
+          "headers": {}
+        },
+        "response": {
+          "userCode": "user_code",
+          "deviceCode": "device_code",
+          "verificationUri": "verification_uri",
+          "verificationUriComplete": "verification_uri_complete",
+          "interval": "interval",
+          "expiresIn": "expires_in"
+        },
+        "instructions": "Enter code: {user_code}",
+        "credential": {
+          "access": {
+            "path": "access_token"
+          },
+          "refresh": {
+            "path": "refresh_token"
+          },
+          "expires": {
+            "mode": "seconds",
+            "path": "expires_in",
+            "skewMs": 300000
+          },
+          "accountId": {
+            "claim": ["user_id", "sub"]
+          }
+        }
+      }
+    },
+    {
+      "id": "kimi-code-global",
+      "name": "Kimi Code (Global)",
+      "authKind": "device-code",
+      "login": {
+        "kind": "device-code",
+        "scopes": [],
+        "scopeSeparator": " ",
+        "clientId": {
+          "value": "17e5f671-d194-4dfb-9706-5516cb48c098"
+        },
+        "baseUrl": {
+          "value": "https://auth.kimi.ai",
+          "env": [
+            "KIMI_GLOBAL_OAUTH_HOST",
+            "KIMI_GLOBAL_AUTH_HOST",
+            "KIMI_CODE_OAUTH_HOST",
+            "KIMI_OAUTH_HOST"
+          ]
+        },
+        "headersHook": "kimi-fingerprint",
+        "device": {
+          "url": {
+            "value": "{base}/api/oauth/device_authorization"
+          },
+          "body": "form",
+          "standard": true,
+          "params": {},
+          "headers": {}
+        },
+        "token": {
+          "url": {
+            "value": "{base}/api/oauth/token"
+          },
+          "body": "form",
+          "standard": true,
+          "params": {},
+          "headers": {}
+        },
+        "response": {
+          "userCode": "user_code",
+          "deviceCode": "device_code",
+          "verificationUri": "verification_uri",
+          "verificationUriComplete": "verification_uri_complete",
+          "interval": "interval",
+          "expiresIn": "expires_in"
+        },
+        "instructions": "Enter code: {user_code}",
+        "credential": {
+          "access": {
+            "path": "access_token"
+          },
+          "refresh": {
+            "path": "refresh_token"
+          },
+          "expires": {
+            "mode": "seconds",
+            "path": "expires_in",
+            "skewMs": 300000
+          },
+          "accountId": {
+            "claim": ["user_id", "sub"]
+          }
+        }
+      }
+    },
+    {
       "id": "local",
       "name": "Local models",
       "authKind": "local",
@@ -409,12 +536,137 @@
       }
     },
     {
+      "id": "openrouter",
+      "name": "OpenRouter",
+      "authKind": "oauth-code",
+      "login": {
+        "kind": "oauth-code",
+        "scopes": [],
+        "scopeSeparator": " ",
+        "pkce": true,
+        "state": "none",
+        "standardAuthorizeParams": false,
+        "authorizeParams": {
+          "callback_url": "{redirect_uri}",
+          "code_challenge": "{code_challenge}",
+          "code_challenge_method": "S256"
+        },
+        "authorizeUrl": {
+          "value": "https://openrouter.ai/auth"
+        },
+        "callback": {
+          "port": 54549,
+          "path": "/callback",
+          "hostname": "localhost",
+          "portFallback": true,
+          "manualOnly": false,
+          "nativeScheme": false
+        },
+        "token": {
+          "url": {
+            "value": "https://openrouter.ai/api/v1/auth/keys"
+          },
+          "body": "json",
+          "standard": false,
+          "params": {
+            "code": "{code}",
+            "code_verifier": "{code_verifier}",
+            "code_challenge_method": "S256"
+          },
+          "headers": {}
+        },
+        "pasteKey": {
+          "prefix": "sk-or-",
+          "validateUrl": "https://openrouter.ai/api/v1/auth/key"
+        },
+        "credential": {
+          "access": {
+            "path": "key"
+          },
+          "refresh": {
+            "path": "refresh_token"
+          },
+          "expires": {
+            "mode": "never"
+          }
+        }
+      }
+    },
+    {
       "id": "snowflake",
       "name": "Snowflake Cortex",
       "authKind": "custom",
       "login": {
         "kind": "custom",
         "hook": "snowflake"
+      }
+    },
+    {
+      "id": "stencil",
+      "name": "Stencil (invite only)",
+      "authKind": "oauth-code",
+      "login": {
+        "kind": "oauth-code",
+        "scopes": ["openid", "profile", "email", "offline_access"],
+        "scopeSeparator": " ",
+        "pkce": true,
+        "state": "hex",
+        "standardAuthorizeParams": true,
+        "authorizeParams": {},
+        "clientId": {
+          "value": "omp",
+          "env": ["STENCIL_CLIENT_ID"]
+        },
+        "baseUrl": {
+          "value": "https://api.stencil.so",
+          "env": ["STENCIL_BASE_URL"]
+        },
+        "authUrl": {
+          "value": "https://auth.stencil.so",
+          "env": ["STENCIL_AUTH_URL"]
+        },
+        "authorizeUrl": {
+          "value": "{auth}/oauth/authorize"
+        },
+        "instructions": "Sign in to your stencil.so account in the browser. If the browser cannot reach this machine, paste the final redirect URL when prompted.",
+        "callback": {
+          "port": 54547,
+          "path": "/callback",
+          "hostname": "127.0.0.1",
+          "portFallback": true,
+          "manualOnly": false,
+          "nativeScheme": false,
+          "redirectUri": {
+            "env": ["STENCIL_REDIRECT_URI"]
+          }
+        },
+        "token": {
+          "url": {
+            "value": "{auth}/oauth/token"
+          },
+          "body": "form",
+          "standard": true,
+          "params": {},
+          "headers": {}
+        },
+        "userinfo": {
+          "url": "{auth}/oauth/userinfo",
+          "email": "email",
+          "accountId": "sub"
+        },
+        "credential": {
+          "access": {
+            "path": "access_token"
+          },
+          "refresh": {
+            "path": "refresh_token"
+          },
+          "expires": {
+            "mode": "seconds",
+            "path": "expires_in",
+            "skewMs": 300000
+          }
+        }
       }
     },
     {

@@ -262,8 +262,9 @@
       "name": "GitLab Duo Agent",
       "disposition": "login-required",
       "authKind": "oauth-code",
-      "reason": "first-party-client",
-      "detail": "login: oauth-code"
+      "reason": "oauth-login",
+      "detail": "1 on unsupported API `gitlab-duo-agent`",
+      "loginKind": "oauth-code"
     },
     {
       "id": "gmi-cloud",
@@ -338,13 +339,15 @@
       "id": "kimi-code",
       "name": "Kimi Code (China)",
       "disposition": "covered",
-      "authKind": "device-code"
+      "authKind": "device-code",
+      "loginKind": "device-code"
     },
     {
       "id": "kimi-code-global",
       "name": "Kimi Code (Global)",
       "disposition": "covered",
-      "authKind": "device-code"
+      "authKind": "device-code",
+      "loginKind": "device-code"
     },
     {
       "id": "kiro",
@@ -533,7 +536,8 @@
       "id": "openrouter",
       "name": "OpenRouter",
       "disposition": "covered",
-      "authKind": "oauth-code"
+      "authKind": "oauth-code",
+      "loginKind": "oauth-code"
     },
     {
       "id": "otari",
@@ -632,7 +636,8 @@
       "name": "Stencil (invite only)",
       "disposition": "excluded",
       "authKind": "oauth-code",
-      "reason": "no-models"
+      "reason": "no-models",
+      "loginKind": "oauth-code"
     },
     {
       "id": "stepfun",

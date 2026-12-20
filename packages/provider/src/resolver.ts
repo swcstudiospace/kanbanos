@@ -66,6 +66,7 @@ export function serializeRegistryProviderConfig(
     ...(config.personalModelIds == null ? {} : { personalModelIds: [...config.personalModelIds] }),
     ...(config.modelOrder == null ? {} : { modelOrder: [...config.modelOrder] }),
     ...(config.visibility === undefined ? {} : { visibility: config.visibility }),
+    ...(config.loginKind == null ? {} : { loginKind: config.loginKind }),
   };
 }
 

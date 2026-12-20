@@ -47,16 +47,18 @@ export function ProviderTemplatePicker({
     normalizedQuery === "" ||
     labelOf(template).toLocaleLowerCase(locale).includes(normalizedQuery) ||
     template.templateId.toLowerCase().includes(normalizedQuery);
+  // 需要登录（loginKind）的模板由 ProviderLoginSection 的登录流程处理，不在 API Key 创建列表里。
+  const apiKeyTemplates = templates.filter((template) => template.config.loginKind == null);
   const groups = [
     {
       id: "zhipu",
       templates: OFFICIAL_PROVIDER_TEMPLATE_IDS.flatMap((id) =>
-        templates.filter((template) => template.templateId === id),
+        apiKeyTemplates.filter((template) => template.templateId === id),
       ).filter(matchesQuery),
     },
     {
       id: "other",
-      templates: templates
+      templates: apiKeyTemplates
         .filter((template) => !OFFICIAL_PROVIDER_TEMPLATE_IDS.includes(template.templateId))
         .filter(matchesQuery),
     },
