@@ -608,6 +608,8 @@ const INERT_LOGIN_HOOKS = new Set(["gitlab-duo-clear-cache"]);
 const NATIVE_AFTER_EXCHANGE_HOOKS = new Set(["muse-code-key"]);
 /** KanbanOS 登录引擎原生解析的 token 端点 hook(与 shared PROVIDER_LOGIN_NATIVE_TOKEN_ENDPOINT_HOOKS 同一份名单)。 */
 const NATIVE_TOKEN_ENDPOINT_HOOKS = new Set(["xai-token-endpoint"]);
+/** KanbanOS 登录引擎原生实现的 custom login hook(与 shared PROVIDER_LOGIN_NATIVE_CUSTOM_HOOKS 同一份名单)。 */
+const NATIVE_CUSTOM_LOGIN_HOOKS = new Set(["kilo"]);
 function loginRuleHooks(login) {
   if (!isRecord(login)) return [];
   const hooks = new Set();
@@ -615,7 +617,11 @@ function loginRuleHooks(login) {
     const hook = typeof value === "string" && value.trim() ? value.trim() : undefined;
     if (hook !== undefined && !INERT_LOGIN_HOOKS.has(hook)) hooks.add(hook);
   };
-  add(login.hook);
+  if (typeof login.hook === "string" && NATIVE_CUSTOM_LOGIN_HOOKS.has(login.hook.trim())) {
+    // 引擎原生实现这个 custom login(例如 kilo 设备授权流)。
+  } else {
+    add(login.hook);
+  }
   if (
     typeof login.afterExchange === "string" &&
     NATIVE_AFTER_EXCHANGE_HOOKS.has(login.afterExchange.trim())
@@ -648,7 +654,16 @@ function loginRuleHooks(login) {
  */
 function declarativeLoginKind(auth) {
   const login = isRecord(auth?.login) ? auth.login : undefined;
-  if (!login || (login.kind !== "oauth-code" && login.kind !== "device-code")) return undefined;
+  if (!login) return undefined;
+  // 原生 custom login(如 kilo 设备授权流)按 device-code 记 loginKind：用户码 + 验证 URL + 轮询。
+  if (login.kind === "custom") {
+    const hook = typeof login.hook === "string" ? login.hook.trim() : "";
+    if (NATIVE_CUSTOM_LOGIN_HOOKS.has(hook) && loginRuleHooks(login).length === 0) {
+      return "device-code";
+    }
+    return undefined;
+  }
+  if (login.kind !== "oauth-code" && login.kind !== "device-code") return undefined;
   return loginRuleHooks(login).length === 0 ? login.kind : undefined;
 }
 

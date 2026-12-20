@@ -158,6 +158,76 @@ async function resolveXaiTokenEndpoint(fetchFn: FetchLike): Promise<string> {
   return validateXaiEndpoint(tokenEndpoint);
 }
 
+const KILO_DEVICE_AUTH_BASE_URL = "https://api.kilo.ai/api/device-auth";
+const KILO_POLL_INTERVAL_MS = 5000;
+const KILO_TOKEN_TTL_MS = 365 * 24 * 60 * 60 * 1000;
+const KILO_REQUEST_TIMEOUT_MS = 15_000;
+
+/** Kilo 自定义设备授权流（oh-my-pi loginKilo）：POST /codes 拿 user code，GET /codes/<code> 轮询。 */
+export interface ProviderKiloDeviceAuthFlow {
+  readonly kind: "kilo-device-auth";
+  readonly providerId: string;
+  readonly timeoutMs?: number;
+}
+
+interface KiloDeviceCode {
+  readonly code: string;
+  readonly verificationUrl: string;
+  readonly expiresInSec: number;
+}
+
+async function kiloRequest(
+  fetchFn: FetchLike,
+  url: string,
+  init: { readonly method: "GET" | "POST"; readonly headers: Readonly<Record<string, string>> },
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), KILO_REQUEST_TIMEOUT_MS);
+  timer.unref?.();
+  try {
+    return await fetchFn(url, { ...init, signal: controller.signal });
+  } catch {
+    throw new AuthError("offline", "Kilo device authorization request failed");
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** POST /api/device-auth/codes -> { code, verificationUrl, expiresIn }. */
+async function requestKiloDeviceCode(fetchFn: FetchLike): Promise<KiloDeviceCode> {
+  const response = await kiloRequest(fetchFn, `${KILO_DEVICE_AUTH_BASE_URL}/codes`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+  });
+  if (response.status === 429) {
+    throw new AuthError("rate_limited", "Kilo device authorization is rate limited");
+  }
+  if (!response.ok) {
+    throw new AuthError(
+      "server_error",
+      `Kilo device authorization failed with status ${response.status}`,
+    );
+  }
+  let payload: unknown;
+  try {
+    payload = await response.json();
+  } catch {
+    throw new AuthError("protocol_error", "Kilo device authorization response is unreadable");
+  }
+  const record = isRecord(payload) ? payload : {};
+  const code = typeof record["code"] === "string" ? record["code"].trim() : "";
+  const verificationUrl =
+    typeof record["verificationUrl"] === "string" ? record["verificationUrl"].trim() : "";
+  const expiresInSec =
+    typeof record["expiresIn"] === "number" && Number.isFinite(record["expiresIn"])
+      ? record["expiresIn"]
+      : undefined;
+  if (code === "" || verificationUrl === "" || expiresInSec === undefined || expiresInSec <= 0) {
+    throw new AuthError("protocol_error", "Kilo device authorization response is incomplete");
+  }
+  return { code, verificationUrl, expiresInSec };
+}
+
 /** Declarative device-code rule (from the generated provider login rules). */
 export interface ProviderDeviceCodeFlow {
   readonly kind: "device-code";
@@ -193,7 +263,10 @@ export interface ProviderOAuthCodeFlow {
   readonly timeoutMs?: number;
 }
 
-export type ProviderLoginFlow = ProviderDeviceCodeFlow | ProviderOAuthCodeFlow;
+export type ProviderLoginFlow =
+  | ProviderDeviceCodeFlow
+  | ProviderOAuthCodeFlow
+  | ProviderKiloDeviceAuthFlow;
 
 /** Matches kanbanosProviderLoginBeginResultSchema (protocol/toolkit). */
 export interface ProviderLoginBegin {
@@ -239,6 +312,12 @@ interface SessionBase {
   deadlineAt: number;
 }
 
+interface KiloSession extends SessionBase {
+  readonly kind: "kilo-device-auth";
+  readonly userCode: string;
+  intervalMs: number;
+}
+
 interface DeviceSession extends SessionBase {
   readonly kind: "device-code";
   readonly flow: ProviderDeviceCodeFlow;
@@ -262,7 +341,7 @@ interface OAuthSession extends SessionBase {
   callbackError?: AuthError;
 }
 
-type Session = DeviceSession | OAuthSession;
+type Session = DeviceSession | OAuthSession | KiloSession;
 
 function parseCallbackUrl(raw: string): CallbackOutcome {
   let url: URL;
@@ -304,6 +383,25 @@ export class ProviderLoginEngine {
     await this.sweepExpired();
     const timeoutMs = flow.timeoutMs ?? DEFAULT_LOGIN_TIMEOUT_MS;
     const loginId = `login-${generateState(this.deps.randomBytes ?? randomBytes)}`;
+    if (flow.kind === "kilo-device-auth") {
+      const started = await requestKiloDeviceCode(this.deps.fetch);
+      const deadlineAt = this.deps.now() + Math.min(started.expiresInSec * 1000, timeoutMs);
+      this.sessions.set(loginId, {
+        kind: "kilo-device-auth",
+        loginId,
+        providerId: flow.providerId,
+        deadlineAt,
+        userCode: started.code,
+        intervalMs: KILO_POLL_INTERVAL_MS,
+      });
+      return {
+        loginId,
+        verificationUri: started.verificationUrl,
+        userCode: started.code,
+        intervalSeconds: KILO_POLL_INTERVAL_MS / 1000,
+        expiresAt: new Date(deadlineAt).toISOString(),
+      };
+    }
     if (flow.kind === "device-code") {
       const tokenEndpoint =
         flow.tokenEndpoint ??
@@ -428,6 +526,9 @@ export class ProviderLoginEngine {
         await this.dispose(session);
         return expired;
       }
+      if (session.kind === "kilo-device-auth") {
+        return await this.pollKilo(session);
+      }
       if (session.kind === "device-code") {
         if (input.callbackUrl !== undefined) {
           throw new AuthError("protocol_error", "callbackUrl is only valid for oauth-code logins");
@@ -451,6 +552,65 @@ export class ProviderLoginEngine {
     // the loopback shutdown) observes `cancelled` instead of an unknown-session error.
     this.finish(session, { status: "cancelled" });
     await this.dispose(session);
+  }
+
+  private async pollKilo(session: KiloSession): Promise<ProviderLoginPoll> {
+    const response = await kiloRequest(
+      this.deps.fetch,
+      `${KILO_DEVICE_AUTH_BASE_URL}/codes/${encodeURIComponent(session.userCode)}`,
+      { method: "GET", headers: { Accept: "application/json" } },
+    );
+    if (response.status === 202) return { status: "pending" };
+    if (response.status === 403) {
+      const denied = this.finish(session, { status: "denied" });
+      await this.dispose(session);
+      return denied;
+    }
+    if (response.status === 410) {
+      const expired = this.finish(session, { status: "expired" });
+      await this.dispose(session);
+      return expired;
+    }
+    if (!response.ok) {
+      throw new AuthError(
+        "server_error",
+        `Kilo device authorization poll failed with status ${response.status}`,
+      );
+    }
+    let payload: unknown;
+    try {
+      payload = await response.json();
+    } catch {
+      throw new AuthError(
+        "protocol_error",
+        "Kilo device authorization poll response is unreadable",
+      );
+    }
+    const record = isRecord(payload) ? payload : {};
+    const status = typeof record["status"] === "string" ? record["status"] : undefined;
+    const token = typeof record["token"] === "string" ? record["token"].trim() : "";
+    if (status === "approved" && token !== "") {
+      const credential: OAuthCredential = {
+        kind: "oauth",
+        accessToken: new Secret(token),
+        expiresAt: this.deps.now() + KILO_TOKEN_TTL_MS,
+        scopes: [],
+        tokenType: "Bearer",
+      };
+      this.sessions.delete(session.loginId);
+      return this.finish(session, { status: "complete", credential });
+    }
+    if (status === "denied") {
+      const denied = this.finish(session, { status: "denied" });
+      await this.dispose(session);
+      return denied;
+    }
+    if (status === "expired") {
+      const expired = this.finish(session, { status: "expired" });
+      await this.dispose(session);
+      return expired;
+    }
+    return { status: "pending" };
   }
 
   private async pollDevice(session: DeviceSession): Promise<ProviderLoginPoll> {

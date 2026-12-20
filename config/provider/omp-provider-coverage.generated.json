@@ -329,10 +329,9 @@
     {
       "id": "kilo",
       "name": "Kilo Gateway",
-      "disposition": "login-required",
+      "disposition": "generated",
       "authKind": "custom",
-      "reason": "custom-login",
-      "detail": "login: custom"
+      "loginKind": "device-code"
     },
     {
       "id": "kimi-code",

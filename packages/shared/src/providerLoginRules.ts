@@ -88,6 +88,14 @@ export const PROVIDER_LOGIN_NATIVE_TOKEN_ENDPOINT_HOOKS: ReadonlySet<string> = n
   "xai-token-endpoint",
 ]);
 
+/**
+ * 由 KanbanOS 登录引擎原生实现的 custom login hook（`login.kind === "custom"`）。与
+ * scripts/gen-provider-catalog.mjs 的 NATIVE_CUSTOM_LOGIN_HOOKS 保持同一份名单。
+ * - `kilo`：Kilo 设备授权流（POST /api/device-auth/codes 拿 user code，GET 同路径轮询），
+ *   模板 loginKind 记为 device-code。
+ */
+export const PROVIDER_LOGIN_NATIVE_CUSTOM_HOOKS: ReadonlySet<string> = new Set(["kilo"]);
+
 /** 从一条 auth.login 规则里收集它引用的所有 hook 名（custom login、afterExchange、端点 url hook、authorizeUrl hook）。 */
 export function collectLoginRuleHooks(login: Readonly<Record<string, unknown>> | null): string[] {
   if (login === null) return [];
@@ -150,6 +158,12 @@ export function classifyProviderLoginRule(
     const hooks = requiredLoginRuleHooks(login);
     return hooks.length === 0 ? { flow: "declarative", hooks: [] } : { flow: "hook", hooks };
   }
+  if (kind === "custom") {
+    const hook = asString(login.hook);
+    if (hook !== undefined && PROVIDER_LOGIN_NATIVE_CUSTOM_HOOKS.has(hook)) {
+      return { flow: "declarative", hooks: [] };
+    }
+  }
   const hooks = new Set(collectLoginRuleHooks(entry.login));
   const envHook = asString(entry.envHook);
   if (envHook !== undefined) hooks.add(envHook);
@@ -182,9 +196,16 @@ export interface DeclarativeOAuthCodeFlowConfig {
   readonly extraAuthorizeParams?: Readonly<Record<string, string>>;
 }
 
+/** 原生 custom 设备授权流（当前只有 Kilo：POST /api/device-auth/codes + GET 轮询）。 */
+export interface DeclarativeKiloDeviceAuthFlowConfig {
+  readonly kind: "kilo-device-auth";
+  readonly providerId: string;
+}
+
 export type DeclarativeProviderLoginFlowConfig =
   | DeclarativeDeviceCodeFlowConfig
-  | DeclarativeOAuthCodeFlowConfig;
+  | DeclarativeOAuthCodeFlowConfig
+  | DeclarativeKiloDeviceAuthFlowConfig;
 
 export type ProviderLoginFlowMapping =
   | { readonly ok: true; readonly flow: DeclarativeProviderLoginFlowConfig }
@@ -250,6 +271,13 @@ export function declarativeProviderLoginFlow(
   }
   const login = entry.login;
   const kind = asString(login.kind);
+  if (kind === "custom") {
+    const hook = asString(login.hook);
+    if (hook !== undefined && PROVIDER_LOGIN_NATIVE_CUSTOM_HOOKS.has(hook)) {
+      return { ok: true, flow: { kind: "kilo-device-auth", providerId: entry.id } };
+    }
+    return { ok: false, reason: "hook", hooks: hook === undefined ? [] : [hook], missing: [] };
+  }
   const clientId = ruleString(nestedRecord(login, "clientId")?.value, login.clientId);
   const rawTokenEndpointHook = asString(nestedRecord(login, "token", "url")?.hook);
   const tokenEndpointHook =
