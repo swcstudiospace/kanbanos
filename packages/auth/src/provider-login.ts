@@ -246,7 +246,6 @@ export class ProviderLoginEngine {
 
   async poll(input: ProviderLoginPollInput): Promise<ProviderLoginPoll> {
     if (this.cancelledIds.delete(input.loginId)) return { status: "cancelled" };
-    if (this.pollingInFlight.has(input.loginId)) return { status: "pending" };
     const session = this.sessions.get(input.loginId);
     if (session === undefined) {
       await this.sweepExpired();
@@ -256,6 +255,8 @@ export class ProviderLoginEngine {
       await this.dispose(session);
       return { status: "expired" };
     }
+    // Checked after the terminal states above: a coalesced poll must not mask expired/completed.
+    if (this.pollingInFlight.has(input.loginId)) return { status: "pending" };
     if (session.kind === "device-code") {
       if (input.callbackUrl !== undefined) {
         throw new AuthError("protocol_error", "callbackUrl is only valid for oauth-code logins");
@@ -276,7 +277,8 @@ export class ProviderLoginEngine {
   }
 
   async cancel(loginId: string): Promise<void> {
-    await this.sweepExpired();
+    // No sweep here: cancelling a session that is already past its deadline still records the
+    // cancellation so the caller's next poll observes `cancelled` (not an unknown-session error).
     const session = this.sessions.get(loginId);
     if (session === undefined) return;
     // Drop the session (and with it the device code / PKCE verifier) at once; keep only the id
@@ -342,16 +344,24 @@ export class ProviderLoginEngine {
       if (outcome.error === "access_denied") return { status: "denied" };
       throw new AuthError("protocol_error", "the authorization server returned an error");
     }
-    const credential = await exchangeAuthorizationCode(
-      { clientId: session.flow.clientId, tokenEndpoint: session.flow.tokenEndpoint },
-      {
-        code: outcome.code,
-        redirectUri: session.redirectUri,
-        codeVerifier: session.pkce.verifier,
-        scopes: session.flow.scopes,
-      },
-      { fetch: this.deps.fetch, now: this.deps.now },
-    );
+    let credential: OAuthCredential;
+    try {
+      credential = await exchangeAuthorizationCode(
+        { clientId: session.flow.clientId, tokenEndpoint: session.flow.tokenEndpoint },
+        {
+          code: outcome.code,
+          redirectUri: session.redirectUri,
+          codeVerifier: session.pkce.verifier,
+          scopes: session.flow.scopes,
+        },
+        { fetch: this.deps.fetch, now: this.deps.now },
+      );
+    } catch (error) {
+      // The authorization code is single-use: a failed exchange (e.g. invalid_grant after someone
+      // else consumed it) ends the session instead of replaying the same code on every poll.
+      await this.dispose(session);
+      throw error;
+    }
     this.sessions.delete(session.loginId);
     // The credential is already won; a loopback shutdown failure must not drop it.
     await this.closeLoopback(session).catch(() => undefined);

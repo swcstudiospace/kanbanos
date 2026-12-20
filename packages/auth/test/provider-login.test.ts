@@ -277,6 +277,58 @@ describe("ProviderLoginEngine — oauth-code", () => {
     expect(tokenCalls).toBe(1);
   });
 
+  it("cancelling an expired session still reports cancelled on the next poll", async () => {
+    const clock = fakeClock();
+    const { fn } = fakeFetch((call) =>
+      call.url === "https://idp.test/device"
+        ? jsonResponse(200, {
+            device_code: "dc",
+            user_code: "U",
+            verification_uri: "https://idp.test/activate",
+            expires_in: 900,
+          })
+        : jsonResponse(400, { error: "authorization_pending" }),
+    );
+    const engine = new ProviderLoginEngine({
+      fetch: fn,
+      now: clock.now,
+      randomBytes: testRandom(),
+    });
+    const begin = await engine.begin({ ...deviceFlow, timeoutMs: 1000 });
+    clock.advance(2000);
+    await engine.cancel(begin.loginId);
+    await expect(engine.poll({ loginId: begin.loginId })).resolves.toEqual({
+      status: "cancelled",
+    });
+  });
+
+  it("ends an oauth session when the code exchange fails instead of replaying the code", async () => {
+    const clock = fakeClock();
+    let tokenCalls = 0;
+    const { fn } = fakeFetch((call) => {
+      if (call.url !== "https://idp.test/token") throw new Error(`unexpected url ${call.url}`);
+      tokenCalls += 1;
+      return jsonResponse(400, { error: "invalid_grant" });
+    });
+    const engine = new ProviderLoginEngine({
+      fetch: fn,
+      now: clock.now,
+      randomBytes: testRandom(),
+    });
+    const begin = await engine.begin(manualFlow);
+    const state = new URL(begin.verificationUri).searchParams.get("state");
+    if (state === null) throw new Error("authorize URL missing state");
+    const callbackUrl = `vscode://gitlab.gitlab-workflow/authentication?code=used&state=${state}`;
+    await expect(engine.poll({ loginId: begin.loginId, callbackUrl })).rejects.toBeInstanceOf(
+      Error,
+    );
+    expect(tokenCalls).toBe(1);
+    await expect(engine.poll({ loginId: begin.loginId, callbackUrl })).rejects.toMatchObject({
+      code: "protocol_error",
+    });
+    expect(tokenCalls).toBe(1);
+  });
+
   it("rejects a callbackUrl on a device-code session", async () => {
     const clock = fakeClock();
     const { fn } = fakeFetch((call) =>
