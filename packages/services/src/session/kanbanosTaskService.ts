@@ -18,6 +18,7 @@ import type {
   KanbanOSSwitchAgentResult,
   KanbanOSSyncTaskSessionBindingResult,
   KanbanOSTaskCreateResult,
+  KanbanOSTaskLinkedIssue,
   KanbanOSTaskMeta,
   KanbanOSStreamEvent,
   KanbanOSTaskMode,
@@ -730,6 +731,14 @@ export interface IKanbanOSTaskService {
     workspacePath: string;
     workspaceIdentity?: string;
     title: string;
+  }): Promise<KanbanOSTaskMeta>;
+
+  /** 设置 task 关联的外部 Issue（存在于 task meta，列表顺序即写入顺序，重复项被忽略）。 */
+  setTaskLinkedIssues(params: {
+    taskId: string;
+    workspacePath: string;
+    workspaceIdentity?: string;
+    linkedIssues: KanbanOSTaskLinkedIssue[];
   }): Promise<KanbanOSTaskMeta>;
 
   /** 更新 task 置顶状态 */

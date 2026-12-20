@@ -2128,6 +2128,13 @@ export const kanbanosTaskTargetStatusSchema = kanbanosTaskGoalStatusSchema;
 export const kanbanosTaskTargetSchema = kanbanosTaskGoalSchema;
 export const kanbanosTaskTargetChangedPatchSchema = kanbanosTaskGoalChangedPatchSchema;
 
+export const kanbanosTaskLinkedIssueSchema = z.object({
+  source: z.enum(["linear", "notion"]),
+  id: nonEmptyStringSchema,
+  identifier: nonEmptyStringSchema.optional(),
+  url: z.string().url().optional(),
+});
+
 export const kanbanosTaskMetaSchema = z.object({
   taskId: nonEmptyStringSchema,
   traceId: nonEmptyStringSchema,
@@ -2188,6 +2195,7 @@ export const kanbanosTaskMetaSchema = z.object({
     })
     .optional(),
   target: kanbanosTaskGoalSchema.nullable().optional(),
+  linkedIssues: z.array(kanbanosTaskLinkedIssueSchema).optional(),
 });
 
 export const kanbanosTaskSessionBindingStateSchema = z.enum([

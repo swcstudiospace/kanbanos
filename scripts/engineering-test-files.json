@@ -173,6 +173,7 @@
   "packages/server/test/remoteOfficialPluginAssets.test.ts",
   "packages/server/test/tsupConfig.test.ts",
   "packages/shared/test/deriveBoardColumns.test.ts",
+  "packages/shared/test/taskIssueLinks.test.ts",
   "packages/shared/test/toolkitProtocol.test.ts",
   "packages/web/test/viteConfigLoad.test.ts",
   "packages/kanbanos-server-cli/test/packaging.test.ts",
