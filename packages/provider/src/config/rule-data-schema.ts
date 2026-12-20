@@ -95,7 +95,7 @@ export const providerConfigRuleSchema = z
   .strict();
 export const providerTemplateConfigRuleSchema = providerTemplateDataSchema.extend({
   config: providerConfigDataSchema
-    .pick({ logo: true, access: true, api: true, builtinModelIds: true })
+    .pick({ logo: true, access: true, api: true, builtinModelIds: true, loginKind: true })
     .extend({
       access: apiKeyAccessDataSchema.omit({ apiKey: true }).nullable().optional(),
     }),

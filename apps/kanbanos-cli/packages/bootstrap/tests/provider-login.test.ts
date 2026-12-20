@@ -151,14 +151,18 @@ describe("provider login port", () => {
   });
 
   it("materializes a personal provider from the built-in template with the login token", async () => {
-    const created: unknown[] = [];
+    const created: { templateId?: string }[] = [];
     const configService = {
       read: async () => ({
-        kanbanosBuiltinProviderTemplates: new Map([["openrouter", { templateId: "openrouter" }]]),
+        kanbanosBuiltinProviderTemplates: new Map([
+          ["openrouter", { templateId: "openrouter" }],
+          ["omp-gitlab-duo-messages", { templateId: "omp-gitlab-duo-messages" }],
+          ["omp-gitlab-duo-chat", { templateId: "omp-gitlab-duo-chat" }],
+        ]),
       }),
-      createPersonalProvider: async (input: unknown) => {
+      createPersonalProvider: async (input: { templateId?: string }) => {
         created.push(input);
-        return { providerId: "openrouter-personal" };
+        return { providerId: `${input.templateId ?? "p"}-personal` };
       },
     };
     await expect(
@@ -167,16 +171,24 @@ describe("provider login port", () => {
         providerName: "OpenRouter",
         accessToken: "or-token",
       }),
-    ).resolves.toBe("openrouter-personal");
+    ).resolves.toEqual(["openrouter-personal"]);
     expect(created).toHaveLength(1);
+    await expect(
+      materializeLoginProvider(configService as never, {
+        providerId: "gitlab-duo",
+        providerName: "GitLab Duo Non-Agentic",
+        accessToken: "gl-token",
+      }),
+    ).resolves.toEqual(["omp-gitlab-duo-chat-personal", "omp-gitlab-duo-messages-personal"]);
+    expect(created).toHaveLength(3);
     await expect(
       materializeLoginProvider(configService as never, {
         providerId: "gitlab-duo-agent",
         providerName: "GitLab Duo Agent",
         accessToken: "gl-token",
       }),
-    ).resolves.toBeUndefined();
-    expect(created).toHaveLength(1);
+    ).resolves.toEqual([]);
+    expect(created).toHaveLength(3);
   });
 
   it("writes provider credentials into the shared credential store namespace", async () => {

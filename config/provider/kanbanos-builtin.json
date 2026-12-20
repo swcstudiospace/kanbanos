@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "revision": 61,
+  "revision": 62,
   "config": {
     "providerConfigRules": {
       "templateRules": [
@@ -1938,6 +1938,75 @@
               "baseUrl": "https://api.fireworks.ai/inference/v1"
             },
             "builtinModelIds": ["glm-5.2-fast", "kimi-k3-fast"]
+          }
+        },
+        {
+          "templateId": "omp-gitlab-duo-messages",
+          "templateNameMap": {
+            "zh-CN": "GitLab Duo Non-Agentic (Anthropic Messages)",
+            "en-US": "GitLab Duo Non-Agentic (Anthropic Messages)"
+          },
+          "config": {
+            "access": {
+              "type": "api-key"
+            },
+            "api": {
+              "type": "anthropic-messages",
+              "baseUrl": "https://cloud.gitlab.com/ai/v1/proxy/anthropic"
+            },
+            "builtinModelIds": [
+              "duo-chat-opus-4-6",
+              "claude-haiku-4-5-20251001",
+              "claude-opus-4-5-20251101",
+              "claude-sonnet-4-5-20250929",
+              "duo-chat-haiku-4-5",
+              "duo-chat-opus-4-5",
+              "duo-chat-sonnet-4-5",
+              "duo-chat-sonnet-4-6"
+            ],
+            "loginKind": "oauth-code"
+          }
+        },
+        {
+          "templateId": "omp-gitlab-duo-chat",
+          "templateNameMap": {
+            "zh-CN": "GitLab Duo Non-Agentic (Chat Completions)",
+            "en-US": "GitLab Duo Non-Agentic (Chat Completions)"
+          },
+          "config": {
+            "access": {
+              "type": "api-key"
+            },
+            "api": {
+              "type": "openai-chat-completions",
+              "baseUrl": "https://cloud.gitlab.com/ai/v1/proxy/openai/v1"
+            },
+            "builtinModelIds": ["duo-chat-gpt-5-1", "duo-chat-gpt-5-2", "duo-chat-gpt-5-mini"],
+            "loginKind": "oauth-code"
+          }
+        },
+        {
+          "templateId": "omp-gitlab-duo-responses",
+          "templateNameMap": {
+            "zh-CN": "GitLab Duo Non-Agentic (Responses)",
+            "en-US": "GitLab Duo Non-Agentic (Responses)"
+          },
+          "config": {
+            "access": {
+              "type": "api-key"
+            },
+            "api": {
+              "type": "openai-responses",
+              "baseUrl": "https://cloud.gitlab.com/ai/v1/proxy/openai/v1"
+            },
+            "builtinModelIds": [
+              "duo-chat-gpt-5-2-codex",
+              "duo-chat-gpt-5-codex",
+              "gpt-5-codex",
+              "gpt-5-mini-2025-08-07",
+              "gpt-5.1-2025-11-13"
+            ],
+            "loginKind": "oauth-code"
           }
         },
         {
@@ -23788,6 +23857,310 @@
             "optionSpecs": {
               "maxOutputTokens": {
                 "max": 131072
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-gitlab-duo-messages",
+          "modelId": "claude-haiku-4-5-20251001",
+          "config": {
+            "properties": {
+              "contextWindow": 200000,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 64000
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-gitlab-duo-messages",
+          "modelId": "claude-opus-4-5-20251101",
+          "config": {
+            "properties": {
+              "contextWindow": 200000,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 64000
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-gitlab-duo-messages",
+          "modelId": "claude-sonnet-4-5-20250929",
+          "config": {
+            "properties": {
+              "contextWindow": 200000,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 64000
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-gitlab-duo-messages",
+          "modelId": "duo-chat-haiku-4-5",
+          "config": {
+            "properties": {
+              "contextWindow": 200000,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 64000
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-gitlab-duo-messages",
+          "modelId": "duo-chat-opus-4-5",
+          "config": {
+            "properties": {
+              "contextWindow": 200000,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 64000
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-gitlab-duo-messages",
+          "modelId": "duo-chat-opus-4-6",
+          "config": {
+            "properties": {
+              "contextWindow": 1000000,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 128000
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-gitlab-duo-messages",
+          "modelId": "duo-chat-sonnet-4-5",
+          "config": {
+            "properties": {
+              "contextWindow": 200000,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 64000
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-gitlab-duo-messages",
+          "modelId": "duo-chat-sonnet-4-6",
+          "config": {
+            "properties": {
+              "contextWindow": 1000000,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 128000
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-gitlab-duo-chat",
+          "modelId": "duo-chat-gpt-5-1",
+          "config": {
+            "properties": {
+              "contextWindow": 400000,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 128000
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-gitlab-duo-chat",
+          "modelId": "duo-chat-gpt-5-2",
+          "config": {
+            "properties": {
+              "contextWindow": 400000,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 128000
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-gitlab-duo-chat",
+          "modelId": "duo-chat-gpt-5-mini",
+          "config": {
+            "properties": {
+              "contextWindow": 400000,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 128000
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-gitlab-duo-responses",
+          "modelId": "duo-chat-gpt-5-2-codex",
+          "config": {
+            "properties": {
+              "contextWindow": 272000,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 128000
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-gitlab-duo-responses",
+          "modelId": "duo-chat-gpt-5-codex",
+          "config": {
+            "properties": {
+              "contextWindow": 272000,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 128000
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-gitlab-duo-responses",
+          "modelId": "gpt-5-codex",
+          "config": {
+            "properties": {
+              "contextWindow": 272000,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 128000
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-gitlab-duo-responses",
+          "modelId": "gpt-5-mini-2025-08-07",
+          "config": {
+            "properties": {
+              "contextWindow": 128000,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 16384
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-gitlab-duo-responses",
+          "modelId": "gpt-5.1-2025-11-13",
+          "config": {
+            "properties": {
+              "contextWindow": 128000,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 16384
               }
             }
           }

@@ -59,13 +59,20 @@ function asString(value: unknown): string | undefined {
   return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
 }
 
+/**
+ * 只清理本地缓存、不改变凭据也不参与流程的 oh-my-pi hook。它们可以安全忽略：
+ * 例如 `gitlab-duo-clear-cache` 只在 token 交换后清一次内存里的 direct-access 缓存。
+ * 与 scripts/gen-provider-catalog.mjs 的 INERT_LOGIN_HOOKS 保持同一份名单。
+ */
+export const PROVIDER_LOGIN_INERT_HOOKS: ReadonlySet<string> = new Set(["gitlab-duo-clear-cache"]);
+
 /** 从一条 auth.login 规则里收集它引用的所有 hook 名（custom login、afterExchange、端点 url hook、authorizeUrl hook）。 */
 export function collectLoginRuleHooks(login: Readonly<Record<string, unknown>> | null): string[] {
   if (login === null) return [];
   const hooks = new Set<string>();
   const add = (value: unknown) => {
     const hook = asString(value);
-    if (hook !== undefined) hooks.add(hook);
+    if (hook !== undefined && !PROVIDER_LOGIN_INERT_HOOKS.has(hook)) hooks.add(hook);
   };
   add(login.hook);
   add(login.afterExchange);
