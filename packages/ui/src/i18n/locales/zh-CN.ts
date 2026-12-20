@@ -2899,6 +2899,7 @@ const zhCN: Record<string, string> = {
   "board.move.illegal.state-not-available": "Linear 团队没有匹配的工作流状态，未做任何修改。",
   "board.move.notConfigured": "请先保存 Linear API Key，未做任何修改。",
   "board.move.failed": "移动失败。",
+  "board.move.inFlight": "该任务已有移动请求在处理中。",
   "board.keyboardMove.hint": "可拖动卡片到列，或聚焦卡片后按 Alt+← / Alt+→ 移到相邻列。",
   "board.issues.groupedTitle": "按阶段状态",
   "board.issues.state.none": "无状态",

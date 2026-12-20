@@ -57,20 +57,23 @@ export const BoardMainView = memo(function BoardMainView({
   const [dragTaskId, setDragTaskId] = useState<string | null>(null);
   const [dragOverColumn, setDragOverColumn] = useState<BoardColumnId | null>(null);
   const [moveFeedback, setMoveFeedback] = useState<{ ok: boolean; messageId: string } | null>(null);
-  // 同一任务一次只允许一个移动请求在途：按住按键不会用陈旧的列重复发起移动。
-  const moveInFlightRef = useRef<string | null>(null);
+  // 每个任务同一时刻只允许一个移动请求在途（按任务记录，不用单一槽位）：按住按键不会用陈旧的列重复发起移动。
+  const moveInFlightRef = useRef<Set<string>>(new Set());
   const moveCard = useCallback(
     (task: KanbanOSTaskMeta, column: BoardColumnId) => {
-      if (onMoveTask === undefined || moveInFlightRef.current === task.taskId) return;
-      moveInFlightRef.current = task.taskId;
+      if (onMoveTask === undefined) return;
+      const inFlight = moveInFlightRef.current;
+      if (inFlight.has(task.taskId)) {
+        setMoveFeedback({ ok: false, messageId: "board.move.inFlight" });
+        return;
+      }
+      inFlight.add(task.taskId);
       setMoveFeedback(null);
-      void onMoveTask(task, column)
-        .then(setMoveFeedback)
-        // onMoveTask 的契约总是 resolve；兜底只防未处理拒绝，并给出可显示的失败提示。
-        .catch(() => setMoveFeedback({ ok: false, messageId: "board.move.failed" }))
-        .finally(() => {
-          if (moveInFlightRef.current === task.taskId) moveInFlightRef.current = null;
-        });
+      // 用 Promise 链包住调用：同步抛错也转成拒绝，不会把任务留在在途集合里。
+      void Promise.resolve()
+        .then(() => onMoveTask(task, column))
+        .then(setMoveFeedback, () => setMoveFeedback({ ok: false, messageId: "board.move.failed" }))
+        .finally(() => inFlight.delete(task.taskId));
     },
     [onMoveTask],
   );

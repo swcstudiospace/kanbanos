@@ -3141,6 +3141,7 @@ const enUS: Record<string, string> = {
     "The Linear team has no matching workflow state, so nothing was moved.",
   "board.move.notConfigured": "Save a Linear API key first; nothing was moved.",
   "board.move.failed": "The move failed.",
+  "board.move.inFlight": "A move for this task is already in progress.",
   "board.keyboardMove.hint":
     "Drag a card to a column, or focus a card and press Alt+← / Alt+→ to move it to the adjacent column.",
   "board.issues.groupedTitle": "Status by phase",
