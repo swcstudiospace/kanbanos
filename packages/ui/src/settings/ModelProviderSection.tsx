@@ -32,6 +32,7 @@ import { useConfirmDialog } from "@/hooks/useConfirmDialog.js";
 import { useModelProviders } from "@/hooks/useModelProviders.js";
 import { resolveEntitledAccountProviderAccess } from "@/lib/accountProviderAccess.js";
 import { usePlatform } from "@/hooks/usePlatform.js";
+import { useOnboardingRecordService } from "@/hooks/useOnboardingRecordService.js";
 import { useServices } from "@/hooks/useServices.js";
 import { useKanbanOSStore } from "@/store/StoreProvider.js";
 import { logger } from "@/logger.js";
@@ -255,6 +256,7 @@ export function ModelProviderSection({
   const { intl, locale } = useKanbanOSIntl();
   const confirmDialog = useConfirmDialog();
   const platform = usePlatform();
+  const onboardingRecord = useOnboardingRecordService();
   const { modelSelectionService, oauthService } = useServices();
   const {
     modelProviders,
@@ -748,6 +750,14 @@ export function ModelProviderSection({
         );
         // 配置不可执行不是用户退出账号；保存不得顺带清空账号域，否则套餐再选也无法就绪。
         await saveProvider(config);
+        // 在设置页保存供应商即完成 provider 步骤（重入路径）；只写步骤状态，不含供应商 id 或凭据。
+        void onboardingRecord
+          ?.setProvidersStatus(platform.getDeviceId(), "completed")
+          .catch((cause: unknown) => {
+            logger.warn("[ModelProviderSection] 写入 provider 步骤状态失败", {
+              error: String(cause),
+            });
+          });
         if (shouldRefreshCodingPlanEntitlementsAfterSave(previousProvider, config)) {
           refreshCodingPlanEntitlements();
         }
@@ -756,7 +766,7 @@ export function ModelProviderSection({
         throw error;
       }
     },
-    [modelProviders, refreshCodingPlanEntitlements, saveProvider],
+    [modelProviders, onboardingRecord, platform, refreshCodingPlanEntitlements, saveProvider],
   );
 
   const handleDelete = useCallback(
