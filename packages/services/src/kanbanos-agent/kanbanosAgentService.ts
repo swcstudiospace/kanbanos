@@ -113,6 +113,10 @@ import {
   KANBANOS_PROTOCOL_NAME,
   KANBANOS_PROTOCOL_VERSION,
   kanbanosMcpListResultSchema,
+  kanbanosProviderLoginBeginResultSchema,
+  kanbanosProviderLoginCatalogResultSchema,
+  kanbanosProviderLoginPollResultSchema,
+  kanbanosProviderValidateResultSchema,
   kanbanosToolkitSnapshotSchema,
   kanbanosToolkitToggleResultSchema,
   KANBANOS_TOOLKIT_TOOL_IDS,
@@ -4863,6 +4867,51 @@ export function createKanbanOSAgentService(
       // 查询 runtime identity 只能观察现有进程，不能把 dormant workspace 变成活动进程。
       await getReadOnlyClient(params, "existing-only");
       return await processManager.getRuntimeIdentity(params);
+    },
+
+    async getProviderLoginCatalog() {
+      const client = await getPluginManagementClient();
+      return client.request(
+        kanbanosProtocolMethods.providerLoginCatalog,
+        {},
+        kanbanosProviderLoginCatalogResultSchema,
+      );
+    },
+
+    async beginProviderLogin(params) {
+      const client = await getPluginManagementClient();
+      return client.request(
+        kanbanosProtocolMethods.providerLoginBegin,
+        params,
+        kanbanosProviderLoginBeginResultSchema,
+      );
+    },
+
+    async pollProviderLogin(params) {
+      const client = await getPluginManagementClient();
+      return client.request(
+        kanbanosProtocolMethods.providerLoginPoll,
+        params,
+        kanbanosProviderLoginPollResultSchema,
+      );
+    },
+
+    async cancelProviderLogin(params) {
+      const client = await getPluginManagementClient();
+      await client.request(
+        kanbanosProtocolMethods.providerLoginCancel,
+        params,
+        kanbanosProtocolEmptyResultSchema,
+      );
+    },
+
+    async validateProviderCredentials(params) {
+      const client = await getPluginManagementClient();
+      return client.request(
+        kanbanosProtocolMethods.providerValidate,
+        params,
+        kanbanosProviderValidateResultSchema,
+      );
     },
 
     async createSession(params: KanbanOSAgentCreateSessionParams) {
