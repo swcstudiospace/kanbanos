@@ -38,6 +38,7 @@ import {
   type ApiKeyProviderChoice,
 } from "@/login/LoginApiKeyForm.helpers.js";
 import { useKanbanOSStore } from "@/store/StoreProvider.js";
+import { validateProviderApiKey } from "@/login/providerCredentialValidation.js";
 
 interface LoginApiKeyFormProps {
   onCancel: () => void;
@@ -48,7 +49,8 @@ interface LoginApiKeyFormProps {
 export function LoginApiKeyForm({ onCancel, onSaved, onSkipped }: LoginApiKeyFormProps) {
   const { intl, locale } = useKanbanOSIntl();
   const platform = usePlatform();
-  const { modelSelectionService, providerSettingsService, settingService } = useServices();
+  const { kanbanosAgentService, modelSelectionService, providerSettingsService, settingService } =
+    useServices();
   const markApiKeyLoginSuccess = useKanbanOSStore((state) => state.markApiKeyLoginSuccess);
   const [providerChoice, setProviderChoice] = useState<ApiKeyProviderChoice>(() =>
     resolveLoginApiKeyDefaultProvider(locale),
@@ -88,6 +90,20 @@ export function LoginApiKeyForm({ onCancel, onSaved, onSkipped }: LoginApiKeyFor
           intl.formatMessage(
             { id: "login.apiKey.providerMissingError" },
             { provider: providerLabel },
+          ),
+        );
+        return;
+      }
+
+      const validation = await validateProviderApiKey(kanbanosAgentService, {
+        providerId: templateId,
+        apiKey,
+      });
+      if (!validation.ok) {
+        setError(
+          intl.formatMessage(
+            { id: validation.messageId ?? "login.apiKey.saveError" },
+            validation.values ?? {},
           ),
         );
         return;
