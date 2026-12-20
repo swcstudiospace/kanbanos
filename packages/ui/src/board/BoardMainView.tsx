@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { adjacentBoardColumn, type KanbanOSTaskMeta } from "@kanbanos/shared";
 import { useKanbanOSIntl } from "@/i18n/IntlProvider.js";
 import { buildBoardView } from "@/board/boardModel.js";
@@ -57,6 +57,23 @@ export const BoardMainView = memo(function BoardMainView({
   const [dragTaskId, setDragTaskId] = useState<string | null>(null);
   const [dragOverColumn, setDragOverColumn] = useState<BoardColumnId | null>(null);
   const [moveFeedback, setMoveFeedback] = useState<{ ok: boolean; messageId: string } | null>(null);
+  // 同一任务一次只允许一个移动请求在途：按住按键不会用陈旧的列重复发起移动。
+  const moveInFlightRef = useRef<string | null>(null);
+  const moveCard = useCallback(
+    (task: KanbanOSTaskMeta, column: BoardColumnId) => {
+      if (onMoveTask === undefined || moveInFlightRef.current === task.taskId) return;
+      moveInFlightRef.current = task.taskId;
+      setMoveFeedback(null);
+      void onMoveTask(task, column)
+        .then(setMoveFeedback)
+        // onMoveTask 的契约总是 resolve；兜底只防未处理拒绝，并给出可显示的失败提示。
+        .catch(() => setMoveFeedback({ ok: false, messageId: "board.move.failed" }))
+        .finally(() => {
+          if (moveInFlightRef.current === task.taskId) moveInFlightRef.current = null;
+        });
+    },
+    [onMoveTask],
+  );
   const visibleMobileColumn = view.columns.some((entry) => entry.column === mobileColumn)
     ? mobileColumn
     : (view.columns[0]?.column ?? "running");
@@ -133,7 +150,7 @@ export const BoardMainView = memo(function BoardMainView({
                 if (draggedId === null || draggedId === "" || onMoveTask === undefined) return;
                 const draggedTask = tasks.find((candidate) => candidate.taskId === draggedId);
                 if (draggedTask === undefined) return;
-                void onMoveTask(draggedTask, column).then(setMoveFeedback);
+                moveCard(draggedTask, column);
               }}
               className={`min-h-0 w-full shrink-0 flex-col rounded-xl border border-border bg-surface md:flex md:w-72 ${dragOverColumn === column ? "ring-2 ring-ring" : ""} ${column === visibleMobileColumn ? "flex" : "hidden"}`}
             >
@@ -178,15 +195,17 @@ export const BoardMainView = memo(function BoardMainView({
                           onKeyDown={(event) => {
                             if (onMoveTask === undefined || !event.altKey) return;
                             if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+                            // 声称了 Alt+←/→ 手势就始终拦下默认动作（浏览器把 Alt+←/→ 当历史前进/后退），
+                            // 即使已在端点、没有相邻列。
+                            event.preventDefault();
+                            if (event.repeat) return;
                             const target = adjacentBoardColumn(
                               view.columns.map((entry) => entry.column),
                               column,
                               event.key === "ArrowRight" ? "next" : "previous",
                             );
                             if (target === undefined) return;
-                            event.preventDefault();
-                            setMoveFeedback(null);
-                            void onMoveTask(task, target).then(setMoveFeedback);
+                            moveCard(task, target);
                           }}
                           aria-keyshortcuts={
                             onMoveTask === undefined ? undefined : "Alt+ArrowLeft Alt+ArrowRight"
