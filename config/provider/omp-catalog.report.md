@@ -247,6 +247,31 @@ The API key environment variable names are upstream facts shown for reference; K
 - `zai-coding-plan` (Z.AI (GLM Coding Plan · Sign in)): `zai-api`
 - `zhipu-coding-plan` (Zhipu Coding Plan (智谱)): `bigmodel-api`
 
+## Login-required providers
+
+Live providers whose login KanbanOS does not implement yet. Their declarative login rules are in `config/provider/omp-provider-login.generated.json`.
+
+- `amazon-bedrock` (Amazon Bedrock): cloud-credential — hook: aws-bedrock
+- `antigravity-cli` (Antigravity CLI (Gemini, Claude, GPT-OSS)): custom — custom
+- `bedrock-mantle` (Amazon Bedrock Mantle): local — keyless
+- `cloudflare-ai-gateway` (Cloudflare AI Gateway): custom — custom
+- `cloudflare-workers-ai` (Cloudflare Workers AI): custom — custom
+- `cursor` (Cursor (Claude, GPT, etc.)): custom — custom
+- `devin` (Devin): oauth-code — oauth-code
+- `github-copilot` (GitHub Copilot): custom — custom
+- `gitlab-duo` (GitLab Duo Non-Agentic): oauth-code — oauth-code
+- `gitlab-duo-agent` (GitLab Duo Agent): oauth-code — oauth-code
+- `google-ai-ultra` (Sign in with Google (AI Ultra)): custom — custom
+- `google-vertex` (Google Vertex AI): cloud-credential — hook: google-vertex-adc
+- `kilo` (Kilo Gateway): custom — custom
+- `local` (Local models): local — keyless
+- `mistral` (Mistral): custom — custom
+- `muse-code` (Muse Code (Subscription)): device-code — device-code
+- `openai-codex` (ChatGPT Plus/Pro (Codex Subscription)): oauth-code — oauth-code
+- `snowflake` (Snowflake Cortex): custom — custom
+- `web` (Web search engines): local — keyless
+- `xai-oauth` (xAI Grok OAuth (SuperGrok or X Premium+)): device-code — device-code
+
 ## Skipped providers
 
 ### Agent bridge or first-party client impersonation (Tier D, excluded by policy) (10)
