@@ -98,6 +98,7 @@ import { getToolkitSnapshot, toggleToolkitTool } from "./toolkit.js";
 import {
   beginProviderLogin,
   cancelProviderLogin,
+  listProviderLoginCatalog,
   pollProviderLogin,
   validateProviderCredentials,
 } from "./provider-login.js";
@@ -554,14 +555,18 @@ export class KanbanOSProtocolAgentServer {
   }
 
   /** 一次性取走某 request 的 post-response messages；重复 take 返回空数组。 */
-  takePostResponseMessages(requestId: KanbanOSProtocolRequestId): KanbanOSProtocolOutboundMessage[] {
+  takePostResponseMessages(
+    requestId: KanbanOSProtocolRequestId,
+  ): KanbanOSProtocolOutboundMessage[] {
     const batch = this.takePostResponseBatch(requestId);
     batch?.commit();
     return [...(batch?.messages ?? [])];
   }
 
   /** production NDJSON 取完整 batch；只有全部 write 成功后才调 commit。 */
-  takePostResponseBatch(requestId: KanbanOSProtocolRequestId): KanbanOSProtocolPostResponseBatch | null {
+  takePostResponseBatch(
+    requestId: KanbanOSProtocolRequestId,
+  ): KanbanOSProtocolPostResponseBatch | null {
     const batch = this.postResponseOutbox.get(requestId) ?? null;
     this.postResponseOutbox.delete(requestId);
     return batch;
@@ -870,7 +875,9 @@ export class KanbanOSProtocolAgentServer {
           policyProvider: this.context.deps.workspaceHookPolicyProvider,
         });
         if (grantResult.accepted) {
-          const grantedParams = kanbanosWorkspaceHookTrustGrantParamsSchema.safeParse(request.params);
+          const grantedParams = kanbanosWorkspaceHookTrustGrantParamsSchema.safeParse(
+            request.params,
+          );
           await notifyWorkspaceHookTrustGrantSessions({
             // dispatch 层的 params 是弱类型；grant 内部已用同一 schema parse 过，这里
             // safeParse 只为取出 workspace 做匹配，失败即跳过通知（防御，正常必成功）。
@@ -942,6 +949,8 @@ export class KanbanOSProtocolAgentServer {
         return await getToolkitSnapshot(this.context, request.params);
       case kanbanosProtocolMethods.toolkitToggle:
         return await toggleToolkitTool(this.context, request.params);
+      case kanbanosProtocolMethods.providerLoginCatalog:
+        return await listProviderLoginCatalog(this.context, request.params);
       case kanbanosProtocolMethods.providerLoginBegin:
         return await beginProviderLogin(this.context, request.params);
       case kanbanosProtocolMethods.providerLoginPoll:

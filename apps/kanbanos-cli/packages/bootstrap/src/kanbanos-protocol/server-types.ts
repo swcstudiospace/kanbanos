@@ -25,6 +25,7 @@ import {
   type ModelSelection,
   type KanbanOSModelContextBudgetStrategy,
   type KanbanOSProviderLoginBeginParams,
+  type KanbanOSProviderLoginCatalogResult,
   type KanbanOSProviderLoginBeginResult,
   type KanbanOSProviderLoginCancelParams,
   type KanbanOSProviderLoginPollParams,
@@ -73,7 +74,9 @@ export interface KanbanOSProtocolAgentDependencies {
   pluginActivationPort?: PluginActivationPort;
   pluginPreparation?: KanbanOSAppOptions["pluginPreparation"];
   pluginDiscovery?: KanbanOSAppOptions["pluginDiscovery"];
-  createKanbanOSApp(options?: Omit<KanbanOSAppOptions, "providerRegistry">): KanbanOSApp | Promise<KanbanOSApp>;
+  createKanbanOSApp(
+    options?: Omit<KanbanOSAppOptions, "providerRegistry">,
+  ): KanbanOSApp | Promise<KanbanOSApp>;
   /**
    * 每个 session record 的内存 event store 工厂。
    * 默认 turn 窗口保留策略；测试可注入 spy 或 unbounded 实现做对照。
@@ -178,6 +181,8 @@ export interface KanbanOSProtocolToolkitPort {
 }
 
 export interface KanbanOSProtocolProviderLoginPort {
+  /** 登录目录：每个需要登录的 live provider 及其 auth kind 与当前可执行性。 */
+  catalog(): Promise<KanbanOSProviderLoginCatalogResult>;
   begin(params: KanbanOSProviderLoginBeginParams): Promise<KanbanOSProviderLoginBeginResult>;
   poll(params: KanbanOSProviderLoginPollParams): Promise<KanbanOSProviderLoginPollResult>;
   cancel(params: KanbanOSProviderLoginCancelParams): Promise<void>;

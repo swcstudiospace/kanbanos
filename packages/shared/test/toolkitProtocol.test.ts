@@ -5,6 +5,7 @@ import {
   kanbanosProtocolMethods,
   kanbanosProtocolSessionMethodContracts,
   kanbanosProviderLoginBeginResultSchema,
+  kanbanosProviderLoginCatalogResultSchema,
   kanbanosProviderLoginPollResultSchema,
   kanbanosProviderValidateResultSchema,
   kanbanosSteeringRequestSchema,
@@ -89,6 +90,40 @@ describe("toolkit protocol validators", () => {
     expect(
       kanbanosProviderLoginPollResultSchema.safeParse({ status: "complete", accessToken: "sk-x" })
         .success,
+    ).toBe(false);
+  });
+
+  it("validates the provider login catalog entries and rejects credentials", () => {
+    expect(
+      kanbanosProviderLoginCatalogResultSchema.safeParse({
+        providers: [
+          {
+            id: "gitlab-duo-agent",
+            name: "GitLab Duo Agent",
+            authKind: "oauth-code",
+            supported: true,
+          },
+          {
+            id: "muse-code",
+            name: "Muse Code",
+            authKind: "device-code",
+            supported: false,
+            reason: "Provider muse-code login needs hooks: muse-code-key",
+          },
+        ],
+      }).success,
+    ).toBe(true);
+    expect(
+      kanbanosProviderLoginCatalogResultSchema.safeParse({
+        providers: [
+          { id: "p", name: "P", authKind: "custom", supported: false, accessToken: "sk-x" },
+        ],
+      }).success,
+    ).toBe(false);
+    expect(
+      kanbanosProviderLoginCatalogResultSchema.safeParse({
+        providers: [{ id: "p", name: "P", authKind: "not-a-kind", supported: true }],
+      }).success,
     ).toBe(false);
   });
 

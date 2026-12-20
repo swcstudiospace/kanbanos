@@ -21,6 +21,7 @@ import {
   type KanbanOSProviderValidateParams,
   type KanbanOSProviderValidateResult,
   type ProviderLoginFlowMapping,
+  type KanbanOSProviderLoginCatalogResult,
   type ProviderLoginRulesFile,
 } from "@kanbanos/shared";
 import {
@@ -132,6 +133,23 @@ export function createProviderLoginPort(
   });
 
   return {
+    async catalog(): Promise<KanbanOSProviderLoginCatalogResult> {
+      return {
+        providers: options.rules.providers.map((entry) => {
+          const mapping = declarativeProviderLoginFlow(entry);
+          return mapping.ok
+            ? { id: entry.id, name: entry.name, authKind: entry.authKind, supported: true }
+            : {
+                id: entry.id,
+                name: entry.name,
+                authKind: entry.authKind,
+                supported: false,
+                reason: unsupportedLoginMessage(entry.id, mapping),
+              };
+        }),
+      };
+    },
+
     async begin(
       params: KanbanOSProviderLoginBeginParams,
     ): Promise<KanbanOSProviderLoginBeginResult> {

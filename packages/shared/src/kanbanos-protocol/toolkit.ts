@@ -3,6 +3,7 @@
 // 与 trace.ts 同级的独立文件：App（services/ui）与 CLI（bootstrap）共用这里的严格 schema，index.ts 统一导出。
 // 凭据字段只出现在请求里，任何 result / 事件 / 日志都不得回显。
 import { z } from "zod";
+import { providerLoginAuthKindSchema } from "../providerLoginRules.js";
 
 const nonEmptyString = z.string().trim().min(1);
 
@@ -255,6 +256,34 @@ export const kanbanosProviderValidateResultSchema = z.discriminatedUnion("status
 ]);
 export type KanbanOSProviderValidateResult = z.infer<typeof kanbanosProviderValidateResultSchema>;
 
+// ── Provider 登录目录（UI 的 auth-kind 子表单数据源）──
+export const kanbanosProviderLoginCatalogProviderSchema = z
+  .object({
+    id: nonEmptyString,
+    name: nonEmptyString,
+    authKind: providerLoginAuthKindSchema,
+    /** 已能由登录引擎直接执行（声明式规则，无 hook 依赖）。 */
+    supported: z.boolean(),
+    /** supported=false 时的原因（需要的 hook、缺字段或无需凭据）。 */
+    reason: nonEmptyString.optional(),
+  })
+  .strict();
+export type KanbanOSProviderLoginCatalogProvider = z.infer<
+  typeof kanbanosProviderLoginCatalogProviderSchema
+>;
+
+export const kanbanosProviderLoginCatalogParamsSchema = z.object({}).strict();
+export type KanbanOSProviderLoginCatalogParams = z.infer<
+  typeof kanbanosProviderLoginCatalogParamsSchema
+>;
+
+export const kanbanosProviderLoginCatalogResultSchema = z
+  .object({ providers: z.array(kanbanosProviderLoginCatalogProviderSchema) })
+  .strict();
+export type KanbanOSProviderLoginCatalogResult = z.infer<
+  typeof kanbanosProviderLoginCatalogResultSchema
+>;
+
 // ── Control Centre 看板快照 ──
 export const KANBANOS_BOARD_COLUMNS = [
   "failed",
@@ -296,6 +325,7 @@ export const KANBANOS_TOOLKIT_METHODS = {
   swarmHealth: "swarm/health",
   substrateAttachStatus: "substrate/attachStatus",
   substrateSteeringPause: "substrate/steeringPause",
+  providerLoginCatalog: "provider/loginCatalog",
   providerLoginBegin: "provider/loginBegin",
   providerLoginPoll: "provider/loginPoll",
   providerLoginCancel: "provider/loginCancel",
