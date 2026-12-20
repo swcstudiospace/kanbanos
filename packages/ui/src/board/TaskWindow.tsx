@@ -123,6 +123,21 @@ export function TaskWindow({
             {task.model ? (
               <Field label={intl.formatMessage({ id: "board.window.model" })}>{task.model}</Field>
             ) : null}
+            {task.target ? (
+              <>
+                <Field label={intl.formatMessage({ id: "board.window.goal" })}>
+                  {task.target.objective}
+                </Field>
+                <Field label={intl.formatMessage({ id: "board.window.goalStatus" })}>
+                  {intl.formatMessage({ id: `board.goal.status.${task.target.status}` })}
+                </Field>
+                <Field label={intl.formatMessage({ id: "board.window.goalTokens" })}>
+                  {task.target.tokenBudget === null
+                    ? String(task.target.tokensUsed)
+                    : `${task.target.tokensUsed} / ${task.target.tokenBudget}`}
+                </Field>
+              </>
+            ) : null}
           </dl>
         </section>
 
