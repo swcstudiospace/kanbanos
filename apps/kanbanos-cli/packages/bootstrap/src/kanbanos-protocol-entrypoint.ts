@@ -53,7 +53,7 @@ import { scheduleStartupLogRetentionCleanup } from "./log-retention.js";
 import { resolveProcessProviderEndpointRoutingPort } from "./provider-endpoint-routing.js";
 import { StartupTimer, startupNow } from "./startup-logging.js";
 import { installKanbanOSProtocolAiSdkWarningLogger } from "./kanbanos-protocol/ai-sdk-warning-logger.js";
-import { createProviderLoginPortFromEnv } from "./provider-login-port.js";
+import { createProviderLoginPortFromEnv, materializeLoginProvider } from "./provider-login-port.js";
 import {
   createOfficialCommandAuthHeadersPort,
   createOfficialMcpAuthHeadersPort,
@@ -438,7 +438,25 @@ export async function runKanbanOSProtocolAgent(
       activeProviderRegistryRuntime.runtime.registryService,
     );
     options.lifecycle?.signal.throwIfAborted();
-    const providerLoginPort = await createProviderLoginPortFromEnv({ env: options.env ?? process.env });
+    const providerConfigService = providerRegistryRuntime?.runtime.configService;
+    const providerLoginPort = await createProviderLoginPortFromEnv({
+      env: options.env ?? process.env,
+      ...(providerConfigService === undefined
+        ? {}
+        : {
+            materialize: async (entry, accessToken) => {
+              const createdProviderId = await materializeLoginProvider(providerConfigService, {
+                providerId: entry.id,
+                providerName: entry.name,
+                accessToken,
+              });
+              logger.info("Provider login materialized personal provider", {
+                providerId: entry.id,
+                createdProviderId: createdProviderId ?? null,
+              });
+            },
+          }),
+    });
     const server = (serverForCleanup = new KanbanOSProtocolAgentServer({
       // 五个工具就是五个内置 connector：快照与开关都经 boot handle，CLI 不另存状态。
       providerLogin: providerLoginPort,
