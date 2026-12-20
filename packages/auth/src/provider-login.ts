@@ -27,6 +27,78 @@ const DEFAULT_LOGIN_TIMEOUT_MS = 10 * 60 * 1000;
 /** 终态结果至少保留这么久，让瞬时超时后的重复 poll 仍能拿到同一终态。 */
 const TERMINAL_RETENTION_MS = 5 * 60 * 1000;
 const LOOPBACK_PATH = "/callback";
+const MUSE_CODE_KEY_URL = "https://api.meta.ai/muse-code/key";
+const MUSE_API_VERSION = "1.0.0";
+const MUSE_KEY_TIMEOUT_MS = 20_000;
+
+/**
+ * Muse Code 订阅登录的后置步骤（oh-my-pi `muse-code-key`）：用 Meta OAuth access token 换
+ * Model API key，POST /muse-code/key，body {onboard:true}。订阅未激活/需要付款 -> access_denied；
+ * 响应缺 api_key -> protocol_error；密钥与 token 都不进错误信息。
+ */
+async function mintMuseCodeKey(token: Secret, fetchFn: FetchLike): Promise<Secret> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), MUSE_KEY_TIMEOUT_MS);
+  timer.unref?.();
+  let response: Response;
+  try {
+    response = await fetchFn(MUSE_CODE_KEY_URL, {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        // 请求头需要原始 token 值;这只是构造 Authorization 头,不进入日志或错误信息。
+        Authorization: "Bearer " + token.reveal(),
+        "Content-Type": "application/json",
+        "x-api-version": MUSE_API_VERSION,
+      },
+      body: JSON.stringify({ onboard: true }),
+      signal: controller.signal,
+    });
+  } catch {
+    throw new AuthError("offline", "Muse Code key exchange failed");
+  } finally {
+    clearTimeout(timer);
+  }
+  let text: string;
+  try {
+    text = await response.text();
+  } catch {
+    throw new AuthError("offline", "Muse Code key response could not be read");
+  }
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    body = undefined;
+  }
+  if (!response.ok) {
+    throw new AuthError(
+      "server_error",
+      `Muse Code key exchange failed with status ${response.status}`,
+    );
+  }
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    throw new AuthError("protocol_error", "Muse Code key response is unreadable");
+  }
+  const record = body as Record<string, unknown>;
+  if (record["is_subs_active"] === false) {
+    throw new AuthError("access_denied", "Muse Code subscription is inactive");
+  }
+  const apiKey = typeof record["api_key"] === "string" ? record["api_key"].trim() : "";
+  if (apiKey === "") {
+    const actionUrl =
+      typeof record["action_url"] === "string" && record["action_url"].trim() !== ""
+        ? record["action_url"].trim()
+        : typeof record["require_payment_action_url"] === "string"
+          ? record["require_payment_action_url"].trim()
+          : "";
+    if (record["require_payment"] === true || actionUrl !== "") {
+      throw new AuthError("access_denied", "Muse Code subscription is required");
+    }
+    throw new AuthError("protocol_error", "Muse Code key response is missing api_key");
+  }
+  return new Secret(apiKey);
+}
 
 /** Declarative device-code rule (from the generated provider login rules). */
 export interface ProviderDeviceCodeFlow {
@@ -36,6 +108,10 @@ export interface ProviderDeviceCodeFlow {
   readonly deviceAuthorizationEndpoint: string;
   readonly tokenEndpoint: string;
   readonly scopes: readonly string[];
+  /** Extra request headers the rule requires on the device and token endpoints (e.g. `x-api-version`). */
+  readonly headers?: Readonly<Record<string, string>>;
+  /** Native post-exchange step the engine runs before reporting complete (e.g. `muse-code-key`). */
+  readonly afterExchange?: "muse-code-key";
   readonly timeoutMs?: number;
 }
 
@@ -80,6 +156,8 @@ export interface ProviderLoginPoll {
   readonly status: ProviderLoginPollStatus;
   readonly intervalSeconds?: number;
   readonly credential?: OAuthCredential;
+  /** Engine-only: a provider API key minted by a native after-exchange step (`muse-code-key`). */
+  readonly apiKey?: Secret;
 }
 
 export interface ProviderLoginPollInput {
@@ -102,6 +180,7 @@ interface SessionBase {
 
 interface DeviceSession extends SessionBase {
   readonly kind: "device-code";
+  readonly flow: ProviderDeviceCodeFlow;
   readonly config: DeviceFlowConfig;
   readonly authorization: DeviceAuthorization;
   intervalMs: number;
@@ -170,6 +249,7 @@ export class ProviderLoginEngine {
         deviceAuthorizationEndpoint: flow.deviceAuthorizationEndpoint,
         tokenEndpoint: flow.tokenEndpoint,
         scopes: flow.scopes,
+        ...(flow.headers === undefined ? {} : { headers: flow.headers }),
       };
       const authorization = await requestDeviceAuthorization(config, {
         fetch: this.deps.fetch,
@@ -182,6 +262,7 @@ export class ProviderLoginEngine {
         loginId,
         providerId: flow.providerId,
         deadlineAt,
+        flow,
         config,
         authorization,
         intervalMs: authorization.intervalSec * 1000,
@@ -309,9 +390,26 @@ export class ProviderLoginEngine {
       now: this.deps.now,
     });
     switch (outcome.status) {
-      case "complete":
+      case "complete": {
+        let apiKey: Secret | undefined;
+        if (session.flow.afterExchange === "muse-code-key") {
+          try {
+            apiKey = await mintMuseCodeKey(outcome.credential.accessToken, this.deps.fetch);
+          } catch (error) {
+            await this.dispose(session);
+            if (error instanceof AuthError && error.code === "access_denied") {
+              return this.finish(session, { status: "denied" });
+            }
+            throw error;
+          }
+        }
         this.sessions.delete(session.loginId);
-        return this.finish(session, { status: "complete", credential: outcome.credential });
+        return this.finish(session, {
+          status: "complete",
+          credential: outcome.credential,
+          ...(apiKey === undefined ? {} : { apiKey }),
+        });
+      }
       case "pending":
         return { status: "pending" };
       case "slow_down":

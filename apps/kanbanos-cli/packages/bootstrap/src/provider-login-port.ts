@@ -121,16 +121,23 @@ export async function materializeLoginProvider(
     readonly providerId: string;
     readonly providerName: string;
     readonly accessToken: string;
+    /** 登录规则里的 Built-in 模板 id 列表（例如 muse-code -> omp-meta）。 */
+    readonly templateIds?: readonly string[];
   },
 ): Promise<readonly string[]> {
   const snapshot = await configService.read();
   const templates = snapshot.kanbanosBuiltinProviderTemplates;
   const prefix = `omp-${input.providerId}-`;
-  // 模板 id 可能是 providerId 本身、omp-<providerId>,或多 wire API 分组时的 omp-<providerId>-<suffix>;
-  // 每个匹配模板都创建一个 Personal Provider,让该供应商的全部模型都可用。
-  const templateIds = [input.providerId, `omp-${input.providerId}`]
-    .filter((candidate) => templates.get(candidate) !== undefined)
-    .concat([...templates.keys()].filter((candidate) => candidate.startsWith(prefix)).sort());
+  // 优先用登录规则给出的模板 id；否则退回命名约定:providerId 本身、omp-<providerId>,
+  // 或多 wire API 分组时的 omp-<providerId>-<suffix>。每个匹配模板都创建一个 Personal Provider。
+  const preferred = [
+    ...new Set([...(input.templateIds ?? []), input.providerId, `omp-${input.providerId}`]),
+  ];
+  const found = preferred.filter((candidate) => templates.get(candidate) !== undefined);
+  const templateIds =
+    found.length > 0
+      ? found
+      : [...templates.keys()].filter((candidate) => candidate.startsWith(prefix)).sort();
   const createdProviderIds: string[] = [];
   for (const templateId of templateIds) {
     const created = await configService.createPersonalProvider({
@@ -225,7 +232,9 @@ export function createProviderLoginPort(
         providerByLoginId.delete(params.loginId);
         if (entry !== undefined && result.credential !== undefined) {
           await options.onCredential(entry.id, result.credential);
-          await options.materialize?.(entry, result.credential.accessToken.reveal());
+          // 原生后置步骤(如 muse-code-key)会换取供应商 API key;优先用它物化 Personal Provider。
+          const providerApiKey = result.apiKey?.reveal() ?? result.credential.accessToken.reveal();
+          await options.materialize?.(entry, providerApiKey);
         }
       } else if (result.status !== "pending" && result.status !== "slow_down") {
         providerByLoginId.delete(params.loginId);
