@@ -140,7 +140,7 @@ Plans:
 
 Plans:
 
-- [ ] 06-01: U3a — SPE-52302 — files: packages/connectors/src/swarm/\* — roster loader merged PR #17; Phoenix supervision + swarm\_\* exposure pending
+- [ ] 06-01: U3a — SPE-52302 — files: packages/connectors/src/swarm/\* — roster loader merged PR #17; Phoenix supervision + swarm\_\* exposure pending — BLOCKED on contract: the pinned connectors checkouts (connectors/swarm, connectors/core at connectors.lock.json) contain no Phoenix/NIF loopback definition (no 4041, gsd-nif or per-boot bearer contract), so the supervision cannot be built against a real interface yet; roster loader remains the only merged part
 - [ ] 06-02: U3b — SPE-52303 — files: packages/connectors/src/substrate/\*, apps/kanbanos-cli/packages/bootstrap/src/mcp-config.ts — attach decision + MCP entry merged PR #17; SessionStart hook + steering pending
 
 ### Phase 7: Agentic Kanban Control Centre
@@ -159,8 +159,8 @@ Plans:
 Plans:
 
 - [x] 07-01: U1d — SPE-52308 — files: packages/shared/src/board/deriveBoardColumns.ts — merged PR #15
-- [ ] 07-02: U4a — SPE-52307 — files: packages/ui/src/app-shell/types.js, packages/ui/src/board/\* — PARTIAL, PR #26: board main view, sidebar entry, derived columns, stale marker, mobile switcher. Open: sessions-working-it/subagent children, last assistant preview, plan/goal progress on cards
-- [ ] 07-03: U5c — SPE-52304 — files: packages/ui/src/board/ControlCentre/\* — PARTIAL, PR #27: Task window with recap, sessions and issues via TaskIssueSource (null source = honest not-connected state). Open: session timeline, plan/goal progress, interrupt control — PR #35: phase status grouping (issue + sub-issue states) in the Task window
+- [ ] 07-02: U4a — SPE-52307 — files: packages/ui/src/app-shell/types.js, packages/ui/src/board/\* — PARTIAL, PR #26: board main view, sidebar entry, derived columns, stale marker, mobile switcher. Open: sessions-working-it/subagent children, last assistant preview, plan/goal progress on cards — PR #37: goal status/token progress and sub-session count on cards
+- [ ] 07-03: U5c — SPE-52304 — files: packages/ui/src/board/ControlCentre/\* — PARTIAL, PR #27: Task window with recap, sessions and issues via TaskIssueSource (null source = honest not-connected state). Open: session timeline, plan/goal progress, interrupt control — PR #35: phase status grouping (issue + sub-issue states) in the Task window — PR #37: goal objective/status/tokens in the recap
 - [ ] 07-04: U6 — SPE-52306 — files: packages/ui/src/board/sources/\*, board move-intent handlers — NOT STARTED. Owner ruling 2026-12-19: link a task to its tracker issues through ids stored on the task (set at kickoff or linked in the Task window); sub-issues come from the tracker parent links — PRs #32 (linkedIssues on task meta + manual linking in the Task window), #33 (Linear read source), #34 (Notion source + composite source + per-tracker credential form), #35 (move write-back: column→Linear state mapping, illegal moves rejected with nothing written, phase status mirror; owner rulings 2026-12-20). Open: drag-and-drop / keyboard column moves, Notion write-back, configurable state mapping, kickoff-time linking
 
 ### Phase 8: Hardening, E2E/CUA & milestone closeout
