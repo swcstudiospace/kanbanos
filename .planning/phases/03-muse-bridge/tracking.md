@@ -13,10 +13,10 @@
 
 Notion workspace returns `restricted_resource` ("Access to this workspace is limited because a payment failed"). Intended mirror rows (idempotency key `gsd://kanbanos/v2.0/03-muse-bridge/<step>`) could not be written; retry when access is restored:
 
-| key | title | Linear | back-reference |
-| --- | --- | --- | --- |
-| gsd://kanbanos/v2.0/03-muse-bridge/phase | Phase 03 — Muse AI bridge token connection UI | SPE-53025 | PR link |
-| gsd://kanbanos/v2.0/03-muse-bridge/protocol | Muse bridge protocol + CLI port | SPE-53026 | PR link |
-| gsd://kanbanos/v2.0/03-muse-bridge/tailscale | Desktop Tailscale probe (muse peer) | SPE-53027 | PR link |
-| gsd://kanbanos/v2.0/03-muse-bridge/ui | Muse AI bridge Settings + onboarding UI | SPE-53028 | PR link |
-| gsd://kanbanos/v2.0/03-muse-bridge/verify | Tests, spec, PR CI + merge | SPE-53029 | PR link |
+| key                                          | title                                         | Linear    | back-reference |
+| -------------------------------------------- | --------------------------------------------- | --------- | -------------- |
+| gsd://kanbanos/v2.0/03-muse-bridge/phase     | Phase 03 — Muse AI bridge token connection UI | SPE-53025 | PR link        |
+| gsd://kanbanos/v2.0/03-muse-bridge/protocol  | Muse bridge protocol + CLI port               | SPE-53026 | PR link        |
+| gsd://kanbanos/v2.0/03-muse-bridge/tailscale | Desktop Tailscale probe (muse peer)           | SPE-53027 | PR link        |
+| gsd://kanbanos/v2.0/03-muse-bridge/ui        | Muse AI bridge Settings + onboarding UI       | SPE-53028 | PR link        |
+| gsd://kanbanos/v2.0/03-muse-bridge/verify    | Tests, spec, PR CI + merge                    | SPE-53029 | PR link        |
