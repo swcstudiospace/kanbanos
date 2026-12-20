@@ -78,6 +78,16 @@ export const PROVIDER_LOGIN_NATIVE_AFTER_EXCHANGE_HOOKS: ReadonlySet<string> = n
   "muse-code-key",
 ]);
 
+/**
+ * 由 KanbanOS 登录引擎原生解析的 token 端点 hook（`login.token.url.hook`）。与
+ * scripts/gen-provider-catalog.mjs 的 NATIVE_TOKEN_ENDPOINT_HOOKS 保持同一份名单。
+ * - `xai-token-endpoint`：GET https://auth.x.ai/.well-known/openid-configuration 读 token_endpoint，
+ *   并校验 HTTPS 且主机为 x.ai / *.x.ai（同 oh-my-pi validateXAIEndpoint）。
+ */
+export const PROVIDER_LOGIN_NATIVE_TOKEN_ENDPOINT_HOOKS: ReadonlySet<string> = new Set([
+  "xai-token-endpoint",
+]);
+
 /** 从一条 auth.login 规则里收集它引用的所有 hook 名（custom login、afterExchange、端点 url hook、authorizeUrl hook）。 */
 export function collectLoginRuleHooks(login: Readonly<Record<string, unknown>> | null): string[] {
   if (login === null) return [];
@@ -101,17 +111,25 @@ export function collectLoginRuleHooks(login: Readonly<Record<string, unknown>> |
   return [...hooks].sort();
 }
 
-/** 声明式流程仍必须移植的 hook：去掉 inert hook 与引擎原生执行的 afterExchange hook。 */
+/** 声明式流程仍必须移植的 hook：去掉引擎原生执行的 afterExchange hook 与 token 端点 hook。 */
 function requiredLoginRuleHooks(login: Readonly<Record<string, unknown>>): string[] {
-  const hooks = collectLoginRuleHooks(login);
+  const excluded = new Set<string>();
   const afterExchange = asString(login.afterExchange);
   if (
     afterExchange !== undefined &&
     PROVIDER_LOGIN_NATIVE_AFTER_EXCHANGE_HOOKS.has(afterExchange)
   ) {
-    return hooks.filter((hook) => hook !== afterExchange);
+    excluded.add(afterExchange);
   }
-  return hooks;
+  const tokenEndpointHook = asString(nestedRecord(login, "token", "url")?.hook);
+  if (
+    tokenEndpointHook !== undefined &&
+    PROVIDER_LOGIN_NATIVE_TOKEN_ENDPOINT_HOOKS.has(tokenEndpointHook)
+  ) {
+    excluded.add(tokenEndpointHook);
+  }
+  const hooks = collectLoginRuleHooks(login);
+  return excluded.size === 0 ? hooks : hooks.filter((hook) => !excluded.has(hook));
 }
 
 /**
@@ -144,7 +162,10 @@ export interface DeclarativeDeviceCodeFlowConfig {
   readonly providerId: string;
   readonly clientId: string;
   readonly deviceAuthorizationEndpoint: string;
-  readonly tokenEndpoint: string;
+  /** 规则里的 token 端点；由 `tokenEndpointHook` 解析时缺省。 */
+  readonly tokenEndpoint?: string;
+  /** 引擎原生解析 token 端点的 hook（`xai-token-endpoint`）。 */
+  readonly tokenEndpointHook?: "xai-token-endpoint";
   readonly scopes: readonly string[];
   readonly headers?: Readonly<Record<string, string>>;
   readonly afterExchange?: "muse-code-key";
@@ -230,11 +251,17 @@ export function declarativeProviderLoginFlow(
   const login = entry.login;
   const kind = asString(login.kind);
   const clientId = ruleString(nestedRecord(login, "clientId")?.value, login.clientId);
+  const rawTokenEndpointHook = asString(nestedRecord(login, "token", "url")?.hook);
+  const tokenEndpointHook =
+    rawTokenEndpointHook !== undefined &&
+    PROVIDER_LOGIN_NATIVE_TOKEN_ENDPOINT_HOOKS.has(rawTokenEndpointHook)
+      ? "xai-token-endpoint"
+      : undefined;
   const tokenEndpoint = ruleString(nestedRecord(login, "token", "url")?.value);
   const scopes = stringList(login.scopes);
   const missing: string[] = [];
   if (clientId === undefined) missing.push("clientId");
-  if (tokenEndpoint === undefined) missing.push("tokenEndpoint");
+  if (tokenEndpoint === undefined && tokenEndpointHook === undefined) missing.push("tokenEndpoint");
 
   if (kind === "device-code") {
     const deviceAuthorizationEndpoint = ruleString(nestedRecord(login, "device", "url")?.value);
@@ -242,8 +269,8 @@ export function declarativeProviderLoginFlow(
     if (
       missing.length > 0 ||
       clientId === undefined ||
-      tokenEndpoint === undefined ||
-      deviceAuthorizationEndpoint === undefined
+      deviceAuthorizationEndpoint === undefined ||
+      (tokenEndpoint === undefined && tokenEndpointHook === undefined)
     ) {
       return { ok: false, reason: "missing-field", hooks: [], missing: missing.sort() };
     }
@@ -264,7 +291,8 @@ export function declarativeProviderLoginFlow(
         providerId: entry.id,
         clientId,
         deviceAuthorizationEndpoint,
-        tokenEndpoint,
+        ...(tokenEndpoint === undefined ? {} : { tokenEndpoint }),
+        ...(tokenEndpointHook === undefined ? {} : { tokenEndpointHook }),
         scopes,
         ...(headers === undefined ? {} : { headers }),
         ...(nativeAfterExchange === undefined ? {} : { afterExchange: nativeAfterExchange }),

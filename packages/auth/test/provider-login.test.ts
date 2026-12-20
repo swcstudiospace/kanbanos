@@ -202,6 +202,74 @@ describe("ProviderLoginEngine — device-code", () => {
     await expect(engine.poll({ loginId: begin.loginId })).resolves.toEqual({ status: "denied" });
   });
 
+  it("discovers the xAI token endpoint before running the device flow", async () => {
+    const clock = fakeClock();
+    const { fn, calls } = fakeFetch((call) => {
+      if (call.url === "https://auth.x.ai/.well-known/openid-configuration") {
+        return jsonResponse(200, { token_endpoint: "https://auth.x.ai/oauth2/token" });
+      }
+      if (call.url === "https://auth.x.ai/oauth2/device/code") {
+        return jsonResponse(200, {
+          device_code: "dc-x",
+          user_code: "XAI-CODE",
+          verification_uri: "https://auth.x.ai/activate",
+          expires_in: 900,
+        });
+      }
+      if (call.url === "https://auth.x.ai/oauth2/token") {
+        return jsonResponse(200, tokenBody);
+      }
+      throw new Error(`unexpected url ${call.url}`);
+    });
+    const engine = new ProviderLoginEngine({
+      fetch: fn,
+      now: clock.now,
+      randomBytes: testRandom(),
+    });
+    const begin = await engine.begin({
+      kind: "device-code",
+      providerId: "xai-oauth",
+      clientId: "b1a00492-073a-47ea-816f-4c329264a828",
+      deviceAuthorizationEndpoint: "https://auth.x.ai/oauth2/device/code",
+      tokenEndpointHook: "xai-token-endpoint",
+      scopes: ["openid", "offline_access"],
+      headers: { Accept: "application/json" },
+    });
+    expect(begin.userCode).toBe("XAI-CODE");
+    expect(calls[0]?.url).toBe("https://auth.x.ai/.well-known/openid-configuration");
+    expect(calls[0]?.method).toBe("GET");
+    expect(calls[1]?.url).toBe("https://auth.x.ai/oauth2/device/code");
+    const done = await engine.poll({ loginId: begin.loginId });
+    expect(done.status).toBe("complete");
+    expect(calls[2]?.url).toBe("https://auth.x.ai/oauth2/token");
+    expect(calls[2]?.body.get("grant_type")).toBe("urn:ietf:params:oauth:grant-type:device_code");
+  });
+
+  it("rejects a discovered xAI token endpoint outside x.ai", async () => {
+    const clock = fakeClock();
+    const { fn } = fakeFetch((call) => {
+      if (call.url === "https://auth.x.ai/.well-known/openid-configuration") {
+        return jsonResponse(200, { token_endpoint: "https://evil.example/token" });
+      }
+      throw new Error(`unexpected url ${call.url}`);
+    });
+    const engine = new ProviderLoginEngine({
+      fetch: fn,
+      now: clock.now,
+      randomBytes: testRandom(),
+    });
+    await expect(
+      engine.begin({
+        kind: "device-code",
+        providerId: "xai-oauth",
+        clientId: "cid",
+        deviceAuthorizationEndpoint: "https://auth.x.ai/oauth2/device/code",
+        tokenEndpointHook: "xai-token-endpoint",
+        scopes: [],
+      }),
+    ).rejects.toMatchObject({ code: "protocol_error" });
+  });
+
   it("surfaces cancelled, denied and expired outcomes", async () => {
     const clock = fakeClock();
     let tokenReply: unknown = { error: "access_denied" };

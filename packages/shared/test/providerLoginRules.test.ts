@@ -49,7 +49,8 @@ describe("provider login rules (generated)", () => {
     };
     expect(classify("gitlab-duo-agent")).toEqual({ flow: "declarative", hooks: [] });
     expect(classify("muse-code")).toEqual({ flow: "declarative", hooks: [] });
-    expect(classify("xai-oauth")).toEqual({ flow: "hook", hooks: ["xai-token-endpoint"] });
+    expect(classify("xai-oauth")).toEqual({ flow: "declarative", hooks: [] });
+    expect(classify("devin")).toEqual({ flow: "hook", hooks: ["devin-identity"] });
     expect(classify("gitlab-duo")).toEqual({ flow: "declarative", hooks: [] });
     expect(classify("github-copilot")).toEqual({ flow: "hook", hooks: ["github-copilot"] });
     expect(classify("amazon-bedrock")).toEqual({ flow: "hook", hooks: ["aws-bedrock"] });
@@ -110,11 +111,26 @@ describe("declarativeProviderLoginFlow", () => {
     });
   });
 
-  it("refuses hook-dependent and keyless rules with their classification", () => {
+  it("maps the xai-oauth device rule with the native token-endpoint hook", () => {
     expect(declarativeProviderLoginFlow(entry("xai-oauth"))).toEqual({
+      ok: true,
+      flow: {
+        kind: "device-code",
+        providerId: "xai-oauth",
+        clientId: "b1a00492-073a-47ea-816f-4c329264a828",
+        deviceAuthorizationEndpoint: "https://auth.x.ai/oauth2/device/code",
+        tokenEndpointHook: "xai-token-endpoint",
+        scopes: ["openid", "profile", "email", "offline_access", "grok-cli:access", "api:access"],
+        headers: { Accept: "application/json" },
+      },
+    });
+  });
+
+  it("refuses hook-dependent and keyless rules with their classification", () => {
+    expect(declarativeProviderLoginFlow(entry("devin"))).toEqual({
       ok: false,
       reason: "hook",
-      hooks: ["xai-token-endpoint"],
+      hooks: ["devin-identity"],
       missing: [],
     });
     expect(declarativeProviderLoginFlow(entry("github-copilot"))).toEqual({
