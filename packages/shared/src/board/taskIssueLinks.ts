@@ -203,3 +203,57 @@ export function flattenLinearIssueNodes(data: unknown): TaskIssue[] {
   visit(root);
   return result;
 }
+
+/** Notion 页面标题：properties 里第一个 type=="title" 的属性，拼接 plain_text。 */
+function notionTitle(properties: Record<string, unknown>): string {
+  for (const property of Object.values(properties)) {
+    if (!isRecord(property) || property.type !== "title" || !Array.isArray(property.title))
+      continue;
+    const text = property.title
+      .map((part) => (isRecord(part) && typeof part.plain_text === "string" ? part.plain_text : ""))
+      .join("");
+    if (text !== "") return text;
+  }
+  return "";
+}
+
+/** Notion 状态：名为 Status 或 State 的 status/select 属性。 */
+function notionState(properties: Record<string, unknown>): string {
+  for (const key of ["Status", "State", "status", "state"]) {
+    const property = properties[key];
+    if (!isRecord(property)) continue;
+    if (isRecord(property.status) && typeof property.status.name === "string")
+      return property.status.name;
+    if (isRecord(property.select) && typeof property.select.name === "string")
+      return property.select.name;
+  }
+  return "";
+}
+
+/** 把一个 Notion page 响应映射成 TaskIssue；结构不对返回 null。 */
+export function mapNotionPage(payload: unknown): TaskIssue | null {
+  if (!isRecord(payload) || typeof payload.id !== "string" || payload.id === "") return null;
+  const properties = isRecord(payload.properties) ? payload.properties : {};
+  const title = notionTitle(properties);
+  const url = typeof payload.url === "string" && payload.url !== "" ? payload.url : undefined;
+  return {
+    id: payload.id,
+    identifier: payload.id,
+    title,
+    state: notionState(properties),
+    ...(url ? { url } : {}),
+  };
+}
+
+/** 把 GET /blocks/{id}/children 响应里的 child_page 块映射为子 Issue（parentId 指向父页面）。 */
+export function flattenNotionChildPages(payload: unknown, parentId: string): TaskIssue[] {
+  const results = isRecord(payload) && Array.isArray(payload.results) ? payload.results : [];
+  const children: TaskIssue[] = [];
+  for (const block of results) {
+    if (!isRecord(block) || block.type !== "child_page" || !isRecord(block.child_page)) continue;
+    if (typeof block.id !== "string" || block.id === "") continue;
+    const title = typeof block.child_page.title === "string" ? block.child_page.title : "";
+    children.push({ id: block.id, identifier: block.id, title, state: "", parentId });
+  }
+  return children;
+}

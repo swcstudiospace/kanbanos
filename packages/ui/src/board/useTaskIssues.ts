@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { TrackerNotConfiguredError } from "@/board/linearIssueSource.js";
+import { TrackerNotConfiguredError, type TrackerKind } from "@/board/trackers.js";
 import {
   useTaskIssueSource,
   type TaskIssue,
@@ -8,7 +8,7 @@ import {
 
 export type TaskIssuesState =
   | { readonly status: "not-connected" }
-  | { readonly status: "not-configured" }
+  | { readonly status: "not-configured"; readonly tracker: TrackerKind }
   | { readonly status: "loading" }
   | { readonly status: "ready"; readonly issues: readonly TaskIssue[] }
   | { readonly status: "error" };
@@ -50,7 +50,7 @@ export function useTaskIssues(task: TaskIssueQuery): {
           key,
           state:
             error instanceof TrackerNotConfiguredError
-              ? { status: "not-configured" }
+              ? { status: "not-configured", tracker: error.tracker }
               : { status: "error" },
         });
       });

@@ -1,19 +1,8 @@
 import { flattenLinearIssueNodes, LINEAR_ISSUE_QUERY, type TaskIssue } from "@kanbanos/shared";
 import type { TaskIssueQuery, TaskIssueSource } from "@/board/taskIssueSource.js";
+import { TrackerNotConfiguredError, type TrackerSourceDeps } from "@/board/trackers.js";
 
 export const LINEAR_API_URL = "https://api.linear.app/graphql";
-/** Linear 个人 API Key 在凭据服务里的键；只存于 credentialService，不写设置文件或日志。 */
-export const LINEAR_API_KEY_CREDENTIAL = "integration:linear:apiKey";
-
-/** 跟踪器已接入但还没有凭据：界面显示未配置并提供填写入口，而不是当作错误或空列表。 */
-export class TrackerNotConfiguredError extends Error {
-  readonly tracker: "linear" | "notion";
-  constructor(tracker: "linear" | "notion") {
-    super(`${tracker} is not configured`);
-    this.name = "TrackerNotConfiguredError";
-    this.tracker = tracker;
-  }
-}
 
 function hasGraphQlErrors(json: unknown): boolean {
   return (
@@ -29,10 +18,7 @@ function hasGraphQlErrors(json: unknown): boolean {
  * 只在任务有 Linear 关联时才发请求；没有 token 抛出 TrackerNotConfiguredError。
  * 不写回 Linear（单向读取），token 只进 Authorization 头，不进日志或错误信息。
  */
-export function createLinearTaskIssueSource(deps: {
-  readonly getToken: () => Promise<string | null>;
-  readonly fetchImpl?: typeof fetch;
-}): TaskIssueSource {
+export function createLinearTaskIssueSource(deps: TrackerSourceDeps): TaskIssueSource {
   const fetchImpl = deps.fetchImpl ?? fetch;
   return {
     kind: "linear",
