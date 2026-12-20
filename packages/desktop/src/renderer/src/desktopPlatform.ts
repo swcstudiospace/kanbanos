@@ -84,6 +84,8 @@ export function createDesktopPlatform(options: {
     canOpenCommunity: (locale) => window.kanbanos.canOpenCommunity(locale),
     openInFileManager: (path) => window.kanbanos.openInFileManager(path),
     openExternalFile: (path) => window.kanbanos.openExternalFile(path),
+    getTailscaleStatus: () =>
+      window.kanbanos.getTailscaleStatus?.() ?? Promise.resolve({ status: "unsupported" as const }),
     openCuaPermissionOnboarding: window.kanbanos.openCuaPermissionOnboarding
       ? (permissionOptions) =>
           window.kanbanos.openCuaPermissionOnboarding?.(permissionOptions) ??

@@ -9,6 +9,7 @@ import {
   Settings2,
   SlidersHorizontal,
   Package,
+  Plug,
   Bot,
   Palette,
   Sun,
@@ -79,6 +80,12 @@ const BASE_SETTINGS_SECTIONS: SettingsSectionDefinition[] = [
     id: "modelProvider",
     icon: Package,
     titleId: "settings.modelProviderTitle",
+    groupId: "basics",
+  },
+  {
+    id: "museAi",
+    icon: Plug,
+    titleId: "settings.museAiTitle",
     groupId: "basics",
   },
   // 个性化（用户自定义指令）是 Agent 能力组的第一项：编辑 ~/.kanbanos/AGENTS.md，

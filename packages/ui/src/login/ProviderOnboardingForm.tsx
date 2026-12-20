@@ -14,6 +14,7 @@ import { logger } from "@/logger.js";
 import { buildLoginApiKeyDefaultModelPreferenceFromSelection } from "@/login/LoginApiKeyForm.helpers.js";
 import { ProviderLoginSection } from "@/login/ProviderLoginSection.js";
 import { validateProviderApiKey } from "@/login/providerCredentialValidation.js";
+import { MuseAiBridgeSection } from "@/settings/MuseAiBridgeSection.js";
 import { ProviderLogo } from "@/settings/model-provider-section/ProviderLogo.js";
 import { useKanbanOSStore } from "@/store/StoreProvider.js";
 
@@ -310,6 +311,7 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
         </ul>
       )}
       <ProviderLoginSection normalizedQuery={normalizedQuery} locale={locale} />
+      <MuseAiBridgeSection variant="onboarding" />
     </div>
   );
 }

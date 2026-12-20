@@ -22,6 +22,14 @@ import {
   kanbanosToolkitToggleParamsSchema,
   kanbanosToolkitToggleResultSchema,
 } from "./toolkit.js";
+import {
+  kanbanosMuseBridgeConnectParamsSchema,
+  kanbanosMuseBridgeConnectResultSchema,
+  kanbanosMuseBridgeDisconnectResultSchema,
+  kanbanosMuseBridgeEmptyParamsSchema,
+  kanbanosMuseBridgeStatusSchema,
+  kanbanosMuseBridgeVerifyResultSchema,
+} from "./muse-bridge.js";
 // 扩展进程 P2 的插件只读查询（plugins/readUserOptions、plugins/mentionItems）。
 export * from "./plugin-host-queries/contract.js";
 import {
@@ -4551,6 +4559,11 @@ export const kanbanosProtocolMethods = {
   providerLoginPoll: "provider/loginPoll",
   providerLoginCancel: "provider/loginCancel",
   providerValidate: "provider/validate",
+  // Muse AI 桥接连接（规格 specs/muse-bridge.md）。
+  museBridgeStatus: "museBridge/status",
+  museBridgeConnect: "museBridge/connect",
+  museBridgeVerify: "museBridge/verify",
+  museBridgeDisconnect: "museBridge/disconnect",
   computerUseOperationEvent: "computer-use/operation-event",
   sessionCreate: "session/create",
   sessionResume: "session/resume",
@@ -4729,6 +4742,22 @@ export const kanbanosProtocolSessionMethodContracts = {
   [kanbanosProtocolMethods.providerValidate]: {
     params: kanbanosProviderValidateParamsSchema,
     result: kanbanosProviderValidateResultSchema,
+  },
+  [kanbanosProtocolMethods.museBridgeStatus]: {
+    params: kanbanosMuseBridgeEmptyParamsSchema,
+    result: kanbanosMuseBridgeStatusSchema,
+  },
+  [kanbanosProtocolMethods.museBridgeConnect]: {
+    params: kanbanosMuseBridgeConnectParamsSchema,
+    result: kanbanosMuseBridgeConnectResultSchema,
+  },
+  [kanbanosProtocolMethods.museBridgeVerify]: {
+    params: kanbanosMuseBridgeEmptyParamsSchema,
+    result: kanbanosMuseBridgeVerifyResultSchema,
+  },
+  [kanbanosProtocolMethods.museBridgeDisconnect]: {
+    params: kanbanosMuseBridgeEmptyParamsSchema,
+    result: kanbanosMuseBridgeDisconnectResultSchema,
   },
   [kanbanosProtocolMethods.mcpUiOpenInstance]: {
     params: kanbanosMcpUiOpenInstanceParamsSchema,

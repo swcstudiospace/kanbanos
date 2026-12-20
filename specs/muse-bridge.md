@@ -1,0 +1,65 @@
+# Muse AI bridge connection
+
+Status: specification, 2026-12-20 (Dual-Harness Muse AI provider). Owners: UI `packages/ui/src/settings/MuseAiBridgeSection.tsx`, protocol `packages/shared/src/kanbanos-protocol/muse-bridge.ts`, CLI port `apps/kanbanos-cli/packages/bootstrap/src/muse-bridge-port.ts`, desktop probe `packages/desktop/src/main/tailscaleStatus.ts`.
+
+## Product rules
+
+- The Muse AI bridge is a first-class connection surface shared by Settings → **Muse AI bridge** and the first-boot provider onboarding step. Both mount the same `MuseAiBridgeSection` component.
+- KanbanOS accepts an opaque bridge token issued by the Muse AI app. The user pastes it into a masked, paste-friendly input (`type=password` with a show/hide toggle); the value is never echoed in errors, logs, telemetry, or results.
+- Connect is an **active verification**: the CLI issues an authenticated request to the bridge endpoint and only saves the token after the endpoint accepts it. A cached/optimistic "connected" state is never shown.
+- A Tailscale status block runs a real platform probe and renders the result explicitly. It never displays "connected" without a positive probe result, and it never blocks the token flow: on platforms where Tailscale cannot be probed, the UI says so honestly and connecting still works.
+- The connection status is live (`aria-live="polite"`): Connected (with the last verification time) or Not connected. Connected exposes **Verify connection** (re-runs the active probe with the saved token) and **Disconnect** (clears the saved credential and returns to Not connected).
+- Disconnecting removes the stored token, endpoint override and verification timestamp. Reconnecting is the same Connect flow.
+
+## State
+
+Token lifecycle (backend): `absent → supplied (request) → validating → valid | token_rejected | unreachable | timeout | unexpected_response`; persisted state is **connected** only after a successful active verification. A later verification returning 401/403 clears the saved token (`not_connected`); a later network/timeout failure keeps the saved state unchanged and reports the failure without tearing down the connection.
+
+Bridge status (`museBridge/status`, `disconnect`): `{ connected: boolean, endpoint?: string, verifiedAt?: string }` — strict; no token field.
+
+## Verification contract
+
+- Endpoint resolution order: connect request `endpoint` → previously saved endpoint → host environment `KANBANOS_MUSE_BRIDGE_URL`.
+- If no endpoint resolves: `{ ok: false, reason: "not_configured" }`.
+- Endpoints must be `http:` or `https:` URLs without embedded userinfo; otherwise `{ ok: false, reason: "invalid_endpoint" }`.
+- Probe: `GET <endpoint>` with headers `Authorization: Bearer <token>` and `Accept: application/json`, `redirect: "error"`, 10 s timeout.
+  - 2xx → valid.
+  - 401/403 → `token_rejected`.
+  - any other HTTP status → `unexpected_response` (detail `HTTP <status>`).
+  - timeout → `timeout`; network/TLS failure → `unreachable`.
+- On success: write `muse-bridge:token`, `muse-bridge:endpoint`, `muse-bridge:verified_at` to the shared KanbanOS credential store (`createSharedKanbanOSCredentialStore`, the same store the provider login chain uses). The provider login chain materialization (`materializeLoginProvider`) is invoked for `muse` templates when present; absence of a template is not an error.
+- `museBridge/verify` re-probes with the stored token; `museBridge/disconnect` clears `muse-bridge:token`, `muse-bridge:endpoint` and `muse-bridge:verified_at`.
+
+## Tailscale status
+
+- Platform method: `IPlatformService.getTailscaleStatus?(): Promise<KanbanOSTailscaleStatus>` (optional; absent hosts are treated as `unsupported`).
+- Desktop main runs `tailscale status --json` (fixed argv, 5 s timeout, 4 MiB output cap, no shell) and maps to one of:
+  `connected` (BackendState Running and the target peer Online), `peer_offline`, `peer_not_found` (BackendState Running), `starting`, `not_authorized` (NeedsLogin/NeedsMachineAuth), `tailnet_down` (Stopped/NoState or self offline), `not_installed` (ENOENT), `daemon_down` (timeout/daemon errors), `error` (unparseable/unexpected), `unsupported` (browser/mobile/absent platform method).
+- Target peer defaults to `muse`; host env `KANBANOS_MUSE_TAILSCALE_PEER` overrides it. Peer matching compares `HostName` and the first `DNSName` label case-insensitively.
+- The status object carries only the status kind and peer name (plus a short error detail for `error`); IPs, DNS names, auth URLs and Tailscale keys never leave the main process.
+- Web/mobile: `createWebPlatform` returns `{ status: "unsupported" }`; the UI renders "Tailscale status is unavailable on this platform. You can still connect with a token." and the token flow remains fully functional.
+
+## Wire protocol
+
+| Method                  | Params                                 | Result                                                     |
+| ----------------------- | -------------------------------------- | ---------------------------------------------------------- |
+| `museBridge/status`     | `{}`                                   | `KanbanOSMuseBridgeStatus`                                 |
+| `museBridge/connect`    | `{ token: string, endpoint?: string }` | `{ ok: true, status }` \| `{ ok: false, reason, detail? }` |
+| `museBridge/verify`     | `{}`                                   | same union as connect                                      |
+| `museBridge/disconnect` | `{}`                                   | `KanbanOSMuseBridgeStatus`                                 |
+
+Failure reasons: `token_rejected`, `unreachable`, `timeout`, `not_configured`, `not_connected`, `invalid_endpoint`, `unexpected_response`.
+
+## UI states and quality bar
+
+- States: loading status/checking Tailscale; disconnected/idle; token supplied; verifying (buttons disabled, spinner, `aria-busy`); connected (verification time); failure (alert with reason-specific message); disconnecting.
+- Reuse existing primitives (`Input`, `Button`, `Alert`, lucide icons, `useServices().kanbanosAgentService`, `usePlatform()`, `useKanbanOSIntl()`); no bespoke design system.
+- Keyboard operable; labels bound to inputs; password toggle has `aria-label` + `aria-pressed`; status regions use `role="status"` + `aria-live="polite"`; errors use `role="alert"`; `min-h-11`-class touch targets via buttons; reduced-motion respected by the existing components.
+- Strings live in `museBridge.*` (en-US, zh-CN) and `settings.museAiTitle`; other locales fall back to en-US.
+- Test ids: `muse-bridge`, `muse-bridge-token-input`, `muse-bridge-endpoint-input`, `muse-bridge-connect`, `muse-bridge-verify`, `muse-bridge-disconnect`, `muse-bridge-status`, `muse-bridge-tailscale-status`, `muse-bridge-error`.
+
+## Security
+
+- Tokens never appear in logs, results, errors, telemetry, fixtures or screenshots; errors carry only a reason and a short non-secret detail (e.g. `HTTP 401`).
+- Credential persistence uses the shared KanbanOS credential store; no token in settings files, `provider_config.json` or renderer state after connect.
+- The desktop probe uses a fixed executable and fixed args (`tailscale status --json`), with timeout and output cap; no user input reaches the command line.

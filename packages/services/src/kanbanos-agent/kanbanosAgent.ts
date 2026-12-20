@@ -41,6 +41,10 @@ import type {
   KanbanOSProviderLoginPollResult,
   KanbanOSProviderValidateParams,
   KanbanOSProviderValidateResult,
+  KanbanOSMuseBridgeConnectParams,
+  KanbanOSMuseBridgeConnectResult,
+  KanbanOSMuseBridgeStatus,
+  KanbanOSMuseBridgeVerifyResult,
   KanbanOSToolkitSnapshot,
   KanbanOSToolkitToolId,
 } from "@kanbanos/shared";
@@ -751,6 +755,16 @@ export interface IKanbanOSAgentService {
   validateProviderCredentials(
     params: KanbanOSProviderValidateParams,
   ): Promise<KanbanOSProviderValidateResult>;
+  /** Muse AI 桥接连接状态（不返回 token）。 */
+  getMuseBridgeStatus(): Promise<KanbanOSMuseBridgeStatus>;
+  /** 用不透明桥接 token 主动校验并连接（token 仅出现在请求里）。 */
+  connectMuseBridge(
+    params: KanbanOSMuseBridgeConnectParams,
+  ): Promise<KanbanOSMuseBridgeConnectResult>;
+  /** 用已保存的 token 重新主动校验桥接连接。 */
+  verifyMuseBridge(): Promise<KanbanOSMuseBridgeVerifyResult>;
+  /** 断开 Muse AI 桥接并清除已保存的 token。 */
+  disconnectMuseBridge(): Promise<KanbanOSMuseBridgeStatus>;
   /**
    * 动态工作流用户选择变化的信号（docs/dynamic-workflow/launch.md「The user's choice」）：Host 重新计算
    * 生效模式并串行重发 workspace/updateDynamicWorkflowPolicy。有本机设置权威的 Host 以设置文件为准；

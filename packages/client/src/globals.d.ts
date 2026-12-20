@@ -280,6 +280,7 @@ declare global {
       openInFileManager(path: string): Promise<{ success: boolean; error?: string }>;
       /** 使用系统默认应用打开本地文件 */
       openExternalFile(path: string): Promise<{ success: boolean; error?: string }>;
+      getTailscaleStatus?(): Promise<import("@kanbanos/shared").KanbanOSTailscaleStatus>;
       /** 打开 KanbanOS Computer Use 完整权限引导 */
       openCuaPermissionOnboarding?(
         options?: OpenCuaPermissionOnboardingOptions,

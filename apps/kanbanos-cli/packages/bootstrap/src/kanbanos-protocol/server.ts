@@ -103,6 +103,12 @@ import {
   validateProviderCredentials,
 } from "./provider-login.js";
 import {
+  connectMuseBridge,
+  disconnectMuseBridge,
+  getMuseBridgeStatus,
+  verifyMuseBridge,
+} from "./muse-bridge.js";
+import {
   getPluginReferenceCatalog,
   resolveSuggestedPluginReference,
 } from "./plugin-reference-catalog.js";
@@ -365,6 +371,7 @@ export class KanbanOSProtocolAgentServer {
       connectorSlashCommandOptions: deps.connectorSlashCommandOptions,
       toolkit: deps.toolkit,
       providerLogin: deps.providerLogin,
+      museBridge: deps.museBridge,
       deps: resolvedDeps,
       logger: this.logger,
       appRuntimePreferences: {
@@ -959,6 +966,14 @@ export class KanbanOSProtocolAgentServer {
         return await cancelProviderLogin(this.context, request.params);
       case kanbanosProtocolMethods.providerValidate:
         return await validateProviderCredentials(this.context, request.params);
+      case kanbanosProtocolMethods.museBridgeStatus:
+        return await getMuseBridgeStatus(this.context, request.params);
+      case kanbanosProtocolMethods.museBridgeConnect:
+        return await connectMuseBridge(this.context, request.params);
+      case kanbanosProtocolMethods.museBridgeVerify:
+        return await verifyMuseBridge(this.context, request.params);
+      case kanbanosProtocolMethods.museBridgeDisconnect:
+        return await disconnectMuseBridge(this.context, request.params);
       case kanbanosProtocolMethods.pluginsList:
         return await listPlugins(this.context, request.params);
       case kanbanosProtocolMethods.pluginsReferenceCatalogWithCategory:

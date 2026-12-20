@@ -53,6 +53,7 @@ import { scheduleStartupLogRetentionCleanup } from "./log-retention.js";
 import { resolveProcessProviderEndpointRoutingPort } from "./provider-endpoint-routing.js";
 import { StartupTimer, startupNow } from "./startup-logging.js";
 import { installKanbanOSProtocolAiSdkWarningLogger } from "./kanbanos-protocol/ai-sdk-warning-logger.js";
+import { createMuseBridgePortFromEnv } from "./muse-bridge-port.js";
 import { createProviderLoginPortFromEnv, materializeLoginProvider } from "./provider-login-port.js";
 import {
   createOfficialCommandAuthHeadersPort,
@@ -458,9 +459,27 @@ export async function runKanbanOSProtocolAgent(
             },
           }),
     });
+    const museBridgePort = createMuseBridgePortFromEnv({
+      env: options.env ?? process.env,
+      ...(providerConfigService === undefined
+        ? {}
+        : {
+            onConnected: async (accessToken) => {
+              const createdProviderIds = await materializeLoginProvider(providerConfigService, {
+                providerId: "muse",
+                providerName: "Muse AI",
+                accessToken,
+              });
+              logger.info("Muse AI bridge connected; materialized personal providers", {
+                createdProviderIds,
+              });
+            },
+          }),
+    });
     const server = (serverForCleanup = new KanbanOSProtocolAgentServer({
       // 五个工具就是五个内置 connector：快照与开关都经 boot handle，CLI 不另存状态。
       providerLogin: providerLoginPort,
+      museBridge: museBridgePort,
       toolkit: {
         snapshot: async () => {
           await connectorBoot?.rootsReady;

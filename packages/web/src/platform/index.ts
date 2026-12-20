@@ -140,6 +140,8 @@ export function createWebPlatform(options?: {
     openInFileManager: () =>
       Promise.resolve({ success: false, error: "Not supported in web mode" }),
     openExternalFile: () => Promise.resolve({ success: false, error: "Not supported in web mode" }),
+    // 浏览器/手机无法探测本机 Tailscale；UI 明确显示「此平台不可用」但不阻塞 token 连接。
+    getTailscaleStatus: () => Promise.resolve({ status: "unsupported" as const }),
     registerOAuthState: (_payload) => {},
     onOAuthCallback: () => () => {},
     onPaymentCallback: () => () => {},

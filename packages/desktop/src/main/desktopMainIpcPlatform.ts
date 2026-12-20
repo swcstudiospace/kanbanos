@@ -10,6 +10,7 @@ import {
   localeSchema,
   nonEmptyStringSchema,
   PlatformChannels,
+  kanbanosTailscaleStatusSchema,
   updateDataBaseDirPathSchema,
   rendererLogPayloadSchema,
   stringArraySchema,
@@ -46,6 +47,7 @@ import { registerResourceManagerStorageIpc } from "./resourceManagerStorage.js";
 import { registerResourceManagerNetworkIpc } from "./resourceManagerNetwork.js";
 import { applyWindowsTitleBarTheme, getWindowOverlayTheme } from "./desktopWindowChrome.js";
 import { syncWindowControlsOverlayForZoomLevel } from "./desktopWindowButtonPosition.js";
+import { probeTailscaleStatus } from "./tailscaleStatus.js";
 import { resolveDesktopZoomLevelFromFactor } from "./desktopZoom.js";
 import { resolveDesktopWindowChromeState } from "./desktopWindowChromeState.js";
 import { isWindowTransforming } from "./desktopWindowTransform.js";
@@ -314,6 +316,11 @@ export function registerPlatformIpcHandlers(options: {
     PlatformChannels.GetSystemLanguageTag,
     () => app.getPreferredSystemLanguages?.()[0] ?? app.getLocale() ?? null,
   );
+
+  ipcMain.handle(PlatformChannels.GetTailscaleStatus, async () => {
+    const status = await probeTailscaleStatus({ env: process.env });
+    return kanbanosTailscaleStatusSchema.parse(status);
+  });
 
   ipcMain.on(PlatformChannels.SyncWindowTabs, (event, paths: string[]) => {
     const result = stringArraySchema.safeParse(paths);

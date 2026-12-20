@@ -5,6 +5,8 @@
 import { z } from "zod";
 import { providerLoginAuthKindSchema } from "../providerLoginRules.js";
 
+export * from "./muse-bridge.js";
+
 const nonEmptyString = z.string().trim().min(1);
 
 // ── 五个工具与状态机 ──
@@ -330,5 +332,9 @@ export const KANBANOS_TOOLKIT_METHODS = {
   providerLoginPoll: "provider/loginPoll",
   providerLoginCancel: "provider/loginCancel",
   providerValidate: "provider/validate",
+  museBridgeStatus: "museBridge/status",
+  museBridgeConnect: "museBridge/connect",
+  museBridgeVerify: "museBridge/verify",
+  museBridgeDisconnect: "museBridge/disconnect",
   boardSnapshot: "board/snapshot",
 } as const;
