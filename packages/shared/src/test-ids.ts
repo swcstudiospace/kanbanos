@@ -256,6 +256,24 @@ export const TID_SERVER_URL_INPUT = "server-url-input";
 export const TID_SERVER_NAME_INPUT = "server-name-input";
 /** Server 远程服务 token 输入框 */
 export const TID_SERVER_TOKEN_INPUT = "server-token-input";
+/** Muse AI 桥接连接区块根节点 */
+export const TID_MUSE_BRIDGE = "muse-bridge";
+/** Muse AI 桥接 token 输入框 */
+export const TID_MUSE_BRIDGE_TOKEN_INPUT = "muse-bridge-token-input";
+/** Muse AI 桥接端点 URL 输入框 */
+export const TID_MUSE_BRIDGE_ENDPOINT_INPUT = "muse-bridge-endpoint-input";
+/** Muse AI 桥接连接按钮 */
+export const TID_MUSE_BRIDGE_CONNECT = "muse-bridge-connect";
+/** Muse AI 桥接重新校验按钮 */
+export const TID_MUSE_BRIDGE_VERIFY = "muse-bridge-verify";
+/** Muse AI 桥接断开连接按钮 */
+export const TID_MUSE_BRIDGE_DISCONNECT = "muse-bridge-disconnect";
+/** Muse AI 桥接连接状态文本 */
+export const TID_MUSE_BRIDGE_STATUS = "muse-bridge-status";
+/** Muse AI 桥接 Tailscale 状态文本 */
+export const TID_MUSE_BRIDGE_TAILSCALE_STATUS = "muse-bridge-tailscale-status";
+/** Muse AI 桥接错误提示 */
+export const TID_MUSE_BRIDGE_ERROR = "muse-bridge-error";
 /** Server 远程默认工作区路径输入框 */
 export const TID_SERVER_WORKSPACE_PATH_INPUT = "server-workspace-path-input";
 /** SSH 连接确认按钮 */

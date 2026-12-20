@@ -23,6 +23,7 @@ import {
 } from "@kanbanos/shared";
 /* eslint-disable max-lines -- preload bridge 集中暴露桌面平台 IPC，拆散会让 contextBridge 权限边界更难审计。 */
 import { contextBridge, ipcRenderer, webFrame, webUtils } from "electron";
+import type { KanbanOSTailscaleStatus } from "@kanbanos/shared";
 import {
   installArmsRumBridgeIpcForward,
   scheduleArmsEventBridgePatch,
@@ -813,6 +814,8 @@ contextBridge.exposeInMainWorld("kanbanos", {
   openInFileManager: (path: string) => ipcRenderer.invoke(PlatformChannels.OpenInFileManager, path),
   /** 使用系统默认应用打开本地文件 */
   openExternalFile: (path: string) => ipcRenderer.invoke(PlatformChannels.OpenExternalFile, path),
+  getTailscaleStatus: (): Promise<KanbanOSTailscaleStatus> =>
+    ipcRenderer.invoke(PlatformChannels.GetTailscaleStatus),
   /** 打开 KanbanOS Computer Use 完整权限引导 */
   openCuaPermissionOnboarding: (options?: OpenCuaPermissionOnboardingOptions) =>
     ipcRenderer.invoke(PlatformChannels.OpenCuaPermissionOnboarding, options),

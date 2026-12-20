@@ -1,0 +1,22 @@
+# Phase 03 tracking
+
+## Linear (created 2026-12-20, team SPE)
+
+- **Phase issue:** SPE-53025 — GSD Phase 03 — Muse AI bridge token connection UI (v2.0 / Dual-Harness)
+  - SPE-53026 — Phase 03.1 — museBridge protocol + CLI port (active token verification)
+  - SPE-53027 — Phase 03.2 — Desktop Tailscale probe (muse peer) + web/mobile honest unsupported
+  - SPE-53028 — Phase 03.3 — Muse AI bridge Settings section + onboarding mount
+  - SPE-53029 — Phase 03.4 — Spec, tests, planning write-back and green-CI PR merge
+- Planner graph `ut-4efc0d20d4-51e21b7a` node/sub issues remain in Backlog (`SPE-52955`…`SPE-53024`); the phase issues above are the execution record.
+
+## Notion (blocked)
+
+Notion workspace returns `restricted_resource` ("Access to this workspace is limited because a payment failed"). Intended mirror rows (idempotency key `gsd://kanbanos/v2.0/03-muse-bridge/<step>`) could not be written; retry when access is restored:
+
+| key | title | Linear | back-reference |
+| --- | --- | --- | --- |
+| gsd://kanbanos/v2.0/03-muse-bridge/phase | Phase 03 — Muse AI bridge token connection UI | SPE-53025 | PR link |
+| gsd://kanbanos/v2.0/03-muse-bridge/protocol | Muse bridge protocol + CLI port | SPE-53026 | PR link |
+| gsd://kanbanos/v2.0/03-muse-bridge/tailscale | Desktop Tailscale probe (muse peer) | SPE-53027 | PR link |
+| gsd://kanbanos/v2.0/03-muse-bridge/ui | Muse AI bridge Settings + onboarding UI | SPE-53028 | PR link |
+| gsd://kanbanos/v2.0/03-muse-bridge/verify | Tests, spec, PR CI + merge | SPE-53029 | PR link |

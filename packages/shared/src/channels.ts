@@ -22,6 +22,7 @@ import type {
   WebRemoteControlRendererActionResult,
 } from "#src/web-remote-relay/index.js";
 import type { AppSettings, Locale } from "./protocol.js";
+import type { KanbanOSTailscaleStatus } from "./tailscale.js";
 import type { StorageCleanRequest, StorageCleanResult, StorageUsageSnapshot } from "./storage.js";
 import type {
   ArmsCustomEventPayload,
@@ -409,6 +410,8 @@ export const PlatformChannels = {
   OpenInFileManager: "kanbanos:open-in-file-manager",
   /** Renderer → Main：使用系统默认应用打开本地文件 */
   OpenExternalFile: "kanbanos:open-external-file",
+  /** Renderer → Main：探测本机 Tailscale 状态与 Muse AI 桥接对端 */
+  GetTailscaleStatus: "kanbanos:get-tailscale-status",
   /** Renderer → Main：打开 KanbanOS Computer Use 权限引导 */
   OpenCuaPermissionOnboarding: "kanbanos:open-cua-permission-onboarding",
   /** Renderer → Main：取消当前 renderer 发起的一次权限引导 participant */
@@ -1203,6 +1206,10 @@ export interface PlatformChannelMap {
   [PlatformChannels.OpenExternalFile]: {
     request: string;
     response: { success: boolean; error?: string };
+  };
+  [PlatformChannels.GetTailscaleStatus]: {
+    request: undefined;
+    response: KanbanOSTailscaleStatus;
   };
   [PlatformChannels.OpenCuaPermissionOnboarding]: {
     request: OpenCuaPermissionOnboardingOptions | undefined;

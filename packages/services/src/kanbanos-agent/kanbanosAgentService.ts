@@ -117,6 +117,10 @@ import {
   kanbanosProviderLoginCatalogResultSchema,
   kanbanosProviderLoginPollResultSchema,
   kanbanosProviderValidateResultSchema,
+  kanbanosMuseBridgeConnectResultSchema,
+  kanbanosMuseBridgeDisconnectResultSchema,
+  kanbanosMuseBridgeStatusSchema,
+  kanbanosMuseBridgeVerifyResultSchema,
   kanbanosToolkitSnapshotSchema,
   kanbanosToolkitToggleResultSchema,
   KANBANOS_TOOLKIT_TOOL_IDS,
@@ -4911,6 +4915,42 @@ export function createKanbanOSAgentService(
         kanbanosProtocolMethods.providerValidate,
         params,
         kanbanosProviderValidateResultSchema,
+      );
+    },
+
+    async getMuseBridgeStatus() {
+      const client = await getPluginManagementClient();
+      return client.request(
+        kanbanosProtocolMethods.museBridgeStatus,
+        {},
+        kanbanosMuseBridgeStatusSchema,
+      );
+    },
+
+    async connectMuseBridge(params) {
+      const client = await getPluginManagementClient();
+      return client.request(
+        kanbanosProtocolMethods.museBridgeConnect,
+        params,
+        kanbanosMuseBridgeConnectResultSchema,
+      );
+    },
+
+    async verifyMuseBridge() {
+      const client = await getPluginManagementClient();
+      return client.request(
+        kanbanosProtocolMethods.museBridgeVerify,
+        {},
+        kanbanosMuseBridgeVerifyResultSchema,
+      );
+    },
+
+    async disconnectMuseBridge() {
+      const client = await getPluginManagementClient();
+      return client.request(
+        kanbanosProtocolMethods.museBridgeDisconnect,
+        {},
+        kanbanosMuseBridgeDisconnectResultSchema,
       );
     },
 

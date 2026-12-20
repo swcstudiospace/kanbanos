@@ -32,6 +32,10 @@ import {
   type KanbanOSProviderLoginPollResult,
   type KanbanOSProviderValidateParams,
   type KanbanOSProviderValidateResult,
+  type KanbanOSMuseBridgeConnectParams,
+  type KanbanOSMuseBridgeConnectResult,
+  type KanbanOSMuseBridgeStatus,
+  type KanbanOSMuseBridgeVerifyResult,
   type KanbanOSProtocolMessage,
   type KanbanOSProtocolMethod,
   type KanbanOSProtocolNotification,
@@ -71,6 +75,8 @@ export interface KanbanOSProtocolAgentDependencies {
   toolkit?: KanbanOSProtocolToolkitPort;
   /** Provider 登录会话端口；缺席时 provider/login* 拒绝并说明未配置。 */
   providerLogin?: KanbanOSProtocolProviderLoginPort;
+  /** Muse AI 桥接连接端口；缺席时 museBridge/* 拒绝并说明未配置。 */
+  museBridge?: KanbanOSProtocolMuseBridgePort;
   pluginActivationPort?: PluginActivationPort;
   pluginPreparation?: KanbanOSAppOptions["pluginPreparation"];
   pluginDiscovery?: KanbanOSAppOptions["pluginDiscovery"];
@@ -189,11 +195,24 @@ export interface KanbanOSProtocolProviderLoginPort {
   validate(params: KanbanOSProviderValidateParams): Promise<KanbanOSProviderValidateResult>;
 }
 
+export interface KanbanOSProtocolMuseBridgePort {
+  /** 桥接连接状态（不返回 token）。 */
+  status(): Promise<KanbanOSMuseBridgeStatus>;
+  /** 用不透明 token 主动校验桥接端点并保存凭据。 */
+  connect(params: KanbanOSMuseBridgeConnectParams): Promise<KanbanOSMuseBridgeConnectResult>;
+  /** 用已保存的 token 重新主动校验。 */
+  verify(): Promise<KanbanOSMuseBridgeVerifyResult>;
+  /** 清除已保存的桥接凭据。 */
+  disconnect(): Promise<KanbanOSMuseBridgeStatus>;
+}
+
 export interface KanbanOSProtocolAgentServerContext {
   /** See KanbanOSProtocolAgentDependencies.toolkit. */
   toolkit?: KanbanOSProtocolToolkitPort;
   /** See KanbanOSProtocolAgentDependencies.providerLogin. */
   providerLogin?: KanbanOSProtocolProviderLoginPort;
+  /** See KanbanOSProtocolAgentDependencies.museBridge. */
+  museBridge?: KanbanOSProtocolMuseBridgePort;
   /** See KanbanOSProtocolAgentDependencies.connectorSlashCommandOptions; absent when no connector boot is wired. */
   connectorSlashCommandOptions?: KanbanOSProtocolAgentDependencies["connectorSlashCommandOptions"];
   /** 本 stdio Host 已确认能接收目录来源字段；随进程关闭失效，不存目录缓存。 */

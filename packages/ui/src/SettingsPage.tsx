@@ -84,6 +84,7 @@ import {
   type SettingsShareTaskTarget,
 } from "@/conversation-share-interaction/SettingsShareManagement.js";
 import { ModelProviderSection } from "@/settings/ModelProviderSection.js";
+import { MuseAiBridgeSection } from "@/settings/MuseAiBridgeSection.js";
 import { useCodingPlanUpgradeDialog } from "@/settings/CodingPlanUpgradeDialogProvider.js";
 import { useEnterpriseCodingPlanProducts } from "@/settings/model-provider-section/useEnterpriseCodingPlanProducts.js";
 import { UsageStatsSection, type UsageStatsSectionTab } from "@/settings/UsageStatsSection.js";
@@ -2130,6 +2131,10 @@ export function SettingsPage({
                                   setPendingModelProviderTarget(undefined)
                                 }
                               />
+                            </ServiceProvider>
+                          ) : activeSection === "museAi" ? (
+                            <ServiceProvider services={localHostServices}>
+                              <MuseAiBridgeSection />
                             </ServiceProvider>
                           ) : activeSection === "personalization" ? (
                             // 个性化指令编辑的是本机 ~/.kanbanos/AGENTS.md（Agent 实际读取的文件）。

@@ -10,6 +10,7 @@ import type {
   WSLConnectOptions,
 } from "./remoteTarget.js";
 import type { PluginSandboxPlatformPort } from "./mcp-apps/contract.js";
+import type { KanbanOSTailscaleStatus } from "./tailscale.js";
 import type {
   LoadCliMcpFromUserDirectoryRequest,
   LoadCliMcpFromUserDirectoryResult,
@@ -1050,6 +1051,12 @@ export interface IPlatformService {
 
   /** 使用系统默认应用打开本地文件；普通 Web 平台返回 unsupported。 */
   openExternalFile?(path: string): Promise<{ success: boolean; error?: string }>;
+
+  /**
+   * 探测本机 Tailscale 状态与 Muse AI 桥接对端（Desktop：tailscale CLI；浏览器/手机：unsupported）。
+   * 旧宿主未实现时调用方按 unsupported 处理；UI 不得把缺席探测显示为 connected。
+   */
+  getTailscaleStatus?(): Promise<KanbanOSTailscaleStatus>;
 
   /** 打开 KanbanOS Computer Use 的完整权限引导。Desktop only。 */
   openCuaPermissionOnboarding?(
