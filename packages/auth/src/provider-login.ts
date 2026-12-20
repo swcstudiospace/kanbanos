@@ -274,8 +274,9 @@ export class ProviderLoginEngine {
     this.inFlight.set(input.loginId, done);
     try {
       if (this.deps.now() >= session.deadlineAt) {
+        const expired = this.finish(session, { status: "expired" });
         await this.dispose(session);
-        return this.finish(session, { status: "expired" });
+        return expired;
       }
       if (session.kind === "device-code") {
         if (input.callbackUrl !== undefined) {
@@ -316,12 +317,16 @@ export class ProviderLoginEngine {
       case "slow_down":
         session.intervalMs += SLOW_DOWN_STEP_MS;
         return { status: "slow_down", intervalSeconds: Math.ceil(session.intervalMs / 1000) };
-      case "denied":
+      case "denied": {
+        const denied = this.finish(session, { status: "denied" });
         await this.dispose(session);
-        return this.finish(session, { status: "denied" });
-      case "expired":
+        return denied;
+      }
+      case "expired": {
+        const expired = this.finish(session, { status: "expired" });
         await this.dispose(session);
-        return this.finish(session, { status: "expired" });
+        return expired;
+      }
     }
   }
 
@@ -334,10 +339,18 @@ export class ProviderLoginEngine {
     }
     if (session.callbackError !== undefined) {
       const error = session.callbackError;
-      await this.dispose(session);
-      if (error.code === "access_denied") return this.finish(session, { status: "denied" });
+      if (error.code === "access_denied") {
+        const denied = this.finish(session, { status: "denied" });
+        await this.dispose(session);
+        return denied;
+      }
       // The loopback receiver settles only on a state-valid callback: its timeout is the session expiring.
-      if (error.code === "timeout") return this.finish(session, { status: "expired" });
+      if (error.code === "timeout") {
+        const expired = this.finish(session, { status: "expired" });
+        await this.dispose(session);
+        return expired;
+      }
+      await this.dispose(session);
       throw error;
     }
     if (session.callback !== undefined) {
@@ -355,8 +368,12 @@ export class ProviderLoginEngine {
       throw new AuthError("state_mismatch", "callback state does not match the login session");
     }
     if (outcome.kind === "error") {
+      if (outcome.error === "access_denied") {
+        const denied = this.finish(session, { status: "denied" });
+        await this.dispose(session);
+        return denied;
+      }
       await this.dispose(session);
-      if (outcome.error === "access_denied") return this.finish(session, { status: "denied" });
       throw new AuthError("protocol_error", "the authorization server returned an error");
     }
     let credential: OAuthCredential;
@@ -414,10 +431,10 @@ export class ProviderLoginEngine {
     }
     for (const session of this.sessions.values()) {
       if (nowMs >= session.deadlineAt && !this.inFlight.has(session.loginId)) {
-        await this.dispose(session);
-        // Same terminal result the poll expiry path records, so sweeping first cannot change
-        // what the next poll observes.
+        // Record the terminal result before disposal (which awaits the loopback shutdown), so a
+        // concurrent poll in that window sees `expired` — the same as the poll expiry path.
         this.finish(session, { status: "expired" });
+        await this.dispose(session);
       }
     }
   }
