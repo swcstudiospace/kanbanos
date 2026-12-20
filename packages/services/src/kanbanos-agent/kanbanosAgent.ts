@@ -32,7 +32,18 @@ import type {
   KanbanOSTaskTokenUsageResult,
 } from "@kanbanos/shared";
 import type { DynamicWorkflowMode } from "@kanbanos/shared";
-import type { KanbanOSToolkitSnapshot, KanbanOSToolkitToolId } from "@kanbanos/shared";
+import type {
+  KanbanOSProviderLoginBeginParams,
+  KanbanOSProviderLoginBeginResult,
+  KanbanOSProviderLoginCancelParams,
+  KanbanOSProviderLoginCatalogResult,
+  KanbanOSProviderLoginPollParams,
+  KanbanOSProviderLoginPollResult,
+  KanbanOSProviderValidateParams,
+  KanbanOSProviderValidateResult,
+  KanbanOSToolkitSnapshot,
+  KanbanOSToolkitToolId,
+} from "@kanbanos/shared";
 import type { KanbanOSAutomation, KanbanOSAutomationRun } from "@kanbanos/shared";
 import type {
   KanbanOSStorageStartupState,
@@ -726,6 +737,20 @@ export interface IKanbanOSAgentService {
    * 管理面 CLI，再读 toolkit/snapshot，所以返回值总是「用户偏好 + 探测事实」。
    */
   getToolkitSnapshot(): Promise<KanbanOSToolkitSnapshot>;
+  /** 需要登录的 provider 目录（authKind 与当前登录引擎是否可执行）。 */
+  getProviderLoginCatalog(): Promise<KanbanOSProviderLoginCatalogResult>;
+  /** 开始一个 provider 登录会话（device-code / oauth-code）。 */
+  beginProviderLogin(
+    params: KanbanOSProviderLoginBeginParams,
+  ): Promise<KanbanOSProviderLoginBeginResult>;
+  pollProviderLogin(
+    params: KanbanOSProviderLoginPollParams,
+  ): Promise<KanbanOSProviderLoginPollResult>;
+  cancelProviderLogin(params: KanbanOSProviderLoginCancelParams): Promise<void>;
+  /** 校验 provider 字段（本地完整性；凭据只出现在请求里，结果只回报结论）。 */
+  validateProviderCredentials(
+    params: KanbanOSProviderValidateParams,
+  ): Promise<KanbanOSProviderValidateResult>;
   /**
    * 动态工作流用户选择变化的信号（docs/dynamic-workflow/launch.md「The user's choice」）：Host 重新计算
    * 生效模式并串行重发 workspace/updateDynamicWorkflowPolicy。有本机设置权威的 Host 以设置文件为准；
