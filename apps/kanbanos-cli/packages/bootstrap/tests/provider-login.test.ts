@@ -1,0 +1,195 @@
+import { describe, expect, it } from "vitest";
+import { providerLoginRulesFileSchema } from "@kanbanos/shared";
+import type { OAuthCredential } from "@kanbanos/auth";
+import {
+  createProviderLoginPort,
+  createSharedCredentialSink,
+  resolveProviderLoginRulesPath,
+  validateProviderFields,
+} from "../src/provider-login-port.js";
+import {
+  beginProviderLogin,
+  cancelProviderLogin,
+  pollProviderLogin,
+  validateProviderCredentials,
+} from "../src/kanbanos-protocol/provider-login.js";
+import type { KanbanOSProtocolAgentServerContext } from "../src/kanbanos-protocol/server-types.js";
+
+const rules = providerLoginRulesFileSchema.parse({
+  $comment: "test fixtures",
+  source: { name: "oh-my-pi", commit: "test", catalogVersion: "0.0.0", rulesJsonSha256: "0" },
+  providers: [
+    {
+      id: "demo-oauth",
+      name: "Demo OAuth",
+      authKind: "oauth-code",
+      login: {
+        kind: "oauth-code",
+        clientId: { value: "cid" },
+        authorizeUrl: { value: "https://idp.test/authorize" },
+        token: { url: { value: "https://idp.test/token" } },
+        scopes: ["api"],
+        authorizeParams: { prompt: "select_account" },
+        callback: { redirectUri: { value: "vscode://demo/cb" } },
+      },
+    },
+    {
+      id: "demo-hook",
+      name: "Demo Hook",
+      authKind: "custom",
+      login: { kind: "custom", hook: "demo-hook" },
+    },
+  ],
+});
+
+const tokenReply = {
+  access_token: "at-1",
+  refresh_token: "rt-1",
+  token_type: "Bearer",
+  expires_in: 3600,
+  scope: "api",
+};
+
+function tokenFetch(): (input: string, init?: RequestInit) => Promise<Response> {
+  return async (input) => {
+    if (input !== "https://idp.test/token") throw new Error(`unexpected url ${input}`);
+    return new Response(JSON.stringify(tokenReply), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  };
+}
+
+describe("provider login port", () => {
+  it("resolves the rules file from the env var or the builtin config sibling", () => {
+    expect(
+      resolveProviderLoginRulesPath({ KANBANOS_PROVIDER_LOGIN_RULES_FILE: "/x/rules.json" }),
+    ).toBe("/x/rules.json");
+    expect(
+      resolveProviderLoginRulesPath({
+        KANBANOS_BUILTIN_PROVIDER_CONFIG_FILE: "/cfg/provider/kanbanos-builtin.json",
+      }),
+    ).toBe("/cfg/provider/omp-provider-login.generated.json");
+    expect(resolveProviderLoginRulesPath({})).toBeUndefined();
+  });
+
+  it("validates fields locally as complete, partial or empty", () => {
+    expect(validateProviderFields({ providerId: "p", fields: {} })).toEqual({
+      status: "partial",
+      missingFields: ["apiKey"],
+    });
+    expect(
+      validateProviderFields({ providerId: "p", fields: { apiKey: " ", baseUrl: "x" } }),
+    ).toEqual({
+      status: "partial",
+      missingFields: ["apiKey"],
+    });
+    expect(validateProviderFields({ providerId: "p", fields: { apiKey: "sk-1" } })).toEqual({
+      status: "configured",
+    });
+  });
+
+  it("rejects unknown providers, auth-kind mismatches and hook-dependent providers", async () => {
+    const port = createProviderLoginPort({ rules, onCredential: async () => undefined });
+    await expect(port.begin({ providerId: "nope", authKind: "api-key" })).rejects.toMatchObject({
+      code: -32602,
+    });
+    await expect(
+      port.begin({ providerId: "demo-oauth", authKind: "device-code" }),
+    ).rejects.toMatchObject({ code: -32602 });
+    await expect(port.begin({ providerId: "demo-hook", authKind: "custom" })).rejects.toMatchObject(
+      {
+        code: -32023,
+        message: expect.stringContaining("demo-hook"),
+      },
+    );
+  });
+
+  it("runs a manual-paste oauth-code login and hands the credential to the sink only", async () => {
+    const saved: { providerId: string; credential: OAuthCredential }[] = [];
+    const port = createProviderLoginPort({
+      rules,
+      fetchFn: tokenFetch(),
+      onCredential: async (providerId, credential) => {
+        saved.push({ providerId, credential });
+      },
+    });
+    const begin = await port.begin({ providerId: "demo-oauth", authKind: "oauth-code" });
+    const state = new URL(begin.verificationUri).searchParams.get("state");
+    expect(state).not.toBeNull();
+    const done = await port.poll({
+      loginId: begin.loginId,
+      callbackUrl: `vscode://demo/cb?code=code-1&state=${state}`,
+    });
+    expect(done).toEqual({ status: "complete" });
+    expect("credential" in done).toBe(false);
+    expect(saved).toHaveLength(1);
+    expect(saved[0]?.providerId).toBe("demo-oauth");
+    expect(saved[0]?.credential.accessToken.reveal()).toBe("at-1");
+    // Repeated poll stays idempotent and does not deliver the credential twice.
+    await expect(port.poll({ loginId: begin.loginId })).resolves.toEqual({ status: "complete" });
+    expect(saved).toHaveLength(1);
+    await port.cancel({ loginId: begin.loginId });
+    await expect(port.poll({ loginId: begin.loginId })).resolves.toEqual({ status: "complete" });
+  });
+
+  it("writes provider credentials into the shared credential store namespace", async () => {
+    const changes: Record<string, string | null>[] = [];
+    const sink = createSharedCredentialSink({
+      updateMany: async (entries) => {
+        changes.push({ ...entries });
+        return true;
+      },
+    });
+    const credential: OAuthCredential = {
+      kind: "oauth",
+      accessToken: { reveal: () => "at-2" } as unknown as OAuthCredential["accessToken"],
+      refreshToken: { reveal: () => "rt-2" } as unknown as OAuthCredential["refreshToken"],
+      expiresAt: 1234,
+      scopes: ["api", "read"],
+      tokenType: "Bearer",
+    };
+    await sink("demo-oauth", credential);
+    expect(changes[0]).toEqual({
+      "provider:demo-oauth:access_token": "at-2",
+      "provider:demo-oauth:refresh_token": "rt-2",
+      "provider:demo-oauth:expires_at": "1234",
+      "provider:demo-oauth:token_type": "Bearer",
+      "provider:demo-oauth:scopes": "api read",
+    });
+  });
+});
+
+describe("provider login protocol handlers", () => {
+  const contextWith = (port?: ReturnType<typeof createProviderLoginPort>) =>
+    ({ providerLogin: port }) as unknown as KanbanOSProtocolAgentServerContext;
+
+  it("rejects with -32023 when no provider login port is configured", async () => {
+    await expect(
+      beginProviderLogin(contextWith(), { providerId: "demo-oauth", authKind: "oauth-code" }),
+    ).rejects.toMatchObject({ code: -32023 });
+  });
+
+  it("validates params before reaching the port and returns the typed results", async () => {
+    const port = createProviderLoginPort({ rules, onCredential: async () => undefined });
+    const context = contextWith(port);
+    await expect(beginProviderLogin(context, { providerId: "demo-oauth" })).rejects.toMatchObject({
+      code: -32602,
+    });
+    const begin = await beginProviderLogin(context, {
+      providerId: "demo-oauth",
+      authKind: "oauth-code",
+    });
+    expect(new URL(begin.verificationUri).searchParams.get("client_id")).toBe("cid");
+    await expect(pollProviderLogin(context, { loginId: begin.loginId })).resolves.toEqual({
+      status: "pending",
+    });
+    await expect(cancelProviderLogin(context, { loginId: begin.loginId })).resolves.toEqual({});
+    await expect(
+      validateProviderCredentials(context, {
+        providerId: "demo-oauth",
+        fields: { apiKey: "sk-1" },
+      }),
+    ).resolves.toEqual({ status: "configured" });
+  });
+});

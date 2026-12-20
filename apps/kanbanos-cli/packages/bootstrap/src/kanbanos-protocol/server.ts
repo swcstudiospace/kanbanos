@@ -96,6 +96,12 @@ import {
 } from "./plugins.js";
 import { getToolkitSnapshot, toggleToolkitTool } from "./toolkit.js";
 import {
+  beginProviderLogin,
+  cancelProviderLogin,
+  pollProviderLogin,
+  validateProviderCredentials,
+} from "./provider-login.js";
+import {
   getPluginReferenceCatalog,
   resolveSuggestedPluginReference,
 } from "./plugin-reference-catalog.js";
@@ -357,6 +363,7 @@ export class KanbanOSProtocolAgentServer {
       assertServing: () => this.runtimeResources.assertServing(),
       connectorSlashCommandOptions: deps.connectorSlashCommandOptions,
       toolkit: deps.toolkit,
+      providerLogin: deps.providerLogin,
       deps: resolvedDeps,
       logger: this.logger,
       appRuntimePreferences: {
@@ -935,6 +942,14 @@ export class KanbanOSProtocolAgentServer {
         return await getToolkitSnapshot(this.context, request.params);
       case kanbanosProtocolMethods.toolkitToggle:
         return await toggleToolkitTool(this.context, request.params);
+      case kanbanosProtocolMethods.providerLoginBegin:
+        return await beginProviderLogin(this.context, request.params);
+      case kanbanosProtocolMethods.providerLoginPoll:
+        return await pollProviderLogin(this.context, request.params);
+      case kanbanosProtocolMethods.providerLoginCancel:
+        return await cancelProviderLogin(this.context, request.params);
+      case kanbanosProtocolMethods.providerValidate:
+        return await validateProviderCredentials(this.context, request.params);
       case kanbanosProtocolMethods.pluginsList:
         return await listPlugins(this.context, request.params);
       case kanbanosProtocolMethods.pluginsReferenceCatalogWithCategory:

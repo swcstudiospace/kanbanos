@@ -24,6 +24,13 @@ import {
   type KanbanOSDeliveryKind,
   type ModelSelection,
   type KanbanOSModelContextBudgetStrategy,
+  type KanbanOSProviderLoginBeginParams,
+  type KanbanOSProviderLoginBeginResult,
+  type KanbanOSProviderLoginCancelParams,
+  type KanbanOSProviderLoginPollParams,
+  type KanbanOSProviderLoginPollResult,
+  type KanbanOSProviderValidateParams,
+  type KanbanOSProviderValidateResult,
   type KanbanOSProtocolMessage,
   type KanbanOSProtocolMethod,
   type KanbanOSProtocolNotification,
@@ -61,6 +68,8 @@ export interface KanbanOSProtocolAgentDependencies {
    * toolkit/toggle 不落地。快照 undefined 表示 connectors 根无法解析（打包构建缺 connectors/）。
    */
   toolkit?: KanbanOSProtocolToolkitPort;
+  /** Provider 登录会话端口；缺席时 provider/login* 拒绝并说明未配置。 */
+  providerLogin?: KanbanOSProtocolProviderLoginPort;
   pluginActivationPort?: PluginActivationPort;
   pluginPreparation?: KanbanOSAppOptions["pluginPreparation"];
   pluginDiscovery?: KanbanOSAppOptions["pluginDiscovery"];
@@ -168,9 +177,18 @@ export interface KanbanOSProtocolToolkitPort {
   toggle(id: ConnectorId, enabled: boolean, source: string): Promise<ConnectorSnapshot | undefined>;
 }
 
+export interface KanbanOSProtocolProviderLoginPort {
+  begin(params: KanbanOSProviderLoginBeginParams): Promise<KanbanOSProviderLoginBeginResult>;
+  poll(params: KanbanOSProviderLoginPollParams): Promise<KanbanOSProviderLoginPollResult>;
+  cancel(params: KanbanOSProviderLoginCancelParams): Promise<void>;
+  validate(params: KanbanOSProviderValidateParams): Promise<KanbanOSProviderValidateResult>;
+}
+
 export interface KanbanOSProtocolAgentServerContext {
   /** See KanbanOSProtocolAgentDependencies.toolkit. */
   toolkit?: KanbanOSProtocolToolkitPort;
+  /** See KanbanOSProtocolAgentDependencies.providerLogin. */
+  providerLogin?: KanbanOSProtocolProviderLoginPort;
   /** See KanbanOSProtocolAgentDependencies.connectorSlashCommandOptions; absent when no connector boot is wired. */
   connectorSlashCommandOptions?: KanbanOSProtocolAgentDependencies["connectorSlashCommandOptions"];
   /** 本 stdio Host 已确认能接收目录来源字段；随进程关闭失效，不存目录缓存。 */
