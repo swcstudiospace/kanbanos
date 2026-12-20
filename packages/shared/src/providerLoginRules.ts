@@ -105,3 +105,153 @@ export function classifyProviderLoginRule(
   if (envHook !== undefined) hooks.add(envHook);
   return { flow: "hook", hooks: [...hooks].sort() };
 }
+
+/** Auth package's ProviderLoginFlow, structurally (shared cannot import @kanbanos/auth). */
+export interface DeclarativeDeviceCodeFlowConfig {
+  readonly kind: "device-code";
+  readonly providerId: string;
+  readonly clientId: string;
+  readonly deviceAuthorizationEndpoint: string;
+  readonly tokenEndpoint: string;
+  readonly scopes: readonly string[];
+}
+
+export interface DeclarativeOAuthCodeFlowConfig {
+  readonly kind: "oauth-code";
+  readonly providerId: string;
+  readonly clientId: string;
+  readonly authorizationEndpoint: string;
+  readonly tokenEndpoint: string;
+  readonly scopes: readonly string[];
+  readonly redirectUri?: string;
+  readonly extraAuthorizeParams?: Readonly<Record<string, string>>;
+}
+
+export type DeclarativeProviderLoginFlowConfig =
+  | DeclarativeDeviceCodeFlowConfig
+  | DeclarativeOAuthCodeFlowConfig;
+
+export type ProviderLoginFlowMapping =
+  | { readonly ok: true; readonly flow: DeclarativeProviderLoginFlowConfig }
+  | {
+      readonly ok: false;
+      readonly reason: "hook" | "keyless" | "missing-field";
+      readonly hooks: readonly string[];
+      /** Missing rule fields for `missing-field` (sorted, e.g. "clientId", "tokenEndpoint"). */
+      readonly missing: readonly string[];
+    };
+
+function nestedRecord(
+  value: unknown,
+  ...keys: readonly string[]
+): Record<string, unknown> | undefined {
+  let current: unknown = value;
+  for (const key of keys) {
+    if (typeof current !== "object" || current === null || Array.isArray(current)) return undefined;
+    current = (current as Record<string, unknown>)[key];
+  }
+  return typeof current === "object" && current !== null && !Array.isArray(current)
+    ? (current as Record<string, unknown>)
+    : undefined;
+}
+
+function ruleString(...candidates: readonly unknown[]): string | undefined {
+  for (const candidate of candidates) {
+    const value = asString(candidate);
+    if (value !== undefined) return value;
+  }
+  return undefined;
+}
+
+function stringList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((entry): entry is string => typeof entry === "string" && entry.length > 0);
+}
+
+function stringRecord(value: unknown): Record<string, string> | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const out: Record<string, string> = {};
+  for (const [key, raw] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof raw === "string") out[key] = raw;
+  }
+  return Object.keys(out).length === 0 ? undefined : out;
+}
+
+/**
+ * Maps one generated login rule to the declarative flow config the auth login engine runs, or
+ * explains why it cannot (hook-dependent, keyless, or missing rule fields). Only device-code and
+ * oauth-code rules without hook references map; every other provider is refused with the hooks it
+ * needs (see classifyProviderLoginRule).
+ */
+export function declarativeProviderLoginFlow(
+  entry: ProviderLoginRuleEntry,
+): ProviderLoginFlowMapping {
+  const classification = classifyProviderLoginRule(entry);
+  if (classification.flow === "keyless") {
+    return { ok: false, reason: "keyless", hooks: [], missing: [] };
+  }
+  if (classification.flow !== "declarative" || entry.login === null) {
+    return { ok: false, reason: "hook", hooks: classification.hooks, missing: [] };
+  }
+  const login = entry.login;
+  const kind = asString(login.kind);
+  const clientId = ruleString(nestedRecord(login, "clientId")?.value, login.clientId);
+  const tokenEndpoint = ruleString(nestedRecord(login, "token", "url")?.value);
+  const scopes = stringList(login.scopes);
+  const missing: string[] = [];
+  if (clientId === undefined) missing.push("clientId");
+  if (tokenEndpoint === undefined) missing.push("tokenEndpoint");
+
+  if (kind === "device-code") {
+    const deviceAuthorizationEndpoint = ruleString(nestedRecord(login, "device", "url")?.value);
+    if (deviceAuthorizationEndpoint === undefined) missing.push("deviceAuthorizationEndpoint");
+    if (
+      missing.length > 0 ||
+      clientId === undefined ||
+      tokenEndpoint === undefined ||
+      deviceAuthorizationEndpoint === undefined
+    ) {
+      return { ok: false, reason: "missing-field", hooks: [], missing: missing.sort() };
+    }
+    return {
+      ok: true,
+      flow: {
+        kind: "device-code",
+        providerId: entry.id,
+        clientId,
+        deviceAuthorizationEndpoint,
+        tokenEndpoint,
+        scopes,
+      },
+    };
+  }
+  if (kind === "oauth-code") {
+    const authorizationEndpoint = ruleString(nestedRecord(login, "authorizeUrl")?.value);
+    if (authorizationEndpoint === undefined) missing.push("authorizationEndpoint");
+    if (
+      missing.length > 0 ||
+      clientId === undefined ||
+      tokenEndpoint === undefined ||
+      authorizationEndpoint === undefined
+    ) {
+      return { ok: false, reason: "missing-field", hooks: [], missing: missing.sort() };
+    }
+    const redirectUri = ruleString(nestedRecord(login, "callback", "redirectUri")?.value);
+    const extraAuthorizeParams = stringRecord(login.authorizeParams);
+    return {
+      ok: true,
+      flow: {
+        kind: "oauth-code",
+        providerId: entry.id,
+        clientId,
+        authorizationEndpoint,
+        tokenEndpoint,
+        scopes,
+        ...(redirectUri === undefined ? {} : { redirectUri }),
+        ...(extraAuthorizeParams === undefined ? {} : { extraAuthorizeParams }),
+      },
+    };
+  }
+  // classifyProviderLoginRule only reports declarative for device/oauth rules; keep the refusal honest.
+  return { ok: false, reason: "missing-field", hooks: [], missing: ["kind"] };
+}

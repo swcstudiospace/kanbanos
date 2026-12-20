@@ -4,7 +4,9 @@ import { describe, expect, it } from "vitest";
 import {
   classifyProviderLoginRule,
   collectLoginRuleHooks,
+  declarativeProviderLoginFlow,
   providerLoginRulesFileSchema,
+  type ProviderLoginRuleEntry,
 } from "../src/providerLoginRules.js";
 
 const rulesFile = providerLoginRulesFileSchema.parse(
@@ -66,5 +68,112 @@ describe("provider login rules (generated)", () => {
         device: { hook: "device" },
       }),
     ).toEqual(["after", "custom", "device", "token-url"]);
+  });
+});
+
+describe("declarativeProviderLoginFlow", () => {
+  const entry = (id: string): ProviderLoginRuleEntry => {
+    const found = byId.get(id);
+    if (found === undefined) throw new Error(`missing generated login rule for ${id}`);
+    return found;
+  };
+
+  it("maps the one declarative oauth-code rule to the engine flow config", () => {
+    expect(declarativeProviderLoginFlow(entry("gitlab-duo-agent"))).toEqual({
+      ok: true,
+      flow: {
+        kind: "oauth-code",
+        providerId: "gitlab-duo-agent",
+        clientId: "36f2a70cddeb5a0889d4fd8295c241b7e9848e89cf9e599d0eed2d8e5350fbf5",
+        authorizationEndpoint: "https://gitlab.com/oauth/authorize",
+        tokenEndpoint: "https://gitlab.com/oauth/token",
+        scopes: ["api"],
+        redirectUri: "vscode://gitlab.gitlab-workflow/authentication",
+      },
+    });
+  });
+
+  it("refuses hook-dependent and keyless rules with their classification", () => {
+    expect(declarativeProviderLoginFlow(entry("muse-code"))).toEqual({
+      ok: false,
+      reason: "hook",
+      hooks: ["muse-code-key"],
+      missing: [],
+    });
+    expect(declarativeProviderLoginFlow(entry("github-copilot"))).toEqual({
+      ok: false,
+      reason: "hook",
+      hooks: ["github-copilot"],
+      missing: [],
+    });
+    expect(declarativeProviderLoginFlow(entry("local"))).toEqual({
+      ok: false,
+      reason: "keyless",
+      hooks: [],
+      missing: [],
+    });
+  });
+
+  it("reports missing declarative fields and maps a complete device-code rule", () => {
+    const partial: ProviderLoginRuleEntry = {
+      id: "partial-oauth",
+      name: "Partial OAuth",
+      authKind: "oauth-code",
+      login: {
+        kind: "oauth-code",
+        clientId: { value: "cid" },
+        authorizeUrl: { value: "https://idp.test/authorize" },
+      },
+    };
+    expect(declarativeProviderLoginFlow(partial)).toEqual({
+      ok: false,
+      reason: "missing-field",
+      hooks: [],
+      missing: ["tokenEndpoint"],
+    });
+    const device: ProviderLoginRuleEntry = {
+      id: "device-ok",
+      name: "Device OK",
+      authKind: "device-code",
+      login: {
+        kind: "device-code",
+        clientId: { value: "cid" },
+        device: { url: { value: "https://idp.test/device" } },
+        token: { url: { value: "https://idp.test/token" } },
+        scopes: ["read", "write"],
+      },
+    };
+    expect(declarativeProviderLoginFlow(device)).toEqual({
+      ok: true,
+      flow: {
+        kind: "device-code",
+        providerId: "device-ok",
+        clientId: "cid",
+        deviceAuthorizationEndpoint: "https://idp.test/device",
+        tokenEndpoint: "https://idp.test/token",
+        scopes: ["read", "write"],
+      },
+    });
+  });
+
+  it("treats an env-only clientId as a missing field", () => {
+    const envOnly: ProviderLoginRuleEntry = {
+      id: "env-client",
+      name: "Env Client",
+      authKind: "oauth-code",
+      login: {
+        kind: "oauth-code",
+        clientId: { env: ["IDP_CLIENT_ID"] },
+        authorizeUrl: { value: "https://idp.test/authorize" },
+        token: { url: { value: "https://idp.test/token" } },
+        authorizeParams: { prompt: "select_account" },
+      },
+    };
+    expect(declarativeProviderLoginFlow(envOnly)).toEqual({
+      ok: false,
+      reason: "missing-field",
+      hooks: [],
+      missing: ["clientId"],
+    });
   });
 });
