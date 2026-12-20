@@ -602,11 +602,14 @@ function describeRowSkips(skips) {
  * Login 规则里引用的 hook 名（口径与 packages/shared/src/providerLoginRules.ts 的
  * collectLoginRuleHooks 一致）：custom login hook、afterExchange、端点 url hook。
  */
+/** 只清理本地缓存、不改变凭据也不参与流程的 oh-my-pi hook(与 shared PROVIDER_LOGIN_INERT_HOOKS 同一份名单)。 */
+const INERT_LOGIN_HOOKS = new Set(["gitlab-duo-clear-cache"]);
 function loginRuleHooks(login) {
   if (!isRecord(login)) return [];
   const hooks = new Set();
   const add = (value) => {
-    if (typeof value === "string" && value.trim()) hooks.add(value.trim());
+    const hook = typeof value === "string" && value.trim() ? value.trim() : undefined;
+    if (hook !== undefined && !INERT_LOGIN_HOOKS.has(hook)) hooks.add(hook);
   };
   add(login.hook);
   add(login.afterExchange);

@@ -50,7 +50,7 @@ describe("provider login rules (generated)", () => {
     expect(classify("gitlab-duo-agent")).toEqual({ flow: "declarative", hooks: [] });
     expect(classify("muse-code")).toEqual({ flow: "hook", hooks: ["muse-code-key"] });
     expect(classify("xai-oauth")).toEqual({ flow: "hook", hooks: ["xai-token-endpoint"] });
-    expect(classify("gitlab-duo")).toEqual({ flow: "hook", hooks: ["gitlab-duo-clear-cache"] });
+    expect(classify("gitlab-duo")).toEqual({ flow: "declarative", hooks: [] });
     expect(classify("github-copilot")).toEqual({ flow: "hook", hooks: ["github-copilot"] });
     expect(classify("amazon-bedrock")).toEqual({ flow: "hook", hooks: ["aws-bedrock"] });
     expect(classify("local")).toEqual({ flow: "keyless", hooks: [] });

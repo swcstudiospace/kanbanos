@@ -252,10 +252,9 @@
     {
       "id": "gitlab-duo",
       "name": "GitLab Duo Non-Agentic",
-      "disposition": "login-required",
+      "disposition": "generated",
       "authKind": "oauth-code",
-      "reason": "first-party-client",
-      "detail": "login: oauth-code"
+      "loginKind": "oauth-code"
     },
     {
       "id": "gitlab-duo-agent",

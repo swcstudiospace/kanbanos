@@ -445,14 +445,14 @@ export async function runKanbanOSProtocolAgent(
         ? {}
         : {
             materialize: async (entry, accessToken) => {
-              const createdProviderId = await materializeLoginProvider(providerConfigService, {
+              const createdProviderIds = await materializeLoginProvider(providerConfigService, {
                 providerId: entry.id,
                 providerName: entry.name,
                 accessToken,
               });
-              logger.info("Provider login materialized personal provider", {
+              logger.info("Provider login materialized personal providers", {
                 providerId: entry.id,
-                createdProviderId: createdProviderId ?? null,
+                createdProviderIds,
               });
             },
           }),

@@ -122,20 +122,27 @@ export async function materializeLoginProvider(
     readonly providerName: string;
     readonly accessToken: string;
   },
-): Promise<string | undefined> {
+): Promise<readonly string[]> {
   const snapshot = await configService.read();
-  const templateId = [input.providerId, `omp-${input.providerId}`].find(
-    (candidate) => snapshot.kanbanosBuiltinProviderTemplates.get(candidate) !== undefined,
-  );
-  if (templateId === undefined) return undefined;
-  const created = await configService.createPersonalProvider({
-    templateId,
-    providerName: input.providerName,
-    initialConfig: new ProviderConfig({
-      access: new ApiKeyAccessConfig({ apiKey: input.accessToken }),
-    }),
-  });
-  return created.providerId;
+  const templates = snapshot.kanbanosBuiltinProviderTemplates;
+  const prefix = `omp-${input.providerId}-`;
+  // 模板 id 可能是 providerId 本身、omp-<providerId>,或多 wire API 分组时的 omp-<providerId>-<suffix>;
+  // 每个匹配模板都创建一个 Personal Provider,让该供应商的全部模型都可用。
+  const templateIds = [input.providerId, `omp-${input.providerId}`]
+    .filter((candidate) => templates.get(candidate) !== undefined)
+    .concat([...templates.keys()].filter((candidate) => candidate.startsWith(prefix)).sort());
+  const createdProviderIds: string[] = [];
+  for (const templateId of templateIds) {
+    const created = await configService.createPersonalProvider({
+      templateId,
+      providerName: input.providerName,
+      initialConfig: new ProviderConfig({
+        access: new ApiKeyAccessConfig({ apiKey: input.accessToken }),
+      }),
+    });
+    createdProviderIds.push(created.providerId);
+  }
+  return createdProviderIds;
 }
 
 export type ProviderLoginMaterializer = (
