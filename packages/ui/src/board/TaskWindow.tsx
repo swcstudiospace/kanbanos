@@ -7,6 +7,7 @@ import { buildTaskIssueTree, type TaskIssueNode } from "@/board/taskIssueSource.
 import { useTaskIssues } from "@/board/useTaskIssues.js";
 import { COLUMN_LABEL_ID } from "@/board/columnLabels.js";
 import { LinkedIssuesSection } from "@/board/LinkedIssuesSection.js";
+import { LinearTokenForm } from "@/board/LinearTokenForm.js";
 
 export interface TaskWindowProps {
   readonly task: KanbanOSTaskMeta;
@@ -74,7 +75,7 @@ export function TaskWindow({
   onOpenSession,
 }: TaskWindowProps) {
   const { intl, locale } = useKanbanOSIntl();
-  const { state: issues, retry } = useTaskIssues(task.taskId);
+  const { state: issues, retry } = useTaskIssues(task);
   const formatTime = (ms: number) =>
     new Date(ms).toLocaleString(locale, {
       month: "short",
@@ -148,6 +149,11 @@ export function TaskWindow({
           <div className="mt-2 text-sm text-muted-foreground" aria-live="polite">
             {issues.status === "not-connected" ? (
               <p>{intl.formatMessage({ id: "board.issues.notConnected" })}</p>
+            ) : issues.status === "not-configured" ? (
+              <div className="flex flex-col gap-2">
+                <p>{intl.formatMessage({ id: "board.issues.notConfigured" })}</p>
+                <LinearTokenForm onSaved={retry} />
+              </div>
             ) : issues.status === "loading" ? (
               <p>{intl.formatMessage({ id: "board.issues.loading" })}</p>
             ) : issues.status === "error" ? (

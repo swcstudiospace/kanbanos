@@ -3114,6 +3114,11 @@ const enUS: Record<string, string> = {
   "board.links.saveFailed": "The link could not be saved.",
   "board.links.source.linear": "Linear",
   "board.links.source.notion": "Notion",
+  "board.issues.notConfigured":
+    "No Linear API key is saved yet. Add one to show the linked Linear issues and their sub-issues.",
+  "board.issues.linearTokenLabel": "Linear API key",
+  "board.issues.linearTokenSave": "Save key",
+  "board.issues.linearTokenSaveFailed": "The key could not be saved.",
   "board.issues.notConnected":
     "No issue tracker is connected, so no issues are shown for this task.",
   "board.issues.loading": "Loading issues…",
