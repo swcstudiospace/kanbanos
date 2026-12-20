@@ -13,7 +13,9 @@ import {
   normalizeAgentProviderToKanbanOSAgent,
   kanbanosTaskMetaSchema,
   resolveWorkspaceKey,
+  normalizeLinkedIssues,
   type KanbanOSProvider,
+  type KanbanOSTaskLinkedIssue,
   type KanbanOSTaskMeta,
 } from "@kanbanos/shared";
 import type {
@@ -1169,6 +1171,43 @@ export class TaskIndexRepo {
         this.admitTaskGroup(result, row.archived === 1, row.deleted === 1);
         db.exec("COMMIT");
         return result;
+      } catch (error) {
+        if (db.isTransaction) db.exec("ROLLBACK");
+        throw error;
+      }
+    });
+  }
+
+  /**
+   * 设置 task 关联的外部 Issue（只写 meta_json；linkedIssues 不参与索引查询，无需单独列）。
+   * 去重保留首次出现的顺序，空列表清空关联。
+   */
+  async setTaskLinkedIssues(params: {
+    workspacePath: string;
+    workspaceIdentity?: string;
+    taskId: string;
+    linkedIssues: readonly KanbanOSTaskLinkedIssue[];
+  }): Promise<KanbanOSTaskMeta> {
+    await this.ensureReady();
+    return this.enqueueWrite(params, () => {
+      const db = this.getDatabase();
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const row = this.getTaskRow(params);
+        if (!row || row.deleted === 1)
+          throw new Error(`task index 中不存在 task: ${params.taskId}`);
+        const current = rowToMeta(row);
+        const linkedIssues = normalizeLinkedIssues(params.linkedIssues);
+        const nextMeta: KanbanOSTaskMeta = { ...current };
+        if (linkedIssues.length > 0) nextMeta.linkedIssues = linkedIssues;
+        else delete nextMeta.linkedIssues;
+        db.prepare("UPDATE tasks SET meta_json = ? WHERE workspace_key = ? AND task_id = ?").run(
+          serializeMetaJson(nextMeta),
+          workspaceKey(params),
+          params.taskId,
+        );
+        db.exec("COMMIT");
+        return rowToMeta(this.getTaskRow(params)!);
       } catch (error) {
         if (db.isTransaction) db.exec("ROLLBACK");
         throw error;

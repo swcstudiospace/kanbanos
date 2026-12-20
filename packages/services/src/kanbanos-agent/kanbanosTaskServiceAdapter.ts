@@ -3119,6 +3119,13 @@ export function createKanbanOSTaskServiceAdapter(
       return meta;
     },
 
+    async setTaskLinkedIssues(params): Promise<KanbanOSTaskMeta> {
+      const meta = await taskIndexRepo.setTaskLinkedIssues(params);
+      // linkedIssues 只在 meta_json：没有索引列，必须广播 task_meta_changed 让各端重拉 membership。
+      emitWorkspaceTaskListChanged(params, meta, "task_meta_changed");
+      return meta;
+    },
+
     async setTaskPinned(params): Promise<KanbanOSTaskMeta> {
       const meta = await updateIndexedTaskState(params, {
         pinned: params.pinned,

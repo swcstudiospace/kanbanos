@@ -433,3 +433,4 @@ export * from "./request-security-edition/verification-policy.js";
 export * from "./conversation-share-tool-presentation.js";
 
 export * from "./board/deriveBoardColumns.js";
+export * from "./board/taskIssueLinks.js";

@@ -370,6 +370,19 @@ export interface KanbanOSTaskMeta {
   changeSummary?: KanbanOSTaskChangeSummary;
   /** kanbanos-cli /goal 会话目标；null 表示已显式清空。 */
   target?: KanbanOSTaskGoal | null;
+  /**
+   * 任务关联的外部跟踪器 Issue（owner 裁定：存在 task 上，由 kickoff 写入或在 Task 窗口手动关联）。
+   * 子 Issue 不在这里存，来自跟踪器自身的父子链接。列表顺序即关联顺序，同一 source+id 只出现一次。
+   */
+  linkedIssues?: KanbanOSTaskLinkedIssue[];
+}
+export interface KanbanOSTaskLinkedIssue {
+  readonly source: "linear" | "notion";
+  /** 跟踪器里的原生 id：Linear 为 Issue identifier（如 SPE-52307）或 UUID；Notion 为 page id（带连字符的 UUID）。 */
+  readonly id: string;
+  /** 人读标识（如 SPE-52307），仅 Linear。 */
+  readonly identifier?: string;
+  readonly url?: string;
 }
 export interface KanbanOSTaskRepairState {
   /** Claude 原生日志补齐历史 snapshot assistant 正文的修复版本。 */

@@ -6,6 +6,7 @@ import { useKanbanOSIntl } from "@/i18n/IntlProvider.js";
 import { buildTaskIssueTree, type TaskIssueNode } from "@/board/taskIssueSource.js";
 import { useTaskIssues } from "@/board/useTaskIssues.js";
 import { COLUMN_LABEL_ID } from "@/board/columnLabels.js";
+import { LinkedIssuesSection } from "@/board/LinkedIssuesSection.js";
 
 export interface TaskWindowProps {
   readonly task: KanbanOSTaskMeta;
@@ -143,7 +144,8 @@ export function TaskWindow({
           <h3 id="board-task-issues" className="text-sm font-medium text-foreground">
             {intl.formatMessage({ id: "board.window.issues" })}
           </h3>
-          <div className="mt-1 text-sm text-muted-foreground" aria-live="polite">
+          <LinkedIssuesSection task={task} />
+          <div className="mt-2 text-sm text-muted-foreground" aria-live="polite">
             {issues.status === "not-connected" ? (
               <p>{intl.formatMessage({ id: "board.issues.notConnected" })}</p>
             ) : issues.status === "loading" ? (
