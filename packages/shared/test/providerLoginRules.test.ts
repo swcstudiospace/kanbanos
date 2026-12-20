@@ -48,7 +48,7 @@ describe("provider login rules (generated)", () => {
       return classifyProviderLoginRule(entry);
     };
     expect(classify("gitlab-duo-agent")).toEqual({ flow: "declarative", hooks: [] });
-    expect(classify("muse-code")).toEqual({ flow: "hook", hooks: ["muse-code-key"] });
+    expect(classify("muse-code")).toEqual({ flow: "declarative", hooks: [] });
     expect(classify("xai-oauth")).toEqual({ flow: "hook", hooks: ["xai-token-endpoint"] });
     expect(classify("gitlab-duo")).toEqual({ flow: "declarative", hooks: [] });
     expect(classify("github-copilot")).toEqual({ flow: "hook", hooks: ["github-copilot"] });
@@ -94,11 +94,27 @@ describe("declarativeProviderLoginFlow", () => {
     });
   });
 
-  it("refuses hook-dependent and keyless rules with their classification", () => {
+  it("maps the muse-code device rule with its headers and native after-exchange step", () => {
     expect(declarativeProviderLoginFlow(entry("muse-code"))).toEqual({
+      ok: true,
+      flow: {
+        kind: "device-code",
+        providerId: "muse-code",
+        clientId: "1031625952748946",
+        deviceAuthorizationEndpoint: "https://auth.meta.com/oidc/device/authorization/",
+        tokenEndpoint: "https://auth.meta.com/oidc/device/token/",
+        scopes: [],
+        headers: { Accept: "application/json", "x-api-version": "1.0.0" },
+        afterExchange: "muse-code-key",
+      },
+    });
+  });
+
+  it("refuses hook-dependent and keyless rules with their classification", () => {
+    expect(declarativeProviderLoginFlow(entry("xai-oauth"))).toEqual({
       ok: false,
       reason: "hook",
-      hooks: ["muse-code-key"],
+      hooks: ["xai-token-endpoint"],
       missing: [],
     });
     expect(declarativeProviderLoginFlow(entry("github-copilot"))).toEqual({

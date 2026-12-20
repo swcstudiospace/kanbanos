@@ -449,6 +449,7 @@ export async function runKanbanOSProtocolAgent(
                 providerId: entry.id,
                 providerName: entry.name,
                 accessToken,
+                ...(entry.templateIds === undefined ? {} : { templateIds: entry.templateIds }),
               });
               logger.info("Provider login materialized personal providers", {
                 providerId: entry.id,

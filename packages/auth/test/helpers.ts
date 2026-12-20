@@ -34,6 +34,10 @@ export function jsonResponse(
 export interface RecordedCall {
   readonly url: string;
   readonly body: URLSearchParams;
+  /** Lowercased header name -> value of the request. */
+  readonly headers: Readonly<Record<string, string>>;
+  /** Raw request body string (JSON bodies are not form-encoded). */
+  readonly rawBody: string;
 }
 
 export function fakeFetch(
@@ -44,7 +48,14 @@ export function fakeFetch(
 } {
   const calls: RecordedCall[] = [];
   const fn: FetchLike = async (url, init) => {
-    const call: RecordedCall = { url, body: new URLSearchParams(String(init?.body ?? "")) };
+    const rawBody = String(init?.body ?? "");
+    const headers: Record<string, string> = {};
+    if (init?.headers !== undefined && init.headers !== null) {
+      for (const [key, value] of Object.entries(init.headers as Record<string, unknown>)) {
+        if (typeof value === "string") headers[key.toLowerCase()] = value;
+      }
+    }
+    const call: RecordedCall = { url, body: new URLSearchParams(rawBody), headers, rawBody };
     calls.push(call);
     return handler(call, calls.length - 1);
   };

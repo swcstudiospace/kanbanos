@@ -26,6 +26,8 @@ export const providerLoginRuleEntrySchema = z
     envHook: z.string().min(1).optional(),
     /** `allowsMissingApiKey`：没有密钥也能用（本地模型、网页搜索）。 */
     allowsMissingApiKey: z.boolean().optional(),
+    /** 覆盖该供应商的 Built-in 模板 id（登录完成后用它们创建 Personal Provider）。 */
+    templateIds: z.array(z.string().min(1)).min(1).optional(),
   })
   .strict();
 export type ProviderLoginRuleEntry = z.infer<typeof providerLoginRuleEntrySchema>;
@@ -66,6 +68,16 @@ function asString(value: unknown): string | undefined {
  */
 export const PROVIDER_LOGIN_INERT_HOOKS: ReadonlySet<string> = new Set(["gitlab-duo-clear-cache"]);
 
+/**
+ * 由 KanbanOS 登录引擎原生执行的 afterExchange hook：它们决定流程能否声明式运行，
+ * 引擎在 token 交换后自己完成同样的后置步骤。与 scripts/gen-provider-catalog.mjs 的
+ * NATIVE_AFTER_EXCHANGE_HOOKS 保持同一份名单。
+ * - `muse-code-key`：用 Meta OAuth access token POST https://api.meta.ai/muse-code/key 换 Model API key。
+ */
+export const PROVIDER_LOGIN_NATIVE_AFTER_EXCHANGE_HOOKS: ReadonlySet<string> = new Set([
+  "muse-code-key",
+]);
+
 /** 从一条 auth.login 规则里收集它引用的所有 hook 名（custom login、afterExchange、端点 url hook、authorizeUrl hook）。 */
 export function collectLoginRuleHooks(login: Readonly<Record<string, unknown>> | null): string[] {
   if (login === null) return [];
@@ -89,6 +101,19 @@ export function collectLoginRuleHooks(login: Readonly<Record<string, unknown>> |
   return [...hooks].sort();
 }
 
+/** 声明式流程仍必须移植的 hook：去掉 inert hook 与引擎原生执行的 afterExchange hook。 */
+function requiredLoginRuleHooks(login: Readonly<Record<string, unknown>>): string[] {
+  const hooks = collectLoginRuleHooks(login);
+  const afterExchange = asString(login.afterExchange);
+  if (
+    afterExchange !== undefined &&
+    PROVIDER_LOGIN_NATIVE_AFTER_EXCHANGE_HOOKS.has(afterExchange)
+  ) {
+    return hooks.filter((hook) => hook !== afterExchange);
+  }
+  return hooks;
+}
+
 /**
  * 把一个 login-required provider 的规则分成三类：
  * - `declarative`：device-code / oauth-code，且规则里没有任何 hook 引用，可直接由登录引擎声明式执行；
@@ -104,7 +129,7 @@ export function classifyProviderLoginRule(
     return { flow: "keyless", hooks: [] };
   }
   if (kind === "device-code" || kind === "oauth-code") {
-    const hooks = collectLoginRuleHooks(login);
+    const hooks = requiredLoginRuleHooks(login);
     return hooks.length === 0 ? { flow: "declarative", hooks: [] } : { flow: "hook", hooks };
   }
   const hooks = new Set(collectLoginRuleHooks(entry.login));
@@ -121,6 +146,8 @@ export interface DeclarativeDeviceCodeFlowConfig {
   readonly deviceAuthorizationEndpoint: string;
   readonly tokenEndpoint: string;
   readonly scopes: readonly string[];
+  readonly headers?: Readonly<Record<string, string>>;
+  readonly afterExchange?: "muse-code-key";
 }
 
 export interface DeclarativeOAuthCodeFlowConfig {
@@ -220,6 +247,16 @@ export function declarativeProviderLoginFlow(
     ) {
       return { ok: false, reason: "missing-field", hooks: [], missing: missing.sort() };
     }
+    const headerRecord = {
+      ...(stringRecord(nestedRecord(login, "device")?.headers) ?? {}),
+      ...(stringRecord(nestedRecord(login, "token")?.headers) ?? {}),
+    };
+    const headers = Object.keys(headerRecord).length === 0 ? undefined : headerRecord;
+    const afterExchange = asString(login.afterExchange);
+    const nativeAfterExchange =
+      afterExchange !== undefined && PROVIDER_LOGIN_NATIVE_AFTER_EXCHANGE_HOOKS.has(afterExchange)
+        ? "muse-code-key"
+        : undefined;
     return {
       ok: true,
       flow: {
@@ -229,6 +266,8 @@ export function declarativeProviderLoginFlow(
         deviceAuthorizationEndpoint,
         tokenEndpoint,
         scopes,
+        ...(headers === undefined ? {} : { headers }),
+        ...(nativeAfterExchange === undefined ? {} : { afterExchange: nativeAfterExchange }),
       },
     };
   }

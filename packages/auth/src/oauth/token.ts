@@ -9,6 +9,7 @@ export interface TokenEndpointConfig {
   readonly tokenEndpoint: string;
   readonly clientId: string;
   readonly clientSecret?: Secret;
+  readonly headers?: Readonly<Record<string, string>>;
 }
 
 export interface TokenDeps {
@@ -90,7 +91,12 @@ async function requestToken(
     deps.fetch,
     config.tokenEndpoint,
     { ...clientParams(config), ...params },
-    { now: deps.now, signal: deps.signal, timeoutMs: deps.timeoutMs },
+    {
+      now: deps.now,
+      signal: deps.signal,
+      timeoutMs: deps.timeoutMs,
+      ...(config.headers === undefined ? {} : { headers: config.headers }),
+    },
   );
   // Some providers (e.g. GitHub) report OAuth errors with HTTP 200.
   if (!result.ok || oauthErrorCode(result.body) !== undefined) {

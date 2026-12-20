@@ -604,6 +604,8 @@ function describeRowSkips(skips) {
  */
 /** 只清理本地缓存、不改变凭据也不参与流程的 oh-my-pi hook(与 shared PROVIDER_LOGIN_INERT_HOOKS 同一份名单)。 */
 const INERT_LOGIN_HOOKS = new Set(["gitlab-duo-clear-cache"]);
+/** KanbanOS 登录引擎原生执行的 afterExchange hook(与 shared PROVIDER_LOGIN_NATIVE_AFTER_EXCHANGE_HOOKS 同一份名单)。 */
+const NATIVE_AFTER_EXCHANGE_HOOKS = new Set(["muse-code-key"]);
 function loginRuleHooks(login) {
   if (!isRecord(login)) return [];
   const hooks = new Set();
@@ -612,7 +614,14 @@ function loginRuleHooks(login) {
     if (hook !== undefined && !INERT_LOGIN_HOOKS.has(hook)) hooks.add(hook);
   };
   add(login.hook);
-  add(login.afterExchange);
+  if (
+    typeof login.afterExchange === "string" &&
+    NATIVE_AFTER_EXCHANGE_HOOKS.has(login.afterExchange.trim())
+  ) {
+    // 引擎原生执行这个后置步骤(例如 muse-code-key 换 Model API key)。
+  } else {
+    add(login.afterExchange);
+  }
   for (const endpoint of ["authorizeUrl", "device", "token"]) {
     const block = login[endpoint];
     if (!isRecord(block)) continue;
@@ -987,7 +996,19 @@ function generate(source, baseRelease) {
     templateModelRules,
   });
   const coverage = buildCoverage(source, results, authById);
-  const loginRules = buildLoginRules(source, coverage, authById);
+  // providerId -> 覆盖它的 Built-in 模板 id(已生成模板或已有模板),随登录规则发布给 Personal Provider 物化。
+  const templateIdsByProviderId = new Map();
+  for (const result of results) {
+    if (result.status === "generated") {
+      templateIdsByProviderId.set(
+        result.providerId,
+        result.templates.map((template) => template.templateId).sort(),
+      );
+    } else if (result.status === "covered" && Array.isArray(result.templates)) {
+      templateIdsByProviderId.set(result.providerId, [...result.templates].sort());
+    }
+  }
+  const loginRules = buildLoginRules(source, coverage, authById, templateIdsByProviderId);
   return {
     fragment,
     results,
@@ -1089,7 +1110,7 @@ function buildCoverage(source, results, authById) {
  * credential-source hook and the keyless flag. KanbanOS reads this generated file instead of the
  * reference checkout; the login engine turns these rules into provider/login* flows.
  */
-function buildLoginRules(source, coverage, authById) {
+function buildLoginRules(source, coverage, authById, templateIdsByProviderId = new Map()) {
   const providers = coverage.providers
     // login-required 的规则等待实现；已生成模板的声明式登录供应商（loginKind）的规则仍供登录引擎使用。
     .filter((entry) => entry.disposition === "login-required" || entry.loginKind !== undefined)
@@ -1098,6 +1119,7 @@ function buildLoginRules(source, coverage, authById) {
       const login = isRecord(auth?.login) ? auth.login : null;
       const envHook =
         isRecord(auth?.env) && typeof auth.env.hook === "string" ? auth.env.hook : undefined;
+      const templateIds = templateIdsByProviderId.get(entry.id);
       return {
         id: entry.id,
         name: entry.name,
@@ -1105,6 +1127,7 @@ function buildLoginRules(source, coverage, authById) {
         login,
         ...(envHook === undefined ? {} : { envHook }),
         ...(auth?.allowsMissingApiKey === true ? { allowsMissingApiKey: true } : {}),
+        ...(templateIds === undefined || templateIds.length === 0 ? {} : { templateIds }),
       };
     })
     .sort((a, b) => compareStrings(a.id, b.id));
