@@ -1,0 +1,2711 @@
+{
+  "base": "ur8-1797779823390",
+  "startedAt": "2026-12-20T15:17:03.390Z",
+  "workspace": "/root/src/repos/kanbanos",
+  "hold": {
+    "startedAt": "2026-12-20T15:17:03.390Z",
+    "brokerReadyAt": "2026-12-20T15:17:11.860Z",
+    "brokerSocket": "/run/user/0/realm-0/realm-broker-p47963fa2f85d/broker.sock",
+    "pid": 2703386,
+    "sessionId": "p47963fa2f85d",
+    "statusBefore": {
+      "snapshot": {
+        "state": "active",
+        "reason": "container running",
+        "lastTransitionAt": "2026-12-20T14:27:53.166Z"
+      },
+      "display": {
+        "label": "realm active",
+        "reason": "container running",
+        "lastTransitionAt": "2026-12-20T14:27:53.166Z"
+      },
+      "mode": "fail-closed",
+      "boundRoot": "/root/src/repos/kanbanos",
+      "sessionId": "p47963fa2f85d",
+      "usage": {
+        "checkpoints": 0,
+        "checkpointBytes": 0,
+        "limits": {
+          "maxCheckpointsPerSession": 10,
+          "maxCheckpointBytesPerSession": 8589934592,
+          "maxStateBytes": 17179869184
+        },
+        "projection": {
+          "kind": "insufficient-history"
+        }
+      }
+    },
+    "statusHeld": {
+      "snapshot": {
+        "state": "active",
+        "reason": "container running",
+        "lastTransitionAt": "2026-12-20T14:27:53.166Z"
+      },
+      "display": {
+        "label": "realm active",
+        "reason": "container running",
+        "lastTransitionAt": "2026-12-20T14:27:53.166Z"
+      },
+      "mode": "fail-closed",
+      "boundRoot": "/root/src/repos/kanbanos",
+      "sessionId": "p47963fa2f85d",
+      "usage": {
+        "checkpoints": 0,
+        "checkpointBytes": 0,
+        "limits": {
+          "maxCheckpointsPerSession": 10,
+          "maxCheckpointBytesPerSession": 8589934592,
+          "maxStateBytes": 17179869184
+        },
+        "projection": {
+          "kind": "insufficient-history"
+        }
+      }
+    },
+    "holdStdout": "",
+    "holdStderr": ""
+  },
+  "discovery": {
+    "health": {
+      "health": "READY",
+      "reason": "daemon active; designated session held; discovery settled",
+      "fingerprint": "0abb3ae1385595c7cd429d9112ec3bada1d909bb703e295600d0a24be9035c94",
+      "last_refresh_at": "2026-12-20T15:17:34.850Z"
+    },
+    "record": {
+      "plugin_id": "realm",
+      "manifest_version": "0.1.0",
+      "contract": {
+        "host_version": "1.0.0",
+        "host_supported_majors": [1],
+        "version_range": "^1.0.0",
+        "negotiated": true,
+        "reason": null
+      },
+      "lifecycle": "REGISTERED",
+      "health": "READY",
+      "health_reason": "daemon active; designated session held; discovery settled",
+      "fingerprint": "0abb3ae1385595c7cd429d9112ec3bada1d909bb703e295600d0a24be9035c94",
+      "last_refresh_at": "2026-12-20T15:17:34.850Z",
+      "discovered_at": "2026-12-20T15:17:34.850Z",
+      "ttl_seconds": 900,
+      "invocable": ["exec", "git", "list", "read", "retry", "status", "write"],
+      "blocked_surfaces": [
+        "checkpoint_create",
+        "checkpoint_list",
+        "checkpoint_restore",
+        "edit",
+        "heal",
+        "kb_search",
+        "lessons_read",
+        "lessons_search",
+        "realm_anchor_publish",
+        "realm_checkpoint_record_pair",
+        "realm_host_setup",
+        "realm_host_token_rotate",
+        "rollback",
+        "run_code",
+        "skills_list",
+        "skills_read"
+      ],
+      "blocked_discovered": [
+        "checkpoint_create",
+        "checkpoint_list",
+        "checkpoint_restore",
+        "edit",
+        "heal",
+        "kb_search",
+        "lessons_read",
+        "lessons_search",
+        "rollback",
+        "run_code",
+        "skills_list",
+        "skills_read"
+      ],
+      "unpinned_discovered": [],
+      "missing_pinned": [],
+      "catalogue": {
+        "name": "agent-realm",
+        "version": "0.18.51",
+        "tools": [
+          {
+            "name": "exec",
+            "inputSchema": {
+              "type": "object",
+              "description": "Run a command. Two forms, exactly one: argv form { argv } (the program and its arguments, run directly) or shell form { shell: true, script } (a shell script, only when the policy allows it).",
+              "additionalProperties": false,
+              "properties": {
+                "argv": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Argv form: the program and its arguments. Do not combine with shell or script."
+                },
+                "shell": {
+                  "const": true,
+                  "description": "Shell form: set to true, and give script. Do not combine with argv."
+                },
+                "script": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Shell form: the script to run."
+                }
+              }
+            }
+          },
+          {
+            "name": "run_code",
+            "inputSchema": {
+              "type": "object",
+              "description": "Run code in one language. Give exactly one of code (an inline snippet) or path (a workspace file); the dispatcher refuses both or neither.",
+              "additionalProperties": false,
+              "required": ["language"],
+              "properties": {
+                "language": {
+                  "type": "string",
+                  "enum": ["typescript", "python", "rust", "elixir", "php", "csharp"],
+                  "description": "The language to run."
+                },
+                "code": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 65536,
+                  "description": "An inline snippet to run. Do not combine with path."
+                },
+                "path": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "A workspace-relative file to run: no leading slash or drive, no .. segment. Do not combine with code.",
+                  "maxLength": 4096
+                },
+                "args": {
+                  "type": "array",
+                  "maxItems": 32,
+                  "items": {
+                    "type": "string",
+                    "maxLength": 4096
+                  },
+                  "description": "Arguments passed to the program."
+                }
+              }
+            }
+          },
+          {
+            "name": "read",
+            "inputSchema": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["path", "maxBytes"],
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Workspace-relative path, no leading slash or drive, no .. segment"
+                },
+                "maxBytes": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 1048576
+                }
+              }
+            }
+          },
+          {
+            "name": "write",
+            "inputSchema": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["path", "content"],
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Workspace-relative path, no leading slash or drive, no .. segment"
+                },
+                "content": {
+                  "type": "string"
+                },
+                "ifMatchSha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$",
+                  "description": "64 lowercase hex chars"
+                }
+              }
+            }
+          },
+          {
+            "name": "edit",
+            "inputSchema": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["path", "find", "replace"],
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Workspace-relative path, no leading slash or drive, no .. segment"
+                },
+                "find": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Text to find; it must occur exactly once in the file."
+                },
+                "replace": {
+                  "type": "string",
+                  "description": "Text spliced in place of the single occurrence."
+                },
+                "ifMatchSha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$",
+                  "description": "64 lowercase hex chars"
+                }
+              }
+            }
+          },
+          {
+            "name": "list",
+            "inputSchema": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["path", "depth"],
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Workspace-relative path, no leading slash or drive, no .. segment"
+                },
+                "depth": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            }
+          },
+          {
+            "name": "status",
+            "inputSchema": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {}
+            }
+          },
+          {
+            "name": "retry",
+            "inputSchema": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {}
+            }
+          },
+          {
+            "name": "checkpoint_create",
+            "inputSchema": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["id"],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$",
+                  "description": "Checkpoint id to reserve."
+                }
+              }
+            }
+          },
+          {
+            "name": "checkpoint_restore",
+            "inputSchema": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["id"],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$",
+                  "description": "Checkpoint id to restore."
+                }
+              }
+            }
+          },
+          {
+            "name": "checkpoint_list",
+            "inputSchema": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {}
+            }
+          },
+          {
+            "name": "rollback",
+            "inputSchema": {
+              "type": "object",
+              "description": "Roll back earlier writes by reverse-order replay. Give exactly one of seq or correlationId: seq is the checkpoint-chain sequence to roll back to (that call is kept), correlationId addresses a call by its audit correlation id and undoes that call too. dryRun returns the plan and mutates nothing.",
+              "additionalProperties": false,
+              "properties": {
+                "seq": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Chain sequence to roll back to; records above it are undone."
+                },
+                "correlationId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64,
+                  "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                  "description": "Correlation id of the call to undo, and every call after it."
+                },
+                "dryRun": {
+                  "type": "boolean",
+                  "description": "Plan only: mutate nothing."
+                }
+              }
+            }
+          },
+          {
+            "name": "heal",
+            "inputSchema": {
+              "type": "object",
+              "description": "Run the bounded self-healing loop: diagnose, apply the typed repair of each failing check, re-diagnose. dryRun plans the repairs and mutates nothing.",
+              "additionalProperties": false,
+              "properties": {
+                "dryRun": {
+                  "type": "boolean",
+                  "description": "Plan only: mutate nothing."
+                }
+              }
+            }
+          },
+          {
+            "name": "skills_list",
+            "inputSchema": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "query": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Literal text to find, matched case-insensitively"
+                }
+              }
+            }
+          },
+          {
+            "name": "skills_read",
+            "inputSchema": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["name"],
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+                  "description": "One basename-safe name: no path separator, no leading dot"
+                }
+              }
+            }
+          },
+          {
+            "name": "lessons_search",
+            "inputSchema": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["query"],
+              "properties": {
+                "query": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Literal text to find, matched case-insensitively"
+                },
+                "source": {
+                  "type": "string",
+                  "enum": ["local", "substrate"]
+                }
+              }
+            }
+          },
+          {
+            "name": "lessons_read",
+            "inputSchema": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["name"],
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+                  "description": "One basename-safe name: no path separator, no leading dot"
+                }
+              }
+            }
+          },
+          {
+            "name": "kb_search",
+            "inputSchema": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["query"],
+              "properties": {
+                "query": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "description": "Literal text to find, matched case-insensitively"
+                }
+              }
+            }
+          },
+          {
+            "name": "git",
+            "inputSchema": {
+              "type": "object",
+              "description": "Daemon-side git on the bound workspace. Give op and exactly that op's fields: status, diff (staged, path), log (limit), branch_list take no other fields; branch_create takes name and optional from; checkout takes name; add takes paths; commit takes message and optional paths; fetch, pull and push take none and act on origin's current branch only. No other operation exists: no merge, rebase, reset or force-push.",
+              "additionalProperties": false,
+              "required": ["op"],
+              "properties": {
+                "op": {
+                  "type": "string",
+                  "enum": [
+                    "status",
+                    "diff",
+                    "log",
+                    "branch_list",
+                    "branch_create",
+                    "checkout",
+                    "add",
+                    "commit",
+                    "fetch",
+                    "pull",
+                    "push"
+                  ]
+                },
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 255,
+                  "description": "Branch or ref name (branch_create, checkout)."
+                },
+                "from": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 255,
+                  "description": "Start point of a new branch (branch_create)."
+                },
+                "message": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "The whole commit message (commit)."
+                },
+                "paths": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 100,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Workspace-relative path, no leading slash or drive, no .. segment"
+                  },
+                  "description": "Workspace-relative paths (add, commit)."
+                },
+                "path": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Workspace-relative path (diff)."
+                },
+                "staged": {
+                  "type": "boolean",
+                  "description": "Diff the index instead of the worktree (diff)."
+                },
+                "limit": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 50,
+                  "description": "Most log entries to return (log)."
+                }
+              }
+            }
+          }
+        ]
+      },
+      "last_boot_failure": null,
+      "spawns": [
+        {
+          "at": "2026-12-20T15:17:24.453Z",
+          "command": "realm",
+          "args": ["mcp", "--workspace", "/root/src/repos/kanbanos", "--host", "muse-ssh"],
+          "host_label": "muse-ssh",
+          "workspace": "/root/src/repos/kanbanos",
+          "pid": 2704783
+        }
+      ],
+      "dispatches": [
+        {
+          "at": "2026-12-20T15:17:28.453Z",
+          "tool": "status"
+        },
+        {
+          "at": "2026-12-20T15:17:29.462Z",
+          "tool": "status"
+        },
+        {
+          "at": "2026-12-20T15:17:30.565Z",
+          "tool": "status"
+        },
+        {
+          "at": "2026-12-20T15:17:31.660Z",
+          "tool": "status"
+        },
+        {
+          "at": "2026-12-20T15:17:32.665Z",
+          "tool": "status"
+        }
+      ],
+      "refresh_rounds": [
+        {
+          "trigger": "registration",
+          "at": "2026-12-20T15:17:34.850Z",
+          "outcome": "ok",
+          "health": "READY",
+          "reason": "daemon active; designated session held; discovery settled",
+          "fingerprint": "0abb3ae1385595c7cd429d9112ec3bada1d909bb703e295600d0a24be9035c94"
+        }
+      ],
+      "disable_attempts": []
+    }
+  },
+  "positive": {
+    "invocations": {
+      "status": {
+        "outcome": "ok",
+        "tool": "status",
+        "value": {
+          "snapshot": {
+            "state": "active",
+            "reason": "container running",
+            "lastTransitionAt": "2026-12-20T14:27:53.166Z"
+          },
+          "display": {
+            "label": "realm active",
+            "reason": "container running",
+            "lastTransitionAt": "2026-12-20T14:27:53.166Z"
+          }
+        },
+        "receipt": {
+          "correlation_id": "ur8-1797779823390-01-status",
+          "caller": {
+            "harness": "kanbanos",
+            "identity": "session:p47963fa2f85d"
+          },
+          "plugin_id": "realm",
+          "tool": "status",
+          "outcome": "ok",
+          "duration_ms": 2397,
+          "error_code": null,
+          "detail": null
+        }
+      },
+      "list": {
+        "outcome": "ok",
+        "tool": "list",
+        "value": {
+          "status": "found",
+          "entries": [
+            {
+              "name": ".agents",
+              "kind": "dir"
+            },
+            {
+              "name": ".architecture-baseline.json",
+              "kind": "file"
+            },
+            {
+              "name": ".dockerignore",
+              "kind": "file"
+            },
+            {
+              "name": ".env.development",
+              "kind": "file"
+            },
+            {
+              "name": ".env.e2e.local.example",
+              "kind": "file"
+            },
+            {
+              "name": ".env.example",
+              "kind": "file"
+            },
+            {
+              "name": ".env.production",
+              "kind": "file"
+            },
+            {
+              "name": ".git",
+              "kind": "dir"
+            },
+            {
+              "name": ".gitattributes",
+              "kind": "file"
+            },
+            {
+              "name": ".github",
+              "kind": "dir"
+            },
+            {
+              "name": ".gitignore",
+              "kind": "file"
+            },
+            {
+              "name": ".gitmodules",
+              "kind": "file"
+            },
+            {
+              "name": ".husky",
+              "kind": "dir"
+            },
+            {
+              "name": ".kanbanos",
+              "kind": "dir"
+            },
+            {
+              "name": ".npmrc",
+              "kind": "file"
+            },
+            {
+              "name": ".nvmrc",
+              "kind": "file"
+            },
+            {
+              "name": ".oxfmtrc.json",
+              "kind": "file"
+            },
+            {
+              "name": ".oxlintrc.json",
+              "kind": "file"
+            },
+            {
+              "name": ".planning",
+              "kind": "dir"
+            },
+            {
+              "name": ".prettierignore",
+              "kind": "file"
+            },
+            {
+              "name": ".reference",
+              "kind": "dir"
+            },
+            {
+              "name": ".release-it.mjs",
+              "kind": "file"
+            },
+            {
+              "name": ".swarm",
+              "kind": "dir"
+            },
+            {
+              "name": ".vscode",
+              "kind": "dir"
+            },
+            {
+              "name": ".worktrees",
+              "kind": "dir"
+            },
+            {
+              "name": "AGENTS.md",
+              "kind": "file"
+            },
+            {
+              "name": "CONTEXT.md",
+              "kind": "file"
+            },
+            {
+              "name": "DESIGN.md",
+              "kind": "file"
+            },
+            {
+              "name": "Dockerfile.desktop-e2e",
+              "kind": "file"
+            },
+            {
+              "name": "LICENSE",
+              "kind": "file"
+            },
+            {
+              "name": "NOTICE.md",
+              "kind": "file"
+            },
+            {
+              "name": "README.en.md",
+              "kind": "file"
+            },
+            {
+              "name": "README.md",
+              "kind": "file"
+            },
+            {
+              "name": "THIRD-PARTY-NOTICES.md",
+              "kind": "file"
+            },
+            {
+              "name": "THIRD_PARTY",
+              "kind": "dir"
+            },
+            {
+              "name": "UI_PLUGIN.en.md",
+              "kind": "file"
+            },
+            {
+              "name": "UI_PLUGIN.md",
+              "kind": "file"
+            },
+            {
+              "name": "apps",
+              "kind": "dir"
+            },
+            {
+              "name": "architecture-policy.yaml",
+              "kind": "file"
+            },
+            {
+              "name": "assets",
+              "kind": "dir"
+            },
+            {
+              "name": "config",
+              "kind": "dir"
+            },
+            {
+              "name": "connectors",
+              "kind": "dir"
+            },
+            {
+              "name": "dependency-graph.mmd",
+              "kind": "file"
+            },
+            {
+              "name": "docs",
+              "kind": "dir"
+            },
+            {
+              "name": "knip.json",
+              "kind": "file"
+            },
+            {
+              "name": "mise.toml",
+              "kind": "file"
+            },
+            {
+              "name": "node_modules",
+              "kind": "dir"
+            },
+            {
+              "name": "package-lock.json",
+              "kind": "file"
+            },
+            {
+              "name": "package.json",
+              "kind": "file"
+            },
+            {
+              "name": "packages",
+              "kind": "dir"
+            },
+            {
+              "name": "patches",
+              "kind": "dir"
+            },
+            {
+              "name": "pnpm-lock.yaml",
+              "kind": "file"
+            },
+            {
+              "name": "pnpm-workspace.yaml",
+              "kind": "file"
+            },
+            {
+              "name": "public",
+              "kind": "dir"
+            },
+            {
+              "name": "scripts",
+              "kind": "dir"
+            },
+            {
+              "name": "skills-lock.json",
+              "kind": "file"
+            },
+            {
+              "name": "specs",
+              "kind": "dir"
+            },
+            {
+              "name": "third-party",
+              "kind": "dir"
+            },
+            {
+              "name": "tsconfig.base.json",
+              "kind": "file"
+            },
+            {
+              "name": "vitest.config.ts",
+              "kind": "file"
+            },
+            {
+              "name": "vitest.setup.ts",
+              "kind": "file"
+            }
+          ],
+          "truncated": false
+        },
+        "receipt": {
+          "correlation_id": "ur8-1797779823390-02-list",
+          "caller": {
+            "harness": "kanbanos",
+            "identity": "session:p47963fa2f85d"
+          },
+          "plugin_id": "realm",
+          "tool": "list",
+          "outcome": "ok",
+          "duration_ms": 532,
+          "error_code": null,
+          "detail": null
+        }
+      },
+      "write": {
+        "outcome": "ok",
+        "tool": "write",
+        "value": {
+          "sha256": "ecd4346db08bf9052867fb654efbdb5e13f8486ac9bf920460b89f1090b98bee",
+          "bytes": 36,
+          "warning": null
+        },
+        "receipt": {
+          "correlation_id": "ur8-1797779823390-03-write",
+          "caller": {
+            "harness": "kanbanos",
+            "identity": "session:p47963fa2f85d"
+          },
+          "plugin_id": "realm",
+          "tool": "write",
+          "outcome": "ok",
+          "duration_ms": 2497,
+          "error_code": null,
+          "detail": null
+        }
+      },
+      "read": {
+        "outcome": "ok",
+        "tool": "read",
+        "value": {
+          "status": "found",
+          "content": {
+            "type": "Buffer",
+            "data": [
+              117, 114, 56, 45, 112, 114, 111, 111, 102, 45, 99, 111, 110, 116, 101, 110, 116, 32,
+              117, 114, 56, 45, 49, 55, 57, 55, 55, 55, 57, 56, 50, 51, 51, 57, 48, 10
+            ]
+          },
+          "sha256": "ecd4346db08bf9052867fb654efbdb5e13f8486ac9bf920460b89f1090b98bee",
+          "truncated": false
+        },
+        "receipt": {
+          "correlation_id": "ur8-1797779823390-04-read",
+          "caller": {
+            "harness": "kanbanos",
+            "identity": "session:p47963fa2f85d"
+          },
+          "plugin_id": "realm",
+          "tool": "read",
+          "outcome": "ok",
+          "duration_ms": 382,
+          "error_code": null,
+          "detail": null
+        }
+      },
+      "exec": {
+        "outcome": "ok",
+        "tool": "exec",
+        "value": {
+          "exitCode": 0,
+          "stdout": "/workspace\n",
+          "stderr": "",
+          "truncated": false
+        },
+        "receipt": {
+          "correlation_id": "ur8-1797779823390-05-exec",
+          "caller": {
+            "harness": "kanbanos",
+            "identity": "session:p47963fa2f85d"
+          },
+          "plugin_id": "realm",
+          "tool": "exec",
+          "outcome": "ok",
+          "duration_ms": 5188,
+          "error_code": null,
+          "detail": null
+        }
+      }
+    },
+    "checks": {
+      "statusOutcomeOk": true,
+      "statusDaemonState": "active",
+      "listOutcomeOk": true,
+      "writeOutcomeOk": true,
+      "readOutcomeOk": true,
+      "readContentEncoding": "[\"type\",\"data\"]",
+      "readContentMatches": true,
+      "readDaemonSha256Matches": true,
+      "expectedSha256": "ecd4346db08bf9052867fb654efbdb5e13f8486ac9bf920460b89f1090b98bee",
+      "observedContentSha256": "ecd4346db08bf9052867fb654efbdb5e13f8486ac9bf920460b89f1090b98bee",
+      "observedDaemonSha256": "ecd4346db08bf9052867fb654efbdb5e13f8486ac9bf920460b89f1090b98bee",
+      "execOutcomeOk": true,
+      "execExitCode": 0,
+      "execStdout": "/workspace\n"
+    }
+  },
+  "blockedProbe": {
+    "invocation": {
+      "outcome": "refused",
+      "tool": "edit",
+      "code": "BLOCKED_SURFACE_ATTEMPT",
+      "detail": "tool \"edit\" is declared in the manifest blocked_surfaces: Admitted to no reviewed allowlist (MCP form); refused until separately admitted. Note: realm-client's frozen tool copy carries the edit shape — the shape existing is not admission (CONTRACT.md §7.3 (Realm rows); CENSUS.md §4.5)",
+      "receipt": {
+        "correlation_id": "ur8-1797779823390-06-edit",
+        "caller": {
+          "harness": "kanbanos",
+          "identity": "session:p47963fa2f85d"
+        },
+        "plugin_id": "realm",
+        "tool": "edit",
+        "outcome": "refused",
+        "duration_ms": 0,
+        "error_code": "BLOCKED_SURFACE_ATTEMPT",
+        "detail": "tool \"edit\" is declared in the manifest blocked_surfaces: Admitted to no reviewed allowlist (MCP form); refused until separately admitted. Note: realm-client's frozen tool copy carries the edit shape — the shape existing is not admission (CONTRACT.md §7.3 (Realm rows); CENSUS.md §4.5)"
+      }
+    },
+    "dispatchesBefore": 10,
+    "dispatchesAfter": 10,
+    "editDispatched": false,
+    "securityLogs": [
+      {
+        "at": "2026-12-20T15:17:45.847Z",
+        "level": "warn",
+        "message": "Plugin blocked-surface attempt",
+        "fields": {
+          "event": "kanbanos.plugin.security.blocked_surface_attempt",
+          "plugin_id": "realm",
+          "correlation_id": "ur8-1797779823390-06-edit",
+          "tool": "edit",
+          "code": "BLOCKED_SURFACE_ATTEMPT",
+          "detail": "tool \"edit\" is declared in the manifest blocked_surfaces: Admitted to no reviewed allowlist (MCP form); refused until separately admitted. Note: realm-client's frozen tool copy carries the edit shape — the shape existing is not admission (CONTRACT.md §7.3 (Realm rows); CENSUS.md §4.5)"
+        }
+      }
+    ]
+  },
+  "gateProbe": {
+    "shellEnabled": true,
+    "credentialReadInvocation": {
+      "outcome": "refused",
+      "tool": "read",
+      "code": "GATE_REFUSAL",
+      "detail": "CREDENTIAL_PATH_DENIED: The path is credential-shaped and is not on the credential allowlist.",
+      "receipt": {
+        "correlation_id": "ur8-1797779823390-07-read",
+        "caller": {
+          "harness": "kanbanos",
+          "identity": "session:p47963fa2f85d"
+        },
+        "plugin_id": "realm",
+        "tool": "read",
+        "outcome": "refused",
+        "duration_ms": 4330,
+        "error_code": "GATE_REFUSAL",
+        "detail": "CREDENTIAL_PATH_DENIED: The path is credential-shaped and is not on the credential allowlist."
+      }
+    }
+  },
+  "recordBeforeRelease": {
+    "plugin_id": "realm",
+    "manifest_version": "0.1.0",
+    "contract": {
+      "host_version": "1.0.0",
+      "host_supported_majors": [1],
+      "version_range": "^1.0.0",
+      "negotiated": true,
+      "reason": null
+    },
+    "lifecycle": "REGISTERED",
+    "health": "READY",
+    "health_reason": "daemon active; designated session held; discovery settled",
+    "fingerprint": "0abb3ae1385595c7cd429d9112ec3bada1d909bb703e295600d0a24be9035c94",
+    "last_refresh_at": "2026-12-20T15:17:34.850Z",
+    "discovered_at": "2026-12-20T15:17:34.850Z",
+    "ttl_seconds": 900,
+    "invocable": ["exec", "git", "list", "read", "retry", "status", "write"],
+    "blocked_surfaces": [
+      "checkpoint_create",
+      "checkpoint_list",
+      "checkpoint_restore",
+      "edit",
+      "heal",
+      "kb_search",
+      "lessons_read",
+      "lessons_search",
+      "realm_anchor_publish",
+      "realm_checkpoint_record_pair",
+      "realm_host_setup",
+      "realm_host_token_rotate",
+      "rollback",
+      "run_code",
+      "skills_list",
+      "skills_read"
+    ],
+    "blocked_discovered": [
+      "checkpoint_create",
+      "checkpoint_list",
+      "checkpoint_restore",
+      "edit",
+      "heal",
+      "kb_search",
+      "lessons_read",
+      "lessons_search",
+      "rollback",
+      "run_code",
+      "skills_list",
+      "skills_read"
+    ],
+    "unpinned_discovered": [],
+    "missing_pinned": [],
+    "catalogue": {
+      "name": "agent-realm",
+      "version": "0.18.51",
+      "tools": [
+        {
+          "name": "exec",
+          "inputSchema": {
+            "type": "object",
+            "description": "Run a command. Two forms, exactly one: argv form { argv } (the program and its arguments, run directly) or shell form { shell: true, script } (a shell script, only when the policy allows it).",
+            "additionalProperties": false,
+            "properties": {
+              "argv": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "string"
+                },
+                "description": "Argv form: the program and its arguments. Do not combine with shell or script."
+              },
+              "shell": {
+                "const": true,
+                "description": "Shell form: set to true, and give script. Do not combine with argv."
+              },
+              "script": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Shell form: the script to run."
+              }
+            }
+          }
+        },
+        {
+          "name": "run_code",
+          "inputSchema": {
+            "type": "object",
+            "description": "Run code in one language. Give exactly one of code (an inline snippet) or path (a workspace file); the dispatcher refuses both or neither.",
+            "additionalProperties": false,
+            "required": ["language"],
+            "properties": {
+              "language": {
+                "type": "string",
+                "enum": ["typescript", "python", "rust", "elixir", "php", "csharp"],
+                "description": "The language to run."
+              },
+              "code": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 65536,
+                "description": "An inline snippet to run. Do not combine with path."
+              },
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "description": "A workspace-relative file to run: no leading slash or drive, no .. segment. Do not combine with code.",
+                "maxLength": 4096
+              },
+              "args": {
+                "type": "array",
+                "maxItems": 32,
+                "items": {
+                  "type": "string",
+                  "maxLength": 4096
+                },
+                "description": "Arguments passed to the program."
+              }
+            }
+          }
+        },
+        {
+          "name": "read",
+          "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "maxBytes"],
+            "properties": {
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Workspace-relative path, no leading slash or drive, no .. segment"
+              },
+              "maxBytes": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1048576
+              }
+            }
+          }
+        },
+        {
+          "name": "write",
+          "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "content"],
+            "properties": {
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Workspace-relative path, no leading slash or drive, no .. segment"
+              },
+              "content": {
+                "type": "string"
+              },
+              "ifMatchSha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$",
+                "description": "64 lowercase hex chars"
+              }
+            }
+          }
+        },
+        {
+          "name": "edit",
+          "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "find", "replace"],
+            "properties": {
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Workspace-relative path, no leading slash or drive, no .. segment"
+              },
+              "find": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Text to find; it must occur exactly once in the file."
+              },
+              "replace": {
+                "type": "string",
+                "description": "Text spliced in place of the single occurrence."
+              },
+              "ifMatchSha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$",
+                "description": "64 lowercase hex chars"
+              }
+            }
+          }
+        },
+        {
+          "name": "list",
+          "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "depth"],
+            "properties": {
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Workspace-relative path, no leading slash or drive, no .. segment"
+              },
+              "depth": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        },
+        {
+          "name": "status",
+          "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {}
+          }
+        },
+        {
+          "name": "retry",
+          "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {}
+          }
+        },
+        {
+          "name": "checkpoint_create",
+          "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id"],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$",
+                "description": "Checkpoint id to reserve."
+              }
+            }
+          }
+        },
+        {
+          "name": "checkpoint_restore",
+          "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id"],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$",
+                "description": "Checkpoint id to restore."
+              }
+            }
+          }
+        },
+        {
+          "name": "checkpoint_list",
+          "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {}
+          }
+        },
+        {
+          "name": "rollback",
+          "inputSchema": {
+            "type": "object",
+            "description": "Roll back earlier writes by reverse-order replay. Give exactly one of seq or correlationId: seq is the checkpoint-chain sequence to roll back to (that call is kept), correlationId addresses a call by its audit correlation id and undoes that call too. dryRun returns the plan and mutates nothing.",
+            "additionalProperties": false,
+            "properties": {
+              "seq": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Chain sequence to roll back to; records above it are undone."
+              },
+              "correlationId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                "description": "Correlation id of the call to undo, and every call after it."
+              },
+              "dryRun": {
+                "type": "boolean",
+                "description": "Plan only: mutate nothing."
+              }
+            }
+          }
+        },
+        {
+          "name": "heal",
+          "inputSchema": {
+            "type": "object",
+            "description": "Run the bounded self-healing loop: diagnose, apply the typed repair of each failing check, re-diagnose. dryRun plans the repairs and mutates nothing.",
+            "additionalProperties": false,
+            "properties": {
+              "dryRun": {
+                "type": "boolean",
+                "description": "Plan only: mutate nothing."
+              }
+            }
+          }
+        },
+        {
+          "name": "skills_list",
+          "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "query": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256,
+                "description": "Literal text to find, matched case-insensitively"
+              }
+            }
+          }
+        },
+        {
+          "name": "skills_read",
+          "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name"],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+                "description": "One basename-safe name: no path separator, no leading dot"
+              }
+            }
+          }
+        },
+        {
+          "name": "lessons_search",
+          "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["query"],
+            "properties": {
+              "query": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256,
+                "description": "Literal text to find, matched case-insensitively"
+              },
+              "source": {
+                "type": "string",
+                "enum": ["local", "substrate"]
+              }
+            }
+          }
+        },
+        {
+          "name": "lessons_read",
+          "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name"],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+                "description": "One basename-safe name: no path separator, no leading dot"
+              }
+            }
+          }
+        },
+        {
+          "name": "kb_search",
+          "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["query"],
+            "properties": {
+              "query": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256,
+                "description": "Literal text to find, matched case-insensitively"
+              }
+            }
+          }
+        },
+        {
+          "name": "git",
+          "inputSchema": {
+            "type": "object",
+            "description": "Daemon-side git on the bound workspace. Give op and exactly that op's fields: status, diff (staged, path), log (limit), branch_list take no other fields; branch_create takes name and optional from; checkout takes name; add takes paths; commit takes message and optional paths; fetch, pull and push take none and act on origin's current branch only. No other operation exists: no merge, rebase, reset or force-push.",
+            "additionalProperties": false,
+            "required": ["op"],
+            "properties": {
+              "op": {
+                "type": "string",
+                "enum": [
+                  "status",
+                  "diff",
+                  "log",
+                  "branch_list",
+                  "branch_create",
+                  "checkout",
+                  "add",
+                  "commit",
+                  "fetch",
+                  "pull",
+                  "push"
+                ]
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255,
+                "description": "Branch or ref name (branch_create, checkout)."
+              },
+              "from": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255,
+                "description": "Start point of a new branch (branch_create)."
+              },
+              "message": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096,
+                "description": "The whole commit message (commit)."
+              },
+              "paths": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 100,
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Workspace-relative path, no leading slash or drive, no .. segment"
+                },
+                "description": "Workspace-relative paths (add, commit)."
+              },
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Workspace-relative path (diff)."
+              },
+              "staged": {
+                "type": "boolean",
+                "description": "Diff the index instead of the worktree (diff)."
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 50,
+                "description": "Most log entries to return (log)."
+              }
+            }
+          }
+        }
+      ]
+    },
+    "last_boot_failure": null,
+    "spawns": [
+      {
+        "at": "2026-12-20T15:17:24.453Z",
+        "command": "realm",
+        "args": ["mcp", "--workspace", "/root/src/repos/kanbanos", "--host", "muse-ssh"],
+        "host_label": "muse-ssh",
+        "workspace": "/root/src/repos/kanbanos",
+        "pid": 2704783
+      }
+    ],
+    "dispatches": [
+      {
+        "at": "2026-12-20T15:17:28.453Z",
+        "tool": "status"
+      },
+      {
+        "at": "2026-12-20T15:17:29.462Z",
+        "tool": "status"
+      },
+      {
+        "at": "2026-12-20T15:17:30.565Z",
+        "tool": "status"
+      },
+      {
+        "at": "2026-12-20T15:17:31.660Z",
+        "tool": "status"
+      },
+      {
+        "at": "2026-12-20T15:17:32.665Z",
+        "tool": "status"
+      },
+      {
+        "at": "2026-12-20T15:17:34.851Z",
+        "tool": "status"
+      },
+      {
+        "at": "2026-12-20T15:17:37.248Z",
+        "tool": "list"
+      },
+      {
+        "at": "2026-12-20T15:17:37.780Z",
+        "tool": "write"
+      },
+      {
+        "at": "2026-12-20T15:17:40.277Z",
+        "tool": "read"
+      },
+      {
+        "at": "2026-12-20T15:17:40.660Z",
+        "tool": "exec"
+      },
+      {
+        "at": "2026-12-20T15:17:45.847Z",
+        "tool": "read"
+      }
+    ],
+    "refresh_rounds": [
+      {
+        "trigger": "registration",
+        "at": "2026-12-20T15:17:34.850Z",
+        "outcome": "ok",
+        "health": "READY",
+        "reason": "daemon active; designated session held; discovery settled",
+        "fingerprint": "0abb3ae1385595c7cd429d9112ec3bada1d909bb703e295600d0a24be9035c94"
+      }
+    ],
+    "disable_attempts": []
+  },
+  "events": [
+    {
+      "event_id": "20363ef5-9f7d-4408-97e4-be18c3338b68",
+      "plugin_id": "realm",
+      "class": "lifecycle.attempt",
+      "emitted_at": "2026-12-20T15:17:19.667Z",
+      "last_refresh_at": null,
+      "payload": {
+        "type": "REGISTRATION",
+        "outcome": "ok",
+        "host_version": "1.0.0",
+        "contract_major": 1,
+        "manifest_version": "0.1.0"
+      }
+    },
+    {
+      "event_id": "a1ea7a97-49db-4e06-b751-3315d05ba2e6",
+      "plugin_id": "realm",
+      "class": "lifecycle.attempt",
+      "emitted_at": "2026-12-20T15:17:34.850Z",
+      "last_refresh_at": null,
+      "payload": {
+        "type": "DISCOVERY",
+        "outcome": "ok",
+        "fingerprint": "0abb3ae1385595c7cd429d9112ec3bada1d909bb703e295600d0a24be9035c94",
+        "catalogue_version": "0.18.51",
+        "invocable": ["exec", "git", "list", "read", "retry", "status", "write"],
+        "blocked_discovered": [
+          "checkpoint_create",
+          "checkpoint_list",
+          "checkpoint_restore",
+          "edit",
+          "heal",
+          "kb_search",
+          "lessons_read",
+          "lessons_search",
+          "rollback",
+          "run_code",
+          "skills_list",
+          "skills_read"
+        ],
+        "unpinned_discovered": [],
+        "missing_pinned": []
+      }
+    },
+    {
+      "event_id": "8e228585-a6d6-4869-984f-3925ac0f1899",
+      "plugin_id": "realm",
+      "class": "health.changed",
+      "emitted_at": "2026-12-20T15:17:34.850Z",
+      "last_refresh_at": "2026-12-20T15:17:34.850Z",
+      "payload": {
+        "state": "READY",
+        "fingerprint": "0abb3ae1385595c7cd429d9112ec3bada1d909bb703e295600d0a24be9035c94",
+        "reason": "daemon active; designated session held; discovery settled"
+      }
+    },
+    {
+      "event_id": "122bb71e-ba51-4b98-be9f-4691cd9669de",
+      "plugin_id": "realm",
+      "class": "invocation.receipt",
+      "correlation_id": "ur8-1797779823390-01-status",
+      "emitted_at": "2026-12-20T15:17:37.248Z",
+      "last_refresh_at": "2026-12-20T15:17:34.850Z",
+      "payload": {
+        "receipt": {
+          "correlation_id": "ur8-1797779823390-01-status",
+          "caller": {
+            "harness": "kanbanos",
+            "identity": "session:p47963fa2f85d"
+          },
+          "plugin_id": "realm",
+          "tool": "status",
+          "outcome": "ok",
+          "duration_ms": 2397,
+          "error_code": null,
+          "detail": null
+        }
+      }
+    },
+    {
+      "event_id": "b5c823e6-62ba-486d-9671-00097745dcbf",
+      "plugin_id": "realm",
+      "class": "invocation.receipt",
+      "correlation_id": "ur8-1797779823390-02-list",
+      "emitted_at": "2026-12-20T15:17:37.780Z",
+      "last_refresh_at": "2026-12-20T15:17:34.850Z",
+      "payload": {
+        "receipt": {
+          "correlation_id": "ur8-1797779823390-02-list",
+          "caller": {
+            "harness": "kanbanos",
+            "identity": "session:p47963fa2f85d"
+          },
+          "plugin_id": "realm",
+          "tool": "list",
+          "outcome": "ok",
+          "duration_ms": 532,
+          "error_code": null,
+          "detail": null
+        }
+      }
+    },
+    {
+      "event_id": "00e7b345-5620-4658-856d-b8a458dfc06d",
+      "plugin_id": "realm",
+      "class": "invocation.receipt",
+      "correlation_id": "ur8-1797779823390-03-write",
+      "emitted_at": "2026-12-20T15:17:40.277Z",
+      "last_refresh_at": "2026-12-20T15:17:34.850Z",
+      "payload": {
+        "receipt": {
+          "correlation_id": "ur8-1797779823390-03-write",
+          "caller": {
+            "harness": "kanbanos",
+            "identity": "session:p47963fa2f85d"
+          },
+          "plugin_id": "realm",
+          "tool": "write",
+          "outcome": "ok",
+          "duration_ms": 2497,
+          "error_code": null,
+          "detail": null
+        }
+      }
+    },
+    {
+      "event_id": "fb28a84d-47e1-40b4-a0e6-0d8ca790e0f1",
+      "plugin_id": "realm",
+      "class": "invocation.receipt",
+      "correlation_id": "ur8-1797779823390-04-read",
+      "emitted_at": "2026-12-20T15:17:40.659Z",
+      "last_refresh_at": "2026-12-20T15:17:34.850Z",
+      "payload": {
+        "receipt": {
+          "correlation_id": "ur8-1797779823390-04-read",
+          "caller": {
+            "harness": "kanbanos",
+            "identity": "session:p47963fa2f85d"
+          },
+          "plugin_id": "realm",
+          "tool": "read",
+          "outcome": "ok",
+          "duration_ms": 382,
+          "error_code": null,
+          "detail": null
+        }
+      }
+    },
+    {
+      "event_id": "b4a74713-6551-47b8-99e2-bd4d426a0ba2",
+      "plugin_id": "realm",
+      "class": "invocation.receipt",
+      "correlation_id": "ur8-1797779823390-05-exec",
+      "emitted_at": "2026-12-20T15:17:45.847Z",
+      "last_refresh_at": "2026-12-20T15:17:34.850Z",
+      "payload": {
+        "receipt": {
+          "correlation_id": "ur8-1797779823390-05-exec",
+          "caller": {
+            "harness": "kanbanos",
+            "identity": "session:p47963fa2f85d"
+          },
+          "plugin_id": "realm",
+          "tool": "exec",
+          "outcome": "ok",
+          "duration_ms": 5188,
+          "error_code": null,
+          "detail": null
+        }
+      }
+    },
+    {
+      "event_id": "887729d3-303c-4810-a16f-4b701bfdd507",
+      "plugin_id": "realm",
+      "class": "invocation.receipt",
+      "correlation_id": "ur8-1797779823390-06-edit",
+      "emitted_at": "2026-12-20T15:17:45.847Z",
+      "last_refresh_at": "2026-12-20T15:17:34.850Z",
+      "payload": {
+        "receipt": {
+          "correlation_id": "ur8-1797779823390-06-edit",
+          "caller": {
+            "harness": "kanbanos",
+            "identity": "session:p47963fa2f85d"
+          },
+          "plugin_id": "realm",
+          "tool": "edit",
+          "outcome": "refused",
+          "duration_ms": 0,
+          "error_code": "BLOCKED_SURFACE_ATTEMPT",
+          "detail": "tool \"edit\" is declared in the manifest blocked_surfaces: Admitted to no reviewed allowlist (MCP form); refused until separately admitted. Note: realm-client's frozen tool copy carries the edit shape — the shape existing is not admission (CONTRACT.md §7.3 (Realm rows); CENSUS.md §4.5)"
+        }
+      }
+    },
+    {
+      "event_id": "b6d25e19-31a1-4114-8720-d325d41c2204",
+      "plugin_id": "realm",
+      "class": "invocation.receipt",
+      "correlation_id": "ur8-1797779823390-07-read",
+      "emitted_at": "2026-12-20T15:17:50.177Z",
+      "last_refresh_at": "2026-12-20T15:17:34.850Z",
+      "payload": {
+        "receipt": {
+          "correlation_id": "ur8-1797779823390-07-read",
+          "caller": {
+            "harness": "kanbanos",
+            "identity": "session:p47963fa2f85d"
+          },
+          "plugin_id": "realm",
+          "tool": "read",
+          "outcome": "refused",
+          "duration_ms": 4330,
+          "error_code": "GATE_REFUSAL",
+          "detail": "CREDENTIAL_PATH_DENIED: The path is credential-shaped and is not on the credential allowlist."
+        }
+      }
+    }
+  ],
+  "receipts": [
+    {
+      "correlation_id": "ur8-1797779823390-01-status",
+      "caller": {
+        "harness": "kanbanos",
+        "identity": "session:p47963fa2f85d"
+      },
+      "plugin_id": "realm",
+      "tool": "status",
+      "outcome": "ok",
+      "duration_ms": 2397,
+      "error_code": null,
+      "detail": null
+    },
+    {
+      "correlation_id": "ur8-1797779823390-02-list",
+      "caller": {
+        "harness": "kanbanos",
+        "identity": "session:p47963fa2f85d"
+      },
+      "plugin_id": "realm",
+      "tool": "list",
+      "outcome": "ok",
+      "duration_ms": 532,
+      "error_code": null,
+      "detail": null
+    },
+    {
+      "correlation_id": "ur8-1797779823390-03-write",
+      "caller": {
+        "harness": "kanbanos",
+        "identity": "session:p47963fa2f85d"
+      },
+      "plugin_id": "realm",
+      "tool": "write",
+      "outcome": "ok",
+      "duration_ms": 2497,
+      "error_code": null,
+      "detail": null
+    },
+    {
+      "correlation_id": "ur8-1797779823390-04-read",
+      "caller": {
+        "harness": "kanbanos",
+        "identity": "session:p47963fa2f85d"
+      },
+      "plugin_id": "realm",
+      "tool": "read",
+      "outcome": "ok",
+      "duration_ms": 382,
+      "error_code": null,
+      "detail": null
+    },
+    {
+      "correlation_id": "ur8-1797779823390-05-exec",
+      "caller": {
+        "harness": "kanbanos",
+        "identity": "session:p47963fa2f85d"
+      },
+      "plugin_id": "realm",
+      "tool": "exec",
+      "outcome": "ok",
+      "duration_ms": 5188,
+      "error_code": null,
+      "detail": null
+    },
+    {
+      "correlation_id": "ur8-1797779823390-06-edit",
+      "caller": {
+        "harness": "kanbanos",
+        "identity": "session:p47963fa2f85d"
+      },
+      "plugin_id": "realm",
+      "tool": "edit",
+      "outcome": "refused",
+      "duration_ms": 0,
+      "error_code": "BLOCKED_SURFACE_ATTEMPT",
+      "detail": "tool \"edit\" is declared in the manifest blocked_surfaces: Admitted to no reviewed allowlist (MCP form); refused until separately admitted. Note: realm-client's frozen tool copy carries the edit shape — the shape existing is not admission (CONTRACT.md §7.3 (Realm rows); CENSUS.md §4.5)"
+    },
+    {
+      "correlation_id": "ur8-1797779823390-07-read",
+      "caller": {
+        "harness": "kanbanos",
+        "identity": "session:p47963fa2f85d"
+      },
+      "plugin_id": "realm",
+      "tool": "read",
+      "outcome": "refused",
+      "duration_ms": 4330,
+      "error_code": "GATE_REFUSAL",
+      "detail": "CREDENTIAL_PATH_DENIED: The path is credential-shaped and is not on the credential allowlist."
+    }
+  ],
+  "logs": [
+    {
+      "at": "2026-12-20T15:17:19.667Z",
+      "level": "info",
+      "message": "Plugin event",
+      "fields": {
+        "event": "kanbanos.plugin.event",
+        "plugin_id": "realm",
+        "class": "lifecycle.attempt",
+        "event_id": "20363ef5-9f7d-4408-97e4-be18c3338b68",
+        "emitted_at": "2026-12-20T15:17:19.667Z",
+        "last_refresh_at": null,
+        "payload": {
+          "type": "REGISTRATION",
+          "outcome": "ok",
+          "host_version": "1.0.0",
+          "contract_major": 1,
+          "manifest_version": "0.1.0"
+        }
+      }
+    },
+    {
+      "at": "2026-12-20T15:17:34.850Z",
+      "level": "info",
+      "message": "Plugin event",
+      "fields": {
+        "event": "kanbanos.plugin.event",
+        "plugin_id": "realm",
+        "class": "lifecycle.attempt",
+        "event_id": "a1ea7a97-49db-4e06-b751-3315d05ba2e6",
+        "emitted_at": "2026-12-20T15:17:34.850Z",
+        "last_refresh_at": null,
+        "payload": {
+          "type": "DISCOVERY",
+          "outcome": "ok",
+          "fingerprint": "0abb3ae1385595c7cd429d9112ec3bada1d909bb703e295600d0a24be9035c94",
+          "catalogue_version": "0.18.51",
+          "invocable": ["exec", "git", "list", "read", "retry", "status", "write"],
+          "blocked_discovered": [
+            "checkpoint_create",
+            "checkpoint_list",
+            "checkpoint_restore",
+            "edit",
+            "heal",
+            "kb_search",
+            "lessons_read",
+            "lessons_search",
+            "rollback",
+            "run_code",
+            "skills_list",
+            "skills_read"
+          ],
+          "unpinned_discovered": [],
+          "missing_pinned": []
+        }
+      }
+    },
+    {
+      "at": "2026-12-20T15:17:34.850Z",
+      "level": "info",
+      "message": "Plugin event",
+      "fields": {
+        "event": "kanbanos.plugin.event",
+        "plugin_id": "realm",
+        "class": "health.changed",
+        "event_id": "8e228585-a6d6-4869-984f-3925ac0f1899",
+        "emitted_at": "2026-12-20T15:17:34.850Z",
+        "last_refresh_at": "2026-12-20T15:17:34.850Z",
+        "payload": {
+          "state": "READY",
+          "fingerprint": "0abb3ae1385595c7cd429d9112ec3bada1d909bb703e295600d0a24be9035c94",
+          "reason": "daemon active; designated session held; discovery settled"
+        }
+      }
+    },
+    {
+      "at": "2026-12-20T15:17:37.248Z",
+      "level": "info",
+      "message": "Plugin invocation receipt",
+      "fields": {
+        "event": "kanbanos.plugin.receipt",
+        "plugin_id": "realm",
+        "correlation_id": "ur8-1797779823390-01-status",
+        "caller": "kanbanos:session:p47963fa2f85d",
+        "tool": "status",
+        "outcome": "ok",
+        "duration_ms": 2397,
+        "error_code": null,
+        "detail": null
+      }
+    },
+    {
+      "at": "2026-12-20T15:17:37.248Z",
+      "level": "info",
+      "message": "Plugin event",
+      "fields": {
+        "event": "kanbanos.plugin.event",
+        "plugin_id": "realm",
+        "class": "invocation.receipt",
+        "event_id": "122bb71e-ba51-4b98-be9f-4691cd9669de",
+        "correlation_id": "ur8-1797779823390-01-status",
+        "emitted_at": "2026-12-20T15:17:37.248Z",
+        "last_refresh_at": "2026-12-20T15:17:34.850Z",
+        "payload": {
+          "receipt": {
+            "correlation_id": "ur8-1797779823390-01-status",
+            "caller": {
+              "harness": "kanbanos",
+              "identity": "session:p47963fa2f85d"
+            },
+            "plugin_id": "realm",
+            "tool": "status",
+            "outcome": "ok",
+            "duration_ms": 2397,
+            "error_code": null,
+            "detail": null
+          }
+        }
+      }
+    },
+    {
+      "at": "2026-12-20T15:17:37.780Z",
+      "level": "info",
+      "message": "Plugin invocation receipt",
+      "fields": {
+        "event": "kanbanos.plugin.receipt",
+        "plugin_id": "realm",
+        "correlation_id": "ur8-1797779823390-02-list",
+        "caller": "kanbanos:session:p47963fa2f85d",
+        "tool": "list",
+        "outcome": "ok",
+        "duration_ms": 532,
+        "error_code": null,
+        "detail": null
+      }
+    },
+    {
+      "at": "2026-12-20T15:17:37.780Z",
+      "level": "info",
+      "message": "Plugin event",
+      "fields": {
+        "event": "kanbanos.plugin.event",
+        "plugin_id": "realm",
+        "class": "invocation.receipt",
+        "event_id": "b5c823e6-62ba-486d-9671-00097745dcbf",
+        "correlation_id": "ur8-1797779823390-02-list",
+        "emitted_at": "2026-12-20T15:17:37.780Z",
+        "last_refresh_at": "2026-12-20T15:17:34.850Z",
+        "payload": {
+          "receipt": {
+            "correlation_id": "ur8-1797779823390-02-list",
+            "caller": {
+              "harness": "kanbanos",
+              "identity": "session:p47963fa2f85d"
+            },
+            "plugin_id": "realm",
+            "tool": "list",
+            "outcome": "ok",
+            "duration_ms": 532,
+            "error_code": null,
+            "detail": null
+          }
+        }
+      }
+    },
+    {
+      "at": "2026-12-20T15:17:40.277Z",
+      "level": "info",
+      "message": "Plugin invocation receipt",
+      "fields": {
+        "event": "kanbanos.plugin.receipt",
+        "plugin_id": "realm",
+        "correlation_id": "ur8-1797779823390-03-write",
+        "caller": "kanbanos:session:p47963fa2f85d",
+        "tool": "write",
+        "outcome": "ok",
+        "duration_ms": 2497,
+        "error_code": null,
+        "detail": null
+      }
+    },
+    {
+      "at": "2026-12-20T15:17:40.277Z",
+      "level": "info",
+      "message": "Plugin event",
+      "fields": {
+        "event": "kanbanos.plugin.event",
+        "plugin_id": "realm",
+        "class": "invocation.receipt",
+        "event_id": "00e7b345-5620-4658-856d-b8a458dfc06d",
+        "correlation_id": "ur8-1797779823390-03-write",
+        "emitted_at": "2026-12-20T15:17:40.277Z",
+        "last_refresh_at": "2026-12-20T15:17:34.850Z",
+        "payload": {
+          "receipt": {
+            "correlation_id": "ur8-1797779823390-03-write",
+            "caller": {
+              "harness": "kanbanos",
+              "identity": "session:p47963fa2f85d"
+            },
+            "plugin_id": "realm",
+            "tool": "write",
+            "outcome": "ok",
+            "duration_ms": 2497,
+            "error_code": null,
+            "detail": null
+          }
+        }
+      }
+    },
+    {
+      "at": "2026-12-20T15:17:40.659Z",
+      "level": "info",
+      "message": "Plugin invocation receipt",
+      "fields": {
+        "event": "kanbanos.plugin.receipt",
+        "plugin_id": "realm",
+        "correlation_id": "ur8-1797779823390-04-read",
+        "caller": "kanbanos:session:p47963fa2f85d",
+        "tool": "read",
+        "outcome": "ok",
+        "duration_ms": 382,
+        "error_code": null,
+        "detail": null
+      }
+    },
+    {
+      "at": "2026-12-20T15:17:40.659Z",
+      "level": "info",
+      "message": "Plugin event",
+      "fields": {
+        "event": "kanbanos.plugin.event",
+        "plugin_id": "realm",
+        "class": "invocation.receipt",
+        "event_id": "fb28a84d-47e1-40b4-a0e6-0d8ca790e0f1",
+        "correlation_id": "ur8-1797779823390-04-read",
+        "emitted_at": "2026-12-20T15:17:40.659Z",
+        "last_refresh_at": "2026-12-20T15:17:34.850Z",
+        "payload": {
+          "receipt": {
+            "correlation_id": "ur8-1797779823390-04-read",
+            "caller": {
+              "harness": "kanbanos",
+              "identity": "session:p47963fa2f85d"
+            },
+            "plugin_id": "realm",
+            "tool": "read",
+            "outcome": "ok",
+            "duration_ms": 382,
+            "error_code": null,
+            "detail": null
+          }
+        }
+      }
+    },
+    {
+      "at": "2026-12-20T15:17:45.847Z",
+      "level": "info",
+      "message": "Plugin invocation receipt",
+      "fields": {
+        "event": "kanbanos.plugin.receipt",
+        "plugin_id": "realm",
+        "correlation_id": "ur8-1797779823390-05-exec",
+        "caller": "kanbanos:session:p47963fa2f85d",
+        "tool": "exec",
+        "outcome": "ok",
+        "duration_ms": 5188,
+        "error_code": null,
+        "detail": null
+      }
+    },
+    {
+      "at": "2026-12-20T15:17:45.847Z",
+      "level": "info",
+      "message": "Plugin event",
+      "fields": {
+        "event": "kanbanos.plugin.event",
+        "plugin_id": "realm",
+        "class": "invocation.receipt",
+        "event_id": "b4a74713-6551-47b8-99e2-bd4d426a0ba2",
+        "correlation_id": "ur8-1797779823390-05-exec",
+        "emitted_at": "2026-12-20T15:17:45.847Z",
+        "last_refresh_at": "2026-12-20T15:17:34.850Z",
+        "payload": {
+          "receipt": {
+            "correlation_id": "ur8-1797779823390-05-exec",
+            "caller": {
+              "harness": "kanbanos",
+              "identity": "session:p47963fa2f85d"
+            },
+            "plugin_id": "realm",
+            "tool": "exec",
+            "outcome": "ok",
+            "duration_ms": 5188,
+            "error_code": null,
+            "detail": null
+          }
+        }
+      }
+    },
+    {
+      "at": "2026-12-20T15:17:45.847Z",
+      "level": "warn",
+      "message": "Plugin invocation receipt",
+      "fields": {
+        "event": "kanbanos.plugin.receipt",
+        "plugin_id": "realm",
+        "correlation_id": "ur8-1797779823390-06-edit",
+        "caller": "kanbanos:session:p47963fa2f85d",
+        "tool": "edit",
+        "outcome": "refused",
+        "duration_ms": 0,
+        "error_code": "BLOCKED_SURFACE_ATTEMPT",
+        "detail": "tool \"edit\" is declared in the manifest blocked_surfaces: Admitted to no reviewed allowlist (MCP form); refused until separately admitted. Note: realm-client's frozen tool copy carries the edit shape — the shape existing is not admission (CONTRACT.md §7.3 (Realm rows); CENSUS.md §4.5)"
+      }
+    },
+    {
+      "at": "2026-12-20T15:17:45.847Z",
+      "level": "warn",
+      "message": "Plugin blocked-surface attempt",
+      "fields": {
+        "event": "kanbanos.plugin.security.blocked_surface_attempt",
+        "plugin_id": "realm",
+        "correlation_id": "ur8-1797779823390-06-edit",
+        "tool": "edit",
+        "code": "BLOCKED_SURFACE_ATTEMPT",
+        "detail": "tool \"edit\" is declared in the manifest blocked_surfaces: Admitted to no reviewed allowlist (MCP form); refused until separately admitted. Note: realm-client's frozen tool copy carries the edit shape — the shape existing is not admission (CONTRACT.md §7.3 (Realm rows); CENSUS.md §4.5)"
+      }
+    },
+    {
+      "at": "2026-12-20T15:17:45.847Z",
+      "level": "info",
+      "message": "Plugin event",
+      "fields": {
+        "event": "kanbanos.plugin.event",
+        "plugin_id": "realm",
+        "class": "invocation.receipt",
+        "event_id": "887729d3-303c-4810-a16f-4b701bfdd507",
+        "correlation_id": "ur8-1797779823390-06-edit",
+        "emitted_at": "2026-12-20T15:17:45.847Z",
+        "last_refresh_at": "2026-12-20T15:17:34.850Z",
+        "payload": {
+          "receipt": {
+            "correlation_id": "ur8-1797779823390-06-edit",
+            "caller": {
+              "harness": "kanbanos",
+              "identity": "session:p47963fa2f85d"
+            },
+            "plugin_id": "realm",
+            "tool": "edit",
+            "outcome": "refused",
+            "duration_ms": 0,
+            "error_code": "BLOCKED_SURFACE_ATTEMPT",
+            "detail": "tool \"edit\" is declared in the manifest blocked_surfaces: Admitted to no reviewed allowlist (MCP form); refused until separately admitted. Note: realm-client's frozen tool copy carries the edit shape — the shape existing is not admission (CONTRACT.md §7.3 (Realm rows); CENSUS.md §4.5)"
+          }
+        }
+      }
+    },
+    {
+      "at": "2026-12-20T15:17:50.177Z",
+      "level": "warn",
+      "message": "Plugin invocation receipt",
+      "fields": {
+        "event": "kanbanos.plugin.receipt",
+        "plugin_id": "realm",
+        "correlation_id": "ur8-1797779823390-07-read",
+        "caller": "kanbanos:session:p47963fa2f85d",
+        "tool": "read",
+        "outcome": "refused",
+        "duration_ms": 4330,
+        "error_code": "GATE_REFUSAL",
+        "detail": "CREDENTIAL_PATH_DENIED: The path is credential-shaped and is not on the credential allowlist."
+      }
+    },
+    {
+      "at": "2026-12-20T15:17:50.177Z",
+      "level": "info",
+      "message": "Plugin event",
+      "fields": {
+        "event": "kanbanos.plugin.event",
+        "plugin_id": "realm",
+        "class": "invocation.receipt",
+        "event_id": "b6d25e19-31a1-4114-8720-d325d41c2204",
+        "correlation_id": "ur8-1797779823390-07-read",
+        "emitted_at": "2026-12-20T15:17:50.177Z",
+        "last_refresh_at": "2026-12-20T15:17:34.850Z",
+        "payload": {
+          "receipt": {
+            "correlation_id": "ur8-1797779823390-07-read",
+            "caller": {
+              "harness": "kanbanos",
+              "identity": "session:p47963fa2f85d"
+            },
+            "plugin_id": "realm",
+            "tool": "read",
+            "outcome": "refused",
+            "duration_ms": 4330,
+            "error_code": "GATE_REFUSAL",
+            "detail": "CREDENTIAL_PATH_DENIED: The path is credential-shaped and is not on the credential allowlist."
+          }
+        }
+      }
+    }
+  ],
+  "release": {
+    "startedAt": "2026-12-20T15:17:51.246Z",
+    "releasedAt": "2026-12-20T15:17:53.454Z",
+    "killedPids": [2703833],
+    "holdExited": true,
+    "brokerGone": true,
+    "brokerDirAfterCleanup": false,
+    "statusAfterRelease": {
+      "snapshot": {
+        "state": "active",
+        "reason": "container running",
+        "lastTransitionAt": "2026-12-20T14:27:53.166Z"
+      },
+      "display": {
+        "label": "realm active",
+        "reason": "container running",
+        "lastTransitionAt": "2026-12-20T14:27:53.166Z"
+      },
+      "mode": "fail-closed",
+      "boundRoot": "/root/src/repos/kanbanos",
+      "sessionId": "p47963fa2f85d",
+      "usage": {
+        "checkpoints": 0,
+        "checkpointBytes": 0,
+        "limits": {
+          "maxCheckpointsPerSession": 10,
+          "maxCheckpointBytesPerSession": 8589934592,
+          "maxStateBytes": 17179869184
+        },
+        "projection": {
+          "kind": "insufficient-history"
+        }
+      }
+    }
+  },
+  "negative": {
+    "health": {
+      "health": "SESSION_REQUIRED",
+      "reason": "broker absent (no live designated session held) — SCHEMA_INVALID: SCHEMA_INVALID: The input does not match its published schema.\nrealm: the daemon's startup output is in /root/.local/state/realm/daemon.log",
+      "fingerprint": null,
+      "last_refresh_at": "2026-12-20T15:18:11.348Z"
+    },
+    "record": {
+      "plugin_id": "realm",
+      "manifest_version": "0.1.0",
+      "contract": {
+        "host_version": "1.0.0",
+        "host_supported_majors": [1],
+        "version_range": "^1.0.0",
+        "negotiated": true,
+        "reason": null
+      },
+      "lifecycle": "REGISTERED",
+      "health": "SESSION_REQUIRED",
+      "health_reason": "broker absent (no live designated session held) — SCHEMA_INVALID: SCHEMA_INVALID: The input does not match its published schema.\nrealm: the daemon's startup output is in /root/.local/state/realm/daemon.log",
+      "fingerprint": null,
+      "last_refresh_at": "2026-12-20T15:18:11.348Z",
+      "discovered_at": null,
+      "ttl_seconds": 900,
+      "invocable": [],
+      "blocked_surfaces": [
+        "checkpoint_create",
+        "checkpoint_list",
+        "checkpoint_restore",
+        "edit",
+        "heal",
+        "kb_search",
+        "lessons_read",
+        "lessons_search",
+        "realm_anchor_publish",
+        "realm_checkpoint_record_pair",
+        "realm_host_setup",
+        "realm_host_token_rotate",
+        "rollback",
+        "run_code",
+        "skills_list",
+        "skills_read"
+      ],
+      "blocked_discovered": [],
+      "unpinned_discovered": [],
+      "missing_pinned": [],
+      "catalogue": null,
+      "last_boot_failure": {
+        "code": "BINDING_REQUIRED",
+        "detail": "broker absent (no live designated session held) — SCHEMA_INVALID: SCHEMA_INVALID: The input does not match its published schema.\nrealm: the daemon's startup output is in /root/.local/state/realm/daemon.log"
+      },
+      "spawns": [
+        {
+          "at": "2026-12-20T15:18:04.846Z",
+          "command": "realm",
+          "args": ["mcp", "--workspace", "/root/src/repos/kanbanos", "--host", "muse-ssh"],
+          "host_label": "muse-ssh",
+          "workspace": "/root/src/repos/kanbanos",
+          "pid": 2708947
+        }
+      ],
+      "dispatches": [],
+      "refresh_rounds": [
+        {
+          "trigger": "registration",
+          "at": "2026-12-20T15:18:11.348Z",
+          "outcome": "failed",
+          "health": "SESSION_REQUIRED",
+          "reason": "broker absent (no live designated session held) — SCHEMA_INVALID: SCHEMA_INVALID: The input does not match its published schema.\nrealm: the daemon's startup output is in /root/.local/state/realm/daemon.log",
+          "fingerprint": null
+        }
+      ],
+      "disable_attempts": []
+    },
+    "statusInvocation": {
+      "outcome": "refused",
+      "tool": "status",
+      "code": "BINDING_REQUIRED",
+      "detail": "broker absent (no live designated session held) — SCHEMA_INVALID: SCHEMA_INVALID: The input does not match its published schema.\nrealm: the daemon's startup output is in /root/.local/state/realm/daemon.log",
+      "receipt": {
+        "correlation_id": "ur8-1797779823390-08-status",
+        "caller": {
+          "harness": "kanbanos",
+          "identity": "session:p47963fa2f85d"
+        },
+        "plugin_id": "realm",
+        "tool": "status",
+        "outcome": "refused",
+        "duration_ms": 0,
+        "error_code": "BINDING_REQUIRED",
+        "detail": "broker absent (no live designated session held) — SCHEMA_INVALID: SCHEMA_INVALID: The input does not match its published schema.\nrealm: the daemon's startup output is in /root/.local/state/realm/daemon.log"
+      }
+    },
+    "readInvocation": {
+      "outcome": "refused",
+      "tool": "read",
+      "code": "BINDING_REQUIRED",
+      "detail": "broker absent (no live designated session held) — SCHEMA_INVALID: SCHEMA_INVALID: The input does not match its published schema.\nrealm: the daemon's startup output is in /root/.local/state/realm/daemon.log",
+      "receipt": {
+        "correlation_id": "ur8-1797779823390-09-read",
+        "caller": {
+          "harness": "kanbanos",
+          "identity": "session:p47963fa2f85d"
+        },
+        "plugin_id": "realm",
+        "tool": "read",
+        "outcome": "refused",
+        "duration_ms": 0,
+        "error_code": "BINDING_REQUIRED",
+        "detail": "broker absent (no live designated session held) — SCHEMA_INVALID: SCHEMA_INVALID: The input does not match its published schema.\nrealm: the daemon's startup output is in /root/.local/state/realm/daemon.log"
+      }
+    },
+    "events": [
+      {
+        "event_id": "b8f97225-eee6-4237-9aec-6fe7bc6ca0ba",
+        "plugin_id": "realm",
+        "class": "lifecycle.attempt",
+        "emitted_at": "2026-12-20T15:17:58.259Z",
+        "last_refresh_at": null,
+        "payload": {
+          "type": "REGISTRATION",
+          "outcome": "ok",
+          "host_version": "1.0.0",
+          "contract_major": 1,
+          "manifest_version": "0.1.0"
+        }
+      },
+      {
+        "event_id": "194cc464-ff6b-46bb-aaae-cce8753e2df4",
+        "plugin_id": "realm",
+        "class": "health.changed",
+        "emitted_at": "2026-12-20T15:18:11.348Z",
+        "last_refresh_at": "2026-12-20T15:18:11.348Z",
+        "payload": {
+          "state": "SESSION_REQUIRED",
+          "fingerprint": null,
+          "reason": "broker absent (no live designated session held) — SCHEMA_INVALID: SCHEMA_INVALID: The input does not match its published schema.\nrealm: the daemon's startup output is in /root/.local/state/realm/daemon.log"
+        }
+      },
+      {
+        "event_id": "2a228fb9-366f-4a58-a667-0e1c461b9974",
+        "plugin_id": "realm",
+        "class": "lifecycle.attempt",
+        "emitted_at": "2026-12-20T15:18:11.348Z",
+        "last_refresh_at": "2026-12-20T15:18:11.348Z",
+        "payload": {
+          "type": "DISCOVERY",
+          "outcome": "failed",
+          "detail": "broker absent (no live designated session held) — SCHEMA_INVALID: SCHEMA_INVALID: The input does not match its published schema.\nrealm: the daemon's startup output is in /root/.local/state/realm/daemon.log",
+          "health": "SESSION_REQUIRED"
+        }
+      },
+      {
+        "event_id": "05063484-833d-4465-81cb-930f454bd9f8",
+        "plugin_id": "realm",
+        "class": "invocation.receipt",
+        "correlation_id": "ur8-1797779823390-08-status",
+        "emitted_at": "2026-12-20T15:18:11.348Z",
+        "last_refresh_at": "2026-12-20T15:18:11.348Z",
+        "payload": {
+          "receipt": {
+            "correlation_id": "ur8-1797779823390-08-status",
+            "caller": {
+              "harness": "kanbanos",
+              "identity": "session:p47963fa2f85d"
+            },
+            "plugin_id": "realm",
+            "tool": "status",
+            "outcome": "refused",
+            "duration_ms": 0,
+            "error_code": "BINDING_REQUIRED",
+            "detail": "broker absent (no live designated session held) — SCHEMA_INVALID: SCHEMA_INVALID: The input does not match its published schema.\nrealm: the daemon's startup output is in /root/.local/state/realm/daemon.log"
+          }
+        }
+      },
+      {
+        "event_id": "a1d5c446-60df-4b3f-a411-80011fb16b66",
+        "plugin_id": "realm",
+        "class": "invocation.receipt",
+        "correlation_id": "ur8-1797779823390-09-read",
+        "emitted_at": "2026-12-20T15:18:11.348Z",
+        "last_refresh_at": "2026-12-20T15:18:11.348Z",
+        "payload": {
+          "receipt": {
+            "correlation_id": "ur8-1797779823390-09-read",
+            "caller": {
+              "harness": "kanbanos",
+              "identity": "session:p47963fa2f85d"
+            },
+            "plugin_id": "realm",
+            "tool": "read",
+            "outcome": "refused",
+            "duration_ms": 0,
+            "error_code": "BINDING_REQUIRED",
+            "detail": "broker absent (no live designated session held) — SCHEMA_INVALID: SCHEMA_INVALID: The input does not match its published schema.\nrealm: the daemon's startup output is in /root/.local/state/realm/daemon.log"
+          }
+        }
+      }
+    ],
+    "receipts": [
+      {
+        "correlation_id": "ur8-1797779823390-08-status",
+        "caller": {
+          "harness": "kanbanos",
+          "identity": "session:p47963fa2f85d"
+        },
+        "plugin_id": "realm",
+        "tool": "status",
+        "outcome": "refused",
+        "duration_ms": 0,
+        "error_code": "BINDING_REQUIRED",
+        "detail": "broker absent (no live designated session held) — SCHEMA_INVALID: SCHEMA_INVALID: The input does not match its published schema.\nrealm: the daemon's startup output is in /root/.local/state/realm/daemon.log"
+      },
+      {
+        "correlation_id": "ur8-1797779823390-09-read",
+        "caller": {
+          "harness": "kanbanos",
+          "identity": "session:p47963fa2f85d"
+        },
+        "plugin_id": "realm",
+        "tool": "read",
+        "outcome": "refused",
+        "duration_ms": 0,
+        "error_code": "BINDING_REQUIRED",
+        "detail": "broker absent (no live designated session held) — SCHEMA_INVALID: SCHEMA_INVALID: The input does not match its published schema.\nrealm: the daemon's startup output is in /root/.local/state/realm/daemon.log"
+      }
+    ],
+    "logs": [
+      {
+        "at": "2026-12-20T15:17:58.259Z",
+        "level": "info",
+        "message": "Plugin event",
+        "fields": {
+          "event": "kanbanos.plugin.event",
+          "plugin_id": "realm",
+          "class": "lifecycle.attempt",
+          "event_id": "b8f97225-eee6-4237-9aec-6fe7bc6ca0ba",
+          "emitted_at": "2026-12-20T15:17:58.259Z",
+          "last_refresh_at": null,
+          "payload": {
+            "type": "REGISTRATION",
+            "outcome": "ok",
+            "host_version": "1.0.0",
+            "contract_major": 1,
+            "manifest_version": "0.1.0"
+          }
+        }
+      },
+      {
+        "at": "2026-12-20T15:18:11.348Z",
+        "level": "info",
+        "message": "Plugin event",
+        "fields": {
+          "event": "kanbanos.plugin.event",
+          "plugin_id": "realm",
+          "class": "health.changed",
+          "event_id": "194cc464-ff6b-46bb-aaae-cce8753e2df4",
+          "emitted_at": "2026-12-20T15:18:11.348Z",
+          "last_refresh_at": "2026-12-20T15:18:11.348Z",
+          "payload": {
+            "state": "SESSION_REQUIRED",
+            "fingerprint": null,
+            "reason": "broker absent (no live designated session held) — SCHEMA_INVALID: SCHEMA_INVALID: The input does not match its published schema.\nrealm: the daemon's startup output is in /root/.local/state/realm/daemon.log"
+          }
+        }
+      },
+      {
+        "at": "2026-12-20T15:18:11.348Z",
+        "level": "info",
+        "message": "Plugin event",
+        "fields": {
+          "event": "kanbanos.plugin.event",
+          "plugin_id": "realm",
+          "class": "lifecycle.attempt",
+          "event_id": "2a228fb9-366f-4a58-a667-0e1c461b9974",
+          "emitted_at": "2026-12-20T15:18:11.348Z",
+          "last_refresh_at": "2026-12-20T15:18:11.348Z",
+          "payload": {
+            "type": "DISCOVERY",
+            "outcome": "failed",
+            "detail": "broker absent (no live designated session held) — SCHEMA_INVALID: SCHEMA_INVALID: The input does not match its published schema.\nrealm: the daemon's startup output is in /root/.local/state/realm/daemon.log",
+            "health": "SESSION_REQUIRED"
+          }
+        }
+      },
+      {
+        "at": "2026-12-20T15:18:11.348Z",
+        "level": "warn",
+        "message": "Plugin invocation receipt",
+        "fields": {
+          "event": "kanbanos.plugin.receipt",
+          "plugin_id": "realm",
+          "correlation_id": "ur8-1797779823390-08-status",
+          "caller": "kanbanos:session:p47963fa2f85d",
+          "tool": "status",
+          "outcome": "refused",
+          "duration_ms": 0,
+          "error_code": "BINDING_REQUIRED",
+          "detail": "broker absent (no live designated session held) — SCHEMA_INVALID: SCHEMA_INVALID: The input does not match its published schema.\nrealm: the daemon's startup output is in /root/.local/state/realm/daemon.log"
+        }
+      },
+      {
+        "at": "2026-12-20T15:18:11.348Z",
+        "level": "info",
+        "message": "Plugin event",
+        "fields": {
+          "event": "kanbanos.plugin.event",
+          "plugin_id": "realm",
+          "class": "invocation.receipt",
+          "event_id": "05063484-833d-4465-81cb-930f454bd9f8",
+          "correlation_id": "ur8-1797779823390-08-status",
+          "emitted_at": "2026-12-20T15:18:11.348Z",
+          "last_refresh_at": "2026-12-20T15:18:11.348Z",
+          "payload": {
+            "receipt": {
+              "correlation_id": "ur8-1797779823390-08-status",
+              "caller": {
+                "harness": "kanbanos",
+                "identity": "session:p47963fa2f85d"
+              },
+              "plugin_id": "realm",
+              "tool": "status",
+              "outcome": "refused",
+              "duration_ms": 0,
+              "error_code": "BINDING_REQUIRED",
+              "detail": "broker absent (no live designated session held) — SCHEMA_INVALID: SCHEMA_INVALID: The input does not match its published schema.\nrealm: the daemon's startup output is in /root/.local/state/realm/daemon.log"
+            }
+          }
+        }
+      },
+      {
+        "at": "2026-12-20T15:18:11.348Z",
+        "level": "warn",
+        "message": "Plugin invocation receipt",
+        "fields": {
+          "event": "kanbanos.plugin.receipt",
+          "plugin_id": "realm",
+          "correlation_id": "ur8-1797779823390-09-read",
+          "caller": "kanbanos:session:p47963fa2f85d",
+          "tool": "read",
+          "outcome": "refused",
+          "duration_ms": 0,
+          "error_code": "BINDING_REQUIRED",
+          "detail": "broker absent (no live designated session held) — SCHEMA_INVALID: SCHEMA_INVALID: The input does not match its published schema.\nrealm: the daemon's startup output is in /root/.local/state/realm/daemon.log"
+        }
+      },
+      {
+        "at": "2026-12-20T15:18:11.348Z",
+        "level": "info",
+        "message": "Plugin event",
+        "fields": {
+          "event": "kanbanos.plugin.event",
+          "plugin_id": "realm",
+          "class": "invocation.receipt",
+          "event_id": "a1d5c446-60df-4b3f-a411-80011fb16b66",
+          "correlation_id": "ur8-1797779823390-09-read",
+          "emitted_at": "2026-12-20T15:18:11.348Z",
+          "last_refresh_at": "2026-12-20T15:18:11.348Z",
+          "payload": {
+            "receipt": {
+              "correlation_id": "ur8-1797779823390-09-read",
+              "caller": {
+                "harness": "kanbanos",
+                "identity": "session:p47963fa2f85d"
+              },
+              "plugin_id": "realm",
+              "tool": "read",
+              "outcome": "refused",
+              "duration_ms": 0,
+              "error_code": "BINDING_REQUIRED",
+              "detail": "broker absent (no live designated session held) — SCHEMA_INVALID: SCHEMA_INVALID: The input does not match its published schema.\nrealm: the daemon's startup output is in /root/.local/state/realm/daemon.log"
+            }
+          }
+        }
+      }
+    ]
+  },
+  "cleanup": {
+    "scratchPath": "/root/src/repos/kanbanos/ur8-1797779823390.txt",
+    "scratchStat": "mode=600 owner=0:0 size=36",
+    "removed": true,
+    "existsAfter": false,
+    "gitStatusAfter": ""
+  },
+  "finishedAt": "2026-12-20T15:18:11.964Z"
+}

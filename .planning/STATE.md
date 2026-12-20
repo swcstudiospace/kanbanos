@@ -58,3 +58,7 @@ Position (2026-12-19): PRs #13 (planning), #14 (toggleable connectors, toolkit p
 Environment finding: spawned subagents cannot edit in this environment (bash/eval/edit POLICY_DENIED; Realm tools only see the bound /workspace checkout), so units were implemented inline by the orchestrator.
 
 Remaining (not started or partial): Q1 quality baseline (CLI TS2741 needs the CLI workspace deps installed to reproduce); U0c auth-kind discriminator; Phase 3 supervisor/toggle slash commands/Core router/desktop relay + ToolStatus UI; Phase 4 provider slices S1–S4 + completeness check; Phase 5 onboarding record v3 + UI; Phase 6 Phoenix supervision, SessionStart hook, steering; Phase 7 board view, task window, two-way issue source; Phase 8 hardening.
+
+## Dual-Harness Wave 3 (Realm plugin) — 2026-12-20
+
+- DONE (PR #47 open, CI green, unmerged): `@kanbanos/realm-client` graduated to the Dual-Harness plugin contract v1 — manifest (`packages/realm-client/plugin-manifest.json`), generic contract machinery + Realm wrapper/held labelled MCP transport (`packages/realm-client/src/plugin/`), startup/session wiring in CLI bootstrap, 94 package tests. STEP 0 report + conformance C-01…C-16 + live UR-8 proof (positive 5/5, negative SCHEMA_INVALID, blocked edit, gate refusal, host-side cleanup) filed under `.planning/phases/02-dual-harness/`. UR-8 closed client-side; UR-6 and UR-9 remain open upstream.

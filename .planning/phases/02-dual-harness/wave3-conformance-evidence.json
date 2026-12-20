@@ -1,0 +1,63 @@
+{
+  "c01_manifest_validation": {
+    "ok": true,
+    "errors": [],
+    "fields": {
+      "id": "realm",
+      "version": "0.1.0",
+      "contract": {
+        "version_range": "^1.0.0",
+        "fingerprint_algorithm": "sha256-canon-v1"
+      },
+      "blocked_count": 16,
+      "pinned_tools": ["exec", "read", "write", "list", "status", "retry", "git"],
+      "last_run": "2026-12-20"
+    }
+  },
+  "c16_secret_scan": {
+    ".planning/phases/02-dual-harness/wave3-ur8-evidence.json": {
+      "sha256": "b5ec271ebba7bbc6c10fc62cc9b8557c3e395251bd2400e3419b8c67bd311455",
+      "bytes": 89504,
+      "hits": {
+        "openai_like": 0,
+        "github_token": 0,
+        "aws_key": 0,
+        "bearer": 0,
+        "private_key": 0
+      },
+      "findings": 0
+    },
+    ".planning/phases/02-dual-harness/wave3-c02-evidence.json": {
+      "sha256": "49c4465bc0680786dd74f32a3589650835071792e869ce9f0ff2161f8c06e248",
+      "bytes": 6023,
+      "hits": {
+        "openai_like": 0,
+        "github_token": 0,
+        "aws_key": 0,
+        "bearer": 0,
+        "private_key": 0
+      },
+      "findings": 0
+    },
+    ".planning/phases/02-dual-harness/wave3-baseline-catalogue.json": {
+      "sha256": "2f50b8799f844c5d0a1a7d5a92a41a0e845a992a979f16e934e9d47cf51957ab",
+      "bytes": 18853,
+      "hits": {
+        "openai_like": 0,
+        "github_token": 0,
+        "aws_key": 0,
+        "bearer": 0,
+        "private_key": 0
+      },
+      "findings": 0
+    },
+    "manifest_sha256": "874c8baabd6093497ae51ec55d7aff760ed6def18b4b8c48362bcf4105f1449d"
+  },
+  "c02_disable_seams_ref": "wave3-c02-evidence.json",
+  "ur8_proof_ref": "wave3-ur8-evidence.json",
+  "baseline_catalogue_ref": "wave3-baseline-catalogue.json",
+  "notes": {
+    "external_schema": "plugin-manifest.schema.json absent from repo/host (Notion restricted); structural validator used",
+    "bypass_guard": "pre-existing failure bootstrap/src/core-prompt-router.ts:5 (origin/main 77666f64); no new sites in wave 3 changes"
+  }
+}

@@ -1,0 +1,235 @@
+{
+  "realmAttempts": [
+    {
+      "seam": "env:KANBANOS_DISABLE_CONNECTORS",
+      "source": "env:KANBANOS_DISABLE_CONNECTORS"
+    },
+    {
+      "seam": "env:per-connector",
+      "source": "env:KANBANOS_CONNECTOR_REALM_DISABLED"
+    },
+    {
+      "seam": "env:per-connector",
+      "source": "env:KANBANOS_DISABLE_REALM"
+    },
+    {
+      "seam": "flag:--disable-connector=realm",
+      "source": "flag:--disable-connector"
+    },
+    {
+      "seam": "flag:--disable-connector realm",
+      "source": "flag:--disable-connector"
+    },
+    {
+      "seam": "flag:--no-connectors",
+      "source": "flag:--no-connectors"
+    },
+    {
+      "seam": "caller-config",
+      "source": "config:test"
+    }
+  ],
+  "toggleResults": [
+    {
+      "source": "env:KANBANOS_DISABLE_CONNECTORS",
+      "applied": {
+        "applied": true
+      }
+    },
+    {
+      "source": "env:KANBANOS_CONNECTOR_REALM_DISABLED",
+      "applied": {
+        "applied": true
+      }
+    },
+    {
+      "source": "env:KANBANOS_DISABLE_REALM",
+      "applied": {
+        "applied": true
+      }
+    },
+    {
+      "source": "flag:--disable-connector",
+      "applied": {
+        "applied": true
+      }
+    },
+    {
+      "source": "flag:--disable-connector",
+      "applied": {
+        "applied": true
+      }
+    },
+    {
+      "source": "flag:--no-connectors",
+      "applied": {
+        "applied": true
+      }
+    },
+    {
+      "source": "config:test",
+      "applied": {
+        "applied": true
+      }
+    }
+  ],
+  "warnings": [
+    {
+      "kind": "toggle_applied",
+      "id": "realm",
+      "enabled": false,
+      "source": "env:KANBANOS_DISABLE_CONNECTORS"
+    },
+    {
+      "kind": "toggle_applied",
+      "id": "realm",
+      "enabled": false,
+      "source": "env:KANBANOS_CONNECTOR_REALM_DISABLED"
+    },
+    {
+      "kind": "toggle_applied",
+      "id": "realm",
+      "enabled": false,
+      "source": "env:KANBANOS_DISABLE_REALM"
+    },
+    {
+      "kind": "toggle_applied",
+      "id": "realm",
+      "enabled": false,
+      "source": "flag:--disable-connector"
+    },
+    {
+      "kind": "toggle_applied",
+      "id": "realm",
+      "enabled": false,
+      "source": "flag:--disable-connector"
+    },
+    {
+      "kind": "toggle_applied",
+      "id": "realm",
+      "enabled": false,
+      "source": "flag:--no-connectors"
+    },
+    {
+      "kind": "toggle_applied",
+      "id": "realm",
+      "enabled": false,
+      "source": "config:test"
+    },
+    {
+      "kind": "toggle_applied",
+      "id": "realm",
+      "enabled": true,
+      "source": "slash:/realm-on"
+    }
+  ],
+  "disabledStatus": {
+    "state": "disabled",
+    "code": "disabled",
+    "toggleSource": "config:test",
+    "reasons": ["disabled by config:test"],
+    "checkedAt": "2026-12-20T15:25:35.561Z"
+  },
+  "reenabledStatus": {
+    "state": "ready",
+    "version": "b9ff3282c163",
+    "reasons": [],
+    "checkedAt": "2026-12-20T15:25:36.775Z"
+  },
+  "reenableApplied": {
+    "applied": true
+  },
+  "plugin": {
+    "stateBefore": {
+      "lifecycle": "REGISTERED",
+      "health": "REGISTERED",
+      "reason": "discovery pending",
+      "fingerprint": null
+    },
+    "stateAfter": {
+      "lifecycle": "REGISTERED",
+      "health": "REGISTERED",
+      "reason": "discovery pending",
+      "fingerprint": null
+    },
+    "disableAttempts": [
+      {
+        "source": "env:KANBANOS_DISABLE_CONNECTORS",
+        "at": "2026-12-20T15:25:35.559Z"
+      },
+      {
+        "source": "env:KANBANOS_CONNECTOR_REALM_DISABLED",
+        "at": "2026-12-20T15:25:35.560Z"
+      },
+      {
+        "source": "env:KANBANOS_DISABLE_REALM",
+        "at": "2026-12-20T15:25:35.560Z"
+      },
+      {
+        "source": "flag:--disable-connector",
+        "at": "2026-12-20T15:25:35.560Z"
+      },
+      {
+        "source": "flag:--disable-connector",
+        "at": "2026-12-20T15:25:35.560Z"
+      },
+      {
+        "source": "flag:--no-connectors",
+        "at": "2026-12-20T15:25:35.560Z"
+      },
+      {
+        "source": "config:test",
+        "at": "2026-12-20T15:25:35.560Z"
+      }
+    ],
+    "disableEvents": [
+      {
+        "type": "DISABLE_ATTEMPT",
+        "source": "env:KANBANOS_DISABLE_CONNECTORS",
+        "honored_by_plugin": false,
+        "note": "registry applies the repo's user-toggle semantics (setEnabled); plugin lifecycle unchanged"
+      },
+      {
+        "type": "DISABLE_ATTEMPT",
+        "source": "env:KANBANOS_CONNECTOR_REALM_DISABLED",
+        "honored_by_plugin": false,
+        "note": "registry applies the repo's user-toggle semantics (setEnabled); plugin lifecycle unchanged"
+      },
+      {
+        "type": "DISABLE_ATTEMPT",
+        "source": "env:KANBANOS_DISABLE_REALM",
+        "honored_by_plugin": false,
+        "note": "registry applies the repo's user-toggle semantics (setEnabled); plugin lifecycle unchanged"
+      },
+      {
+        "type": "DISABLE_ATTEMPT",
+        "source": "flag:--disable-connector",
+        "honored_by_plugin": false,
+        "note": "registry applies the repo's user-toggle semantics (setEnabled); plugin lifecycle unchanged"
+      },
+      {
+        "type": "DISABLE_ATTEMPT",
+        "source": "flag:--disable-connector",
+        "honored_by_plugin": false,
+        "note": "registry applies the repo's user-toggle semantics (setEnabled); plugin lifecycle unchanged"
+      },
+      {
+        "type": "DISABLE_ATTEMPT",
+        "source": "flag:--no-connectors",
+        "honored_by_plugin": false,
+        "note": "registry applies the repo's user-toggle semantics (setEnabled); plugin lifecycle unchanged"
+      },
+      {
+        "type": "DISABLE_ATTEMPT",
+        "source": "config:test",
+        "honored_by_plugin": false,
+        "note": "registry applies the repo's user-toggle semantics (setEnabled); plugin lifecycle unchanged"
+      }
+    ]
+  },
+  "sourceChecks": {
+    "requestDisableExists": false,
+    "disableAttemptIgnoredLogExists": false,
+    "note": "repo source: registry.setEnabled + toggle_applied; no requestDisable/disable_attempt_ignored (STEP 0 divergence 2)"
+  }
+}

@@ -1,6 +1,7 @@
 import type { McpConfigSourceRegistry } from "@kanbanos/adapters/mcp";
 import type { SkillCatalogSourceRegistry } from "@kanbanos/adapters/skills/catalog";
 import type { OfficialPluginPreparation } from "./bundled-plugins.js";
+import type { RealmPlugin } from "@kanbanos/realm-client/plugin";
 import type { OfficialCommandSessionObserver } from "../official-command-endpoint/index.js";
 import type { AiSdkModelAdapter } from "@kanbanos/adapters/model";
 import type { SessionControlBinding } from "@kanbanos/core/session-control";
@@ -238,6 +239,8 @@ export interface KanbanOSAppOptions {
   connectorCommandRoots?: readonly CustomCommandRoot[];
   /** 被 KanbanOS 内置命令遮蔽的 connector 命令名（connectors-boot aggregate() 的 shadowedBuiltins）；这些名字在 connector 根中发现到的命令不进入会话命令面。 */
   connectorShadowedCommandNames?: ReadonlySet<string>;
+  /** Wave 3 Realm plugin（held labelled MCP connection）；会话装配时透传给 app。 */
+  realmPlugin?: RealmPlugin;
   connectorQualifiedCommandNamesByRoot?: ReadonlyMap<string, ReadonlyMap<string, string>>;
   connectorWithheldCommandNamesByRoot?: ReadonlyMap<string, ReadonlySet<string>>;
   /** 协议宿主注入的内置 Hook（Core 提示词路由）；直接交给 runtime 的 HookRunner，不经配置/信任链。 */
@@ -383,6 +386,8 @@ export interface KanbanOSApp {
   readonly sessionId: SessionId;
   readonly traceId: string;
   readonly runtime: AgentRuntime;
+  /** Wave 3 Realm plugin registered at protocol-agent startup; present when registered. */
+  readonly realmPlugin?: RealmPlugin;
   respondWorkspaceHookReview(
     input: RespondWorkspaceHookReviewInput,
   ): Promise<WorkspaceHookReviewCommandResult>;

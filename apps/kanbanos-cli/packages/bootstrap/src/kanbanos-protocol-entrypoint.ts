@@ -1,4 +1,5 @@
 import { createNodePluginAdapter } from "@kanbanos/adapters/plugins";
+import { createRealmPlugin } from "@kanbanos/realm-client/plugin";
 import { createOfficialPluginPreparation } from "./app/bundled-plugins.js";
 import { resolveKanbanOSPlugins } from "./plugins.js";
 import { createMcpTransportFetch } from "@kanbanos/adapters";
@@ -72,7 +73,11 @@ import { KanbanOSProtocolNdjsonConnection } from "./kanbanos-protocol/transport.
 import { cleanupProtocolRuntime } from "./kanbanos-protocol/runtime-cleanup.js";
 import { startProtocolResourceSampler } from "./kanbanos-protocol/resource-sampler.js";
 import { acquireProtocolStartupResource } from "./kanbanos-protocol/startup-resource.js";
-import { startConnectorBoot, type ConnectorBootHandle } from "./connectors-boot/index.js";
+import {
+  collectConnectorDisableAttempts,
+  startConnectorBoot,
+  type ConnectorBootHandle,
+} from "./connectors-boot/index.js";
 import { createCorePromptRouterHook } from "./core-prompt-router.js";
 import { prepareKanbanOSTelemetryEnv, shutdownKanbanOSTelemetry } from "./telemetry-bootstrap.js";
 import type { KanbanOSProcessResourceSampler } from "./process-resource-sampler.js";
@@ -200,6 +205,7 @@ export async function runKanbanOSProtocolAgent(
   let skillCatalogSourceRegistry: SkillCatalogSourceRegistry | undefined;
   let mcpTelemetryTracker: McpTelemetryTracker | undefined;
   let connectorBoot: ConnectorBootHandle | undefined;
+  let realmPlugin: ReturnType<typeof createRealmPlugin> | undefined;
   let mcpResourceSink: ((samples: KanbanOSMcpResourceSample[]) => void) | undefined;
   let mcpTelemetrySink: ((event: KanbanOSMcpTelemetryEvent) => void) | undefined;
   let processResourceSampler: KanbanOSProcessResourceSampler | undefined;
@@ -254,6 +260,27 @@ export async function runKanbanOSProtocolAgent(
       env: options.env,
       logger,
     });
+    // Wave 3: the Realm plugin registers synchronously at startup from its manifest; its
+    // first capability discovery (held labelled MCP connection) runs in the background and
+    // never blocks startup. Disable attempts through the existing connector seams are
+    // recorded as plugin lifecycle events (the registry applies the repo's toggle).
+    try {
+      realmPlugin = createRealmPlugin({
+        workspaceRoot: options.cwd ?? process.cwd(),
+        env: options.env,
+        logger,
+      });
+      const argv = process.argv.slice(2);
+      for (const attempt of collectConnectorDisableAttempts({ env: options.env, argv })) {
+        if (attempt.id === "realm") realmPlugin.recordDisableAttempt(attempt.source);
+      }
+    } catch (error) {
+      realmPlugin = undefined;
+      logger.warn("Realm plugin registration failed; continuing without it", {
+        event: "kanbanos_protocol.realm_plugin.register_failed",
+        errorType: error instanceof Error ? error.name : typeof error,
+      });
+    }
     const runtimeEnv = options.env ?? process.env;
     options.lifecycle?.signal.throwIfAborted();
     providerRegistryRuntime = await acquireProtocolStartupResource({
@@ -440,6 +467,7 @@ export async function runKanbanOSProtocolAgent(
           connectorShadowedCommandNames: new Set(surfaces?.aggregate?.shadowedBuiltins ?? []),
           connectorQualifiedCommandNamesByRoot: surfaces?.qualifiedNamesByRoot ?? new Map(),
           connectorWithheldCommandNamesByRoot: surfaces?.withheldNamesByRoot ?? new Map(),
+          ...(realmPlugin === undefined ? {} : { realmPlugin }),
           // Core 路由：每条提示词自动过 Core 套件路由，无需斜杠命令；Core 被关闭/不可用时路由停用。
           internalHooks: [
             createCorePromptRouterHook({
@@ -613,6 +641,7 @@ export async function runKanbanOSProtocolAgent(
     throw error;
   } finally {
     connectorBoot?.close();
+    await realmPlugin?.close().catch(() => undefined);
     credentialCipherBridge?.dispose();
     options.lifecycle?.requestShutdown();
     await officialCommandEndpoint?.close().catch((error: unknown) => {

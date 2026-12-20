@@ -369,6 +369,9 @@ importers:
       '@kanbanos/provider-node':
         specifier: workspace:*
         version: link:../../../../packages/provider-node
+      '@kanbanos/realm-client':
+        specifier: workspace:*
+        version: link:../../../../packages/realm-client
       '@kanbanos/session-control':
         specifier: workspace:*
         version: link:../../../../packages/session-control
