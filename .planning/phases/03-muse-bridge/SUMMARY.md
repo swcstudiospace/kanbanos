@@ -1,7 +1,7 @@
 # Phase 03 summary — Muse AI bridge token connection UI
 
-Status: implementation complete on branch `lane/muse-bridge-ui`, PR #64 open (CI authoritative gate).
-Linear: SPE-53025 (phase), SPE-53026..SPE-53029 (sub-issues, In Review).
+Status: **merged** — PR #64 merged 2026-12-20T22:03:13Z by SomeRandmGuyy at merge commit `3e900ea40eb56381ae0195dcb78ed84eff2cea7f`; PR CI run `50685501100` success (legacy-names, architecture, connectors, lint, typecheck); post-merge main CI run `50685940803` success (all 5 jobs).
+Linear: SPE-53025 (phase), SPE-53026..SPE-53029 (sub-issues) and planner graph nodes SPE-52955..SPE-52962 — all **Done**, linked to PR #64.
 Notion: blocked — workspace returns `restricted_resource` (payment failed); intended rows in `tracking.md`.
 
 ## What shipped
@@ -18,7 +18,8 @@ Notion: blocked — workspace returns `restricted_resource` (payment failed); in
 - `packages/shared/test/museBridgeProtocol.test.ts` 5/5 pass; `packages/desktop/test/tailscaleStatus.test.ts` pass (engineering run 2 files, 13 tests on first head; shared retested after fix).
 - `tsc --noEmit -p packages/shared/tsconfig.testing.json` exit 0.
 - `oxlint` changed files: 0 errors (3 pre-existing warnings); `oxfmt --check` on changed files: clean; CI lint fix: `.planning/phases/03-muse-bridge/tracking.md` formatting fixed.
-- Full local `pnpm typecheck` did not finish within 25 min under host load (~50 load avg); CI typecheck is authoritative.
+- Full local `pnpm typecheck` did not finish within 25 min under host load (~50 load avg); CI typecheck passed on PR head `e53bbd1e` and on main merge commit `3e900ea4`.
+- UI runtime verification (throwaway Vite harness mounting the real `MuseAiBridgeSection` with mocked platform/agent service, headless Chromium): 900x800 desktop — Tailscale connected (`peer "muse" online`), Connect & verify transitions to `Connected to the Muse AI bridge.` with `Verified Dec 20, 2026, 10:10 PM` and Verify connection/Disconnect buttons; Disconnect returns to `Not connected`. 390x844 mobile — Tailscale `unsupported` shows the honest platform message and still allows token connect; a rejected token shows the typed error alert `The bridge rejected the token...`. Screenshots saved under `/tmp/omp-sshots-*` (ephemeral). Full Web/Electron E2E was not booted.
 - Bootstrap test suite cannot run locally: `apps/kanbanos-cli` pnpm workspace lockfile is out of date (`@withfig/autocomplete@2.692.3` missing) — pre-existing environment issue.
 - Tailscale live probe on this host: `BackendState=Running`, `Self.Online=true`, peer `muse` (`muse.hedgehog-mooneye.ts.net`, 100.124.147.110) `Online=true`/`Active=true`.
 - HITL (2026-12-20): bridge location = provider login chain; token = opaque bridge token verified actively over Tailscale; Tailscale target = `muse` peer; UI = Settings Muse AI bridge section shared with onboarding.

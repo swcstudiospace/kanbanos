@@ -9,7 +9,7 @@
   - SPE-53029 — Phase 03.4 — Spec, tests, planning write-back and green-CI PR merge
 - Planner graph `ut-4efc0d20d4-51e21b7a` node/sub issues remain in Backlog (`SPE-52955`…`SPE-53024`); the phase issues above are the execution record.
 
-## Notion (blocked)
+## Notion (blocked — still unpaid at completion)
 
 Notion workspace returns `restricted_resource` ("Access to this workspace is limited because a payment failed"). Intended mirror rows (idempotency key `gsd://kanbanos/v2.0/03-muse-bridge/<step>`) could not be written; retry when access is restored:
 
