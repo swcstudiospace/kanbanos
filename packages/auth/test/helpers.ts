@@ -33,6 +33,7 @@ export function jsonResponse(
 
 export interface RecordedCall {
   readonly url: string;
+  readonly method: string;
   readonly body: URLSearchParams;
   /** Lowercased header name -> value of the request. */
   readonly headers: Readonly<Record<string, string>>;
@@ -55,7 +56,13 @@ export function fakeFetch(
         if (typeof value === "string") headers[key.toLowerCase()] = value;
       }
     }
-    const call: RecordedCall = { url, body: new URLSearchParams(rawBody), headers, rawBody };
+    const call: RecordedCall = {
+      url,
+      method: init?.method ?? "GET",
+      body: new URLSearchParams(rawBody),
+      headers,
+      rawBody,
+    };
     calls.push(call);
     return handler(call, calls.length - 1);
   };

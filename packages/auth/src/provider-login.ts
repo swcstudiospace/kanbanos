@@ -21,6 +21,7 @@ import type { PkcePair, RandomBytes } from "#auth/oauth/pkce";
 import { generateState, statesMatch } from "#auth/oauth/state";
 import { exchangeAuthorizationCode } from "#auth/oauth/token";
 import { Secret } from "#auth/secret";
+import { isRecord } from "#auth/util";
 
 /** A login session lives ten minutes unless the rule says otherwise. */
 const DEFAULT_LOGIN_TIMEOUT_MS = 10 * 60 * 1000;
@@ -100,13 +101,73 @@ async function mintMuseCodeKey(token: Secret, fetchFn: FetchLike): Promise<Secre
   return new Secret(apiKey);
 }
 
+const XAI_OAUTH_DISCOVERY_URL = "https://auth.x.ai/.well-known/openid-configuration";
+const XAI_DISCOVERY_TIMEOUT_MS = 15_000;
+
+/**
+ * 解析并校验 xAI OIDC token 端点（oh-my-pi validateXAIEndpoint 口径）：只接受 HTTPS 且主机为
+ * x.ai / *.x.ai 的 URL —— 该端点将接收此后的 refresh token，不能由 discovery 指向任意主机。
+ */
+function validateXaiEndpoint(url: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new AuthError("protocol_error", "xAI token endpoint is not a valid URL");
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (parsed.protocol !== "https:" || !(host === "x.ai" || host.endsWith(".x.ai"))) {
+    throw new AuthError("protocol_error", "xAI token endpoint must be HTTPS on x.ai");
+  }
+  return url;
+}
+
+/** GET the xAI OIDC discovery document and return its validated `token_endpoint`. */
+async function resolveXaiTokenEndpoint(fetchFn: FetchLike): Promise<string> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), XAI_DISCOVERY_TIMEOUT_MS);
+  timer.unref?.();
+  let response: Response;
+  try {
+    response = await fetchFn(XAI_OAUTH_DISCOVERY_URL, {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      signal: controller.signal,
+    });
+  } catch {
+    throw new AuthError("offline", "xAI OIDC discovery failed");
+  } finally {
+    clearTimeout(timer);
+  }
+  if (response.status !== 200) {
+    throw new AuthError("server_error", `xAI OIDC discovery returned status ${response.status}`);
+  }
+  let payload: unknown;
+  try {
+    payload = await response.json();
+  } catch {
+    throw new AuthError("protocol_error", "xAI OIDC discovery returned invalid JSON");
+  }
+  const tokenEndpoint =
+    isRecord(payload) && typeof payload["token_endpoint"] === "string"
+      ? payload["token_endpoint"].trim()
+      : "";
+  if (tokenEndpoint === "") {
+    throw new AuthError("protocol_error", "xAI OIDC discovery is missing token_endpoint");
+  }
+  return validateXaiEndpoint(tokenEndpoint);
+}
+
 /** Declarative device-code rule (from the generated provider login rules). */
 export interface ProviderDeviceCodeFlow {
   readonly kind: "device-code";
   readonly providerId: string;
   readonly clientId: string;
   readonly deviceAuthorizationEndpoint: string;
-  readonly tokenEndpoint: string;
+  /** Rule-provided token endpoint; omitted when `tokenEndpointHook` resolves it (e.g. xai-token-endpoint). */
+  readonly tokenEndpoint?: string;
+  /** Native token-endpoint resolution hook the engine runs at begin (`xai-token-endpoint`). */
+  readonly tokenEndpointHook?: "xai-token-endpoint";
   readonly scopes: readonly string[];
   /** Extra request headers the rule requires on the device and token endpoints (e.g. `x-api-version`). */
   readonly headers?: Readonly<Record<string, string>>;
@@ -244,10 +305,18 @@ export class ProviderLoginEngine {
     const timeoutMs = flow.timeoutMs ?? DEFAULT_LOGIN_TIMEOUT_MS;
     const loginId = `login-${generateState(this.deps.randomBytes ?? randomBytes)}`;
     if (flow.kind === "device-code") {
+      const tokenEndpoint =
+        flow.tokenEndpoint ??
+        (flow.tokenEndpointHook === "xai-token-endpoint"
+          ? await resolveXaiTokenEndpoint(this.deps.fetch)
+          : undefined);
+      if (tokenEndpoint === undefined) {
+        throw new AuthError("protocol_error", "device login rule has no token endpoint");
+      }
       const config: DeviceFlowConfig = {
         clientId: flow.clientId,
         deviceAuthorizationEndpoint: flow.deviceAuthorizationEndpoint,
-        tokenEndpoint: flow.tokenEndpoint,
+        tokenEndpoint,
         scopes: flow.scopes,
         ...(flow.headers === undefined ? {} : { headers: flow.headers }),
       };

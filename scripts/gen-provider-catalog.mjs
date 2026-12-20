@@ -606,6 +606,8 @@ function describeRowSkips(skips) {
 const INERT_LOGIN_HOOKS = new Set(["gitlab-duo-clear-cache"]);
 /** KanbanOS 登录引擎原生执行的 afterExchange hook(与 shared PROVIDER_LOGIN_NATIVE_AFTER_EXCHANGE_HOOKS 同一份名单)。 */
 const NATIVE_AFTER_EXCHANGE_HOOKS = new Set(["muse-code-key"]);
+/** KanbanOS 登录引擎原生解析的 token 端点 hook(与 shared PROVIDER_LOGIN_NATIVE_TOKEN_ENDPOINT_HOOKS 同一份名单)。 */
+const NATIVE_TOKEN_ENDPOINT_HOOKS = new Set(["xai-token-endpoint"]);
 function loginRuleHooks(login) {
   if (!isRecord(login)) return [];
   const hooks = new Set();
@@ -626,7 +628,16 @@ function loginRuleHooks(login) {
     const block = login[endpoint];
     if (!isRecord(block)) continue;
     add(block.hook);
-    if (isRecord(block.url)) add(block.url.hook);
+    if (!isRecord(block.url)) continue;
+    if (
+      endpoint === "token" &&
+      typeof block.url.hook === "string" &&
+      NATIVE_TOKEN_ENDPOINT_HOOKS.has(block.url.hook.trim())
+    ) {
+      // 引擎原生解析 token 端点(例如 xai-token-endpoint 走 OIDC discovery)。
+      continue;
+    }
+    add(block.url.hook);
   }
   return [...hooks].sort();
 }

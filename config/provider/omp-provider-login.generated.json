@@ -744,7 +744,8 @@
             "claim": ["sub"]
           }
         }
-      }
+      },
+      "templateIds": ["xai"]
     }
   ]
 }
