@@ -1,0 +1,97 @@
+import {
+  pickLinearStateId,
+  planLinearColumnMove,
+  type BoardColumnId,
+  type KanbanOSTaskLinkedIssue,
+  type LinearWorkflowState,
+} from "@kanbanos/shared";
+import { LINEAR_API_URL } from "@/board/linearIssueSource.js";
+import { TrackerNotConfiguredError, type TrackerSourceDeps } from "@/board/trackers.js";
+
+export type LinearMoveResult =
+  | { readonly status: "moved" }
+  | {
+      readonly status: "illegal";
+      readonly reason: "no-linear-link" | "column-not-mappable" | "state-not-available";
+    };
+
+const STATE_QUERY = `query IssueWorkflowState($id: String!) {
+  issue(id: $id) { id team { states(first: 150) { nodes { id name } } } }
+}`;
+
+const UPDATE_MUTATION = `mutation MoveIssue($id: String!, $stateId: String!) {
+  issueUpdate(id: $id, input: { stateId: $stateId }) { success }
+}`;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parseIssueStates(json: unknown): { id: string; states: LinearWorkflowState[] } | null {
+  const payload = isRecord(json) && isRecord(json.data) ? json.data : undefined;
+  const issue = payload !== undefined ? payload.issue : undefined;
+  if (!isRecord(issue) || typeof issue.id !== "string" || issue.id === "") return null;
+  const team = isRecord(issue.team) ? issue.team : undefined;
+  const statesNode = team !== undefined && isRecord(team.states) ? team.states : undefined;
+  const nodes = statesNode !== undefined && Array.isArray(statesNode.nodes) ? statesNode.nodes : [];
+  const states: LinearWorkflowState[] = [];
+  for (const node of nodes) {
+    if (!isRecord(node) || typeof node.id !== "string" || typeof node.name !== "string") continue;
+    states.push({ id: node.id, name: node.name });
+  }
+  return { id: issue.id, states };
+}
+
+/**
+ * 把任务关联的 Linear Issue 移到看板列对应的状态（owner 裁定：全映射）。
+ * 两阶段：先解析并校验每个目标的 workflow state id，任一不可用就判非法移动、什么都不写；
+ * 全部通过后才发 issueUpdate。没有 Linear 关联或列不可映射同理，不发起任何请求。
+ * token 只进 Authorization 头，不进日志或错误信息。
+ */
+export async function moveLinkedLinearIssues(
+  params: {
+    readonly column: BoardColumnId;
+    readonly linkedIssues?: readonly KanbanOSTaskLinkedIssue[];
+  } & TrackerSourceDeps,
+): Promise<LinearMoveResult> {
+  const plan = planLinearColumnMove(params.column, params.linkedIssues);
+  if (!plan.ok) return { status: "illegal", reason: plan.reason };
+  const token = (await params.getToken())?.trim();
+  if (!token) throw new TrackerNotConfiguredError("linear");
+  const fetchImpl = params.fetchImpl ?? fetch;
+  const headers = { "Content-Type": "application/json", Authorization: token };
+
+  const targets: { id: string; stateId: string }[] = [];
+  for (const ref of plan.issueRefs) {
+    const response = await fetchImpl(LINEAR_API_URL, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ query: STATE_QUERY, variables: { id: ref } }),
+    });
+    if (!response.ok) throw new Error(`Linear request failed with status ${response.status}`);
+    const parsed = parseIssueStates(await response.json());
+    if (!parsed) return { status: "illegal", reason: "state-not-available" };
+    const stateId = pickLinearStateId(parsed.states, plan.targetState);
+    if (!stateId) return { status: "illegal", reason: "state-not-available" };
+    targets.push({ id: parsed.id, stateId });
+  }
+
+  for (const target of targets) {
+    const response = await fetchImpl(LINEAR_API_URL, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        query: UPDATE_MUTATION,
+        variables: { id: target.id, stateId: target.stateId },
+      }),
+    });
+    if (!response.ok) throw new Error(`Linear request failed with status ${response.status}`);
+    const json: unknown = await response.json();
+    const payload = isRecord(json) && isRecord(json.data) ? json.data : undefined;
+    const update = payload !== undefined ? payload.issueUpdate : undefined;
+    if (!isRecord(update) || update.success !== true) {
+      throw new Error("Linear issueUpdate did not succeed");
+    }
+  }
+  return { status: "moved" };
+}

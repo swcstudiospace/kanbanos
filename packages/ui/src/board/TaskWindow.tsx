@@ -1,5 +1,9 @@
 import type { ReactNode } from "react";
-import type { BoardColumnId, KanbanOSTaskMeta } from "@kanbanos/shared";
+import {
+  groupTaskIssuesByState,
+  type BoardColumnId,
+  type KanbanOSTaskMeta,
+} from "@kanbanos/shared";
 import { Button } from "@/components/ui/button.js";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog.js";
 import { useKanbanOSIntl } from "@/i18n/IntlProvider.js";
@@ -8,6 +12,7 @@ import { useTaskIssues } from "@/board/useTaskIssues.js";
 import { COLUMN_LABEL_ID } from "@/board/columnLabels.js";
 import { LinkedIssuesSection } from "@/board/LinkedIssuesSection.js";
 import { TrackerTokenForm } from "@/board/TrackerTokenForm.js";
+import { LinearMoveControl } from "@/board/LinearMoveControl.js";
 
 export interface TaskWindowProps {
   readonly task: KanbanOSTaskMeta;
@@ -173,9 +178,34 @@ export function TaskWindow({
             ) : issues.issues.length === 0 ? (
               <p>{intl.formatMessage({ id: "board.issues.empty" })}</p>
             ) : (
-              <IssueTree nodes={buildTaskIssueTree(issues.issues)} />
+              <div className="flex flex-col gap-2">
+                <div data-testid="board-issue-phases">
+                  <h4 className="text-xs font-medium text-muted-foreground">
+                    {intl.formatMessage({ id: "board.issues.groupedTitle" })}
+                  </h4>
+                  <ul className="flex flex-col gap-0.5">
+                    {groupTaskIssuesByState(issues.issues).map((group) => (
+                      <li key={group.state} className="text-xs text-muted-foreground">
+                        <span className="text-foreground">
+                          {group.state === ""
+                            ? intl.formatMessage({ id: "board.issues.state.none" })
+                            : group.state}
+                        </span>
+                        {": "}
+                        {group.issues.map((issue) => issue.identifier).join(", ")}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+                <IssueTree nodes={buildTaskIssueTree(issues.issues)} />
+              </div>
             )}
           </div>
+          {task.linkedIssues?.some((issue) => issue.source === "linear") ? (
+            <div className="mt-2">
+              <LinearMoveControl task={task} onMoved={retry} />
+            </div>
+          ) : null}
         </section>
       </DialogContent>
     </Dialog>

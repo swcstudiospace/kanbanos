@@ -3121,6 +3121,19 @@ const enUS: Record<string, string> = {
   "board.issues.tokenSaveFailed": "The credential could not be saved.",
   "board.issues.source.linear": "Linear",
   "board.issues.source.notion": "Notion",
+  "board.move.label": "Move linked Linear issue to",
+  "board.move.button": "Move",
+  "board.move.moved": "Linked Linear issue moved.",
+  "board.move.illegal.no-linear-link":
+    "This task has no linked Linear issue, so nothing was moved.",
+  "board.move.illegal.column-not-mappable":
+    "This column has no Linear state, so nothing was moved.",
+  "board.move.illegal.state-not-available":
+    "The Linear team has no matching workflow state, so nothing was moved.",
+  "board.move.notConfigured": "Save a Linear API key first; nothing was moved.",
+  "board.move.failed": "The move failed.",
+  "board.issues.groupedTitle": "Status by phase",
+  "board.issues.state.none": "No state",
   "board.issues.notConnected":
     "No issue tracker is connected, so no issues are shown for this task.",
   "board.issues.loading": "Loading issues…",
