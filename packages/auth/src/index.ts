@@ -13,3 +13,4 @@ export * from "#auth/oauth/loopback";
 export * from "#auth/oauth/pkce";
 export * from "#auth/oauth/state";
 export * from "#auth/oauth/token";
+export * from "#auth/provider-login";

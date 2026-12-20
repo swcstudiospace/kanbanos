@@ -34,7 +34,7 @@ export interface DevicePollDeps extends DeviceRequestDeps {
 
 const DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
 const DEFAULT_INTERVAL_SEC = 5;
-const SLOW_DOWN_STEP_MS = 5000;
+export const SLOW_DOWN_STEP_MS = 5000;
 
 /** Device codes are short-lived (RFC 8628); a day is a generous ceiling. */
 const MAX_DEVICE_EXPIRES_IN_SEC = 86_400;
@@ -95,6 +95,50 @@ export async function requestDeviceAuthorization(
     intervalSec: positiveNumber(body["interval"], MAX_INTERVAL_SEC) ?? DEFAULT_INTERVAL_SEC,
   };
   return typeof complete === "string" ? { ...base, verificationUriComplete: complete } : base;
+}
+
+/** Outcome of one device-token poll attempt (RFC 8628 §3.5). */
+export type DevicePollOutcome =
+  | { readonly status: "complete"; readonly credential: OAuthCredential }
+  | { readonly status: "pending" }
+  | { readonly status: "slow_down" }
+  | { readonly status: "expired" }
+  | { readonly status: "denied" };
+
+/**
+ * One poll attempt with no sleep loop: the caller owns the cadence (the protocol-level poll
+ * answers one call at a time). `slow_down` is reported as its own outcome; the caller widens
+ * its interval by SLOW_DOWN_STEP_MS. Unexpected HTTP / OAuth failures throw through.
+ */
+export async function pollDeviceTokenOnce(
+  config: DeviceFlowConfig,
+  authorization: DeviceAuthorization,
+  deps: DeviceRequestDeps,
+): Promise<DevicePollOutcome> {
+  const params: Record<string, string> = {
+    client_id: config.clientId,
+    grant_type: DEVICE_GRANT,
+    device_code: authorization.deviceCode.reveal(),
+  };
+  if (config.clientSecret !== undefined) {
+    params["client_secret"] = config.clientSecret.reveal();
+  }
+  const result = await postForm(deps.fetch, config.tokenEndpoint, params, {
+    now: deps.now,
+    signal: deps.signal,
+  });
+  const code = oauthErrorCode(result.body);
+  if (result.ok && code === undefined) {
+    return {
+      status: "complete",
+      credential: parseTokenResponse(result.body, deps.now(), config.scopes ?? []),
+    };
+  }
+  if (code === "authorization_pending") return { status: "pending" };
+  if (code === "slow_down") return { status: "slow_down" };
+  if (code === "access_denied") return { status: "denied" };
+  if (code === "expired_token") return { status: "expired" };
+  throwForOAuthFailure(result, "token endpoint");
 }
 
 /**
