@@ -4,6 +4,7 @@ import type { OAuthCredential } from "@kanbanos/auth";
 import {
   createProviderLoginPort,
   createSharedCredentialSink,
+  materializeLoginProvider,
   resolveProviderLoginRulesPath,
   validateProviderFields,
 } from "../src/provider-login-port.js";
@@ -147,6 +148,35 @@ describe("provider login port", () => {
     expect(saved).toHaveLength(1);
     await port.cancel({ loginId: begin.loginId });
     await expect(port.poll({ loginId: begin.loginId })).resolves.toEqual({ status: "complete" });
+  });
+
+  it("materializes a personal provider from the built-in template with the login token", async () => {
+    const created: unknown[] = [];
+    const configService = {
+      read: async () => ({
+        kanbanosBuiltinProviderTemplates: new Map([["openrouter", { templateId: "openrouter" }]]),
+      }),
+      createPersonalProvider: async (input: unknown) => {
+        created.push(input);
+        return { providerId: "openrouter-personal" };
+      },
+    };
+    await expect(
+      materializeLoginProvider(configService as never, {
+        providerId: "openrouter",
+        providerName: "OpenRouter",
+        accessToken: "or-token",
+      }),
+    ).resolves.toBe("openrouter-personal");
+    expect(created).toHaveLength(1);
+    await expect(
+      materializeLoginProvider(configService as never, {
+        providerId: "gitlab-duo-agent",
+        providerName: "GitLab Duo Agent",
+        accessToken: "gl-token",
+      }),
+    ).resolves.toBeUndefined();
+    expect(created).toHaveLength(1);
   });
 
   it("writes provider credentials into the shared credential store namespace", async () => {

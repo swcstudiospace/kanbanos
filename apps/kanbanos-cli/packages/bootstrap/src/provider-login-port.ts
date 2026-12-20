@@ -10,6 +10,7 @@ import {
 } from "@kanbanos/adapters";
 import { ProviderLoginEngine, type OAuthCredential } from "@kanbanos/auth";
 import { KANBANOS_BUILTIN_PROVIDER_CONFIG_FILE_ENV } from "@kanbanos/provider-node";
+import { ApiKeyAccessConfig, ProviderConfig, type ProviderConfigService } from "@kanbanos/provider";
 import {
   declarativeProviderLoginFlow,
   providerLoginRulesFileSchema,
@@ -21,6 +22,7 @@ import {
   type KanbanOSProviderValidateParams,
   type KanbanOSProviderValidateResult,
   type ProviderLoginFlowMapping,
+  type ProviderLoginRuleEntry,
   type KanbanOSProviderLoginCatalogResult,
   type ProviderLoginRulesFile,
 } from "@kanbanos/shared";
@@ -109,9 +111,43 @@ function unsupportedLoginMessage(
   }
 }
 
+/**
+ * 登录完成后用 Built-in 模板创建 Personal Provider（access.apiKey = 登录得到的 token），
+ * 让 runtime 能直接使用该供应商；模板不存在时返回 undefined（例如尚无模板的 login-required 供应商）。
+ */
+export async function materializeLoginProvider(
+  configService: Pick<ProviderConfigService, "read" | "createPersonalProvider">,
+  input: {
+    readonly providerId: string;
+    readonly providerName: string;
+    readonly accessToken: string;
+  },
+): Promise<string | undefined> {
+  const snapshot = await configService.read();
+  const templateId = [input.providerId, `omp-${input.providerId}`].find(
+    (candidate) => snapshot.kanbanosBuiltinProviderTemplates.get(candidate) !== undefined,
+  );
+  if (templateId === undefined) return undefined;
+  const created = await configService.createPersonalProvider({
+    templateId,
+    providerName: input.providerName,
+    initialConfig: new ProviderConfig({
+      access: new ApiKeyAccessConfig({ apiKey: input.accessToken }),
+    }),
+  });
+  return created.providerId;
+}
+
+export type ProviderLoginMaterializer = (
+  entry: ProviderLoginRuleEntry,
+  accessToken: string,
+) => Promise<void>;
+
 export interface CreateProviderLoginPortOptions {
   readonly rules: ProviderLoginRulesFile;
   readonly onCredential: ProviderLoginCredentialSink;
+  /** 可选的 Personal Provider 物化（登录完成后让 runtime 能用该供应商）。 */
+  readonly materialize?: ProviderLoginMaterializer;
   readonly fetchFn?: (input: string, init?: RequestInit) => Promise<Response>;
   readonly now?: () => number;
   readonly randomBytes?: (size: number) => Buffer;
@@ -125,7 +161,7 @@ export function createProviderLoginPort(
   options: CreateProviderLoginPortOptions,
 ): KanbanOSProtocolProviderLoginPort {
   const entryById = new Map(options.rules.providers.map((entry) => [entry.id, entry] as const));
-  const providerByLoginId = new Map<string, string>();
+  const providerByLoginId = new Map<string, ProviderLoginRuleEntry>();
   const engine = new ProviderLoginEngine({
     fetch: options.fetchFn ?? ((input, init) => fetch(input, init)),
     now: options.now ?? (() => Date.now()),
@@ -168,7 +204,7 @@ export function createProviderLoginPort(
         throw new ProtocolRequestError(-32023, unsupportedLoginMessage(params.providerId, mapping));
       }
       const started = await engine.begin(mapping.flow);
-      providerByLoginId.set(started.loginId, entry.id);
+      providerByLoginId.set(started.loginId, entry);
       return started;
     },
 
@@ -178,10 +214,11 @@ export function createProviderLoginPort(
         ...(params.callbackUrl === undefined ? {} : { callbackUrl: params.callbackUrl }),
       });
       if (result.status === "complete") {
-        const providerId = providerByLoginId.get(params.loginId);
+        const entry = providerByLoginId.get(params.loginId);
         providerByLoginId.delete(params.loginId);
-        if (providerId !== undefined && result.credential !== undefined) {
-          await options.onCredential(providerId, result.credential);
+        if (entry !== undefined && result.credential !== undefined) {
+          await options.onCredential(entry.id, result.credential);
+          await options.materialize?.(entry, result.credential.accessToken.reveal());
         }
       } else if (result.status !== "pending" && result.status !== "slow_down") {
         providerByLoginId.delete(params.loginId);
@@ -210,11 +247,16 @@ export function createProviderLoginPort(
 /** 按 env 组装端口：找不到登录规则时返回 undefined（入口据此不挂载端口）。 */
 export async function createProviderLoginPortFromEnv(options: {
   readonly env: Readonly<Record<string, string | undefined>>;
+  readonly materialize?: ProviderLoginMaterializer;
 }): Promise<KanbanOSProtocolProviderLoginPort | undefined> {
   const rulesPath = resolveProviderLoginRulesPath(options.env);
   if (rulesPath === undefined) return undefined;
   const rules = await loadProviderLoginRules(rulesPath);
   if (rules === undefined) return undefined;
   const store = createSharedKanbanOSCredentialStore({ env: { ...options.env } });
-  return createProviderLoginPort({ rules, onCredential: createSharedCredentialSink(store) });
+  return createProviderLoginPort({
+    rules,
+    onCredential: createSharedCredentialSink(store),
+    ...(options.materialize === undefined ? {} : { materialize: options.materialize }),
+  });
 }
