@@ -173,6 +173,10 @@ async function stageKanbanOSPackage({ packageRoot, version }) {
   await assertFile(resolve(serverDist, "entry-http.js"), "server HTTP entry");
   await assertFile(agentBundle, "agent app-server bundle");
   await assertFile(resolve(agentProvider, "kanbanos-builtin.json"), "Agent provider config");
+  await assertFile(
+    resolve(agentProvider, "omp-provider-login.generated.json"),
+    "Agent provider login rules",
+  );
 
   await rm(packageRoot, {
     force: true,

@@ -54,6 +54,7 @@ export const DEFAULT_E2E_DESKTOP_BUILD_INPUTS = [
   "scripts/builtin-provider-config.mjs",
   "config/provider/kanbanos-builtin.json",
   "config/provider/kanbanos-builtin.test.json",
+  "config/provider/omp-provider-login.generated.json",
   "packages/provider-node/src/kanbanos-builtin-release.ts",
   "packages/desktop/scripts/run-production-build.mjs",
   "packages/desktop/tsconfig.json",

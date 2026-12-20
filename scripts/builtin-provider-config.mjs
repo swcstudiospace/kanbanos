@@ -1,5 +1,5 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { parseEnv } from "node:util";
 import { pathToFileURL } from "node:url";
 import { tsImport } from "tsx/esm/api";
@@ -70,5 +70,12 @@ export async function stageBuiltinProviderConfig({ directory, ...options }) {
   await mkdir(directory, { recursive: true });
   // bootstrap 可以复用 JS，但不能连带复用上一环境／上一版本的独立配置资源。
   await writeFile(resolve(directory, "kanbanos-builtin.json"), config.content, "utf8");
+  // Provider 登录规则与 Built-in Config 同目录发布：登录端口按同目录兄弟文件解析。
+  const loginRulesPath = resolve(dirname(config.sourcePath), "omp-provider-login.generated.json");
+  await writeFile(
+    resolve(directory, "omp-provider-login.generated.json"),
+    await readFile(loginRulesPath, "utf8"),
+    "utf8",
+  );
   return config;
 }
