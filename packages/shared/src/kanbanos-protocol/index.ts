@@ -8,6 +8,8 @@ export { kanbanosProtocolTraceSchema, type KanbanOSProtocolTrace } from "./trace
 // 工具包启动/开关、Provider 登录与 Control Centre 看板的线格式（规格见 toolkit.ts 头注释）。
 export * from "./toolkit.js";
 import {
+  kanbanosProviderLoginCatalogParamsSchema,
+  kanbanosProviderLoginCatalogResultSchema,
   kanbanosProviderLoginBeginParamsSchema,
   kanbanosProviderLoginBeginResultSchema,
   kanbanosProviderLoginCancelParamsSchema,
@@ -4544,6 +4546,7 @@ export const kanbanosProtocolMethods = {
   toolkitSnapshot: "toolkit/snapshot",
   toolkitToggle: "toolkit/toggle",
   // Provider 登录会话（首次启动引导与设置共用；规格 specs/provider-onboarding.md）。
+  providerLoginCatalog: "provider/loginCatalog",
   providerLoginBegin: "provider/loginBegin",
   providerLoginPoll: "provider/loginPoll",
   providerLoginCancel: "provider/loginCancel",
@@ -4706,6 +4709,10 @@ export const kanbanosProtocolSessionMethodContracts = {
   [kanbanosProtocolMethods.toolkitToggle]: {
     params: kanbanosToolkitToggleParamsSchema,
     result: kanbanosToolkitToggleResultSchema,
+  },
+  [kanbanosProtocolMethods.providerLoginCatalog]: {
+    params: kanbanosProviderLoginCatalogParamsSchema,
+    result: kanbanosProviderLoginCatalogResultSchema,
   },
   [kanbanosProtocolMethods.providerLoginBegin]: {
     params: kanbanosProviderLoginBeginParamsSchema,

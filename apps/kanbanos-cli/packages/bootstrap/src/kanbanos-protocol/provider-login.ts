@@ -2,6 +2,8 @@
 // 这里只做参数校验与结果归一；登录会话、规则映射和凭据持久化归 providerLogin 端口
 // （生产由 provider-login-port.ts 用 @kanbanos/auth 的 ProviderLoginEngine 实现）。
 import {
+  kanbanosProviderLoginCatalogParamsSchema,
+  kanbanosProviderLoginCatalogResultSchema,
   kanbanosProviderLoginBeginParamsSchema,
   kanbanosProviderLoginBeginResultSchema,
   kanbanosProviderLoginCancelParamsSchema,
@@ -10,6 +12,7 @@ import {
   kanbanosProviderValidateParamsSchema,
   kanbanosProviderValidateResultSchema,
   type KanbanOSProviderLoginBeginResult,
+  type KanbanOSProviderLoginCatalogResult,
   type KanbanOSProviderLoginPollResult,
   type KanbanOSProviderValidateResult,
 } from "@kanbanos/shared";
@@ -28,6 +31,15 @@ function requireProviderLogin(
     throw new ProtocolRequestError(-32023, "Provider login is not configured in this process");
   }
   return port;
+}
+
+export async function listProviderLoginCatalog(
+  context: KanbanOSProtocolAgentServerContext,
+  rawParams: unknown,
+): Promise<KanbanOSProviderLoginCatalogResult> {
+  parseParams(kanbanosProviderLoginCatalogParamsSchema, rawParams);
+  const result = await requireProviderLogin(context).catalog();
+  return kanbanosProviderLoginCatalogResultSchema.parse(result);
 }
 
 export async function beginProviderLogin(

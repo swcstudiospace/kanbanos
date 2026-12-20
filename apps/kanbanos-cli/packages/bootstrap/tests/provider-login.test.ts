@@ -89,6 +89,22 @@ describe("provider login port", () => {
     });
   });
 
+  it("lists every login-required provider with its auth kind and support status", async () => {
+    const port = createProviderLoginPort({ rules, onCredential: async () => undefined });
+    await expect(port.catalog()).resolves.toEqual({
+      providers: [
+        { id: "demo-oauth", name: "Demo OAuth", authKind: "oauth-code", supported: true },
+        {
+          id: "demo-hook",
+          name: "Demo Hook",
+          authKind: "custom",
+          supported: false,
+          reason: "Provider demo-hook login needs hooks: demo-hook",
+        },
+      ],
+    });
+  });
+
   it("rejects unknown providers, auth-kind mismatches and hook-dependent providers", async () => {
     const port = createProviderLoginPort({ rules, onCredential: async () => undefined });
     await expect(port.begin({ providerId: "nope", authKind: "api-key" })).rejects.toMatchObject({
