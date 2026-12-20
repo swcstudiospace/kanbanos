@@ -1,5 +1,5 @@
-import { memo, useEffect, useMemo, useState } from "react";
-import type { KanbanOSTaskMeta } from "@kanbanos/shared";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { adjacentBoardColumn, type KanbanOSTaskMeta } from "@kanbanos/shared";
 import { useKanbanOSIntl } from "@/i18n/IntlProvider.js";
 import { buildBoardView } from "@/board/boardModel.js";
 import type { BoardColumnId } from "@kanbanos/shared";
@@ -57,6 +57,26 @@ export const BoardMainView = memo(function BoardMainView({
   const [dragTaskId, setDragTaskId] = useState<string | null>(null);
   const [dragOverColumn, setDragOverColumn] = useState<BoardColumnId | null>(null);
   const [moveFeedback, setMoveFeedback] = useState<{ ok: boolean; messageId: string } | null>(null);
+  // 每个任务同一时刻只允许一个移动请求在途（按任务记录，不用单一槽位）：按住按键不会用陈旧的列重复发起移动。
+  const moveInFlightRef = useRef<Set<string>>(new Set());
+  const moveCard = useCallback(
+    (task: KanbanOSTaskMeta, column: BoardColumnId) => {
+      if (onMoveTask === undefined) return;
+      const inFlight = moveInFlightRef.current;
+      if (inFlight.has(task.taskId)) {
+        setMoveFeedback({ ok: false, messageId: "board.move.inFlight" });
+        return;
+      }
+      inFlight.add(task.taskId);
+      setMoveFeedback(null);
+      // 用 Promise 链包住调用：同步抛错也转成拒绝，不会把任务留在在途集合里。
+      void Promise.resolve()
+        .then(() => onMoveTask(task, column))
+        .then(setMoveFeedback, () => setMoveFeedback({ ok: false, messageId: "board.move.failed" }))
+        .finally(() => inFlight.delete(task.taskId));
+    },
+    [onMoveTask],
+  );
   const visibleMobileColumn = view.columns.some((entry) => entry.column === mobileColumn)
     ? mobileColumn
     : (view.columns[0]?.column ?? "running");
@@ -100,6 +120,14 @@ export const BoardMainView = memo(function BoardMainView({
           </button>
         ))}
       </div>
+      {onMoveTask !== undefined ? (
+        <p
+          className="px-4 pt-2 text-xs text-muted-foreground"
+          data-testid="board-keyboard-move-hint"
+        >
+          {intl.formatMessage({ id: "board.keyboardMove.hint" })}
+        </p>
+      ) : null}
       <div className="flex min-h-0 flex-1 gap-3 overflow-x-auto p-4 md:p-6">
         {view.columns.map(({ column, tasks: columnTasks }) => {
           const headingId = `board-column-${column}`;
@@ -125,7 +153,7 @@ export const BoardMainView = memo(function BoardMainView({
                 if (draggedId === null || draggedId === "" || onMoveTask === undefined) return;
                 const draggedTask = tasks.find((candidate) => candidate.taskId === draggedId);
                 if (draggedTask === undefined) return;
-                void onMoveTask(draggedTask, column).then(setMoveFeedback);
+                moveCard(draggedTask, column);
               }}
               className={`min-h-0 w-full shrink-0 flex-col rounded-xl border border-border bg-surface md:flex md:w-72 ${dragOverColumn === column ? "ring-2 ring-ring" : ""} ${column === visibleMobileColumn ? "flex" : "hidden"}`}
             >
@@ -167,6 +195,24 @@ export const BoardMainView = memo(function BoardMainView({
                             setDragTaskId(null);
                             setDragOverColumn(null);
                           }}
+                          onKeyDown={(event) => {
+                            if (onMoveTask === undefined || !event.altKey) return;
+                            if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+                            // 声称了 Alt+←/→ 手势就始终拦下默认动作（浏览器把 Alt+←/→ 当历史前进/后退），
+                            // 即使已在端点、没有相邻列。
+                            event.preventDefault();
+                            if (event.repeat) return;
+                            const target = adjacentBoardColumn(
+                              view.columns.map((entry) => entry.column),
+                              column,
+                              event.key === "ArrowRight" ? "next" : "previous",
+                            );
+                            if (target === undefined) return;
+                            moveCard(task, target);
+                          }}
+                          aria-keyshortcuts={
+                            onMoveTask === undefined ? undefined : "Alt+ArrowLeft Alt+ArrowRight"
+                          }
                           onClick={() => setSelectedTaskId(task.taskId)}
                           aria-current={task.taskId === activeTaskId ? "true" : undefined}
                           data-testid="board-card"
