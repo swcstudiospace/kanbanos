@@ -63,6 +63,7 @@ export async function requestDeviceAuthorization(
   const result = await postForm(deps.fetch, config.deviceAuthorizationEndpoint, params, {
     now: deps.now,
     signal: deps.signal,
+    ...(config.headers === undefined ? {} : { headers: config.headers }),
   });
   if (!result.ok || oauthErrorCode(result.body) !== undefined) {
     throwForOAuthFailure(result, "device authorization endpoint");
@@ -126,6 +127,7 @@ export async function pollDeviceTokenOnce(
   const result = await postForm(deps.fetch, config.tokenEndpoint, params, {
     now: deps.now,
     signal: deps.signal,
+    ...(config.headers === undefined ? {} : { headers: config.headers }),
   });
   const code = oauthErrorCode(result.body);
   if (result.ok && code === undefined) {

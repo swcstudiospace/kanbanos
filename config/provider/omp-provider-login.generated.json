@@ -184,7 +184,8 @@
             "fromPath": "created_at"
           }
         }
-      }
+      },
+      "templateIds": ["omp-gitlab-duo-chat", "omp-gitlab-duo-messages", "omp-gitlab-duo-responses"]
     },
     {
       "id": "gitlab-duo-agent",
@@ -325,7 +326,8 @@
             "claim": ["user_id", "sub"]
           }
         }
-      }
+      },
+      "templateIds": ["kimi-code-cn"]
     },
     {
       "id": "kimi-code-global",
@@ -391,7 +393,8 @@
             "claim": ["user_id", "sub"]
           }
         }
-      }
+      },
+      "templateIds": ["kimi-code-intl"]
     },
     {
       "id": "local",
@@ -465,7 +468,8 @@
             "mode": "never"
           }
         }
-      }
+      },
+      "templateIds": ["omp-meta"]
     },
     {
       "id": "openai-codex",
@@ -590,7 +594,8 @@
             "mode": "never"
           }
         }
-      }
+      },
+      "templateIds": ["openrouter"]
     },
     {
       "id": "snowflake",
@@ -739,7 +744,8 @@
             "claim": ["sub"]
           }
         }
-      }
+      },
+      "templateIds": ["xai"]
     }
   ]
 }

@@ -70,6 +70,8 @@ export interface PostFormOptions {
   readonly signal?: AbortSignal;
   /** Per-request timeout. Default DEFAULT_REQUEST_TIMEOUT_MS. */
   readonly timeoutMs?: number;
+  /** Extra request headers from a provider login rule (e.g. `x-api-version`); never carries secrets. */
+  readonly headers?: Readonly<Record<string, string>>;
 }
 
 /**
@@ -118,6 +120,7 @@ export async function postForm(
       fetchFn(url, {
         method: "POST",
         headers: {
+          ...options.headers,
           "Content-Type": "application/x-www-form-urlencoded",
           Accept: "application/json",
         },

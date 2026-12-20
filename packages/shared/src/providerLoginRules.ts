@@ -26,6 +26,8 @@ export const providerLoginRuleEntrySchema = z
     envHook: z.string().min(1).optional(),
     /** `allowsMissingApiKey`：没有密钥也能用（本地模型、网页搜索）。 */
     allowsMissingApiKey: z.boolean().optional(),
+    /** 覆盖该供应商的 Built-in 模板 id（登录完成后用它们创建 Personal Provider）。 */
+    templateIds: z.array(z.string().min(1)).min(1).optional(),
   })
   .strict();
 export type ProviderLoginRuleEntry = z.infer<typeof providerLoginRuleEntrySchema>;
@@ -66,6 +68,26 @@ function asString(value: unknown): string | undefined {
  */
 export const PROVIDER_LOGIN_INERT_HOOKS: ReadonlySet<string> = new Set(["gitlab-duo-clear-cache"]);
 
+/**
+ * 由 KanbanOS 登录引擎原生执行的 afterExchange hook：它们决定流程能否声明式运行，
+ * 引擎在 token 交换后自己完成同样的后置步骤。与 scripts/gen-provider-catalog.mjs 的
+ * NATIVE_AFTER_EXCHANGE_HOOKS 保持同一份名单。
+ * - `muse-code-key`：用 Meta OAuth access token POST https://api.meta.ai/muse-code/key 换 Model API key。
+ */
+export const PROVIDER_LOGIN_NATIVE_AFTER_EXCHANGE_HOOKS: ReadonlySet<string> = new Set([
+  "muse-code-key",
+]);
+
+/**
+ * 由 KanbanOS 登录引擎原生解析的 token 端点 hook（`login.token.url.hook`）。与
+ * scripts/gen-provider-catalog.mjs 的 NATIVE_TOKEN_ENDPOINT_HOOKS 保持同一份名单。
+ * - `xai-token-endpoint`：GET https://auth.x.ai/.well-known/openid-configuration 读 token_endpoint，
+ *   并校验 HTTPS 且主机为 x.ai / *.x.ai（同 oh-my-pi validateXAIEndpoint）。
+ */
+export const PROVIDER_LOGIN_NATIVE_TOKEN_ENDPOINT_HOOKS: ReadonlySet<string> = new Set([
+  "xai-token-endpoint",
+]);
+
 /** 从一条 auth.login 规则里收集它引用的所有 hook 名（custom login、afterExchange、端点 url hook、authorizeUrl hook）。 */
 export function collectLoginRuleHooks(login: Readonly<Record<string, unknown>> | null): string[] {
   if (login === null) return [];
@@ -89,6 +111,27 @@ export function collectLoginRuleHooks(login: Readonly<Record<string, unknown>> |
   return [...hooks].sort();
 }
 
+/** 声明式流程仍必须移植的 hook：去掉引擎原生执行的 afterExchange hook 与 token 端点 hook。 */
+function requiredLoginRuleHooks(login: Readonly<Record<string, unknown>>): string[] {
+  const excluded = new Set<string>();
+  const afterExchange = asString(login.afterExchange);
+  if (
+    afterExchange !== undefined &&
+    PROVIDER_LOGIN_NATIVE_AFTER_EXCHANGE_HOOKS.has(afterExchange)
+  ) {
+    excluded.add(afterExchange);
+  }
+  const tokenEndpointHook = asString(nestedRecord(login, "token", "url")?.hook);
+  if (
+    tokenEndpointHook !== undefined &&
+    PROVIDER_LOGIN_NATIVE_TOKEN_ENDPOINT_HOOKS.has(tokenEndpointHook)
+  ) {
+    excluded.add(tokenEndpointHook);
+  }
+  const hooks = collectLoginRuleHooks(login);
+  return excluded.size === 0 ? hooks : hooks.filter((hook) => !excluded.has(hook));
+}
+
 /**
  * 把一个 login-required provider 的规则分成三类：
  * - `declarative`：device-code / oauth-code，且规则里没有任何 hook 引用，可直接由登录引擎声明式执行；
@@ -104,7 +147,7 @@ export function classifyProviderLoginRule(
     return { flow: "keyless", hooks: [] };
   }
   if (kind === "device-code" || kind === "oauth-code") {
-    const hooks = collectLoginRuleHooks(login);
+    const hooks = requiredLoginRuleHooks(login);
     return hooks.length === 0 ? { flow: "declarative", hooks: [] } : { flow: "hook", hooks };
   }
   const hooks = new Set(collectLoginRuleHooks(entry.login));
@@ -119,8 +162,13 @@ export interface DeclarativeDeviceCodeFlowConfig {
   readonly providerId: string;
   readonly clientId: string;
   readonly deviceAuthorizationEndpoint: string;
-  readonly tokenEndpoint: string;
+  /** 规则里的 token 端点；由 `tokenEndpointHook` 解析时缺省。 */
+  readonly tokenEndpoint?: string;
+  /** 引擎原生解析 token 端点的 hook（`xai-token-endpoint`）。 */
+  readonly tokenEndpointHook?: "xai-token-endpoint";
   readonly scopes: readonly string[];
+  readonly headers?: Readonly<Record<string, string>>;
+  readonly afterExchange?: "muse-code-key";
 }
 
 export interface DeclarativeOAuthCodeFlowConfig {
@@ -203,11 +251,17 @@ export function declarativeProviderLoginFlow(
   const login = entry.login;
   const kind = asString(login.kind);
   const clientId = ruleString(nestedRecord(login, "clientId")?.value, login.clientId);
+  const rawTokenEndpointHook = asString(nestedRecord(login, "token", "url")?.hook);
+  const tokenEndpointHook =
+    rawTokenEndpointHook !== undefined &&
+    PROVIDER_LOGIN_NATIVE_TOKEN_ENDPOINT_HOOKS.has(rawTokenEndpointHook)
+      ? "xai-token-endpoint"
+      : undefined;
   const tokenEndpoint = ruleString(nestedRecord(login, "token", "url")?.value);
   const scopes = stringList(login.scopes);
   const missing: string[] = [];
   if (clientId === undefined) missing.push("clientId");
-  if (tokenEndpoint === undefined) missing.push("tokenEndpoint");
+  if (tokenEndpoint === undefined && tokenEndpointHook === undefined) missing.push("tokenEndpoint");
 
   if (kind === "device-code") {
     const deviceAuthorizationEndpoint = ruleString(nestedRecord(login, "device", "url")?.value);
@@ -215,11 +269,21 @@ export function declarativeProviderLoginFlow(
     if (
       missing.length > 0 ||
       clientId === undefined ||
-      tokenEndpoint === undefined ||
-      deviceAuthorizationEndpoint === undefined
+      deviceAuthorizationEndpoint === undefined ||
+      (tokenEndpoint === undefined && tokenEndpointHook === undefined)
     ) {
       return { ok: false, reason: "missing-field", hooks: [], missing: missing.sort() };
     }
+    const headerRecord = {
+      ...(stringRecord(nestedRecord(login, "device")?.headers) ?? {}),
+      ...(stringRecord(nestedRecord(login, "token")?.headers) ?? {}),
+    };
+    const headers = Object.keys(headerRecord).length === 0 ? undefined : headerRecord;
+    const afterExchange = asString(login.afterExchange);
+    const nativeAfterExchange =
+      afterExchange !== undefined && PROVIDER_LOGIN_NATIVE_AFTER_EXCHANGE_HOOKS.has(afterExchange)
+        ? "muse-code-key"
+        : undefined;
     return {
       ok: true,
       flow: {
@@ -227,8 +291,11 @@ export function declarativeProviderLoginFlow(
         providerId: entry.id,
         clientId,
         deviceAuthorizationEndpoint,
-        tokenEndpoint,
+        ...(tokenEndpoint === undefined ? {} : { tokenEndpoint }),
+        ...(tokenEndpointHook === undefined ? {} : { tokenEndpointHook }),
         scopes,
+        ...(headers === undefined ? {} : { headers }),
+        ...(nativeAfterExchange === undefined ? {} : { afterExchange: nativeAfterExchange }),
       },
     };
   }

@@ -114,6 +114,162 @@ describe("ProviderLoginEngine — device-code", () => {
     });
   });
 
+  it("sends rule headers and mints the Muse Code API key after the device exchange", async () => {
+    const clock = fakeClock();
+    const { fn, calls } = fakeFetch((call) => {
+      if (call.url === "https://auth.meta.com/oidc/device/authorization/") {
+        return jsonResponse(200, {
+          device_code: "dc",
+          user_code: "UC-1",
+          verification_uri: "https://auth.meta.com/activate",
+          expires_in: 900,
+        });
+      }
+      if (call.url === "https://auth.meta.com/oidc/device/token/") {
+        return jsonResponse(200, tokenBody);
+      }
+      if (call.url === "https://api.meta.ai/muse-code/key") {
+        return jsonResponse(200, { api_key: "muse-key-1", is_subs_active: true });
+      }
+      throw new Error(`unexpected url ${call.url}`);
+    });
+    const engine = new ProviderLoginEngine({
+      fetch: fn,
+      now: clock.now,
+      randomBytes: testRandom(),
+    });
+    const flow: ProviderDeviceCodeFlow = {
+      kind: "device-code",
+      providerId: "muse-code",
+      clientId: "1031625952748946",
+      deviceAuthorizationEndpoint: "https://auth.meta.com/oidc/device/authorization/",
+      tokenEndpoint: "https://auth.meta.com/oidc/device/token/",
+      scopes: [],
+      headers: { Accept: "application/json", "x-api-version": "1.0.0" },
+      afterExchange: "muse-code-key",
+    };
+    const begin = await engine.begin(flow);
+    const done = await engine.poll({ loginId: begin.loginId });
+    expect(done.status).toBe("complete");
+    expect(done.credential?.accessToken.reveal()).toBe("at-1");
+    expect(done.apiKey?.reveal()).toBe("muse-key-1");
+    expect(calls[0]?.headers["x-api-version"]).toBe("1.0.0");
+    expect(calls[1]?.headers["x-api-version"]).toBe("1.0.0");
+    const keyCall = calls[2];
+    expect(keyCall?.url).toBe("https://api.meta.ai/muse-code/key");
+    expect(keyCall?.headers["authorization"]).toBe("Bearer at-1");
+    expect(keyCall?.headers["x-api-version"]).toBe("1.0.0");
+    expect(JSON.parse(keyCall?.rawBody ?? "{}")).toEqual({ onboard: true });
+    // Repeated poll is idempotent and keeps the minted key without another key request.
+    const repeated = await engine.poll({ loginId: begin.loginId });
+    expect(repeated.apiKey?.reveal()).toBe("muse-key-1");
+    expect(calls).toHaveLength(3);
+  });
+
+  it("reports denied when the Muse Code subscription is inactive", async () => {
+    const clock = fakeClock();
+    const { fn } = fakeFetch((call) => {
+      if (call.url === "https://auth.meta.com/oidc/device/authorization/") {
+        return jsonResponse(200, {
+          device_code: "dc",
+          user_code: "UC",
+          verification_uri: "https://auth.meta.com/activate",
+          expires_in: 900,
+        });
+      }
+      if (call.url === "https://auth.meta.com/oidc/device/token/") {
+        return jsonResponse(200, tokenBody);
+      }
+      if (call.url === "https://api.meta.ai/muse-code/key") {
+        return jsonResponse(200, { is_subs_active: false });
+      }
+      throw new Error(`unexpected url ${call.url}`);
+    });
+    const engine = new ProviderLoginEngine({
+      fetch: fn,
+      now: clock.now,
+      randomBytes: testRandom(),
+    });
+    const begin = await engine.begin({
+      kind: "device-code",
+      providerId: "muse-code",
+      clientId: "cid",
+      deviceAuthorizationEndpoint: "https://auth.meta.com/oidc/device/authorization/",
+      tokenEndpoint: "https://auth.meta.com/oidc/device/token/",
+      scopes: [],
+      afterExchange: "muse-code-key",
+    });
+    await expect(engine.poll({ loginId: begin.loginId })).resolves.toEqual({ status: "denied" });
+  });
+
+  it("discovers the xAI token endpoint before running the device flow", async () => {
+    const clock = fakeClock();
+    const { fn, calls } = fakeFetch((call) => {
+      if (call.url === "https://auth.x.ai/.well-known/openid-configuration") {
+        return jsonResponse(200, { token_endpoint: "https://auth.x.ai/oauth2/token" });
+      }
+      if (call.url === "https://auth.x.ai/oauth2/device/code") {
+        return jsonResponse(200, {
+          device_code: "dc-x",
+          user_code: "XAI-CODE",
+          verification_uri: "https://auth.x.ai/activate",
+          expires_in: 900,
+        });
+      }
+      if (call.url === "https://auth.x.ai/oauth2/token") {
+        return jsonResponse(200, tokenBody);
+      }
+      throw new Error(`unexpected url ${call.url}`);
+    });
+    const engine = new ProviderLoginEngine({
+      fetch: fn,
+      now: clock.now,
+      randomBytes: testRandom(),
+    });
+    const begin = await engine.begin({
+      kind: "device-code",
+      providerId: "xai-oauth",
+      clientId: "b1a00492-073a-47ea-816f-4c329264a828",
+      deviceAuthorizationEndpoint: "https://auth.x.ai/oauth2/device/code",
+      tokenEndpointHook: "xai-token-endpoint",
+      scopes: ["openid", "offline_access"],
+      headers: { Accept: "application/json" },
+    });
+    expect(begin.userCode).toBe("XAI-CODE");
+    expect(calls[0]?.url).toBe("https://auth.x.ai/.well-known/openid-configuration");
+    expect(calls[0]?.method).toBe("GET");
+    expect(calls[1]?.url).toBe("https://auth.x.ai/oauth2/device/code");
+    const done = await engine.poll({ loginId: begin.loginId });
+    expect(done.status).toBe("complete");
+    expect(calls[2]?.url).toBe("https://auth.x.ai/oauth2/token");
+    expect(calls[2]?.body.get("grant_type")).toBe("urn:ietf:params:oauth:grant-type:device_code");
+  });
+
+  it("rejects a discovered xAI token endpoint outside x.ai", async () => {
+    const clock = fakeClock();
+    const { fn } = fakeFetch((call) => {
+      if (call.url === "https://auth.x.ai/.well-known/openid-configuration") {
+        return jsonResponse(200, { token_endpoint: "https://evil.example/token" });
+      }
+      throw new Error(`unexpected url ${call.url}`);
+    });
+    const engine = new ProviderLoginEngine({
+      fetch: fn,
+      now: clock.now,
+      randomBytes: testRandom(),
+    });
+    await expect(
+      engine.begin({
+        kind: "device-code",
+        providerId: "xai-oauth",
+        clientId: "cid",
+        deviceAuthorizationEndpoint: "https://auth.x.ai/oauth2/device/code",
+        tokenEndpointHook: "xai-token-endpoint",
+        scopes: [],
+      }),
+    ).rejects.toMatchObject({ code: "protocol_error" });
+  });
+
   it("surfaces cancelled, denied and expired outcomes", async () => {
     const clock = fakeClock();
     let tokenReply: unknown = { error: "access_denied" };

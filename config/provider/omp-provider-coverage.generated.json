@@ -452,10 +452,9 @@
     {
       "id": "muse-code",
       "name": "Muse Code (Subscription)",
-      "disposition": "login-required",
+      "disposition": "covered",
       "authKind": "device-code",
-      "reason": "first-party-client",
-      "detail": "login: device-code"
+      "loginKind": "device-code"
     },
     {
       "id": "nace",
@@ -725,10 +724,9 @@
     {
       "id": "xai-oauth",
       "name": "xAI Grok OAuth (SuperGrok or X Premium+)",
-      "disposition": "login-required",
+      "disposition": "covered",
       "authKind": "device-code",
-      "reason": "first-party-client",
-      "detail": "login: device-code"
+      "loginKind": "device-code"
     },
     {
       "id": "xiaomi",
