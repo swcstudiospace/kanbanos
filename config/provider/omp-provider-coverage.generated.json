@@ -565,10 +565,8 @@
     {
       "id": "qwen-portal",
       "name": "Qwen Portal",
-      "disposition": "login-required",
-      "authKind": "api-key",
-      "reason": "first-party-client",
-      "detail": "login: api-key"
+      "disposition": "generated",
+      "authKind": "api-key"
     },
     {
       "id": "refuseless",

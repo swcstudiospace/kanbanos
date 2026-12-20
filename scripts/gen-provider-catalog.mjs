@@ -601,7 +601,10 @@ function classifyAuthBlocker(providerId, auth, providerRule) {
   if (!auth) return { reason: "no-auth-policy", detail: "" };
   if (auth.disabled !== undefined) return { reason: "disabled", detail: String(auth.disabled) };
   const login = isRecord(auth.login) ? auth.login : undefined;
-  if (TIER_D_PROVIDER_IDS.has(providerId)) {
+  // Owner ruling 2026-12-19: import every live provider. A Tier-D provider that authenticates with a pasted
+  // API key (login kind api-key, e.g. qwen-portal) is an ordinary API-key provider; only first-party client
+  // impersonation / CLI bridge logins stay excluded by policy.
+  if (TIER_D_PROVIDER_IDS.has(providerId) && login?.kind !== "api-key") {
     return { reason: "first-party-client", detail: login ? `login: ${login.kind}` : "" };
   }
   if (login && login.kind !== "api-key") {
