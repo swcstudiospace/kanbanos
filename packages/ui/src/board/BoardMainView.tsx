@@ -13,6 +13,11 @@ export interface BoardMainViewProps {
   readonly tasks: readonly KanbanOSTaskMeta[];
   readonly activeTaskId?: string | null;
   readonly onOpenTask: (task: KanbanOSTaskMeta) => void;
+  /** 把卡片拖到列的移动意图；返回结果提示（成功/非法移动/失败）。缺席时卡片不可拖拽移动。 */
+  readonly onMoveTask?: (
+    task: KanbanOSTaskMeta,
+    column: BoardColumnId,
+  ) => Promise<{ readonly ok: boolean; readonly messageId: string }>;
 }
 
 function useNowMs(): number {
@@ -32,6 +37,7 @@ export const BoardMainView = memo(function BoardMainView({
   tasks,
   activeTaskId,
   onOpenTask,
+  onMoveTask,
 }: BoardMainViewProps) {
   const { intl, locale } = useKanbanOSIntl();
   const nowMs = useNowMs();
@@ -48,6 +54,9 @@ export const BoardMainView = memo(function BoardMainView({
   // 窄屏（< md）一次只显示一列，由切换器选择；md 以上所有列并排。
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [mobileColumn, setMobileColumn] = useState<BoardColumnId>("running");
+  const [dragTaskId, setDragTaskId] = useState<string | null>(null);
+  const [dragOverColumn, setDragOverColumn] = useState<BoardColumnId | null>(null);
+  const [moveFeedback, setMoveFeedback] = useState<{ ok: boolean; messageId: string } | null>(null);
   const visibleMobileColumn = view.columns.some((entry) => entry.column === mobileColumn)
     ? mobileColumn
     : (view.columns[0]?.column ?? "running");
@@ -65,6 +74,15 @@ export const BoardMainView = memo(function BoardMainView({
 
   return (
     <div className="flex h-full min-h-0 flex-col" data-testid="board-main-view">
+      {moveFeedback ? (
+        <p
+          role={moveFeedback.ok ? "status" : "alert"}
+          data-testid="board-move-feedback"
+          className={`mx-4 mt-3 rounded-md border px-3 py-2 text-xs ${moveFeedback.ok ? "border-border text-muted-foreground" : "border-destructive text-destructive"}`}
+        >
+          {intl.formatMessage({ id: moveFeedback.messageId })}
+        </p>
+      ) : null}
       <div
         role="group"
         aria-label={intl.formatMessage({ id: "board.columnSwitcher" })}
@@ -90,7 +108,26 @@ export const BoardMainView = memo(function BoardMainView({
               key={column}
               aria-labelledby={headingId}
               data-testid={`board-column-${column}`}
-              className={`min-h-0 w-full shrink-0 flex-col rounded-xl border border-border bg-surface md:flex md:w-72 ${column === visibleMobileColumn ? "flex" : "hidden"}`}
+              onDragOver={(event) => {
+                if (dragTaskId === null || onMoveTask === undefined) return;
+                event.preventDefault();
+                event.dataTransfer.dropEffect = "move";
+                if (dragOverColumn !== column) setDragOverColumn(column);
+              }}
+              onDragLeave={() =>
+                setDragOverColumn((current) => (current === column ? null : current))
+              }
+              onDrop={(event) => {
+                event.preventDefault();
+                const draggedId = event.dataTransfer.getData("text/plain") || dragTaskId;
+                setDragTaskId(null);
+                setDragOverColumn(null);
+                if (draggedId === null || draggedId === "" || onMoveTask === undefined) return;
+                const draggedTask = tasks.find((candidate) => candidate.taskId === draggedId);
+                if (draggedTask === undefined) return;
+                void onMoveTask(draggedTask, column).then(setMoveFeedback);
+              }}
+              className={`min-h-0 w-full shrink-0 flex-col rounded-xl border border-border bg-surface md:flex md:w-72 ${dragOverColumn === column ? "ring-2 ring-ring" : ""} ${column === visibleMobileColumn ? "flex" : "hidden"}`}
             >
               <h2
                 id={headingId}
@@ -117,6 +154,19 @@ export const BoardMainView = memo(function BoardMainView({
                       >
                         <button
                           type="button"
+                          // 卡片自身可拖拽：从按钮起拖也能触发 DnD（HTML5 拖拽从 draggable 元素开始）。
+                          draggable={onMoveTask !== undefined}
+                          onDragStart={(event) => {
+                            if (onMoveTask === undefined) return;
+                            event.dataTransfer.setData("text/plain", task.taskId);
+                            event.dataTransfer.effectAllowed = "move";
+                            setDragTaskId(task.taskId);
+                            setMoveFeedback(null);
+                          }}
+                          onDragEnd={() => {
+                            setDragTaskId(null);
+                            setDragOverColumn(null);
+                          }}
                           onClick={() => setSelectedTaskId(task.taskId)}
                           aria-current={task.taskId === activeTaskId ? "true" : undefined}
                           data-testid="board-card"

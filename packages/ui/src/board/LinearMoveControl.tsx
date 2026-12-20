@@ -3,10 +3,9 @@ import type { BoardColumnId, KanbanOSTaskMeta } from "@kanbanos/shared";
 import { Button } from "@/components/ui/button.js";
 import { useCredentials } from "@/hooks/useCredentials.js";
 import { useKanbanOSIntl } from "@/i18n/IntlProvider.js";
-import { logger } from "@/logger.js";
 import { COLUMN_LABEL_ID } from "@/board/columnLabels.js";
-import { moveLinkedLinearIssues } from "@/board/linearIssueMove.js";
-import { TRACKER_CREDENTIALS, TrackerNotConfiguredError } from "@/board/trackers.js";
+import { attemptLinearColumnMove } from "@/board/linearIssueMove.js";
+import { TRACKER_CREDENTIALS } from "@/board/trackers.js";
 
 const MOVABLE_COLUMNS: readonly BoardColumnId[] = [
   "backlog",
@@ -31,34 +30,19 @@ export function LinearMoveControl({
   const { load } = useCredentials();
   const [column, setColumn] = useState<BoardColumnId>("done");
   const [busy, setBusy] = useState(false);
-  const [messageId, setMessageId] = useState<string | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [feedback, setFeedback] = useState<{ ok: boolean; messageId: string } | null>(null);
 
   const move = async () => {
     setBusy(true);
-    setMessageId(null);
-    setFailed(false);
+    setFeedback(null);
     try {
-      const result = await moveLinkedLinearIssues({
+      const result = await attemptLinearColumnMove({
+        task,
         column,
-        linkedIssues: task.linkedIssues,
         getToken: () => load(TRACKER_CREDENTIALS.linear),
       });
-      if (result.status === "moved") {
-        setMessageId("board.move.moved");
-        onMoved();
-      } else {
-        setMessageId(`board.move.illegal.${result.reason}`);
-        setFailed(true);
-      }
-    } catch (error) {
-      logger.warn("[task-window] 移动关联 Linear Issue 失败", { error: String(error) });
-      setMessageId(
-        error instanceof TrackerNotConfiguredError
-          ? "board.move.notConfigured"
-          : "board.move.failed",
-      );
-      setFailed(true);
+      setFeedback(result);
+      if (result.ok) onMoved();
     } finally {
       setBusy(false);
     }
@@ -92,12 +76,12 @@ export function LinearMoveControl({
       <Button type="submit" variant="outline" size="sm" disabled={busy}>
         {intl.formatMessage({ id: "board.move.button" })}
       </Button>
-      {messageId ? (
+      {feedback ? (
         <p
-          role={failed ? "alert" : "status"}
-          className={`w-full text-xs ${failed ? "text-destructive" : "text-muted-foreground"}`}
+          role={feedback.ok ? "status" : "alert"}
+          className={`w-full text-xs ${feedback.ok ? "text-muted-foreground" : "text-destructive"}`}
         >
-          {intl.formatMessage({ id: messageId })}
+          {intl.formatMessage({ id: feedback.messageId })}
         </p>
       ) : null}
     </form>

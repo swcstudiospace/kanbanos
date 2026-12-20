@@ -7,6 +7,7 @@ import {
 } from "@kanbanos/shared";
 import { LINEAR_API_URL } from "@/board/linearIssueSource.js";
 import { TrackerNotConfiguredError, type TrackerSourceDeps } from "@/board/trackers.js";
+import { logger } from "@/logger.js";
 
 export type LinearMoveResult =
   | { readonly status: "moved" }
@@ -94,4 +95,34 @@ export async function moveLinkedLinearIssues(
     }
   }
   return { status: "moved" };
+}
+
+export interface LinearMoveFeedback {
+  readonly ok: boolean;
+  /** 结果 / 拒绝 / 失败对应的 i18n id（board.move.*）。 */
+  readonly messageId: string;
+}
+
+/** 看板与任务窗口共用的「移动并给出提示」：非法移动或失败都不抛错，返回可显示的 messageId。 */
+export async function attemptLinearColumnMove(params: {
+  readonly task: { readonly linkedIssues?: readonly KanbanOSTaskLinkedIssue[] };
+  readonly column: BoardColumnId;
+  readonly getToken: () => Promise<string | null>;
+  readonly fetchImpl?: typeof fetch;
+}): Promise<LinearMoveFeedback> {
+  try {
+    const result = await moveLinkedLinearIssues(params);
+    return result.status === "moved"
+      ? { ok: true, messageId: "board.move.moved" }
+      : { ok: false, messageId: `board.move.illegal.${result.reason}` };
+  } catch (error) {
+    logger.warn("[board] 移动关联 Linear Issue 失败", { error: String(error) });
+    return {
+      ok: false,
+      messageId:
+        error instanceof TrackerNotConfiguredError
+          ? "board.move.notConfigured"
+          : "board.move.failed",
+    };
+  }
 }
