@@ -7,7 +7,7 @@ import { buildTaskIssueTree, type TaskIssueNode } from "@/board/taskIssueSource.
 import { useTaskIssues } from "@/board/useTaskIssues.js";
 import { COLUMN_LABEL_ID } from "@/board/columnLabels.js";
 import { LinkedIssuesSection } from "@/board/LinkedIssuesSection.js";
-import { LinearTokenForm } from "@/board/LinearTokenForm.js";
+import { TrackerTokenForm } from "@/board/TrackerTokenForm.js";
 
 export interface TaskWindowProps {
   readonly task: KanbanOSTaskMeta;
@@ -151,8 +151,15 @@ export function TaskWindow({
               <p>{intl.formatMessage({ id: "board.issues.notConnected" })}</p>
             ) : issues.status === "not-configured" ? (
               <div className="flex flex-col gap-2">
-                <p>{intl.formatMessage({ id: "board.issues.notConfigured" })}</p>
-                <LinearTokenForm onSaved={retry} />
+                <p>
+                  {intl.formatMessage(
+                    { id: "board.issues.notConfigured" },
+                    {
+                      tracker: intl.formatMessage({ id: `board.issues.source.${issues.tracker}` }),
+                    },
+                  )}
+                </p>
+                <TrackerTokenForm tracker={issues.tracker} onSaved={retry} />
               </div>
             ) : issues.status === "loading" ? (
               <p>{intl.formatMessage({ id: "board.issues.loading" })}</p>

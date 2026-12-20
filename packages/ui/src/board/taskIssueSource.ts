@@ -14,7 +14,7 @@ export interface TaskIssueQuery {
 
 export interface TaskIssueSource {
   /** `none` 表示没有接入跟踪器（界面据此显示「未连接」而不是「没有 issue」）。 */
-  readonly kind: "none" | "linear" | "notion";
+  readonly kind: "none" | "linear" | "notion" | "composite";
   listIssues(task: TaskIssueQuery, signal: AbortSignal): Promise<readonly TaskIssue[]>;
 }
 

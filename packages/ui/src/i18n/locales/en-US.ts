@@ -3115,10 +3115,12 @@ const enUS: Record<string, string> = {
   "board.links.source.linear": "Linear",
   "board.links.source.notion": "Notion",
   "board.issues.notConfigured":
-    "No Linear API key is saved yet. Add one to show the linked Linear issues and their sub-issues.",
-  "board.issues.linearTokenLabel": "Linear API key",
-  "board.issues.linearTokenSave": "Save key",
-  "board.issues.linearTokenSaveFailed": "The key could not be saved.",
+    "No {tracker} credential is saved yet. Add one to show the linked {tracker} issues and their sub-issues.",
+  "board.issues.tokenLabel": "{tracker} credential",
+  "board.issues.tokenSave": "Save",
+  "board.issues.tokenSaveFailed": "The credential could not be saved.",
+  "board.issues.source.linear": "Linear",
+  "board.issues.source.notion": "Notion",
   "board.issues.notConnected":
     "No issue tracker is connected, so no issues are shown for this task.",
   "board.issues.loading": "Loading issues…",

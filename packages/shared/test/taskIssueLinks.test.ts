@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   buildTaskIssueTree,
   flattenLinearIssueNodes,
+  flattenNotionChildPages,
+  mapNotionPage,
   normalizeLinkedIssues,
   parseLinkedIssueInput,
   type TaskIssue,
@@ -193,5 +195,46 @@ describe("flattenLinearIssueNodes", () => {
     expect(flattenLinearIssueNodes({ data: { issue: null } })).toEqual([]);
     expect(flattenLinearIssueNodes({ errors: [{ message: "nope" }] })).toEqual([]);
     expect(flattenLinearIssueNodes(null)).toEqual([]);
+  });
+});
+
+describe("mapNotionPage / flattenNotionChildPages", () => {
+  it("maps title from the title property, state from Status and keeps the page url", () => {
+    const page = mapNotionPage({
+      id: "12345678-1234-1234-1234-1234567890ab",
+      url: "https://www.notion.so/acme/Page-123456781234123412341234567890ab",
+      properties: {
+        Name: { type: "title", title: [{ plain_text: "Control " }, { plain_text: "Centre" }] },
+        Status: { type: "status", status: { name: "In progress" } },
+      },
+    });
+    expect(page).toEqual({
+      id: "12345678-1234-1234-1234-1234567890ab",
+      identifier: "12345678-1234-1234-1234-1234567890ab",
+      title: "Control Centre",
+      state: "In progress",
+      url: "https://www.notion.so/acme/Page-123456781234123412341234567890ab",
+    });
+  });
+
+  it("returns null for unexpected payloads and maps only child_page blocks as sub-issues", () => {
+    expect(mapNotionPage({ id: "" })).toBeNull();
+    expect(mapNotionPage(null)).toBeNull();
+    expect(
+      flattenNotionChildPages(
+        {
+          results: [
+            { id: "p1", type: "child_page", child_page: { title: "Sub 1" } },
+            { id: "b1", type: "paragraph", paragraph: {} },
+            { id: "p2", type: "child_page", child_page: {} },
+          ],
+        },
+        "root",
+      ),
+    ).toEqual([
+      { id: "p1", identifier: "p1", title: "Sub 1", state: "", parentId: "root" },
+      { id: "p2", identifier: "p2", title: "", state: "", parentId: "root" },
+    ]);
+    expect(flattenNotionChildPages({}, "root")).toEqual([]);
   });
 });
