@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useState } from "react";
-import type { KanbanOSTaskMeta } from "@kanbanos/shared";
+import { adjacentBoardColumn, type KanbanOSTaskMeta } from "@kanbanos/shared";
 import { useKanbanOSIntl } from "@/i18n/IntlProvider.js";
 import { buildBoardView } from "@/board/boardModel.js";
 import type { BoardColumnId } from "@kanbanos/shared";
@@ -100,6 +100,14 @@ export const BoardMainView = memo(function BoardMainView({
           </button>
         ))}
       </div>
+      {onMoveTask !== undefined ? (
+        <p
+          className="px-4 pt-2 text-xs text-muted-foreground"
+          data-testid="board-keyboard-move-hint"
+        >
+          {intl.formatMessage({ id: "board.keyboardMove.hint" })}
+        </p>
+      ) : null}
       <div className="flex min-h-0 flex-1 gap-3 overflow-x-auto p-4 md:p-6">
         {view.columns.map(({ column, tasks: columnTasks }) => {
           const headingId = `board-column-${column}`;
@@ -167,6 +175,22 @@ export const BoardMainView = memo(function BoardMainView({
                             setDragTaskId(null);
                             setDragOverColumn(null);
                           }}
+                          onKeyDown={(event) => {
+                            if (onMoveTask === undefined || !event.altKey) return;
+                            if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+                            const target = adjacentBoardColumn(
+                              view.columns.map((entry) => entry.column),
+                              column,
+                              event.key === "ArrowRight" ? "next" : "previous",
+                            );
+                            if (target === undefined) return;
+                            event.preventDefault();
+                            setMoveFeedback(null);
+                            void onMoveTask(task, target).then(setMoveFeedback);
+                          }}
+                          aria-keyshortcuts={
+                            onMoveTask === undefined ? undefined : "Alt+ArrowLeft Alt+ArrowRight"
+                          }
                           onClick={() => setSelectedTaskId(task.taskId)}
                           aria-current={task.taskId === activeTaskId ? "true" : undefined}
                           data-testid="board-card"
