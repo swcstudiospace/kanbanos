@@ -2105,6 +2105,8 @@ const enUS: Record<string, string> = {
   "login.apiKey.providerMissingError":
     "Built-in provider configuration for {provider} was not found. Please try again later.",
   "login.apiKey.saveError": "Failed to save API key: {error}",
+  "login.apiKey.validationPartial": "Missing credentials fields: {fields}",
+  "login.apiKey.validationInvalid": "The credential was rejected: {reason}",
   "login.apiKey.skipError": "Failed to skip API key setup: {error}",
   "login.skip": "Skip for now",
   "settings.onboarding": "Onboard",

@@ -13,6 +13,7 @@ import { useKanbanOSIntl } from "@/i18n/IntlProvider.js";
 import { logger } from "@/logger.js";
 import { buildLoginApiKeyDefaultModelPreferenceFromSelection } from "@/login/LoginApiKeyForm.helpers.js";
 import { ProviderLoginSection } from "@/login/ProviderLoginSection.js";
+import { validateProviderApiKey } from "@/login/providerCredentialValidation.js";
 import { ProviderLogo } from "@/settings/model-provider-section/ProviderLogo.js";
 import { useKanbanOSStore } from "@/store/StoreProvider.js";
 
@@ -93,6 +94,20 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
         );
         return;
       }
+      const validation = await validateProviderApiKey(kanbanosAgentService, {
+        providerId: template.templateId,
+        apiKey,
+      });
+      if (!validation.ok) {
+        setError(
+          intl.formatMessage(
+            { id: validation.messageId ?? "login.apiKey.saveError" },
+            validation.values ?? {},
+          ),
+        );
+        return;
+      }
+
       const created = await providerSettingsService.createPersonalProvider({
         templateId: template.templateId,
         initialConfig: { access: { type: template.config.access.type, apiKey } },

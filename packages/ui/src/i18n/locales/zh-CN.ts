@@ -1918,6 +1918,8 @@ const zhCN: Record<string, string> = {
   "login.apiKey.emptyError": "请输入 API key。",
   "login.apiKey.providerMissingError": "未找到 {provider} 的内置 provider 配置，请稍后重试。",
   "login.apiKey.saveError": "保存 API key 失败：{error}",
+  "login.apiKey.validationPartial": "缺少凭据字段：{fields}",
+  "login.apiKey.validationInvalid": "凭据被拒绝：{reason}",
   "login.apiKey.skipError": "跳过 API key 设置失败：{error}",
   "login.skip": "暂时跳过",
   "settings.onboarding": "引导",
