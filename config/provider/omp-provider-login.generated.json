@@ -265,7 +265,8 @@
       "login": {
         "kind": "custom",
         "hook": "kilo"
-      }
+      },
+      "templateIds": ["omp-kilo"]
     },
     {
       "id": "kimi-code",

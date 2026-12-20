@@ -50,6 +50,11 @@ describe("provider login rules (generated)", () => {
     expect(classify("gitlab-duo-agent")).toEqual({ flow: "declarative", hooks: [] });
     expect(classify("muse-code")).toEqual({ flow: "declarative", hooks: [] });
     expect(classify("xai-oauth")).toEqual({ flow: "declarative", hooks: [] });
+    expect(classify("kilo")).toEqual({ flow: "declarative", hooks: [] });
+    expect(classify("cloudflare-workers-ai")).toEqual({
+      flow: "hook",
+      hooks: ["cloudflare-workers-ai"],
+    });
     expect(classify("devin")).toEqual({ flow: "hook", hooks: ["devin-identity"] });
     expect(classify("gitlab-duo")).toEqual({ flow: "declarative", hooks: [] });
     expect(classify("github-copilot")).toEqual({ flow: "hook", hooks: ["github-copilot"] });
@@ -123,6 +128,13 @@ describe("declarativeProviderLoginFlow", () => {
         scopes: ["openid", "profile", "email", "offline_access", "grok-cli:access", "api:access"],
         headers: { Accept: "application/json" },
       },
+    });
+  });
+
+  it("maps the kilo native custom device-auth rule", () => {
+    expect(declarativeProviderLoginFlow(entry("kilo"))).toEqual({
+      ok: true,
+      flow: { kind: "kilo-device-auth", providerId: "kilo" },
     });
   });
 

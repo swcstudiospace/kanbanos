@@ -582,3 +582,74 @@ describe("ProviderLoginEngine — oauth-code", () => {
     await expect(engine.cancel("login-missing")).resolves.toBeUndefined();
   });
 });
+
+describe("ProviderLoginEngine — kilo-device-auth", () => {
+  it("starts a Kilo device authorization, polls until approved and stores the token", async () => {
+    const clock = fakeClock();
+    let pollCount = 0;
+    const { fn, calls } = fakeFetch((call) => {
+      if (call.url === "https://api.kilo.ai/api/device-auth/codes") {
+        return jsonResponse(200, {
+          code: "KILO-CODE",
+          verificationUrl: "https://kilo.ai/device",
+          expiresIn: 900,
+        });
+      }
+      if (call.url === "https://api.kilo.ai/api/device-auth/codes/KILO-CODE") {
+        pollCount += 1;
+        return pollCount === 1
+          ? new Response(null, { status: 202 })
+          : jsonResponse(200, { status: "approved", token: "kilo-tok" });
+      }
+      throw new Error(`unexpected url ${call.url}`);
+    });
+    const engine = new ProviderLoginEngine({
+      fetch: fn,
+      now: clock.now,
+      randomBytes: testRandom(),
+    });
+    const begin = await engine.begin({ kind: "kilo-device-auth", providerId: "kilo" });
+    expect(begin.userCode).toBe("KILO-CODE");
+    expect(begin.verificationUri).toBe("https://kilo.ai/device");
+    expect(begin.intervalSeconds).toBe(5);
+    expect(Date.parse(begin.expiresAt)).toBe(clock.now() + 600_000);
+    expect(calls[0]?.method).toBe("POST");
+    expect(calls[0]?.url).toBe("https://api.kilo.ai/api/device-auth/codes");
+
+    await expect(engine.poll({ loginId: begin.loginId })).resolves.toEqual({ status: "pending" });
+    const done = await engine.poll({ loginId: begin.loginId });
+    expect(done.status).toBe("complete");
+    expect(done.credential?.accessToken.reveal()).toBe("kilo-tok");
+    expect(done.credential?.tokenType).toBe("Bearer");
+    expect(done.credential?.expiresAt).toBe(clock.now() + 365 * 24 * 60 * 60 * 1000);
+    expect(calls[1]?.method).toBe("GET");
+    expect(calls[1]?.url).toBe("https://api.kilo.ai/api/device-auth/codes/KILO-CODE");
+  });
+
+  it("maps Kilo denied (403) and expired (410) responses", async () => {
+    const clock = fakeClock();
+    const build = (status: number) => {
+      const { fn } = fakeFetch((call) => {
+        if (call.url === "https://api.kilo.ai/api/device-auth/codes") {
+          return jsonResponse(200, {
+            code: "K",
+            verificationUrl: "https://kilo.ai/device",
+            expiresIn: 900,
+          });
+        }
+        return new Response(null, { status });
+      });
+      return new ProviderLoginEngine({ fetch: fn, now: clock.now, randomBytes: testRandom() });
+    };
+    const denied = build(403);
+    const deniedBegin = await denied.begin({ kind: "kilo-device-auth", providerId: "kilo" });
+    await expect(denied.poll({ loginId: deniedBegin.loginId })).resolves.toEqual({
+      status: "denied",
+    });
+    const expired = build(410);
+    const expiredBegin = await expired.begin({ kind: "kilo-device-auth", providerId: "kilo" });
+    await expect(expired.poll({ loginId: expiredBegin.loginId })).resolves.toEqual({
+      status: "expired",
+    });
+  });
+});
