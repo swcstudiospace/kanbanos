@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { normalizeLinkedIssues, parseLinkedIssueInput } from "../src/board/taskIssueLinks.js";
+import {
+  buildTaskIssueTree,
+  flattenLinearIssueNodes,
+  normalizeLinkedIssues,
+  parseLinkedIssueInput,
+  type TaskIssue,
+} from "../src/board/taskIssueLinks.js";
 import { kanbanosTaskMetaSchema } from "../src/validation.js";
 
 describe("parseLinkedIssueInput", () => {
@@ -90,5 +96,102 @@ describe("kanbanosTaskMetaSchema linkedIssues", () => {
       kanbanosTaskMetaSchema.safeParse({ ...base, linkedIssues: [{ source: "jira", id: "X-1" }] })
         .success,
     ).toBe(false);
+  });
+});
+
+describe("buildTaskIssueTree", () => {
+  const issue = (id: string, parentId?: string): TaskIssue => ({
+    id,
+    identifier: id.toUpperCase(),
+    title: id,
+    state: "Todo",
+    ...(parentId ? { parentId } : {}),
+  });
+
+  it("nests children under their parent and keeps orphans as roots", () => {
+    const tree = buildTaskIssueTree([
+      issue("a"),
+      issue("b", "a"),
+      issue("c", "b"),
+      issue("d"),
+      issue("e", "missing"),
+    ]);
+    expect(
+      tree.map((node) => [node.issue.id, node.children.map((child) => child.issue.id)]),
+    ).toEqual([
+      ["a", ["b"]],
+      ["d", []],
+      ["e", []],
+    ]);
+    expect(tree[0]?.children[0]?.children[0]?.issue.id).toBe("c");
+  });
+
+  it("shows every issue in a parent cycle and avoids recursion", () => {
+    const tree = buildTaskIssueTree([issue("x", "y"), issue("y", "x"), issue("z", "z")]);
+    // 纯环没有根：x 被提升为根，y 挂在 x 下，z 的父是自己所以是根（全部显示，且不递归）。
+    expect(tree.map((node) => node.issue.id).sort()).toEqual(["x", "z"]);
+    expect(tree.find((node) => node.issue.id === "x")?.children[0]?.issue.id).toBe("y");
+  });
+});
+
+describe("flattenLinearIssueNodes", () => {
+  it("flattens an issue with two levels of sub-issues and sets parentId", () => {
+    const data = {
+      data: {
+        issue: {
+          id: "root",
+          identifier: "SPE-1",
+          title: "Root",
+          url: "https://linear.app/acme/issue/SPE-1",
+          state: { name: "In Progress" },
+          children: {
+            nodes: [
+              {
+                id: "child",
+                identifier: "SPE-2",
+                title: "Child",
+                url: "https://linear.app/acme/issue/SPE-2",
+                state: { name: "Todo" },
+                children: {
+                  nodes: [
+                    {
+                      id: "grand",
+                      identifier: "SPE-3",
+                      title: "Grand",
+                      url: null,
+                      state: { name: "Done" },
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        },
+      },
+    };
+    expect(flattenLinearIssueNodes(data)).toEqual([
+      {
+        id: "root",
+        identifier: "SPE-1",
+        title: "Root",
+        url: "https://linear.app/acme/issue/SPE-1",
+        state: "In Progress",
+      },
+      {
+        id: "child",
+        identifier: "SPE-2",
+        title: "Child",
+        url: "https://linear.app/acme/issue/SPE-2",
+        state: "Todo",
+        parentId: "root",
+      },
+      { id: "grand", identifier: "SPE-3", title: "Grand", state: "Done", parentId: "child" },
+    ]);
+  });
+
+  it("returns an empty list for errors or unexpected payloads", () => {
+    expect(flattenLinearIssueNodes({ data: { issue: null } })).toEqual([]);
+    expect(flattenLinearIssueNodes({ errors: [{ message: "nope" }] })).toEqual([]);
+    expect(flattenLinearIssueNodes(null)).toEqual([]);
   });
 });

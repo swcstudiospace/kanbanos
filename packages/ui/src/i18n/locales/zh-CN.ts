@@ -2875,6 +2875,11 @@ const zhCN: Record<string, string> = {
   "board.links.saveFailed": "无法保存关联。",
   "board.links.source.linear": "Linear",
   "board.links.source.notion": "Notion",
+  "board.issues.notConfigured":
+    "还没有保存 Linear API Key。添加后即可显示关联的 Linear Issue 及其子 Issue。",
+  "board.issues.linearTokenLabel": "Linear API Key",
+  "board.issues.linearTokenSave": "保存 Key",
+  "board.issues.linearTokenSaveFailed": "无法保存 Key。",
   "board.issues.notConnected": "尚未连接 Issue 跟踪器，因此不显示此任务的 Issue。",
   "board.issues.loading": "正在加载 Issue…",
   "board.issues.empty": "此任务没有关联的 Issue。",
