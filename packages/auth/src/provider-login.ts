@@ -18,7 +18,7 @@ import { startLoopbackServer } from "#auth/oauth/loopback";
 import type { LoopbackSession } from "#auth/oauth/loopback";
 import { createPkcePair } from "#auth/oauth/pkce";
 import type { PkcePair, RandomBytes } from "#auth/oauth/pkce";
-import { generateState } from "#auth/oauth/state";
+import { generateState, statesMatch } from "#auth/oauth/state";
 import { exchangeAuthorizationCode } from "#auth/oauth/token";
 import { Secret } from "#auth/secret";
 
@@ -96,7 +96,6 @@ interface SessionBase {
   readonly loginId: string;
   readonly providerId: string;
   readonly deadlineAt: number;
-  cancelled: boolean;
 }
 
 interface DeviceSession extends SessionBase {
@@ -106,10 +105,9 @@ interface DeviceSession extends SessionBase {
   intervalMs: number;
 }
 
-interface CallbackOutcome {
-  readonly code: Secret;
-  readonly state: string;
-}
+type CallbackOutcome =
+  | { readonly kind: "code"; readonly code: Secret; readonly state: string }
+  | { readonly kind: "error"; readonly error: string | null; readonly state: string };
 
 interface OAuthSession extends SessionBase {
   readonly kind: "oauth-code";
@@ -131,28 +129,32 @@ function parseCallbackUrl(raw: string): CallbackOutcome {
   } catch {
     throw new AuthError("protocol_error", "callback URL is unreadable");
   }
+  const state = url.searchParams.get("state");
+  if (state === null || state === "") {
+    // State is validated on error callbacks too: a stray URL must not terminate a live login.
+    throw new AuthError("protocol_error", "callback URL is missing state");
+  }
   const error = url.searchParams.get("error");
   if (error !== null) {
-    throw new AuthError(
-      error === "access_denied" ? "access_denied" : "protocol_error",
-      "the authorization server returned an error",
-    );
+    return { kind: "error", error, state };
   }
   const code = url.searchParams.get("code");
-  const state = url.searchParams.get("state");
-  if (code === null || code === "" || state === null || state === "") {
+  if (code === null || code === "") {
     throw new AuthError("protocol_error", "callback URL is missing code or state");
   }
-  return { code: new Secret(code), state };
+  return { kind: "code", code: new Secret(code), state };
 }
 
 /** Login session state machine for declarative device-code and oauth-code flows. */
 export class ProviderLoginEngine {
   private readonly sessions = new Map<string, Session>();
+  /** 已取消的会话只剩 loginId，直到截止时间后随 sweep 清掉（poll 观察一次后也立即清掉）。 */
+  private readonly cancelledIds = new Map<string, number>();
 
   constructor(private readonly deps: ProviderLoginEngineDeps) {}
 
   async begin(flow: ProviderLoginFlow): Promise<ProviderLoginBegin> {
+    await this.sweepExpired();
     const nowMs = this.deps.now();
     const timeoutMs = flow.timeoutMs ?? DEFAULT_LOGIN_TIMEOUT_MS;
     const loginId = `login-${generateState(this.deps.randomBytes ?? randomBytes)}`;
@@ -173,7 +175,6 @@ export class ProviderLoginEngine {
         loginId,
         providerId: flow.providerId,
         deadlineAt,
-        cancelled: false,
         config,
         authorization,
         intervalMs: authorization.intervalSec * 1000,
@@ -195,7 +196,6 @@ export class ProviderLoginEngine {
       loginId,
       providerId: flow.providerId,
       deadlineAt,
-      cancelled: false,
       flow,
       state,
       pkce,
@@ -212,7 +212,7 @@ export class ProviderLoginEngine {
       // The receiver settles independently of poll(); record its outcome for the next poll.
       loopback.result.then(
         (result) => {
-          session.callback = { code: result.code, state: result.state };
+          session.callback = { kind: "code", code: result.code, state: result.state };
         },
         (error: unknown) => {
           session.callbackError =
@@ -239,13 +239,11 @@ export class ProviderLoginEngine {
   }
 
   async poll(input: ProviderLoginPollInput): Promise<ProviderLoginPoll> {
+    if (this.cancelledIds.delete(input.loginId)) return { status: "cancelled" };
     const session = this.sessions.get(input.loginId);
     if (session === undefined) {
+      await this.sweepExpired();
       throw new AuthError("protocol_error", "unknown or already finished login session");
-    }
-    if (session.cancelled) {
-      this.sessions.delete(session.loginId);
-      return { status: "cancelled" };
     }
     if (this.deps.now() >= session.deadlineAt) {
       await this.dispose(session);
@@ -257,11 +255,13 @@ export class ProviderLoginEngine {
   }
 
   async cancel(loginId: string): Promise<void> {
+    await this.sweepExpired();
     const session = this.sessions.get(loginId);
     if (session === undefined) return;
-    // Keep the cancelled session until the next poll so the caller observes `cancelled`.
-    session.cancelled = true;
-    if (session.kind === "oauth-code") await this.closeLoopback(session);
+    // Drop the session (and with it the device code / PKCE verifier) at once; keep only the id
+    // until the next poll or the deadline so the caller can observe `cancelled`.
+    await this.dispose(session);
+    this.cancelledIds.set(loginId, session.deadlineAt);
   }
 
   private async pollDevice(session: DeviceSession): Promise<ProviderLoginPoll> {
@@ -292,17 +292,7 @@ export class ProviderLoginEngine {
     callbackUrl: string | undefined,
   ): Promise<ProviderLoginPoll> {
     if (callbackUrl !== undefined) {
-      let outcome: CallbackOutcome;
-      try {
-        outcome = parseCallbackUrl(callbackUrl);
-      } catch (error) {
-        if (error instanceof AuthError && error.code === "access_denied") {
-          await this.dispose(session);
-          return { status: "denied" };
-        }
-        throw error;
-      }
-      return this.completeOAuth(session, outcome);
+      return this.completeOAuth(session, parseCallbackUrl(callbackUrl));
     }
     if (session.callbackError !== undefined) {
       const error = session.callbackError;
@@ -320,8 +310,14 @@ export class ProviderLoginEngine {
     session: OAuthSession,
     outcome: CallbackOutcome,
   ): Promise<ProviderLoginPoll> {
-    if (outcome.state !== session.state) {
+    // State is checked before anything in the callback (code or error) is trusted.
+    if (!statesMatch(session.state, outcome.state)) {
       throw new AuthError("state_mismatch", "callback state does not match the login session");
+    }
+    if (outcome.kind === "error") {
+      await this.dispose(session);
+      if (outcome.error === "access_denied") return { status: "denied" };
+      throw new AuthError("protocol_error", "the authorization server returned an error");
     }
     const credential = await exchangeAuthorizationCode(
       { clientId: session.flow.clientId, tokenEndpoint: session.flow.tokenEndpoint },
@@ -347,5 +343,16 @@ export class ProviderLoginEngine {
     const loopback = session.loopback;
     session.loopback = undefined;
     if (loopback !== undefined) await loopback.close();
+  }
+
+  /** Lazy sweep: drops sessions and cancelled ids whose deadline has passed (no timer / unref'd handle). */
+  private async sweepExpired(): Promise<void> {
+    const nowMs = this.deps.now();
+    for (const [loginId, deadlineAt] of this.cancelledIds) {
+      if (nowMs >= deadlineAt) this.cancelledIds.delete(loginId);
+    }
+    for (const session of this.sessions.values()) {
+      if (nowMs >= session.deadlineAt) await this.dispose(session);
+    }
   }
 }

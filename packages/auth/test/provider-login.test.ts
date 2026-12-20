@@ -19,7 +19,11 @@ function httpGet(url: string): Promise<{ status: number; body: string }> {
 }
 
 function testRandom(): (size: number) => Buffer {
-  return (size: number) => Buffer.alloc(size, 7);
+  let fill = 0;
+  return (size: number) => {
+    fill = (fill + 1) % 251;
+    return Buffer.alloc(size, fill);
+  };
 }
 
 const deviceFlow: ProviderDeviceCodeFlow = {
@@ -134,6 +138,9 @@ describe("ProviderLoginEngine — device-code", () => {
     await expect(engine.poll({ loginId: cancelled.loginId })).resolves.toEqual({
       status: "cancelled",
     });
+    await expect(engine.poll({ loginId: cancelled.loginId })).rejects.toMatchObject({
+      code: "protocol_error",
+    });
 
     const denied = await engine.begin(deviceFlow);
     await expect(engine.poll({ loginId: denied.loginId })).resolves.toEqual({ status: "denied" });
@@ -143,6 +150,17 @@ describe("ProviderLoginEngine — device-code", () => {
     clock.advance(2000);
     await expect(engine.poll({ loginId: expiring.loginId })).resolves.toEqual({
       status: "expired",
+    });
+    // The expired session is gone; the lazy sweep on the next begin also drops stale sessions.
+    await expect(engine.poll({ loginId: expiring.loginId })).rejects.toMatchObject({
+      code: "protocol_error",
+    });
+    const swept = await engine.begin({ ...deviceFlow, timeoutMs: 1000 });
+    clock.advance(2000);
+    const fresh = await engine.begin({ ...deviceFlow, timeoutMs: 60_000 });
+    await expect(engine.poll({ loginId: fresh.loginId })).resolves.toEqual({ status: "pending" });
+    await expect(engine.poll({ loginId: swept.loginId })).rejects.toMatchObject({
+      code: "protocol_error",
     });
   });
 });
@@ -224,7 +242,7 @@ describe("ProviderLoginEngine — oauth-code", () => {
     );
   });
 
-  it("reports denied for an access_denied callback and rejects unknown sessions", async () => {
+  it("validates state on error callbacks, reports denied, and rejects unknown sessions", async () => {
     const clock = fakeClock();
     const { fn } = fakeFetch(() => {
       throw new Error("no fetch expected");
@@ -235,10 +253,29 @@ describe("ProviderLoginEngine — oauth-code", () => {
       randomBytes: testRandom(),
     });
     const begin = await engine.begin(manualFlow);
+    const authorize = new URL(begin.verificationUri);
+    const state = authorize.searchParams.get("state");
+    if (state === null) throw new Error("authorize URL missing state");
+
+    // An error callback without a matching state must not end the live login.
+    await expect(
+      engine.poll({
+        loginId: begin.loginId,
+        callbackUrl:
+          "vscode://gitlab.gitlab-workflow/authentication?error=access_denied&state=forged",
+      }),
+    ).rejects.toMatchObject({ code: "state_mismatch" });
     await expect(
       engine.poll({
         loginId: begin.loginId,
         callbackUrl: "vscode://gitlab.gitlab-workflow/authentication?error=access_denied",
+      }),
+    ).rejects.toMatchObject({ code: "protocol_error" });
+
+    await expect(
+      engine.poll({
+        loginId: begin.loginId,
+        callbackUrl: `vscode://gitlab.gitlab-workflow/authentication?error=access_denied&state=${state}`,
       }),
     ).resolves.toEqual({ status: "denied" });
     await expect(engine.poll({ loginId: "login-missing" })).rejects.toMatchObject({
