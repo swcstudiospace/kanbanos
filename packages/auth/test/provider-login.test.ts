@@ -159,9 +159,7 @@ describe("ProviderLoginEngine — device-code", () => {
     clock.advance(2000);
     const fresh = await engine.begin({ ...deviceFlow, timeoutMs: 60_000 });
     await expect(engine.poll({ loginId: fresh.loginId })).resolves.toEqual({ status: "pending" });
-    await expect(engine.poll({ loginId: swept.loginId })).rejects.toMatchObject({
-      code: "protocol_error",
-    });
+    await expect(engine.poll({ loginId: swept.loginId })).resolves.toEqual({ status: "expired" });
   });
 });
 

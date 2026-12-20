@@ -377,10 +377,13 @@ export class ProviderLoginEngine {
       await this.dispose(session);
       throw error;
     }
+    // Publish the terminal result before waiting on the loopback shutdown: a concurrent poll in
+    // that window sees `complete` instead of an unknown session.
     this.sessions.delete(session.loginId);
+    const result = this.finish(session, { status: "complete", credential });
     // The credential is already won; a loopback shutdown failure must not drop it.
     await this.closeLoopback(session).catch(() => undefined);
-    return this.finish(session, { status: "complete", credential });
+    return result;
   }
 
   private async dispose(session: Session): Promise<void> {
@@ -412,6 +415,9 @@ export class ProviderLoginEngine {
     for (const session of this.sessions.values()) {
       if (nowMs >= session.deadlineAt && !this.inFlight.has(session.loginId)) {
         await this.dispose(session);
+        // Same terminal result the poll expiry path records, so sweeping first cannot change
+        // what the next poll observes.
+        this.finish(session, { status: "expired" });
       }
     }
   }
