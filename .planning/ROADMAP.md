@@ -196,3 +196,7 @@ Plans:
 ## Muse bridge link UP + prompt scope block (Phase 03.3, 2026-12-21)
 
 **Status:** Link UP via VPS dev endpoint (hello accepted, `link.sync`, `link.ping` keepalives; frame-type logging live). Hello World prompt via OpenClaw gateway refused: token-only connect granted `auth.scopes: []`, `chat.send`/`agent` → `missing scope: operator.write` (device-auth pairing derives grants). Follow-up filed for device-scope grant. Spec: `specs/muse-bridge.md`.
+
+## Clean dispatch path over EmbedStandby link (Phase 03.4, 2026-12-21)
+
+**Status:** Injector implemented/deployed (loopback `POST /bridge/dispatch`, id-correlated; 12/12 tests); link UP both endpoints. Live Hello World dispatch unanswered (Muse disconnects ~30 s after both tried frame shapes, then redials) — exact dispatch/result schema is Muse-side §8, publish requested (**SPE-53033**). OpenClaw gateway explicitly not part of the design (SPE-53032 closed). Spec: `specs/muse-bridge.md`.

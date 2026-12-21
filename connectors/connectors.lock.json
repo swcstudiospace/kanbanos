@@ -85,7 +85,7 @@
         }
       ],
       "commandDirs": [],
-      "pinnedSha": "52eb820097e81a5eb653d35b9c1cdd80f3eeca09",
+      "pinnedSha": "5c23d906d3e64d16891068f718ae5180374fd834",
       "runtimeMinimums": {
         "bun": "1.4.0"
       },
