@@ -47,6 +47,8 @@ export interface LoginRefreshDeps {
   readonly store: Pick<SharedKanbanOSCredentialStore, "loadMany" | "updateMany">;
   readonly fetchFn: typeof fetch;
   readonly now: () => number;
+  /** 库内查无任何凭据条目时的回退（模板建的静态 key provider，从未走登录物化）。 */
+  readonly staticFallback?: string;
 }
 
 function credentialKeys(loginProviderId: string): readonly string[] {
@@ -58,6 +60,16 @@ function credentialKeys(loginProviderId: string): readonly string[] {
     `${prefix}:scopes`,
     `${prefix}:endpoint`,
   ];
+}
+
+function isSnowflakeEndpoint(endpoint: string | null | undefined): boolean {
+  if (typeof endpoint !== "string" || endpoint === "") return false;
+  try {
+    const url = new URL(endpoint);
+    return url.protocol === "https:" && url.hostname.endsWith(".snowflakecomputing.com");
+  } catch {
+    return false;
+  }
 }
 
 function isFresh(
@@ -87,8 +99,15 @@ export async function resolveFreshLoginAccessToken(
     return stored[accessKey]!;
   }
   const refreshToken = stored[refreshKey];
-  if (!refreshToken) return undefined;
-  if (spec.loginProviderId === "snowflake" && !stored[`${prefix}:endpoint`]) return undefined;
+  if (!refreshToken) {
+    // 库内从未登录过（无 access 也无 refresh）时回退配置静态 key，不硬断；
+    // 有条目但 refresh 缺失（真登录态损坏）仍走 undefined 重新登录。
+    const hadEntry = stored[accessKey] !== null && stored[accessKey] !== undefined;
+    return hadEntry ? undefined : deps.staticFallback;
+  }
+  if (spec.loginProviderId === "snowflake" && !isSnowflakeEndpoint(stored[`${prefix}:endpoint`])) {
+    return undefined;
+  }
 
   const form = new URLSearchParams({
     grant_type: "refresh_token",
@@ -112,6 +131,7 @@ export async function resolveFreshLoginAccessToken(
       signal: signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal,
     });
   } catch {
+    if (signal?.aborted) throw signal.reason;
     throw new Error("Login token refresh request failed");
   }
   let body: unknown;
@@ -125,7 +145,14 @@ export async function resolveFreshLoginAccessToken(
       ? (body as Record<string, unknown>)
       : undefined;
   if (!response.ok) {
-    if (record?.["error"] === "invalid_grant") return undefined;
+    if (record?.["error"] === "invalid_grant") {
+      // 双进程轮换竞态中败者会收到 invalid_grant（旧 refresh 已被赢家消费）：
+      // 先重读库，已有新鲜 token 则直接使用，不误判重新登录。
+      const reloaded = await deps.store.loadMany(keys);
+      return reloaded[accessKey] && isFresh(reloaded, prefix, deps.now())
+        ? reloaded[accessKey]!
+        : undefined;
+    }
     throw new Error(`Login token refresh failed with status ${response.status}`);
   }
   const newAccess = typeof record?.["access_token"] === "string" ? record["access_token"] : "";
@@ -161,8 +188,15 @@ export async function resolveRefreshedLoginAccessToken(
   const spec = loginRefreshSpecFor(providerConfig);
   if (!spec) return undefined;
   sharedStore ??= createSharedKanbanOSCredentialStore();
+  const staticKey =
+    providerConfig.access.type === "api-key" ? providerConfig.access.apiKey : undefined;
   return resolveFreshLoginAccessToken(
-    { store: sharedStore, fetchFn: fetch, now: Date.now },
+    {
+      store: sharedStore,
+      fetchFn: fetch,
+      now: Date.now,
+      ...(staticKey ? { staticFallback: staticKey } : {}),
+    },
     spec,
     signal,
   );
