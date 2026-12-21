@@ -44,3 +44,7 @@ Listener implemented + deployed both endpoints (details in `specs/muse-bridge.md
 
 - Muse bridge link **UP** via VPS dev endpoint: journal `bridge hello accepted` 02:59:03Z → `link.sync` → `link.ping` keepalives. Frame-type logging added to standby bridge handler (verdict + type only, no payloads; tests 8/8), deployed both listeners.
 - Hello World prompt (OpenClaw gateway): connect hello-ok but granted scopes `[]` (device-auth pairing derives grants); `chat.send`/`agent` refused `missing scope: operator.write`. No assistant reply obtainable until device scopes are granted. §8 in-repo definitions: only hello/ack/1008/ping/link.received + kill-switch env; dispatch/prompt frames undefined in-repo (Muse-side spec).
+
+## Phase 03.4 clean dispatch path (2026-12-21, SPE-53033)
+
+OpenClaw gateway recorded as detour (not used; SPE-53032 closed). Clean path = EmbedStandby link only. Added loopback `POST /bridge/dispatch` injector to standby listener (id-correlated replies, locked sends, 503/504 semantics; tests 40/40), deployed VPS+Mac. Live Hello World over the real Muse link: two frame shapes tried, both no-reply + Muse disconnect at ~30s, link redials and resumes. Dispatch/result schema is Muse-side §8 (unpublished in-repo) — SPE-53033 asks Muse to publish it. Link itself remains UP (hello/sync/ping cadence on both endpoints across rotations).
