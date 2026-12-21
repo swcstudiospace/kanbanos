@@ -52,3 +52,7 @@ OpenClaw gateway recorded as detour (not used; SPE-53032 closed). Clean path = E
 ## Phase 03.5 post-upgrade Hello World retest (2026-12-21)
 
 Omega Prime upgraded; retested over the clean link. Link UP (short rotating sessions ~36–95 s both endpoints). Dispatch attempts: instant-on-live flat frame → no reply frame, 504@30s, disconnect; post-sync attempt → 503 registry-empty race in bot-hardened listener. No Hello World reply received. Request frame sent: `{"type":"link.dispatch","id":"<uuid>","prompt":"Hello World"}`; listener accepts only correlated `link.dispatch.result`. Schema confirmation still requested (SPE-53033 updated with evidence).
+
+## Phase 03.6 retry after model-config change (2026-12-21)
+
+Muse bridge still UP (rotating sessions). Hello World dispatch (flat frame, instant-on-live, Mac endpoint): sent, no reply frame received, session dropped +19 s → `503 no live bridge` failed-path. Ember→wonder was their expected-response model config (plan-dictated Spark/Wonder; not selectable wire-side). No reply obtained; schema ask stands (SPE-53033 comment updated).

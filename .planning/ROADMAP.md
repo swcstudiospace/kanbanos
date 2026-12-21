@@ -204,3 +204,7 @@ Plans:
 ## Post-upgrade Hello World retest (Phase 03.5, 2026-12-21)
 
 **Status:** Link UP (rotating ~36–95 s sessions, both endpoints). Hello World dispatch post-upgrade: flat frame → no reply, 504@30s, disconnect; post-sync attempt → 503 registry race. No assistant reply received. Schema confirmation requested (**SPE-53033** updated). Spec: `specs/muse-bridge.md`.
+
+## Hello World retry post model-config change (Phase 03.6, 2026-12-21)
+
+**Status:** Link UP (rotating sessions). Retry dispatch (flat frame, instant-on-live): sent, no reply frame, session dropped +19s → `503` failed-path. Ember→wonder is Muse-side expected-response config (plan-dictated model, not wire-selectable). Schema confirmation still requested (**SPE-53033**). Spec: `specs/muse-bridge.md`.
