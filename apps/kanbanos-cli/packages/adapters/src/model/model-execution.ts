@@ -344,7 +344,9 @@ export class AiSdkModelExecution {
           apiKey,
           baseURL: providerConfig.baseURL,
           fetch:
-            providerConfig.providerOptions?.apiFormat === "openai-codex-responses" && apiKey
+            providerConfig.providerOptions?.apiFormat === "openai-codex-responses" &&
+            apiKey &&
+            isChatGptBaseUrl(providerConfig.baseURL)
               ? createOpenAICodexFetch(createOpenAIResponsesJsonCompatFetch(optionFetch), apiKey)
               : createOpenAIResponsesJsonCompatFetch(optionFetch),
           headers,
@@ -549,6 +551,16 @@ function hasHeader(headers: Record<string, string> | undefined, name: string): b
   }
   const normalizedName = name.toLowerCase();
   return Object.keys(headers).some((key) => key.toLowerCase() === normalizedName);
+}
+
+/** 仅当配置的 baseURL 指向 chatgpt.com 时才注入 codex 头（account id 是标识符非秘密，但避免误发第三方端点）。 */
+function isChatGptBaseUrl(baseURL: string | undefined): boolean {
+  if (!baseURL) return false;
+  try {
+    return new URL(baseURL).hostname === "chatgpt.com";
+  } catch {
+    return false;
+  }
 }
 
 /** 仅当配置的 baseURL 指向 gitlab.com 时才启用 duo 换取（exchange 固定到 gitlab.com，防 PAT 外发）。 */

@@ -47,3 +47,28 @@ describe("OpenAI Codex fetch wrapper", () => {
     expect(seen[0]?.headers.get("version")).toBe("0.172.0");
   });
 });
+
+describe("OpenAI Codex fetch wrapper — Request path", () => {
+  it("injects headers onto a Request and never forwards init", async () => {
+    const seen: { url: string; headers: Headers }[] = [];
+    const underlying = (async (input: unknown, init?: RequestInit) => {
+      expect(init).toBeUndefined();
+      seen.push({
+        url: String(input instanceof Request ? input.url : input),
+        headers: (input as Request).headers,
+      });
+      return new Response("{}");
+    }) as typeof fetch;
+    const fetchFn = createOpenAICodexFetch(underlying, tokenWithAccount);
+    const request = new Request("https://chatgpt.com/backend-api/responses", {
+      method: "POST",
+      headers: { "x-custom": "from-request" },
+      body: "{}",
+    });
+    await fetchFn(request, { headers: { "x-custom": "from-init" } });
+    expect(seen[0]?.url).toBe("https://chatgpt.com/backend-api/responses");
+    expect(seen[0]?.headers.get("chatgpt-account-id")).toBe("acct-123");
+    expect(seen[0]?.headers.get("originator")).toBe("omp");
+    expect(seen[0]?.headers.get("x-custom")).toBe("from-init");
+  });
+});

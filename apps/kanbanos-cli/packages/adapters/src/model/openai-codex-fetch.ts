@@ -6,6 +6,8 @@
 // Provenance: header names/values from oh-my-pi packages/catalog/src/wire/codex.ts (MIT,
 // Copyright (c) 2025 Mario Zechner; (c) 2025-2026 Can Bölük; (c) 2026 Stencil Labs, Inc.).
 
+// 上游 wire/codex.ts 的 CODEX_CLIENT_VERSION 钉住值（backend 按版本 gating 模型可见性）；
+// catalog 每次再生时应核对上游是否已 bump，过期针只会静默隐藏新 SKU，不会报错。
 const CODEX_CLIENT_VERSION = "0.172.0";
 const CODEX_ORIGINATOR = "omp";
 const JWT_AUTH_CLAIM = "https://api.openai.com/auth";
@@ -68,6 +70,8 @@ export function createOpenAICodexFetch(
     if (input instanceof Request) {
       const request = new Request(input);
       for (const [name, value] of headers) request.headers.set(name, value);
+      // 不透传 init：init.headers 会整表覆盖已合并头（含刚注入的 account 头）。
+      // SDK 实际调用走 (url, init) 形状；Request 形状的非头 init 字段有意丢弃（同 gitlab wrapper）。
       return underlying(request);
     }
     return underlying(input, { ...init, headers });
