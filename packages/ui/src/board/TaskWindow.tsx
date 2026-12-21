@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
   groupTaskIssuesByState,
   type BoardColumnId,
@@ -13,6 +13,8 @@ import { COLUMN_LABEL_ID } from "@/board/columnLabels.js";
 import { LinkedIssuesSection } from "@/board/LinkedIssuesSection.js";
 import { TrackerTokenForm } from "@/board/TrackerTokenForm.js";
 import { LinearMoveControl } from "@/board/LinearMoveControl.js";
+import { useServices } from "@/hooks/useServices.js";
+import { getTaskListRowActivity, isTaskListRowRunning } from "@/v4/taskListRowActivity.js";
 
 export interface TaskWindowProps {
   readonly task: KanbanOSTaskMeta;
@@ -81,6 +83,54 @@ export function TaskWindow({
 }: TaskWindowProps) {
   const { intl, locale } = useKanbanOSIntl();
   const { state: issues, retry } = useTaskIssues(task);
+  const { kanbanosTaskService } = useServices();
+  const [interruptingTaskIds, setInterruptingTaskIds] = useState<ReadonlySet<string>>(new Set());
+  const [interruptedTaskIds, setInterruptedTaskIds] = useState<ReadonlySet<string>>(new Set());
+  const [interruptErrorTaskId, setInterruptErrorTaskId] = useState<string | undefined>(undefined);
+
+  // 已中断标记只在该会话仍处于同一运行段时保留；相位离开运行态即清除，新一轮可再次中断。
+  const runningKey = [task, ...childSessions]
+    .filter((session) => isTaskListRowRunning(session))
+    .map((session) => session.taskId)
+    .join(",");
+  useEffect(() => {
+    const running = new Set(runningKey === "" ? [] : runningKey.split(","));
+    setInterruptedTaskIds((current) => {
+      const next = new Set([...current].filter((id) => running.has(id)));
+      return next.size === current.size ? current : next;
+    });
+  }, [runningKey]);
+
+  // 中断当前轮生成：带前台执行身份守卫停（同会话页 stop 路径），
+  // 迟到的点击不会误杀已换轮的新一轮；无前台执行时按错误呈现（本轮已自行结束）。
+  const handleInterrupt = async (session: KanbanOSTaskMeta) => {
+    setInterruptingTaskIds((current) => new Set(current).add(session.taskId));
+    setInterruptErrorTaskId(undefined);
+    try {
+      // 守卫身份来自 sessions-index 实时活动（与会话页 activeWorks 同源投影）；
+      // 缺席表示本轮已结束或投影未到，不发无守卫停止。
+      const foregroundExecutionId = getTaskListRowActivity(session)?.foregroundExecutionId;
+      if (!foregroundExecutionId) {
+        setInterruptErrorTaskId(session.taskId);
+        return;
+      }
+      await kanbanosTaskService.stopGeneration({
+        taskId: session.taskId,
+        workspacePath: session.workspacePath,
+        ...(session.workspaceIdentity ? { workspaceIdentity: session.workspaceIdentity } : {}),
+        expectedForegroundExecutionId: foregroundExecutionId,
+      });
+      setInterruptedTaskIds((current) => new Set(current).add(session.taskId));
+    } catch {
+      setInterruptErrorTaskId(session.taskId);
+    } finally {
+      setInterruptingTaskIds((current) => {
+        const next = new Set(current);
+        next.delete(session.taskId);
+        return next;
+      });
+    }
+  };
   const formatTime = (ms: number) =>
     new Date(ms).toLocaleString(locale, {
       month: "short",
@@ -147,15 +197,42 @@ export function TaskWindow({
           </h3>
           <ul className="mt-1 flex flex-col gap-1">
             {[task, ...childSessions].map((session) => (
-              <li key={session.taskId} className="flex items-center justify-between gap-3">
-                <span className="min-w-0 truncate text-sm text-foreground">
-                  {session.taskId === task.taskId
-                    ? intl.formatMessage({ id: "board.window.thisSession" })
-                    : session.title || intl.formatMessage({ id: "board.card.untitled" })}
+              <li key={session.taskId} className="flex flex-col gap-1">
+                <span className="flex items-center justify-between gap-3">
+                  <span className="min-w-0 truncate text-sm text-foreground">
+                    {session.taskId === task.taskId
+                      ? intl.formatMessage({ id: "board.window.thisSession" })
+                      : session.title || intl.formatMessage({ id: "board.card.untitled" })}
+                  </span>
+                  <span className="flex shrink-0 items-center gap-1">
+                    {isTaskListRowRunning(session) ? (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={
+                          interruptingTaskIds.has(session.taskId) ||
+                          interruptedTaskIds.has(session.taskId)
+                        }
+                        onClick={() => void handleInterrupt(session)}
+                        data-testid={`board-task-interrupt-${session.taskId}`}
+                      >
+                        {interruptedTaskIds.has(session.taskId)
+                          ? intl.formatMessage({ id: "board.window.interrupted" })
+                          : interruptingTaskIds.has(session.taskId)
+                            ? intl.formatMessage({ id: "board.window.interrupting" })
+                            : intl.formatMessage({ id: "board.window.interrupt" })}
+                      </Button>
+                    ) : null}
+                    <Button variant="ghost" size="sm" onClick={() => onOpenSession(session)}>
+                      {intl.formatMessage({ id: "board.window.openSession" })}
+                    </Button>
+                  </span>
                 </span>
-                <Button variant="ghost" size="sm" onClick={() => onOpenSession(session)}>
-                  {intl.formatMessage({ id: "board.window.openSession" })}
-                </Button>
+                {interruptErrorTaskId === session.taskId ? (
+                  <span className="text-xs text-destructive" role="alert">
+                    {intl.formatMessage({ id: "board.window.interruptFailed" })}
+                  </span>
+                ) : null}
               </li>
             ))}
           </ul>

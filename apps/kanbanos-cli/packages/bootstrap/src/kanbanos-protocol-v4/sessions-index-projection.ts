@@ -47,6 +47,9 @@ export function deriveSessionSummary(
   const activeInputClientId = snapshot.control.activeWorks.find(
     (work) => work.kind === "primaryTurn",
   )?.clientId;
+  const foregroundExecutionId = snapshot.control.activeWorks.find(
+    (work) => work.foregroundExecutionId,
+  )?.foregroundExecutionId;
   // 侧栏工作流运行行的数据：
   // 同一 snapshot 的 workflowRuns + backgroundWorks 派生，侧栏不必订阅 run 进度。
   const workflowActivity = deriveSessionWorkflowActivity({
@@ -113,6 +116,7 @@ export function deriveSessionSummary(
       : {}),
     ...(snapshot.goal ? { goalStatus: snapshot.goal.status } : {}),
     ...(activeInputClientId ? { activeInputClientId } : {}),
+    ...(foregroundExecutionId ? { foregroundExecutionId } : {}),
     lastActivityAt: extra.lastActivityAt,
     ...(lastAssistantPreview ? { lastAssistantPreview } : {}),
     createdAt: extra.createdAt,
@@ -141,6 +145,7 @@ function summariesEqual(a: SessionSummary, b: SessionSummary): boolean {
     a.pendingInteractionSummary?.userInputCount === b.pendingInteractionSummary?.userInputCount &&
     a.goalStatus === b.goalStatus &&
     a.activeInputClientId === b.activeInputClientId &&
+    a.foregroundExecutionId === b.foregroundExecutionId &&
     a.lastActivityAt === b.lastActivityAt &&
     a.lastAssistantPreview === b.lastAssistantPreview &&
     a.createdAt === b.createdAt
