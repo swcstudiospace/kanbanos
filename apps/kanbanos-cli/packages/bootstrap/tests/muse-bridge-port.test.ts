@@ -7,6 +7,7 @@ import {
   MUSE_BRIDGE_VERIFIED_AT_KEY,
   type MuseBridgeCredentialStore,
   type MuseBridgeFetch,
+  type MuseBridgeWebSocketCtor,
 } from "../src/muse-bridge-port.js";
 import {
   connectMuseBridge,
@@ -42,6 +43,54 @@ function recordingFetch(handler: (url: string, init?: RequestInit) => Promise<Re
     return handler(url, init);
   };
   return { calls, fetchFn };
+}
+
+function fakeGatewaySocket(mode: "ok" | "mismatch") {
+  const instances: Array<{ url: string; sent: string[] }> = [];
+  class FakeWebSocket {
+    readonly sent: string[] = [];
+    readonly #listeners = new Map<string, Array<(event: { data?: unknown }) => void>>();
+    constructor(readonly url: string) {
+      instances.push(this);
+      queueMicrotask(() =>
+        this.emit("message", {
+          data: JSON.stringify({
+            type: "event",
+            event: "connect.challenge",
+            payload: { nonce: "nonce-1", ts: 1 },
+          }),
+        }),
+      );
+    }
+    addEventListener(type: string, listener: (event: { data?: unknown }) => void) {
+      const list = this.#listeners.get(type) ?? [];
+      list.push(listener);
+      this.#listeners.set(type, list);
+    }
+    send(data: string) {
+      this.sent.push(data);
+      const req = JSON.parse(data) as { id: string };
+      queueMicrotask(() =>
+        this.emit("message", {
+          data: JSON.stringify(
+            mode === "ok"
+              ? { type: "res", id: req.id, ok: true, payload: { type: "hello-ok", protocol: 4 } }
+              : {
+                  type: "res",
+                  id: req.id,
+                  ok: false,
+                  error: { code: "INVALID_REQUEST", details: { code: "AUTH_TOKEN_MISMATCH" } },
+                },
+          ),
+        }),
+      );
+    }
+    close() {}
+    emit(type: string, event: { data?: unknown }) {
+      for (const listener of this.#listeners.get(type) ?? []) listener(event);
+    }
+  }
+  return { ctor: FakeWebSocket as unknown as MuseBridgeWebSocketCtor, instances };
 }
 
 function contextWith(port: ReturnType<typeof createMuseBridgePort>) {
@@ -97,6 +146,63 @@ describe("muse bridge port", () => {
       verifiedAt: "2026-12-20T20:00:00.000Z",
     });
     expect(JSON.stringify(status)).not.toContain(token);
+  });
+
+  it("trims surrounding whitespace from the supplied token before probing and persisting", async () => {
+    const store = createMemoryStore();
+    const { calls, fetchFn } = recordingFetch(async () => new Response("{}", { status: 200 }));
+    const onConnected: string[] = [];
+    const port = createMuseBridgePort({
+      store,
+      env: { [KANBANOS_MUSE_BRIDGE_URL_ENV]: endpoint },
+      fetchFn,
+      now: () => Date.parse("2026-12-20T20:00:00.000Z"),
+      onConnected: (value) => {
+        onConnected.push(value);
+      },
+    });
+    await expect(port.connect({ token: "  good-token  " })).resolves.toEqual({
+      ok: true,
+      status: {
+        connected: true,
+        endpoint,
+        verifiedAt: "2026-12-20T20:00:00.000Z",
+      },
+    });
+    expect(calls).toEqual([{ url: endpoint, method: "GET", auth: "Bearer good-token" }]);
+    expect(store.entries[MUSE_BRIDGE_TOKEN_KEY]).toBe("good-token");
+    expect(onConnected).toEqual(["good-token"]);
+  });
+
+  it("verifies wss endpoints via the gateway connect handshake and persists on hello-ok", async () => {
+    const store = createMemoryStore();
+    const { ctor, instances } = fakeGatewaySocket("ok");
+    const port = createMuseBridgePort({ store, env: {}, webSocketCtor: ctor });
+    await expect(
+      port.connect({ token, endpoint: "wss://gateway.test/bridge/v1" }),
+    ).resolves.toEqual({
+      ok: true,
+      status: { connected: true, endpoint: "wss://gateway.test/bridge/v1", verifiedAt: expect.any(String) },
+    });
+    expect(instances).toHaveLength(1);
+    const sent = JSON.parse(instances[0].sent[0]) as {
+      method: string;
+      params: { auth: { token: string }; minProtocol: number; maxProtocol: number };
+    };
+    expect(sent.method).toBe("connect");
+    expect(sent.params.auth.token).toBe(token);
+    expect(sent.params.minProtocol).toBeLessThanOrEqual(sent.params.maxProtocol);
+    expect(store.entries[MUSE_BRIDGE_TOKEN_KEY]).toBe(token);
+  });
+
+  it("maps gateway AUTH_TOKEN_MISMATCH on wss endpoints to token_rejected without persisting", async () => {
+    const store = createMemoryStore();
+    const { ctor } = fakeGatewaySocket("mismatch");
+    const port = createMuseBridgePort({ store, env: {}, webSocketCtor: ctor });
+    await expect(
+      port.connect({ token, endpoint: "wss://gateway.test/bridge/v1" }),
+    ).resolves.toEqual({ ok: false, reason: "token_rejected", detail: "AUTH_TOKEN_MISMATCH" });
+    expect(store.entries[MUSE_BRIDGE_TOKEN_KEY]).toBeUndefined();
   });
 
   it("maps 401/403 to token_rejected, other statuses to unexpected_response, and failures do not persist", async () => {

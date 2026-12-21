@@ -110,6 +110,19 @@ function formatVerifiedAt(verifiedAt: string | undefined, locale: string): strin
   }
 }
 
+/** 探测 Tailscale 状态；旧宿主未实现时按 unsupported 处理，探测失败时记录警告并返回 error 状态。 */
+async function loadTailscaleStatus(platform: {
+  getTailscaleStatus?: () => Promise<KanbanOSTailscaleStatus>;
+}): Promise<KanbanOSTailscaleStatus> {
+  try {
+    return await (platform.getTailscaleStatus?.() ??
+      Promise.resolve({ status: "unsupported" as const }));
+  } catch (error) {
+    logger.warn("[muse-bridge] Tailscale 状态探测失败", { error: String(error) });
+    return { status: "error", detail: "probe failed" };
+  }
+}
+
 /**
  * Muse AI 桥接连接区（规格：specs/muse-bridge.md）。
  * 接受 Muse AI 提供的不透明桥接 token，展示例如实的 Tailscale 状态，通过 CLI 协议做主动校验，
@@ -133,14 +146,8 @@ export function MuseAiBridgeSection({
 
   const refreshTailscale = useCallback(async () => {
     setTailscale({ phase: "checking" });
-    try {
-      const status = await (platform.getTailscaleStatus?.() ??
-        Promise.resolve({ status: "unsupported" as const }));
-      setTailscale({ phase: "done", status });
-    } catch (error) {
-      logger.warn("[muse-bridge] Tailscale 状态探测失败", { error: String(error) });
-      setTailscale({ phase: "done", status: { status: "error", detail: "probe failed" } });
-    }
+    const status = await loadTailscaleStatus(platform);
+    setTailscale({ phase: "done", status });
   }, [platform]);
 
   const refreshBridge = useCallback(async () => {
@@ -155,16 +162,8 @@ export function MuseAiBridgeSection({
   useEffect(() => {
     let cancelled = false;
     void (async () => {
-      try {
-        const status = await (platform.getTailscaleStatus?.() ??
-          Promise.resolve({ status: "unsupported" as const }));
-        if (!cancelled) setTailscale({ phase: "done", status });
-      } catch (error) {
-        logger.warn("[muse-bridge] Tailscale 状态探测失败", { error: String(error) });
-        if (!cancelled) {
-          setTailscale({ phase: "done", status: { status: "error", detail: "probe failed" } });
-        }
-      }
+      const status = await loadTailscaleStatus(platform);
+      if (!cancelled) setTailscale({ phase: "done", status });
     })();
     void (async () => {
       try {
@@ -306,7 +305,11 @@ export function MuseAiBridgeSection({
           disabled={tailscale.phase === "checking" || busy !== null}
           aria-label={intl.formatMessage({ id: "museBridge.tailscale.recheck" })}
         >
-          <RefreshCw className="size-3.5" aria-hidden="true" />
+          {tailscale.phase === "checking" ? (
+            <LoaderCircle className="size-3.5 animate-spin" aria-hidden="true" />
+          ) : (
+            <RefreshCw className="size-3.5" aria-hidden="true" />
+          )}
           {intl.formatMessage({ id: "museBridge.tailscale.recheck" })}
         </Button>
       </div>
@@ -318,9 +321,17 @@ export function MuseAiBridgeSection({
         className="flex flex-wrap items-center gap-2 text-ui-base text-foreground"
       >
         {connected ? (
-          <CheckIcon className="size-4 shrink-0" aria-hidden="true" />
+          <CheckIcon
+            key={connected ? "connected" : "disconnected"}
+            className="size-4 shrink-0 animate-in zoom-in-75 motion-reduce:animate-none"
+            aria-hidden="true"
+          />
         ) : (
-          <TriangleAlertIcon className="size-4 shrink-0" aria-hidden="true" />
+          <TriangleAlertIcon
+            key={connected ? "connected" : "disconnected"}
+            className="size-4 shrink-0 animate-in zoom-in-75 motion-reduce:animate-none"
+            aria-hidden="true"
+          />
         )}
         <span>
           {intl.formatMessage({
@@ -335,7 +346,12 @@ export function MuseAiBridgeSection({
       </p>
 
       {failure !== null ? (
-        <Alert variant="destructive" role="alert" data-testid={TID_MUSE_BRIDGE_ERROR}>
+        <Alert
+          variant="destructive"
+          role="alert"
+          data-testid={TID_MUSE_BRIDGE_ERROR}
+          className="animate-in fade-in-0 duration-150 motion-reduce:animate-none"
+        >
           <TriangleAlertIcon className="size-4" aria-hidden="true" />
           <AlertDescription>
             {intl.formatMessage({ id: failureMessageId(failure) })}
