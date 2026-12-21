@@ -156,13 +156,20 @@ export async function materializeLoginProvider(
   const createdProviderIds: string[] = [];
   for (const templateId of templateIds) {
     const template = templates.get(templateId);
-    const templateBaseUrl = template?.api?.baseUrl;
+    // 修复 TS2339：ProviderTemplate 的 api 配置位于 config.api 下，没有顶层 api 字段；
+    // 原写法在类型上不存在该属性，运行时 ProviderTemplate 也没有该字段，读出恒为 undefined，
+    // Snowflake 占位 baseUrl 的替换从未执行。改读 config.api 后替换真实生效，这是有意的行为修复，
+    // 不是等价重构。
+    const templateApi = template?.config?.api;
+    // config.api 可能为 null（模板没有 api 配置），null 与缺省同样视为没有 baseUrl，
+    // 避免 null 进入 startsWith 调用。
+    const templateBaseUrl = templateApi?.baseUrl ?? undefined;
     const apiOverride =
       input.endpoint !== undefined &&
       templateBaseUrl !== undefined &&
       templateBaseUrl.startsWith(SNOWFLAKE_PLACEHOLDER_ORIGIN)
         ? new ProviderApiConfig({
-            type: template!.api!.type,
+            type: templateApi!.type,
             baseUrl: input.endpoint + templateBaseUrl.slice(SNOWFLAKE_PLACEHOLDER_ORIGIN.length),
           })
         : undefined;

@@ -22,7 +22,9 @@ const MUSE_BRIDGE_VERIFY_TIMEOUT_MS = 10_000;
 
 export interface MuseBridgeCredentialStore {
   loadMany(keys: readonly string[]): Promise<Record<string, string | null>>;
-  updateMany(entries: Readonly<Record<string, string | null>>): Promise<void>;
+  // 修复 TS2322：共享凭据存储的 updateMany 返回是否写入成功（Promise<boolean>），
+  // 与这里声明的 Promise<void> 不兼容。桥接端只等待写入完成、不使用结果，故放宽为 unknown。
+  updateMany(entries: Readonly<Record<string, string | null>>): Promise<unknown>;
 }
 
 export type MuseBridgeFetch = (input: string, init?: RequestInit) => Promise<Response>;

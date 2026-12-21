@@ -214,9 +214,13 @@ describe("provider login port", () => {
             "omp-snowflake-messages",
             {
               templateId: "omp-snowflake-messages",
-              api: {
-                type: "anthropic-messages",
-                baseUrl: "https://snowflake-account.invalid/api/v2/cortex",
+              // 与真实 ProviderTemplate 形状一致：api 位于 config 下。旧 fixture 把 api 放在顶层，
+              // 掩盖了读取路径错误，使替换逻辑在测试中“通过”而生产中从未执行。
+              config: {
+                api: {
+                  type: "anthropic-messages",
+                  baseUrl: "https://snowflake-account.invalid/api/v2/cortex",
+                },
               },
             },
           ],
