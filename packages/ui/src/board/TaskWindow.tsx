@@ -13,6 +13,7 @@ import { COLUMN_LABEL_ID } from "@/board/columnLabels.js";
 import { LinkedIssuesSection } from "@/board/LinkedIssuesSection.js";
 import { TrackerTokenForm } from "@/board/TrackerTokenForm.js";
 import { LinearMoveControl } from "@/board/LinearMoveControl.js";
+import { deriveSessionTimeline, type SessionTimelineEntry } from "@/board/sessionTimelineModel.js";
 import { useServices } from "@/hooks/useServices.js";
 import { getTaskListRowActivity, isTaskListRowRunning } from "@/v4/taskListRowActivity.js";
 
@@ -84,6 +85,46 @@ export function TaskWindow({
   const { intl, locale } = useKanbanOSIntl();
   const { state: issues, retry } = useTaskIssues(task);
   const { kanbanosTaskService } = useServices();
+  const [timelineState, setTimelineState] = useState<
+    | { readonly status: "loading" }
+    | { readonly status: "error" }
+    | { readonly status: "ready"; readonly entries: readonly SessionTimelineEntry[] }
+  >({ status: "loading" });
+  const [timelineRetryTick, setTimelineRetryTick] = useState(0);
+
+  // 会话时间线：读任务快照（desktop-continuous）取持久化消息派生条目；任务切换即作废在途请求。
+  useEffect(() => {
+    let cancelled = false;
+    setTimelineState({ status: "loading" });
+    void (async () => {
+      try {
+        const snapshot = await kanbanosTaskService.getTaskSnapshot({
+          taskId: task.taskId,
+          workspacePath: task.workspacePath,
+          ...(task.workspaceIdentity ? { workspaceIdentity: task.workspaceIdentity } : {}),
+          messageLimit: 200,
+          clientMode: "desktop-continuous",
+        });
+        if (cancelled) return;
+        // 快照缺席（任务刚建/尚无持久化）是空时间线，不是加载失败。
+        setTimelineState({
+          status: "ready",
+          entries: snapshot ? deriveSessionTimeline(snapshot.messages) : [],
+        });
+      } catch {
+        if (!cancelled) setTimelineState({ status: "error" });
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    kanbanosTaskService,
+    task.taskId,
+    task.workspacePath,
+    task.workspaceIdentity,
+    timelineRetryTick,
+  ]);
   const [interruptingTaskIds, setInterruptingTaskIds] = useState<ReadonlySet<string>>(new Set());
   const [interruptedTaskIds, setInterruptedTaskIds] = useState<ReadonlySet<string>>(new Set());
   const [interruptErrorTaskId, setInterruptErrorTaskId] = useState<string | undefined>(undefined);
@@ -236,6 +277,57 @@ export function TaskWindow({
               </li>
             ))}
           </ul>
+        </section>
+
+        <section aria-labelledby="board-task-timeline" data-testid="board-task-timeline">
+          <h3 id="board-task-timeline" className="text-sm font-medium text-foreground">
+            {intl.formatMessage({ id: "board.window.timeline" })}
+          </h3>
+          {timelineState.status === "loading" ? (
+            <p className="mt-1 text-sm text-muted-foreground" aria-live="polite">
+              {intl.formatMessage({ id: "board.timeline.loading" })}
+            </p>
+          ) : timelineState.status === "error" ? (
+            <div className="mt-1 flex items-center justify-between gap-3" role="alert">
+              <p className="text-sm text-muted-foreground">
+                {intl.formatMessage({ id: "board.timeline.error" })}
+              </p>
+              <Button variant="ghost" size="sm" onClick={() => setTimelineRetryTick((n) => n + 1)}>
+                {intl.formatMessage({ id: "board.issues.retry" })}
+              </Button>
+            </div>
+          ) : timelineState.entries.length === 0 ? (
+            <p className="mt-1 text-sm text-muted-foreground">
+              {intl.formatMessage({ id: "board.timeline.empty" })}
+            </p>
+          ) : (
+            <ol className="mt-1 flex max-h-64 flex-col gap-1.5 overflow-y-auto">
+              {timelineState.entries.map((entry) => (
+                <li key={entry.id} className="flex flex-col gap-0.5 text-sm">
+                  <span className="flex items-baseline gap-2 text-xs text-muted-foreground">
+                    <time dateTime={new Date(entry.at).toISOString()}>{formatTime(entry.at)}</time>
+                    <span>{intl.formatMessage({ id: `board.timeline.${entry.role}` })}</span>
+                    {entry.toolCount > 0 ? (
+                      <span>
+                        {intl.formatMessage(
+                          { id: "board.timeline.tools" },
+                          { count: entry.toolCount },
+                        )}
+                      </span>
+                    ) : null}
+                    {entry.interrupted ? (
+                      <span>{intl.formatMessage({ id: "board.window.interrupted" })}</span>
+                    ) : null}
+                  </span>
+                  {entry.text ? (
+                    <span className="line-clamp-2 whitespace-pre-wrap text-foreground">
+                      {entry.text}
+                    </span>
+                  ) : null}
+                </li>
+              ))}
+            </ol>
+          )}
         </section>
 
         <section aria-labelledby="board-task-issues" data-testid="board-task-issues">

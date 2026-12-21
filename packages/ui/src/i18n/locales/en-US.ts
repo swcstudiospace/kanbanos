@@ -3189,6 +3189,13 @@ const enUS: Record<string, string> = {
   "board.window.interrupt": "Interrupt",
   "board.window.interrupting": "Interrupting…",
   "board.window.interrupted": "Interrupted",
+  "board.window.timeline": "Session timeline",
+  "board.timeline.user": "You",
+  "board.timeline.assistant": "Assistant",
+  "board.timeline.tools": "{count} tool calls",
+  "board.timeline.empty": "No messages yet.",
+  "board.timeline.loading": "Loading timeline…",
+  "board.timeline.error": "Could not load the session timeline.",
   "board.window.interruptFailed":
     "Could not interrupt this session. Open the session to stop it there.",
   "board.window.issues": "Issues and sub-issues",
