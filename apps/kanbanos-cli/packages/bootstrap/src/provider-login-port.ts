@@ -137,6 +137,12 @@ function substituteEndpointTokens(
   templateBaseUrl: string,
   endpoint: string | undefined,
 ): string | undefined {
+  if (
+    endpoint === undefined &&
+    (templateBaseUrl.includes("<account>") || templateBaseUrl.includes("<gateway>"))
+  ) {
+    throw new Error("Cloudflare AI Gateway endpoint metadata is missing; sign in again");
+  }
   if (endpoint === undefined) return undefined;
   if (templateBaseUrl.startsWith(SNOWFLAKE_PLACEHOLDER_ORIGIN)) {
     return endpoint + templateBaseUrl.slice(SNOWFLAKE_PLACEHOLDER_ORIGIN.length);
@@ -147,15 +153,22 @@ function substituteEndpointTokens(
   let metadata: Record<string, unknown>;
   try {
     const parsed: unknown = JSON.parse(endpoint);
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      throw new Error("endpoint metadata is not an object");
+    }
     metadata = parsed as Record<string, unknown>;
   } catch {
-    return undefined;
+    // 端点元数据损坏时显式失败（宁可登录报错也不能用字面 <account> URL 建 provider）。
+    throw new Error("Cloudflare AI Gateway endpoint metadata is invalid; sign in again");
   }
   const accountId = metadata["accountId"];
   const gatewayId = metadata["gatewayId"];
-  if (typeof accountId !== "string" || typeof gatewayId !== "string") return undefined;
-  return templateBaseUrl.replaceAll("<account>", accountId).replaceAll("<gateway>", gatewayId);
+  if (typeof accountId !== "string" || typeof gatewayId !== "string") {
+    throw new Error("Cloudflare AI Gateway endpoint metadata is invalid; sign in again");
+  }
+  return templateBaseUrl
+    .replaceAll("<account>", encodeURIComponent(accountId))
+    .replaceAll("<gateway>", encodeURIComponent(gatewayId));
 }
 
 export async function materializeLoginProvider(
@@ -253,6 +266,13 @@ function credentialEntryFlow(
     throw new ProtocolRequestError(
       -32602,
       `Cloudflare AI Gateway requires fields: ${missing.join(", ")}`,
+    );
+  }
+  const idPattern = /^[A-Za-z0-9_-]+$/;
+  if (!idPattern.test(accountId) || !idPattern.test(gatewayId)) {
+    throw new ProtocolRequestError(
+      -32602,
+      "Cloudflare account id and gateway id may only contain letters, digits, '-' and '_'",
     );
   }
   return { kind: "credential-entry", providerId, token, accountId, gatewayId };
