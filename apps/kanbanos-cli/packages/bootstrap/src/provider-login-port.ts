@@ -250,32 +250,37 @@ function snowflakeFlow(
 }
 
 /** 凭据录入登录需要 token/accountId/gatewayId 三字段(begin 的 fields);缺失在协议层拒绝,不建会话。 */
+/** 凭据录入 provider 的必填字段（与 auth 层 CREDENTIAL_ENTRY_SPECS 对齐）。 */
+const CREDENTIAL_ENTRY_FIELDS: Readonly<Record<string, readonly string[]>> = {
+  "cloudflare-ai-gateway": ["token", "accountId", "gatewayId"],
+  "cloudflare-workers-ai": ["token", "accountId"],
+};
+
 function credentialEntryFlow(
   providerId: string,
   fields: Readonly<Record<string, string>> | undefined,
 ): ProviderCredentialEntryFlow {
-  const token = fields?.["token"]?.trim() ?? "";
-  const accountId = fields?.["accountId"]?.trim() ?? "";
-  const gatewayId = fields?.["gatewayId"]?.trim() ?? "";
-  const missing = [
-    ...(token === "" ? ["token"] : []),
-    ...(accountId === "" ? ["accountId"] : []),
-    ...(gatewayId === "" ? ["gatewayId"] : []),
-  ];
+  const required = CREDENTIAL_ENTRY_FIELDS[providerId] ?? ["token", "accountId", "gatewayId"];
+  const values: Record<string, string> = {};
+  const missing: string[] = [];
+  for (const name of required) {
+    const value = fields?.[name]?.trim() ?? "";
+    if (value === "") missing.push(name);
+    else values[name] = value;
+  }
   if (missing.length > 0) {
-    throw new ProtocolRequestError(
-      -32602,
-      `Cloudflare AI Gateway requires fields: ${missing.join(", ")}`,
-    );
+    throw new ProtocolRequestError(-32602, `${providerId} requires fields: ${missing.join(", ")}`);
   }
   const idPattern = /^[A-Za-z0-9_-]+$/;
-  if (!idPattern.test(accountId) || !idPattern.test(gatewayId)) {
-    throw new ProtocolRequestError(
-      -32602,
-      "Cloudflare account id and gateway id may only contain letters, digits, '-' and '_'",
-    );
+  for (const name of ["accountId", "gatewayId"]) {
+    if (values[name] !== undefined && !idPattern.test(values[name])) {
+      throw new ProtocolRequestError(
+        -32602,
+        "Cloudflare account id and gateway id may only contain letters, digits, '-' and '_'",
+      );
+    }
   }
-  return { kind: "credential-entry", providerId, token, accountId, gatewayId };
+  return { kind: "credential-entry", providerId, fields: values };
 }
 
 /**
@@ -296,28 +301,37 @@ export function createProviderLoginPort(
   return {
     async catalog(): Promise<KanbanOSProviderLoginCatalogResult> {
       return {
-        providers: options.rules.providers.map((entry) => {
-          const mapping = declarativeProviderLoginFlow(entry);
-          return mapping.ok
-            ? {
-                id: entry.id,
-                name: entry.name,
-                authKind: entry.authKind,
-                supported: true,
-                ...(mapping.flow.kind === "snowflake-oauth"
-                  ? { requiredFields: ["account"] }
-                  : mapping.flow.kind === "credential-entry"
-                    ? { requiredFields: ["token", "accountId", "gatewayId"] }
-                    : {}),
-              }
-            : {
-                id: entry.id,
-                name: entry.name,
-                authKind: entry.authKind,
-                supported: false,
-                reason: unsupportedLoginMessage(entry.id, mapping),
-              };
-        }),
+        // keyless(local/web)不是登录供应商,不进登录目录(表单里没有可登录项,避免误导)。
+        providers: options.rules.providers
+          .filter((entry) => entry.authKind !== "local")
+          .map((entry) => {
+            const mapping = declarativeProviderLoginFlow(entry);
+            return mapping.ok
+              ? {
+                  id: entry.id,
+                  name: entry.name,
+                  authKind: entry.authKind,
+                  supported: true,
+                  ...(mapping.flow.kind === "snowflake-oauth"
+                    ? { requiredFields: ["account"] }
+                    : mapping.flow.kind === "credential-entry"
+                      ? {
+                          requiredFields: CREDENTIAL_ENTRY_FIELDS[entry.id] ?? [
+                            "token",
+                            "accountId",
+                            "gatewayId",
+                          ],
+                        }
+                      : {}),
+                }
+              : {
+                  id: entry.id,
+                  name: entry.name,
+                  authKind: entry.authKind,
+                  supported: false,
+                  reason: unsupportedLoginMessage(entry.id, mapping),
+                };
+          }),
       };
     },
 

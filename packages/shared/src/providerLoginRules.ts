@@ -112,6 +112,7 @@ export const PROVIDER_LOGIN_NATIVE_CUSTOM_HOOKS: ReadonlySet<string> = new Set([
   "github-copilot",
   "cursor",
   "cloudflare-ai-gateway",
+  "cloudflare-workers-ai",
 ]);
 
 /** 从一条 auth.login 规则里收集它引用的所有 hook 名（custom login、afterExchange、端点 url hook、authorizeUrl hook）。 */
@@ -324,7 +325,7 @@ export function declarativeProviderLoginFlow(
   const kind = asString(login.kind);
   if (kind === "custom") {
     const hook = asString(login.hook);
-    if (hook === "cloudflare-ai-gateway") {
+    if (hook === "cloudflare-ai-gateway" || hook === "cloudflare-workers-ai") {
       return { ok: true, flow: { kind: "credential-entry", providerId: entry.id } };
     }
     if (hook === "cursor") {

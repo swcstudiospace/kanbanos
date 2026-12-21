@@ -6,15 +6,33 @@ import type { OAuthCredential } from "#auth/credential";
 import { AuthError } from "#auth/errors";
 import { Secret } from "#auth/secret";
 
-/** 凭据录入流的字段形状（各 provider 的字段名由 bootstrap 端口按 flow kind 组装）。 */
+/** 凭据录入流的字段形状（字段名与校验规则由 provider spec 决定）。 */
 export interface ProviderCredentialEntryFlow {
   readonly kind: "credential-entry";
   readonly providerId: string;
-  readonly token: string;
-  readonly accountId: string;
-  readonly gatewayId: string;
+  /** Raw form fields by name (e.g. token, accountId, gatewayId). */
+  readonly fields: Readonly<Record<string, string>>;
   readonly timeoutMs?: number;
 }
+
+interface CredentialEntrySpec {
+  /** Required field names in form order. */
+  readonly required: readonly string[];
+  /** Fields validated against the URL-path-safe id charset. */
+  readonly idFields: readonly string[];
+}
+
+/** Per-provider entry specs (mirrors the bootstrap port's required-fields map). */
+const CREDENTIAL_ENTRY_SPECS: Readonly<Record<string, CredentialEntrySpec>> = {
+  "cloudflare-ai-gateway": {
+    required: ["token", "accountId", "gatewayId"],
+    idFields: ["accountId", "gatewayId"],
+  },
+  "cloudflare-workers-ai": {
+    required: ["token", "accountId"],
+    idFields: ["accountId"],
+  },
+};
 
 export interface CredentialEntryResult {
   readonly credential: OAuthCredential;
@@ -23,44 +41,57 @@ export interface CredentialEntryResult {
 
 const CLOUDFLARE_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 
-function requireField(value: string, label: string): string {
-  const trimmed = value.trim();
+function requireField(fields: Readonly<Record<string, string>>, name: string): string {
+  const trimmed = (fields[name] ?? "").trim();
   if (trimmed === "") {
-    throw new AuthError("invalid_credential", `${label} is required`);
+    throw new AuthError("invalid_credential", `${name} is required`);
   }
   return trimmed;
 }
 
-/** account/gateway id 只允许字母数字与 -_（将原样拼入 URL 路径段，杜绝 /..?#% 注入）。 */
-function requireId(value: string, label: string): string {
-  const trimmed = requireField(value, label);
-  if (!CLOUDFLARE_ID_PATTERN.test(trimmed)) {
-    throw new AuthError(
-      "invalid_credential",
-      `${label} may only contain letters, digits, '-' and '_'`,
-    );
-  }
-  return trimmed;
-}
-
-/** 组装凭据录入结果；字段缺失在 begin 期即拒绝（端口层先行协议错误,引擎层再兜底）。 */
+/**
+ * 组装凭据录入结果（序列化同 oh-my-pi serializeCloudflareCredential：{token, accountId?, gatewayId?}）；
+ * endpoint 只放 id 字段（网关 {accountId, gatewayId} / Workers {accountId}）。
+ */
 export function credentialEntryResult(
   flow: ProviderCredentialEntryFlow,
   nowMs: number,
 ): CredentialEntryResult {
-  const token = requireField(flow.token, "Cloudflare AI Gateway token");
-  const accountId = requireId(flow.accountId, "Cloudflare account id");
-  const gatewayId = requireId(flow.gatewayId, "Cloudflare gateway id");
-  const serialized = JSON.stringify({ token, accountId, gatewayId });
-  const apiKey = new Secret(token);
+  const spec = CREDENTIAL_ENTRY_SPECS[flow.providerId];
+  if (spec === undefined) {
+    throw new AuthError(
+      "protocol_error",
+      `Unsupported credential-entry provider: ${flow.providerId}`,
+    );
+  }
+  const values: Record<string, string> = {};
+  for (const name of spec.required) {
+    values[name] = requireField(flow.fields, name);
+  }
+  for (const name of spec.idFields) {
+    if (!CLOUDFLARE_ID_PATTERN.test(values[name] ?? "")) {
+      throw new AuthError(
+        "invalid_credential",
+        `${name} may only contain letters, digits, '-' and '_'`,
+      );
+    }
+  }
+  const serialized: Record<string, string> = { token: values["token"]! };
+  if (values["accountId"] !== undefined) serialized["accountId"] = values["accountId"];
+  if (values["gatewayId"] !== undefined) serialized["gatewayId"] = values["gatewayId"];
+  const endpoint: Record<string, string> = {};
+  for (const name of spec.idFields) {
+    if (values[name] !== undefined) endpoint[name] = values[name]!;
+  }
+  const apiKey = new Secret(values["token"]!);
   return {
     credential: {
       kind: "oauth",
-      accessToken: new Secret(serialized),
+      accessToken: new Secret(JSON.stringify(serialized)),
       expiresAt: nowMs + 3650 * 24 * 60 * 60 * 1000,
       scopes: [],
       tokenType: "Bearer",
-      endpoint: JSON.stringify({ accountId, gatewayId }),
+      endpoint: JSON.stringify(endpoint),
     },
     apiKey,
   };
