@@ -1,5 +1,6 @@
 {
   "name": "@kanbanos/desktop",
+  "version": "0.0.0-dev",
   "private": true,
   "description": "KanbanOS Desktop App",
   "author": "KanbanOS",
