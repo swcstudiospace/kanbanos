@@ -143,13 +143,18 @@ const COVERED_BY_EXISTING = new Map([
   ["alibaba-token-plan", ["qwen-token-plan-team-cn"]],
 ]);
 
-/** Providers that reuse a first-party client id, impersonate a vendor CLI or bridge to an agent runtime. */
+/**
+ * Providers that reuse a first-party client id, impersonate a vendor CLI or bridge to an agent runtime.
+ * Owner ruling (2026-12-20, import-all): providers whose login KanbanOS implements natively in the auth
+ * engine reuse the upstream client id (gitlab-duo, gitlab-duo-agent, muse-code, xai-oauth, openai-codex,
+ * github-copilot) and are therefore NOT listed here; `classifyAuthBlocker` also checks the declarative
+ * native-login bypass before this set. google-ai-ultra stays listed: its OAuth client is approved for
+ * oh-my-pi only and its license forbids reuse.
+ */
 const TIER_D_PROVIDER_IDS = new Set([
   "anthropic-long-lived",
-  "openai-codex",
   "openai-codex-device",
   "google-ai-ultra",
-  "github-copilot",
   "cursor",
   "devin",
   "devin-cli",
@@ -157,10 +162,6 @@ const TIER_D_PROVIDER_IDS = new Set([
   "kiro",
   "antigravity-cli",
   "factory-droid",
-  "gitlab-duo",
-  "gitlab-duo-agent",
-  "muse-code",
-  "xai-oauth",
   "qwen-portal",
   "apple",
 ]);
@@ -1336,7 +1337,7 @@ function renderNotice(source) {
     "",
     "## Not included",
     "",
-    "The upstream Google AI Ultra sign-in uses an OAuth client approved for oh-my-pi only. Neither that client, any other first-party OAuth client identifier, nor any vendor CLI impersonation logic is used.",
+    "The upstream Google AI Ultra sign-in uses an OAuth client approved for oh-my-pi only; neither that client nor any vendor CLI impersonation logic is used. Per the owner ruling (2026-12-20, import-all), providers whose login KanbanOS implements natively in its auth engine (gitlab-duo, gitlab-duo-agent, muse-code, xai-oauth, openai-codex, github-copilot) reuse the upstream OAuth client id exactly as oh-my-pi does; all other first-party client identifiers are excluded (Tier D above).",
     "",
     "## License text",
     "",
