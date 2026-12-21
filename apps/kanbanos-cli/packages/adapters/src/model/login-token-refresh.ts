@@ -1,0 +1,169 @@
+// 登录 provider 的运行时 token 刷新：materialize 时写入 Personal Provider 的 apiKey 是静态的，
+// 登录凭据在共享凭据库（provider:<loginId>:*）才是可轮换的事实来源。请求前钩子经此解析新鲜 access
+// token：未过期直接用库内值；过期则用 refresh_token 换取并 CAS 写回（expected=旧 refresh），
+// 防止双进程同时轮换把新 refresh token 冲掉。无凭据/无 refresh 时返回 undefined（调用方走重新登录错误）。
+import type { RegistryProviderConfig } from "@kanbanos/provider";
+import {
+  createSharedKanbanOSCredentialStore,
+  type SharedKanbanOSCredentialStore,
+} from "../auth/shared-credentials.js";
+
+const REFRESH_SKEW_MS = 60_000;
+const REFRESH_TIMEOUT_MS = 15_000;
+
+interface LoginRefreshSpec {
+  readonly loginProviderId: string;
+  readonly clientId: string;
+  readonly tokenEndpoint: (endpoint: string | undefined) => string;
+}
+
+/** Built-in 模板 id -> 登录 provider 刷新规格（snowflake/codex 为目前有过期 token 的登录 provider）。 */
+const LOGIN_REFRESH_SPECS_BY_TEMPLATE: Readonly<Record<string, LoginRefreshSpec>> = {
+  "omp-snowflake-messages": {
+    loginProviderId: "snowflake",
+    clientId: "LOCAL_APPLICATION",
+    tokenEndpoint: (endpoint) => `${endpoint ?? ""}/oauth/token-request`,
+  },
+  "omp-snowflake-chat": {
+    loginProviderId: "snowflake",
+    clientId: "LOCAL_APPLICATION",
+    tokenEndpoint: (endpoint) => `${endpoint ?? ""}/oauth/token-request`,
+  },
+  "omp-openai-codex": {
+    loginProviderId: "openai-codex",
+    clientId: "app_EMoamEEZ73f0CkXaXp7hrann",
+    tokenEndpoint: () => "https://auth.openai.com/oauth/token",
+  },
+};
+
+export function loginRefreshSpecFor(
+  providerConfig: Pick<RegistryProviderConfig, "access" | "templateId">,
+): LoginRefreshSpec | undefined {
+  if (providerConfig.access.type !== "api-key") return undefined;
+  return LOGIN_REFRESH_SPECS_BY_TEMPLATE[providerConfig.templateId];
+}
+
+export interface LoginRefreshDeps {
+  readonly store: Pick<SharedKanbanOSCredentialStore, "loadMany" | "updateMany">;
+  readonly fetchFn: typeof fetch;
+  readonly now: () => number;
+}
+
+function credentialKeys(loginProviderId: string): readonly string[] {
+  const prefix = `provider:${loginProviderId}`;
+  return [
+    `${prefix}:access_token`,
+    `${prefix}:refresh_token`,
+    `${prefix}:expires_at`,
+    `${prefix}:scopes`,
+    `${prefix}:endpoint`,
+  ];
+}
+
+function isFresh(
+  stored: Readonly<Record<string, string | null>>,
+  keyPrefix: string,
+  nowMs: number,
+): boolean {
+  const expiresAt = Number(stored[`${keyPrefix}:expires_at`]);
+  return Number.isFinite(expiresAt) && expiresAt > nowMs + REFRESH_SKEW_MS;
+}
+
+/**
+ * 返回当前有效的 access token；需要刷新时换取并 CAS 写回。
+ * 返回 undefined 表示无可用凭据（未登录/无 refresh/refresh 被拒），调用方应提示重新登录。
+ */
+export async function resolveFreshLoginAccessToken(
+  deps: LoginRefreshDeps,
+  spec: LoginRefreshSpec,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  const prefix = `provider:${spec.loginProviderId}`;
+  const keys = credentialKeys(spec.loginProviderId);
+  let stored = await deps.store.loadMany(keys);
+  const accessKey = `${prefix}:access_token`;
+  const refreshKey = `${prefix}:refresh_token`;
+  if (stored[accessKey] && isFresh(stored, prefix, deps.now())) {
+    return stored[accessKey]!;
+  }
+  const refreshToken = stored[refreshKey];
+  if (!refreshToken) return undefined;
+  if (spec.loginProviderId === "snowflake" && !stored[`${prefix}:endpoint`]) return undefined;
+
+  const form = new URLSearchParams({
+    grant_type: "refresh_token",
+    refresh_token: refreshToken,
+    client_id: spec.clientId,
+  });
+  const scopes = stored[`${prefix}:scopes`];
+  if (scopes) form.set("scope", scopes);
+
+  let response: Response;
+  try {
+    const timeoutSignal = AbortSignal.timeout(REFRESH_TIMEOUT_MS);
+    response = await deps.fetchFn(spec.tokenEndpoint(stored[`${prefix}:endpoint`] ?? undefined), {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: form.toString(),
+      redirect: "error",
+      signal: signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal,
+    });
+  } catch {
+    throw new Error("Login token refresh request failed");
+  }
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    body = undefined;
+  }
+  const record =
+    typeof body === "object" && body !== null && !Array.isArray(body)
+      ? (body as Record<string, unknown>)
+      : undefined;
+  if (!response.ok) {
+    if (record?.["error"] === "invalid_grant") return undefined;
+    throw new Error(`Login token refresh failed with status ${response.status}`);
+  }
+  const newAccess = typeof record?.["access_token"] === "string" ? record["access_token"] : "";
+  const newRefresh =
+    typeof record?.["refresh_token"] === "string" && record["refresh_token"].length > 0
+      ? record["refresh_token"]
+      : refreshToken;
+  const expiresIn = typeof record?.["expires_in"] === "number" ? record["expires_in"] : 3600;
+  if (newAccess === "") {
+    throw new Error("Login token refresh response is missing access_token");
+  }
+  const written = await deps.store.updateMany(
+    {
+      [accessKey]: newAccess,
+      [refreshKey]: newRefresh,
+      [`${prefix}:expires_at`]: String(deps.now() + expiresIn * 1000),
+    },
+    { expected: { [refreshKey]: refreshToken } },
+  );
+  if (written) return newAccess;
+  // CAS 失败：另一进程刚轮换过，重新读取若已新鲜则直接使用。
+  stored = await deps.store.loadMany(keys);
+  return stored[accessKey] && isFresh(stored, prefix, deps.now()) ? stored[accessKey]! : undefined;
+}
+
+let sharedStore: SharedKanbanOSCredentialStore | undefined;
+
+/** 请求前刷新入口：规格不匹配或库内无凭据回 undefined；网络/协议错误抛出（由 runner 归一为刷新错误）。 */
+export async function resolveRefreshedLoginAccessToken(
+  providerConfig: Pick<RegistryProviderConfig, "access" | "templateId">,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  const spec = loginRefreshSpecFor(providerConfig);
+  if (!spec) return undefined;
+  sharedStore ??= createSharedKanbanOSCredentialStore();
+  return resolveFreshLoginAccessToken(
+    { store: sharedStore, fetchFn: fetch, now: Date.now },
+    spec,
+    signal,
+  );
+}
