@@ -41,6 +41,11 @@ export function taskToBoardInput(task: KanbanOSTaskMeta): BoardSessionInput {
   };
 }
 
+/** 卡片最后一跳助手回复预览（sessions-index 实时活动携带；缺席不渲染，不回落伪造文案）。 */
+export function taskLastAssistantPreview(task: KanbanOSTaskMeta): string | undefined {
+  return getTaskListRowActivity(task)?.lastAssistantPreview;
+}
+
 export interface BoardColumnView {
   readonly column: BoardColumnId;
   readonly tasks: readonly KanbanOSTaskMeta[];
