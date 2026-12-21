@@ -864,3 +864,68 @@ describe("ProviderLoginEngine — snowflake-oauth", () => {
     ).rejects.toMatchObject({ code: "invalid_credential" });
   });
 });
+
+describe("ProviderLoginEngine — openai-codex-profile", () => {
+  const jwt = (payload: Record<string, unknown>): string => {
+    const seg = (value: unknown) =>
+      Buffer.from(JSON.stringify(value), "utf-8").toString("base64url");
+    return `${seg({ alg: "none" })}.${seg(payload)}.sig`;
+  };
+  const codexFlow: ProviderOAuthCodeFlow = {
+    kind: "oauth-code",
+    providerId: "openai-codex",
+    clientId: "app_EMoamEEZ73f0CkXaXp7hrann",
+    authorizationEndpoint: "https://auth.openai.com/oauth/authorize",
+    tokenEndpoint: "https://auth.openai.com/oauth/token",
+    scopes: ["openid", "offline_access"],
+    redirectUri: "http://localhost:1455/auth/callback",
+    afterExchange: "openai-codex-profile",
+  };
+  const build = (accessToken: string) => {
+    const clock = fakeClock();
+    const { fn } = fakeFetch((call) => {
+      if (call.url === "https://auth.openai.com/oauth/token") {
+        return jsonResponse(200, {
+          access_token: accessToken,
+          refresh_token: "cx-ref",
+          token_type: "Bearer",
+          expires_in: 3600,
+        });
+      }
+      throw new Error(`unexpected url ${call.url}`);
+    });
+    return new ProviderLoginEngine({ fetch: fn, now: clock.now, randomBytes: testRandom() });
+  };
+
+  it("extracts the ChatGPT account id from the access token on completion", async () => {
+    const token = jwt({
+      "https://api.openai.com/auth": {
+        chatgpt_account_id: "acct-123",
+        chatgpt_plan_type: "plus",
+      },
+      "https://api.openai.com/profile": { email: "user@example.com" },
+    });
+    const engine = build(token);
+    const begin = await engine.begin(codexFlow);
+    const state = new URL(begin.verificationUri).searchParams.get("state");
+    const done = await engine.poll({
+      loginId: begin.loginId,
+      callbackUrl: `http://localhost:1455/auth/callback?code=cx-code&state=${state}`,
+    });
+    expect(done.status).toBe("complete");
+    expect(done.credential?.accountId).toBe("acct-123");
+    expect(done.credential?.refreshToken?.reveal()).toBe("cx-ref");
+  });
+
+  it("rejects a token without account identity", async () => {
+    const engine = build(jwt({ sub: "nobody" }));
+    const begin = await engine.begin(codexFlow);
+    const state = new URL(begin.verificationUri).searchParams.get("state");
+    await expect(
+      engine.poll({
+        loginId: begin.loginId,
+        callbackUrl: `http://localhost:1455/auth/callback?code=cx-code&state=${state}`,
+      }),
+    ).rejects.toMatchObject({ code: "invalid_credential" });
+  });
+});

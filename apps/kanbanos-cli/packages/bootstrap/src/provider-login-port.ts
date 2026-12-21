@@ -105,6 +105,7 @@ export function createSharedCredentialSink(
       [`${prefix}:token_type`]: credential.tokenType,
       [`${prefix}:scopes`]: credential.scopes.join(" "),
       [`${prefix}:endpoint`]: credential.endpoint ?? null,
+      [`${prefix}:account_id`]: credential.accountId ?? null,
     });
   };
 }

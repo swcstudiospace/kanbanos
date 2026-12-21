@@ -19,6 +19,8 @@ export interface OAuthCredential {
   readonly refreshToken?: Secret;
   /** Engine-only endpoint metadata (e.g. the Snowflake account URL the login was scoped to). */
   readonly endpoint?: string;
+  /** Engine-only account identity extracted from the token (e.g. ChatGPT account id for Codex). */
+  readonly accountId?: string;
   /** Epoch milliseconds at which the access token expires. */
   readonly expiresAt: number;
   readonly scopes: readonly string[];

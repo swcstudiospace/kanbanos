@@ -73,9 +73,11 @@ export const PROVIDER_LOGIN_INERT_HOOKS: ReadonlySet<string> = new Set(["gitlab-
  * 引擎在 token 交换后自己完成同样的后置步骤。与 scripts/gen-provider-catalog.mjs 的
  * NATIVE_AFTER_EXCHANGE_HOOKS 保持同一份名单。
  * - `muse-code-key`：用 Meta OAuth access token POST https://api.meta.ai/muse-code/key 换 Model API key。
+ * - `openai-codex-profile`：校验 Codex access token 的 JWT 账号身份并提取 ChatGPT account id。
  */
 export const PROVIDER_LOGIN_NATIVE_AFTER_EXCHANGE_HOOKS: ReadonlySet<string> = new Set([
   "muse-code-key",
+  "openai-codex-profile",
 ]);
 
 /**
@@ -202,6 +204,7 @@ export interface DeclarativeOAuthCodeFlowConfig {
   readonly scopes: readonly string[];
   readonly redirectUri?: string;
   readonly extraAuthorizeParams?: Readonly<Record<string, string>>;
+  readonly afterExchange?: "openai-codex-profile";
 }
 
 /** 原生 custom 设备授权流（Kilo：POST /api/device-auth/codes + GET 轮询）。 */
@@ -368,6 +371,8 @@ export function declarativeProviderLoginFlow(
     }
     const redirectUri = ruleString(nestedRecord(login, "callback", "redirectUri")?.value);
     const extraAuthorizeParams = stringRecord(login.authorizeParams);
+    const nativeAfterExchange =
+      asString(login.afterExchange) === "openai-codex-profile" ? "openai-codex-profile" : undefined;
     return {
       ok: true,
       flow: {
@@ -379,6 +384,7 @@ export function declarativeProviderLoginFlow(
         scopes,
         ...(redirectUri === undefined ? {} : { redirectUri }),
         ...(extraAuthorizeParams === undefined ? {} : { extraAuthorizeParams }),
+        ...(nativeAfterExchange === undefined ? {} : { afterExchange: nativeAfterExchange }),
       },
     };
   }
