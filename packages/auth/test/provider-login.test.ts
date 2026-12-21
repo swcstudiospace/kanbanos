@@ -929,3 +929,58 @@ describe("ProviderLoginEngine — openai-codex-profile", () => {
     ).rejects.toMatchObject({ code: "invalid_credential" });
   });
 });
+
+describe("ProviderLoginEngine — github-copilot-token", () => {
+  it("runs the GitHub device flow and stamps the non-expiring token with a 10y expiry", async () => {
+    const clock = fakeClock();
+    let tokenCalls = 0;
+    const { fn, calls } = fakeFetch((call) => {
+      if (call.url === "https://github.com/login/device/code") {
+        return jsonResponse(200, {
+          device_code: "dev-1",
+          user_code: "WDJB-MXPB",
+          verification_uri: "https://github.com/login/device",
+          interval: 5,
+          expires_in: 900,
+        });
+      }
+      if (call.url === "https://github.com/login/oauth/access_token") {
+        tokenCalls += 1;
+        return tokenCalls === 1
+          ? jsonResponse(200, { error: "authorization_pending" })
+          : jsonResponse(200, {
+              access_token: "ghu_tok",
+              token_type: "bearer",
+              scope: "read:user",
+            });
+      }
+      throw new Error(`unexpected url ${call.url}`);
+    });
+    const engine = new ProviderLoginEngine({
+      fetch: fn,
+      now: clock.now,
+      randomBytes: testRandom(),
+    });
+    const begin = await engine.begin({
+      kind: "device-code",
+      providerId: "github-copilot",
+      clientId: "Ov23li8tweQw6odWQebz",
+      deviceAuthorizationEndpoint: "https://github.com/login/device/code",
+      tokenEndpoint: "https://github.com/login/oauth/access_token",
+      scopes: ["read:user"],
+      headers: { Accept: "application/json", "User-Agent": "copilot-developer-action/0.0.1" },
+      afterExchange: "github-copilot-token",
+    });
+    expect(begin.userCode).toBe("WDJB-MXPB");
+    expect(begin.verificationUri).toBe("https://github.com/login/device");
+    expect(calls[0]?.body.get("client_id")).toBe("Ov23li8tweQw6odWQebz");
+    expect(calls[0]?.body.get("scope")).toBe("read:user");
+
+    await expect(engine.poll({ loginId: begin.loginId })).resolves.toEqual({ status: "pending" });
+    const done = await engine.poll({ loginId: begin.loginId });
+    expect(done.status).toBe("complete");
+    expect(done.credential?.accessToken.reveal()).toBe("ghu_tok");
+    const tenYearsMs = 3650 * 24 * 60 * 60 * 1000;
+    expect(done.credential?.expiresAt).toBe(clock.now() + tenYearsMs);
+  });
+});

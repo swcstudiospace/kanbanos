@@ -304,18 +304,21 @@ Live providers whose login KanbanOS does not implement yet. Their declarative lo
 
 ## Skipped providers
 
-### Agent bridge or first-party client impersonation (Tier D, excluded by policy) (5)
+### Agent bridge or first-party client impersonation (Tier D, excluded by policy) (4)
 
 - `antigravity-cli` (Antigravity CLI (Gemini, Claude, GPT-OSS)): login: custom
 - `cursor` (Cursor (Claude, GPT, etc.)): login: custom
 - `devin` (Devin): login: oauth-code
-- `github-copilot` (GitHub Copilot): login: custom
 - `google-ai-ultra` (Sign in with Google (AI Ultra)): login: custom
 
 ### OAuth authorization-code login (Tier C, needs a new access type) (2)
 
 - `gitlab-duo-agent` (GitLab Duo Agent): 1 on unsupported API `gitlab-duo-agent`
 - `openai-codex` (ChatGPT Plus/Pro (Codex Subscription)): 1 non-chat runner kind, 12 on unsupported API `openai-codex-responses`
+
+### Device-code login (Tier C, needs a new access type) (1)
+
+- `github-copilot` (GitHub Copilot): 12 wire-id alias, 52 need custom headers
 
 ### Custom or hook-based login (Tier C) (2)
 

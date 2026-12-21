@@ -246,8 +246,9 @@
       "name": "GitHub Copilot",
       "disposition": "login-required",
       "authKind": "custom",
-      "reason": "first-party-client",
-      "detail": "login: custom"
+      "reason": "device-login",
+      "detail": "12 wire-id alias, 52 need custom headers",
+      "loginKind": "device-code"
     },
     {
       "id": "gitlab-duo",

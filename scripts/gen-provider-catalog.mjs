@@ -609,7 +609,12 @@ const NATIVE_AFTER_EXCHANGE_HOOKS = new Set(["muse-code-key", "openai-codex-prof
 /** KanbanOS 登录引擎原生解析的 token 端点 hook(与 shared PROVIDER_LOGIN_NATIVE_TOKEN_ENDPOINT_HOOKS 同一份名单)。 */
 const NATIVE_TOKEN_ENDPOINT_HOOKS = new Set(["xai-token-endpoint"]);
 /** KanbanOS 登录引擎原生实现的 custom login hook(与 shared PROVIDER_LOGIN_NATIVE_CUSTOM_HOOKS 同一份名单)。 */
-const NATIVE_CUSTOM_LOGIN_HOOKS = new Set(["kilo", "mistral-vibe-sign-in", "snowflake"]);
+const NATIVE_CUSTOM_LOGIN_HOOKS = new Set([
+  "kilo",
+  "mistral-vibe-sign-in",
+  "snowflake",
+  "github-copilot",
+]);
 function loginRuleHooks(login) {
   if (!isRecord(login)) return [];
   const hooks = new Set();
