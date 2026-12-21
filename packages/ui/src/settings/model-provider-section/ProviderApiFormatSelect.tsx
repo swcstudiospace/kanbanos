@@ -27,6 +27,7 @@ const PROVIDER_CONNECTION_API_FORMAT_PATHS: Record<ProviderApiType, string> = {
   "openai-responses": "/responses",
   "google-interactions": "/interactions",
   "google-generative-ai": "/models/{model}:streamGenerateContent",
+  "gitlab-duo-agent": "/v1/messages",
 };
 
 const PROVIDER_CONNECTION_API_FORMAT_TITLE_IDS: Record<ProviderApiType, string> = {
@@ -35,6 +36,7 @@ const PROVIDER_CONNECTION_API_FORMAT_TITLE_IDS: Record<ProviderApiType, string> 
   "openai-responses": "settings.modelProvider.apiFormat.title.responses",
   "google-interactions": "settings.modelProvider.apiFormat.title.googleInteractions",
   "google-generative-ai": "settings.modelProvider.apiFormat.title.googleGenerateContent",
+  "gitlab-duo-agent": "settings.modelProvider.apiFormat.title.gitlabDuoAgent",
 };
 
 export function resolveProviderConnectionApiFormatOptions(): ProviderApiType[] {

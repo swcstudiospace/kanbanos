@@ -159,6 +159,7 @@ function modelConfigFromSeed(
 function maxOutputTokensMap(apiFormat: ProviderApiType): string {
   switch (apiFormat) {
     case "anthropic-messages":
+    case "gitlab-duo-agent":
       return '{"max_tokens":maxOutputTokens}';
     case "openai-chat-completions":
       return '{"max_completion_tokens":maxOutputTokens}';
