@@ -25,6 +25,7 @@ import type { RegistryProviderConfig } from "@kanbanos/provider";
 import { withOpenRouterAttributionHeaders } from "@kanbanos/shared";
 import { createAnthropicCompatFetch } from "./anthropic-stream-compat.js";
 import { createGitLabDuoFetch } from "./gitlab-duo-fetch.js";
+import { createOpenAICodexFetch } from "./openai-codex-fetch.js";
 import { createModelRequestSecurityState } from "./request-security-edition/index.js";
 import type { ModelRequestSecurityState, ModelRequestSecurityPort } from "./request-security.js";
 import { createOpenAIResponsesJsonCompatFetch } from "./openai-responses-json-compat.js";
@@ -342,7 +343,10 @@ export class AiSdkModelExecution {
         const provider = createOpenAI({
           apiKey,
           baseURL: providerConfig.baseURL,
-          fetch: createOpenAIResponsesJsonCompatFetch(optionFetch),
+          fetch:
+            providerConfig.providerOptions?.apiFormat === "openai-codex-responses" && apiKey
+              ? createOpenAICodexFetch(createOpenAIResponsesJsonCompatFetch(optionFetch), apiKey)
+              : createOpenAIResponsesJsonCompatFetch(optionFetch),
           headers,
         });
         return provider.responses as LanguageModelFactory;
@@ -443,6 +447,9 @@ function toAiSdkProviderConfig(
   switch (config.api.type) {
     case "anthropic-messages":
       return { kind: "anthropic", ...common };
+    case "openai-codex-responses":
+      // ChatGPT backend-api 的 Responses：账号头由 fetch 层从 access token JWT 注入（见 openai-codex-fetch）。
+      return { kind: "openai", ...common };
     case "gitlab-duo-agent":
       // 登录凭据即 GitLab OAuth token；fetch 层换 duo token 并改写到 anthropic proxy（见 gitlab-duo-fetch）。
       return { kind: "anthropic", ...common };

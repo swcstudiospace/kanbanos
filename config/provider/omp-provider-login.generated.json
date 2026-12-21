@@ -542,7 +542,8 @@
             "skewMs": 0
           }
         }
-      }
+      },
+      "templateIds": ["omp-openai-codex"]
     },
     {
       "id": "openrouter",

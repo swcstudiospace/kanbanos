@@ -848,6 +848,7 @@ function mapPersonalProviderKind(provider: ProviderConfig): E2EProviderKind {
     case "gitlab-duo-agent":
       return "anthropic";
     case "openai-responses":
+    case "openai-codex-responses":
       return "openai";
     case "google-interactions":
     case "google-generative-ai":

@@ -504,10 +504,8 @@
     {
       "id": "openai-codex",
       "name": "ChatGPT Plus/Pro (Codex Subscription)",
-      "disposition": "login-required",
+      "disposition": "generated",
       "authKind": "oauth-code",
-      "reason": "oauth-login",
-      "detail": "1 non-chat runner kind, 12 on unsupported API `openai-codex-responses`",
       "loginKind": "oauth-code"
     },
     {
