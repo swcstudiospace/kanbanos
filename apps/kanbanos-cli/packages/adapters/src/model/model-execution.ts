@@ -24,6 +24,7 @@ import {
 import type { RegistryProviderConfig } from "@kanbanos/provider";
 import { withOpenRouterAttributionHeaders } from "@kanbanos/shared";
 import { createAnthropicCompatFetch } from "./anthropic-stream-compat.js";
+import { createGitLabDuoFetch } from "./gitlab-duo-fetch.js";
 import { createModelRequestSecurityState } from "./request-security-edition/index.js";
 import type { ModelRequestSecurityState, ModelRequestSecurityPort } from "./request-security.js";
 import { createOpenAIResponsesJsonCompatFetch } from "./openai-responses-json-compat.js";
@@ -348,10 +349,14 @@ export class AiSdkModelExecution {
       }
 
       case "anthropic": {
+        const anthropicFetch =
+          providerConfig.providerOptions?.apiFormat === "gitlab-duo-agent" && apiKey
+            ? createGitLabDuoFetch(createAnthropicCompatFetch(optionFetch), optionFetch, apiKey)
+            : createAnthropicCompatFetch(optionFetch);
         const provider = createAnthropic({
           apiKey,
           baseURL: normalizeAnthropicBaseURL(providerConfig.baseURL),
-          fetch: createAnthropicCompatFetch(optionFetch),
+          fetch: anthropicFetch,
           headers: withAnthropicAuthorizationHeader(apiKey, headers),
         });
         return provider as LanguageModelFactory;
@@ -435,6 +440,9 @@ function toAiSdkProviderConfig(
   };
   switch (config.api.type) {
     case "anthropic-messages":
+      return { kind: "anthropic", ...common };
+    case "gitlab-duo-agent":
+      // 登录凭据即 GitLab OAuth token；fetch 层换 duo token 并改写到 anthropic proxy（见 gitlab-duo-fetch）。
       return { kind: "anthropic", ...common };
     case "openai-responses":
       return { kind: "openai", ...common };

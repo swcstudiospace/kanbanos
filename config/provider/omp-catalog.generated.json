@@ -1053,6 +1053,24 @@
       }
     },
     {
+      "templateId": "omp-gitlab-duo-agent",
+      "templateNameMap": {
+        "zh-CN": "GitLab Duo Agent",
+        "en-US": "GitLab Duo Agent"
+      },
+      "config": {
+        "access": {
+          "type": "api-key"
+        },
+        "api": {
+          "type": "gitlab-duo-agent",
+          "baseUrl": "https://gitlab.com"
+        },
+        "builtinModelIds": ["claude_sonnet_4_6_vertex"],
+        "loginKind": "oauth-code"
+      }
+    },
+    {
       "templateId": "omp-gmi-cloud",
       "templateNameMap": {
         "zh-CN": "GMI Cloud",
@@ -18448,6 +18466,26 @@
         "optionSpecs": {
           "maxOutputTokens": {
             "max": 16384
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-gitlab-duo-agent",
+      "modelId": "claude_sonnet_4_6_vertex",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
           }
         }
       }

@@ -261,10 +261,8 @@
     {
       "id": "gitlab-duo-agent",
       "name": "GitLab Duo Agent",
-      "disposition": "login-required",
+      "disposition": "generated",
       "authKind": "oauth-code",
-      "reason": "oauth-login",
-      "detail": "1 on unsupported API `gitlab-duo-agent`",
       "loginKind": "oauth-code"
     },
     {
