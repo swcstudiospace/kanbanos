@@ -58,6 +58,7 @@ describe("provider login rules (generated)", () => {
       hooks: ["cloudflare-workers-ai"],
     });
     expect(classify("devin")).toEqual({ flow: "hook", hooks: ["devin-identity"] });
+    expect(classify("openai-codex")).toEqual({ flow: "declarative", hooks: [] });
     expect(classify("gitlab-duo")).toEqual({ flow: "declarative", hooks: [] });
     expect(classify("github-copilot")).toEqual({ flow: "hook", hooks: ["github-copilot"] });
     expect(classify("amazon-bedrock")).toEqual({ flow: "hook", hooks: ["aws-bedrock"] });
@@ -151,6 +152,34 @@ describe("declarativeProviderLoginFlow", () => {
     expect(declarativeProviderLoginFlow(entry("kilo"))).toEqual({
       ok: true,
       flow: { kind: "kilo-device-auth", providerId: "kilo" },
+    });
+  });
+
+  it("maps the openai-codex oauth rule with the native profile after-exchange", () => {
+    expect(declarativeProviderLoginFlow(entry("openai-codex"))).toEqual({
+      ok: true,
+      flow: {
+        kind: "oauth-code",
+        providerId: "openai-codex",
+        clientId: "app_EMoamEEZ73f0CkXaXp7hrann",
+        authorizationEndpoint: "https://auth.openai.com/oauth/authorize",
+        tokenEndpoint: "https://auth.openai.com/oauth/token",
+        scopes: [
+          "openid",
+          "profile",
+          "email",
+          "offline_access",
+          "api.connectors.read",
+          "api.connectors.invoke",
+        ],
+        redirectUri: "http://localhost:1455/auth/callback",
+        extraAuthorizeParams: {
+          id_token_add_organizations: "true",
+          codex_cli_simplified_flow: "true",
+          originator: "omp",
+        },
+        afterExchange: "openai-codex-profile",
+      },
     });
   });
 

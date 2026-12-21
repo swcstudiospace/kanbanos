@@ -506,8 +506,9 @@
       "name": "ChatGPT Plus/Pro (Codex Subscription)",
       "disposition": "login-required",
       "authKind": "oauth-code",
-      "reason": "first-party-client",
-      "detail": "login: oauth-code"
+      "reason": "oauth-login",
+      "detail": "1 non-chat runner kind, 12 on unsupported API `openai-codex-responses`",
+      "loginKind": "oauth-code"
     },
     {
       "id": "openai-codex-device",

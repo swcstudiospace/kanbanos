@@ -605,7 +605,7 @@ function describeRowSkips(skips) {
 /** 只清理本地缓存、不改变凭据也不参与流程的 oh-my-pi hook(与 shared PROVIDER_LOGIN_INERT_HOOKS 同一份名单)。 */
 const INERT_LOGIN_HOOKS = new Set(["gitlab-duo-clear-cache"]);
 /** KanbanOS 登录引擎原生执行的 afterExchange hook(与 shared PROVIDER_LOGIN_NATIVE_AFTER_EXCHANGE_HOOKS 同一份名单)。 */
-const NATIVE_AFTER_EXCHANGE_HOOKS = new Set(["muse-code-key"]);
+const NATIVE_AFTER_EXCHANGE_HOOKS = new Set(["muse-code-key", "openai-codex-profile"]);
 /** KanbanOS 登录引擎原生解析的 token 端点 hook(与 shared PROVIDER_LOGIN_NATIVE_TOKEN_ENDPOINT_HOOKS 同一份名单)。 */
 const NATIVE_TOKEN_ENDPOINT_HOOKS = new Set(["xai-token-endpoint"]);
 /** KanbanOS 登录引擎原生实现的 custom login hook(与 shared PROVIDER_LOGIN_NATIVE_CUSTOM_HOOKS 同一份名单)。 */

@@ -22,6 +22,7 @@ import { generateState, statesMatch } from "#auth/oauth/state";
 import { exchangeAuthorizationCode } from "#auth/oauth/token";
 import { Secret } from "#auth/secret";
 import { mintMuseCodeKey } from "#auth/provider-login-muse";
+import { codexProfileFromAccessToken } from "#auth/provider-login-codex";
 import { resolveXaiTokenEndpoint } from "#auth/provider-login-xai";
 import { isRecord } from "#auth/util";
 import {
@@ -93,6 +94,8 @@ export interface ProviderOAuthCodeFlow {
   readonly callbackPath?: string;
   /** When set, copied onto the completed credential as `endpoint` (e.g. Snowflake account URL). */
   readonly credentialEndpoint?: string;
+  /** Native post-exchange identity validation (e.g. `openai-codex-profile` JWT account check). */
+  readonly afterExchange?: "openai-codex-profile";
   readonly timeoutMs?: number;
 }
 
@@ -682,6 +685,19 @@ export class ProviderLoginEngine {
       // else consumed it) ends the session instead of replaying the same code on every poll.
       await this.dispose(session);
       throw error;
+    }
+    if (session.flow.afterExchange === "openai-codex-profile") {
+      const profile = codexProfileFromAccessToken(credential.accessToken);
+      if (profile.accountId === undefined && profile.email === undefined) {
+        await this.dispose(session);
+        throw new AuthError(
+          "invalid_credential",
+          "OpenAI Codex token has no account identity; sign in again",
+        );
+      }
+      if (profile.accountId !== undefined) {
+        credential = { ...credential, accountId: profile.accountId };
+      }
     }
     if (session.flow.credentialEndpoint !== undefined) {
       credential = { ...credential, endpoint: session.flow.credentialEndpoint };
