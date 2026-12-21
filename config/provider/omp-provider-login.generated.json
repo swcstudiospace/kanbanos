@@ -411,7 +411,8 @@
       "login": {
         "kind": "custom",
         "hook": "mistral-vibe-sign-in"
-      }
+      },
+      "templateIds": ["omp-mistral"]
     },
     {
       "id": "muse-code",

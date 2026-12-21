@@ -21,7 +21,29 @@ import type { PkcePair, RandomBytes } from "#auth/oauth/pkce";
 import { generateState, statesMatch } from "#auth/oauth/state";
 import { exchangeAuthorizationCode } from "#auth/oauth/token";
 import { Secret } from "#auth/secret";
+import { resolveXaiTokenEndpoint } from "#auth/provider-login-xai";
 import { isRecord } from "#auth/util";
+import {
+  KILO_DEVICE_AUTH_BASE_URL,
+  KILO_POLL_INTERVAL_MS,
+  KILO_TOKEN_TTL_MS,
+  kiloRequest,
+  requestKiloDeviceCode,
+} from "#auth/provider-login-kilo";
+import type { ProviderKiloDeviceAuthFlow } from "#auth/provider-login-kilo";
+import {
+  exchangeMistralApiKey,
+  mistralRequest,
+  parseRetryAfterMs,
+  MISTRAL_API_KEY_TTL_MS,
+  MISTRAL_MAX_CONSECUTIVE_FAILURES,
+  MISTRAL_POLL_INTERVAL_MS,
+  startMistralSignIn,
+} from "#auth/provider-login-mistral";
+import type { ProviderMistralSignInFlow } from "#auth/provider-login-mistral";
+
+export type { ProviderKiloDeviceAuthFlow } from "#auth/provider-login-kilo";
+export type { ProviderMistralSignInFlow } from "#auth/provider-login-mistral";
 
 /** A login session lives ten minutes unless the rule says otherwise. */
 const DEFAULT_LOGIN_TIMEOUT_MS = 10 * 60 * 1000;
@@ -101,133 +123,6 @@ async function mintMuseCodeKey(token: Secret, fetchFn: FetchLike): Promise<Secre
   return new Secret(apiKey);
 }
 
-const XAI_OAUTH_DISCOVERY_URL = "https://auth.x.ai/.well-known/openid-configuration";
-const XAI_DISCOVERY_TIMEOUT_MS = 15_000;
-
-/**
- * 解析并校验 xAI OIDC token 端点（oh-my-pi validateXAIEndpoint 口径）：只接受 HTTPS 且主机为
- * x.ai / *.x.ai 的 URL —— 该端点将接收此后的 refresh token，不能由 discovery 指向任意主机。
- */
-function validateXaiEndpoint(url: string): string {
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    throw new AuthError("protocol_error", "xAI token endpoint is not a valid URL");
-  }
-  const host = parsed.hostname.toLowerCase();
-  if (parsed.protocol !== "https:" || !(host === "x.ai" || host.endsWith(".x.ai"))) {
-    throw new AuthError("protocol_error", "xAI token endpoint must be HTTPS on x.ai");
-  }
-  return url;
-}
-
-/** GET the xAI OIDC discovery document and return its validated `token_endpoint`. */
-async function resolveXaiTokenEndpoint(fetchFn: FetchLike): Promise<string> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), XAI_DISCOVERY_TIMEOUT_MS);
-  timer.unref?.();
-  let response: Response;
-  try {
-    response = await fetchFn(XAI_OAUTH_DISCOVERY_URL, {
-      method: "GET",
-      headers: { Accept: "application/json" },
-      signal: controller.signal,
-    });
-  } catch {
-    throw new AuthError("offline", "xAI OIDC discovery failed");
-  } finally {
-    clearTimeout(timer);
-  }
-  if (response.status !== 200) {
-    throw new AuthError("server_error", `xAI OIDC discovery returned status ${response.status}`);
-  }
-  let payload: unknown;
-  try {
-    payload = await response.json();
-  } catch {
-    throw new AuthError("protocol_error", "xAI OIDC discovery returned invalid JSON");
-  }
-  const tokenEndpoint =
-    isRecord(payload) && typeof payload["token_endpoint"] === "string"
-      ? payload["token_endpoint"].trim()
-      : "";
-  if (tokenEndpoint === "") {
-    throw new AuthError("protocol_error", "xAI OIDC discovery is missing token_endpoint");
-  }
-  return validateXaiEndpoint(tokenEndpoint);
-}
-
-const KILO_DEVICE_AUTH_BASE_URL = "https://api.kilo.ai/api/device-auth";
-const KILO_POLL_INTERVAL_MS = 5000;
-const KILO_TOKEN_TTL_MS = 365 * 24 * 60 * 60 * 1000;
-const KILO_REQUEST_TIMEOUT_MS = 15_000;
-
-/** Kilo 自定义设备授权流（oh-my-pi loginKilo）：POST /codes 拿 user code，GET /codes/<code> 轮询。 */
-export interface ProviderKiloDeviceAuthFlow {
-  readonly kind: "kilo-device-auth";
-  readonly providerId: string;
-  readonly timeoutMs?: number;
-}
-
-interface KiloDeviceCode {
-  readonly code: string;
-  readonly verificationUrl: string;
-  readonly expiresInSec: number;
-}
-
-async function kiloRequest(
-  fetchFn: FetchLike,
-  url: string,
-  init: { readonly method: "GET" | "POST"; readonly headers: Readonly<Record<string, string>> },
-): Promise<Response> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), KILO_REQUEST_TIMEOUT_MS);
-  timer.unref?.();
-  try {
-    return await fetchFn(url, { ...init, signal: controller.signal });
-  } catch {
-    throw new AuthError("offline", "Kilo device authorization request failed");
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-/** POST /api/device-auth/codes -> { code, verificationUrl, expiresIn }. */
-async function requestKiloDeviceCode(fetchFn: FetchLike): Promise<KiloDeviceCode> {
-  const response = await kiloRequest(fetchFn, `${KILO_DEVICE_AUTH_BASE_URL}/codes`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json" },
-  });
-  if (response.status === 429) {
-    throw new AuthError("rate_limited", "Kilo device authorization is rate limited");
-  }
-  if (!response.ok) {
-    throw new AuthError(
-      "server_error",
-      `Kilo device authorization failed with status ${response.status}`,
-    );
-  }
-  let payload: unknown;
-  try {
-    payload = await response.json();
-  } catch {
-    throw new AuthError("protocol_error", "Kilo device authorization response is unreadable");
-  }
-  const record = isRecord(payload) ? payload : {};
-  const code = typeof record["code"] === "string" ? record["code"].trim() : "";
-  const verificationUrl =
-    typeof record["verificationUrl"] === "string" ? record["verificationUrl"].trim() : "";
-  const expiresInSec =
-    typeof record["expiresIn"] === "number" && Number.isFinite(record["expiresIn"])
-      ? record["expiresIn"]
-      : undefined;
-  if (code === "" || verificationUrl === "" || expiresInSec === undefined || expiresInSec <= 0) {
-    throw new AuthError("protocol_error", "Kilo device authorization response is incomplete");
-  }
-  return { code, verificationUrl, expiresInSec };
-}
-
 /** Declarative device-code rule (from the generated provider login rules). */
 export interface ProviderDeviceCodeFlow {
   readonly kind: "device-code";
@@ -266,7 +161,8 @@ export interface ProviderOAuthCodeFlow {
 export type ProviderLoginFlow =
   | ProviderDeviceCodeFlow
   | ProviderOAuthCodeFlow
-  | ProviderKiloDeviceAuthFlow;
+  | ProviderKiloDeviceAuthFlow
+  | ProviderMistralSignInFlow;
 
 /** Matches kanbanosProviderLoginBeginResultSchema (protocol/toolkit). */
 export interface ProviderLoginBegin {
@@ -341,7 +237,16 @@ interface OAuthSession extends SessionBase {
   callbackError?: AuthError;
 }
 
-type Session = DeviceSession | OAuthSession | KiloSession;
+interface MistralSession extends SessionBase {
+  readonly kind: "mistral-sign-in";
+  readonly processId: string;
+  readonly pollUrl: string;
+  readonly codeVerifier: Secret;
+  failures: number;
+  intervalMs: number;
+}
+
+type Session = DeviceSession | OAuthSession | KiloSession | MistralSession;
 
 function parseCallbackUrl(raw: string): CallbackOutcome {
   let url: URL;
@@ -383,6 +288,29 @@ export class ProviderLoginEngine {
     await this.sweepExpired();
     const timeoutMs = flow.timeoutMs ?? DEFAULT_LOGIN_TIMEOUT_MS;
     const loginId = `login-${generateState(this.deps.randomBytes ?? randomBytes)}`;
+    if (flow.kind === "mistral-sign-in") {
+      const pkce = createPkcePair(this.deps.randomBytes ?? randomBytes);
+      const started = await startMistralSignIn(this.deps.fetch, pkce.challenge);
+      const deadlineAt =
+        this.deps.now() + Math.min(Math.max(started.expiresAtMs - this.deps.now(), 0), timeoutMs);
+      this.sessions.set(loginId, {
+        kind: "mistral-sign-in",
+        loginId,
+        providerId: flow.providerId,
+        deadlineAt,
+        processId: started.processId,
+        pollUrl: started.pollUrl,
+        codeVerifier: pkce.verifier,
+        failures: 0,
+        intervalMs: MISTRAL_POLL_INTERVAL_MS,
+      });
+      return {
+        loginId,
+        verificationUri: started.signInUrl,
+        intervalSeconds: MISTRAL_POLL_INTERVAL_MS / 1000,
+        expiresAt: new Date(deadlineAt).toISOString(),
+      };
+    }
     if (flow.kind === "kilo-device-auth") {
       const started = await requestKiloDeviceCode(this.deps.fetch);
       const deadlineAt = this.deps.now() + Math.min(started.expiresInSec * 1000, timeoutMs);
@@ -526,6 +454,9 @@ export class ProviderLoginEngine {
         await this.dispose(session);
         return expired;
       }
+      if (session.kind === "mistral-sign-in") {
+        return await this.pollMistral(session);
+      }
       if (session.kind === "kilo-device-auth") {
         return await this.pollKilo(session);
       }
@@ -552,6 +483,95 @@ export class ProviderLoginEngine {
     // the loopback shutdown) observes `cancelled` instead of an unknown-session error.
     this.finish(session, { status: "cancelled" });
     await this.dispose(session);
+  }
+
+  private async pollMistral(session: MistralSession): Promise<ProviderLoginPoll> {
+    let response: Response;
+    try {
+      response = await mistralRequest(this.deps.fetch, session.pollUrl, { method: "GET" });
+    } catch (error) {
+      if (++session.failures < MISTRAL_MAX_CONSECUTIVE_FAILURES) return { status: "pending" };
+      throw error;
+    }
+    if (response.status === 410) {
+      const expired = this.finish(session, { status: "expired" });
+      await this.dispose(session);
+      return expired;
+    }
+    if (response.status === 429) {
+      session.failures = 0;
+      const retryAfter = response.headers.get("retry-after");
+      const retryMs =
+        retryAfter === null ? undefined : parseRetryAfterMs(retryAfter, this.deps.now());
+      session.intervalMs =
+        retryMs === undefined ? session.intervalMs : Math.min(Math.max(retryMs, 1000), 30_000);
+      return { status: "pending", intervalSeconds: session.intervalMs / 1000 };
+    }
+    let payload: unknown;
+    try {
+      payload = await response.json();
+    } catch {
+      payload = undefined;
+    }
+    const record = response.ok && isRecord(payload) ? payload : undefined;
+    if (record === undefined) {
+      if (++session.failures < MISTRAL_MAX_CONSECUTIVE_FAILURES) return { status: "pending" };
+      throw new AuthError(
+        "server_error",
+        `Mistral sign-in status unavailable with status ${response.status}`,
+      );
+    }
+    session.failures = 0;
+    const status = typeof record["status"] === "string" ? record["status"] : undefined;
+    switch (status) {
+      case "pending":
+        return { status: "pending" };
+      case "completed": {
+        const exchangeToken =
+          typeof record["exchange_token"] === "string" ? record["exchange_token"].trim() : "";
+        if (exchangeToken === "") {
+          throw new AuthError(
+            "protocol_error",
+            "Mistral sign-in completed without an exchange token",
+          );
+        }
+        const apiKey = await exchangeMistralApiKey(
+          this.deps.fetch,
+          session.processId,
+          exchangeToken,
+          session.codeVerifier.reveal(),
+        );
+        if (apiKey === undefined) {
+          const denied = this.finish(session, { status: "denied" });
+          await this.dispose(session);
+          return denied;
+        }
+        const secret = new Secret(apiKey);
+        const credential: OAuthCredential = {
+          kind: "oauth",
+          accessToken: secret,
+          expiresAt: this.deps.now() + MISTRAL_API_KEY_TTL_MS,
+          scopes: [],
+          tokenType: "Bearer",
+        };
+        this.sessions.delete(session.loginId);
+        return this.finish(session, { status: "complete", credential, apiKey: secret });
+      }
+      case "expired": {
+        const expired = this.finish(session, { status: "expired" });
+        await this.dispose(session);
+        return expired;
+      }
+      case "denied": {
+        const denied = this.finish(session, { status: "denied" });
+        await this.dispose(session);
+        return denied;
+      }
+      case "error":
+        throw new AuthError("server_error", "Mistral sign-in failed");
+      default:
+        throw new AuthError("protocol_error", "Mistral sign-in returned an unknown state");
+    }
   }
 
   private async pollKilo(session: KiloSession): Promise<ProviderLoginPoll> {
