@@ -4634,6 +4634,7 @@ const zhCN: Record<string, string> = {
   "settings.modelProvider.apiFormat.title.responses": "Responses",
   "settings.modelProvider.apiFormat.title.googleInteractions": "Google Interactions",
   "settings.modelProvider.apiFormat.title.googleGenerateContent": "Google generateContent",
+  "settings.modelProvider.apiFormat.title.gitlabDuoAgent": "GitLab Duo Agent",
   "settings.modelProvider.apiFormat.title.anthropicMessages": "Anthropic Messages",
   "settings.modelProvider.anthropicEndpoint": "Anthropic 接口地址",
   "settings.modelProvider.anthropicEndpointPlaceholder":

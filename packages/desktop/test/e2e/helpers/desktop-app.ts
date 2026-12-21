@@ -845,6 +845,7 @@ function convertPersonalModelConfig(
 function mapPersonalProviderKind(provider: ProviderConfig): E2EProviderKind {
   switch (provider.api?.type) {
     case "anthropic-messages":
+    case "gitlab-duo-agent":
       return "anthropic";
     case "openai-responses":
       return "openai";

@@ -242,7 +242,8 @@
             "fromPath": "created_at"
           }
         }
-      }
+      },
+      "templateIds": ["omp-gitlab-duo-agent"]
     },
     {
       "id": "google-ai-ultra",

@@ -101,12 +101,14 @@ const API_TYPE_BY_OMP_API = new Map([
   ["openai-responses", "openai-responses"],
   ["anthropic-messages", "anthropic-messages"],
   ["google-generative-ai", "google-generative-ai"],
+  ["gitlab-duo-agent", "gitlab-duo-agent"],
 ]);
 const API_TYPE_META = Object.freeze({
   "openai-chat-completions": { suffix: "chat", label: "Chat Completions" },
   "openai-responses": { suffix: "responses", label: "Responses" },
   "anthropic-messages": { suffix: "messages", label: "Anthropic Messages" },
   "google-generative-ai": { suffix: "gemini", label: "Gemini API" },
+  "gitlab-duo-agent": { suffix: "agent", label: "GitLab Duo Agent" },
 });
 
 /**
