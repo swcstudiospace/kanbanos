@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { adjacentBoardColumn, type KanbanOSTaskMeta } from "@kanbanos/shared";
 import { useKanbanOSIntl } from "@/i18n/IntlProvider.js";
-import { buildBoardView } from "@/board/boardModel.js";
+import { buildBoardView, taskLastAssistantPreview } from "@/board/boardModel.js";
 import type { BoardColumnId } from "@kanbanos/shared";
 import { COLUMN_LABEL_ID } from "@/board/columnLabels.js";
 import { TaskWindow } from "@/board/TaskWindow.js";
@@ -174,6 +174,7 @@ export const BoardMainView = memo(function BoardMainView({
                 ) : (
                   columnTasks.map((task) => {
                     const stale = view.staleTaskIds.has(task.taskId);
+                    const preview = taskLastAssistantPreview(task);
                     return (
                       <li
                         key={task.taskId}
@@ -221,6 +222,14 @@ export const BoardMainView = memo(function BoardMainView({
                           <span className="line-clamp-2 text-sm text-foreground">
                             {task.title || intl.formatMessage({ id: "board.card.untitled" })}
                           </span>
+                          {preview ? (
+                            <span
+                              className="line-clamp-2 text-xs text-muted-foreground"
+                              data-testid="board-card-preview"
+                            >
+                              {preview}
+                            </span>
+                          ) : null}
                           {task.target ? (
                             <span
                               className="text-xs text-muted-foreground"

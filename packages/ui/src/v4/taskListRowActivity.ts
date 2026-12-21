@@ -13,6 +13,8 @@ export interface TaskListRowActivity {
   phase: SessionSummary["phase"];
   lastActivityAt: number;
   hasBackgroundWork: boolean;
+  /** 侧栏/看板卡片预览（sessions-index 已截断 ≤120 字符）；旧帧缺席。 */
+  lastAssistantPreview?: string;
   pendingInteractions?: PendingInteractionSummary;
   /** 侧栏工作流运行行的数据；无 run 时缺席。 */
   workflowActivity?: SessionWorkflowActivity;

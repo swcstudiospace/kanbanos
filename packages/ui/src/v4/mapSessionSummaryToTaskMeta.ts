@@ -91,6 +91,9 @@ export function mapSessionSummaryToTaskMeta(
         ? { pendingInteractions: summary.pendingInteractionSummary }
         : {}),
       ...(summary.workflowActivity ? { workflowActivity: summary.workflowActivity } : {}),
+      ...(summary.lastAssistantPreview
+        ? { lastAssistantPreview: summary.lastAssistantPreview }
+        : {}),
     },
   );
 }
