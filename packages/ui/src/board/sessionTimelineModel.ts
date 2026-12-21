@@ -22,18 +22,28 @@ export function deriveSessionTimeline(
   limit = 50,
 ): readonly SessionTimelineEntry[] {
   const entries: SessionTimelineEntry[] = [];
+  const seenIds = new Set<string>();
   messages.forEach((message, index) => {
+    if (!Number.isFinite(message.timestamp)) return;
     const text = message.content.trim();
     const toolCount = message.tools?.length ?? 0;
     if (text === "" && toolCount === 0) return;
+    const baseId = message.id ?? `${message.role}-${message.timestamp}-${index}`;
+    const id = seenIds.has(baseId) ? `${baseId}#${index}` : baseId;
+    seenIds.add(id);
+    const codePoints = Array.from(text);
     entries.push({
-      id: message.id ?? `${message.role}-${message.timestamp}-${index}`,
+      id,
       role: message.role,
-      text: text.length > TIMELINE_TEXT_LIMIT ? `${text.slice(0, TIMELINE_TEXT_LIMIT)}…` : text,
+      text:
+        codePoints.length > TIMELINE_TEXT_LIMIT
+          ? `${codePoints.slice(0, TIMELINE_TEXT_LIMIT).join("")}…`
+          : text,
       at: message.timestamp,
       toolCount,
       interrupted: message.interrupted === true,
     });
   });
+  entries.sort((a, b) => a.at - b.at);
   return entries.slice(-limit);
 }

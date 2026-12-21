@@ -106,11 +106,11 @@ export function TaskWindow({
           clientMode: "desktop-continuous",
         });
         if (cancelled) return;
-        setTimelineState(
-          snapshot
-            ? { status: "ready", entries: deriveSessionTimeline(snapshot.messages) }
-            : { status: "error" },
-        );
+        // 快照缺席（任务刚建/尚无持久化）是空时间线，不是加载失败。
+        setTimelineState({
+          status: "ready",
+          entries: snapshot ? deriveSessionTimeline(snapshot.messages) : [],
+        });
       } catch {
         if (!cancelled) setTimelineState({ status: "error" });
       }
@@ -288,7 +288,7 @@ export function TaskWindow({
               {intl.formatMessage({ id: "board.timeline.loading" })}
             </p>
           ) : timelineState.status === "error" ? (
-            <div className="mt-1 flex items-center justify-between gap-3">
+            <div className="mt-1 flex items-center justify-between gap-3" role="alert">
               <p className="text-sm text-muted-foreground">
                 {intl.formatMessage({ id: "board.timeline.error" })}
               </p>
