@@ -199,8 +199,9 @@
       "name": "Devin",
       "disposition": "login-required",
       "authKind": "oauth-code",
-      "reason": "first-party-client",
-      "detail": "login: oauth-code"
+      "reason": "oauth-login",
+      "detail": "1 on unsupported API `devin-agent`",
+      "loginKind": "oauth-code"
     },
     {
       "id": "devin-cli",

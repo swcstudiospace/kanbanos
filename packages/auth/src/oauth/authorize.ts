@@ -1,6 +1,7 @@
 export interface AuthorizationUrlParams {
   readonly authorizationEndpoint: string;
-  readonly clientId: string;
+  /** Optional: providers like Devin authorize without a client_id (standard=false token body). */
+  readonly clientId?: string;
   readonly redirectUri: string;
   readonly scopes: readonly string[];
   readonly state: string;
@@ -30,7 +31,11 @@ export function buildAuthorizationUrl(params: AuthorizationUrlParams): string {
     }
   }
   url.searchParams.set("response_type", "code");
-  url.searchParams.set("client_id", params.clientId);
+  if (params.clientId === undefined) {
+    url.searchParams.delete("client_id");
+  } else {
+    url.searchParams.set("client_id", params.clientId);
+  }
   url.searchParams.set("redirect_uri", params.redirectUri);
   if (params.scopes.length > 0) {
     url.searchParams.set("scope", params.scopes.join(" "));

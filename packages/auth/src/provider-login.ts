@@ -23,6 +23,7 @@ import { exchangeAuthorizationCode } from "#auth/oauth/token";
 import { Secret } from "#auth/secret";
 import { mintMuseCodeKey } from "#auth/provider-login-muse";
 import { codexProfileFromAccessToken } from "#auth/provider-login-codex";
+import { exchangeDevinCode } from "#auth/provider-login-devin";
 import { cursorLoginUrl, cursorUuidFromBytes, pollCursorOnce } from "#auth/provider-login-cursor";
 import type { CursorPollState } from "#auth/provider-login-cursor";
 import type { ProviderCursorLoginFlow } from "#auth/provider-login-cursor";
@@ -84,7 +85,8 @@ export interface ProviderDeviceCodeFlow {
 export interface ProviderOAuthCodeFlow {
   readonly kind: "oauth-code";
   readonly providerId: string;
-  readonly clientId: string;
+  /** Optional for standard=false JSON-code-verifier providers (Devin authorizes without client_id). */
+  readonly clientId?: string;
   readonly authorizationEndpoint: string;
   readonly tokenEndpoint: string;
   readonly scopes: readonly string[];
@@ -96,8 +98,12 @@ export interface ProviderOAuthCodeFlow {
   readonly callbackPath?: string;
   /** When set, copied onto the completed credential as `endpoint` (e.g. Snowflake account URL). */
   readonly credentialEndpoint?: string;
-  /** Native post-exchange identity validation (e.g. `openai-codex-profile` JWT account check). */
-  readonly afterExchange?: "openai-codex-profile";
+  /** Native post-exchange step: JWT identity validation, or identity enrichment (Devin: skipped by design, see provider-login-devin). */
+  readonly afterExchange?: "openai-codex-profile" | "devin-identity";
+  /** `json-code-verifier`: POST JSON {code, code_verifier} only (Devin standard=false shape). */
+  readonly tokenRequestBody?: "json-code-verifier";
+  /** Non-standard token response parser (`devin-cli-token`: {token} JWT used as access+refresh). */
+  readonly tokenResponse?: "devin-cli-token";
   readonly timeoutMs?: number;
 }
 
@@ -664,16 +670,30 @@ export class ProviderLoginEngine {
     }
     let credential: OAuthCredential;
     try {
-      credential = await exchangeAuthorizationCode(
-        { clientId: session.flow.clientId, tokenEndpoint: session.flow.tokenEndpoint },
-        {
-          code: outcome.code,
-          redirectUri: session.redirectUri,
-          codeVerifier: session.pkce.verifier,
-          scopes: session.flow.scopes,
-        },
-        { fetch: this.deps.fetch, now: this.deps.now },
-      );
+      if (session.flow.tokenRequestBody === "json-code-verifier") {
+        credential = await exchangeDevinCode(
+          this.deps.fetch,
+          session.flow.tokenEndpoint,
+          outcome.code,
+          session.pkce.verifier,
+          this.deps.now(),
+        );
+      } else {
+        const clientId = session.flow.clientId;
+        if (clientId === undefined) {
+          throw new AuthError("protocol_error", "OAuth flow is missing clientId");
+        }
+        credential = await exchangeAuthorizationCode(
+          { clientId, tokenEndpoint: session.flow.tokenEndpoint },
+          {
+            code: outcome.code,
+            redirectUri: session.redirectUri,
+            codeVerifier: session.pkce.verifier,
+            scopes: session.flow.scopes,
+          },
+          { fetch: this.deps.fetch, now: this.deps.now },
+        );
+      }
     } catch (error) {
       // The authorization code is single-use: a failed exchange (e.g. invalid_grant after someone
       // else consumed it) ends the session instead of replaying the same code on every poll.
