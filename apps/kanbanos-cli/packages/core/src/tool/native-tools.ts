@@ -13,12 +13,16 @@
  */
 
 import type { ToolRegistry } from "./registry.js";
-import { defineNativeTool, type NativeToolDefinition } from "./native-tool-registry.js";
+import type { NativeToolDefinition } from "./native-tool-registry.js";
 
 export const NATIVE_TOOLS_LIST_NAME = "kanbanos_native_tools_list" as const;
 
 export function createNativeToolsListTool(registry: ToolRegistry): NativeToolDefinition {
-  return defineNativeTool({
+  // 修复 TS2741：本函数声明返回 NativeToolDefinition（带 contract 字段），但 defineNativeTool
+  // 返回的是运行时 ToolEntry（contract 已展开，没有 contract 字段），直接返回会类型不匹配。
+  // 注册时 registerNativeTools 会再调用 defineNativeTool 并执行安全检查，所以这里直接返回
+  // 定义对象即可，运行时行为不变。
+  return {
     contract: {
       capability: "kanbanos_native_tools_list",
       executionMode: "client",
@@ -68,5 +72,5 @@ export function createNativeToolsListTool(registry: ToolRegistry): NativeToolDef
       needsApproval: false,
     },
     handler: async () => ({ tools: registry.list() }),
-  });
+  };
 }
