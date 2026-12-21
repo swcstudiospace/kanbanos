@@ -1,0 +1,49 @@
+import {
+  normalizeLinearColumnStateOverrides,
+  type LinearColumnStateOverrides,
+} from "@kanbanos/shared";
+import { readSafeLocalStorage, writeSafeLocalStorage } from "@/lib/browserEnvironment.js";
+
+/** 看板列→Linear 状态名覆盖表（按 workspace 存于 localStorage；渲染端本地偏好，非服务端事实）。 */
+const STORAGE_KEY = "kanbanos-board-linear-column-states";
+
+function readAll(): Record<string, LinearColumnStateOverrides> {
+  const raw = readSafeLocalStorage(STORAGE_KEY);
+  if (!raw) return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {};
+    const result: Record<string, LinearColumnStateOverrides> = {};
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      result[key] = normalizeLinearColumnStateOverrides(value);
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+/** workspace 身份键与全仓一致：identity?.trim() || path（远程链路不得只按路径匹配）。 */
+function workspaceKey(workspacePath: string, workspaceIdentity?: string): string {
+  return workspaceIdentity?.trim() || workspacePath;
+}
+
+export function readLinearColumnStateOverrides(
+  workspacePath: string,
+  workspaceIdentity?: string,
+): LinearColumnStateOverrides {
+  return readAll()[workspaceKey(workspacePath, workspaceIdentity)] ?? {};
+}
+
+export function writeLinearColumnStateOverrides(
+  workspacePath: string,
+  workspaceIdentity: string | undefined,
+  overrides: LinearColumnStateOverrides,
+): void {
+  const all = readAll();
+  const key = workspaceKey(workspacePath, workspaceIdentity);
+  const normalized = normalizeLinearColumnStateOverrides(overrides);
+  if (Object.keys(normalized).length === 0) delete all[key];
+  else all[key] = normalized;
+  writeSafeLocalStorage(STORAGE_KEY, JSON.stringify(all));
+}

@@ -3195,6 +3195,11 @@ const enUS: Record<string, string> = {
   "board.timeline.tools": "{count} tool calls",
   "board.timeline.empty": "No messages yet.",
   "board.timeline.loading": "Loading timeline…",
+  "board.mapping.title": "Linear status names by column",
+  "board.mapping.hint":
+    "Override the Linear workflow state name for a column. Blank uses the default shown as placeholder.",
+  "board.mapping.save": "Save mapping",
+  "board.mapping.saved": "Mapping saved",
   "board.timeline.error": "Could not load the session timeline.",
   "board.window.interruptFailed":
     "Could not interrupt this session. Open the session to stop it there.",

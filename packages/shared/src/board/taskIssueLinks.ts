@@ -269,6 +269,33 @@ export const LINEAR_COLUMN_STATE: Readonly<Record<Exclude<BoardColumnId, "unclas
     backlog: "Backlog",
   };
 
+/** 用户可覆盖的「看板列 → Linear 状态名」映射（仅可移动列；未列出用 LINEAR_COLUMN_STATE 默认）。 */
+export type LinearColumnStateOverrides = Partial<
+  Record<Exclude<BoardColumnId, "unclassified">, string>
+>;
+
+const MOVABLE_LINEAR_COLUMNS: readonly Exclude<BoardColumnId, "unclassified">[] = [
+  "failed",
+  "blocked",
+  "running",
+  "done",
+  "backlog",
+];
+
+/** 清洗任意输入为合法覆盖表：只认可移动列、字符串值 trim 非空；其余（未知键/空值/非字符串）一律丢弃。 */
+export function normalizeLinearColumnStateOverrides(input: unknown): LinearColumnStateOverrides {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) return {};
+  const record = input as Record<string, unknown>;
+  const overrides: LinearColumnStateOverrides = {};
+  for (const column of MOVABLE_LINEAR_COLUMNS) {
+    const value = record[column];
+    if (typeof value === "string" && value.trim() !== "") {
+      overrides[column] = value.trim();
+    }
+  }
+  return overrides;
+}
+
 export type LinearMoveRejection = "no-linear-link" | "column-not-mappable";
 
 export type LinearMovePlan =
@@ -282,6 +309,7 @@ export type LinearMovePlan =
 export function planLinearColumnMove(
   column: BoardColumnId,
   linkedIssues: readonly KanbanOSTaskLinkedIssue[] = [],
+  columnStateOverrides?: LinearColumnStateOverrides,
 ): LinearMovePlan {
   const linear = linkedIssues.filter((issue) => issue.source === "linear");
   if (linear.length === 0) return { ok: false, reason: "no-linear-link" };
@@ -289,7 +317,9 @@ export function planLinearColumnMove(
   return {
     ok: true,
     issueRefs: linear.map((issue) => issue.identifier ?? issue.id),
-    targetState: LINEAR_COLUMN_STATE[column],
+    targetState:
+      normalizeLinearColumnStateOverrides(columnStateOverrides)[column] ??
+      LINEAR_COLUMN_STATE[column],
   };
 }
 

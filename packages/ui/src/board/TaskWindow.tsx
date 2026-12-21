@@ -6,6 +6,10 @@ import {
 } from "@kanbanos/shared";
 import { Button } from "@/components/ui/button.js";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog.js";
+import {
+  normalizeLinearColumnStateOverrides,
+  type LinearColumnStateOverrides,
+} from "@kanbanos/shared";
 import { useKanbanOSIntl } from "@/i18n/IntlProvider.js";
 import { buildTaskIssueTree, type TaskIssueNode } from "@/board/taskIssueSource.js";
 import { useTaskIssues } from "@/board/useTaskIssues.js";
@@ -13,6 +17,10 @@ import { COLUMN_LABEL_ID } from "@/board/columnLabels.js";
 import { LinkedIssuesSection } from "@/board/LinkedIssuesSection.js";
 import { TrackerTokenForm } from "@/board/TrackerTokenForm.js";
 import { LinearMoveControl } from "@/board/LinearMoveControl.js";
+import {
+  readLinearColumnStateOverrides,
+  writeLinearColumnStateOverrides,
+} from "@/board/linearColumnStatePreference.js";
 import { deriveSessionTimeline, type SessionTimelineEntry } from "@/board/sessionTimelineModel.js";
 import { useServices } from "@/hooks/useServices.js";
 import { getTaskListRowActivity, isTaskListRowRunning } from "@/v4/taskListRowActivity.js";
@@ -85,6 +93,16 @@ export function TaskWindow({
   const { intl, locale } = useKanbanOSIntl();
   const { state: issues, retry } = useTaskIssues(task);
   const { kanbanosTaskService } = useServices();
+  const [columnOverrides, setColumnOverrides] = useState<LinearColumnStateOverrides>(() =>
+    readLinearColumnStateOverrides(task.workspacePath, task.workspaceIdentity),
+  );
+  useEffect(() => {
+    setColumnOverrides(readLinearColumnStateOverrides(task.workspacePath, task.workspaceIdentity));
+  }, [task.taskId, task.workspacePath, task.workspaceIdentity]);
+  const saveColumnOverrides = (overrides: LinearColumnStateOverrides) => {
+    writeLinearColumnStateOverrides(task.workspacePath, task.workspaceIdentity, overrides);
+    setColumnOverrides(normalizeLinearColumnStateOverrides(overrides));
+  };
   const [timelineState, setTimelineState] = useState<
     | { readonly status: "loading" }
     | { readonly status: "error" }
@@ -387,7 +405,12 @@ export function TaskWindow({
           </div>
           {task.linkedIssues?.some((issue) => issue.source === "linear") ? (
             <div className="mt-2">
-              <LinearMoveControl task={task} onMoved={retry} />
+              <LinearMoveControl
+                task={task}
+                onMoved={retry}
+                columnStateOverrides={columnOverrides}
+                onSaveColumnStateOverrides={saveColumnOverrides}
+              />
             </div>
           ) : null}
         </section>

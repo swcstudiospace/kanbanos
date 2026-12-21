@@ -3,6 +3,7 @@ import type { BoardColumnId, KanbanOSTaskMeta } from "@kanbanos/shared";
 import { BoardMainView } from "@/board/BoardMainView.js";
 import { createCompositeTaskIssueSource } from "@/board/compositeIssueSource.js";
 import { attemptLinearColumnMove } from "@/board/linearIssueMove.js";
+import { readLinearColumnStateOverrides } from "@/board/linearColumnStatePreference.js";
 import { createLinearTaskIssueSource } from "@/board/linearIssueSource.js";
 import { createNotionTaskIssueSource } from "@/board/notionIssueSource.js";
 import { useBoardTasks } from "@/board/useBoardTasks.js";
@@ -45,9 +46,10 @@ export function BoardPage({
       attemptLinearColumnMove({
         task,
         column,
+        columnStateOverrides: readLinearColumnStateOverrides(workspacePath, workspaceIdentity),
         getToken: () => credentialService.load(TRACKER_CREDENTIALS.linear),
       }),
-    [credentialService],
+    [credentialService, workspacePath, workspaceIdentity],
   );
   return (
     <TaskIssueSourceContext.Provider value={issueSource}>

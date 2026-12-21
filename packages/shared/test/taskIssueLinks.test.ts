@@ -8,6 +8,7 @@ import {
   mapNotionPage,
   pickLinearStateId,
   planLinearColumnMove,
+  normalizeLinearColumnStateOverrides,
   normalizeLinkedIssues,
   parseLinkedIssueInput,
   type TaskIssue,
@@ -268,6 +269,29 @@ describe("planLinearColumnMove / pickLinearStateId / groupTaskIssuesByState", ()
       reason: "no-linear-link",
     });
     expect(planLinearColumnMove("done")).toEqual({ ok: false, reason: "no-linear-link" });
+    expect(planLinearColumnMove("done", [linear], { done: "Shipped" })).toMatchObject({
+      ok: true,
+      targetState: "Shipped",
+    });
+    expect(planLinearColumnMove("done", [linear], { done: "  " })).toMatchObject({
+      ok: true,
+      targetState: "Done",
+    });
+  });
+
+  it("normalizeLinearColumnStateOverrides keeps only movable columns with trimmed non-empty names", () => {
+    expect(
+      normalizeLinearColumnStateOverrides({
+        done: "  Shipped  ",
+        running: "In Progress",
+        backlog: "",
+        failed: 42,
+        unclassified: "Anywhere",
+        bogus: "Nope",
+      }),
+    ).toEqual({ done: "Shipped", running: "In Progress" });
+    expect(normalizeLinearColumnStateOverrides(null)).toEqual({});
+    expect(normalizeLinearColumnStateOverrides("x")).toEqual({});
   });
 
   it("picks the workflow state id case-insensitively and returns null when absent", () => {

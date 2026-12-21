@@ -1,5 +1,11 @@
-import { useState } from "react";
-import type { BoardColumnId, KanbanOSTaskMeta } from "@kanbanos/shared";
+import { useEffect, useState } from "react";
+import {
+  LINEAR_COLUMN_STATE,
+  normalizeLinearColumnStateOverrides,
+  type BoardColumnId,
+  type KanbanOSTaskMeta,
+  type LinearColumnStateOverrides,
+} from "@kanbanos/shared";
 import { Button } from "@/components/ui/button.js";
 import { useCredentials } from "@/hooks/useCredentials.js";
 import { useKanbanOSIntl } from "@/i18n/IntlProvider.js";
@@ -22,15 +28,36 @@ const MOVABLE_COLUMNS: readonly BoardColumnId[] = [
 export function LinearMoveControl({
   task,
   onMoved,
+  columnStateOverrides,
+  onSaveColumnStateOverrides,
 }: {
   task: KanbanOSTaskMeta;
   onMoved: () => void;
+  columnStateOverrides?: LinearColumnStateOverrides;
+  onSaveColumnStateOverrides?: (overrides: LinearColumnStateOverrides) => void;
 }) {
   const { intl } = useKanbanOSIntl();
   const { load } = useCredentials();
   const [column, setColumn] = useState<BoardColumnId>("done");
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; messageId: string } | null>(null);
+  const [mappingDraft, setMappingDraft] = useState<Readonly<Record<string, string>>>({});
+  const [mappingSaved, setMappingSaved] = useState(false);
+
+  useEffect(() => {
+    setMappingDraft({ ...(columnStateOverrides ?? {}) });
+  }, [columnStateOverrides]);
+
+  const saveMapping = () => {
+    if (!onSaveColumnStateOverrides) return;
+    const next: Record<string, string> = {};
+    for (const column of MOVABLE_COLUMNS) {
+      const value = (mappingDraft[column] ?? "").trim();
+      if (value !== "" && value !== LINEAR_COLUMN_STATE[column]) next[column] = value;
+    }
+    onSaveColumnStateOverrides(normalizeLinearColumnStateOverrides(next));
+    setMappingSaved(true);
+  };
 
   const move = async () => {
     setBusy(true);
@@ -39,6 +66,7 @@ export function LinearMoveControl({
       const result = await attemptLinearColumnMove({
         task,
         column,
+        columnStateOverrides,
         getToken: () => load(TRACKER_CREDENTIALS.linear),
       });
       setFeedback(result);
@@ -83,6 +111,56 @@ export function LinearMoveControl({
         >
           {intl.formatMessage({ id: feedback.messageId })}
         </p>
+      ) : null}
+      {onSaveColumnStateOverrides ? (
+        <div className="flex w-full flex-col gap-1.5" data-testid="board-linear-mapping">
+          <span className="text-xs font-medium text-foreground">
+            {intl.formatMessage({ id: "board.mapping.title" })}
+          </span>
+          <span className="text-xs text-muted-foreground">
+            {intl.formatMessage({ id: "board.mapping.hint" })}
+          </span>
+          <div className="flex flex-wrap gap-2">
+            {MOVABLE_COLUMNS.map((option) => (
+              <label
+                key={option}
+                className="flex min-w-28 flex-1 flex-col gap-1 text-xs text-muted-foreground"
+              >
+                {intl.formatMessage({ id: COLUMN_LABEL_ID[option] })}
+                <input
+                  type="text"
+                  value={mappingDraft[option] ?? ""}
+                  placeholder={LINEAR_COLUMN_STATE[option]}
+                  onChange={(event) => {
+                    setMappingSaved(false);
+                    setMappingDraft((current) => ({
+                      ...current,
+                      [option]: event.target.value,
+                    }));
+                  }}
+                  className="h-8 rounded-md border border-border bg-surface px-2 text-sm text-foreground"
+                  data-testid={`board-linear-mapping-${option}`}
+                />
+              </label>
+            ))}
+          </div>
+          <span className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={saveMapping}
+              data-testid="board-linear-mapping-save"
+            >
+              {intl.formatMessage({ id: "board.mapping.save" })}
+            </Button>
+            {mappingSaved ? (
+              <span role="status" className="text-xs text-muted-foreground">
+                {intl.formatMessage({ id: "board.mapping.saved" })}
+              </span>
+            ) : null}
+          </span>
+        </div>
       ) : null}
     </form>
   );

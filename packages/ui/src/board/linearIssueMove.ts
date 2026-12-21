@@ -2,6 +2,7 @@ import {
   pickLinearStateId,
   planLinearColumnMove,
   type BoardColumnId,
+  type LinearColumnStateOverrides,
   type KanbanOSTaskLinkedIssue,
   type LinearWorkflowState,
 } from "@kanbanos/shared";
@@ -55,7 +56,11 @@ export async function moveLinkedLinearIssues(
     readonly linkedIssues?: readonly KanbanOSTaskLinkedIssue[];
   } & TrackerSourceDeps,
 ): Promise<LinearMoveResult> {
-  const plan = planLinearColumnMove(params.column, params.linkedIssues);
+  const plan = planLinearColumnMove(
+    params.column,
+    params.linkedIssues,
+    params.columnStateOverrides,
+  );
   if (!plan.ok) return { status: "illegal", reason: plan.reason };
   const token = (await params.getToken())?.trim();
   if (!token) throw new TrackerNotConfiguredError("linear");
@@ -107,6 +112,7 @@ export interface LinearMoveFeedback {
 export async function attemptLinearColumnMove(params: {
   readonly task: { readonly linkedIssues?: readonly KanbanOSTaskLinkedIssue[] };
   readonly column: BoardColumnId;
+  readonly columnStateOverrides?: LinearColumnStateOverrides;
   readonly getToken: () => Promise<string | null>;
   readonly fetchImpl?: typeof fetch;
 }): Promise<LinearMoveFeedback> {
