@@ -61,6 +61,7 @@ describe("provider login rules (generated)", () => {
     expect(classify("openai-codex")).toEqual({ flow: "declarative", hooks: [] });
     expect(classify("github-copilot")).toEqual({ flow: "declarative", hooks: [] });
     expect(classify("cursor")).toEqual({ flow: "declarative", hooks: [] });
+    expect(classify("cloudflare-ai-gateway")).toEqual({ flow: "declarative", hooks: [] });
     expect(classify("gitlab-duo")).toEqual({ flow: "declarative", hooks: [] });
     expect(classify("antigravity-cli")).toEqual({ flow: "hook", hooks: ["antigravity-cli"] });
     expect(classify("amazon-bedrock")).toEqual({ flow: "hook", hooks: ["aws-bedrock"] });
@@ -182,6 +183,13 @@ describe("declarativeProviderLoginFlow", () => {
         },
         afterExchange: "openai-codex-profile",
       },
+    });
+  });
+
+  it("maps the cloudflare-ai-gateway native custom rule to the credential-entry flow", () => {
+    expect(declarativeProviderLoginFlow(entry("cloudflare-ai-gateway"))).toEqual({
+      ok: true,
+      flow: { kind: "credential-entry", providerId: "cloudflare-ai-gateway" },
     });
   });
 

@@ -38,7 +38,8 @@
       "login": {
         "kind": "custom",
         "hook": "cloudflare-ai-gateway"
-      }
+      },
+      "templateIds": ["omp-cloudflare-ai-gateway-chat", "omp-cloudflare-ai-gateway-messages"]
     },
     {
       "id": "cloudflare-workers-ai",

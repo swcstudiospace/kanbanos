@@ -1,6 +1,8 @@
 // OpenAI Codex 登录的后置校验（oh-my-pi openAICodexProfileHook）：从 access token JWT 提取
 // ChatGPT 账号身份；登录阶段既无 account_id 也无 email 时拒绝（token 不属于可识别账号）。
 // 账号 id 存入 credential.accountId（运行时 ChatGPT-Account-Id 头的来源），email 只作校验不落盘。
+import type { OAuthCredential } from "#auth/credential";
+import { AuthError } from "#auth/errors";
 import { Secret } from "#auth/secret";
 import { isRecord } from "#auth/util";
 
@@ -38,4 +40,18 @@ export function codexProfileFromAccessToken(token: Secret): CodexTokenProfile {
       ? { email: email.trim().toLowerCase() }
       : {}),
   };
+}
+
+/** 校验并把 ChatGPT account id_stamp 到凭据上；无身份（无 account id 且无 email）抛 invalid_credential。 */
+export function attachCodexProfile(credential: OAuthCredential): OAuthCredential {
+  const profile = codexProfileFromAccessToken(credential.accessToken);
+  if (profile.accountId === undefined && profile.email === undefined) {
+    throw new AuthError(
+      "invalid_credential",
+      "OpenAI Codex token has no account identity; sign in again",
+    );
+  }
+  return profile.accountId === undefined
+    ? credential
+    : { ...credential, accountId: profile.accountId };
 }

@@ -255,7 +255,7 @@ describe("provider login port", () => {
           name: "Snowflake Cortex",
           authKind: "custom",
           supported: true,
-          requiresAccount: true,
+          requiredFields: ["account"],
         },
       ],
     });
@@ -274,6 +274,42 @@ describe("provider login port", () => {
       "https://myorg-myaccount.snowflakecomputing.com/oauth/authorize",
     );
     await port.cancel({ loginId: started.loginId });
+  });
+
+  it("substitutes <account>/<gateway> tokens from the endpoint metadata when materializing (cloudflare-ai-gateway)", async () => {
+    const created: { templateId?: string; initialConfig?: { api?: { baseUrl?: string } } }[] = [];
+    const configService = {
+      read: async () => ({
+        kanbanosBuiltinProviderTemplates: new Map([
+          [
+            "omp-cloudflare-ai-gateway-messages",
+            {
+              templateId: "omp-cloudflare-ai-gateway-messages",
+              api: {
+                type: "anthropic-messages",
+                baseUrl: "https://gateway.ai.cloudflare.com/v1/<account>/<gateway>/anthropic",
+              },
+            },
+          ],
+        ]),
+      }),
+      createPersonalProvider: async (input: { templateId?: string }) => {
+        created.push(input);
+        return { providerId: "omp-cloudflare-ai-gateway-messages-personal" };
+      },
+    };
+    await expect(
+      materializeLoginProvider(configService as never, {
+        providerId: "cloudflare-ai-gateway",
+        providerName: "Cloudflare AI Gateway",
+        accessToken: "cf-tok",
+        templateIds: ["omp-cloudflare-ai-gateway-messages"],
+        endpoint: JSON.stringify({ accountId: "acct-1", gatewayId: "gw-1" }),
+      }),
+    ).resolves.toEqual(["omp-cloudflare-ai-gateway-messages-personal"]);
+    expect(created[0]?.initialConfig?.api?.baseUrl).toBe(
+      "https://gateway.ai.cloudflare.com/v1/acct-1/gw-1/anthropic",
+    );
   });
 
   it("writes provider credentials into the shared credential store namespace", async () => {

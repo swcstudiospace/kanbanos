@@ -12,6 +12,7 @@ import {
   ProviderLoginEngine,
   SNOWFLAKE_PLACEHOLDER_ORIGIN,
   type OAuthCredential,
+  type ProviderCredentialEntryFlow,
   type ProviderLoginFlow,
   type ProviderSnowflakeOAuthFlow,
 } from "@kanbanos/auth";
@@ -128,6 +129,48 @@ function unsupportedLoginMessage(
  * 登录完成后用 Built-in 模板创建 Personal Provider（access.apiKey = 登录得到的 token），
  * 让 runtime 能直接使用该供应商；模板不存在时返回 undefined（例如尚无模板的 login-required 供应商）。
  */
+/**
+ * 模板 baseUrl 的登录端点替换：Snowflake 占位主机前缀替换为账号 URL;AI Gateway 的
+ * <account>/<gateway> 路径 token 按 credential.endpoint 的 JSON 元数据替换。无变化回 undefined。
+ */
+function substituteEndpointTokens(
+  templateBaseUrl: string,
+  endpoint: string | undefined,
+): string | undefined {
+  if (
+    endpoint === undefined &&
+    (templateBaseUrl.includes("<account>") || templateBaseUrl.includes("<gateway>"))
+  ) {
+    throw new Error("Cloudflare AI Gateway endpoint metadata is missing; sign in again");
+  }
+  if (endpoint === undefined) return undefined;
+  if (templateBaseUrl.startsWith(SNOWFLAKE_PLACEHOLDER_ORIGIN)) {
+    return endpoint + templateBaseUrl.slice(SNOWFLAKE_PLACEHOLDER_ORIGIN.length);
+  }
+  if (!templateBaseUrl.includes("<account>") && !templateBaseUrl.includes("<gateway>")) {
+    return undefined;
+  }
+  let metadata: Record<string, unknown>;
+  try {
+    const parsed: unknown = JSON.parse(endpoint);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      throw new Error("endpoint metadata is not an object");
+    }
+    metadata = parsed as Record<string, unknown>;
+  } catch {
+    // 端点元数据损坏时显式失败（宁可登录报错也不能用字面 <account> URL 建 provider）。
+    throw new Error("Cloudflare AI Gateway endpoint metadata is invalid; sign in again");
+  }
+  const accountId = metadata["accountId"];
+  const gatewayId = metadata["gatewayId"];
+  if (typeof accountId !== "string" || typeof gatewayId !== "string") {
+    throw new Error("Cloudflare AI Gateway endpoint metadata is invalid; sign in again");
+  }
+  return templateBaseUrl
+    .replaceAll("<account>", encodeURIComponent(accountId))
+    .replaceAll("<gateway>", encodeURIComponent(gatewayId));
+}
+
 export async function materializeLoginProvider(
   configService: Pick<ProviderConfigService, "read" | "createPersonalProvider">,
   input: {
@@ -157,15 +200,14 @@ export async function materializeLoginProvider(
   for (const templateId of templateIds) {
     const template = templates.get(templateId);
     const templateBaseUrl = template?.api?.baseUrl;
+    const substitutedBaseUrl =
+      templateBaseUrl === undefined
+        ? undefined
+        : substituteEndpointTokens(templateBaseUrl, input.endpoint);
     const apiOverride =
-      input.endpoint !== undefined &&
-      templateBaseUrl !== undefined &&
-      templateBaseUrl.startsWith(SNOWFLAKE_PLACEHOLDER_ORIGIN)
-        ? new ProviderApiConfig({
-            type: template!.api!.type,
-            baseUrl: input.endpoint + templateBaseUrl.slice(SNOWFLAKE_PLACEHOLDER_ORIGIN.length),
-          })
-        : undefined;
+      substitutedBaseUrl === undefined
+        ? undefined
+        : new ProviderApiConfig({ type: template!.api!.type, baseUrl: substitutedBaseUrl });
     const created = await configService.createPersonalProvider({
       templateId,
       providerName: input.providerName,
@@ -207,6 +249,35 @@ function snowflakeFlow(
   return { kind: "snowflake-oauth", providerId, account: trimmed };
 }
 
+/** 凭据录入登录需要 token/accountId/gatewayId 三字段(begin 的 fields);缺失在协议层拒绝,不建会话。 */
+function credentialEntryFlow(
+  providerId: string,
+  fields: Readonly<Record<string, string>> | undefined,
+): ProviderCredentialEntryFlow {
+  const token = fields?.["token"]?.trim() ?? "";
+  const accountId = fields?.["accountId"]?.trim() ?? "";
+  const gatewayId = fields?.["gatewayId"]?.trim() ?? "";
+  const missing = [
+    ...(token === "" ? ["token"] : []),
+    ...(accountId === "" ? ["accountId"] : []),
+    ...(gatewayId === "" ? ["gatewayId"] : []),
+  ];
+  if (missing.length > 0) {
+    throw new ProtocolRequestError(
+      -32602,
+      `Cloudflare AI Gateway requires fields: ${missing.join(", ")}`,
+    );
+  }
+  const idPattern = /^[A-Za-z0-9_-]+$/;
+  if (!idPattern.test(accountId) || !idPattern.test(gatewayId)) {
+    throw new ProtocolRequestError(
+      -32602,
+      "Cloudflare account id and gateway id may only contain letters, digits, '-' and '_'",
+    );
+  }
+  return { kind: "credential-entry", providerId, token, accountId, gatewayId };
+}
+
 /**
  * 协议端口：provider/loginBegin|loginPoll|loginCancel|validate。
  * 只接受声明式规则（device-code / oauth-code）；依赖 oh-my-pi hook 的 provider 拒绝并说明需要哪些 hook。
@@ -233,7 +304,11 @@ export function createProviderLoginPort(
                 name: entry.name,
                 authKind: entry.authKind,
                 supported: true,
-                ...(mapping.flow.kind === "snowflake-oauth" ? { requiresAccount: true } : {}),
+                ...(mapping.flow.kind === "snowflake-oauth"
+                  ? { requiredFields: ["account"] }
+                  : mapping.flow.kind === "credential-entry"
+                    ? { requiredFields: ["token", "accountId", "gatewayId"] }
+                    : {}),
               }
             : {
                 id: entry.id,
@@ -266,7 +341,9 @@ export function createProviderLoginPort(
       const flow: ProviderLoginFlow =
         mapping.flow.kind === "snowflake-oauth"
           ? snowflakeFlow(mapping.flow.providerId, params.fields?.account)
-          : mapping.flow;
+          : mapping.flow.kind === "credential-entry"
+            ? credentialEntryFlow(mapping.flow.providerId, params.fields)
+            : mapping.flow;
       const started = await engine.begin(flow);
       providerByLoginId.set(started.loginId, entry);
       return started;

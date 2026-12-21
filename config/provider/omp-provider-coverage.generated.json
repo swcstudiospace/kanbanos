@@ -136,10 +136,9 @@
     {
       "id": "cloudflare-ai-gateway",
       "name": "Cloudflare AI Gateway",
-      "disposition": "login-required",
+      "disposition": "generated",
       "authKind": "custom",
-      "reason": "custom-login",
-      "detail": "login: custom"
+      "loginKind": "device-code"
     },
     {
       "id": "cloudflare-workers-ai",
