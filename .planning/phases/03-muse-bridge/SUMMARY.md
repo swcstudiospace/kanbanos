@@ -48,3 +48,7 @@ Listener implemented + deployed both endpoints (details in `specs/muse-bridge.md
 ## Phase 03.4 clean dispatch path (2026-12-21, SPE-53033)
 
 OpenClaw gateway recorded as detour (not used; SPE-53032 closed). Clean path = EmbedStandby link only. Added loopback `POST /bridge/dispatch` injector to standby listener (id-correlated replies, locked sends, 503/504 semantics; tests 40/40), deployed VPS+Mac. Live Hello World over the real Muse link: two frame shapes tried, both no-reply + Muse disconnect at ~30s, link redials and resumes. Dispatch/result schema is Muse-side §8 (unpublished in-repo) — SPE-53033 asks Muse to publish it. Link itself remains UP (hello/sync/ping cadence on both endpoints across rotations).
+
+## Phase 03.5 post-upgrade Hello World retest (2026-12-21)
+
+Omega Prime upgraded; retested over the clean link. Link UP (short rotating sessions ~36–95 s both endpoints). Dispatch attempts: instant-on-live flat frame → no reply frame, 504@30s, disconnect; post-sync attempt → 503 registry-empty race in bot-hardened listener. No Hello World reply received. Request frame sent: `{"type":"link.dispatch","id":"<uuid>","prompt":"Hello World"}`; listener accepts only correlated `link.dispatch.result`. Schema confirmation still requested (SPE-53033 updated with evidence).

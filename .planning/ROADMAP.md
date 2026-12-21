@@ -200,3 +200,7 @@ Plans:
 ## Clean dispatch path over EmbedStandby link (Phase 03.4, 2026-12-21)
 
 **Status:** Injector implemented/deployed (loopback `POST /bridge/dispatch`, id-correlated; 12/12 tests); link UP both endpoints. Live Hello World dispatch unanswered (Muse disconnects ~30 s after both tried frame shapes, then redials) — exact dispatch/result schema is Muse-side §8, publish requested (**SPE-53033**). OpenClaw gateway explicitly not part of the design (SPE-53032 closed). Spec: `specs/muse-bridge.md`.
+
+## Post-upgrade Hello World retest (Phase 03.5, 2026-12-21)
+
+**Status:** Link UP (rotating ~36–95 s sessions, both endpoints). Hello World dispatch post-upgrade: flat frame → no reply, 504@30s, disconnect; post-sync attempt → 503 registry race. No assistant reply received. Schema confirmation requested (**SPE-53033** updated). Spec: `specs/muse-bridge.md`.
