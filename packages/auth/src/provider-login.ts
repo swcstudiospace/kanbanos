@@ -23,6 +23,9 @@ import { exchangeAuthorizationCode } from "#auth/oauth/token";
 import { Secret } from "#auth/secret";
 import { mintMuseCodeKey } from "#auth/provider-login-muse";
 import { codexProfileFromAccessToken } from "#auth/provider-login-codex";
+import { cursorLoginUrl, cursorUuidFromBytes, pollCursorOnce } from "#auth/provider-login-cursor";
+import type { CursorPollState } from "#auth/provider-login-cursor";
+import type { ProviderCursorLoginFlow } from "#auth/provider-login-cursor";
 import { resolveXaiTokenEndpoint } from "#auth/provider-login-xai";
 import { isRecord } from "#auth/util";
 import {
@@ -34,14 +37,11 @@ import {
 } from "#auth/provider-login-kilo";
 import type { ProviderKiloDeviceAuthFlow } from "#auth/provider-login-kilo";
 import {
-  exchangeMistralApiKey,
-  mistralRequest,
-  parseRetryAfterMs,
-  MISTRAL_API_KEY_TTL_MS,
-  MISTRAL_MAX_CONSECUTIVE_FAILURES,
   MISTRAL_POLL_INTERVAL_MS,
+  pollMistralOnce,
   startMistralSignIn,
 } from "#auth/provider-login-mistral";
+import type { MistralPollState } from "#auth/provider-login-mistral";
 import type { ProviderMistralSignInFlow } from "#auth/provider-login-mistral";
 import type { ProviderSnowflakeOAuthFlow } from "#auth/provider-login-snowflake";
 import { snowflakeOAuthConfig } from "#auth/provider-login-snowflake";
@@ -50,6 +50,7 @@ export type { ProviderKiloDeviceAuthFlow } from "#auth/provider-login-kilo";
 export type { ProviderMistralSignInFlow } from "#auth/provider-login-mistral";
 export type { ProviderSnowflakeOAuthFlow } from "#auth/provider-login-snowflake";
 export { SNOWFLAKE_PLACEHOLDER_ORIGIN } from "#auth/provider-login-snowflake";
+export type { ProviderCursorLoginFlow } from "#auth/provider-login-cursor";
 
 /** A login session lives ten minutes unless the rule says otherwise. */
 const DEFAULT_LOGIN_TIMEOUT_MS = 10 * 60 * 1000;
@@ -105,7 +106,8 @@ export type ProviderLoginFlow =
   | ProviderOAuthCodeFlow
   | ProviderKiloDeviceAuthFlow
   | ProviderMistralSignInFlow
-  | ProviderSnowflakeOAuthFlow;
+  | ProviderSnowflakeOAuthFlow
+  | ProviderCursorLoginFlow;
 
 /** Matches kanbanosProviderLoginBeginResultSchema (protocol/toolkit). */
 export interface ProviderLoginBegin {
@@ -182,14 +184,15 @@ interface OAuthSession extends SessionBase {
 
 interface MistralSession extends SessionBase {
   readonly kind: "mistral-sign-in";
-  readonly processId: string;
-  readonly pollUrl: string;
-  readonly codeVerifier: Secret;
-  failures: number;
-  intervalMs: number;
+  readonly poll: MistralPollState;
 }
 
-type Session = DeviceSession | OAuthSession | KiloSession | MistralSession;
+interface CursorSession extends SessionBase {
+  readonly kind: "cursor-login";
+  readonly poll: CursorPollState;
+}
+
+type Session = DeviceSession | OAuthSession | KiloSession | MistralSession | CursorSession;
 
 function parseCallbackUrl(raw: string): CallbackOutcome {
   let url: URL;
@@ -241,16 +244,37 @@ export class ProviderLoginEngine {
         loginId,
         providerId: flow.providerId,
         deadlineAt,
-        processId: started.processId,
-        pollUrl: started.pollUrl,
-        codeVerifier: pkce.verifier,
-        failures: 0,
-        intervalMs: MISTRAL_POLL_INTERVAL_MS,
+        poll: {
+          processId: started.processId,
+          pollUrl: started.pollUrl,
+          codeVerifier: pkce.verifier,
+          failures: 0,
+          intervalMs: MISTRAL_POLL_INTERVAL_MS,
+        },
       });
       return {
         loginId,
         verificationUri: started.signInUrl,
         intervalSeconds: MISTRAL_POLL_INTERVAL_MS / 1000,
+        expiresAt: new Date(deadlineAt).toISOString(),
+      };
+    }
+    if (flow.kind === "cursor-login") {
+      const random = this.deps.randomBytes ?? randomBytes;
+      const pkce = createPkcePair(random);
+      const uuid = cursorUuidFromBytes(random(16));
+      const deadlineAt = this.deps.now() + timeoutMs;
+      this.sessions.set(loginId, {
+        kind: "cursor-login",
+        loginId,
+        providerId: flow.providerId,
+        deadlineAt,
+        poll: { uuid, verifier: pkce.verifier, failures: 0, intervalMs: 2000 },
+      });
+      return {
+        loginId,
+        verificationUri: cursorLoginUrl(pkce.challenge, uuid),
+        intervalSeconds: 2,
         expiresAt: new Date(deadlineAt).toISOString(),
       };
     }
@@ -400,6 +424,9 @@ export class ProviderLoginEngine {
         await this.dispose(session);
         return expired;
       }
+      if (session.kind === "cursor-login") {
+        return await this.pollCursor(session);
+      }
       if (session.kind === "mistral-sign-in") {
         return await this.pollMistral(session);
       }
@@ -431,92 +458,53 @@ export class ProviderLoginEngine {
     await this.dispose(session);
   }
 
+  private async pollCursor(session: CursorSession): Promise<ProviderLoginPoll> {
+    const outcome = await pollCursorOnce(
+      { fetch: this.deps.fetch, now: this.deps.now },
+      session.poll,
+    );
+    if (outcome.status === "pending") {
+      return {
+        status: "pending",
+        ...(outcome.intervalSeconds === undefined
+          ? {}
+          : { intervalSeconds: outcome.intervalSeconds }),
+      };
+    }
+    this.sessions.delete(session.loginId);
+    return this.finish(session, { status: "complete", credential: outcome.credential });
+  }
+
   private async pollMistral(session: MistralSession): Promise<ProviderLoginPoll> {
-    let response: Response;
-    try {
-      response = await mistralRequest(this.deps.fetch, session.pollUrl, { method: "GET" });
-    } catch (error) {
-      if (++session.failures < MISTRAL_MAX_CONSECUTIVE_FAILURES) return { status: "pending" };
-      throw error;
-    }
-    if (response.status === 410) {
-      const expired = this.finish(session, { status: "expired" });
-      await this.dispose(session);
-      return expired;
-    }
-    if (response.status === 429) {
-      session.failures = 0;
-      const retryAfter = response.headers.get("retry-after");
-      const retryMs =
-        retryAfter === null ? undefined : parseRetryAfterMs(retryAfter, this.deps.now());
-      session.intervalMs =
-        retryMs === undefined ? session.intervalMs : Math.min(Math.max(retryMs, 1000), 30_000);
-      return { status: "pending", intervalSeconds: session.intervalMs / 1000 };
-    }
-    let payload: unknown;
-    try {
-      payload = await response.json();
-    } catch {
-      payload = undefined;
-    }
-    const record = response.ok && isRecord(payload) ? payload : undefined;
-    if (record === undefined) {
-      if (++session.failures < MISTRAL_MAX_CONSECUTIVE_FAILURES) return { status: "pending" };
-      throw new AuthError(
-        "server_error",
-        `Mistral sign-in status unavailable with status ${response.status}`,
-      );
-    }
-    session.failures = 0;
-    const status = typeof record["status"] === "string" ? record["status"] : undefined;
-    switch (status) {
+    const outcome = await pollMistralOnce(
+      { fetch: this.deps.fetch, now: this.deps.now },
+      session.poll,
+    );
+    switch (outcome.status) {
       case "pending":
-        return { status: "pending" };
-      case "completed": {
-        const exchangeToken =
-          typeof record["exchange_token"] === "string" ? record["exchange_token"].trim() : "";
-        if (exchangeToken === "") {
-          throw new AuthError(
-            "protocol_error",
-            "Mistral sign-in completed without an exchange token",
-          );
-        }
-        const apiKey = await exchangeMistralApiKey(
-          this.deps.fetch,
-          session.processId,
-          exchangeToken,
-          session.codeVerifier.reveal(),
-        );
-        if (apiKey === undefined) {
-          const denied = this.finish(session, { status: "denied" });
-          await this.dispose(session);
-          return denied;
-        }
-        const secret = new Secret(apiKey);
-        const credential: OAuthCredential = {
-          kind: "oauth",
-          accessToken: secret,
-          expiresAt: this.deps.now() + MISTRAL_API_KEY_TTL_MS,
-          scopes: [],
-          tokenType: "Bearer",
+        return {
+          status: "pending",
+          ...(outcome.intervalSeconds === undefined
+            ? {}
+            : { intervalSeconds: outcome.intervalSeconds }),
         };
-        this.sessions.delete(session.loginId);
-        return this.finish(session, { status: "complete", credential, apiKey: secret });
+      case "denied": {
+        const denied = this.finish(session, { status: "denied" });
+        await this.dispose(session);
+        return denied;
       }
       case "expired": {
         const expired = this.finish(session, { status: "expired" });
         await this.dispose(session);
         return expired;
       }
-      case "denied": {
-        const denied = this.finish(session, { status: "denied" });
-        await this.dispose(session);
-        return denied;
-      }
-      case "error":
-        throw new AuthError("server_error", "Mistral sign-in failed");
-      default:
-        throw new AuthError("protocol_error", "Mistral sign-in returned an unknown state");
+      case "complete":
+        this.sessions.delete(session.loginId);
+        return this.finish(session, {
+          status: "complete",
+          credential: outcome.credential,
+          apiKey: outcome.apiKey,
+        });
     }
   }
 

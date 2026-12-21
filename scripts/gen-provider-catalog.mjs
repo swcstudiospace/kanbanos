@@ -147,7 +147,7 @@ const COVERED_BY_EXISTING = new Map([
  * Providers that reuse a first-party client id, impersonate a vendor CLI or bridge to an agent runtime.
  * Owner ruling (2026-12-20, import-all): providers whose login KanbanOS implements natively in the auth
  * engine reuse the upstream client id (gitlab-duo, gitlab-duo-agent, muse-code, xai-oauth, openai-codex,
- * github-copilot) and are therefore NOT listed here; `classifyAuthBlocker` also checks the declarative
+ * github-copilot, cursor) and are therefore NOT listed here; `classifyAuthBlocker` also checks the declarative
  * native-login bypass before this set. google-ai-ultra stays listed: its OAuth client is approved for
  * oh-my-pi only and its license forbids reuse.
  */
@@ -155,7 +155,6 @@ const TIER_D_PROVIDER_IDS = new Set([
   "anthropic-long-lived",
   "openai-codex-device",
   "google-ai-ultra",
-  "cursor",
   "devin",
   "devin-cli",
   "devin-windsurf",
@@ -615,6 +614,7 @@ const NATIVE_CUSTOM_LOGIN_HOOKS = new Set([
   "mistral-vibe-sign-in",
   "snowflake",
   "github-copilot",
+  "cursor",
 ]);
 function loginRuleHooks(login) {
   if (!isRecord(login)) return [];
@@ -1337,7 +1337,7 @@ function renderNotice(source) {
     "",
     "## Not included",
     "",
-    "The upstream Google AI Ultra sign-in uses an OAuth client approved for oh-my-pi only; neither that client nor any vendor CLI impersonation logic is used. Per the owner ruling (2026-12-20, import-all), providers whose login KanbanOS implements natively in its auth engine (gitlab-duo, gitlab-duo-agent, muse-code, xai-oauth, openai-codex, github-copilot) reuse the upstream OAuth client id exactly as oh-my-pi does; all other first-party client identifiers are excluded (Tier D above).",
+    "The upstream Google AI Ultra sign-in uses an OAuth client approved for oh-my-pi only; neither that client nor any vendor CLI impersonation logic is used. Per the owner ruling (2026-12-20, import-all), providers whose login KanbanOS implements natively in its auth engine (gitlab-duo, gitlab-duo-agent, muse-code, xai-oauth, openai-codex, github-copilot, cursor) reuse the upstream OAuth client id exactly as oh-my-pi does; all other first-party client identifiers are excluded (Tier D above). Copilot and Cursor logins are supported, but their model wires remain blocked (copilot wire-id aliases and custom headers; cursor-agent is protobuf and not generatable).",
     "",
     "## License text",
     "",
