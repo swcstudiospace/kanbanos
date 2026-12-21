@@ -1150,9 +1150,7 @@ describe("ProviderLoginEngine — credential-entry (cloudflare-ai-gateway)", () 
   const gatewayFlow: ProviderCredentialEntryFlow = {
     kind: "credential-entry",
     providerId: "cloudflare-ai-gateway",
-    token: "cf-tok",
-    accountId: "acct-1",
-    gatewayId: "gw-1",
+    fields: { token: "cf-tok", accountId: "acct-1", gatewayId: "gw-1" },
   };
 
   it("completes on first poll with serialized credential, raw-token apiKey and endpoint metadata", async () => {
@@ -1181,6 +1179,31 @@ describe("ProviderLoginEngine — credential-entry (cloudflare-ai-gateway)", () 
     });
   });
 
+  it("serializes workers-ai credentials without a gatewayId key", async () => {
+    const clock = fakeClock();
+    const { fn } = fakeFetch(() => {
+      throw new Error("credential-entry must not fetch");
+    });
+    const engine = new ProviderLoginEngine({
+      fetch: fn,
+      now: clock.now,
+      randomBytes: testRandom(),
+    });
+    const begin = await engine.begin({
+      kind: "credential-entry",
+      providerId: "cloudflare-workers-ai",
+      fields: { token: "wk-tok", accountId: "acct-9" },
+    });
+    const done = await engine.poll({ loginId: begin.loginId });
+    expect(done.status).toBe("complete");
+    expect(JSON.parse(done.credential?.accessToken.reveal() ?? "{}")).toEqual({
+      token: "wk-tok",
+      accountId: "acct-9",
+    });
+    expect(done.apiKey?.reveal()).toBe("wk-tok");
+    expect(JSON.parse(done.credential?.endpoint ?? "{}")).toEqual({ accountId: "acct-9" });
+  });
+
   it("rejects account/gateway ids with URL-unsafe characters", async () => {
     const clock = fakeClock();
     const { fn } = fakeFetch(() => {
@@ -1191,10 +1214,14 @@ describe("ProviderLoginEngine — credential-entry (cloudflare-ai-gateway)", () 
       now: clock.now,
       randomBytes: testRandom(),
     });
-    await expect(engine.begin({ ...gatewayFlow, accountId: "bad/id" })).rejects.toMatchObject({
+    await expect(
+      engine.begin({ ...gatewayFlow, fields: { ...gatewayFlow.fields, accountId: "bad/id" } }),
+    ).rejects.toMatchObject({
       code: "invalid_credential",
     });
-    await expect(engine.begin({ ...gatewayFlow, gatewayId: ".." })).rejects.toMatchObject({
+    await expect(
+      engine.begin({ ...gatewayFlow, fields: { ...gatewayFlow.fields, gatewayId: ".." } }),
+    ).rejects.toMatchObject({
       code: "invalid_credential",
     });
   });
@@ -1209,7 +1236,9 @@ describe("ProviderLoginEngine — credential-entry (cloudflare-ai-gateway)", () 
       now: clock.now,
       randomBytes: testRandom(),
     });
-    await expect(engine.begin({ ...gatewayFlow, gatewayId: "  " })).rejects.toMatchObject({
+    await expect(
+      engine.begin({ ...gatewayFlow, fields: { ...gatewayFlow.fields, gatewayId: "  " } }),
+    ).rejects.toMatchObject({
       code: "invalid_credential",
     });
   });

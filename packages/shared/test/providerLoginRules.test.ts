@@ -53,15 +53,16 @@ describe("provider login rules (generated)", () => {
     expect(classify("kilo")).toEqual({ flow: "declarative", hooks: [] });
     expect(classify("mistral")).toEqual({ flow: "declarative", hooks: [] });
     expect(classify("snowflake")).toEqual({ flow: "declarative", hooks: [] });
-    expect(classify("cloudflare-workers-ai")).toEqual({
+    expect(classify("google-ai-ultra")).toEqual({
       flow: "hook",
-      hooks: ["cloudflare-workers-ai"],
+      hooks: ["google-ai-ultra"],
     });
     expect(classify("devin")).toEqual({ flow: "declarative", hooks: [] });
     expect(classify("openai-codex")).toEqual({ flow: "declarative", hooks: [] });
     expect(classify("github-copilot")).toEqual({ flow: "declarative", hooks: [] });
     expect(classify("cursor")).toEqual({ flow: "declarative", hooks: [] });
     expect(classify("cloudflare-ai-gateway")).toEqual({ flow: "declarative", hooks: [] });
+    expect(classify("cloudflare-workers-ai")).toEqual({ flow: "declarative", hooks: [] });
     expect(classify("gitlab-duo")).toEqual({ flow: "declarative", hooks: [] });
     expect(classify("antigravity-cli")).toEqual({ flow: "hook", hooks: ["antigravity-cli"] });
     expect(classify("amazon-bedrock")).toEqual({ flow: "hook", hooks: ["aws-bedrock"] });
@@ -183,6 +184,13 @@ describe("declarativeProviderLoginFlow", () => {
         },
         afterExchange: "openai-codex-profile",
       },
+    });
+  });
+
+  it("maps the cloudflare-workers-ai native custom rule to the credential-entry flow", () => {
+    expect(declarativeProviderLoginFlow(entry("cloudflare-workers-ai"))).toEqual({
+      ok: true,
+      flow: { kind: "credential-entry", providerId: "cloudflare-workers-ai" },
     });
   });
 

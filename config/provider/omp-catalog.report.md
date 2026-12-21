@@ -321,14 +321,11 @@ Live providers whose login KanbanOS does not implement yet. Their declarative lo
 - `gitlab-duo-agent` (GitLab Duo Agent): 1 on unsupported API `gitlab-duo-agent`
 - `openai-codex` (ChatGPT Plus/Pro (Codex Subscription)): 1 non-chat runner kind, 12 on unsupported API `openai-codex-responses`
 
-### Device-code login (Tier C, needs a new access type) (2)
+### Device-code login (Tier C, needs a new access type) (3)
 
+- `cloudflare-workers-ai` (Cloudflare Workers AI): 2 non-chat runner kind
 - `cursor` (Cursor (Claude, GPT, etc.)): 110 wire-id alias, 89 on unsupported API `cursor-agent`
 - `github-copilot` (GitHub Copilot): 12 wire-id alias, 52 need custom headers
-
-### Custom or hook-based login (Tier C) (1)
-
-- `cloudflare-workers-ai` (Cloudflare Workers AI): login: custom
 
 ### Keyless, local or optional-key endpoints (needs an optional-key access type) (3)
 

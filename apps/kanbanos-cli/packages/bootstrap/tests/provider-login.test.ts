@@ -54,6 +54,12 @@ const snowflakeRules = providerLoginRulesFileSchema.parse({
       login: { kind: "custom", hook: "snowflake" },
       templateIds: ["omp-snowflake-messages"],
     },
+    {
+      id: "local",
+      name: "Local models",
+      authKind: "local",
+      login: { kind: "none" },
+    },
   ],
 });
 

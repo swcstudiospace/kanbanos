@@ -145,8 +145,9 @@
       "name": "Cloudflare Workers AI",
       "disposition": "login-required",
       "authKind": "custom",
-      "reason": "custom-login",
-      "detail": "login: custom"
+      "reason": "device-login",
+      "detail": "2 non-chat runner kind",
+      "loginKind": "device-code"
     },
     {
       "id": "commandcode",
