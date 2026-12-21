@@ -1181,6 +1181,24 @@ describe("ProviderLoginEngine — credential-entry (cloudflare-ai-gateway)", () 
     });
   });
 
+  it("rejects account/gateway ids with URL-unsafe characters", async () => {
+    const clock = fakeClock();
+    const { fn } = fakeFetch(() => {
+      throw new Error("must not fetch");
+    });
+    const engine = new ProviderLoginEngine({
+      fetch: fn,
+      now: clock.now,
+      randomBytes: testRandom(),
+    });
+    await expect(engine.begin({ ...gatewayFlow, accountId: "bad/id" })).rejects.toMatchObject({
+      code: "invalid_credential",
+    });
+    await expect(engine.begin({ ...gatewayFlow, gatewayId: ".." })).rejects.toMatchObject({
+      code: "invalid_credential",
+    });
+  });
+
   it("rejects empty fields at begin", async () => {
     const clock = fakeClock();
     const { fn } = fakeFetch(() => {

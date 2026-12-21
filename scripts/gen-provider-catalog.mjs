@@ -514,6 +514,8 @@ function isLocalHostname(hostname) {
 // Credential-carried path tokens (Cloudflare AI Gateway): substituted at login materialization
 // from credential metadata, so the template keeps the literal tokens. Sentinels are swapped back
 // after URL parsing so the canonical form retains the tokens for grouping and template output.
+// Sentinel collision with a literal upstream segment of the same name would corrupt that
+// segment on restore; the ckt* names are chosen to not occur in real catalog URLs.
 const BASE_URL_PLACEHOLDER_TOKENS = [
   ["<account>", "cktaccountplaceholder"],
   ["<gateway>", "cktgatewayplaceholder"],

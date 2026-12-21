@@ -108,6 +108,7 @@ export function ProviderLoginForm({ provider, onBack, onComplete }: ProviderLogi
         return;
       }
       loginIdRef.current = login.loginId;
+      setFieldValues({});
       setPhase({
         status: "waiting",
         login,

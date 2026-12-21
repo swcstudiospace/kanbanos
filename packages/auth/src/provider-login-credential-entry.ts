@@ -21,10 +21,24 @@ export interface CredentialEntryResult {
   readonly apiKey: Secret;
 }
 
+const CLOUDFLARE_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
+
 function requireField(value: string, label: string): string {
   const trimmed = value.trim();
   if (trimmed === "") {
     throw new AuthError("invalid_credential", `${label} is required`);
+  }
+  return trimmed;
+}
+
+/** account/gateway id 只允许字母数字与 -_（将原样拼入 URL 路径段，杜绝 /..?#% 注入）。 */
+function requireId(value: string, label: string): string {
+  const trimmed = requireField(value, label);
+  if (!CLOUDFLARE_ID_PATTERN.test(trimmed)) {
+    throw new AuthError(
+      "invalid_credential",
+      `${label} may only contain letters, digits, '-' and '_'`,
+    );
   }
   return trimmed;
 }
@@ -35,8 +49,8 @@ export function credentialEntryResult(
   nowMs: number,
 ): CredentialEntryResult {
   const token = requireField(flow.token, "Cloudflare AI Gateway token");
-  const accountId = requireField(flow.accountId, "Cloudflare account id");
-  const gatewayId = requireField(flow.gatewayId, "Cloudflare gateway id");
+  const accountId = requireId(flow.accountId, "Cloudflare account id");
+  const gatewayId = requireId(flow.gatewayId, "Cloudflare gateway id");
   const serialized = JSON.stringify({ token, accountId, gatewayId });
   const apiKey = new Secret(token);
   return {
