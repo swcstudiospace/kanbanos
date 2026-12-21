@@ -51,6 +51,7 @@ describe("provider login rules (generated)", () => {
     expect(classify("muse-code")).toEqual({ flow: "declarative", hooks: [] });
     expect(classify("xai-oauth")).toEqual({ flow: "declarative", hooks: [] });
     expect(classify("kilo")).toEqual({ flow: "declarative", hooks: [] });
+    expect(classify("mistral")).toEqual({ flow: "declarative", hooks: [] });
     expect(classify("cloudflare-workers-ai")).toEqual({
       flow: "hook",
       hooks: ["cloudflare-workers-ai"],
@@ -128,6 +129,13 @@ describe("declarativeProviderLoginFlow", () => {
         scopes: ["openid", "profile", "email", "offline_access", "grok-cli:access", "api:access"],
         headers: { Accept: "application/json" },
       },
+    });
+  });
+
+  it("maps the mistral native custom sign-in rule", () => {
+    expect(declarativeProviderLoginFlow(entry("mistral"))).toEqual({
+      ok: true,
+      flow: { kind: "mistral-sign-in", providerId: "mistral" },
     });
   });
 

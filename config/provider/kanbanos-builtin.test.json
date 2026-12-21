@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "revision": 63,
+  "revision": 64,
   "config": {
     "providerConfigRules": {
       "templateRules": [
@@ -3008,6 +3008,71 @@
               "MiniMax-M3",
               "MiniMax-M3.1-Flash"
             ]
+          }
+        },
+        {
+          "templateId": "omp-mistral",
+          "templateNameMap": {
+            "zh-CN": "Mistral",
+            "en-US": "Mistral"
+          },
+          "config": {
+            "access": {
+              "type": "api-key"
+            },
+            "api": {
+              "type": "openai-chat-completions",
+              "baseUrl": "https://api.mistral.ai/v1"
+            },
+            "builtinModelIds": [
+              "devstral-medium-latest",
+              "codestral-2508",
+              "codestral-latest",
+              "deepseek-v4-1-flash-1017",
+              "devstral-2512",
+              "devstral-latest",
+              "devstral-medium-2507",
+              "devstral-small-2505",
+              "devstral-small-2507",
+              "glm-5-2",
+              "labs-devstral-small-2512",
+              "labs-leanstral-1-5-1",
+              "magistral-medium-latest",
+              "magistral-small",
+              "ministral-14b-2512",
+              "ministral-14b-latest",
+              "ministral-3b-2512",
+              "ministral-3b-latest",
+              "ministral-8b-2512",
+              "ministral-8b-latest",
+              "mistral-large-2411",
+              "mistral-large-2512",
+              "mistral-large-4",
+              "mistral-large-4-0",
+              "mistral-large-4-0-8",
+              "mistral-large-latest",
+              "mistral-medium-2505",
+              "mistral-medium-2508",
+              "mistral-medium-2604",
+              "mistral-medium-latest",
+              "mistral-nemo",
+              "mistral-small-2506",
+              "mistral-small-2603",
+              "mistral-small-latest",
+              "open-mistral-7b",
+              "open-mistral-nemo",
+              "open-mixtral-8x22b",
+              "open-mixtral-8x7b",
+              "pixtral-12b",
+              "pixtral-large-latest",
+              "voxtral-small-2507",
+              "voxtral-small-latest",
+              "zai-glm-5-2",
+              "zai-glm-5-3",
+              "zai-glm-5-3-flash",
+              "zai-glm-5-4"
+            ],
+            "loginKind": "device-code"
           }
         },
         {
@@ -42634,6 +42699,991 @@
             "optionSpecs": {
               "maxOutputTokens": {
                 "max": 262144
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-mistral",
+          "modelId": "codestral-2508",
+          "config": {
+            "properties": {
+              "contextWindow": 256000,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": false,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 8192
+              },
+              "reasoningLevel": {
+                "values": ["disabled"],
+                "map": "{}"
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-mistral",
+          "modelId": "codestral-latest",
+          "config": {
+            "properties": {
+              "contextWindow": 256000,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": false,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 4096
+              },
+              "reasoningLevel": {
+                "values": ["disabled"],
+                "map": "{}"
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-mistral",
+          "modelId": "deepseek-v4-1-flash-1017",
+          "config": {
+            "properties": {
+              "contextWindow": 1048576,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 128000
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-mistral",
+          "modelId": "devstral-2512",
+          "config": {
+            "properties": {
+              "contextWindow": 262144,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": false,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 262144
+              },
+              "reasoningLevel": {
+                "values": ["disabled"],
+                "map": "{}"
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-mistral",
+          "modelId": "devstral-latest",
+          "config": {
+            "properties": {
+              "contextWindow": 262144,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": false,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 262144
+              },
+              "reasoningLevel": {
+                "values": ["disabled"],
+                "map": "{}"
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-mistral",
+          "modelId": "devstral-medium-2507",
+          "config": {
+            "properties": {
+              "contextWindow": 128000,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": false,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 128000
+              },
+              "reasoningLevel": {
+                "values": ["disabled"],
+                "map": "{}"
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-mistral",
+          "modelId": "devstral-medium-latest",
+          "config": {
+            "properties": {
+              "contextWindow": 262144,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": false,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 262144
+              },
+              "reasoningLevel": {
+                "values": ["disabled"],
+                "map": "{}"
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-mistral",
+          "modelId": "devstral-small-2505",
+          "config": {
+            "properties": {
+              "contextWindow": 128000,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": false,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 128000
+              },
+              "reasoningLevel": {
+                "values": ["disabled"],
+                "map": "{}"
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-mistral",
+          "modelId": "devstral-small-2507",
+          "config": {
+            "properties": {
+              "contextWindow": 128000,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": false,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 128000
+              },
+              "reasoningLevel": {
+                "values": ["disabled"],
+                "map": "{}"
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-mistral",
+          "modelId": "glm-5-2",
+          "config": {
+            "properties": {
+              "contextWindow": 1048576,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": false,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 131072
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-mistral",
+          "modelId": "labs-devstral-small-2512",
+          "config": {
+            "properties": {
+              "contextWindow": 256000,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 256000
+              },
+              "reasoningLevel": {
+                "values": ["disabled"],
+                "map": "{}"
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-mistral",
+          "modelId": "labs-leanstral-1-5-1",
+          "config": {
+            "properties": {
+              "contextWindow": 262144,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 128000
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-mistral",
+          "modelId": "magistral-medium-latest",
+          "config": {
+            "properties": {
+              "contextWindow": 262144,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 262144
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-mistral",
+          "modelId": "magistral-small",
+          "config": {
+            "properties": {
+              "contextWindow": 128000,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": false,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 128000
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-mistral",
+          "modelId": "ministral-14b-2512",
+          "config": {
+            "properties": {
+              "contextWindow": 262144,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 262144
+              },
+              "reasoningLevel": {
+                "values": ["disabled"],
+                "map": "{}"
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-mistral",
+          "modelId": "ministral-14b-latest",
+          "config": {
+            "properties": {
+              "contextWindow": 262144,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 262144
+              },
+              "reasoningLevel": {
+                "values": ["disabled"],
+                "map": "{}"
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-mistral",
+          "modelId": "ministral-3b-2512",
+          "config": {
+            "properties": {
+              "contextWindow": 131072,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 131072
+              },
+              "reasoningLevel": {
+                "values": ["disabled"],
+                "map": "{}"
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-mistral",
+          "modelId": "ministral-3b-latest",
+          "config": {
+            "properties": {
+              "contextWindow": 131072,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 131072
+              },
+              "reasoningLevel": {
+                "values": ["disabled"],
+                "map": "{}"
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-mistral",
+          "modelId": "ministral-8b-2512",
+          "config": {
+            "properties": {
+              "contextWindow": 262144,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 262144
+              },
+              "reasoningLevel": {
+                "values": ["disabled"],
+                "map": "{}"
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-mistral",
+          "modelId": "ministral-8b-latest",
+          "config": {
+            "properties": {
+              "contextWindow": 262144,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 262144
+              },
+              "reasoningLevel": {
+                "values": ["disabled"],
+                "map": "{}"
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-mistral",
+          "modelId": "mistral-large-2411",
+          "config": {
+            "properties": {
+              "contextWindow": 131072,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": false,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 16384
+              },
+              "reasoningLevel": {
+                "values": ["disabled"],
+                "map": "{}"
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-mistral",
+          "modelId": "mistral-large-2512",
+          "config": {
+            "properties": {
+              "contextWindow": 262144,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 262144
+              },
+              "reasoningLevel": {
+                "values": ["disabled"],
+                "map": "{}"
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-mistral",
+          "modelId": "mistral-large-4",
+          "config": {
+            "properties": {
+              "contextWindow": 1048576,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 262144
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-mistral",
+          "modelId": "mistral-large-4-0",
+          "config": {
+            "properties": {
+              "contextWindow": 1000000,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-mistral",
+          "modelId": "mistral-large-4-0-8",
+          "config": {
+            "properties": {
+              "contextWindow": 1048576,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 262144
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-mistral",
+          "modelId": "mistral-large-latest",
+          "config": {
+            "properties": {
+              "contextWindow": 1048576,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 262144
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-mistral",
+          "modelId": "mistral-medium-2505",
+          "config": {
+            "properties": {
+              "contextWindow": 131072,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 131072
+              },
+              "reasoningLevel": {
+                "values": ["disabled"],
+                "map": "{}"
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-mistral",
+          "modelId": "mistral-medium-2508",
+          "config": {
+            "properties": {
+              "contextWindow": 262144,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 262144
+              },
+              "reasoningLevel": {
+                "values": ["disabled"],
+                "map": "{}"
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-mistral",
+          "modelId": "mistral-medium-2604",
+          "config": {
+            "properties": {
+              "contextWindow": 262144,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 262144
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-mistral",
+          "modelId": "mistral-medium-latest",
+          "config": {
+            "properties": {
+              "contextWindow": 262144,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 262144
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-mistral",
+          "modelId": "mistral-nemo",
+          "config": {
+            "properties": {
+              "contextWindow": 128000,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": false,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 128000
+              },
+              "reasoningLevel": {
+                "values": ["disabled"],
+                "map": "{}"
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-mistral",
+          "modelId": "mistral-small-2506",
+          "config": {
+            "properties": {
+              "contextWindow": 128000,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 16384
+              },
+              "reasoningLevel": {
+                "values": ["disabled"],
+                "map": "{}"
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-mistral",
+          "modelId": "mistral-small-2603",
+          "config": {
+            "properties": {
+              "contextWindow": 262144,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 256000
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-mistral",
+          "modelId": "mistral-small-latest",
+          "config": {
+            "properties": {
+              "contextWindow": 262144,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 256000
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-mistral",
+          "modelId": "open-mistral-7b",
+          "config": {
+            "properties": {
+              "contextWindow": 8000,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": false,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 8000
+              },
+              "reasoningLevel": {
+                "values": ["disabled"],
+                "map": "{}"
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-mistral",
+          "modelId": "open-mistral-nemo",
+          "config": {
+            "properties": {
+              "contextWindow": 128000,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": false,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 128000
+              },
+              "reasoningLevel": {
+                "values": ["disabled"],
+                "map": "{}"
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-mistral",
+          "modelId": "open-mixtral-8x22b",
+          "config": {
+            "properties": {
+              "contextWindow": 64000,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": false,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 64000
+              },
+              "reasoningLevel": {
+                "values": ["disabled"],
+                "map": "{}"
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-mistral",
+          "modelId": "open-mixtral-8x7b",
+          "config": {
+            "properties": {
+              "contextWindow": 32000,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": false,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 32000
+              },
+              "reasoningLevel": {
+                "values": ["disabled"],
+                "map": "{}"
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-mistral",
+          "modelId": "pixtral-12b",
+          "config": {
+            "properties": {
+              "contextWindow": 128000,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 128000
+              },
+              "reasoningLevel": {
+                "values": ["disabled"],
+                "map": "{}"
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-mistral",
+          "modelId": "pixtral-large-latest",
+          "config": {
+            "properties": {
+              "contextWindow": 128000,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 128000
+              },
+              "reasoningLevel": {
+                "values": ["disabled"],
+                "map": "{}"
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-mistral",
+          "modelId": "voxtral-small-2507",
+          "config": {
+            "properties": {
+              "contextWindow": 32768,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": false,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 32000
+              },
+              "reasoningLevel": {
+                "values": ["disabled"],
+                "map": "{}"
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-mistral",
+          "modelId": "voxtral-small-latest",
+          "config": {
+            "properties": {
+              "contextWindow": 32768,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": false,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 32000
+              },
+              "reasoningLevel": {
+                "values": ["disabled"],
+                "map": "{}"
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-mistral",
+          "modelId": "zai-glm-5-2",
+          "config": {
+            "properties": {
+              "contextWindow": 1048576,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": false,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 131072
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-mistral",
+          "modelId": "zai-glm-5-3",
+          "config": {
+            "properties": {
+              "contextWindow": 1048576,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": false,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 131072
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-mistral",
+          "modelId": "zai-glm-5-3-flash",
+          "config": {
+            "properties": {
+              "contextWindow": 1048576,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 131072
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-mistral",
+          "modelId": "zai-glm-5-4",
+          "config": {
+            "properties": {
+              "contextWindow": 1048576,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 128000
               }
             }
           }

@@ -2,6 +2,7 @@ import { request } from "node:http";
 import { describe, expect, it } from "vitest";
 import { ProviderLoginEngine } from "#auth/provider-login";
 import type { ProviderDeviceCodeFlow, ProviderOAuthCodeFlow } from "#auth/provider-login";
+import type { RecordedCall } from "./helpers.js";
 import { fakeClock, fakeFetch, jsonResponse } from "./helpers.js";
 
 function httpGet(url: string): Promise<{ status: number; body: string }> {
@@ -650,6 +651,118 @@ describe("ProviderLoginEngine — kilo-device-auth", () => {
     const expiredBegin = await expired.begin({ kind: "kilo-device-auth", providerId: "kilo" });
     await expect(expired.poll({ loginId: expiredBegin.loginId })).resolves.toEqual({
       status: "expired",
+    });
+  });
+});
+
+describe("ProviderLoginEngine — mistral-sign-in", () => {
+  const startBody = {
+    process_id: "proc-1",
+    sign_in_url: "https://console.mistral.ai/vibe/sign-in",
+    poll_url: "https://console.mistral.ai/api/vibe/sign-in/proc-1/poll",
+    expires_at: "2999-01-01T00:00:00.000Z",
+  };
+  const startUrl = "https://console.mistral.ai/api/vibe/sign-in";
+  const exchangeUrl = "https://console.mistral.ai/api/vibe/sign-in/proc-1/exchange";
+  const buildEngine = (
+    poll: (call: RecordedCall) => Response,
+    exchange: () => Response = () => jsonResponse(200, { api_key: "m-key" }),
+    start: () => Response = () => jsonResponse(200, startBody),
+  ) => {
+    const clock = fakeClock();
+    const { fn, calls } = fakeFetch((call) => {
+      if (call.url === startUrl) return start();
+      if (call.url === startBody.poll_url) return poll(call);
+      if (call.url === exchangeUrl) return exchange();
+      throw new Error(`unexpected url ${call.url}`);
+    });
+    return {
+      clock,
+      calls,
+      engine: new ProviderLoginEngine({ fetch: fn, now: clock.now, randomBytes: testRandom() }),
+    };
+  };
+
+  it("starts the sign-in, polls until completed and exchanges for the API key", async () => {
+    let pollCount = 0;
+    const { engine, calls } = buildEngine(() => {
+      pollCount += 1;
+      return pollCount === 1
+        ? jsonResponse(200, { status: "pending" })
+        : jsonResponse(200, { status: "completed", exchange_token: "ex-tok" });
+    });
+    const begin = await engine.begin({ kind: "mistral-sign-in", providerId: "mistral" });
+    expect(begin.verificationUri).toBe(startBody.sign_in_url);
+    expect(begin.userCode).toBeUndefined();
+    expect(begin.intervalSeconds).toBe(3);
+    expect(calls[0]?.method).toBe("POST");
+    expect(calls[0]?.rawBody).toContain('"code_challenge_method":"S256"');
+
+    await expect(engine.poll({ loginId: begin.loginId })).resolves.toEqual({ status: "pending" });
+    const done = await engine.poll({ loginId: begin.loginId });
+    expect(done.status).toBe("complete");
+    expect(done.apiKey?.reveal()).toBe("m-key");
+    expect(done.credential?.accessToken.reveal()).toBe("m-key");
+    expect(calls[3]?.url).toBe(exchangeUrl);
+    expect(calls[3]?.rawBody).toContain('"exchange_token":"ex-tok"');
+    expect(calls[3]?.rawBody).toContain('"code_verifier":"');
+  });
+
+  it("maps denied/expired payloads and HTTP 410", async () => {
+    const denied = buildEngine(() => jsonResponse(200, { status: "denied" }));
+    const deniedBegin = await denied.engine.begin({
+      kind: "mistral-sign-in",
+      providerId: "mistral",
+    });
+    await expect(denied.engine.poll({ loginId: deniedBegin.loginId })).resolves.toEqual({
+      status: "denied",
+    });
+    const expired = buildEngine(() => new Response(null, { status: 410 }));
+    const expiredBegin = await expired.engine.begin({
+      kind: "mistral-sign-in",
+      providerId: "mistral",
+    });
+    await expect(expired.engine.poll({ loginId: expiredBegin.loginId })).resolves.toEqual({
+      status: "expired",
+    });
+  });
+
+  it("maps a workspace-denied exchange (403/9004) to denied", async () => {
+    const { engine } = buildEngine(
+      () => jsonResponse(200, { status: "completed", exchange_token: "ex-tok" }),
+      () => jsonResponse(403, { error_code: 9004 }),
+    );
+    const begin = await engine.begin({ kind: "mistral-sign-in", providerId: "mistral" });
+    await expect(engine.poll({ loginId: begin.loginId })).resolves.toEqual({ status: "denied" });
+  });
+
+  it("rejects a poll URL outside the console /api path", async () => {
+    const { engine } = buildEngine(
+      () => jsonResponse(200, { status: "pending" }),
+      undefined,
+      () =>
+        jsonResponse(200, {
+          ...startBody,
+          poll_url: "https://evil.example/api/vibe/sign-in/proc-1/poll",
+        }),
+    );
+    await expect(
+      engine.begin({ kind: "mistral-sign-in", providerId: "mistral" }),
+    ).rejects.toMatchObject({ code: "protocol_error" });
+  });
+
+  it("honors Retry-After on HTTP 429 by widening the poll interval", async () => {
+    const { engine } = buildEngine(
+      () =>
+        new Response(null, {
+          status: 429,
+          headers: { "retry-after": "7" },
+        }),
+    );
+    const begin = await engine.begin({ kind: "mistral-sign-in", providerId: "mistral" });
+    await expect(engine.poll({ loginId: begin.loginId })).resolves.toEqual({
+      status: "pending",
+      intervalSeconds: 7,
     });
   });
 });
