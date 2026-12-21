@@ -318,6 +318,42 @@ describe("provider login port", () => {
     );
   });
 
+  it("substitutes the {region} host token from endpoint metadata when materializing (bedrock-mantle)", async () => {
+    const created: { templateId?: string; initialConfig?: { api?: { baseUrl?: string } } }[] = [];
+    const configService = {
+      read: async () => ({
+        kanbanosBuiltinProviderTemplates: new Map([
+          [
+            "omp-bedrock-mantle",
+            {
+              templateId: "omp-bedrock-mantle",
+              api: {
+                type: "openai-responses",
+                baseUrl: "https://bedrock-mantle.{region}.api.aws/openai/v1",
+              },
+            },
+          ],
+        ]),
+      }),
+      createPersonalProvider: async (input: { templateId?: string }) => {
+        created.push(input);
+        return { providerId: "omp-bedrock-mantle-personal" };
+      },
+    };
+    await expect(
+      materializeLoginProvider(configService as never, {
+        providerId: "bedrock-mantle",
+        providerName: "Amazon Bedrock Mantle",
+        accessToken: "mk-tok",
+        templateIds: ["omp-bedrock-mantle"],
+        endpoint: JSON.stringify({ region: "eu-west-1" }),
+      }),
+    ).resolves.toEqual(["omp-bedrock-mantle-personal"]);
+    expect(created[0]?.initialConfig?.api?.baseUrl).toBe(
+      "https://bedrock-mantle.eu-west-1.api.aws/openai/v1",
+    );
+  });
+
   it("writes provider credentials into the shared credential store namespace", async () => {
     const changes: Record<string, string | null>[] = [];
     const sink = createSharedCredentialSink({

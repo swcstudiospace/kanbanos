@@ -63,12 +63,13 @@ describe("provider login rules (generated)", () => {
     expect(classify("cursor")).toEqual({ flow: "declarative", hooks: [] });
     expect(classify("cloudflare-ai-gateway")).toEqual({ flow: "declarative", hooks: [] });
     expect(classify("cloudflare-workers-ai")).toEqual({ flow: "declarative", hooks: [] });
+    expect(classify("bedrock-mantle")).toEqual({ flow: "declarative", hooks: [] });
     expect(classify("gitlab-duo")).toEqual({ flow: "declarative", hooks: [] });
     expect(classify("antigravity-cli")).toEqual({ flow: "hook", hooks: ["antigravity-cli"] });
     expect(classify("amazon-bedrock")).toEqual({ flow: "hook", hooks: ["aws-bedrock"] });
     expect(classify("local")).toEqual({ flow: "keyless", hooks: [] });
     expect(classify("web")).toEqual({ flow: "keyless", hooks: [] });
-    expect(classify("bedrock-mantle")).toEqual({ flow: "keyless", hooks: [] });
+    // bedrock-mantle 移出 keyless（凭据录入登录），见上方 declarative 断言。
   });
 
   it("collectLoginRuleHooks ignores empty strings and non-object endpoint blocks", () => {
@@ -184,6 +185,13 @@ describe("declarativeProviderLoginFlow", () => {
         },
         afterExchange: "openai-codex-profile",
       },
+    });
+  });
+
+  it("maps the bedrock-mantle env-hook rule to the credential-entry flow", () => {
+    expect(declarativeProviderLoginFlow(entry("bedrock-mantle"))).toEqual({
+      ok: true,
+      flow: { kind: "credential-entry", providerId: "bedrock-mantle" },
     });
   });
 

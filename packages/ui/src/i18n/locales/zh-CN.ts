@@ -1902,6 +1902,7 @@ const zhCN: Record<string, string> = {
   "login.providers.field.token": "API Token",
   "login.providers.field.accountId": "账号 ID",
   "login.providers.field.gatewayId": "网关 ID",
+  "login.providers.field.region": "AWS 区域",
   "login.providers.open": "打开登录页面",
   "login.providers.userCode": "代码：{code}",
   "login.providers.manualLabel": "回调地址",

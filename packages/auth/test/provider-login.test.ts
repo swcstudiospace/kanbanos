@@ -1204,6 +1204,30 @@ describe("ProviderLoginEngine — credential-entry (cloudflare-ai-gateway)", () 
     expect(JSON.parse(done.credential?.endpoint ?? "{}")).toEqual({ accountId: "acct-9" });
   });
 
+  it("serializes bedrock-mantle credentials as {token} with region only in endpoint metadata", async () => {
+    const clock = fakeClock();
+    const { fn } = fakeFetch(() => {
+      throw new Error("credential-entry must not fetch");
+    });
+    const engine = new ProviderLoginEngine({
+      fetch: fn,
+      now: clock.now,
+      randomBytes: testRandom(),
+    });
+    const begin = await engine.begin({
+      kind: "credential-entry",
+      providerId: "bedrock-mantle",
+      fields: { token: "mk-tok", region: "us-east-1" },
+    });
+    const done = await engine.poll({ loginId: begin.loginId });
+    expect(done.status).toBe("complete");
+    expect(JSON.parse(done.credential?.accessToken.reveal() ?? "{}")).toEqual({
+      token: "mk-tok",
+    });
+    expect(done.apiKey?.reveal()).toBe("mk-tok");
+    expect(JSON.parse(done.credential?.endpoint ?? "{}")).toEqual({ region: "us-east-1" });
+  });
+
   it("rejects account/gateway ids with URL-unsafe characters", async () => {
     const clock = fakeClock();
     const { fn } = fakeFetch(() => {

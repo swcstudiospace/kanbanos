@@ -24,6 +24,7 @@ import {
   type ProviderConfigService,
 } from "@kanbanos/provider";
 import {
+  classifyProviderLoginRule,
   declarativeProviderLoginFlow,
   providerLoginRulesFileSchema,
   type KanbanOSProviderLoginBeginParams,
@@ -137,19 +138,22 @@ function substituteEndpointTokens(
   templateBaseUrl: string,
   endpoint: string | undefined,
 ): string | undefined {
-  if (
-    endpoint === undefined &&
-    (templateBaseUrl.includes("<account>") || templateBaseUrl.includes("<gateway>"))
-  ) {
-    throw new Error("Cloudflare AI Gateway endpoint metadata is missing; sign in again");
+  const tokenKeys = [
+    ["<account>", "accountId"],
+    ["<gateway>", "gatewayId"],
+    ["{region}", "region"],
+  ] as const;
+  const presentTokens = tokenKeys.filter(([token]) => templateBaseUrl.includes(token));
+  if (endpoint === undefined) {
+    if (presentTokens.length > 0) {
+      throw new Error("Login endpoint metadata is missing; sign in again");
+    }
+    return undefined;
   }
-  if (endpoint === undefined) return undefined;
   if (templateBaseUrl.startsWith(SNOWFLAKE_PLACEHOLDER_ORIGIN)) {
     return endpoint + templateBaseUrl.slice(SNOWFLAKE_PLACEHOLDER_ORIGIN.length);
   }
-  if (!templateBaseUrl.includes("<account>") && !templateBaseUrl.includes("<gateway>")) {
-    return undefined;
-  }
+  if (presentTokens.length === 0) return undefined;
   let metadata: Record<string, unknown>;
   try {
     const parsed: unknown = JSON.parse(endpoint);
@@ -158,17 +162,18 @@ function substituteEndpointTokens(
     }
     metadata = parsed as Record<string, unknown>;
   } catch {
-    // 端点元数据损坏时显式失败（宁可登录报错也不能用字面 <account> URL 建 provider）。
-    throw new Error("Cloudflare AI Gateway endpoint metadata is invalid; sign in again");
+    // 端点元数据损坏时显式失败（宁可登录报错也不能用字面 token URL 建 provider）。
+    throw new Error("Login endpoint metadata is invalid; sign in again");
   }
-  const accountId = metadata["accountId"];
-  const gatewayId = metadata["gatewayId"];
-  if (typeof accountId !== "string" || typeof gatewayId !== "string") {
-    throw new Error("Cloudflare AI Gateway endpoint metadata is invalid; sign in again");
+  let substituted = templateBaseUrl;
+  for (const [token, key] of presentTokens) {
+    const value = metadata[key];
+    if (typeof value !== "string" || value === "") {
+      throw new Error("Login endpoint metadata is invalid; sign in again");
+    }
+    substituted = substituted.replaceAll(token, encodeURIComponent(value));
   }
-  return templateBaseUrl
-    .replaceAll("<account>", encodeURIComponent(accountId))
-    .replaceAll("<gateway>", encodeURIComponent(gatewayId));
+  return substituted;
 }
 
 export async function materializeLoginProvider(
@@ -254,6 +259,7 @@ function snowflakeFlow(
 const CREDENTIAL_ENTRY_FIELDS: Readonly<Record<string, readonly string[]>> = {
   "cloudflare-ai-gateway": ["token", "accountId", "gatewayId"],
   "cloudflare-workers-ai": ["token", "accountId"],
+  "bedrock-mantle": ["token", "region"],
 };
 
 function credentialEntryFlow(
@@ -272,7 +278,7 @@ function credentialEntryFlow(
     throw new ProtocolRequestError(-32602, `${providerId} requires fields: ${missing.join(", ")}`);
   }
   const idPattern = /^[A-Za-z0-9_-]+$/;
-  for (const name of ["accountId", "gatewayId"]) {
+  for (const name of ["accountId", "gatewayId", "region"]) {
     if (values[name] !== undefined && !idPattern.test(values[name])) {
       throw new ProtocolRequestError(
         -32602,
@@ -302,8 +308,9 @@ export function createProviderLoginPort(
     async catalog(): Promise<KanbanOSProviderLoginCatalogResult> {
       return {
         // keyless(local/web)不是登录供应商,不进登录目录(表单里没有可登录项,避免误导)。
+        // 按分类过滤而非 authKind：bedrock-mantle 同为 local authKind 但有凭据录入登录,必须可见。
         providers: options.rules.providers
-          .filter((entry) => entry.authKind !== "local")
+          .filter((entry) => classifyProviderLoginRule(entry).flow !== "keyless")
           .map((entry) => {
             const mapping = declarativeProviderLoginFlow(entry);
             return mapping.ok

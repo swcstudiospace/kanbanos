@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "revision": 67,
+  "revision": 68,
   "config": {
     "providerConfigRules": {
       "templateRules": [
@@ -1462,6 +1462,30 @@
               "zai-org/GLM-5.3-Fast",
               "zai-org/GLM-5.3-Flash"
             ]
+          }
+        },
+        {
+          "templateId": "omp-bedrock-mantle",
+          "templateNameMap": {
+            "zh-CN": "Amazon Bedrock Mantle",
+            "en-US": "Amazon Bedrock Mantle"
+          },
+          "config": {
+            "access": {
+              "type": "api-key"
+            },
+            "api": {
+              "type": "openai-responses",
+              "baseUrl": "https://bedrock-mantle.{region}.api.aws/openai/v1"
+            },
+            "builtinModelIds": [
+              "openai.gpt-5.6-terra",
+              "openai.gpt-5.4",
+              "openai.gpt-5.5",
+              "openai.gpt-5.6-luna",
+              "openai.gpt-5.6-sol"
+            ],
+            "loginKind": "device-code"
           }
         },
         {
@@ -19216,6 +19240,101 @@
             "optionSpecs": {
               "maxOutputTokens": {
                 "max": 131072
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-bedrock-mantle",
+          "modelId": "openai.gpt-5.4",
+          "config": {
+            "properties": {
+              "contextWindow": 272000,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 128000
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-bedrock-mantle",
+          "modelId": "openai.gpt-5.5",
+          "config": {
+            "properties": {
+              "contextWindow": 272000,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 128000
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-bedrock-mantle",
+          "modelId": "openai.gpt-5.6-luna",
+          "config": {
+            "properties": {
+              "contextWindow": 272000,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 128000
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-bedrock-mantle",
+          "modelId": "openai.gpt-5.6-sol",
+          "config": {
+            "properties": {
+              "contextWindow": 272000,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 128000
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-bedrock-mantle",
+          "modelId": "openai.gpt-5.6-terra",
+          "config": {
+            "properties": {
+              "contextWindow": 272000,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 128000
               }
             }
           }

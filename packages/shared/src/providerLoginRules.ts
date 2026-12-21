@@ -170,6 +170,10 @@ export function classifyProviderLoginRule(
 ): ProviderLoginRuleClassification {
   const login = entry.login ?? {};
   const kind = asString(login.kind);
+  // Bedrock Mantle: bearer token + region 的凭据录入由原生 credential-entry 流执行（非 keyless）。
+  if (asString(entry.envHook) === "aws-bedrock-mantle") {
+    return { flow: "declarative", hooks: [] };
+  }
   if (kind === "none" || entry.allowsMissingApiKey === true) {
     return { flow: "keyless", hooks: [] };
   }
@@ -317,6 +321,9 @@ export function declarativeProviderLoginFlow(
   const classification = classifyProviderLoginRule(entry);
   if (classification.flow === "keyless") {
     return { ok: false, reason: "keyless", hooks: [], missing: [] };
+  }
+  if (asString(entry.envHook) === "aws-bedrock-mantle") {
+    return { ok: true, flow: { kind: "credential-entry", providerId: entry.id } };
   }
   if (classification.flow !== "declarative" || entry.login === null) {
     return { ok: false, reason: "hook", hooks: classification.hooks, missing: [] };
