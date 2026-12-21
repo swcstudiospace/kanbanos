@@ -94,6 +94,9 @@ export function mapSessionSummaryToTaskMeta(
       ...(summary.lastAssistantPreview
         ? { lastAssistantPreview: summary.lastAssistantPreview }
         : {}),
+      ...(summary.foregroundExecutionId
+        ? { foregroundExecutionId: summary.foregroundExecutionId }
+        : {}),
     },
   );
 }

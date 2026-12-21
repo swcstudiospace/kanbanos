@@ -18,6 +18,8 @@ export interface TaskListRowActivity {
   pendingInteractions?: PendingInteractionSummary;
   /** 侧栏工作流运行行的数据；无 run 时缺席。 */
   workflowActivity?: SessionWorkflowActivity;
+  /** 前台执行身份（看板中断守卫用）；无前台执行时缺席。 */
+  foregroundExecutionId?: string;
 }
 
 export type TaskListMetaWithActivity = KanbanOSTaskMeta & {

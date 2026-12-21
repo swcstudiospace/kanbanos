@@ -14,7 +14,7 @@ import { LinkedIssuesSection } from "@/board/LinkedIssuesSection.js";
 import { TrackerTokenForm } from "@/board/TrackerTokenForm.js";
 import { LinearMoveControl } from "@/board/LinearMoveControl.js";
 import { useServices } from "@/hooks/useServices.js";
-import { isTaskListRowRunning } from "@/v4/taskListRowActivity.js";
+import { getTaskListRowActivity, isTaskListRowRunning } from "@/v4/taskListRowActivity.js";
 
 export interface TaskWindowProps {
   readonly task: KanbanOSTaskMeta;
@@ -101,21 +101,16 @@ export function TaskWindow({
     });
   }, [runningKey]);
 
-  // 中断当前轮生成：先读快照拿前台执行身份再带守卫停（同会话页 stop 路径），
+  // 中断当前轮生成：带前台执行身份守卫停（同会话页 stop 路径），
   // 迟到的点击不会误杀已换轮的新一轮；无前台执行时按错误呈现（本轮已自行结束）。
   const handleInterrupt = async (session: KanbanOSTaskMeta) => {
     setInterruptingTaskIds((current) => new Set(current).add(session.taskId));
     setInterruptErrorTaskId(undefined);
     try {
-      const snapshot = await kanbanosTaskService.getTaskSnapshot({
-        taskId: session.taskId,
-        workspacePath: session.workspacePath,
-        ...(session.workspaceIdentity ? { workspaceIdentity: session.workspaceIdentity } : {}),
-      });
-      const foregroundExecutionId = snapshot?.control?.activeWorks.find(
-        (work) => work.foregroundExecutionId,
-      )?.foregroundExecutionId;
-      if (!snapshot || !foregroundExecutionId) {
+      // 守卫身份来自 sessions-index 实时活动（与会话页 activeWorks 同源投影）；
+      // 缺席表示本轮已结束或投影未到，不发无守卫停止。
+      const foregroundExecutionId = getTaskListRowActivity(session)?.foregroundExecutionId;
+      if (!foregroundExecutionId) {
         setInterruptErrorTaskId(session.taskId);
         return;
       }

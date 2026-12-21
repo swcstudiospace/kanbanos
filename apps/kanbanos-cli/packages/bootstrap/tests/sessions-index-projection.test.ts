@@ -192,11 +192,43 @@ describe("SessionsIndexProjection 黄金测试（L1）", () => {
         activeWorks: [{ kind: "goalVerifier" as const, startedAt: 1 }],
       },
     };
-    expect(deriveSessionSummary(otherActiveWork, {
+    expect(
+      deriveSessionSummary(otherActiveWork, {
+        workspaceId: "ws-1",
+        createdAt: 1,
+        lastActivityAt: 2,
+      }),
+    ).toMatchObject({ hasCompactWork: false });
+  });
+
+  it("foregroundExecutionId：从首个带身份的 activeWork 派生，缺席不下发", () => {
+    const base = projectionFor("s-fg", []).getSnapshot();
+    const withFg = {
+      ...base,
+      control: {
+        ...base.control,
+        activeWorks: [
+          { kind: "compact" as const, startedAt: 1 },
+          { kind: "primaryTurn" as const, startedAt: 2, foregroundExecutionId: "exec-42" },
+        ],
+      },
+    };
+    expect(
+      deriveSessionSummary(withFg, { workspaceId: "ws-1", createdAt: 1, lastActivityAt: 2 }),
+    ).toMatchObject({ foregroundExecutionId: "exec-42" });
+    const withoutFg = {
+      ...base,
+      control: {
+        ...base.control,
+        activeWorks: [{ kind: "primaryTurn" as const, startedAt: 2 }],
+      },
+    };
+    const summary = deriveSessionSummary(withoutFg, {
       workspaceId: "ws-1",
       createdAt: 1,
       lastActivityAt: 2,
-    })).toMatchObject({ hasCompactWork: false });
+    });
+    expect(summary.foregroundExecutionId).toBeUndefined();
   });
 
   it("old sessions-index summary without hasCompactWork remains valid and means false", () => {
@@ -218,18 +250,24 @@ describe("SessionsIndexProjection 黄金测试（L1）", () => {
     expect(parsed.sessions[0]).not.toHaveProperty("hasCompactWork");
     const index = new SessionsIndexProjection("ws-1", "epoch-1");
     index.seed(parsed.sessions[0]!);
-    expect(index.upsertFromConversation(projectionFor("s-old", []).getSnapshot(), {
-      createdAt: 1,
-      lastActivityAt: 2,
-    })).toEqual([]);
-    expect(sessionsIndexSnapshotSchema.parse({
-      ...parsed,
-      sessions: [{ ...oldSummary, hasCompactWork: true }],
-    }).sessions[0]).toMatchObject({ hasCompactWork: true });
-    expect(sessionsIndexSnapshotSchema.safeParse({
-      ...parsed,
-      sessions: [{ ...oldSummary, hasCompactWork: "true" }],
-    }).success).toBe(false);
+    expect(
+      index.upsertFromConversation(projectionFor("s-old", []).getSnapshot(), {
+        createdAt: 1,
+        lastActivityAt: 2,
+      }),
+    ).toEqual([]);
+    expect(
+      sessionsIndexSnapshotSchema.parse({
+        ...parsed,
+        sessions: [{ ...oldSummary, hasCompactWork: true }],
+      }).sessions[0],
+    ).toMatchObject({ hasCompactWork: true });
+    expect(
+      sessionsIndexSnapshotSchema.safeParse({
+        ...parsed,
+        sessions: [{ ...oldSummary, hasCompactWork: "true" }],
+      }).success,
+    ).toBe(false);
   });
 
   it("activeInputClientId：执行中透传启动输入的 clientId，执行结束后缺席，并参与判等", () => {
