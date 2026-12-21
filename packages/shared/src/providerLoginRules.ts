@@ -101,6 +101,7 @@ export const PROVIDER_LOGIN_NATIVE_TOKEN_ENDPOINT_HOOKS: ReadonlySet<string> = n
  *   模板 loginKind 记为 device-code。
  * - `github-copilot`：标准 GitHub 设备码流（github.com，Copilot token 换取/启用模型为尽力而为、跳过；企业域名不在本切片内）。
  * - `cursor`：Cursor 深控登录（PKCE+uuid 链接后轮询 auth/poll 拿 token 对），模板 loginKind 记为 device-code。
+ * - `cloudflare-ai-gateway`：凭据录入（token+accountId+gatewayId 表单直填），模板 loginKind 记为 device-code。
  * - `snowflake`：Snowflake 账号 OAuth（回调端口 54551，账号标识在 begin 时以 fields.account 传入），
  *   模板 loginKind 记为 oauth-code，credential.endpoint 记账号 URL 供端点替换。
  */
@@ -110,6 +111,7 @@ export const PROVIDER_LOGIN_NATIVE_CUSTOM_HOOKS: ReadonlySet<string> = new Set([
   "snowflake",
   "github-copilot",
   "cursor",
+  "cloudflare-ai-gateway",
 ]);
 
 /** 从一条 auth.login 规则里收集它引用的所有 hook 名（custom login、afterExchange、端点 url hook、authorizeUrl hook）。 */
@@ -217,6 +219,12 @@ export interface DeclarativeOAuthCodeFlowConfig {
   readonly tokenResponse?: "devin-cli-token";
 }
 
+/** 原生凭据录入流（Cloudflare AI Gateway：表单直填 token/accountId/gatewayId）。 */
+export interface DeclarativeCredentialEntryFlowConfig {
+  readonly kind: "credential-entry";
+  readonly providerId: string;
+}
+
 /** 原生 custom 设备授权流（Kilo：POST /api/device-auth/codes + GET 轮询）。 */
 export interface DeclarativeKiloDeviceAuthFlowConfig {
   readonly kind: "kilo-device-auth";
@@ -247,7 +255,8 @@ export type DeclarativeProviderLoginFlowConfig =
   | DeclarativeKiloDeviceAuthFlowConfig
   | DeclarativeMistralSignInFlowConfig
   | DeclarativeSnowflakeOAuthFlowConfig
-  | DeclarativeCursorLoginFlowConfig;
+  | DeclarativeCursorLoginFlowConfig
+  | DeclarativeCredentialEntryFlowConfig;
 
 export type ProviderLoginFlowMapping =
   | { readonly ok: true; readonly flow: DeclarativeProviderLoginFlowConfig }
@@ -315,6 +324,9 @@ export function declarativeProviderLoginFlow(
   const kind = asString(login.kind);
   if (kind === "custom") {
     const hook = asString(login.hook);
+    if (hook === "cloudflare-ai-gateway") {
+      return { ok: true, flow: { kind: "credential-entry", providerId: entry.id } };
+    }
     if (hook === "cursor") {
       return { ok: true, flow: { kind: "cursor-login", providerId: entry.id } };
     }

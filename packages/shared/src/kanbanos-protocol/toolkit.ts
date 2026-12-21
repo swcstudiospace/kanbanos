@@ -273,8 +273,8 @@ export const kanbanosProviderLoginCatalogProviderSchema = z
     supported: z.boolean(),
     /** supported=false 时的原因（需要的 hook、缺字段或无需凭据）。 */
     reason: nonEmptyString.optional(),
-    /** 登录开始前需要用户先填额外字段（如 Snowflake 账号标识），表单据此先收集输入再 begin。 */
-    requiresAccount: z.boolean().optional(),
+    /** 登录开始前需要用户先填的字段名列表（如 Snowflake 的 account、AI Gateway 的 token/accountId/gatewayId）。 */
+    requiredFields: z.array(nonEmptyString).min(1).optional(),
   })
   .strict();
 export type KanbanOSProviderLoginCatalogProvider = z.infer<

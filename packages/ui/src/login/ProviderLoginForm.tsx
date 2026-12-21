@@ -65,12 +65,13 @@ export function ProviderLoginForm({ provider, onBack, onComplete }: ProviderLogi
   const { kanbanosAgentService } = useServices();
   const [phase, setPhase] = useState<LoginPhase>({ status: "starting" });
   const [callbackUrl, setCallbackUrl] = useState("");
-  const [account, setAccount] = useState("");
+  const [fieldValues, setFieldValues] = useState<Readonly<Record<string, string>>>({});
   const [begun, setBegun] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const requiresAccount = provider.requiresAccount === true;
-  const accountRef = useRef("");
-  accountRef.current = account;
+  const requiredFields = useMemo(() => provider.requiredFields ?? [], [provider.requiredFields]);
+  const needsFields = requiredFields.length > 0;
+  const fieldValuesRef = useRef<Readonly<Record<string, string>>>({});
+  fieldValuesRef.current = fieldValues;
   const loginIdRef = useRef<string | null>(null);
   const onCompleteRef = useRef(onComplete);
   onCompleteRef.current = onComplete;
@@ -89,13 +90,13 @@ export function ProviderLoginForm({ provider, onBack, onComplete }: ProviderLogi
     setBegun(true);
     setPhase({ status: "starting" });
     try {
-      const enteredAccount = accountRef.current.trim();
+      const fields = Object.fromEntries(
+        requiredFields.map((name) => [name, (fieldValuesRef.current[name] ?? "").trim()]),
+      );
       const login = await kanbanosAgentService.beginProviderLogin({
         providerId: provider.id,
         authKind: provider.authKind,
-        ...(requiresAccount && enteredAccount !== ""
-          ? { fields: { account: enteredAccount } }
-          : {}),
+        ...(needsFields ? { fields } : {}),
       });
       const verificationUri = login.verificationUri;
       if (verificationUri === undefined) {
@@ -128,14 +129,15 @@ export function ProviderLoginForm({ provider, onBack, onComplete }: ProviderLogi
     provider.authKind,
     provider.id,
     provider.supported,
-    requiresAccount,
+    needsFields,
+    requiredFields,
   ]);
 
   useEffect(() => {
-    // 需要账号字段的供应商(如 Snowflake)等用户填写后点按钮再 begin,不自动开始。
-    if (requiresAccount) return;
+    // 需要先填字段的供应商(Snowflake 账号 / AI Gateway 凭据)等用户填写后点按钮再 begin,不自动开始。
+    if (needsFields) return;
     void start();
-  }, [start, requiresAccount]);
+  }, [start, needsFields]);
 
   // 卸载时取消仍在进行的登录会话，避免服务端保留未完成的会话。
   useEffect(
@@ -262,7 +264,7 @@ export function ProviderLoginForm({ provider, onBack, onComplete }: ProviderLogi
         </h2>
       </div>
 
-      {requiresAccount && !begun ? (
+      {needsFields && !begun ? (
         <form
           className="flex flex-col gap-2"
           onSubmit={(event) => {
@@ -270,28 +272,48 @@ export function ProviderLoginForm({ provider, onBack, onComplete }: ProviderLogi
             void start();
           }}
         >
-          <label className="flex flex-col gap-1.5 text-ui-sm text-foreground-subtle">
-            {intl.formatMessage({ id: "login.providers.accountLabel" })}
-            <Input
-              type="text"
-              autoComplete="off"
-              spellCheck={false}
-              value={account}
-              onChange={(event) => setAccount(event.target.value)}
-              placeholder={intl.formatMessage({ id: "login.providers.accountPlaceholder" })}
-              data-testid="provider-login-account"
-            />
-          </label>
-          <p className="text-ui-xs text-foreground-subtlest">
-            {intl.formatMessage({ id: "login.providers.accountHint" })}
-          </p>
-          <Button type="submit" variant="default" className="h-10" disabled={account.trim() === ""}>
-            {intl.formatMessage({ id: "login.providers.accountStart" })}
+          {requiredFields.map((name) => (
+            <label key={name} className="flex flex-col gap-1.5 text-ui-sm text-foreground-subtle">
+              {intl.formatMessage({ id: `login.providers.field.${name}` })}
+              <Input
+                type={name === "token" ? "password" : "text"}
+                autoComplete="off"
+                spellCheck={false}
+                value={fieldValues[name] ?? ""}
+                onChange={(event) =>
+                  setFieldValues((current) => ({ ...current, [name]: event.target.value }))
+                }
+                placeholder={
+                  name === "account"
+                    ? intl.formatMessage({ id: "login.providers.accountPlaceholder" })
+                    : undefined
+                }
+                data-testid={`provider-login-field-${name}`}
+              />
+            </label>
+          ))}
+          {requiredFields.includes("account") ? (
+            <p className="text-ui-xs text-foreground-subtlest">
+              {intl.formatMessage({ id: "login.providers.accountHint" })}
+            </p>
+          ) : null}
+          <Button
+            type="submit"
+            variant="default"
+            className="h-10"
+            disabled={requiredFields.some((name) => (fieldValues[name] ?? "").trim() === "")}
+          >
+            {intl.formatMessage({
+              id:
+                requiredFields.length === 1 && requiredFields[0] === "account"
+                  ? "login.providers.accountStart"
+                  : "login.providers.fieldsStart",
+            })}
           </Button>
         </form>
       ) : null}
 
-      {phase.status === "starting" && !(requiresAccount && !begun) ? (
+      {phase.status === "starting" && !(needsFields && !begun) ? (
         <p className="flex items-center gap-2 text-ui-sm text-foreground-subtle" role="status">
           <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
           {intl.formatMessage({ id: "login.providers.starting" })}

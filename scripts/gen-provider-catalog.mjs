@@ -511,13 +511,25 @@ function isLocalHostname(hostname) {
 }
 
 /** Public https endpoint without credentials, query or placeholders; null otherwise. */
+// Credential-carried path tokens (Cloudflare AI Gateway): substituted at login materialization
+// from credential metadata, so the template keeps the literal tokens. Sentinels are swapped back
+// after URL parsing so the canonical form retains the tokens for grouping and template output.
+const BASE_URL_PLACEHOLDER_TOKENS = [
+  ["<account>", "cktaccountplaceholder"],
+  ["<gateway>", "cktgatewayplaceholder"],
+];
+
 function normalizeBaseUrl(value) {
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
-  if (trimmed.length === 0 || /[{}<>$\s]/.test(trimmed)) return null;
+  let candidate = trimmed;
+  for (const [token, sentinel] of BASE_URL_PLACEHOLDER_TOKENS) {
+    candidate = candidate.split(token).join(sentinel);
+  }
+  if (candidate.length === 0 || /[{}<>$\s]/.test(candidate)) return null;
   let url;
   try {
-    url = new URL(trimmed);
+    url = new URL(candidate);
   } catch {
     return null;
   }
@@ -531,7 +543,11 @@ function normalizeBaseUrl(value) {
   if (url.hostname.endsWith(".")) {
     url.hostname = url.hostname.slice(0, -1);
   }
-  return url.href.replace(/\/+$/, "");
+  let href = url.href.replace(/\/+$/, "");
+  for (const [token, sentinel] of BASE_URL_PLACEHOLDER_TOKENS) {
+    href = href.split(sentinel).join(token);
+  }
+  return href;
 }
 
 function normalizeManageUrl(value) {
@@ -618,6 +634,7 @@ const NATIVE_CUSTOM_LOGIN_HOOKS = new Set([
   "snowflake",
   "github-copilot",
   "cursor",
+  "cloudflare-ai-gateway",
 ]);
 function loginRuleHooks(login) {
   if (!isRecord(login)) return [];
@@ -1340,7 +1357,7 @@ function renderNotice(source) {
     "",
     "## Not included",
     "",
-    "The upstream Google AI Ultra sign-in uses an OAuth client approved for oh-my-pi only; neither that client nor any vendor CLI impersonation logic is used. Per the owner ruling (2026-12-20, import-all), providers whose login KanbanOS implements natively in its auth engine reuse the upstream OAuth client id exactly as oh-my-pi does (devin authorizes without a client_id); all other first-party client identifiers are excluded (Tier D above). Copilot, Cursor and Devin logins are supported, but their model wires remain blocked (copilot wire-id aliases and custom headers; cursor-agent and devin-agent are protobuf and not generatable).",
+    "The upstream Google AI Ultra sign-in uses an OAuth client approved for oh-my-pi only; neither that client nor any vendor CLI impersonation logic is used. Per the owner ruling (2026-12-20, import-all), providers whose login KanbanOS implements natively in its auth engine reuse the upstream OAuth client id exactly as oh-my-pi does (devin authorizes without a client_id); all other first-party client identifiers are excluded (Tier D above). Copilot, Cursor and Devin logins are supported, but their model wires remain blocked (copilot wire-id aliases and custom headers; cursor-agent and devin-agent are protobuf and not generatable). Cloudflare AI Gateway login is supported end to end: its templates keep literal <account>/<gateway> path tokens that are substituted from the login credential at materialization.",
     "",
     "## License text",
     "",

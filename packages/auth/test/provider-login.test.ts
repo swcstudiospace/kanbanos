@@ -2,7 +2,11 @@ import { request } from "node:http";
 import { describe, expect, it } from "vitest";
 import { ProviderLoginEngine } from "#auth/provider-login";
 import { normalizeSnowflakeAccountUrl } from "#auth/provider-login-snowflake";
-import type { ProviderDeviceCodeFlow, ProviderOAuthCodeFlow } from "#auth/provider-login";
+import type {
+  ProviderCredentialEntryFlow,
+  ProviderDeviceCodeFlow,
+  ProviderOAuthCodeFlow,
+} from "#auth/provider-login";
 import type { RecordedCall } from "./helpers.js";
 import { fakeClock, fakeFetch, jsonResponse } from "./helpers.js";
 
@@ -1139,5 +1143,56 @@ describe("ProviderLoginEngine — devin-cli token exchange", () => {
     });
     expect(done.status).toBe("complete");
     expect(done.credential?.expiresAt).toBe(clock.now() + 31_536_000_000);
+  });
+});
+
+describe("ProviderLoginEngine — credential-entry (cloudflare-ai-gateway)", () => {
+  const gatewayFlow: ProviderCredentialEntryFlow = {
+    kind: "credential-entry",
+    providerId: "cloudflare-ai-gateway",
+    token: "cf-tok",
+    accountId: "acct-1",
+    gatewayId: "gw-1",
+  };
+
+  it("completes on first poll with serialized credential, raw-token apiKey and endpoint metadata", async () => {
+    const clock = fakeClock();
+    const { fn } = fakeFetch(() => {
+      throw new Error("credential-entry must not fetch");
+    });
+    const engine = new ProviderLoginEngine({
+      fetch: fn,
+      now: clock.now,
+      randomBytes: testRandom(),
+    });
+    const begin = await engine.begin(gatewayFlow);
+    expect(begin.verificationUri).toBe("https://dash.cloudflare.com");
+    const done = await engine.poll({ loginId: begin.loginId });
+    expect(done.status).toBe("complete");
+    expect(JSON.parse(done.credential?.accessToken.reveal() ?? "{}")).toEqual({
+      token: "cf-tok",
+      accountId: "acct-1",
+      gatewayId: "gw-1",
+    });
+    expect(done.apiKey?.reveal()).toBe("cf-tok");
+    expect(JSON.parse(done.credential?.endpoint ?? "{}")).toEqual({
+      accountId: "acct-1",
+      gatewayId: "gw-1",
+    });
+  });
+
+  it("rejects empty fields at begin", async () => {
+    const clock = fakeClock();
+    const { fn } = fakeFetch(() => {
+      throw new Error("must not fetch");
+    });
+    const engine = new ProviderLoginEngine({
+      fetch: fn,
+      now: clock.now,
+      randomBytes: testRandom(),
+    });
+    await expect(
+      engine.begin({ ...gatewayFlow, gatewayId: "  " }),
+    ).rejects.toMatchObject({ code: "invalid_credential" });
   });
 });

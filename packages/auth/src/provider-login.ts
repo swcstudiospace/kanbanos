@@ -22,8 +22,12 @@ import { generateState, statesMatch } from "#auth/oauth/state";
 import { exchangeAuthorizationCode } from "#auth/oauth/token";
 import { Secret } from "#auth/secret";
 import { mintMuseCodeKey } from "#auth/provider-login-muse";
-import { codexProfileFromAccessToken } from "#auth/provider-login-codex";
+import { attachCodexProfile } from "#auth/provider-login-codex";
 import { exchangeDevinCode } from "#auth/provider-login-devin";
+import {
+  credentialEntryResult,
+  type ProviderCredentialEntryFlow,
+} from "#auth/provider-login-credential-entry";
 import { cursorLoginUrl, cursorUuidFromBytes, pollCursorOnce } from "#auth/provider-login-cursor";
 import type { CursorPollState } from "#auth/provider-login-cursor";
 import type { ProviderCursorLoginFlow } from "#auth/provider-login-cursor";
@@ -52,12 +56,12 @@ export type { ProviderMistralSignInFlow } from "#auth/provider-login-mistral";
 export type { ProviderSnowflakeOAuthFlow } from "#auth/provider-login-snowflake";
 export { SNOWFLAKE_PLACEHOLDER_ORIGIN } from "#auth/provider-login-snowflake";
 export type { ProviderCursorLoginFlow } from "#auth/provider-login-cursor";
+export type { ProviderCredentialEntryFlow } from "#auth/provider-login-credential-entry";
 
 /** A login session lives ten minutes unless the rule says otherwise. */
 const DEFAULT_LOGIN_TIMEOUT_MS = 10 * 60 * 1000;
 /** 终态结果至少保留这么久，让瞬时超时后的重复 poll 仍能拿到同一终态。 */
 const TERMINAL_RETENTION_MS = 5 * 60 * 1000;
-const GITHUB_COPILOT_TOKEN_TTL_MS = 3650 * 24 * 60 * 60 * 1000;
 const LOOPBACK_PATH = "/callback";
 /** Declarative device-code rule (from the generated provider login rules). */
 export interface ProviderDeviceCodeFlow {
@@ -113,7 +117,8 @@ export type ProviderLoginFlow =
   | ProviderKiloDeviceAuthFlow
   | ProviderMistralSignInFlow
   | ProviderSnowflakeOAuthFlow
-  | ProviderCursorLoginFlow;
+  | ProviderCursorLoginFlow
+  | ProviderCredentialEntryFlow;
 
 /** Matches kanbanosProviderLoginBeginResultSchema (protocol/toolkit). */
 export interface ProviderLoginBegin {
@@ -198,7 +203,18 @@ interface CursorSession extends SessionBase {
   readonly poll: CursorPollState;
 }
 
-type Session = DeviceSession | OAuthSession | KiloSession | MistralSession | CursorSession;
+interface CredentialEntrySession extends SessionBase {
+  readonly kind: "credential-entry";
+  readonly flow: ProviderCredentialEntryFlow;
+}
+
+type Session =
+  | DeviceSession
+  | OAuthSession
+  | KiloSession
+  | MistralSession
+  | CursorSession
+  | CredentialEntrySession;
 
 function parseCallbackUrl(raw: string): CallbackOutcome {
   let url: URL;
@@ -263,6 +279,23 @@ export class ProviderLoginEngine {
         verificationUri: started.signInUrl,
         intervalSeconds: MISTRAL_POLL_INTERVAL_MS / 1000,
         expiresAt: new Date(deadlineAt).toISOString(),
+      };
+    }
+    if (flow.kind === "credential-entry") {
+      const now = this.deps.now();
+      credentialEntryResult(flow, now); // begin 期同步校验字段(坏字段不建会话)
+      this.sessions.set(loginId, {
+        kind: "credential-entry",
+        loginId,
+        providerId: flow.providerId,
+        deadlineAt: now + timeoutMs,
+        flow,
+      });
+      return {
+        loginId,
+        verificationUri: "https://dash.cloudflare.com",
+        intervalSeconds: 1,
+        expiresAt: new Date(now + timeoutMs).toISOString(),
       };
     }
     if (flow.kind === "cursor-login") {
@@ -430,6 +463,15 @@ export class ProviderLoginEngine {
         await this.dispose(session);
         return expired;
       }
+      if (session.kind === "credential-entry") {
+        const result = credentialEntryResult(session.flow, this.deps.now());
+        this.sessions.delete(session.loginId);
+        return this.finish(session, {
+          status: "complete",
+          credential: result.credential,
+          apiKey: result.apiKey,
+        });
+      }
       if (session.kind === "cursor-login") {
         return await this.pollCursor(session);
       }
@@ -595,7 +637,7 @@ export class ProviderLoginEngine {
         const credential =
           session.flow.afterExchange === "github-copilot-token"
             ? // GitHub OAuth token 不过期(oh-my-pi 存 +10y);通用解析的默认 expires_in 会误报 1h。
-              { ...outcome.credential, expiresAt: this.deps.now() + GITHUB_COPILOT_TOKEN_TTL_MS }
+              { ...outcome.credential, expiresAt: this.deps.now() + 3650 * 24 * 60 * 60 * 1000 }
             : outcome.credential;
         this.sessions.delete(session.loginId);
         return this.finish(session, {
@@ -701,16 +743,11 @@ export class ProviderLoginEngine {
       throw error;
     }
     if (session.flow.afterExchange === "openai-codex-profile") {
-      const profile = codexProfileFromAccessToken(credential.accessToken);
-      if (profile.accountId === undefined && profile.email === undefined) {
+      try {
+        credential = attachCodexProfile(credential);
+      } catch (error) {
         await this.dispose(session);
-        throw new AuthError(
-          "invalid_credential",
-          "OpenAI Codex token has no account identity; sign in again",
-        );
-      }
-      if (profile.accountId !== undefined) {
-        credential = { ...credential, accountId: profile.accountId };
+        throw error;
       }
     }
     if (session.flow.credentialEndpoint !== undefined) {
