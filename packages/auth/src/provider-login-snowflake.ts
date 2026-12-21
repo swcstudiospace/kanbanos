@@ -2,7 +2,6 @@
 // 账号 URL 决定 authorize/token 端点,也写入 credential.endpoint 供 runtime 拼真实 API 地址
 // (catalog 行里是 SNOWFLAKE_PLACEHOLDER_ORIGIN 占位主机,永不解析)。
 import { AuthError } from "#auth/errors";
-import type { ProviderOAuthCodeFlow } from "#auth/provider-login";
 
 /** Catalog rows carry this origin until the account URL replaces it at materialization. */
 export const SNOWFLAKE_PLACEHOLDER_ORIGIN = "https://snowflake-account.invalid";
@@ -90,11 +89,14 @@ export interface ProviderSnowflakeOAuthFlow {
   readonly timeoutMs?: number;
 }
 
-/** 把 snowflake 登录建成通用 oauth-code 配置:固定回调端口 54551、路径 "/"、client_id LOCAL_APPLICATION。 */
-export function snowflakeOAuthConfig(flow: ProviderSnowflakeOAuthFlow): ProviderOAuthCodeFlow {
+/**
+ * 把 snowflake 登录建成通用 oauth-code 配置:固定回调端口 54551、路径 "/"、client_id LOCAL_APPLICATION。
+ * 返回类型不标注 ProviderOAuthCodeFlow(引擎侧赋值时结构校验),避免与引擎模块成环。
+ */
+export function snowflakeOAuthConfig(flow: ProviderSnowflakeOAuthFlow) {
   const accountUrl = normalizeSnowflakeAccountUrl(flow.account);
   return {
-    kind: "oauth-code",
+    kind: "oauth-code" as const,
     providerId: flow.providerId,
     clientId: SNOWFLAKE_CLIENT_ID,
     authorizationEndpoint: `${accountUrl}/oauth/authorize`,
