@@ -37,6 +37,8 @@ Phases 2–8 in ROADMAP.md; tracker map in `.planning/milestones/v2.0-tracker-ma
 
 HITL rulings (owner, 2026-12-19): import all live oh-my-pi providers, all enabled (inception, yolo-auto excluded as shut down); all five tools toggleable by slash command; fifth tool is Core (Poteto = its runner), amend specs/five-tools-boot-runtime.md; board columns derived from live session state (no new Host table); tracker sync two-way; Tier-D providers all enabled without extra consent screen; Substrate steering applied automatically (with a pause control); Core routes every prompt. Merge gate: all CI green, no review gate, merge-commit method.
 
+Position (2026-12-21, Hello World retry 3): flat dispatch into live Mac session again unanswered (drop +19-26s, 503). Sync-injection deliberately not attempted blind (could clobber Muse 28-item queue; semantics unknown). Schema confirmation still requested (SPE-53033).
+
 Position (2026-12-21, robust cross-platform bridge v2): SPE-53310 — muse host outbound-only (verified :443 refused); KanbanOS listeners per machine (VPS dev systemd+Serve, Mac prod launchd+Serve, XPS installer ready/manual). LINK_TOKEN_FILE contract + /bridge/health live on VPS+Mac; tests 42/42. Queue claim/advance semantics still SPE-53033.
 
 Position (2026-12-21, sync schema discovered): link.sync carries programme dispatch queue (28 items: dispatch_id/stage/status/tier/claimed_by/updated_at/version), no prompt field. Hello World retry again unanswered (drop +19s, 503). Clean link is queue-sync, not chat; exact claim/advance contract requested from Muse (SPE-53033).

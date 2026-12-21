@@ -64,3 +64,7 @@ Retry: flat dispatch into live Mac session → no reply, drop +19s, 503 failed-p
 ## Phase 03.8 robust cross-platform bridge mechanism (2026-12-21, SPE-53310)
 
 Topology corrected: Muse bridge outbound-only (muse host listens nowhere); KanbanOS listeners are the stable endpoints (VPS dev systemd+Serve, Mac mini prod launchd+Serve, XPS 15 Windows installer ready — SSH from VPS timed out, run manually). Listener: `LINK_TOKEN_FILE` preferred (legacy fallback), bearer-gated `/bridge/health`. Installers: macOS launchd script, Windows scheduled-task+firewall script. Tests 42/42; health verified live VPS+Mac. Dispatch claim/advance semantics remain SPE-53033.
+
+## Phase 03.9 Hello World retry (2026-12-21)
+
+Retry into live Mac session: sent flat link.dispatch, no reply frame (link.ping only), drop +21s → 503 failed-path. Identical outcome. Blind sync injection deliberately avoided (unknown full-vs-delta semantics could clobber Muse queue). Schema ask stands (SPE-53033).
