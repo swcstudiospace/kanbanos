@@ -6,14 +6,14 @@ code they build.
 
 ## Layout
 
-| Path | Purpose |
-| --- | --- |
-| `.bazelversion` | The Bazel version. Bazelisk reads it, and CI does too. |
-| `MODULE.bazel` | Module and dependency declarations (bzlmod). Versions are exact. |
+| Path                | Purpose                                                          |
+| ------------------- | ---------------------------------------------------------------- |
+| `.bazelversion`     | The Bazel version. Bazelisk reads it, and CI does too.           |
+| `MODULE.bazel`      | Module and dependency declarations (bzlmod). Versions are exact. |
 | `MODULE.bazel.lock` | The resolved dependency graph. It is committed and CI checks it. |
-| `.bazelrc` | Shared flags, plus the `ci` config. |
-| `.bazelignore` | Directories Bazel never loads (`node_modules` and build output). |
-| `BUILD.bazel` | Targets, one per package that adopts Bazel. |
+| `.bazelrc`          | Shared flags, plus the `ci` config.                              |
+| `.bazelignore`      | Directories Bazel never loads (`node_modules` and build output). |
+| `BUILD.bazel`       | Targets, one per package that adopts Bazel.                      |
 
 ## Run locally
 
@@ -53,8 +53,10 @@ requires.
 ## Status
 
 Seeded targets:
+
 - `//:bazel_smoke`, which proves the Bazel and bzlmod setup. No TypeScript targets yet.
 
 Not migrated yet (these keep their existing tooling):
+
 - The pnpm workspace (`packages/*`, `apps/*`), which keeps `pnpm` as its build tool.
 - The Android Gradle build in `packages/android`.
