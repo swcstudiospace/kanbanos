@@ -52,6 +52,7 @@ describe("provider login rules (generated)", () => {
     expect(classify("xai-oauth")).toEqual({ flow: "declarative", hooks: [] });
     expect(classify("kilo")).toEqual({ flow: "declarative", hooks: [] });
     expect(classify("mistral")).toEqual({ flow: "declarative", hooks: [] });
+    expect(classify("snowflake")).toEqual({ flow: "declarative", hooks: [] });
     expect(classify("cloudflare-workers-ai")).toEqual({
       flow: "hook",
       hooks: ["cloudflare-workers-ai"],
@@ -129,6 +130,13 @@ describe("declarativeProviderLoginFlow", () => {
         scopes: ["openid", "profile", "email", "offline_access", "grok-cli:access", "api:access"],
         headers: { Accept: "application/json" },
       },
+    });
+  });
+
+  it("maps the snowflake native custom oauth rule", () => {
+    expect(declarativeProviderLoginFlow(entry("snowflake"))).toEqual({
+      ok: true,
+      flow: { kind: "snowflake-oauth", providerId: "snowflake" },
     });
   });
 

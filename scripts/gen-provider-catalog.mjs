@@ -609,7 +609,7 @@ const NATIVE_AFTER_EXCHANGE_HOOKS = new Set(["muse-code-key"]);
 /** KanbanOS 登录引擎原生解析的 token 端点 hook(与 shared PROVIDER_LOGIN_NATIVE_TOKEN_ENDPOINT_HOOKS 同一份名单)。 */
 const NATIVE_TOKEN_ENDPOINT_HOOKS = new Set(["xai-token-endpoint"]);
 /** KanbanOS 登录引擎原生实现的 custom login hook(与 shared PROVIDER_LOGIN_NATIVE_CUSTOM_HOOKS 同一份名单)。 */
-const NATIVE_CUSTOM_LOGIN_HOOKS = new Set(["kilo", "mistral-vibe-sign-in"]);
+const NATIVE_CUSTOM_LOGIN_HOOKS = new Set(["kilo", "mistral-vibe-sign-in", "snowflake"]);
 function loginRuleHooks(login) {
   if (!isRecord(login)) return [];
   const hooks = new Set();
@@ -659,7 +659,8 @@ function declarativeLoginKind(auth) {
   if (login.kind === "custom") {
     const hook = typeof login.hook === "string" ? login.hook.trim() : "";
     if (NATIVE_CUSTOM_LOGIN_HOOKS.has(hook) && loginRuleHooks(login).length === 0) {
-      return "device-code";
+      // snowflake 是账号 OAuth(回调+粘贴),其余原生 custom(kilo/mistral)是设备/轮询形。
+      return hook === "snowflake" ? "oauth-code" : "device-code";
     }
     return undefined;
   }

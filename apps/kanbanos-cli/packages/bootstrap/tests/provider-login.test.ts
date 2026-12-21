@@ -43,6 +43,20 @@ const rules = providerLoginRulesFileSchema.parse({
   ],
 });
 
+const snowflakeRules = providerLoginRulesFileSchema.parse({
+  $comment: "test fixtures",
+  source: { name: "oh-my-pi", commit: "test", catalogVersion: "0.0.0", rulesJsonSha256: "0" },
+  providers: [
+    {
+      id: "snowflake",
+      name: "Snowflake Cortex",
+      authKind: "custom",
+      login: { kind: "custom", hook: "snowflake" },
+      templateIds: ["omp-snowflake-messages"],
+    },
+  ],
+});
+
 const tokenReply = {
   access_token: "at-1",
   refresh_token: "rt-1",
@@ -189,6 +203,77 @@ describe("provider login port", () => {
       }),
     ).resolves.toEqual([]);
     expect(created).toHaveLength(3);
+  });
+
+  it("rewrites the placeholder baseUrl from the credential endpoint when materializing (snowflake)", async () => {
+    const created: { templateId?: string; initialConfig?: { api?: { baseUrl?: string } } }[] = [];
+    const configService = {
+      read: async () => ({
+        kanbanosBuiltinProviderTemplates: new Map([
+          [
+            "omp-snowflake-messages",
+            {
+              templateId: "omp-snowflake-messages",
+              api: {
+                type: "anthropic-messages",
+                baseUrl: "https://snowflake-account.invalid/api/v2/cortex",
+              },
+            },
+          ],
+        ]),
+      }),
+      createPersonalProvider: async (input: { templateId?: string }) => {
+        created.push(input);
+        return { providerId: "omp-snowflake-messages-personal" };
+      },
+    };
+    await expect(
+      materializeLoginProvider(configService as never, {
+        providerId: "snowflake",
+        providerName: "Snowflake Cortex",
+        accessToken: "sf-tok",
+        templateIds: ["omp-snowflake-messages"],
+        endpoint: "https://myorg-myaccount.snowflakecomputing.com",
+      }),
+    ).resolves.toEqual(["omp-snowflake-messages-personal"]);
+    expect(created).toHaveLength(1);
+    expect(created[0]?.initialConfig?.api?.baseUrl).toBe(
+      "https://myorg-myaccount.snowflakecomputing.com/api/v2/cortex",
+    );
+  });
+
+  it("requires the snowflake account field at begin and marks it in the catalog", async () => {
+    const port = createProviderLoginPort({
+      rules: snowflakeRules,
+      fetchFn: tokenFetch(),
+      onCredential: async () => undefined,
+    });
+    await expect(port.catalog()).resolves.toEqual({
+      providers: [
+        {
+          id: "snowflake",
+          name: "Snowflake Cortex",
+          authKind: "custom",
+          supported: true,
+          requiresAccount: true,
+        },
+      ],
+    });
+    await expect(port.begin({ providerId: "snowflake", authKind: "custom" })).rejects.toMatchObject(
+      {
+        code: -32602,
+        message: expect.stringContaining("Snowflake account is required"),
+      },
+    );
+    const started = await port.begin({
+      providerId: "snowflake",
+      authKind: "custom",
+      fields: { account: "myorg-myaccount" },
+    });
+    expect(started.verificationUri).toContain(
+      "https://myorg-myaccount.snowflakecomputing.com/oauth/authorize",
+    );
+    await port.cancel({ loginId: started.loginId });
   });
 
   it("writes provider credentials into the shared credential store namespace", async () => {

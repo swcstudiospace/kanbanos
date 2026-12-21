@@ -17,6 +17,8 @@ export interface OAuthCredential {
   readonly kind: "oauth";
   readonly accessToken: Secret;
   readonly refreshToken?: Secret;
+  /** Engine-only endpoint metadata (e.g. the Snowflake account URL the login was scoped to). */
+  readonly endpoint?: string;
   /** Epoch milliseconds at which the access token expires. */
   readonly expiresAt: number;
   readonly scopes: readonly string[];

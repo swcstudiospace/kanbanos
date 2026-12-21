@@ -190,7 +190,12 @@ export const kanbanosProviderAuthKindSchema = z.enum([
 export type KanbanOSProviderAuthKind = z.infer<typeof kanbanosProviderAuthKindSchema>;
 
 export const kanbanosProviderLoginBeginParamsSchema = z
-  .object({ providerId: nonEmptyString, authKind: kanbanosProviderAuthKindSchema })
+  .object({
+    providerId: nonEmptyString,
+    authKind: kanbanosProviderAuthKindSchema,
+    /** 少数登录流需要的额外输入（例如 Snowflake 的账号标识）；键名由各 provider 定义。 */
+    fields: z.record(nonEmptyString, z.string()).optional(),
+  })
   .strict();
 export type KanbanOSProviderLoginBeginParams = z.infer<
   typeof kanbanosProviderLoginBeginParamsSchema
@@ -268,6 +273,8 @@ export const kanbanosProviderLoginCatalogProviderSchema = z
     supported: z.boolean(),
     /** supported=false 时的原因（需要的 hook、缺字段或无需凭据）。 */
     reason: nonEmptyString.optional(),
+    /** 登录开始前需要用户先填额外字段（如 Snowflake 账号标识），表单据此先收集输入再 begin。 */
+    requiresAccount: z.boolean().optional(),
   })
   .strict();
 export type KanbanOSProviderLoginCatalogProvider = z.infer<

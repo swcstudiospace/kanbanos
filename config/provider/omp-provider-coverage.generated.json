@@ -622,10 +622,9 @@
     {
       "id": "snowflake",
       "name": "Snowflake Cortex",
-      "disposition": "login-required",
+      "disposition": "generated",
       "authKind": "custom",
-      "reason": "custom-login",
-      "detail": "login: custom"
+      "loginKind": "oauth-code"
     },
     {
       "id": "stencil",
