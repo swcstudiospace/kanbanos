@@ -60,3 +60,7 @@ Muse bridge still UP (rotating sessions). Hello World dispatch (flat frame, inst
 ## Phase 03.7 Hello World retry + sync schema discovery (2026-12-21)
 
 Retry: flat dispatch into live Mac session → no reply, drop +19s, 503 failed-path. Diagnostics (keys-only logging): Muse `link.sync` = `{owner, generated_at, dispatches[28]}`; item keys `{claimed_by, dispatch_id, stage, status, tier, updated_at, version}` — programme queue state, no prompt field. Hello World has no visible carrier on this link; dispatch semantics = queue claim/advance via sync (exact contract requested, SPE-53033). Sync diagnostics logging kept (keys/counts only).
+
+## Phase 03.8 robust cross-platform bridge mechanism (2026-12-21, SPE-53310)
+
+Topology corrected: Muse bridge outbound-only (muse host listens nowhere); KanbanOS listeners are the stable endpoints (VPS dev systemd+Serve, Mac mini prod launchd+Serve, XPS 15 Windows installer ready — SSH from VPS timed out, run manually). Listener: `LINK_TOKEN_FILE` preferred (legacy fallback), bearer-gated `/bridge/health`. Installers: macOS launchd script, Windows scheduled-task+firewall script. Tests 42/42; health verified live VPS+Mac. Dispatch claim/advance semantics remain SPE-53033.
