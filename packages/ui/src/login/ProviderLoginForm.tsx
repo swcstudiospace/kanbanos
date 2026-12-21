@@ -65,7 +65,12 @@ export function ProviderLoginForm({ provider, onBack, onComplete }: ProviderLogi
   const { kanbanosAgentService } = useServices();
   const [phase, setPhase] = useState<LoginPhase>({ status: "starting" });
   const [callbackUrl, setCallbackUrl] = useState("");
+  const [account, setAccount] = useState("");
+  const [begun, setBegun] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const requiresAccount = provider.requiresAccount === true;
+  const accountRef = useRef("");
+  accountRef.current = account;
   const loginIdRef = useRef<string | null>(null);
   const onCompleteRef = useRef(onComplete);
   onCompleteRef.current = onComplete;
@@ -81,11 +86,16 @@ export function ProviderLoginForm({ provider, onBack, onComplete }: ProviderLogi
 
   const start = useCallback(async () => {
     if (provider.authKind === "none" || !provider.supported) return;
+    setBegun(true);
     setPhase({ status: "starting" });
     try {
+      const enteredAccount = accountRef.current.trim();
       const login = await kanbanosAgentService.beginProviderLogin({
         providerId: provider.id,
         authKind: provider.authKind,
+        ...(requiresAccount && enteredAccount !== ""
+          ? { fields: { account: enteredAccount } }
+          : {}),
       });
       const verificationUri = login.verificationUri;
       if (verificationUri === undefined) {
@@ -118,11 +128,14 @@ export function ProviderLoginForm({ provider, onBack, onComplete }: ProviderLogi
     provider.authKind,
     provider.id,
     provider.supported,
+    requiresAccount,
   ]);
 
   useEffect(() => {
+    // 需要账号字段的供应商(如 Snowflake)等用户填写后点按钮再 begin,不自动开始。
+    if (requiresAccount) return;
     void start();
-  }, [start]);
+  }, [start, requiresAccount]);
 
   // 卸载时取消仍在进行的登录会话，避免服务端保留未完成的会话。
   useEffect(
@@ -249,7 +262,36 @@ export function ProviderLoginForm({ provider, onBack, onComplete }: ProviderLogi
         </h2>
       </div>
 
-      {phase.status === "starting" ? (
+      {requiresAccount && !begun ? (
+        <form
+          className="flex flex-col gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void start();
+          }}
+        >
+          <label className="flex flex-col gap-1.5 text-ui-sm text-foreground-subtle">
+            {intl.formatMessage({ id: "login.providers.accountLabel" })}
+            <Input
+              type="text"
+              autoComplete="off"
+              spellCheck={false}
+              value={account}
+              onChange={(event) => setAccount(event.target.value)}
+              placeholder={intl.formatMessage({ id: "login.providers.accountPlaceholder" })}
+              data-testid="provider-login-account"
+            />
+          </label>
+          <p className="text-ui-xs text-foreground-subtlest">
+            {intl.formatMessage({ id: "login.providers.accountHint" })}
+          </p>
+          <Button type="submit" variant="default" className="h-10" disabled={account.trim() === ""}>
+            {intl.formatMessage({ id: "login.providers.accountStart" })}
+          </Button>
+        </form>
+      ) : null}
+
+      {phase.status === "starting" && !(requiresAccount && !begun) ? (
         <p className="flex items-center gap-2 text-ui-sm text-foreground-subtle" role="status">
           <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
           {intl.formatMessage({ id: "login.providers.starting" })}

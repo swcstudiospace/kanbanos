@@ -3549,6 +3549,59 @@
       }
     },
     {
+      "templateId": "omp-snowflake-messages",
+      "templateNameMap": {
+        "zh-CN": "Snowflake Cortex (Anthropic Messages)",
+        "en-US": "Snowflake Cortex (Anthropic Messages)"
+      },
+      "config": {
+        "access": {
+          "type": "api-key"
+        },
+        "api": {
+          "type": "anthropic-messages",
+          "baseUrl": "https://snowflake-account.invalid/api/v2/cortex"
+        },
+        "builtinModelIds": [
+          "claude-opus-5-5",
+          "claude-haiku-4-5",
+          "claude-opus-4-5",
+          "claude-opus-4-6",
+          "claude-opus-4-7",
+          "claude-opus-4-8",
+          "claude-opus-5",
+          "claude-sonnet-4-5",
+          "claude-sonnet-4-6",
+          "claude-sonnet-5"
+        ],
+        "loginKind": "oauth-code"
+      }
+    },
+    {
+      "templateId": "omp-snowflake-chat",
+      "templateNameMap": {
+        "zh-CN": "Snowflake Cortex (Chat Completions)",
+        "en-US": "Snowflake Cortex (Chat Completions)"
+      },
+      "config": {
+        "access": {
+          "type": "api-key"
+        },
+        "api": {
+          "type": "openai-chat-completions",
+          "baseUrl": "https://snowflake-account.invalid/api/v2/cortex/v1"
+        },
+        "builtinModelIds": [
+          "openai-gpt-4.1",
+          "openai-gpt-5",
+          "openai-gpt-5-mini",
+          "openai-gpt-5-nano",
+          "openai-gpt-5.1"
+        ],
+        "loginKind": "oauth-code"
+      }
+    },
+    {
       "templateId": "omp-synthetic",
       "templateNameMap": {
         "zh-CN": "Synthetic",
@@ -62945,6 +62998,295 @@
         "optionSpecs": {
           "maxOutputTokens": {
             "max": 32000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-snowflake-messages",
+      "modelId": "claude-haiku-4-5",
+      "config": {
+        "properties": {
+          "contextWindow": 200000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 16384
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-snowflake-messages",
+      "modelId": "claude-opus-4-5",
+      "config": {
+        "properties": {
+          "contextWindow": 200000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 16384
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-snowflake-messages",
+      "modelId": "claude-opus-4-6",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 16384
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-snowflake-messages",
+      "modelId": "claude-opus-4-7",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 16384
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-snowflake-messages",
+      "modelId": "claude-opus-4-8",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 16384
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-snowflake-messages",
+      "modelId": "claude-opus-5",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 16384
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-snowflake-messages",
+      "modelId": "claude-opus-5-5",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 16384
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-snowflake-messages",
+      "modelId": "claude-sonnet-4-5",
+      "config": {
+        "properties": {
+          "contextWindow": 200000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 16384
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-snowflake-messages",
+      "modelId": "claude-sonnet-4-6",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 16384
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-snowflake-messages",
+      "modelId": "claude-sonnet-5",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 16384
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-snowflake-chat",
+      "modelId": "openai-gpt-4.1",
+      "config": {
+        "properties": {
+          "contextWindow": 128000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 16384
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-snowflake-chat",
+      "modelId": "openai-gpt-5",
+      "config": {
+        "properties": {
+          "contextWindow": 272000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 16384
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-snowflake-chat",
+      "modelId": "openai-gpt-5-mini",
+      "config": {
+        "properties": {
+          "contextWindow": 272000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 16384
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-snowflake-chat",
+      "modelId": "openai-gpt-5-nano",
+      "config": {
+        "properties": {
+          "contextWindow": 272000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 16384
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-snowflake-chat",
+      "modelId": "openai-gpt-5.1",
+      "config": {
+        "properties": {
+          "contextWindow": 272000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 16384
           }
         }
       }

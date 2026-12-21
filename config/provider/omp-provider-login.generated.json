@@ -606,7 +606,8 @@
       "login": {
         "kind": "custom",
         "hook": "snowflake"
-      }
+      },
+      "templateIds": ["omp-snowflake-chat", "omp-snowflake-messages"]
     },
     {
       "id": "stencil",

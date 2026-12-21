@@ -21,6 +21,7 @@ import type { PkcePair, RandomBytes } from "#auth/oauth/pkce";
 import { generateState, statesMatch } from "#auth/oauth/state";
 import { exchangeAuthorizationCode } from "#auth/oauth/token";
 import { Secret } from "#auth/secret";
+import { mintMuseCodeKey } from "#auth/provider-login-muse";
 import { resolveXaiTokenEndpoint } from "#auth/provider-login-xai";
 import { isRecord } from "#auth/util";
 import {
@@ -41,88 +42,19 @@ import {
   startMistralSignIn,
 } from "#auth/provider-login-mistral";
 import type { ProviderMistralSignInFlow } from "#auth/provider-login-mistral";
+import type { ProviderSnowflakeOAuthFlow } from "#auth/provider-login-snowflake";
+import { snowflakeOAuthConfig } from "#auth/provider-login-snowflake";
 
 export type { ProviderKiloDeviceAuthFlow } from "#auth/provider-login-kilo";
 export type { ProviderMistralSignInFlow } from "#auth/provider-login-mistral";
+export type { ProviderSnowflakeOAuthFlow } from "#auth/provider-login-snowflake";
+export { SNOWFLAKE_PLACEHOLDER_ORIGIN } from "#auth/provider-login-snowflake";
 
 /** A login session lives ten minutes unless the rule says otherwise. */
 const DEFAULT_LOGIN_TIMEOUT_MS = 10 * 60 * 1000;
 /** 终态结果至少保留这么久，让瞬时超时后的重复 poll 仍能拿到同一终态。 */
 const TERMINAL_RETENTION_MS = 5 * 60 * 1000;
 const LOOPBACK_PATH = "/callback";
-const MUSE_CODE_KEY_URL = "https://api.meta.ai/muse-code/key";
-const MUSE_API_VERSION = "1.0.0";
-const MUSE_KEY_TIMEOUT_MS = 20_000;
-
-/**
- * Muse Code 订阅登录的后置步骤（oh-my-pi `muse-code-key`）：用 Meta OAuth access token 换
- * Model API key，POST /muse-code/key，body {onboard:true}。订阅未激活/需要付款 -> access_denied；
- * 响应缺 api_key -> protocol_error；密钥与 token 都不进错误信息。
- */
-async function mintMuseCodeKey(token: Secret, fetchFn: FetchLike): Promise<Secret> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), MUSE_KEY_TIMEOUT_MS);
-  timer.unref?.();
-  let response: Response;
-  try {
-    response = await fetchFn(MUSE_CODE_KEY_URL, {
-      method: "POST",
-      headers: {
-        Accept: "application/json",
-        // 请求头需要原始 token 值;这只是构造 Authorization 头,不进入日志或错误信息。
-        Authorization: "Bearer " + token.reveal(),
-        "Content-Type": "application/json",
-        "x-api-version": MUSE_API_VERSION,
-      },
-      body: JSON.stringify({ onboard: true }),
-      signal: controller.signal,
-    });
-  } catch {
-    throw new AuthError("offline", "Muse Code key exchange failed");
-  } finally {
-    clearTimeout(timer);
-  }
-  let text: string;
-  try {
-    text = await response.text();
-  } catch {
-    throw new AuthError("offline", "Muse Code key response could not be read");
-  }
-  let body: unknown;
-  try {
-    body = JSON.parse(text);
-  } catch {
-    body = undefined;
-  }
-  if (!response.ok) {
-    throw new AuthError(
-      "server_error",
-      `Muse Code key exchange failed with status ${response.status}`,
-    );
-  }
-  if (typeof body !== "object" || body === null || Array.isArray(body)) {
-    throw new AuthError("protocol_error", "Muse Code key response is unreadable");
-  }
-  const record = body as Record<string, unknown>;
-  if (record["is_subs_active"] === false) {
-    throw new AuthError("access_denied", "Muse Code subscription is inactive");
-  }
-  const apiKey = typeof record["api_key"] === "string" ? record["api_key"].trim() : "";
-  if (apiKey === "") {
-    const actionUrl =
-      typeof record["action_url"] === "string" && record["action_url"].trim() !== ""
-        ? record["action_url"].trim()
-        : typeof record["require_payment_action_url"] === "string"
-          ? record["require_payment_action_url"].trim()
-          : "";
-    if (record["require_payment"] === true || actionUrl !== "") {
-      throw new AuthError("access_denied", "Muse Code subscription is required");
-    }
-    throw new AuthError("protocol_error", "Muse Code key response is missing api_key");
-  }
-  return new Secret(apiKey);
-}
-
 /** Declarative device-code rule (from the generated provider login rules). */
 export interface ProviderDeviceCodeFlow {
   readonly kind: "device-code";
@@ -155,6 +87,12 @@ export interface ProviderOAuthCodeFlow {
   readonly scopes: readonly string[];
   readonly redirectUri?: string;
   readonly extraAuthorizeParams?: Readonly<Record<string, string>>;
+  /** Fixed loopback port for the callback receiver (default ephemeral). */
+  readonly callbackPort?: number;
+  /** Callback path for the loopback receiver (default "/callback"). */
+  readonly callbackPath?: string;
+  /** When set, copied onto the completed credential as `endpoint` (e.g. Snowflake account URL). */
+  readonly credentialEndpoint?: string;
   readonly timeoutMs?: number;
 }
 
@@ -162,7 +100,8 @@ export type ProviderLoginFlow =
   | ProviderDeviceCodeFlow
   | ProviderOAuthCodeFlow
   | ProviderKiloDeviceAuthFlow
-  | ProviderMistralSignInFlow;
+  | ProviderMistralSignInFlow
+  | ProviderSnowflakeOAuthFlow;
 
 /** Matches kanbanosProviderLoginBeginResultSchema (protocol/toolkit). */
 export interface ProviderLoginBegin {
@@ -371,6 +310,8 @@ export class ProviderLoginEngine {
       };
     }
 
+    const effectiveFlow: ProviderOAuthCodeFlow =
+      flow.kind === "snowflake-oauth" ? snowflakeOAuthConfig(flow) : flow;
     const state = generateState(this.deps.randomBytes ?? randomBytes);
     const pkce = createPkcePair(this.deps.randomBytes ?? randomBytes);
     let deadlineAt = this.deps.now() + timeoutMs;
@@ -379,16 +320,17 @@ export class ProviderLoginEngine {
       loginId,
       providerId: flow.providerId,
       deadlineAt,
-      flow,
+      flow: effectiveFlow,
       state,
       pkce,
-      redirectUri: flow.redirectUri ?? "",
+      redirectUri: effectiveFlow.redirectUri ?? "",
     };
-    if (flow.redirectUri === undefined) {
+    if (effectiveFlow.redirectUri === undefined) {
       const loopback = await startLoopbackServer({
         expectedState: state,
         timeoutMs,
-        path: LOOPBACK_PATH,
+        path: effectiveFlow.callbackPath ?? LOOPBACK_PATH,
+        ...(effectiveFlow.callbackPort === undefined ? {} : { port: effectiveFlow.callbackPort }),
       });
       // The receiver starts its own timeout clock at server start; measure the session deadline
       // from the same point so the two clocks agree.
@@ -410,15 +352,15 @@ export class ProviderLoginEngine {
     let verificationUri: string;
     try {
       verificationUri = buildAuthorizationUrl({
-        authorizationEndpoint: flow.authorizationEndpoint,
-        clientId: flow.clientId,
+        authorizationEndpoint: effectiveFlow.authorizationEndpoint,
+        clientId: effectiveFlow.clientId,
         redirectUri: session.redirectUri,
-        scopes: flow.scopes,
+        scopes: effectiveFlow.scopes,
         state,
         codeChallenge: pkce.challenge,
-        ...(flow.extraAuthorizeParams === undefined
+        ...(effectiveFlow.extraAuthorizeParams === undefined
           ? {}
-          : { extraParams: flow.extraAuthorizeParams }),
+          : { extraParams: effectiveFlow.extraAuthorizeParams }),
       });
     } catch (error) {
       // A malformed rule must not strand a bound loopback receiver or a registered session.
@@ -740,6 +682,9 @@ export class ProviderLoginEngine {
       // else consumed it) ends the session instead of replaying the same code on every poll.
       await this.dispose(session);
       throw error;
+    }
+    if (session.flow.credentialEndpoint !== undefined) {
+      credential = { ...credential, endpoint: session.flow.credentialEndpoint };
     }
     // Publish the terminal result before waiting on the loopback shutdown: a concurrent poll in
     // that window sees `complete` instead of an unknown session.

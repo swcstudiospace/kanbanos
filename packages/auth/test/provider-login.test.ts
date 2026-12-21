@@ -1,6 +1,7 @@
 import { request } from "node:http";
 import { describe, expect, it } from "vitest";
 import { ProviderLoginEngine } from "#auth/provider-login";
+import { normalizeSnowflakeAccountUrl } from "#auth/provider-login-snowflake";
 import type { ProviderDeviceCodeFlow, ProviderOAuthCodeFlow } from "#auth/provider-login";
 import type { RecordedCall } from "./helpers.js";
 import { fakeClock, fakeFetch, jsonResponse } from "./helpers.js";
@@ -764,5 +765,102 @@ describe("ProviderLoginEngine — mistral-sign-in", () => {
       status: "pending",
       intervalSeconds: 7,
     });
+  });
+});
+
+describe("normalizeSnowflakeAccountUrl", () => {
+  it("accepts identifiers, bare hosts and full URLs", () => {
+    expect(normalizeSnowflakeAccountUrl("myorg-myaccount")).toBe(
+      "https://myorg-myaccount.snowflakecomputing.com",
+    );
+    expect(normalizeSnowflakeAccountUrl("MyOrg_MyAccount")).toBe(
+      "https://myorg-myaccount.snowflakecomputing.com",
+    );
+    expect(normalizeSnowflakeAccountUrl("https://acct.snowflakecomputing.com")).toBe(
+      "https://acct.snowflakecomputing.com",
+    );
+    expect(normalizeSnowflakeAccountUrl("https://app.snowflake.com/myorg/myaccount")).toBe(
+      "https://myorg-myaccount.snowflakecomputing.com",
+    );
+  });
+
+  it("rejects non-https, arbitrary hosts and the .cn suffix", () => {
+    for (const bad of [
+      "",
+      "http://acct.snowflakecomputing.com",
+      "https://evil.example.com",
+      "https://acct.snowflakecomputing.cn",
+      "acct.snowflakecomputing.cn",
+      "bad/account",
+    ]) {
+      expect(() => normalizeSnowflakeAccountUrl(bad)).toThrowError(
+        expect.objectContaining({ code: "invalid_credential" }),
+      );
+    }
+  });
+});
+
+describe("ProviderLoginEngine — snowflake-oauth", () => {
+  it("builds the account-scoped authorize URL and stores the account endpoint on completion", async () => {
+    const clock = fakeClock();
+    const { fn, calls } = fakeFetch((call) => {
+      if (call.url === "https://myorg-myaccount.snowflakecomputing.com/oauth/token-request") {
+        return jsonResponse(200, {
+          access_token: "sf-tok",
+          refresh_token: "sf-ref",
+          token_type: "Bearer",
+          expires_in: 3600,
+        });
+      }
+      throw new Error(`unexpected url ${call.url}`);
+    });
+    const engine = new ProviderLoginEngine({
+      fetch: fn,
+      now: clock.now,
+      randomBytes: testRandom(),
+    });
+    const begin = await engine.begin({
+      kind: "snowflake-oauth",
+      providerId: "snowflake",
+      account: "myorg-myaccount",
+    });
+    const authorize = new URL(begin.verificationUri);
+    expect(authorize.origin + authorize.pathname).toBe(
+      "https://myorg-myaccount.snowflakecomputing.com/oauth/authorize",
+    );
+    expect(authorize.searchParams.get("client_id")).toBe("LOCAL_APPLICATION");
+    expect(authorize.searchParams.get("scope")).toBe("refresh_token");
+    expect(authorize.searchParams.get("redirect_uri")).toBe("http://127.0.0.1:54551/");
+    const state = authorize.searchParams.get("state");
+    expect(state).toBeTruthy();
+
+    const done = await engine.poll({
+      loginId: begin.loginId,
+      callbackUrl: `http://127.0.0.1:54551/?code=sf-code&state=${state}`,
+    });
+    expect(done.status).toBe("complete");
+    expect(done.credential?.accessToken.reveal()).toBe("sf-tok");
+    expect(done.credential?.refreshToken?.reveal()).toBe("sf-ref");
+    expect(done.credential?.endpoint).toBe("https://myorg-myaccount.snowflakecomputing.com");
+    expect(calls[0]?.url).toBe(
+      "https://myorg-myaccount.snowflakecomputing.com/oauth/token-request",
+    );
+    expect(calls[0]?.body.get("grant_type")).toBe("authorization_code");
+    expect(calls[0]?.body.get("client_id")).toBe("LOCAL_APPLICATION");
+  });
+
+  it("rejects an invalid account before opening the login session", async () => {
+    const clock = fakeClock();
+    const { fn } = fakeFetch(() => {
+      throw new Error("must not fetch");
+    });
+    const engine = new ProviderLoginEngine({
+      fetch: fn,
+      now: clock.now,
+      randomBytes: testRandom(),
+    });
+    await expect(
+      engine.begin({ kind: "snowflake-oauth", providerId: "snowflake", account: "http://x.test" }),
+    ).rejects.toMatchObject({ code: "invalid_credential" });
   });
 });

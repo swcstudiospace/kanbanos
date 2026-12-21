@@ -8,9 +8,20 @@ import {
   createSharedKanbanOSCredentialStore,
   type SharedKanbanOSCredentialStore,
 } from "@kanbanos/adapters";
-import { ProviderLoginEngine, type OAuthCredential } from "@kanbanos/auth";
+import {
+  ProviderLoginEngine,
+  SNOWFLAKE_PLACEHOLDER_ORIGIN,
+  type OAuthCredential,
+  type ProviderLoginFlow,
+  type ProviderSnowflakeOAuthFlow,
+} from "@kanbanos/auth";
 import { KANBANOS_BUILTIN_PROVIDER_CONFIG_FILE_ENV } from "@kanbanos/provider-node";
-import { ApiKeyAccessConfig, ProviderConfig, type ProviderConfigService } from "@kanbanos/provider";
+import {
+  ApiKeyAccessConfig,
+  ProviderApiConfig,
+  ProviderConfig,
+  type ProviderConfigService,
+} from "@kanbanos/provider";
 import {
   declarativeProviderLoginFlow,
   providerLoginRulesFileSchema,
@@ -93,6 +104,7 @@ export function createSharedCredentialSink(
       [`${prefix}:expires_at`]: String(credential.expiresAt),
       [`${prefix}:token_type`]: credential.tokenType,
       [`${prefix}:scopes`]: credential.scopes.join(" "),
+      [`${prefix}:endpoint`]: credential.endpoint ?? null,
     });
   };
 }
@@ -123,6 +135,8 @@ export async function materializeLoginProvider(
     readonly accessToken: string;
     /** 登录规则里的 Built-in 模板 id 列表（例如 muse-code -> omp-meta）。 */
     readonly templateIds?: readonly string[];
+    /** 登录凭据的端点元数据（例如 Snowflake 账号 URL）；模板 baseUrl 以占位主机开头时替换为它。 */
+    readonly endpoint?: string;
   },
 ): Promise<readonly string[]> {
   const snapshot = await configService.read();
@@ -140,11 +154,23 @@ export async function materializeLoginProvider(
       : [...templates.keys()].filter((candidate) => candidate.startsWith(prefix)).sort();
   const createdProviderIds: string[] = [];
   for (const templateId of templateIds) {
+    const template = templates.get(templateId);
+    const templateBaseUrl = template?.api?.baseUrl;
+    const apiOverride =
+      input.endpoint !== undefined &&
+      templateBaseUrl !== undefined &&
+      templateBaseUrl.startsWith(SNOWFLAKE_PLACEHOLDER_ORIGIN)
+        ? new ProviderApiConfig({
+            type: template!.api!.type,
+            baseUrl: input.endpoint + templateBaseUrl.slice(SNOWFLAKE_PLACEHOLDER_ORIGIN.length),
+          })
+        : undefined;
     const created = await configService.createPersonalProvider({
       templateId,
       providerName: input.providerName,
       initialConfig: new ProviderConfig({
         access: new ApiKeyAccessConfig({ apiKey: input.accessToken }),
+        ...(apiOverride === undefined ? {} : { api: apiOverride }),
       }),
     });
     createdProviderIds.push(created.providerId);
@@ -155,6 +181,7 @@ export async function materializeLoginProvider(
 export type ProviderLoginMaterializer = (
   entry: ProviderLoginRuleEntry,
   accessToken: string,
+  endpoint?: string,
 ) => Promise<void>;
 
 export interface CreateProviderLoginPortOptions {
@@ -165,6 +192,18 @@ export interface CreateProviderLoginPortOptions {
   readonly fetchFn?: (input: string, init?: RequestInit) => Promise<Response>;
   readonly now?: () => number;
   readonly randomBytes?: (size: number) => Buffer;
+}
+
+/** Snowflake 登录需要账号标识(begin 的 fields.account);缺失时在协议层拒绝,不建会话。 */
+function snowflakeFlow(
+  providerId: string,
+  account: string | undefined,
+): ProviderSnowflakeOAuthFlow {
+  const trimmed = account?.trim() ?? "";
+  if (trimmed === "") {
+    throw new ProtocolRequestError(-32602, "Snowflake account is required");
+  }
+  return { kind: "snowflake-oauth", providerId, account: trimmed };
 }
 
 /**
@@ -188,7 +227,13 @@ export function createProviderLoginPort(
         providers: options.rules.providers.map((entry) => {
           const mapping = declarativeProviderLoginFlow(entry);
           return mapping.ok
-            ? { id: entry.id, name: entry.name, authKind: entry.authKind, supported: true }
+            ? {
+                id: entry.id,
+                name: entry.name,
+                authKind: entry.authKind,
+                supported: true,
+                ...(mapping.flow.kind === "snowflake-oauth" ? { requiresAccount: true } : {}),
+              }
             : {
                 id: entry.id,
                 name: entry.name,
@@ -217,7 +262,11 @@ export function createProviderLoginPort(
       if (!mapping.ok) {
         throw new ProtocolRequestError(-32023, unsupportedLoginMessage(params.providerId, mapping));
       }
-      const started = await engine.begin(mapping.flow);
+      const flow: ProviderLoginFlow =
+        mapping.flow.kind === "snowflake-oauth"
+          ? snowflakeFlow(mapping.flow.providerId, params.fields?.account)
+          : mapping.flow;
+      const started = await engine.begin(flow);
       providerByLoginId.set(started.loginId, entry);
       return started;
     },
@@ -234,7 +283,7 @@ export function createProviderLoginPort(
           await options.onCredential(entry.id, result.credential);
           // 原生后置步骤(如 muse-code-key)会换取供应商 API key;优先用它物化 Personal Provider。
           const providerApiKey = result.apiKey?.reveal() ?? result.credential.accessToken.reveal();
-          await options.materialize?.(entry, providerApiKey);
+          await options.materialize?.(entry, providerApiKey, result.credential.endpoint);
         }
       } else if (result.status !== "pending" && result.status !== "slow_down") {
         providerByLoginId.delete(params.loginId);
