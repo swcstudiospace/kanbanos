@@ -3186,6 +3186,11 @@ const enUS: Record<string, string> = {
   "board.window.sessions": "Sessions",
   "board.window.thisSession": "This task's session",
   "board.window.openSession": "Open session",
+  "board.window.interrupt": "Interrupt",
+  "board.window.interrupting": "Interrupting…",
+  "board.window.interrupted": "Interrupted",
+  "board.window.interruptFailed":
+    "Could not interrupt this session. Open the session to stop it there.",
   "board.window.issues": "Issues and sub-issues",
   "board.links.linear": "Linear issue",
   "board.links.linearPlaceholder": "SPE-52307 or a linear.app link",

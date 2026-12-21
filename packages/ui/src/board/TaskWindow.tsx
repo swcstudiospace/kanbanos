@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import {
   groupTaskIssuesByState,
   type BoardColumnId,
@@ -13,6 +13,8 @@ import { COLUMN_LABEL_ID } from "@/board/columnLabels.js";
 import { LinkedIssuesSection } from "@/board/LinkedIssuesSection.js";
 import { TrackerTokenForm } from "@/board/TrackerTokenForm.js";
 import { LinearMoveControl } from "@/board/LinearMoveControl.js";
+import { useServices } from "@/hooks/useServices.js";
+import { isTaskListRowRunning } from "@/v4/taskListRowActivity.js";
 
 export interface TaskWindowProps {
   readonly task: KanbanOSTaskMeta;
@@ -81,6 +83,28 @@ export function TaskWindow({
 }: TaskWindowProps) {
   const { intl, locale } = useKanbanOSIntl();
   const { state: issues, retry } = useTaskIssues(task);
+  const { kanbanosTaskService } = useServices();
+  const [interruptingTaskId, setInterruptingTaskId] = useState<string | undefined>(undefined);
+  const [interruptedTaskIds, setInterruptedTaskIds] = useState<ReadonlySet<string>>(new Set());
+  const [interruptErrorTaskId, setInterruptErrorTaskId] = useState<string | undefined>(undefined);
+
+  // 中断当前轮生成（复用会话页同一 stopGeneration）；仅运行中会话显示，失败保留按钮可重试。
+  const handleInterrupt = async (session: KanbanOSTaskMeta) => {
+    setInterruptingTaskId(session.taskId);
+    setInterruptErrorTaskId(undefined);
+    try {
+      await kanbanosTaskService.stopGeneration({
+        taskId: session.taskId,
+        workspacePath: session.workspacePath,
+        ...(session.workspaceIdentity ? { workspaceIdentity: session.workspaceIdentity } : {}),
+      });
+      setInterruptedTaskIds((current) => new Set(current).add(session.taskId));
+    } catch {
+      setInterruptErrorTaskId(session.taskId);
+    } finally {
+      setInterruptingTaskId(undefined);
+    }
+  };
   const formatTime = (ms: number) =>
     new Date(ms).toLocaleString(locale, {
       month: "short",
@@ -153,12 +177,37 @@ export function TaskWindow({
                     ? intl.formatMessage({ id: "board.window.thisSession" })
                     : session.title || intl.formatMessage({ id: "board.card.untitled" })}
                 </span>
-                <Button variant="ghost" size="sm" onClick={() => onOpenSession(session)}>
-                  {intl.formatMessage({ id: "board.window.openSession" })}
-                </Button>
+                <span className="flex shrink-0 items-center gap-1">
+                  {isTaskListRowRunning(session) ? (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={
+                        interruptingTaskId === session.taskId ||
+                        interruptedTaskIds.has(session.taskId)
+                      }
+                      onClick={() => void handleInterrupt(session)}
+                      data-testid={`board-task-interrupt-${session.taskId}`}
+                    >
+                      {interruptedTaskIds.has(session.taskId)
+                        ? intl.formatMessage({ id: "board.window.interrupted" })
+                        : interruptingTaskId === session.taskId
+                          ? intl.formatMessage({ id: "board.window.interrupting" })
+                          : intl.formatMessage({ id: "board.window.interrupt" })}
+                    </Button>
+                  ) : null}
+                  <Button variant="ghost" size="sm" onClick={() => onOpenSession(session)}>
+                    {intl.formatMessage({ id: "board.window.openSession" })}
+                  </Button>
+                </span>
               </li>
             ))}
           </ul>
+          {interruptErrorTaskId ? (
+            <p className="mt-1 text-xs text-destructive" role="alert">
+              {intl.formatMessage({ id: "board.window.interruptFailed" })}
+            </p>
+          ) : null}
         </section>
 
         <section aria-labelledby="board-task-issues" data-testid="board-task-issues">
