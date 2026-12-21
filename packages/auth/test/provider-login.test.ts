@@ -1191,8 +1191,8 @@ describe("ProviderLoginEngine — credential-entry (cloudflare-ai-gateway)", () 
       now: clock.now,
       randomBytes: testRandom(),
     });
-    await expect(
-      engine.begin({ ...gatewayFlow, gatewayId: "  " }),
-    ).rejects.toMatchObject({ code: "invalid_credential" });
+    await expect(engine.begin({ ...gatewayFlow, gatewayId: "  " })).rejects.toMatchObject({
+      code: "invalid_credential",
+    });
   });
 });

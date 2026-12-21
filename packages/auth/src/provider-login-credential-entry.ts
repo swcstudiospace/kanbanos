@@ -51,3 +51,12 @@ export function credentialEntryResult(
     apiKey,
   };
 }
+
+/** Engine session record for a credential-entry login (structural SessionBase fields + flow). */
+export interface CredentialEntrySession {
+  readonly kind: "credential-entry";
+  readonly loginId: string;
+  readonly providerId: string;
+  readonly deadlineAt: number;
+  readonly flow: ProviderCredentialEntryFlow;
+}

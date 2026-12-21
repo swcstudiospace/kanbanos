@@ -26,6 +26,7 @@ import { attachCodexProfile } from "#auth/provider-login-codex";
 import { exchangeDevinCode } from "#auth/provider-login-devin";
 import {
   credentialEntryResult,
+  type CredentialEntrySession,
   type ProviderCredentialEntryFlow,
 } from "#auth/provider-login-credential-entry";
 import { cursorLoginUrl, cursorUuidFromBytes, pollCursorOnce } from "#auth/provider-login-cursor";
@@ -201,11 +202,6 @@ interface MistralSession extends SessionBase {
 interface CursorSession extends SessionBase {
   readonly kind: "cursor-login";
   readonly poll: CursorPollState;
-}
-
-interface CredentialEntrySession extends SessionBase {
-  readonly kind: "credential-entry";
-  readonly flow: ProviderCredentialEntryFlow;
 }
 
 type Session =
