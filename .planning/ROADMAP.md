@@ -212,3 +212,7 @@ Plans:
 ## Sync-schema discovery + retry (Phase 03.7, 2026-12-21)
 
 **Status:** `link.sync` decoded (keys only): `{owner, generated_at, dispatches[28]{dispatch_id,stage,status,tier,claimed_by,updated_at,version}}` — programme queue state sync, no prompt carrier. Hello World retry unanswered (drop +19s → 503). Exact claim/advance contract requested from Muse (**SPE-53033**). Spec: `specs/muse-bridge.md`.
+
+## Robust cross-platform bridge mechanism (Phase 03.8, 2026-12-21)
+
+**Status:** Topology v2 implemented (**SPE-53310**): Muse bridge outbound-only dials KanbanOS listeners (VPS dev / Mac mini prod / XPS 15 installer). `LINK_TOKEN_FILE` contract + `/bridge/health` deployed VPS+Mac (verified). XPS deploy awaits manual installer run (no SSH). Claim/advance semantics: SPE-53033. Spec: `specs/muse-bridge.md`.
