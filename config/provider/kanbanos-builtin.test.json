@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "revision": 69,
+  "revision": 70,
   "config": {
     "providerConfigRules": {
       "templateRules": [
@@ -4784,6 +4784,37 @@
               "z-ai/glm4.7",
               "z-ai/glm5"
             ]
+          }
+        },
+        {
+          "templateId": "omp-openai-codex",
+          "templateNameMap": {
+            "zh-CN": "ChatGPT Plus/Pro (Codex Subscription)",
+            "en-US": "ChatGPT Plus/Pro (Codex Subscription)"
+          },
+          "config": {
+            "access": {
+              "type": "api-key"
+            },
+            "api": {
+              "type": "openai-codex-responses",
+              "baseUrl": "https://chatgpt.com/backend-api"
+            },
+            "builtinModelIds": [
+              "gpt-5.6-luna",
+              "gpt-5.6-sol",
+              "gpt-5.6-terra",
+              "gpt-6-astra",
+              "gpt-6-luna",
+              "gpt-6-sol",
+              "gpt-6.1-sol",
+              "gpt-6.1-terra",
+              "gpt-6.2-astra",
+              "gpt-6.2-sol",
+              "gpt-6.3-astra",
+              "gpt-daybreak-blue-latest"
+            ],
+            "loginKind": "oauth-code"
           }
         },
         {
@@ -75090,6 +75121,234 @@
             "optionSpecs": {
               "maxOutputTokens": {
                 "max": 131000
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-openai-codex",
+          "modelId": "gpt-5.6-luna",
+          "config": {
+            "properties": {
+              "contextWindow": 1000000,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 128000
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-openai-codex",
+          "modelId": "gpt-5.6-sol",
+          "config": {
+            "properties": {
+              "contextWindow": 1000000,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 128000
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-openai-codex",
+          "modelId": "gpt-5.6-terra",
+          "config": {
+            "properties": {
+              "contextWindow": 1000000,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 128000
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-openai-codex",
+          "modelId": "gpt-6-astra",
+          "config": {
+            "properties": {
+              "contextWindow": 272000,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 128000
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-openai-codex",
+          "modelId": "gpt-6-luna",
+          "config": {
+            "properties": {
+              "contextWindow": 272000,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 128000
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-openai-codex",
+          "modelId": "gpt-6-sol",
+          "config": {
+            "properties": {
+              "contextWindow": 272000,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 128000
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-openai-codex",
+          "modelId": "gpt-6.1-sol",
+          "config": {
+            "properties": {
+              "contextWindow": 500000,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 128000
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-openai-codex",
+          "modelId": "gpt-6.1-terra",
+          "config": {
+            "properties": {
+              "contextWindow": 500000,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 128000
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-openai-codex",
+          "modelId": "gpt-6.2-astra",
+          "config": {
+            "properties": {
+              "contextWindow": 272000,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 128000
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-openai-codex",
+          "modelId": "gpt-6.2-sol",
+          "config": {
+            "properties": {
+              "contextWindow": 500000,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 128000
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-openai-codex",
+          "modelId": "gpt-6.3-astra",
+          "config": {
+            "properties": {
+              "contextWindow": 272000,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": true
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 128000
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-openai-codex",
+          "modelId": "gpt-daybreak-blue-latest",
+          "config": {
+            "properties": {
+              "contextWindow": 272000,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 128000
               }
             }
           }

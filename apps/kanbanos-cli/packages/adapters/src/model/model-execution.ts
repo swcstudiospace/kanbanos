@@ -25,6 +25,7 @@ import type { RegistryProviderConfig } from "@kanbanos/provider";
 import { withOpenRouterAttributionHeaders } from "@kanbanos/shared";
 import { createAnthropicCompatFetch } from "./anthropic-stream-compat.js";
 import { createGitLabDuoFetch } from "./gitlab-duo-fetch.js";
+import { createOpenAICodexFetch } from "./openai-codex-fetch.js";
 import { createModelRequestSecurityState } from "./request-security-edition/index.js";
 import type { ModelRequestSecurityState, ModelRequestSecurityPort } from "./request-security.js";
 import { createOpenAIResponsesJsonCompatFetch } from "./openai-responses-json-compat.js";
@@ -342,7 +343,12 @@ export class AiSdkModelExecution {
         const provider = createOpenAI({
           apiKey,
           baseURL: providerConfig.baseURL,
-          fetch: createOpenAIResponsesJsonCompatFetch(optionFetch),
+          fetch:
+            providerConfig.providerOptions?.apiFormat === "openai-codex-responses" &&
+            apiKey &&
+            isChatGptBaseUrl(providerConfig.baseURL)
+              ? createOpenAICodexFetch(createOpenAIResponsesJsonCompatFetch(optionFetch), apiKey)
+              : createOpenAIResponsesJsonCompatFetch(optionFetch),
           headers,
         });
         return provider.responses as LanguageModelFactory;
@@ -443,6 +449,9 @@ function toAiSdkProviderConfig(
   switch (config.api.type) {
     case "anthropic-messages":
       return { kind: "anthropic", ...common };
+    case "openai-codex-responses":
+      // ChatGPT backend-api 的 Responses：账号头由 fetch 层从 access token JWT 注入（见 openai-codex-fetch）。
+      return { kind: "openai", ...common };
     case "gitlab-duo-agent":
       // 登录凭据即 GitLab OAuth token；fetch 层换 duo token 并改写到 anthropic proxy（见 gitlab-duo-fetch）。
       return { kind: "anthropic", ...common };
@@ -542,6 +551,16 @@ function hasHeader(headers: Record<string, string> | undefined, name: string): b
   }
   const normalizedName = name.toLowerCase();
   return Object.keys(headers).some((key) => key.toLowerCase() === normalizedName);
+}
+
+/** 仅当配置的 baseURL 指向 chatgpt.com 时才注入 codex 头（account id 是标识符非秘密，但避免误发第三方端点）。 */
+function isChatGptBaseUrl(baseURL: string | undefined): boolean {
+  if (!baseURL) return false;
+  try {
+    return new URL(baseURL).hostname === "chatgpt.com";
+  } catch {
+    return false;
+  }
 }
 
 /** 仅当配置的 baseURL 指向 gitlab.com 时才启用 duo 换取（exchange 固定到 gitlab.com，防 PAT 外发）。 */

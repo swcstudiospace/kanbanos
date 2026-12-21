@@ -6,6 +6,7 @@ export const providerApiTypeDataSchema = z.enum([
   "openai-chat-completions",
   "openai-responses",
   "gitlab-duo-agent",
+  "openai-codex-responses",
   // 2026-12-01 新增 Google 原生协议，见 apps/kanbanos-cli/docs/design/v2/model/google-gemini-protocols.md
   "google-interactions",
   "google-generative-ai",

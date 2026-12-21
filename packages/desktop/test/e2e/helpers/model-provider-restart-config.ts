@@ -164,6 +164,7 @@ function maxOutputTokensMap(apiFormat: ProviderApiType): string {
     case "openai-chat-completions":
       return '{"max_completion_tokens":maxOutputTokens}';
     case "openai-responses":
+    case "openai-codex-responses":
       return '{"max_output_tokens":maxOutputTokens}';
     case "google-interactions":
       return '{"generation_config":{"max_output_tokens":maxOutputTokens}}';
