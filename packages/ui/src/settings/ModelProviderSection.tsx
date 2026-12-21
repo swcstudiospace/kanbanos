@@ -1193,6 +1193,7 @@ export function ModelProviderSection({
           onCreateCustom={(label) => {
             return handleCreateProvider({ providerName: label });
           }}
+          onLoginComplete={() => reload()}
         />
       ) : (
         <ModelProviderSectionDetail

@@ -27,12 +27,15 @@ export function ProviderTemplatePicker({
   onBack,
   onCreateFromTemplate,
   onCreateCustom,
+  onLoginComplete,
   creating,
 }: {
   templates: ProviderSettingsView["providerTemplates"];
   onBack: () => void;
   onCreateFromTemplate: ProviderTemplateCreate;
   onCreateCustom: CustomProviderCreate;
+  /** 登录完成后刷新设置页视图（CLI 侧已创建 Personal Provider，本地快照需重读）。 */
+  onLoginComplete?: () => void | Promise<void>;
   creating: boolean;
 }) {
   const { intl, locale } = useKanbanOSIntl();
@@ -178,7 +181,11 @@ export function ProviderTemplatePicker({
           );
         })}
       </div>
-      <ProviderLoginSection normalizedQuery={normalizedQuery} locale={locale} />
+      <ProviderLoginSection
+        normalizedQuery={normalizedQuery}
+        locale={locale}
+        {...(onLoginComplete === undefined ? {} : { onComplete: onLoginComplete })}
+      />
     </section>
   );
 }
