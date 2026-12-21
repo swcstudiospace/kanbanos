@@ -39,3 +39,8 @@ Gates: bootstrap port suite 11/11 (temp root Vitest config; CLI workspace lockfi
 ## Phase 03.2 EmbedStandby Option A alignment (2026-12-21)
 
 Listener implemented + deployed both endpoints (details in `specs/muse-bridge.md`): repo `standby.py` reconciled with the live Mac fork (bearer gate was Mac-only) plus `/bridge/v1` Option A gate (bare upgrade, `link.hello` auth constant-time/whitespace-stripped, 1008 generic refusal, ack, kill-switch env, `--bridge-only`). Mac `.bearer` rotated to the handed-over token; VPS TEI callers rotated in lockstep; VPS dev endpoint on `:3458` behind Serve `/bridge`. Evidence: `test_bridge_endpoint.py` 8/8; live wrong-hello 1008 + right-hello ack on both endpoints; forced-drop reconnect OK. Linear: SPE-53031 (in progress at PR open).
+
+## Phase 03.3 link UP + Hello World attempt (2026-12-21)
+
+- Muse bridge link **UP** via VPS dev endpoint: journal `bridge hello accepted` 02:59:03Z → `link.sync` → `link.ping` keepalives. Frame-type logging added to standby bridge handler (verdict + type only, no payloads; tests 8/8), deployed both listeners.
+- Hello World prompt (OpenClaw gateway): connect hello-ok but granted scopes `[]` (device-auth pairing derives grants); `chat.send`/`agent` refused `missing scope: operator.write`. No assistant reply obtainable until device scopes are granted. §8 in-repo definitions: only hello/ack/1008/ping/link.received + kill-switch env; dispatch/prompt frames undefined in-repo (Muse-side spec).

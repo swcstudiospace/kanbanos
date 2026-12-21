@@ -192,3 +192,7 @@ Plans:
 ## EmbedStandby Option A alignment (Phase 03.2, 2026-12-21)
 
 **Status:** Live on both bridge endpoints; Linear SPE-53031. `standby.py` (reconciled Mac fork) now serves `/bridge/v1` per Option A (bare upgrade, `link.hello` token check, `link.hello.ack`, 1008 refusal, kill-switch env) on the Mac listener and the VPS dev endpoint (`:3458` behind Serve `/bridge`). Mac `.bearer` and VPS TEI caller configs rotated to the handed-over bridge token. Evidence: `test_bridge_endpoint.py` 8/8 + live probes (wrong→1008, right→ack, forced-drop reconnect) on both endpoints. Spec: `specs/muse-bridge.md`.
+
+## Muse bridge link UP + prompt scope block (Phase 03.3, 2026-12-21)
+
+**Status:** Link UP via VPS dev endpoint (hello accepted, `link.sync`, `link.ping` keepalives; frame-type logging live). Hello World prompt via OpenClaw gateway refused: token-only connect granted `auth.scopes: []`, `chat.send`/`agent` → `missing scope: operator.write` (device-auth pairing derives grants). Follow-up filed for device-scope grant. Spec: `specs/muse-bridge.md`.
