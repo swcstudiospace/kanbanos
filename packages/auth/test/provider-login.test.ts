@@ -1066,3 +1066,78 @@ describe("ProviderLoginEngine — cursor-login", () => {
     });
   });
 });
+
+describe("ProviderLoginEngine — devin-cli token exchange", () => {
+  const jwt = (payload: Record<string, unknown>): string => {
+    const seg = (value: unknown) =>
+      Buffer.from(JSON.stringify(value), "utf-8").toString("base64url");
+    return `${seg({ alg: "none" })}.${seg(payload)}.sig`;
+  };
+  const devinFlow: ProviderOAuthCodeFlow = {
+    kind: "oauth-code",
+    providerId: "devin",
+    authorizationEndpoint: "https://app.devin.ai/auth/cli/continue",
+    tokenEndpoint: "https://api.devin.ai/auth/cli/token",
+    scopes: [],
+    extraAuthorizeParams: { prompt: "select_account" },
+    callbackPort: 59653,
+    callbackPath: "/callback",
+    afterExchange: "devin-identity",
+    tokenRequestBody: "json-code-verifier",
+    tokenResponse: "devin-cli-token",
+  };
+  const build = (token: string) => {
+    const clock = fakeClock();
+    const { fn, calls } = fakeFetch((call) => {
+      if (call.url === "https://api.devin.ai/auth/cli/token") {
+        return jsonResponse(200, { token });
+      }
+      throw new Error(`unexpected url ${call.url}`);
+    });
+    return {
+      clock,
+      calls,
+      engine: new ProviderLoginEngine({ fetch: fn, now: clock.now, randomBytes: testRandom() }),
+    };
+  };
+
+  it("authorizes without client_id and exchanges {code, code_verifier} as JSON", async () => {
+    const token = jwt({ sub: "user-1", exp: 4_102_444_800 });
+    const { engine, calls } = build(token);
+    const begin = await engine.begin(devinFlow);
+    const authorize = new URL(begin.verificationUri);
+    expect(authorize.origin + authorize.pathname).toBe("https://app.devin.ai/auth/cli/continue");
+    expect(authorize.searchParams.has("client_id")).toBe(false);
+    expect(authorize.searchParams.has("scope")).toBe(false);
+    expect(authorize.searchParams.get("prompt")).toBe("select_account");
+    expect(authorize.searchParams.get("redirect_uri")).toBe("http://127.0.0.1:59653/callback");
+
+    const state = authorize.searchParams.get("state");
+    const done = await engine.poll({
+      loginId: begin.loginId,
+      callbackUrl: `http://127.0.0.1:59653/callback?code=dv-code&state=${state}`,
+    });
+    expect(done.status).toBe("complete");
+    expect(done.credential?.accessToken.reveal()).toBe(token);
+    expect(done.credential?.refreshToken?.reveal()).toBe(token);
+    expect(done.credential?.expiresAt).toBe(4_102_444_800 * 1000 - 300_000);
+    expect(calls).toHaveLength(1);
+    const body = JSON.parse(calls[0]?.rawBody ?? "{}") as Record<string, string>;
+    expect(Object.keys(body).sort()).toEqual(["code", "code_verifier"]);
+    expect(body["code"]).toBe("dv-code");
+    expect(typeof body["code_verifier"]).toBe("string");
+    expect(body["code_verifier"]!.length).toBeGreaterThan(20);
+  });
+
+  it("falls back to the one-year rule TTL for a non-JWT token", async () => {
+    const { engine, clock } = build("opaque-token");
+    const begin = await engine.begin(devinFlow);
+    const state = new URL(begin.verificationUri).searchParams.get("state");
+    const done = await engine.poll({
+      loginId: begin.loginId,
+      callbackUrl: `http://127.0.0.1:59653/callback?code=dv-code&state=${state}`,
+    });
+    expect(done.status).toBe("complete");
+    expect(done.credential?.expiresAt).toBe(clock.now() + 31_536_000_000);
+  });
+});

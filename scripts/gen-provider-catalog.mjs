@@ -147,7 +147,7 @@ const COVERED_BY_EXISTING = new Map([
  * Providers that reuse a first-party client id, impersonate a vendor CLI or bridge to an agent runtime.
  * Owner ruling (2026-12-20, import-all): providers whose login KanbanOS implements natively in the auth
  * engine reuse the upstream client id (gitlab-duo, gitlab-duo-agent, muse-code, xai-oauth, openai-codex,
- * github-copilot, cursor) and are therefore NOT listed here; `classifyAuthBlocker` also checks the declarative
+ * github-copilot, cursor, devin) and are therefore NOT listed here; `classifyAuthBlocker` also checks the declarative
  * native-login bypass before this set. google-ai-ultra stays listed: its OAuth client is approved for
  * oh-my-pi only and its license forbids reuse.
  */
@@ -155,7 +155,6 @@ const TIER_D_PROVIDER_IDS = new Set([
   "anthropic-long-lived",
   "openai-codex-device",
   "google-ai-ultra",
-  "devin",
   "devin-cli",
   "devin-windsurf",
   "kiro",
@@ -605,7 +604,11 @@ function describeRowSkips(skips) {
 /** 只清理本地缓存、不改变凭据也不参与流程的 oh-my-pi hook(与 shared PROVIDER_LOGIN_INERT_HOOKS 同一份名单)。 */
 const INERT_LOGIN_HOOKS = new Set(["gitlab-duo-clear-cache"]);
 /** KanbanOS 登录引擎原生执行的 afterExchange hook(与 shared PROVIDER_LOGIN_NATIVE_AFTER_EXCHANGE_HOOKS 同一份名单)。 */
-const NATIVE_AFTER_EXCHANGE_HOOKS = new Set(["muse-code-key", "openai-codex-profile"]);
+const NATIVE_AFTER_EXCHANGE_HOOKS = new Set([
+  "muse-code-key",
+  "openai-codex-profile",
+  "devin-identity",
+]);
 /** KanbanOS 登录引擎原生解析的 token 端点 hook(与 shared PROVIDER_LOGIN_NATIVE_TOKEN_ENDPOINT_HOOKS 同一份名单)。 */
 const NATIVE_TOKEN_ENDPOINT_HOOKS = new Set(["xai-token-endpoint"]);
 /** KanbanOS 登录引擎原生实现的 custom login hook(与 shared PROVIDER_LOGIN_NATIVE_CUSTOM_HOOKS 同一份名单)。 */
@@ -1337,7 +1340,7 @@ function renderNotice(source) {
     "",
     "## Not included",
     "",
-    "The upstream Google AI Ultra sign-in uses an OAuth client approved for oh-my-pi only; neither that client nor any vendor CLI impersonation logic is used. Per the owner ruling (2026-12-20, import-all), providers whose login KanbanOS implements natively in its auth engine (gitlab-duo, gitlab-duo-agent, muse-code, xai-oauth, openai-codex, github-copilot, cursor) reuse the upstream OAuth client id exactly as oh-my-pi does; all other first-party client identifiers are excluded (Tier D above). Copilot and Cursor logins are supported, but their model wires remain blocked (copilot wire-id aliases and custom headers; cursor-agent is protobuf and not generatable).",
+    "The upstream Google AI Ultra sign-in uses an OAuth client approved for oh-my-pi only; neither that client nor any vendor CLI impersonation logic is used. Per the owner ruling (2026-12-20, import-all), providers whose login KanbanOS implements natively in its auth engine reuse the upstream OAuth client id exactly as oh-my-pi does (devin authorizes without a client_id); all other first-party client identifiers are excluded (Tier D above). Copilot, Cursor and Devin logins are supported, but their model wires remain blocked (copilot wire-id aliases and custom headers; cursor-agent and devin-agent are protobuf and not generatable).",
     "",
     "## License text",
     "",

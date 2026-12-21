@@ -57,7 +57,7 @@ describe("provider login rules (generated)", () => {
       flow: "hook",
       hooks: ["cloudflare-workers-ai"],
     });
-    expect(classify("devin")).toEqual({ flow: "hook", hooks: ["devin-identity"] });
+    expect(classify("devin")).toEqual({ flow: "declarative", hooks: [] });
     expect(classify("openai-codex")).toEqual({ flow: "declarative", hooks: [] });
     expect(classify("github-copilot")).toEqual({ flow: "declarative", hooks: [] });
     expect(classify("cursor")).toEqual({ flow: "declarative", hooks: [] });
@@ -185,6 +185,25 @@ describe("declarativeProviderLoginFlow", () => {
     });
   });
 
+  it("maps the devin oauth rule to the JSON code-verifier exchange without client_id", () => {
+    expect(declarativeProviderLoginFlow(entry("devin"))).toEqual({
+      ok: true,
+      flow: {
+        kind: "oauth-code",
+        providerId: "devin",
+        authorizationEndpoint: "https://app.devin.ai/auth/cli/continue",
+        tokenEndpoint: "https://api.devin.ai/auth/cli/token",
+        scopes: [],
+        extraAuthorizeParams: { prompt: "select_account" },
+        callbackPort: 59653,
+        callbackPath: "/callback",
+        afterExchange: "devin-identity",
+        tokenRequestBody: "json-code-verifier",
+        tokenResponse: "devin-cli-token",
+      },
+    });
+  });
+
   it("maps the cursor native custom rule to the cursor-login flow", () => {
     expect(declarativeProviderLoginFlow(entry("cursor"))).toEqual({
       ok: true,
@@ -212,12 +231,6 @@ describe("declarativeProviderLoginFlow", () => {
   });
 
   it("refuses hook-dependent and keyless rules with their classification", () => {
-    expect(declarativeProviderLoginFlow(entry("devin"))).toEqual({
-      ok: false,
-      reason: "hook",
-      hooks: ["devin-identity"],
-      missing: [],
-    });
     expect(declarativeProviderLoginFlow(entry("antigravity-cli"))).toEqual({
       ok: false,
       reason: "hook",

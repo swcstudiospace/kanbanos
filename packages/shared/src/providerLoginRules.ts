@@ -74,10 +74,12 @@ export const PROVIDER_LOGIN_INERT_HOOKS: ReadonlySet<string> = new Set(["gitlab-
  * NATIVE_AFTER_EXCHANGE_HOOKS 保持同一份名单。
  * - `muse-code-key`：用 Meta OAuth access token POST https://api.meta.ai/muse-code/key 换 Model API key。
  * - `openai-codex-profile`：校验 Codex access token 的 JWT 账号身份并提取 ChatGPT account id。
+ * - `devin-identity`：Devin 身份补全（protobuf GetUserStatus 未移植；不可用时同上游回落未识别凭据）。
  */
 export const PROVIDER_LOGIN_NATIVE_AFTER_EXCHANGE_HOOKS: ReadonlySet<string> = new Set([
   "muse-code-key",
   "openai-codex-profile",
+  "devin-identity",
 ]);
 
 /**
@@ -202,13 +204,17 @@ export interface DeclarativeDeviceCodeFlowConfig {
 export interface DeclarativeOAuthCodeFlowConfig {
   readonly kind: "oauth-code";
   readonly providerId: string;
-  readonly clientId: string;
+  readonly clientId?: string;
   readonly authorizationEndpoint: string;
   readonly tokenEndpoint: string;
   readonly scopes: readonly string[];
   readonly redirectUri?: string;
   readonly extraAuthorizeParams?: Readonly<Record<string, string>>;
-  readonly afterExchange?: "openai-codex-profile";
+  readonly callbackPort?: number;
+  readonly callbackPath?: string;
+  readonly afterExchange?: "openai-codex-profile" | "devin-identity";
+  readonly tokenRequestBody?: "json-code-verifier";
+  readonly tokenResponse?: "devin-cli-token";
 }
 
 /** 原生 custom 设备授权流（Kilo：POST /api/device-auth/codes + GET 轮询）。 */
@@ -395,30 +401,56 @@ export function declarativeProviderLoginFlow(
   if (kind === "oauth-code") {
     const authorizationEndpoint = ruleString(nestedRecord(login, "authorizeUrl")?.value);
     if (authorizationEndpoint === undefined) missing.push("authorizationEndpoint");
+    // Devin shape: JSON {code, code_verifier} exchange without client_id (standard=false)。
+    const tokenRecord = nestedRecord(login, "token");
+    const tokenParamsRecord = nestedRecord(tokenRecord, "params");
+    const isJsonCodeVerifier =
+      tokenRecord !== undefined &&
+      tokenRecord["body"] === "json" &&
+      tokenRecord["standard"] === false &&
+      tokenParamsRecord !== undefined &&
+      tokenParamsRecord["code"] === "{code}" &&
+      tokenParamsRecord["code_verifier"] === "{code_verifier}";
+    const effectiveMissing = isJsonCodeVerifier
+      ? missing.filter((field) => field !== "clientId")
+      : missing;
     if (
-      missing.length > 0 ||
-      clientId === undefined ||
+      effectiveMissing.length > 0 ||
+      (!isJsonCodeVerifier && clientId === undefined) ||
       tokenEndpoint === undefined ||
       authorizationEndpoint === undefined
     ) {
-      return { ok: false, reason: "missing-field", hooks: [], missing: missing.sort() };
+      return { ok: false, reason: "missing-field", hooks: [], missing: effectiveMissing.sort() };
     }
     const redirectUri = ruleString(nestedRecord(login, "callback", "redirectUri")?.value);
     const extraAuthorizeParams = stringRecord(login.authorizeParams);
+    const callbackPort = nestedRecord(login, "callback")?.["port"];
+    const callbackPath = asString(nestedRecord(login, "callback")?.["path"]);
+    const afterExchangeValue = asString(login.afterExchange);
     const nativeAfterExchange =
-      asString(login.afterExchange) === "openai-codex-profile" ? "openai-codex-profile" : undefined;
+      afterExchangeValue === "openai-codex-profile" || afterExchangeValue === "devin-identity"
+        ? afterExchangeValue
+        : undefined;
     return {
       ok: true,
       flow: {
         kind: "oauth-code",
         providerId: entry.id,
-        clientId,
+        ...(clientId === undefined ? {} : { clientId }),
         authorizationEndpoint,
         tokenEndpoint,
         scopes,
         ...(redirectUri === undefined ? {} : { redirectUri }),
         ...(extraAuthorizeParams === undefined ? {} : { extraAuthorizeParams }),
+        ...(redirectUri === undefined && typeof callbackPort === "number" ? { callbackPort } : {}),
+        ...(redirectUri === undefined && callbackPath !== undefined ? { callbackPath } : {}),
         ...(nativeAfterExchange === undefined ? {} : { afterExchange: nativeAfterExchange }),
+        ...(isJsonCodeVerifier
+          ? {
+              tokenRequestBody: "json-code-verifier" as const,
+              tokenResponse: "devin-cli-token" as const,
+            }
+          : {}),
       },
     };
   }
