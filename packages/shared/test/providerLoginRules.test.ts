@@ -60,8 +60,9 @@ describe("provider login rules (generated)", () => {
     expect(classify("devin")).toEqual({ flow: "hook", hooks: ["devin-identity"] });
     expect(classify("openai-codex")).toEqual({ flow: "declarative", hooks: [] });
     expect(classify("github-copilot")).toEqual({ flow: "declarative", hooks: [] });
+    expect(classify("cursor")).toEqual({ flow: "declarative", hooks: [] });
     expect(classify("gitlab-duo")).toEqual({ flow: "declarative", hooks: [] });
-    expect(classify("cursor")).toEqual({ flow: "hook", hooks: ["cursor"] });
+    expect(classify("antigravity-cli")).toEqual({ flow: "hook", hooks: ["antigravity-cli"] });
     expect(classify("amazon-bedrock")).toEqual({ flow: "hook", hooks: ["aws-bedrock"] });
     expect(classify("local")).toEqual({ flow: "keyless", hooks: [] });
     expect(classify("web")).toEqual({ flow: "keyless", hooks: [] });
@@ -184,6 +185,13 @@ describe("declarativeProviderLoginFlow", () => {
     });
   });
 
+  it("maps the cursor native custom rule to the cursor-login flow", () => {
+    expect(declarativeProviderLoginFlow(entry("cursor"))).toEqual({
+      ok: true,
+      flow: { kind: "cursor-login", providerId: "cursor" },
+    });
+  });
+
   it("maps the github-copilot native custom rule to the standard GitHub device flow", () => {
     expect(declarativeProviderLoginFlow(entry("github-copilot"))).toEqual({
       ok: true,
@@ -210,10 +218,10 @@ describe("declarativeProviderLoginFlow", () => {
       hooks: ["devin-identity"],
       missing: [],
     });
-    expect(declarativeProviderLoginFlow(entry("cursor"))).toEqual({
+    expect(declarativeProviderLoginFlow(entry("antigravity-cli"))).toEqual({
       ok: false,
       reason: "hook",
-      hooks: ["cursor"],
+      hooks: ["antigravity-cli"],
       missing: [],
     });
     expect(declarativeProviderLoginFlow(entry("local"))).toEqual({

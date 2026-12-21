@@ -2,6 +2,8 @@
 // 从 provider-login.ts 拆出以保持文件行数上限；流程常量与 helpers 由登录引擎调用。
 import { AuthError } from "#auth/errors";
 import type { FetchLike } from "#auth/oauth/http";
+import type { OAuthCredential } from "#auth/credential";
+import { Secret } from "#auth/secret";
 import { isRecord } from "#auth/util";
 
 /** Retry-After 秒数或 HTTP-date 转毫秒（无法解析回 undefined）。 */
@@ -149,4 +151,103 @@ export async function exchangeMistralApiKey(
     throw new AuthError("protocol_error", "Mistral sign-in exchange response is missing api_key");
   }
   return apiKey;
+}
+
+/** Mutable poll state held by the engine session (process id, verifier, failure count, interval). */
+export interface MistralPollState {
+  readonly processId: string;
+  readonly pollUrl: string;
+  readonly codeVerifier: Secret;
+  failures: number;
+  intervalMs: number;
+}
+
+export type MistralPollOutcome =
+  | { readonly status: "pending"; readonly intervalSeconds?: number }
+  | {
+      readonly status: "complete";
+      readonly credential: OAuthCredential;
+      readonly apiKey: Secret;
+    }
+  | { readonly status: "denied" }
+  | { readonly status: "expired" };
+
+/** 一次轮询（同 oh-my-pi pollMistralVibeSignIn）：410 过期、429 退避、状态机 pending/completed/expired/denied/error。 */
+export async function pollMistralOnce(
+  deps: { readonly fetch: FetchLike; readonly now: () => number },
+  state: MistralPollState,
+): Promise<MistralPollOutcome> {
+  let response: Response;
+  try {
+    response = await mistralRequest(deps.fetch, state.pollUrl, { method: "GET" });
+  } catch (error) {
+    if (++state.failures < MISTRAL_MAX_CONSECUTIVE_FAILURES) return { status: "pending" };
+    throw error;
+  }
+  if (response.status === 410) return { status: "expired" };
+  if (response.status === 429) {
+    state.failures = 0;
+    const retryAfter = response.headers.get("retry-after");
+    const retryMs = retryAfter === null ? undefined : parseRetryAfterMs(retryAfter, deps.now());
+    state.intervalMs =
+      retryMs === undefined ? state.intervalMs : Math.min(Math.max(retryMs, 1000), 30_000);
+    return { status: "pending", intervalSeconds: state.intervalMs / 1000 };
+  }
+  let payload: unknown;
+  try {
+    payload = await response.json();
+  } catch {
+    payload = undefined;
+  }
+  const record = response.ok && isRecord(payload) ? payload : undefined;
+  if (record === undefined) {
+    if (++state.failures < MISTRAL_MAX_CONSECUTIVE_FAILURES) return { status: "pending" };
+    throw new AuthError(
+      "server_error",
+      `Mistral sign-in status unavailable with status ${response.status}`,
+    );
+  }
+  state.failures = 0;
+  const status = typeof record["status"] === "string" ? record["status"] : undefined;
+  switch (status) {
+    case "pending":
+      return { status: "pending" };
+    case "completed": {
+      const exchangeToken =
+        typeof record["exchange_token"] === "string" ? record["exchange_token"].trim() : "";
+      if (exchangeToken === "") {
+        throw new AuthError(
+          "protocol_error",
+          "Mistral sign-in completed without an exchange token",
+        );
+      }
+      const apiKey = await exchangeMistralApiKey(
+        deps.fetch,
+        state.processId,
+        exchangeToken,
+        state.codeVerifier.reveal(),
+      );
+      if (apiKey === undefined) return { status: "denied" };
+      const secret = new Secret(apiKey);
+      return {
+        status: "complete",
+        credential: {
+          kind: "oauth",
+          accessToken: secret,
+          expiresAt: deps.now() + MISTRAL_API_KEY_TTL_MS,
+          scopes: [],
+          tokenType: "Bearer",
+        },
+        apiKey: secret,
+      };
+    }
+    case "expired":
+      return { status: "expired" };
+    case "denied":
+      return { status: "denied" };
+    case "error":
+      throw new AuthError("server_error", "Mistral sign-in failed");
+    default:
+      throw new AuthError("protocol_error", "Mistral sign-in returned an unknown state");
+  }
 }

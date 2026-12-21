@@ -178,8 +178,9 @@
       "name": "Cursor (Claude, GPT, etc.)",
       "disposition": "login-required",
       "authKind": "custom",
-      "reason": "first-party-client",
-      "detail": "login: custom"
+      "reason": "device-login",
+      "detail": "110 wire-id alias, 89 on unsupported API `cursor-agent`",
+      "loginKind": "device-code"
     },
     {
       "id": "deepinfra",

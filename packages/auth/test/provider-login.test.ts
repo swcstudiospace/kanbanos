@@ -984,3 +984,68 @@ describe("ProviderLoginEngine — github-copilot-token", () => {
     expect(done.credential?.expiresAt).toBe(clock.now() + tenYearsMs);
   });
 });
+
+describe("ProviderLoginEngine — cursor-login", () => {
+  const jwt = (payload: Record<string, unknown>): string => {
+    const seg = (value: unknown) =>
+      Buffer.from(JSON.stringify(value), "utf-8").toString("base64url");
+    return `${seg({ alg: "none" })}.${seg(payload)}.sig`;
+  };
+
+  it("builds the deep-control login URL and completes on the poll token pair", async () => {
+    const clock = fakeClock();
+    const accessToken = jwt({ sub: "user-1", exp: 4_102_444_800 });
+    let polls = 0;
+    const { fn, calls } = fakeFetch((call) => {
+      expect(call.url.startsWith("https://api2.cursor.sh/auth/poll?")).toBe(true);
+      polls += 1;
+      return polls < 3
+        ? new Response(null, { status: 404 })
+        : jsonResponse(200, { accessToken, refreshToken: "cur-ref" });
+    });
+    const engine = new ProviderLoginEngine({
+      fetch: fn,
+      now: clock.now,
+      randomBytes: testRandom(),
+    });
+    const begin = await engine.begin({ kind: "cursor-login", providerId: "cursor" });
+    const loginUrl = new URL(begin.verificationUri);
+    expect(loginUrl.origin + loginUrl.pathname).toBe("https://cursor.com/loginDeepControl");
+    expect(loginUrl.searchParams.get("mode")).toBe("login");
+    expect(loginUrl.searchParams.get("redirectTarget")).toBe("cli");
+    expect(loginUrl.searchParams.get("uuid")).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    );
+    expect(loginUrl.searchParams.get("challenge")).toBeTruthy();
+    expect(begin.intervalSeconds).toBe(2);
+
+    await expect(engine.poll({ loginId: begin.loginId })).resolves.toMatchObject({
+      status: "pending",
+    });
+    await expect(engine.poll({ loginId: begin.loginId })).resolves.toMatchObject({
+      status: "pending",
+    });
+    const done = await engine.poll({ loginId: begin.loginId });
+    expect(done.status).toBe("complete");
+    expect(done.credential?.accessToken.reveal()).toBe(accessToken);
+    expect(done.credential?.refreshToken?.reveal()).toBe("cur-ref");
+    expect(done.credential?.expiresAt).toBe(4_102_444_800 * 1000 - 5 * 60 * 1000);
+    expect(calls[0]?.url).toContain("verifier=");
+  });
+
+  it("fails after three consecutive poll errors", async () => {
+    const clock = fakeClock();
+    const { fn } = fakeFetch(() => new Response(null, { status: 500 }));
+    const engine = new ProviderLoginEngine({
+      fetch: fn,
+      now: clock.now,
+      randomBytes: testRandom(),
+    });
+    const begin = await engine.begin({ kind: "cursor-login", providerId: "cursor" });
+    await expect(engine.poll({ loginId: begin.loginId })).resolves.toEqual({ status: "pending" });
+    await expect(engine.poll({ loginId: begin.loginId })).resolves.toEqual({ status: "pending" });
+    await expect(engine.poll({ loginId: begin.loginId })).rejects.toMatchObject({
+      code: "server_error",
+    });
+  });
+});
