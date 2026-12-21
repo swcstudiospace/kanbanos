@@ -1337,7 +1337,7 @@ function renderNotice(source) {
     "",
     "## Not included",
     "",
-    "The upstream Google AI Ultra sign-in uses an OAuth client approved for oh-my-pi only; neither that client nor any vendor CLI impersonation logic is used. Per the owner ruling (2026-12-20, import-all), providers whose login KanbanOS implements natively in its auth engine still blocked on several wire APIs (12 wire-id aliases, 52 need custom headers for copilot; cursor-agent is protobuf and not generatable). Per the owner ruling (2026-12-20, import-all), providers whose login KanbanOS implements natively in its auth engine (gitlab-duo, gitlab-duo-agent, muse-code, xai-oauth, openai-codex, github-copilot, cursor) reuse the upstream OAuth client id exactly as oh-my-pi does; all other first-party client identifiers are excluded (Tier D above).",
+    "The upstream Google AI Ultra sign-in uses an OAuth client approved for oh-my-pi only; neither that client nor any vendor CLI impersonation logic is used. Per the owner ruling (2026-12-20, import-all), providers whose login KanbanOS implements natively in its auth engine (gitlab-duo, gitlab-duo-agent, muse-code, xai-oauth, openai-codex, github-copilot, cursor) reuse the upstream OAuth client id exactly as oh-my-pi does; all other first-party client identifiers are excluded (Tier D above). Copilot and Cursor logins are supported, but their model wires remain blocked (copilot wire-id aliases and custom headers; cursor-agent is protobuf and not generatable).",
     "",
     "## License text",
     "",

@@ -1033,6 +1033,23 @@ describe("ProviderLoginEngine — cursor-login", () => {
     expect(calls[0]?.url).toContain("verifier=");
   });
 
+  it("clamps an already-past JWT exp to now instead of fabricating a TTL", async () => {
+    const clock = fakeClock();
+    const expired = jwt({ sub: "user-1", exp: 1 });
+    const { fn } = fakeFetch(() =>
+      jsonResponse(200, { accessToken: expired, refreshToken: "cur-ref" }),
+    );
+    const engine = new ProviderLoginEngine({
+      fetch: fn,
+      now: clock.now,
+      randomBytes: testRandom(),
+    });
+    const begin = await engine.begin({ kind: "cursor-login", providerId: "cursor" });
+    const done = await engine.poll({ loginId: begin.loginId });
+    expect(done.status).toBe("complete");
+    expect(done.credential?.expiresAt).toBe(clock.now());
+  });
+
   it("fails after three consecutive poll errors", async () => {
     const clock = fakeClock();
     const { fn } = fakeFetch(() => new Response(null, { status: 500 }));

@@ -22,8 +22,8 @@ export interface ProviderCursorLoginFlow {
 
 /** 由注入的随机字节生成 RFC 4122 v4 uuid（避免直接依赖全局 crypto 以便测试确定性）。 */
 export function cursorUuidFromBytes(bytes: Uint8Array): string {
-  const b = Uint8Array.from(bytes.slice(0, 16));
-  while (b.length < 16) b[b.length] = 0;
+  const b = new Uint8Array(16);
+  b.set(bytes.slice(0, 16));
   b[6] = ((b[6] ?? 0) & 0x0f) | 0x40;
   b[8] = ((b[8] ?? 0) & 0x3f) | 0x80;
   const hex = [...b].map((byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -40,6 +40,11 @@ export function cursorLoginUrl(challenge: string, uuid: string): string {
   return `${CURSOR_LOGIN_URL}?${params.toString()}`;
 }
 
+/**
+ * 上游协议要求 verifier 以查询参数发送（GET api2.cursor.sh/auth/poll?uuid&verifier,同 oh-my-pi）。
+ * 显式接受的风险：查询串可能被代理/日志记录；缓解措施:引擎从不记录该 URL（错误均为通用文案）、
+ * verifier 为单会话短时凭据且登录完成后即失效。本仓库其余登录流均未采用此形状,仅 Cursor 例外。
+ */
 export function cursorPollUrl(uuid: string, verifier: Secret): string {
   const params = new URLSearchParams({ uuid, verifier: verifier.reveal() });
   return `${CURSOR_POLL_URL}?${params.toString()}`;
@@ -91,9 +96,12 @@ export function cursorTokenExpiry(accessToken: string, nowMs: number): number {
   const parts = accessToken.split(".");
   if (parts.length === 3) {
     try {
-      const parsed: unknown = JSON.parse(Buffer.from(parts[1] ?? "", "base64").toString("utf-8"));
+      const parsed: unknown = JSON.parse(
+        Buffer.from(parts[1] ?? "", "base64url").toString("utf-8"),
+      );
       if (isRecord(parsed) && typeof parsed["exp"] === "number") {
-        return parsed["exp"] * 1000 - CURSOR_EXPIRY_SKEW_MS;
+        // 过期时间已在过去时钳到 now（保持已过期语义,供刷新逻辑立即判定）,不回落伪造 TTL。
+        return Math.max(parsed["exp"] * 1000 - CURSOR_EXPIRY_SKEW_MS, nowMs);
       }
     } catch {
       // fall through to the default TTL
@@ -139,13 +147,14 @@ export async function pollCursorOnce(
     );
   }
   state.failures = 0;
-  let tokens: CursorPollTokens;
+  let body: unknown;
   try {
-    tokens = parseCursorPollTokens(await response.json());
+    body = await response.json();
   } catch {
     if (++state.failures < 3) return { status: "pending" };
     throw new AuthError("protocol_error", "Cursor sign-in response is unreadable");
   }
+  const tokens = parseCursorPollTokens(body);
   return {
     status: "complete",
     credential: {
