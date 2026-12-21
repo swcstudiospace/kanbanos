@@ -9,6 +9,10 @@
   - SPE-53029 — Phase 03.4 — Spec, tests, planning write-back and green-CI PR merge
 - Planner graph `ut-4efc0d20d4-51e21b7a` node/sub issues remain in Backlog (`SPE-52955`…`SPE-53024`); the phase issues above are the execution record.
 
+## Phase 03.1 follow-up (2026-12-21)
+
+- **SPE-53030** — Phase 03.1 hardening (motion parity, endpoint dedup, WSS probe) + hello-world evidence. In Progress; PR link added on open. Live endpoint `wss://vps.hedgehog-mooneye.ts.net:8443/bridge/v1` verified end-to-end (hello-ok + health ok); user-supplied token rejected `AUTH_TOKEN_MISMATCH` by the gateway.
+
 ## Notion (blocked — still unpaid at completion)
 
 Notion workspace returns `restricted_resource` ("Access to this workspace is limited because a payment failed"). Intended mirror rows (idempotency key `gsd://kanbanos/v2.0/03-muse-bridge/<step>`) could not be written; retry when access is restored:

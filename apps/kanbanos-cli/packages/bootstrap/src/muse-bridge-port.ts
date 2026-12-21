@@ -27,6 +27,15 @@ export interface MuseBridgeCredentialStore {
 
 export type MuseBridgeFetch = (input: string, init?: RequestInit) => Promise<Response>;
 
+/** WebSocket 桥（wss://…/bridge/v1）的最小结构接口；默认用运行时全局 WebSocket，测试可注入假实现。 */
+export interface MuseBridgeWebSocket {
+  addEventListener(type: string, listener: (event: { data?: unknown }) => void): void;
+  send(data: string): void;
+  close(): void;
+}
+
+export type MuseBridgeWebSocketCtor = new (url: string) => MuseBridgeWebSocket;
+
 type ProbeOutcome =
   | { readonly ok: true }
   | {
@@ -39,6 +48,7 @@ export interface CreateMuseBridgePortOptions {
   readonly store: Pick<MuseBridgeCredentialStore, "loadMany" | "updateMany">;
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly fetchFn?: MuseBridgeFetch;
+  readonly webSocketCtor?: MuseBridgeWebSocketCtor;
   readonly now?: () => number;
   readonly verifyTimeoutMs?: number;
   /** 验证成功后的可选联动（例如 provider-login 链的 personal provider 物化）；失败不影响连接结论。 */
@@ -50,7 +60,7 @@ function normalizeEndpoint(raw: string | null | undefined): string | undefined {
   return trimmed !== undefined && trimmed.length > 0 ? trimmed : undefined;
 }
 
-/** 只接受 http(s) 且不含 userinfo 的端点；返回值仅用于校验。 */
+/** 只接受 http(s)/ws(s) 且不含 userinfo 的端点；返回值仅用于校验。 */
 function validateEndpoint(endpoint: string): boolean {
   let url: URL;
   try {
@@ -58,8 +68,104 @@ function validateEndpoint(endpoint: string): boolean {
   } catch {
     return false;
   }
-  if (url.protocol !== "http:" && url.protocol !== "https:") return false;
+  if (!["http:", "https:", "ws:", "wss:"].includes(url.protocol)) return false;
   return url.username.length === 0 && url.password.length === 0;
+}
+
+function bridgeClientPlatform(): string {
+  const platform = typeof process !== "undefined" ? process.platform : "linux";
+  if (platform === "darwin") return "macos";
+  if (platform === "win32") return "windows";
+  return "linux";
+}
+
+/**
+ * WebSocket 桥校验：握手本身不带凭据（网关对未授权升级也回 101），必须走完
+ * connect.challenge → connect(auth.token) → hello-ok 才算 token 被接受；
+ * AUTH_TOKEN_MISMATCH 映射为 token_rejected，其余错误响应为 unexpected_response。
+ */
+function probeWebSocketBridgeEndpoint(
+  endpoint: string,
+  token: string,
+  options: {
+    readonly webSocketCtor?: MuseBridgeWebSocketCtor;
+    readonly timeoutMs: number;
+  },
+): Promise<ProbeOutcome> {
+  const Ctor = options.webSocketCtor ?? (globalThis.WebSocket as MuseBridgeWebSocketCtor | undefined);
+  if (Ctor === undefined) return Promise.resolve({ ok: false, reason: "unreachable", detail: "websocket unavailable" });
+  return new Promise<ProbeOutcome>((resolve) => {
+    let settled = false;
+    const finish = (outcome: ProbeOutcome) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try {
+        socket.close();
+      } catch {}
+      resolve(outcome);
+    };
+    const timer = setTimeout(() => finish({ ok: false, reason: "timeout" }), options.timeoutMs);
+    let socket: MuseBridgeWebSocket;
+    try {
+      socket = new Ctor(endpoint);
+    } catch {
+      finish({ ok: false, reason: "unreachable" });
+      return;
+    }
+    socket.addEventListener("message", (event) => {
+      let msg: {
+        type?: string;
+        id?: string;
+        ok?: boolean;
+        event?: string;
+        payload?: { nonce?: unknown };
+        error?: { code?: unknown; details?: { code?: unknown } };
+      };
+      try {
+        msg = JSON.parse(String(event.data ?? "")) as typeof msg;
+      } catch {
+        return;
+      }
+      if (msg.event === "connect.challenge") {
+        const nonce = msg.payload?.nonce;
+        if (typeof nonce !== "string" || nonce.length === 0) {
+          finish({ ok: false, reason: "unexpected_response", detail: "missing nonce" });
+          return;
+        }
+        socket.send(
+          JSON.stringify({
+            type: "req",
+            id: "muse-bridge-connect",
+            method: "connect",
+            params: {
+              auth: { token },
+              role: "operator",
+              scopes: ["operator.read", "operator.write"],
+              minProtocol: 3,
+              maxProtocol: 4,
+              client: { id: "gateway-client", version: "1.0.0", platform: bridgeClientPlatform(), mode: "backend" },
+            },
+          }),
+        );
+        return;
+      }
+      if (msg.type === "res" && msg.id === "muse-bridge-connect") {
+        if (msg.ok === true) {
+          finish({ ok: true });
+          return;
+        }
+        const code = msg.error?.details?.code ?? msg.error?.code;
+        finish({
+          ok: false,
+          reason: code === "AUTH_TOKEN_MISMATCH" || code === "UNAUTHORIZED" ? "token_rejected" : "unexpected_response",
+          ...(typeof code === "string" ? { detail: code } : {}),
+        });
+      }
+    });
+    socket.addEventListener("error", () => finish({ ok: false, reason: "unreachable" }));
+    socket.addEventListener("close", () => finish({ ok: false, reason: "unreachable" }));
+  });
 }
 
 async function probeBridgeEndpoint(
@@ -67,9 +173,13 @@ async function probeBridgeEndpoint(
   token: string,
   options: {
     readonly fetchFn: MuseBridgeFetch;
+    readonly webSocketCtor?: MuseBridgeWebSocketCtor;
     readonly timeoutMs: number;
   },
 ): Promise<ProbeOutcome> {
+  if (endpoint.startsWith("ws://") || endpoint.startsWith("wss://")) {
+    return probeWebSocketBridgeEndpoint(endpoint, token, options);
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), options.timeoutMs);
   try {
@@ -79,6 +189,8 @@ async function probeBridgeEndpoint(
       redirect: "error",
       signal: controller.signal,
     });
+    // 校验只看状态码；释放响应体以免连接滞留到超时（假响应可能无 body）。
+    void response.body?.cancel().catch(() => undefined);
     if (response.ok) return { ok: true };
     if (response.status === 401 || response.status === 403) {
       return { ok: false, reason: "token_rejected", detail: `HTTP ${response.status}` };
@@ -99,9 +211,17 @@ export function createMuseBridgePort(
   const fetchFn = options.fetchFn ?? ((input, init) => fetch(input, init));
   const now = options.now ?? (() => Date.now());
   const timeoutMs = options.verifyTimeoutMs ?? MUSE_BRIDGE_VERIFY_TIMEOUT_MS;
+  const webSocketCtor = options.webSocketCtor;
 
   const envEndpoint = (): string | undefined =>
     normalizeEndpoint(env[KANBANOS_MUSE_BRIDGE_URL_ENV]);
+
+  // 端点解析唯一入口：请求覆盖 → 已保存端点 → 环境变量；状态/连接/校验三处共用，避免优先级漂移。
+  const resolveEndpoint = (
+    storedEndpoint: string | null | undefined,
+    override?: string,
+  ): string | undefined =>
+    normalizeEndpoint(override) ?? normalizeEndpoint(storedEndpoint) ?? envEndpoint();
 
   const status = async (): Promise<KanbanOSMuseBridgeStatus> => {
     const stored = await options.store.loadMany([
@@ -109,7 +229,7 @@ export function createMuseBridgePort(
       MUSE_BRIDGE_ENDPOINT_KEY,
       MUSE_BRIDGE_VERIFIED_AT_KEY,
     ]);
-    const endpoint = normalizeEndpoint(stored[MUSE_BRIDGE_ENDPOINT_KEY]) ?? envEndpoint();
+    const endpoint = resolveEndpoint(stored[MUSE_BRIDGE_ENDPOINT_KEY]);
     const verifiedAt = stored[MUSE_BRIDGE_VERIFIED_AT_KEY]?.trim() ?? "";
     const connected = Boolean(stored[MUSE_BRIDGE_TOKEN_KEY] && verifiedAt.length > 0);
     return {
@@ -126,13 +246,12 @@ export function createMuseBridgePort(
       params: KanbanOSMuseBridgeConnectParams,
     ): Promise<KanbanOSMuseBridgeConnectResult> {
       const stored = await options.store.loadMany([MUSE_BRIDGE_ENDPOINT_KEY]);
-      const endpoint =
-        normalizeEndpoint(params.endpoint) ??
-        normalizeEndpoint(stored[MUSE_BRIDGE_ENDPOINT_KEY]) ??
-        envEndpoint();
+      const endpoint = resolveEndpoint(stored[MUSE_BRIDGE_ENDPOINT_KEY], params.endpoint);
       if (endpoint === undefined) return { ok: false, reason: "not_configured" };
       if (!validateEndpoint(endpoint)) return { ok: false, reason: "invalid_endpoint" };
-      const probe = await probeBridgeEndpoint(endpoint, params.token, { fetchFn, timeoutMs });
+      const token = params.token.trim();
+      if (token.length === 0) return { ok: false, reason: "token_rejected", detail: "empty token" };
+      const probe = await probeBridgeEndpoint(endpoint, token, { fetchFn, webSocketCtor, timeoutMs });
       if (!probe.ok) {
         return {
           ok: false,
@@ -142,12 +261,12 @@ export function createMuseBridgePort(
       }
       const verifiedAt = new Date(now()).toISOString();
       await options.store.updateMany({
-        [MUSE_BRIDGE_TOKEN_KEY]: params.token,
+        [MUSE_BRIDGE_TOKEN_KEY]: token,
         [MUSE_BRIDGE_ENDPOINT_KEY]: endpoint,
         [MUSE_BRIDGE_VERIFIED_AT_KEY]: verifiedAt,
       });
       try {
-        await options.onConnected?.(params.token);
+        await options.onConnected?.(token);
       } catch {
         // 连接已经由主动校验确认；下游联动失败（例如 provider 配置不可写）不回滚已保存的桥接凭据。
       }
@@ -161,10 +280,10 @@ export function createMuseBridgePort(
       ]);
       const token = stored[MUSE_BRIDGE_TOKEN_KEY]?.trim() ?? "";
       if (token.length === 0) return { ok: false, reason: "not_connected" };
-      const endpoint = normalizeEndpoint(stored[MUSE_BRIDGE_ENDPOINT_KEY]) ?? envEndpoint();
+      const endpoint = resolveEndpoint(stored[MUSE_BRIDGE_ENDPOINT_KEY]);
       if (endpoint === undefined) return { ok: false, reason: "not_configured" };
       if (!validateEndpoint(endpoint)) return { ok: false, reason: "invalid_endpoint" };
-      const probe = await probeBridgeEndpoint(endpoint, token, { fetchFn, timeoutMs });
+      const probe = await probeBridgeEndpoint(endpoint, token, { fetchFn, webSocketCtor, timeoutMs });
       if (!probe.ok) {
         if (probe.reason === "token_rejected") {
           await options.store.updateMany({
@@ -199,6 +318,7 @@ export function createMuseBridgePortFromEnv(options: {
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly onConnected?: (token: string) => Promise<void> | void;
   readonly fetchFn?: MuseBridgeFetch;
+  readonly webSocketCtor?: MuseBridgeWebSocketCtor;
   readonly store?: Pick<SharedKanbanOSCredentialStore, "loadMany" | "updateMany">;
 }): KanbanOSProtocolMuseBridgePort {
   const store =
@@ -208,6 +328,7 @@ export function createMuseBridgePortFromEnv(options: {
     store,
     env: options.env,
     ...(options.fetchFn === undefined ? {} : { fetchFn: options.fetchFn }),
+    ...(options.webSocketCtor === undefined ? {} : { webSocketCtor: options.webSocketCtor }),
     ...(options.onConnected === undefined ? {} : { onConnected: options.onConnected }),
   });
 }

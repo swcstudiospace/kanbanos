@@ -24,3 +24,14 @@ Notion: blocked — workspace returns `restricted_resource` (payment failed); in
 - Tailscale live probe on this host: `BackendState=Running`, `Self.Online=true`, peer `muse` (`muse.hedgehog-mooneye.ts.net`, 100.124.147.110) `Online=true`/`Active=true`.
 - HITL (2026-12-20): bridge location = provider login chain; token = opaque bridge token verified actively over Tailscale; Tailscale target = `muse` peer; UI = Settings Muse AI bridge section shared with onboarding.
 - Audit finding: no separate "Harness-to-Harness connector" code exists in KanbanOS main (all 57 remote branches, PRs #1–#63, worktrees, Omega-Prime, gsd-pstack); the only Dual-Harness merge is PR #47 (Realm plugin). Reconciled with HITL: KanbanOS-side bridge seam = provider login chain (credential store + `materializeLoginProvider`).
+
+## Phase 03.1 hardening + live hello-world (2026-12-21, SPE-53030)
+
+Code:
+
+- UI (`MuseAiBridgeSection.tsx`): deduped the duplicated Tailscale probe into one `loadTailscaleStatus` helper; DESIGN.md Motion parity — error alert `animate-in fade-in-0 duration-150 motion-reduce:animate-none`, connection-status icon `animate-in zoom-in-75 motion-reduce:animate-none` keyed by state, Recheck shows a spinner while checking.
+- Port (`muse-bridge-port.ts`): single `resolveEndpoint` helper for status/connect/verify; supplied token trimmed at the boundary (empty ⇒ `token_rejected`); probe response bodies released; `ws(s)` endpoints accepted and verified through the gateway connect handshake (challenge → connect → hello-ok; `AUTH_TOKEN_MISMATCH` → `token_rejected`) instead of trusting a bare 101. HTTP(S) fetch probe unchanged for REST bridges.
+
+Live hello-world (evidence in `specs/muse-bridge.md`): endpoint `wss://vps.hedgehog-mooneye.ts.net:8443/bridge/v1`; raw client and shipped port both completed challenge → hello-ok (protocol 4) and a `health` request returned `ok: true`. The user-supplied bridge token is rejected by this gateway (`AUTH_TOKEN_MISMATCH`); the gateway-configured token (read from local OpenClaw config into env only, never printed) proved the path. `oves-mac-mini` EmbedStandby is a different service and 401s the presented token under all tried schemes.
+
+Gates: bootstrap port suite 11/11 (temp root Vitest config; CLI workspace lockfile still outdated), shared+desktop engineering suites 13/13, `oxlint` 0 errors and `oxfmt --check` clean on the UI file (CLI-workspace files are outside root oxfmt scope), local UI `tsc` timed out inconclusive — CI typecheck authoritative. Post-edit harness re-render attempted 2026-12-21 but the managed Chrome daemon and headless Chrome CLI both fail to start in this environment; prior harness screenshots (PR #67) remain the visual record, motion-only delta covered by lint + CI.

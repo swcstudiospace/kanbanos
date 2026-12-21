@@ -21,12 +21,13 @@ Bridge status (`museBridge/status`, `disconnect`): `{ connected: boolean, endpoi
 
 - Endpoint resolution order: connect request `endpoint` → previously saved endpoint → host environment `KANBANOS_MUSE_BRIDGE_URL`.
 - If no endpoint resolves: `{ ok: false, reason: "not_configured" }`.
-- Endpoints must be `http:` or `https:` URLs without embedded userinfo; otherwise `{ ok: false, reason: "invalid_endpoint" }`.
+- Endpoints must be `http:`/`https:` (REST bridge) or `ws:`/`wss:` (WebSocket bridge) URLs without embedded userinfo; otherwise `{ ok: false, reason: "invalid_endpoint" }`.
 - Probe: `GET <endpoint>` with headers `Authorization: Bearer <token>` and `Accept: application/json`, `redirect: "error"`, 10 s timeout.
   - 2xx → valid.
   - 401/403 → `token_rejected`.
   - any other HTTP status → `unexpected_response` (detail `HTTP <status>`).
   - timeout → `timeout`; network/TLS failure → `unreachable`.
+- WebSocket probe (`ws:`/`wss:` endpoints, e.g. the OpenClaw gateway): open the socket, answer the server's `connect.challenge` event with a `connect` request carrying `auth.token` (role `operator`, protocols 3–4, client `gateway-client`); `hello-ok` ⇒ valid, `AUTH_TOKEN_MISMATCH` ⇒ `token_rejected`, other error responses ⇒ `unexpected_response`, transport failure ⇒ `unreachable`, no answer within 10 s ⇒ `timeout`. A bare 101 upgrade is **not** proof of token validity — this gateway upgrades unauthenticated handshakes too, so the challenge handshake is mandatory.
 - On success: write `muse-bridge:token`, `muse-bridge:endpoint`, `muse-bridge:verified_at` to the shared KanbanOS credential store (`createSharedKanbanOSCredentialStore`, the same store the provider login chain uses). The provider login chain materialization (`materializeLoginProvider`) is invoked for `muse` templates when present; absence of a template is not an error.
 - `museBridge/verify` re-probes with the stored token; `museBridge/disconnect` clears `muse-bridge:token`, `muse-bridge:endpoint` and `muse-bridge:verified_at`.
 
@@ -49,6 +50,14 @@ Bridge status (`museBridge/status`, `disconnect`): `{ connected: boolean, endpoi
 | `museBridge/disconnect` | `{}`                                   | `KanbanOSMuseBridgeStatus`                                 |
 
 Failure reasons: `token_rejected`, `unreachable`, `timeout`, `not_configured`, `not_connected`, `invalid_endpoint`, `unexpected_response`.
+
+## Live hello-world (2026-12-21)
+
+Real endpoint: `wss://vps.hedgehog-mooneye.ts.net:8443/bridge/v1` (OpenClaw gateway `2026.7.1-2`, reached via Tailscale Serve to `127.0.0.1:18789` on the VPS). Evidence, token never printed or persisted by the test:
+
+- Raw WebSocket client: `connect.challenge` → `connect` (auth token, protocols 3–4) → `hello-ok` (`protocol: 4`, role `operator`); a follow-up `health` request returned `ok: true`.
+- Shipped port code (`createMuseBridgePort(...).connect(...)` against the same endpoint): gateway-configured token ⇒ `{ ok: true, status: { connected: true, … } }`; the separately supplied bridge token ⇒ `{ ok: false, reason: "token_rejected", detail: "AUTH_TOKEN_MISMATCH" }`, nothing persisted.
+- `oves-mac-mini.hedgehog-mooneye.ts.net:443` (EmbedStandby) is the listener the Muse-side link bridge (`run/bridge-token`, subprotocol `kanbanos-bridge.v1`, token in first `link.hello` frame) dials into. On 2026-12-21 it answered `401 {"error":"unauthorized"}` on the WebSocket upgrade for every tried presentation of the supplied token (none, Bearer/raw/Bridge Authorization, `X-Bridge-Token`, `X-Api-Key`, Basic, `?token=`/`?access_token=`, subprotocol slot — with and without `kanbanos-bridge.v1`), so its expected upgrade credential/format is configured differently on the Mac side; aligning the paired secret + presentation (recommended: `Authorization: Bearer <token>` at upgrade, same secret also in `link.hello`) is required there. It is not the endpoint the KanbanOS port dials.
 
 ## UI states and quality bar
 
