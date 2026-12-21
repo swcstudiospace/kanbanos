@@ -97,6 +97,7 @@ export const PROVIDER_LOGIN_NATIVE_TOKEN_ENDPOINT_HOOKS: ReadonlySet<string> = n
  *   模板 loginKind 记为 device-code。
  * - `mistral-vibe-sign-in`：Mistral Vibe 浏览器登录（PKCE 建签、轮询、交换普通 API key），
  *   模板 loginKind 记为 device-code。
+ * - `github-copilot`：标准 GitHub 设备码流（github.com，Copilot token 换取/启用模型为尽力而为、跳过；企业域名不在本切片内）。
  * - `snowflake`：Snowflake 账号 OAuth（回调端口 54551，账号标识在 begin 时以 fields.account 传入），
  *   模板 loginKind 记为 oauth-code，credential.endpoint 记账号 URL 供端点替换。
  */
@@ -104,6 +105,7 @@ export const PROVIDER_LOGIN_NATIVE_CUSTOM_HOOKS: ReadonlySet<string> = new Set([
   "kilo",
   "mistral-vibe-sign-in",
   "snowflake",
+  "github-copilot",
 ]);
 
 /** 从一条 auth.login 规则里收集它引用的所有 hook 名（custom login、afterExchange、端点 url hook、authorizeUrl hook）。 */
@@ -192,7 +194,7 @@ export interface DeclarativeDeviceCodeFlowConfig {
   readonly tokenEndpointHook?: "xai-token-endpoint";
   readonly scopes: readonly string[];
   readonly headers?: Readonly<Record<string, string>>;
-  readonly afterExchange?: "muse-code-key";
+  readonly afterExchange?: "muse-code-key" | "github-copilot-token";
 }
 
 export interface DeclarativeOAuthCodeFlowConfig {
@@ -298,6 +300,26 @@ export function declarativeProviderLoginFlow(
   const kind = asString(login.kind);
   if (kind === "custom") {
     const hook = asString(login.hook);
+    if (hook === "github-copilot") {
+      // 标准 GitHub 设备码流(oh-my-pi github-copilot.ts):github.com + OpenCode OAuth app;copilot token 的
+      // 尽力探测/模型启用与按请求换取不在登录内(oh-my-pi 现版本直接用 GitHub token 作 Bearer)。
+      return {
+        ok: true,
+        flow: {
+          kind: "device-code",
+          providerId: entry.id,
+          clientId: "Ov23li8tweQw6odWQebz",
+          deviceAuthorizationEndpoint: "https://github.com/login/device/code",
+          tokenEndpoint: "https://github.com/login/oauth/access_token",
+          scopes: ["read:user"],
+          headers: {
+            Accept: "application/json",
+            "User-Agent": "copilot-developer-action/0.0.1",
+          },
+          afterExchange: "github-copilot-token",
+        },
+      };
+    }
     if (hook === "snowflake") {
       return { ok: true, flow: { kind: "snowflake-oauth", providerId: entry.id } };
     }

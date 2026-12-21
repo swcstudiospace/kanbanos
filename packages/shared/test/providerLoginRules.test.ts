@@ -59,8 +59,9 @@ describe("provider login rules (generated)", () => {
     });
     expect(classify("devin")).toEqual({ flow: "hook", hooks: ["devin-identity"] });
     expect(classify("openai-codex")).toEqual({ flow: "declarative", hooks: [] });
+    expect(classify("github-copilot")).toEqual({ flow: "declarative", hooks: [] });
     expect(classify("gitlab-duo")).toEqual({ flow: "declarative", hooks: [] });
-    expect(classify("github-copilot")).toEqual({ flow: "hook", hooks: ["github-copilot"] });
+    expect(classify("cursor")).toEqual({ flow: "hook", hooks: ["cursor"] });
     expect(classify("amazon-bedrock")).toEqual({ flow: "hook", hooks: ["aws-bedrock"] });
     expect(classify("local")).toEqual({ flow: "keyless", hooks: [] });
     expect(classify("web")).toEqual({ flow: "keyless", hooks: [] });
@@ -183,6 +184,25 @@ describe("declarativeProviderLoginFlow", () => {
     });
   });
 
+  it("maps the github-copilot native custom rule to the standard GitHub device flow", () => {
+    expect(declarativeProviderLoginFlow(entry("github-copilot"))).toEqual({
+      ok: true,
+      flow: {
+        kind: "device-code",
+        providerId: "github-copilot",
+        clientId: "Ov23li8tweQw6odWQebz",
+        deviceAuthorizationEndpoint: "https://github.com/login/device/code",
+        tokenEndpoint: "https://github.com/login/oauth/access_token",
+        scopes: ["read:user"],
+        headers: {
+          Accept: "application/json",
+          "User-Agent": "copilot-developer-action/0.0.1",
+        },
+        afterExchange: "github-copilot-token",
+      },
+    });
+  });
+
   it("refuses hook-dependent and keyless rules with their classification", () => {
     expect(declarativeProviderLoginFlow(entry("devin"))).toEqual({
       ok: false,
@@ -190,10 +210,10 @@ describe("declarativeProviderLoginFlow", () => {
       hooks: ["devin-identity"],
       missing: [],
     });
-    expect(declarativeProviderLoginFlow(entry("github-copilot"))).toEqual({
+    expect(declarativeProviderLoginFlow(entry("cursor"))).toEqual({
       ok: false,
       reason: "hook",
-      hooks: ["github-copilot"],
+      hooks: ["cursor"],
       missing: [],
     });
     expect(declarativeProviderLoginFlow(entry("local"))).toEqual({

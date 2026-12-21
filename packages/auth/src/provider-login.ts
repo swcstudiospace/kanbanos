@@ -55,6 +55,7 @@ export { SNOWFLAKE_PLACEHOLDER_ORIGIN } from "#auth/provider-login-snowflake";
 const DEFAULT_LOGIN_TIMEOUT_MS = 10 * 60 * 1000;
 /** 终态结果至少保留这么久，让瞬时超时后的重复 poll 仍能拿到同一终态。 */
 const TERMINAL_RETENTION_MS = 5 * 60 * 1000;
+const GITHUB_COPILOT_TOKEN_TTL_MS = 3650 * 24 * 60 * 60 * 1000;
 const LOOPBACK_PATH = "/callback";
 /** Declarative device-code rule (from the generated provider login rules). */
 export interface ProviderDeviceCodeFlow {
@@ -70,7 +71,7 @@ export interface ProviderDeviceCodeFlow {
   /** Extra request headers the rule requires on the device and token endpoints (e.g. `x-api-version`). */
   readonly headers?: Readonly<Record<string, string>>;
   /** Native post-exchange step the engine runs before reporting complete (e.g. `muse-code-key`). */
-  readonly afterExchange?: "muse-code-key";
+  readonly afterExchange?: "muse-code-key" | "github-copilot-token";
   readonly timeoutMs?: number;
 }
 
@@ -597,10 +598,15 @@ export class ProviderLoginEngine {
             throw error;
           }
         }
+        const credential =
+          session.flow.afterExchange === "github-copilot-token"
+            ? // GitHub OAuth token 不过期(oh-my-pi 存 +10y);通用解析的默认 expires_in 会误报 1h。
+              { ...outcome.credential, expiresAt: this.deps.now() + GITHUB_COPILOT_TOKEN_TTL_MS }
+            : outcome.credential;
         this.sessions.delete(session.loginId);
         return this.finish(session, {
           status: "complete",
-          credential: outcome.credential,
+          credential,
           ...(apiKey === undefined ? {} : { apiKey }),
         });
       }
