@@ -188,3 +188,7 @@ Plans:
 ## Muse bridge hardening + live hello-world (Phase 03.1, 2026-12-21)
 
 **Status:** Implemented on top of PR #64; Linear SPE-53030. Changes: `loadTailscaleStatus` dedup + DESIGN-Motion entry animations in `MuseAiBridgeSection`; single `resolveEndpoint`, token trim, response-body release, and a WebSocket challenge/connect probe for `ws(s)` endpoints in `muse-bridge-port.ts` (HTTP probe retained for REST bridges). Live evidence: `wss://vps.hedgehog-mooneye.ts.net:8443/bridge/v1` challenge→hello-ok (protocol 4) + `health` ok:true via raw client and shipped port; user-supplied token ⇒ `AUTH_TOKEN_MISMATCH`, gateway token ⇒ connected. Spec: `specs/muse-bridge.md` "Live hello-world".
+
+## EmbedStandby Option A alignment (Phase 03.2, 2026-12-21)
+
+**Status:** Live on both bridge endpoints; Linear SPE-53031. `standby.py` (reconciled Mac fork) now serves `/bridge/v1` per Option A (bare upgrade, `link.hello` token check, `link.hello.ack`, 1008 refusal, kill-switch env) on the Mac listener and the VPS dev endpoint (`:3458` behind Serve `/bridge`). Mac `.bearer` and VPS TEI caller configs rotated to the handed-over bridge token. Evidence: `test_bridge_endpoint.py` 8/8 + live probes (wrong→1008, right→ack, forced-drop reconnect) on both endpoints. Spec: `specs/muse-bridge.md`.
