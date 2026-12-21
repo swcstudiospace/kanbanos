@@ -2088,6 +2088,7 @@ const enUS: Record<string, string> = {
   "login.providers.field.token": "API token",
   "login.providers.field.accountId": "Account ID",
   "login.providers.field.gatewayId": "Gateway ID",
+  "login.providers.field.region": "AWS region",
   "login.providers.open": "Open sign-in page",
   "login.providers.userCode": "Code: {code}",
   "login.providers.manualLabel": "Callback URL",

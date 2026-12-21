@@ -519,6 +519,7 @@ function isLocalHostname(hostname) {
 const BASE_URL_PLACEHOLDER_TOKENS = [
   ["<account>", "cktaccountplaceholder"],
   ["<gateway>", "cktgatewayplaceholder"],
+  ["{region}", "cktregionplaceholder"],
 ];
 
 function normalizeBaseUrl(value) {
@@ -683,6 +684,10 @@ function loginRuleHooks(login) {
  */
 function declarativeLoginKind(auth) {
   const login = isRecord(auth?.login) ? auth.login : undefined;
+  // Bedrock Mantle: 无 login 规则,凭据录入(token+region)由原生 credential-entry 流执行,记 device-code。
+  if (!login && isRecord(auth?.env) && auth.env.hook === "aws-bedrock-mantle") {
+    return "device-code";
+  }
   if (!login) return undefined;
   // 原生 custom login(如 kilo 设备授权流)按 device-code 记 loginKind：用户码 + 验证 URL + 轮询。
   if (login.kind === "custom") {
@@ -856,7 +861,8 @@ function analyzeProvider({
       skips.unsupportedApi.set(api, (skips.unsupportedApi.get(api) ?? 0) + 1);
       continue;
     }
-    if (nativeAuthApis.includes(api)) {
+    // bedrock-mantle 例外：凭据录入的 bearer token 走通用 openai-responses 客户端即可（oh-my-pi 同样有 bearer 分支）。
+    if (nativeAuthApis.includes(api) && providerId !== "bedrock-mantle") {
       skips.nativeAuth += 1;
       continue;
     }
@@ -1360,7 +1366,7 @@ function renderNotice(source) {
     "",
     "## Not included",
     "",
-    "The upstream Google AI Ultra sign-in uses an OAuth client approved for oh-my-pi only; neither that client nor any vendor CLI impersonation logic is used. Per the owner ruling (2026-12-20, import-all), providers whose login KanbanOS implements natively in its auth engine reuse the upstream OAuth client id exactly as oh-my-pi does (devin authorizes without a client_id); all other first-party client identifiers are excluded (Tier D above). Copilot, Cursor and Devin logins are supported, but their model wires remain blocked (copilot wire-id aliases and custom headers; cursor-agent and devin-agent are protobuf and not generatable). Cloudflare AI Gateway login is supported end to end: its templates keep literal <account>/<gateway> path tokens that are substituted from the login credential at materialization. Cloudflare Workers AI login (credential entry) is supported; its workers-ai-systemone model wire remains blocked.",
+    "The upstream Google AI Ultra sign-in uses an OAuth client approved for oh-my-pi only; neither that client nor any vendor CLI impersonation logic is used. Per the owner ruling (2026-12-20, import-all), providers whose login KanbanOS implements natively in its auth engine reuse the upstream OAuth client id exactly as oh-my-pi does (devin authorizes without a client_id); all other first-party client identifiers are excluded (Tier D above). Copilot, Cursor and Devin logins are supported, but their model wires remain blocked (copilot wire-id aliases and custom headers; cursor-agent and devin-agent are protobuf and not generatable). Cloudflare AI Gateway login is supported end to end: its templates keep literal <account>/<gateway> path tokens that are substituted from the login credential at materialization. Cloudflare Workers AI login (credential entry) is supported; its workers-ai-systemone model wire remains blocked. Bedrock Mantle login (bearer token + region credential entry) is supported end to end: its templates keep a literal {region} host token substituted from the login credential at materialization.",
     "",
     "## License text",
     "",

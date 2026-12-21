@@ -96,10 +96,9 @@
     {
       "id": "bedrock-mantle",
       "name": "Amazon Bedrock Mantle",
-      "disposition": "login-required",
+      "disposition": "generated",
       "authKind": "local",
-      "reason": "keyless",
-      "detail": "key optional"
+      "loginKind": "device-code"
     },
     {
       "id": "bifrost",

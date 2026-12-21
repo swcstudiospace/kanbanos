@@ -29,7 +29,8 @@
       "authKind": "local",
       "login": null,
       "envHook": "aws-bedrock-mantle",
-      "allowsMissingApiKey": true
+      "allowsMissingApiKey": true,
+      "templateIds": ["omp-bedrock-mantle"]
     },
     {
       "id": "cloudflare-ai-gateway",

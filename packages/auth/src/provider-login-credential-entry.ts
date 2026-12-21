@@ -32,6 +32,10 @@ const CREDENTIAL_ENTRY_SPECS: Readonly<Record<string, CredentialEntrySpec>> = {
     required: ["token", "accountId"],
     idFields: ["accountId"],
   },
+  "bedrock-mantle": {
+    required: ["token", "region"],
+    idFields: ["region"],
+  },
 };
 
 export interface CredentialEntryResult {
@@ -79,6 +83,7 @@ export function credentialEntryResult(
   const serialized: Record<string, string> = { token: values["token"]! };
   if (values["accountId"] !== undefined) serialized["accountId"] = values["accountId"];
   if (values["gatewayId"] !== undefined) serialized["gatewayId"] = values["gatewayId"];
+  // region 只进 endpoint 元数据不进序列化凭据（同 oh-my-pi mantle 只存 bearer token）。
   const endpoint: Record<string, string> = {};
   for (const name of spec.idFields) {
     if (values[name] !== undefined) endpoint[name] = values[name]!;
