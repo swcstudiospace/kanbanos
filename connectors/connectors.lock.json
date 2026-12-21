@@ -18,7 +18,7 @@
         "gsd-core/commands/gsd",
         "omp-plugin/commands"
       ],
-      "pinnedSha": "5a1c401158cbef63bac3915ff0f09791839338d2",
+      "pinnedSha": "198c208f34eb2f0f580743e01adfa130e99706a1",
       "runtimeMinimums": {
         "python": "3.11",
         "node": "24.0"
@@ -61,7 +61,7 @@
         }
       ],
       "commandDirs": [],
-      "pinnedSha": "e46402b9972f0f85a5d6f477f64e3d3b93d3c85f",
+      "pinnedSha": "626deecd552d38436d5651e24e2403787adbd462",
       "runtimeMinimums": {
         "python": "3.12",
         "bun": "1.1"
@@ -85,7 +85,7 @@
         }
       ],
       "commandDirs": [],
-      "pinnedSha": "7b281bedc9164f529ea5c0136c261c99c6f59398",
+      "pinnedSha": "6f80b661452f7ce29f681d77cdd83ed33243ef2d",
       "runtimeMinimums": {
         "bun": "1.4.0"
       },
@@ -105,7 +105,7 @@
       "commandDirs": [
         "commands"
       ],
-      "pinnedSha": "8e5cdc998d8b6d6cf050db1252cd47cdfd71f657",
+      "pinnedSha": "81afbfd70dbb8da9504cf2e1e6e0c679b25984bf",
       "runtimeMinimums": {
         "bun": "1.2"
       },
@@ -148,7 +148,7 @@
         }
       ],
       "commandDirs": [],
-      "pinnedSha": "b9ff3282c163a72d0275b321b01a914af748a2ae",
+      "pinnedSha": "73aafae5e8ddbb7f857aa5582d6f2c31de203a24",
       "runtimeMinimums": {
         "node": "22.13"
       },
