@@ -350,7 +350,9 @@ export class AiSdkModelExecution {
 
       case "anthropic": {
         const anthropicFetch =
-          providerConfig.providerOptions?.apiFormat === "gitlab-duo-agent" && apiKey
+          providerConfig.providerOptions?.apiFormat === "gitlab-duo-agent" &&
+          apiKey &&
+          isGitLabComBaseUrl(providerConfig.baseURL)
             ? createGitLabDuoFetch(createAnthropicCompatFetch(optionFetch), optionFetch, apiKey)
             : createAnthropicCompatFetch(optionFetch);
         const provider = createAnthropic({
@@ -540,6 +542,16 @@ function hasHeader(headers: Record<string, string> | undefined, name: string): b
   }
   const normalizedName = name.toLowerCase();
   return Object.keys(headers).some((key) => key.toLowerCase() === normalizedName);
+}
+
+/** 仅当配置的 baseURL 指向 gitlab.com 时才启用 duo 换取（exchange 固定到 gitlab.com，防 PAT 外发）。 */
+function isGitLabComBaseUrl(baseURL: string | undefined): boolean {
+  if (!baseURL) return false;
+  try {
+    return new URL(baseURL).hostname === "gitlab.com";
+  } catch {
+    return false;
+  }
 }
 
 function normalizeAnthropicBaseURL(baseURL: string | undefined): string | undefined {

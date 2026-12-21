@@ -1,3 +1,6 @@
+// Provenance: exchange flow and proxy URLs ported from oh-my-pi packages/ai/src/providers/gitlab-duo.ts
+// (MIT, Copyright (c) 2025 Mario Zechner; (c) 2025-2026 Can Bölük; (c) 2026 Stencil Labs, Inc.).
+//
 // GitLab Duo Agent 适配：用登录凭据（GitLab OAuth access token，经 materialize 为 apiKey）
 // POST direct_access 换取 duo token + 注入头（同 oh-my-pi providers/gitlab-duo.ts），
 // 并把 anthropic SDK 的请求改写到 anthropic proxy（头：duo 头在前、请求头覆盖，但丢弃 SDK 的
@@ -14,14 +17,40 @@ interface DirectAccessToken {
 }
 
 const directAccessCache = new Map<string, DirectAccessToken>();
+const directAccessInflight = new Map<string, Promise<DirectAccessToken>>();
+const DIRECT_ACCESS_CACHE_LIMIT = 32;
+
+/** 缓存键用 SHA-256 摘要而非原始 PAT：PAT 不以明文键驻留模块级 Map（同 oh-my-pi 的键纪律收紧）。 */
+async function cacheKeyFor(gitlabAccessToken: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(gitlabAccessToken));
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
 
 async function exchangeGitLabDuoToken(
   fetchFn: typeof fetch,
   gitlabAccessToken: string,
   signal?: AbortSignal,
 ): Promise<DirectAccessToken> {
-  const cached = directAccessCache.get(gitlabAccessToken);
+  const cacheKey = await cacheKeyFor(gitlabAccessToken);
+  const cached = directAccessCache.get(cacheKey);
   if (cached !== undefined && cached.expiresAt > Date.now()) return cached;
+  const inflight = directAccessInflight.get(cacheKey);
+  if (inflight !== undefined) return inflight;
+  const promise = exchangeGitLabDuoTokenUncached(fetchFn, gitlabAccessToken, signal, cacheKey);
+  directAccessInflight.set(cacheKey, promise);
+  try {
+    return await promise;
+  } finally {
+    directAccessInflight.delete(cacheKey);
+  }
+}
+
+async function exchangeGitLabDuoTokenUncached(
+  fetchFn: typeof fetch,
+  gitlabAccessToken: string,
+  signal: AbortSignal | undefined,
+  cacheKey: string,
+): Promise<DirectAccessToken> {
   let response: Response;
   try {
     response = await fetchFn(`${GITLAB_COM_URL}/api/v4/ai/third_party_agents/direct_access`, {
@@ -71,7 +100,11 @@ async function exchangeGitLabDuoToken(
     headers: Object.freeze(headers),
     expiresAt: Date.now() + DIRECT_ACCESS_TTL_MS,
   });
-  directAccessCache.set(gitlabAccessToken, token);
+  if (directAccessCache.size >= DIRECT_ACCESS_CACHE_LIMIT) {
+    const oldest = directAccessCache.keys().next().value;
+    if (oldest !== undefined) directAccessCache.delete(oldest);
+  }
+  directAccessCache.set(cacheKey, token);
   return token;
 }
 
@@ -104,13 +137,14 @@ export function createGitLabDuoFetch(
     try {
       url = new URL(rawUrl);
     } catch {
-      return underlying(input, init);
+      throw new Error("GitLab Duo fetch received an invalid URL");
     }
     const token = await exchangeGitLabDuoToken(exchangeFetch, gitlabAccessToken, init?.signal);
-    const headers = mergeDuoHeaders(
-      token.headers,
-      new Headers(input instanceof Request ? input.headers : init?.headers),
-    );
+    const requestHeaders = new Headers(input instanceof Request ? input.headers : undefined);
+    if (init?.headers !== undefined) {
+      for (const [name, value] of new Headers(init.headers)) requestHeaders.set(name, value);
+    }
+    const headers = mergeDuoHeaders(token.headers, requestHeaders);
     const rewritten = new URL(
       `${GITLAB_ANTHROPIC_PROXY_BASE_URL}${url.pathname.replace(/^\/+/, "")}${url.search}`,
     );
@@ -119,7 +153,8 @@ export function createGitLabDuoFetch(
       request.headers.delete("x-api-key");
       request.headers.delete("authorization");
       for (const [name, value] of headers) request.headers.set(name, value);
-      return underlying(request, init);
+      // 不透传 init：init 会覆盖已清理的 Request 头（PAT 可能被重新带上）。
+      return underlying(request);
     }
     return underlying(rewritten, { ...init, headers });
   };

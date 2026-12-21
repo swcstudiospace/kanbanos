@@ -62,3 +62,29 @@ describe("GitLab Duo fetch wrapper", () => {
     expect(upstreamCalls).toBe(0);
   });
 });
+
+describe("GitLab Duo fetch wrapper — Request path", () => {
+  it("merges init headers into the Request and never forwards init", async () => {
+    const exchangeCalls = { count: 0 };
+    const seen: { url: string; headers: Headers }[] = [];
+    const underlying = (async (input: unknown, init?: RequestInit) => {
+      expect(init).toBeUndefined();
+      seen.push({
+        url: String(input instanceof Request ? input.url : input),
+        headers: (input as Request).headers,
+      });
+      return new Response("{}");
+    }) as typeof fetch;
+    const fetchFn = createGitLabDuoFetch(underlying, exchangeOk(exchangeCalls), "pat-token-req");
+    const request = new Request("https://gitlab.com/v1/messages", {
+      method: "POST",
+      headers: { "x-api-key": "pat-token-req", "x-custom": "from-request" },
+      body: "{}",
+    });
+    await fetchFn(request, { headers: { "x-custom": "from-init" } });
+    expect(seen[0]?.url).toBe("https://cloud.gitlab.com/ai/v1/proxy/anthropic/v1/messages");
+    expect(seen[0]?.headers.get("authorization")).toBe("Bearer duo-token");
+    expect(seen[0]?.headers.get("x-api-key")).toBeNull();
+    expect(seen[0]?.headers.get("x-custom")).toBe("from-init");
+  });
+});
