@@ -208,3 +208,7 @@ Plans:
 ## Hello World retry post model-config change (Phase 03.6, 2026-12-21)
 
 **Status:** Link UP (rotating sessions). Retry dispatch (flat frame, instant-on-live): sent, no reply frame, session dropped +19s → `503` failed-path. Ember→wonder is Muse-side expected-response config (plan-dictated model, not wire-selectable). Schema confirmation still requested (**SPE-53033**). Spec: `specs/muse-bridge.md`.
+
+## Sync-schema discovery + retry (Phase 03.7, 2026-12-21)
+
+**Status:** `link.sync` decoded (keys only): `{owner, generated_at, dispatches[28]{dispatch_id,stage,status,tier,claimed_by,updated_at,version}}` — programme queue state sync, no prompt carrier. Hello World retry unanswered (drop +19s → 503). Exact claim/advance contract requested from Muse (**SPE-53033**). Spec: `specs/muse-bridge.md`.

@@ -37,6 +37,8 @@ Phases 2–8 in ROADMAP.md; tracker map in `.planning/milestones/v2.0-tracker-ma
 
 HITL rulings (owner, 2026-12-19): import all live oh-my-pi providers, all enabled (inception, yolo-auto excluded as shut down); all five tools toggleable by slash command; fifth tool is Core (Poteto = its runner), amend specs/five-tools-boot-runtime.md; board columns derived from live session state (no new Host table); tracker sync two-way; Tier-D providers all enabled without extra consent screen; Substrate steering applied automatically (with a pause control); Core routes every prompt. Merge gate: all CI green, no review gate, merge-commit method.
 
+Position (2026-12-21, sync schema discovered): link.sync carries programme dispatch queue (28 items: dispatch_id/stage/status/tier/claimed_by/updated_at/version), no prompt field. Hello World retry again unanswered (drop +19s, 503). Clean link is queue-sync, not chat; exact claim/advance contract requested from Muse (SPE-53033).
+
 Position (2026-12-21, Hello World retry post model-config change): link UP rotating sessions. Dispatch sent into live Mac session: no reply frame, session dropped +19s, 503 failed-path. Ember->wonder is Muse-side expected-response config (plan-dictated model); wire schema unchanged on our side. Still awaiting dispatch/result schema confirmation (SPE-53033).
 
 Position (2026-12-21, post-upgrade Hello World retest): link UP (short rotating sessions both endpoints). Dispatch flat frame sent live post-upgrade: no reply frame, 504@30s, disconnect. Post-sync attempt hit 503 registry-empty race in bot-hardened listener. No assistant reply yet; dispatch/result schema confirmation still requested (SPE-53033 evidence updated).

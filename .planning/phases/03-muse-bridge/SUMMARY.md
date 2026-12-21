@@ -56,3 +56,7 @@ Omega Prime upgraded; retested over the clean link. Link UP (short rotating sess
 ## Phase 03.6 retry after model-config change (2026-12-21)
 
 Muse bridge still UP (rotating sessions). Hello World dispatch (flat frame, instant-on-live, Mac endpoint): sent, no reply frame received, session dropped +19 s → `503 no live bridge` failed-path. Ember→wonder was their expected-response model config (plan-dictated Spark/Wonder; not selectable wire-side). No reply obtained; schema ask stands (SPE-53033 comment updated).
+
+## Phase 03.7 Hello World retry + sync schema discovery (2026-12-21)
+
+Retry: flat dispatch into live Mac session → no reply, drop +19s, 503 failed-path. Diagnostics (keys-only logging): Muse `link.sync` = `{owner, generated_at, dispatches[28]}`; item keys `{claimed_by, dispatch_id, stage, status, tier, updated_at, version}` — programme queue state, no prompt field. Hello World has no visible carrier on this link; dispatch semantics = queue claim/advance via sync (exact contract requested, SPE-53033). Sync diagnostics logging kept (keys/counts only).
