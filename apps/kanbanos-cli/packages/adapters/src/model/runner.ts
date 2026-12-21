@@ -51,6 +51,7 @@ import {
 import { resolveModelRequestCapabilities } from "./tool-search.js";
 import { createModel, type ModelExecutionRequest } from "./model.js";
 import { refreshOffPeakRequestAuth } from "./off-peak-request-auth.js";
+import { loginRefreshSpecFor, resolveRefreshedLoginAccessToken } from "./login-token-refresh.js";
 
 export type { AiSdkModelRetryOptions } from "./retry-policy.js";
 export type {
@@ -224,7 +225,22 @@ export class AiSdkModelAdapter {
                 `Account model request auth is unavailable: ${resolved.providerId}/${resolved.modelId}`,
               );
             }))
-          : undefined;
+          : loginRefreshSpecFor(options.providerConfig) !== undefined
+            ? // 登录 provider（snowflake/codex）：静态 apiKey 会过期，逐请求从共享凭据库取新鲜 token 并按需刷新。
+              async (input: ModelRequestAuthSourceInput) => {
+                const apiKey = await resolveRefreshedLoginAccessToken(
+                  options.providerConfig,
+                  input.abortSignal,
+                );
+                if (!apiKey) {
+                  throw new ModelProtocolError(
+                    ModelErrorCode.ModelRequestAuthMissing,
+                    `Login model request auth is unavailable: ${resolved.providerId}/${resolved.modelId}`,
+                  );
+                }
+                return { headersApplied: true, requestAuth: { apiKey } };
+              }
+            : undefined;
       return {
         toolSearchEnabled: request.toolSearchEnabled,
         messages: request.messages,
