@@ -73,7 +73,14 @@ function isAdcCredentials(value: unknown): value is AdcCredentials {
 
 /** ADC 引用解析（fail-closed）：runtime 只 honors 凭据录入登录校验后 materialize 的 adcPath（apiKey 本身即路径引用，不限扩展名，只存路径不存 token 素材）。无 materialized apiKey（缺失/空/SDK 占位 dummy "vertex-adc"）时绝不回落 x-kanbanos-vertex-adc-path header、GOOGLE_APPLICATION_CREDENTIALS 或默认 gcloud 文件——那会让导入/共享的 google-vertex 配置在从未走 credential-entry 登录时静默使用操作者本地 ambient Google 凭据、为配置选定的 project 铸 token。非路径形状的 materialized 值（如误配的真实 Google API key）按通用误配拒绝，错误信息永不回显该值本身，避免密钥落入日志/上层错误面。 */
 function isAdcPathLike(value: string): boolean {
-  return value.includes("/") || value.includes("\\") || value.endsWith(".json");
+  return (
+    value.startsWith("/") ||
+    value.startsWith("\\") ||
+    /^[A-Za-z]:[\\/]/.test(value) ||
+    /^~[\\/]/.test(value) ||
+    /^\.\.?[\\/]/.test(value) ||
+    ((value.includes("/") || value.includes("\\")) && value.endsWith(".json"))
+  );
 }
 
 function resolveAdcPath(apiKey: string | undefined): string {
@@ -170,7 +177,7 @@ async function accessTokenForAdc(
     text = await readFile(adcPath, "utf8");
   } catch {
     throw new Error(
-      `Google Vertex ADC credentials file not found: ${adcPath} (sign in again with this ADC path)`,
+      "Google Vertex ADC credentials file not found (sign in again with this ADC path)",
     );
   }
   // Re-read on every call and fingerprint the contents: a rotated credentials
@@ -188,11 +195,11 @@ async function accessTokenForAdc(
   try {
     parsed = JSON.parse(text) as unknown;
   } catch {
-    throw new Error(`Google Vertex ADC credentials file is not valid JSON: ${adcPath}`);
+    throw new Error("Google Vertex ADC credentials file is not valid JSON");
   }
   if (!isAdcCredentials(parsed)) {
     throw new Error(
-      `Google Vertex ADC credentials must be authorized_user or service_account: ${adcPath}`,
+      "Google Vertex ADC credentials must be authorized_user or service_account",
     );
   }
   const token = await exchangeAdcToken(underlying, parsed);
@@ -947,18 +954,32 @@ function openAiChunk(model: string, delta: Record<string, unknown>, finishReason
  * toolUseEvent 工具调用翻译回 chat.completion JSON（stream:false）或 SSE chunk
  *（stream:true）；reasoning 事件丢弃，exception/error 帧显式报错不掩盖为成功空完成。
  */
+async function readFetchRequestText(
+  input: RequestInfo | URL,
+  init: RequestInit | undefined,
+  label: string,
+): Promise<string> {
+  const body = init?.body;
+  if (body !== undefined && body !== null) {
+    if (typeof body === "string") return body;
+    if (body instanceof URLSearchParams) return body.toString();
+    if (body instanceof ArrayBuffer) return new TextDecoder().decode(body);
+    if (ArrayBuffer.isView(body)) return new TextDecoder().decode(body as Uint8Array);
+    if (typeof Blob !== "undefined" && body instanceof Blob) return await body.text();
+    if (body instanceof ReadableStream) return await new Response(body).text();
+    throw new Error(`${label} request body type is unsupported; refusing to send an empty request`);
+  }
+  if (input instanceof Request) return await input.clone().text();
+  return "";
+}
+
 export function createKiroFetch(
   underlying: typeof fetch,
   options: { apiKey?: string; headers?: Record<string, string> },
 ): typeof fetch {
   return async (input, init) => {
     const credential = decodeKiroCredentialParts(options.apiKey);
-    const requestText =
-      typeof init?.body === "string"
-        ? init.body
-        : input instanceof Request
-          ? await input.clone().text()
-          : "";
+    const requestText = await readFetchRequestText(input, init, "Kiro");
     let openAiBody: {
       model?: string;
       messages?: KiroOpenAiMessage[];

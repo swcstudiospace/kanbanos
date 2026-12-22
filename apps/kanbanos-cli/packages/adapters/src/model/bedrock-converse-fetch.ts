@@ -50,6 +50,9 @@ export function decodeBedrockCredentials(apiKey: string | undefined): BedrockCre
   };
   const sessionToken = optional("sessionToken");
   const region = optional("region");
+  if (region !== undefined && !/^[a-z0-9-]+$/.test(region)) {
+    throw new Error("Amazon Bedrock credential region is invalid; sign in again");
+  }
   return {
     accessKeyId: accessKeyId.trim(),
     secretAccessKey: secretAccessKey.trim(),
@@ -618,18 +621,32 @@ interface BedrockToolCallState {
  * reasoning 也不回放）。区域：凭据 region > baseUrl host 中的 bedrock-runtime.{region} > us-east-1；
  * AWS 区域 host 按区域重指向（同 omp resolveBedrockBaseUrl），网关 baseUrl 的 origin/路径前缀保留。
  */
+async function readFetchRequestText(
+  input: RequestInfo | URL,
+  init: RequestInit | undefined,
+  label: string,
+): Promise<string> {
+  const body = init?.body;
+  if (body !== undefined && body !== null) {
+    if (typeof body === "string") return body;
+    if (body instanceof URLSearchParams) return body.toString();
+    if (body instanceof ArrayBuffer) return new TextDecoder().decode(body);
+    if (ArrayBuffer.isView(body)) return new TextDecoder().decode(body as Uint8Array);
+    if (typeof Blob !== "undefined" && body instanceof Blob) return await body.text();
+    if (body instanceof ReadableStream) return await new Response(body).text();
+    throw new Error(`${label} request body type is unsupported; refusing to send an empty request`);
+  }
+  if (input instanceof Request) return await input.clone().text();
+  return "";
+}
+
 export function createBedrockConverseFetch(
   underlying: typeof fetch,
   options: { apiKey?: string; now?: () => Date; headers?: Record<string, string> },
 ): typeof fetch {
   return async (input, init) => {
     const credentials = decodeBedrockCredentials(options.apiKey);
-    const requestText =
-      typeof init?.body === "string"
-        ? init.body
-        : input instanceof Request
-          ? await input.clone().text()
-          : "";
+    const requestText = await readFetchRequestText(input, init, "Amazon Bedrock");
     let openAiBody: {
       model?: string;
       messages?: BedrockOpenAiMessage[];

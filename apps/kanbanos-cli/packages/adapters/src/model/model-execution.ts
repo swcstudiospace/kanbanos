@@ -426,7 +426,7 @@ export class AiSdkModelExecution {
               ? createGoogleVertexFetch(optionFetch, {
                   apiKey,
                   headers: providerConfig.headers,
-                  tokenFetch: fetch,
+                  tokenFetch: requestTransport,
                 })
               : optionFetch,
           headers,

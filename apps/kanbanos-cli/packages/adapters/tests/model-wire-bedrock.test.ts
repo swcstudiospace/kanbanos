@@ -148,6 +148,9 @@ describe("bedrock-converse-stream wire mapping", () => {
     expect(() => decodeBedrockCredentials(undefined)).toThrow(/credentials are missing/);
     expect(() => decodeBedrockCredentials("not-json")).toThrow(/not the serialized/);
     expect(() => decodeBedrockCredentials(JSON.stringify({ accessKeyId: "AKIA" }))).toThrow(/requires accessKeyId/);
+    expect(() =>
+      decodeBedrockCredentials(JSON.stringify({ accessKeyId: "AKIA", secretAccessKey: "s", region: "evil.example.com" })),
+    ).toThrow(/region is invalid/);
   });
 
   it("缺凭据时 createBedrockConverseFetch 明确报错而非发请求", async () => {
@@ -353,6 +356,25 @@ describe("bedrock-converse-stream wire mapping", () => {
     const bad = framesFor("end_turn");
     bad[bad.length - 1] = (bad[bad.length - 1] ?? 0) ^ 0xff;
     await expect(shimFor(bad)("https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions", init)).rejects.toThrow(/CRC/);
+  });
+
+  it("non-string init.body (Uint8Array, incl. Request+init) is read instead of treated as empty", async () => {
+    const seen: Array<unknown> = [];
+    const underlying = vi.fn<typeof fetch>(async (input, init) => {
+      seen.push(((await new Request(input, init).json()) as { messages?: unknown }).messages);
+      return new Response(bedrockFrames(), { headers: { "content-type": "application/vnd.amazon.eventstream" } });
+    });
+    const shim = createBedrockConverseFetch(underlying, { apiKey: TEST_CREDENTIALS });
+    const bytes = new TextEncoder().encode(JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi-bytes" }] }));
+    await shim("https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions", { method: "POST", body: bytes });
+    await shim(new Request("https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions", { method: "POST", body: "{}" }), { body: bytes });
+    await expect(
+      shim("https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions", { method: "POST", body: new FormData() }),
+    ).rejects.toThrow(/body type is unsupported/);
+    expect(seen).toEqual([
+      [{ role: "user", content: [{ text: "hi-bytes" }] }],
+      [{ role: "user", content: [{ text: "hi-bytes" }] }],
+    ]);
   });
 
   it("malformed tool specs throw instead of being silently dropped", async () => {

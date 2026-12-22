@@ -463,6 +463,24 @@ describe("google-vertex / kiro-api wire mapping", () => {
     expect((error as Error).message).toMatch(/not an ADC/i);
     expect(tokenFetch).not.toHaveBeenCalled();
     expect(underlying).not.toHaveBeenCalled();
+    const slashSecret = "AIzaSecret/WithSlashValue123456";
+    const slashShim = createGoogleVertexFetch(underlying, { apiKey: slashSecret, headers: { "x-kanbanos-vertex-project": "p" }, tokenFetch });
+    const slashError = await slashShim("https://aiplatform.googleapis.com/v1/models/gemini-2.5-flash:generateContent", { method: "POST", body: "{}" }).catch((e: unknown) => e);
+    expect((slashError as Error).message).not.toContain(slashSecret);
+    expect((slashError as Error).message).toMatch(/not an ADC/i);
+    expect(tokenFetch).not.toHaveBeenCalled();
+  });
+
+  it("kiro non-string init.body (Uint8Array) is read instead of treated as empty", async () => {
+    const frames = [encodeKiroFrame("assistantResponseEvent", { content: "ok" }), encodeKiroFrame("metadataEvent", { tokenUsage: { uncachedInputTokens: 1, outputTokens: 1 } })];
+    const bytes = new Uint8Array(frames.reduce((s, f) => s + f.length, 0));
+    let o = 0; for (const f of frames) { bytes.set(f, o); o += f.length; }
+    let seenText = "";
+    const shim = createKiroFetch(vi.fn<typeof fetch>(async (input, init) => { seenText = await new Request(input, init).text(); return new Response(bytes); }), { apiKey: "ksk_test" });
+    const body = new TextEncoder().encode(JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi-bytes" }] }));
+    await shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body });
+    expect(seenText).toContain("hi-bytes");
+    await expect(shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: new FormData() })).rejects.toThrow(/body type is unsupported/);
   });
 
   it("kiro parallel same-name calls with distinct ids are not merged", async () => {
