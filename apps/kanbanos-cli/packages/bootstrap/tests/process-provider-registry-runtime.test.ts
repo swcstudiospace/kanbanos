@@ -141,32 +141,46 @@ describe("process provider registry runtime", () => {
       // 故用有界重试环：每轮先 await 一次递增 revision 的原子写入，再短等快照；
       // 全部写入均已 await 后才进入 finally 的 dispose，不留任何在途 rename 竞争，
       // 失败时抛出最后一次等待的错误。递增 revision 保证每次重试都是新内容而非同内容重写。
-      const deadline = Date.now() + 10_000;
+      // 总预算须在 it 的默认超时内（waitFor/退避/单次写入均按剩余预算截断，单次写入另有 2s 上界）。
+      const deadline = Date.now() + 4_000;
       let lastError: unknown = null;
       let observed = false;
       let attempts = 0;
       let lastExpectedRevision: number | undefined;
       let backoffMs = 100;
+      const writeWithTimeout = async () => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([
+            writeAtomically(),
+            new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("builtin atomic write timed out")), 2_000); }),
+          ]);
+        } finally { if (timer) clearTimeout(timer); }
+      };
       while (Date.now() < deadline) {
         attempts += 1;
         builtin.revision += 1;
         lastExpectedRevision = builtin.revision;
-        await writeAtomically();
         try {
+          await writeWithTimeout();
+          const remaining = deadline - Date.now();
+          if (remaining <= 0) break;
           await vi.waitFor(
             () => {
               const next = runtime.runtime.registryService.getSnapshot()!;
               expect(next.config.kanbanosBuiltinRevision).toMatch(`kanbanos-builtin:${lastExpectedRevision}:`);
               expect(next.account.basedOnKanbanOSBuiltinRevision).toBe(next.config.kanbanosBuiltinRevision);
             },
-            { timeout: 750, interval: 100 },
+            { timeout: Math.min(750, remaining), interval: 100 },
           );
           observed = true;
           lastError = null;
           break;
         } catch (error) {
           lastError = error;
-          await new Promise((resolve) => setTimeout(resolve, backoffMs));
+          const remaining = deadline - Date.now();
+          if (remaining <= 0) break;
+          await new Promise((resolve) => setTimeout(resolve, Math.min(backoffMs, remaining)));
           backoffMs = Math.min(backoffMs * 2, 500);
         }
       }

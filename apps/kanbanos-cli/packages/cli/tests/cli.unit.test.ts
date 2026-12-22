@@ -1240,14 +1240,18 @@ test("command center keeps local commands usable before login", async () => {
   assert.equal(appCreated, false);
   assert.equal(resumeCalls, 0);
 
+  // 第二实例用独立计数器/标志：共享 resumeCalls 无法区分是哪一实例误调 resume。
+  let zhAppCreated = false;
+  let zhResumeCalls = 0;
   const zhCommandCenter = createCommandCenter({
     getApp: async () => {
+      zhAppCreated = true;
       throw new Error("app should not be created before login");
     },
     getLocale: () => "zh-CN",
     hasSelectableModels: async () => false,
     resumeApp: async () => {
-      resumeCalls += 1;
+      zhResumeCalls += 1;
       throw new Error("resume should not be called");
     },
   });
@@ -1255,6 +1259,8 @@ test("command center keeps local commands usable before login", async () => {
 
   assert.equal(zhPromptResult.loginRequired, true);
   assert.match(zhPromptResult.response, /没有可用模型/);
+  assert.equal(zhAppCreated, false);
+  assert.equal(zhResumeCalls, 0);
   assert.equal(resumeCalls, 0);
 });
 
