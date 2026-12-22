@@ -1,0 +1,314 @@
+{
+  "briefHash": "89c2fc943ed5362c7162ddef5243b89b8f3f1e1d31bef75ada7361e665e0c366",
+  "verdict": {
+    "briefHash": "89c2fc943ed5362c7162ddef5243b89b8f3f1e1d31bef75ada7361e665e0c366",
+    "repo": "swcstudiospace/kanbanos",
+    "pr": 104,
+    "headSha": "195518c8a1a6b83b4b4af2136ae01bfb5712523c",
+    "round": 2,
+    "score": {
+      "score": 4,
+      "rubricVersion": "v2",
+      "openBlockers": 0,
+      "openMajors": 0,
+      "openMinors": 2,
+      "openNits": 0,
+      "minorDeduction": 1,
+      "caps": [],
+      "missingStages": [
+        "incumbent"
+      ],
+      "stagesComplete": false
+    },
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 104,
+        "headSha": "195518c8a1a6b83b4b4af2136ae01bfb5712523c",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "apps/kanbanos-cli/packages/bootstrap/src/connectors-boot/index.ts"
+        },
+        "title": "Per-session ULTRATHINK_HOST is trusted and forwarded unsanitised to all downstream processes: resolveUltrathinkHostEnv returns {} whenever appEnv already carries a non-empty ULTRATHINK_HOST, so the va",
+        "body": "Per-session ULTRATHINK_HOST is trusted and forwarded unsanitised to all downstream processes: resolveUltrathinkHostEnv returns {} whenever appEnv already carries a non-empty ULTRATHINK_HOST, so the value merged from per-session appOptions.env (the same input F-1 treats as attacker-controllable for KANBANOS_REALM) reaches every tool subprocess via createKanbanOSApp env, letting a session impersonate another host (e.g. claude-code/omp/muse) and tamper with that host's per-host Ultrathink control.json state instead of only ever advertising kanbanos\n\nChain: 1) Attacker-controlled per-session env (appOptions.env, merged into appEnv in kanbanos-protocol-entrypoint.ts) sets ULTRATHINK_HOST=<victim-host>. 2) resolveUltrathinkHostEnv sees a trimmed non-empty value and returns {}, preserving the spoofed value in appEnv. 3) appEnv becomes the env: of createKanbanOSApp, inherited by all downstream tool/connector subprocesses. 4) Downstream Ultrathink selects its per-host state dir/control.json from ULTRATHINK_HOST, so the subprocess reads/writes the victim host's state (toggling ultrathink on/off for that host) rather than KanbanOS's own kanbanos state.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: the PR's own F-1 fix in applyRealmEnvOverlay (kanbanos-protocol-entrypoint.ts) explicitly treats appOptions.env as per-session controllable input that must not resurrect stripped keys, yet the new ULTRATHINK_HOST overlay trusts exactly that merged appEnv and preserves any pre-set value.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 104,
+        "headSha": "195518c8a1a6b83b4b4af2136ae01bfb5712523c",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol-entrypoint.ts"
+        },
+        "title": "applyRealmEnvOverlay sanitises only KANBANOS_REALM and leaves KANBANOS_RUNTIME_ENV untouched in both realmChildEnv and appEnv, so a per-session spoofed KANBANOS_RUNTIME_ENV=development is forwarded to",
+        "body": "applyRealmEnvOverlay sanitises only KANBANOS_REALM and leaves KANBANOS_RUNTIME_ENV untouched in both realmChildEnv and appEnv, so a per-session spoofed KANBANOS_RUNTIME_ENV=development is forwarded to every downstream process alongside the chiefly-canonised realm value; combined with the overlay forwarding a canonical KANBANOS_REALM=on in production even when provisioning failed and the session actually resolved to fail-closed read_only (resolveRealmEnvOverlay has no provision input), downstream consumers that re-derive mode from env alone can act on development+on while the startup session is production read-only with no proven Realm\n\nChain: 1) Startup production env requests KANBANOS_REALM=on but Realm provisioning fails, so resolveRealmMode stays fail-closed read_only. 2) resolveRealmEnvOverlay (no provision parameter) nevertheless returns envOverlay KANBANOS_REALM=on, and applyRealmEnvOverlay forwards it into realmChildEnv and appSpan env. 3) Per-session appOptions.env simultaneously spoofs KANBANOS_RUNTIME_ENV=development, which applyRealmEnvOverlay passes through unchanged (it only deletes/writes REALM_ENV_KEY). 4) A downstream tool/child re-resolving realm mode from the inherited env sees a canonical honoured on in a development runtime instead of the startup production read-only/no-Realm outcome, and can proceed as if isolation were proven-active.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: packages/realm-client/src/mode.ts resolveRealmEnvOverlay honours requested=on/read_only without any ProvisionOutcome input, while sibling resolveRealmMode in the same file explicitly refuses to widen on past an unproven provision (fail-closed read_only) - the overlay drops that gate when forwarding on downstream.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      }
+    ],
+    "stageRuns": [
+      {
+        "stage": "kb-context",
+        "status": "ran",
+        "detail": "2 parts across 5 files"
+      },
+      {
+        "stage": "ember",
+        "status": "failed",
+        "detail": "ember review transport failed: muse completion failed (muse: workspace root: /home/runner/work/kanbanos/kanbanos (cwd default)\nmuse: warning: rules file at /home/runner/work/kanbanos/kanbanos/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Skills: 26 loaded ·)"
+      },
+      {
+        "stage": "claude",
+        "status": "failed",
+        "detail": "claude review failed (exit 127): env: ‘claude’: No such file or directory"
+      },
+      {
+        "stage": "security",
+        "status": "ran",
+        "detail": "2 trio findings"
+      },
+      {
+        "stage": "sca",
+        "status": "ran",
+        "detail": "no dependency manifest or lockfile changes"
+      },
+      {
+        "stage": "opengrep",
+        "status": "ran",
+        "detail": "0 finding(s) from 0 match(es) on added lines (5 file(s) scanned, engine cache)"
+      },
+      {
+        "stage": "ai-security",
+        "status": "ran",
+        "detail": "2 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      },
+      {
+        "stage": "adversary",
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/kanbanos/kanbanos (cwd default)\nmuse: warning: rules file at /home/runner/work/kanbanos/kanbanos/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Skills: 26 loaded ·)"
+      }
+    ],
+    "panelComplete": false,
+    "gateEligible": false,
+    "enforcement": {
+      "stages": [
+        {
+          "stage": "sca",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "opengrep",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "aiSecurity",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "trex",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "panel",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        }
+      ]
+    },
+    "synthesisAt": 1797946318544,
+    "signature": "d2b59c086db974e466abb3a3501458ed0024e4d4214e20961592707278d6bda0"
+  },
+  "panelScore": {
+    "score": 4,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 0,
+    "openMinors": 2,
+    "openNits": 0,
+    "minorDeduction": 1,
+    "caps": [],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 0,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 3,
+    "openMinors": 5,
+    "openNits": 0,
+    "minorDeduction": 2,
+    "caps": [],
+    "missingStages": [],
+    "stagesComplete": true
+  },
+  "incumbentStageRuns": [
+    {
+      "stage": "incumbent",
+      "status": "ran"
+    },
+    {
+      "stage": "sca",
+      "status": "ran",
+      "detail": "no dependency manifest or lockfile changes"
+    },
+    {
+      "stage": "opengrep",
+      "status": "ran",
+      "detail": "0 finding(s) from 0 match(es) on added lines (5 file(s) scanned, engine pinned-download)"
+    },
+    {
+      "stage": "ai-security",
+      "status": "ran",
+      "detail": "2 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+    }
+  ],
+  "diff": {
+    "agreed": [],
+    "panelOnly": [
+      "apps/kanbanos-cli/packages/bootstrap/src/connectors-boot/index.ts|security|Per-session ULTRATHINK_HOST is trusted and forwarded unsanitised to all downstream processes: resolveUltrathinkHostEnv r",
+      "apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol-entrypoint.ts|security|applyRealmEnvOverlay sanitises only KANBANOS_REALM and leaves KANBANOS_RUNTIME_ENV untouched in both realmChildEnv and a"
+    ],
+    "incumbentOnly": [
+      "apps/kanbanos-cli/packages/bootstrap/src/connectors-boot/index.ts|security|resolveUltrathinkHostEnv treats any non-empty ULTRATHINK_HOST already in the per-session app env as operator-forced and ",
+      "apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol-entrypoint.ts|correctness|Catch block leaves appRealmEnvPlan undefined (fail-closed delete) but also leaves realmPlugin undefined without logging ",
+      "apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol-entrypoint.ts|correctness|resolveRealmEnvOverlay returns offHonoured only for dev-off, but resolveRealmMode/read_only handling diverges: resolveRe",
+      "apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol-entrypoint.ts|correctness|ultrathinkEnabled treats any non-disabled, non-undefined snapshot state (including 'starting' or error-like states) as e",
+      "apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol-entrypoint.ts|security|applyRealmEnvOverlay only strips KANBANOS_REALM and leaves a per-session spoofed KANBANOS_RUNTIME_ENV=development in the",
+      "apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol-entrypoint.ts|security|applyRealmEnvOverlay only strips KANBANOS_REALM, but the spoofed app env can still carry KANBANOS_RUNTIME_ENV=developmen",
+      "packages/realm-client/src/mode.ts|pattern-consistency|Hardcoded source filenames in the RealmRealm routing docs/logs mislead in this workspace: apps/kanbanos-cli/packages/boo",
+      "packages/realm-client/test/mode.test.ts|test-quality|Mode test's F-2 case does not exercise the entrypoint's unconditional disable-attempt recording at all — it re-implement"
+    ]
+  },
+  "perLens": [
+    {
+      "lens": "kb-context",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "ember",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "claude",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "security",
+      "raised": 2,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "adversary",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    }
+  ],
+  "spend": {
+    "runId": "ci-swcstudiospace/kanbanos-104-195518c8a1a6",
+    "phase": "panel-shadow",
+    "estimatedTokens": 96500
+  }
+}

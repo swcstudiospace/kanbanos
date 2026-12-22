@@ -6,15 +6,18 @@ export {
   REALM_ENV_KEY,
   REALM_OFF_BANNER,
   RUNTIME_ENV_KEY,
+  applyRealmEnvOverlay,
   assertRealmPortsAllowed,
   normalizeRuntimeEnv,
   parseRealmModeEnv,
   realmModeEnvValue,
+  recordRealmDisableAttempts,
   resolveRealmEnvOverlay,
   resolveRealmMode,
 } from "./mode.js";
 export type {
   ProvisionOutcome,
+  RealmDisableAttemptSink,
   RealmEnvOverlayResolution,
   RealmMode,
   RealmModeResolution,

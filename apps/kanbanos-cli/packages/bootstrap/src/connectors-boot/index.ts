@@ -32,11 +32,10 @@ import type { CustomCommandRoot, Logger, SkillRoot } from "@kanbanos/contracts";
  * synchronous; the first registry refresh runs in the background so a slow or broken
  * connector can never block agent startup. Health gates capabilities, never boot.
  *
- * Seam note: `.planning/phases/00-discovery/boot-defaults.md` does not exist in the repo.
- * The actual startup seam is `runKanbanOSProtocolAgent` in
- * `kanbanos-protocol-entrypoint.ts` (the `kanbanos-protocol/startup-resource.ts` file it
- * imports is only an abort-aware helper for startup resources, not a resource registry),
- * and the per-session assembly seam is `createKanbanOSApp` in `app/create-app.ts`.
+ * Seam note: the startup seam is the exported `runKanbanOSProtocolAgent` in the
+ * protocol entrypoint module, and the per-session assembly seam is the exported
+ * `createKanbanOSApp`. Refer to seams by exported symbol, not by source filename,
+ * so this note cannot drift when modules move.
  */
 
 export const CONNECTORS_ROOT_ENV = "KANBANOS_CONNECTORS_ROOT";
@@ -85,8 +84,10 @@ export const ULTRATHINK_HOST_ID = "kanbanos";
 
 /**
  * Session-env overlay identifying KanbanOS-spawned Ultrathink processes. An
- * operator-forced `ULTRATHINK_HOST` always wins; a disabled Ultrathink
- * connector advertises nothing.
+ * operator-forced `ULTRATHINK_HOST` always wins. Callers must pass
+ * `ultrathinkEnabled` only for the active snapshot states (`ready`/`degraded`,
+ * the same states that contribute connector roots); starting, unavailable,
+ * disabled or any error-like state advertises nothing.
  */
 export function resolveUltrathinkHostEnv(
   env: Readonly<Record<string, string | undefined>>,

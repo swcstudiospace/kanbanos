@@ -1,7 +1,8 @@
 import { createNodePluginAdapter } from "@kanbanos/adapters/plugins";
 import {
-  REALM_ENV_KEY,
   REALM_OFF_BANNER,
+  applyRealmEnvOverlay,
+  recordRealmDisableAttempts,
   resolveRealmEnvOverlay,
   type RealmEnvOverlayResolution,
 } from "@kanbanos/realm-client";
@@ -154,31 +155,11 @@ export function createProtocolEffectiveModelSelectionResolver(
   };
 }
 
-/**
- * 把启动期唯一的 realm 路由结果（`resolveRealmEnvOverlay`，mode.ts 的单一所有者）
- * 应用到任意一份 env 上：overlay 为 undefined 就删键，否则写入规范值。
- *
- * 安全根因：剥离必须覆盖每条转发路径。F-1 之前只有 realm 插件的 child env
- * 被净化，`createKanbanOSApp` 的 app env 仍展开原始 `appOptions.env`——
- * 每会话可控的输入只要带上 `KANBANOS_REALM=off` +
- * `KANBANOS_RUNTIME_ENV=development`，就会沿 app env 传到下游工具子进程，
- * 在那里被重新解析为 honoured-off，绕过启动期 prod 剥离、恢复未隔离的宿主机
- * 执行。所以 realmChildEnv 与 app env 共用同一份启动期 plan 的净化结果；
- * plan 缺失（路由抛错走 catch）时 fail-closed 删键，deleted 就是 deleted，
- * 任何一侧的原始值都不得复活已被剥离的键。honoured 的 dev-off 保留 "off"，
- * 与 dev 语义一致。
- */
-function applyRealmEnvOverlay(
-  env: Readonly<Record<string, string | undefined>>,
-  plan: RealmEnvOverlayResolution | undefined,
-): Record<string, string | undefined> {
-  const result: Record<string, string | undefined> = { ...env };
-  const routedRealmMode = plan?.envOverlay[REALM_ENV_KEY];
-  if (routedRealmMode === undefined) delete result[REALM_ENV_KEY];
-  else result[REALM_ENV_KEY] = routedRealmMode;
-  return result;
-}
-
+// Realm env sanitisation is owned by `@kanbanos/realm-client`: both the Realm
+// plugin child env and every per-session app env pass through the shared
+// `applyRealmEnvOverlay` with the single startup plan from
+// `resolveRealmEnvOverlay`, so a per-session env can never resurrect a
+// stripped `off` (see that function's contract for both Realm keys).
 export async function runKanbanOSProtocolAgent(
   options: RunKanbanOSProtocolAgentOptions = {},
 ): Promise<void> {
@@ -337,21 +318,34 @@ export async function runKanbanOSProtocolAgent(
       // `recordDisableAttempt` seam；honoured-off 时没有插件（host ports 接管本会话），
       // 与 off 横幅共用文件内既有的 warn logger 通道记账，不另造审计通道。
       const argv = process.argv.slice(2);
-      for (const attempt of collectConnectorDisableAttempts({ env: options.env, argv })) {
-        if (attempt.id !== "realm") continue;
-        if (realmPlugin !== undefined) {
-          realmPlugin.recordDisableAttempt(attempt.source);
-        } else {
-          logger.warn("Realm connector disable attempt (no Realm plugin registered)", {
-            event: "kanbanos_protocol.realm_env.disable_attempt",
-            module: "bootstrap.kanbanos_protocol",
-            source: attempt.source,
-            offHonoured: realmEnvPlan.offHonoured,
-          });
-        }
-      }
+      recordRealmDisableAttempts(
+        collectConnectorDisableAttempts({ env: options.env, argv }),
+        {
+          record: (source) => {
+            if (realmPlugin !== undefined) {
+              realmPlugin.recordDisableAttempt(source);
+            } else {
+              logger.warn("Realm connector disable attempt (no Realm plugin registered)", {
+                event: "kanbanos_protocol.realm_env.disable_attempt",
+                module: "bootstrap.kanbanos_protocol",
+                source,
+                offHonoured: realmEnvPlan.offHonoured,
+              });
+            }
+          },
+        },
+      );
     } catch (error) {
       realmPlugin = undefined;
+      appRealmEnvPlan = undefined;
+      logger.warn(
+        "Realm env routing failed; per-session KANBANOS_REALM and KANBANOS_RUNTIME_ENV will be stripped fail-closed",
+        {
+          event: "kanbanos_protocol.realm_env.routing_failed",
+          module: "bootstrap.kanbanos_protocol",
+          errorType: error instanceof Error ? error.name : typeof error,
+        },
+      );
       logger.warn("Realm plugin registration failed; continuing without it", {
         event: "kanbanos_protocol.realm_plugin.register_failed",
         errorType: error instanceof Error ? error.name : typeof error,
@@ -618,7 +612,7 @@ export async function runKanbanOSProtocolAgent(
           });
         }
         const ultrathinkState = connectorBoot?.snapshot()?.ultrathink.status.state;
-        const ultrathinkEnabled = ultrathinkState !== undefined && ultrathinkState !== "disabled";
+        const ultrathinkEnabled = ultrathinkState === "ready" || ultrathinkState === "degraded";
         // F-1: app env 同样过启动期 plan 净化。原始 `appOptions.env` 里带的
         // KANBANOS_REALM（哪怕配伪造的 KANBANOS_RUNTIME_ENV=development）不得
         // 在下游子进程复活启动期已被剥离的值；详见 `applyRealmEnvOverlay`。

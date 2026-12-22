@@ -7,7 +7,7 @@ import { RealmRefusal } from "./errors.js";
  */
 export type RealmMode = "on" | "read_only" | "off";
 
-/** Mirrors `KanbanOSRuntimeEnv` in `packages/shared/src/runtimeEnv.ts`. */
+/** Mirrors the shared runtime-env names owned by `@kanbanos/shared`. */
 export type RuntimeEnvName = "development" | "production" | "test";
 
 export const REALM_ENV_KEY = "KANBANOS_REALM";
@@ -15,9 +15,8 @@ export const RUNTIME_ENV_KEY = "KANBANOS_RUNTIME_ENV";
 
 /**
  * Parses a raw `KANBANOS_REALM` value. This module is the single owner of the
- * env mapping (specs/five-tools-boot-runtime.md amendment item 2:
- * `on|read_only|off`): unknown or empty values parse to `undefined` (treated
- * as unset by callers, reported by `resolveRealmMode`).
+ * env mapping (`on|read_only|off`): unknown or empty values parse to
+ * `undefined` (treated as unset by callers, reported by `resolveRealmMode`).
  */
 export function parseRealmModeEnv(value: string | undefined): RealmMode | undefined {
   const normalized = value?.trim().toLowerCase();
@@ -114,6 +113,8 @@ export interface RealmEnvOverlayResolution {
    * this runtime does not honour).
    */
   readonly envOverlay: Readonly<Record<string, string | undefined>>;
+  /** Canonical runtime from the startup env; per-session env must be rewritten to this value. */
+  readonly runtimeEnv: RuntimeEnvName;
   /** True exactly when a development-only `off` was honoured (see `resolveRealmMode`). */
   readonly offHonoured: boolean;
   /** Present exactly when `offHonoured`: the banner the caller must surface at `warn`. */
@@ -140,6 +141,7 @@ export function resolveRealmEnvOverlay(
   if (requested === "off" && runtime === "development") {
     return {
       envOverlay: { [REALM_ENV_KEY]: realmModeEnvValue("off") },
+      runtimeEnv: runtime,
       offHonoured: true,
       banner: REALM_OFF_BANNER,
       notes,
@@ -161,7 +163,72 @@ export function resolveRealmEnvOverlay(
   }
   const honoured =
     requested === "on" || requested === "read_only" ? realmModeEnvValue(requested) : undefined;
-  return { envOverlay: { [REALM_ENV_KEY]: honoured }, offHonoured: false, notes };
+  return {
+    envOverlay: { [REALM_ENV_KEY]: honoured },
+    runtimeEnv: runtime,
+    offHonoured: false,
+    notes,
+  };
+}
+
+/**
+ * Applies a startup routing plan to any env record (plugin child env or
+ * per-session app env). Both Realm keys are owned by the plan:
+ * `KANBANOS_RUNTIME_ENV` is rewritten to the startup runtime (never left
+ * verbatim, so a per-session `development` cannot make a downstream `off`
+ * honourable), and `KANBANOS_REALM` is rewritten to the honoured value.
+ * With no honoured startup value, a caller-supplied canonical `read_only`
+ * pin is preserved (it only narrows), a canonical `on` is preserved, and a
+ * caller-supplied `off` survives only under a development startup runtime;
+ * anything else is deleted. A missing plan (routing threw) strips both
+ * keys fail-closed.
+ */
+export function applyRealmEnvOverlay(
+  env: Readonly<Record<string, string | undefined>>,
+  plan: RealmEnvOverlayResolution | undefined,
+): Record<string, string | undefined> {
+  const result: Record<string, string | undefined> = { ...env };
+  if (plan === undefined) {
+    delete result[REALM_ENV_KEY];
+    delete result[RUNTIME_ENV_KEY];
+    return result;
+  }
+  result[RUNTIME_ENV_KEY] = plan.runtimeEnv;
+  const routed = parseRealmModeEnv(plan.envOverlay[REALM_ENV_KEY]);
+  const caller = parseRealmModeEnv(result[REALM_ENV_KEY]);
+  let effective: RealmMode | undefined;
+  if (plan.offHonoured || routed === "off") effective = "off";
+  else if (routed === "read_only" || caller === "read_only") effective = "read_only";
+  else if (caller === "off" && routed === undefined && plan.runtimeEnv === "development") {
+    effective = "off";
+  } else if (routed === "on" || caller === "on") effective = "on";
+  if (effective === undefined) delete result[REALM_ENV_KEY];
+  else result[REALM_ENV_KEY] = realmModeEnvValue(effective);
+  return result;
+}
+
+/** Sink for Realm connector disable attempts: plugin seam, or an audit-log closure when no plugin is registered. */
+export interface RealmDisableAttemptSink {
+  record(source: string): void;
+}
+
+/**
+ * Records every collected Realm disable attempt through `sink`, regardless of
+ * how the session was routed (including a honoured-off session with no
+ * plugin). Returns the recorded sources. Callers must invoke this
+ * unconditionally for every startup, not only when a plugin exists.
+ */
+export function recordRealmDisableAttempts(
+  attempts: readonly { readonly id: string; readonly source: string }[],
+  sink: RealmDisableAttemptSink,
+): string[] {
+  const recorded: string[] = [];
+  for (const attempt of attempts) {
+    if (attempt.id !== "realm") continue;
+    sink.record(attempt.source);
+    recorded.push(attempt.source);
+  }
+  return recorded;
 }
 
 /** Guard for port construction: Realm ports must never be built for an `off` session. */
