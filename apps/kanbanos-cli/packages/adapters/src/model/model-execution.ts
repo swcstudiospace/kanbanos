@@ -382,7 +382,7 @@ export class AiSdkModelExecution {
           (!host.includes(".") && !host.includes(":")) ||
           /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|0\.)/.test(host) ||
           host === "::1" ||
-          host.startsWith("fd") ||
+          /^fd[0-9a-f]{2}:/.test(host) ||
           host.startsWith("fe80:");
         if (!raw || looksLocal) throw new Error(`供应商 baseURL 无效: ${raw}`);
       }
@@ -400,6 +400,39 @@ export class AiSdkModelExecution {
           };
       return fetchProviderUrl(isLocal ? "local" : undefined, url, effectiveInit, {
         assertDestination,
+        ...(isLocal
+          ? {}
+          : {
+              // F-79: pin via an undici dispatcher whose lookup returns only
+              // the validated addresses, keeping the original hostname for
+              // TLS SNI/certificate verification and virtual-host routing.
+              createPinnedDispatcher: async (_target: URL, addresses: readonly { address: string; family: number }[]) => {
+                const undici = (await import("undici" as string)) as {
+                  Agent: new (options: unknown) => unknown;
+                };
+                const pinned = addresses.map((entry) => ({
+                  address: entry.address,
+                  family: entry.family,
+                }));
+                return new undici.Agent({
+                  connect: {
+                    lookup: (
+                      _hostname: string,
+                      lookupOptions: { all?: boolean },
+                      callback: (...args: unknown[]) => void,
+                    ) => {
+                      const firstPinned = pinned[0];
+                      if (!firstPinned) {
+                        callback(new Error("供应商请求 DNS 未钉住校验地址"));
+                        return;
+                      }
+                      if (lookupOptions.all) callback(null, pinned);
+                      else callback(null, firstPinned.address, firstPinned.family);
+                    },
+                  },
+                });
+              },
+            }),
       });
     };
     const optionFetch =

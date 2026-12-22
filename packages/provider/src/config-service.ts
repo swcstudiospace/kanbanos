@@ -394,6 +394,17 @@ export interface ProviderFetchOptions {
    * fetched without returned addresses fails closed.
    */
   readonly assertDestination?: (url: URL) => Promise<PinnedAddress[] | void> | PinnedAddress[] | void;
+  /**
+   * Build a fetch dispatcher (e.g. undici Agent) whose connect lookup pins
+   * the connection to `addresses` while the URL keeps the original hostname,
+   * preserving TLS SNI/certificate verification and virtual-host routing.
+   * Without it, HTTPS DNS targets fail closed instead of rewriting the
+   * hostname to an IP literal (which breaks SNI/cert checks).
+   */
+  readonly createPinnedDispatcher?: (
+    target: URL,
+    addresses: readonly PinnedAddress[],
+  ) => Promise<unknown> | unknown;
 }
 
 function isIpLiteralHost(hostnameRaw: string): boolean {
@@ -407,7 +418,19 @@ function normalizeProviderInit(
   init: RequestInit | Request,
 ): { init: RequestInit; reusableBody?: ReadableStream<Uint8Array> } {
   if (typeof Request === "undefined" || !(init instanceof Request)) {
-    return { init: init as RequestInit };
+    const plain = init as RequestInit;
+    const method = plain.method?.toUpperCase();
+    if (plain.body instanceof ReadableStream && method !== "GET" && method !== "HEAD") {
+      const [first, second] = plain.body.tee() as [
+        ReadableStream<Uint8Array>,
+        ReadableStream<Uint8Array>,
+      ];
+      return {
+        init: { ...plain, body: first, duplex: "half" } as RequestInit & { duplex: "half" },
+        reusableBody: second,
+      };
+    }
+    return { init: plain };
   }
   if (init.bodyUsed) throw new Error("供应商请求 body 已被消费");
   const merged = new Request(url, init);
@@ -459,13 +482,28 @@ async function pinFetchTarget(
   if (!addresses || addresses.length === 0) {
     throw new Error(`供应商请求 DNS 未钉住校验地址: ${rawUrl}`);
   }
+  // Re-validate every pinned address itself with the literal classification.
+  for (const address of addresses) {
+    if (!isIpLiteralHost(address.address)) throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
+    const probe = address.address.includes(":")
+      ? parseIpv6Groups(stripHostDecorations(address.address))
+      : parseIpv4Groups(address.address);
+    if (!probe) throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
+  }
+  if (options.createPinnedDispatcher) {
+    // Keep the original hostname in the URL so TLS SNI/certificate
+    // verification and HTTP virtual-host routing use the DNS authority;
+    // the dispatcher pins the actual connection to the validated addresses.
+    const dispatcher = await options.createPinnedDispatcher(new URL(rawUrl), addresses);
+    return {
+      url: rawUrl,
+      init: { ...init, dispatcher } as RequestInit & { dispatcher: unknown },
+    };
+  }
+  if (parsed.protocol === "https:") {
+    throw new Error(`供应商请求 HTTPS DNS 钉住需要 dispatcher 以保留 TLS SNI: ${rawUrl}`);
+  }
   const first = addresses[0] as PinnedAddress;
-  if (!isIpLiteralHost(first.address)) throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
-  // Re-validate the pinned address itself with the literal classification.
-  const probe = first.address.includes(":")
-    ? parseIpv6Groups(stripHostDecorations(first.address))
-    : parseIpv4Groups(first.address);
-  if (!probe) throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
   parsed.hostname = first.address.includes(":") ? `[${first.address}]` : first.address;
   const headers = new Headers(init.headers);
   if (!headers.has("host")) headers.set("host", new URL(rawUrl).host);
@@ -507,6 +545,61 @@ function nextInitAfterRedirect(
     next = { ...next, method: "GET", body: undefined };
   }
   return next;
+}
+
+/** F-80: tee a not-yet-consumed streaming body so a redirect hop can replay the untouched branch. */
+function teeReusableStreamBody(
+  init: RequestInit,
+  reusableBody: ReadableStream<Uint8Array> | undefined,
+): { init: RequestInit; reusableBody: ReadableStream<Uint8Array> | undefined } {
+  const method = init.method?.toUpperCase();
+  if (
+    reusableBody ||
+    !(init.body instanceof ReadableStream) ||
+    method === "GET" ||
+    method === "HEAD"
+  ) {
+    return { init, reusableBody };
+  }
+  const [first, second] = init.body.tee() as [
+    ReadableStream<Uint8Array>,
+    ReadableStream<Uint8Array>,
+  ];
+  return {
+    init: { ...init, body: first, duplex: "half" } as RequestInit & { duplex: "half" },
+    reusableBody: second,
+  };
+}
+
+/**
+ * F-80: on a method-preserving redirect (307/308, or 301/302 non-POST) the
+ * first tee branch was consumed by the hop just made, so replay must swap in
+ * the untouched branch; on a downgrade to GET (303, or POST 301/302) the
+ * body is dropped and must never be re-added to the GET request.
+ */
+function initAfterRedirectWithReplay(
+  currentInit: RequestInit,
+  status: number,
+  crossOrigin: boolean,
+  reusableBody: ReadableStream<Uint8Array> | undefined,
+): { init: RequestInit; reusableBody: ReadableStream<Uint8Array> | undefined } {
+  const next = nextInitAfterRedirect(currentInit, status, crossOrigin);
+  const method = currentInit.method?.toUpperCase();
+  const downgradedToGet =
+    status === 303 || ((status === 301 || status === 302) && method === "POST");
+  if (downgradedToGet) return { init: next, reusableBody: undefined };
+  if (reusableBody && !crossOrigin) {
+    return {
+      init: { ...next, body: reusableBody, duplex: "half" } as RequestInit & {
+        duplex: "half";
+      },
+      reusableBody: undefined,
+    };
+  }
+  if (crossOrigin && (status === 307 || status === 308)) {
+    return { init: next, reusableBody: undefined };
+  }
+  return { init: next, reusableBody };
 }
 
 export function assertValidLocalRedirectTarget(currentUrl: string, location: string): string {
@@ -551,7 +644,11 @@ export async function fetchLocalProviderUrl(
   }
   let current = url;
   let currentInit: RequestInit = { ...normalized.init };
+  let reusableBody = normalized.reusableBody;
   for (let hop = 0; hop <= 5; hop += 1) {
+    const teed = teeReusableStreamBody(currentInit, reusableBody);
+    currentInit = teed.init;
+    reusableBody = teed.reusableBody;
     const pinned = await pinFetchTarget(current, currentInit, options);
     const response = await fetch(pinned.url, { ...pinned.init, redirect: "manual" });
     if (![301, 302, 303, 307, 308].includes(response.status)) return response;
@@ -559,7 +656,9 @@ export async function fetchLocalProviderUrl(
     if (!location) return response;
     if (hop === 5) throw new Error("本地供应商重定向过多");
     current = assertValidLocalRedirectTarget(current, location);
-    currentInit = nextInitAfterRedirect(currentInit, response.status, false);
+    const replay = initAfterRedirectWithReplay(currentInit, response.status, false, reusableBody);
+    currentInit = replay.init;
+    reusableBody = replay.reusableBody;
   }
   throw new Error("本地供应商重定向过多");
 }
@@ -591,6 +690,9 @@ export async function fetchProviderUrl(
   let current = url;
   let currentInit: RequestInit = { ...normalized.init };
   for (let hop = 0; hop <= 5; hop += 1) {
+    const teed = teeReusableStreamBody(currentInit, reusableBody);
+    currentInit = teed.init;
+    reusableBody = teed.reusableBody;
     const pinned = await pinFetchTarget(current, currentInit, options);
     const response = await fetch(pinned.url, { ...pinned.init, redirect: "manual" });
     if (![301, 302, 303, 307, 308].includes(response.status)) return response;
@@ -608,11 +710,9 @@ export async function fetchProviderUrl(
       throw new Error(`供应商重定向无效: ${resolved}`);
     }
     current = resolved.toString();
-    currentInit = nextInitAfterRedirect(currentInit, response.status, false);
-    if (reusableBody && currentInit.body === undefined && response.status !== 303) {
-      currentInit = { ...currentInit, body: reusableBody, duplex: "half" } as RequestInit & { duplex: "half" };
-      reusableBody = undefined;
-    }
+    const replay = initAfterRedirectWithReplay(currentInit, response.status, false, reusableBody);
+    currentInit = replay.init;
+    reusableBody = replay.reusableBody;
   }
   throw new Error("供应商重定向过多");
 }
