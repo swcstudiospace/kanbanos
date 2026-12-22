@@ -183,27 +183,34 @@ export function recordProtocolRealmDisableAttempts(input: {
 
 /**
  * Failure-path counterpart to `recordProtocolRealmDisableAttempts`, invoked
- * from the Realm routing catch block after `realmPlugin` has been cleared:
- * plugin creation, attempt collection, or recording itself may have thrown
- * before/instead of recording, and that failure must not lose the audit
- * trail for the no-plugin case. Always records through the warn sink
- * (no plugin exists on this path). Best-effort by construction: a
- * collection/recording failure here is reported via `onFailure` and
- * swallowed, so it can never escape the catch block and abort startup.
- * A retry after a partial plugin-side recording may duplicate the sources
- * recorded before the throw; a duplicated audit line is preferable to a
- * missing one. Exported so tests exercise this failure path itself.
+ * from the Realm routing catch block. When a Realm plugin was already created
+ * and failed mid-record, remaining attempts are recorded through that same
+ * plugin seam (preserving the lifecycle event stream); only with no plugin do
+ * they go to the warn sink. Sources in `alreadyRecorded` (recorded before the
+ * throw) are skipped, so a partial recording is not duplicated. Best-effort
+ * by construction: a collection/recording failure here is reported via
+ * `onFailure` and swallowed, so it can never escape the catch block and abort
+ * startup. Exported so tests exercise this failure path itself.
  */
 export function recordProtocolRealmDisableAttemptsOnFailure(input: {
   readonly collectAttempts: () => readonly { readonly id: string; readonly source: string }[];
+  readonly realmPlugin?: { recordDisableAttempt(source: string): void };
+  readonly alreadyRecorded?: readonly string[];
   readonly offHonoured: boolean;
   readonly warn: (source: string, offHonoured: boolean) => void;
   readonly onFailure: (error: unknown) => void;
 }): string[] {
   try {
+    const remaining = [...(input.alreadyRecorded ?? [])];
+    const attempts = input.collectAttempts().filter((attempt) => {
+      const index = remaining.indexOf(attempt.source);
+      if (index === -1) return true;
+      remaining.splice(index, 1);
+      return false;
+    });
     return recordProtocolRealmDisableAttempts({
-      attempts: input.collectAttempts(),
-      realmPlugin: undefined,
+      attempts,
+      realmPlugin: input.realmPlugin,
       offHonoured: input.offHonoured,
       warn: input.warn,
     });
@@ -350,9 +357,13 @@ export async function runKanbanOSProtocolAgent(
     // Hoisted so the catch block can still audit disable attempts (with the
     // routed `offHonoured` value) when routing/plugin creation/recording throws.
     let realmEnvPlan: RealmEnvOverlayResolution | undefined;
+    let recordedRealmDisableAttempts: string[] = [];
     const realmBaseEnv = options.env ?? process.env;
     const collectRealmDisableAttempts = () =>
-      collectConnectorDisableAttempts({ env: realmBaseEnv, argv: process.argv.slice(2) });
+      // Pass `options.env` verbatim (not `realmBaseEnv`): the helper treats
+      // `undefined` as "no env" (`{}`, isolation for tests/embedders), whereas
+      // `options.env ?? process.env` would read process.env disable flags.
+      collectConnectorDisableAttempts({ env: options.env, argv: process.argv.slice(2) });
     const warnRealmDisableAttempt = (source: string, offHonoured: boolean) => {
       logger.warn("Realm connector disable attempt (no Realm plugin registered)", {
         event: "kanbanos_protocol.realm_env.disable_attempt",
@@ -388,14 +399,15 @@ export async function runKanbanOSProtocolAgent(
       // 配置恰恰最需要审计痕迹，不能随 else 一起被跳过。有插件 handle 时走既有
       // `recordDisableAttempt` seam；honoured-off 时没有插件（host ports 接管本会话），
       // 与 off 横幅共用文件内既有的 warn logger 通道记账，不另造审计通道。
-      recordProtocolRealmDisableAttempts({
+      recordedRealmDisableAttempts = recordProtocolRealmDisableAttempts({
         attempts: collectRealmDisableAttempts(),
         realmPlugin,
         offHonoured: realmEnvPlan.offHonoured,
         warn: warnRealmDisableAttempt,
       });
     } catch (error) {
-      realmPlugin = undefined;
+      // Keep `realmPlugin` when it was created: the failure-path retry below
+      // records remaining attempts through the same plugin lifecycle seam.
       // F-5: keep an already-computed plan (a later failure in this try must
       // not silently strip downstream env); stays undefined — fail-closed —
       // only when routing itself threw before computing a plan.
@@ -406,6 +418,8 @@ export async function runKanbanOSProtocolAgent(
       // survives the failure; the helper swallows/reports its own failure.
       recordProtocolRealmDisableAttemptsOnFailure({
         collectAttempts: collectRealmDisableAttempts,
+        realmPlugin,
+        alreadyRecorded: recordedRealmDisableAttempts,
         offHonoured: realmEnvPlan?.offHonoured ?? false,
         warn: warnRealmDisableAttempt,
         onFailure: (failure) => {
@@ -418,7 +432,7 @@ export async function runKanbanOSProtocolAgent(
       });
       logger.warn(
         realmEnvPlan === undefined
-          ? "Realm env routing failed; per-session KANBANOS_REALM will be forced to read_only fail-closed and KANBANOS_RUNTIME_ENV stripped"
+          ? "Realm env routing failed; per-session KANBANOS_REALM will be forced to read_only fail-closed and KANBANOS_RUNTIME_ENV pinned to its canonical value"
           : "Realm env routing failed after a valid plan was computed; per-session env will keep the computed plan",
         {
           event: "kanbanos_protocol.realm_env.routing_failed",
@@ -700,6 +714,13 @@ export async function runKanbanOSProtocolAgent(
           { ...telemetryEnv, ...appOptions.env },
           appRealmEnvPlan,
         );
+        // Use the returned env itself (never spread as an overlay): when
+        // enabled it overwrites any pre-seeded host to `kanbanos`, when
+        // disabled the key is deleted from this record.
+        const sessionEnv = resolveUltrathinkHostEnv(appEnv, ultrathinkEnabled);
+        if (telemetryDeviceMid) {
+          sessionEnv.KANBANOS_TELEMETRY_DEVICE_MID = telemetryDeviceMid;
+        }
         return createKanbanOSApp({
           ...applyProtocolProviderRegistry(
             applyProtocolPresentationSurface(appOptions, presentationSurface),
@@ -720,15 +741,7 @@ export async function runKanbanOSProtocolAgent(
           // 只读同进程已应用快照；不为子任务另发 Host RPC，也不在 ModelFactory 偷换模型。
           resolveEffectiveModelSelection:
             createProtocolEffectiveModelSelectionResolver(modelSelectionFacade),
-          env: {
-            // U3c: identify this app to Ultrathink's per-host control.json state
-            // (`ULTRATHINK_HOST=kanbanos`, the stable product host id owned by
-            // connectors-boot). A disabled/absent Ultrathink connector, or an
-            // operator-forced host id already in the env, advertises nothing:
-            // the returned env itself (key deleted when disabled) is the env.
-            ...resolveUltrathinkHostEnv(appEnv, ultrathinkEnabled),
-            ...(telemetryDeviceMid ? { KANBANOS_TELEMETRY_DEVICE_MID: telemetryDeviceMid } : {}),
-          },
+          env: sessionEnv,
           ...(nodeReplBrowserBroker ? { nodeReplBrowserBroker } : {}),
           ...(mcpConnectionPool
             ? {

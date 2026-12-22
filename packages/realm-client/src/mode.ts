@@ -60,6 +60,19 @@ export function normalizeRuntimeEnv(value: string | undefined): RuntimeEnvName {
   return "production";
 }
 
+/**
+ * Narrowing contract (migration note): an explicit `KANBANOS_REALM=read_only`
+ * is honoured as `read_only` in every runtime, even with a proven-active
+ * provision. This deliberately changes the earlier fall-through, under which
+ * `read_only` resolved to `on` whenever provisioning was active; callers that
+ * passed `read_only` coincidentally (e.g. from a generic env template) expecting
+ * the provision-derived `on` will now be narrowed, never widened. An in-repo
+ * audit found no caller relying on the old fall-through: `resolveRealmMode`
+ * has no production call site in this repository, and the startup/per-session
+ * env suppliers are the entrypoint paths documented on
+ * `applyRealmEnvOverlay`, where a `read_only` pin is an explicit narrowing
+ * request. `on` is unchanged: it still requires a proven-active provision.
+ */
 export function resolveRealmMode(
   env: Readonly<Record<string, string | undefined>>,
   provision: ProvisionOutcome,
@@ -162,15 +175,17 @@ export function resolveRealmEnvOverlay(
     notes.push("KANBANOS_REALM=read_only: Realm session starts read-only");
   }
   if (requested === "on") {
-    // Fail closed (mirrors `resolveRealmMode`): `on` requires a proven-active
-    // provision, which this routing step cannot know, so it is never forwarded
-    // as an honoured value. Downstream mode is re-derived from its own
-    // provision outcome; stripping `on` can only lose a request, never widen.
+    // Forward `on` canonically (prior passthrough contract). This cannot widen:
+    // downstream `resolveRealmMode` still requires a proven-active provision
+    // for `on` and fails closed to `read_only` otherwise.
     notes.push(
-      "KANBANOS_REALM=on requested but not forwarded: on requires a proven active Realm (fail closed)",
+      "KANBANOS_REALM=on requested: forwarded canonically; downstream on still requires a proven active Realm (fail closed)",
     );
   }
-  const honoured = requested === "read_only" ? realmModeEnvValue(requested) : undefined;
+  const honoured =
+    requested === "read_only" || requested === "on"
+      ? realmModeEnvValue(requested)
+      : undefined;
   return {
     envOverlay: { [REALM_ENV_KEY]: honoured },
     runtimeEnv: runtime,
@@ -185,39 +200,53 @@ export function resolveRealmEnvOverlay(
  * `KANBANOS_RUNTIME_ENV` is rewritten to the startup runtime (never left
  * verbatim, so a per-session `development` cannot make a downstream `off`
  * honourable), and `KANBANOS_REALM` is rewritten to the honoured value.
- * The plan exclusively owns `KANBANOS_REALM`: a caller-supplied value —
- * including a canonical `read_only` pin from a lower-privilege per-session
- * env supplier — is never preserved, because downstream `read_only` would
- * downgrade a proven-active Realm the startup operator provisioned. With
- * no honoured startup value (or a routed `on`, which is never honoured
- * without a proven provision, see `resolveRealmEnvOverlay`) the key is
- * deleted, so downstream mode is re-derived from its own provision.
- * A missing plan (routing threw before computing one) forces
- * `read_only` and strips the runtime key: unknown intent must fail
- * closed to the narrowing mode, not fall through to the
- * provision-derived `on` that stripping alone would produce.
+ * A caller-supplied canonical `read_only` is preserved (narrowing only):
+ * a trusted in-process caller that explicitly narrows must not be widened
+ * back to provision-derived `on`. Caller `on`/`off`/unknown values are
+ * never preserved. With no honoured startup value the key is deleted, so
+ * downstream mode is re-derived from its own provision.
+ * A missing plan (routing threw before computing one) forces `read_only`
+ * and pins `KANBANOS_RUNTIME_ENV` to its canonical value
+ * (`normalizeRuntimeEnv` of the supplied env, `production` when unset):
+ * unknown intent must fail closed to the narrowing mode, without silently
+ * discarding an explicit runtime pin or re-defaulting it implicitly.
+ * Owned keys are removed case-insensitively first (Windows env names are
+ * case-insensitive), so a case-variant key cannot resurrect a stripped value.
  */
 export function applyRealmEnvOverlay(
   env: Readonly<Record<string, string | undefined>>,
   plan: RealmEnvOverlayResolution | undefined,
 ): Record<string, string | undefined> {
   const result: Record<string, string | undefined> = { ...env };
+  const findKey = (key: string) =>
+    Object.keys(env).find((candidate) => candidate.toLowerCase() === key.toLowerCase());
+  const callerRealmKey = findKey(REALM_ENV_KEY);
+  const callerRuntimeKey = findKey(RUNTIME_ENV_KEY);
+  const callerReadOnly =
+    callerRealmKey !== undefined &&
+    parseRealmModeEnv(env[callerRealmKey]) === "read_only";
+  for (const key of Object.keys(result)) {
+    const lower = key.toLowerCase();
+    if (lower === REALM_ENV_KEY.toLowerCase() || lower === RUNTIME_ENV_KEY.toLowerCase()) {
+      delete result[key];
+    }
+  }
   if (plan === undefined) {
     // Unknown startup intent: force the narrowing mode instead of stripping
     // to unset, which downstream would resolve to `on` for an active
-    // provision and so widen an intended `read_only` session.
+    // provision; pin the canonical runtime explicitly rather than deleting it.
     result[REALM_ENV_KEY] = realmModeEnvValue("read_only");
-    delete result[RUNTIME_ENV_KEY];
+    result[RUNTIME_ENV_KEY] = normalizeRuntimeEnv(
+      callerRuntimeKey !== undefined ? env[callerRuntimeKey] : undefined,
+    );
     return result;
   }
   result[RUNTIME_ENV_KEY] = plan.runtimeEnv;
   const routed = parseRealmModeEnv(plan.envOverlay[REALM_ENV_KEY]);
   let effective: RealmMode | undefined;
   if (plan.offHonoured || routed === "off") effective = "off";
-  else if (routed === "read_only") effective = "read_only";
-  // Any caller-supplied value (including `read_only`) and a routed `on`
-  // fall through to stripped: the startup plan is the sole owner of the
-  // key, and `on` was never proven by a provision outcome here.
+  else if (routed === "read_only" || callerReadOnly) effective = "read_only";
+  else if (routed === "on") effective = "on";
   if (effective === undefined) delete result[REALM_ENV_KEY];
   else result[REALM_ENV_KEY] = realmModeEnvValue(effective);
   return result;

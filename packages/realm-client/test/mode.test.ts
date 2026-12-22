@@ -139,13 +139,13 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
     expect(
       resolveRealmEnvOverlay({ KANBANOS_REALM: " READ_ONLY " }).envOverlay[REALM_ENV_KEY],
     ).toBe("read_only");
-    // F-4: `on` is never forwarded without a proven-active provision.
+    // `on` is forwarded canonically; downstream mode still requires a
+    // proven-active provision, so forwarding cannot widen.
     const onPlan = resolveRealmEnvOverlay({ KANBANOS_REALM: "on" });
-    expect(onPlan.envOverlay[REALM_ENV_KEY]).toBeUndefined();
-    expect(onPlan.notes.join(" ")).toMatch(/KANBANOS_REALM=on requested but not forwarded/);
-    expect(
-      applyRealmEnvOverlay({ KANBANOS_REALM: "on" }, onPlan)[REALM_ENV_KEY],
-    ).toBeUndefined();
+    expect(onPlan.envOverlay[REALM_ENV_KEY]).toBe("on");
+    expect(onPlan.notes.join(" ")).toMatch(/KANBANOS_REALM=on requested/);
+    expect(applyRealmEnvOverlay({ KANBANOS_REALM: "on" }, onPlan)[REALM_ENV_KEY]).toBe("on");
+    expect(applyRealmEnvOverlay({}, onPlan)[REALM_ENV_KEY]).toBe("on");
     expect(resolveRealmEnvOverlay({}).envOverlay[REALM_ENV_KEY]).toBeUndefined();
     expect(
       resolveRealmEnvOverlay({ KANBANOS_REALM: "bogus" }).envOverlay[REALM_ENV_KEY],
@@ -186,33 +186,49 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
     );
   });
 
-  it("F-3/F-4: the startup plan exclusively owns KANBANOS_REALM — a caller-supplied read_only/on/off cannot downgrade or widen a session; a missing plan forces read_only", () => {
+  it("caller read_only narrowing is preserved, caller on/off stripped, routed on forwarded; a missing plan pins canonical runtime", () => {
     const unsetPlan = resolveRealmEnvOverlay({});
     expect(unsetPlan.envOverlay[REALM_ENV_KEY]).toBeUndefined();
-    // F-3: caller read_only (even non-canonical spelling) is stripped, so a
-    // proven-active Realm is not downgraded downstream.
-    for (const callerValue of ["read_only", " READ_ONLY ", "on", "off"]) {
+    for (const callerValue of ["read_only", " READ_ONLY "]) {
+      const merged = applyRealmEnvOverlay({ KANBANOS_REALM: callerValue }, unsetPlan);
+      expect(merged[REALM_ENV_KEY]).toBe("read_only");
+      expect(resolveRealmMode(merged, active).mode).toBe("read_only");
+    }
+    for (const callerValue of ["on", "off"]) {
       const merged = applyRealmEnvOverlay({ KANBANOS_REALM: callerValue }, unsetPlan);
       expect(REALM_ENV_KEY in merged).toBe(false);
-      expect(resolveRealmMode(merged, active).mode).toBe("on");
     }
-    expect(RUNTIME_ENV_KEY in applyRealmEnvOverlay({ KANBANOS_REALM: "on" }, unsetPlan)).toBe(true);
-    // A startup-honoured read_only still pins every per-session env.
+    // Case-variant owned keys cannot resurrect a stripped value.
+    const variant = applyRealmEnvOverlay(
+      { kanbanos_realm: "off", kanbanos_runtime_env: "development" },
+      unsetPlan,
+    );
+    expect("kanbanos_realm" in variant).toBe(false);
+    expect("kanbanos_runtime_env" in variant).toBe(false);
+    expect(variant[RUNTIME_ENV_KEY]).toBe("production");
+    // A startup-honoured read_only still pins every per-session env, and a
+    // caller read_only narrows even a routed-on session.
     const readOnlyPlan = resolveRealmEnvOverlay({ KANBANOS_REALM: "read_only" });
     expect(applyRealmEnvOverlay({ KANBANOS_REALM: "on" }, readOnlyPlan)[REALM_ENV_KEY]).toBe(
       "read_only",
     );
+    const onPlan = resolveRealmEnvOverlay({ KANBANOS_REALM: "on" });
+    expect(
+      applyRealmEnvOverlay({ KANBANOS_REALM: "read_only" }, onPlan)[REALM_ENV_KEY],
+    ).toBe("read_only");
 
-    // F-4: routing threw before a plan existed — unknown intent forces
-    // read_only (runtime stripped) instead of downstream provision `on`.
+    // Routing threw before a plan existed: force read_only and pin the
+    // canonical runtime (explicit pin kept canonicalised, unset -> production).
     const fallback = applyRealmEnvOverlay(
       { KANBANOS_REALM: "read_only", KANBANOS_RUNTIME_ENV: "development" },
       undefined,
     );
     expect(fallback[REALM_ENV_KEY]).toBe("read_only");
-    expect(RUNTIME_ENV_KEY in fallback).toBe(false);
+    expect(fallback[RUNTIME_ENV_KEY]).toBe("development");
     expect(resolveRealmMode(fallback, active).mode).toBe("read_only");
     expect(resolveRealmMode(fallback, failed).mode).toBe("read_only");
+    const fallbackUnset = applyRealmEnvOverlay({}, undefined);
+    expect(fallbackUnset[RUNTIME_ENV_KEY]).toBe("production");
   });
 
   it("F-2: recordRealmDisableAttempts (the unconditional recording decision the entrypoint calls outside the honoured-off branch) reaches the sink in both plugin and no-plugin sessions", () => {

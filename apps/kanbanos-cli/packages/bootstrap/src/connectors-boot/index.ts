@@ -101,10 +101,13 @@ export function resolveUltrathinkHostEnv(
   ultrathinkEnabled: boolean,
 ): Record<string, string | undefined> {
   const result: Record<string, string | undefined> = { ...env };
+  // Remove case variants too: on Windows env names are case-insensitive, so a
+  // surviving `ultrathink_host` would resurrect a pre-seeded host.
+  for (const key of Object.keys(result)) {
+    if (key.toLowerCase() === ULTRATHINK_HOST_ENV_KEY.toLowerCase()) delete result[key];
+  }
   if (ultrathinkEnabled) {
     result[ULTRATHINK_HOST_ENV_KEY] = ULTRATHINK_HOST_ID;
-  } else {
-    delete result[ULTRATHINK_HOST_ENV_KEY];
   }
   return result;
 }

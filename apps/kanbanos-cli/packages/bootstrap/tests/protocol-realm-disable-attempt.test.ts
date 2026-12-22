@@ -78,6 +78,24 @@ describe("recordProtocolRealmDisableAttemptsOnFailure (F-3 catch path)", () => {
     ).toEqual([]);
     expect(failures).toEqual([boom]);
   });
+
+  it("records remaining attempts through the plugin seam and skips already-recorded sources", () => {
+    const pluginRecorded: string[] = [];
+    const warned: string[] = [];
+    const failures: unknown[] = [];
+    const recorded = recordProtocolRealmDisableAttemptsOnFailure({
+      collectAttempts: () => attempts,
+      realmPlugin: { recordDisableAttempt: (source) => pluginRecorded.push(source) },
+      alreadyRecorded: ["env:KANBANOS_DISABLE_REALM"],
+      offHonoured: false,
+      warn: (source) => warned.push(source),
+      onFailure: (error) => failures.push(error),
+    });
+    expect(recorded).toEqual([]);
+    expect(pluginRecorded).toEqual([]);
+    expect(warned).toEqual([]);
+    expect(failures).toEqual([]);
+  });
 });
 
 describe("resolveUltrathinkHostEnv (F-3)", () => {
@@ -96,5 +114,11 @@ describe("resolveUltrathinkHostEnv (F-3)", () => {
     expect(ULTRATHINK_HOST_ENV_KEY in result).toBe(false);
     expect(result.OTHER).toBe("kept");
     expect(input[ULTRATHINK_HOST_ENV_KEY]).toBe("victim-host");
+  });
+
+  it("removes case-variant host keys so they cannot resurrect on Windows", () => {
+    const result = resolveUltrathinkHostEnv({ ultrathink_host: "victim-host", OTHER: "kept" }, false);
+    expect("ultrathink_host" in result).toBe(false);
+    expect(result.OTHER).toBe("kept");
   });
 });
