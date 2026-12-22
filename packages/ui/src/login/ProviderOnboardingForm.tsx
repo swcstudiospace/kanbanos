@@ -2,6 +2,7 @@ import { useId, useMemo, useState } from "react";
 import {
   isApiKeyAccess,
   isLoopbackLocalBaseUrl,
+  isPublicProviderBaseUrl,
   normalizeLocalBaseUrl as normalizeSharedLocalBaseUrl,
   resolveProviderTemplateName,
 } from "@kanbanos/provider";
@@ -169,6 +170,13 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
       const templateAccess = template.config.access;
       // 保存可选 Key：模板为 api-key 型时沿用其 type；本地 keyless 模板则合成 api-key
       // access 而非丢弃用户填写的 Key。非本地模板的 api-key 形状已由上面的守卫保证。
+      // F-77: never synthesize a persisted key for a non-loopback local
+      // endpoint (bare localhost/literal loopback only; *.localhost and
+      // private-LAN names can resolve off-machine and harvest the key).
+      if (apiKey && isLocal && !isLoopbackLocalBaseUrl(normalizedBaseUrl)) {
+        setError(intl.formatMessage({ id: "login.local.apiKeyLoopbackError" }));
+        return;
+      }
       const access =
         apiKey && isApiKeyAccess(templateAccess)
           ? { type: templateAccess.type, apiKey }
@@ -433,7 +441,9 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
                   setBaseUrlValue(
                     template.templateId === LOCAL_PROVIDER_TEMPLATE_ID
                       ? (normalizedTemplateBaseUrl ?? "")
-                      : (templateBaseUrl ?? ""),
+                      : templateBaseUrl && isPublicProviderBaseUrl(templateBaseUrl)
+                        ? templateBaseUrl
+                        : "",
                   );
                 }}
                 className="flex min-h-12 w-full min-w-0 items-center gap-3 rounded-lg border border-border bg-surface px-3 py-2 text-left transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"

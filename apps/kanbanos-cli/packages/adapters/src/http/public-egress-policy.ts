@@ -27,8 +27,8 @@ export async function assertPublicEgressDestination(
   url: URL,
   dnsLookup: DnsLookup,
   options: PublicEgressLookupOptions = {},
-): Promise<void> {
-  await resolvePublicEgressAddresses(url, url.hostname, dnsLookup, options);
+): Promise<DnsLookupAddress[]> {
+  return resolvePublicEgressAddresses(url, url.hostname, dnsLookup, options);
 }
 
 export function createPublicEgressLookup(

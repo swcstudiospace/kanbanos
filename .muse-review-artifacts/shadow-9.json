@@ -1,0 +1,369 @@
+{
+  "briefHash": "0fb3e80c313a0cc366beead9c8aa41982bf9017a4c5412eeec7ba449da6505f6",
+  "verdict": {
+    "briefHash": "0fb3e80c313a0cc366beead9c8aa41982bf9017a4c5412eeec7ba449da6505f6",
+    "repo": "swcstudiospace/kanbanos",
+    "pr": 106,
+    "headSha": "6f9961a846b23f7aafb35d9d1960bac5ca141120",
+    "round": 9,
+    "score": {
+      "score": 1,
+      "rubricVersion": "v2",
+      "openBlockers": 0,
+      "openMajors": 3,
+      "openMinors": 2,
+      "openNits": 0,
+      "minorDeduction": 1,
+      "caps": [],
+      "missingStages": [
+        "incumbent"
+      ],
+      "stagesComplete": false
+    },
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 106,
+        "headSha": "6f9961a846b23f7aafb35d9d1960bac5ca141120",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "Major correctness in packages/provider/src/config-service.ts replacePersonalConfig: assertNotBlockedBaseUrl(rule.config.api?.baseUrl) and assertNotBlockedBaseUrl(template.config.api?.baseUrl) are call",
+        "body": "Major correctness in packages/provider/src/config-service.ts replacePersonalConfig: assertNotBlockedBaseUrl(rule.config.api?.baseUrl) and assertNotBlockedBaseUrl(template.config.api?.baseUrl) are called unconditionally before the LOCAL_TEMPLATE_ID branch, but assertNotBlockedBaseUrl rejects bare localhost, *.localhost, and literal loopback/private classifications. Every valid local provider must carry a localhost/loopback/private effective baseUrl to pass assertValidLocalProviderConfig, so importing any legitimate local provider via replacePersonalConfig throws and aborts the whole personal-config import. Skip the non-local blocked-host check for local rules (validate via assertValidLocalProviderConfig only).",
+        "disposition": {
+          "status": "open",
+          "round": 9
+        },
+        "roundRaised": 9,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 106,
+        "headSha": "6f9961a846b23f7aafb35d9d1960bac5ca141120",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "Minor security, DNS rebinding TOCTOU: in apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts guardedFetch and packages/provider/src/config-service.ts fetchProviderUrl, assertDestination/a",
+        "body": "Minor security, DNS rebinding TOCTOU: in apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts guardedFetch and packages/provider/src/config-service.ts fetchProviderUrl, assertDestination/assertPublicEgressDestination resolves and approves the hostname, then fetch(current) re-resolves the hostname URL with no pinning to the checked address and no custom lookup/dispatcher. A TTL=0 attacker name approved as public on lookup can resolve to 169.254.169.254, loopback, or a private LAN address at connect time, on both the initial URL and manual redirect hops; fetchProviderUrl's string-only assertNotBlockedBaseUrl check does not mitigate this.",
+        "disposition": {
+          "status": "open",
+          "round": 9
+        },
+        "roundRaised": 9,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-3",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 106,
+        "headSha": "6f9961a846b23f7aafb35d9d1960bac5ca141120",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "Minor correctness in the new manual redirect loops: guardedFetch converts a Request input to body=merged.body (a ReadableStream), and fetchLocalProviderUrl/fetchProviderUrl reuse currentInit across ho",
+        "body": "Minor correctness in the new manual redirect loops: guardedFetch converts a Request input to body=merged.body (a ReadableStream), and fetchLocalProviderUrl/fetchProviderUrl reuse currentInit across hops without cloning/teeing the body (retained for same-origin 307/308). Resending a consumed stream on a redirect hop throws instead of replaying the body as native redirect-following handling would.",
+        "disposition": {
+          "status": "open",
+          "round": 9
+        },
+        "roundRaised": 9,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-4",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 106,
+        "headSha": "6f9961a846b23f7aafb35d9d1960bac5ca141120",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "packages/provider/src/config-service.ts"
+        },
+        "title": "Non-local provider fetches are only string-validated and DNS-checked without pinning the checked address to the connection. assertNotBlockedBaseUrl passes any hostname classified as 'name' with no res",
+        "body": "Non-local provider fetches are only string-validated and DNS-checked without pinning the checked address to the connection. assertNotBlockedBaseUrl passes any hostname classified as 'name' with no resolution, guardedFetch/fetchProviderUrl resolve the name via assertPublicEgressDestination and approve it, then the underlying fetch() re-resolves the same hostname independently on the initial request and on every manual redirect hop.\n\nChain: 1) Attacker supplies an imported/guided non-local provider (or an open redirect on a permitted public provider) whose hostname is attacker-controlled DNS; literal 169.254.169.254/127.0.0.1 would be rejected by classification, but the name classifies as 'name' and passes assertNotBlockedBaseUrl. 2) guardedFetch's assertDestination hook resolves the name and receives an attacker-chosen public IP (TTL=0/rebinding), so the per-hop check in fetchProviderUrl passes for the initial URL and any redirect target. 3) fetch() performs a second, unpinned resolution and the authoritative server now returns 169.254.169.254, 127.0.0.1:<loopback-admin-port>, or a private LAN address. 4) The backend connects from the victim host to that metadata/loopback/LAN target, sending the provider Authorization headers and request body intended for the public provider, returning metadata or invoking internal-only services through the normal provider call.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: assertNotBlockedBaseUrl performs no resolution and falls through on classification 'name', while fetchProviderUrl re-applies assertDestination per hop but passes the unresolved hostname URL to fetch() with no resolved-address pinning\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 9
+        },
+        "roundRaised": 9,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-5",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 106,
+        "headSha": "6f9961a846b23f7aafb35d9d1960bac5ca141120",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "packages/provider/src/config-service.ts"
+        },
+        "title": "Local fetch-time redirects are pinned to the configured origin but are revalidated only against the broad inference prefixes (including the empty/root path and any /api/* subpath), and fetchLocalProvi",
+        "body": "Local fetch-time redirects are pinned to the configured origin but are revalidated only against the broad inference prefixes (including the empty/root path and any /api/* subpath), and fetchLocalProviderUrl hard-codes crossOrigin=false so the manual loop retains Authorization/api-key headers and, for 307/308, the request body across the hop to a different path on the same origin.\n\nChain: 1) Victim configures a permitted local endpoint such as http://127.0.0.1:8080/v1 or a private-LAN address on an allowlisted port; a loopback endpoint may also carry an optional stored API key. 2) That endpoint, or a multi-service gateway/reverse proxy fronting it on the allowed port, answers a provider request with a 307 whose Location is a same-origin admin path outside the configured model path, e.g. / or /api/<admin-action> (both pass assertValidLocalHost: empty path matches the regex and /api is an allowed prefix; encoded traversal is not needed). 3) assertValidLocalRedirectTarget checks only origin equality plus host/port/prefix class, never that the hop stays on the configured base path. 4) fetchLocalProviderUrl follows via nextInitAfterRedirect(..., crossOrigin=false), retaining the credential headers and resent 307 body, and fetches the admin path on the victim host, invoking a localhost/LAN-trusting admin API on the allowed inference port that the port/path restrictions were meant to keep the backend away from.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: config-time validation requires an inference path prefix, but the redirect validator omits any configured-base-path requirement (empty path and arbitrary /api/* pass) while the manual loop retains headers/body with crossOrigin hard-coded false\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 9
+        },
+        "roundRaised": 9,
+        "rubricVersion": "v2"
+      }
+    ],
+    "stageRuns": [
+      {
+        "stage": "kb-context",
+        "status": "ran",
+        "detail": "3 parts across 5 files"
+      },
+      {
+        "stage": "ember",
+        "status": "ran",
+        "detail": "score 2 confidence 0.85"
+      },
+      {
+        "stage": "claude",
+        "status": "failed",
+        "detail": "claude review failed (exit 127): env: ‘claude’: No such file or directory"
+      },
+      {
+        "stage": "security",
+        "status": "ran",
+        "detail": "2 trio findings"
+      },
+      {
+        "stage": "sca",
+        "status": "ran",
+        "detail": "no dependency manifest or lockfile changes"
+      },
+      {
+        "stage": "opengrep",
+        "status": "ran",
+        "detail": "0 finding(s) from 0 match(es) on added lines (4 file(s) scanned, engine cache)"
+      },
+      {
+        "stage": "ai-security",
+        "status": "ran",
+        "detail": "2 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      },
+      {
+        "stage": "adversary",
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/kanbanos/kanbanos (cwd default)\nmuse: warning: rules file at /home/runner/work/kanbanos/kanbanos/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Skills: 26 loaded ·)"
+      }
+    ],
+    "panelComplete": false,
+    "gateEligible": false,
+    "enforcement": {
+      "stages": [
+        {
+          "stage": "sca",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "opengrep",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "aiSecurity",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "trex",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "panel",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        }
+      ]
+    },
+    "synthesisAt": 1797955271255,
+    "signature": "8f64f620b26283a5249635446d52b63bde8beb274c0c0a374dcae78d96bc93f8"
+  },
+  "panelScore": {
+    "score": 1,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 3,
+    "openMinors": 2,
+    "openNits": 0,
+    "minorDeduction": 1,
+    "caps": [],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 0,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 4,
+    "openMinors": 5,
+    "openNits": 0,
+    "minorDeduction": 2,
+    "caps": [],
+    "missingStages": [],
+    "stagesComplete": true
+  },
+  "incumbentStageRuns": [
+    {
+      "stage": "incumbent",
+      "status": "ran"
+    },
+    {
+      "stage": "sca",
+      "status": "ran",
+      "detail": "no dependency manifest or lockfile changes"
+    },
+    {
+      "stage": "opengrep",
+      "status": "ran",
+      "detail": "0 finding(s) from 0 match(es) on added lines (12 file(s) scanned, engine cache)"
+    },
+    {
+      "stage": "ai-security",
+      "status": "ran",
+      "detail": "1 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+    }
+  ],
+  "diff": {
+    "agreed": [],
+    "panelOnly": [
+      "packages/provider/src/config-service.ts|security|Local fetch-time redirects are pinned to the configured origin but are revalidated only against the broad inference pref",
+      "packages/provider/src/config-service.ts|security|Non-local provider fetches are only string-validated and DNS-checked without pinning the checked address to the connecti",
+      "|correctness|Major correctness in packages/provider/src/config-service.ts replacePersonalConfig: assertNotBlockedBaseUrl(rule.config.",
+      "|correctness|Minor correctness in the new manual redirect loops: guardedFetch converts a Request input to body=merged.body (a Readabl",
+      "|correctness|Minor security, DNS rebinding TOCTOU: in apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts guardedFetch a"
+    ],
+    "incumbentOnly": [
+      "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts|correctness|In guardedFetch, a Request body is extracted via merged.body and forwarded with duplex:'half' in a plain RequestInit obj",
+      "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts|correctness|guardedFetch determines locality by try/catch around assertValidLocalBaseUrl(providerConfig.baseURL): if the configured ",
+      "packages/provider/src/config-service.ts|correctness|replacePersonalConfig now calls assertNotBlockedBaseUrl on both rule and template baseUrls before the LOCAL_TEMPLATE_ID ",
+      "packages/provider/src/config-service.ts|security|Manual redirect loops in fetchProviderUrl/fetchLocalProviderUrl only strip sensitive headers and (for 307/308) the body ",
+      "packages/provider/src/config-service.ts|security|Non-local provider fetch validates DNS names only by string classification and by a separate unpinned lookup, then fetch",
+      "packages/provider/src/config-service.ts|security|assertValidLocalHost allows any literal loopback/private IP (classification 'local') on any allowlisted inference port w",
+      "packages/provider/src/config-service.ts|security|fetchProviderUrl and fetchLocalProviderUrl re-validate the hostname string and (for non-local) optionally run a DNS look",
+      "packages/provider/src/config-service.ts|security|hasEncodedPathTraversal checks the decoded path for '.'/'..' segments but assertValidLocalHost still matches the allowli",
+      "packages/ui/src/login/provideronboardingform.tsx|security|ProviderOnboardingForm synthesizes {type:'api-key', apiKey} for the keyless local template and skips validateProviderApi"
+    ]
+  },
+  "perLens": [
+    {
+      "lens": "kb-context",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "ember",
+      "raised": 3,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "claude",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "security",
+      "raised": 2,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "adversary",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    }
+  ],
+  "spend": {
+    "runId": "ci-swcstudiospace/kanbanos-106-6f9961a846b2",
+    "phase": "panel-shadow",
+    "estimatedTokens": 96500
+  }
+}

@@ -337,34 +337,23 @@ export class AiSdkModelExecution {
     // unchecked (local endpoints use manual, re-validated hops).
     const guardedFetch: ProviderFetch = async (input, init) => {
       let url: string;
-      let effectiveInit: RequestInit | undefined = init;
+      let effectiveInit: RequestInit | Request | undefined = init;
+      let signal: AbortSignal | undefined = init?.signal ?? undefined;
       if (input instanceof Request) {
-        // F-61: merge exactly like native fetch(input, init) — init wins
-        // where present — and keep the (possibly streaming) body as-is
-        // instead of buffering/truncating it via arrayBuffer().
+        // F-75: pass the natively merged Request itself through
+        // fetchProviderUrl (which re-merges via new Request(url, init),
+        // preserving window/priority/referrerPolicy/etc. and tee-cloning
+        // streaming bodies) instead of hand-copying a lossy subset.
+        if (input.bodyUsed) throw new Error("供应商请求 body 已被消费");
         const merged = init ? new Request(input, init) : input;
         url = merged.url;
-        effectiveInit = {
-          method: merged.method,
-          headers: merged.headers,
-          signal: merged.signal,
-          redirect: merged.redirect,
-          mode: merged.mode,
-          credentials: merged.credentials,
-          cache: merged.cache,
-          integrity: merged.integrity,
-          keepalive: merged.keepalive,
-          body: merged.body ?? undefined,
-          ...(merged.body ? { duplex: "half" } : {}),
-        } as RequestInit & { duplex?: "half" };
+        effectiveInit = merged;
+        signal = merged.signal;
       } else {
         url = typeof input === "string" ? input : input instanceof URL ? input.href : String(input);
       }
       const parsed = new URL(url);
       if (parsed.username || parsed.password) throw new Error(`供应商请求 URL 无效: ${url}`);
-      // F-60/F-59: locality comes from the configured provider, not from
-      // classifying the request URL; local requests are pinned to the
-      // configured origin.
       let isLocal = false;
       let configuredOrigin: string | undefined;
       try {
@@ -372,20 +361,41 @@ export class AiSdkModelExecution {
         isLocal = true;
         configuredOrigin = new URL(providerConfig.baseURL).origin;
       } catch {
-        isLocal = false;
+        // F-76: fail closed — a missing/invalid baseURL, or one whose host
+        // looks local (loopback/private/single-label/.local/.lan/.internal/
+        // *.localhost) but fails the local port/path allowlist, must not
+        // fall through to the public-egress path without the origin pin.
+        const raw = providerConfig.baseURL?.trim() ?? "";
+        let host = "";
+        try {
+          host = new URL(raw).hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+        } catch {
+          throw new Error(`供应商 baseURL 无效: ${raw}`);
+        }
+        const looksLocal =
+          host === "localhost" ||
+          host.endsWith(".localhost") ||
+          host.endsWith(".local") ||
+          host.endsWith(".lan") ||
+          host.endsWith(".internal") ||
+          host.endsWith(".home.arpa") ||
+          (!host.includes(".") && !host.includes(":")) ||
+          /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|0\.)/.test(host) ||
+          host === "::1" ||
+          host.startsWith("fd") ||
+          host.startsWith("fe80:");
+        if (!raw || looksLocal) throw new Error(`供应商 baseURL 无效: ${raw}`);
       }
       if (isLocal && parsed.origin !== configuredOrigin) {
         throw new Error(`本地供应商请求 origin 与配置不一致: ${parsed.origin}`);
       }
-      // F-58: DNS/public-egress recheck on the initial URL and every
-      // redirect hop, via fetchProviderUrl's per-hop hook.
       const assertDestination = isLocal
         ? undefined
         : async (target: URL) => {
             const { assertPublicEgressDestination, defaultPublicDnsLookup } =
               await import("../http/public-egress-policy.js");
-            await assertPublicEgressDestination(target, defaultPublicDnsLookup(), {
-              signal: effectiveInit?.signal ?? undefined,
+            return assertPublicEgressDestination(target, defaultPublicDnsLookup(), {
+              signal: signal ?? undefined,
             });
           };
       return fetchProviderUrl(isLocal ? "local" : undefined, url, effectiveInit, {

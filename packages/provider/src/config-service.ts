@@ -210,22 +210,33 @@ function stripHostDecorations(hostnameRaw: string): string {
  * literal prefix test yet a downstream percent-decoding server normalizes it
  * outside the allowlist. Reject encoded separators/backslashes and any
  * dot-segment that only appears after (repeated) decoding. */
-function hasEncodedPathTraversal(pathname: string): boolean {
-  if (pathname.includes("\\")) return true;
-  const lower = pathname.toLowerCase();
-  if (lower.includes("%2f") || lower.includes("%5c")) return true;
+function decodePathFully(pathname: string): string | null {
   let decoded = pathname;
-  for (let i = 0; i < 3; i += 1) {
+  for (let i = 0; i < 5; i += 1) {
     try {
       const next = decodeURIComponent(decoded);
       if (next === decoded) break;
       decoded = next;
     } catch {
-      return true;
+      return null;
     }
   }
-  if (/[\\\u0000-\u001f\u007f]/.test(decoded)) return true;
-  return decoded.split("/").some((segment) => segment === "." || segment === "..");
+  return decoded;
+}
+
+function hasEncodedPathTraversal(pathname: string): boolean {
+  if (pathname.includes("\\")) return true;
+  // Local inference paths never need percent-encoding: any remaining
+  // encoded separator/dot (incl. double-encoded) is rejected fail-closed,
+  // and the allowlist below is matched against the fully decoded path.
+  const lower = pathname.toLowerCase();
+  if (/%(?:2f|5c|2e|252e|252f|255c)/.test(lower)) return true;
+  const decoded = decodePathFully(pathname);
+  if (decoded === null || /[\\\u0000-\u001f\u007f;]/.test(decoded)) return true;
+  if (/%(?:2f|5c|2e)/i.test(decoded)) return true;
+  return decoded
+    .split("/")
+    .some((segment) => segment === "." || segment === ".." || /^\.{1,2}$/.test(segment));
 }
 
 function assertValidLocalHost(value: string, options: { allowAnyPath?: boolean } = {}): URL {
@@ -274,10 +285,13 @@ function assertValidLocalHost(value: string, options: { allowAnyPath?: boolean }
   if (parsed.port && !LOCAL_INFERENCE_PORTS.has(Number(parsed.port))) {
     throw new Error(`本地供应商 baseUrl 无效: ${value}`);
   }
-  const localPath = parsed.pathname.replace(/\/+$/, "");
   if (hasEncodedPathTraversal(parsed.pathname)) {
     throw new Error(`本地供应商 baseUrl 无效: ${value}`);
   }
+  // Match the allowlist against the fully decoded path, not the raw
+  // encoded pathname, so encoded traversal cannot hide outside it.
+  const decodedPath = decodePathFully(parsed.pathname) ?? parsed.pathname;
+  const localPath = decodedPath.replace(/\/+$/, "");
   if (
     !options.allowAnyPath &&
     !/^$|^(\/(v1|v1beta|api|anthropic|openai))(\/.*)?$/.test(localPath)
@@ -367,9 +381,106 @@ function assertNotBlockedBaseUrl(value: string | undefined): void {
  * that must follow a redirect must re-validate each hop via
  * assertValidLocalRedirectTarget instead of default following.
  */
+export interface PinnedAddress {
+  readonly address: string;
+  readonly family: number;
+}
+
 export interface ProviderFetchOptions {
-  /** Per-hop destination check (e.g. DNS/public-egress) applied to the initial URL and every redirect target. */
-  readonly assertDestination?: (url: URL) => Promise<void> | void;
+  /**
+   * Per-hop destination check (e.g. DNS/public-egress) applied to the
+   * initial URL and every redirect target. Must return the validated
+   * addresses so the connection is pinned to them (F-70); a DNS name
+   * fetched without returned addresses fails closed.
+   */
+  readonly assertDestination?: (url: URL) => Promise<PinnedAddress[] | void> | PinnedAddress[] | void;
+}
+
+function isIpLiteralHost(hostnameRaw: string): boolean {
+  const hostname = stripHostDecorations(hostnameRaw);
+  return Boolean(parseIpv4Groups(hostname)) || hostname.includes(":");
+}
+
+/** Native Request merge (F-75): preserves every RequestInit field and tee-clones streaming bodies for redirect reuse. */
+function normalizeProviderInit(
+  url: string,
+  init: RequestInit | Request,
+): { init: RequestInit; reusableBody?: ReadableStream<Uint8Array> } {
+  if (typeof Request === "undefined" || !(init instanceof Request)) {
+    return { init: init as RequestInit };
+  }
+  if (init.bodyUsed) throw new Error("供应商请求 body 已被消费");
+  const merged = new Request(url, init);
+  const extra = merged as Request & { priority?: string; window?: unknown };
+  let reusableBody: ReadableStream<Uint8Array> | undefined;
+  let body: unknown = merged.body ?? undefined;
+  if (body instanceof ReadableStream && merged.method !== "GET" && merged.method !== "HEAD") {
+    const [first, second] = (body as ReadableStream<Uint8Array>).tee();
+    body = first;
+    reusableBody = second;
+  }
+  return {
+    init: {
+      method: merged.method,
+      headers: merged.headers,
+      signal: merged.signal,
+      redirect: merged.redirect,
+      mode: merged.mode,
+      credentials: merged.credentials,
+      cache: merged.cache,
+      integrity: merged.integrity,
+      keepalive: merged.keepalive,
+      referrerPolicy: merged.referrerPolicy,
+      referrer: merged.referrer,
+      ...(extra.priority ? { priority: extra.priority } : {}),
+      ...(extra.window !== undefined ? { window: extra.window } : {}),
+      body: body as BodyInit | null,
+      ...(reusableBody ? { duplex: "half" } : {}),
+    } as RequestInit & { duplex?: "half"; window?: unknown; priority?: string },
+    reusableBody,
+  };
+}
+
+/**
+ * F-70 pinning: rewrite a DNS-name URL to the single validated IP literal
+ * returned by assertDestination and carry the original authority in the
+ * Host header, so fetch() cannot re-resolve to a different (rebound)
+ * address. Literal-IP and bare-localhost targets are already pinned.
+ */
+async function pinFetchTarget(
+  rawUrl: string,
+  init: RequestInit,
+  options: ProviderFetchOptions,
+): Promise<{ url: string; init: RequestInit }> {
+  const parsed = new URL(rawUrl);
+  const hostname = stripHostDecorations(parsed.hostname);
+  if (isIpLiteralHost(hostname) || hostname === "localhost") return { url: rawUrl, init };
+  const addresses = options.assertDestination ? await options.assertDestination(new URL(rawUrl)) : undefined;
+  if (!addresses || addresses.length === 0) {
+    throw new Error(`供应商请求 DNS 未钉住校验地址: ${rawUrl}`);
+  }
+  const first = addresses[0] as PinnedAddress;
+  if (!isIpLiteralHost(first.address)) throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
+  // Re-validate the pinned address itself with the literal classification.
+  const probe = first.address.includes(":")
+    ? parseIpv6Groups(stripHostDecorations(first.address))
+    : parseIpv4Groups(first.address);
+  if (!probe) throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
+  parsed.hostname = first.address.includes(":") ? `[${first.address}]` : first.address;
+  const headers = new Headers(init.headers);
+  if (!headers.has("host")) headers.set("host", new URL(rawUrl).host);
+  return { url: parsed.toString(), init: { ...init, headers } };
+}
+
+export function isPublicProviderBaseUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value);
+    if (parsed.search || parsed.hash || parsed.username || parsed.password) return false;
+    assertNotBlockedBaseUrl(parsed.origin + parsed.pathname);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 const SENSITIVE_HEADER = /^(authorization|proxy-authorization|cookie)$|api[-_]?key|auth[-_]?token|access[-_]?token/i;
@@ -403,9 +514,11 @@ export function assertValidLocalRedirectTarget(currentUrl: string, location: str
   if (resolved.search || resolved.hash || resolved.username || resolved.password) {
     throw new Error(`本地供应商重定向无效: ${resolved.toString()}`);
   }
-  // F-59: pin redirects to the exact configured origin; a different
-  // loopback/private/public host is never an acceptable hop.
-  if (resolved.origin !== new URL(currentUrl).origin) {
+  // F-59/F-72: pin redirects to the exact configured origin AND path; a
+  // same-origin retarget to a different service/path (e.g. /api/<admin>)
+  // under an allowed prefix is never an acceptable hop.
+  const current = new URL(currentUrl);
+  if (resolved.origin !== current.origin || resolved.pathname !== current.pathname) {
     throw new Error(`本地供应商重定向无效: ${resolved.toString()}`);
   }
   // F-66: same-origin alone is not enough — a trusted LAN inference endpoint
@@ -417,7 +530,7 @@ export function assertValidLocalRedirectTarget(currentUrl: string, location: str
 
 export async function fetchLocalProviderUrl(
   input: string | URL,
-  init: RequestInit = {},
+  init: RequestInit | Request = {},
   options: ProviderFetchOptions = {},
 ): Promise<Response> {
   const url = input.toString();
@@ -425,20 +538,22 @@ export async function fetchLocalProviderUrl(
   if (parsed.username || parsed.password) {
     throw new Error(`本地供应商 baseUrl 无效: ${url}`);
   }
-  // F-66: enforce the inference-path allowlist on the initial local URL too,
-  // not only on the configured baseUrl, so a request cannot be aimed at an
-  // admin path on an allowlisted port.
   assertValidLocalHost(parsed.origin + parsed.pathname);
-  const redirectMode = init.redirect ?? "follow";
+  const normalized = normalizeProviderInit(url, init);
+  const redirectMode = normalized.init.redirect ?? "follow";
   if (redirectMode === "error" || redirectMode === "manual") {
-    await options.assertDestination?.(parsed);
-    return fetch(url, { ...init, redirect: redirectMode });
+    // F-70 (local): pin DNS-name targets (e.g. *.localhost if ever admitted)
+    // to the validated address from assertDestination, rewriting to the IP
+    // literal with the original Host header; literal-IP/bare-localhost
+    // targets are already pinned inside pinFetchTarget.
+    const pinned = await pinFetchTarget(url, normalized.init, options);
+    return fetch(pinned.url, { ...pinned.init, redirect: redirectMode });
   }
   let current = url;
-  let currentInit: RequestInit = { ...init };
+  let currentInit: RequestInit = { ...normalized.init };
   for (let hop = 0; hop <= 5; hop += 1) {
-    await options.assertDestination?.(new URL(current));
-    const response = await fetch(current, { ...currentInit, redirect: "manual" });
+    const pinned = await pinFetchTarget(current, currentInit, options);
+    const response = await fetch(pinned.url, { ...pinned.init, redirect: "manual" });
     if (![301, 302, 303, 307, 308].includes(response.status)) return response;
     const location = response.headers.get("location");
     if (!location) return response;
@@ -459,7 +574,7 @@ export async function fetchLocalProviderUrl(
 export async function fetchProviderUrl(
   templateId: string | undefined,
   input: string | URL,
-  init: RequestInit = {},
+  init: RequestInit | Request = {},
   options: ProviderFetchOptions = {},
 ): Promise<Response> {
   const url = input.toString();
@@ -467,34 +582,37 @@ export async function fetchProviderUrl(
   const parsed = new URL(url);
   if (parsed.username || parsed.password) throw new Error(`供应商 baseUrl 无效: ${url}`);
   assertNotBlockedBaseUrl(parsed.origin + parsed.pathname);
-  if ((init.redirect ?? "follow") !== "follow") {
-    await options.assertDestination?.(parsed);
-    return fetch(url, init);
+  const normalized = normalizeProviderInit(url, init);
+  let reusableBody = normalized.reusableBody;
+  if ((normalized.init.redirect ?? "follow") !== "follow") {
+    const pinned = await pinFetchTarget(url, normalized.init, options);
+    return fetch(pinned.url, pinned.init);
   }
   let current = url;
-  let currentInit: RequestInit = { ...init };
+  let currentInit: RequestInit = { ...normalized.init };
   for (let hop = 0; hop <= 5; hop += 1) {
-    // F-58: re-check every hop's destination (DNS/public-egress in the
-    // caller chain), not just the unresolved origin+pathname string.
-    await options.assertDestination?.(new URL(current));
-    const response = await fetch(current, { ...currentInit, redirect: "manual" });
+    const pinned = await pinFetchTarget(current, currentInit, options);
+    const response = await fetch(pinned.url, { ...pinned.init, redirect: "manual" });
     if (![301, 302, 303, 307, 308].includes(response.status)) return response;
     const location = response.headers.get("location");
     if (!location) return response;
     if (hop === 5) throw new Error("供应商重定向过多");
     const resolved = new URL(location, current);
     if (resolved.username || resolved.password) throw new Error(`供应商重定向无效: ${resolved}`);
+    if (hasEncodedPathTraversal(resolved.pathname)) throw new Error(`供应商重定向无效: ${resolved}`);
     assertNotBlockedBaseUrl(resolved.origin + resolved.pathname);
-    const crossOrigin = resolved.origin !== new URL(current).origin;
-    // F-65: the string-only check above passes any DNS name, so re-apply the
-    // DNS-based destination hook to the redirect target itself before it is
-    // fetched; without a hook, never follow a cross-origin hop unchecked.
-    if (crossOrigin && !options.assertDestination) {
+    // F-71: never follow a cross-origin hop at all (hook or not) — the
+    // resent body/non-stripped headers would otherwise reach an attacker
+    // host; same-origin hops are re-validated and re-pinned next iteration.
+    if (resolved.origin !== new URL(current).origin) {
       throw new Error(`供应商重定向无效: ${resolved}`);
     }
-    await options.assertDestination?.(resolved);
     current = resolved.toString();
-    currentInit = nextInitAfterRedirect(currentInit, response.status, crossOrigin);
+    currentInit = nextInitAfterRedirect(currentInit, response.status, false);
+    if (reusableBody && currentInit.body === undefined && response.status !== 303) {
+      currentInit = { ...currentInit, body: reusableBody, duplex: "half" } as RequestInit & { duplex: "half" };
+      reusableBody = undefined;
+    }
   }
   throw new Error("供应商重定向过多");
 }
@@ -612,8 +730,9 @@ export class ProviderConfigService implements ProviderSource<ProviderConfigSnaps
         if (rule.templateId && !template) {
           throw new Error(`Provider Template 不存在: ${rule.templateId}`);
         }
-        assertNotBlockedBaseUrl(rule.config.api?.baseUrl);
-        if (template) assertNotBlockedBaseUrl(template.config.api?.baseUrl);
+        // F-74: local rules/templates legitimately carry loopback/private
+        // baseUrls that assertNotBlockedBaseUrl rejects; validate them via
+        // the local branch below instead of throwing before it runs.
         if (rule.templateId === LOCAL_TEMPLATE_ID) {
           const localTemplate =
             config.providerTemplates?.get(LOCAL_TEMPLATE_ID) ??
@@ -621,6 +740,8 @@ export class ProviderConfigService implements ProviderSource<ProviderConfigSnaps
           if (!localTemplate) throw new Error(`Provider Template 不存在: ${LOCAL_TEMPLATE_ID}`);
           assertValidLocalProviderConfig(localTemplate.config.overlay(rule.config));
         } else {
+          assertNotBlockedBaseUrl(rule.config.api?.baseUrl);
+          if (template) assertNotBlockedBaseUrl(template.config.api?.baseUrl);
           assertNotBlockedBaseUrl(effective.api?.baseUrl);
         }
       }
