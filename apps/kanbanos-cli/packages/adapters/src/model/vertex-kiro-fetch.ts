@@ -73,7 +73,13 @@ function isAdcCredentials(value: unknown): value is AdcCredentials {
   return false;
 }
 
-/** ADC 引用解析（fail-closed）：runtime 只 honors 凭据录入登录校验后 materialize 的 adcPath（apiKey 本身即路径引用，不限扩展名，只存路径不存 token 素材）。无 materialized apiKey（缺失/空/SDK 占位 dummy "vertex-adc"）时绝不回落 x-kanbanos-vertex-adc-path header、GOOGLE_APPLICATION_CREDENTIALS 或默认 gcloud 文件——那会让导入/共享的 google-vertex 配置在从未走 credential-entry 登录时静默使用操作者本地 ambient Google 凭据、为配置选定的 project 铸 token。非路径形状的 materialized 值（如误配的真实 Google API key）按通用误配拒绝，错误信息永不回显该值本身，避免密钥落入日志/上层错误面。 */
+/** ADC 引用解析（fail-closed）：runtime 只 honors 凭据录入登录校验后 materialize 的序列化凭据
+ * JSON {adcPath, adcSha256}（见 auth credentialEntryResult：只存 canonical realpath + 登录时文件
+ * 内容指纹，不存 token 素材）。裸路径一律拒绝——那没有登录指纹 provenance，导入/共享配置指向
+ * ambient ADC 文件时不得被当作登录凭据。无 materialized apiKey（缺失/空/SDK 占位 dummy "vertex-adc"）
+ * 时绝不回落 x-kanbanos-vertex-adc-path header、GOOGLE_APPLICATION_CREDENTIALS 或默认 gcloud 文件。
+ * 非该 JSON 形状的 materialized 值（如误配的真实 Google API key、裸绝对路径）按通用误配拒绝，
+ * 错误信息永不回显该值本身，避免密钥落入日志/上层错误面。 */
 function isAdcPathLike(value: string): boolean {
   // Absolute shapes only (/ , UNC, drive-letter, ~/ expanded later). Relative
   // forms (bare name, ./, ../) are rejected: they resolve against the process
@@ -138,19 +144,45 @@ async function containedAdcRealPath(adcPath: string): Promise<string> {
   return real;
 }
 
-function resolveAdcPath(apiKey: string | undefined): string {
+interface AdcCredentialRef {
+  adcPath: string;
+  adcSha256: string;
+}
+
+function resolveAdcCredential(apiKey: string | undefined): AdcCredentialRef {
   const materialized = apiKey?.trim();
   if (!materialized || materialized === "vertex-adc") {
     throw new Error(
       "Google Vertex credential is missing: sign in with an ADC credentials path first (ambient ADC files are not used)",
     );
   }
-  if (!isAdcPathLike(materialized)) {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(materialized) as unknown;
+  } catch {
     throw new Error(
       "Google Vertex credential is not an ADC credentials path; sign in with an ADC path",
     );
   }
-  return materialized;
+  if (typeof parsed !== "object" || parsed === null) {
+    throw new Error(
+      "Google Vertex credential is not an ADC credentials path; sign in with an ADC path",
+    );
+  }
+  const record = parsed as Record<string, unknown>;
+  const adcPath = record["adcPath"];
+  const adcSha256 = record["adcSha256"];
+  if (
+    typeof adcPath !== "string" ||
+    typeof adcSha256 !== "string" ||
+    !/^[0-9a-f]{64}$/i.test(adcSha256) ||
+    !isAdcPathLike(adcPath)
+  ) {
+    throw new Error(
+      "Google Vertex credential is not an ADC credentials path; sign in with an ADC path",
+    );
+  }
+  return { adcPath, adcSha256: adcSha256.toLowerCase() };
 }
 
 async function postForToken(
@@ -223,8 +255,9 @@ async function exchangeAdcToken(
 
 async function accessTokenForAdc(
   underlying: typeof fetch,
-  adcPath: string,
+  credential: AdcCredentialRef,
 ): Promise<string> {
+  const adcPath = credential.adcPath;
   // underlying 必须是 option-map 之下的 transport：token 表单 body 不是 JSON，
   // 过 option-map fetch 会被当模型请求体解析而 fail-closed，并污染 rawRequestBodyCapture。
   const realAdcPath = await containedAdcRealPath(adcPath);
@@ -239,6 +272,11 @@ async function accessTokenForAdc(
   // Re-read on every call and fingerprint the contents: a rotated credentials
   // file at the same path must not keep using the previous account's token.
   const fingerprint = createHash("sha256").update(text).digest("hex");
+  if (fingerprint !== credential.adcSha256) {
+    throw new Error(
+      "Google Vertex ADC credentials file does not match the sign-in fingerprint (ADC file changed since login); sign in again",
+    );
+  }
   const cached = tokenCache.get(adcPath);
   if (
     cached !== undefined &&
@@ -295,6 +333,12 @@ function resolveVertexProjectLocation(options: {
       process.env["GOOGLE_CLOUD_LOCATION"],
       process.env["VERTEX_LOCATION"],
     ) ?? "global";
+  if (!/^[A-Za-z0-9][A-Za-z0-9._~-]*$/.test(project) || project.includes("..")) {
+    throw new Error("Google Vertex project is invalid; set a valid project id in provider headers");
+  }
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(location) || location.includes("..")) {
+    throw new Error("Google Vertex location is invalid; set a valid location in provider headers");
+  }
   return { project, location };
 }
 
@@ -377,11 +421,11 @@ export function createGoogleVertexFetch(
     // project/location 先于 ADC 读取/令牌交换解析：缺 project 的配置错误不应被 ADC/换令牌错误掩盖，
     // 也不应在注定被拒的请求上触发 token exchange。
     const { project, location } = resolveVertexProjectLocation(options);
-    const adcPath = resolveAdcPath(options.apiKey);
+    const adcCredential = resolveAdcCredential(options.apiKey);
     if (options.tokenFetch === undefined) {
       throw new Error("Google Vertex ADC token exchange requires a dedicated tokenFetch transport; refusing to send the token form through the model-request transport");
     }
-    const accessToken = await accessTokenForAdc(options.tokenFetch, adcPath);
+    const accessToken = await accessTokenForAdc(options.tokenFetch, adcCredential);
     const headers = new Headers(input instanceof Request ? input.headers : undefined);
     if (init?.headers !== undefined) {
       for (const [name, value] of new Headers(init.headers)) headers.set(name, value);
@@ -401,7 +445,7 @@ export function createGoogleVertexFetch(
       prefix = prefix.slice(0, -suffix.length);
     }
     parsed.pathname =
-      `${prefix}/${VERTEX_API_VERSION}/projects/${project}/locations/${location}` +
+      `${prefix}/${VERTEX_API_VERSION}/projects/${encodeURIComponent(project)}/locations/${encodeURIComponent(location)}` +
       `/publishers/google/models/${modelId}:${action}`;
     parsed.searchParams.delete("key");
     url = parsed.toString();

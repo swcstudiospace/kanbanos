@@ -399,7 +399,9 @@ export class AiSdkModelExecution {
           // Bedrock 同理无 AI SDK 客户端：chat completions 由 fetch 层翻译为 ConverseStream 并 SigV4 签名
           //（见 bedrock-converse-fetch），dummy 只过 SDK 门，缺真实凭据时 shim 明确报错。
           fetch:
-            providerConfig.providerOptions?.apiFormat === "kiro-api"
+            providerConfig.providerOptions?.apiFormat === "ollama-chat" && apiKey
+              ? createOllamaChatFetch(optionFetch, { apiKey, expectedBaseUrl: providerConfig.baseURL })
+              : providerConfig.providerOptions?.apiFormat === "kiro-api"
               ? createKiroFetch(optionFetch, { apiKey, headers })
               : providerConfig.providerOptions?.apiFormat === "bedrock-converse-stream"
                 ? createBedrockConverseFetch(optionFetch, { apiKey })
@@ -469,6 +471,26 @@ interface AiSdkModelSnapshot {
   readonly providerConfig: AiSdkProviderConfig;
   readonly providerId: ModelProviderId;
   readonly modelId: ModelId;
+}
+
+/** Ollama Cloud: a real (non-dummy) key is only sent to https://ollama.com
+ * (the configured origin, which must itself be ollama.com). Keyless local
+ * Ollama never reaches here (apiKey undefined -> dummy "ollama" only). */
+export function createOllamaChatFetch(
+  underlying: typeof fetch,
+  options: { apiKey?: string; expectedBaseUrl?: string },
+): typeof fetch {
+  return async (input, init) => {
+    const rawUrl = input instanceof Request ? input.url : typeof input === "string" ? input : input.href;
+    let parsed: URL;
+    try { parsed = new URL(rawUrl); } catch { throw new Error("Ollama Cloud request URL is invalid; refusing to send the api-key"); }
+    let expectedOrigin: string | undefined;
+    try { expectedOrigin = options.expectedBaseUrl !== undefined ? new URL(options.expectedBaseUrl).origin : undefined; } catch { expectedOrigin = undefined; }
+    if (parsed.protocol !== "https:" || parsed.hostname !== "ollama.com" || (expectedOrigin !== undefined && parsed.origin !== expectedOrigin)) {
+      throw new Error(`Ollama Cloud api-key is only sent to https://ollama.com; refusing ${parsed.origin}`);
+    }
+    return underlying(input, init);
+  };
 }
 
 function toAiSdkProviderConfig(

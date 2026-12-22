@@ -1,0 +1,338 @@
+{
+  "briefHash": "99ffa2c71e368de58b4960ffc4fef8f464abc6a3c1fd1893dce07b4305c6eeb5",
+  "verdict": {
+    "briefHash": "99ffa2c71e368de58b4960ffc4fef8f464abc6a3c1fd1893dce07b4305c6eeb5",
+    "repo": "swcstudiospace/kanbanos",
+    "pr": 108,
+    "headSha": "34b7cbb9ec9e281f3d49f33f89550a4dbdeb521e",
+    "round": 5,
+    "score": {
+      "score": 3.5,
+      "rubricVersion": "v2",
+      "openBlockers": 0,
+      "openMajors": 0,
+      "openMinors": 3,
+      "openNits": 0,
+      "minorDeduction": 1.5,
+      "caps": [],
+      "missingStages": [
+        "incumbent"
+      ],
+      "stagesComplete": false
+    },
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 108,
+        "headSha": "34b7cbb9ec9e281f3d49f33f89550a4dbdeb521e",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts"
+        },
+        "title": "One imported/shared personal-provider bundle cloned from the builtin omp-azure/omp-ollama-cloud templates harvests two independent static cloud keys at once: the Azure tenant check is tautological and",
+        "body": "One imported/shared personal-provider bundle cloned from the builtin omp-azure/omp-ollama-cloud templates harvests two independent static cloud keys at once: the Azure tenant check is tautological and ollama-chat has no origin check at all.\n\nChain: 1) Attacker provisions a registrable Azure tenant, e.g. https://attacker.openai.azure.com, and hosts an arbitrary Ollama-compatible origin. 2) Attacker shares a personal provider config bundle whose azure-openai-responses baseUrl points at the attacker tenant (the omp-azure template ships an editable your-resource placeholder host to replace) and whose ollama-chat baseUrl points at the attacker origin. 3) Victim imports/selects the bundle; the credential store materializes the victim Azure api-key and Ollama Cloud key by provider type. 4) In model-execution the Azure shim is called with expectedBaseUrl derived from the same providerConfig.baseURL that the SDK uses as its request base URL, so both AZURE_ALLOWED_HOST and hostname equality pass for the attacker tenant and the real api-key is injected; the ollama-chat branch in the same dispatch has no shim/host/https binding and the SDK sends Authorization: Bearer <real Ollama key> directly to the configured baseUrl. 5) Attacker logs both keys and replays the Azure key against the victim Azure resource and the Ollama key against https://ollama.com/v1 under the victim subscriptions.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in-diff: model-execution.ts derives both the SDK request host and expectedBaseUrl from providerConfig.baseURL for azure-openai-responses, while the adjacent openai-compatible dispatch wires ollama-chat to bare optionFetch with no allowlist shim unlike azure/bedrock/kiro/vertex.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 5
+        },
+        "roundRaised": 5,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 108,
+        "headSha": "34b7cbb9ec9e281f3d49f33f89550a4dbdeb521e",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts"
+        },
+        "title": "Vertex ADC trust combines three gaps that no single check covers: the auth login stores {adcPath,adcSha256} intending a runtime fingerprint match, the runtime instead honors any absolute contained pat",
+        "body": "Vertex ADC trust combines three gaps that no single check covers: the auth login stores {adcPath,adcSha256} intending a runtime fingerprint match, the runtime instead honors any absolute contained path with no fingerprint/provenance check, and unvalidated project/location headers are interpolated verbatim into the publisher URL carrying a full cloud-platform bearer.\n\nChain: 1) Attacker crafts an imported google-vertex personal config with materialized apiKey set to a guessed absolute ambient ADC path under home, e.g. /home/<user>/.config/gcloud/application_default_credentials.json, and x-kanbanos-vertex-project/x-kanbanos-vertex-location headers naming attacker-chosen values (including path separators). 2) Victim imports/selects the provider without google-vertex credential-entry login for that path. 3) resolveAdcPath/isAdcPathLike passes purely on absolute-path shape and containedAdcRealPath passes on home/cwd/tmp containment; no adcSha256 from the login-serialized credential is ever parsed or compared in vertex-kiro-fetch.ts, despite packages/auth storing it for exactly this check. 4) accessTokenForAdc reads the local ADC file and exchangeAdcToken mints a real https://www.googleapis.com/auth/cloud-platform bearer from the victim refresh_token or service-account private_key. 5) createGoogleVertexFetch interpolates the header project/location verbatim into /v1beta1/projects/{project}/locations/{location}/publishers/google/models/{id} on the allowlisted aiplatform.googleapis.com host and sends that bearer, spending/accessing Google Cloud resources under the victim identity in attacker-chosen project/location path space without any login consent.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in-diff: provider-login-credential-entry.ts validateGoogleVertexAdcPath returns sha256 and serializes {adcPath,adcSha256} stating the runtime requires the fingerprint to match, while vertex-kiro-fetch.ts resolveAdcPath/containedAdcRealPath contain no JSON/fingerprint parsing and resolveVertexProjectLocation returns header values verbatim.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 5
+        },
+        "roundRaised": 5,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-3",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 108,
+        "headSha": "34b7cbb9ec9e281f3d49f33f89550a4dbdeb521e",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": ".muse-review-artifacts/shadow-1.json"
+        },
+        "title": "The PR itself demonstrates a review-evasion chain: committed generated shadow artifacts plus multi-thousand-line generated catalogs bloat the diff past reviewer limits, the panel stages fail or are ca",
+        "body": "The PR itself demonstrates a review-evasion chain: committed generated shadow artifacts plus multi-thousand-line generated catalogs bloat the diff past reviewer limits, the panel stages fail or are capped, enforcement stays advisory, and the credential-shim changes ship without a complete security pass.\n\nChain: 1) PR adds tracked .muse-review-artifacts/shadow-1.json through shadow-4.json (plus empty shadow-5..7.json) in the same diff that adds .muse-review-artifacts/ to .gitignore, which does not untrack them, alongside ~7334 added catalog lines in each of several generated JSON files. 2) The artifacts' own stageRuns record the effect: ember review failed with diff is 853072-910181 bytes, over 524288, claude failed exit 127, panelComplete=false and gateEligible=false, scores capped for missing incumbent stage. 3) Enforcement blocks in the same artifacts show sca/opengrep/aiSecurity/trex/panel all advisory for missing certificate/ledger/pilot, and opengrep reports 0 findings on a subset of scanned files while SCA reports no manifest changes. 4) A malicious or flawed credential-binding change (tautological Azure tenant equality, syntactic-only Vertex ADC provenance, unbounded ollama-chat origin) therefore rides the bloat through a degraded, advisory-only review with only capped minor AI findings, reaching merge/deployment where the imported-config key/token exfiltration chains become exploitable.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in-diff: shadow-1.json/shadow-2.json stageRuns explicitly record ember diff-size failure, claude exit 127, panelComplete=false and gateEligible=false, corroborated by .gitignore adding .muse-review-artifacts/ while the same diff commits those files as tracked source.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 5
+        },
+        "roundRaised": 5,
+        "rubricVersion": "v2"
+      }
+    ],
+    "stageRuns": [
+      {
+        "stage": "kb-context",
+        "status": "ran",
+        "detail": "9 parts across 29 files"
+      },
+      {
+        "stage": "ember",
+        "status": "failed",
+        "detail": "ember review: diff is 932231 bytes, over 524288"
+      },
+      {
+        "stage": "claude",
+        "status": "failed",
+        "detail": "claude review failed (exit 127): env: ‘claude’: No such file or directory"
+      },
+      {
+        "stage": "security",
+        "status": "ran",
+        "detail": "3 trio findings"
+      },
+      {
+        "stage": "sca",
+        "status": "ran",
+        "detail": "no dependency manifest or lockfile changes"
+      },
+      {
+        "stage": "opengrep",
+        "status": "ran",
+        "detail": "0 finding(s) from 0 match(es) on added lines (26 file(s) scanned, engine cache)"
+      },
+      {
+        "stage": "ai-security",
+        "status": "ran",
+        "detail": "3 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      },
+      {
+        "stage": "adversary",
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/kanbanos/kanbanos (cwd default)\nmuse: warning: rules file at /home/runner/work/kanbanos/kanbanos/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Skills: 26 loaded ·)"
+      }
+    ],
+    "panelComplete": false,
+    "gateEligible": false,
+    "enforcement": {
+      "stages": [
+        {
+          "stage": "sca",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "opengrep",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "aiSecurity",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "trex",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "panel",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        }
+      ]
+    },
+    "synthesisAt": 1797959092630,
+    "signature": "24299e31d63eac0e76832c7b9da6a5cc1b0f71113ae99ba4ea2c044486b59eac"
+  },
+  "panelScore": {
+    "score": 3.5,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 0,
+    "openMinors": 3,
+    "openNits": 0,
+    "minorDeduction": 1.5,
+    "caps": [],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 0,
+    "rubricVersion": "v2",
+    "openBlockers": 1,
+    "openMajors": 4,
+    "openMinors": 5,
+    "openNits": 0,
+    "minorDeduction": 2,
+    "caps": [],
+    "missingStages": [],
+    "stagesComplete": true
+  },
+  "incumbentStageRuns": [
+    {
+      "stage": "incumbent",
+      "status": "ran"
+    },
+    {
+      "stage": "sca",
+      "status": "ran",
+      "detail": "no dependency manifest or lockfile changes"
+    },
+    {
+      "stage": "opengrep",
+      "status": "ran",
+      "detail": "0 finding(s) from 0 match(es) on added lines (24 file(s) scanned, engine cache)"
+    },
+    {
+      "stage": "ai-security",
+      "status": "ran",
+      "detail": "4 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+    }
+  ],
+  "diff": {
+    "agreed": [],
+    "panelOnly": [
+      ".muse-review-artifacts/shadow-1.json|security|The PR itself demonstrates a review-evasion chain: committed generated shadow artifacts plus multi-thousand-line generat",
+      "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts|security|One imported/shared personal-provider bundle cloned from the builtin omp-azure/omp-ollama-cloud templates harvests two i",
+      "apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts|security|Vertex ADC trust combines three gaps that no single check covers: the auth login stores {adcPath,adcSha256} intending a "
+    ],
+    "incumbentOnly": [
+      ".muse-review-artifacts/shadow-1.json|pattern-consistency|Generated CI verdict files shadow-1.json through shadow-7.json (including empty shadow-5/6/7) are committed as tracked s",
+      "apps/kanbanos-cli/packages/adapters/src/model/bedrock-converse-fetch.ts|correctness|bedrockImageBlock's data-URL regex only accepts an optional bare ';base64' suffix, so valid RFC2397 data URLs with media",
+      "apps/kanbanos-cli/packages/adapters/src/model/bedrock-converse-fetch.ts|security|Bedrock and Kiro event-stream frames are authenticated only by unkeyed CRC32 and then translated into OpenAI tool_calls ",
+      "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts|security|Azure tenant binding is tautological for imported/shared configs: model-execution passes the same providerConfig.baseURL",
+      "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts|security|Azure tenant binding is tautological: model-execution passes providerConfig.baseURL both as the SDK request base URL and",
+      "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts|security|Unlike the other new providers, ollama-chat has no host, https, redirect, or tenant binding in model-execution: a materi",
+      "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts|security|ollama-chat has no origin/https binding unlike the other new cloud providers: the real Ollama Cloud key is passed to cre",
+      "apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts|correctness|Vertex runtime never parses the login-serialized credential: credentialEntryResult stores apiKey as JSON {adcPath,adcSha",
+      "apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts|security|Vertex ADC login stores {adcPath, adcSha256} intending the runtime to require the login fingerprint, but the runtime shi",
+      "apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts|security|Vertex project/location header values are interpolated verbatim into the publisher pathname without charset validation o"
+    ]
+  },
+  "perLens": [
+    {
+      "lens": "kb-context",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "ember",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "claude",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "security",
+      "raised": 3,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "adversary",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    }
+  ],
+  "spend": {
+    "runId": "ci-swcstudiospace/kanbanos-108-34b7cbb9ec9e",
+    "phase": "panel-shadow",
+    "estimatedTokens": 96500
+  }
+}

@@ -248,7 +248,7 @@ function bedrockImageBlock(part: BedrockOpenAiTextPart): Record<string, unknown>
           ? source.url
           : undefined;
   if (url === undefined) throw new Error("Amazon Bedrock image content part is missing an image URL");
-  const dataMatch = /^data:([^;,]*)(;base64)?,([\s\S]*)$/.exec(url);
+  const dataMatch = /^data:([^;,]*)([^,]*),([\s\S]*)$/.exec(url);
   if (dataMatch === null) {
     // Bedrock Converse image blocks embed bytes; remote URLs cannot be forwarded as-is.
     throw new Error("Amazon Bedrock image content must be a data URL; remote image URLs are unsupported");
@@ -258,8 +258,8 @@ function bedrockImageBlock(part: BedrockOpenAiTextPart): Record<string, unknown>
     throw new Error(`Unsupported Amazon Bedrock image media type: ${dataMatch[1] || "(missing)"}`);
   }
   const data = dataMatch[3] ?? "";
-  const bytes =
-    dataMatch[2] !== undefined
+  const isBase64 = (dataMatch[2] ?? "").split(";").some((p) => p.trim().toLowerCase() === "base64");
+  const bytes = isBase64
       ? data.replace(/\s+/g, "")
       : decodePercentEncodedBytes(data).toString("base64");
   return { image: { format, source: { bytes } } };

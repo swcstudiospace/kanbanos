@@ -239,6 +239,14 @@ describe("bedrock-converse-stream wire mapping", () => {
     ]);
   });
 
+  it("data URL with media-type parameters (data:image/png;charset=utf-8;base64) is decoded", async () => {
+    let seenBody: { messages?: Array<{ content?: unknown }> } = {};
+    const underlying = vi.fn<typeof fetch>(async (input, init) => { seenBody = (await new Request(input, init).json()) as typeof seenBody; return new Response(bedrockFrames(), { headers: { "content-type": "application/vnd.amazon.eventstream" } }); });
+    const shim = createBedrockConverseFetch(underlying, { apiKey: TEST_CREDENTIALS });
+    await shim("https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: [{ type: "image_url", image_url: { url: "data:image/png;charset=utf-8;base64,aGVsbG8=" } }] }] }) });
+    expect(seenBody.messages).toEqual([{ role: "user", content: [{ image: { format: "png", source: { bytes: "aGVsbG8=" } } }] }]);
+  });
+
   it("assistant replay rejects non-object and malformed tool arguments", async () => {
     const underlying = vi.fn<typeof fetch>(async () => new Response("never"));
     const shim = createBedrockConverseFetch(underlying, { apiKey: TEST_CREDENTIALS });

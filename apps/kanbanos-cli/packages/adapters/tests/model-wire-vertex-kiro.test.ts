@@ -1,4 +1,4 @@
-import { generateKeyPairSync } from "node:crypto";
+import { createHash, generateKeyPairSync } from "node:crypto";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,8 +20,9 @@ function createExecution(fetchFn: typeof fetch): AiSdkModelExecution {
 function writeAdcFile(credentials: Record<string, unknown>): string {
   const dir = mkdtempSync(join(tmpdir(), "kanbanos-vertex-adc-"));
   const adcPath = join(dir, "application_default_credentials.json");
-  writeFileSync(adcPath, JSON.stringify(credentials), "utf8");
-  return adcPath;
+  const content = JSON.stringify(credentials);
+  writeFileSync(adcPath, content, "utf8");
+  return JSON.stringify({ adcPath, adcSha256: createHash("sha256").update(content).digest("hex") });
 }
 
 function vertexFetchHarness(seen: {
@@ -407,7 +408,7 @@ describe("google-vertex / kiro-api wire mapping", () => {
     }
   });
 
-  it("vertex re-reads rotated ADC file instead of reusing cached token for old account", async () => {
+  it("vertex rejects ADC file rotated after login (fingerprint mismatch) instead of reusing old token", async () => {
     const adcPath = writeAdcFile({ type: "authorized_user", client_id: "cid", client_secret: "cs", refresh_token: "rt-old" });
     const authorizations: Array<string | null> = [];
     const tokenFetch = vi.fn<typeof fetch>(async (input, init) => {
@@ -418,10 +419,11 @@ describe("google-vertex / kiro-api wire mapping", () => {
     const shim = createGoogleVertexFetch(underlying, { apiKey: adcPath, headers: { "x-kanbanos-vertex-project": "p", "x-kanbanos-vertex-location": "us-central1" }, tokenFetch });
     const url = "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent";
     await shim(url, { method: "POST", body: "{}" });
-    writeFileSync(adcPath, JSON.stringify({ type: "authorized_user", client_id: "cid", client_secret: "cs", refresh_token: "rt-new" }), "utf8");
-    await shim(url, { method: "POST", body: "{}" });
-    expect(authorizations).toEqual(["Bearer [REDACTED]", "Bearer [REDACTED]"]);
-    expect(tokenFetch).toHaveBeenCalledTimes(2);
+    const rawPath = (JSON.parse(adcPath) as { adcPath: string }).adcPath;
+    writeFileSync(rawPath, JSON.stringify({ type: "authorized_user", client_id: "cid", client_secret: "cs", refresh_token: "rt-new" }), "utf8");
+    await expect(shim(url, { method: "POST", body: "{}" })).rejects.toThrow(/fingerprint/);
+    expect(authorizations).toEqual(["Bearer [REDACTED]"]);
+    expect(tokenFetch).toHaveBeenCalledTimes(1);
   });
 
   it("vertex resolves project before token exchange; non-publisher URLs strip secret/config headers", async () => {
@@ -485,11 +487,11 @@ describe("google-vertex / kiro-api wire mapping", () => {
     }
     const outsideShim = createGoogleVertexFetch(underlying, { apiKey: "/nonexistent-outside/adc.json", headers: { "x-kanbanos-vertex-project": "p" }, tokenFetch });
     const outsideError = await outsideShim("https://aiplatform.googleapis.com/v1/models/gemini-2.5-flash:generateContent", { method: "POST", body: "{}" }).catch((e: unknown) => e);
-    expect((outsideError as Error).message).toMatch(/not found/i);
+    expect((outsideError as Error).message).toMatch(/not an ADC/i);
     expect((outsideError as Error).message).not.toContain("/nonexistent-outside/adc.json");
     expect(tokenFetch).not.toHaveBeenCalled();
     // Missing tokenFetch fails closed instead of falling back to underlying.
-    const noTokenShim = createGoogleVertexFetch(underlying, { apiKey: "/nonexistent/adc.json", headers: { "x-kanbanos-vertex-project": "p" } });
+    const noTokenShim = createGoogleVertexFetch(underlying, { apiKey: JSON.stringify({ adcPath: "/nonexistent/adc.json", adcSha256: "0".repeat(64) }), headers: { "x-kanbanos-vertex-project": "p" } });
     await expect(noTokenShim("https://aiplatform.googleapis.com/v1/models/gemini-2.5-flash:generateContent", { method: "POST", body: "{}" })).rejects.toThrow(/tokenFetch/);
     expect(tokenFetch).not.toHaveBeenCalled();
   });
@@ -524,10 +526,11 @@ describe("google-vertex / kiro-api wire mapping", () => {
   it("vertex honors a materialized ADC path without .json extension", async () => {
     const dir = mkdtempSync(join(tmpdir(), "kanbanos-vertex-adc-"));
     const adcPath = join(dir, "creds-noext");
-    writeFileSync(adcPath, JSON.stringify({ type: "authorized_user", client_id: "cid", client_secret: "cs", refresh_token: "rt-noext" }), "utf8");
+    const content = JSON.stringify({ type: "authorized_user", client_id: "cid", client_secret: "cs", refresh_token: "rt-noext" });
+    writeFileSync(adcPath, content, "utf8");
     const tokenBodies: string[] = [];
     const tokenFetch = vi.fn<typeof fetch>(async (input, init) => { tokenBodies.push(await new Request(input, init).text()); return Response.json({ access_token: "ya29.x", expires_in: 3600 }); });
-    const shim = createGoogleVertexFetch(vi.fn<typeof fetch>(async () => Response.json({})), { apiKey: adcPath, headers: { "x-kanbanos-vertex-project": "p" }, tokenFetch });
+    const shim = createGoogleVertexFetch(vi.fn<typeof fetch>(async () => Response.json({})), { apiKey: JSON.stringify({ adcPath, adcSha256: createHash("sha256").update(content).digest("hex") }), headers: { "x-kanbanos-vertex-project": "p" }, tokenFetch });
     await shim("https://aiplatform.googleapis.com/v1/publishers/google/models/m:generateContent", { method: "POST", body: "{}" });
     expect(new URLSearchParams(tokenBodies[0] ?? "").get("refresh_token")).toBe("rt-noext");
   });
@@ -580,6 +583,18 @@ describe("google-vertex / kiro-api wire mapping", () => {
     const shim = createKiroFetch(vi.fn<typeof fetch>(async (_input, init) => { seenRedirect = init?.redirect; return new Response(bytes); }), { apiKey: "ksk_test" });
     await expect(shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) })).rejects.toThrow(/CRC/);
     expect(seenRedirect).toBe("error");
+  });
+
+  it("vertex rejects project/location with path separators or traversal before minting", async () => {
+    const adc = writeAdcFile({ type: "authorized_user", client_id: "cid", client_secret: "cs", refresh_token: "rt" });
+    const tokenFetch = vi.fn<typeof fetch>(async () => Response.json({ access_token: "tok", expires_in: 3600 }));
+    const underlying = vi.fn<typeof fetch>(async () => Response.json({}));
+    for (const headers of [{ "x-kanbanos-vertex-project": "a/b" }, { "x-kanbanos-vertex-project": "../evil" }, { "x-kanbanos-vertex-project": "p", "x-kanbanos-vertex-location": "us/../x" }, { "x-kanbanos-vertex-project": "p", "x-kanbanos-vertex-location": "a/b" }]) {
+      const shim = createGoogleVertexFetch(underlying, { apiKey: adc, headers, tokenFetch });
+      await expect(shim("https://aiplatform.googleapis.com/v1/models/m:generateContent", { method: "POST", body: "{}" })).rejects.toThrow(/invalid/);
+    }
+    expect(tokenFetch).not.toHaveBeenCalled();
+    expect(underlying).not.toHaveBeenCalled();
   });
 
   it("vertex bearer only to aiplatform/regional hosts; arbitrary googleapis subdomain refused before minting", async () => {

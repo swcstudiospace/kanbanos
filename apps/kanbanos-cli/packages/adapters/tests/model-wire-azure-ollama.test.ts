@@ -146,5 +146,24 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     await expect(bound("https://attacker.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/configured tenant host/);
     await bound("https://example.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" });
     expect(underlying).toHaveBeenCalledTimes(1);
+    // Shipped placeholder tenant must never receive a real key.
+    await expect(shim("https://your-resource.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/placeholder/);
+    const placeholderBound = createAzureOpenAIResponsesFetch(underlying, "azure-key", { expectedBaseUrl: "https://your-resource.openai.azure.com/openai/v1" });
+    await expect(placeholderBound("https://your-resource.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/placeholder|configured tenant/);
+    expect(underlying).toHaveBeenCalledTimes(1);
+  });
+
+  it("ollama cloud: real key only to https ollama.com; http/attacker/localhost refused, keyless local ok", async () => {
+    let calls = 0;
+    const fetchFn = vi.fn<typeof fetch>(async () => { calls += 1; return Response.json({ id: "o", object: "chat.completion", created: 1, model: "llama3.1", choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } }); });
+    const execution = createExecution(fetchFn);
+    const bind = (baseUrl: string, apiKey?: string) => execution.bindModel({ providerId: "ollama", modelId: "llama3.1", supportsJsonSchemaOutput: false, optionSpecs: { reasoningLevel: { map: "{}" }, maxOutputTokens: { map: "{}" } }, providerConfig: { api: { type: "ollama-chat", baseUrl }, access: apiKey ? { type: "api-key", apiKey } : { type: "api-key" } } }).resolveRequest({ options: { reasoningLevel: "disabled", maxOutputTokens: 32 } });
+    expect((await generateText({ model: bind("https://ollama.com/v1", "real-cloud-key").model, prompt: "hi" })).text).toBe("ok");
+    const before = calls;
+    await expect(generateText({ model: bind("http://ollama.com/v1", "real-cloud-key").model, prompt: "hi" })).rejects.toThrow(/ollama\.com/);
+    await expect(generateText({ model: bind("https://evil.example.com/v1", "real-cloud-key").model, prompt: "hi" })).rejects.toThrow(/ollama\.com/);
+    await expect(generateText({ model: bind("http://localhost:11434/v1", "real-cloud-key").model, prompt: "hi" })).rejects.toThrow(/ollama\.com/);
+    expect(calls).toBe(before);
+    expect((await generateText({ model: bind("http://localhost:11434/v1").model, prompt: "hi" })).text).toBe("ok");
   });
 });

@@ -15,6 +15,15 @@ const AZURE_API_VERSION = "v1";
 // APIM 网关名 (*.azure-api.net/.cn) 为客户可注册名，不在此列。
 // 其余 origin（http、非配置 host、相对/非法 URL）一律 fail-closed。
 const AZURE_ALLOWED_HOST = /^[^.]+\.(?:openai|cognitiveservices)\.azure\.(?:com|cn)$/;
+// Shipped template placeholder tenant: never send a real key there (whoever
+// registers/owns `your-resource` would receive & be able to replay it).
+// The operator must replace it with their own resource name first.
+const AZURE_PLACEHOLDER_HOSTS: ReadonlySet<string> = new Set([
+  "your-resource.openai.azure.com",
+  "your-resource.cognitiveservices.azure.com",
+  "your-resource.openai.azure.cn",
+  "your-resource.cognitiveservices.azure.cn",
+]);
 
 /**
  * 包裹 Responses fetch：剥离 SDK 的 Authorization: Bearer 头，注入 api-key（调用方已显式设置的
@@ -41,6 +50,11 @@ export function createAzureOpenAIResponsesFetch(
     } catch {
       throw new Error("Azure OpenAI request URL is invalid; refusing to send the api-key");
     }
+    if (AZURE_PLACEHOLDER_HOSTS.has(parsed.hostname)) {
+      throw new Error(
+        "Azure OpenAI placeholder tenant host your-resource is not a real resource; replace it with your own resource name before sending the api-key",
+      );
+    }
     if (parsed.protocol !== "https:" || !AZURE_ALLOWED_HOST.test(parsed.hostname)) {
       throw new Error(
         `Azure OpenAI api-key is only sent to https://*.openai.azure.com hosts; refusing ${parsed.origin}`,
@@ -55,6 +69,7 @@ export function createAzureOpenAIResponsesFetch(
       }
       if (
         expected.protocol !== "https:" ||
+        AZURE_PLACEHOLDER_HOSTS.has(expected.hostname) ||
         !AZURE_ALLOWED_HOST.test(expected.hostname) ||
         parsed.hostname !== expected.hostname
       ) {
