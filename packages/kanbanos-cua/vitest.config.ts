@@ -1,8 +1,15 @@
+import { resolve } from "node:path";
 import { defineConfig } from "vitest/config";
 
 // 根单测引用固定项目入口；缺失此文件会在发现公共测试前直接终止。
 export default defineConfig({
   root: import.meta.dirname,
+  resolve: {
+    // Phase 8 场景经相对路径引入 packages/ui 的看板接缝；其内部 "@/…" 导入需与根配置同源解析。
+    alias: {
+      "@": resolve(import.meta.dirname, "../ui/src"),
+    },
+  },
   test: {
     name: "cua-placeholder",
     include: ["test/**/*.test.ts"],

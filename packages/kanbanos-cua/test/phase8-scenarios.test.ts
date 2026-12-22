@@ -1,0 +1,258 @@
+// Phase 8 / H1（SPE-52305）场景证据：onboarding endpoint 保存、toolkit 开关快照、看板列移动的 Linear 状态意图。
+// 本包是 Computer Use 占位包，没有 onboarding 表单 / 设置页 / 看板的 UI 表面；以下场景对准这些表面背后的
+// 既有接缝（与现有 toolkit-protocol / muse-bridge-port 测试同款 fake 端口与 stub fetch），
+// orchestrator 在 CI（test job 先 build contracts）下以 cua-placeholder 项目运行本文件。
+import { describe, expect, it } from "vitest";
+import { classifyProviderLoginRule } from "../../shared/src/providerLoginRules.js";
+import {
+  createMuseBridgePort,
+  MUSE_BRIDGE_ENDPOINT_KEY,
+  MUSE_BRIDGE_TOKEN_KEY,
+  MUSE_BRIDGE_VERIFIED_AT_KEY,
+  type MuseBridgeCredentialStore,
+  type MuseBridgeFetch,
+} from "../../../apps/kanbanos-cli/packages/bootstrap/src/muse-bridge-port.js";
+import {
+  getToolkitSnapshot,
+  toggleToolkitTool,
+} from "../../../apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol/toolkit.js";
+import type {
+  KanbanOSProtocolAgentServerContext,
+  KanbanOSProtocolToolkitPort,
+} from "../../../apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol/server-types.js";
+import {
+  CONNECTOR_IDS,
+  type ConnectorId,
+  type ConnectorSnapshot,
+  type ConnectorStatus,
+} from "../../connectors/src/contract.js";
+import { moveLinkedLinearIssues } from "../../ui/src/board/linearIssueMove.js";
+
+// ── (a) onboarding：本地 keyless 供应商无需凭据，endpoint 字段保存 ─────────────────────
+
+describe("onboarding 本地 keyless：分类为 keyless，端点字段经连接端口保存", () => {
+  it("login.kind=none 或 allowsMissingApiKey 的供应商归类 keyless（本地模型、无需密钥）", () => {
+    expect(classifyProviderLoginRule({ login: { kind: "none" } })).toEqual({
+      flow: "keyless",
+      hooks: [],
+    });
+    expect(classifyProviderLoginRule({ login: null, allowsMissingApiKey: true })).toEqual({
+      flow: "keyless",
+      hooks: [],
+    });
+    // 反例：普通 api-key 供应商不归类 keyless，仍需凭据流程。
+    expect(classifyProviderLoginRule({ login: { kind: "api-key" } }).flow).not.toBe("keyless");
+  });
+
+  it("onboarding 桥接表单的 endpoint 字段：trim 后校验通过即写入凭据库，status 读回已保存端点", async () => {
+    const entries: Record<string, string | null> = {};
+    const store: MuseBridgeCredentialStore = {
+      async loadMany(keys) {
+        const out: Record<string, string | null> = {};
+        for (const key of keys) out[key] = entries[key] ?? null;
+        return out;
+      },
+      async updateMany(next) {
+        for (const [key, value] of Object.entries(next)) entries[key] = value;
+      },
+    };
+    const seen: Array<{ url: string; authorization?: string }> = [];
+    const fetchFn: MuseBridgeFetch = async (url, init) => {
+      seen.push({ url, authorization: new Headers(init?.headers).get("authorization") ?? undefined });
+      return new Response(null, { status: 200 });
+    };
+    const port = createMuseBridgePort({
+      store,
+      fetchFn,
+      now: () => Date.parse("2026-12-22T00:00:00.000Z"),
+    });
+
+    const token = "local-bridge-token-for-test";
+    const result = await port.connect({
+      token: `  ${token}  `,
+      endpoint: "  https://local.example.test/bridge  ",
+    });
+
+    expect(result.ok).toBe(true);
+    // 端点字段已保存（trim 后），token 只落凭据库、不进结果文本。
+    expect(entries[MUSE_BRIDGE_ENDPOINT_KEY]).toBe("https://local.example.test/bridge");
+    expect(entries[MUSE_BRIDGE_TOKEN_KEY]).toBe(token);
+    expect(entries[MUSE_BRIDGE_VERIFIED_AT_KEY]).toBe("2026-12-22T00:00:00.000Z");
+    expect(JSON.stringify(result)).not.toContain(token);
+    expect(seen).toEqual([
+      { url: "https://local.example.test/bridge", authorization: `Bearer ${token}` },
+    ]);
+    // 再次打开表单时 status 读回已保存端点（endpoint 字段「保存」的用户可见面）。
+    const status = await port.status();
+    expect(status).toMatchObject({
+      connected: true,
+      endpoint: "https://local.example.test/bridge",
+      verifiedAt: "2026-12-22T00:00:00.000Z",
+    });
+    expect(JSON.stringify(status)).not.toContain(token);
+  });
+
+  it("含 userinfo 的 endpoint 被拒且不落库", async () => {
+    const entries: Record<string, string | null> = {};
+    const port = createMuseBridgePort({
+      store: {
+        async loadMany(keys) {
+          const out: Record<string, string | null> = {};
+          for (const key of keys) out[key] = entries[key] ?? null;
+          return out;
+        },
+        async updateMany(next) {
+          for (const [key, value] of Object.entries(next)) entries[key] = value;
+        },
+      },
+      fetchFn: async () => new Response(null, { status: 200 }),
+    });
+    const result = await port.connect({
+      token: "local-bridge-token-for-test",
+      endpoint: "https://user:pass@local.example.test/bridge",
+    });
+    expect(result).toMatchObject({ ok: false, reason: "invalid_endpoint" });
+    expect(entries[MUSE_BRIDGE_ENDPOINT_KEY]).toBeUndefined();
+    expect(entries[MUSE_BRIDGE_TOKEN_KEY]).toBeUndefined();
+  });
+});
+
+// ── (b) toolkit toggle：开关后 snapshot 反映新状态 ─────────────────────────────────────
+
+const CHECKED_AT = "2026-12-22T00:00:00.000Z";
+
+function connectorStatus(state: ConnectorStatus["state"], patch: Partial<ConnectorStatus> = {}): ConnectorStatus {
+  return { state, reasons: [], checkedAt: CHECKED_AT, ...patch };
+}
+
+describe("toolkit toggle snapshot reflects state", () => {
+  it("关掉一个工具后 snapshot 立即报 disabled（带来源），再开启恢复 ready，其余工具不受影响", async () => {
+    // 有状态的 fake toolkit 端口：与生产入口同一契约（toggle 后返回新快照）。
+    const enabled = new Map<ConnectorId, boolean>(CONNECTOR_IDS.map((id) => [id, true]));
+    const snapshotWith = (): ConnectorSnapshot =>
+      Object.fromEntries(
+        CONNECTOR_IDS.map((id) => [
+          id,
+          {
+            manifest: { id, userToggleable: true },
+            status: enabled.get(id)
+              ? connectorStatus("ready")
+              : connectorStatus("disabled", { code: "disabled", toggleSource: "ui:settings" }),
+            surface: { slashCommands: [] },
+          },
+        ]),
+      ) as unknown as ConnectorSnapshot;
+    const port: KanbanOSProtocolToolkitPort = {
+      snapshot: async () => snapshotWith(),
+      toggle: async (id, next) => {
+        enabled.set(id, next);
+        return snapshotWith();
+      },
+    };
+    const context = { toolkit: port } as unknown as KanbanOSProtocolAgentServerContext;
+
+    const before = await getToolkitSnapshot(context, {});
+    expect(before.tools.swarm.status).toEqual({ state: "ready" });
+
+    const off = await toggleToolkitTool(context, { tool: "swarm", enabled: false, source: "ui:settings" });
+    expect(off).toMatchObject({
+      applied: true,
+      entry: { id: "swarm", status: { state: "disabled", source: "ui:settings" } },
+    });
+
+    const afterOff = await getToolkitSnapshot(context, {});
+    expect(afterOff.tools.swarm.status).toEqual({ state: "disabled", source: "ui:settings" });
+    expect(afterOff.tools.core.status).toEqual({ state: "ready" });
+    expect(afterOff.tools.realm.status).toEqual({ state: "ready" });
+
+    const on = await toggleToolkitTool(context, { tool: "swarm", enabled: true, source: "ui:settings" });
+    expect(on).toMatchObject({ applied: true, entry: { id: "swarm", status: { state: "ready" } } });
+    const afterOn = await getToolkitSnapshot(context, {});
+    expect(afterOn.tools.swarm.status).toEqual({ state: "ready" });
+  });
+});
+
+// ── (c) board column move → mapped Linear state intent（stub fetch 于既有 fetchImpl 接缝）──
+
+interface RecordedLinearCall {
+  readonly kind: "state-query" | "issue-update";
+  readonly variables: Record<string, unknown>;
+  readonly authorization?: string;
+}
+
+function stubLinearFetch(states: Array<{ id: string; name: string }>): {
+  calls: RecordedLinearCall[];
+  fetchImpl: typeof fetch;
+} {
+  const calls: RecordedLinearCall[] = [];
+  const fetchImpl = (async (input: unknown, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? "{}")) as {
+      query?: string;
+      variables?: Record<string, unknown>;
+    };
+    const authorization = new Headers(init?.headers).get("authorization") ?? undefined;
+    if (String(body.query ?? "").includes("IssueWorkflowState")) {
+      calls.push({ kind: "state-query", variables: body.variables ?? {}, authorization });
+      return new Response(
+        JSON.stringify({
+          data: { issue: { id: "issue-1", team: { states: { nodes: states } } } },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    calls.push({ kind: "issue-update", variables: body.variables ?? {}, authorization });
+    return new Response(JSON.stringify({ data: { issueUpdate: { success: true } } }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  }) as typeof fetch;
+  return { calls, fetchImpl };
+}
+
+describe("board column move produces mapped Linear state intent", () => {
+  const linearLink = [{ source: "linear" as const, id: "SPE-1", identifier: "SPE-1" }];
+  const getToken = async () => "lin_api_test_token";
+
+  it("移到 done 列时先解析 Done 状态 id，再发 issueUpdate(stateId=该 id)", async () => {
+    const { calls, fetchImpl } = stubLinearFetch([
+      { id: "s-todo", name: "Todo" },
+      { id: "s-done", name: "Done" },
+    ]);
+    const result = await moveLinkedLinearIssues({
+      column: "done",
+      linkedIssues: linearLink,
+      getToken,
+      fetchImpl,
+    });
+    expect(result).toEqual({ status: "moved" });
+    expect(calls.map((c) => c.kind)).toEqual(["state-query", "issue-update"]);
+    expect(calls[1]?.variables).toEqual({ id: "issue-1", stateId: "s-done" });
+    // token 只进 Authorization 头（传输层），不进结果。
+    expect(calls[0]?.authorization).toBe("lin_api_test_token");
+    expect(JSON.stringify(result)).not.toContain("lin_api_test_token");
+  });
+
+  it("unclassified 列与无 Linear 关联都是非法移动：拒绝且不发任何请求", async () => {
+    const { calls, fetchImpl } = stubLinearFetch([{ id: "s-done", name: "Done" }]);
+    expect(
+      await moveLinkedLinearIssues({ column: "unclassified", linkedIssues: linearLink, getToken, fetchImpl }),
+    ).toEqual({ status: "illegal", reason: "column-not-mappable" });
+    expect(
+      await moveLinkedLinearIssues({
+        column: "done",
+        linkedIssues: [{ source: "notion", id: "p1" }],
+        getToken,
+        fetchImpl,
+      }),
+    ).toEqual({ status: "illegal", reason: "no-linear-link" });
+    expect(calls).toEqual([]);
+  });
+
+  it("目标状态在工作流中不存在时判非法移动：只查询、从不写回", async () => {
+    const { calls, fetchImpl } = stubLinearFetch([{ id: "s-todo", name: "Todo" }]);
+    expect(
+      await moveLinkedLinearIssues({ column: "done", linkedIssues: linearLink, getToken, fetchImpl }),
+    ).toEqual({ status: "illegal", reason: "state-not-available" });
+    expect(calls.map((c) => c.kind)).toEqual(["state-query"]);
+  });
+});
