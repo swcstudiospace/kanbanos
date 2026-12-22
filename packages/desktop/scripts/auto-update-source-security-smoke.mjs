@@ -58,16 +58,15 @@ const root = process.env.KANBANOS_SOURCE_SMOKE_ROOT;
 // 本进程读完立即 unlink；外层 finally 还会兜底删除并对落盘日志做脱敏替换。
 let smokeToken = '';
 let smokeError = '';
-try {
-  const secretFile = process.env.KANBANOS_SOURCE_SMOKE_SECRET_FILE;
-  if (secretFile) {
-    const rawSecret = readFileSync(secretFile, 'utf8');
-    try { unlinkSync(secretFile); } catch {}
-    const parsedSecret = JSON.parse(rawSecret);
-    smokeToken = parsedSecret.token || '';
-    smokeError = parsedSecret.error || '';
-  }
-} catch {}
+// 密钥投递失败必须大声失败：吞掉读取/解析错误会让 token 断言在空令牌上真空通过。
+const secretFile = process.env.KANBANOS_SOURCE_SMOKE_SECRET_FILE;
+if (!secretFile) throw new Error('smoke secret file env missing');
+const rawSecret = readFileSync(secretFile, 'utf8');
+try { unlinkSync(secretFile); } catch {}
+const parsedSecret = JSON.parse(rawSecret);
+smokeToken = parsedSecret.token || '';
+smokeError = parsedSecret.error || '';
+if (!smokeToken || !smokeError) throw new Error('smoke secret file missing token/error');
 const installerPath = resolve(root, 'KanbanOS-Setup.exe');
 const logs = globalThis.__smokeLogs;
 const order = globalThis.__smokeOrder;
@@ -100,8 +99,8 @@ const trustedRequests = [];
 const evilRequests = [];
 let checkStubCalls = 0;
 let stubCheckForUpdates = null;
-async function waitFor(predicate, what) {
-  const deadline = Date.now() + 20000;
+async function waitFor(predicate, what, timeoutMs) {
+  const deadline = Date.now() + (timeoutMs ?? 20000);
   while (!predicate()) {
     if (Date.now() > deadline) throw new Error('timed out waiting for ' + what);
     await new Promise((done) => setTimeout(done, 25));
@@ -210,7 +209,9 @@ async function waitFor(predicate, what) {
     }
     await waitFor(() => order.includes('prepare') || installRejected !== null, 'install outcome');
   } else {
-    await waitFor(() => feedCalls.some((call) => call[0] && call[0].provider === 'github'), 'github feed applied during init');
+    // 懒应用 feed 可能在 init 期不调 setFeedURL（外层证据为 setFeedURL/持久化 feed/日志三选一）：
+    // 只短等 init 期证据，缺失不失败，真实 checkForUpdates 后再取证。
+    await waitFor(() => feedCalls.some((call) => call[0] && call[0].provider === 'github') || logs.some((line) => line.includes('github update provider applied')), 'github feed applied during init', 2000).catch(() => {});
     // 静默窗口：等 checkStubCalls 与 evilRequests 连续 1s 无变化再取证，
     // 迟到的 feed 解析/重试若在本窗口内发 evil 请求会被最终结果捕获。
     let stablePolls = 0;
@@ -227,16 +228,33 @@ async function waitFor(predicate, what) {
       appliedFeedProvider = feed && typeof feed === 'object' ? (feed.provider ?? feed.constructor?.name ?? null) : (feed ? String(feed) : null);
     } catch { appliedFeedProvider = null; }
     if (originalCheckForUpdates) {
+      const realCheck = Promise.resolve().then(() => originalCheckForUpdates());
+      realCheck.catch(() => {});
       try {
         await Promise.race([
-          originalCheckForUpdates(),
+          realCheck,
           new Promise((_, reject) => setTimeout(() => reject(new Error('real checkForUpdates timed out')), 10000)),
         ]);
         realCheckOutcome = 'resolved';
       } catch (error) {
-        realCheckOutcome = 'rejected:' + String(error && error.message ? error.message : error).slice(0, 200);
+        const message = String(error && error.message ? error.message : error).slice(0, 200);
+        if (!message.includes('timed out')) {
+          realCheckOutcome = 'rejected:' + message;
+        } else {
+          // 超时不取消原 check：等它真正 settle（有界等待，仍 pending 则标记 pending-at-capture 由外层失败关闭），
+          // 避免恢复 stub 并序列化结果时迟到的 evil 请求尚未被捕获。
+          const settled = await Promise.race([
+            realCheck.then(() => 'resolved', (settleError) => 'rejected:' + String(settleError && settleError.message ? settleError.message : settleError).slice(0, 200)),
+            new Promise((done) => setTimeout(() => done('pending-at-capture'), 10000)),
+          ]);
+          realCheckOutcome = settled === 'pending-at-capture' ? 'timed-out-pending-at-capture' : 'timed-out-then-' + settled;
+        }
       }
       autoUpdater.checkForUpdates = stubCheckForUpdates;
+      try {
+        const feedAfterCheck = typeof autoUpdater.getFeedURL === 'function' ? autoUpdater.getFeedURL() : null;
+        if (feedAfterCheck) appliedFeedProvider = typeof feedAfterCheck === 'object' ? (feedAfterCheck.provider ?? feedAfterCheck.constructor?.name ?? null) : String(feedAfterCheck);
+      } catch {}
     }
   }
   const result = {
@@ -307,6 +325,13 @@ await build({
         api.onLoad({ filter: /.*/, namespace: "smoke-child" }, () => ({
           contents: `const { writeFileSync } = require('node:fs');
           const { resolve: resolvePath } = require('node:path');
+          const realChildProcess = require('child_process');
+          const { promisify } = require('node:util');
+          export const spawn = realChildProcess.spawn;
+          export const exec = realChildProcess.exec;
+          export const fork = realChildProcess.fork;
+          export const spawnSync = realChildProcess.spawnSync;
+          export const execSync = realChildProcess.execSync;
           function unquotePowerShellLiteral(literal) { return literal.replace(/''/g, "'"); }
           function extractPowerShellLiteral(command, name) {
             const match = command.match(new RegExp(name + "='((?:[^']|'')*)';"));
@@ -345,7 +370,42 @@ await build({
             (globalThis.__smokeOrder ??= []).push('unexpected-execFile:' + file);
             callback(new Error('unexpected execFile in smoke: ' + file), '', '');
           }
-          export default { execFile };`,
+          execFile[promisify.custom] = (file, args, options) => new Promise((resolvePromise, rejectPromise) => {
+            execFile(file, args, options, (error, stdout, stderr) => {
+              if (error) { error.stdout = stdout; error.stderr = stderr; rejectPromise(error); }
+              else resolvePromise({ stdout, stderr });
+            });
+          });
+          export function execFileSync(file, args, options) {
+            if (!Array.isArray(args)) { options = args; args = []; }
+            const s = JSON.parse(process.env.KANBANOS_NSIS_SCENARIO || '{}');
+            const target = String(file);
+            const encoding = options && options.encoding ? options.encoding : null;
+            const asBuffer = (text) => encoding ? String(text) : Buffer.from(String(text));
+            if (target.endsWith('kanbanos-update-signature.exe')) {
+              (globalThis.__smokeOrder ??= []).push('verify:' + args[0]);
+              if (s.native === 'launch-failure') throw new Error('native helper launch failed');
+              return asBuffer(JSON.stringify(s.nativeResult));
+            }
+            if (target.endsWith('powershell.exe')) {
+              const command = Buffer.from(String(args[args.length - 1]), 'base64').toString('utf16le');
+              const outputPath = extractPowerShellLiteral(command, 'kanbanosSignatureOutput');
+              const subjectPath = extractPowerShellLiteral(command, 'kanbanosArg0');
+              (globalThis.__smokeOrder ??= []).push('powershell:' + subjectPath);
+              if (s.powershellThrows) throw new Error('powershell query failed');
+              if (!outputPath) throw new Error('missing signature output path in powershell command');
+              const expectedInstaller = resolvePath(process.env.KANBANOS_SOURCE_SMOKE_ROOT || '', 'KanbanOS-Setup.exe');
+              if (!subjectPath || subjectPath !== expectedInstaller) {
+                (globalThis.__smokeOrder ??= []).push('powershell-mismatch:' + subjectPath);
+                throw new Error('powershell target mismatch: ' + subjectPath + ' !== ' + expectedInstaller);
+              }
+              writeFileSync(outputPath, JSON.stringify(s.powershellResult), 'utf8');
+              return asBuffer('');
+            }
+            (globalThis.__smokeOrder ??= []).push('unexpected-execFileSync:' + file);
+            return realChildProcess.execFileSync(file, args, options);
+          }
+          export default { execFile, execFileSync, spawn, exec, fork, spawnSync, execSync };`,
           loader: "js",
         }));
       },
@@ -449,6 +509,7 @@ if (variant === "nsis") {
       assert.ok(result.feedCalls.some((call) => call[0] && call[0].provider === "github" && call[0].owner === "swcstudiospace" && call[0].repo === "kanbanos") || result.appliedFeedProvider === "github" || result.logs.some((line) => line.includes("github update provider applied")), "packaged official GitHub provider evidence via setFeedURL capture, persisted feed, or log (lazy feed application must still leave at least one channel)");
       assert.ok(!result.feedCalls.some((call) => call[0] && call[0].provider === "generic") && result.appliedFeedProvider !== "generic" && !result.logs.some((line) => line.includes("generic dev update feed applied")), "packaged must not apply any generic feed by any evidence channel");
       assert.notEqual(result.realCheckOutcome, "not-run", "packaged evil-zero evidence must follow a real checkForUpdates invocation, not only the stubbed-check window");
+      assert.ok(!String(result.realCheckOutcome).includes("pending-at-capture"), "packaged real checkForUpdates must settle before evidence capture (pending-at-capture would race evil-request evidence)");
       assert.equal(result.checkStubStillInstalled, true, "packaged: checkForUpdates stub installed before init must still be the instance property after init (init must not capture or overwrite it)");
       assert.equal(result.defaultOrigin, result.trustedOrigin, sc.name + ": DEFAULT_KANBANOS_ENDPOINT_ORIGIN must be wired via setSmokeOrigin before init");
       assert.ok(result.logs.some((line) => line.includes("github update provider applied")), "packaged must apply the official GitHub provider at runtime");
