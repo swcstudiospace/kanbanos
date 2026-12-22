@@ -79,8 +79,9 @@ export function LinearMoveControl({
   const [prevScopeKey, setPrevScopeKey] = useState(scopeKey);
   if (prevScopeKey !== scopeKey) {
     setPrevScopeKey(scopeKey);
-    setTrustedOverrides({});
-    savedOverridesRef.current = {};
+    const nextTrusted = initialTrustedOverrides(columnStateOverrides);
+    setTrustedOverrides(nextTrusted);
+    savedOverridesRef.current = nextTrusted;
     editedColumnsRef.current = new Set();
     dirtyRef.current = false;
     setMappingDraft({ ...normalizeLinearColumnStateOverrides(columnStateOverrides ?? {}) });

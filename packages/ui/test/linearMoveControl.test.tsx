@@ -125,4 +125,42 @@ describe("LinearMoveControl wiring (F-8)", () => {
     await act(async () => moveButton?.click());
     expect(mutations).toEqual(["s-done"]);
   });
+
+  it("F-11: persisted mapping applies after reload without re-editing, and Save without edits preserves it", async () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const onSave = vi.fn(() => true);
+    const onMoved = vi.fn();
+    await act(() => {
+      root?.render(
+        <KanbanOSIntlProvider initialLocale="en-US">
+          <ServiceProvider
+            services={{ credentialService: { load: async () => "tok" } } as never}
+          >
+            <LinearMoveControl
+              task={task("t1")}
+              onMoved={onMoved}
+              columnStateOverrides={{ done: "Shipped", running: "Shipping" }}
+              onSaveColumnStateOverrides={onSave}
+            />
+          </ServiceProvider>
+        </KanbanOSIntlProvider>,
+      );
+    });
+    // Draft shows the saved names and the move target uses them immediately (no re-edit/save needed).
+    expect(container.querySelector<HTMLInputElement>('[data-testid="board-linear-mapping-done"]')?.value).toBe("Shipped");
+    expect(container.querySelector('[data-testid="board-linear-move-target"]')?.textContent).toContain("Shipped");
+    const moveButton = container.querySelector<HTMLButtonElement>('[data-testid="board-linear-move"] button[type="submit"]');
+    await act(async () => moveButton?.click());
+    expect(mutations).toEqual(["s-shipped"]);
+
+    // Save Mapping without re-editing any column preserves every seeded entry.
+    mutations.length = 0;
+    const saveButton = container.querySelector<HTMLButtonElement>('[data-testid="board-linear-mapping-save"]');
+    await act(async () => saveButton?.click());
+    expect(onSave).toHaveBeenCalledWith({ done: "Shipped", running: "Shipping" });
+    await act(async () => moveButton?.click());
+    expect(mutations).toEqual(["s-shipped"]);
+  });
 });
