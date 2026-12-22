@@ -151,5 +151,9 @@ jobs:
             find . -name node_modules -type d -prune -exec rm -rf {} +
             sleep 5
           done
+      - name: Build workspace packages the suites resolve at runtime
+        run: |
+          pnpm --filter @kanbanos/e2e-report build:node
+          pnpm --filter @kanbanos/contracts build
       - run: pnpm test:architecture
       - run: pnpm test:engineering
