@@ -1,4 +1,5 @@
 import { createNodePluginAdapter } from "@kanbanos/adapters/plugins";
+import { REALM_ENV_KEY, REALM_OFF_BANNER, resolveRealmEnvOverlay } from "@kanbanos/realm-client";
 import { createRealmPlugin } from "@kanbanos/realm-client/plugin";
 import { createOfficialPluginPreparation } from "./app/bundled-plugins.js";
 import { resolveKanbanOSPlugins } from "./plugins.js";
@@ -77,6 +78,7 @@ import { startProtocolResourceSampler } from "./kanbanos-protocol/resource-sampl
 import { acquireProtocolStartupResource } from "./kanbanos-protocol/startup-resource.js";
 import {
   collectConnectorDisableAttempts,
+  resolveUltrathinkHostEnv,
   startConnectorBoot,
   type ConnectorBootHandle,
 } from "./connectors-boot/index.js";
@@ -266,15 +268,42 @@ export async function runKanbanOSProtocolAgent(
     // first capability discovery (held labelled MCP connection) runs in the background and
     // never blocks startup. Disable attempts through the existing connector seams are
     // recorded as plugin lifecycle events (the registry applies the repo's toggle).
+    // U3c routing: `KANBANOS_REALM` is resolved by its single owner
+    // (`resolveRealmEnvOverlay` in `@kanbanos/realm-client`). A honoured dev-only
+    // `off` skips plugin registration entirely — host ports own that session, and
+    // the banner is logged at warn (specs/realm/realm-isolation.md rule 7). An
+    // ignored `off`/unknown value is stripped from the child env, and `read_only`
+    // passes through canonically, so the raw operator value can never widen
+    // policy downstream.
     try {
-      realmPlugin = createRealmPlugin({
-        workspaceRoot: options.cwd ?? process.cwd(),
-        env: options.env,
-        logger,
-      });
-      const argv = process.argv.slice(2);
-      for (const attempt of collectConnectorDisableAttempts({ env: options.env, argv })) {
-        if (attempt.id === "realm") realmPlugin.recordDisableAttempt(attempt.source);
+      const realmBaseEnv = options.env ?? process.env;
+      const realmEnvPlan = resolveRealmEnvOverlay(realmBaseEnv);
+      for (const note of realmEnvPlan.notes) {
+        logger.warn("Realm env routing", {
+          event: "kanbanos_protocol.realm_env.routed",
+          module: "bootstrap.kanbanos_protocol",
+          note,
+        });
+      }
+      if (realmEnvPlan.offHonoured) {
+        logger.warn(realmEnvPlan.banner ?? REALM_OFF_BANNER, {
+          event: "kanbanos_protocol.realm_env.off_honoured",
+          module: "bootstrap.kanbanos_protocol",
+        });
+      } else {
+        const realmChildEnv: NodeJS.ProcessEnv = { ...realmBaseEnv };
+        const routedRealmMode = realmEnvPlan.envOverlay[REALM_ENV_KEY];
+        if (routedRealmMode === undefined) delete realmChildEnv[REALM_ENV_KEY];
+        else realmChildEnv[REALM_ENV_KEY] = routedRealmMode;
+        realmPlugin = createRealmPlugin({
+          workspaceRoot: options.cwd ?? process.cwd(),
+          env: realmChildEnv,
+          logger,
+        });
+        const argv = process.argv.slice(2);
+        for (const attempt of collectConnectorDisableAttempts({ env: options.env, argv })) {
+          if (attempt.id === "realm") realmPlugin.recordDisableAttempt(attempt.source);
+        }
       }
     } catch (error) {
       realmPlugin = undefined;
@@ -543,6 +572,8 @@ export async function runKanbanOSProtocolAgent(
             shadowedBuiltins: [...aggregate.shadowedBuiltins],
           });
         }
+        const ultrathinkState = connectorBoot?.snapshot()?.ultrathink.status.state;
+        const ultrathinkEnabled = ultrathinkState !== undefined && ultrathinkState !== "disabled";
         return createKanbanOSApp({
           ...applyProtocolProviderRegistry(
             applyProtocolPresentationSurface(appOptions, presentationSurface),
@@ -566,6 +597,14 @@ export async function runKanbanOSProtocolAgent(
           env: {
             ...telemetryEnv,
             ...appOptions.env,
+            // U3c: identify this app to Ultrathink's per-host control.json state
+            // (`ULTRATHINK_HOST=kanbanos`, the stable product host id owned by
+            // connectors-boot). A disabled/absent Ultrathink connector, or an
+            // operator-forced host id already in the env, advertises nothing.
+            ...resolveUltrathinkHostEnv(
+              { ...telemetryEnv, ...appOptions.env },
+              ultrathinkEnabled,
+            ),
             ...(telemetryDeviceMid ? { KANBANOS_TELEMETRY_DEVICE_MID: telemetryDeviceMid } : {}),
           },
           ...(nodeReplBrowserBroker ? { nodeReplBrowserBroker } : {}),

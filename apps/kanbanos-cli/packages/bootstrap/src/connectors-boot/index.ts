@@ -70,6 +70,33 @@ export const CONNECTOR_SKILL_DIRS: Readonly<Record<ConnectorId, readonly string[
 const UNAVAILABLE_REMEDIATION =
   "Set KANBANOS_CONNECTORS_ROOT to a KanbanOS checkout, or run from a source checkout; packaged builds must bundle the connectors/ tree.";
 
+/**
+ * Ultrathink host identity for KanbanOS sessions (U3c). `kanbanos` is the stable
+ * product host id — never a machine name — that upstream Ultrathink registers in
+ * its host list alongside `claude-code`/`omp`/`muse`/…; its per-host state dir
+ * then holds this app's `control.json`, so `/ultrathink-on|off|…` toggles do not
+ * leak into another host's state on the same machine. The pinned build ignores
+ * unknown forced ids (ambient host detection is unchanged), so advertising the
+ * id now is inert until the upstream registration lands in a connector bump and
+ * correct from that bump on. This module is the single owner of the mapping.
+ */
+export const ULTRATHINK_HOST_ENV_KEY = "ULTRATHINK_HOST";
+export const ULTRATHINK_HOST_ID = "kanbanos";
+
+/**
+ * Session-env overlay identifying KanbanOS-spawned Ultrathink processes. An
+ * operator-forced `ULTRATHINK_HOST` always wins; a disabled Ultrathink
+ * connector advertises nothing.
+ */
+export function resolveUltrathinkHostEnv(
+  env: Readonly<Record<string, string | undefined>>,
+  ultrathinkEnabled: boolean,
+): Readonly<Record<string, string>> {
+  if (!ultrathinkEnabled) return {};
+  if (env[ULTRATHINK_HOST_ENV_KEY]?.trim()) return {};
+  return { [ULTRATHINK_HOST_ENV_KEY]: ULTRATHINK_HOST_ID };
+}
+
 export type ConnectorBootState =
   | { readonly kind: "starting" }
   | { readonly kind: "active"; readonly snapshot: ConnectorSnapshot }

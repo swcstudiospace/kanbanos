@@ -8,9 +8,18 @@ export {
   RUNTIME_ENV_KEY,
   assertRealmPortsAllowed,
   normalizeRuntimeEnv,
+  parseRealmModeEnv,
+  realmModeEnvValue,
+  resolveRealmEnvOverlay,
   resolveRealmMode,
 } from "./mode.js";
-export type { ProvisionOutcome, RealmMode, RealmModeResolution, RuntimeEnvName } from "./mode.js";
+export type {
+  ProvisionOutcome,
+  RealmEnvOverlayResolution,
+  RealmMode,
+  RealmModeResolution,
+  RuntimeEnvName,
+} from "./mode.js";
 export { canTransitionRealmState, isRealmDaemonState, mapDaemonState } from "./state.js";
 export type { RealmDaemonState, RealmSessionState } from "./state.js";
 export { RealmCliClient, parseDaemonStatusJson } from "./client.js";
