@@ -30,19 +30,19 @@ export function overridesFromDraft(
 }
 
 /**
- * 挂载时已持久化覆盖即用户的已保存偏好（localStorage，读取时已 normalize）：
- * 直接成为可信移动依据，否则重载后草稿显示的已保存映射永不生效（F-11）。
+ * 挂载时无可信移动依据：prop 源自 localStorage，可被共享画像/扩展等污染
+ * （如 done='Duplicate'），只能进草稿供查看，绝不直接信任为移动依据。
+ * 仅本窗口内逐列编辑并成功保存的列成为可信来源（F-1）。
  */
 export function initialTrustedOverrides(
-  persisted: LinearColumnStateOverrides | undefined,
+  _persisted?: LinearColumnStateOverrides,
 ): LinearColumnStateOverrides {
-  return normalizeLinearColumnStateOverrides(persisted ?? {});
+  return {};
 }
 
 /**
- * 外部 prop 变化后的可信值：换 scope 采纳新 scope 的已持久化值；同 scope 且
- * 草稿不脏时同步采纳（与草稿重置为 persisted 一致）；草稿脏时保留当前可信值，
- * 不冲掉正在编辑的列所依据的映射。
+ * 外部 prop 变化后的可信值：换 scope 重置为空；同 scope 保留当前可信值。
+ * 已持久化 prop 永不直接采纳为可信依据，与挂载时一致（F-1）。
  */
 export function trustedOverridesAfterExternalChange(params: {
   scopeChanged: boolean;
@@ -50,16 +50,16 @@ export function trustedOverridesAfterExternalChange(params: {
   persisted: LinearColumnStateOverrides | undefined;
   currentTrusted: LinearColumnStateOverrides;
 }): LinearColumnStateOverrides {
-  if (params.scopeChanged || !params.dirty) {
-    return normalizeLinearColumnStateOverrides(params.persisted ?? {});
-  }
+  if (params.scopeChanged) return {};
   return normalizeLinearColumnStateOverrides(params.currentTrusted);
 }
 
 /**
- * 保存成功后的可信值：编辑过的列取本次保存值（清掉则移除）；未编辑列保留
- * 草稿中的种子条目（源自已持久化映射），先前可信基底中草稿未提及的列保留。
- * 未提供编辑列集合时按整份已保存草稿应用（不删除任何列）。
+ * 保存成功后的可信值：仅编辑过的列取本次保存值（清掉则移除）；未编辑列
+ * 只保留先前可信基底（本窗口已编辑保存过的值），草稿中源自已持久化 prop
+ * 的未编辑种子条目一律丢弃，不得借一次无关列的保存重新确认被污染的值（F-1）。
+ * 未提供编辑列集合时无从证明任何列在本窗口被编辑过，按 fail-closed
+ * 只保留先前可信基底，不采纳整份草稿。
  */
 export function trustedOverridesAfterSave(
   saved: LinearColumnStateOverrides,
@@ -71,30 +71,22 @@ export function trustedOverridesAfterSave(
     ...normalizeLinearColumnStateOverrides(currentTrusted),
   };
   if (!editedColumns) {
-    for (const column of MOVABLE_LINEAR_COLUMNS) {
-      const value = normalizedSaved[column];
-      if (value !== undefined) trusted[column] = value;
-    }
     return normalizeLinearColumnStateOverrides(trusted);
   }
   const edited = new Set(editedColumns);
   for (const column of MOVABLE_LINEAR_COLUMNS) {
+    if (!edited.has(column)) continue;
     const value = normalizedSaved[column];
-    if (edited.has(column)) {
-      if (value !== undefined) trusted[column] = value;
-      else delete trusted[column];
-    } else if (value !== undefined) {
-      // 未编辑的种子条目原样保留，未重新编辑每列直接保存不得删掉已保存映射（F-11）。
-      trusted[column] = value;
-    }
+    if (value !== undefined) trusted[column] = value;
+    else delete trusted[column];
   }
   return normalizeLinearColumnStateOverrides(trusted);
 }
 
 /**
- * 保存时真正落盘的覆盖：编辑列取草稿值（清掉则移除该列），未编辑列保留
- * 草稿种子条目，故不重编辑直接点保存不会把已保存映射从 localStorage 删掉（F-11）。
- * 与 trustedOverridesAfterSave 同算法：落盘值即保存后可信值。
+ * 保存时真正落盘的覆盖：仅编辑列取草稿值（清掉则移除该列），未编辑列
+ * 只保留先前可信基底；未编辑种子条目随本次保存从 localStorage 丢弃。
+ * 与 trustedOverridesAfterSave 同算法：落盘值即保存后可信值（F-1）。
  */
 export function persistedOverridesAfterSave(
   draft: Readonly<Record<string, string>>,

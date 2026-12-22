@@ -29,65 +29,61 @@ function installStorage(initial: Record<string, string> = {}) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("linearMoveTrust", () => {
-  it("F-11: fresh mount trusts the persisted (normalized) overrides so reload applies the saved mapping", () => {
-    expect(initialTrustedOverrides({ done: "Duplicate" })).toEqual({ done: "Duplicate" });
-    expect(initialTrustedOverrides({ done: "Shipped" })).toEqual({ done: "Shipped" });
+  it("F-1: fresh mount trusts no persisted overrides; polluted localStorage is display-only draft seed, never a move basis", () => {
+    expect(initialTrustedOverrides({ done: "Duplicate" })).toEqual({});
+    expect(initialTrustedOverrides({ done: "Shipped" })).toEqual({});
     expect(initialTrustedOverrides(undefined)).toEqual({});
-    // Normalize still applies: blanks and own-default case variants are not overrides.
     expect(
       initialTrustedOverrides({ done: "done", running: " Shipping ", backlog: " " }),
-    ).toEqual({ running: "Shipping" });
+    ).toEqual({});
   });
-  it("F-11: save trusts edited columns and preserves unedited seeded entries", () => {
+  it("F-1: save trusts only edited columns; unedited seeded entries are discarded, prior trusted base kept", () => {
     const saved = overridesFromDraft({ done: "Duplicate", running: "Shipping", backlog: " " });
     expect(saved).toEqual({ done: "Duplicate", running: "Shipping" });
-    // Saving an unrelated column keeps the other seeded entries.
+    // Saving an unrelated (edited) column does not re-confirm the polluted 'done' seed.
     expect(trustedOverridesAfterSave(saved, new Set(["running"]))).toEqual({
-      done: "Duplicate",
       running: "Shipping",
     });
+    // Unedited columns keep only the prior trusted base, not the draft seed.
     expect(
       trustedOverridesAfterSave(saved, ["done"], { running: "Shipping" }),
     ).toEqual({ done: "Duplicate", running: "Shipping" });
-    // Clearing an edited column removes it; no edited-set info applies the whole saved map.
+    // Clearing an edited column removes it; no edited-set info fails closed to the trusted base.
     expect(trustedOverridesAfterSave({}, new Set(["done"]), { done: "Shipped" })).toEqual({});
-    expect(trustedOverridesAfterSave(saved)).toEqual({ done: "Duplicate", running: "Shipping" });
+    expect(trustedOverridesAfterSave(saved)).toEqual({});
+    expect(trustedOverridesAfterSave(saved, undefined, { done: "Shipped" })).toEqual({ done: "Shipped" });
     // default-name case variant is not an override
     expect(overridesFromDraft({ done: "done" })).toEqual({});
   });
-  it("F-11: save persists seeded entries without re-editing each column; clearing an edited column still removes it", () => {
+  it("F-1: save persists only edited columns plus prior trusted base; clearing an edited column still removes it", () => {
     const draft = { done: "Duplicate", running: "Shipping", backlog: "Todo+" };
     expect(persistedOverridesAfterSave(draft, new Set(["running"]))).toEqual({
-      done: "Duplicate",
       running: "Shipping",
-      backlog: "Todo+",
     });
     expect(persistedOverridesAfterSave(draft, new Set(["backlog"]), { running: "Shipping" })).toEqual({
-      done: "Duplicate",
       running: "Shipping",
       backlog: "Todo+",
     });
     // Clearing an edited column removes it from persisted storage too.
     expect(persistedOverridesAfterSave({ running: " " }, new Set(["running"]), { running: "Shipping" })).toEqual({});
-    // Save Mapping without re-editing any column must not delete the saved mapping.
+    // Save without edits keeps the prior trusted base but drops unedited seeds.
     expect(persistedOverridesAfterSave({ done: "Shipped" }, new Set(), { done: "Shipped" })).toEqual({ done: "Shipped" });
-    expect(persistedOverridesAfterSave({ done: "Shipped" }, new Set())).toEqual({ done: "Shipped" });
-    expect(persistedOverridesAfterSave(draft)).toEqual({
-      done: "Duplicate",
-      running: "Shipping",
-      backlog: "Todo+",
-    });
+    expect(persistedOverridesAfterSave({ done: "Shipped" }, new Set())).toEqual({});
+    expect(persistedOverridesAfterSave(draft)).toEqual({});
   });
-  it("external change: scope change or clean draft adopts persisted; dirty draft keeps current trust", () => {
+  it("F-1: external change never adopts persisted; scope change resets, same scope keeps current trust", () => {
     expect(
       trustedOverridesAfterExternalChange({ scopeChanged: false, dirty: false, persisted: { done: "Duplicate" }, currentTrusted: {} }),
-    ).toEqual({ done: "Duplicate" });
+    ).toEqual({});
+    expect(
+      trustedOverridesAfterExternalChange({ scopeChanged: false, dirty: false, persisted: { done: "Other" }, currentTrusted: { done: "Shipped" } }),
+    ).toEqual({ done: "Shipped" });
     expect(
       trustedOverridesAfterExternalChange({ scopeChanged: false, dirty: true, persisted: { done: "Other" }, currentTrusted: { done: "Shipped" } }),
     ).toEqual({ done: "Shipped" });
     expect(
       trustedOverridesAfterExternalChange({ scopeChanged: true, dirty: true, persisted: { done: "Other" }, currentTrusted: { done: "Shipped" } }),
-    ).toEqual({ done: "Other" });
+    ).toEqual({});
   });
   it("external change preserves edited columns only alongside a preserved dirty draft (F-9)", () => {
     const draft = { done: "Duplicate", running: "Shipping" };
@@ -98,7 +94,7 @@ describe("linearMoveTrust", () => {
     expect(retained).toEqual(new Set(["running"]));
     expect(retained).not.toBe(edited);
     expect(persistedOverridesAfterSave(draft, retained, { done: "Shipped" })).toEqual({
-      done: "Duplicate",
+      done: "Shipped",
       running: "Shipping",
     });
     // Draft actually reset (scope change or not dirty): edited set cleared.
@@ -114,15 +110,15 @@ describe("linearMoveTrust", () => {
     );
     expect(linearColumnStateScopeKey("/repo", "  ")).toBe("/repo");
   });
-  it("F-11 wiring sequence: saved mapping survives reload; scope change adopts the new scope's persisted map", () => {
+  it("F-1 wiring sequence: only in-window edit+save is trusted; reload/scope change never adopts persisted map", () => {
     const linear = [{ source: "linear" as const, id: "SPE-1", identifier: "SPE-1" }];
     const saved = persistedOverridesAfterSave({ done: "Shipped" }, new Set(["done"]), {});
     const trusted = trustedOverridesAfterSave(saved, new Set(["done"]), {});
     // Display plan and execution plan derive from the same trusted snapshot.
     expect(planLinearColumnMove("done", linear, trusted)).toMatchObject({ targetState: "Shipped" });
-    // Reload: a fresh mount trusts the persisted map alone, so the move applies it.
+    // Reload: a fresh mount trusts nothing persisted, so the move falls back to the default.
     expect(planLinearColumnMove("done", linear, initialTrustedOverrides(saved))).toMatchObject({
-      targetState: "Shipped",
+      targetState: "Done",
     });
     const afterSwitch = trustedOverridesAfterExternalChange({
       scopeChanged: true,
@@ -130,7 +126,7 @@ describe("linearMoveTrust", () => {
       persisted: { done: "Shipped" },
       currentTrusted: trusted,
     });
-    expect(planLinearColumnMove("done", linear, afterSwitch)).toMatchObject({ targetState: "Shipped" });
+    expect(planLinearColumnMove("done", linear, afterSwitch)).toMatchObject({ targetState: "Done" });
     // Switching to a scope with no saved mapping falls back to the column default.
     const afterSwitchToUnmapped = trustedOverridesAfterExternalChange({
       scopeChanged: true,

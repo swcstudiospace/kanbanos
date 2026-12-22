@@ -126,7 +126,7 @@ describe("LinearMoveControl wiring (F-8)", () => {
     expect(mutations).toEqual(["s-done"]);
   });
 
-  it("F-11: persisted mapping applies after reload without re-editing, and Save without edits preserves it", async () => {
+  it("F-1: persisted mapping is display-only on mount (never trusted for a move); unrelated save discards unedited seeded entries", async () => {
     const container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -148,19 +148,27 @@ describe("LinearMoveControl wiring (F-8)", () => {
         </KanbanOSIntlProvider>,
       );
     });
-    // Draft shows the saved names and the move target uses them immediately (no re-edit/save needed).
+    // Draft shows the persisted names for viewing, but they are not trusted:
+    // the move target and the actual move use the column default, not the seed.
     expect(container.querySelector<HTMLInputElement>('[data-testid="board-linear-mapping-done"]')?.value).toBe("Shipped");
-    expect(container.querySelector('[data-testid="board-linear-move-target"]')?.textContent).toContain("Shipped");
+    expect(container.querySelector('[data-testid="board-linear-move-target"]')?.textContent).toContain("Done");
     const moveButton = container.querySelector<HTMLButtonElement>('[data-testid="board-linear-move"] button[type="submit"]');
     await act(async () => moveButton?.click());
-    expect(mutations).toEqual(["s-shipped"]);
+    expect(mutations).toEqual(["s-done"]);
 
-    // Save Mapping without re-editing any column preserves every seeded entry.
+    // Editing+saving an unrelated column discards the unedited 'done' seed
+    // instead of re-confirming it into localStorage/trust.
     mutations.length = 0;
+    const runningInput = container.querySelector<HTMLInputElement>(
+      '[data-testid="board-linear-mapping-running"]',
+    );
+    expect(runningInput).toBeTruthy();
+    await act(async () => setInputValue(runningInput!, "Shipping"));
     const saveButton = container.querySelector<HTMLButtonElement>('[data-testid="board-linear-mapping-save"]');
     await act(async () => saveButton?.click());
-    expect(onSave).toHaveBeenCalledWith({ done: "Shipped", running: "Shipping" });
+    expect(onSave).toHaveBeenCalledWith({ running: "Shipping" });
+    expect(container.querySelector<HTMLInputElement>('[data-testid="board-linear-mapping-done"]')?.value).toBe("");
     await act(async () => moveButton?.click());
-    expect(mutations).toEqual(["s-shipped"]);
+    expect(mutations).toEqual(["s-done"]);
   });
 });
