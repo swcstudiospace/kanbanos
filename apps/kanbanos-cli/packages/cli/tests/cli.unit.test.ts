@@ -1243,6 +1243,9 @@ test("command center keeps local commands usable before login", async () => {
     },
     getLocale: () => "zh-CN",
     hasSelectableModels: async () => false,
+    resumeApp: async () => {
+      throw new Error("resume should not be called");
+    },
   });
   const zhPromptResult = await zhCommandCenter("hello model", {});
 

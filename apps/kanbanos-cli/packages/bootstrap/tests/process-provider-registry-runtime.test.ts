@@ -134,11 +134,17 @@ describe("process provider registry runtime", () => {
     try {
       builtin.revision += 1;
       await writeFile(filePath, JSON.stringify(builtin));
-      await vi.waitFor(() => {
-        const next = runtime.runtime.registryService.getSnapshot()!;
-        expect(next.config.kanbanosBuiltinRevision).toMatch(`kanbanos-builtin:${builtin.revision}:`);
-        expect(next.account.basedOnKanbanOSBuiltinRevision).toBe(next.config.kanbanosBuiltinRevision);
-      });
+      // fs.watch 事件在写盘中途可能被合成为一次并读到半截 JSON（watch-error 后不再重试），
+      // 并行负载下默认 1s waitFor 也不够。每次轮询重写同一内容重新触发 watcher。
+      await vi.waitFor(
+        async () => {
+          await writeFile(filePath, JSON.stringify(builtin));
+          const next = runtime.runtime.registryService.getSnapshot()!;
+          expect(next.config.kanbanosBuiltinRevision).toMatch(`kanbanos-builtin:${builtin.revision}:`);
+          expect(next.account.basedOnKanbanOSBuiltinRevision).toBe(next.config.kanbanosBuiltinRevision);
+        },
+        { timeout: 10_000, interval: 200 },
+      );
       expect(
         runtime.runtime.registryService.getProvider("account:bigmodel-individual-coding-plan"),
       ).toBeUndefined();
