@@ -1,7 +1,8 @@
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { isApiKeyAccess, resolveProviderTemplateName } from "@kanbanos/provider";
 import { toZhOrEnLocale } from "@kanbanos/shared";
 import { ArrowLeftIcon, LoaderCircle, SearchIcon, TriangleAlertIcon } from "lucide-react";
+import { motion, useReducedMotion } from "motion/react";
 import { Alert, AlertDescription } from "@/components/ui/alert.js";
 import { Button } from "@/components/ui/button.js";
 import { Input } from "@/components/ui/input.js";
@@ -23,6 +24,33 @@ interface ProviderOnboardingFormProps {
   onSaved: () => void | Promise<void>;
 }
 
+/** 本地（keyless）供应商模板 id；其端点没有远端 Key，保存时只要求填写 baseUrl。 */
+const LOCAL_PROVIDER_TEMPLATE_ID = "local";
+const LOCAL_DEFAULT_BASE_URL = "http://localhost:11434/v1";
+const LOCAL_FORM_ENTER_DURATION_SECONDS = 0.18;
+const LOCAL_FORM_ENTER_EASING = [0.23, 1, 0.32, 1] as const;
+
+/** 选中供应商表单的进入动效：淡入 + 小幅上滑；减少动态偏好时不播放位移（initial: false）。 */
+function resolveLocalFormMotion(prefersReducedMotion: boolean) {
+  if (prefersReducedMotion) {
+    return {
+      initial: false as const,
+      animate: { opacity: 1, y: 0, transition: { duration: 0 } },
+    };
+  }
+  return {
+    initial: { opacity: 0, y: 8 },
+    animate: {
+      opacity: 1,
+      y: 0,
+      transition: {
+        duration: LOCAL_FORM_ENTER_DURATION_SECONDS,
+        ease: LOCAL_FORM_ENTER_EASING,
+      },
+    },
+  };
+}
+
 /**
  * 首次启动的“更多供应商”步骤：Built-in 目录里所有 API Key 供应商，可搜索。
  * 保存路径与 LoginApiKeyForm 相同（createPersonalProvider + markApiKeyLoginSuccess），
@@ -39,6 +67,9 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
   const [query, setQuery] = useState("");
   const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(null);
   const [apiKeyValue, setApiKeyValue] = useState("");
+  const [baseUrlValue, setBaseUrlValue] = useState("");
+  const localHintId = useId();
+  const localFormMotion = resolveLocalFormMotion(useReducedMotion() === true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -48,9 +79,12 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
     const zhOrEn = toZhOrEnLocale(locale);
     return (
       providerSettingsState.view.providerTemplates
-        // 需要登录（loginKind）的供应商走 ProviderLoginSection，不在 API Key 列表里出现。
+        // 需要登录（loginKind）的供应商走 ProviderLoginSection，不在 API Key 列表里出现；
+        // 本地供应商是 keyless 的（无远端 Key），单独放行，选中后走端点子表单而非必填 Key。
         .filter(
-          (template) => isApiKeyAccess(template.config.access) && template.config.loginKind == null,
+          (template) =>
+            template.templateId === LOCAL_PROVIDER_TEMPLATE_ID ||
+            (isApiKeyAccess(template.config.access) && template.config.loginKind == null),
         )
         .map((template) => ({
           template,
@@ -71,13 +105,28 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
   const selected = templates.find(({ template }) => template.templateId === selectedTemplateId);
   const selectedAccess = selected?.template.config.access;
   const apiKeyUrl = isApiKeyAccess(selectedAccess) ? selectedAccess.apiKeyManagementUrl : undefined;
+  const isLocalSelected = selected?.template.templateId === LOCAL_PROVIDER_TEMPLATE_ID;
 
   const connect = async () => {
     if (!selected) return;
+    const isLocal = selected.template.templateId === LOCAL_PROVIDER_TEMPLATE_ID;
     const apiKey = apiKeyValue.trim();
-    if (!apiKey) {
+    const baseUrl = baseUrlValue.trim();
+    if (!isLocal && !apiKey) {
       setError(intl.formatMessage({ id: "login.apiKey.emptyError" }));
       return;
+    }
+    if (isLocal) {
+      if (!baseUrl) {
+        setError(intl.formatMessage({ id: "login.local.emptyBaseUrlError" }));
+        return;
+      }
+      try {
+        new URL(baseUrl);
+      } catch {
+        setError(intl.formatMessage({ id: "login.local.invalidBaseUrlError" }));
+        return;
+      }
     }
     setSaving(true);
     setError(null);
@@ -86,7 +135,7 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
       const template = view.providerTemplates.find(
         (item) => item.templateId === selected.template.templateId,
       );
-      if (!template || !isApiKeyAccess(template.config.access)) {
+      if (!template || (!isLocal && !isApiKeyAccess(template.config.access))) {
         setError(
           intl.formatMessage(
             { id: "login.apiKey.providerMissingError" },
@@ -95,23 +144,32 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
         );
         return;
       }
-      const validation = await validateProviderApiKey(kanbanosAgentService, {
-        providerId: template.templateId,
-        apiKey,
-      });
-      if (!validation.ok) {
-        setError(
-          intl.formatMessage(
-            { id: validation.messageId ?? "login.apiKey.saveError" },
-            validation.values ?? {},
-          ),
-        );
-        return;
+      const accessType = isApiKeyAccess(template.config.access)
+        ? template.config.access.type
+        : "api-key";
+      // 本地端点可无 Key：留空时不走 Key 校验（keyless 语义）；填了 Key 仍按普通 API Key 路径校验。
+      if (apiKey) {
+        const validation = await validateProviderApiKey(kanbanosAgentService, {
+          providerId: template.templateId,
+          apiKey,
+        });
+        if (!validation.ok) {
+          setError(
+            intl.formatMessage(
+              { id: validation.messageId ?? "login.apiKey.saveError" },
+              validation.values ?? {},
+            ),
+          );
+          return;
+        }
       }
 
       const created = await providerSettingsService.createPersonalProvider({
         templateId: template.templateId,
-        initialConfig: { access: { type: template.config.access.type, apiKey } },
+        initialConfig: {
+          access: { type: accessType, ...(apiKey ? { apiKey } : {}) },
+          ...(isLocal ? { api: { ...(template.config.api ?? {}), baseUrl } } : {}),
+        },
       });
       markApiKeyLoginSuccess(
         buildLoginApiKeyDefaultModelPreferenceFromSelection(
@@ -182,7 +240,9 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
 
   if (selected) {
     return (
-      <form
+      <motion.form
+        initial={localFormMotion.initial}
+        animate={localFormMotion.animate}
         className="flex flex-col gap-3"
         data-testid="provider-onboarding-key-form"
         onSubmit={(event) => {
@@ -198,9 +258,40 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
             {selected.label}
           </span>
         </div>
+        {isLocalSelected ? (
+          <>
+            <label className="flex flex-col gap-1.5 text-ui-sm text-foreground-subtle">
+              {intl.formatMessage(
+                { id: "login.local.baseUrlLabel" },
+                { provider: selected.label },
+              )}
+              <Input
+                type="url"
+                inputMode="url"
+                autoComplete="off"
+                spellCheck={false}
+                required
+                value={baseUrlValue}
+                disabled={saving}
+                onChange={(event) => setBaseUrlValue(event.target.value)}
+                placeholder={intl.formatMessage({ id: "login.local.baseUrlPlaceholder" })}
+                aria-describedby={localHintId}
+                data-testid="provider-onboarding-local-base-url"
+              />
+            </label>
+            <p
+              id={localHintId}
+              role="status"
+              aria-live="polite"
+              className="text-ui-sm text-foreground-subtle"
+            >
+              {intl.formatMessage({ id: "login.local.hint" })}
+            </p>
+          </>
+        ) : null}
         <label className="flex flex-col gap-1.5 text-ui-sm text-foreground-subtle">
           {intl.formatMessage(
-            { id: "login.otherProviders.apiKeyLabel" },
+            { id: isLocalSelected ? "login.local.apiKeyLabel" : "login.otherProviders.apiKeyLabel" },
             { provider: selected.label },
           )}
           <Input
@@ -237,6 +328,7 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
             onClick={() => {
               setSelectedTemplateId(null);
               setApiKeyValue("");
+              setBaseUrlValue("");
               setError(null);
             }}
           >
@@ -247,7 +339,7 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
             {intl.formatMessage({ id: "login.otherProviders.connect" })}
           </Button>
         </div>
-      </form>
+      </motion.form>
     );
   }
 
@@ -296,7 +388,10 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
               <button
                 type="button"
                 data-testid={`provider-onboarding-item-${template.templateId}`}
-                onClick={() => setSelectedTemplateId(template.templateId)}
+                onClick={() => {
+                  setSelectedTemplateId(template.templateId);
+                  setBaseUrlValue(template.config.api?.baseUrl ?? LOCAL_DEFAULT_BASE_URL);
+                }}
                 className="flex min-h-12 w-full min-w-0 items-center gap-3 rounded-lg border border-border bg-surface px-3 py-2 text-left transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
               >
                 <span className="flex size-8 shrink-0 items-center justify-center">

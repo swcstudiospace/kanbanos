@@ -2076,6 +2076,14 @@ const enUS: Record<string, string> = {
   "login.otherProviders.getKey": "Get an API key",
   "login.otherProviders.connect": "Connect",
   "login.otherProviders.back": "Back",
+  "login.local.baseUrlLabel": "Endpoint URL for {provider}",
+  "login.local.baseUrlPlaceholder": "http://localhost:11434/v1",
+  "login.local.apiKeyLabel": "API key for {provider} (optional)",
+  "login.local.hint":
+    "Local endpoints usually work without an API key. Enter one only if your local server requires it.",
+  "login.local.emptyBaseUrlError": "Enter the local endpoint URL.",
+  "login.local.invalidBaseUrlError":
+    "Enter a valid endpoint URL, for example http://localhost:11434/v1.",
   "login.providers.title": "Sign-in providers",
   "login.providers.unsupported": "Not available yet",
   "login.providers.starting": "Starting sign-in…",
