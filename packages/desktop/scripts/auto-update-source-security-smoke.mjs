@@ -33,14 +33,14 @@ import { _electron } from "playwright-core";
 
 // F-35: 只识别唯一的已知变体旗标；任意位置的同名值/未知参数不得静默切变体。
 const smokeArgs = process.argv.slice(2);
-// F-11: 旧合并名不再静默跑三变体（约 3 倍时长 + 默认变体真实 GitHub 网络 check）：
-// 无 shell 引号地显式失败（退出 2），外部 CI/手动调用方立即得到失败而非超时，须改用拆分名。
-if (smokeArgs.length === 1 && smokeArgs[0] === "--all-legacy") {
-  console.error("auto-update-source-security-smoke: legacy combined name test:auto-update-source-security-smoke removed: run the split scripts test:auto-update-source-security-smoke:default, :appimage, or :nsis instead");
-  process.exit(2);
+// F-20: 旧合并名保留兼容 shim（弃用窗口）：打印弃用警告后运行默认变体（拆分前的原单脚本语义），
+// 而非退出 2 让仍在调用旧名的外部 CI/手动调用方直接断裂；调用方须改用拆分名。
+const isLegacyName = smokeArgs.length === 1 && smokeArgs[0] === "--all-legacy";
+if (isLegacyName) {
+  console.error("auto-update-source-security-smoke: DEPRECATED legacy combined name test:auto-update-source-security-smoke (--all-legacy): running the default variant for compatibility; please migrate to test:auto-update-source-security-smoke:default, :appimage, or :nsis");
 }
 const knownVariantFlags = ["--nsis", "--appimage"];
-if (smokeArgs.length > 1 || (smokeArgs.length === 1 && !knownVariantFlags.includes(smokeArgs[0]))) {
+if (smokeArgs.length > 1 || (smokeArgs.length === 1 && !isLegacyName && !knownVariantFlags.includes(smokeArgs[0]))) {
   console.error("auto-update-source-security-smoke: unknown or conflicting arguments: " + smokeArgs.join(" ") + " (expected no args, --nsis, or --appimage)");
   process.exit(2);
 }
@@ -105,8 +105,11 @@ function scrubSmokeText(text) {
       for (const variant of [value, encodeURIComponent(value), encodeURI(value), Buffer.from(value).toString('base64'), Buffer.from(value).toString('base64url'), Buffer.from(value).toString('hex'), Buffer.from(value, 'utf16le').toString('base64')]) if (variant) literalVariants.add(variant);
     }
     for (const frag of fragments) literalVariants.add(frag);
-    const sepLiterals = new Set([...values, ...fragments]);
-    scrubEntries = [...literalVariants].sort((a, b) => b.length - a.length).filter((lit) => lit.length >= 8 || sepLiterals.has(lit)).map((lit) => [lit, sepLiterals.has(lit) && lit.length >= 8 ? sepRegex(lit) : null]);
+    // F-19: 分隔符容忍正则仅用于 token/error 全值与短片段（<=16）：全文 rawSecret JSON 与编码变体
+    // 只做字面替换，避免每行日志都跑长串「逐字符可选分隔符」正则而回溯/超时。
+    const sepLiterals = new Set([tokenForScrub, errorForScrub].filter(Boolean));
+    for (const frag of fragments) if (frag.length <= 16) sepLiterals.add(frag);
+    scrubEntries = [...literalVariants].sort((a, b) => b.length - a.length).filter((lit) => lit.length >= 8 || sepLiterals.has(lit)).map((lit) => [lit, sepLiterals.has(lit) ? sepRegex(lit) : null]);
   }
   for (const [lit, litRegex] of scrubEntries) {
     out = out.split(lit).join('[redacted]');
@@ -311,10 +314,29 @@ function scrubSmokeValue(v) {
     // 缺失仍不直接失败——真实 check 之后的无条件重采（下方）才是最终证据起点。
     await waitFor(() => feedCalls.some((call) => call[0] && call[0].provider === 'github' && call[0].owner === 'swcstudiospace' && call[0].repo === 'kanbanos'), 'github feed applied during init', 20000).catch(() => {});
     checkStubStillInstalledAtInit = autoUpdater.checkForUpdates === stubCheckForUpdates;
-    // F-34: appliedFeedProvider 只由 getFeedURL() 的显式 options 导出，且 'github' 须
-    // provider==='github' 且 owner/repo 精确匹配；无 provider 的对象（哪怕带 owner/repo 的
-    // evil generic feed）记 null，错 owner/repo 的 github 记 'github-unverified'。
+    // F-34/F-18: getFeedURL() 返回 URL 字符串而非 options 对象，故由该 URL 派生 applied provider：
+    // api.github.com/repos/<owner>/<repo>/... 且 owner/repo 精确匹配才记 'github'；github 主机但
+    // owner/repo 不符或不可解析记 'github-unverified'，其它 URL 记 'generic'。仅当 URL 为空/不可用
+    // 时回退到最后一条捕获的 feedCall 显式字段，绝不凭构造器名冒充。
     const feedProviderOf = (feed) => {
+      if (typeof feed === 'string' && feed) {
+        try {
+          const url = new URL(feed);
+          if (url.hostname === 'api.github.com' || url.hostname === 'github.com') {
+            const repoMatch = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)(?:\/|$)/) || url.pathname.match(/^\/([^/]+)\/([^/]+)(?:\/|$)/);
+            if (repoMatch && repoMatch[1] === 'swcstudiospace' && repoMatch[2] === 'kanbanos') return 'github';
+            if (repoMatch) return 'github-unverified';
+            const lastCall = feedCalls.at(-1)?.[0];
+            return lastCall?.provider === 'github' && lastCall.owner === 'swcstudiospace' && lastCall.repo === 'kanbanos' ? 'github' : 'github-unverified';
+          }
+          return 'generic';
+        } catch { return null; }
+      }
+      const lastCall = feedCalls.at(-1)?.[0];
+      if (lastCall && typeof lastCall.provider === 'string') {
+        if (lastCall.provider === 'github') return lastCall.owner === 'swcstudiospace' && lastCall.repo === 'kanbanos' ? 'github' : 'github-unverified';
+        return lastCall.provider;
+      }
       if (!feed || typeof feed !== 'object') return null;
       if (feed.provider === 'github') return feed.owner === 'swcstudiospace' && feed.repo === 'kanbanos' ? 'github' : 'github-unverified';
       return typeof feed.provider === 'string' ? feed.provider : null;
@@ -362,7 +384,7 @@ function scrubSmokeValue(v) {
       autoUpdater.checkForUpdates = stubCheckForUpdates;
       try {
         const feedAfterCheck = typeof autoUpdater.getFeedURL === 'function' ? autoUpdater.getFeedURL() : null;
-        appliedFeedProvider = feedAfterCheck ? feedProviderOf(feedAfterCheck) : null;
+        appliedFeedProvider = feedProviderOf(feedAfterCheck);
       } catch { appliedFeedProvider = null; }
     }
     // F-45: 最终 feed 证据无条件重采一次——不依赖真实 check 是否运行/ settle（skipRealCheck
@@ -370,7 +392,7 @@ function scrubSmokeValue(v) {
     // 上方 20s 等待已给 init 期应用留足时间，此处重采覆盖等到与 check 返回后的两种时点。
     try {
       const feedFinal = typeof autoUpdater.getFeedURL === 'function' ? autoUpdater.getFeedURL() : null;
-      appliedFeedProvider = feedFinal ? feedProviderOf(feedFinal) : null;
+      appliedFeedProvider = feedProviderOf(feedFinal);
     } catch { appliedFeedProvider = null; }
   }
   // F-13: 打包非安装路径在出证前等 evil/trusted 请求数静默 2s（上限 15s）：迟到重试落在窗口内被重采，
