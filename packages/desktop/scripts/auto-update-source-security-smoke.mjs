@@ -31,7 +31,14 @@ import { resolve } from "node:path";
 import { build } from "esbuild";
 import { _electron } from "playwright-core";
 
-const variant = process.argv.slice(2).includes("--nsis") ? "nsis" : process.argv.slice(2).includes("--appimage") ? "appimage" : "default";
+// F-35: 只识别唯一的已知变体旗标；任意位置的同名值/未知参数不得静默切变体。
+const smokeArgs = process.argv.slice(2);
+const knownVariantFlags = ["--nsis", "--appimage"];
+if (smokeArgs.length > 1 || (smokeArgs.length === 1 && !knownVariantFlags.includes(smokeArgs[0]))) {
+  console.error("auto-update-source-security-smoke: unknown or conflicting arguments: " + smokeArgs.join(" ") + " (expected no args, --nsis, or --appimage)");
+  process.exit(2);
+}
+const variant = smokeArgs[0] === "--nsis" ? "nsis" : smokeArgs[0] === "--appimage" ? "appimage" : "default";
 const desktopDir = resolve(import.meta.dirname, "..");
 const repoRoot = resolve(desktopDir, "../..");
 const require = createRequire(resolve(desktopDir, "package.json"));
@@ -169,7 +176,8 @@ async function waitFor(predicate, what, timeoutMs) {
   const installRejections = [];
   const feedCalls = [];
   const originalSetFeedURL = autoUpdater.setFeedURL.bind(autoUpdater);
-  autoUpdater.setFeedURL = (...args) => { const f = args[0]; const capture = f && typeof f === "object" ? { provider: f.provider ?? f.constructor?.name ?? null, owner: f.owner ?? null, repo: f.repo ?? null, url: f.url ?? null } : { provider: String(f), owner: null, repo: null, url: null }; feedCalls.push([capture]); return originalSetFeedURL(...args); };
+  // F-34: 只捕获显式 options 字段；非对象/无 provider 时记 null，绝不以构造器名/String(f) 冒充 provider。
+  autoUpdater.setFeedURL = (...args) => { const f = args[0]; const isOptions = f && typeof f === "object" && (typeof f.provider === "string" || f.owner !== undefined || f.repo !== undefined || f.url !== undefined); const capture = isOptions ? { provider: typeof f.provider === "string" ? f.provider : null, owner: f.owner ?? null, repo: f.repo ?? null, url: f.url ?? null } : { provider: null, owner: null, repo: null, url: null, argType: f === null ? "null" : typeof f }; feedCalls.push([capture]); return originalSetFeedURL(...args); };
   let originalCheckForUpdates = null;
   let checkStubStillInstalledAtInit = null;
   let realCheckOutcome = 'not-run';
@@ -184,9 +192,10 @@ async function waitFor(predicate, what, timeoutMs) {
     // 或改走捕获引用，外层断言即失败，checkStubCalls 不再作为打包场景完成门禁。
     // 真实 checkForUpdates 在稳定窗口后另行调用一次（realCheckOutcome）：若 feed 被回归为
     // evil generic，它会真实命中本机 evil 服务，evilRequests 断言由此从 stub 期证据加强为真调用证据；
-    // 若 feed 为 github 则只会尝试外网 GitHub。不设短超时 race：race 超时不能取消底层请求，
-    // 挂起时以 pending-at-capture 收尾会漏掉迟到的 evil 命中，故必须等真实 check settle 才取证，
-    // 持续挂起由外层 fixture 总超时失败关闭，而不是以 timed-out 证据通过。
+    // 若 feed 为 github 则只会尝试外网 GitHub。F-33/F-37：真实 check 以 15s deadline 竞速
+    // （electron-updater 无 AbortSignal，超时 race 不能取消底层请求、迟到命中可能晚于取证）——
+    // 故超时记 distinct 'timeout:' 并由外层判为证据失败（失败关闭），不依赖 60s 外层总超时丢弃证据；
+    // rejected 仅当错误可归因于 api.github.com 时才被外层接受，任意拒绝不算通过。
     originalCheckForUpdates = autoUpdater.checkForUpdates.bind(autoUpdater);
     stubCheckForUpdates = () => { checkStubCalls++; return Promise.resolve(null); };
     autoUpdater.checkForUpdates = stubCheckForUpdates;
@@ -248,31 +257,35 @@ async function waitFor(predicate, what, timeoutMs) {
   } else {
     // 不设静默窗口取证：窗口可能错过慢 CI 上迟到的 feed 解析，最终证据一律取自真实
     // checkForUpdates settle 之后重采（下方）。只短等 init 期 feedCalls 证据，缺失不失败。
-    await waitFor(() => feedCalls.some((call) => call[0] && call[0].provider === 'github'), 'github feed applied during init', 2000).catch(() => {});
+    await waitFor(() => feedCalls.some((call) => call[0] && call[0].provider === 'github' && call[0].owner === 'swcstudiospace' && call[0].repo === 'kanbanos'), 'github feed applied during init', 2000).catch(() => {});
     checkStubStillInstalledAtInit = autoUpdater.checkForUpdates === stubCheckForUpdates;
+    // F-34: appliedFeedProvider 只由 getFeedURL() 的显式 options 导出，且 'github' 须
+    // provider==='github' 且 owner/repo 精确匹配；无 provider 的对象（哪怕带 owner/repo 的
+    // evil generic feed）记 null，错 owner/repo 的 github 记 'github-unverified'。
     const feedProviderOf = (feed) => {
-      if (!feed) return null;
-      if (typeof feed !== 'object') return String(feed);
-      if (feed.provider) return feed.provider;
-      // provider 未命名但带 github owner/repo 的 feed 对象按 github 计，避免单例类型名造成误判。
-      if (feed.owner && feed.repo) return 'github';
-      return feed.constructor?.name ?? null;
+      if (!feed || typeof feed !== 'object') return null;
+      if (feed.provider === 'github') return feed.owner === 'swcstudiospace' && feed.repo === 'kanbanos' ? 'github' : 'github-unverified';
+      return typeof feed.provider === 'string' ? feed.provider : null;
     };
     try {
       const feed = typeof autoUpdater.getFeedURL === 'function' ? autoUpdater.getFeedURL() : null;
       appliedFeedProvider = feedProviderOf(feed);
     } catch { appliedFeedProvider = null; }
     if (originalCheckForUpdates && !scenario.skipRealCheck) {
-      // 必须等真实 check settle 后才取证：race 超时不取消底层请求，capture-before-settle
-      // 窗口里迟到的 evil 命中会被漏记成零请求假通过。持续挂起由外层 fixture 总超时失败关闭；
-      // rejected 同样不通过（见外层断言）。全部证据在 settle 后重采。
+      // F-33: 15s deadline 竞速。race 不能取消底层请求：超时后迟到命中可能晚于取证，
+      // 但 'timeout:' 证据由外层判失败关闭，故不会假通过。F-37: rejected 仅当错误含
+      // api.github.com/code/url 归因时才被外层接受；错 feed 指向不可达主机的拒绝不算通过。
+      let realCheckTimedOut = false;
+      let realCheckTimer = null;
+      const deadline = new Promise((resolveDeadline, rejectDeadline) => { realCheckTimer = setTimeout(() => { realCheckTimedOut = true; rejectDeadline(new Error('real GitHub check deadline exceeded')); }, 15000); });
       try {
-        await originalCheckForUpdates();
+        await Promise.race([originalCheckForUpdates(), deadline]);
         realCheckOutcome = 'resolved';
       } catch (error) {
         const message = String(error && error.message ? error.message : error);
-        realCheckOutcome = 'rejected:' + message.slice(0, 200);
-      }
+        const attribution = [error && error.code, error && error.url, error && error.request?.url, error && error.stack].filter(Boolean).join(' ');
+        realCheckOutcome = (realCheckTimedOut ? 'timeout:' : 'rejected:') + (message + ' ' + attribution).replace(/\s+/g, ' ').slice(0, 300);
+      } finally { clearTimeout(realCheckTimer); }
       autoUpdater.checkForUpdates = stubCheckForUpdates;
       try {
         const feedAfterCheck = typeof autoUpdater.getFeedURL === 'function' ? autoUpdater.getFeedURL() : null;
@@ -453,6 +466,11 @@ await build({
             }
             if (target.endsWith('powershell.exe')) {
               const command = Buffer.from(String(args[args.length - 1]), 'base64').toString('utf16le');
+              // F-36: 与 execFile 路径相同——无真实 powershell-command.mjs 标记即 mismatch+throw。
+              if (!command.includes('$kanbanosArg0=') || !command.includes('$kanbanosSignatureOutput=') || !command.includes('Get-AuthenticodeSignature')) {
+                (globalThis.__smokeOrder ??= []).push('powershell-mismatch:missing-real-script-markers');
+                throw new Error('powershell command missing real powershell-command.mjs markers');
+              }
               const outputPath = extractPowerShellLiteral(command, 'kanbanosSignatureOutput');
               const subjectPath = extractPowerShellLiteral(command, 'kanbanosArg0');
               (globalThis.__smokeOrder ??= []).push('powershell:' + subjectPath);
@@ -506,7 +524,7 @@ if (variant === "nsis") {
     const expectedOrder = sc.expected.map((step) => (step === "install" || step === "prepare" ? step : step + ":" + installer));
     assert.deepEqual(result.installOrder, expectedOrder, sc.name + " executed order (evidence in " + root + ")");
     assert.ok(!result.installOrder.some((entry) => entry.startsWith("unexpected-")), sc.name + ": banner/plugin must record zero unexpected child_process spawns, got " + result.installOrder.join(","));
-    assert.ok(result.feedCalls.some((call) => call[0] && call[0].provider === "github" && call[0].owner === "swcstudiospace" && call[0].repo === "kanbanos") || result.appliedFeedProvider === "github", sc.name + ": packaged GitHub feed evidence (setFeedURL capture with owner/repo, or persisted feed provider) regardless of feedMode=" + (sc.feedMode || "direct"));
+    assert.ok(result.feedCalls.some((call) => call[0] && call[0].provider === "github" && call[0].owner === "swcstudiospace" && call[0].repo === "kanbanos") || result.appliedFeedProvider === "github", sc.name + ": packaged GitHub feed evidence (owner/repo-checked setFeedURL capture, or getFeedURL-derived appliedFeedProvider with provider==='github' + owner/repo) regardless of feedMode=" + (sc.feedMode || "direct"));
     assert.ok(result.hostPlatform, sc.name + ": host platform must be recorded (bundle-time win32 define on a non-Windows host is not faithful Windows coverage)");
     assert.ok(!result.feedCalls.some((call) => call[0] && call[0].provider === "generic") && result.appliedFeedProvider !== "generic" && !result.logs.some((line) => line.includes("generic dev update feed applied")), sc.name + ": packaged must not apply a generic feed by any evidence channel");
     assert.equal(result.updaterKind, "NsisUpdater", sc.name + ": banner must construct a real NsisUpdater instance");
@@ -576,12 +594,15 @@ if (variant === "nsis") {
       // 证据只认两条结构化通道：setFeedURL 捕获（provider=github 且 owner/repo 正确）
       // 或真实 check settle 后重采的 appliedFeedProvider==='github'（owner/repo-aware 推导）；
       // 日志行不再作为证据通道（回归可能只打日志却仍应用 evil feed）。
-      assert.ok(result.feedCalls.some((call) => call[0] && call[0].provider === "github" && call[0].owner === "swcstudiospace" && call[0].repo === "kanbanos") || result.appliedFeedProvider === "github", "packaged official GitHub provider evidence via setFeedURL capture (provider+owner/repo) or settle-derived appliedFeedProvider");
+      // F-34: appliedFeedProvider 仅当 getFeedURL() 显式 provider==='github' 且 owner/repo 精确匹配时才为 'github'（见 fixture feedProviderOf），故此 OR 通道与严格 feedCalls 等价可信。
+      assert.ok(result.feedCalls.some((call) => call[0] && call[0].provider === "github" && call[0].owner === "swcstudiospace" && call[0].repo === "kanbanos") || result.appliedFeedProvider === "github", "packaged official GitHub provider evidence via owner/repo-checked setFeedURL capture or getFeedURL-derived appliedFeedProvider");
       assert.ok(!result.feedCalls.some((call) => call[0] && call[0].provider === "generic") && result.appliedFeedProvider !== "generic" && !result.logs.some((line) => line.includes("generic dev update feed applied")), "packaged must not apply any generic feed by any evidence channel");
       if (sc.skipRealCheck) assert.equal(result.realCheckOutcome, "not-run", "appimage subset must skip the live GitHub check (evidence: feed capture/applied provider + evil zero)");
       else {
         assert.notEqual(result.realCheckOutcome, "not-run", "packaged evil-zero evidence must follow a real checkForUpdates invocation, not only the stubbed-check window");
-        assert.ok(result.realCheckOutcome === "resolved" || String(result.realCheckOutcome).startsWith("rejected:"), "packaged evil-zero evidence requires a settled real check; offline/rate-limited GitHub rejection is acceptable with github feed evidence, got: " + String(result.realCheckOutcome));
+        // F-33/F-37: timeout 一律不通过；rejected 仅接受可归因 api.github.com 的错误
+        // （离线/限流下 GitHub 请求失败），指向错误不可达主机的拒绝不构成 GitHub feed 证据。
+        assert.ok(result.realCheckOutcome === "resolved" || /^rejected:.*api\.github\.com/.test(String(result.realCheckOutcome)), "packaged evil-zero evidence requires resolved real check or api.github.com-attributable rejection (timeout/any other rejection fails), got: " + String(result.realCheckOutcome));
       }
       assert.equal(result.checkStubStillInstalled, true, "packaged: checkForUpdates stub installed before init must still be the instance property after init (init must not capture or overwrite it)");
       assert.equal(result.defaultOrigin, result.trustedOrigin, sc.name + ": DEFAULT_KANBANOS_ENDPOINT_ORIGIN must be wired via setSmokeOrigin before init");
@@ -609,9 +630,11 @@ async function runFixture(scenario, root, extraEnv) {
   // 落盘的 runtime.log/result.json 先脱敏，避免 CI 证据产物留存夹具令牌。
   // 密钥目录置于 mkdtemp 的私有 artifactDir 之下并显式 chmod 0700（mkdtemp 默认权限因平台而异）；
   // wx+0600 使创建原子且不覆盖既有文件。父进程被 CI 超时终止时 SIGTERM 处理器同步兜底删除。
-  const { chmodSync, rmSync } = await import("node:fs");
+  const { chmodSync, rmSync, statSync } = await import("node:fs");
   const secretDir = await mkdtemp(resolve(artifactDir, "secret-"));
-  try { chmodSync(secretDir, 0o700); } catch {}
+  // F-31: chmod 失败不得静默；POSIX 上须验目录 0700 与文件 0600（下方写后），不合即抛。
+  chmodSync(secretDir, 0o700);
+  if (process.platform !== "win32" && (statSync(secretDir).mode & 0o777) !== 0o700) throw new Error("smoke secret dir mode is not 0700");
   const secretPath = resolve(secretDir, ".smoke-secrets-" + scenario.name + ".json");
   const onTerminate = () => { try { rmSync(secretDir, { recursive: true, force: true }); } catch {} process.exit(143); };
   process.on("SIGTERM", onTerminate);
@@ -620,12 +643,15 @@ async function runFixture(scenario, root, extraEnv) {
   // 覆盖被截断/拆分的片段泄漏（长度 >=8 的原文子串）：完整值之外只命中同样敏感的片段。
   const fragmentsOf = (value) => { const out = []; for (let len = 8; len <= value.length; len++) for (let i = 0; i + len <= value.length; i++) out.push(value.slice(i, i + len)); return out; };
   const scrubVariants = [...new Set([...encodingsOf(SENSITIVE_TOKEN), ...encodingsOf(SENSITIVE_ERROR), ...fragmentsOf(SENSITIVE_TOKEN), ...fragmentsOf(SENSITIVE_ERROR)].filter(Boolean))].sort((a, b) => b.length - a.length);
-  const scrub = (text) => { let out = String(text); for (const variant of scrubVariants) out = out.split(variant).join("[redacted]"); return out; };
+  // F-32: 与 fixture scrubSmokeText 同款——字符间可插 [\s|,;"'] 的分隔符版本一并脱敏；
+  // 断言对整文剥除该分隔符集合后查完整值与 >=8 片段，覆盖 'sensitive-|fixture-token' 式拆分。
+  const separatorRegexFor = (value) => new RegExp(value.split("").map((ch) => ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("[\\s|,;\"']*"), "g");
+  const scrub = (text) => { let out = String(text); for (const variant of scrubVariants) out = out.split(variant).join("[redacted]"); for (const raw of [SENSITIVE_TOKEN, SENSITIVE_ERROR, ...fragmentsOf(SENSITIVE_TOKEN), ...fragmentsOf(SENSITIVE_ERROR)]) { if (raw.length >= 8) out = out.replace(separatorRegexFor(raw), "[redacted]"); } return out; };
   const assertNoSensitiveLeak = (text, label) => {
     for (const variant of scrubVariants) assert.ok(!String(text).includes(variant), "sensitive fixture value must not persist in " + label);
-    // 跨行/跨日志条拼合检出：去掉空白与分隔符后再查完整敏感值。
-    const joined = String(text).replace(/[\s|]+/g, "");
-    for (const raw of [SENSITIVE_TOKEN, SENSITIVE_ERROR]) assert.ok(!joined.includes(raw), "sensitive fixture value must not persist (joined) in " + label);
+    const joined = String(text).replace(/[\s|,;"']+/g, "");
+    for (const raw of [SENSITIVE_TOKEN, SENSITIVE_ERROR]) assert.ok(!joined.includes(raw), "sensitive fixture value must not persist (separator-stripped) in " + label);
+    for (const frag of [...fragmentsOf(SENSITIVE_TOKEN), ...fragmentsOf(SENSITIVE_ERROR)]) assert.ok(!joined.includes(frag), "sensitive fixture fragment must not persist (separator-stripped) in " + label);
   };
   // 最小 env 白名单：不 spreading process.env，避免外层凭据被无谓地继承给夹具子进程。
   const envAllowlist = ["PATH", "HOME", "USERPROFILE", "SystemRoot", "windir", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL", "TZ", "DISPLAY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"];
@@ -649,6 +675,8 @@ async function runFixture(scenario, root, extraEnv) {
   let cleanupError = null;
   try {
     await writeFile(secretPath, JSON.stringify({ token: SENSITIVE_TOKEN, error: SENSITIVE_ERROR }), { mode: 0o600, flag: "wx" });
+    // F-31: writeFile mode 受已存在文件/umask 影响（wx 只挡覆盖），写后验 0600 不合即抛。
+    if (process.platform !== "win32" && (statSync(secretPath).mode & 0o777) !== 0o600) throw new Error("smoke secret file mode is not 0600");
     electronApp = await _electron.launch({ executablePath: require("electron"), args: [entryPath], env });
     const child = electronApp.process();
     child.stdout?.on("data", (chunk) => { output += chunk; });
