@@ -10,6 +10,10 @@ export const providerApiTypeDataSchema = z.enum([
   // 2026-12-01 新增 Google 原生协议，见 apps/kanbanos-cli/docs/design/v2/model/google-gemini-protocols.md
   "google-interactions",
   "google-generative-ai",
+  // SPE-53329 U2e-1: Azure Responses（api-key 头 + api-version，见 specs/provider-onboarding.md）与 Ollama OpenAI 兼容面。
+  // bedrock / vertex / kiro 不在此添加，下个切片随执行接线一起引入。
+  "azure-openai-responses",
+  "ollama-chat",
 ]);
 export const providerGroupDataSchema = z.enum([
   "standard-personal",

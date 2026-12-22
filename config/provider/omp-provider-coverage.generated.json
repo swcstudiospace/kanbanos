@@ -82,10 +82,8 @@
     {
       "id": "azure",
       "name": "Azure OpenAI",
-      "disposition": "excluded",
-      "authKind": "api-key",
-      "reason": "no-eligible-models",
-      "detail": "47 on unsupported API `azure-openai-responses`"
+      "disposition": "generated",
+      "authKind": "api-key"
     },
     {
       "id": "baseten",
@@ -490,10 +488,8 @@
     {
       "id": "ollama-cloud",
       "name": "Ollama Cloud",
-      "disposition": "excluded",
-      "authKind": "api-key",
-      "reason": "no-eligible-models",
-      "detail": "64 on unsupported API `ollama-chat`"
+      "disposition": "generated",
+      "authKind": "api-key"
     },
     {
       "id": "openai",

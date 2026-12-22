@@ -103,6 +103,10 @@ const API_TYPE_BY_OMP_API = new Map([
   ["google-generative-ai", "google-generative-ai"],
   ["gitlab-duo-agent", "gitlab-duo-agent"],
   ["openai-codex-responses", "openai-codex-responses"],
+  // SPE-53329 U2e-1: Azure Responses 与 Ollama 兼容面已在适配器接线（specs/provider-onboarding.md）；
+  // bedrock / vertex / kiro 仍未接线，不在此添加。
+  ["azure-openai-responses", "azure-openai-responses"],
+  ["ollama-chat", "ollama-chat"],
 ]);
 const API_TYPE_META = Object.freeze({
   "openai-chat-completions": { suffix: "chat", label: "Chat Completions" },
@@ -111,7 +115,12 @@ const API_TYPE_META = Object.freeze({
   "google-generative-ai": { suffix: "gemini", label: "Gemini API" },
   "gitlab-duo-agent": { suffix: "agent", label: "GitLab Duo Agent" },
   "openai-codex-responses": { suffix: "codex", label: "OpenAI Codex Responses" },
+  "azure-openai-responses": { suffix: "azure", label: "Azure OpenAI Responses" },
+  "ollama-chat": { suffix: "ollama", label: "Ollama Chat" },
 });
+/** Azure catalog 行不带可用的公开 endpoint（resource 名是运营者环境配置，见 omp resolveAzureConfig）；
+ * 模板用占位 host，用户在个人配置里把 your-resource 换成自己的 Azure resource 名后才可校验/调用。 */
+const AZURE_PLACEHOLDER_BASE_URL = "https://your-resource.openai.azure.com/openai/v1";
 
 /**
  * oh-my-pi provider id -> KanbanOS templates that already serve it. Ids missing from the current
@@ -870,7 +879,15 @@ function analyzeProvider({
       skips.nativeAuth += 1;
       continue;
     }
-    const baseUrl = normalizeBaseUrl(model.baseUrl);
+    let baseUrl = normalizeBaseUrl(model.baseUrl);
+    // ollama-chat 的 catalog endpoint 是裸 origin（如 https://ollama.com）；KanbanOS 的
+    // openai-compatible wire 在 baseUrl 后拼 /chat/completions，模板 baseUrl 必须带 /v1。
+    if (baseUrl !== null && apiType === "ollama-chat" && new URL(baseUrl).pathname === "/") {
+      baseUrl = `${baseUrl}/v1`;
+    }
+    if (baseUrl === null && apiType === "azure-openai-responses") {
+      baseUrl = AZURE_PLACEHOLDER_BASE_URL;
+    }
     if (baseUrl === null) {
       skips.badEndpoint += 1;
       continue;

@@ -1,0 +1,106 @@
+import { describe, expect, it, vi } from "vitest";
+import { generateText } from "ai";
+import { AiSdkModelExecution } from "../src/model/model-execution.js";
+import type { ModelRequestSecurityState } from "../src/model/request-security.js";
+
+// 同 model-request-security.test.ts：注入 requestSecurityState，用 mock fetch 截获 SDK 最终请求（无网络）。
+function createExecution(fetchFn: typeof fetch): AiSdkModelExecution {
+  const state: ModelRequestSecurityState = {
+    createExecution: vi.fn(() => ({ protectTransport: vi.fn(() => fetchFn), take: vi.fn(() => []) })),
+  };
+  return new AiSdkModelExecution({}, { requestSecurityState: state });
+}
+
+describe("azure-openai-responses / ollama-chat wire mapping", () => {
+  it("azure: api-key 头（非 Bearer）+ api-version=v1 查询，Responses payload 透传", async () => {
+    const seen: { url: URL; apiKey: string | null; authorization: string | null; body: { model?: string } } =
+      { url: new URL("https://placeholder.invalid/"), apiKey: null, authorization: null, body: {} };
+    const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
+      const request = new Request(input, init);
+      seen.url = new URL(request.url);
+      seen.apiKey = request.headers.get("api-key");
+      seen.authorization = request.headers.get("authorization");
+      seen.body = (await request.json()) as { model?: string };
+      return Response.json({
+        id: "resp_azure",
+        object: "response",
+        created_at: 1,
+        status: "completed",
+        model: "my-deployment",
+        output: [
+          {
+            id: "msg_azure",
+            type: "message",
+            role: "assistant",
+            status: "completed",
+            content: [{ type: "output_text", text: "azure-ok", annotations: [] }],
+          },
+        ],
+        usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+      });
+    });
+    const execution = createExecution(fetchFn);
+    const bound = execution.bindModel({
+      providerId: "azure",
+      modelId: "my-deployment",
+      supportsJsonSchemaOutput: false,
+      optionSpecs: { reasoningLevel: { map: "{}" }, maxOutputTokens: { map: "{}" } },
+      providerConfig: {
+        api: {
+          type: "azure-openai-responses",
+          baseUrl: "https://example.openai.azure.com/openai/v1",
+        },
+        access: { type: "api-key", apiKey: "azure-key" },
+      },
+    });
+    const resolved = bound.resolveRequest({
+      options: { reasoningLevel: "disabled", maxOutputTokens: 32 },
+    });
+    expect((await generateText({ model: resolved.model, prompt: "hello" })).text).toBe("azure-ok");
+    expect(seen.url.pathname).toBe("/openai/v1/responses");
+    expect(seen.url.searchParams.get("api-version")).toBe("v1");
+    expect(seen.apiKey).toBe("azure-key");
+    expect(seen.authorization).toBeNull();
+    // deployment-scoped 路径不改写：请求 model 即 deployment 名（omp buildAzureResponsesRequest）。
+    expect(seen.body.model).toBe("my-deployment");
+  });
+
+  it("ollama: openai-compatible chat completions，无 key 时 dummy key 容忍 keyless 本地端点", async () => {
+    const seen: { url: URL; authorization: string | null } = {
+      url: new URL("https://placeholder.invalid/"),
+      authorization: null,
+    };
+    const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
+      const request = new Request(input, init);
+      seen.url = new URL(request.url);
+      seen.authorization = request.headers.get("authorization");
+      return Response.json({
+        id: "ollama",
+        object: "chat.completion",
+        created: 1,
+        model: "llama3.1",
+        choices: [
+          { index: 0, message: { role: "assistant", content: "ollama-ok" }, finish_reason: "stop" },
+        ],
+        usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+      });
+    });
+    const execution = createExecution(fetchFn);
+    const bound = execution.bindModel({
+      providerId: "ollama",
+      modelId: "llama3.1",
+      supportsJsonSchemaOutput: false,
+      optionSpecs: { reasoningLevel: { map: "{}" }, maxOutputTokens: { map: "{}" } },
+      providerConfig: {
+        api: { type: "ollama-chat", baseUrl: "http://localhost:11434/v1" },
+        access: { type: "api-key" },
+      },
+    });
+    const resolved = bound.resolveRequest({
+      options: { reasoningLevel: "disabled", maxOutputTokens: 32 },
+    });
+    expect((await generateText({ model: resolved.model, prompt: "hello" })).text).toBe("ollama-ok");
+    expect(seen.url.pathname).toBe("/v1/chat/completions");
+    expect(seen.authorization).toBe("Bearer ollama");
+  });
+});

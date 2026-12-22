@@ -26,6 +26,7 @@ import { withOpenRouterAttributionHeaders } from "@kanbanos/shared";
 import { createAnthropicCompatFetch } from "./anthropic-stream-compat.js";
 import { createGitLabDuoFetch } from "./gitlab-duo-fetch.js";
 import { createOpenAICodexFetch } from "./openai-codex-fetch.js";
+import { createAzureOpenAIResponsesFetch } from "./azure-openai-fetch.js";
 import { createModelRequestSecurityState } from "./request-security-edition/index.js";
 import type { ModelRequestSecurityState, ModelRequestSecurityPort } from "./request-security.js";
 import { createOpenAIResponsesJsonCompatFetch } from "./openai-responses-json-compat.js";
@@ -344,7 +345,12 @@ export class AiSdkModelExecution {
           apiKey,
           baseURL: providerConfig.baseURL,
           fetch:
-            providerConfig.providerOptions?.apiFormat === "openai-codex-responses" &&
+            providerConfig.providerOptions?.apiFormat === "azure-openai-responses"
+              ? createAzureOpenAIResponsesFetch(
+                  createOpenAIResponsesJsonCompatFetch(optionFetch),
+                  apiKey,
+                )
+              : providerConfig.providerOptions?.apiFormat === "openai-codex-responses" &&
             apiKey &&
             isChatGptBaseUrl(providerConfig.baseURL)
               ? createOpenAICodexFetch(createOpenAIResponsesJsonCompatFetch(optionFetch), apiKey)
@@ -374,7 +380,11 @@ export class AiSdkModelExecution {
         const provider = createOpenAICompatible<string, string, string, string>({
           name: providerConfig.name ?? providerId,
           baseURL: providerConfig.baseURL,
-          apiKey,
+          // Ollama 本地端点可无 key（keyless）：无凭据时发 dummy key，避免 SDK 因缺 key 拦截本地请求；
+          // 有凭据（如 Ollama Cloud）时原样使用。
+          apiKey:
+            apiKey ??
+            (providerConfig.providerOptions?.apiFormat === "ollama-chat" ? "ollama" : undefined),
           fetch: optionFetch,
           headers,
           // OpenAI Compatible 流式 usage 需要显式请求，Usage 是执行结果的一部分。
@@ -457,6 +467,12 @@ function toAiSdkProviderConfig(
       return { kind: "anthropic", ...common };
     case "openai-responses":
       return { kind: "openai", ...common };
+    case "azure-openai-responses":
+      // 与 openai-responses 共用 Responses payload；api-key 头与 api-version 查询由 fetch 层改写（见 azure-openai-fetch）。
+      return { kind: "openai", ...common };
+    case "ollama-chat":
+      // Ollama 的 OpenAI 兼容面（chat completions）：baseUrl 含 /v1，本机免 key 由工厂层 dummy key 容忍。
+      return { kind: "openai-compatible", name: providerId, ...common };
     case "openai-chat-completions":
       return { kind: "openai-compatible", name: providerId, ...common };
     case GOOGLE_INTERACTIONS_API_FORMAT:
