@@ -427,11 +427,12 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
                   // 模板没有 baseUrl 时留空让用户填写，不再静默回退到 11434 默认端口；
                   // 非本地模板预填其模板默认 baseUrl（字段不展示时不发送）。
                   const templateBaseUrl = template.config.api?.baseUrl;
+                  const normalizedTemplateBaseUrl = templateBaseUrl
+                    ? normalizeLocalBaseUrl(templateBaseUrl)
+                    : null;
                   setBaseUrlValue(
                     template.templateId === LOCAL_PROVIDER_TEMPLATE_ID
-                      ? templateBaseUrl && normalizeLocalBaseUrl(templateBaseUrl)
-                        ? templateBaseUrl
-                        : ""
+                      ? (normalizedTemplateBaseUrl ?? "")
                       : (templateBaseUrl ?? ""),
                   );
                 }}

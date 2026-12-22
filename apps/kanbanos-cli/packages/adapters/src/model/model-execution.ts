@@ -336,45 +336,61 @@ export class AiSdkModelExecution {
     // target is re-validated at fetch time and redirects are never followed
     // unchecked (local endpoints use manual, re-validated hops).
     const guardedFetch: ProviderFetch = async (input, init) => {
-      // No bypass: Request inputs are normalized to URL + init so they pass
-      // the same fetch-time revalidation and redirect guard.
       let url: string;
       let effectiveInit: RequestInit | undefined = init;
       if (input instanceof Request) {
-        url = input.url;
-        const body =
-          input.method === "GET" || input.method === "HEAD"
-            ? undefined
-            : await input.clone().arrayBuffer();
+        // F-61: merge exactly like native fetch(input, init) — init wins
+        // where present — and keep the (possibly streaming) body as-is
+        // instead of buffering/truncating it via arrayBuffer().
+        const merged = init ? new Request(input, init) : input;
+        url = merged.url;
         effectiveInit = {
-          method: input.method,
-          headers: input.headers,
-          signal: input.signal,
-          redirect: input.redirect,
-          body: body === undefined ? undefined : body,
-          ...init,
-        };
+          method: merged.method,
+          headers: merged.headers,
+          signal: merged.signal,
+          redirect: merged.redirect,
+          mode: merged.mode,
+          credentials: merged.credentials,
+          cache: merged.cache,
+          integrity: merged.integrity,
+          keepalive: merged.keepalive,
+          body: merged.body ?? undefined,
+          ...(merged.body ? { duplex: "half" } : {}),
+        } as RequestInit & { duplex?: "half" };
       } else {
         url = typeof input === "string" ? input : input instanceof URL ? input.href : String(input);
       }
+      const parsed = new URL(url);
+      if (parsed.username || parsed.password) throw new Error(`供应商请求 URL 无效: ${url}`);
+      // F-60/F-59: locality comes from the configured provider, not from
+      // classifying the request URL; local requests are pinned to the
+      // configured origin.
       let isLocal = false;
+      let configuredOrigin: string | undefined;
       try {
-        const parsed = new URL(url);
-        assertValidLocalBaseUrl(parsed.origin + parsed.pathname);
+        assertValidLocalBaseUrl(providerConfig.baseURL);
         isLocal = true;
+        configuredOrigin = new URL(providerConfig.baseURL).origin;
       } catch {
         isLocal = false;
       }
-      if (!isLocal) {
-        // F-51 fetch-time DNS recheck: a public name resolving/rebinding to
-        // loopback/link-local/private must be blocked before connecting.
-        const { assertPublicEgressDestination, defaultPublicDnsLookup } =
-          await import("../http/public-egress-policy.js");
-        await assertPublicEgressDestination(new URL(url), defaultPublicDnsLookup(), {
-          signal: effectiveInit?.signal ?? undefined,
-        });
+      if (isLocal && parsed.origin !== configuredOrigin) {
+        throw new Error(`本地供应商请求 origin 与配置不一致: ${parsed.origin}`);
       }
-      return fetchProviderUrl(isLocal ? "local" : undefined, url, effectiveInit);
+      // F-58: DNS/public-egress recheck on the initial URL and every
+      // redirect hop, via fetchProviderUrl's per-hop hook.
+      const assertDestination = isLocal
+        ? undefined
+        : async (target: URL) => {
+            const { assertPublicEgressDestination, defaultPublicDnsLookup } =
+              await import("../http/public-egress-policy.js");
+            await assertPublicEgressDestination(target, defaultPublicDnsLookup(), {
+              signal: effectiveInit?.signal ?? undefined,
+            });
+          };
+      return fetchProviderUrl(isLocal ? "local" : undefined, url, effectiveInit, {
+        assertDestination,
+      });
     };
     const optionFetch =
       optionMaps && optionValues

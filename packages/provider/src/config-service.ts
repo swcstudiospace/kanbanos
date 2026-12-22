@@ -206,7 +206,7 @@ function stripHostDecorations(hostnameRaw: string): string {
   return hostname;
 }
 
-function assertValidLocalHost(value: string): URL {
+function assertValidLocalHost(value: string, options: { allowAnyPath?: boolean } = {}): URL {
   let parsed: URL;
   try {
     parsed = new URL(value);
@@ -253,7 +253,10 @@ function assertValidLocalHost(value: string): URL {
     throw new Error(`本地供应商 baseUrl 无效: ${value}`);
   }
   const localPath = parsed.pathname.replace(/\/+$/, "");
-  if (!/^$|^(\/(v1|v1beta|api|anthropic|openai))(\/.*)?$/.test(localPath)) {
+  if (
+    !options.allowAnyPath &&
+    !/^$|^(\/(v1|v1beta|api|anthropic|openai))(\/.*)?$/.test(localPath)
+  ) {
     throw new Error(`本地供应商 baseUrl 无效: ${value}`);
   }
   return parsed;
@@ -339,45 +342,78 @@ function assertNotBlockedBaseUrl(value: string | undefined): void {
  * that must follow a redirect must re-validate each hop via
  * assertValidLocalRedirectTarget instead of default following.
  */
+export interface ProviderFetchOptions {
+  /** Per-hop destination check (e.g. DNS/public-egress) applied to the initial URL and every redirect target. */
+  readonly assertDestination?: (url: URL) => Promise<void> | void;
+}
+
+const SENSITIVE_HEADER = /^(authorization|proxy-authorization|cookie)$|api[-_]?key|auth[-_]?token|access[-_]?token/i;
+
+function stripSensitiveHeaders(init: RequestInit): RequestInit {
+  if (!init.headers) return { ...init };
+  const headers = new Headers(init.headers);
+  for (const name of [...headers.keys()]) {
+    if (SENSITIVE_HEADER.test(name)) headers.delete(name);
+  }
+  return { ...init, headers };
+}
+
+function nextInitAfterRedirect(
+  currentInit: RequestInit,
+  status: number,
+  crossOrigin: boolean,
+): RequestInit {
+  let next = crossOrigin ? stripSensitiveHeaders(currentInit) : { ...currentInit };
+  // F-57: never forward the body to a different origin on 307/308.
+  if (crossOrigin && (status === 307 || status === 308)) next = { ...next, body: undefined };
+  const method = currentInit.method?.toUpperCase();
+  if (status === 303 || ((status === 301 || status === 302) && method === "POST")) {
+    next = { ...next, method: "GET", body: undefined };
+  }
+  return next;
+}
+
 export function assertValidLocalRedirectTarget(currentUrl: string, location: string): string {
   const resolved = new URL(location, currentUrl);
-  // Same rules as a configured local baseUrl: reject search/hash (and
-  // credentials) instead of silently dropping them from the check while
-  // returning them in the result.
   if (resolved.search || resolved.hash || resolved.username || resolved.password) {
     throw new Error(`本地供应商重定向无效: ${resolved.toString()}`);
   }
-  assertValidLocalHost(resolved.origin + resolved.pathname);
+  // F-59: pin redirects to the exact configured origin; a different
+  // loopback/private/public host is never an acceptable hop.
+  if (resolved.origin !== new URL(currentUrl).origin) {
+    throw new Error(`本地供应商重定向无效: ${resolved.toString()}`);
+  }
+  assertValidLocalHost(resolved.origin + resolved.pathname, { allowAnyPath: true });
   return resolved.toString();
 }
 
 export async function fetchLocalProviderUrl(
   input: string | URL,
   init: RequestInit = {},
+  options: ProviderFetchOptions = {},
 ): Promise<Response> {
   const url = input.toString();
   const parsed = new URL(url);
-  assertValidLocalHost(parsed.origin + parsed.pathname);
+  if (parsed.username || parsed.password) {
+    throw new Error(`本地供应商 baseUrl 无效: ${url}`);
+  }
+  assertValidLocalHost(parsed.origin + parsed.pathname, { allowAnyPath: true });
   const redirectMode = init.redirect ?? "follow";
   if (redirectMode === "error" || redirectMode === "manual") {
+    await options.assertDestination?.(parsed);
     return fetch(url, { ...init, redirect: redirectMode });
   }
-  // Default fetch following is replaced by manual hops re-validated via
-  // assertValidLocalRedirectTarget, so a local endpoint cannot 3xx the
-  // backend request (with its API key) to a public/internal target.
   let current = url;
   let currentInit: RequestInit = { ...init };
   for (let hop = 0; hop <= 5; hop += 1) {
+    await options.assertDestination?.(new URL(current));
     const response = await fetch(current, { ...currentInit, redirect: "manual" });
     if (![301, 302, 303, 307, 308].includes(response.status)) return response;
     const location = response.headers.get("location");
     if (!location) return response;
     if (hop === 5) throw new Error("本地供应商重定向过多");
     current = assertValidLocalRedirectTarget(current, location);
-    const method = currentInit.method?.toUpperCase();
-    if (response.status === 303 || ((response.status === 301 || response.status === 302) && method === "POST")) {
-      currentInit = { ...currentInit, method: "GET", body: undefined };
-    }
+    currentInit = nextInitAfterRedirect(currentInit, response.status, false);
   }
   throw new Error("本地供应商重定向过多");
 }
@@ -393,15 +429,23 @@ export async function fetchProviderUrl(
   templateId: string | undefined,
   input: string | URL,
   init: RequestInit = {},
+  options: ProviderFetchOptions = {},
 ): Promise<Response> {
   const url = input.toString();
-  if (templateId === LOCAL_TEMPLATE_ID) return fetchLocalProviderUrl(url, init);
+  if (templateId === LOCAL_TEMPLATE_ID) return fetchLocalProviderUrl(url, init, options);
   const parsed = new URL(url);
+  if (parsed.username || parsed.password) throw new Error(`供应商 baseUrl 无效: ${url}`);
   assertNotBlockedBaseUrl(parsed.origin + parsed.pathname);
-  if ((init.redirect ?? "follow") !== "follow") return fetch(url, init);
+  if ((init.redirect ?? "follow") !== "follow") {
+    await options.assertDestination?.(parsed);
+    return fetch(url, init);
+  }
   let current = url;
   let currentInit: RequestInit = { ...init };
   for (let hop = 0; hop <= 5; hop += 1) {
+    // F-58: re-check every hop's destination (DNS/public-egress in the
+    // caller chain), not just the unresolved origin+pathname string.
+    await options.assertDestination?.(new URL(current));
     const response = await fetch(current, { ...currentInit, redirect: "manual" });
     if (![301, 302, 303, 307, 308].includes(response.status)) return response;
     const location = response.headers.get("location");
@@ -410,11 +454,9 @@ export async function fetchProviderUrl(
     const resolved = new URL(location, current);
     if (resolved.username || resolved.password) throw new Error(`供应商重定向无效: ${resolved}`);
     assertNotBlockedBaseUrl(resolved.origin + resolved.pathname);
+    const crossOrigin = resolved.origin !== new URL(current).origin;
     current = resolved.toString();
-    const method = currentInit.method?.toUpperCase();
-    if (response.status === 303 || ((response.status === 301 || response.status === 302) && method === "POST")) {
-      currentInit = { ...currentInit, method: "GET", body: undefined };
-    }
+    currentInit = nextInitAfterRedirect(currentInit, response.status, crossOrigin);
   }
   throw new Error("供应商重定向过多");
 }
