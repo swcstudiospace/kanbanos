@@ -365,12 +365,10 @@ function scrubSmokeValue(v) {
         const attribution = [error && error.code, error && error.url, error && error.request?.url, error && error.stack].filter(Boolean).join(' ');
         realCheckOutcome = (realCheckTimedOut ? 'timeout:' : 'rejected:') + (message + ' ' + attribution).replace(/\\s+/g, ' ').slice(0, 300);
         if (realCheckTimedOut) {
-          // F-42/F-10: race 超时不取消底层请求；先等底层 settle 再由下方重采 evil/feed 证据
-          // （30s 宽限仍未 settle 则抛错、不发 SOURCE_SMOKE_RESULT，避免迟到请求晚于取证）。
-          // 宽限内 settle 的真实结果不得被 timeout 标签丢弃：resolved 记 'resolved'，
-          // rejected 按其自身 message/attribution 记 'rejected:'（外层仍只接受 api.github.com 归因）；
-          // 慢但成功的 GitHub check 不因 >15s 而误判，信任边界仍由 settle 后重采的 feed/evil 证据判定。
-          throw new Error('real GitHub check deadline exceeded (15s): timeout is a hard failure, no evidence emitted; trusted=' + trustedRequests.length + ' evil=' + evilRequests.length); const settledOutcome = await Promise.race([
+          // F-42/F-10: race 超时不取消底层请求；先等底层 settle（30s 宽限）再由下方重采
+          // evil/feed 证据。不再 throw 丢弃证据：宽限内 settle 与否都记 timeout: outcome
+          // 后照常发出 SOURCE_SMOKE_RESULT，由外层失败关闭并在 settle 后重采证据判定。
+          const settledOutcome = await Promise.race([
             realPromise.then(() => ({ settled: true, ok: true }), (lateError) => ({ settled: true, ok: false, error: lateError })),
             new Promise((done) => setTimeout(() => done({ settled: false }), 30000)),
           ]);
@@ -925,7 +923,7 @@ async function runFixture(scenario, root, extraEnv) {
   assert.ok(line, "missing SOURCE_SMOKE_RESULT for " + scenario.name + "; see " + resolve(root, "runtime.log"));
   // F-15: 直接解析夹具已深层脱敏发出的结果行、不再整行 scrub 改写证据；下方 assertNoSensitiveLeak
   // 对解析后结果断言（夹具若漏脱敏则大声失败，而非父进程静默替换字段值）。
-  const result = JSON.parse(scrub(line).slice("SOURCE_SMOKE_RESULT=".length));
+  const result = JSON.parse(line.slice("SOURCE_SMOKE_RESULT=".length));
   const resultJson = JSON.stringify(result, null, 2);
   assertNoSensitiveLeak(resultJson, "result.json for " + scenario.name);
   await writeFile(resolve(root, "result.json"), resultJson);
