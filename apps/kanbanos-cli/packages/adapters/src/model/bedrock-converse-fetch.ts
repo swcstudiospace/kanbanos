@@ -330,10 +330,21 @@ function buildConverseRequest(body: {
       messages.push({ role: "assistant", content: content.length > 0 ? content : [{ text: "" }] });
     } else if (message.role === "tool") {
       const blocks = openAiBlocks(message.content);
-      messages.push({
-        role: "user",
-        content: [{ toolResult: { toolUseId: message.tool_call_id ?? "", content: blocks.length > 0 ? blocks : [{ text: "" }] } }],
-      });
+      const toolBlock = {
+        toolResult: { toolUseId: message.tool_call_id ?? "", content: blocks.length > 0 ? blocks : [{ text: "" }] },
+      };
+      const last = messages.at(-1);
+      const lastContent = last?.["content"];
+      if (
+        last?.role === "user" &&
+        Array.isArray(lastContent) &&
+        lastContent.length > 0 &&
+        lastContent.every((b) => typeof b === "object" && b !== null && "toolResult" in b)
+      ) {
+        (lastContent as Array<Record<string, unknown>>).push(toolBlock);
+      } else {
+        messages.push({ role: "user", content: [toolBlock] });
+      }
     } else {
       const blocks = openAiBlocks(message.content);
       messages.push({ role: "user", content: blocks.length > 0 ? blocks : [{ text: "" }] });
@@ -402,6 +413,8 @@ function parseEventStreamFrame(frame: Uint8Array): BedrockFrame | undefined {
   const headersEnd = 12 + headersLen;
   let offset = 12;
   let eventType = "";
+  let messageType = "";
+  let exceptionType = "";
   const fixedSizes: Record<number, number> = { 0: 0, 1: 0, 2: 1, 3: 2, 4: 4, 5: 8, 8: 8, 9: 16 };
   while (offset < headersEnd) {
     const nameLen = frame[offset]!;
@@ -413,23 +426,60 @@ function parseEventStreamFrame(frame: Uint8Array): BedrockFrame | undefined {
     if (valueType === 7 || valueType === 6) {
       const valueLen = frame[offset]! * 256 + frame[offset + 1]!;
       offset += 2;
-      const value = new TextDecoder().decode(frame.subarray(offset, offset + valueLen));
+      const value = valueType === 7 ? new TextDecoder().decode(frame.subarray(offset, offset + valueLen)) : "";
       offset += valueLen;
       if (name === ":event-type") eventType = value;
+      else if (name === ":message-type") messageType = value;
+      else if (name === ":exception-type") exceptionType = value;
     } else {
       offset += fixedSizes[valueType] ?? 0;
     }
   }
-  if (eventType.length === 0) return undefined;
+  const isException = messageType === "exception" || messageType === "error" || exceptionType.length > 0;
+  const effectiveEventType = isException ? "exception" : eventType;
+  if (effectiveEventType.length === 0) return undefined;
+  const payloadBytes = frame.subarray(headersEnd, frame.length - 4);
   try {
-    const parsed: unknown = JSON.parse(new TextDecoder().decode(frame.subarray(headersEnd, frame.length - 4)));
+    const parsed: unknown = JSON.parse(new TextDecoder().decode(payloadBytes));
     if (typeof parsed === "object" && parsed !== null) {
-      return { eventType, payload: parsed as Record<string, unknown> };
+      const payload = parsed as Record<string, unknown>;
+      if (exceptionType.length > 0 && payload["__type"] === undefined) payload["__type"] = exceptionType;
+      return { eventType: effectiveEventType, payload };
     }
+    if (isException) return { eventType: effectiveEventType, payload: { message: String(parsed) } };
   } catch {
+    if (isException) {
+      return {
+        eventType: effectiveEventType,
+        payload: {
+          message: new TextDecoder().decode(payloadBytes),
+          ...(exceptionType.length > 0 ? { __type: exceptionType } : {}),
+        },
+      };
+    }
     return undefined;
   }
   return undefined;
+}
+
+function throwIfBedrockExceptionFrame(frame: BedrockFrame): void {
+  const type = frame.eventType.toLowerCase();
+  if (!(type === "exception" || type === "error" || type.includes("exception"))) return;
+  const payload = frame.payload;
+  const errorValue = payload["error"];
+  let detail: string | undefined;
+  if (typeof errorValue === "string") detail = errorValue;
+  else if (typeof errorValue === "object" && errorValue !== null) {
+    const nested = (errorValue as Record<string, unknown>)["message"];
+    if (typeof nested === "string") detail = nested;
+  }
+  if (detail === undefined) {
+    for (const key of ["message", "Message", "__type", "type", "exceptionType", "code"]) {
+      const value = payload[key];
+      if (typeof value === "string" && value.length > 0) { detail = value; break; }
+    }
+  }
+  throw new Error(`Amazon Bedrock event stream error (${frame.eventType}): ${detail ?? JSON.stringify(payload)}`);
 }
 
 const MAX_EVENT_STREAM_FRAME_BYTES = 16 * 1024 * 1024;
@@ -526,7 +576,7 @@ interface BedrockToolCallState {
  */
 export function createBedrockConverseFetch(
   underlying: typeof fetch,
-  options: { apiKey?: string; now?: () => Date },
+  options: { apiKey?: string; now?: () => Date; headers?: Record<string, string> },
 ): typeof fetch {
   return async (input, init) => {
     const credentials = decodeBedrockCredentials(options.apiKey);
@@ -576,13 +626,23 @@ export function createBedrockConverseFetch(
       credentials,
       now: (options.now ?? (() => new Date()))(),
     });
-    const headers = new Headers({
-      "content-type": "application/json",
-      accept: "application/vnd.amazon.eventstream",
-      "x-amz-date": signed["x-amz-date"],
-      "x-amz-content-sha256": signed["x-amz-content-sha256"],
-      authorization: signed.authorization,
-    });
+    const headers = new Headers(input instanceof Request ? input.headers : undefined);
+    if (init?.headers !== undefined) {
+      for (const [name, value] of new Headers(init.headers)) headers.set(name, value);
+    }
+    if (options.headers !== undefined) {
+      for (const [name, value] of Object.entries(options.headers)) headers.set(name, value);
+    }
+    // Signed/managed headers are replaced below; all other caller/provider-config
+    // headers (gateway routing, attribution, …) are preserved.
+    for (const name of ["authorization", "content-type", "accept", "host", "content-length", "x-amz-date", "x-amz-content-sha256", "x-amz-security-token"]) {
+      headers.delete(name);
+    }
+    headers.set("content-type", "application/json");
+    headers.set("accept", "application/vnd.amazon.eventstream");
+    headers.set("x-amz-date", signed["x-amz-date"]);
+    headers.set("x-amz-content-sha256", signed["x-amz-content-sha256"]);
+    headers.set("authorization", signed.authorization);
     if (signed["x-amz-security-token"] !== undefined) {
       headers.set("x-amz-security-token", signed["x-amz-security-token"]);
     }
@@ -606,6 +666,7 @@ export function createBedrockConverseFetch(
             let usage: Record<string, number> | undefined;
             const toolByBlock = new Map<number, BedrockToolCallState>();
             for await (const frame of frames) {
+              throwIfBedrockExceptionFrame(frame);
               if (frame.eventType === "contentBlockStart") {
                 const start = frame.payload["start"];
                 const toolUse =
@@ -677,6 +738,7 @@ export function createBedrockConverseFetch(
     let usage: Record<string, number> | undefined;
     const toolByBlock = new Map<number, BedrockToolCallState>();
     for await (const frame of frames) {
+      throwIfBedrockExceptionFrame(frame);
       if (frame.eventType === "contentBlockStart") {
         const start = frame.payload["start"];
         const toolUse =

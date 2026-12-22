@@ -277,9 +277,12 @@ function credentialEntryFlow(
     if (value === "") missing.push(name);
     else values[name] = value;
   }
-  // 可选字段透传（amazon-bedrock sessionToken）：必填校验不含它，但 auth 层序列化时需要。
-  const sessionToken = fields?.["sessionToken"]?.trim() ?? "";
-  if (sessionToken.length > 0) values["sessionToken"] = sessionToken;
+  // 可选字段透传仅限声明它的 provider（amazon-bedrock sessionToken）；其余 provider 即使
+  // 调用方带了 stray sessionToken 也不得进入 values（auth 层按各 provider spec 拒绝/忽略）。
+  if (providerId === "amazon-bedrock") {
+    const sessionToken = fields?.["sessionToken"]?.trim() ?? "";
+    if (sessionToken.length > 0) values["sessionToken"] = sessionToken;
+  }
   if (missing.length > 0) {
     throw new ProtocolRequestError(-32602, `${providerId} requires fields: ${missing.join(", ")}`);
   }

@@ -224,6 +224,17 @@ export function createGoogleVertexFetch(
   },
 ): typeof fetch {
   return async (input, init) => {
+    const rawUrl = input instanceof Request ? input.url : typeof input === "string" ? input : input.href;
+    let parsed: URL | undefined;
+    let match: RegExpExecArray | null = null;
+    try {
+      parsed = new URL(rawUrl);
+      match = /\/models\/([^/:]+)(?::([A-Za-z]+))?/.exec(parsed.pathname);
+    } catch {
+      match = null;
+    }
+    // 非 Vertex publisher 形状（含相对 URL）：不解析 ADC/project，原样透传交给 underlying 处理/拒绝。
+    if (parsed === undefined || match === null) return underlying(input, init);
     const adcPath = resolveAdcPath(options.apiKey, options.headers);
     const accessToken = await accessTokenForAdc(options.tokenFetch ?? underlying, adcPath);
     const { project, location } = resolveVertexProjectLocation(options);
@@ -236,23 +247,14 @@ export function createGoogleVertexFetch(
     headers.delete(VERTEX_LOCATION_HEADER);
     headers.delete(VERTEX_ADC_PATH_HEADER);
     headers.set("Authorization", `Bearer ${accessToken}`);
-    const rawUrl = input instanceof Request ? input.url : typeof input === "string" ? input : input.href;
     let url = rawUrl;
-    try {
-      const parsed = new URL(rawUrl);
-      const match = /\/models\/([^/:]+)(?::([A-Za-z]+))?/.exec(parsed.pathname);
-      if (match !== null) {
-        const modelId = match[1]!;
-        const action = match[2] ?? "generateContent";
-        parsed.pathname =
-          `/${VERTEX_API_VERSION}/projects/${project}/locations/${location}` +
-          `/publishers/google/models/${modelId}:${action}`;
-        parsed.searchParams.delete("key");
-        url = parsed.toString();
-      }
-    } catch {
-      // 非绝对 URL 原样透传（同 azure shim 约定），鉴权头仍已注入。
-    }
+    const modelId = match[1]!;
+    const action = match[2] ?? "generateContent";
+    parsed.pathname =
+      `/${VERTEX_API_VERSION}/projects/${project}/locations/${location}` +
+      `/publishers/google/models/${modelId}:${action}`;
+    parsed.searchParams.delete("key");
+    url = parsed.toString();
     if (input instanceof Request) {
       // fetch(Request, init) 语义：init 中已定义的字段覆盖 Request，其余字段保留；
       // headers 传已合并表（勿直传 init，否则整表覆盖丢失注入的 Authorization 等头）。
@@ -521,6 +523,8 @@ function parseEventStreamFrame(frame: Uint8Array): KiroFrame | undefined {
   const headersEnd = 12 + headersLen;
   let offset = 12;
   let eventType = "";
+  let messageType = "";
+  let exceptionType = "";
   const fixedSizes: Record<number, number> = { 0: 0, 1: 0, 2: 1, 3: 2, 4: 4, 5: 8, 8: 8, 9: 16 };
   while (offset < headersEnd) {
     const nameLen = frame[offset]!;
@@ -535,6 +539,8 @@ function parseEventStreamFrame(frame: Uint8Array): KiroFrame | undefined {
       const value = new TextDecoder().decode(frame.subarray(offset, offset + valueLen));
       offset += valueLen;
       if (name === ":event-type") eventType = value;
+      else if (name === ":message-type") messageType = value;
+      else if (name === ":exception-type") exceptionType = value;
     } else if (valueType === 6) {
       const valueLen = frame[offset]! * 256 + frame[offset + 1]!;
       offset += 2 + valueLen;
@@ -542,17 +548,127 @@ function parseEventStreamFrame(frame: Uint8Array): KiroFrame | undefined {
       offset += fixedSizes[valueType] ?? 0;
     }
   }
-  if (eventType.length === 0) return undefined;
+  const isException =
+    messageType === "exception" || messageType === "error" || exceptionType.length > 0;
+  const effectiveEventType = isException ? "exception" : eventType;
+  if (effectiveEventType.length === 0) return undefined;
   const payloadBytes = frame.subarray(headersEnd, frame.length - 4);
   try {
     const parsed: unknown = JSON.parse(new TextDecoder().decode(payloadBytes));
     if (typeof parsed === "object" && parsed !== null) {
-      return { eventType, payload: parsed as Record<string, unknown> };
+      const payload = parsed as Record<string, unknown>;
+      if (exceptionType.length > 0 && payload["__type"] === undefined) payload["__type"] = exceptionType;
+      return { eventType: effectiveEventType, payload };
     }
+    if (isException) return { eventType: effectiveEventType, payload: { message: String(parsed) } };
   } catch {
+    if (isException) {
+      return {
+        eventType: effectiveEventType,
+        payload: {
+          message: new TextDecoder().decode(payloadBytes),
+          ...(exceptionType.length > 0 ? { __type: exceptionType } : {}),
+        },
+      };
+    }
     return undefined;
   }
   return undefined;
+}
+
+function isEventStreamExceptionFrame(frame: KiroFrame): boolean {
+  const type = frame.eventType.toLowerCase();
+  return type === "exception" || type === "error" || type.includes("exception");
+}
+
+function throwIfKiroExceptionFrame(frame: KiroFrame): void {
+  if (!isEventStreamExceptionFrame(frame)) return;
+  const payload = frame.payload;
+  const errorValue = payload["error"];
+  let detail: string | undefined;
+  if (typeof errorValue === "string") detail = errorValue;
+  else if (typeof errorValue === "object" && errorValue !== null) {
+    const nested = (errorValue as Record<string, unknown>)["message"];
+    if (typeof nested === "string") detail = nested;
+  }
+  if (detail === undefined) {
+    for (const key of ["message", "Message", "__type", "type", "exceptionType", "code"]) {
+      const value = payload[key];
+      if (typeof value === "string" && value.length > 0) {
+        detail = value;
+        break;
+      }
+    }
+  }
+  throw new Error(`Kiro event stream error (${frame.eventType}): ${detail ?? JSON.stringify(payload)}`);
+}
+
+interface KiroToolCallState {
+  index: number;
+  id: string;
+  name: string;
+  arguments: string;
+  emitted: boolean;
+}
+
+function extractKiroToolUse(payload: Record<string, unknown>): {
+  id?: string;
+  name?: string;
+  inputText: string;
+  inputIsCompleteObject: boolean;
+} | undefined {
+  const nested =
+    typeof payload["toolUse"] === "object" && payload["toolUse"] !== null
+      ? (payload["toolUse"] as Record<string, unknown>)
+      : payload;
+  const pickString = (...keys: string[]): string | undefined => {
+    for (const key of keys) {
+      const value = nested[key] ?? payload[key];
+      if (typeof value === "string" && value.length > 0) return value;
+    }
+    return undefined;
+  };
+  const fn =
+    typeof nested["function"] === "object" && nested["function"] !== null
+      ? (nested["function"] as Record<string, unknown>)
+      : undefined;
+  const id = pickString("toolUseId", "toolUseID", "toolCallId", "id");
+  const name = pickString("name", "toolName") ?? (typeof fn?.["name"] === "string" ? fn["name"] : undefined);
+  const rawInput = nested["input"] ?? nested["arguments"] ?? nested["args"] ?? fn?.["arguments"] ?? payload["input"];
+  if (id === undefined && name === undefined && rawInput === undefined) return undefined;
+  if (typeof rawInput === "string") return { id, name, inputText: rawInput, inputIsCompleteObject: false };
+  if (rawInput !== undefined) return { id, name, inputText: JSON.stringify(rawInput), inputIsCompleteObject: true };
+  return { id, name, inputText: "", inputIsCompleteObject: false };
+}
+
+function applyKiroToolUse(
+  states: Map<string, KiroToolCallState>,
+  payload: Record<string, unknown>,
+): { state: KiroToolCallState; delta: string } | undefined {
+  const extracted = extractKiroToolUse(payload);
+  if (extracted === undefined) return undefined;
+  const key = extracted.id ?? (extracted.name !== undefined ? `name:${extracted.name}` : `index:${states.size}`);
+  let state = states.get(key);
+  if (state === undefined) {
+    state = {
+      index: states.size,
+      id: extracted.id ?? `tool_${states.size}`,
+      name: extracted.name ?? "",
+      arguments: "",
+      emitted: false,
+    };
+    states.set(key, state);
+  }
+  if (extracted.name !== undefined && extracted.name.length > 0) state.name = extracted.name;
+  let delta = "";
+  if (extracted.inputIsCompleteObject) {
+    state.arguments = extracted.inputText;
+    delta = extracted.inputText;
+  } else if (extracted.inputText.length > 0) {
+    state.arguments += extracted.inputText;
+    delta = extracted.inputText;
+  }
+  return { state, delta };
 }
 
 const MAX_EVENT_STREAM_FRAME_BYTES = 16 * 1024 * 1024;
@@ -617,10 +733,9 @@ function openAiChunk(model: string, delta: Record<string, unknown>, finishReason
 
 /**
  * 包裹 OpenAI-compatible fetch：chat completions 请求翻译为 Kiro GenerateAssistantResponse
- * （bearer，非 SigV4，见文件头证据），event-stream 的 assistantResponseEvent 文本翻译回
- * chat.completion JSON（stream:false）或 SSE chunk（stream:true）。reasoning/toolUseEvent
- * 的增量翻译不在本切片：reasoning 事件丢弃，toolUseEvent 不成 tool_calls（历史轮的
- * toolUses/toolResults 结构映射仍保留，见 buildKiroRequest）。
+ * （bearer，非 SigV4，见文件头证据），event-stream 的 assistantResponseEvent 文本与
+ * toolUseEvent 工具调用翻译回 chat.completion JSON（stream:false）或 SSE chunk
+ *（stream:true）；reasoning 事件丢弃，exception/error 帧显式报错不掩盖为成功空完成。
  */
 export function createKiroFetch(
   underlying: typeof fetch,
@@ -677,17 +792,36 @@ export function createKiroFetch(
           try {
             controller.enqueue(encoder.encode(openAiChunk(model, { role: "assistant", content: "" }, null)));
             let usage: Record<string, number> | undefined;
+            const toolStates = new Map<string, KiroToolCallState>();
             for await (const frame of frames) {
+              throwIfKiroExceptionFrame(frame);
               if (frame.eventType === "assistantResponseEvent") {
                 const content = frame.payload["content"];
                 if (typeof content === "string" && content.length > 0) {
                   controller.enqueue(encoder.encode(openAiChunk(model, { content }, null)));
                 }
+              } else if (frame.eventType === "toolUseEvent") {
+                const applied = applyKiroToolUse(toolStates, frame.payload);
+                if (applied !== undefined) {
+                  const { state, delta } = applied;
+                  const toolCall: Record<string, unknown> = state.emitted
+                    ? { index: state.index, function: { arguments: delta } }
+                    : {
+                        index: state.index,
+                        id: state.id,
+                        type: "function",
+                        function: { name: state.name, arguments: delta },
+                      };
+                  state.emitted = true;
+                  controller.enqueue(encoder.encode(openAiChunk(model, { tool_calls: [toolCall] }, null)));
+                }
               } else if (frame.eventType === "metadataEvent") {
                 usage = kiroUsage(frame.payload) ?? usage;
               }
             }
-            controller.enqueue(encoder.encode(openAiChunk(model, {}, "stop", usage)));
+            controller.enqueue(
+              encoder.encode(openAiChunk(model, {}, toolStates.size > 0 ? "tool_calls" : "stop", usage)),
+            );
             controller.enqueue(encoder.encode("data: [DONE]\n\n"));
             controller.close();
           } catch (error) {
@@ -702,21 +836,32 @@ export function createKiroFetch(
     }
     let text = "";
     let usage: Record<string, number> | undefined;
+    const toolStates = new Map<string, KiroToolCallState>();
     for await (const frame of iterateKiroFrames(response.body)) {
+      throwIfKiroExceptionFrame(frame);
       if (frame.eventType === "assistantResponseEvent") {
         const content = frame.payload["content"];
         if (typeof content === "string") text += content;
+      } else if (frame.eventType === "toolUseEvent") {
+        applyKiroToolUse(toolStates, frame.payload);
       } else if (frame.eventType === "metadataEvent") {
         usage = kiroUsage(frame.payload) ?? usage;
       }
     }
+    const toolCalls = [...toolStates.values()].map((state) => ({
+      id: state.id,
+      type: "function",
+      function: { name: state.name, arguments: state.arguments.length > 0 ? state.arguments : "{}" },
+    }));
+    const message: Record<string, unknown> = { role: "assistant", content: text };
+    if (toolCalls.length > 0) message["tool_calls"] = toolCalls;
     return Response.json({
       id: "chatcmpl-kiro",
       object: "chat.completion",
       created: Math.floor(Date.now() / 1000),
       model,
       choices: [
-        { index: 0, message: { role: "assistant", content: text }, finish_reason: "stop" },
+        { index: 0, message, finish_reason: toolCalls.length > 0 ? "tool_calls" : "stop" },
       ],
       ...(usage !== undefined ? { usage } : {}),
     });
