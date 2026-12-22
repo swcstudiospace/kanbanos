@@ -158,6 +158,14 @@ describe("bedrock-converse-stream wire mapping", () => {
     expect(text).toBe("bedrock-ok");
   });
 
+  it("decodeBedrockCredentials accepts launched eu-central-2 and mex-central-1 regions", () => {
+    for (const region of ["eu-central-2", "mex-central-1"]) {
+      expect(
+        decodeBedrockCredentials(JSON.stringify({ accessKeyId: "AKIA", secretAccessKey: "s", region })).region,
+      ).toBe(region);
+    }
+  });
+
   it("decodeBedrockCredentials 拒绝缺失/非 JSON 凭据，不静默裸奔", () => {
     expect(() => decodeBedrockCredentials(undefined)).toThrow(/credentials are missing/);
     expect(() => decodeBedrockCredentials("not-json")).toThrow(/not the serialized/);

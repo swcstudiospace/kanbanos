@@ -154,8 +154,9 @@ function substituteEndpointTokens(
     return endpoint + templateBaseUrl.slice(SNOWFLAKE_PLACEHOLDER_ORIGIN.length);
   }
   if (templateBaseUrl.includes("your-resource")) {
-    // Azure 模板占位 tenant：登录绑定的 tenantHost（endpoint 元数据）替换占位资源名，
-    // 使物化出的 Personal Provider 指向操作者自己的 tenant 而非 your-resource。
+    // Azure 模板占位 tenant：登录绑定的 tenantHost（endpoint 元数据）替换整个占位 host 段，
+    // 使物化出的 Personal Provider 指向操作者自己的 tenant 而非 your-resource；
+    // 只换首标签会保留模板的 .openai.azure.com 后缀，与 *.azure.cn/*.cognitiveservices.* pin 不符。
     let tenantHost: unknown;
     try {
       const parsed: unknown = JSON.parse(endpoint);
@@ -169,7 +170,7 @@ function substituteEndpointTokens(
     if (typeof tenantHost !== "string" || tenantHost.trim() === "") {
       throw new Error("Login endpoint metadata is invalid; sign in again");
     }
-    return templateBaseUrl.replace("your-resource", tenantHost.trim().split(".")[0]!);
+    return templateBaseUrl.replace(/your-resource\.[^/]+/, tenantHost.trim());
   }
   if (presentTokens.length === 0) return undefined;
   let metadata: Record<string, unknown>;

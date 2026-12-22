@@ -134,6 +134,14 @@ describe("credentialEntryResult — amazon-bedrock validation", () => {
     expect(JSON.parse(result.credential.endpoint)).toEqual({ region: "us-east-1" });
   });
 
+  it("accepts launched eu-central-2 and mex-central-1 regions", async () => {
+    for (const region of ["eu-central-2", "mex-central-1"]) {
+      const result = await credentialEntryResult(bedrockFlow({ ...validFields, region }), NOW_MS);
+      expect(JSON.parse(result.apiKey.reveal())).toMatchObject({ region });
+      expect(JSON.parse(result.credential.endpoint)).toEqual({ region });
+    }
+  });
+
   it("rejects an unknown (syntactically valid) AWS region", async () => {
     await expect(
       credentialEntryResult(bedrockFlow({ ...validFields, region: "xx-moon-1" }), NOW_MS),

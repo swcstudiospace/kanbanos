@@ -354,6 +354,46 @@ describe("provider login port", () => {
     );
   });
 
+  it("substitutes the full tenant host for the your-resource placeholder when materializing (azure)", async () => {
+    const created: { templateId?: string; initialConfig?: { api?: { baseUrl?: string } } }[] = [];
+    const configService = {
+      read: async () => ({
+        kanbanosBuiltinProviderTemplates: new Map([
+          [
+            "omp-azure",
+            {
+              templateId: "omp-azure",
+              api: {
+                type: "azure-openai-responses",
+                baseUrl: "https://your-resource.openai.azure.com/openai/v1",
+              },
+            },
+          ],
+        ]),
+      }),
+      createPersonalProvider: async (input: { templateId?: string }) => {
+        created.push(input);
+        return { providerId: "omp-azure-personal" };
+      },
+    };
+    // *.azure.cn / *.cognitiveservices.azure.* tenants: the whole placeholder host
+    // segment must be replaced, not just its first label, so the materialized
+    // hostname equals the login-pinned tenantHost the azure shim enforces.
+    for (const tenantHost of ["myres.openai.azure.cn", "myres.cognitiveservices.azure.com"]) {
+      created.length = 0;
+      await expect(
+        materializeLoginProvider(configService as never, {
+          providerId: "azure",
+          providerName: "Azure OpenAI",
+          accessToken: "az-tok",
+          templateIds: ["omp-azure"],
+          endpoint: JSON.stringify({ tenantHost }),
+        }),
+      ).resolves.toEqual(["omp-azure-personal"]);
+      expect(created[0]?.initialConfig?.api?.baseUrl).toBe(`https://${tenantHost}/openai/v1`);
+    }
+  });
+
   it("writes provider credentials into the shared credential store namespace", async () => {
     const changes: Record<string, string | null>[] = [];
     const sink = createSharedCredentialSink({
