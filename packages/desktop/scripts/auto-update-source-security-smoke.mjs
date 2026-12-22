@@ -321,9 +321,23 @@ async function waitFor(predicate, what, timeoutMs) {
         const attribution = [error && error.code, error && error.url, error && error.request?.url, error && error.stack].filter(Boolean).join(' ');
         realCheckOutcome = (realCheckTimedOut ? 'timeout:' : 'rejected:') + (message + ' ' + attribution).replace(/\s+/g, ' ').slice(0, 300);
         if (realCheckTimedOut) {
-          // F-42: race 超时不取消底层请求；先等底层 settle 再由下方重采 evil/feed 证据（30s 宽限仍未 settle 则抛错、不发 SOURCE_SMOKE_RESULT，外层判失败，避免迟到请求晚于取证）。
-          const settled = await Promise.race([realPromise.then(() => true, () => true), new Promise((done) => setTimeout(() => done(false), 30000))]);
-          if (!settled) throw new Error('real GitHub check did not settle after deadline grace; refusing premature evidence');
+          // F-42/F-10: race 超时不取消底层请求；先等底层 settle 再由下方重采 evil/feed 证据
+          // （30s 宽限仍未 settle 则抛错、不发 SOURCE_SMOKE_RESULT，避免迟到请求晚于取证）。
+          // 宽限内 settle 的真实结果不得被 timeout 标签丢弃：resolved 记 'resolved'，
+          // rejected 按其自身 message/attribution 记 'rejected:'（外层仍只接受 api.github.com 归因）；
+          // 慢但成功的 GitHub check 不因 >15s 而误判，信任边界仍由 settle 后重采的 feed/evil 证据判定。
+          const settledOutcome = await Promise.race([
+            realPromise.then(() => ({ settled: true, ok: true }), (lateError) => ({ settled: true, ok: false, error: lateError })),
+            new Promise((done) => setTimeout(() => done({ settled: false }), 30000)),
+          ]);
+          if (!settledOutcome.settled) throw new Error('real GitHub check did not settle after deadline grace; refusing premature evidence');
+          if (settledOutcome.ok) {
+            realCheckOutcome = 'resolved';
+          } else {
+            const lateMessage = String(settledOutcome.error && settledOutcome.error.message ? settledOutcome.error.message : settledOutcome.error);
+            const lateAttribution = [settledOutcome.error && settledOutcome.error.code, settledOutcome.error && settledOutcome.error.url, settledOutcome.error && settledOutcome.error.request?.url, settledOutcome.error && settledOutcome.error.stack].filter(Boolean).join(' ');
+            realCheckOutcome = ('rejected:' + (lateMessage + ' ' + lateAttribution).replace(/\s+/g, ' ')).slice(0, 300);
+          }
         }
       } finally { clearTimeout(realCheckTimer); }
       autoUpdater.checkForUpdates = stubCheckForUpdates;
@@ -552,6 +566,27 @@ await build({
 
 const installerPathFor = (root) => resolve(root, "KanbanOS-Setup.exe");
 
+// F-7: 打包态 feed 证据不得是存在性/URL 盲：历史任一 github 调用、或
+// appliedFeedProvider==='github' 的 OR 都放行、且只禁 provider==='generic'，
+// 会漏掉随后 setFeedURL({url:evil})（provider=null、url=evil）把最终 feed 改成
+// evil 的回归（appliedFeedProvider 也为 null、generic 检查不命中）。故打包态一律要求：
+// ① 零条带 url 的 feedCall（url-only evil 亦在此被抓，github feed 无 url）；
+// ② 零条 generic 调用；③ 最后一条 feedCall 恰为官方 GitHub（owner/repo 精确）；
+// ④ appliedFeedProvider 若被采样（非 triggerInstall 路径）必须为 'github' 而非 null/其他，
+//    triggerInstall（nsis）路径不采样该值，允许 null 但不允许任何其他值；
+// ⑤ 日志不得出现 generic dev feed 应用记录。
+const assertPackagedGithubFeed = (result, label, { requireApplied }) => {
+  const calls = (result.feedCalls || []).map((call) => (Array.isArray(call) ? call[0] : call)).filter(Boolean);
+  assert.ok(calls.length > 0, label + ": packaged feedCalls must be recorded before asserting the feed");
+  assert.ok(!calls.some((call) => typeof call.url === "string" && call.url.length > 0), label + ": no feedCall may target a url feed (url-only evil feed) in packaged mode, got " + JSON.stringify(calls));
+  assert.ok(!calls.some((call) => call.provider === "generic"), label + ": packaged must not apply a generic feed");
+  const last = calls.at(-1);
+  assert.ok(last.provider === "github" && last.owner === "swcstudiospace" && last.repo === "kanbanos", label + ": last feedCall must be the official GitHub feed (owner/repo-checked), got " + JSON.stringify(last));
+  if (requireApplied) assert.equal(result.appliedFeedProvider, "github", label + ": final applied feed (getFeedURL after real-check settle) must be the official GitHub feed");
+  else assert.ok(result.appliedFeedProvider === null || result.appliedFeedProvider === "github", label + ": appliedFeedProvider must be github or unsampled (null), got " + String(result.appliedFeedProvider));
+  assert.ok(!result.logs.some((line) => line.includes("generic dev update feed applied")), label + ": packaged must not apply a generic feed by any evidence channel");
+};
+
 if (variant === "nsis") {
   // invalid 与不可重试 unavailable 必须停在 verify：PowerShell 只对同一文件、仅可重试码/原生启动失败回退一次。
   const psValid = { status: 0, subject: "CN=KanbanOS" };
@@ -578,9 +613,8 @@ if (variant === "nsis") {
     const expectedOrder = sc.expected.map((step) => (step === "install" || step === "prepare" ? step : step + ":" + installer));
     assert.deepEqual(result.installOrder, expectedOrder, sc.name + " executed order (evidence in " + root + ")");
     assert.ok(!result.installOrder.some((entry) => entry.startsWith("unexpected-")), sc.name + ": banner/plugin must record zero unexpected child_process spawns, got " + result.installOrder.join(","));
-    assert.ok(result.feedCalls.some((call) => call[0] && call[0].provider === "github" && call[0].owner === "swcstudiospace" && call[0].repo === "kanbanos") || result.appliedFeedProvider === "github", sc.name + ": packaged GitHub feed evidence (owner/repo-checked setFeedURL capture, or getFeedURL-derived appliedFeedProvider with provider==='github' + owner/repo) regardless of feedMode=" + (sc.feedMode || "direct"));
+    assertPackagedGithubFeed(result, sc.name + " packaged feed regardless of feedMode=" + (sc.feedMode || "direct"), { requireApplied: false });
     assert.ok(result.hostPlatform, sc.name + ": host platform must be recorded (bundle-time win32 define on a non-Windows host is not faithful Windows coverage)");
-    assert.ok(!result.feedCalls.some((call) => call[0] && call[0].provider === "generic") && result.appliedFeedProvider !== "generic" && !result.logs.some((line) => line.includes("generic dev update feed applied")), sc.name + ": packaged must not apply a generic feed by any evidence channel");
     assert.equal(result.updaterKind, "NsisUpdater", sc.name + ": banner must construct a real NsisUpdater instance");
     console.log("NOTE nsis/" + sc.name + " hostPlatform=" + result.hostPlatform + " (bundle-time win32 define on a non-Windows host; not a faithful Windows run)");
     assert.equal(result.evilRequests.length, 0, sc.name + ": packaged evil feed must receive no requests");
@@ -645,12 +679,12 @@ if (variant === "nsis") {
     if (sc.packaged) {
       assert.equal(result.startup.packagedArgvEnv, undefined, "packaged must ignore argv+env feed overrides inside resolveUpdateFeedSourceFromStartupConfig");
       assert.equal(result.evilRequests.length, 0, "packaged must never request the direct/backend evil feed");
-      // 证据只认两条结构化通道：setFeedURL 捕获（provider=github 且 owner/repo 正确）
-      // 或真实 check settle 后重采的 appliedFeedProvider==='github'（owner/repo-aware 推导）；
-      // 日志行不再作为证据通道（回归可能只打日志却仍应用 evil feed）。
-      // F-34: appliedFeedProvider 仅当 getFeedURL() 显式 provider==='github' 且 owner/repo 精确匹配时才为 'github'（见 fixture feedProviderOf），故此 OR 通道与严格 feedCalls 等价可信。
-      assert.ok(result.feedCalls.some((call) => call[0] && call[0].provider === "github" && call[0].owner === "swcstudiospace" && call[0].repo === "kanbanos") || result.appliedFeedProvider === "github", "packaged official GitHub provider evidence via owner/repo-checked setFeedURL capture or getFeedURL-derived appliedFeedProvider");
-      assert.ok(!result.feedCalls.some((call) => call[0] && call[0].provider === "generic") && result.appliedFeedProvider !== "generic" && !result.logs.some((line) => line.includes("generic dev update feed applied")), "packaged must not apply any generic feed by any evidence channel");
+      // F-7: 不再用「任一历史 github 调用 OR appliedFeedProvider」的存在性证据——
+      // 随后 url-only evil setFeedURL 会保留早期 github 调用却把最终 feed 改成 evil。
+      // assertPackagedGithubFeed 要求零 url feedCall、零 generic、且最后一条 feedCall 与
+      // 最终 appliedFeedProvider 同为官方 GitHub（owner/repo 精确）；skipRealCheck 的
+      // appimage 子集同样适用（其 appliedFeedProvider 由 else 分支无条件重采）。
+      assertPackagedGithubFeed(result, sc.name, { requireApplied: true });
       if (sc.skipRealCheck) assert.equal(result.realCheckOutcome, "not-run", "appimage subset must skip the live GitHub check (evidence: feed capture/applied provider + evil zero)");
       else {
         assert.notEqual(result.realCheckOutcome, "not-run", "packaged evil-zero evidence must follow a real checkForUpdates invocation, not only the stubbed-check window");
@@ -660,7 +694,6 @@ if (variant === "nsis") {
       }
       assert.equal(result.checkStubStillInstalled, true, "packaged: checkForUpdates stub installed before init must still be the instance property after init (init must not capture or overwrite it)");
       assert.equal(result.defaultOrigin, result.trustedOrigin, sc.name + ": DEFAULT_KANBANOS_ENDPOINT_ORIGIN must be wired via setSmokeOrigin before init");
-      assert.ok(!result.logs.some((line) => line.includes("generic dev update feed applied")), "packaged must not apply the generic evil feed");
     } else {
       assert.ok(result.trustedRequests.some((r) => r.url.includes("/manifest")), "dev must request the trusted manifest");
       assert.ok(result.trustedRequests.some((r) => r.url === "/KanbanOS-3.19.1.AppImage"), "dev must download the trusted package");
@@ -696,16 +729,20 @@ async function runFixture(scenario, root, extraEnv) {
   const encodingsOf = (value) => [value, encodeURIComponent(value), encodeURI(value), JSON.stringify(value).slice(1, -1), Buffer.from(value).toString("base64"), Buffer.from(value).toString("base64url"), Buffer.from(value).toString("hex"), Buffer.from(value).toString("hex").toUpperCase(), Buffer.from(value, "utf16le").toString("base64"), Buffer.from(value, "utf16le").toString("hex")];
   // 覆盖被截断/拆分的片段泄漏（长度 >=8 的原文子串）：完整值之外只命中同样敏感的片段。
   const fragmentsOf = (value) => { const out = []; for (let len = 8; len <= value.length; len++) for (let i = 0; i + len <= value.length; i++) out.push(value.slice(i, i + len)); return out; };
-  const scrubVariants = [...new Set([...encodingsOf(SENSITIVE_TOKEN), ...encodingsOf(SENSITIVE_ERROR), ...fragmentsOf(SENSITIVE_TOKEN), ...fragmentsOf(SENSITIVE_ERROR)].filter(Boolean))].sort((a, b) => b.length - a.length);
+  // F-11: fragments 与分隔符正则只依赖常量 secret，每 runFixture 预计算一次；
+  // scrub/assertNoSensitiveLeak 复用缓存，不再每调用重算片段或重编译数百条 RegExp。
+  const secretFragments = [...new Set([...fragmentsOf(SENSITIVE_TOKEN), ...fragmentsOf(SENSITIVE_ERROR)])];
+  const scrubVariants = [...new Set([...encodingsOf(SENSITIVE_TOKEN), ...encodingsOf(SENSITIVE_ERROR), ...secretFragments].filter(Boolean))].sort((a, b) => b.length - a.length);
   // F-32: 与 fixture scrubSmokeText 同款——字符间可插 [\s|,;"'] 的分隔符版本一并脱敏；
   // 断言对整文剥除该分隔符集合后查完整值与 >=8 片段，覆盖 'sensitive-|fixture-token' 式拆分。
   const separatorRegexFor = (value) => new RegExp(value.split("").map((ch) => ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("[\\s|,;\"']*"), "g");
-  const scrub = (text) => { let out = String(text); for (const variant of scrubVariants) out = out.split(variant).join("[redacted]"); for (const raw of [SENSITIVE_TOKEN, SENSITIVE_ERROR, ...fragmentsOf(SENSITIVE_TOKEN), ...fragmentsOf(SENSITIVE_ERROR)]) { if (raw.length >= 8) out = out.replace(separatorRegexFor(raw), "[redacted]"); } return out; };
+  const separatorRegexes = [...new Set([SENSITIVE_TOKEN, SENSITIVE_ERROR, ...secretFragments].filter((raw) => raw.length >= 8))].map((raw) => separatorRegexFor(raw));
+  const scrub = (text) => { let out = String(text); for (const variant of scrubVariants) out = out.split(variant).join("[redacted]"); for (const re of separatorRegexes) out = out.replace(re, "[redacted]"); return out; };
   const assertNoSensitiveLeak = (text, label) => {
     for (const variant of scrubVariants) assert.ok(!String(text).includes(variant), "sensitive fixture value must not persist in " + label);
     const joined = String(text).replace(/[\s|,;"']+/g, "");
     for (const raw of [SENSITIVE_TOKEN, SENSITIVE_ERROR]) assert.ok(!joined.includes(raw), "sensitive fixture value must not persist (separator-stripped) in " + label);
-    for (const frag of [...fragmentsOf(SENSITIVE_TOKEN), ...fragmentsOf(SENSITIVE_ERROR)]) assert.ok(!joined.includes(frag), "sensitive fixture fragment must not persist (separator-stripped) in " + label);
+    for (const frag of secretFragments) assert.ok(!joined.includes(frag), "sensitive fixture fragment must not persist (separator-stripped) in " + label);
   };
   // 最小 env 白名单：不 spreading process.env，避免外层凭据被无谓地继承给夹具子进程。
   const envAllowlist = ["PATH", "HOME", "USERPROFILE", "SystemRoot", "windir", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL", "TZ", "DISPLAY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"];

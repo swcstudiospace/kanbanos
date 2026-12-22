@@ -178,20 +178,30 @@ describe("process provider registry runtime", () => {
         }
       }
       if (!observed && lastExpectedRevision !== undefined) {
-        // Deadline boundary: the last writeAtomically()/waitFor may have landed
-        // after the loop sliced the remaining budget; re-check the snapshot
-        // once before throwing so success does not depend on wall-clock slicing.
-        const finalSnapshot = runtime.runtime.registryService.getSnapshot();
-        if (
-          finalSnapshot?.config.kanbanosBuiltinRevision.startsWith(
-            `kanbanos-builtin:${lastExpectedRevision}:`,
-          ) &&
-          finalSnapshot.account.basedOnKanbanOSBuiltinRevision ===
-            finalSnapshot.config.kanbanosBuiltinRevision
-        ) {
-          observed = true;
-          lastError = null;
-        }
+        // Deadline boundary: the last writeAtomically() may have landed just
+        // before the deadline while the watcher has not processed the rename
+        // yet. Poll (bounded, past the loop deadline) instead of one immediate
+        // snapshot read, so a successful write is not lost to watcher lag.
+        await vi
+          .waitFor(
+            () => {
+              const finalSnapshot = runtime.runtime.registryService.getSnapshot()!;
+              expect(finalSnapshot.config.kanbanosBuiltinRevision).toMatch(
+                `kanbanos-builtin:${lastExpectedRevision}:`,
+              );
+              expect(finalSnapshot.account.basedOnKanbanOSBuiltinRevision).toBe(
+                finalSnapshot.config.kanbanosBuiltinRevision,
+              );
+            },
+            { timeout: 1_000, interval: 50 },
+          )
+          .then(
+            () => {
+              observed = true;
+              lastError = null;
+            },
+            () => {},
+          );
       }
       if (!observed) {
         const snapshotRevision = runtime.runtime.registryService.getSnapshot()?.config.kanbanosBuiltinRevision;
