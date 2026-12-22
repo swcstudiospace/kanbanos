@@ -93,6 +93,20 @@ export function persistedOverridesAfterSave(
   return trustedOverridesAfterSave(overridesFromDraft(draft), editedColumns, currentTrusted);
 }
 
+/**
+ * 外部 prop 变化时编辑列集合的去留：仅当草稿实际被重置（换 scope 或本来就
+ * 不脏）才清空；脏草稿被保留时必须同步保留已编辑列，否则后续保存会把
+ * 外部变化前做的编辑从 persistedOverridesAfterSave 中丢掉还报已保存。
+ */
+export function editedColumnsAfterExternalChange(params: {
+  scopeChanged: boolean;
+  dirty: boolean;
+  editedColumns: Iterable<string>;
+}): Set<string> {
+  if (params.scopeChanged || !params.dirty) return new Set();
+  return new Set(params.editedColumns);
+}
+
 export function shouldSaveMappingOnKey(key: string): boolean {
   return key === "Enter";
 }

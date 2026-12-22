@@ -13,6 +13,7 @@ import { useKanbanOSIntl } from "@/i18n/IntlProvider.js";
 import { COLUMN_LABEL_ID } from "@/board/columnLabels.js";
 import { attemptLinearColumnMove } from "@/board/linearIssueMove.js";
 import {
+  editedColumnsAfterExternalChange,
   initialTrustedOverrides,
   persistedOverridesAfterSave,
   shouldSaveMappingOnKey,
@@ -93,7 +94,11 @@ export function LinearMoveControl({
         currentTrusted: savedOverridesRef.current,
       }),
     );
-    editedColumnsRef.current = new Set();
+    editedColumnsRef.current = editedColumnsAfterExternalChange({
+      scopeChanged,
+      dirty: dirtyRef.current,
+      editedColumns: editedColumnsRef.current,
+    });
     if (scopeChanged || !dirtyRef.current) {
       dirtyRef.current = false;
       setMappingDraft({ ...normalizeLinearColumnStateOverrides(columnStateOverrides ?? {}) });

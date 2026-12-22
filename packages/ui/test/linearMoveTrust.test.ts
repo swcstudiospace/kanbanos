@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  editedColumnsAfterExternalChange,
   initialTrustedOverrides,
   overridesFromDraft,
   persistedOverridesAfterSave,
@@ -69,6 +70,22 @@ describe("linearMoveTrust", () => {
     expect(
       trustedOverridesAfterExternalChange({ scopeChanged: true, dirty: true, persisted: { done: "Other" }, currentTrusted: { done: "Shipped" } }),
     ).toEqual({});
+  });
+  it("external change preserves edited columns only alongside a preserved dirty draft (F-9)", () => {
+    const draft = { done: "Duplicate", running: "Shipping" };
+    const edited = new Set(["running"]);
+    // Dirty draft preserved across external prop change: edits made before it
+    // must still persist on the later save, not silently drop to trusted base.
+    const retained = editedColumnsAfterExternalChange({ scopeChanged: false, dirty: true, editedColumns: edited });
+    expect(retained).toEqual(new Set(["running"]));
+    expect(retained).not.toBe(edited);
+    expect(persistedOverridesAfterSave(draft, retained, { done: "Shipped" })).toEqual({
+      done: "Shipped",
+      running: "Shipping",
+    });
+    // Draft actually reset (scope change or not dirty): edited set cleared.
+    expect(editedColumnsAfterExternalChange({ scopeChanged: true, dirty: true, editedColumns: edited })).toEqual(new Set());
+    expect(editedColumnsAfterExternalChange({ scopeChanged: false, dirty: false, editedColumns: edited })).toEqual(new Set());
   });
   it("Enter saves mapping, other keys do not", () => {
     expect(shouldSaveMappingOnKey("Enter")).toBe(true);
