@@ -228,6 +228,11 @@ export class SubstrateSessionRegistry {
     return record === undefined ? undefined : this.#statusOf(record);
   }
 
+  /** Every live session's status, in registration order — the registry is the enumeration source. */
+  listStatuses(): SubstrateAttachStatus[] {
+    return [...this.#sessions.values()].map((record) => this.#statusOf(record));
+  }
+
   /** Substrate toggle. Off: every session `detached`, scheduled work cancelled, in-flight results
    *  invalidated by generation. On: background attach re-runs for every live session. */
   setEnabled(enabled: boolean): void {
@@ -284,6 +289,7 @@ export class SubstrateSessionRegistry {
     if (record.state !== "attached") {
       record.cancelScheduled?.();
       record.state = this.#decide(record);
+      this.#publish(record);
       if (record.state === "attaching") this.#scheduleAttach(record, 0);
     }
     return this.#statusOf(record);

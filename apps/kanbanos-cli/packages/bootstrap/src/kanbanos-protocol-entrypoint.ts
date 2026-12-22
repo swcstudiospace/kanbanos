@@ -1445,20 +1445,17 @@ export async function runKanbanOSProtocolAgent(
         steeringPaused: status.steeringPaused,
       }),
   });
-  /** SessionStart hook 见过的会话 id 集合（attachStatus 全量快照的枚举来源；注册表本身不对外枚举）。 */
-  const substrateSessionIds = new Set<string>();
   const substratePort = {
     attachStatus: (sessionId?: string) => {
       if (sessionId !== undefined) {
         const status = substrateRegistry.getStatus(sessionId);
         return status === undefined ? [] : [status];
       }
-      return [...substrateSessionIds].flatMap((id) => {
-        const status = substrateRegistry.getStatus(id);
-        return status === undefined ? [] : [status];
-      });
+      // 注册表是唯一枚举来源：endSession 摘除后不会留下 ghost session。
+      return substrateRegistry.listStatuses();
     },
     steeringPause: (id: string, paused: boolean) => substrateRegistry.setSteeringPaused(id, paused),
+    endSession: (id: string) => substrateRegistry.endSession(id),
   };
   // SessionStart 内置 hook：runtime 在会话创建边界同步派发，handler 只做本地登记
   // （≤50ms 预算、不等网络），probe/register 由注册表后台完成。重复派发由注册表
@@ -1476,7 +1473,6 @@ export async function runKanbanOSProtocolAgent(
     },
     callback: (input) => {
       if (input.hookEventName !== HookEventName.SessionStart) return undefined;
-      substrateSessionIds.add(input.sessionId);
       substrateRegistry.handleSessionStart(input.sessionId);
       return undefined;
     },
@@ -2272,6 +2268,22 @@ export async function runKanbanOSProtocolAgent(
             substrateSteeringHook,
           ],
           env: { ...sessionEnv, KANBANOS_SUBSTRATE_ENABLED: substrateEnabledFlag ? "1" : "0" },
+          // dynamic-mcp-config.prepare 据此合并内置 substrate 入口。必须是 live getter：
+          // 会话存活期间 toolkit/toggle 改 substrateEnabledFlag 后，prepare 重跑时读到新值。
+          // 字面量与 app/dynamic-mcp-config.ts 对齐，勿单方改名。
+          env: (() => {
+            const env = {
+              ...telemetryEnv,
+              ...appOptions.env,
+              ...(telemetryDeviceMid ? { KANBANOS_TELEMETRY_DEVICE_MID: telemetryDeviceMid } : {}),
+            };
+            Object.defineProperty(env, "KANBANOS_SUBSTRATE_ENABLED", {
+              configurable: true,
+              enumerable: true,
+              get: () => (substrateEnabledFlag ? "1" : "0"),
+            });
+            return env;
+          })(),
           ...(nodeReplBrowserBroker ? { nodeReplBrowserBroker } : {}),
           ...(mcpConnectionPool
             ? {

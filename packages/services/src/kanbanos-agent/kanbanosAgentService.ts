@@ -4885,6 +4885,11 @@ export function createKanbanOSAgentService(
 
     async pauseSubstrateSteering(params) {
       const client = await getPluginManagementClient();
+      // 与 getSubstrateAttachStatus 同口径：先重放工具开关，pause 不能落在尚未同步偏好的注册表上。
+      await enqueueToolkitPreferenceSync(
+        client,
+        latestAppRuntimePreferences?.toolkitDisabledTools ?? [],
+      );
       return client.request(
         kanbanosProtocolMethods.substrateSteeringPause,
         params,

@@ -213,6 +213,10 @@ export interface KanbanOSProtocolSubstratePort {
    * handler 将其映射为协议错误且不新建任何状态。
    */
   steeringPause(sessionId: string, paused: boolean): KanbanOSSubstrateAttachStatus;
+  /**
+   * 会话 runtime 释放时摘除注册表记录（ghost session 清理）；缺席时记录随进程存活。
+   */
+  endSession?(sessionId: string): void;
 }
 
 export interface KanbanOSProtocolMuseBridgePort {

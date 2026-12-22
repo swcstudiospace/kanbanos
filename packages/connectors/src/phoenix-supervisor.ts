@@ -161,6 +161,8 @@ export interface PhoenixSupervisorOptions {
   readonly terminateGraceMs?: number;
   /** Base environment for the child; the port/bearer variables are set on top of it. */
   readonly baseEnv?: NodeJS.ProcessEnv;
+  /** Ephemeral fallback port source; injectable seam for pre-flight failure tests. */
+  readonly ephemeralPort?: () => Promise<number>;
 }
 
 type LaunchOutcome =
@@ -212,6 +214,7 @@ export class PhoenixSupervisor {
   readonly #drainTimeoutMs: number;
   readonly #terminateGraceMs: number;
   readonly #baseEnv: NodeJS.ProcessEnv;
+  readonly #ephemeralPort: () => Promise<number>;
 
   #phase: PhoenixSupervisorPhase = "absent";
   #child: ChildProcess | null = null;
@@ -243,6 +246,7 @@ export class PhoenixSupervisor {
     this.#drainTimeoutMs = options.drainTimeoutMs ?? PHOENIX_DRAIN_TIMEOUT_MS;
     this.#terminateGraceMs = options.terminateGraceMs ?? PHOENIX_TERMINATE_GRACE_MS;
     this.#baseEnv = options.baseEnv ?? process.env;
+    this.#ephemeralPort = options.ephemeralPort ?? ephemeralPort;
   }
 
   get phase(): PhoenixSupervisorPhase {
@@ -420,17 +424,32 @@ export class PhoenixSupervisor {
 
   async #preFlightAndLaunch(): Promise<void> {
     this.#phase = "starting";
-    // Pre-flight: bind the preferred port ourselves. Occupied means fallback — never probe,
-    // kill, or adopt whatever owns 4041; the occupant is untouched.
-    let port = this.#preferredPort;
-    let source: "preferred" | "fallback" = "preferred";
-    if (await portInUse(this.#preferredPort)) {
-      port = await ephemeralPort();
-      source = "fallback";
+    try {
+      // Pre-flight: bind the preferred port ourselves. Occupied means fallback — never probe,
+      // kill, or adopt whatever owns 4041; the occupant is untouched.
+      let port = this.#preferredPort;
+      let source: "preferred" | "fallback" = "preferred";
+      if (await portInUse(this.#preferredPort)) {
+        port = await this.#ephemeralPort();
+        source = "fallback";
+      }
+      this.#chosenPort = port;
+      this.#portSource = source;
+      await this.#launchLoop(port, source);
+    } catch {
+      // Unexpected pre-flight/launch errors (e.g. ephemeralPort) must settle, never stick at starting.
+      this.#settleFailedUnexpectedly();
     }
-    this.#chosenPort = port;
-    this.#portSource = source;
-    await this.#launchLoop(port, source);
+  }
+
+  /** Settles a still-`starting` supervisor after an unexpected launch error. */
+  #settleFailedUnexpectedly(): void {
+    if (this.#phase !== "starting") return;
+    this.#bearer.revoke();
+    this.#child = null;
+    this.#port = null;
+    this.#failureReason ??= "runtime-exit";
+    this.#phase = this.#stopRequested ? "stopped" : "failed";
   }
 
   async #launchLoop(initialPort: number, initialSource: "preferred" | "fallback"): Promise<void> {
@@ -485,7 +504,7 @@ export class PhoenixSupervisor {
         // Race window: pre-flight passed but 4041 was taken before Phoenix bound it. One
         // collision consumes one fallback launch against the same cap; fallback is then sticky.
         if (await portInUse(this.#preferredPort)) {
-          port = await ephemeralPort();
+          port = await this.#ephemeralPort();
           source = "fallback";
           this.#portSource = source;
           this.#chosenPort = port;
@@ -531,6 +550,26 @@ export class PhoenixSupervisor {
       exited = true;
       settle();
     });
+    // Post-ready crash handler registered at spawn time: an exit between probe
+    // success and late registration must not be missed. It only acts once ready.
+    let ready = false;
+    const handlePostReadyCrash = () => {
+      if (!ready) return;
+      if (this.#child === child && this.#phase === "listening" && !this.#stopRequested) {
+        this.#child = null;
+        this.#port = null;
+        this.#bearer.revoke();
+        this.#phase = "starting";
+        this.#startPromise = this.#launchLoop(port, this.#portSource ?? "preferred").then(
+          () => undefined,
+          () => this.#settleFailedUnexpectedly(),
+        );
+        void this.#startPromise.then(() => {
+          this.#startPromise = null;
+        });
+      }
+    };
+    child.once("exit", handlePostReadyCrash);
 
     const probe = this.#probeUntilReady(port, header, () => exited);
     const outcome = await Promise.race([
@@ -549,23 +588,12 @@ export class PhoenixSupervisor {
       await probe.catch(() => undefined);
       return outcome;
     }
-    // Post-ready crash: relaunch on the same port while the launch cap remains (fresh bearer,
-    // no restart loop beyond the cap; #launchLoop fails the supervisor when it is exhausted).
-    child.once("exit", () => {
-      if (this.#child === child && this.#phase === "listening" && !this.#stopRequested) {
-        this.#child = null;
-        this.#port = null;
-        this.#bearer.revoke();
-        this.#phase = "starting";
-        this.#startPromise = this.#launchLoop(port, this.#portSource ?? "preferred").then(
-          () => undefined,
-          () => undefined,
-        );
-        void this.#startPromise.then(() => {
-          this.#startPromise = null;
-        });
-      }
-    });
+    // Already exited before the ready flag flips: report exited so #launchLoop
+    // relaunches/fails through the normal outcome path instead of missing the exit.
+    if (child.exitCode !== null || child.signalCode !== null) {
+      return { kind: "exited" };
+    }
+    ready = true;
     return outcome;
   }
 

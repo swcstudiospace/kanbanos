@@ -129,6 +129,12 @@ async function releaseSessionRecord(
 ): Promise<void> {
   const record = context.sessions.get(sessionId);
   if (!record) {
+    // 创建失败等路径可能从未登记 protocol record，但 SessionStart 已写入 substrate 注册表。
+    try {
+      context.substrate?.endSession?.(sessionId);
+    } catch {
+      // 清理失败不能阻断 runtime 释放。
+    }
     if (mode === "close") {
       await context.v4Gateway?.releaseSessionProjection(sessionId);
       await context.v4Gateway?.finishSessionRelease(sessionId);
@@ -194,6 +200,11 @@ async function releaseSessionRecord(
     failed("projection_release", error);
   }
   context.sessions.delete(sessionId);
+  try {
+    context.substrate?.endSession?.(sessionId);
+  } catch (error) {
+    failed("substrate_end_session", error);
+  }
   if (mode === "close" || mode === "delete") {
     try {
       abortMcpUiToolCallsForSession(sessionId);
