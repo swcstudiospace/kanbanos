@@ -206,6 +206,28 @@ function stripHostDecorations(hostnameRaw: string): string {
   return hostname;
 }
 
+/** F-67: URL.pathname keeps percent-encoding, so /v1/%2e%2e%2fadmin passes the
+ * literal prefix test yet a downstream percent-decoding server normalizes it
+ * outside the allowlist. Reject encoded separators/backslashes and any
+ * dot-segment that only appears after (repeated) decoding. */
+function hasEncodedPathTraversal(pathname: string): boolean {
+  if (pathname.includes("\\")) return true;
+  const lower = pathname.toLowerCase();
+  if (lower.includes("%2f") || lower.includes("%5c")) return true;
+  let decoded = pathname;
+  for (let i = 0; i < 3; i += 1) {
+    try {
+      const next = decodeURIComponent(decoded);
+      if (next === decoded) break;
+      decoded = next;
+    } catch {
+      return true;
+    }
+  }
+  if (/[\\\u0000-\u001f\u007f]/.test(decoded)) return true;
+  return decoded.split("/").some((segment) => segment === "." || segment === "..");
+}
+
 function assertValidLocalHost(value: string, options: { allowAnyPath?: boolean } = {}): URL {
   let parsed: URL;
   try {
@@ -253,6 +275,9 @@ function assertValidLocalHost(value: string, options: { allowAnyPath?: boolean }
     throw new Error(`本地供应商 baseUrl 无效: ${value}`);
   }
   const localPath = parsed.pathname.replace(/\/+$/, "");
+  if (hasEncodedPathTraversal(parsed.pathname)) {
+    throw new Error(`本地供应商 baseUrl 无效: ${value}`);
+  }
   if (
     !options.allowAnyPath &&
     !/^$|^(\/(v1|v1beta|api|anthropic|openai))(\/.*)?$/.test(localPath)
@@ -383,7 +408,10 @@ export function assertValidLocalRedirectTarget(currentUrl: string, location: str
   if (resolved.origin !== new URL(currentUrl).origin) {
     throw new Error(`本地供应商重定向无效: ${resolved.toString()}`);
   }
-  assertValidLocalHost(resolved.origin + resolved.pathname, { allowAnyPath: true });
+  // F-66: same-origin alone is not enough — a trusted LAN inference endpoint
+  // must not 3xx the provider Authorization to an admin path on its origin.
+  // Re-apply the inference-path allowlist (no allowAnyPath) to every hop.
+  assertValidLocalHost(resolved.origin + resolved.pathname);
   return resolved.toString();
 }
 
@@ -397,7 +425,10 @@ export async function fetchLocalProviderUrl(
   if (parsed.username || parsed.password) {
     throw new Error(`本地供应商 baseUrl 无效: ${url}`);
   }
-  assertValidLocalHost(parsed.origin + parsed.pathname, { allowAnyPath: true });
+  // F-66: enforce the inference-path allowlist on the initial local URL too,
+  // not only on the configured baseUrl, so a request cannot be aimed at an
+  // admin path on an allowlisted port.
+  assertValidLocalHost(parsed.origin + parsed.pathname);
   const redirectMode = init.redirect ?? "follow";
   if (redirectMode === "error" || redirectMode === "manual") {
     await options.assertDestination?.(parsed);
@@ -455,6 +486,13 @@ export async function fetchProviderUrl(
     if (resolved.username || resolved.password) throw new Error(`供应商重定向无效: ${resolved}`);
     assertNotBlockedBaseUrl(resolved.origin + resolved.pathname);
     const crossOrigin = resolved.origin !== new URL(current).origin;
+    // F-65: the string-only check above passes any DNS name, so re-apply the
+    // DNS-based destination hook to the redirect target itself before it is
+    // fetched; without a hook, never follow a cross-origin hop unchecked.
+    if (crossOrigin && !options.assertDestination) {
+      throw new Error(`供应商重定向无效: ${resolved}`);
+    }
+    await options.assertDestination?.(resolved);
     current = resolved.toString();
     currentInit = nextInitAfterRedirect(currentInit, response.status, crossOrigin);
   }
