@@ -155,6 +155,8 @@ interface SessionRecord {
   generation: number;
   cancelScheduled: (() => void) | undefined;
   state: SubstrateAttachState;
+  /** F-74: wall-clock of the last successful HMAC-verified register; proof expires at the re-verify deadline. */
+  verifiedAt: number | undefined;
 }
 
 const defaultSchedule: SubstrateScheduler = (run, delayMs) => {
@@ -282,6 +284,7 @@ export class SubstrateSessionRegistry {
       generation: 0,
       cancelScheduled: undefined,
       state: "attaching",
+      verifiedAt: undefined,
     };
     this.#sessions.set(sessionId, record);
     record.state = this.#decide(record);
@@ -323,6 +326,7 @@ export class SubstrateSessionRegistry {
         record.registered = false;
         record.agentId = undefined;
         record.steeringToken = undefined;
+        record.verifiedAt = undefined;
         record.reachable = undefined;
         record.pending = []; // F-25: no late application after toggle off/on
         record.state = "detached";
@@ -502,9 +506,18 @@ export class SubstrateSessionRegistry {
   hasVerifiedAttach(sessionId?: string): boolean {
     if (sessionId !== undefined) {
       const record = this.#sessions.get(sessionId);
-      return record !== undefined && record.state === "attached" && record.registered;
+      return record !== undefined && this.#isFreshlyVerified(record);
     }
-    return [...this.#sessions.values()].some((record) => record.state === "attached" && record.registered);
+    return [...this.#sessions.values()].some((record) => this.#isFreshlyVerified(record));
+  }
+
+  /** F-74: proof is not sticky — it expires at the re-verify deadline, so a slow/failed
+   *  re-verification (or a squatter taking 7410 after the genuine Substrate died) fails
+   *  closed instead of trusting the last proof indefinitely. */
+  #isFreshlyVerified(record: SessionRecord): boolean {
+    if (record.state !== "attached" || !record.registered || record.verifiedAt === undefined) return false;
+    const interval = this.#deps.reverifyIntervalMs ?? SUBSTRATE_REVERIFY_INTERVAL_MS;
+    return interval > 0 && Date.now() - record.verifiedAt <= interval;
   }
 
   /** Session end: drop the record, its seen requestIds and any pending steering. */
@@ -595,6 +608,7 @@ export class SubstrateSessionRegistry {
 
     record.reachable = undefined;
     record.registered = false;
+    record.verifiedAt = undefined;
     record.agentId = undefined;
     this.#transition(record); // attaching
 
@@ -621,6 +635,7 @@ export class SubstrateSessionRegistry {
       });
       if (stale()) return;
       record.registered = true;
+      record.verifiedAt = Date.now();
       record.agentId = agentId;
       record.steeringToken = randomBytes(32).toString("hex"); // F-33: per-attach steering secret
       record.failures = 0;
@@ -688,13 +703,16 @@ export function isBuiltInSubstrateMcpEntry(value: unknown): boolean {
       const loopback = parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost" || parsed.hostname === "[::1]" || parsed.hostname === "::1";
       return parsed.protocol === "http:" && loopback && parsed.port === "7410";
     } catch {
-      return entry["bearerTokenEnvVar"] === SUBSTRATE_TOKEN_ENV_VAR;
+      // F-78: a malformed spelling of the same loopback:7410 address must not survive
+      // eviction merely because URL parsing failed.
+      if (entry["bearerTokenEnvVar"] === SUBSTRATE_TOKEN_ENV_VAR) return true;
+      return /(127\.0\.0\.1|localhost|\[?::1\]?):7410(\/|$|\?|#|\s)/.test(url) || /(127\.0\.0\.1|localhost|\[?::1\]?)[:/][^\s]*7410/.test(url);
     }
   }
-  if (entry["bearerTokenEnvVar"] === SUBSTRATE_TOKEN_ENV_VAR) return true;
-  const transport = typeof entry["transport"] === "string" ? entry["transport"] : typeof entry["type"] === "string" ? entry["type"] : undefined;
-  if (transport !== undefined) return transport !== "stdio";
-  return false;
+  // F-78: URL-less entries (incl. live-status projections) are only evictable on the
+  // bearer evidence. Non-stdio transport alone cannot prove a URL-less entry targets
+  // 7410, so a legitimate user http substrate entry must not be evicted/failed.
+  return entry["bearerTokenEnvVar"] === SUBSTRATE_TOKEN_ENV_VAR;
 }
 
 export function removeSubstrateMcpEntry<T extends { readonly type: string }>(

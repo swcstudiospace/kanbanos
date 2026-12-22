@@ -1487,7 +1487,21 @@ export async function runKanbanOSProtocolAgent(
       // entry merges without waiting for a file change or next poll.
       // F-56/F-66: refresh on every transition so verified attach merges the entry
       // and failed periodic re-verification (detached/offline) evicts it live.
-      void serverForCleanup?.refreshSessionMcpTrust(status.sessionId).catch(() => undefined);
+      // F-79: surface and retry once instead of silently leaving stale MCP trust.
+      void serverForCleanup?.refreshSessionMcpTrust(status.sessionId).catch((error: unknown) => {
+        logger.warn("Substrate session MCP trust refresh failed; retrying once", {
+          event: "kanbanos_protocol.substrate.mcp_trust_refresh_failed",
+          sessionId: status.sessionId,
+          errorType: error instanceof Error ? error.name : typeof error,
+        });
+        void serverForCleanup?.refreshSessionMcpTrust(status.sessionId).catch((retryError: unknown) => {
+          logger.warn("Substrate session MCP trust refresh retry failed", {
+            event: "kanbanos_protocol.substrate.mcp_trust_refresh_retry_failed",
+            sessionId: status.sessionId,
+            errorType: retryError instanceof Error ? retryError.name : typeof retryError,
+          });
+        });
+      });
     },
   });
   substrateRegistryRef.current = substrateRegistry;
@@ -2328,18 +2342,15 @@ export async function runKanbanOSProtocolAgent(
               enumerable: true,
               // F-48: gate on verified attach (register's HMAC responder proof), not the
               // bare toggle — otherwise a squatter on 7410 becomes a trusted MCP server.
-              // F-62: without a sessionId this session has not itself verified —
-              // fail closed instead of trusting any other session's verified attach.
-              // F-69: appOptions.sessionId is captured at creation and may be undefined/stale
-              // (app created before its runtime sessionId is known); fall back to any
-              // currently verified (periodically re-probed, F-66) attach in that case.
+              // F-62/F-75: without this session's own verified attach, fail closed —
+              // never inherit another session's verified attach (hasVerifiedAttach()
+              // with no argument). An app created before its sessionId is known
+              // (F-69) likewise gets no entry until its own session verifies.
               get: () => {
                 if (!substrateEnabledFlag) return "0";
                 const sid = appOptions.sessionId;
-                if (sid !== undefined && substrateRegistry.getStatus(sid) !== undefined) {
-                  return substrateRegistry.hasVerifiedAttach(sid) ? "1" : "0";
-                }
-                return substrateRegistry.hasVerifiedAttach() ? "1" : "0";
+                if (sid === undefined || substrateRegistry.getStatus(sid) === undefined) return "0";
+                return substrateRegistry.hasVerifiedAttach(sid) ? "1" : "0";
               },
             });
             return env;

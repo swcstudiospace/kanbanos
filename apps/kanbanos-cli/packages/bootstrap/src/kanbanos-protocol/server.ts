@@ -337,7 +337,14 @@ export class KanbanOSProtocolAgentServer {
 
   /** F-56: re-prepare one live session's MCP config (substrate verified-attach just flipped). */
   async refreshSessionMcpTrust(sessionId: string): Promise<void> {
-    await this.context.sessions.get(sessionId)?.app.reloadWorkspaceMcpTrust?.();
+    // F-79: fail loudly (caller logs/retries) instead of optional-chaining away a
+    // missing session/reload and silently leaving stale MCP trust.
+    const record = this.context.sessions.get(sessionId);
+    if (record === undefined) throw new Error(`refreshSessionMcpTrust: unknown session ${sessionId}`);
+    if (typeof record.app.reloadWorkspaceMcpTrust !== "function") {
+      throw new Error(`refreshSessionMcpTrust: reloadWorkspaceMcpTrust unavailable for session ${sessionId}`);
+    }
+    await record.app.reloadWorkspaceMcpTrust();
   }
 
   private messageSink?: (message: KanbanOSProtocolOutboundMessage) => void;

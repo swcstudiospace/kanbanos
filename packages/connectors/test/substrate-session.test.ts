@@ -425,6 +425,24 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     expect(removeSubstrateMcpEntry({ substrate: stdio } as never)).toEqual({ substrate: stdio });
   });
 
+  it("F-74: verified proof expires at the re-verify deadline (not sticky)", async () => {
+    const { registry, scheduler } = setup({ reverifyIntervalMs: 1_000 });
+    await attachSession(registry, scheduler);
+    expect(registry.hasVerifiedAttach("s1")).toBe(true);
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1_001);
+    try {
+      expect(registry.hasVerifiedAttach("s1")).toBe(false);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it("F-78: URL-less non-stdio entry without bearer is kept; malformed same-address URL is evicted", () => {
+    const urlLess = { type: "http" };
+    expect(removeSubstrateMcpEntry({ substrate: urlLess } as never)).toEqual({ substrate: urlLess });
+    expect(removeSubstrateMcpEntry({ substrate: { type: "http", url: "127.0.0.1:7410 substrate" } } as never)).toEqual({});
+  });
+
   it("F-52: duplicate sender agentIds fail closed even with a permissive verifier", async () => {
     const { registry, scheduler } = setup({
       register: async ({ sessionId }) => ({ agentId: sessionId === "s1" ? "agent:s1" : "agent:dup" }),

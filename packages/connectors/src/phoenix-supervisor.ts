@@ -171,6 +171,7 @@ type LaunchOutcome =
   | { readonly kind: "exited" }
   | { readonly kind: "bearer_rejected" }
   | { readonly kind: "absent" }
+  | { readonly kind: "squatted" }
   | { readonly kind: "timeout" };
 
 function sleep(ms: number): Promise<void> {
@@ -255,6 +256,7 @@ export class PhoenixSupervisor {
   #launchAttempts = 0;
   #bearer: BearerHandle = BearerHandle.empty();
   #failureReason: PhoenixFailureReason | null = null;
+  #failureRetryable = false;
   #inFlight = 0;
   #inFlightDrained: (() => void) | null = null;
   #startPromise: Promise<void> | null = null;
@@ -346,7 +348,9 @@ export class PhoenixSupervisor {
       case "absent":
         return { state: "unavailable", reason: "not-bundled" };
       case "failed":
-        return { state: "failed", reason: this.#failureReason ?? "runtime-exit", retryable: false };
+        // F-77: squat-exhausted failure stays retryable (a later start() may win a fresh port);
+        // genuine bearer/runtime failures remain non-retryable for this boot.
+        return { state: "failed", reason: this.#failureReason ?? "runtime-exit", retryable: this.#failureRetryable };
       case "draining":
         return { state: "failed", reason: "draining", retryable: true };
       case "stopped":
@@ -391,6 +395,7 @@ export class PhoenixSupervisor {
     if (this.#phase === "draining") return this.status();
     this.#stopRequested = false;
     this.#failureReason = null;
+    this.#failureRetryable = false;
     this.#launchAttempts = 0;
     this.#port = null;
     this.#startPromise = this.#preFlightAndLaunch().then(
@@ -507,6 +512,7 @@ export class PhoenixSupervisor {
   async #launchLoopInner(initialPort: number, initialSource: "preferred" | "fallback"): Promise<void> {
     let port = initialPort;
     let source = initialSource;
+    let squatRetries = 0;
     while (this.#launchAttempts < this.#maxLaunchAttempts) {
       if (this.#stopRequested) {
         this.#phase = "stopped";
@@ -547,6 +553,25 @@ export class PhoenixSupervisor {
         // child pid, not proof our child rejected the bearer. Never settle terminally on
         // first sight: fall through to the bounded retry below (fallback port when the
         // preferred port is occupied), failing as bearer_rejected only at the launch cap.
+      }
+      if (outcome.kind === "squatted") {
+        // F-77: a squatter answered with the observed child pid + bad proof but our child
+        // does not own the port. The probe-release/preferred race must not consume the
+        // launch cap or settle non-retryable: refund the attempt and retry on a fresh
+        // ephemeral port (squatter cannot pre-know it), bounded by squatRetries.
+        if (this.#launchAttempts > 0) this.#launchAttempts -= 1;
+        if (squatRetries < this.#maxLaunchAttempts && !this.#stopRequested) {
+          squatRetries += 1;
+          port = await this.#ephemeralPort();
+          source = "fallback";
+          this.#portSource = source;
+          this.#chosenPort = port;
+          continue;
+        }
+        this.#failureReason = "bearer_rejected";
+        this.#failureRetryable = true;
+        this.#phase = this.#stopRequested ? "stopped" : "failed";
+        return;
       }
       if (this.#stopRequested) {
         this.#phase = "stopped";
@@ -709,10 +734,11 @@ export class PhoenixSupervisor {
       this.#child !== null &&
       this.#child.exitCode === null &&
       this.#child.signalCode === null &&
-      childPid !== null &&
-      childOwnsLoopbackPort(childPid, port)
+      childPid !== null
     ) {
-      return { kind: "bearer_rejected" };
+      // F-77: pid+bad-proof from a responder our child does not own the port for is a
+      // squatter (pid is observable via /proc), not a genuine bearer rejection.
+      return childOwnsLoopbackPort(childPid, port) ? { kind: "bearer_rejected" } : { kind: "squatted" };
     }
     return { kind: "timeout" };
   }

@@ -1,0 +1,467 @@
+{
+  "briefHash": "cd113d81d454f95e4fb41d543efbe10e9b29549fc273e95bff153909158ec032",
+  "verdict": {
+    "briefHash": "cd113d81d454f95e4fb41d543efbe10e9b29549fc273e95bff153909158ec032",
+    "repo": "swcstudiospace/kanbanos",
+    "pr": 107,
+    "headSha": "1c6486ea2806bea602f716723dfadd0e9e547cad",
+    "round": 9,
+    "score": {
+      "score": 0,
+      "rubricVersion": "v2",
+      "openBlockers": 0,
+      "openMajors": 6,
+      "openMinors": 4,
+      "openNits": 0,
+      "minorDeduction": 2,
+      "caps": [],
+      "missingStages": [
+        "incumbent"
+      ],
+      "stagesComplete": false
+    },
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 107,
+        "headSha": "1c6486ea2806bea602f716723dfadd0e9e547cad",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "kanbanos-protocol-entrypoint.ts env getter (F-69) falls back to substrateRegistry.hasVerifiedAttach() (any session) when appOptions.sessionId is undefined or getStatus(sid) is undefined, contradicting",
+        "body": "kanbanos-protocol-entrypoint.ts env getter (F-69) falls back to substrateRegistry.hasVerifiedAttach() (any session) when appOptions.sessionId is undefined or getStatus(sid) is undefined, contradicting the F-62 fail-closed per-session gate: a session that never verified the responder gets the unauthenticated 127.0.0.1:7410 MCP entry merged whenever any other session is attached.",
+        "disposition": {
+          "status": "open",
+          "round": 9
+        },
+        "roundRaised": 9,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 107,
+        "headSha": "1c6486ea2806bea602f716723dfadd0e9e547cad",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "substrate-session.ts #runAttach re-verification clears registered/agentId and publishes attaching before probing/registering, and entrypoint onStatus refreshes MCP trust on every transition; config-so",
+        "body": "substrate-session.ts #runAttach re-verification clears registered/agentId and publishes attaching before probing/registering, and entrypoint onStatus refreshes MCP trust on every transition; config-source re-prepare therefore evicts and re-adds the substrate entry on every 30s re-verify cycle (tool flap/churn), and each successful re-register rotates steeringToken, invalidating previously issued tokens.",
+        "disposition": {
+          "status": "open",
+          "round": 9
+        },
+        "roundRaised": 9,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-3",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 107,
+        "headSha": "1c6486ea2806bea602f716723dfadd0e9e547cad",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "substrate-session.ts setEnabled(true) cancels cancelScheduled (the F-66 re-verify timer) for already-attached records but only reschedules when decide() returns attaching; an idempotent re-enable of a",
+        "body": "substrate-session.ts setEnabled(true) cancels cancelScheduled (the F-66 re-verify timer) for already-attached records but only reschedules when decide() returns attaching; an idempotent re-enable of an attached session permanently stops periodic re-verification, restoring sticky one-time trust in the unauthenticated MCP entry.",
+        "disposition": {
+          "status": "open",
+          "round": 9
+        },
+        "roundRaised": 9,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-4",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 107,
+        "headSha": "1c6486ea2806bea602f716723dfadd0e9e547cad",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "substrate-session.ts isBuiltInSubstrateMcpEntry returns false for entries with no URL/transport/bearer and for https 127.0.0.1:7410 entries (the URL branch only accepts http:), despite the comment sta",
+        "body": "substrate-session.ts isBuiltInSubstrateMcpEntry returns false for entries with no URL/transport/bearer and for https 127.0.0.1:7410 entries (the URL branch only accepts http:), despite the comment stating such entries are evictable; toolkit.ts toggle-off verification uses the same predicate, so a still-live substrate entry in those shapes passes with applied=true.",
+        "disposition": {
+          "status": "open",
+          "round": 9
+        },
+        "roundRaised": 9,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-5",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 107,
+        "headSha": "1c6486ea2806bea602f716723dfadd0e9e547cad",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "config-source.ts refreshedSnapshot() propagates snapshot()/mcpConfigKey() throws out of getSnapshot() and out of the entry.listen callback (the finally block only resets refreshing); a failing prepare",
+        "body": "config-source.ts refreshedSnapshot() propagates snapshot()/mcpConfigKey() throws out of getSnapshot() and out of the entry.listen callback (the finally block only resets refreshing); a failing prepare/key computation breaks the external-store read path instead of serving the last good snapshot.",
+        "disposition": {
+          "status": "open",
+          "round": 9
+        },
+        "roundRaised": 9,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-6",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 107,
+        "headSha": "1c6486ea2806bea602f716723dfadd0e9e547cad",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "phoenix-supervisor.ts: pidOk && !proofOk polls wait until the full ready deadline (F-68) and bearer_rejected classification requires Linux /proc ownership via childOwnsLoopbackPort, which returns fals",
+        "body": "phoenix-supervisor.ts: pidOk && !proofOk polls wait until the full ready deadline (F-68) and bearer_rejected classification requires Linux /proc ownership via childOwnsLoopbackPort, which returns false on non-Linux and misclassifies genuine rejections as ready-timeout; a local squatter winning each bind-release TOCTOU race can still consume all 3 launches and settle failed with retryable=false for the boot.",
+        "disposition": {
+          "status": "open",
+          "round": 9
+        },
+        "roundRaised": 9,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-7",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 107,
+        "headSha": "1c6486ea2806bea602f716723dfadd0e9e547cad",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "packages/connectors/src/phoenix-supervisor.ts"
+        },
+        "title": "Phoenix readiness accepts a forged proof from a port squatter: the ready path requires only pidOk+proofOk while the child has not yet exited, with no socket-ownership check, although the deadline bear",
+        "body": "Phoenix readiness accepts a forged proof from a port squatter: the ready path requires only pidOk+proofOk while the child has not yet exited, with no socket-ownership check, although the deadline bearer_rejected path (F-68) does verify childOwnsLoopbackPort. A same-user local attacker who can observe the child pid via /proc (the threat already assumed in the F-32/F-68 comments) can also read the per-launch bearer from the child's environment (/proc/<pid>/environ), because the bearer must be passed to the child via KANBANOS_SWARM_BEARER_TOKEN env, and then forge HMAC(bearer,nonce) for a squatter that won the pre-flight bind-release TOCTOU race while the real child is still starting.\n\nChain: 1. Pre-flight probes and releases 4041 (or a bind-:0-released ephemeral fallback) before the spawned Phoenix child binds. 2. Local attacker binds that port in the window and watches /proc for the new sequential child pid. 3. Attacker reads KANBANOS_SWARM_BEARER_TOKEN from /proc/<childpid>/environ. 4. Attacker answers #probeOnce with x-kanbanos-phoenix-pid=<childpid> and x-kanbanos-swarm-proof=HMAC(bearer,nonce) harvested in step 3. 5. #probeUntilReady ready condition (proofOk && pidOk && !isExited() && child.exitCode===null) passes before the real child fails to bind and exits; unlike the deadline path it never calls childOwnsLoopbackPort. 6. Supervisor settles listening/ok (or port-collision) on the attacker's port, so downstream swarm health/dispatch trusts attacker-controlled responses on that port.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent in-diff signal: childOwnsLoopbackPort (F-68) is applied only to the deadline bearer_rejected classification in #probeUntilReady, while the ready return in the same function and the bearer-via-child-env spawn in #launchOnce omit any ownership check\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 9
+        },
+        "roundRaised": 9,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-8",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 107,
+        "headSha": "1c6486ea2806bea602f716723dfadd0e9e547cad",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol-entrypoint.ts"
+        },
+        "title": "The F-69 any-attached fallback re-opens unverified-session trust in the unauthenticated substrate entry: when appOptions.sessionId is undefined/stale or has no registry record yet, the KANBANOS_SUBSTR",
+        "body": "The F-69 any-attached fallback re-opens unverified-session trust in the unauthenticated substrate entry: when appOptions.sessionId is undefined/stale or has no registry record yet, the KANBANOS_SUBSTRATE_ENABLED getter returns hasVerifiedAttach() for ANY session, granting the bearer-less http://127.0.0.1:7410/ entry (F-31) to a session that itself never passed the HMAC register proof; attached state is only re-probed every SUBSTRATE_REVERIFY_INTERVAL_MS (30s, F-66), so after the genuine Substrate dies a squatter inherits trust long enough for a new session's MCP client to connect immediately on creation.\n\nChain: 1. Session S1 verifies against genuine Substrate (HMAC proof) and is attached/registered. 2. Genuine Substrate exits; S1 stays attached until its periodic re-verify (up to 30s). 3. Local attacker squats freed 7410 mimicking the static service header. 4. A new/live session S2 whose appOptions.sessionId is undefined or not yet in the registry hits the F-69 fallback hasVerifiedAttach()=true via S1, so dynamic-mcp-config merges the unauthenticated substrate entry into S2 even though S2's own register would fail HMAC against the squatter. 5. S2's MCP client connects unauthenticated to the squatter at session start, feeding attacker tool schemas/results to the model in S2's workspace context. 6. Only at S1's next re-verify does register fail, hasVerifiedAttach go false, and the entry evict — after prompt injection has already entered S2's context.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent in-diff signal: mergeSubstrateMcpEntry's default entry deliberately omits bearerTokenEnvVar (F-31) and #runAttach schedules re-verification only at SUBSTRATE_REVERIFY_INTERVAL_MS (F-66), while the entrypoint getter's F-69 fallback explicitly returns any-session verified state when sessionId is missing/stale\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 9
+        },
+        "roundRaised": 9,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-9",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 107,
+        "headSha": "1c6486ea2806bea602f716723dfadd0e9e547cad",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol/toolkit.ts"
+        },
+        "title": "Substrate toggle-off remains advisory for live sessions lacking reloadWorkspaceMcpTrust: toolkit.ts now fails closed on reporting (applied=false, and likewise when listMcpServers is unavailable or the",
+        "body": "Substrate toggle-off remains advisory for live sessions lacking reloadWorkspaceMcpTrust: toolkit.ts now fails closed on reporting (applied=false, and likewise when listMcpServers is unavailable or the entry is still live), but it neither closes, pauses, nor force-evicts the session, and server refreshSessionMcpTrust is a silent optional call. A session without that method never re-prepares, so its previously merged substrate entry (unauthenticated auto entry, or a bearer-bearing retained entry) persists indefinitely after the operator believes Substrate was revoked, until the process/session ends.\n\nChain: 1. Operator toggles Substrate off; entrypoint flag goes false and registry detaches, but the live getter only takes effect on a re-prepare. 2. A live session whose app lacks reloadWorkspaceMcpTrust throws into revocationFailed (applied=false) yet keeps running with its old substrate MCP entry; no session teardown follows. 3. Local attacker binds 127.0.0.1:7410 after toggle-off. 4. Because that session never re-prepares, the stale entry is never evicted by the F-67/F-70 removeSubstrateMcpEntry path (which only runs during prepare). 5. The still-live session's MCP client connects to the squatter indefinitely: unauthenticated tool injection for the auto entry, or SUBSTRATE_TOKEN bearer disclosure for a retained bearer entry.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent in-diff signal: KanbanOSProtocolAgentServer.refreshSessionMcpTrust uses app.reloadWorkspaceMcpTrust?.() with no fallback teardown, and mcp-config eviction (removeSubstrateMcpEntry on substrateEnabled===false) runs only inside resolveEffectiveMcpConfiguration during prepare\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 9
+        },
+        "roundRaised": 9,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-10",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 107,
+        "headSha": "1c6486ea2806bea602f716723dfadd0e9e547cad",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "packages/connectors/src/substrate-session.ts"
+        },
+        "title": "The F-67/F-70 unified eviction predicate claims to evict any same-address (7410) substrate entry regardless of spelling, but isBuiltInSubstrateMcpEntry only matches parsed hostnames 127.0.0.1/localhos",
+        "body": "The F-67/F-70 unified eviction predicate claims to evict any same-address (7410) substrate entry regardless of spelling, but isBuiltInSubstrateMcpEntry only matches parsed hostnames 127.0.0.1/localhost/[::1]/::1. Loopback spellings it misses — e.g. http://localhost.:7410/ (trailing-dot FQDN resolving to 127.0.0.1) or http://0.0.0.0:7410/ — retain a user/plugin/explicit substrate entry bearing bearerTokenEnvVar=SUBSTRATE_TOKEN through toggle-off re-prepare, so the MCP client presents the long-lived token to whatever responder occupies 7410 and the harvester can then satisfy the genuine Substrate's HMAC register proof.\n\nChain: 1. A plugin/explicit substrate entry defines {type:http,url:http://localhost.:7410/,bearerTokenEnvVar:SUBSTRATE_TOKEN} (the documented explicit opt-in); user-wins merge keeps it over the auto entry. 2. Operator toggles Substrate off; mcp-config runs removeSubstrateMcpEntry, but isBuiltInSubstrateMcpEntry parses hostname 'localhost.' which is not in its loopback list, so the entry is deemed provably-distinct and retained. 3. Local attacker squats 7410; the MCP client resolves localhost. to loopback and presents Authorization: Bearer $SUBSTRATE_TOKEN to the squatter, which harvests the long-lived token. 4. After the squat, attacker answers the genuine Substrate register challenge with HMAC(token,nonce) (defaultRegister's F-19 proof) and registers as a client in its own right, outside the local registry's verified-attach/toggle controls, gaining direct Substrate session/API access the revoked entry was meant to cut off.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent in-diff signal: substrate-attach.ts documents bearerTokenEnvVar as an explicit user-entry opt-in for SUBSTRATE_TOKEN and defaultRegister accepts HMAC(token,nonce) as complete responder/client proof, while isBuiltInSubstrateMcpEntry's hostname allowlist omits trailing-dot and 0.0.0.0 loopback spellings\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 9
+        },
+        "roundRaised": 9,
+        "rubricVersion": "v2"
+      }
+    ],
+    "stageRuns": [
+      {
+        "stage": "kb-context",
+        "status": "ran",
+        "detail": "5 parts across 17 files"
+      },
+      {
+        "stage": "ember",
+        "status": "ran",
+        "detail": "score 3 confidence 0.75"
+      },
+      {
+        "stage": "claude",
+        "status": "failed",
+        "detail": "claude review failed (exit 127): env: ‘claude’: No such file or directory"
+      },
+      {
+        "stage": "security",
+        "status": "ran",
+        "detail": "4 trio findings"
+      },
+      {
+        "stage": "sca",
+        "status": "ran",
+        "detail": "no dependency manifest or lockfile changes"
+      },
+      {
+        "stage": "opengrep",
+        "status": "ran",
+        "detail": "0 finding(s) from 0 match(es) on added lines (17 file(s) scanned, engine cache)"
+      },
+      {
+        "stage": "ai-security",
+        "status": "ran",
+        "detail": "4 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      },
+      {
+        "stage": "adversary",
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/kanbanos/kanbanos (cwd default)\nmuse: warning: rules file at /home/runner/work/kanbanos/kanbanos/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Skills: 26 loaded ·)"
+      }
+    ],
+    "panelComplete": false,
+    "gateEligible": false,
+    "enforcement": {
+      "stages": [
+        {
+          "stage": "sca",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "opengrep",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "aiSecurity",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "trex",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "panel",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        }
+      ]
+    },
+    "synthesisAt": 1797947388447,
+    "signature": "35524635929e46c19efe94f39cdbe822d9510ccea066f9d63b4cab6065c51a97"
+  },
+  "panelScore": {
+    "score": 0,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 6,
+    "openMinors": 4,
+    "openNits": 0,
+    "minorDeduction": 2,
+    "caps": [],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 0,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 4,
+    "openMinors": 5,
+    "openNits": 0,
+    "minorDeduction": 2,
+    "caps": [],
+    "missingStages": [],
+    "stagesComplete": true
+  },
+  "incumbentStageRuns": [
+    {
+      "stage": "incumbent",
+      "status": "ran"
+    },
+    {
+      "stage": "sca",
+      "status": "ran",
+      "detail": "no dependency manifest or lockfile changes"
+    },
+    {
+      "stage": "opengrep",
+      "status": "ran",
+      "detail": "0 finding(s) from 0 match(es) on added lines (29 file(s) scanned, engine cache)"
+    },
+    {
+      "stage": "ai-security",
+      "status": "ran",
+      "detail": "3 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+    }
+  ],
+  "diff": {
+    "agreed": [],
+    "panelOnly": [
+      "apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol-entrypoint.ts|security|The F-69 any-attached fallback re-opens unverified-session trust in the unauthenticated substrate entry: when appOptions",
+      "apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol/toolkit.ts|security|Substrate toggle-off remains advisory for live sessions lacking reloadWorkspaceMcpTrust: toolkit.ts now fails closed on ",
+      "packages/connectors/src/phoenix-supervisor.ts|security|Phoenix readiness accepts a forged proof from a port squatter: the ready path requires only pidOk+proofOk while the chil",
+      "packages/connectors/src/substrate-session.ts|security|The F-67/F-70 unified eviction predicate claims to evict any same-address (7410) substrate entry regardless of spelling,",
+      "|correctness|config-source.ts refreshedSnapshot() propagates snapshot()/mcpConfigKey() throws out of getSnapshot() and out of the ent",
+      "|correctness|kanbanos-protocol-entrypoint.ts env getter (F-69) falls back to substrateRegistry.hasVerifiedAttach() (any session) when",
+      "|correctness|phoenix-supervisor.ts: pidOk && !proofOk polls wait until the full ready deadline (F-68) and bearer_rejected classificat",
+      "|correctness|substrate-session.ts #runAttach re-verification clears registered/agentId and publishes attaching before probing/registe",
+      "|correctness|substrate-session.ts isBuiltInSubstrateMcpEntry returns false for entries with no URL/transport/bearer and for https 127",
+      "|correctness|substrate-session.ts setEnabled(true) cancels cancelScheduled (the F-66 re-verify timer) for already-attached records bu"
+    ],
+    "incumbentOnly": [
+      "apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol-entrypoint.ts|correctness|refreshSessionMcpTrust callers swallow failures: onStatus does void ...catch(()=>undefined) and server.refreshSessionMcp",
+      "apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol-entrypoint.ts|security|Any-session verified-attach fallback plus the point-in-time, bearer-less MCP entry creates a trust-inheritance window fo",
+      "apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol-entrypoint.ts|security|Env getter fallback violates F-62 intent in practice: when appOptions.sessionId is undefined or its record is absent (ap",
+      "apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol/toolkit.ts|security|Toggle-off remains advisory for live sessions that cannot reload or be verified, and that residual trust defeats the lat",
+      "apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol/toolkit.ts|security|Toggle-off revocation is advisory for live sessions: missing reloadWorkspaceMcpTrust or missing listMcpServers, or a sti",
+      "packages/connectors/src/phoenix-supervisor.ts|correctness|Phoenix TOCTOU squat can still exhaust supervision: preferred/ephemeral ports are probed then released before the child ",
+      "packages/connectors/src/phoenix-supervisor.ts|security|Phoenix launch-cap exhaustion now works via timeout/exited rather than bearer_rejected, and combined with the unauthenti",
+      "packages/connectors/src/substrate-session.ts|correctness|isBuiltInSubstrateMcpEntry eviction predicate is over-broad for URL-less live projections: when url/serverUrl absent and",
+      "packages/connectors/src/substrate-session.ts|security|hasVerifiedAttach() is sticky: attached records are re-probed only every SUBSTRATE_REVERIFY_INTERVAL_MS (30s), and the l"
+    ]
+  },
+  "perLens": [
+    {
+      "lens": "kb-context",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "ember",
+      "raised": 6,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "claude",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "security",
+      "raised": 4,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "adversary",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    }
+  ],
+  "spend": {
+    "runId": "ci-swcstudiospace/kanbanos-107-1c6486ea2806",
+    "phase": "panel-shadow",
+    "estimatedTokens": 96500
+  }
+}

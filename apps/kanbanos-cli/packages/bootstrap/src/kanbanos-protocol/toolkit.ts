@@ -100,33 +100,37 @@ export async function toggleToolkitTool(
   let revocationFailed = false;
   if (params.tool === "substrate" && !params.enabled) {
     const results = await Promise.allSettled(
-      [...context.sessions.values()].map(async (record) => {
-        if (record.app.reloadWorkspaceMcpTrust === undefined) {
-          throw new Error("reloadWorkspaceMcpTrust unavailable; cannot verify substrate eviction");
-        }
-        await record.app.reloadWorkspaceMcpTrust();
-        // F-50: reload success alone does not prove eviction — a config-source that does
-        // not re-prepare on reload leaves the (formerly auto-merged) substrate entry live.
-        // Verify against the session's live server list when available and fail closed.
-        // F-67/F-70: verify with the same unified predicate as eviction. A session
-        // without verification must fail closed (applied=false), never silently pass
-        // while a stale/token-bearing substrate entry may still be live.
-        if (typeof record.app.listMcpServers !== "function") {
-          throw new Error("listMcpServers unavailable; cannot verify substrate eviction");
-        }
-        const live = await record.app.listMcpServers();
-        const entry =
-          live !== null && typeof live === "object"
-            ? (live as Record<string, unknown>)["substrate"]
-            : undefined;
-        if (entry !== undefined && entry !== null && isBuiltInSubstrateMcpEntry(entry)) {
-          throw new Error("substrate MCP entry still live after toggle-off reload");
+      [...context.sessions.entries()].map(async ([sessionId, record]) => {
+        try {
+          if (record.app.reloadWorkspaceMcpTrust === undefined) {
+            throw new Error("reloadWorkspaceMcpTrust unavailable; cannot verify substrate eviction");
+          }
+          await record.app.reloadWorkspaceMcpTrust();
+          if (typeof record.app.listMcpServers !== "function") {
+            throw new Error("listMcpServers unavailable; cannot verify substrate eviction");
+          }
+          const live = await record.app.listMcpServers();
+          const entry =
+            live !== null && typeof live === "object"
+              ? (live as Record<string, unknown>)["substrate"]
+              : undefined;
+          if (entry !== undefined && entry !== null && isBuiltInSubstrateMcpEntry(entry)) {
+            throw new Error("substrate MCP entry still live after toggle-off reload");
+          }
+        } catch (error) {
+          // F-76: revocation failure must not leave a live session trusting 7410.
+          // Evict the session (substrate deregister + app close + map removal) so it
+          // cannot reach the unauthenticated/token-bearing entry again this boot.
+          try { context.substrate?.endSession?.(sessionId); } catch { /* eviction continues */ }
+          try { await record.app.close?.(); } catch { /* eviction continues */ }
+          context.sessions.delete(sessionId);
+          throw error;
         }
       }),
     );
     revocationFailed = results.some((result) => result.status === "rejected");
     if (revocationFailed) {
-      context.logger?.warn("Substrate MCP revocation refresh failed", {
+      context.logger?.warn("Substrate MCP revocation refresh failed; affected sessions evicted", {
         event: "kanbanos_protocol.substrate.revoke_failed",
         module: "bootstrap.kanbanos_protocol",
       });
