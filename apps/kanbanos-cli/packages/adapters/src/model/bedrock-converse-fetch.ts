@@ -89,7 +89,37 @@ function encodeRfc3986(str: string): string {
 }
 
 function canonicalPath(path: string): string {
-  return path.split("/").map((seg) => (seg.length === 0 ? "" : encodeRfc3986(seg))).join("/");
+  // path 已按 wire 编码（model 段经 encodeURIComponent）；先解码再单次 RFC3986 编码，
+  // 避免对已编码的 % 再次编码为 %25（AWS 按原始 URI 重算 canonical URI）。
+  return path
+    .split("/")
+    .map((seg) => {
+      if (seg.length === 0) return "";
+      let decoded = seg;
+      try {
+        decoded = decodeURIComponent(seg);
+      } catch {
+        decoded = seg;
+      }
+      return encodeRfc3986(decoded);
+    })
+    .join("/");
+}
+
+function decodePercentEncodedBytes(data: string): Buffer {
+  const bytes: number[] = [];
+  for (let i = 0; i < data.length;) {
+    if (data[i] === "%" && /^[0-9a-fA-F]{2}$/.test(data.slice(i + 1, i + 3))) {
+      bytes.push(Number.parseInt(data.slice(i + 1, i + 3), 16));
+      i += 3;
+    } else {
+      const codePoint = data.codePointAt(i) ?? 0;
+      const char = String.fromCodePoint(codePoint);
+      bytes.push(...Buffer.from(char, "utf8"));
+      i += char.length;
+    }
+  }
+  return Buffer.from(bytes);
 }
 
 function formatAmzDate(d: Date): { longDate: string; shortDate: string } {
@@ -204,7 +234,7 @@ function bedrockImageBlock(part: BedrockOpenAiTextPart): Record<string, unknown>
   const bytes =
     dataMatch[2] !== undefined
       ? data.replace(/\s+/g, "")
-      : Buffer.from(decodeURIComponent(data), "binary").toString("base64");
+      : decodePercentEncodedBytes(data).toString("base64");
   return { image: { format, source: { bytes } } };
 }
 

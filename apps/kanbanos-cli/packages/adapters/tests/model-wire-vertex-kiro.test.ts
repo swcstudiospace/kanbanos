@@ -288,6 +288,39 @@ describe("google-vertex / kiro-api wire mapping", () => {
     expect(underlying).not.toHaveBeenCalled();
   });
 
+  it("vertex Request+init: init method/body/signal overrides are honored, merged headers keep Authorization", async () => {
+    const adcPath = writeAdcFile({ type: "authorized_user", client_id: "cid", client_secret: "cs", refresh_token: "rt" });
+    const tokenFetch = vi.fn<typeof fetch>(async () => Response.json({ access_token: "ya29.vertex-test", expires_in: 3600 }));
+    let seen: Request | undefined;
+    const underlying = vi.fn<typeof fetch>(async (input) => { seen = new Request(input); return Response.json({}); });
+    const shim = createGoogleVertexFetch(underlying, { apiKey: adcPath, headers: { "x-kanbanos-vertex-project": "p", "x-kanbanos-vertex-location": "us-central1" }, tokenFetch });
+    const controller = new AbortController();
+    await shim(new Request("https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent", { method: "GET", headers: { "x-kanbanos-vertex-project": "p" } }), { method: "POST", body: '{"q":1}', signal: controller.signal, headers: { "x-extra": "1" } });
+    expect(seen?.method).toBe("POST");
+    expect(await seen?.text()).toBe('{"q":1}');
+    expect(seen?.headers.get("authorization")).toBe("Bearer [REDACTED]");
+    expect(seen?.headers.get("x-extra")).toBe("1");
+    expect(seen?.signal.aborted).toBe(false);
+    controller.abort();
+    expect(seen?.signal.aborted).toBe(true);
+  });
+
+  it("kiro rejects malformed/non-object assistant tool arguments instead of replaying {}", async () => {
+    const underlying = vi.fn<typeof fetch>(async () => new Response("never"));
+    const shim = createKiroFetch(underlying, { apiKey: "ksk_test-token" });
+    for (const args of ["[1,2]", '"str"', "not-json"]) {
+      await expect(shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "assistant", content: "", tool_calls: [{ id: "t1", function: { name: "f", arguments: args } }] }, { role: "user", content: "hi" }] }) })).rejects.toThrow(/tool call arguments/);
+    }
+    expect(underlying).not.toHaveBeenCalled();
+  });
+
+  it("kiro throws on image parts instead of silently sending empty text", async () => {
+    const underlying = vi.fn<typeof fetch>(async () => new Response("never"));
+    const shim = createKiroFetch(underlying, { apiKey: "ksk_test-token" });
+    await expect(shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: [{ type: "image_url", image_url: { url: "data:image/png;base64,aGVsbG8=" } }] }] }) })).rejects.toThrow(/image/);
+    expect(underlying).not.toHaveBeenCalled();
+  });
+
   it("kiro zero-length event-stream frame errors instead of spinning", async () => {
     const underlying = vi.fn<typeof fetch>(async () => new Response(new Uint8Array(12)));
     const shim = createKiroFetch(underlying, { apiKey: "ksk_test-token" });

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { generateText } from "ai";
 import { AiSdkModelExecution } from "../src/model/model-execution.js";
+import { createAzureOpenAIResponsesFetch } from "../src/model/azure-openai-fetch.js";
 import type { ModelRequestSecurityState } from "../src/model/request-security.js";
 
 // 同 model-request-security.test.ts：注入 requestSecurityState，用 mock fetch 截获 SDK 最终请求（无网络）。
@@ -63,6 +64,22 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     expect(seen.authorization).toBeNull();
     // deployment-scoped 路径不改写：请求 model 即 deployment 名（omp buildAzureResponsesRequest）。
     expect(seen.body.model).toBe("my-deployment");
+  });
+
+  it("azure Request+init: init method/body/signal overrides honored, api-key kept, Authorization stripped", async () => {
+    let seen: Request | undefined;
+    const underlying = vi.fn<typeof fetch>(async (input) => { seen = new Request(input); return Response.json({}); });
+    const shim = createAzureOpenAIResponsesFetch(underlying, "azure-key");
+    const controller = new AbortController();
+    await shim(new Request("https://example.openai.azure.com/openai/v1/responses", { method: "GET", headers: { authorization: "Bearer stale" } }), { method: "POST", body: '{"q":1}', signal: controller.signal, headers: { "x-extra": "1" } });
+    expect(seen?.method).toBe("POST");
+    expect(await seen?.text()).toBe('{"q":1}');
+    expect(seen?.headers.get("api-key")).toBe("azure-key");
+    expect(seen?.headers.get("authorization")).toBeNull();
+    expect(seen?.headers.get("x-extra")).toBe("1");
+    expect(new URL(seen!.url).searchParams.get("api-version")).toBe("v1");
+    controller.abort();
+    expect(seen?.signal.aborted).toBe(true);
   });
 
   it("ollama: openai-compatible chat completions，无 key 时 dummy key 容忍 keyless 本地端点", async () => {

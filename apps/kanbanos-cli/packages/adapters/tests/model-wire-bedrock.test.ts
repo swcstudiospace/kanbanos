@@ -1,3 +1,4 @@
+import { createHash, createHmac } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { generateText, streamText } from "ai";
 import { AiSdkModelExecution } from "../src/model/model-execution.js";
@@ -217,6 +218,70 @@ describe("bedrock-converse-stream wire mapping", () => {
       ).rejects.toThrow(/tool call arguments/);
     }
     expect(underlying).not.toHaveBeenCalled();
+  });
+
+  it("SigV4 signs the single-encoded canonical path (no %25 double-encoding)", async () => {
+    const now = new Date("2026-01-02T03:04:05.000Z");
+    let seenAuth = "";
+    let seenPath = "";
+    let seenHost = "";
+    let seenDate = "";
+    let seenSha = "";
+    let seenBody = "";
+    const underlying = vi.fn<typeof fetch>(async (input, init) => {
+      const request = new Request(input, init);
+      seenPath = new URL(request.url).pathname;
+      seenHost = new URL(request.url).host;
+      seenAuth = request.headers.get("authorization") ?? "";
+      seenDate = request.headers.get("x-amz-date") ?? "";
+      seenSha = request.headers.get("x-amz-content-sha256") ?? "";
+      seenBody = await request.text();
+      return new Response(bedrockFrames(), { headers: { "content-type": "application/vnd.amazon.eventstream" } });
+    });
+    const shim = createBedrockConverseFetch(underlying, { apiKey: TEST_CREDENTIALS, now: () => now });
+    await shim("https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions", {
+      method: "POST",
+      body: JSON.stringify({ model: "anthropic.claude-sonnet-4-5-20250929-v1:0", messages: [{ role: "user", content: "hi" }] }),
+    });
+    expect(seenPath).toBe("/model/anthropic.claude-sonnet-4-5-20250929-v1%3A0/converse-stream");
+    const payloadHash = createHash("sha256").update(seenBody).digest("hex");
+    expect(seenSha).toBe(payloadHash);
+    const signedHeaders: Record<string, string> = {
+      accept: "application/vnd.amazon.eventstream",
+      "content-type": "application/json",
+      host: seenHost,
+      "x-amz-content-sha256": payloadHash,
+      "x-amz-date": seenDate,
+      "x-amz-security-token": "test-session-token",
+    };
+    const names = Object.keys(signedHeaders).sort();
+    const canonicalRequest = ["POST", seenPath, "", `${names.map((n) => `${n}:${signedHeaders[n]}`).join("\n")}\n`, names.join(";"), payloadHash].join("\n");
+    const shortDate = seenDate.slice(0, 8);
+    const scope = `${shortDate}/eu-west-1/bedrock/aws4_request`;
+    const stringToSign = ["AWS4-HMAC-SHA256", seenDate, scope, createHash("sha256").update(canonicalRequest).digest("hex")].join("\n");
+    const h = (key: string | Buffer, data: string) => createHmac("sha256", key).update(data).digest();
+    const kSigning = h(h(h(h("AWS4wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", shortDate), "eu-west-1"), "bedrock"), "aws4_request");
+    const expected = createHmac("sha256", kSigning).update(stringToSign).digest("hex");
+    expect(seenAuth).toContain(`Signature=${expected}`);
+  });
+
+  it("non-base64 data-URL image bytes percent-decode to bytes >= 0x80 without latin1 corruption", async () => {
+    let seenBody: { messages?: Array<{ content?: unknown }> } = {};
+    const underlying = vi.fn<typeof fetch>(async (input, init) => {
+      seenBody = (await new Request(input, init).json()) as typeof seenBody;
+      return new Response(bedrockFrames(), { headers: { "content-type": "application/vnd.amazon.eventstream" } });
+    });
+    const shim = createBedrockConverseFetch(underlying, { apiKey: TEST_CREDENTIALS });
+    await shim("https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions", {
+      method: "POST",
+      body: JSON.stringify({
+        model: "m",
+        messages: [{ role: "user", content: [{ type: "image_url", image_url: { url: "data:image/png,%C3%A9abc%20def" } }] }],
+      }),
+    });
+    expect(seenBody.messages).toEqual([
+      { role: "user", content: [{ image: { format: "png", source: { bytes: Buffer.from([0xc3, 0xa9, ...Buffer.from("abc def")]).toString("base64") } } }] },
+    ]);
   });
 
   it("zero-length event-stream frame errors instead of spinning", async () => {

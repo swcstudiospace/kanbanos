@@ -254,8 +254,15 @@ export function createGoogleVertexFetch(
       // 非绝对 URL 原样透传（同 azure shim 约定），鉴权头仍已注入。
     }
     if (input instanceof Request) {
-      const request = new Request(url, input);
-      for (const [name, value] of headers) request.headers.set(name, value);
+      // fetch(Request, init) 语义：init 中已定义的字段覆盖 Request，其余字段保留；
+      // headers 传已合并表（勿直传 init，否则整表覆盖丢失注入的 Authorization 等头）。
+      const cloned = new Request(url, input);
+      const overrides: RequestInit & { duplex?: string } = { headers };
+      const record = init as Record<string, unknown> | undefined;
+      for (const key of ["method", "body", "signal", "mode", "credentials", "cache", "redirect", "referrer", "referrerPolicy", "integrity", "keepalive", "duplex"] as const) {
+        if (record?.[key] !== undefined) (overrides as Record<string, unknown>)[key] = record[key];
+      }
+      const request = new Request(cloned, overrides as RequestInit);
       request.headers.delete("x-goog-api-key");
       request.headers.delete(VERTEX_PROJECT_HEADER);
       request.headers.delete(VERTEX_LOCATION_HEADER);
@@ -273,6 +280,8 @@ export function createGoogleVertexFetch(
 interface KiroOpenAiTextPart {
   type?: string;
   text?: string;
+  image_url?: string | { url?: string };
+  source?: { type?: string; media_type?: string; data?: string; url?: string };
 }
 interface KiroOpenAiMessage {
   role?: string;
@@ -294,23 +303,47 @@ function openAiText(content: KiroOpenAiMessage["content"]): string {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
   let text = "";
-  for (const part of content) {
-    if (typeof part?.text === "string") text += part.text;
+  for (const part of content as Array<unknown>) {
+    if (typeof part === "string") {
+      text += part;
+    } else if (part !== null && typeof part === "object") {
+      const record = part as KiroOpenAiTextPart;
+      const isImage =
+        record.type === "image_url" ||
+        record.type === "input_image" ||
+        record.type === "image" ||
+        record.image_url !== undefined ||
+        (record.type === undefined && record.source !== undefined);
+      if (isImage) {
+        throw new Error("Kiro does not support image content; refusing to silently drop image parts");
+      }
+      if (
+        typeof record.text === "string" &&
+        (record.type === undefined || record.type === "text" || record.type === "input_text" || record.type === "output_text")
+      ) {
+        text += record.text;
+      } else {
+        throw new Error(`Unsupported content part type for Kiro: ${record.type ?? "(missing)"}`);
+      }
+    } else {
+      throw new Error(`Unsupported content part type for Kiro: ${typeof part}`);
+    }
   }
   return text;
 }
 
 function parseToolArguments(raw: string | undefined): Record<string, unknown> {
   if (raw === undefined || raw.trim().length === 0) return {};
+  let parsed: unknown;
   try {
-    const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
-      return parsed as Record<string, unknown>;
-    }
+    parsed = JSON.parse(raw) as unknown;
   } catch {
-    // 非 JSON arguments 按空对象透传结构，内容丢失在日志层不可见——Kiro 只接受对象 input。
+    throw new Error("Kiro tool call arguments are malformed JSON; refusing to replay as empty input");
   }
-  return {};
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error("Kiro tool call arguments must be a JSON object; refusing to replay non-object input");
+  }
+  return parsed as Record<string, unknown>;
 }
 
 function toKiroTurns(messages: KiroOpenAiMessage[]): KiroTurn[] {

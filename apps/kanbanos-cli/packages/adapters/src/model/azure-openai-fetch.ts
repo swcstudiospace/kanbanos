@@ -36,11 +36,17 @@ export function createAzureOpenAIResponsesFetch(
       // 非绝对 URL（相对路径等）原样透传，交给底层 transport 处理。
     }
     if (input instanceof Request) {
+      // fetch(Request, init) 语义：init 中已定义的字段覆盖 Request，其余字段保留；
+      // headers 传已合并表（勿直传 init，否则整表覆盖丢失 api-key 等注入头）。
       const request = new Request(url, input);
-      for (const [name, value] of headers) request.headers.set(name, value);
-      request.headers.delete("authorization");
-      // 不透传 init：init.headers 会整表覆盖已合并头（含刚注入的 api-key 头），同 openai-codex-fetch。
-      return underlying(request);
+      const overrides: RequestInit & { duplex?: string } = { headers };
+      const record = init as Record<string, unknown> | undefined;
+      for (const key of ["method", "body", "signal", "mode", "credentials", "cache", "redirect", "referrer", "referrerPolicy", "integrity", "keepalive", "duplex"] as const) {
+        if (record?.[key] !== undefined) (overrides as Record<string, unknown>)[key] = record[key];
+      }
+      const overridden = new Request(request, overrides as RequestInit);
+      overridden.headers.delete("authorization");
+      return underlying(overridden);
     }
     return underlying(url, { ...init, headers });
   };
