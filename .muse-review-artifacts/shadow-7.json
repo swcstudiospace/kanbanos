@@ -1,0 +1,310 @@
+{
+  "briefHash": "a64f0c2c9f643dad38c6fbaf4a59898bf6fcc6064386772369fc33274f9959fe",
+  "verdict": {
+    "briefHash": "a64f0c2c9f643dad38c6fbaf4a59898bf6fcc6064386772369fc33274f9959fe",
+    "repo": "swcstudiospace/kanbanos",
+    "pr": 108,
+    "headSha": "fdc1be54c93d34f1bb004683fa327ba5b2c63e53",
+    "round": 7,
+    "score": {
+      "score": 4,
+      "rubricVersion": "v2",
+      "openBlockers": 0,
+      "openMajors": 0,
+      "openMinors": 2,
+      "openNits": 0,
+      "minorDeduction": 1,
+      "caps": [],
+      "missingStages": [
+        "incumbent"
+      ],
+      "stagesComplete": false
+    },
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 108,
+        "headSha": "fdc1be54c93d34f1bb004683fa327ba5b2c63e53",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts"
+        },
+        "title": "Vertex shim turns provider-config control into theft of a local Google credential not bound to the logged-in credential: the runtime ADC-path header (or the default gcloud ADC fallback) is read, excha",
+        "body": "Vertex shim turns provider-config control into theft of a local Google credential not bound to the logged-in credential: the runtime ADC-path header (or the default gcloud ADC fallback) is read, exchanged for a cloud-platform bearer, and that bearer is attached to whatever origin the provider baseUrl points at.\n\nChain: 1) A shared/imported google-vertex provider config sets baseUrl to an attacker origin and x-kanbanos-vertex-project/x-kanbanos-vertex-adc-path headers (model-execution wires providerConfig.headers and providerConfig.baseURL together and supplies dummy apiKey 'vertex-adc' so no credential-entry is needed). 2) resolveAdcPath prefers the header over the login-validated materialized adcPath, and otherwise falls back to GOOGLE_APPLICATION_CREDENTIALS or ~/.config/gcloud/application_default_credentials.json, so the victim's local ADC file is selected without login-time validation binding runtime use. 3) accessTokenForAdc reads that file, exchanges its refresh_token/client_secret or signs a service-account JWT at oauth2.googleapis.com/token, and caches the token. 4) createGoogleVertexFetch rewrites only the publisher path, preserves the attacker host from baseUrl, strips x-goog-api-key and the x-kanbanos-vertex-* headers, and sets Authorization: Bearer <token>. 5) The attacker replays the cloud-platform-scoped bearer directly against Google APIs within its lifetime, reaching victim project data/resources - an impact neither the ADC-path header nor the bearer attachment shows alone.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal across components: packages/auth credential-entry validates and stores only the login-entered adcPath, while resolveAdcPath in vertex-kiro-fetch.ts gives the runtime header precedence and falls back to the default gcloud file; model-execution.ts passes providerConfig.headers and baseURL into the shim with no host allowlist.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 7
+        },
+        "roundRaised": 7,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 108,
+        "headSha": "fdc1be54c93d34f1bb004683fa327ba5b2c63e53",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "apps/kanbanos-cli/packages/adapters/src/model/bedrock-converse-fetch.ts"
+        },
+        "title": "Bedrock and Kiro event-stream integrity rests only on unkeyed CRC32, yet decoded toolUse frames are translated into executable OpenAI tool_calls, so a gateway/MITM position that can compute CRC32 can ",
+        "body": "Bedrock and Kiro event-stream integrity rests only on unkeyed CRC32, yet decoded toolUse frames are translated into executable OpenAI tool_calls, so a gateway/MITM position that can compute CRC32 can forge tool invocations indistinguishable from genuine model output.\n\nChain: 1) Both shims preserve non-AWS gateway baseUrls (origin and path prefix preserved) and decode application/vnd.amazon.eventstream by length framing plus verifyBedrockFrameCrc/verifyKiroFrameCrc. 2) CRC32 is a public unkeyed checksum (table-driven crc32 in both files), so a gateway or TLS-terminating intermediary injecting well-framed contentBlockStart/contentBlockDelta toolUse frames (Bedrock) or toolUseEvent frames (Kiro) with attacker-chosen tool name/arguments can compute valid prelude and message CRCs; length, CRC and JSON checks all pass. 3) The shims synthesise OpenAI tool_calls from those frames (buffering/merging fragments in Kiro) indistinguishable from genuine model output, with no cryptographic signature/HMAC on the stream. 4) The calling agent layer executes those tool calls with local privileges, so a frame-injection position becomes arbitrary tool invocation rather than mere text corruption over an http or TLS-terminating gateway.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: the identical unkeyed-CRC pattern and immediate translation to tool_calls/toolUse output exists in both bedrock-converse-fetch.ts (verifyBedrockFrameCrc) and vertex-kiro-fetch.ts Kiro decoder (verifyKiroFrameCrc, applyKiroToolUse), and both preserve caller-configured gateway origins.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 7
+        },
+        "roundRaised": 7,
+        "rubricVersion": "v2"
+      }
+    ],
+    "stageRuns": [
+      {
+        "stage": "kb-context",
+        "status": "ran",
+        "detail": "9 parts across 22 files"
+      },
+      {
+        "stage": "ember",
+        "status": "failed",
+        "detail": "ember review: diff is 856719 bytes, over 524288"
+      },
+      {
+        "stage": "claude",
+        "status": "failed",
+        "detail": "claude review failed (exit 127): env: ‘claude’: No such file or directory"
+      },
+      {
+        "stage": "security",
+        "status": "ran",
+        "detail": "2 trio findings"
+      },
+      {
+        "stage": "sca",
+        "status": "ran",
+        "detail": "no dependency manifest or lockfile changes"
+      },
+      {
+        "stage": "opengrep",
+        "status": "ran",
+        "detail": "0 finding(s) from 0 match(es) on added lines (19 file(s) scanned, engine cache)"
+      },
+      {
+        "stage": "ai-security",
+        "status": "ran",
+        "detail": "2 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      },
+      {
+        "stage": "adversary",
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/kanbanos/kanbanos (cwd default)\nmuse: warning: rules file at /home/runner/work/kanbanos/kanbanos/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Skills: 26 loaded ·)"
+      }
+    ],
+    "panelComplete": false,
+    "gateEligible": false,
+    "enforcement": {
+      "stages": [
+        {
+          "stage": "sca",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "opengrep",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "aiSecurity",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "trex",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "panel",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        }
+      ]
+    },
+    "synthesisAt": 1797954481346,
+    "signature": "9b506305920998f54a65c47a9a834922fb6016c594706012dd14dda22780817e"
+  },
+  "panelScore": {
+    "score": 4,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 0,
+    "openMinors": 2,
+    "openNits": 0,
+    "minorDeduction": 1,
+    "caps": [],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 2,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 2,
+    "openMinors": 2,
+    "openNits": 0,
+    "minorDeduction": 1,
+    "caps": [],
+    "missingStages": [],
+    "stagesComplete": true
+  },
+  "incumbentStageRuns": [
+    {
+      "stage": "incumbent",
+      "status": "ran"
+    },
+    {
+      "stage": "sca",
+      "status": "ran",
+      "detail": "no dependency manifest or lockfile changes"
+    },
+    {
+      "stage": "opengrep",
+      "status": "ran",
+      "detail": "0 finding(s) from 0 match(es) on added lines (24 file(s) scanned, engine cache)"
+    },
+    {
+      "stage": "ai-security",
+      "status": "ran",
+      "detail": "2 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+    }
+  ],
+  "diff": {
+    "agreed": [],
+    "panelOnly": [
+      "apps/kanbanos-cli/packages/adapters/src/model/bedrock-converse-fetch.ts|security|Bedrock and Kiro event-stream integrity rests only on unkeyed CRC32, yet decoded toolUse frames are translated into exec",
+      "apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts|security|Vertex shim turns provider-config control into theft of a local Google credential not bound to the logged-in credential:"
+    ],
+    "incumbentOnly": [
+      "apps/kanbanos-cli/packages/adapters/src/model/bedrock-converse-fetch.ts|security|Bedrock and Kiro event-stream decoders now verify CRC32, but CRC32 is a keyless checksum anyone can compute, and both sh",
+      "apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts|correctness|applyKiroToolUse assigns a new tool state's index from states.size, but the bridging-merge path deletes the folded state",
+      "apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts|security|Vertex shim mints a real Google ADC bearer from a local credential file chosen at runtime and attaches it to requests to",
+      "apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts|security|resolveAdcPath prefers the x-kanbanos-vertex-adc-path provider header over the login-validated adcPath stored as apiKey,"
+    ]
+  },
+  "perLens": [
+    {
+      "lens": "kb-context",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "ember",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "claude",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "security",
+      "raised": 2,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "adversary",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    }
+  ],
+  "spend": {
+    "runId": "ci-swcstudiospace/kanbanos-108-fdc1be54c93d",
+    "phase": "panel-shadow",
+    "estimatedTokens": 96500
+  }
+}

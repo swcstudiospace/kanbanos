@@ -73,12 +73,12 @@ function isAdcCredentials(value: unknown): value is AdcCredentials {
   return false;
 }
 
-/** ADC 引用解析：显式 header > 凭据里存的 ADC 路径（materialized apiKey 本身即登录校验过的路径引用，不限扩展名）> GOOGLE_APPLICATION_CREDENTIALS > gcloud 默认路径。只存路径引用，不存 token 素材。非 .json 路径若回落环境/默认文件会串用另一账号的 token，故 materialized apiKey 只要非空即按路径 honors（SDK 占位 dummy 除外），读不到就 fail-closed 报错而非静默换文件。 */
+/** ADC 引用解析：凭据里存的 ADC 路径（materialized apiKey 本身即登录校验过的路径引用，不限扩展名）> 显式 header > GOOGLE_APPLICATION_CREDENTIALS > gcloud 默认路径。登录校验过的 apiKey 优先，header 不得覆盖它换到另一账号的凭据文件；非 .json 路径若回落环境/默认文件会串用另一账号的 token，故 materialized apiKey 只要非空即按路径 honors（SDK 占位 dummy 除外），读不到就 fail-closed 报错而非静默换文件。只存路径引用，不存 token 素材。 */
 function resolveAdcPath(apiKey: string | undefined, headers: Record<string, string> | undefined): string {
-  const explicit = headerValue(headers, VERTEX_ADC_PATH_HEADER);
-  if (explicit) return explicit;
   const materialized = apiKey?.trim();
   if (materialized && materialized !== "vertex-adc") return materialized;
+  const explicit = headerValue(headers, VERTEX_ADC_PATH_HEADER);
+  if (explicit) return explicit;
   const envPath = process.env["GOOGLE_APPLICATION_CREDENTIALS"];
   if (envPath) return envPath;
   return join(homedir(), ".config", "gcloud", "application_default_credentials.json");
@@ -284,6 +284,13 @@ export function createGoogleVertexFetch(
         return underlying(overridden);
       }
       return underlying(passthroughUrl, { ...init, headers: passthroughHeaders, redirect: "error" });
+    }
+    // ADC bearer 只发往 https://*.googleapis.com（全球/区域 Vertex host）：baseUrl 指向其它 origin
+    // 时在铸造 token 之前拒发，否则可把可重放的 cloud-platform bearer 外传到攻击者 origin。
+    if (parsed.protocol !== "https:" || !parsed.hostname.endsWith(".googleapis.com")) {
+      throw new Error(
+        `Google Vertex ADC bearer token is only sent to https://*.googleapis.com hosts; refusing ${parsed.origin}`,
+      );
     }
     // project/location 先于 ADC 读取/令牌交换解析：缺 project 的配置错误不应被 ADC/换令牌错误掩盖，
     // 也不应在注定被拒的请求上触发 token exchange。
@@ -735,6 +742,7 @@ function extractKiroToolUse(payload: Record<string, unknown>): {
 function applyKiroToolUse(
   states: Map<string, KiroToolCallState>,
   payload: Record<string, unknown>,
+  nextToolIndex: { value: number },
 ): { state: KiroToolCallState; delta: string; bufferedComplete: boolean } | undefined {
   const extracted = extractKiroToolUse(payload);
   if (extracted === undefined) return undefined;
@@ -795,14 +803,19 @@ function applyKiroToolUse(
     else if (extracted.id !== undefined && soleIsSyntheticId) state = sole;
   }
   if (state === undefined) {
+    // Monotonic counter, not states.size: the bridging merge above deletes
+    // the folded state, so size can equal a surviving state's index and the
+    // next distinct call would reuse it (duplicate streamed tool_calls index).
+    const index = nextToolIndex.value;
+    nextToolIndex.value += 1;
     const key =
       extracted.id ??
       (extracted.name !== undefined
         ? `name:${extracted.name}`
-        : `index:${states.size}`);
+        : `index:${index}`);
     state = {
-      index: states.size,
-      id: extracted.id ?? `tool_${states.size}`,
+      index,
+      id: extracted.id ?? `tool_${index}`,
       name: extracted.name ?? "",
       arguments: "",
       emitted: false,
@@ -974,6 +987,7 @@ export function createKiroFetch(
             let usage: Record<string, number> | undefined;
             let seenMetadata = false;
             const toolStates = new Map<string, KiroToolCallState>();
+            const toolIndexCounter = { value: 0 };
             for await (const frame of frames) {
               throwIfKiroExceptionFrame(frame);
               if (frame.eventType === "assistantResponseEvent") {
@@ -985,7 +999,7 @@ export function createKiroFetch(
                 // Buffer all tool arguments until end-of-stream: a later
                 // complete-object input replaces earlier string fragments,
                 // which cannot be retracted once emitted in SSE.
-                applyKiroToolUse(toolStates, frame.payload);
+                applyKiroToolUse(toolStates, frame.payload, toolIndexCounter);
               } else if (frame.eventType === "metadataEvent") {
                 seenMetadata = true;
                 usage = kiroUsage(frame.payload) ?? usage;
@@ -1017,13 +1031,14 @@ export function createKiroFetch(
     let usage: Record<string, number> | undefined;
     let seenMetadata = false;
     const toolStates = new Map<string, KiroToolCallState>();
+    const toolIndexCounter = { value: 0 };
     for await (const frame of iterateKiroFrames(response.body)) {
       throwIfKiroExceptionFrame(frame);
       if (frame.eventType === "assistantResponseEvent") {
         const content = frame.payload["content"];
         if (typeof content === "string") text += content;
       } else if (frame.eventType === "toolUseEvent") {
-        applyKiroToolUse(toolStates, frame.payload);
+        applyKiroToolUse(toolStates, frame.payload, toolIndexCounter);
       } else if (frame.eventType === "metadataEvent") {
         seenMetadata = true;
         usage = kiroUsage(frame.payload) ?? usage;
