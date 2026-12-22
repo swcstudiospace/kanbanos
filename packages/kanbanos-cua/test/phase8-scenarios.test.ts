@@ -3,7 +3,7 @@
 // 既有接缝（与现有 toolkit-protocol / muse-bridge-port 测试同款 fake 端口与 stub fetch），
 // orchestrator 在 CI（test job 先 build contracts）下以 cua-placeholder 项目运行本文件。
 import { describe, expect, it } from "vitest";
-import { classifyProviderLoginRule } from "../../shared/src/providerLoginRules.js";
+import { classifyProviderLoginRule } from "@kanbanos/shared/providerLoginRules";
 import {
   createMuseBridgePort,
   MUSE_BRIDGE_ENDPOINT_KEY,
@@ -11,22 +11,24 @@ import {
   MUSE_BRIDGE_VERIFIED_AT_KEY,
   type MuseBridgeCredentialStore,
   type MuseBridgeFetch,
-} from "../../../apps/kanbanos-cli/packages/bootstrap/src/muse-bridge-port.js";
+} from "@kanbanos/bootstrap/muse-bridge-port";
 import {
   getToolkitSnapshot,
   toggleToolkitTool,
-} from "../../../apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol/toolkit.js";
+} from "@kanbanos/bootstrap/kanbanos-protocol/toolkit";
 import type {
   KanbanOSProtocolAgentServerContext,
   KanbanOSProtocolToolkitPort,
-} from "../../../apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol/server-types.js";
+} from "@kanbanos/bootstrap/kanbanos-protocol/server-types";
 import {
   CONNECTOR_IDS,
   type ConnectorId,
+  type ConnectorManifest,
   type ConnectorSnapshot,
+  type ConnectorSnapshotEntry,
   type ConnectorStatus,
-} from "../../connectors/src/contract.js";
-import { moveLinkedLinearIssues } from "../../ui/src/board/linearIssueMove.js";
+} from "@kanbanos/connectors";
+import { moveLinkedLinearIssues } from "@kanbanos/ui/board/linearIssueMove";
 
 // ── (a) onboarding：本地 keyless 供应商无需凭据，endpoint 字段保存 ─────────────────────
 
@@ -192,6 +194,27 @@ function connectorStatus(state: ConnectorStatus["state"], patch: Partial<Connect
   return { state, reasons: [], checkedAt: CHECKED_AT, ...patch };
 }
 
+function connectorManifest(id: ConnectorId): ConnectorManifest {
+  return {
+    id,
+    displayName: id,
+    submodulePath: `connectors/${id}`,
+    url: "",
+    pinnedSha: "",
+    license: "",
+    runtimes: [],
+    runtimeMinimums: {},
+    builtin: true,
+    removable: false,
+    defaultEnabled: true,
+    userToggleable: true,
+    checkoutMarker: "",
+    requiredPaths: [],
+    codeCommands: [],
+    commandDirs: [],
+  };
+}
+
 describe("toolkit toggle snapshot reflects state", () => {
   it("关掉一个工具后 snapshot 立即报 disabled（带来源），再开启恢复 ready，其余工具不受影响", async () => {
     // 有状态的 fake toolkit 端口：与生产入口同一契约（toggle 后返回新快照）。
@@ -200,19 +223,19 @@ describe("toolkit toggle snapshot reflects state", () => {
     // 这里存 toggle 收到的 source 参数本身而非写死，生产侧若不透传 source 则断言必失败。
     const enabled = new Map<ConnectorId, boolean>(CONNECTOR_IDS.map((id) => [id, true]));
     const toggleSources = new Map<ConnectorId, string>();
-    const snapshotWith = (): ConnectorSnapshot =>
-      Object.fromEntries(
-        CONNECTOR_IDS.map((id) => [
-          id,
-          {
-            manifest: { id, userToggleable: true },
-            status: enabled.get(id)
-              ? connectorStatus("ready")
-              : connectorStatus("disabled", { code: "disabled", toggleSource: toggleSources.get(id) }),
-            surface: { slashCommands: [] },
-          },
-        ]),
-      ) as unknown as ConnectorSnapshot;
+    const snapshotWith = (): ConnectorSnapshot => {
+      const entries = CONNECTOR_IDS.map((id): [ConnectorId, ConnectorSnapshotEntry] => [
+        id,
+        {
+          manifest: connectorManifest(id),
+          status: enabled.get(id)
+            ? connectorStatus("ready")
+            : connectorStatus("disabled", { code: "disabled", toggleSource: toggleSources.get(id) }),
+          surface: { slashCommands: [] },
+        },
+      ]);
+      return Object.fromEntries(entries) as ConnectorSnapshot;
+    };
     const port: KanbanOSProtocolToolkitPort = {
       snapshot: async () => snapshotWith(),
       toggle: async (id, next, source) => {
@@ -222,7 +245,7 @@ describe("toolkit toggle snapshot reflects state", () => {
         return snapshotWith();
       },
     };
-    const context = { toolkit: port } as unknown as KanbanOSProtocolAgentServerContext;
+    const context = { toolkit: port } as KanbanOSProtocolAgentServerContext;
 
     const before = await getToolkitSnapshot(context, {});
     expect(before.tools.swarm.status).toEqual({ state: "ready" });
@@ -249,6 +272,7 @@ describe("toolkit toggle snapshot reflects state", () => {
 
 interface RecordedLinearCall {
   readonly kind: "state-query" | "issue-update";
+  readonly operationName?: string;
   readonly variables: Record<string, unknown>;
   readonly authorization?: string;
 }
@@ -261,11 +285,18 @@ function stubLinearFetch(states: Array<{ id: string; name: string }>): {
   const fetchImpl = (async (input: unknown, init?: RequestInit) => {
     const body = JSON.parse(String(init?.body ?? "{}")) as {
       query?: string;
+      operationName?: string;
       variables?: Record<string, unknown>;
     };
     const authorization = new Headers(init?.headers).get("authorization") ?? undefined;
-    if (String(body.query ?? "").includes("IssueWorkflowState")) {
-      calls.push({ kind: "state-query", variables: body.variables ?? {}, authorization });
+    const variables = body.variables ?? {};
+    // 按操作类型 + variables 形状判别（stateId 只在 issueUpdate 出现），不按 query 正文子串：
+    // 操作改名/fragment 改名不会被静默当成 update，未知形状直接抛错使断言响亮失败。
+    const operation = /^\s*(query|mutation)\b\s*(\w+)?/.exec(String(body.query ?? ""));
+    const operationName = body.operationName ?? operation?.[2];
+    const isUpdate = operation?.[1] === "mutation" || "stateId" in variables;
+    if (!isUpdate && operation?.[1] === "query" && "id" in variables && !("stateId" in variables)) {
+      calls.push({ kind: "state-query", operationName, variables, authorization });
       return new Response(
         JSON.stringify({
           data: { issue: { id: "issue-1", team: { states: { nodes: states } } } },
@@ -273,7 +304,10 @@ function stubLinearFetch(states: Array<{ id: string; name: string }>): {
         { status: 200, headers: { "content-type": "application/json" } },
       );
     }
-    calls.push({ kind: "issue-update", variables: body.variables ?? {}, authorization });
+    if (!isUpdate || typeof variables.stateId !== "string") {
+      throw new Error(`Unexpected Linear request shape (operation=${operationName ?? "?"})`);
+    }
+    calls.push({ kind: "issue-update", operationName, variables, authorization });
     return new Response(JSON.stringify({ data: { issueUpdate: { success: true } } }), {
       status: 200,
       headers: { "content-type": "application/json" },
@@ -299,6 +333,7 @@ describe("board column move produces mapped Linear state intent", () => {
     });
     expect(result).toEqual({ status: "moved" });
     expect(calls.map((c) => c.kind)).toEqual(["state-query", "issue-update"]);
+    expect(calls.map((c) => c.operationName)).toEqual(["IssueWorkflowState", "MoveIssue"]);
     expect(calls[1]?.variables).toEqual({ id: "issue-1", stateId: "s-done" });
     // token 只进 Authorization 头（传输层），不进结果。
     expect(calls[0]?.authorization).toBe("lin_api_test_token");
