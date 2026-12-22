@@ -71,9 +71,7 @@ export function resolveRealmMode(
   const runtime = normalizeRuntimeEnv(env[RUNTIME_ENV_KEY]);
 
   if (requested === undefined && rawRequested !== undefined && rawRequested.trim().length > 0) {
-    notes.push(
-      `KANBANOS_REALM=${rawRequested.trim()} ignored: expected on, read_only or off`,
-    );
+    notes.push(`KANBANOS_REALM=${rawRequested.trim()} ignored: expected on, read_only or off`);
   }
 
   if (requested === "off" && runtime === "development") {
@@ -151,10 +149,12 @@ export function resolveRealmEnvOverlay(
     notes.push(
       `KANBANOS_REALM=off ignored: honoured only when KANBANOS_RUNTIME_ENV=development (current: ${runtime})`,
     );
-  } else if (requested === undefined && rawRequested !== undefined && rawRequested.trim().length > 0) {
-    notes.push(
-      `KANBANOS_REALM=${rawRequested.trim()} ignored: expected on, read_only or off`,
-    );
+  } else if (
+    requested === undefined &&
+    rawRequested !== undefined &&
+    rawRequested.trim().length > 0
+  ) {
+    notes.push(`KANBANOS_REALM=${rawRequested.trim()} ignored: expected on, read_only or off`);
   }
   if (requested === "read_only") {
     notes.push("KANBANOS_REALM=read_only: Realm session starts read-only");
