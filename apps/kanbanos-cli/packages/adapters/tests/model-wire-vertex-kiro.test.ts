@@ -540,4 +540,77 @@ describe("google-vertex / kiro-api wire mapping", () => {
     await expect(shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) })).rejects.toThrow(/CRC/);
     expect(seenRedirect).toBe("error");
   });
+
+  it("vertex bearer only to aiplatform/regional hosts; arbitrary googleapis subdomain refused before minting", async () => {
+    const adcPath = writeAdcFile({ type: "authorized_user", client_id: "cid", client_secret: "cs", refresh_token: "rt" });
+    const tokenFetch = vi.fn<typeof fetch>(async () => Response.json({ access_token: "tok", expires_in: 3600 }));
+    const underlying = vi.fn<typeof fetch>(async () => Response.json({}));
+    const shim = createGoogleVertexFetch(underlying, { apiKey: adcPath, headers: { "x-kanbanos-vertex-project": "p" }, tokenFetch });
+    await expect(shim("https://storage.googleapis.com/v1/models/m:generateContent", { method: "POST", body: "{}" })).rejects.toThrow(/aiplatform\.googleapis\.com/);
+    await expect(shim("https://evil-googleapis.com/v1/models/m:generateContent", { method: "POST", body: "{}" })).rejects.toThrow(/aiplatform\.googleapis\.com/);
+    expect(tokenFetch).not.toHaveBeenCalled();
+    expect(underlying).not.toHaveBeenCalled();
+    await shim("https://us-central1-aiplatform.googleapis.com/v1/models/m:generateContent", { method: "POST", body: "{}" });
+    expect(tokenFetch).toHaveBeenCalledTimes(1);
+    expect(underlying).toHaveBeenCalledTimes(1);
+  });
+
+  it("vertex without a materialized ADC path fails closed despite adc-path header and GOOGLE_APPLICATION_CREDENTIALS", async () => {
+    const adcPath = writeAdcFile({ type: "authorized_user", client_id: "cid", client_secret: "cs", refresh_token: "rt" });
+    const tokenFetch = vi.fn<typeof fetch>(async () => Response.json({ access_token: "tok", expires_in: 3600 }));
+    const underlying = vi.fn<typeof fetch>(async () => Response.json({}));
+    const prev = process.env["GOOGLE_APPLICATION_CREDENTIALS"];
+    process.env["GOOGLE_APPLICATION_CREDENTIALS"] = adcPath;
+    try {
+      for (const apiKey of [undefined, "vertex-adc"] as const) {
+        const shim = createGoogleVertexFetch(underlying, {
+          ...(apiKey !== undefined ? { apiKey } : {}),
+          headers: { "x-kanbanos-vertex-project": "p", "x-kanbanos-vertex-adc-path": adcPath },
+          tokenFetch,
+        });
+        await expect(shim("https://aiplatform.googleapis.com/v1/models/m:generateContent", { method: "POST", body: "{}" })).rejects.toThrow(/ambient ADC files are not used/);
+      }
+    } finally {
+      if (prev === undefined) delete process.env["GOOGLE_APPLICATION_CREDENTIALS"];
+      else process.env["GOOGLE_APPLICATION_CREDENTIALS"] = prev;
+    }
+    expect(tokenFetch).not.toHaveBeenCalled();
+    expect(underlying).not.toHaveBeenCalled();
+  });
+
+  it("kiro string fragments after a complete-object input are ignored, not appended", async () => {
+    const frames = [
+      encodeKiroFrame("toolUseEvent", { id: "call_1", name: "f", input: { x: 1 } }),
+      encodeKiroFrame("toolUseEvent", { id: "call_1", name: "f", input: "{\"y\":2}" }),
+      encodeKiroFrame("metadataEvent", { tokenUsage: { uncachedInputTokens: 1, outputTokens: 1 } }),
+    ];
+    const bytes = new Uint8Array(frames.reduce((s, f) => s + f.length, 0));
+    let o = 0; for (const f of frames) { bytes.set(f, o); o += f.length; }
+    const shim = createKiroFetch(vi.fn<typeof fetch>(async () => new Response(bytes)), { apiKey: "ksk_test" });
+    const res = await shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) });
+    const body = (await res.json()) as { choices: Array<{ message: { tool_calls?: Array<{ function: { arguments: string } }> } }> };
+    expect(JSON.parse(body.choices[0]?.message.tool_calls?.[0]?.function.arguments ?? "{}")).toEqual({ x: 1 });
+  });
+
+  it("kiro stream without metadataEvent finishes with received text/tool calls (stream and non-stream)", async () => {
+    const mk = (frames: Uint8Array[]) => {
+      const bytes = new Uint8Array(frames.reduce((s, f) => s + f.length, 0));
+      let off = 0; for (const f of frames) { bytes.set(f, off); off += f.length; }
+      return new Response(bytes, { headers: { "content-type": "application/vnd.amazon.eventstream" } });
+    };
+    const frames = [
+      encodeKiroFrame("assistantResponseEvent", { content: "no-meta-" }),
+      encodeKiroFrame("toolUseEvent", { id: "call_1", name: "f", input: "{\"x\":1}" }),
+    ];
+    const shim = createKiroFetch(vi.fn<typeof fetch>(async () => mk(frames)), { apiKey: "ksk_test" });
+    const res = await shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) });
+    const body = (await res.json()) as { choices: Array<{ message: { content: string; tool_calls?: unknown[] }; finish_reason: string }> };
+    expect(body.choices[0]?.message.content).toBe("no-meta-");
+    expect(body.choices[0]?.message.tool_calls).toHaveLength(1);
+    expect(body.choices[0]?.finish_reason).toBe("tool_calls");
+    const streamed = await shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }], stream: true }) });
+    const text = await streamed.text();
+    expect(text).toContain("no-meta-");
+    expect(text).toContain('"finish_reason":"tool_calls"');
+  });
 });

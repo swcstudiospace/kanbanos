@@ -353,11 +353,11 @@ function buildConverseRequest(body: {
   }
   const tools = Array.isArray(body.tools)
     ? body.tools.flatMap((tool: unknown) => {
-        if (typeof tool !== "object" || tool === null) return [];
+        if (typeof tool !== "object" || tool === null) throw new Error("Malformed Amazon Bedrock tool spec: tool entry must be an object");
         const fn = (tool as Record<string, unknown>)["function"];
-        if (typeof fn !== "object" || fn === null) return [];
+        if (typeof fn !== "object" || fn === null) throw new Error("Malformed Amazon Bedrock tool spec: missing function object");
         const record = fn as Record<string, unknown>;
-        if (typeof record["name"] !== "string") return [];
+        if (typeof record["name"] !== "string" || record["name"].length === 0) throw new Error("Malformed Amazon Bedrock tool spec: function.name must be a non-empty string");
         return [
           {
             toolSpec: {
@@ -581,7 +581,9 @@ function mapFinishReason(stopReason: string | undefined): string {
     case undefined:
       return "stop";
     default:
-      throw new Error(`Unknown Amazon Bedrock stopReason: ${stopReason}`);
+      // Fail soft: a newer/model-specific stopReason must not discard received
+      // text/tool calls; map unknown reasons to a terminal "stop".
+      return "stop";
   }
 }
 
@@ -657,9 +659,12 @@ export function createBedrockConverseFetch(
       // credentials (which contain secretAccessKey); never forward it unchanged.
       throw new Error("Amazon Bedrock request URL is invalid; refusing to forward the credentialed request");
     }
-    // Integrity boundary (同 Vertex shim): event-stream CRC32 is unkeyed, so it
-    // only catches accidental corruption — a gateway/MITM can forge valid-CRC
-    // toolUse frames. SigV4 credentials and frame trust therefore go only to
+    // Integrity boundary (同 Vertex shim): Residual risk ACCEPTED (explicit) —
+    // event-stream CRC32 is unkeyed framing integrity only, NOT authentication:
+    // anyone able to rewrite the stream (compromised proxy, TLS-terminating
+    // gateway on the allowed host, http downgrade at a lower layer) can forge
+    // valid-CRC toolUse frames executed with local privileges. SigV4 credentials
+    // and frame trust therefore go only to
     // https://bedrock-runtime.{region}.amazonaws.com, never arbitrary/http origins.
     if (base.protocol !== "https:" || !/^bedrock-runtime\.[a-z0-9-]+\.amazonaws\.com$/.test(base.hostname)) {
       throw new Error(

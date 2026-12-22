@@ -15,8 +15,6 @@
 
 import { createHash, createSign } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { homedir } from "node:os";
-import { join } from "node:path";
 
 const OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token";
 const VERTEX_API_VERSION = "v1beta1";
@@ -73,33 +71,24 @@ function isAdcCredentials(value: unknown): value is AdcCredentials {
   return false;
 }
 
-/** ADC 引用解析：凭据里存的 ADC 路径（materialized apiKey 本身即登录校验过的路径引用，不限扩展名）> 显式 header > GOOGLE_APPLICATION_CREDENTIALS > gcloud 默认路径。登录校验过的 apiKey 优先，header 不得覆盖它换到另一账号的凭据文件；非 .json 路径若回落环境/默认文件会串用另一账号的 token，故 materialized apiKey 只要非空即按路径 honors（SDK 占位 dummy 除外），读不到就 fail-closed 报错而非静默换文件。只存路径引用，不存 token 素材。非路径形状的 materialized 值（如误配的真实 Google API key）按通用误配拒绝，错误信息永不回显该值本身，避免密钥落入日志/上层错误面。 */
+/** ADC 引用解析（fail-closed）：runtime 只 honors 凭据录入登录校验后 materialize 的 adcPath（apiKey 本身即路径引用，不限扩展名，只存路径不存 token 素材）。无 materialized apiKey（缺失/空/SDK 占位 dummy "vertex-adc"）时绝不回落 x-kanbanos-vertex-adc-path header、GOOGLE_APPLICATION_CREDENTIALS 或默认 gcloud 文件——那会让导入/共享的 google-vertex 配置在从未走 credential-entry 登录时静默使用操作者本地 ambient Google 凭据、为配置选定的 project 铸 token。非路径形状的 materialized 值（如误配的真实 Google API key）按通用误配拒绝，错误信息永不回显该值本身，避免密钥落入日志/上层错误面。 */
 function isAdcPathLike(value: string): boolean {
   return value.includes("/") || value.includes("\\") || value.endsWith(".json");
 }
 
-function resolveAdcPath(apiKey: string | undefined, headers: Record<string, string> | undefined): string {
+function resolveAdcPath(apiKey: string | undefined): string {
   const materialized = apiKey?.trim();
-  if (materialized && materialized !== "vertex-adc") {
-    if (!isAdcPathLike(materialized)) {
-      throw new Error(
-        "Google Vertex credential is not an ADC credentials path; sign in with an ADC path or set GOOGLE_APPLICATION_CREDENTIALS",
-      );
-    }
-    return materialized;
+  if (!materialized || materialized === "vertex-adc") {
+    throw new Error(
+      "Google Vertex credential is missing: sign in with an ADC credentials path first (ambient ADC files are not used)",
+    );
   }
-  const explicit = headerValue(headers, VERTEX_ADC_PATH_HEADER);
-  if (explicit) {
-    if (!isAdcPathLike(explicit)) {
-      throw new Error(
-        "Google Vertex ADC path header is not a file path; set it to an ADC credentials file path",
-      );
-    }
-    return explicit;
+  if (!isAdcPathLike(materialized)) {
+    throw new Error(
+      "Google Vertex credential is not an ADC credentials path; sign in with an ADC path",
+    );
   }
-  const envPath = process.env["GOOGLE_APPLICATION_CREDENTIALS"];
-  if (envPath) return envPath;
-  return join(homedir(), ".config", "gcloud", "application_default_credentials.json");
+  return materialized;
 }
 
 async function postForToken(
@@ -181,7 +170,7 @@ async function accessTokenForAdc(
     text = await readFile(adcPath, "utf8");
   } catch {
     throw new Error(
-      `Google Vertex ADC credentials file not found: ${adcPath} (set the ADC path in provider headers or GOOGLE_APPLICATION_CREDENTIALS)`,
+      `Google Vertex ADC credentials file not found: ${adcPath} (sign in again with this ADC path)`,
     );
   }
   // Re-read on every call and fingerprint the contents: a rotated credentials
@@ -309,17 +298,22 @@ export function createGoogleVertexFetch(
       }
       return underlying(passthroughUrl, { ...init, headers: passthroughHeaders, redirect: "error" });
     }
-    // ADC bearer 只发往 https://*.googleapis.com（全球/区域 Vertex host）：baseUrl 指向其它 origin
-    // 时在铸造 token 之前拒发，否则可把可重放的 cloud-platform bearer 外传到攻击者 origin。
-    if (parsed.protocol !== "https:" || !parsed.hostname.endsWith(".googleapis.com")) {
+    // ADC bearer 只发往 allowlist 的 Vertex/AI Platform host（全球 aiplatform 或区域
+    // {location}-aiplatform.googleapis.com）：绝不放行任意 *.googleapis.com 子域——
+    // 配置可指向 googleapis.com 下任意/被攻陷的服务外传可重放的 cloud-platform bearer，
+    // 故在铸造 token 之前拒发其它 origin。
+    const isVertexHost =
+      parsed.hostname === "aiplatform.googleapis.com" ||
+      /^[a-z0-9][a-z0-9-]*-aiplatform\.googleapis\.com$/.test(parsed.hostname);
+    if (parsed.protocol !== "https:" || !isVertexHost) {
       throw new Error(
-        `Google Vertex ADC bearer token is only sent to https://*.googleapis.com hosts; refusing ${parsed.origin}`,
+        `Google Vertex ADC bearer token is only sent to https://aiplatform.googleapis.com (or regional *-aiplatform.googleapis.com) hosts; refusing ${parsed.origin}`,
       );
     }
     // project/location 先于 ADC 读取/令牌交换解析：缺 project 的配置错误不应被 ADC/换令牌错误掩盖，
     // 也不应在注定被拒的请求上触发 token exchange。
     const { project, location } = resolveVertexProjectLocation(options);
-    const adcPath = resolveAdcPath(options.apiKey, options.headers);
+    const adcPath = resolveAdcPath(options.apiKey);
     const accessToken = await accessTokenForAdc(options.tokenFetch ?? underlying, adcPath);
     const headers = new Headers(input instanceof Request ? input.headers : undefined);
     if (init?.headers !== undefined) {
@@ -610,8 +604,13 @@ function buildKiroRequest(body: {
 }
 
 // AWS event-stream 最小解码（application/vnd.amazon.eventstream）：只读 string header 与 JSON payload，
-// 按 prelude 总长切帧；prelude/message CRC 均校验（同 omp 的 aws-eventstream.ts），CRC 不符直接报错，
-// 不把未鉴权载荷译成 assistant 文本/tool 调用（非 TLS 网关下可防 MITM 伪造帧）。
+// 按 prelude 总长切帧；prelude/message CRC 均校验（同 omp 的 aws-eventstream.ts），CRC 不符直接报错。
+// Residual risk ACCEPTED (explicit): CRC32 is unkeyed framing integrity only — it catches accidental
+// corruption, NOT forgery. Anyone able to rewrite the stream (compromised endpoint proxy,
+// TLS-terminating gateway on an allowed host, http downgrade at a lower layer) can compute valid
+// CRCs and forge toolUse frames that the agent layer executes with local privileges. Host
+// allowlisting + https + redirect:error reduce exposure but do not authenticate frames; frame
+// trust is therefore accepted only from the allowlisted https host, never treated as integrity.
 
 interface KiroFrame {
   eventType: string;
@@ -873,9 +872,11 @@ function applyKiroToolUse(
     // until end-of-stream instead of emitting each full object as a fragment.
     state.arguments = extracted.inputText;
     state.bufferedComplete = true;
-  } else if (extracted.inputText.length > 0) {
+  } else if (extracted.inputText.length > 0 && !state.bufferedComplete) {
+    // bufferedComplete 后到达的字符串片段必须忽略（不 append、不发 delta）：
+    // append 会把已完整的 JSON 对象腐蚀成非法 tool arguments。
     state.arguments += extracted.inputText;
-    if (!state.bufferedComplete) delta = extracted.inputText;
+    delta = extracted.inputText;
   }
   return { state, delta, bufferedComplete: state.bufferedComplete };
 }
@@ -1029,7 +1030,6 @@ export function createKiroFetch(
           try {
             controller.enqueue(encoder.encode(openAiChunk(model, { role: "assistant", content: "" }, null)));
             let usage: Record<string, number> | undefined;
-            let seenMetadata = false;
             const toolStates = new Map<string, KiroToolCallState>();
             const toolIndexCounter = { value: 0 };
             for await (const frame of frames) {
@@ -1045,11 +1045,11 @@ export function createKiroFetch(
                 // which cannot be retracted once emitted in SSE.
                 applyKiroToolUse(toolStates, frame.payload, toolIndexCounter);
               } else if (frame.eventType === "metadataEvent") {
-                seenMetadata = true;
                 usage = kiroUsage(frame.payload) ?? usage;
               }
             }
-            if (!seenMetadata) throw new Error("Truncated Kiro event stream: missing metadataEvent");
+            // No metadataEvent: finish soft with received text/tool calls (usage omitted)
+            // instead of discarding a complete response as a hard truncation error.
             for (const state of toolStates.values()) {
               const args = state.arguments.length > 0 ? state.arguments : "{}";
               controller.enqueue(encoder.encode(openAiChunk(model, { tool_calls: [{ index: state.index, id: state.id, type: "function", function: { name: state.name, arguments: args } }] }, null)));
@@ -1073,7 +1073,6 @@ export function createKiroFetch(
     }
     let text = "";
     let usage: Record<string, number> | undefined;
-    let seenMetadata = false;
     const toolStates = new Map<string, KiroToolCallState>();
     const toolIndexCounter = { value: 0 };
     for await (const frame of iterateKiroFrames(response.body)) {
@@ -1084,11 +1083,10 @@ export function createKiroFetch(
       } else if (frame.eventType === "toolUseEvent" && !toolsDisabled) {
         applyKiroToolUse(toolStates, frame.payload, toolIndexCounter);
       } else if (frame.eventType === "metadataEvent") {
-        seenMetadata = true;
         usage = kiroUsage(frame.payload) ?? usage;
       }
     }
-    if (!seenMetadata) throw new Error("Truncated Kiro event stream: missing metadataEvent");
+    // No metadataEvent: finish soft with received text/tool calls (usage omitted).
     const toolCalls = [...toolStates.values()].map((state) => ({
       id: state.id,
       type: "function",

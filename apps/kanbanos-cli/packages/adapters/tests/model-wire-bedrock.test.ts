@@ -330,9 +330,9 @@ describe("bedrock-converse-stream wire mapping", () => {
     ).rejects.toThrow(/event-stream frame length: 0/);
   });
 
-  it("guardrail_intervened/content_filtered map to content_filter, malformed_tool_use maps to tool_calls, unknown stopReason throws, bad CRC rejects, redirect:error", async () => {
+  it("guardrail_intervened/content_filtered map to content_filter, malformed_tool_use maps to tool_calls, unknown stopReason fails soft to stop preserving text, bad CRC rejects, redirect:error", async () => {
     const framesFor = (stopReason: string) => {
-      const frames = [encodeBedrockFrame("messageStop", { stopReason }), encodeBedrockFrame("metadata", { usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } })];
+      const frames = [encodeBedrockFrame("contentBlockDelta", { contentBlockIndex: 0, delta: { text: "kept" } }), encodeBedrockFrame("messageStop", { stopReason }), encodeBedrockFrame("metadata", { usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } })];
       const bytes = new Uint8Array(frames.reduce((s, f) => s + f.length, 0));
       let o = 0; for (const f of frames) { bytes.set(f, o); o += f.length; }
       return bytes;
@@ -347,9 +347,25 @@ describe("bedrock-converse-stream wire mapping", () => {
     const malformed = (await (await shimFor(framesFor("malformed_tool_use"))("https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions", init)).json()) as { choices: Array<{ finish_reason: string }> };
     expect(malformed.choices[0]?.finish_reason).toBe("tool_calls");
     expect(seenRedirect).toBe("error");
-    await expect(shimFor(framesFor("some_new_reason"))("https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions", init)).rejects.toThrow(/Unknown Amazon Bedrock stopReason/);
+    const unknown = (await (await shimFor(framesFor("some_new_reason"))("https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions", init)).json()) as { choices: Array<{ finish_reason: string; message: { content: string } }> };
+    expect(unknown.choices[0]?.finish_reason).toBe("stop");
+    expect(unknown.choices[0]?.message.content).toBe("kept");
     const bad = framesFor("end_turn");
     bad[bad.length - 1] = (bad[bad.length - 1] ?? 0) ^ 0xff;
     await expect(shimFor(bad)("https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions", init)).rejects.toThrow(/CRC/);
+  });
+
+  it("malformed tool specs throw instead of being silently dropped", async () => {
+    const underlying = vi.fn<typeof fetch>(async () => new Response("never"));
+    const shim = createBedrockConverseFetch(underlying, { apiKey: TEST_CREDENTIALS });
+    for (const tools of [[null], ["x"], [{}], [{ function: {} }], [{ function: { name: 42 } }], [{ function: { name: "" } }]]) {
+      await expect(
+        shim("https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions", {
+          method: "POST",
+          body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }], tools }),
+        }),
+      ).rejects.toThrow(/Malformed Amazon Bedrock tool spec/);
+    }
+    expect(underlying).not.toHaveBeenCalled();
   });
 });
