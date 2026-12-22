@@ -65,7 +65,7 @@ afterEach(async () => {
   if (root) await act(async () => root?.unmount());
   root = undefined;
   mutations.length = 0;
-  document.body.innerHTML = "";
+  document.body.textContent = "";
 });
 
 describe("LinearMoveControl wiring (F-8)", () => {
@@ -170,6 +170,22 @@ describe("LinearMoveControl wiring (F-8)", () => {
       expect(mutations).toEqual([]);
       expect(onMoved).not.toHaveBeenCalled();
     }
+    // F-8: a non-Enter IME-process keydown (keyCode 229 while composing) must
+    // pass through untouched so composition input is not blocked.
+    const processEvent = new KeyboardEvent("keydown", {
+      key: "Process",
+      bubbles: true,
+      cancelable: true,
+      keyCode: 229,
+    });
+    Object.defineProperty(processEvent, "isComposing", { value: true });
+    await act(async () => {
+      doneInput!.dispatchEvent(processEvent);
+    });
+    expect(processEvent.defaultPrevented).toBe(false);
+    expect(onSave).not.toHaveBeenCalled();
+    expect(mutations).toEqual([]);
+    expect(onMoved).not.toHaveBeenCalled();
   });
 
   it("F-6: persisted mapping is trusted on mount and survives an unrelated save", async () => {

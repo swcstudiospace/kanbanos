@@ -225,8 +225,9 @@ export function LinearMoveControl({
                     // IME 组词中的 Enter 只确认候选，不保存（F-7）。组词 Enter 同样
                     // 必须 preventDefault，否则浏览器会把这次 Enter 变成表单提交、
                     // 直接触发真实移动（F-1）。
-                    const isEnterLike =
-                      event.key === "Enter" || event.nativeEvent.keyCode === 229;
+                    // 仅真正的 Enter（包括 IME 组词中的 Enter）才拦截；keyCode 229
+                    // 也出现在组词期的其他按键上，拦截它会阻断组词输入（F-8）。
+                    const isEnterLike = event.key === "Enter";
                     if (
                       !isEnterLike ||
                       !shouldSaveMappingOnKey(event.key, {
