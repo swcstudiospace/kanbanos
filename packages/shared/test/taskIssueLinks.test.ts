@@ -324,6 +324,15 @@ describe("planLinearColumnMove / pickLinearStateId / groupTaskIssuesByState", ()
       ok: false,
       reason: "state-conflict",
     });
+    // 覆盖命名另一列默认名、或两列同名自定义名，向目标列移动同样拒绝（F-1）。
+    expect(planLinearColumnMove("done", [linear], { done: "Backlog" })).toEqual({
+      ok: false,
+      reason: "state-conflict",
+    });
+    expect(planLinearColumnMove("done", [linear], { done: "Todo", backlog: "Todo" })).toEqual({
+      ok: false,
+      reason: "state-conflict",
+    });
     // 本列默认名的大小写变体等同于未覆盖，走本列默认（F-5）。
     expect(planLinearColumnMove("done", [linear], { done: "DONE" })).toMatchObject({
       ok: true,

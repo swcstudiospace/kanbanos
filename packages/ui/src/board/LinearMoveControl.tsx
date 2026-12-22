@@ -114,7 +114,11 @@ export function LinearMoveControl({
     } else {
       setMappingSaved(false);
     }
-  }, [scopeKey, serializedProp, columnStateOverrides]);
+    // dirty/trustedOverrides/editedColumns are read via closure above: they
+    // must be deps (F-4) so an external change coinciding with an edit never
+    // acts on a stale snapshot. The scopeRef/serializedRef guard makes the
+    // extra runs no-ops once refs are synced.
+  }, [scopeKey, serializedProp, columnStateOverrides, dirty, trustedOverrides, editedColumns]);
 
   const saveMapping = () => {
     if (!onSaveColumnStateOverrides) return;
@@ -127,11 +131,15 @@ export function LinearMoveControl({
       return;
     }
     setDirty(false);
-    serializedRef.current = serializeLinearColumnStateOverrides(next);
+    // F-5: base ref/trust/draft on the normalized persisted value (the same
+    // normalization the parent applies), not the pre-normalization `next`,
+    // so a parent-normalized prop cannot later differ and discard this trust.
+    const persisted = normalizeLinearColumnStateOverrides(next);
+    serializedRef.current = serializeLinearColumnStateOverrides(persisted);
     setEditedColumns(new Set());
     // 落盘值即本次保存后唯一可信值；草稿同步收敛到它，未编辑种子条目不再残留。
-    applyTrustedOverrides(next);
-    setMappingDraft({ ...next });
+    applyTrustedOverrides(persisted);
+    setMappingDraft({ ...persisted });
     setMappingSaveFailed(false);
     setMappingSaved(true);
   };

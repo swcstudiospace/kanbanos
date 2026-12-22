@@ -94,15 +94,22 @@ export function TaskWindow({
   const { intl, locale } = useKanbanOSIntl();
   const { state: issues, retry } = useTaskIssues(task);
   const { kanbanosTaskService } = useServices();
-  // 按 workspace 同步派生覆盖：任务/workspace 变化时在渲染期重置（React 推荐的
-  // render-adjustment 模式），而不是先渲染上一任务的覆盖、effect 后再纠正——
-  // 同一组件被复用于另一任务时会闪旧 workspace 的映射并可能拿它发移动（F-2）。
-  // 调用方同时按 task+workspace 给 TaskWindow key，复用场景下这里仍自洽。
-  // 调用方按 task+workspace（trim 同源 scope key）给 TaskWindow 定 key，切换即重挂载：
-  // 覆盖仅在挂载时读一次，不在渲染期读 localStorage 做 adjustment（避免 SSR/tear 与循环，F-6）。
+  // 按 workspace 同步派生覆盖：调用方按 task+workspace 给 TaskWindow key（切换
+  // 即重挂载），但 keying 不是正确性前提——workspace scope 变化时在渲染期重置
+  // （React 推荐的 render-adjustment 模式），复用同一实例也不会先渲染上一
+  // workspace 的覆盖、再用它发移动（F-2/F-3）。readSafeLocalStorage 在 SSR
+  // 返回 {}，故渲染期读一次（仅 scope 变化时）无 SSR/tear 风险。
+  const overridesScopeKey = linearColumnStateScopeKey(task.workspacePath, task.workspaceIdentity);
   const [columnOverrides, setColumnOverrides] = useState<LinearColumnStateOverrides>(() =>
     readLinearColumnStateOverrides(task.workspacePath, task.workspaceIdentity),
   );
+  const [prevOverridesScopeKey, setPrevOverridesScopeKey] = useState(overridesScopeKey);
+  if (prevOverridesScopeKey !== overridesScopeKey) {
+    setPrevOverridesScopeKey(overridesScopeKey);
+    setColumnOverrides(
+      readLinearColumnStateOverrides(task.workspacePath, task.workspaceIdentity),
+    );
+  }
   const saveColumnOverrides = (overrides: LinearColumnStateOverrides): boolean => {
     if (!writeLinearColumnStateOverrides(task.workspacePath, task.workspaceIdentity, overrides)) {
       return false;
