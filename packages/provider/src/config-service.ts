@@ -93,6 +93,141 @@ function writableProviderOverlay(
   throw new Error(`Provider 不存在: ${providerId}`);
 }
 
+const LOCAL_TEMPLATE_ID = "local";
+
+function parseIpv4Groups(hostname: string): readonly number[] | null {
+  const parts = hostname.split(".");
+  if (parts.length !== 4) return null;
+  const octets = parts.map((part) => (/^\d{1,3}$/.test(part) ? Number(part) : Number.NaN));
+  return octets.every((octet) => octet >= 0 && octet <= 255) ? octets : null;
+}
+
+function parseIpv6Groups(hostnameRaw: string): readonly number[] | null {
+  let hostname = hostnameRaw;
+  const dottedTail = hostname.match(/(\d{1,3}(?:\.\d{1,3}){3})$/);
+  if (dottedTail) {
+    const octets = parseIpv4Groups(dottedTail[1]);
+    if (!octets || dottedTail.index === 0 || hostname[dottedTail.index - 1] !== ":") return null;
+    const hi = ((octets[0] << 8) | octets[1]).toString(16);
+    const lo = ((octets[2] << 8) | octets[3]).toString(16);
+    hostname = `${hostname.slice(0, dottedTail.index)}${hi}:${lo}`;
+  }
+  const halves = hostname.split("::");
+  if (halves.length > 2) return null;
+  const parseHalf = (half: string): number[] | null => {
+    if (half === "") return [];
+    const groups = half
+      .split(":")
+      .map((group) => (/^[0-9a-f]{1,4}$/.test(group) ? parseInt(group, 16) : Number.NaN));
+    return groups.every((group) => !Number.isNaN(group)) ? groups : null;
+  };
+  const left = parseHalf(halves[0] ?? "");
+  const right = halves.length === 2 ? parseHalf(halves[1] ?? "") : null;
+  if (!left || (halves.length === 2 && !right)) return null;
+  if (halves.length === 1) return left.length === 8 ? left : null;
+  const missing = 8 - left.length - (right?.length ?? 0);
+  return missing >= 1 ? [...left, ...Array<number>(missing).fill(0), ...(right ?? [])] : null;
+}
+
+function classifyIpv4Octets(octets: readonly number[]): "blocked" | "local" | "other" {
+  const [a, b, c] = octets as [number, number, number, number];
+  if (
+    a === 0 ||
+    a >= 224 ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254) ||
+    (a === 192 && b === 0 && c === 0) ||
+    (a === 198 && (b === 18 || b === 19))
+  ) {
+    return "blocked";
+  }
+  return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)
+    ? "local"
+    : "other";
+}
+
+function classifyIpv6Groups(groups: readonly number[]): "blocked" | "local" | "other" {
+  const [g0, g1, g2, g3, g4, g5, g6, g7] = groups as [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+  ];
+  if (groups.every((group) => group === 0)) return "blocked";
+  if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0 && g6 === 0 && g7 === 1) {
+    return "local";
+  }
+  if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && (g5 === 0xffff || g5 === 0)) {
+    return classifyIpv4Octets([g6 >> 8, g6 & 255, g7 >> 8, g7 & 255]);
+  }
+  if ((g0 & 0xffc0) === 0xfe80) return "blocked";
+  if (g0 === 0xff00 || (g0 === 0x0100 && g1 === 0 && g2 === 0 && g3 === 0)) return "blocked";
+  if (
+    g0 === 0xfd00 &&
+    g1 === 0x0ec2 &&
+    g2 === 0 &&
+    g3 === 0 &&
+    g4 === 0 &&
+    g5 === 0 &&
+    g6 === 0 &&
+    g7 === 0x254
+  ) {
+    return "blocked";
+  }
+  return (g0 & 0xfe00) === 0xfc00 ? "local" : "other";
+}
+
+/**
+ * Server-side mirror of the onboarding form's local-endpoint rule: only literal
+ * loopback/private IPs or localhost/.local/.home.arpa names may be persisted for
+ * the local template, regardless of which client calls createPersonalProvider.
+ * Public DNS names are rejected so resolution/redirects cannot smuggle the
+ * backend fetch to link-local, metadata, or other internal targets.
+ */
+function assertValidLocalBaseUrl(value: string): void {
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw new Error(`本地供应商 baseUrl 无效: ${value}`);
+  }
+  const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+  const ipv4 = parseIpv4Groups(hostname);
+  const ipv6 = !ipv4 && hostname.includes(":") ? parseIpv6Groups(hostname) : null;
+  const classification = ipv4
+    ? classifyIpv4Octets(ipv4)
+    : hostname.includes(":")
+      ? ipv6
+        ? classifyIpv6Groups(ipv6)
+        : "blocked"
+      : "name";
+  const isLocalName =
+    hostname === "localhost" ||
+    hostname.endsWith(".localhost") ||
+    hostname.endsWith(".local") ||
+    hostname === "home.arpa" ||
+    hostname.endsWith(".home.arpa");
+  if (
+    (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+    !hostname ||
+    parsed.username ||
+    parsed.password ||
+    parsed.search ||
+    parsed.hash ||
+    hostname === "metadata.google.internal" ||
+    hostname === "metadata" ||
+    hostname === "instance-data" ||
+    classification === "blocked" ||
+    !(isLocalName || classification === "local")
+  ) {
+    throw new Error(`本地供应商 baseUrl 无效: ${value}`);
+  }
+}
+
 export class ProviderConfigService implements ProviderSource<ProviderConfigSnapshot> {
   readonly #kanbanosBuiltinSource: ProviderSource<ProviderConfigLayerSnapshot>;
   readonly #personalRepository: PersonalProviderConfigRepository;
@@ -233,6 +368,19 @@ export class ProviderConfigService implements ProviderSource<ProviderConfigSnaps
     }
     if (input.initialConfig?.builtinModelIds !== undefined) {
       throw new Error("initialConfig 不能包含 builtinModelIds");
+    }
+    if (templateId === LOCAL_TEMPLATE_ID) {
+      const localBaseUrl = input.initialConfig?.api?.baseUrl;
+      if (localBaseUrl != null) assertValidLocalBaseUrl(localBaseUrl);
+      const templateAccessType = template?.config.access?.type;
+      const initialAccess = input.initialConfig?.access;
+      if (templateAccessType && initialAccess && initialAccess.type !== templateAccessType) {
+        throw new Error("initialConfig access 类型与模板不一致");
+      }
+      if (!templateAccessType && initialAccess?.type === "api-key") {
+        // 无模板 access 时不合成 api-key 形状；仅拒绝与模板声明不符的显式 api-key 覆盖。
+        throw new Error("模板未声明 api-key access，不能写入 api-key 型 access");
+      }
     }
     let createdProviderId: ProviderId | undefined;
     await this.#updatePersonal((current) => {

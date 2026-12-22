@@ -30,71 +30,139 @@ const LOCAL_DEFAULT_BASE_URL = "http://localhost:11434/v1";
 const LOCAL_FORM_ENTER_DURATION_SECONDS = 0.18;
 const LOCAL_FORM_ENTER_EASING = [0.23, 1, 0.32, 1] as const;
 
-function normalizeHostname(hostnameRaw: string): string {
-  const hostname = hostnameRaw.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
-  const mappedDotted = hostname.match(/^::ffff:(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (mappedDotted) return mappedDotted.slice(1).join(".");
-  const mappedHex = hostname.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
-  if (mappedHex) {
-    const hi = parseInt(mappedHex[1], 16);
-    const lo = parseInt(mappedHex[2], 16);
-    return `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
-  }
-  return hostname;
+function stripHostDecorations(hostnameRaw: string): string {
+  return hostnameRaw.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
 }
 
-function isLoopbackOrPrivateHost(hostnameRaw: string): boolean {
-  const hostname = normalizeHostname(hostnameRaw);
-  if (hostname === "localhost" || hostname.endsWith(".localhost") || hostname.endsWith(".local")) {
-    return true;
+function parseIpv4(hostname: string): readonly number[] | null {
+  const parts = hostname.split(".");
+  if (parts.length !== 4) return null;
+  const octets = parts.map((part) => (/^\d{1,3}$/.test(part) ? Number(part) : Number.NaN));
+  return octets.every((octet) => octet >= 0 && octet <= 255) ? octets : null;
+}
+
+/** Expand every IPv6 spelling (compressed, expanded, mapped/compatible dotted tail) to 8 groups. */
+function parseIpv6Groups(hostnameRaw: string): readonly number[] | null {
+  let hostname = hostnameRaw;
+  const dottedTail = hostname.match(/(\d{1,3}(?:\.\d{1,3}){3})$/);
+  if (dottedTail) {
+    const octets = parseIpv4(dottedTail[1]);
+    if (!octets || dottedTail.index === 0 || hostname[dottedTail.index - 1] !== ":") return null;
+    const hi = ((octets[0] << 8) | octets[1]).toString(16);
+    const lo = ((octets[2] << 8) | octets[3]).toString(16);
+    hostname = `${hostname.slice(0, dottedTail.index)}${hi}:${lo}`;
   }
-  if (hostname === "::1") return true;
-  const ipv4 = hostname.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (ipv4) {
-    const first = Number(ipv4[1]);
-    const second = Number(ipv4[2]);
-    return (
-      first === 127 ||
-      first === 10 ||
-      (first === 172 && second >= 16 && second <= 31) ||
-      (first === 192 && second === 168)
-    );
+  const halves = hostname.split("::");
+  if (halves.length > 2) return null;
+  const parseHalf = (half: string): number[] | null => {
+    if (half === "") return [];
+    const groups = half.split(":").map((group) => (/^[0-9a-f]{1,4}$/.test(group) ? parseInt(group, 16) : Number.NaN));
+    return groups.every((group) => !Number.isNaN(group)) ? groups : null;
+  };
+  const left = parseHalf(halves[0] ?? "");
+  const right = halves.length === 2 ? parseHalf(halves[1] ?? "") : null;
+  if (!left || (halves.length === 2 && !right)) return null;
+  if (halves.length === 1) return left.length === 8 ? left : null;
+  const missing = 8 - left.length - (right?.length ?? 0);
+  return missing >= 1 ? [...left, ...Array<number>(missing).fill(0), ...(right ?? [])] : null;
+}
+
+type IpClass = "blocked" | "local" | "other";
+
+function classifyIpv4(octets: readonly number[]): IpClass {
+  const [a, b, c] = octets as [number, number, number, number];
+  if (
+    a === 0 ||
+    a >= 224 ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254) ||
+    (a === 192 && b === 0 && c === 0) ||
+    (a === 198 && (b === 18 || b === 19))
+  ) {
+    return "blocked";
   }
-  return /^f[cd][0-9a-f]{2}:/i.test(hostname);
+  return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)
+    ? "local"
+    : "other";
+}
+
+function classifyIpv6(groups: readonly number[]): IpClass {
+  const [g0, g1, g2, g3, g4, g5, g6, g7] = groups as [number, number, number, number, number, number, number, number];
+  const embedded = [g6 >> 8, g6 & 255, g7 >> 8, g7 & 255];
+  if (groups.every((group) => group === 0)) return "blocked";
+  if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0 && g6 === 0 && g7 === 1) {
+    return "local";
+  }
+  // IPv4-mapped ::ffff:a.b.c.d and IPv4-compatible ::a.b.c.d classify by the embedded IPv4.
+  if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && (g5 === 0xffff || g5 === 0)) {
+    return classifyIpv4(embedded);
+  }
+  if ((g0 & 0xffc0) === 0xfe80) return "blocked";
+  if (g0 === 0xff00 || (g0 === 0x0100 && g1 === 0 && g2 === 0 && g3 === 0)) return "blocked";
+  if (g0 === 0xfd00 && g1 === 0x0ec2 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0 && g6 === 0 && g7 === 0x254) {
+    return "blocked";
+  }
+  return (g0 & 0xfe00) === 0xfc00 ? "local" : "other";
+}
+
+function classifyHost(hostnameRaw: string): IpClass | "name" {
+  const hostname = stripHostDecorations(hostnameRaw);
+  const ipv4 = parseIpv4(hostname);
+  if (ipv4) return classifyIpv4(ipv4);
+  if (hostname.includes(":")) {
+    const groups = parseIpv6Groups(hostname);
+    return groups ? classifyIpv6(groups) : "blocked";
+  }
+  return "name";
 }
 
 function isBlockedHost(hostnameRaw: string): boolean {
-  const hostname = normalizeHostname(hostnameRaw);
+  const hostname = stripHostDecorations(hostnameRaw);
   if (
     hostname === "metadata.google.internal" ||
-    hostname === "100.100.100.200" ||
-    hostname === "0.0.0.0" ||
-    hostname === "::" ||
-    hostname === "fd00:ec2::254" ||
-    /^fd00:0?ec2:(?:0:){5}254$/.test(hostname)
+    hostname === "metadata" ||
+    hostname === "instance-data"
   ) {
     return true;
   }
-  if (/^169\.254\.\d{1,3}\.\d{1,3}$/.test(hostname)) return true;
-  return /^fe[89ab][0-9a-f]:/i.test(hostname);
+  const classification = classifyHost(hostnameRaw);
+  return classification === "blocked";
+}
+
+function isLocalHost(hostnameRaw: string): boolean {
+  const hostname = stripHostDecorations(hostnameRaw);
+  if (
+    hostname === "localhost" ||
+    hostname.endsWith(".localhost") ||
+    hostname.endsWith(".local") ||
+    hostname === "home.arpa" ||
+    hostname.endsWith(".home.arpa")
+  ) {
+    return true;
+  }
+  return classifyHost(hostnameRaw) === "local";
 }
 
 /**
- * 本地端点只允许 loopback/私有网段走 http；公网主机必须 https；
- * link-local/云元数据地址（如 169.254.169.254）始终拒绝，URL 内嵌凭据也拒绝。
+ * 本地端点只允许字面 loopback/私有 IP 或 localhost/.local/.home.arpa 名称（http/https 均可）；
+ * 公网 DNS 名（含 https）不放行，避免其解析/重定向到内网或元数据地址；link-local/云元数据、
+ * CGNAT、组播等始终拒绝，URL 内嵌凭据与 query/fragment 也拒绝。只返回校验后的规范 URL。
  */
-function isValidLocalBaseUrl(value: string): boolean {
+function normalizeLocalBaseUrl(value: string): string | null {
   let parsed: URL;
   try {
     parsed = new URL(value);
   } catch {
-    return false;
+    return null;
   }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
-  if (!parsed.hostname || parsed.username || parsed.password) return false;
-  if (isBlockedHost(parsed.hostname)) return false;
-  return isLoopbackOrPrivateHost(parsed.hostname) || parsed.protocol === "https:";
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+  if (!parsed.hostname || parsed.username || parsed.password || parsed.search || parsed.hash) {
+    return null;
+  }
+  if (isBlockedHost(parsed.hostname) || !isLocalHost(parsed.hostname)) return null;
+  return `${parsed.origin}${parsed.pathname.replace(/\/+$/, "")}`;
 }
+
 
 /** 选中供应商表单的进入动效：淡入 + 小幅上滑；减少动态偏好时不播放位移（initial: false）。 */
 function resolveLocalFormMotion(prefersReducedMotion: boolean) {
@@ -182,15 +250,18 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
       setError(intl.formatMessage({ id: "login.apiKey.emptyError" }));
       return;
     }
+    let normalizedBaseUrl = baseUrl;
     if (isLocal) {
       if (!baseUrl) {
         setError(intl.formatMessage({ id: "login.local.emptyBaseUrlError" }));
         return;
       }
-      if (!isValidLocalBaseUrl(baseUrl)) {
+      const normalized = normalizeLocalBaseUrl(baseUrl);
+      if (!normalized) {
         setError(intl.formatMessage({ id: "login.local.invalidBaseUrlError" }));
         return;
       }
+      normalizedBaseUrl = normalized;
     }
     setSaving(true);
     setError(null);
@@ -199,7 +270,11 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
       const template = view.providerTemplates.find(
         (item) => item.templateId === selected.template.templateId,
       );
-      if (!template || (!isLocal && !isApiKeyAccess(template.config.access))) {
+      if (
+        !template ||
+        (!isLocal && !isApiKeyAccess(template.config.access)) ||
+        (apiKey && !isApiKeyAccess(template.config.access))
+      ) {
         setError(
           intl.formatMessage(
             { id: "login.apiKey.providerMissingError" },
@@ -209,14 +284,10 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
         return;
       }
       const templateAccess = template.config.access;
-      // 本地 keyless：填了 Key 时按 api-key 访问保存（模板非 api-key 型时改用 api-key 型）；
-      // 未填则省略 access，不造无 Key 的 api-key 访问。
-      const access = apiKey
-        ? {
-            type: isApiKeyAccess(templateAccess) ? templateAccess.type : ("api-key" as const),
-            apiKey,
-          }
-        : undefined;
+      // 只按模板自身的 api-key 访问形状保存 Key；模板为非 api-key 型或无 access 时
+      // 上面的守卫已拒绝，不再合成与模板不一致的 access。未填则省略 access。
+      const access =
+        apiKey && isApiKeyAccess(templateAccess) ? { type: templateAccess.type, apiKey } : undefined;
       // 本地端点跳过 Key 校验（keyless 语义）：校验走模板默认端点、与用户填的 baseUrl 无关，
       // 把 Key 发去默认端点反而会绕过/误拒，故本地不走 validateProviderApiKey。
       if (apiKey && !isLocal) {
@@ -239,7 +310,7 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
         templateId: template.templateId,
         initialConfig: {
           ...(access ? { access } : {}),
-          ...(isLocal ? { api: { ...(template.config.api ?? {}), baseUrl } } : {}),
+          ...(isLocal ? { api: { ...(template.config.api ?? {}), baseUrl: normalizedBaseUrl } } : {}),
         },
       });
       markApiKeyLoginSuccess(
