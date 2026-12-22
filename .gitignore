@@ -84,3 +84,5 @@ packages/desktop/build/generated/
 
 # Runtime swarm event log (generated)
 .swarm/
+# Generated CI review artifacts; never commit (go stale immediately).
+.muse-review-artifacts/
