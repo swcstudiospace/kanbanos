@@ -716,14 +716,27 @@ async function runFixture(scenario, root, extraEnv) {
   // 敏感值不进入子进程环境：经 0600 临时文件传入，夹具读完即删，本函数 finally 再兜底删除；
   // 落盘的 runtime.log/result.json 先脱敏，避免 CI 证据产物留存夹具令牌。
   // 密钥目录置于 mkdtemp 的私有 artifactDir 之下并显式 chmod 0700（mkdtemp 默认权限因平台而异）；
-  // wx+0600 使创建原子且不覆盖既有文件。父进程被 CI 超时终止时 SIGTERM 处理器同步兜底删除。
+  // wx+0600 使创建原子且不覆盖既有文件。父进程被 CI 超时终止时 SIGTERM 处理器先关 Electron 再兜底删除。
   const { chmodSync, rmSync, statSync } = await import("node:fs");
-  const secretDir = await mkdtemp(resolve(artifactDir, "secret-"));
-  // F-31: chmod 失败不得静默；POSIX 上须验目录 0700 与文件 0600（下方写后），不合即抛。
-  chmodSync(secretDir, 0o700);
-  if (process.platform !== "win32" && (statSync(secretDir).mode & 0o777) !== 0o700) throw new Error("smoke secret dir mode is not 0700");
-  const secretPath = resolve(secretDir, ".smoke-secrets-" + scenario.name + ".json");
-  const onTerminate = () => { try { rmSync(secretDir, { recursive: true, force: true }); } catch {} process.exit(143); };
+  // secretDir/secretPath/electronApp 在 try 前声明，使创建/chmod/模式校验失败时 finally 仍能删除已建目录；
+  // terminate 处理器须先异步关闭已启动的 Electron 并有界等待，再删密钥目录退出，避免 CI 超时杀死父进程后孤儿化子进程。
+  let secretDir = null;
+  let secretPath = null;
+  let electronApp = null;
+  let terminating = false;
+  const onTerminate = () => {
+    if (terminating) return;
+    terminating = true;
+    void (async () => {
+      try {
+        const closePromise = electronApp ? electronApp.close().catch(() => {}) : Promise.resolve();
+        await Promise.race([closePromise, new Promise((done) => setTimeout(done, 5_000))]);
+        try { electronApp?.process()?.kill("SIGKILL"); } catch {}
+      } catch {}
+      try { if (secretDir) rmSync(secretDir, { recursive: true, force: true }); } catch {}
+      process.exit(143);
+    })();
+  };
   const encodingsOf = (value) => [value, encodeURIComponent(value), encodeURI(value), JSON.stringify(value).slice(1, -1), Buffer.from(value).toString("base64"), Buffer.from(value).toString("base64url"), Buffer.from(value).toString("hex"), Buffer.from(value).toString("hex").toUpperCase(), Buffer.from(value, "utf16le").toString("base64"), Buffer.from(value, "utf16le").toString("hex")];
   // 覆盖被截断/拆分的片段泄漏（长度 >=8 的原文子串）：完整值之外只命中同样敏感的片段。
   const fragmentsOf = (value) => { const out = []; for (let len = 8; len <= value.length; len++) for (let i = 0; i + len <= value.length; i++) out.push(value.slice(i, i + len)); return out; };
@@ -748,7 +761,6 @@ async function runFixture(scenario, root, extraEnv) {
     ...Object.fromEntries(envAllowlist.filter((key) => process.env[key] !== undefined).map((key) => [key, process.env[key]])),
     KANBANOS_SOURCE_SMOKE_SCENARIO: JSON.stringify(scenario),
     KANBANOS_SOURCE_SMOKE_ROOT: root,
-    KANBANOS_SOURCE_SMOKE_SECRET_FILE: secretPath,
     KANBANOS_SOURCE_SMOKE_HOST_PLATFORM: process.platform,
     KANBANOS_SOURCE_SMOKE_VARIANT: variant,
     NODE_PATH: resolve(repoRoot, "node_modules"),
@@ -759,14 +771,19 @@ async function runFixture(scenario, root, extraEnv) {
   delete env.ELECTRON_RUN_AS_NODE;
   delete env.KANBANOS_SOURCE_SMOKE_SENSITIVE_TOKEN;
   delete env.KANBANOS_SOURCE_SMOKE_SENSITIVE_ERROR;
-  let electronApp = null;
   let thrownError = null;
   let cleanupError = null;
   try {
-    // 注册 terminate 处理器须在 try 内、写密钥文件之前：try 前的设置代码
-    // （片段/正则预计算等）若抛错，不会留下未被 finally process.off 的处理器累积。
+    // 注册 terminate 处理器须在建目录/写密钥文件之前且在 try 内：后续任一步抛错都由 finally
+    // process.off + 删除 secretDir，不留未清理的处理器或密钥目录。
     process.on("SIGTERM", onTerminate);
     process.on("SIGINT", onTerminate);
+    secretDir = await mkdtemp(resolve(artifactDir, "secret-"));
+    // F-31: chmod 失败不得静默；POSIX 上须验目录 0700 与文件 0600（下方写后），不合即抛。
+    chmodSync(secretDir, 0o700);
+    if (process.platform !== "win32" && (statSync(secretDir).mode & 0o777) !== 0o700) throw new Error("smoke secret dir mode is not 0700");
+    secretPath = resolve(secretDir, ".smoke-secrets-" + scenario.name + ".json");
+    env.KANBANOS_SOURCE_SMOKE_SECRET_FILE = secretPath;
     await writeFile(secretPath, JSON.stringify({ token: SENSITIVE_TOKEN, error: SENSITIVE_ERROR }), { mode: 0o600, flag: "wx" });
     // F-31: writeFile mode 受已存在文件/umask 影响（wx 只挡覆盖），写后验 0600 不合即抛。
     if (process.platform !== "win32" && (statSync(secretPath).mode & 0o777) !== 0o600) throw new Error("smoke secret file mode is not 0600");
@@ -807,7 +824,7 @@ async function runFixture(scenario, root, extraEnv) {
   } finally {
     process.off("SIGTERM", onTerminate);
     process.off("SIGINT", onTerminate);
-    try { await rm(secretDir, { recursive: true, force: true }); } catch (error) { cleanupError ??= error; }
+    try { if (secretDir) await rm(secretDir, { recursive: true, force: true }); } catch (error) { cleanupError ??= error; }
     output = scrub(output);
     // 先落盘脱敏日志再断言泄漏：断言失败不得吞掉日志或原始 Electron 错误诊断。
     try { await writeFile(resolve(root, "runtime.log"), output); } catch (error) { cleanupError ??= error; }
