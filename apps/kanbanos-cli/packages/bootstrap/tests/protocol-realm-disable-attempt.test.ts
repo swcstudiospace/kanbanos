@@ -5,7 +5,10 @@ import {
   ULTRATHINK_HOST_ID,
   resolveUltrathinkHostEnv,
 } from "../src/connectors-boot/index.js";
-import { recordProtocolRealmDisableAttempts } from "../src/kanbanos-protocol-entrypoint.js";
+import {
+  recordProtocolRealmDisableAttempts,
+  recordProtocolRealmDisableAttemptsOnFailure,
+} from "../src/kanbanos-protocol-entrypoint.js";
 
 describe("recordProtocolRealmDisableAttempts (entrypoint sink selection)", () => {
   const attempts = [
@@ -37,6 +40,43 @@ describe("recordProtocolRealmDisableAttempts (entrypoint sink selection)", () =>
     });
     expect(recorded).toEqual(["env:KANBANOS_DISABLE_REALM"]);
     expect(warned).toEqual([["env:KANBANOS_DISABLE_REALM", true]]);
+  });
+});
+
+describe("recordProtocolRealmDisableAttemptsOnFailure (F-3 catch path)", () => {
+  const attempts = [
+    { id: "other", source: "env:X" },
+    { id: "realm", source: "env:KANBANOS_DISABLE_REALM" },
+  ];
+
+  it("records through the warn audit log when plugin creation failed before recording", () => {
+    const warned: [string, boolean][] = [];
+    const failures: unknown[] = [];
+    const recorded = recordProtocolRealmDisableAttemptsOnFailure({
+      collectAttempts: () => attempts,
+      offHonoured: false,
+      warn: (source, offHonoured) => warned.push([source, offHonoured]),
+      onFailure: (error) => failures.push(error),
+    });
+    expect(recorded).toEqual(["env:KANBANOS_DISABLE_REALM"]);
+    expect(warned).toEqual([["env:KANBANOS_DISABLE_REALM", false]]);
+    expect(failures).toEqual([]);
+  });
+
+  it("swallows and reports a collection/recording failure instead of escaping the catch block", () => {
+    const failures: unknown[] = [];
+    const boom = new Error("collect failed");
+    expect(
+      recordProtocolRealmDisableAttemptsOnFailure({
+        collectAttempts: () => {
+          throw boom;
+        },
+        offHonoured: true,
+        warn: () => undefined,
+        onFailure: (error) => failures.push(error),
+      }),
+    ).toEqual([]);
+    expect(failures).toEqual([boom]);
   });
 });
 

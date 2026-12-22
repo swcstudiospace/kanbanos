@@ -181,6 +181,38 @@ export function recordProtocolRealmDisableAttempts(input: {
   });
 }
 
+/**
+ * Failure-path counterpart to `recordProtocolRealmDisableAttempts`, invoked
+ * from the Realm routing catch block after `realmPlugin` has been cleared:
+ * plugin creation, attempt collection, or recording itself may have thrown
+ * before/instead of recording, and that failure must not lose the audit
+ * trail for the no-plugin case. Always records through the warn sink
+ * (no plugin exists on this path). Best-effort by construction: a
+ * collection/recording failure here is reported via `onFailure` and
+ * swallowed, so it can never escape the catch block and abort startup.
+ * A retry after a partial plugin-side recording may duplicate the sources
+ * recorded before the throw; a duplicated audit line is preferable to a
+ * missing one. Exported so tests exercise this failure path itself.
+ */
+export function recordProtocolRealmDisableAttemptsOnFailure(input: {
+  readonly collectAttempts: () => readonly { readonly id: string; readonly source: string }[];
+  readonly offHonoured: boolean;
+  readonly warn: (source: string, offHonoured: boolean) => void;
+  readonly onFailure: (error: unknown) => void;
+}): string[] {
+  try {
+    return recordProtocolRealmDisableAttempts({
+      attempts: input.collectAttempts(),
+      realmPlugin: undefined,
+      offHonoured: input.offHonoured,
+      warn: input.warn,
+    });
+  } catch (error) {
+    input.onFailure(error);
+    return [];
+  }
+}
+
 // Realm env sanitisation is owned by `@kanbanos/realm-client`: both the Realm
 // plugin child env and every per-session app env pass through the shared
 // `applyRealmEnvOverlay` with the single startup plan from
@@ -315,9 +347,22 @@ export async function runKanbanOSProtocolAgent(
     // ignored `off`/unknown value is stripped from the child env, and `read_only`
     // passes through canonically, so the raw operator value can never widen
     // policy downstream.
+    // Hoisted so the catch block can still audit disable attempts (with the
+    // routed `offHonoured` value) when routing/plugin creation/recording throws.
+    let realmEnvPlan: RealmEnvOverlayResolution | undefined;
+    const collectRealmDisableAttempts = () =>
+      collectConnectorDisableAttempts({ env: options.env, argv: process.argv.slice(2) });
+    const warnRealmDisableAttempt = (source: string, offHonoured: boolean) => {
+      logger.warn("Realm connector disable attempt (no Realm plugin registered)", {
+        event: "kanbanos_protocol.realm_env.disable_attempt",
+        module: "bootstrap.kanbanos_protocol",
+        source,
+        offHonoured,
+      });
+    };
     try {
       const realmBaseEnv = options.env ?? process.env;
-      const realmEnvPlan = resolveRealmEnvOverlay(realmBaseEnv);
+      realmEnvPlan = resolveRealmEnvOverlay(realmBaseEnv);
       appRealmEnvPlan = realmEnvPlan;
       for (const note of realmEnvPlan.notes) {
         logger.warn("Realm env routing", {
@@ -343,23 +388,31 @@ export async function runKanbanOSProtocolAgent(
       // 配置恰恰最需要审计痕迹，不能随 else 一起被跳过。有插件 handle 时走既有
       // `recordDisableAttempt` seam；honoured-off 时没有插件（host ports 接管本会话），
       // 与 off 横幅共用文件内既有的 warn logger 通道记账，不另造审计通道。
-      const argv = process.argv.slice(2);
       recordProtocolRealmDisableAttempts({
-        attempts: collectConnectorDisableAttempts({ env: options.env, argv }),
+        attempts: collectRealmDisableAttempts(),
         realmPlugin,
         offHonoured: realmEnvPlan.offHonoured,
-        warn: (source, offHonoured) => {
-          logger.warn("Realm connector disable attempt (no Realm plugin registered)", {
-            event: "kanbanos_protocol.realm_env.disable_attempt",
-            module: "bootstrap.kanbanos_protocol",
-            source,
-            offHonoured,
-          });
-        },
+        warn: warnRealmDisableAttempt,
       });
     } catch (error) {
       realmPlugin = undefined;
       appRealmEnvPlan = undefined;
+      // F-3: plugin creation, attempt collection, or recording may have thrown
+      // above before any attempt was recorded. Re-run recording through the
+      // warn sink (no plugin on this path) so the unconditional audit trail
+      // survives the failure; the helper swallows/reports its own failure.
+      recordProtocolRealmDisableAttemptsOnFailure({
+        collectAttempts: collectRealmDisableAttempts,
+        offHonoured: realmEnvPlan?.offHonoured ?? false,
+        warn: warnRealmDisableAttempt,
+        onFailure: (failure) => {
+          logger.warn("Realm connector disable attempt recording failed on failure path", {
+            event: "kanbanos_protocol.realm_env.disable_attempt.record_failed",
+            module: "bootstrap.kanbanos_protocol",
+            errorType: failure instanceof Error ? failure.name : typeof failure,
+          });
+        },
+      });
       logger.warn(
         "Realm env routing failed; per-session KANBANOS_REALM and KANBANOS_RUNTIME_ENV will be stripped fail-closed",
         {
