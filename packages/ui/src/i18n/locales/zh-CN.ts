@@ -1895,7 +1895,8 @@ const zhCN: Record<string, string> = {
   "login.local.apiKeyLabel": "{provider} 的 API Key（可选）",
   "login.local.hint": "本地端点通常无需 API Key；仅当本地服务要求时再填写。",
   "login.local.emptyBaseUrlError": "请输入本地端点 URL。",
-  "login.local.invalidBaseUrlError": "请输入有效的端点 URL，例如 http://localhost:11434/v1。",
+  "login.local.invalidBaseUrlError":
+    "请输入有效的本地端点 URL（loopback/私有网段主机走 http，或任意主机走 https），例如 http://localhost:11434/v1。",
   "login.providers.title": "需要登录的供应商",
   "login.providers.unsupported": "暂不可用",
   "login.providers.starting": "正在开始登录…",

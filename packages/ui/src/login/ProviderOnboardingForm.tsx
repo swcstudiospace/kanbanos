@@ -30,6 +30,57 @@ const LOCAL_DEFAULT_BASE_URL = "http://localhost:11434/v1";
 const LOCAL_FORM_ENTER_DURATION_SECONDS = 0.18;
 const LOCAL_FORM_ENTER_EASING = [0.23, 1, 0.32, 1] as const;
 
+function isLoopbackOrPrivateHost(hostnameRaw: string): boolean {
+  const hostname = hostnameRaw.toLowerCase().replace(/^\[|\]$/g, "");
+  if (hostname === "localhost" || hostname.endsWith(".localhost") || hostname.endsWith(".local")) {
+    return true;
+  }
+  if (hostname === "::1") return true;
+  const ipv4 = hostname.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4) {
+    const first = Number(ipv4[1]);
+    const second = Number(ipv4[2]);
+    return (
+      first === 127 ||
+      first === 10 ||
+      (first === 172 && second >= 16 && second <= 31) ||
+      (first === 192 && second === 168)
+    );
+  }
+  return /^f[cd][0-9a-f]{2}:/i.test(hostname);
+}
+
+function isBlockedHost(hostnameRaw: string): boolean {
+  const hostname = hostnameRaw.toLowerCase().replace(/^\[|\]$/g, "");
+  if (
+    hostname === "metadata.google.internal" ||
+    hostname === "100.100.100.200" ||
+    hostname === "0.0.0.0" ||
+    hostname === "::"
+  ) {
+    return true;
+  }
+  if (/^169\.254\.\d{1,3}\.\d{1,3}$/.test(hostname)) return true;
+  return /^fe[89ab][0-9a-f]:/i.test(hostname);
+}
+
+/**
+ * 本地端点只允许 loopback/私有网段走 http；公网主机必须 https；
+ * link-local/云元数据地址（如 169.254.169.254）始终拒绝，URL 内嵌凭据也拒绝。
+ */
+function isValidLocalBaseUrl(value: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+  if (!parsed.hostname || parsed.username || parsed.password) return false;
+  if (isBlockedHost(parsed.hostname)) return false;
+  return isLoopbackOrPrivateHost(parsed.hostname) || parsed.protocol === "https:";
+}
+
 /** 选中供应商表单的进入动效：淡入 + 小幅上滑；减少动态偏好时不播放位移（initial: false）。 */
 function resolveLocalFormMotion(prefersReducedMotion: boolean) {
   if (prefersReducedMotion) {
@@ -121,15 +172,7 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
         setError(intl.formatMessage({ id: "login.local.emptyBaseUrlError" }));
         return;
       }
-      try {
-        const parsed = new URL(baseUrl);
-        if (
-          (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
-          !parsed.hostname
-        ) {
-          throw new Error("invalid baseUrl");
-        }
-      } catch {
+      if (!isValidLocalBaseUrl(baseUrl)) {
         setError(intl.formatMessage({ id: "login.local.invalidBaseUrlError" }));
         return;
       }
@@ -150,11 +193,20 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
         );
         return;
       }
-      const accessType = isApiKeyAccess(template.config.access)
-        ? template.config.access.type
-        : "api-key";
-      // 本地端点可无 Key：留空时不走 Key 校验（keyless 语义）；填了 Key 仍按普通 API Key 路径校验。
-      if (apiKey) {
+      const templateAccess = template.config.access;
+      // 保留模板 access 类型；仅当模板为 api-key 类且用户填了 Key 时才带 apiKey，
+      // 无 Key 时不凭空造 api-key 访问（本地模板可为 keyless）。
+      const access = templateAccess
+        ? {
+            type: templateAccess.type,
+            ...(isApiKeyAccess(templateAccess) && apiKey ? { apiKey } : {}),
+          }
+        : apiKey
+          ? { type: "api-key" as const, apiKey }
+          : undefined;
+      // 本地端点跳过 Key 校验（keyless 语义）：校验走模板默认端点、与用户填的 baseUrl 无关，
+      // 把 Key 发去默认端点反而会绕过/误拒，故本地不走 validateProviderApiKey。
+      if (apiKey && !isLocal) {
         const validation = await validateProviderApiKey(kanbanosAgentService, {
           providerId: template.templateId,
           apiKey,
@@ -173,7 +225,7 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
       const created = await providerSettingsService.createPersonalProvider({
         templateId: template.templateId,
         initialConfig: {
-          access: { type: accessType, ...(apiKey ? { apiKey } : {}) },
+          ...(access ? { access } : {}),
           ...(isLocal ? { api: { ...(template.config.api ?? {}), baseUrl } } : {}),
         },
       });
@@ -396,7 +448,12 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
                 data-testid={`provider-onboarding-item-${template.templateId}`}
                 onClick={() => {
                   setSelectedTemplateId(template.templateId);
-                  setBaseUrlValue(template.config.api?.baseUrl ?? LOCAL_DEFAULT_BASE_URL);
+                  // 本地模板不预填模板端点：模板值可能被改成远端/内网地址，始终用本地默认。
+                  setBaseUrlValue(
+                    template.templateId === LOCAL_PROVIDER_TEMPLATE_ID
+                      ? LOCAL_DEFAULT_BASE_URL
+                      : (template.config.api?.baseUrl ?? LOCAL_DEFAULT_BASE_URL),
+                  );
                 }}
                 className="flex min-h-12 w-full min-w-0 items-center gap-3 rounded-lg border border-border bg-surface px-3 py-2 text-left transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
               >
