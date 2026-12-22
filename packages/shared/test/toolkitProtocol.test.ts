@@ -175,13 +175,23 @@ describe("toolkit protocol validators", () => {
     expect(kanbanosProtocolMethods.substrateSteeringPause).toBe(
       KANBANOS_TOOLKIT_METHODS.substrateSteeringPause,
     );
-    expect(kanbanosProtocolSessionMethodContracts[kanbanosProtocolMethods.substrateAttachStatus]).toBeDefined();
-    expect(kanbanosProtocolSessionMethodContracts[kanbanosProtocolMethods.substrateSteeringPause]).toBeDefined();
+    expect(
+      kanbanosProtocolSessionMethodContracts[kanbanosProtocolMethods.substrateAttachStatus],
+    ).toBeDefined();
+    expect(
+      kanbanosProtocolSessionMethodContracts[kanbanosProtocolMethods.substrateSteeringPause],
+    ).toBeDefined();
     // 全量快照与单会话查询都合法；多余键与空 sessionId 被严格拒绝。
     expect(kanbanosSubstrateAttachStatusParamsSchema.safeParse({}).success).toBe(true);
-    expect(kanbanosSubstrateAttachStatusParamsSchema.safeParse({ sessionId: "s1" }).success).toBe(true);
-    expect(kanbanosSubstrateAttachStatusParamsSchema.safeParse({ sessionId: " " }).success).toBe(false);
-    expect(kanbanosSubstrateAttachStatusParamsSchema.safeParse({ sessionId: "s1", all: true }).success).toBe(false);
+    expect(kanbanosSubstrateAttachStatusParamsSchema.safeParse({ sessionId: "s1" }).success).toBe(
+      true,
+    );
+    expect(kanbanosSubstrateAttachStatusParamsSchema.safeParse({ sessionId: " " }).success).toBe(
+      false,
+    );
+    expect(
+      kanbanosSubstrateAttachStatusParamsSchema.safeParse({ sessionId: "s1", all: true }).success,
+    ).toBe(false);
     expect(
       kanbanosSubstrateAttachStatusResultSchema.safeParse({
         sessions: [
@@ -195,7 +205,9 @@ describe("toolkit protocol validators", () => {
         sessions: [{ sessionId: "s1", state: "attached", steeringPaused: false, token: "sk-x" }],
       }).success,
     ).toBe(false);
-    expect(kanbanosSteeringPauseParamsSchema.safeParse({ sessionId: "s1", paused: true }).success).toBe(true);
+    expect(
+      kanbanosSteeringPauseParamsSchema.safeParse({ sessionId: "s1", paused: true }).success,
+    ).toBe(true);
     expect(
       kanbanosSteeringPauseResultSchema.safeParse({
         sessionId: "s1",
