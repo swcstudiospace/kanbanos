@@ -67,14 +67,28 @@ function validateGoogleVertexAdcPath(adcPath: string): void {
   } catch {
     throw new AuthError("invalid_credential", `ADC credentials file is not valid JSON: ${adcPath}`);
   }
-  const type =
-    typeof parsed === "object" && parsed !== null
-      ? (parsed as Record<string, unknown>)["type"]
-      : undefined;
+  const record =
+    typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : undefined;
+  const type = record?.["type"];
   if (type !== "authorized_user" && type !== "service_account") {
     throw new AuthError(
       "invalid_credential",
       `ADC credentials type must be authorized_user or service_account: ${adcPath}`,
+    );
+  }
+  // 与运行时 isAdcCredentials 同口径：type 之外各凭据形态的必填字段必须齐全，
+  // 否则登录会存入无效凭据并在后续 token 交换才失败。
+  const requiredFields =
+    type === "authorized_user"
+      ? ["client_id", "client_secret", "refresh_token"]
+      : ["client_email", "private_key"];
+  const missing = requiredFields.filter(
+    (name) => typeof record?.[name] !== "string" || (record[name] as string).length === 0,
+  );
+  if (missing.length > 0) {
+    throw new AuthError(
+      "invalid_credential",
+      `ADC credentials missing required field(s): ${missing.join(", ")}: ${adcPath}`,
     );
   }
 }

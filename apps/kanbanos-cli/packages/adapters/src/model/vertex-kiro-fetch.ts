@@ -190,22 +190,30 @@ async function accessTokenForAdc(
 function resolveVertexProjectLocation(options: {
   headers: Record<string, string> | undefined;
 }): { project: string; location: string } {
-  const project =
-    headerValue(options.headers, VERTEX_PROJECT_HEADER) ??
-    process.env["GOOGLE_CLOUD_PROJECT"] ??
-    process.env["GCP_PROJECT"] ??
-    process.env["GCLOUD_PROJECT"];
-  if (project === undefined || project.length === 0) {
+  const firstNonEmpty = (...values: Array<string | undefined>): string | undefined => {
+    for (const value of values) {
+      if (value !== undefined && value.length > 0) return value;
+    }
+    return undefined;
+  };
+  const project = firstNonEmpty(
+    headerValue(options.headers, VERTEX_PROJECT_HEADER),
+    process.env["GOOGLE_CLOUD_PROJECT"],
+    process.env["GCP_PROJECT"],
+    process.env["GCLOUD_PROJECT"],
+  );
+  if (project === undefined) {
     throw new Error(
       `Google Vertex project is required: set ${VERTEX_PROJECT_HEADER} in provider headers or GOOGLE_CLOUD_PROJECT`,
     );
   }
   const location =
-    headerValue(options.headers, VERTEX_LOCATION_HEADER) ??
-    process.env["GOOGLE_VERTEX_LOCATION"] ??
-    process.env["GOOGLE_CLOUD_LOCATION"] ??
-    process.env["VERTEX_LOCATION"] ??
-    "global";
+    firstNonEmpty(
+      headerValue(options.headers, VERTEX_LOCATION_HEADER),
+      process.env["GOOGLE_VERTEX_LOCATION"],
+      process.env["GOOGLE_CLOUD_LOCATION"],
+      process.env["VERTEX_LOCATION"],
+    ) ?? "global";
   return { project, location };
 }
 
@@ -635,6 +643,8 @@ interface KiroToolCallState {
   name: string;
   arguments: string;
   emitted: boolean;
+  bufferedComplete: boolean;
+  emittedArguments: string;
 }
 
 function extractKiroToolUse(payload: Record<string, unknown>): {
@@ -670,7 +680,7 @@ function extractKiroToolUse(payload: Record<string, unknown>): {
 function applyKiroToolUse(
   states: Map<string, KiroToolCallState>,
   payload: Record<string, unknown>,
-): { state: KiroToolCallState; delta: string } | undefined {
+): { state: KiroToolCallState; delta: string; bufferedComplete: boolean } | undefined {
   const extracted = extractKiroToolUse(payload);
   if (extracted === undefined) return undefined;
   const key = extracted.id ?? (extracted.name !== undefined ? `name:${extracted.name}` : `index:${states.size}`);
@@ -682,19 +692,24 @@ function applyKiroToolUse(
       name: extracted.name ?? "",
       arguments: "",
       emitted: false,
+      bufferedComplete: false,
+      emittedArguments: "",
     };
     states.set(key, state);
   }
   if (extracted.name !== undefined && extracted.name.length > 0) state.name = extracted.name;
+  if (extracted.id !== undefined && extracted.id.length > 0) state.id = extracted.id;
   let delta = "";
   if (extracted.inputIsCompleteObject) {
+    // Complete-object input replaces (not appends to) prior input; buffer it
+    // until end-of-stream instead of emitting each full object as a fragment.
     state.arguments = extracted.inputText;
-    delta = extracted.inputText;
+    state.bufferedComplete = true;
   } else if (extracted.inputText.length > 0) {
     state.arguments += extracted.inputText;
-    delta = extracted.inputText;
+    if (!state.bufferedComplete) delta = extracted.inputText;
   }
-  return { state, delta };
+  return { state, delta, bufferedComplete: state.bufferedComplete };
 }
 
 const MAX_EVENT_STREAM_FRAME_BYTES = 16 * 1024 * 1024;
@@ -816,11 +831,12 @@ export function createKiroFetch(
     headers.set("x-amzn-codewhisperer-optout", "true");
     headers.set("accept", "*/*");
     if (credential.token.startsWith("ksk_")) headers.set("tokentype", "API_KEY");
+    const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
     const response = await underlying(runtimeUrl, {
       method: "POST",
       headers,
       body: JSON.stringify(payload),
-      ...(init?.signal !== undefined ? { signal: init.signal } : {}),
+      ...(signal !== undefined ? { signal } : {}),
     });
     if (!response.ok || response.body === null) return response;
     if (openAiBody.stream === true) {
@@ -831,6 +847,7 @@ export function createKiroFetch(
           try {
             controller.enqueue(encoder.encode(openAiChunk(model, { role: "assistant", content: "" }, null)));
             let usage: Record<string, number> | undefined;
+            let seenMetadata = false;
             const toolStates = new Map<string, KiroToolCallState>();
             for await (const frame of frames) {
               throwIfKiroExceptionFrame(frame);
@@ -841,7 +858,7 @@ export function createKiroFetch(
                 }
               } else if (frame.eventType === "toolUseEvent") {
                 const applied = applyKiroToolUse(toolStates, frame.payload);
-                if (applied !== undefined) {
+                if (applied !== undefined && !applied.bufferedComplete) {
                   const { state, delta } = applied;
                   const toolCall: Record<string, unknown> = state.emitted
                     ? { index: state.index, function: { arguments: delta } }
@@ -852,10 +869,28 @@ export function createKiroFetch(
                         function: { name: state.name, arguments: delta },
                       };
                   state.emitted = true;
+                  state.emittedArguments += delta;
                   controller.enqueue(encoder.encode(openAiChunk(model, { tool_calls: [toolCall] }, null)));
                 }
               } else if (frame.eventType === "metadataEvent") {
+                seenMetadata = true;
                 usage = kiroUsage(frame.payload) ?? usage;
+              }
+            }
+            if (!seenMetadata) throw new Error("Truncated Kiro event stream: missing metadataEvent");
+            for (const state of toolStates.values()) {
+              if (!state.bufferedComplete) continue;
+              if (!state.emitted) {
+                const args = state.arguments.length > 0 ? state.arguments : "{}";
+                controller.enqueue(encoder.encode(openAiChunk(model, { tool_calls: [{ index: state.index, id: state.id, type: "function", function: { name: state.name, arguments: args } }] }, null)));
+                state.emitted = true;
+                state.emittedArguments = args;
+              } else if (state.arguments.startsWith(state.emittedArguments)) {
+                const suffix = state.arguments.slice(state.emittedArguments.length);
+                if (suffix.length > 0) {
+                  controller.enqueue(encoder.encode(openAiChunk(model, { tool_calls: [{ index: state.index, function: { arguments: suffix } }] }, null)));
+                }
+                state.emittedArguments = state.arguments;
               }
             }
             controller.enqueue(
@@ -875,6 +910,7 @@ export function createKiroFetch(
     }
     let text = "";
     let usage: Record<string, number> | undefined;
+    let seenMetadata = false;
     const toolStates = new Map<string, KiroToolCallState>();
     for await (const frame of iterateKiroFrames(response.body)) {
       throwIfKiroExceptionFrame(frame);
@@ -884,9 +920,11 @@ export function createKiroFetch(
       } else if (frame.eventType === "toolUseEvent") {
         applyKiroToolUse(toolStates, frame.payload);
       } else if (frame.eventType === "metadataEvent") {
+        seenMetadata = true;
         usage = kiroUsage(frame.payload) ?? usage;
       }
     }
+    if (!seenMetadata) throw new Error("Truncated Kiro event stream: missing metadataEvent");
     const toolCalls = [...toolStates.values()].map((state) => ({
       id: state.id,
       type: "function",

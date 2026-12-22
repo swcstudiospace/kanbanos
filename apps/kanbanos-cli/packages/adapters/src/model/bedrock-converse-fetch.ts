@@ -646,11 +646,12 @@ export function createBedrockConverseFetch(
     if (signed["x-amz-security-token"] !== undefined) {
       headers.set("x-amz-security-token", signed["x-amz-security-token"]);
     }
+    const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
     const response = await underlying(url, {
       method: "POST",
       headers,
       body: payload,
-      ...(init?.signal !== undefined ? { signal: init.signal } : {}),
+      ...(signal !== undefined ? { signal } : {}),
     });
     if (!response.ok || response.body === null) return response;
 
@@ -663,6 +664,7 @@ export function createBedrockConverseFetch(
           try {
             controller.enqueue(encoder.encode(openAiChunk(model, { role: "assistant", content: "" }, null)));
             let stopReason: string | undefined;
+            let seenMessageStop = false;
             let usage: Record<string, number> | undefined;
             const toolByBlock = new Map<number, BedrockToolCallState>();
             for await (const frame of frames) {
@@ -717,11 +719,13 @@ export function createBedrockConverseFetch(
                   }
                 }
               } else if (frame.eventType === "messageStop") {
+                seenMessageStop = true;
                 stopReason = typeof frame.payload["stopReason"] === "string" ? frame.payload["stopReason"] : stopReason;
               } else if (frame.eventType === "metadata") {
                 usage = bedrockUsage(frame.payload) ?? usage;
               }
             }
+            if (!seenMessageStop) throw new Error("Truncated Amazon Bedrock event stream: missing messageStop");
             controller.enqueue(encoder.encode(openAiChunk(model, {}, mapFinishReason(stopReason), usage)));
             controller.enqueue(encoder.encode("data: [DONE]\n\n"));
             controller.close();
@@ -735,6 +739,7 @@ export function createBedrockConverseFetch(
 
     let text = "";
     let stopReason: string | undefined;
+    let seenMessageStop = false;
     let usage: Record<string, number> | undefined;
     const toolByBlock = new Map<number, BedrockToolCallState>();
     for await (const frame of frames) {
@@ -766,11 +771,13 @@ export function createBedrockConverseFetch(
           if (typeof input === "string" && state !== undefined) state.arguments += input;
         }
       } else if (frame.eventType === "messageStop") {
+        seenMessageStop = true;
         stopReason = typeof frame.payload["stopReason"] === "string" ? frame.payload["stopReason"] : stopReason;
       } else if (frame.eventType === "metadata") {
         usage = bedrockUsage(frame.payload) ?? usage;
       }
     }
+    if (!seenMessageStop) throw new Error("Truncated Amazon Bedrock event stream: missing messageStop");
     const finishReason = mapFinishReason(stopReason);
     const toolCalls = [...toolByBlock.values()].map((state) => ({
       id: state.id,
