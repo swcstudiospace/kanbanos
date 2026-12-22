@@ -132,21 +132,21 @@ Auto-apply is the owner ruling (parent spec item 6). Consumer: the target sessio
 
 ## Failure modes
 
-| Case | Detection | Result |
-| --- | --- | --- |
-| Manifest invalid JSON / wrong schema / no `agents` | `parseSwarmRoster` throw | Swarm tool `unavailable(roster-load-failed)`; other tools unaffected; window opens |
-| One malformed agent entry | per-entry validation | Entry quarantined with reason; roster loads without it |
-| Phoenix binary absent | launch `ENOENT` | `swarm/health: down`; tool `unavailable(not-bundled)`; roster still exposed |
-| 4041 occupied by another process | pre-flight `EADDRINUSE` | Fallback ephemeral port; health `port-collision` + actual `port`; never kills/adopts the occupant |
-| Phoenix crashes repeatedly | exit before ready, port free | Bounded relaunches (`PHOENIX_MAX_LAUNCH_ATTEMPTS`), fresh bearer each; then `down` / `failed`, no loop |
-| Bearer rejected (401) | ready probe | Child stopped, health `down` reason `bearer_rejected`, no retry this boot |
-| Drain exceeds timeout | toggle-off / quit | TERM → grace → KILL; bearer revoked; in-flight callers get typed `draining`/terminated error |
-| Substrate credential absent | attach decision | `needs-credentials`; session usable; offering credential re-triggers attach |
-| Substrate unreachable / probe timeout | 7410 refused or 3 s timeout | `offline`; session usable; bounded-backoff re-probe; auto re-attach on recovery |
-| Substrate credential rejected (401 on register) | registration call | `needs-credentials` (the existing enum has no distinct state; do not add one in the consumer) |
-| Duplicate `SessionStart` | registry hit | No-op; current status returned; no second registration |
-| Steering to unknown / detached / paused / self session, or duplicate `requestId` | consumer eligibility | Dropped with recorded reason; nothing applied, nothing queued |
-| Any attach/steering failure | — | Never throws into session start, prompt submission, or the toggle path |
+| Case                                                                             | Detection                    | Result                                                                                                 |
+| -------------------------------------------------------------------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------ |
+| Manifest invalid JSON / wrong schema / no `agents`                               | `parseSwarmRoster` throw     | Swarm tool `unavailable(roster-load-failed)`; other tools unaffected; window opens                     |
+| One malformed agent entry                                                        | per-entry validation         | Entry quarantined with reason; roster loads without it                                                 |
+| Phoenix binary absent                                                            | launch `ENOENT`              | `swarm/health: down`; tool `unavailable(not-bundled)`; roster still exposed                            |
+| 4041 occupied by another process                                                 | pre-flight `EADDRINUSE`      | Fallback ephemeral port; health `port-collision` + actual `port`; never kills/adopts the occupant      |
+| Phoenix crashes repeatedly                                                       | exit before ready, port free | Bounded relaunches (`PHOENIX_MAX_LAUNCH_ATTEMPTS`), fresh bearer each; then `down` / `failed`, no loop |
+| Bearer rejected (401)                                                            | ready probe                  | Child stopped, health `down` reason `bearer_rejected`, no retry this boot                              |
+| Drain exceeds timeout                                                            | toggle-off / quit            | TERM → grace → KILL; bearer revoked; in-flight callers get typed `draining`/terminated error           |
+| Substrate credential absent                                                      | attach decision              | `needs-credentials`; session usable; offering credential re-triggers attach                            |
+| Substrate unreachable / probe timeout                                            | 7410 refused or 3 s timeout  | `offline`; session usable; bounded-backoff re-probe; auto re-attach on recovery                        |
+| Substrate credential rejected (401 on register)                                  | registration call            | `needs-credentials` (the existing enum has no distinct state; do not add one in the consumer)          |
+| Duplicate `SessionStart`                                                         | registry hit                 | No-op; current status returned; no second registration                                                 |
+| Steering to unknown / detached / paused / self session, or duplicate `requestId` | consumer eligibility         | Dropped with recorded reason; nothing applied, nothing queued                                          |
+| Any attach/steering failure                                                      | —                            | Never throws into session start, prompt submission, or the toggle path                                 |
 
 ## Acceptance scenarios
 
