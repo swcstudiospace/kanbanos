@@ -9,9 +9,13 @@ import {
   trustedOverridesAfterSave,
 } from "@/board/linearMoveTrust.js";
 import {
+  linearColumnStateScopeKey,
   readLinearColumnStateOverrides,
   writeLinearColumnStateOverrides,
 } from "@/board/linearColumnStatePreference.js";
+import { serializeLinearColumnStateOverrides } from "@/board/linearMoveTrust.js";
+import { planLinearColumnMove } from "@kanbanos/shared";
+import { writeSafeLocalStorage } from "@/lib/browserEnvironment.js";
 
 function installStorage(initial: Record<string, string> = {}) {
   const store = new Map(Object.entries(initial));
@@ -86,6 +90,37 @@ describe("linearMoveTrust", () => {
     // Draft actually reset (scope change or not dirty): edited set cleared.
     expect(editedColumnsAfterExternalChange({ scopeChanged: true, dirty: true, editedColumns: edited })).toEqual(new Set());
     expect(editedColumnsAfterExternalChange({ scopeChanged: false, dirty: false, editedColumns: edited })).toEqual(new Set());
+  });
+  it("F-5/F-6 wiring invariants: canonical serialization is key-order independent; trim-equivalent identities share scope", () => {
+    expect(serializeLinearColumnStateOverrides({ done: "Shipped", running: "Shipping" })).toBe(
+      serializeLinearColumnStateOverrides({ running: "Shipping", done: "Shipped" }),
+    );
+    expect(linearColumnStateScopeKey("/repo", " ws-1 ")).toBe(
+      linearColumnStateScopeKey("/other", "ws-1"),
+    );
+    expect(linearColumnStateScopeKey("/repo", "  ")).toBe("/repo");
+  });
+  it("F-1/F-7 wiring sequence: save-then-move snapshot is the saved trusted map; task switch (scope change) drops prior task trust so move falls back to defaults", () => {
+    const linear = [{ source: "linear" as const, id: "SPE-1", identifier: "SPE-1" }];
+    const saved = persistedOverridesAfterSave({ done: "Shipped" }, new Set(["done"]), {});
+    const trusted = trustedOverridesAfterSave(saved, new Set(["done"]), {});
+    // Display plan and execution plan derive from the same trusted snapshot.
+    expect(planLinearColumnMove("done", linear, trusted)).toMatchObject({ targetState: "Shipped" });
+    const afterSwitch = trustedOverridesAfterExternalChange({
+      scopeChanged: true,
+      dirty: false,
+      persisted: { done: "Shipped" },
+      currentTrusted: trusted,
+    });
+    expect(planLinearColumnMove("done", linear, afterSwitch)).toMatchObject({ targetState: "Done" });
+  });
+  it("F-4 contract: writeSafeLocalStorage reports success/failure instead of void", () => {
+    installStorage();
+    expect(writeSafeLocalStorage("k", "v")).toBe(true);
+    vi.stubGlobal("window", {
+      localStorage: { getItem: () => null, setItem: () => { throw new Error("quota"); } },
+    });
+    expect(writeSafeLocalStorage("k", "v")).toBe(false);
   });
   it("Enter saves mapping, other keys do not", () => {
     expect(shouldSaveMappingOnKey("Enter")).toBe(true);

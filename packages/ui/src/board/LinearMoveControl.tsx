@@ -16,9 +16,11 @@ import {
   editedColumnsAfterExternalChange,
   initialTrustedOverrides,
   persistedOverridesAfterSave,
+  serializeLinearColumnStateOverrides,
   shouldSaveMappingOnKey,
   trustedOverridesAfterExternalChange,
 } from "@/board/linearMoveTrust.js";
+import { linearColumnStateScopeKey } from "@/board/linearColumnStatePreference.js";
 import { TRACKER_CREDENTIALS } from "@/board/trackers.js";
 
 const MOVABLE_COLUMNS: readonly Exclude<BoardColumnId, "unclassified">[] = [
@@ -55,10 +57,8 @@ export function LinearMoveControl({
   const [mappingSaved, setMappingSaved] = useState(false);
   const [mappingSaveFailed, setMappingSaveFailed] = useState(false);
   // 草稿按任务+workspace 定键；serialized 比较避免父组件换新对象引用就冲掉未保存输入。
-  const scopeKey = `${task.taskId}\0${task.workspacePath}\0${task.workspaceIdentity ?? ""}`;
-  const serializedProp = JSON.stringify(
-    normalizeLinearColumnStateOverrides(columnStateOverrides ?? {}),
-  );
+  const scopeKey = `${task.taskId}\0${linearColumnStateScopeKey(task.workspacePath, task.workspaceIdentity)}`;
+  const serializedProp = serializeLinearColumnStateOverrides(columnStateOverrides);
   const scopeRef = useRef(scopeKey);
   const serializedRef = useRef(serializedProp);
   const dirtyRef = useRef(false);
@@ -74,6 +74,23 @@ export function LinearMoveControl({
   const [trustedOverrides, setTrustedOverrides] = useState<LinearColumnStateOverrides>(() =>
     initialTrustedOverrides(columnStateOverrides),
   );
+  // scope 变化在渲染期重置（React adjustment 模式，重置在 commit 前完成）：
+  // 不靠 key 也无 stale frame，旧任务的草稿/可信映射不会被新任务的一帧沿用（F-1）。
+  const [prevScopeKey, setPrevScopeKey] = useState(scopeKey);
+  if (prevScopeKey !== scopeKey) {
+    setPrevScopeKey(scopeKey);
+    setTrustedOverrides({});
+    savedOverridesRef.current = {};
+    editedColumnsRef.current = new Set();
+    dirtyRef.current = false;
+    setMappingDraft({ ...normalizeLinearColumnStateOverrides(columnStateOverrides ?? {}) });
+    setMappingSaved(false);
+    setMappingSaveFailed(false);
+    setFeedback(null);
+  } else {
+    // 展示（trustedOverrides state）与执行（move 读 ref）同源于每次渲染的同一快照（F-7）。
+    savedOverridesRef.current = trustedOverrides;
+  }
   const applyTrustedOverrides = (next: LinearColumnStateOverrides) => {
     savedOverridesRef.current = next;
     setTrustedOverrides(next);
@@ -124,7 +141,7 @@ export function LinearMoveControl({
       return;
     }
     dirtyRef.current = false;
-    serializedRef.current = JSON.stringify(next);
+    serializedRef.current = serializeLinearColumnStateOverrides(next);
     editedColumnsRef.current = new Set();
     // 落盘值即本次保存后唯一可信值；草稿同步收敛到它，未编辑种子条目不再残留。
     applyTrustedOverrides(next);

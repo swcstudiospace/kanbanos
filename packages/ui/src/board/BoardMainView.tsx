@@ -5,6 +5,7 @@ import { buildBoardView, taskLastAssistantPreview } from "@/board/boardModel.js"
 import type { BoardColumnId } from "@kanbanos/shared";
 import { COLUMN_LABEL_ID } from "@/board/columnLabels.js";
 import { TaskWindow } from "@/board/TaskWindow.js";
+import { linearColumnStateScopeKey } from "@/board/linearColumnStatePreference.js";
 
 /** 陈旧标记随时间推进：一分钟一次足够，卡片本身只在任务变化时重渲染。 */
 const NOW_TICK_MS = 60_000;
@@ -288,7 +289,7 @@ export const BoardMainView = memo(function BoardMainView({
         <TaskWindow
           // 按任务+workspace 定键：切换任务整体重挂载，窗口内派生状态（含列映射覆盖）
           // 不会带着上一任务的值先渲染一帧（F-2）。
-          key={`${selectedTask.taskId}\0${selectedTask.workspacePath}\0${selectedTask.workspaceIdentity ?? ""}`}
+          key={`${selectedTask.taskId}\0${linearColumnStateScopeKey(selectedTask.workspacePath, selectedTask.workspaceIdentity)}`}
           task={selectedTask}
           column={
             view.columns.find((entry) =>

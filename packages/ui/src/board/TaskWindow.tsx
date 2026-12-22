@@ -18,6 +18,7 @@ import { LinkedIssuesSection } from "@/board/LinkedIssuesSection.js";
 import { TrackerTokenForm } from "@/board/TrackerTokenForm.js";
 import { LinearMoveControl } from "@/board/LinearMoveControl.js";
 import {
+  linearColumnStateScopeKey,
   readLinearColumnStateOverrides,
   writeLinearColumnStateOverrides,
 } from "@/board/linearColumnStatePreference.js";
@@ -97,17 +98,11 @@ export function TaskWindow({
   // render-adjustment 模式），而不是先渲染上一任务的覆盖、effect 后再纠正——
   // 同一组件被复用于另一任务时会闪旧 workspace 的映射并可能拿它发移动（F-2）。
   // 调用方同时按 task+workspace 给 TaskWindow key，复用场景下这里仍自洽。
-  const overridesScopeKey = `${task.workspacePath}\0${task.workspaceIdentity ?? ""}`;
-  const [columnOverridesScope, setColumnOverridesScope] = useState(overridesScopeKey);
+  // 调用方按 task+workspace（trim 同源 scope key）给 TaskWindow 定 key，切换即重挂载：
+  // 覆盖仅在挂载时读一次，不在渲染期读 localStorage 做 adjustment（避免 SSR/tear 与循环，F-6）。
   const [columnOverrides, setColumnOverrides] = useState<LinearColumnStateOverrides>(() =>
     readLinearColumnStateOverrides(task.workspacePath, task.workspaceIdentity),
   );
-  if (columnOverridesScope !== overridesScopeKey) {
-    setColumnOverridesScope(overridesScopeKey);
-    setColumnOverrides(
-      readLinearColumnStateOverrides(task.workspacePath, task.workspaceIdentity),
-    );
-  }
   const saveColumnOverrides = (overrides: LinearColumnStateOverrides): boolean => {
     if (!writeLinearColumnStateOverrides(task.workspacePath, task.workspaceIdentity, overrides)) {
       return false;
@@ -420,7 +415,7 @@ export function TaskWindow({
               <LinearMoveControl
                 // 按任务+workspace 定键：切换任务时草稿在挂载时即按新任务同步初始化，
                 // 不出现「新任务的窗口渲染着旧任务草稿」的中间帧（F-2）。
-                key={`${task.taskId}\0${task.workspacePath}\0${task.workspaceIdentity ?? ""}`}
+                key={`${task.taskId}\0${linearColumnStateScopeKey(task.workspacePath, task.workspaceIdentity)}`}
                 task={task}
                 onMoved={retry}
                 columnStateOverrides={columnOverrides}

@@ -296,7 +296,7 @@ export function normalizeLinearColumnStateOverrides(input: unknown): LinearColum
     if (typeof value !== "string") continue;
     const trimmed = value.trim();
     if (trimmed === "") continue;
-    if (trimmed.toLocaleLowerCase() === LINEAR_COLUMN_STATE[column].toLocaleLowerCase()) continue;
+    if (trimmed.toLowerCase() === LINEAR_COLUMN_STATE[column].toLowerCase()) continue;
     overrides[column] = trimmed;
   }
   return overrides;
@@ -330,8 +330,8 @@ export function planLinearColumnMove(
     MOVABLE_LINEAR_COLUMNS.some(
       (other) =>
         other !== column &&
-        (normalized[other] ?? LINEAR_COLUMN_STATE[other]).toLocaleLowerCase() ===
-          override.toLocaleLowerCase(),
+        (normalized[other] ?? LINEAR_COLUMN_STATE[other]).toLowerCase() ===
+          override.toLowerCase(),
     );
   if (namesOtherColumnState) return { ok: false, reason: "state-conflict" };
   return {
@@ -351,8 +351,8 @@ export function pickLinearStateId(
   states: readonly LinearWorkflowState[],
   targetName: string,
 ): string | null {
-  const wanted = targetName.trim().toLocaleLowerCase();
-  const match = states.find((state) => state.name.trim().toLocaleLowerCase() === wanted);
+  const wanted = targetName.trim().toLowerCase();
+  const match = states.find((state) => state.name.trim().toLowerCase() === wanted);
   return match ? match.id : null;
 }
 

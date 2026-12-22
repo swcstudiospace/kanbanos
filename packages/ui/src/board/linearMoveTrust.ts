@@ -22,7 +22,7 @@ export function overridesFromDraft(
     const value = (draft[column] ?? "").trim();
     if (
       value !== "" &&
-      value.toLocaleLowerCase() !== LINEAR_COLUMN_STATE[column].toLocaleLowerCase()
+      value.toLowerCase() !== LINEAR_COLUMN_STATE[column].toLowerCase()
     )
       next[column] = value;
   }
@@ -105,6 +105,19 @@ export function editedColumnsAfterExternalChange(params: {
 }): Set<string> {
   if (params.scopeChanged || !params.dirty) return new Set();
   return new Set(params.editedColumns);
+}
+
+/** 规范序列化：先 normalize（shared 固定列序）再按同一列序建对象，JSON.stringify 比较与键序无关。 */
+export function serializeLinearColumnStateOverrides(
+  overrides: LinearColumnStateOverrides | undefined,
+): string {
+  const normalized = normalizeLinearColumnStateOverrides(overrides ?? {});
+  const canonical: Record<string, string> = {};
+  for (const column of ["failed", "blocked", "running", "done", "backlog"] as const) {
+    const value = normalized[column];
+    if (value !== undefined) canonical[column] = value;
+  }
+  return JSON.stringify(canonical);
 }
 
 export function shouldSaveMappingOnKey(key: string): boolean {

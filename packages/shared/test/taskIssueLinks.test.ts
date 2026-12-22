@@ -306,6 +306,11 @@ describe("planLinearColumnMove / pickLinearStateId / groupTaskIssuesByState", ()
     expect(
       planLinearColumnMove("running", [linear], { done: "shipped", running: "SHIPPED" }),
     ).toEqual({ ok: false, reason: "state-conflict" });
+    // ASCII I/i 大小写：canonical toLowerCase 下与 running 默认名冲突（tr-TR toLocaleLowerCase 会漏判，F-3）。
+    expect(planLinearColumnMove("done", [linear], { done: "in progress" })).toEqual({
+      ok: false,
+      reason: "state-conflict",
+    });
     // 本列默认名的大小写变体等同于未覆盖，走本列默认（F-5）。
     expect(planLinearColumnMove("done", [linear], { done: "DONE" })).toMatchObject({
       ok: true,

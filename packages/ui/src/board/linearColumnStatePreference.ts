@@ -28,6 +28,11 @@ function workspaceKey(workspacePath: string, workspaceIdentity?: string): string
   return workspaceIdentity?.trim() || workspacePath;
 }
 
+/** 作用域键与 storage key 同源（trim 后 identity 或 path），避免 ' ws-1 ' 与 'ws-1' 误判为不同 scope。 */
+export function linearColumnStateScopeKey(workspacePath: string, workspaceIdentity?: string): string {
+  return workspaceKey(workspacePath, workspaceIdentity);
+}
+
 export function readLinearColumnStateOverrides(
   workspacePath: string,
   workspaceIdentity?: string,

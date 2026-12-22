@@ -60,6 +60,10 @@ export function readSafeLocalStorage(key: string): string | null {
   }
 }
 
+/**
+ * 返回是否写入成功。返回值是新增信息：既有 fire-and-forget 调用方忽略返回值即可
+ * （TS 下忽略 boolean 合法），需要「已保存」类反馈的调用方必须检查 false（F-4）。
+ */
 export function writeSafeLocalStorage(key: string, value: string): boolean {
   try {
     const storage = getSafeLocalStorage();
