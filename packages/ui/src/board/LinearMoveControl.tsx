@@ -108,8 +108,9 @@ export function LinearMoveControl({
 
   const saveMapping = () => {
     if (!onSaveColumnStateOverrides) return;
-    // 落盘写「编辑列合并先前可信基底」：先前可信基底即已持久化映射，故无编辑
-    // 保存只会原样保留它，不再误删 workspace 键（F-6）。
+    // 有编辑时落盘写「编辑列合并先前可信基底」（未编辑的持久化种子不借本次
+    // 保存重新确认，F-1）；无编辑保存即显式确认并保留草稿种子（持久化映射），
+    // 不再误删 workspace 键（F-6/F-16）。
     const next = persistedOverridesAfterSave(mappingDraft, editedColumns, trustedOverrides);
     if (!onSaveColumnStateOverrides(next)) {
       setMappingSaved(false);
@@ -138,7 +139,7 @@ export function LinearMoveControl({
     try {
       // 移动只用已保存的映射：未保存的草稿必须先按 Enter 或点「保存映射」确认，
       // 避免半截输入或误触 Enter 就带着未确认的本地覆盖发出真实移动。
-      // 用 trustedOverrides state（挂载即含已持久化映射、保存后即新落盘值），
+      // 用 trustedOverrides state（挂载不信任落盘值、本会话保存后即新落盘值），
       // 不用可能还没回流的 prop，这样「刚点保存就移动」也会应用刚存下的映射（F-6/F-8）。
       const result = await attemptLinearColumnMove({
         task,
