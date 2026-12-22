@@ -381,4 +381,36 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     const merged = mergeSubstrateMcpEntry({ substrate: userEntry });
     expect(merged.substrate).toBe(userEntry);
   });
+
+  it("F-51: null server maps do not throw on merge or removal", () => {
+    const merged = mergeSubstrateMcpEntry(null as unknown as Record<string, never>);
+    expect(merged.substrate).toEqual({ type: "http", url: SUBSTRATE_DEFAULT_URL });
+    expect(removeSubstrateMcpEntry(null as unknown as Record<string, never>)).toEqual({});
+  });
+
+  it("F-48/F-53: verified-attach gate tracks attach and endSession", async () => {
+    const { registry, scheduler } = setup();
+    registry.handleSessionStart("s1");
+    expect(registry.hasVerifiedAttach("s1")).toBe(false);
+    expect(registry.hasVerifiedAttach()).toBe(false);
+    scheduler.flushNext();
+    await settle();
+    expect(registry.hasVerifiedAttach("s1")).toBe(true);
+    expect(registry.hasVerifiedAttach()).toBe(true);
+    registry.endSession("s1");
+    expect(registry.hasVerifiedAttach("s1")).toBe(false);
+    expect(registry.getStatus("s1")).toBeUndefined();
+  });
+
+  it("F-52: duplicate sender agentIds fail closed even with a permissive verifier", async () => {
+    const { registry, scheduler } = setup({
+      register: async ({ sessionId }) => ({ agentId: sessionId === "s1" ? "agent:s1" : "agent:dup" }),
+    });
+    await attachSession(registry, scheduler, "s1");
+    await attachSession(registry, scheduler, "s2");
+    await attachSession(registry, scheduler, "s3");
+    expect(
+      registry.receiveSteering(steering({ requestId: "r-dup", fromAgentId: "agent:dup", fromAgentToken: "x" })),
+    ).toMatchObject({ status: "dropped", reason: "unauthenticated" });
+  });
 });

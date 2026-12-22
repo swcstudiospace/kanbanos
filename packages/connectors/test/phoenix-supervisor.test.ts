@@ -226,14 +226,14 @@ describe("PhoenixSupervisor", () => {
     await expect(supervisor.dispatch(async () => "never")).rejects.toMatchObject({ reason: "down" });
   }, 15_000);
 
-  it("bearer rejected (401): child stopped, health down with bearer_rejected, no retry this boot", async () => {
+  it("bearer rejected (401): pid+bad-proof is not terminal — bounded retries, then down with bearer_rejected (F-49)", async () => {
     const stub = makeStub();
     const supervisor = supervisorFor(stub, "reject", { preferredPort: await freePort() });
     try {
       const settled = await supervisor.start();
-      expect(settled).toMatchObject({ phase: "failed", failureReason: "bearer_rejected", launchAttempts: 1 });
+      expect(settled).toMatchObject({ phase: "failed", failureReason: "bearer_rejected", launchAttempts: PHOENIX_MAX_LAUNCH_ATTEMPTS });
       expect(supervisor.healthWire(roster).status).toBe("down");
-      expect(stub.records()).toHaveLength(1);
+      expect(stub.records()).toHaveLength(PHOENIX_MAX_LAUNCH_ATTEMPTS);
       await expect(getBody(stub.records()[0]!.port)).rejects.toThrow();
     } finally {
       await supervisor.stop();

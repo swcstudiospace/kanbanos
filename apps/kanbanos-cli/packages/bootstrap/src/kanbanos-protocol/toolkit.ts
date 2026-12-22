@@ -100,11 +100,21 @@ export async function toggleToolkitTool(
   let revocationFailed = false;
   if (params.tool === "substrate" && !params.enabled) {
     const results = await Promise.allSettled(
-      [...context.sessions.values()].map((record) =>
-        record.app.reloadWorkspaceMcpTrust !== undefined
-          ? record.app.reloadWorkspaceMcpTrust()
-          : Promise.reject(new Error("reloadWorkspaceMcpTrust unavailable; cannot verify substrate eviction")),
-      ),
+      [...context.sessions.values()].map(async (record) => {
+        if (record.app.reloadWorkspaceMcpTrust === undefined) {
+          throw new Error("reloadWorkspaceMcpTrust unavailable; cannot verify substrate eviction");
+        }
+        await record.app.reloadWorkspaceMcpTrust();
+        // F-50: reload success alone does not prove eviction — a config-source that does
+        // not re-prepare on reload leaves the (formerly auto-merged) substrate entry live.
+        // Verify against the session's live server list when available and fail closed.
+        if (typeof record.app.listMcpServers === "function") {
+          const live = await record.app.listMcpServers();
+          if (live !== null && typeof live === "object" && "substrate" in live) {
+            throw new Error("substrate MCP entry still live after toggle-off reload");
+          }
+        }
+      }),
     );
     revocationFailed = results.some((result) => result.status === "rejected");
     if (revocationFailed) {

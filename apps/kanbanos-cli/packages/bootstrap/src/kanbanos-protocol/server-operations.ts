@@ -1471,6 +1471,13 @@ async function materializeCreatedSession<T>(
     });
     // 新建失败不保留临时投影；恢复失败的历史投影则由 gateway 自己管理。
     context.v4Gateway?.disposeSession(sessionId);
+    // F-53: SessionStart may already have registered substrate state before this failure;
+    // a failed create must not retain a ghost entry steering token.
+    try {
+      context.substrate?.endSession?.(sessionId);
+    } catch {
+      // Cleanup failure must not mask the create error.
+    }
     // 生命周期 owner 统一清理半初始化实例；不能吞掉 close 失败后允许再次创建。
     throw error;
   }

@@ -549,6 +549,12 @@ export class KanbanOSProtocolAgentServer {
           event: "kanbanos_protocol.session.unsubscribe.failed",
         });
       }
+      // F-53: non-ready records never reach releaseSessionRecord; still drop substrate state.
+      try {
+        this.context.substrate?.endSession?.(record.app.sessionId);
+      } catch {
+        // Cleanup failure must not block shutdown.
+      }
     }
     void Promise.allSettled([closingResources, ...closingSessions]).then((results) => {
       const errors = results.flatMap((result) =>
@@ -564,6 +570,15 @@ export class KanbanOSProtocolAgentServer {
   /** app drain 有界结束后释放投影；即使某个 app.close 挂起也必须执行。 */
   disposeProjections(): void {
     this.context.v4Gateway?.dispose();
+    // F-53: records cleared here bypass releaseSessionRecord; drop substrate state first
+    // so steering tokens/ghosts cannot outlive the session (or a reused sessionId).
+    for (const sessionId of this.context.sessions.keys()) {
+      try {
+        this.context.substrate?.endSession?.(sessionId);
+      } catch {
+        // Cleanup failure must not block disposal.
+      }
+    }
     this.context.sessions.clear();
   }
 

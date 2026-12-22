@@ -224,21 +224,30 @@ export function resolveEffectiveMcpConfiguration(input: {
   /** Substrate 就绪时合并内置 substrate http 入口（最低优先级：用户/插件同名服务器优先），缺省不合并。 */
   substrateEnabled?: boolean;
 }): { configuredServers: Record<string, McpServerConfig>; mcp: McpConfigurationSnapshot } {
+  // F-51: JS callers may pass null/non-object server maps; `"substrate" in null` and
+  // spreading nullish values throw. Normalize every map to a plain object (or absent) once.
+  const asRecord = (value: unknown): Record<string, McpServerConfig> | undefined =>
+    value !== null && typeof value === "object" && !Array.isArray(value)
+      ? (value as Record<string, McpServerConfig>)
+      : undefined;
+  const pluginServers = asRecord(input.pluginServers);
+  const explicitServers = asRecord(input.explicit?.servers ?? input.servers);
+  const builtInServers = asRecord(input.builtInServers);
   const configured: Record<string, McpServerConfig> = {
     // 内置 substrate 条目在最底层：用户或插件已定义同名服务器时胜出，重复装配不产生第二份。
-    ...(input.substrateEnabled ? mergeSubstrateMcpEntry(input.pluginServers ?? {}) : {}),
-    ...input.pluginServers,
-    ...(input.explicit?.servers ?? input.servers),
-    ...input.builtInServers,
+    ...(input.substrateEnabled ? mergeSubstrateMcpEntry(pluginServers ?? {}) : {}),
+    ...pluginServers,
+    ...explicitServers,
+    ...builtInServers,
   };
   // F-14: toggle-off must evict a previously merged built-in substrate entry on
   // re-prepare of existing sessions (live env getter), not only skip merging.
   // F-34: only evict the auto-merged entry — a user/plugin/explicit `substrate` server wins
   // even when it exactly matches the built-in shape, so provenance (not shape) gates removal.
   const userDefinedSubstrate =
-    "substrate" in (input.pluginServers ?? {}) ||
-    "substrate" in (input.explicit?.servers ?? input.servers ?? {}) ||
-    "substrate" in (input.builtInServers ?? {});
+    "substrate" in (pluginServers ?? {}) ||
+    "substrate" in (explicitServers ?? {}) ||
+    "substrate" in (builtInServers ?? {});
   if (input.substrateEnabled === false && !userDefinedSubstrate) {
     const cleaned = removeSubstrateMcpEntry(configured);
     for (const key of Object.keys(configured)) {
@@ -246,7 +255,7 @@ export function resolveEffectiveMcpConfiguration(input: {
     }
     Object.assign(configured, cleaned);
   }
-  const trusted = resolveTrustedOfficialCuaServerNames(configured, input.pluginServers ?? {});
+  const trusted = resolveTrustedOfficialCuaServerNames(configured, pluginServers ?? {});
   const bridgeNames = new Set(trusted);
   if (input.computerUse && configured.node_repl) bridgeNames.add("node_repl");
   return {

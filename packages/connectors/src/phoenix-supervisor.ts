@@ -512,16 +512,16 @@ export class PhoenixSupervisor {
         return;
       }
       if (outcome.kind === "bearer_rejected") {
-        // 401 against the current bearer: not the instance we launched. Stop, no retry this boot.
-        this.#failureReason = "bearer_rejected";
-        this.#phase = "failed";
-        return;
+        // F-49: pid+bad-proof can be a TOCTOU squatter that guessed/observed the sequential
+        // child pid, not proof our child rejected the bearer. Never settle terminally on
+        // first sight: fall through to the bounded retry below (fallback port when the
+        // preferred port is occupied), failing as bearer_rejected only at the launch cap.
       }
       if (this.#stopRequested) {
         this.#phase = "stopped";
         return;
       }
-      if (outcome.kind === "exited" && source === "preferred" && port === this.#preferredPort) {
+      if ((outcome.kind === "exited" || outcome.kind === "bearer_rejected") && source === "preferred" && port === this.#preferredPort) {
         // Race window: pre-flight passed but 4041 was taken before Phoenix bound it. One
         // collision consumes one fallback launch against the same cap; fallback is then sticky.
         if (await portInUse(this.#preferredPort)) {
@@ -532,7 +532,8 @@ export class PhoenixSupervisor {
         }
       }
       if (this.#launchAttempts >= this.#maxLaunchAttempts) {
-        this.#failureReason = outcome.kind === "timeout" ? "ready-timeout" : "runtime-exit";
+        this.#failureReason =
+          outcome.kind === "timeout" ? "ready-timeout" : outcome.kind === "bearer_rejected" ? "bearer_rejected" : "runtime-exit";
         this.#phase = "failed";
         return;
       }

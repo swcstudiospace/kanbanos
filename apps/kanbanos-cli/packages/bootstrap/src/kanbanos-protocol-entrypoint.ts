@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import { createNodePluginAdapter } from "@kanbanos/adapters/plugins";
 import {
   REALM_ENV_KEY,
@@ -1452,17 +1453,23 @@ export async function runKanbanOSProtocolAgent(
       if (registry === undefined || request.fromAgentToken === undefined || request.fromAgentToken === "") {
         return false;
       }
-      const sender = registry
-        .listStatuses()
-        .find(
-          (status) =>
-            status.state === "attached" &&
-            status.agentId === request.fromAgentId &&
-            status.sessionId !== request.targetSessionId,
-        );
-      if (sender === undefined) return false;
-      const expected = registry.steeringTokenFor(sender.sessionId);
-      return expected !== undefined && expected !== "" && request.fromAgentToken === expected;
+      // F-52: reject self-steering by agentId (not only sessionId), require a unique
+      // attached sender match (duplicates are ambiguous), and compare constant-time.
+      const statuses = registry.listStatuses();
+      const target = statuses.find((status) => status.sessionId === request.targetSessionId);
+      if (target?.agentId !== undefined && target.agentId === request.fromAgentId) return false;
+      const senders = statuses.filter(
+        (status) =>
+          status.state === "attached" &&
+          status.agentId === request.fromAgentId &&
+          status.sessionId !== request.targetSessionId,
+      );
+      if (senders.length !== 1) return false;
+      const expected = registry.steeringTokenFor(senders[0]!.sessionId);
+      if (expected === undefined || expected === "") return false;
+      const actualBuf = Buffer.from(request.fromAgentToken);
+      const expectedBuf = Buffer.from(expected);
+      return actualBuf.length === expectedBuf.length && timingSafeEqual(actualBuf, expectedBuf);
     },
     onStatus: (status) =>
       logger.debug("Substrate session attach status changed", {
@@ -2308,7 +2315,12 @@ export async function runKanbanOSProtocolAgent(
             Object.defineProperty(env, "KANBANOS_SUBSTRATE_ENABLED", {
               configurable: true,
               enumerable: true,
-              get: () => (substrateEnabledFlag ? "1" : "0"),
+              // F-48: gate on verified attach (register's HMAC responder proof), not the
+              // bare toggle — otherwise a squatter on 7410 becomes a trusted MCP server.
+              get: () =>
+                substrateEnabledFlag && substrateRegistry.hasVerifiedAttach(appOptions.sessionId)
+                  ? "1"
+                  : "0",
             });
             return env;
           })(),

@@ -419,12 +419,16 @@ export class SubstrateSessionRegistry {
     // when the claimed sender is a known attached sibling, the caller must present that
     // sibling's per-attach steering token (issued only on verified registration).
     const verifier = this.#deps.verifySteeringSender;
-    const senderRecord = [...this.#sessions.values()].find(
+    // F-52: duplicate agentIds across attached sessions are ambiguous — never pick the
+    // first match; a sender claim matching more than one session fails closed.
+    const senderRecords = [...this.#sessions.values()].filter(
       (other) =>
         other.sessionId !== record.sessionId &&
         other.state === "attached" &&
         other.agentId === request.fromAgentId,
     );
+    const ambiguousSender = senderRecords.length > 1;
+    const senderRecord = senderRecords.length === 1 ? senderRecords[0] : undefined;
     const tokenBuf = Buffer.from(request.fromAgentToken ?? "");
     const expectedBuf = Buffer.from(senderRecord?.steeringToken ?? "");
     const tokenOk =
@@ -433,9 +437,10 @@ export class SubstrateSessionRegistry {
       tokenBuf.length === expectedBuf.length &&
       timingSafeEqual(tokenBuf, expectedBuf);
     const authenticated =
-      senderRecord !== undefined
+      !ambiguousSender &&
+      (senderRecord !== undefined
         ? tokenOk && (verifier === undefined || verifier(request))
-        : verifier !== undefined && verifier(request);
+        : verifier !== undefined && verifier(request));
     if (!authenticated) return dropped("unauthenticated");
     if (record.seenRequestIds.has(request.requestId)) return dropped("duplicate");
     // F-24: never evict seen ids (exactly-once) and bound pending (memory).
@@ -481,6 +486,20 @@ export class SubstrateSessionRegistry {
   /** The sender's steering token for a session (local transport only; never in status/wire). */
   steeringTokenFor(sessionId: string): string | undefined {
     return this.#sessions.get(sessionId)?.steeringToken;
+  }
+
+  /**
+   * F-48: whether registration has verified the Substrate responder (HMAC proof in the
+   * default register path) for this session — or, without a sessionId, for any session.
+   * The auto-merged MCP entry must only be trusted after this gate passes; a bare toggle-on
+   * must not let a loopback squatter on 7410 pose as the MCP server.
+   */
+  hasVerifiedAttach(sessionId?: string): boolean {
+    if (sessionId !== undefined) {
+      const record = this.#sessions.get(sessionId);
+      return record !== undefined && record.state === "attached" && record.registered;
+    }
+    return [...this.#sessions.values()].some((record) => record.state === "attached" && record.registered);
   }
 
   /** Session end: drop the record, its seen requestIds and any pending steering. */
@@ -629,8 +648,10 @@ export function mergeSubstrateMcpEntry<T extends { readonly type: string }>(
   // via an explicit user-defined `substrate` server (user-wins) or an explicit `entry` arg.
   entry: SubstrateMcpEntry = { type: "http", url: SUBSTRATE_DEFAULT_URL },
 ): Record<string, T | SubstrateMcpEntry> {
-  if (SUBSTRATE_MCP_SERVER_NAME in servers) return { ...servers };
-  return { [SUBSTRATE_MCP_SERVER_NAME]: entry, ...servers };
+  const safeServers =
+    servers !== null && typeof servers === "object" && !Array.isArray(servers) ? servers : ({} as Record<string, T>);
+  if (SUBSTRATE_MCP_SERVER_NAME in safeServers) return { ...safeServers };
+  return { [SUBSTRATE_MCP_SERVER_NAME]: entry, ...safeServers };
 }
 
 /**
@@ -641,7 +662,9 @@ export function mergeSubstrateMcpEntry<T extends { readonly type: string }>(
 export function removeSubstrateMcpEntry<T extends { readonly type: string }>(
   servers: Record<string, T>,
 ): Record<string, T> {
-  const existing = servers[SUBSTRATE_MCP_SERVER_NAME] as SubstrateMcpEntry | undefined;
+  const safeServers =
+    servers !== null && typeof servers === "object" && !Array.isArray(servers) ? servers : ({} as Record<string, T>);
+  const existing = safeServers[SUBSTRATE_MCP_SERVER_NAME] as SubstrateMcpEntry | undefined;
   const builtIn = buildSubstrateMcpEntry(SUBSTRATE_DEFAULT_URL, SUBSTRATE_TOKEN_ENV_VAR);
   if (
     existing === undefined ||
