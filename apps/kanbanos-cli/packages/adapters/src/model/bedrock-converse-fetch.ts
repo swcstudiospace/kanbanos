@@ -597,7 +597,10 @@ export function createBedrockConverseFetch(
       stream?: boolean;
     } = {};
     try {
-      openAiBody = JSON.parse(requestText) as typeof openAiBody;
+      const parsedBody: unknown = JSON.parse(requestText);
+      if (typeof parsedBody === "object" && parsedBody !== null && !Array.isArray(parsedBody)) {
+        openAiBody = parsedBody as typeof openAiBody;
+      }
     } catch {
       // 空/非 JSON body 按无消息处理，Bedrock 会拒绝，错误原样透出优于本地猜测。
     }

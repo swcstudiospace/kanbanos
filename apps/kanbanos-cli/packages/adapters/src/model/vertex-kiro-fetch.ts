@@ -10,8 +10,8 @@
 // packages/ai/src/providers/kiro/stream.ts）：Kiro runtime 是 bearer 鉴权，不是 AWS SigV4——
 // `authorization: Bearer <token>`，ksk_ key 额外带 `tokentype: API_KEY`。本切片只接 bearer 路径；
 // 请求体最小 text 形状（agentMode/conversationState/userInputMessage）同 omp kiro/transform.ts，
-// 工具只做规格与历史 toolUses/toolResults 的结构映射，响应只取 assistantResponseEvent text delta，
-// reasoning/toolUseEvent 的流式翻译不在本切片内（见返回合成说明）。
+// 工具只做规格与历史 toolUses/toolResults 的结构映射，响应翻译 assistantResponseEvent text、
+// toolUseEvent 工具调用（stream 与非 stream；stream 下参数缓冲至流尾一次性发出）与 metadataEvent usage，reasoning 事件丢弃（见返回合成说明）。
 
 import { createSign } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -252,20 +252,26 @@ export function createGoogleVertexFetch(
       passthroughHeaders.delete(VERTEX_PROJECT_HEADER);
       passthroughHeaders.delete(VERTEX_LOCATION_HEADER);
       passthroughHeaders.delete(VERTEX_ADC_PATH_HEADER);
+      let passthroughUrl = rawUrl;
+      if (parsed !== undefined) {
+        parsed.searchParams.delete("key");
+        passthroughUrl = parsed.toString();
+      }
       if (input instanceof Request) {
         const overrides: RequestInit & { duplex?: string } = { headers: passthroughHeaders };
         const record = init as Record<string, unknown> | undefined;
         for (const key of ["method", "body", "signal", "mode", "credentials", "cache", "redirect", "referrer", "referrerPolicy", "integrity", "keepalive", "duplex"] as const) {
           if (record?.[key] !== undefined) (overrides as Record<string, unknown>)[key] = record[key];
         }
-        const request = new Request(input, overrides as RequestInit);
-        request.headers.delete("x-goog-api-key");
-        request.headers.delete(VERTEX_PROJECT_HEADER);
-        request.headers.delete(VERTEX_LOCATION_HEADER);
-        request.headers.delete(VERTEX_ADC_PATH_HEADER);
-        return underlying(request);
+        const request = new Request(passthroughUrl, input);
+        const overridden = new Request(request, overrides as RequestInit);
+        overridden.headers.delete("x-goog-api-key");
+        overridden.headers.delete(VERTEX_PROJECT_HEADER);
+        overridden.headers.delete(VERTEX_LOCATION_HEADER);
+        overridden.headers.delete(VERTEX_ADC_PATH_HEADER);
+        return underlying(overridden);
       }
-      return underlying(input, { ...init, headers: passthroughHeaders });
+      return underlying(passthroughUrl, { ...init, headers: passthroughHeaders });
     }
     // project/location 先于 ADC 读取/令牌交换解析：缺 project 的配置错误不应被 ADC/换令牌错误掩盖，
     // 也不应在注定被拒的请求上触发 token exchange。
@@ -284,8 +290,14 @@ export function createGoogleVertexFetch(
     let url = rawUrl;
     const modelId = match[1]!;
     const action = match[2] ?? "generateContent";
+    let prefix = parsed.pathname.slice(0, match.index).replace(/\/+$/, "");
+    for (;;) {
+      const suffix = ["/publishers/google", `/${VERTEX_API_VERSION}`, "/v1"].find((s) => prefix.endsWith(s));
+      if (suffix === undefined) break;
+      prefix = prefix.slice(0, -suffix.length);
+    }
     parsed.pathname =
-      `/${VERTEX_API_VERSION}/projects/${project}/locations/${location}` +
+      `${prefix}/${VERTEX_API_VERSION}/projects/${project}/locations/${location}` +
       `/publishers/google/models/${modelId}:${action}`;
     parsed.searchParams.delete("key");
     url = parsed.toString();
@@ -683,7 +695,11 @@ function applyKiroToolUse(
 ): { state: KiroToolCallState; delta: string; bufferedComplete: boolean } | undefined {
   const extracted = extractKiroToolUse(payload);
   if (extracted === undefined) return undefined;
-  const key = extracted.id ?? (extracted.name !== undefined ? `name:${extracted.name}` : `index:${states.size}`);
+  const key =
+    extracted.id ??
+    (extracted.name !== undefined
+      ? `name:${extracted.name}`
+      : ([...states.keys()].find((k) => k.startsWith("index:")) ?? `index:${states.size}`));
   let state = states.get(key);
   if (state === undefined) {
     state = {
@@ -797,7 +813,10 @@ export function createKiroFetch(
       stream?: boolean;
     } = {};
     try {
-      openAiBody = JSON.parse(requestText) as typeof openAiBody;
+      const parsedBody: unknown = JSON.parse(requestText);
+      if (typeof parsedBody === "object" && parsedBody !== null && !Array.isArray(parsedBody)) {
+        openAiBody = parsedBody as typeof openAiBody;
+      }
     } catch {
       // 空/非 JSON body 按无消息处理，下游 Kiro 会拒绝，错误原样透出优于本地猜测。
     }
@@ -857,21 +876,10 @@ export function createKiroFetch(
                   controller.enqueue(encoder.encode(openAiChunk(model, { content }, null)));
                 }
               } else if (frame.eventType === "toolUseEvent") {
-                const applied = applyKiroToolUse(toolStates, frame.payload);
-                if (applied !== undefined && !applied.bufferedComplete) {
-                  const { state, delta } = applied;
-                  const toolCall: Record<string, unknown> = state.emitted
-                    ? { index: state.index, function: { arguments: delta } }
-                    : {
-                        index: state.index,
-                        id: state.id,
-                        type: "function",
-                        function: { name: state.name, arguments: delta },
-                      };
-                  state.emitted = true;
-                  state.emittedArguments += delta;
-                  controller.enqueue(encoder.encode(openAiChunk(model, { tool_calls: [toolCall] }, null)));
-                }
+                // Buffer all tool arguments until end-of-stream: a later
+                // complete-object input replaces earlier string fragments,
+                // which cannot be retracted once emitted in SSE.
+                applyKiroToolUse(toolStates, frame.payload);
               } else if (frame.eventType === "metadataEvent") {
                 seenMetadata = true;
                 usage = kiroUsage(frame.payload) ?? usage;
@@ -879,19 +887,10 @@ export function createKiroFetch(
             }
             if (!seenMetadata) throw new Error("Truncated Kiro event stream: missing metadataEvent");
             for (const state of toolStates.values()) {
-              if (!state.bufferedComplete) continue;
-              if (!state.emitted) {
-                const args = state.arguments.length > 0 ? state.arguments : "{}";
-                controller.enqueue(encoder.encode(openAiChunk(model, { tool_calls: [{ index: state.index, id: state.id, type: "function", function: { name: state.name, arguments: args } }] }, null)));
-                state.emitted = true;
-                state.emittedArguments = args;
-              } else if (state.arguments.startsWith(state.emittedArguments)) {
-                const suffix = state.arguments.slice(state.emittedArguments.length);
-                if (suffix.length > 0) {
-                  controller.enqueue(encoder.encode(openAiChunk(model, { tool_calls: [{ index: state.index, function: { arguments: suffix } }] }, null)));
-                }
-                state.emittedArguments = state.arguments;
-              }
+              const args = state.arguments.length > 0 ? state.arguments : "{}";
+              controller.enqueue(encoder.encode(openAiChunk(model, { tool_calls: [{ index: state.index, id: state.id, type: "function", function: { name: state.name, arguments: args } }] }, null)));
+              state.emitted = true;
+              state.emittedArguments = args;
             }
             controller.enqueue(
               encoder.encode(openAiChunk(model, {}, toolStates.size > 0 ? "tool_calls" : "stop", usage)),
