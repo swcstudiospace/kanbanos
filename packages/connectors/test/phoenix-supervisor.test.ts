@@ -24,7 +24,7 @@ import {
  * bound port and a hash of the bearer it received (never the bearer itself) to the record file.
  */
 const STUB_SOURCE = `
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { appendFileSync } from "node:fs";
 import { createServer } from "node:http";
 const [mode, recordPath] = process.argv.slice(2);
@@ -38,7 +38,15 @@ appendFileSync(recordPath, JSON.stringify({
 if (mode === "crash") process.exit(1);
 const expected = mode === "reject" ? "a-different-bearer-token" : token;
 createServer((request, response) => {
-  if (mode === "notfound") {
+  if (mode === "impostor") {
+    response.writeHead(200);
+    response.end("ok");
+  } else if (request.headers["x-kanbanos-swarm-challenge"]) {
+    const nonce = String(request.headers["x-kanbanos-swarm-challenge"]);
+    const proof = createHmac("sha256", expected).update(nonce).digest("hex");
+    response.writeHead(200, { "x-kanbanos-swarm-proof": proof, "x-kanbanos-phoenix-pid": String(process.pid) });
+    response.end("ok");
+  } else if (mode === "notfound") {
     response.writeHead(404);
     response.end("not found");
   } else if (request.headers.authorization === \`Bearer \${expected}\`) {
@@ -254,6 +262,18 @@ describe("PhoenixSupervisor", () => {
       expect(supervisor.status().phase).toBe("stopped");
       expect(supervisor.record().bearer.present()).toBe(false);
       await expect(getBody(stub.records()[0]!.port)).rejects.toThrow();
+    } finally {
+      await supervisor.stop();
+    }
+  }, 15_000);
+
+  it("F-20 impostor: a 200 responder without pid-bound proof is never ready", async () => {
+    const stub = makeStub();
+    const supervisor = supervisorFor(stub, "impostor", { preferredPort: await freePort(), readyTimeoutMs: 600 });
+    try {
+      const settled = await supervisor.start();
+      expect(settled.phase).not.toBe("listening");
+      expect(settled.failureReason).toBe("ready-timeout");
     } finally {
       await supervisor.stop();
     }

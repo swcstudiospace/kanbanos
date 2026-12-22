@@ -1435,8 +1435,20 @@ export async function runKanbanOSProtocolAgent(
     env: options.env,
     argv: process.argv.slice(2),
   }).some((attempt) => attempt.id === "substrate");
+  const substrateRegistryRef: { current?: SubstrateSessionRegistry } = {};
   const substrateRegistry = new SubstrateSessionRegistry({
     enabled: () => substrateEnabledFlag,
+    // F-21: production steering authentication — only another attached session's
+    // registered agentId may steer; anything else is dropped unauthenticated.
+    verifySteeringSender: (request) =>
+      substrateRegistryRef.current
+        ?.listStatuses()
+        .some(
+          (status) =>
+            status.state === "attached" &&
+            status.agentId === request.fromAgentId &&
+            status.sessionId !== request.targetSessionId,
+        ) ?? false,
     onStatus: (status) =>
       logger.debug("Substrate session attach status changed", {
         event: "kanbanos_protocol.substrate.attach_status",
@@ -1445,6 +1457,7 @@ export async function runKanbanOSProtocolAgent(
         steeringPaused: status.steeringPaused,
       }),
   });
+  substrateRegistryRef.current = substrateRegistry;
   const substratePort = {
     attachStatus: (sessionId?: string) => {
       if (sessionId !== undefined) {

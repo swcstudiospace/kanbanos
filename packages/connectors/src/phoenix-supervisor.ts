@@ -14,7 +14,7 @@
  * against the shared wire schema before it reaches the renderer.
  */
 import { spawn, type ChildProcess } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { get as httpGet } from "node:http";
 import { createServer } from "node:net";
 
@@ -592,7 +592,7 @@ export class PhoenixSupervisor {
     };
     child.once("exit", handlePostReadyCrash);
 
-    const probe = this.#probeUntilReady(port, header, () => exited);
+    const probe = this.#probeUntilReady(port, header, child.pid ?? null, () => exited);
     const outcome = await Promise.race([
       probe,
       childSettled.then((): LaunchOutcome => {
@@ -618,21 +618,38 @@ export class PhoenixSupervisor {
     return outcome;
   }
 
-  /** Polls `GET http://127.0.0.1:<port>/` with the bearer until any response, a 401, or the deadline. */
+  /**
+   * Polls readiness with a pid-bound challenge (F-20): each probe sends a fresh nonce
+   * (never the bearer) and readiness requires HMAC(bearer, nonce) plus the spawned
+   * child's pid in the response headers. A squatter on the port learns no bearer and
+   * cannot forge either value.
+   */
   async #probeUntilReady(
     port: number,
     header: string | null,
+    childPid: number | null,
     isExited: () => boolean,
   ): Promise<LaunchOutcome> {
+    const token = header === null ? null : header.slice("Bearer ".length);
     const deadline = Date.now() + this.#readyTimeoutMs;
     while (Date.now() < deadline) {
       if (isExited() || this.#stopRequested) return { kind: "exited" };
       try {
-        const status = await this.#probeOnce(port, header, Math.max(1, Math.min(this.#readyProbeIntervalMs, deadline - Date.now())));
+        const nonce = randomBytes(32).toString("hex");
+        const { status, proof, pid } = await this.#probeOnce(port, nonce, Math.max(1, Math.min(this.#readyProbeIntervalMs, deadline - Date.now())));
         if (status === 401) return { kind: "bearer_rejected" };
-        // F-12: only an authenticated 2xx proves our child is listening; any other
-        // status (e.g. an impostor's 404 on a TOCTOU-won port) is not readiness.
-        if (status >= 200 && status < 300 && !isExited() && this.#child !== null && this.#child.exitCode === null) {
+        const expected = token === null ? "" : createHmac("sha256", token).update(nonce).digest("hex");
+        const proofBuf = Buffer.from(proof.toLowerCase());
+        const expectedBuf = Buffer.from(expected);
+        const proofOk =
+          expectedBuf.length > 0 &&
+          proofBuf.length === expectedBuf.length &&
+          timingSafeEqual(proofBuf, expectedBuf);
+        const pidOk = childPid !== null && pid === String(childPid);
+        if (status >= 200 && status < 300 && (pid !== "" || proof !== "") && (!proofOk || !pidOk)) {
+          return { kind: "bearer_rejected" };
+        }
+        if (status >= 200 && status < 300 && proofOk && pidOk && !isExited() && this.#child !== null && this.#child.exitCode === null) {
           return { kind: "ready" };
         }
         await sleep(this.#readyProbeIntervalMs);
@@ -643,18 +660,26 @@ export class PhoenixSupervisor {
     return { kind: "timeout" };
   }
 
-  #probeOnce(port: number, header: string | null, timeoutMs: number): Promise<number> {
+  #probeOnce(
+    port: number,
+    nonce: string,
+    timeoutMs: number,
+  ): Promise<{ status: number; proof: string; pid: string }> {
     return new Promise((resolve, reject) => {
       const request = httpGet(
         {
           host: PHOENIX_LOOPBACK_HOST,
           port,
           path: "/",
-          headers: header === null ? {} : { Authorization: header },
+          headers: { "x-kanbanos-swarm-challenge": nonce },
         },
         (response) => {
           response.resume();
-          resolve(response.statusCode ?? 0);
+          resolve({
+            status: response.statusCode ?? 0,
+            proof: String(response.headers["x-kanbanos-swarm-proof"] ?? ""),
+            pid: String(response.headers["x-kanbanos-phoenix-pid"] ?? ""),
+          });
         },
       );
       request.once("error", reject);

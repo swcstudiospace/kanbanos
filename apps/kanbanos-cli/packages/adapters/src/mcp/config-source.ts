@@ -118,22 +118,36 @@ function createConfigView(
   let current = snapshot();
   let currentKey = mcpConfigKey(current);
   let closed = false;
+  let refreshing = false;
   const listeners = new Set<() => void>();
+  // Recompute on read too: prepare closures may read live process state (e.g. the
+  // Substrate toggle env getter), so a toggle-off must be visible to live sessions
+  // on their next refresh without waiting for a file-watch event (F-23).
+  const refreshedSnapshot = () => {
+    if (refreshing || closed) return current;
+    refreshing = true;
+    try {
+      const next = snapshot();
+      const nextKey = mcpConfigKey(next);
+      if (nextKey !== currentKey) {
+        logger?.debug("MCP configuration snapshot published", {
+          serverNames: Object.keys(next.servers),
+        });
+        current = next;
+        currentKey = nextKey;
+        for (const listener of Array.from(listeners)) listener();
+      }
+    } finally {
+      refreshing = false;
+    }
+    return current;
+  };
   // 条目对每次采纳都通知；内容不变的 view 不通知会话，避免多余的 reconcile。
   const unlisten = entry.listen(() => {
-    const next = snapshot();
-    const nextKey = mcpConfigKey(next);
-    if (nextKey === currentKey) return;
-    logger?.debug("MCP configuration snapshot published", {
-      serverNames: Object.keys(next.servers),
-    });
-    current = next;
-    currentKey = nextKey;
-    // 遍历副本：回调里取消订阅不能跳过其余订阅者。
-    for (const listener of Array.from(listeners)) listener();
+    refreshedSnapshot();
   });
   return {
-    getSnapshot: () => current,
+    getSnapshot: () => refreshedSnapshot(),
     subscribe(listener) {
       if (closed) return () => {};
       listeners.add(listener);

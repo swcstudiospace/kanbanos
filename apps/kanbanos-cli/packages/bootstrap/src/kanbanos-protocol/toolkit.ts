@@ -93,6 +93,15 @@ export async function toggleToolkitTool(
     state: entry.status.state,
     tool: params.tool,
   });
+  // F-23: toggling Substrate off must revoke the token-bearing MCP entry from
+  // already-live sessions now, not only on a future re-prepare.
+  if (params.tool === "substrate" && !params.enabled) {
+    await Promise.all(
+      [...context.sessions.values()].map((record) =>
+        record.app.reloadWorkspaceMcpTrust?.().catch(() => undefined),
+      ),
+    );
+  }
   // 没有 toolkit 端口（嵌入/测试，或 connectors 根无法解析）时开关没有落地。
   const applied = context.toolkit !== undefined && snapshot !== undefined && (entry.status.state === "disabled") === !params.enabled;
   return kanbanosToolkitToggleResultSchema.parse({ applied, entry });
