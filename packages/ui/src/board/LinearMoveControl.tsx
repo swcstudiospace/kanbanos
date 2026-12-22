@@ -14,10 +14,9 @@ import { COLUMN_LABEL_ID } from "@/board/columnLabels.js";
 import { attemptLinearColumnMove } from "@/board/linearIssueMove.js";
 import {
   initialTrustedOverrides,
-  overridesFromDraft,
+  persistedOverridesAfterSave,
   shouldSaveMappingOnKey,
   trustedOverridesAfterExternalChange,
-  trustedOverridesAfterSave,
 } from "@/board/linearMoveTrust.js";
 import { TRACKER_CREDENTIALS } from "@/board/trackers.js";
 
@@ -107,7 +106,13 @@ export function LinearMoveControl({
 
   const saveMapping = () => {
     if (!onSaveColumnStateOverrides) return;
-    const next = overridesFromDraft(mappingDraft);
+    // 落盘只写「编辑列合并先前可信基底」：未编辑的种子条目（可能被污染）随本次
+    // 保存一并从 localStorage 丢弃，不得把整个草稿写回重新确认（F-7）。
+    const next = persistedOverridesAfterSave(
+      mappingDraft,
+      editedColumnsRef.current,
+      savedOverridesRef.current,
+    );
     if (!onSaveColumnStateOverrides(next)) {
       setMappingSaved(false);
       setMappingSaveFailed(true);
@@ -115,14 +120,10 @@ export function LinearMoveControl({
     }
     dirtyRef.current = false;
     serializedRef.current = JSON.stringify(next);
-    // 仅本窗口内编辑过的列经本次保存获得信任；未编辑的已持久化列不洗白。
-    const trusted = trustedOverridesAfterSave(
-      next,
-      editedColumnsRef.current,
-      savedOverridesRef.current,
-    );
     editedColumnsRef.current = new Set();
-    applyTrustedOverrides(trusted);
+    // 落盘值即本次保存后唯一可信值；草稿同步收敛到它，未编辑种子条目不再残留。
+    applyTrustedOverrides(next);
+    setMappingDraft({ ...next });
     setMappingSaveFailed(false);
     setMappingSaved(true);
   };

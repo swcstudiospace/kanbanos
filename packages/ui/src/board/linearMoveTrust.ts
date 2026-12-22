@@ -79,6 +79,20 @@ export function trustedOverridesAfterSave(
   return normalizeLinearColumnStateOverrides(trusted);
 }
 
+/**
+ * 保存时真正落盘的覆盖：仅本窗口编辑列合并到先前可信基底（清掉则移除该列），
+ * 未编辑的种子已持久化条目直接丢弃——不因一次无关保存被写回 localStorage
+ * 重新确认（可能被污染的值如 done='Duplicate' 不得靠保存续命）。
+ * 与 trustedOverridesAfterSave 同算法：落盘值即保存后可信值。
+ */
+export function persistedOverridesAfterSave(
+  draft: Readonly<Record<string, string>>,
+  editedColumns?: Iterable<string>,
+  currentTrusted: LinearColumnStateOverrides = {},
+): LinearColumnStateOverrides {
+  return trustedOverridesAfterSave(overridesFromDraft(draft), editedColumns, currentTrusted);
+}
+
 export function shouldSaveMappingOnKey(key: string): boolean {
   return key === "Enter";
 }

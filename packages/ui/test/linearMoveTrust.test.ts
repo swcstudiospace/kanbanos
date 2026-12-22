@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   initialTrustedOverrides,
   overridesFromDraft,
+  persistedOverridesAfterSave,
   shouldSaveMappingOnKey,
   trustedOverridesAfterExternalChange,
   trustedOverridesAfterSave,
@@ -42,6 +43,21 @@ describe("linearMoveTrust", () => {
     expect(trustedOverridesAfterSave(saved)).toEqual({});
     // default-name case variant is not an override
     expect(overridesFromDraft({ done: "done" })).toEqual({});
+  });
+  it("save persists only edited columns over prior trusted base; unedited seeded entries are dropped from storage (F-7)", () => {
+    const draft = { done: "Duplicate", running: "Shipping", backlog: "Todo+" };
+    // Unrelated edit: polluted seeded done/backlog must not be written back.
+    expect(persistedOverridesAfterSave(draft, new Set(["running"]))).toEqual({ running: "Shipping" });
+    // Prior trusted columns survive a later save even when not re-edited.
+    expect(persistedOverridesAfterSave(draft, new Set(["backlog"]), { running: "Shipping" })).toEqual({
+      running: "Shipping",
+      backlog: "Todo+",
+    });
+    // Clearing an edited column removes it from persisted storage too.
+    expect(persistedOverridesAfterSave({ running: " " }, new Set(["running"]), { running: "Shipping" })).toEqual({});
+    // No edits at all: saving still cleans polluted seeded entries out of storage.
+    expect(persistedOverridesAfterSave(draft, new Set())).toEqual({});
+    expect(persistedOverridesAfterSave(draft)).toEqual({});
   });
   it("external change never adopts persisted; scope change resets trust", () => {
     expect(
