@@ -95,14 +95,26 @@ export async function toggleToolkitTool(
   });
   // F-23: toggling Substrate off must revoke the token-bearing MCP entry from
   // already-live sessions now, not only on a future re-prepare.
+  // F-36: a failed reload must surface, not be swallowed — the token-bearing entry may
+  // still be live while the UI reports disabled. Verify via allSettled and fail `applied`.
+  let revocationFailed = false;
   if (params.tool === "substrate" && !params.enabled) {
-    await Promise.all(
-      [...context.sessions.values()].map((record) =>
-        record.app.reloadWorkspaceMcpTrust?.().catch(() => undefined),
-      ),
+    const results = await Promise.allSettled(
+      [...context.sessions.values()].map((record) => record.app.reloadWorkspaceMcpTrust?.()),
     );
+    revocationFailed = results.some((result) => result.status === "rejected");
+    if (revocationFailed) {
+      context.logger?.warn("Substrate MCP revocation refresh failed", {
+        event: "kanbanos_protocol.substrate.revoke_failed",
+        module: "bootstrap.kanbanos_protocol",
+      });
+    }
   }
   // 没有 toolkit 端口（嵌入/测试，或 connectors 根无法解析）时开关没有落地。
-  const applied = context.toolkit !== undefined && snapshot !== undefined && (entry.status.state === "disabled") === !params.enabled;
+  const applied =
+    !revocationFailed &&
+    context.toolkit !== undefined &&
+    snapshot !== undefined &&
+    (entry.status.state === "disabled") === !params.enabled;
   return kanbanosToolkitToggleResultSchema.parse({ applied, entry });
 }

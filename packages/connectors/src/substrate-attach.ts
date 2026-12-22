@@ -28,8 +28,10 @@ export function decideSubstrateAttachState(input: SubstrateAttachInput): Substra
 export interface SubstrateMcpEntry {
   readonly type: "http";
   readonly url: string;
-  /** Name of the environment variable holding the bearer; the token itself never enters the config. */
-  readonly bearerTokenEnvVar: string;
+  /** Name of the environment variable holding the bearer; the token itself never enters the config.
+   *  Optional: the auto-merged built-in entry omits it (F-31) so no long-lived token is sent to an
+   *  unverified loopback responder; only an explicit user-defined entry may opt into a bearer. */
+  readonly bearerTokenEnvVar?: string;
 }
 
 /** Loopback-only guard: Substrate is attached on 127.0.0.1 (specs), never a remote host by default. */

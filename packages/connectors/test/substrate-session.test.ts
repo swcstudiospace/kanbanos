@@ -362,10 +362,10 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     const once = mergeSubstrateMcpEntry({});
     const twice = mergeSubstrateMcpEntry(once);
     expect(Object.keys(twice)).toEqual(["substrate"]);
+    // F-31: auto-merged entry must not send the long-lived token to an unverified responder.
     expect(twice.substrate).toEqual({
       type: "http",
       url: SUBSTRATE_DEFAULT_URL,
-      bearerTokenEnvVar: "SUBSTRATE_TOKEN",
     });
     expect(JSON.stringify(twice)).not.toContain("test-token");
   });

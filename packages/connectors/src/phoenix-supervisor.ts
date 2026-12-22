@@ -637,7 +637,9 @@ export class PhoenixSupervisor {
       try {
         const nonce = randomBytes(32).toString("hex");
         const { status, proof, pid } = await this.#probeOnce(port, nonce, Math.max(1, Math.min(this.#readyProbeIntervalMs, deadline - Date.now())));
-        if (status === 401) return { kind: "bearer_rejected" };
+        // F-32: a bare status (401 included) proves nothing about who answered — a TOCTOU squatter
+        // must not permanently fail supervision as `bearer_rejected`. Only a response carrying the
+        // spawned child's pid with a bad proof is a genuine bearer rejection; anything else loops.
         const expected = token === null ? "" : createHmac("sha256", token).update(nonce).digest("hex");
         const proofBuf = Buffer.from(proof.toLowerCase());
         const expectedBuf = Buffer.from(expected);
@@ -646,7 +648,7 @@ export class PhoenixSupervisor {
           proofBuf.length === expectedBuf.length &&
           timingSafeEqual(proofBuf, expectedBuf);
         const pidOk = childPid !== null && pid === String(childPid);
-        if (status >= 200 && status < 300 && (pid !== "" || proof !== "") && (!proofOk || !pidOk)) {
+        if ((proof !== "" || pid !== "") && pidOk && !proofOk) {
           return { kind: "bearer_rejected" };
         }
         if (status >= 200 && status < 300 && proofOk && pidOk && !isExited() && this.#child !== null && this.#child.exitCode === null) {

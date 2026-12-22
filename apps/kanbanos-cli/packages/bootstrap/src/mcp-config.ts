@@ -233,7 +233,13 @@ export function resolveEffectiveMcpConfiguration(input: {
   };
   // F-14: toggle-off must evict a previously merged built-in substrate entry on
   // re-prepare of existing sessions (live env getter), not only skip merging.
-  if (input.substrateEnabled === false) {
+  // F-34: only evict the auto-merged entry — a user/plugin/explicit `substrate` server wins
+  // even when it exactly matches the built-in shape, so provenance (not shape) gates removal.
+  const userDefinedSubstrate =
+    "substrate" in (input.pluginServers ?? {}) ||
+    "substrate" in (input.explicit?.servers ?? input.servers) ||
+    "substrate" in (input.builtInServers ?? {});
+  if (input.substrateEnabled === false && !userDefinedSubstrate) {
     const cleaned = removeSubstrateMcpEntry(configured);
     for (const key of Object.keys(configured)) {
       if (!(key in cleaned)) delete configured[key];

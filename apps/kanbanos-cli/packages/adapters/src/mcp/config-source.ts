@@ -117,16 +117,21 @@ function createConfigView(
   };
   let current = snapshot();
   let currentKey = mcpConfigKey(current);
+  let lastLoaded: unknown = entry.current();
   let closed = false;
   let refreshing = false;
+  let notifyQueued = false;
   const listeners = new Set<() => void>();
-  // Recompute on read too: prepare closures may read live process state (e.g. the
-  // Substrate toggle env getter), so a toggle-off must be visible to live sessions
-  // on their next refresh without waiting for a file-watch event (F-23).
+  // F-35: never notify synchronously during a read, and skip prepare entirely when the
+  // loaded entry is unchanged (same reference) — repeated polls must not re-run prepare.
+  // A read may refresh from live prepare state (F-23 toggle), but listener notification
+  // is deferred to a microtask after the read returns.
   const refreshedSnapshot = () => {
     if (refreshing || closed) return current;
+    if (entry.current() === lastLoaded) return current;
     refreshing = true;
     try {
+      lastLoaded = entry.current();
       const next = snapshot();
       const nextKey = mcpConfigKey(next);
       if (nextKey !== currentKey) {
@@ -135,7 +140,14 @@ function createConfigView(
         });
         current = next;
         currentKey = nextKey;
-        for (const listener of Array.from(listeners)) listener();
+        if (!notifyQueued) {
+          notifyQueued = true;
+          queueMicrotask(() => {
+            notifyQueued = false;
+            if (closed) return;
+            for (const listener of Array.from(listeners)) listener();
+          });
+        }
       }
     } finally {
       refreshing = false;

@@ -46,6 +46,8 @@ export interface SteeringRequest {
   readonly targetSessionId: string;
   readonly fromAgentId: string;
   readonly message: string;
+  /** Per-agent steering secret issued at attach (F-33); claiming `fromAgentId` alone is not proof. */
+  readonly fromAgentToken?: string;
 }
 
 export type SteeringDropReason =
@@ -144,6 +146,7 @@ interface SessionRecord {
   seenRequestIds: Set<string>;
   pending: SteeringRequest[];
   failures: number;
+  steeringToken: string | undefined;
   generation: number;
   cancelScheduled: (() => void) | undefined;
   state: SubstrateAttachState;
@@ -270,6 +273,7 @@ export class SubstrateSessionRegistry {
       seenRequestIds: new Set(),
       pending: [],
       failures: 0,
+      steeringToken: undefined,
       generation: 0,
       cancelScheduled: undefined,
       state: "attaching",
@@ -313,6 +317,7 @@ export class SubstrateSessionRegistry {
       if (!enabled) {
         record.registered = false;
         record.agentId = undefined;
+        record.steeringToken = undefined;
         record.reachable = undefined;
         record.pending = []; // F-25: no late application after toggle off/on
         record.state = "detached";
@@ -403,18 +408,27 @@ export class SubstrateSessionRegistry {
     ) {
       return dropped("invalid");
     }
-    // F-21: fail closed. Without an explicit verifier, only a sender that is a
-    // different attached session's registered agentId is authenticated.
+    // F-21/F-33: fail closed. Claiming `fromAgentId` is not proof the caller is that agent:
+    // when the claimed sender is a known attached sibling, the caller must present that
+    // sibling's per-attach steering token (issued only on verified registration).
     const verifier = this.#deps.verifySteeringSender;
+    const senderRecord = [...this.#sessions.values()].find(
+      (other) =>
+        other.sessionId !== record.sessionId &&
+        other.state === "attached" &&
+        other.agentId === request.fromAgentId,
+    );
+    const tokenBuf = Buffer.from(request.fromAgentToken ?? "");
+    const expectedBuf = Buffer.from(senderRecord?.steeringToken ?? "");
+    const tokenOk =
+      senderRecord !== undefined &&
+      expectedBuf.length > 0 &&
+      tokenBuf.length === expectedBuf.length &&
+      timingSafeEqual(tokenBuf, expectedBuf);
     const authenticated =
-      verifier !== undefined
-        ? verifier(request)
-        : [...this.#sessions.values()].some(
-            (other) =>
-              other.sessionId !== record.sessionId &&
-              other.state === "attached" &&
-              other.agentId === request.fromAgentId,
-          );
+      senderRecord !== undefined
+        ? tokenOk && (verifier === undefined || verifier(request))
+        : verifier !== undefined && verifier(request);
     if (!authenticated) return dropped("unauthenticated");
     if (record.seenRequestIds.has(request.requestId)) return dropped("duplicate");
     // F-24: never evict seen ids (exactly-once) and bound pending (memory).
@@ -455,6 +469,11 @@ export class SubstrateSessionRegistry {
         message: request.message,
       },
     }));
+  }
+
+  /** The sender's steering token for a session (local transport only; never in status/wire). */
+  steeringTokenFor(sessionId: string): string | undefined {
+    return this.#sessions.get(sessionId)?.steeringToken;
   }
 
   /** Session end: drop the record, its seen requestIds and any pending steering. */
@@ -572,6 +591,7 @@ export class SubstrateSessionRegistry {
       if (stale()) return;
       record.registered = true;
       record.agentId = agentId;
+      record.steeringToken = randomBytes(32).toString("hex"); // F-33: per-attach steering secret
       record.failures = 0;
       this.#transition(record); // attached
     } catch (error) {
@@ -596,7 +616,11 @@ export class SubstrateSessionRegistry {
  */
 export function mergeSubstrateMcpEntry<T extends { readonly type: string }>(
   servers: Record<string, T>,
-  entry: SubstrateMcpEntry = buildSubstrateMcpEntry(SUBSTRATE_DEFAULT_URL, SUBSTRATE_TOKEN_ENV_VAR),
+  // F-31: the auto-merged entry carries NO bearer env var — the MCP client would send the
+  // long-lived token to whatever squats 7410, bypassing register's HMAC responder proof.
+  // Registration authenticates the responder first; a bearer-bearing entry is opt-in only
+  // via an explicit user-defined `substrate` server (user-wins) or an explicit `entry` arg.
+  entry: SubstrateMcpEntry = { type: "http", url: SUBSTRATE_DEFAULT_URL },
 ): Record<string, T | SubstrateMcpEntry> {
   if (SUBSTRATE_MCP_SERVER_NAME in servers) return { ...servers };
   return { [SUBSTRATE_MCP_SERVER_NAME]: entry, ...servers };
@@ -616,7 +640,7 @@ export function removeSubstrateMcpEntry<T extends { readonly type: string }>(
     existing === undefined ||
     existing.type !== builtIn.type ||
     existing.url !== builtIn.url ||
-    existing.bearerTokenEnvVar !== builtIn.bearerTokenEnvVar
+    (existing.bearerTokenEnvVar !== undefined && existing.bearerTokenEnvVar !== builtIn.bearerTokenEnvVar)
   ) {
     return { ...servers };
   }
