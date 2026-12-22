@@ -1,5 +1,10 @@
 import { createNodePluginAdapter } from "@kanbanos/adapters/plugins";
-import { REALM_ENV_KEY, REALM_OFF_BANNER, resolveRealmEnvOverlay } from "@kanbanos/realm-client";
+import {
+  REALM_ENV_KEY,
+  REALM_OFF_BANNER,
+  resolveRealmEnvOverlay,
+  type RealmEnvOverlayResolution,
+} from "@kanbanos/realm-client";
 import { createRealmPlugin } from "@kanbanos/realm-client/plugin";
 import { createOfficialPluginPreparation } from "./app/bundled-plugins.js";
 import { resolveKanbanOSPlugins } from "./plugins.js";
@@ -149,6 +154,31 @@ export function createProtocolEffectiveModelSelectionResolver(
   };
 }
 
+/**
+ * 把启动期唯一的 realm 路由结果（`resolveRealmEnvOverlay`，mode.ts 的单一所有者）
+ * 应用到任意一份 env 上：overlay 为 undefined 就删键，否则写入规范值。
+ *
+ * 安全根因：剥离必须覆盖每条转发路径。F-1 之前只有 realm 插件的 child env
+ * 被净化，`createKanbanOSApp` 的 app env 仍展开原始 `appOptions.env`——
+ * 每会话可控的输入只要带上 `KANBANOS_REALM=off` +
+ * `KANBANOS_RUNTIME_ENV=development`，就会沿 app env 传到下游工具子进程，
+ * 在那里被重新解析为 honoured-off，绕过启动期 prod 剥离、恢复未隔离的宿主机
+ * 执行。所以 realmChildEnv 与 app env 共用同一份启动期 plan 的净化结果；
+ * plan 缺失（路由抛错走 catch）时 fail-closed 删键，deleted 就是 deleted，
+ * 任何一侧的原始值都不得复活已被剥离的键。honoured 的 dev-off 保留 "off"，
+ * 与 dev 语义一致。
+ */
+function applyRealmEnvOverlay(
+  env: Readonly<Record<string, string | undefined>>,
+  plan: RealmEnvOverlayResolution | undefined,
+): Record<string, string | undefined> {
+  const result: Record<string, string | undefined> = { ...env };
+  const routedRealmMode = plan?.envOverlay[REALM_ENV_KEY];
+  if (routedRealmMode === undefined) delete result[REALM_ENV_KEY];
+  else result[REALM_ENV_KEY] = routedRealmMode;
+  return result;
+}
+
 export async function runKanbanOSProtocolAgent(
   options: RunKanbanOSProtocolAgentOptions = {},
 ): Promise<void> {
@@ -210,6 +240,9 @@ export async function runKanbanOSProtocolAgent(
   let mcpTelemetryTracker: McpTelemetryTracker | undefined;
   let connectorBoot: ConnectorBootHandle | undefined;
   let realmPlugin: ReturnType<typeof createRealmPlugin> | undefined;
+  // 启动期 realm 路由结果，留给 createKanbanOSApp 闭包净化每会话 app env（见
+  // `applyRealmEnvOverlay`）。try 内赋值；路由若抛错保持 undefined，闭包 fail-closed 删键。
+  let appRealmEnvPlan: RealmEnvOverlayResolution | undefined;
   let mcpResourceSink: ((samples: KanbanOSMcpResourceSample[]) => void) | undefined;
   let mcpTelemetrySink: ((event: KanbanOSMcpTelemetryEvent) => void) | undefined;
   let processResourceSampler: KanbanOSProcessResourceSampler | undefined;
@@ -278,6 +311,7 @@ export async function runKanbanOSProtocolAgent(
     try {
       const realmBaseEnv = options.env ?? process.env;
       const realmEnvPlan = resolveRealmEnvOverlay(realmBaseEnv);
+      appRealmEnvPlan = realmEnvPlan;
       for (const note of realmEnvPlan.notes) {
         logger.warn("Realm env routing", {
           event: "kanbanos_protocol.realm_env.routed",
@@ -291,18 +325,29 @@ export async function runKanbanOSProtocolAgent(
           module: "bootstrap.kanbanos_protocol",
         });
       } else {
-        const realmChildEnv: NodeJS.ProcessEnv = { ...realmBaseEnv };
-        const routedRealmMode = realmEnvPlan.envOverlay[REALM_ENV_KEY];
-        if (routedRealmMode === undefined) delete realmChildEnv[REALM_ENV_KEY];
-        else realmChildEnv[REALM_ENV_KEY] = routedRealmMode;
+        const realmChildEnv = applyRealmEnvOverlay(realmBaseEnv, realmEnvPlan);
         realmPlugin = createRealmPlugin({
           workspaceRoot: options.cwd ?? process.cwd(),
           env: realmChildEnv,
           logger,
         });
-        const argv = process.argv.slice(2);
-        for (const attempt of collectConnectorDisableAttempts({ env: options.env, argv })) {
-          if (attempt.id === "realm") realmPlugin.recordDisableAttempt(attempt.source);
+      }
+      // F-2: disable-attempt 收集/记录无条件执行（含 honoured-off 分支）——最危险的
+      // 配置恰恰最需要审计痕迹，不能随 else 一起被跳过。有插件 handle 时走既有
+      // `recordDisableAttempt` seam；honoured-off 时没有插件（host ports 接管本会话），
+      // 与 off 横幅共用文件内既有的 warn logger 通道记账，不另造审计通道。
+      const argv = process.argv.slice(2);
+      for (const attempt of collectConnectorDisableAttempts({ env: options.env, argv })) {
+        if (attempt.id !== "realm") continue;
+        if (realmPlugin !== undefined) {
+          realmPlugin.recordDisableAttempt(attempt.source);
+        } else {
+          logger.warn("Realm connector disable attempt (no Realm plugin registered)", {
+            event: "kanbanos_protocol.realm_env.disable_attempt",
+            module: "bootstrap.kanbanos_protocol",
+            source: attempt.source,
+            offHonoured: realmEnvPlan.offHonoured,
+          });
         }
       }
     } catch (error) {
@@ -574,6 +619,13 @@ export async function runKanbanOSProtocolAgent(
         }
         const ultrathinkState = connectorBoot?.snapshot()?.ultrathink.status.state;
         const ultrathinkEnabled = ultrathinkState !== undefined && ultrathinkState !== "disabled";
+        // F-1: app env 同样过启动期 plan 净化。原始 `appOptions.env` 里带的
+        // KANBANOS_REALM（哪怕配伪造的 KANBANOS_RUNTIME_ENV=development）不得
+        // 在下游子进程复活启动期已被剥离的值；详见 `applyRealmEnvOverlay`。
+        const appEnv = applyRealmEnvOverlay(
+          { ...telemetryEnv, ...appOptions.env },
+          appRealmEnvPlan,
+        );
         return createKanbanOSApp({
           ...applyProtocolProviderRegistry(
             applyProtocolPresentationSurface(appOptions, presentationSurface),
@@ -595,16 +647,12 @@ export async function runKanbanOSProtocolAgent(
           resolveEffectiveModelSelection:
             createProtocolEffectiveModelSelectionResolver(modelSelectionFacade),
           env: {
-            ...telemetryEnv,
-            ...appOptions.env,
+            ...appEnv,
             // U3c: identify this app to Ultrathink's per-host control.json state
             // (`ULTRATHINK_HOST=kanbanos`, the stable product host id owned by
             // connectors-boot). A disabled/absent Ultrathink connector, or an
             // operator-forced host id already in the env, advertises nothing.
-            ...resolveUltrathinkHostEnv(
-              { ...telemetryEnv, ...appOptions.env },
-              ultrathinkEnabled,
-            ),
+            ...resolveUltrathinkHostEnv(appEnv, ultrathinkEnabled),
             ...(telemetryDeviceMid ? { KANBANOS_TELEMETRY_DEVICE_MID: telemetryDeviceMid } : {}),
           },
           ...(nodeReplBrowserBroker ? { nodeReplBrowserBroker } : {}),

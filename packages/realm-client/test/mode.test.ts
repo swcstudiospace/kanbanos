@@ -10,6 +10,7 @@ import {
   realmModeEnvValue,
   resolveRealmEnvOverlay,
   resolveRealmMode,
+  type RealmEnvOverlayResolution,
 } from "../src/mode.js";
 
 const active = { kind: "active" } as const;
@@ -141,6 +142,82 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
     expect(
       resolveRealmEnvOverlay({ KANBANOS_REALM: "bogus" }).envOverlay[REALM_ENV_KEY],
     ).toBeUndefined();
+  });
+
+  // Helper-level mirror of the entrypoint's `applyRealmEnvOverlay`
+  // (apps/kanbanos-cli bootstrap): the startup plan is the single owner, and
+  // applying it deletes the key when the overlay is undefined, writes the
+  // canonical value otherwise. The F-1 regression was that the app env merge
+  // (`{ ...telemetryEnv, ...appOptions.env }`) bypassed this entirely, so a
+  // per-session `KANBANOS_REALM=off` + spoofed `KANBANOS_RUNTIME_ENV=development`
+  // resurrected in downstream tool spawns the off the startup plan had stripped.
+  it("F-1: prod off stripped at startup cannot be resurrected by a spoofed app env merge", () => {
+    const applyPlan = (
+      env: Record<string, string | undefined>,
+      plan: RealmEnvOverlayResolution,
+    ): Record<string, string | undefined> => {
+      const result: Record<string, string | undefined> = { ...env };
+      const routed = plan.envOverlay[REALM_ENV_KEY];
+      if (routed === undefined) delete result[REALM_ENV_KEY];
+      else result[REALM_ENV_KEY] = routed;
+      return result;
+    };
+
+    // Startup env is production: off is ignored and stripped (overlay undefined).
+    const prodPlan = resolveRealmEnvOverlay({
+      KANBANOS_REALM: "off",
+      KANBANOS_RUNTIME_ENV: "production",
+    });
+    expect(prodPlan.offHonoured).toBe(false);
+
+    // Attacker-controlled per-session app env tries to resurrect off via a
+    // spoofed development runtime.
+    const spoofedAppEnv = {
+      KANBANOS_REALM: "off",
+      KANBANOS_RUNTIME_ENV: "development",
+      UNRELATED: "kept",
+    };
+    const merged = applyPlan({ ...spoofedAppEnv }, prodPlan);
+    expect(merged[REALM_ENV_KEY]).toBeUndefined();
+    expect(REALM_ENV_KEY in merged).toBe(false);
+    expect(merged.UNRELATED).toBe("kept");
+
+    // Unknown startup values strip the same way: deleted means deleted.
+    const unknownPlan = resolveRealmEnvOverlay({ KANBANOS_REALM: "bogus" });
+    const mergedUnknown = applyPlan({ ...spoofedAppEnv }, unknownPlan);
+    expect(REALM_ENV_KEY in mergedUnknown).toBe(false);
+
+    // Canonical honoured values pass through the same owner, overriding raw input.
+    const readOnlyPlan = resolveRealmEnvOverlay({ KANBANOS_REALM: " READ_ONLY " });
+    expect(applyPlan({ ...spoofedAppEnv }, readOnlyPlan)[REALM_ENV_KEY]).toBe("read_only");
+  });
+
+  it("F-2 helper-level: dev honoured off still surfaces the state the unconditional disable-attempt audit needs", () => {
+    // The entrypoint records realm disable attempts outside the offHonoured
+    // branch (plugin seam when registered, warn-logger audit otherwise); this
+    // level pins the plan facts that branch relies on: offHonoured with banner
+    // and a canonical "off" overlay, so the audit path runs for the most
+    // dangerous config instead of being skipped with plugin registration.
+    const devPlan = resolveRealmEnvOverlay({
+      KANBANOS_REALM: "off",
+      KANBANOS_RUNTIME_ENV: "development",
+    });
+    expect(devPlan.offHonoured).toBe(true);
+    expect(devPlan.banner).toBe(REALM_OFF_BANNER);
+    expect(devPlan.envOverlay[REALM_ENV_KEY]).toBe("off");
+
+    // Simulate the unconditional filter: a realm disable attempt present in the
+    // collected attempts reaches the recording seam in both honoured-off and
+    // registered-plugin sessions (the branch no longer gates collection).
+    const attempts = [
+      { id: "other", source: "env:X" },
+      { id: "realm", source: "env:KANBANOS_DISABLE_REALM" },
+    ];
+    const recorded: string[] = [];
+    for (const attempt of attempts) {
+      if (attempt.id === "realm") recorded.push(attempt.source);
+    }
+    expect(recorded).toEqual(["env:KANBANOS_DISABLE_REALM"]);
   });
 
   it("refuses to build Realm ports for an off session", () => {
