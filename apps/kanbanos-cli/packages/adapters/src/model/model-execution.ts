@@ -21,7 +21,11 @@ import {
   type ModelRequestAuth,
   type ProviderEndpointRoutingPort,
 } from "@kanbanos/contracts";
-import type { RegistryProviderConfig } from "@kanbanos/provider";
+import {
+  assertValidLocalBaseUrl,
+  fetchProviderUrl,
+  type RegistryProviderConfig,
+} from "@kanbanos/provider";
 import { withOpenRouterAttributionHeaders } from "@kanbanos/shared";
 import { createAnthropicCompatFetch } from "./anthropic-stream-compat.js";
 import { createGitLabDuoFetch } from "./gitlab-duo-fetch.js";
@@ -328,15 +332,59 @@ export class AiSdkModelExecution {
       providerKind: providerConfig.kind,
       streamTiming,
     });
+    // F-50: route every provider SDK fetch through fetchProviderUrl so the
+    // target is re-validated at fetch time and redirects are never followed
+    // unchecked (local endpoints use manual, re-validated hops).
+    const guardedFetch: ProviderFetch = async (input, init) => {
+      // No bypass: Request inputs are normalized to URL + init so they pass
+      // the same fetch-time revalidation and redirect guard.
+      let url: string;
+      let effectiveInit: RequestInit | undefined = init;
+      if (input instanceof Request) {
+        url = input.url;
+        const body =
+          input.method === "GET" || input.method === "HEAD"
+            ? undefined
+            : await input.clone().arrayBuffer();
+        effectiveInit = {
+          method: input.method,
+          headers: input.headers,
+          signal: input.signal,
+          redirect: input.redirect,
+          body: body === undefined ? undefined : body,
+          ...init,
+        };
+      } else {
+        url = typeof input === "string" ? input : input instanceof URL ? input.href : String(input);
+      }
+      let isLocal = false;
+      try {
+        const parsed = new URL(url);
+        assertValidLocalBaseUrl(parsed.origin + parsed.pathname);
+        isLocal = true;
+      } catch {
+        isLocal = false;
+      }
+      if (!isLocal) {
+        // F-51 fetch-time DNS recheck: a public name resolving/rebinding to
+        // loopback/link-local/private must be blocked before connecting.
+        const { assertPublicEgressDestination, defaultPublicDnsLookup } =
+          await import("../http/public-egress-policy.js");
+        await assertPublicEgressDestination(new URL(url), defaultPublicDnsLookup(), {
+          signal: effectiveInit?.signal ?? undefined,
+        });
+      }
+      return fetchProviderUrl(isLocal ? "local" : undefined, url, effectiveInit);
+    };
     const optionFetch =
       optionMaps && optionValues
         ? createModelOptionMapFetch({
             capture: rawRequestBodyCapture,
-            fetch,
+            fetch: guardedFetch,
             maps: optionMaps,
             values: optionValues,
           })
-        : fetch;
+        : guardedFetch;
 
     switch (providerConfig.kind) {
       case "openai": {

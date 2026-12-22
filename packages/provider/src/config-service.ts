@@ -242,6 +242,20 @@ function assertValidLocalHost(value: string): URL {
   ) {
     throw new Error(`本地供应商 baseUrl 无效: ${value}`);
   }
+  // F-53: a literal private/loopback host alone is not enough — any port/path
+  // would let a guided/imported endpoint aim the backend at internal admin
+  // services trusting localhost/LAN. Restrict local endpoints to well-known
+  // local-inference ports (or the scheme default) and API path prefixes.
+  const LOCAL_INFERENCE_PORTS = new Set([
+    1234, 4000, 4891, 5000, 5001, 7860, 8000, 8080, 11434, 39281,
+  ]);
+  if (parsed.port && !LOCAL_INFERENCE_PORTS.has(Number(parsed.port))) {
+    throw new Error(`本地供应商 baseUrl 无效: ${value}`);
+  }
+  const localPath = parsed.pathname.replace(/\/+$/, "");
+  if (!/^$|^(\/(v1|v1beta|api|anthropic|openai))(\/.*)?$/.test(localPath)) {
+    throw new Error(`本地供应商 baseUrl 无效: ${value}`);
+  }
   return parsed;
 }
 
@@ -276,15 +290,28 @@ function assertNotBlockedBaseUrl(value: string | undefined): void {
   try {
     parsed = new URL(value);
   } catch {
-    return;
+    // F-51: fail closed — an unparseable baseUrl must not silently pass.
+    throw new Error(`供应商 baseUrl 无效: ${value}`);
   }
   const hostname = stripHostDecorations(parsed.hostname);
   const isLocalName = hostname === "localhost" || hostname.endsWith(".localhost");
+  // F-51: mDNS/single-label/internal suffixes are attacker-controllable via
+  // DNS rebinding to loopback/link-local; public providers require an FQDN.
+  const isDnsControlledName =
+    !hostname.includes(":") &&
+    !parseIpv4Groups(hostname) &&
+    (!hostname.includes(".") ||
+      hostname.endsWith(".local") ||
+      hostname.endsWith(".home.arpa") ||
+      hostname.endsWith(".internal") ||
+      hostname.endsWith(".lan"));
   if (
     hostname === "metadata.google.internal" ||
     hostname === "metadata" ||
     hostname === "instance-data" ||
     isLocalName ||
+    isDnsControlledName ||
+    hostname.includes("%") ||
     (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
     parsed.username ||
     parsed.password
@@ -499,6 +526,14 @@ export class ProviderConfigService implements ProviderSource<ProviderConfigSnaps
             kanbanosBuiltin.providerTemplates?.get(rule.templateId))
           : undefined;
         const effective = template ? template.config.overlay(rule.config) : rule.config;
+        // F-52: a declared templateId with no resolvable template, or a raw
+        // rule baseUrl, must not skip validation — runtime may overlay the
+        // template (or use the raw rule) at fetch time.
+        if (rule.templateId && !template) {
+          throw new Error(`Provider Template 不存在: ${rule.templateId}`);
+        }
+        assertNotBlockedBaseUrl(rule.config.api?.baseUrl);
+        if (template) assertNotBlockedBaseUrl(template.config.api?.baseUrl);
         if (rule.templateId === LOCAL_TEMPLATE_ID) {
           const localTemplate =
             config.providerTemplates?.get(LOCAL_TEMPLATE_ID) ??
