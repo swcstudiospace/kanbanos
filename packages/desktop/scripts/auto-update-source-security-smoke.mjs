@@ -271,8 +271,10 @@ async function waitFor(predicate, what, timeoutMs) {
     await waitFor(() => order.includes('prepare') || installRejected !== null, 'install outcome');
   } else {
     // 不设静默窗口取证：窗口可能错过慢 CI 上迟到的 feed 解析，最终证据一律取自真实
-    // checkForUpdates settle 之后重采（下方）。只短等 init 期 feedCalls 证据，缺失不失败。
-    await waitFor(() => feedCalls.some((call) => call[0] && call[0].provider === 'github' && call[0].owner === 'swcstudiospace' && call[0].repo === 'kanbanos'), 'github feed applied during init', 2000).catch(() => {});
+    // checkForUpdates settle 之后重采（下方）。等 init 期 feedCalls 证据须给慢 CI 留足时间
+    // （F-45：2s 太短，迟到的 feed 应用会被误判缺失），故与 waitFor 默认上限一致等 20s，
+    // 缺失仍不直接失败——真实 check 之后的无条件重采（下方）才是最终证据起点。
+    await waitFor(() => feedCalls.some((call) => call[0] && call[0].provider === 'github' && call[0].owner === 'swcstudiospace' && call[0].repo === 'kanbanos'), 'github feed applied during init', 20000).catch(() => {});
     checkStubStillInstalledAtInit = autoUpdater.checkForUpdates === stubCheckForUpdates;
     // F-34: appliedFeedProvider 只由 getFeedURL() 的显式 options 导出，且 'github' 须
     // provider==='github' 且 owner/repo 精确匹配；无 provider 的对象（哪怕带 owner/repo 的
@@ -313,6 +315,13 @@ async function waitFor(predicate, what, timeoutMs) {
         if (feedAfterCheck) appliedFeedProvider = feedProviderOf(feedAfterCheck);
       } catch {}
     }
+    // F-45: 最终 feed 证据无条件重采一次——不依赖真实 check 是否运行/ settle（skipRealCheck
+    // 的 appimage 子集没有上方重采机会、慢 CI 上 feed 也可能在 check 期间才迟到应用）；
+    // 上方 20s 等待已给 init 期应用留足时间，此处重采覆盖等到与 check 返回后的两种时点。
+    try {
+      const feedFinal = typeof autoUpdater.getFeedURL === 'function' ? autoUpdater.getFeedURL() : null;
+      if (feedFinal) appliedFeedProvider = feedProviderOf(feedFinal);
+    } catch {}
   }
   const result = {
     scenario, deepLinks, startup,
@@ -719,7 +728,10 @@ async function runFixture(scenario, root, extraEnv) {
         const graceful = await Promise.race([exited.then(() => true), new Promise((done) => setTimeout(() => done(false), 5_000))]);
         if (!graceful) {
           try { child.kill("SIGKILL"); } catch {}
-          await Promise.race([exited, new Promise((done) => setTimeout(done, 5_000))]);
+          // F-45: SIGKILL 不可被子进程忽略——须无条件等到真实 exit 才 rm(secretDir)/reject。
+          // 原 5s race 放弃等待会让仍存活的夹具进程在后续场景复用同一 artifactDir 时
+          // 继续持有/写入 secret 与 root；不设第二道超时，卡死在此即胜过假成功推进。
+          await exited;
         }
         await rm(secretDir, { recursive: true, force: true }).catch(() => {});
         if (!settled) { settled = true; rejectExit(new Error("Electron fixture timed out for " + scenario.name + "; see " + resolve(root, "runtime.log"))); }
