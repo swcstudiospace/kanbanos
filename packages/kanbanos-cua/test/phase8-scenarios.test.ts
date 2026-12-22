@@ -57,8 +57,14 @@ describe("onboarding 本地 keyless：分类为 keyless，端点字段经连接�
       },
     };
     const seen: Array<{ url: string; authorization?: string }> = [];
+    // 生产侧传普通对象 header；读取时同时兼容 Headers 实例与数组形式，避免断言被传参形态绑架。
+    const authorizationOf = (headers: RequestInit["headers"]): string | undefined => {
+      if (headers instanceof Headers) return headers.get("authorization") ?? undefined;
+      if (Array.isArray(headers)) return headers.find(([name]) => name.toLowerCase() === "authorization")?.[1];
+      return new Headers(headers).get("authorization") ?? undefined;
+    };
     const fetchFn: MuseBridgeFetch = async (url, init) => {
-      seen.push({ url, authorization: new Headers(init?.headers).get("authorization") ?? undefined });
+      seen.push({ url, authorization: authorizationOf(init?.headers) });
       return new Response(null, { status: 200 });
     };
     const port = createMuseBridgePort({
@@ -92,8 +98,9 @@ describe("onboarding 本地 keyless：分类为 keyless，端点字段经连接�
     expect(JSON.stringify(status)).not.toContain(token);
   });
 
-  it("含 userinfo 的 endpoint 被拒且不落库", async () => {
+  it("含 userinfo 的 endpoint 被拒且不落库、不发请求", async () => {
     const entries: Record<string, string | null> = {};
+    let fetchCalls = 0;
     const port = createMuseBridgePort({
       store: {
         async loadMany(keys) {
@@ -105,15 +112,75 @@ describe("onboarding 本地 keyless：分类为 keyless，端点字段经连接�
           for (const [key, value] of Object.entries(next)) entries[key] = value;
         },
       },
-      fetchFn: async () => new Response(null, { status: 200 }),
+      fetchFn: async () => {
+        fetchCalls += 1;
+        return new Response(null, { status: 200 });
+      },
     });
     const result = await port.connect({
       token: "local-bridge-token-for-test",
       endpoint: "https://user:pass@local.example.test/bridge",
     });
     expect(result).toMatchObject({ ok: false, reason: "invalid_endpoint" });
+    expect(fetchCalls).toBe(0);
     expect(entries[MUSE_BRIDGE_ENDPOINT_KEY]).toBeUndefined();
     expect(entries[MUSE_BRIDGE_TOKEN_KEY]).toBeUndefined();
+  });
+
+  it("校验未通过不落库：非 200、网络失败、空 token、非 http(s)/ws(s) 端点都拒绝且 endpoint/token 不保存", async () => {
+    const makePort = (fetchFn: MuseBridgeFetch) => {
+      const entries: Record<string, string | null> = {};
+      const port = createMuseBridgePort({
+        store: {
+          async loadMany(keys) {
+            const out: Record<string, string | null> = {};
+            for (const key of keys) out[key] = entries[key] ?? null;
+            return out;
+          },
+          async updateMany(next) {
+            for (const [key, value] of Object.entries(next)) entries[key] = value;
+          },
+        },
+        fetchFn,
+      });
+      return { entries, port };
+    };
+    const endpoint = "https://local.example.test/bridge";
+    // 非 200：401/403 → token_rejected，其余 → unexpected_response；先存 endpoint 再校验的回归会在此被抓到。
+    for (const [status, reason] of [
+      [401, "token_rejected"],
+      [403, "token_rejected"],
+      [500, "unexpected_response"],
+    ] as const) {
+      const { entries, port } = makePort(async () => new Response(null, { status }));
+      await expect(port.connect({ token: "tok", endpoint })).resolves.toMatchObject({ ok: false, reason });
+      expect(entries).toEqual({});
+    }
+    // 网络失败 → unreachable，不落库。
+    const down = makePort(async () => {
+      throw new Error("network down");
+    });
+    await expect(down.port.connect({ token: "tok", endpoint })).resolves.toMatchObject({
+      ok: false,
+      reason: "unreachable",
+    });
+    expect(down.entries).toEqual({});
+    // 空 token 与非 http(s)/ws(s) 端点在发请求前拒绝。
+    let fetchCalls = 0;
+    const guarded = makePort(async () => {
+      fetchCalls += 1;
+      return new Response(null, { status: 200 });
+    });
+    await expect(guarded.port.connect({ token: "   ", endpoint })).resolves.toMatchObject({
+      ok: false,
+      reason: "token_rejected",
+    });
+    await expect(guarded.port.connect({ token: "tok", endpoint: "ftp://local.example.test/bridge" })).resolves.toMatchObject({
+      ok: false,
+      reason: "invalid_endpoint",
+    });
+    expect(fetchCalls).toBe(0);
+    expect(guarded.entries).toEqual({});
   });
 });
 
@@ -128,7 +195,11 @@ function connectorStatus(state: ConnectorStatus["state"], patch: Partial<Connect
 describe("toolkit toggle snapshot reflects state", () => {
   it("关掉一个工具后 snapshot 立即报 disabled（带来源），再开启恢复 ready，其余工具不受影响", async () => {
     // 有状态的 fake toolkit 端口：与生产入口同一契约（toggle 后返回新快照）。
+    // toggleSource 是 ConnectorStatus 的真实字段（packages/connectors contract），
+    // 快照里的 source 是 ToolkitToolState 的真实字段（toolkit-state 的 disabled 映射）；
+    // 这里存 toggle 收到的 source 参数本身而非写死，生产侧若不透传 source 则断言必失败。
     const enabled = new Map<ConnectorId, boolean>(CONNECTOR_IDS.map((id) => [id, true]));
+    const toggleSources = new Map<ConnectorId, string>();
     const snapshotWith = (): ConnectorSnapshot =>
       Object.fromEntries(
         CONNECTOR_IDS.map((id) => [
@@ -137,15 +208,17 @@ describe("toolkit toggle snapshot reflects state", () => {
             manifest: { id, userToggleable: true },
             status: enabled.get(id)
               ? connectorStatus("ready")
-              : connectorStatus("disabled", { code: "disabled", toggleSource: "ui:settings" }),
+              : connectorStatus("disabled", { code: "disabled", toggleSource: toggleSources.get(id) }),
             surface: { slashCommands: [] },
           },
         ]),
       ) as unknown as ConnectorSnapshot;
     const port: KanbanOSProtocolToolkitPort = {
       snapshot: async () => snapshotWith(),
-      toggle: async (id, next) => {
+      toggle: async (id, next, source) => {
         enabled.set(id, next);
+        if (next) toggleSources.delete(id);
+        else toggleSources.set(id, source);
         return snapshotWith();
       },
     };
