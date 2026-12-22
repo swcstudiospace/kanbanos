@@ -32,6 +32,7 @@ import {
   type KanbanOSProviderLoginPollResult,
   type KanbanOSProviderValidateParams,
   type KanbanOSProviderValidateResult,
+  type KanbanOSSubstrateAttachStatus,
   type KanbanOSMuseBridgeConnectParams,
   type KanbanOSMuseBridgeConnectResult,
   type KanbanOSMuseBridgeStatus,
@@ -77,6 +78,12 @@ export interface KanbanOSProtocolAgentDependencies {
   providerLogin?: KanbanOSProtocolProviderLoginPort;
   /** Muse AI 桥接连接端口；缺席时 museBridge/* 拒绝并说明未配置。 */
   museBridge?: KanbanOSProtocolMuseBridgePort;
+  /**
+   * Substrate 会话接入注册表端口（substrate/attachStatus、substrate/steeringPause）；
+   * 缺席时 attachStatus 返回空快照、steeringPause 拒绝并说明未配置。实现持有
+   * 进程级唯一的 SubstrateSessionRegistry（见协议入口装配）。
+   */
+  substrate?: KanbanOSProtocolSubstratePort;
   pluginActivationPort?: PluginActivationPort;
   pluginPreparation?: KanbanOSAppOptions["pluginPreparation"];
   pluginDiscovery?: KanbanOSAppOptions["pluginDiscovery"];
@@ -195,6 +202,19 @@ export interface KanbanOSProtocolProviderLoginPort {
   validate(params: KanbanOSProviderValidateParams): Promise<KanbanOSProviderValidateResult>;
 }
 
+export interface KanbanOSProtocolSubstratePort {
+  /**
+   * 注册表快照：带 `sessionId` 返回该会话的状态（未知会话返回不含条目的数组），
+   * 缺省返回注册表中的全部会话。同步本地读，不发起网络请求。
+   */
+  attachStatus(sessionId?: string): readonly KanbanOSSubstrateAttachStatus[];
+  /**
+   * `substrate/steeringPause`：未知会话抛注册表的 typed unknown-session 错误，
+   * handler 将其映射为协议错误且不新建任何状态。
+   */
+  steeringPause(sessionId: string, paused: boolean): KanbanOSSubstrateAttachStatus;
+}
+
 export interface KanbanOSProtocolMuseBridgePort {
   /** 桥接连接状态（不返回 token）。 */
   status(): Promise<KanbanOSMuseBridgeStatus>;
@@ -213,6 +233,8 @@ export interface KanbanOSProtocolAgentServerContext {
   providerLogin?: KanbanOSProtocolProviderLoginPort;
   /** See KanbanOSProtocolAgentDependencies.museBridge. */
   museBridge?: KanbanOSProtocolMuseBridgePort;
+  /** See KanbanOSProtocolAgentDependencies.substrate. */
+  substrate?: KanbanOSProtocolSubstratePort;
   /** See KanbanOSProtocolAgentDependencies.connectorSlashCommandOptions; absent when no connector boot is wired. */
   connectorSlashCommandOptions?: KanbanOSProtocolAgentDependencies["connectorSlashCommandOptions"];
   /** 本 stdio Host 已确认能接收目录来源字段；随进程关闭失效，不存目录缓存。 */

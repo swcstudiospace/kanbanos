@@ -21,7 +21,8 @@ import { createSharedKanbanOSCredentialStore } from "@kanbanos/adapters/auth";
 import { createCredentialCipherBridge } from "@kanbanos/shared/credential-security";
 import { credentialCipherReplySchema, kanbanosProtocolMethods } from "@kanbanos/shared";
 import { createConfig, resolvePath } from "@kanbanos/adapters/config";
-import type { McpElicitationPort, McpNotificationPort } from "@kanbanos/contracts";
+import { HookEventName, type McpElicitationPort, type McpNotificationPort } from "@kanbanos/contracts";
+import { SubstrateSessionRegistry } from "@kanbanos/connectors";
 import { createNodeModelSelectionFacade } from "@kanbanos/provider-node";
 import { completeNewModelSelection } from "@kanbanos/provider";
 import type { EffectiveModelSelectionResolver } from "@kanbanos/shared/model-selection";
@@ -47,7 +48,7 @@ import {
 import { createNodeSessionDataFiles, type SqliteSessionStore } from "@kanbanos/adapters/storage";
 import { traceContextToLogContext, createRootTraceContext } from "@kanbanos/contracts";
 import type { McpPort, McpToolCatalogPort, ModelSelection } from "@kanbanos/contracts";
-import type { PresentationSurface } from "@kanbanos/core";
+import type { HookRegistration, PresentationSurface } from "@kanbanos/core";
 import type { RunKanbanOSProtocolAgentOptions, KanbanOSAppOptions } from "./app/types.js";
 import { createKanbanOSApp } from "./app/create-app.js";
 import { RESERVED_KANBANOS_SLASH_COMMAND_NAMES } from "./slash-command-surface.js";
@@ -1426,6 +1427,93 @@ export async function runKanbanOSProtocolAgent(
   // 启动期 realm 路由结果，留给 createKanbanOSApp 闭包净化每会话 app env（见
   // `applyRealmEnvOverlay`）。try 内赋值；路由若抛错保持 undefined，闭包 fail-closed 删键。
   let appRealmEnvPlan: RealmEnvOverlayResolution | undefined;
+  // Substrate 会话注册表（U3b，specs/phoenix-supervision.md）：进程级唯一一份，
+  // 与 connector boot 同生命周期。SessionStart 同步 ack、probe/register 后台跑；
+  // 开关状态与 substrate connector 的 toggle 同步（见下方 toolkit.toggle），
+  // 初始值与 boot 相同的 env/argv 禁用收集口径一致。
+  let substrateEnabledFlag = !collectConnectorDisableAttempts({
+    env: options.env,
+    argv: process.argv.slice(2),
+  }).some((attempt) => attempt.id === "substrate");
+  const substrateRegistry = new SubstrateSessionRegistry({
+    enabled: () => substrateEnabledFlag,
+    onStatus: (status) =>
+      logger.debug("Substrate session attach status changed", {
+        event: "kanbanos_protocol.substrate.attach_status",
+        sessionId: status.sessionId,
+        state: status.state,
+        steeringPaused: status.steeringPaused,
+      }),
+  });
+  /** SessionStart hook 见过的会话 id 集合（attachStatus 全量快照的枚举来源；注册表本身不对外枚举）。 */
+  const substrateSessionIds = new Set<string>();
+  const substratePort = {
+    attachStatus: (sessionId?: string) => {
+      if (sessionId !== undefined) {
+        const status = substrateRegistry.getStatus(sessionId);
+        return status === undefined ? [] : [status];
+      }
+      return [...substrateSessionIds].flatMap((id) => {
+        const status = substrateRegistry.getStatus(id);
+        return status === undefined ? [] : [status];
+      });
+    },
+    steeringPause: (id: string, paused: boolean) => substrateRegistry.setSteeringPaused(id, paused),
+  };
+  // SessionStart 内置 hook：runtime 在会话创建边界同步派发，handler 只做本地登记
+  // （≤50ms 预算、不等网络），probe/register 由注册表后台完成。重复派发由注册表
+  // 按 sessionId 幂等吞掉（resume/重放不会二次注册）。
+  const substrateSessionStartHook: HookRegistration = {
+    event: HookEventName.SessionStart,
+    sourceKind: "internal",
+    descriptor: {
+      clientVisible: false,
+      commandDisplay: "Substrate session attach",
+      executionMode: "foreground",
+      executionType: "process",
+      sourceKind: "internal",
+      timeoutMs: 1_000,
+    },
+    callback: (input) => {
+      if (input.hookEventName !== HookEventName.SessionStart) return undefined;
+      substrateSessionIds.add(input.sessionId);
+      substrateRegistry.handleSessionStart(input.sessionId);
+      return undefined;
+    },
+  };
+  // Turn-boundary steering 排空 hook：与 session-mailbox 的 drain 惯例一致，走
+  // UserPromptSubmit 的 hookSpecificOutput.additionalContext 通道（core-prompt-router
+  // 同款），从不打断在飞的 tool call；无工单时 admission 直接跳过生命周期事件。
+  const substrateSteeringHook: HookRegistration = {
+    event: HookEventName.UserPromptSubmit,
+    sourceKind: "internal",
+    descriptor: {
+      clientVisible: false,
+      commandDisplay: "Substrate steering",
+      executionMode: "foreground",
+      executionType: "process",
+      sourceKind: "internal",
+      timeoutMs: 1_000,
+    },
+    admission: (input) => {
+      if (input.hookEventName !== HookEventName.UserPromptSubmit) return { allowed: false };
+      const status = substrateRegistry.getStatus(input.sessionId);
+      return status?.state === "attached" && !status.steeringPaused
+        ? { allowed: true }
+        : { allowed: false, skipLifecycle: true };
+    },
+    callback: (input) => {
+      if (input.hookEventName !== HookEventName.UserPromptSubmit) return undefined;
+      const applied = substrateRegistry.drainSteeringAtTurnBoundary(input.sessionId);
+      if (applied.length === 0) return undefined;
+      return {
+        hookSpecificOutput: {
+          additionalContext: applied.map((entry) => entry.additionalContext).join("\n\n"),
+          hookEventName: HookEventName.UserPromptSubmit,
+        },
+      };
+    },
+  };
   let mcpResourceSink: ((samples: KanbanOSMcpResourceSample[]) => void) | undefined;
   let mcpTelemetrySink: ((event: KanbanOSMcpTelemetryEvent) => void) | undefined;
   let processResourceSampler: KanbanOSProcessResourceSampler | undefined;
@@ -1852,6 +1940,7 @@ export async function runKanbanOSProtocolAgent(
       // 五个工具就是五个内置 connector：快照与开关都经 boot handle，CLI 不另存状态。
       providerLogin: providerLoginPort,
       museBridge: museBridgePort,
+      substrate: substratePort,
       toolkit: {
         snapshot: async () => {
           await connectorBoot?.rootsReady;
@@ -1860,6 +1949,12 @@ export async function runKanbanOSProtocolAgent(
         toggle: async (id, enabled, source) => {
           await connectorBoot?.ready;
           connectorBoot?.setEnabled(id, enabled, source);
+          // Substrate connector 开关即注册表开关：关 → 全部会话 detached 且停 probe/register，
+          // 开 → 后台重新 attach 存活会话（规格 U3b Product rules）。
+          if (id === "substrate") {
+            substrateEnabledFlag = enabled;
+            substrateRegistry.setEnabled(enabled);
+          }
           // 关闭立即体现在快照里；启用后必须等重新探测结束，调用方才能看到 ready/unavailable 而不是停在 disabled。
           if (!enabled) return connectorBoot?.snapshot();
           return (await connectorBoot?.refresh()) ?? connectorBoot?.snapshot();
@@ -2169,7 +2264,14 @@ export async function runKanbanOSProtocolAgent(
           // 只读同进程已应用快照；不为子任务另发 Host RPC，也不在 ModelFactory 偷换模型。
           resolveEffectiveModelSelection:
             createProtocolEffectiveModelSelectionResolver(modelSelectionFacade),
-          env: sessionEnv,
+          // Substrate 内置 hook（SessionStart 登记 + turn-boundary steering 排空）：
+          // 与协议宿主注入的其它 internalHooks 并列，直接交给 runtime HookRunner。
+          internalHooks: [
+            ...(appOptions.internalHooks ?? []),
+            substrateSessionStartHook,
+            substrateSteeringHook,
+          ],
+          env: { ...sessionEnv, KANBANOS_SUBSTRATE_ENABLED: substrateEnabledFlag ? "1" : "0" },
           ...(nodeReplBrowserBroker ? { nodeReplBrowserBroker } : {}),
           ...(mcpConnectionPool
             ? {
@@ -2321,6 +2423,7 @@ export async function runKanbanOSProtocolAgent(
     throw error;
   } finally {
     connectorBoot?.close();
+    substrateRegistry.dispose();
     // Bounded disposal, like the per-session sweep below: a startup-plugin
     // close that never settles (or throws synchronously) must not block
     // the sweep, credential disposal, or lifecycle shutdown.

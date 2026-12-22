@@ -178,6 +178,25 @@ export const kanbanosSteeringPauseParamsSchema = z
   .strict();
 export type KanbanOSSteeringPauseParams = z.infer<typeof kanbanosSteeringPauseParamsSchema>;
 
+/** `substrate/steeringPause` 的结果就是暂停后该会话的最新接入状态；未知会话由 handler 返回 typed unknown-session 错误，不新建状态。 */
+export const kanbanosSteeringPauseResultSchema = kanbanosSubstrateAttachStatusSchema;
+export type KanbanOSSteeringPauseResult = z.infer<typeof kanbanosSteeringPauseResultSchema>;
+
+/** `substrate/attachStatus` 查询参数：带 `sessionId` 查单个会话，缺省返回注册表中的全部会话快照。 */
+export const kanbanosSubstrateAttachStatusParamsSchema = z
+  .object({ sessionId: nonEmptyString.optional() })
+  .strict();
+export type KanbanOSSubstrateAttachStatusParams = z.infer<
+  typeof kanbanosSubstrateAttachStatusParamsSchema
+>;
+
+export const kanbanosSubstrateAttachStatusResultSchema = z
+  .object({ sessions: z.array(kanbanosSubstrateAttachStatusSchema) })
+  .strict();
+export type KanbanOSSubstrateAttachStatusResult = z.infer<
+  typeof kanbanosSubstrateAttachStatusResultSchema
+>;
+
 // ── Provider 登录（首次启动引导与设置共用）──
 export const kanbanosProviderAuthKindSchema = z.enum([
   "api-key",

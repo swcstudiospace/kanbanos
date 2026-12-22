@@ -8,7 +8,11 @@ import {
   kanbanosProviderLoginCatalogResultSchema,
   kanbanosProviderLoginPollResultSchema,
   kanbanosProviderValidateResultSchema,
+  kanbanosSteeringPauseParamsSchema,
+  kanbanosSteeringPauseResultSchema,
   kanbanosSteeringRequestSchema,
+  kanbanosSubstrateAttachStatusParamsSchema,
+  kanbanosSubstrateAttachStatusResultSchema,
   kanbanosSwarmHealthSchema,
   kanbanosToolkitSnapshotSchema,
   kanbanosToolkitToggleParamsSchema,
@@ -160,6 +164,43 @@ describe("toolkit protocol validators", () => {
         status: "port-collision",
         roster: [],
         quarantined: [{ id: "a07", reason: "bad manifest entry" }],
+      }).success,
+    ).toBe(true);
+  });
+
+  it("registers substrate attach/pause methods with strict snapshot contracts", () => {
+    expect(kanbanosProtocolMethods.substrateAttachStatus).toBe(
+      KANBANOS_TOOLKIT_METHODS.substrateAttachStatus,
+    );
+    expect(kanbanosProtocolMethods.substrateSteeringPause).toBe(
+      KANBANOS_TOOLKIT_METHODS.substrateSteeringPause,
+    );
+    expect(kanbanosProtocolSessionMethodContracts[kanbanosProtocolMethods.substrateAttachStatus]).toBeDefined();
+    expect(kanbanosProtocolSessionMethodContracts[kanbanosProtocolMethods.substrateSteeringPause]).toBeDefined();
+    // 全量快照与单会话查询都合法；多余键与空 sessionId 被严格拒绝。
+    expect(kanbanosSubstrateAttachStatusParamsSchema.safeParse({}).success).toBe(true);
+    expect(kanbanosSubstrateAttachStatusParamsSchema.safeParse({ sessionId: "s1" }).success).toBe(true);
+    expect(kanbanosSubstrateAttachStatusParamsSchema.safeParse({ sessionId: " " }).success).toBe(false);
+    expect(kanbanosSubstrateAttachStatusParamsSchema.safeParse({ sessionId: "s1", all: true }).success).toBe(false);
+    expect(
+      kanbanosSubstrateAttachStatusResultSchema.safeParse({
+        sessions: [
+          { sessionId: "s1", state: "attached", agentId: "a1", steeringPaused: true },
+          { sessionId: "s2", state: "needs-credentials", steeringPaused: false },
+        ],
+      }).success,
+    ).toBe(true);
+    expect(
+      kanbanosSubstrateAttachStatusResultSchema.safeParse({
+        sessions: [{ sessionId: "s1", state: "attached", steeringPaused: false, token: "sk-x" }],
+      }).success,
+    ).toBe(false);
+    expect(kanbanosSteeringPauseParamsSchema.safeParse({ sessionId: "s1", paused: true }).success).toBe(true);
+    expect(
+      kanbanosSteeringPauseResultSchema.safeParse({
+        sessionId: "s1",
+        state: "offline",
+        steeringPaused: true,
       }).success,
     ).toBe(true);
   });

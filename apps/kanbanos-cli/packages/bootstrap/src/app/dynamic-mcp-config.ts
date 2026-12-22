@@ -64,6 +64,10 @@ export async function createAppMcpConfigurationSource(input: {
         explicit: options.runtimeConfig?.mcp,
         builtInServers: input.builtInMcpServers,
         computerUse: input.runtimeFeatures?.computerUse === true,
+        // 协议入口在会话创建时按 Substrate 注册表开关写入 KANBANOS_SUBSTRATE_ENABLED
+        // （kanbanos-protocol-entrypoint.ts，字面量勿单方改名）：启用才合并内置
+        // substrate http 入口（最低优先级、同名不重复），非协议入口缺省不合并。
+        substrateEnabled: options.env?.["KANBANOS_SUBSTRATE_ENABLED"] === "1",
       });
       const broker =
         effective.mcp.servers.node_repl?.type === "stdio"

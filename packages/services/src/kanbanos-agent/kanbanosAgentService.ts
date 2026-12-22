@@ -123,6 +123,8 @@ import {
   kanbanosMuseBridgeVerifyResultSchema,
   kanbanosToolkitSnapshotSchema,
   kanbanosToolkitToggleResultSchema,
+  kanbanosSteeringPauseResultSchema,
+  kanbanosSubstrateAttachStatusResultSchema,
   KANBANOS_TOOLKIT_TOOL_IDS,
   type KanbanOSToolkitToolId,
   kanbanosWorkspaceMcpTrustResultSchema,
@@ -4864,6 +4866,29 @@ export function createKanbanOSAgentService(
         kanbanosProtocolMethods.toolkitSnapshot,
         {},
         kanbanosToolkitSnapshotSchema,
+      );
+    },
+
+    async getSubstrateAttachStatus(params) {
+      const client = await getPluginManagementClient();
+      // 与 getToolkitSnapshot 同口径：先重放工具开关（substrate 关闭须已落到注册表），再读快照。
+      await enqueueToolkitPreferenceSync(
+        client,
+        latestAppRuntimePreferences?.toolkitDisabledTools ?? [],
+      );
+      return client.request(
+        kanbanosProtocolMethods.substrateAttachStatus,
+        params ?? {},
+        kanbanosSubstrateAttachStatusResultSchema,
+      );
+    },
+
+    async pauseSubstrateSteering(params) {
+      const client = await getPluginManagementClient();
+      return client.request(
+        kanbanosProtocolMethods.substrateSteeringPause,
+        params,
+        kanbanosSteeringPauseResultSchema,
       );
     },
 

@@ -94,7 +94,12 @@ import {
   updatePluginMarketplace,
   validatePlugin,
 } from "./plugins.js";
-import { getToolkitSnapshot, toggleToolkitTool } from "./toolkit.js";
+import {
+  getSubstrateAttachStatus,
+  getToolkitSnapshot,
+  pauseSubstrateSteering,
+  toggleToolkitTool,
+} from "./toolkit.js";
 import {
   beginProviderLogin,
   cancelProviderLogin,
@@ -372,6 +377,7 @@ export class KanbanOSProtocolAgentServer {
       toolkit: deps.toolkit,
       providerLogin: deps.providerLogin,
       museBridge: deps.museBridge,
+      substrate: deps.substrate,
       deps: resolvedDeps,
       logger: this.logger,
       appRuntimePreferences: {
@@ -956,6 +962,10 @@ export class KanbanOSProtocolAgentServer {
         return await getToolkitSnapshot(this.context, request.params);
       case kanbanosProtocolMethods.toolkitToggle:
         return await toggleToolkitTool(this.context, request.params);
+      case kanbanosProtocolMethods.substrateAttachStatus:
+        return await getSubstrateAttachStatus(this.context, request.params);
+      case kanbanosProtocolMethods.substrateSteeringPause:
+        return await pauseSubstrateSteering(this.context, request.params);
       case kanbanosProtocolMethods.providerLoginCatalog:
         return await listProviderLoginCatalog(this.context, request.params);
       case kanbanosProtocolMethods.providerLoginBegin:

@@ -47,6 +47,10 @@ import type {
   KanbanOSMuseBridgeVerifyResult,
   KanbanOSToolkitSnapshot,
   KanbanOSToolkitToolId,
+  KanbanOSSteeringPauseParams,
+  KanbanOSSteeringPauseResult,
+  KanbanOSSubstrateAttachStatusParams,
+  KanbanOSSubstrateAttachStatusResult,
 } from "@kanbanos/shared";
 import type { KanbanOSAutomation, KanbanOSAutomationRun } from "@kanbanos/shared";
 import type {
@@ -741,6 +745,20 @@ export interface IKanbanOSAgentService {
    * 管理面 CLI，再读 toolkit/snapshot，所以返回值总是「用户偏好 + 探测事实」。
    */
   getToolkitSnapshot(): Promise<KanbanOSToolkitSnapshot>;
+  /**
+   * Substrate 会话接入注册表快照（substrate/attachStatus）：带 sessionId 查单个会话，
+   * 缺省返回全部已知会话。Host 先把工具开关重放给管理面 CLI 再读，已暂停/已关闭的状态随快照返回。
+   */
+  getSubstrateAttachStatus(
+    params?: KanbanOSSubstrateAttachStatusParams,
+  ): Promise<KanbanOSSubstrateAttachStatusResult>;
+  /**
+   * 暂停/恢复某会话的 Live Session Steering 自动应用（substrate/steeringPause）；
+   * 未知会话返回 typed unknown-session 错误且不新建状态。
+   */
+  pauseSubstrateSteering(
+    params: KanbanOSSteeringPauseParams,
+  ): Promise<KanbanOSSteeringPauseResult>;
   /** 需要登录的 provider 目录（authKind 与当前登录引擎是否可执行）。 */
   getProviderLoginCatalog(): Promise<KanbanOSProviderLoginCatalogResult>;
   /** 开始一个 provider 登录会话（device-code / oauth-code）。 */

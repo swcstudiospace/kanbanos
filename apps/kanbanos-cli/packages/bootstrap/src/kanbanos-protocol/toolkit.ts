@@ -1,16 +1,27 @@
 // 五个内置工具的状态快照与开关（specs/five-tools-boot-runtime.md）。
 // 工具 id 就是内置 connector id，状态唯一来源是 ConnectorBootHandle 的快照；这里只做映射与严格校验，
 // 不持有状态、不持久化（持久化归 Host 偏好，Host 启动时用 toolkit/toggle 重放）。
-import { toolkitEntriesFromSnapshot } from "@kanbanos/connectors";
+import { SubstrateUnknownSessionError, toolkitEntriesFromSnapshot } from "@kanbanos/connectors";
 import {
+  kanbanosProtocolErrorCodes,
+  kanbanosSteeringPauseParamsSchema,
+  kanbanosSteeringPauseResultSchema,
+  kanbanosSubstrateAttachStatusParamsSchema,
+  kanbanosSubstrateAttachStatusResultSchema,
   kanbanosToolkitSnapshotParamsSchema,
   kanbanosToolkitSnapshotSchema,
   kanbanosToolkitToggleParamsSchema,
   kanbanosToolkitToggleResultSchema,
+  type KanbanOSSteeringPauseResult,
+  type KanbanOSSubstrateAttachStatusResult,
   type KanbanOSToolkitSnapshot,
   type KanbanOSToolkitToggleResult,
 } from "@kanbanos/shared";
-import { parseParams, type KanbanOSProtocolAgentServerContext } from "./server-types.js";
+import {
+  parseParams,
+  ProtocolRequestError,
+  type KanbanOSProtocolAgentServerContext,
+} from "./server-types.js";
 
 export async function getToolkitSnapshot(
   context: KanbanOSProtocolAgentServerContext,
@@ -23,6 +34,48 @@ export async function getToolkitSnapshot(
     tools: toolkitEntriesFromSnapshot(snapshot, now),
     generatedAt: now.toISOString(),
   });
+}
+
+/**
+ * `substrate/attachStatus`：注册表快照只读（规格 U3b）。没有 substrate 端口（嵌入/测试装配）
+ * 时返回空快照，与 toolkit/snapshot 缺席端口时返回 not-bundled 条目的诚实降级一致。
+ */
+export async function getSubstrateAttachStatus(
+  context: KanbanOSProtocolAgentServerContext,
+  rawParams: unknown,
+): Promise<KanbanOSSubstrateAttachStatusResult> {
+  const params = parseParams(kanbanosSubstrateAttachStatusParamsSchema, rawParams);
+  return kanbanosSubstrateAttachStatusResultSchema.parse({
+    sessions: context.substrate?.attachStatus(params.sessionId) ?? [],
+  });
+}
+
+/**
+ * `substrate/steeringPause`：未知会话是 typed unknown-session 协议错误（data.code 供 UI 本地化），
+ * 注册表不为其新建状态；没有 substrate 端口时按 museBridge/* 的惯例拒绝并说明未配置。
+ */
+export async function pauseSubstrateSteering(
+  context: KanbanOSProtocolAgentServerContext,
+  rawParams: unknown,
+): Promise<KanbanOSSteeringPauseResult> {
+  const params = parseParams(kanbanosSteeringPauseParamsSchema, rawParams);
+  if (context.substrate === undefined) {
+    throw new ProtocolRequestError(-32023, "Substrate session registry is not configured in this process");
+  }
+  try {
+    return kanbanosSteeringPauseResultSchema.parse(
+      context.substrate.steeringPause(params.sessionId, params.paused),
+    );
+  } catch (error) {
+    if (error instanceof SubstrateUnknownSessionError) {
+      throw new ProtocolRequestError(
+        kanbanosProtocolErrorCodes.sessionUnavailable,
+        `Unknown substrate session: ${params.sessionId}`,
+        { code: "unknown-session", reason: error.reason },
+      );
+    }
+    throw error;
+  }
 }
 
 export async function toggleToolkitTool(
