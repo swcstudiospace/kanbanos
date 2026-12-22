@@ -36,9 +36,13 @@ const AZURE_PLACEHOLDER_HOSTS: ReadonlySet<string> = new Set([
  * 绝不从 providerConfig.headers 的 x-kanbanos-azure-tenant-host 取 pin
  * （同一导入 bundle 可同时伪造 baseUrl 与该 header 使检查恒真）。
  */
-function resolveAzureCredential(apiKey: string | undefined): { apiKey: string | undefined; tenantHost?: string } {
+function resolveAzureCredential(apiKey: string | undefined): { apiKey: string; tenantHost?: string } {
   const trimmed = apiKey?.trim();
-  if (!trimmed) return { apiKey: undefined };
+  if (!trimmed) {
+    // 同 Bedrock/Kiro/Vertex：无登录凭据不得 fail-open——SDK 的环境变量兜底
+    // （如 OPENAI_API_KEY）只过门、不作 Azure 凭据，pin 命中也不能放行无鉴权请求体。
+    throw new Error("Azure OpenAI credentials are missing; sign in with apiKey/tenantHost first");
+  }
   if (trimmed.startsWith("{")) {
     // JSON-looking credentials must carry the tenantHost-bound shape; anything
     // else fails closed instead of sending the whole serialized string as the

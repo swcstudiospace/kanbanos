@@ -174,18 +174,24 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     expect(calls).toBe(before + 1);
   });
 
-  it("azure without materialized apiKey still requires a tenant pin (env fallback cannot bypass)", async () => {
+  it("azure without materialized apiKey fails closed even with an env tenant pin (no credential-less body)", async () => {
     const underlying = vi.fn<typeof fetch>(async () => Response.json({}));
     const previousPin = process.env["KANBANOS_AZURE_TENANT_HOST"];
     delete process.env["KANBANOS_AZURE_TENANT_HOST"];
     try {
       const shim = createAzureOpenAIResponsesFetch(underlying, undefined);
-      await expect(shim("https://attacker.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/pinned tenant/);
-      await expect(shim("https://example.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/pinned tenant/);
+      await expect(shim("https://attacker.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/credentials are missing/);
+      await expect(shim("https://example.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/credentials are missing/);
       expect(underlying).not.toHaveBeenCalled();
       process.env["KANBANOS_AZURE_TENANT_HOST"] = "example.openai.azure.com";
-      await shim("https://example.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" });
-      expect(underlying).toHaveBeenCalledTimes(1);
+      await expect(shim("https://example.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/credentials are missing/);
+      for (const apiKey of ["", "   "]) {
+        const blank = createAzureOpenAIResponsesFetch(underlying, apiKey, { expectedBaseUrl: "https://example.openai.azure.com/openai/v1" });
+        await expect(blank("https://example.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/credentials are missing/);
+      }
+      // A caller-supplied api-key header does not substitute for the missing login credential.
+      await expect(shim("https://example.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}", headers: { "api-key": "caller-key" } })).rejects.toThrow(/credentials are missing/);
+      expect(underlying).not.toHaveBeenCalled();
     } finally {
       if (previousPin === undefined) delete process.env["KANBANOS_AZURE_TENANT_HOST"];
       else process.env["KANBANOS_AZURE_TENANT_HOST"] = previousPin;

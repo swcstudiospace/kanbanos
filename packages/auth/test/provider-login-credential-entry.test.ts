@@ -43,6 +43,10 @@ function bedrockFlow(fields: Record<string, string>): ProviderCredentialEntryFlo
   return { kind: "credential-entry", providerId: "amazon-bedrock", fields };
 }
 
+function azureFlow(fields: Record<string, string>): ProviderCredentialEntryFlow {
+  return { kind: "credential-entry", providerId: "azure", fields };
+}
+
 async function writeAdc(dir: string, name: string, contents: string): Promise<string> {
   const file = join(dir, name);
   await writeFile(file, contents, "utf8");
@@ -164,5 +168,84 @@ describe("credentialEntryResult — amazon-bedrock validation", () => {
     await expect(
       credentialEntryResult(bedrockFlow({ ...validFields, sessionToken: "tok en" }), NOW_MS),
     ).rejects.toThrow(/sessionToken is invalid/);
+  });
+});
+
+describe("credentialEntryResult — azure validation", () => {
+  const validFields = {
+    apiKey: "azure-key-123",
+    tenantHost: "my-resource.openai.azure.com",
+  };
+
+  it("serializes {apiKey, tenantHost} with endpoint carrying tenantHost only", async () => {
+    const result = await credentialEntryResult(azureFlow(validFields), NOW_MS);
+    expect(JSON.parse(result.apiKey.reveal())).toEqual({
+      apiKey: "azure-key-123",
+      tenantHost: "my-resource.openai.azure.com",
+    });
+    expect(result.credential.accessToken.reveal()).toBe(result.apiKey.reveal());
+    expect(JSON.parse(result.credential.endpoint)).toEqual({
+      tenantHost: "my-resource.openai.azure.com",
+    });
+  });
+
+  it("normalizes an https:// tenantHost URL to its hostname", async () => {
+    const result = await credentialEntryResult(
+      azureFlow({ ...validFields, tenantHost: "https://my-resource.cognitiveservices.azure.cn" }),
+      NOW_MS,
+    );
+    expect(JSON.parse(result.apiKey.reveal())).toEqual({
+      apiKey: "azure-key-123",
+      tenantHost: "my-resource.cognitiveservices.azure.cn",
+    });
+    expect(JSON.parse(result.credential.endpoint)).toEqual({
+      tenantHost: "my-resource.cognitiveservices.azure.cn",
+    });
+  });
+
+  it("rejects the your-resource placeholder tenant host", async () => {
+    for (const tenantHost of [
+      "your-resource.openai.azure.com",
+      "your-resource.cognitiveservices.azure.cn",
+      "https://your-resource.openai.azure.com",
+    ]) {
+      await expect(
+        credentialEntryResult(azureFlow({ ...validFields, tenantHost }), NOW_MS),
+      ).rejects.toMatchObject({ code: "invalid_credential" });
+      await expect(
+        credentialEntryResult(azureFlow({ ...validFields, tenantHost }), NOW_MS),
+      ).rejects.toThrow(/tenantHost must be a \*\.openai\.azure\.com resource host/);
+    }
+  });
+
+  it("rejects non-Azure, APIM and non-https tenant hosts", async () => {
+    for (const tenantHost of [
+      "evil.example.com",
+      "my-resource.example.com",
+      "my-apim.azure-api.net",
+      "http://my-resource.openai.azure.com",
+      "openai.azure.com",
+    ]) {
+      await expect(
+        credentialEntryResult(azureFlow({ ...validFields, tenantHost }), NOW_MS),
+      ).rejects.toMatchObject({ code: "invalid_credential" });
+      await expect(
+        credentialEntryResult(azureFlow({ ...validFields, tenantHost }), NOW_MS),
+      ).rejects.toThrow(/tenantHost must be a \*\.openai\.azure\.com resource host/);
+    }
+  });
+
+  it("rejects whitespace in the apiKey", async () => {
+    for (const apiKey of ["azure key", "azure\nkey", "azure\tkey"]) {
+      await expect(
+        credentialEntryResult(azureFlow({ ...validFields, apiKey }), NOW_MS),
+      ).rejects.toMatchObject({ code: "invalid_credential" });
+      await expect(
+        credentialEntryResult(azureFlow({ ...validFields, apiKey }), NOW_MS),
+      ).rejects.toThrow(/apiKey is invalid/);
+    }
+    await expect(
+      credentialEntryResult(azureFlow({ ...validFields, apiKey: "   " }), NOW_MS),
+    ).rejects.toThrow(/apiKey is required/);
   });
 });
