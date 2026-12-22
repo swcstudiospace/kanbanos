@@ -469,6 +469,18 @@ describe("google-vertex / kiro-api wire mapping", () => {
     expect((slashError as Error).message).not.toContain(slashSecret);
     expect((slashError as Error).message).toMatch(/not an ADC/i);
     expect(tokenFetch).not.toHaveBeenCalled();
+    // Slash-containing secret ending .json is not a path; bare filename is.
+    const slashJsonShim = createGoogleVertexFetch(underlying, { apiKey: "AIzaSecret/abc.json", headers: { "x-kanbanos-vertex-project": "p" }, tokenFetch });
+    const slashJsonError = await slashJsonShim("https://aiplatform.googleapis.com/v1/models/gemini-2.5-flash:generateContent", { method: "POST", body: "{}" }).catch((e: unknown) => e);
+    expect((slashJsonError as Error).message).toMatch(/not an ADC/i);
+    const bareShim = createGoogleVertexFetch(underlying, { apiKey: "creds.json", headers: { "x-kanbanos-vertex-project": "p" }, tokenFetch });
+    const bareError = await bareShim("https://aiplatform.googleapis.com/v1/models/gemini-2.5-flash:generateContent", { method: "POST", body: "{}" }).catch((e: unknown) => e);
+    expect((bareError as Error).message).not.toMatch(/not an ADC/i);
+    expect((bareError as Error).message).toMatch(/not found/i);
+    // Missing tokenFetch fails closed instead of falling back to underlying.
+    const noTokenShim = createGoogleVertexFetch(underlying, { apiKey: "/nonexistent/adc.json", headers: { "x-kanbanos-vertex-project": "p" } });
+    await expect(noTokenShim("https://aiplatform.googleapis.com/v1/models/gemini-2.5-flash:generateContent", { method: "POST", body: "{}" })).rejects.toThrow(/tokenFetch/);
+    expect(tokenFetch).not.toHaveBeenCalled();
   });
 
   it("kiro non-string init.body (Uint8Array) is read instead of treated as empty", async () => {
@@ -610,7 +622,7 @@ describe("google-vertex / kiro-api wire mapping", () => {
     expect(JSON.parse(body.choices[0]?.message.tool_calls?.[0]?.function.arguments ?? "{}")).toEqual({ x: 1 });
   });
 
-  it("kiro stream without metadataEvent finishes with received text/tool calls (stream and non-stream)", async () => {
+  it("kiro stream without metadataEvent is a truncation error (stream and non-stream)", async () => {
     const mk = (frames: Uint8Array[]) => {
       const bytes = new Uint8Array(frames.reduce((s, f) => s + f.length, 0));
       let off = 0; for (const f of frames) { bytes.set(f, off); off += f.length; }
@@ -621,14 +633,10 @@ describe("google-vertex / kiro-api wire mapping", () => {
       encodeKiroFrame("toolUseEvent", { id: "call_1", name: "f", input: "{\"x\":1}" }),
     ];
     const shim = createKiroFetch(vi.fn<typeof fetch>(async () => mk(frames)), { apiKey: "ksk_test" });
-    const res = await shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) });
-    const body = (await res.json()) as { choices: Array<{ message: { content: string; tool_calls?: unknown[] }; finish_reason: string }> };
-    expect(body.choices[0]?.message.content).toBe("no-meta-");
-    expect(body.choices[0]?.message.tool_calls).toHaveLength(1);
-    expect(body.choices[0]?.finish_reason).toBe("tool_calls");
+    await expect(
+      shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) }),
+    ).rejects.toThrow(/Truncated Kiro event stream: missing metadataEvent/);
     const streamed = await shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }], stream: true }) });
-    const text = await streamed.text();
-    expect(text).toContain("no-meta-");
-    expect(text).toContain('"finish_reason":"tool_calls"');
+    await expect(streamed.text()).rejects.toThrow(/Truncated Kiro/);
   });
 });

@@ -1,0 +1,319 @@
+{
+  "briefHash": "4ed4ab8132394ceab212096bf740d315febd190f002ca10dd74e4f447de05a74",
+  "verdict": {
+    "briefHash": "4ed4ab8132394ceab212096bf740d315febd190f002ca10dd74e4f447de05a74",
+    "repo": "swcstudiospace/kanbanos",
+    "pr": 108,
+    "headSha": "43c24041da60190d4abfdc1f6502c0b50292db31",
+    "round": 2,
+    "score": {
+      "score": 4,
+      "rubricVersion": "v2",
+      "openBlockers": 0,
+      "openMajors": 0,
+      "openMinors": 2,
+      "openNits": 0,
+      "minorDeduction": 1,
+      "caps": [],
+      "missingStages": [
+        "incumbent"
+      ],
+      "stagesComplete": false
+    },
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 108,
+        "headSha": "43c24041da60190d4abfdc1f6502c0b50292db31",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "apps/kanbanos-cli/packages/adapters/src/model/azure-openai-fetch.ts"
+        },
+        "title": "Azure api-key allowlist accepts any single-label tenant host under openai.azure.com/cognitiveservices.azure.com/azure-api.net, all registrable by an attacker; a crafted/imported azure-openai-responses",
+        "body": "Azure api-key allowlist accepts any single-label tenant host under openai.azure.com/cognitiveservices.azure.com/azure-api.net, all registrable by an attacker; a crafted/imported azure-openai-responses provider config pointing baseUrl at an attacker tenant therefore receives the victim's real Azure api-key, which the attacker replays against the victim's own Azure resource.\n\nChain: 1) Attacker provisions an Azure OpenAI resource or APIM instance, obtaining e.g. https://attacker.openai.azure.com or https://attacker.azure-api.net, which matches AZURE_ALLOWED_HOST. 2) Victim imports/uses a shared azure-openai-responses provider config (endpoint is operator-editable per spec; template ships a placeholder host to replace) with that baseUrl and their real api-key materialized from the credential store. 3) createAzureOpenAIResponsesFetch validates only hostname shape + https, deletes Authorization, injects the real api-key header, and forwards to the attacker's tenant. 4) Attacker logs the api-key header and replays it to the victim resource host to consume quota/data under the victim's Azure subscription.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in-diff: AZURE_ALLOWED_HOST regex accepts any [^.+] single-label tenant, and specs/provider-onboarding.md states the Azure endpoint is operator-editable in personal config, so hostname pattern is the only tenant check.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 108,
+        "headSha": "43c24041da60190d4abfdc1f6502c0b50292db31",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts"
+        },
+        "title": "Vertex ADC provenance check is purely syntactic: resolveAdcPath/isAdcPathLike accepts any path-shaped materialized apiKey (absolute, ./ ../, or any slash-containing value ending .json) with no proof i",
+        "body": "Vertex ADC provenance check is purely syntactic: resolveAdcPath/isAdcPathLike accepts any path-shaped materialized apiKey (absolute, ./ ../, or any slash-containing value ending .json) with no proof it came from the credential-entry login flow, defeating the stated fail-closed goal that imported/shared google-vertex configs must never silently use the operator's local ambient ADC file.\n\nChain: 1) Attacker crafts a shared/imported google-vertex personal provider config with access apiKey set to a guessed/default local ADC path (e.g. /home/<user>/.config/gcloud/application_default_credentials.json or a relative ../ path) and x-kanbanos-vertex-project/location headers naming attacker-chosen project/location. 2) Victim imports and selects the provider; no credential-entry login by the victim ever validated that path. 3) At runtime resolveAdcPath passes the path-shaped string, accessTokenForAdc readFile()s the victim's local ADC JSON, and exchangeAdcToken mints a real cloud-platform bearer from the victim's refresh_token/private_key. 4) createGoogleVertexFetch sends that bearer to aiplatform.googleapis.com and calls the publisher model path in the attacker-chosen project, consuming/accessing cloud resources under the victim's Google identity without any login consent.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in-diff: the resolveAdcPath comment and specs/provider-onboarding.md explicitly state imported/shared configs must not silently use ambient ADC without credential-entry login, yet the runtime gate checks only path shape (isAdcPathLike), not credential-store provenance.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      }
+    ],
+    "stageRuns": [
+      {
+        "stage": "kb-context",
+        "status": "ran",
+        "detail": "9 parts across 29 files"
+      },
+      {
+        "stage": "ember",
+        "status": "failed",
+        "detail": "ember review: diff is 866101 bytes, over 524288"
+      },
+      {
+        "stage": "claude",
+        "status": "failed",
+        "detail": "claude review failed (exit 127): env: ‘claude’: No such file or directory"
+      },
+      {
+        "stage": "security",
+        "status": "ran",
+        "detail": "2 trio findings"
+      },
+      {
+        "stage": "sca",
+        "status": "ran",
+        "detail": "no dependency manifest or lockfile changes"
+      },
+      {
+        "stage": "opengrep",
+        "status": "ran",
+        "detail": "0 finding(s) from 0 match(es) on added lines (26 file(s) scanned, engine cache)"
+      },
+      {
+        "stage": "ai-security",
+        "status": "ran",
+        "detail": "2 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      },
+      {
+        "stage": "adversary",
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/kanbanos/kanbanos (cwd default)\nmuse: warning: rules file at /home/runner/work/kanbanos/kanbanos/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Skills: 26 loaded ·)"
+      }
+    ],
+    "panelComplete": false,
+    "gateEligible": false,
+    "enforcement": {
+      "stages": [
+        {
+          "stage": "sca",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "opengrep",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "aiSecurity",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "trex",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "panel",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        }
+      ]
+    },
+    "synthesisAt": 1797958438284,
+    "signature": "54792c971f8888b9b1a5ede1ae12e3b49eb2336de6c0fd4c78624119878d4012"
+  },
+  "panelScore": {
+    "score": 4,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 0,
+    "openMinors": 2,
+    "openNits": 0,
+    "minorDeduction": 1,
+    "caps": [],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 0,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 5,
+    "openMinors": 8,
+    "openNits": 0,
+    "minorDeduction": 2,
+    "caps": [],
+    "missingStages": [],
+    "stagesComplete": true
+  },
+  "incumbentStageRuns": [
+    {
+      "stage": "incumbent",
+      "status": "ran"
+    },
+    {
+      "stage": "sca",
+      "status": "ran",
+      "detail": "no dependency manifest or lockfile changes"
+    },
+    {
+      "stage": "opengrep",
+      "status": "ran",
+      "detail": "0 finding(s) from 0 match(es) on added lines (20 file(s) scanned, engine cache)"
+    },
+    {
+      "stage": "ai-security",
+      "status": "ran",
+      "detail": "3 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+    }
+  ],
+  "diff": {
+    "agreed": [],
+    "panelOnly": [
+      "apps/kanbanos-cli/packages/adapters/src/model/azure-openai-fetch.ts|security|Azure api-key allowlist accepts any single-label tenant host under openai.azure.com/cognitiveservices.azure.com/azure-ap",
+      "apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts|security|Vertex ADC provenance check is purely syntactic: resolveAdcPath/isAdcPathLike accepts any path-shaped materialized apiKe"
+    ],
+    "incumbentOnly": [
+      ".muse-review-artifacts/shadow-1.json|security|Generated CI review verdicts are committed as tracked source under .muse-review-artifacts/ in the same diff that adds th",
+      ".muse-review-artifacts/shadow-2.json|correctness|Committed empty/generated CI review artifacts shadow-2.json through shadow-7.json (and shadow-1.json) are tracked in the",
+      "apps/kanbanos-cli/packages/adapters/src/model/azure-openai-fetch.ts|security|Azure shim sends the operator real Azure api-key to any single-label host under registrable suffixes (*.openai.azure.com",
+      "apps/kanbanos-cli/packages/adapters/src/model/azure-openai-fetch.ts|security|createAzureOpenAIResponsesFetch allows any single-label *.azure-api.net (and *.azure-api.cn) host: APIM gateway names ar",
+      "apps/kanbanos-cli/packages/adapters/src/model/bedrock-converse-fetch.ts|correctness|In createBedrockConverseFetch, when init.body is a non-string/non-view/non-Blob/non-stream (e.g. FormData) readFetchRequ",
+      "apps/kanbanos-cli/packages/adapters/src/model/bedrock-converse-fetch.ts|security|decodeBedrockCredentials accepts credentials.region with only /^[a-z0-9-]+$/ and createBedrockConverseFetch then interpo",
+      "apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts|correctness|Bedrock/Kiro event-stream parsers accept frames where parseEventStreamFrame returns undefined for non-exception frames w",
+      "apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts|correctness|isAdcPathLike treats any materialized credential containing '/' or '\\\\' and ending in .json as a filesystem path (and an",
+      "apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts|security|Google Vertex ADC fail-closed boundary can be bypassed via the apiKey field itself combined with unvalidated project/loc",
+      "apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts|security|Vertex ADC token exchange in model-execution is wired via tokenFetch: requestTransport, but createGoogleVertexFetch's po",
+      "packages/auth/src/provider-login-credential-entry.ts|security|provider-login-credential-entry validateGoogleVertexAdcPath reads the ADC file synchronously with readFileSync(adcPath) ",
+      "scripts/gen-provider-catalog.mjs|correctness|gen-provider-catalog reorderStably sorts by previous rank but assigns all new entries rank=previousKeys.length, preservi",
+      "scripts/gen-provider-catalog.mjs|correctness|scripts/gen-provider-catalog.mjs loadPreviousFragmentOrder shells out to `git show origin/main:<path>` with execFile and"
+    ]
+  },
+  "perLens": [
+    {
+      "lens": "kb-context",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "ember",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "claude",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "security",
+      "raised": 2,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "adversary",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    }
+  ],
+  "spend": {
+    "runId": "ci-swcstudiospace/kanbanos-108-43c24041da60",
+    "phase": "panel-shadow",
+    "estimatedTokens": 96500
+  }
+}

@@ -2,7 +2,9 @@
 // 用户在表单直接填 token + accountId + gatewayId,无 OAuth 跳转。begin 只做校验与会话登记,
 // 首次 poll 即完成：credential.accessToken 为序列化 JSON（凭据库口径）,poll.apiKey 为原始 token
 // （materialize 用）,credential.endpoint 为 {accountId, gatewayId} JSON（端点 token 替换用）。
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { isAbsolute, relative, resolve } from "node:path";
 import type { OAuthCredential } from "#auth/credential";
 import { AuthError } from "#auth/errors";
 import { Secret } from "#auth/secret";
@@ -53,44 +55,58 @@ const CREDENTIAL_ENTRY_SPECS: Readonly<Record<string, CredentialEntrySpec>> = {
   },
 };
 
-/** Vertex ADC 文件校验（同 oh-my-pi google-auth.ts 的来源形状）：存在、可解析 JSON、type 为 authorized_user|service_account。 */
+/** Uniform ADC validation failure: never echo the path or distinguish
+ * not-found / invalid-JSON / wrong-type, so login validation cannot be used
+ * as a local file existence/content oracle. */
+function invalidAdc(): never {
+  throw new AuthError("invalid_credential", "ADC credentials file is invalid; enter a readable ADC .json file under your home, current, or temp directory");
+}
+
+function isUnderRoot(filePath: string, root: string): boolean {
+  const rel = relative(root, filePath);
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+/** Vertex ADC 文件校验（同 oh-my-pi google-auth.ts 的来源形状）：
+ * .json regular file (size-capped) contained under home/cwd/tmp (after
+ * realpath, so symlinks cannot escape), parseable JSON, type
+ * authorized_user|service_account with required fields present. */
 function validateGoogleVertexAdcPath(adcPath: string): void {
+  if (!/\.json$/i.test(adcPath) || /[\u0000-\u001f\u007f]/.test(adcPath)) invalidAdc();
   let text: string;
   try {
-    text = readFileSync(adcPath, "utf8");
-  } catch {
-    throw new AuthError("invalid_credential", `ADC credentials file not found: ${adcPath}`);
+    const resolved = resolve(adcPath);
+    const real = realpathSync(resolved);
+    const roots = [homedir(), process.cwd(), tmpdir()].map((root) => {
+      try { return realpathSync(root); } catch { return resolve(root); }
+    });
+    if (!roots.some((root) => isUnderRoot(real, root))) invalidAdc();
+    const stat = statSync(real);
+    if (!stat.isFile() || stat.size > 1024 * 1024) invalidAdc();
+    text = readFileSync(real, "utf8");
+  } catch (error) {
+    if (error instanceof AuthError) throw error;
+    invalidAdc();
   }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(text) as unknown;
+    parsed = JSON.parse(text!) as unknown;
   } catch {
-    throw new AuthError("invalid_credential", `ADC credentials file is not valid JSON: ${adcPath}`);
+    invalidAdc();
   }
   const record =
     typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : undefined;
   const type = record?.["type"];
-  if (type !== "authorized_user" && type !== "service_account") {
-    throw new AuthError(
-      "invalid_credential",
-      `ADC credentials type must be authorized_user or service_account: ${adcPath}`,
-    );
-  }
-  // 与运行时 isAdcCredentials 同口径：type 之外各凭据形态的必填字段必须齐全，
-  // 否则登录会存入无效凭据并在后续 token 交换才失败。
+  if (type !== "authorized_user" && type !== "service_account") invalidAdc();
+  // 与运行时 isAdcCredentials 同口径：type 之外各凭据形态的必填字段必须齐全。
   const requiredFields =
     type === "authorized_user"
       ? ["client_id", "client_secret", "refresh_token"]
       : ["client_email", "private_key"];
-  const missing = requiredFields.filter(
+  const missing = requiredFields!.filter(
     (name) => typeof record?.[name] !== "string" || (record[name] as string).length === 0,
   );
-  if (missing.length > 0) {
-    throw new AuthError(
-      "invalid_credential",
-      `ADC credentials missing required field(s): ${missing.join(", ")}: ${adcPath}`,
-    );
-  }
+  if (missing.length > 0) invalidAdc();
 }
 
 export interface CredentialEntryResult {

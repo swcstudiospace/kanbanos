@@ -23,6 +23,19 @@ export interface BedrockCredentials {
   region?: string;
 }
 
+/** Known AWS regions: a syntactically valid but unknown label must fail at decode, not redirect signed requests to a wrong regional endpoint. */
+const KNOWN_AWS_REGIONS: ReadonlySet<string> = new Set([
+  "af-south-1", "ap-east-1", "ap-northeast-1", "ap-northeast-2", "ap-northeast-3",
+  "ap-south-1", "ap-south-2", "ap-southeast-1", "ap-southeast-2", "ap-southeast-3",
+  "ap-southeast-4", "ap-southeast-5", "ca-central-1", "ca-west-1", "cn-north-1",
+  "cn-northwest-1", "eu-central-1", "eu-north-1", "eu-south-1", "eu-south-2",
+  "eu-west-1", "eu-west-2", "eu-west-3", "il-central-1", "me-central-1", "me-south-1",
+  "mx-central-1", "sa-east-1", "us-east-1", "us-east-2", "us-gov-east-1",
+  "us-gov-west-1", "us-west-1", "us-west-2",
+]);
+
+const EMBEDDED_WHITESPACE_OR_CONTROL = /[\s\u0000-\u001f\u007f]/;
+
 /** 登录凭据录入的序列化凭据（credential store，经 materialize 成为 personal provider 的 apiKey）。 */
 export function decodeBedrockCredentials(apiKey: string | undefined): BedrockCredentials {
   if (apiKey === undefined || apiKey.trim().length === 0) {
@@ -50,7 +63,18 @@ export function decodeBedrockCredentials(apiKey: string | undefined): BedrockCre
   };
   const sessionToken = optional("sessionToken");
   const region = optional("region");
-  if (region !== undefined && !/^[a-z0-9-]+$/.test(region)) {
+  // Embedded whitespace/control in key material would reach the Authorization
+  // header construction / SigV4 scope; reject instead of only trimming ends.
+  for (const [name, value] of [
+    ["accessKeyId", accessKeyId],
+    ["secretAccessKey", secretAccessKey],
+    ...(sessionToken !== undefined ? [["sessionToken", sessionToken] as const] : []),
+  ] as const) {
+    if (EMBEDDED_WHITESPACE_OR_CONTROL.test(value.trim())) {
+      throw new Error(`Amazon Bedrock credential ${name} is invalid; sign in again`);
+    }
+  }
+  if (region !== undefined && (!KNOWN_AWS_REGIONS.has(region) || EMBEDDED_WHITESPACE_OR_CONTROL.test(region))) {
     throw new Error("Amazon Bedrock credential region is invalid; sign in again");
   }
   return {
@@ -475,7 +499,9 @@ function parseEventStreamFrame(frame: Uint8Array): BedrockFrame | undefined {
   }
   const isException = messageType === "exception" || messageType === "error" || exceptionType.length > 0;
   const effectiveEventType = isException ? "exception" : eventType;
-  if (effectiveEventType.length === 0) return undefined;
+  if (effectiveEventType.length === 0) {
+    throw new Error("Malformed Amazon Bedrock event-stream frame: missing :event-type");
+  }
   const payloadBytes = frame.subarray(headersEnd, frame.length - 4);
   try {
     const parsed: unknown = JSON.parse(new TextDecoder().decode(payloadBytes));
@@ -485,7 +511,9 @@ function parseEventStreamFrame(frame: Uint8Array): BedrockFrame | undefined {
       return { eventType: effectiveEventType, payload };
     }
     if (isException) return { eventType: effectiveEventType, payload: { message: String(parsed) } };
-  } catch {
+    throw new Error("Malformed Amazon Bedrock event-stream frame: payload is not a JSON object");
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith("Malformed Amazon Bedrock")) throw error;
     if (isException) {
       return {
         eventType: effectiveEventType,
@@ -495,9 +523,8 @@ function parseEventStreamFrame(frame: Uint8Array): BedrockFrame | undefined {
         },
       };
     }
-    return undefined;
+    throw new Error("Malformed Amazon Bedrock event-stream frame: payload is not valid JSON");
   }
-  return undefined;
 }
 
 function throwIfBedrockExceptionFrame(frame: BedrockFrame): void {
@@ -690,6 +717,9 @@ export function createBedrockConverseFetch(
     }
     const hostRegion = /^bedrock-runtime\.([a-z0-9-]+)\.amazonaws\.com$/.exec(base.host)?.[1];
     const region = credentials.region ?? hostRegion ?? "us-east-1";
+    if (!KNOWN_AWS_REGIONS.has(region)) {
+      throw new Error("Amazon Bedrock region is not a known AWS region; refusing to sign a request for it");
+    }
     if (hostRegion !== undefined) base.host = `bedrock-runtime.${region}.amazonaws.com`;
     const prefix = base.pathname.replace(/\/chat\/completions$/, "").replace(/\/+$/, "");
     const urlPath = `${prefix}/model/${encodeURIComponent(model)}/converse-stream`;
@@ -723,13 +753,36 @@ export function createBedrockConverseFetch(
       headers.set("x-amz-security-token", signed["x-amz-security-token"]);
     }
     const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
-    const response = await underlying(url, {
-      method: "POST",
-      headers,
-      body: payload,
-      redirect: "error",
-      ...(signal !== undefined ? { signal } : {}),
-    });
+    // fetch(Request, init) contract: preserve the Request's (and any defined
+    // init overrides of) mode/credentials/cache/referrer/etc.; only method,
+    // body, managed headers and redirect are replaced by the translation.
+    const preserved: RequestInit & { duplex?: string } = {};
+    const initRecord = init as Record<string, unknown> | undefined;
+    for (const key of ["mode", "credentials", "cache", "redirect", "referrer", "referrerPolicy", "integrity", "keepalive", "duplex"] as const) {
+      if (initRecord?.[key] !== undefined) (preserved as Record<string, unknown>)[key] = initRecord[key];
+    }
+    let response: Response;
+    if (input instanceof Request) {
+      const baseRequest = new Request(url, input);
+      const request = new Request(baseRequest, {
+        ...preserved,
+        method: "POST",
+        headers,
+        body: payload,
+        redirect: "error",
+        ...(signal !== undefined ? { signal } : {}),
+      } as RequestInit);
+      response = await underlying(request);
+    } else {
+      response = await underlying(url, {
+        ...preserved,
+        method: "POST",
+        headers,
+        body: payload,
+        redirect: "error",
+        ...(signal !== undefined ? { signal } : {}),
+      });
+    }
     if (!response.ok || response.body === null) return response;
 
     const isStream = openAiBody.stream === true;

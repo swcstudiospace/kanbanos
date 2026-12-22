@@ -73,13 +73,18 @@ function isAdcCredentials(value: unknown): value is AdcCredentials {
 
 /** ADC 引用解析（fail-closed）：runtime 只 honors 凭据录入登录校验后 materialize 的 adcPath（apiKey 本身即路径引用，不限扩展名，只存路径不存 token 素材）。无 materialized apiKey（缺失/空/SDK 占位 dummy "vertex-adc"）时绝不回落 x-kanbanos-vertex-adc-path header、GOOGLE_APPLICATION_CREDENTIALS 或默认 gcloud 文件——那会让导入/共享的 google-vertex 配置在从未走 credential-entry 登录时静默使用操作者本地 ambient Google 凭据、为配置选定的 project 铸 token。非路径形状的 materialized 值（如误配的真实 Google API key）按通用误配拒绝，错误信息永不回显该值本身，避免密钥落入日志/上层错误面。 */
 function isAdcPathLike(value: string): boolean {
+  // Strict path shapes only: absolute, ~/, ./ ../ prefixes, or a bare
+  // *.json filename (credential-entry accepts any existing file path, incl.
+  // bare relative names). A generic slash-containing secret ending .json is
+  // NOT a path, and whitespace/control anywhere rejects the value.
+  if (/[\s\u0000-\u001f\u007f]/.test(value)) return false;
   return (
     value.startsWith("/") ||
-    value.startsWith("\\") ||
+    value.startsWith("\\\\") ||
     /^[A-Za-z]:[\\/]/.test(value) ||
     /^~[\\/]/.test(value) ||
     /^\.\.?[\\/]/.test(value) ||
-    ((value.includes("/") || value.includes("\\")) && value.endsWith(".json"))
+    /^[^/\\:]+\.json$/i.test(value)
   );
 }
 
@@ -252,7 +257,8 @@ export function createGoogleVertexFetch(
   options: {
     apiKey?: string;
     headers?: Record<string, string>;
-    /** token 交换专用 transport（option-map 之下）；缺省回落 underlying（测试单 mock 场景）。 */
+    /** token 交换专用 transport（option-map 之下）。必填：缺失时 fail-closed，绝不回落 underlying
+     * （underlying 在 model-execution 是 optionFetch，token 表单 body 会被其 capture/解析路径处理）。 */
     tokenFetch?: typeof fetch;
   },
 ): typeof fetch {
@@ -321,7 +327,10 @@ export function createGoogleVertexFetch(
     // 也不应在注定被拒的请求上触发 token exchange。
     const { project, location } = resolveVertexProjectLocation(options);
     const adcPath = resolveAdcPath(options.apiKey);
-    const accessToken = await accessTokenForAdc(options.tokenFetch ?? underlying, adcPath);
+    if (options.tokenFetch === undefined) {
+      throw new Error("Google Vertex ADC token exchange requires a dedicated tokenFetch transport; refusing to send the token form through the model-request transport");
+    }
+    const accessToken = await accessTokenForAdc(options.tokenFetch, adcPath);
     const headers = new Headers(input instanceof Request ? input.headers : undefined);
     if (init?.headers !== undefined) {
       for (const [name, value] of new Headers(init.headers)) headers.set(name, value);
@@ -687,7 +696,9 @@ function parseEventStreamFrame(frame: Uint8Array): KiroFrame | undefined {
   const isException =
     messageType === "exception" || messageType === "error" || exceptionType.length > 0;
   const effectiveEventType = isException ? "exception" : eventType;
-  if (effectiveEventType.length === 0) return undefined;
+  if (effectiveEventType.length === 0) {
+    throw new Error("Malformed Kiro event-stream frame: missing :event-type");
+  }
   const payloadBytes = frame.subarray(headersEnd, frame.length - 4);
   try {
     const parsed: unknown = JSON.parse(new TextDecoder().decode(payloadBytes));
@@ -697,7 +708,9 @@ function parseEventStreamFrame(frame: Uint8Array): KiroFrame | undefined {
       return { eventType: effectiveEventType, payload };
     }
     if (isException) return { eventType: effectiveEventType, payload: { message: String(parsed) } };
-  } catch {
+    throw new Error("Malformed Kiro event-stream frame: payload is not a JSON object");
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith("Malformed Kiro")) throw error;
     if (isException) {
       return {
         eventType: effectiveEventType,
@@ -707,9 +720,8 @@ function parseEventStreamFrame(frame: Uint8Array): KiroFrame | undefined {
         },
       };
     }
-    return undefined;
+    throw new Error("Malformed Kiro event-stream frame: payload is not valid JSON");
   }
-  return undefined;
 }
 
 function isEventStreamExceptionFrame(frame: KiroFrame): boolean {
@@ -1051,6 +1063,7 @@ export function createKiroFetch(
           try {
             controller.enqueue(encoder.encode(openAiChunk(model, { role: "assistant", content: "" }, null)));
             let usage: Record<string, number> | undefined;
+            let seenMetadataEvent = false;
             const toolStates = new Map<string, KiroToolCallState>();
             const toolIndexCounter = { value: 0 };
             for await (const frame of frames) {
@@ -1066,11 +1079,11 @@ export function createKiroFetch(
                 // which cannot be retracted once emitted in SSE.
                 applyKiroToolUse(toolStates, frame.payload, toolIndexCounter);
               } else if (frame.eventType === "metadataEvent") {
+                seenMetadataEvent = true;
                 usage = kiroUsage(frame.payload) ?? usage;
               }
             }
-            // No metadataEvent: finish soft with received text/tool calls (usage omitted)
-            // instead of discarding a complete response as a hard truncation error.
+            if (!seenMetadataEvent) throw new Error("Truncated Kiro event stream: missing metadataEvent");
             for (const state of toolStates.values()) {
               const args = state.arguments.length > 0 ? state.arguments : "{}";
               controller.enqueue(encoder.encode(openAiChunk(model, { tool_calls: [{ index: state.index, id: state.id, type: "function", function: { name: state.name, arguments: args } }] }, null)));
@@ -1094,6 +1107,7 @@ export function createKiroFetch(
     }
     let text = "";
     let usage: Record<string, number> | undefined;
+    let seenMetadataEvent = false;
     const toolStates = new Map<string, KiroToolCallState>();
     const toolIndexCounter = { value: 0 };
     for await (const frame of iterateKiroFrames(response.body)) {
@@ -1104,10 +1118,11 @@ export function createKiroFetch(
       } else if (frame.eventType === "toolUseEvent" && !toolsDisabled) {
         applyKiroToolUse(toolStates, frame.payload, toolIndexCounter);
       } else if (frame.eventType === "metadataEvent") {
+        seenMetadataEvent = true;
         usage = kiroUsage(frame.payload) ?? usage;
       }
     }
-    // No metadataEvent: finish soft with received text/tool calls (usage omitted).
+    if (!seenMetadataEvent) throw new Error("Truncated Kiro event stream: missing metadataEvent");
     const toolCalls = [...toolStates.values()].map((state) => ({
       id: state.id,
       type: "function",

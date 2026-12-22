@@ -151,6 +151,17 @@ describe("bedrock-converse-stream wire mapping", () => {
     expect(() =>
       decodeBedrockCredentials(JSON.stringify({ accessKeyId: "AKIA", secretAccessKey: "s", region: "evil.example.com" })),
     ).toThrow(/region is invalid/);
+    // Syntactically valid but unknown AWS region labels fail at decode.
+    expect(() =>
+      decodeBedrockCredentials(JSON.stringify({ accessKeyId: "AKIA", secretAccessKey: "s", region: "Nowhere-1" })),
+    ).toThrow(/region is invalid/);
+    // Embedded whitespace/control in key material is rejected, not trimmed through.
+    expect(() =>
+      decodeBedrockCredentials(JSON.stringify({ accessKeyId: "AKIA TEST", secretAccessKey: "s" })),
+    ).toThrow(/accessKeyId is invalid/);
+    expect(() =>
+      decodeBedrockCredentials(JSON.stringify({ accessKeyId: "AKIA", secretAccessKey: "s\ncret" })),
+    ).toThrow(/secretAccessKey is invalid/);
   });
 
   it("缺凭据时 createBedrockConverseFetch 明确报错而非发请求", async () => {
