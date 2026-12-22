@@ -337,6 +337,18 @@ export class SubstrateSessionRegistry {
         record.state = this.#decide(record);
         this.#publish(record);
         if (record.state === "attaching") this.#scheduleAttach(record, 0);
+        // F-84: the generation bump + cancel above dropped the re-verify timer for
+        // already-attached records (decide() returns attached, never attaching).
+        // Reschedule it — immediately if the proof already expired — so an
+        // idempotent re-enable cannot permanently stop periodic re-verification.
+        else if (record.state === "attached") {
+          this.#scheduleAttach(
+            record,
+            this.#isFreshlyVerified(record)
+              ? (this.#deps.reverifyIntervalMs ?? SUBSTRATE_REVERIFY_INTERVAL_MS)
+              : 0,
+          );
+        }
       }
     }
   }
@@ -606,11 +618,29 @@ export class SubstrateSessionRegistry {
       return;
     }
 
-    record.reachable = undefined;
-    record.registered = false;
-    record.verifiedAt = undefined;
-    record.agentId = undefined;
-    this.#transition(record); // attaching
+    // F-85: a periodic re-verification of an attached session must not clear
+    // registered/agentId/verifiedAt or publish `attaching` before the outcome is
+    // known — the entrypoint refreshes MCP trust on every transition, so that
+    // churn evicted/re-added the substrate entry every cycle (tool flap) and
+    // rotated the steering token. Keep serving the last verified attach during
+    // probe/register; only a failed re-verify clears + publishes (evicting).
+    const wasAttached =
+      record.state === "attached" && record.registered && record.agentId !== undefined;
+    const previousAgentId = record.agentId;
+    const previousSteeringToken = record.steeringToken;
+    const clearVerifiedAttach = () => {
+      record.registered = false;
+      record.agentId = undefined;
+      record.verifiedAt = undefined;
+      record.steeringToken = undefined;
+    };
+    if (!wasAttached) {
+      record.reachable = undefined;
+      clearVerifiedAttach();
+      this.#transition(record); // attaching
+    } else {
+      record.reachable = true;
+    }
 
     let reachable: boolean;
     try {
@@ -621,6 +651,7 @@ export class SubstrateSessionRegistry {
     if (stale()) return;
     record.reachable = reachable;
     if (!reachable) {
+      if (wasAttached) clearVerifiedAttach(); // F-85: failed re-verify evicts only now
       this.#transition(record); // offline
       this.#scheduleRetry(record);
       return;
@@ -634,18 +665,25 @@ export class SubstrateSessionRegistry {
         timeoutMs: SUBSTRATE_REGISTER_TIMEOUT_MS,
       });
       if (stale()) return;
+      // F-85: an identical re-registration keeps the existing steering token and
+      // publishes nothing (no transition, no MCP-trust refresh / tool flap);
+      // only a genuinely new attach (or a changed agentId) rotates + publishes.
+      const sameAgent = wasAttached && agentId === previousAgentId;
       record.registered = true;
       record.verifiedAt = Date.now();
       record.agentId = agentId;
-      record.steeringToken = randomBytes(32).toString("hex"); // F-33: per-attach steering secret
+      if (!sameAgent || previousSteeringToken === undefined) {
+        record.steeringToken = randomBytes(32).toString("hex"); // F-33: per-attach steering secret
+      }
       record.failures = 0;
-      this.#transition(record); // attached
+      if (!sameAgent) this.#transition(record); // attached
       // F-66: never trust the one-time proof forever — re-probe/re-register periodically.
       // A failed re-verify transitions to offline/detached, hasVerifiedAttach goes false,
       // and the entrypoint refresh (onStatus) evicts the entry from live sessions.
       this.#scheduleAttach(record, this.#deps.reverifyIntervalMs ?? SUBSTRATE_REVERIFY_INTERVAL_MS);
     } catch (error) {
       if (stale()) return;
+      if (wasAttached) clearVerifiedAttach(); // F-85: failed re-verify evicts only now
       if (error instanceof SubstrateCredentialRejectedError) {
         record.credentialRejected = true;
         record.reachable = undefined;
@@ -700,13 +738,17 @@ export function isBuiltInSubstrateMcpEntry(value: unknown): boolean {
   if (url !== undefined) {
     try {
       const parsed = new URL(url);
-      const loopback = parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost" || parsed.hostname === "[::1]" || parsed.hostname === "::1";
+      // F-87: normalize spellings that still resolve to loopback:7410 — trailing-dot
+      // `localhost.` and the wildcard `0.0.0.0` — or a bearer-bearing entry at those
+      // spellings would survive toggle-off eviction and disclose the token to a squatter.
+      const hostname = parsed.hostname.toLowerCase().replace(/\.$/, "");
+      const loopback = hostname === "127.0.0.1" || hostname === "localhost" || hostname === "[::1]" || hostname === "::1" || hostname === "0.0.0.0";
       return parsed.protocol === "http:" && loopback && parsed.port === "7410";
     } catch {
       // F-78: a malformed spelling of the same loopback:7410 address must not survive
       // eviction merely because URL parsing failed.
       if (entry["bearerTokenEnvVar"] === SUBSTRATE_TOKEN_ENV_VAR) return true;
-      return /(127\.0\.0\.1|localhost|\[?::1\]?):7410(\/|$|\?|#|\s)/.test(url) || /(127\.0\.0\.1|localhost|\[?::1\]?)[:/][^\s]*7410/.test(url);
+      return /(127\.0\.0\.1|localhost\.?|0\.0\.0\.0|\[?::1\]?):7410(\/|$|\?|#|\s)/.test(url) || /(127\.0\.0\.1|localhost\.?|0\.0\.0\.0|\[?::1\]?)[:/][^\s]*7410/.test(url);
     }
   }
   // F-78: URL-less entries (incl. live-status projections) are only evictable on the

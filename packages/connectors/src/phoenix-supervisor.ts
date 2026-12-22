@@ -14,7 +14,7 @@
  * against the shared wire schema before it reaches the renderer.
  */
 import { spawn, type ChildProcess } from "node:child_process";
-import { readFileSync, readdirSync, readlinkSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, readlinkSync } from "node:fs";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { get as httpGet } from "node:http";
 import { createServer } from "node:net";
@@ -719,7 +719,14 @@ export class PhoenixSupervisor {
           continue;
         }
         badProofStreak = 0;
-        if (status >= 200 && status < 300 && proofOk && pidOk && !isExited() && this.#child !== null && this.#child.exitCode === null) {
+        // F-86: proof+pid alone is not ownership — the bearer travels via the child's
+        // env, readable same-user via /proc/<pid>/environ, so a squatter that wins the
+        // pre-flight TOCTOU race can forge a correct HMAC while our child is still
+        // starting. Where /proc ownership is verifiable (Linux, as on the deadline
+        // path), settle ready only when the child verifiably owns the listening port;
+        // otherwise keep polling (deadline classification then retries on a fresh port).
+        const ownershipKnown = existsSync("/proc/net/tcp") || existsSync("/proc/net/tcp6");
+        if (status >= 200 && status < 300 && proofOk && pidOk && childPid !== null && (!ownershipKnown || childOwnsLoopbackPort(childPid, port)) && !isExited() && this.#child !== null && this.#child.exitCode === null) {
           return { kind: "ready" };
         }
         await sleep(this.#readyProbeIntervalMs);

@@ -160,6 +160,14 @@ function createConfigView(
           });
         }
       }
+    } catch (error) {
+      // F-83: a failing prepare/key must not break external-store reads or the
+      // entry.listen callback — serve the last good snapshot and retry next read.
+      logger?.warn("MCP configuration snapshot refresh failed; serving last good snapshot", {
+        event: "kanbanos_protocol.mcp_config.refresh_failed",
+        errorType: error instanceof Error ? error.name : typeof error,
+      });
+      return current;
     } finally {
       refreshing = false;
     }

@@ -347,6 +347,26 @@ export class KanbanOSProtocolAgentServer {
     await record.app.reloadWorkspaceMcpTrust();
   }
 
+  /** F-88: evict a live session whose substrate MCP trust could not be revoked
+   *  (mirrors toolkit toggle-off F-76): deregister substrate, drop the record so
+   *  it cannot reach the stale 7410 entry again this boot, then close the app.
+   *  Unknown sessions are a no-op — there is no live session to evict. */
+  async evictSessionForFailedMcpRevocation(sessionId: string): Promise<void> {
+    const record = this.context.sessions.get(sessionId);
+    if (record === undefined) return;
+    try { this.context.substrate?.endSession?.(sessionId); } catch { /* eviction continues */ }
+    this.context.sessions.delete(sessionId);
+    try {
+      await record.app.close?.();
+    } catch (error) {
+      this.logger?.warn("Substrate revocation eviction: session close failed", {
+        event: "kanbanos_protocol.substrate.evict_close_failed",
+        sessionId,
+        errorType: error instanceof Error ? error.name : typeof error,
+      });
+    }
+  }
+
   private messageSink?: (message: KanbanOSProtocolOutboundMessage) => void;
   private clientDisconnectError?: Error;
   private readonly context: KanbanOSProtocolAgentServerContext;

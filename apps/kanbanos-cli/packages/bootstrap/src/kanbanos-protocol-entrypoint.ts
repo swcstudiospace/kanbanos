@@ -1437,6 +1437,10 @@ export async function runKanbanOSProtocolAgent(
     argv: process.argv.slice(2),
   }).some((attempt) => attempt.id === "substrate");
   const substrateRegistryRef: { current?: SubstrateSessionRegistry } = {};
+  // F-85: last MCP-trust outcome refreshed per session; onStatus transitions that
+  // do not flip verified-attach (pause toggles, identical re-verify) must not
+  // re-prepare/reconcile the substrate entry (tool flap).
+  const substrateMcpTrustedBySession = new Map<string, boolean>();
   const substrateRegistry = new SubstrateSessionRegistry({
     enabled: () => substrateEnabledFlag,
     // F-43: host-supplied env (same channel as KANBANOS_SUBSTRATE_ENABLED / connector boot) wins over process.env.
@@ -1485,23 +1489,49 @@ export async function runKanbanOSProtocolAgent(
       // F-56: verified attach completed after session creation (getter was "0" at
       // creation) — trigger a re-prepare for this live session now so the substrate
       // entry merges without waiting for a file change or next poll.
-      // F-56/F-66: refresh on every transition so verified attach merges the entry
-      // and failed periodic re-verification (detached/offline) evicts it live.
+      // F-85: only refresh when verified-attach actually flips; non-flipping
+      // transitions (steering pause, identical re-verification) leave the entry alone.
+      const trusted = status.state === "attached";
+      if (substrateMcpTrustedBySession.get(status.sessionId) === trusted) return;
+      substrateMcpTrustedBySession.set(status.sessionId, trusted);
       // F-79: surface and retry once instead of silently leaving stale MCP trust.
-      void serverForCleanup?.refreshSessionMcpTrust(status.sessionId).catch((error: unknown) => {
-        logger.warn("Substrate session MCP trust refresh failed; retrying once", {
-          event: "kanbanos_protocol.substrate.mcp_trust_refresh_failed",
-          sessionId: status.sessionId,
-          errorType: error instanceof Error ? error.name : typeof error,
-        });
-        void serverForCleanup?.refreshSessionMcpTrust(status.sessionId).catch((retryError: unknown) => {
-          logger.warn("Substrate session MCP trust refresh retry failed", {
-            event: "kanbanos_protocol.substrate.mcp_trust_refresh_retry_failed",
+      // F-88: when flipping away from attached and the evicting refresh still
+      // fails after the retry, evict the live session (toolkit F-76 parity) —
+      // logging alone kept the stale token-bearing entry reachable indefinitely.
+      void (async () => {
+        try {
+          await serverForCleanup?.refreshSessionMcpTrust(status.sessionId);
+        } catch (error) {
+          logger.warn("Substrate session MCP trust refresh failed; retrying once", {
+            event: "kanbanos_protocol.substrate.mcp_trust_refresh_failed",
             sessionId: status.sessionId,
-            errorType: retryError instanceof Error ? retryError.name : typeof retryError,
+            errorType: error instanceof Error ? error.name : typeof error,
           });
-        });
-      });
+          try {
+            await serverForCleanup?.refreshSessionMcpTrust(status.sessionId);
+          } catch (retryError) {
+            logger.warn("Substrate session MCP trust refresh retry failed", {
+              event: "kanbanos_protocol.substrate.mcp_trust_refresh_retry_failed",
+              sessionId: status.sessionId,
+              errorType: retryError instanceof Error ? retryError.name : typeof retryError,
+            });
+            if (!trusted) {
+              substrateMcpTrustedBySession.delete(status.sessionId);
+              await serverForCleanup
+                ?.evictSessionForFailedMcpRevocation(status.sessionId).catch((evictError: unknown) => {
+                  logger.warn("Substrate session eviction after failed MCP revocation failed", {
+                    event: "kanbanos_protocol.substrate.evict_failed",
+                    sessionId: status.sessionId,
+                    errorType: evictError instanceof Error ? evictError.name : typeof evictError,
+                  });
+                });
+            } else {
+              // Allow a later status publish to re-attempt merging the entry.
+              substrateMcpTrustedBySession.set(status.sessionId, false);
+            }
+          }
+        }
+      })();
     },
   });
   substrateRegistryRef.current = substrateRegistry;
