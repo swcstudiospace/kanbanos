@@ -175,6 +175,16 @@ describe("bedrock-converse-stream wire mapping", () => {
     expect(underlying).not.toHaveBeenCalled();
   });
 
+  it("refuses SigV4 credentials to http or non-bedrock-runtime origins before calling underlying", async () => {
+    const underlying = vi.fn<typeof fetch>(async () => new Response("never"));
+    const shim = createBedrockConverseFetch(underlying, { apiKey: TEST_CREDENTIALS });
+    const init = { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) };
+    await expect(shim("http://bedrock-runtime.us-east-1.amazonaws.com/chat/completions", init)).rejects.toThrow(/bedrock-runtime.*amazonaws\.com/);
+    await expect(shim("https://evil.example.com/chat/completions", init)).rejects.toThrow(/bedrock-runtime.*amazonaws\.com/);
+    await expect(shim("https://gateway.example.com/prefix/chat/completions", init)).rejects.toThrow(/bedrock-runtime.*amazonaws\.com/);
+    expect(underlying).not.toHaveBeenCalled();
+  });
+
   it('tool_choice "none" maps to {none:{}}; unknown values throw instead of becoming auto', async () => {
     let seenToolChoice: unknown;
     const underlying = vi.fn<typeof fetch>(async (input, init) => {

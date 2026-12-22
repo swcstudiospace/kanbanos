@@ -359,7 +359,7 @@ describe("google-vertex / kiro-api wire mapping", () => {
       return new Response(bytes, { headers: { "content-type": "application/vnd.amazon.eventstream" } });
     });
     const shim = createKiroFetch(underlying, { apiKey: "ksk_test-token", headers: { "x-provider": "2" } });
-    const response = await shim("https://gateway.example.com/prefix/chat/completions", {
+    const response = await shim("https://runtime.us-east-1.kiro.dev/prefix/chat/completions", {
       method: "POST",
       headers: { "x-custom": "1", authorization: "Bearer caller-dummy" },
       body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }], stream: true }),
@@ -371,6 +371,16 @@ describe("google-vertex / kiro-api wire mapping", () => {
     expect(seenHeaders?.get("authorization")).toBe("Bearer ksk_test-token");
     expect(text).toContain('"finish_reason":"stop"');
     expect(text).not.toContain('"finishReason"');
+  });
+
+  it("kiro refuses bearer token to http or non-kiro.dev origins before calling underlying", async () => {
+    const underlying = vi.fn<typeof fetch>(async () => new Response("never"));
+    const shim = createKiroFetch(underlying, { apiKey: "ksk_test-token" });
+    const init = { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) };
+    await expect(shim("http://runtime.us-east-1.kiro.dev/", init)).rejects.toThrow(/kiro\.dev/);
+    await expect(shim("https://gateway.example.com/prefix/chat/completions", init)).rejects.toThrow(/kiro\.dev/);
+    await expect(shim("https://evil.example.com/", init)).rejects.toThrow(/kiro\.dev/);
+    expect(underlying).not.toHaveBeenCalled();
   });
 
   it("kiro merges name-only start with id-bearing delta into one tool call (and vice versa)", async () => {

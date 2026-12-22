@@ -953,16 +953,24 @@ export function createKiroFetch(
     const toolsDisabled = toolChoiceIsNone(openAiBody.tool_choice);
     const payload = buildKiroRequest({ ...openAiBody, profileArn: credential.profileArn });
     const rawUrl = input instanceof Request ? input.url : typeof input === "string" ? input : input.href;
-    let runtimeUrl = rawUrl;
+    let parsedUrl: URL;
     try {
-      const parsedUrl = new URL(rawUrl);
-      // 网关 baseUrl 的路径前缀保留（同 Bedrock shim）：剥 SDK 拼的 /chat/completions 后接回前缀；
-      // 无前缀时即 origin + "/"，与原口径一致。
-      const prefix = parsedUrl.pathname.replace(/\/chat\/completions$/, "").replace(/\/+$/, "");
-      runtimeUrl = `${parsedUrl.origin}${prefix}/`;
+      parsedUrl = new URL(rawUrl);
     } catch {
-      // 相对 URL 原样透传给 underlying 由其报错。
+      throw new Error("Kiro bearer token is only sent to https://runtime.{region}.kiro.dev hosts; refusing invalid request URL");
     }
+    // Integrity boundary (同 Vertex shim): event-stream CRC32 is unkeyed, so it
+    // only catches accidental corruption — a gateway/MITM can forge valid-CRC
+    // toolUse frames. The bearer token and frame trust therefore go only to
+    // https://runtime.{region}.kiro.dev, never arbitrary/http gateway origins.
+    // A path prefix on that trusted host is still preserved below.
+    if (parsedUrl.protocol !== "https:" || !/^runtime\.[a-z0-9-]+\.kiro\.dev$/.test(parsedUrl.hostname)) {
+      throw new Error(
+        `Kiro bearer token is only sent to https://runtime.{region}.kiro.dev hosts; refusing ${parsedUrl.origin}`,
+      );
+    }
+    const prefix = parsedUrl.pathname.replace(/\/chat\/completions$/, "").replace(/\/+$/, "");
+    const runtimeUrl = `${parsedUrl.origin}${prefix}/`;
     const headers = new Headers(input instanceof Request ? input.headers : undefined);
     if (init?.headers !== undefined) {
       for (const [name, value] of new Headers(init.headers)) headers.set(name, value);

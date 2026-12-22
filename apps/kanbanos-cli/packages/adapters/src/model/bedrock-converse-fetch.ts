@@ -657,6 +657,15 @@ export function createBedrockConverseFetch(
       // credentials (which contain secretAccessKey); never forward it unchanged.
       throw new Error("Amazon Bedrock request URL is invalid; refusing to forward the credentialed request");
     }
+    // Integrity boundary (同 Vertex shim): event-stream CRC32 is unkeyed, so it
+    // only catches accidental corruption — a gateway/MITM can forge valid-CRC
+    // toolUse frames. SigV4 credentials and frame trust therefore go only to
+    // https://bedrock-runtime.{region}.amazonaws.com, never arbitrary/http origins.
+    if (base.protocol !== "https:" || !/^bedrock-runtime\.[a-z0-9-]+\.amazonaws\.com$/.test(base.hostname)) {
+      throw new Error(
+        `Amazon Bedrock credentials are only sent to https://bedrock-runtime.{region}.amazonaws.com hosts; refusing ${base.origin}`,
+      );
+    }
     const hostRegion = /^bedrock-runtime\.([a-z0-9-]+)\.amazonaws\.com$/.exec(base.host)?.[1];
     const region = credentials.region ?? hostRegion ?? "us-east-1";
     if (hostRegion !== undefined) base.host = `bedrock-runtime.${region}.amazonaws.com`;
