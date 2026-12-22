@@ -555,6 +555,17 @@ describe("google-vertex / kiro-api wire mapping", () => {
     expect(new URLSearchParams(tokenBodies[0] ?? "").get("refresh_token")).toBe("rt-noext");
   });
 
+  it("vertex oversized (>1MiB) ADC file is refused before reading/token minting", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "kanbanos-vertex-adc-"));
+    const adcPath = join(dir, "application_default_credentials.json");
+    const content = JSON.stringify({ type: "authorized_user", client_id: "cid", client_secret: "cs", refresh_token: "rt", pad: "x".repeat(1024 * 1024) });
+    writeFileSync(adcPath, content, "utf8");
+    const tokenFetch = vi.fn<typeof fetch>(async () => Response.json({ access_token: "tok", expires_in: 3600 }));
+    const shim = createGoogleVertexFetch(vi.fn<typeof fetch>(async () => Response.json({})), { apiKey: JSON.stringify({ adcPath, adcSha256: createHash("sha256").update(content).digest("hex"), project: "p", location: "us-central1" }), tokenFetch });
+    await expect(shim("https://aiplatform.googleapis.com/v1/models/m:generateContent", { method: "POST", body: "{}" })).rejects.toThrow(/1MiB/);
+    expect(tokenFetch).not.toHaveBeenCalled();
+  });
+
   it("vertex publisher-shaped URL on a non-Google host refuses before token minting", async () => {
     const tokenFetch = vi.fn<typeof fetch>(async () => Response.json({ access_token: "tok", expires_in: 3600 }));
     const underlying = vi.fn<typeof fetch>(async () => Response.json({}));

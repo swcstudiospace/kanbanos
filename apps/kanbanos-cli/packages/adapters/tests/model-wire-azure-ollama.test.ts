@@ -170,7 +170,7 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     expect((await generateText({ model: bind("http://localhost:11434/v1").model, prompt: "hi" })).text).toBe("ok");
   });
 
-  it("azure bare-string login: execution layer pins to configured baseUrl host", async () => {
+  it("azure bare-string login: fails closed without env pin, succeeds with KANBANOS_AZURE_TENANT_HOST", async () => {
     let seenApiKey: string | null = null;
     const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
       seenApiKey = new Request(input, init).headers.get("api-key");
@@ -189,9 +189,20 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
         access: { type: "api-key", apiKey: "azure-key" },
       },
     });
-    const resolved = bound.resolveRequest({ options: { reasoningLevel: "disabled", maxOutputTokens: 32 } });
-    expect((await generateText({ model: resolved.model, prompt: "hello" })).text).toBe("azure-ok");
-    expect(seenApiKey).toBe("azure-key");
+    const previousPin = process.env["KANBANOS_AZURE_TENANT_HOST"];
+    delete process.env["KANBANOS_AZURE_TENANT_HOST"];
+    try {
+      const resolved = bound.resolveRequest({ options: { reasoningLevel: "disabled", maxOutputTokens: 32 } });
+      await expect(generateText({ model: resolved.model, prompt: "hello" })).rejects.toThrow(/pinned tenant/);
+      expect(seenApiKey).toBeNull();
+      process.env["KANBANOS_AZURE_TENANT_HOST"] = "example.openai.azure.com";
+      const pinned = bound.resolveRequest({ options: { reasoningLevel: "disabled", maxOutputTokens: 32 } });
+      expect((await generateText({ model: pinned.model, prompt: "hello" })).text).toBe("azure-ok");
+      expect(seenApiKey).toBe("azure-key");
+    } finally {
+      if (previousPin === undefined) delete process.env["KANBANOS_AZURE_TENANT_HOST"];
+      else process.env["KANBANOS_AZURE_TENANT_HOST"] = previousPin;
+    }
   });
 
   it("azure JSON-looking credentials without tenantHost shape fail closed instead of becoming the api-key", async () => {

@@ -718,18 +718,20 @@ export function createBedrockConverseFetch(
     // opted in via KANBANOS_ALLOW_UNAUTHENTICATED_EVENTSTREAM_TOOL_CALLS=1,
     // accepting that their TLS path to bedrock-runtime is trusted end-to-end.
     // SigV4 credentials therefore go only to
-    // https://bedrock-runtime.{region}.amazonaws.com, never arbitrary/http origins.
-    if (base.protocol !== "https:" || !/^bedrock-runtime\.[a-z0-9-]+\.amazonaws\.com$/.test(base.hostname)) {
+    // https://bedrock-runtime.{region}.amazonaws.com[.cn] (cn-* regions use the
+    // .amazonaws.com.cn China-partition suffix), never arbitrary/http origins.
+    if (base.protocol !== "https:" || !/^bedrock-runtime\.[a-z0-9-]+\.amazonaws\.com(?:\.cn)?$/.test(base.hostname)) {
       throw new Error(
         `Amazon Bedrock credentials are only sent to https://bedrock-runtime.{region}.amazonaws.com hosts; refusing ${base.origin}`,
       );
     }
-    const hostRegion = /^bedrock-runtime\.([a-z0-9-]+)\.amazonaws\.com$/.exec(base.host)?.[1];
+    const hostRegion = /^bedrock-runtime\.([a-z0-9-]+)\.amazonaws\.com(?:\.cn)?$/.exec(base.host)?.[1];
     const region = credentials.region ?? hostRegion ?? "us-east-1";
     if (!KNOWN_AWS_REGIONS.has(region)) {
       throw new Error("Amazon Bedrock region is not a known AWS region; refusing to sign a request for it");
     }
-    if (hostRegion !== undefined) base.host = `bedrock-runtime.${region}.amazonaws.com`;
+    const partitionSuffix = region.startsWith("cn-") ? "amazonaws.com.cn" : "amazonaws.com";
+    if (hostRegion !== undefined) base.host = `bedrock-runtime.${region}.${partitionSuffix}`;
     const prefix = base.pathname.replace(/\/chat\/completions$/, "").replace(/\/+$/, "");
     const urlPath = `${prefix}/model/${encodeURIComponent(model)}/converse-stream`;
     const url = `${base.origin}${urlPath}`;

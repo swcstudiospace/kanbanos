@@ -351,12 +351,12 @@ export class AiSdkModelExecution {
               ? createAzureOpenAIResponsesFetch(
                   createOpenAIResponsesJsonCompatFetch(optionFetch),
                   apiKey,
-                  // Bare-string logins carry no credential-bound tenantHost, so the
-                  // execution layer pins the shim to the operator's configured
-                  // endpoint host (after your-resource replacement); credential
-                  // tenantHost / KANBANOS_AZURE_TENANT_HOST still take precedence
-                  // inside the shim, and placeholder hosts remain refused.
-                  { expectedBaseUrl: providerConfig.baseURL },
+                  // No pin is derived from providerConfig.baseURL here: SDK builds
+                  // the request URL from that same baseURL, so pinning to it would
+                  // hold by construction and hand the real key to an attacker
+                  // tenant in an imported/shared config. The shim pins only to a
+                  // credential-bound tenantHost or the local
+                  // KANBANOS_AZURE_TENANT_HOST env var, else fails closed.
                 )
               : providerConfig.providerOptions?.apiFormat === "openai-codex-responses" &&
             apiKey &&
@@ -487,10 +487,10 @@ interface AiSdkModelSnapshot {
   readonly modelId: ModelId;
 }
 
-/** Azure tenant pin 不再从 providerConfig.headers 派生：同一导入 bundle 可同时伪造
- * baseUrl 与 x-kanbanos-azure-tenant-host 使 hostname 检查恒真。pin 只来自登录凭据
- * 本身的 tenantHost、本机环境变量，或执行层显式传入的已配置 baseUrl（裸字符串登录
- * 无凭据绑定时；占位 host 仍拒绝），见 azure-openai-fetch resolveAzureCredential。 */
+/** Azure tenant pin 不再从 providerConfig.headers 或 baseUrl 派生：同一导入 bundle
+ * 可同时伪造 baseUrl 与 x-kanbanos-azure-tenant-host 使 hostname 检查恒真（SDK 从
+ * baseUrl 拼请求 URL，以它为 pin 恒真）。pin 只来自登录凭据本身的 tenantHost 或
+ * 本机环境变量，见 azure-openai-fetch resolveAzureCredential。 */
 
 /** Ollama Cloud: a real (non-dummy) key is only sent to https://ollama.com
  * (the configured origin, which must itself be ollama.com). Keyless local

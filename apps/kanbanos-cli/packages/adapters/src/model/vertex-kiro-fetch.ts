@@ -14,7 +14,7 @@
 // toolUseEvent 工具调用（stream 与非 stream；stream 下参数缓冲至流尾一次性发出）与 metadataEvent usage，reasoning 事件丢弃（见返回合成说明）。
 
 import { createHash, createSign } from "node:crypto";
-import { readFile, realpath } from "node:fs/promises";
+import { readFile, realpath, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
@@ -272,6 +272,19 @@ async function accessTokenForAdc(
   // underlying 必须是 option-map 之下的 transport：token 表单 body 不是 JSON，
   // 过 option-map fetch 会被当模型请求体解析而 fail-closed，并污染 rawRequestBodyCapture。
   const realAdcPath = await containedAdcRealPath(adcPath);
+  // Same 1MiB cap as login validation: stat before reading so a replaced/oversized
+  // ADC file is never loaded fully into memory just to fingerprint-mismatch.
+  try {
+    const fileStat = await stat(realAdcPath);
+    if (!fileStat.isFile() || fileStat.size > 1024 * 1024) {
+      throw new Error("Google Vertex ADC credentials file exceeds the 1MiB sign-in size limit; sign in again");
+    }
+  } catch (error) {
+    if (error instanceof Error && /1MiB/.test(error.message)) throw error;
+    throw new Error(
+      "Google Vertex ADC credentials file not found (sign in again with this ADC path)",
+    );
+  }
   let text: string;
   try {
     text = await readFile(realAdcPath, "utf8");

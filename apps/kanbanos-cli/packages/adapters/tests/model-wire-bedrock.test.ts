@@ -130,6 +130,17 @@ describe("bedrock-converse-stream wire mapping", () => {
     expect(seen.body.messages).toEqual([{ role: "user", content: [{ text: "hello" }] }]);
   });
 
+  it("cn-* region: .com.cn host accepted and rewrite emits the China-partition suffix", async () => {
+    const cnCredentials = JSON.stringify({ accessKeyId: TEST_ACCESS_KEY_ID, secretAccessKey: TEST_SECRET_ACCESS_KEY, region: "cn-north-1" });
+    const init = { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) };
+    for (const baseUrl of ["https://bedrock-runtime.cn-north-west-1.amazonaws.com.cn/chat/completions", "https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions"]) {
+      let seenHost = "";
+      const underlying = vi.fn<typeof fetch>(async (input) => { seenHost = new URL(input instanceof Request ? input.url : String(input)).host; return new Response(bedrockFrames(), { headers: { "content-type": "application/vnd.amazon.eventstream" } }); });
+      await createBedrockConverseFetch(underlying, { apiKey: cnCredentials })(baseUrl, init);
+      expect(seenHost).toBe("bedrock-runtime.cn-north-1.amazonaws.com.cn");
+    }
+  });
+
   it("stream:true 时 eventstream delta 译回 SSE chunk 文本", async () => {
     const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
       const request = new Request(input, init);
