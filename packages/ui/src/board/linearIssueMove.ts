@@ -14,7 +14,11 @@ export type LinearMoveResult =
   | { readonly status: "moved" }
   | {
       readonly status: "illegal";
-      readonly reason: "no-linear-link" | "column-not-mappable" | "state-not-available";
+      readonly reason:
+        | "no-linear-link"
+        | "column-not-mappable"
+        | "state-conflict"
+        | "state-not-available";
     };
 
 const STATE_QUERY = `query IssueWorkflowState($id: String!) {

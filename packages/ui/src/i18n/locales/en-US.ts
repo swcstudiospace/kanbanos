@@ -3232,6 +3232,8 @@ const enUS: Record<string, string> = {
     "This column has no Linear state, so nothing was moved.",
   "board.move.illegal.state-not-available":
     "The Linear team has no matching workflow state, so nothing was moved.",
+  "board.move.illegal.state-conflict":
+    "The Linear state mapping conflicts with another column's state, so nothing was moved.",
   "board.move.notConfigured": "Save a Linear API key first; nothing was moved.",
   "board.move.failed": "The move failed.",
   "board.move.inFlight": "A move for this task is already in progress.",

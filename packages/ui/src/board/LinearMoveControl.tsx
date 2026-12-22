@@ -61,6 +61,9 @@ export function LinearMoveControl({
   // 对静默拖放 withholding 覆盖同理。用户在窗口内显式点「保存映射」成功后，其规范化
   // 覆盖才成为可信来源（同时更新 ref 供 move() 与 state 供渲染展示目标状态，F-1）。
   const savedOverridesRef = useRef<LinearColumnStateOverrides>({});
+  // 本窗口内真正被改过的列才可在保存时成为可信覆盖：草稿预填的 localStorage 值
+  // 未经手绝不因一次无关字段的保存而被信任（F-3）。
+  const editedColumnsRef = useRef<Set<string>>(new Set());
   const [trustedOverrides, setTrustedOverrides] = useState<LinearColumnStateOverrides>({});
   const applyTrustedOverrides = (next: LinearColumnStateOverrides) => {
     savedOverridesRef.current = next;
@@ -75,6 +78,7 @@ export function LinearMoveControl({
     serializedRef.current = serializedProp;
     // 外部/新任务带来的 prop 只是待查看草稿，不是可信移动依据：清空可信覆盖回默认（F-1）。
     applyTrustedOverrides({});
+    editedColumnsRef.current = new Set();
     if (scopeChanged || !dirtyRef.current) {
       dirtyRef.current = false;
       setMappingDraft({ ...normalizeLinearColumnStateOverrides(columnStateOverrides ?? {}) });
@@ -112,7 +116,16 @@ export function LinearMoveControl({
     }
     dirtyRef.current = false;
     serializedRef.current = JSON.stringify(next);
-    applyTrustedOverrides(next);
+    // 持久化仍存整份草稿，但可信覆盖只收本窗口改过的列（并入此前已确认的）：
+    // 未经手改动的预填值绝不因这次保存被信任去驱动真实移动（F-3）。
+    const trustedNext: LinearColumnStateOverrides = { ...savedOverridesRef.current };
+    for (const edited of editedColumnsRef.current) {
+      const editedColumn = edited as Exclude<BoardColumnId, "unclassified">;
+      if (next[editedColumn] !== undefined) trustedNext[editedColumn] = next[editedColumn];
+      else delete trustedNext[editedColumn];
+    }
+    editedColumnsRef.current = new Set();
+    applyTrustedOverrides(normalizeLinearColumnStateOverrides(trustedNext));
     setMappingSaveFailed(false);
     setMappingSaved(true);
   };
@@ -209,6 +222,7 @@ export function LinearMoveControl({
                   }}
                   onChange={(event) => {
                     dirtyRef.current = true;
+                    editedColumnsRef.current.add(option);
                     setMappingSaved(false);
                     setMappingSaveFailed(false);
                     setMappingDraft((current) => ({

@@ -2982,6 +2982,7 @@ const zhCN: Record<string, string> = {
   "board.move.illegal.no-linear-link": "此任务没有关联的 Linear Issue，未做任何修改。",
   "board.move.illegal.column-not-mappable": "该列没有对应的 Linear 状态，未做任何修改。",
   "board.move.illegal.state-not-available": "Linear 团队没有匹配的工作流状态，未做任何修改。",
+  "board.move.illegal.state-conflict": "Linear 状态映射与另一列的状态冲突，未做任何修改。",
   "board.move.notConfigured": "请先保存 Linear API Key，未做任何修改。",
   "board.move.failed": "移动失败。",
   "board.move.inFlight": "该任务已有移动请求在处理中。",

@@ -277,35 +277,35 @@ describe("planLinearColumnMove / pickLinearStateId / groupTaskIssuesByState", ()
       ok: true,
       targetState: "Done",
     });
-    // 覆盖写成另一列的默认状态名（污染示例 done→Canceled）回退本列默认，不静默错移。
-    expect(planLinearColumnMove("done", [linear], { done: "Canceled" })).toMatchObject({
-      ok: true,
-      targetState: "Done",
+    // 覆盖写成另一列的默认状态名（污染示例 done→Canceled）拒绝移动，不静默回退错移。
+    expect(planLinearColumnMove("done", [linear], { done: "Canceled" })).toEqual({
+      ok: false,
+      reason: "state-conflict",
     });
-    expect(planLinearColumnMove("done", [linear], { done: "canceled" })).toMatchObject({
-      ok: true,
-      targetState: "Done",
+    expect(planLinearColumnMove("done", [linear], { done: "canceled" })).toEqual({
+      ok: false,
+      reason: "state-conflict",
     });
-    expect(planLinearColumnMove("running", [linear], { running: "Done" })).toMatchObject({
-      ok: true,
-      targetState: "In Progress",
+    expect(planLinearColumnMove("running", [linear], { running: "Done" })).toEqual({
+      ok: false,
+      reason: "state-conflict",
     });
     // 本列自己的默认名与非默认自定义名仍可用。
     expect(planLinearColumnMove("failed", [linear], { failed: "Canceled" })).toMatchObject({
       ok: true,
       targetState: "Canceled",
     });
-    // 两列撞上同一自定义名（大小写不敏感）时任一列的移动都回退本列默认，
-    // 绝不静默移入另一列语义的状态（F-4）；目标列的单列自定义名不受影响。
+    // 两列撞上同一自定义名（大小写不敏感）时拒绝移动（F-4），不静默回退；
+    // 目标列的单列自定义名不受影响。
     expect(
       planLinearColumnMove("done", [linear], { done: "Shipped", running: "Shipping" }),
     ).toMatchObject({ ok: true, targetState: "Shipped" });
     expect(
       planLinearColumnMove("done", [linear], { done: "Shipped", running: "Shipped" }),
-    ).toMatchObject({ ok: true, targetState: "Done" });
+    ).toEqual({ ok: false, reason: "state-conflict" });
     expect(
       planLinearColumnMove("running", [linear], { done: "shipped", running: "SHIPPED" }),
-    ).toMatchObject({ ok: true, targetState: "In Progress" });
+    ).toEqual({ ok: false, reason: "state-conflict" });
     // 本列默认名的大小写变体等同于未覆盖，走本列默认（F-5）。
     expect(planLinearColumnMove("done", [linear], { done: "DONE" })).toMatchObject({
       ok: true,
