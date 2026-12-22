@@ -131,9 +131,11 @@ function createConfigView(
     if (entry.current() === lastLoaded) return current;
     refreshing = true;
     try {
-      lastLoaded = entry.current();
+      const loaded = entry.current();
       const next = snapshot();
       const nextKey = mcpConfigKey(next);
+      // F-46: only advance after snapshot/key succeed; on throw the next read retries.
+      lastLoaded = loaded;
       if (nextKey !== currentKey) {
         logger?.debug("MCP configuration snapshot published", {
           serverNames: Object.keys(next.servers),

@@ -100,7 +100,11 @@ export async function toggleToolkitTool(
   let revocationFailed = false;
   if (params.tool === "substrate" && !params.enabled) {
     const results = await Promise.allSettled(
-      [...context.sessions.values()].map((record) => record.app.reloadWorkspaceMcpTrust?.()),
+      [...context.sessions.values()].map((record) =>
+        record.app.reloadWorkspaceMcpTrust !== undefined
+          ? record.app.reloadWorkspaceMcpTrust()
+          : Promise.reject(new Error("reloadWorkspaceMcpTrust unavailable; cannot verify substrate eviction")),
+      ),
     );
     revocationFailed = results.some((result) => result.status === "rejected");
     if (revocationFailed) {

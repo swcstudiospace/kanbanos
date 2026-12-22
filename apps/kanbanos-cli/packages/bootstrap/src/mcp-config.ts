@@ -237,7 +237,7 @@ export function resolveEffectiveMcpConfiguration(input: {
   // even when it exactly matches the built-in shape, so provenance (not shape) gates removal.
   const userDefinedSubstrate =
     "substrate" in (input.pluginServers ?? {}) ||
-    "substrate" in (input.explicit?.servers ?? input.servers) ||
+    "substrate" in (input.explicit?.servers ?? input.servers ?? {}) ||
     "substrate" in (input.builtInServers ?? {});
   if (input.substrateEnabled === false && !userDefinedSubstrate) {
     const cleaned = removeSubstrateMcpEntry(configured);

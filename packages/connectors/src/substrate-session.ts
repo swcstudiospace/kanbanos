@@ -24,6 +24,8 @@ export const SUBSTRATE_SERVICE_ID = "kanbanos-substrate";
 export const SUBSTRATE_CHALLENGE_HEADER = "x-kanbanos-substrate-challenge";
 export const SUBSTRATE_PROOF_HEADER = "x-kanbanos-substrate-proof";
 export const SUBSTRATE_MAX_PENDING_STEERING_REQUESTS = 16;
+/** F-45: bound steering message size so pending (≤16) cannot exhaust memory/context. */
+export const SUBSTRATE_MAX_STEERING_MESSAGE_LENGTH = 8192;
 export const SUBSTRATE_TOKEN_ENV_VAR = "SUBSTRATE_TOKEN";
 export const SUBSTRATE_MCP_SERVER_NAME = "substrate";
 export const SUBSTRATE_PROBE_TIMEOUT_MS = 3_000;
@@ -323,6 +325,8 @@ export class SubstrateSessionRegistry {
         record.state = "detached";
         this.#publish(record);
       } else {
+        // F-42: a manual re-enable must not strand an offline session (reachable===false retained).
+        if (record.reachable === false) record.reachable = undefined;
         record.state = this.#decide(record);
         this.#publish(record);
         if (record.state === "attaching") this.#scheduleAttach(record, 0);
@@ -355,6 +359,7 @@ export class SubstrateSessionRegistry {
       record.cancelScheduled = undefined;
       record.credentialRejected = false;
       record.failures = 0;
+      record.reachable = undefined; // F-42: don't strand offline sessions on re-trigger
       record.state = this.#decide(record);
       this.#publish(record);
       if (record.state === "attaching") this.#scheduleAttach(record, 0);
@@ -368,6 +373,7 @@ export class SubstrateSessionRegistry {
     if (record.state !== "attached") {
       record.generation += 1; // F-26: invalidate in-flight #runAttach, not only the timer
       record.cancelScheduled?.();
+      record.reachable = undefined; // F-42: manual retry must schedule even from offline
       record.state = this.#decide(record);
       this.#publish(record);
       if (record.state === "attaching") this.#scheduleAttach(record, 0);
@@ -401,6 +407,7 @@ export class SubstrateSessionRegistry {
       !SAFE_STEERING_ID.test(request.requestId) ||
       !SAFE_STEERING_ID.test(request.fromAgentId) ||
       request.message.trim() === "" ||
+      request.message.length > SUBSTRATE_MAX_STEERING_MESSAGE_LENGTH ||
       /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/.test(request.message) ||
       // F-22: untrusted body must not carry the fence marker / forged attribution.
       /<<<\s*STEERING/i.test(request.message) ||
