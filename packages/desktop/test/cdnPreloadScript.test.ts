@@ -43,6 +43,10 @@ function runPreload(workspaceDir: string, env: NodeJS.ProcessEnv): PreloadRun {
     cwd: REPO_ROOT,
     env: {
       ...process.env,
+      // 未显式设置 CDN_DOMAIN 的用例统一使用与显式用例相同的 mock 域名：
+      // 脚本已移除内置默认域名、提交阶段要求显式域名，此前这些用例依赖发布
+      // 环境环境变量的隐式传入，干净环境（CI）下脚本会直接退出。
+      CDN_DOMAIN: "cdn-zcode.z.ai,cdn.zcode-ai.com",
       ...env,
       CDN_PRELOAD_TASKS_FILE: join(workspaceDir, "cdn-preload-tasks.txt"),
       CDN_PRELOAD_RESULT_FILE: join(workspaceDir, "cdn-preload-result.json"),
@@ -129,7 +133,7 @@ exit 1
     writeJqMock(binDir);
 
     const { output } = runPreload(workspaceDir, {
-      CDN_DOMAIN: "",
+      CDN_DOMAIN: "cdn-zcode.z.ai,cdn.zcode-ai.com",
       PATH: `${binDir}:${process.env.PATH ?? ""}`,
       CDN_URLS_IN: cdnUrlsIn,
       POLL_INTERVAL: "0",
@@ -152,7 +156,7 @@ exit 1
     const describeCalls = aliyunCalls.filter((line) => line.includes("DescribeRefreshTaskById"));
     expect(pushCalls).toHaveLength(1);
     expect(pushCalls[0]).toContain("latest-mac.yml");
-    expect(pushCalls[0]).toContain("KanbanOS-1.3.0-mac-arm64.dmg");
+    expect(pushCalls[0]).toContain("ZCode-1.3.0-mac-arm64.dmg");
     expect(pushCalls.every((line) => !line.includes("--Area"))).toBe(true);
     expect(output).not.toContain("--Area");
     expect(describeCalls).toHaveLength(1);
@@ -316,7 +320,7 @@ exit 1
 
     expect(aliyunCalls).toHaveLength(2);
     expect(aliyunCalls[0]).toContain("PushObjectCache");
-    expect(aliyunCalls[0]).toContain("KanbanOS-1.3.0-mac-arm64.dmg");
+    expect(aliyunCalls[0]).toContain("ZCode-1.3.0-mac-arm64.dmg");
     expect(aliyunCalls[1]).toContain("DescribeRefreshTaskById");
   }, 30_000);
 
