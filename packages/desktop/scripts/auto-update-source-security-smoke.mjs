@@ -2,22 +2,29 @@
 // 在真实 Electron 进程里执行 initAutoUpdater / resolveUpdateFeedSourceFromStartupConfig /
 // quitAndInstallUpdate，本机 HTTP 服务充当 trusted/evil 更新源并记录每次请求的 Authorization。
 // 默认变体用 electron-updater 平台原生单例 autoUpdater（宿主平台解析，如 macOS CI 的 MacUpdater）
-// 跑下列场景，--appimage 变体另以强制构造的隔离 AppImageUpdater 实例跑同一场景集，两者不再重复：
-// （旧厂商 manifest provider 已移除，故不再有 8 次厂商 manifest 请求与 Bearer 断言；
-// 改为每场景真实 generic manifest+下载断言）：
+// 跑全量场景；--appimage 变体只跑 dev-trusted-download + packaged-direct-backend 子集，
+// 以强制构造的隔离 AppImageUpdater 实例验证构造器身份与同一信任边界（平台专属 bug 只在宿主平台覆盖，
+// 默认变体的 MacUpdater 路径在非 macOS 宿主不被执行，此限制见 docs/desktop/dev-auto-update-test.md）：
 //   dev-trusted-download / dev-token-error / dev-argv / dev-env / dev-delimiter
 //                            开发态直传/argv/env 更新源真实下载、-- 后开关失效回退 env；
 //                            Token/endpoint resolver 在直连路径上必须零调用（见外层断言），
 //                            任何请求不得携带 Authorization（更不得是 Bearer 登录 Token）
 //   packaged-direct-backend / packaged-argv / packaged-env / packaged-deep-link
-//                            打包态直传/argv/env/深链 evil 源必须被忽略（官方 GitHub provider 生效，evil 零请求）
-// --nsis 变体用真实 NsisUpdater（process.platform 定义为 win32）执行 Windows 验签安装入口，
-// 对任意 importer 全局替身原生 helper 与 PowerShell 查询边界（非 helper 的 execFile 一律失败关闭），
-// 断言 verify→(仅可重试不可用才 powershell 同文件)→prepare→install 的执行顺序。
-// 不等于真实打包二进制/安装器验收：打包态用 Object.defineProperty(app,"isPackaged") 在隔离进程内切换。
+//                            打包态直传/argv/env/深链 evil 源必须被忽略（官方 GitHub provider 生效；
+//                            证据为 init 期间的 feed 应用记录/持久化 feed/日志三选一 + init 后真实
+//                            checkForUpdates 对 evil 服务零请求，stub 期间的零请求只是附带证据）
+// --nsis 变体用真实 NsisUpdater 执行 Windows 验签安装入口，对任意 importer 全局替身原生 helper 与
+// PowerShell 查询边界（非 helper 的 execFile 一律失败关闭并记录到执行顺序），
+// 断言 verify→(仅可重试不可用才 powershell 同文件)→prepare→install 的执行顺序；
+// PowerShell 替身落盘前必须断言其目标文件与下载的 installerPath 完全一致。
+// 诚实边界：打包态用 Object.defineProperty(app,"isPackaged") 在隔离进程内切换、仅开发态设
+// forceDevUpdateConfig 且打包态用 github 版 app-update.yml——这不是真实打包二进制/安装器验收，
+// 按真实打包二进制/内嵌配置键入的回归不在本夹具覆盖内（需真实打包 E2E）；NSIS 变体的
+// process.platform='win32' 只是 bundle 时定义、宿主仍是 macOS CI，banner 构造与 electron-updater
+// 内部读真实 process.platform 的路径与真 Windows 运行不一致，同样只是近似覆盖。
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { build } from "esbuild";
@@ -38,7 +45,7 @@ import { app, ipcMain } from 'electron';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import pkg from 'electron-updater';
 import { PlatformChannels, DEFAULT_KANBANOS_ENDPOINT_ORIGIN } from '@kanbanos/shared';
@@ -47,6 +54,20 @@ import { getAutoUpdaterState, initAutoUpdater, resolveUpdateFeedSourceFromStartu
 import { extractDeepLinkUrlFromArgs } from './src/main/desktopDeepLinkUrl.ts';
 const scenario = JSON.parse(process.env.KANBANOS_SOURCE_SMOKE_SCENARIO);
 const root = process.env.KANBANOS_SOURCE_SMOKE_ROOT;
+// 敏感夹具值不走环境变量（避免进程环境继承与产物留存暴露面）：外层以 0600 临时文件传入，
+// 本进程读完立即 unlink；外层 finally 还会兜底删除并对落盘日志做脱敏替换。
+let smokeToken = '';
+let smokeError = '';
+try {
+  const secretFile = process.env.KANBANOS_SOURCE_SMOKE_SECRET_FILE;
+  if (secretFile) {
+    const rawSecret = readFileSync(secretFile, 'utf8');
+    try { unlinkSync(secretFile); } catch {}
+    const parsedSecret = JSON.parse(rawSecret);
+    smokeToken = parsedSecret.token || '';
+    smokeError = parsedSecret.error || '';
+  }
+} catch {}
 const installerPath = resolve(root, 'KanbanOS-Setup.exe');
 const logs = globalThis.__smokeLogs;
 const order = globalThis.__smokeOrder;
@@ -55,11 +76,11 @@ if (scenario.packaged) Object.defineProperty(app, 'isPackaged', { value: true })
 process.env.KANBANOS_AUTO_UPDATE_DEV = '1';
 process.env.KANBANOS_AUTO_UPDATE_DEV_VERSION = '3.18.2';
 const { autoUpdater } = pkg;
-autoUpdater.forceDevUpdateConfig = true;
+autoUpdater.forceDevUpdateConfig = !scenario.packaged;
 process.env.APPIMAGE = resolve(root, 'KanbanOS-3.18.2.AppImage');
 autoUpdater.disableDifferentialDownload = true;
 const configPath = resolve(root, 'app-update.yml');
-writeFileSync(configPath, 'provider: generic\\nurl: http://127.0.0.1\\nupdaterCacheDirName: kanbanos-updater\\n');
+writeFileSync(configPath, scenario.packaged ? 'provider: github\\nowner: swcstudiospace\\nrepo: kanbanos\\nupdaterCacheDirName: kanbanos-updater\\n' : 'provider: generic\\nurl: http://127.0.0.1\\nupdaterCacheDirName: kanbanos-updater\\n');
 autoUpdater.updateConfigPath = configPath;
 try { autoUpdater.downloadedUpdateHelper = { file: installerPath, downloadedFileInfo: { isAdminRightsRequired: false } }; } catch {}
 try { autoUpdater.installerPath = installerPath; } catch {}
@@ -118,6 +139,10 @@ async function waitFor(predicate, what) {
   const feedCalls = [];
   const originalSetFeedURL = autoUpdater.setFeedURL.bind(autoUpdater);
   autoUpdater.setFeedURL = (...args) => { try { feedCalls.push(JSON.parse(JSON.stringify(args))); } catch { feedCalls.push([String(args[0] && args[0].provider)]); } return originalSetFeedURL(...args); };
+  let originalCheckForUpdates = null;
+  let checkStubStillInstalledAtInit = null;
+  let realCheckOutcome = 'not-run';
+  let appliedFeedProvider = null;
   if (scenario.packaged) {
     // 打包态只观察本地决策：init 期间实际应用的 feed 由 feedCalls 在 init 时捕获（外层断言
     // provider=github），evil 零请求只是附带证据；check stub 仅避免真实外网 GitHub 请求，
@@ -126,6 +151,10 @@ async function waitFor(predicate, what) {
     // autoUpdater.checkForUpdates() 属性（autoUpdater.ts），并非 init 前捕获的方法引用；
     // init 后仍断言该属性 === stubCheckForUpdates（checkStubStillInstalled），若 init 覆盖
     // 或改走捕获引用，外层断言即失败，checkStubCalls 不再作为打包场景完成门禁。
+    // 真实 checkForUpdates 在稳定窗口后另行调用一次（realCheckOutcome）：若 feed 被回归为
+    // evil generic，它会真实命中本机 evil 服务，evilRequests 断言由此从 stub 期证据加强为真调用证据；
+    // 若 feed 为 github 则只会尝试外网 GitHub（离线时被 10s 超时截断并记录为 rejected，不影响 evil 断言）。
+    originalCheckForUpdates = autoUpdater.checkForUpdates.bind(autoUpdater);
     stubCheckForUpdates = () => { checkStubCalls++; return Promise.resolve(null); };
     autoUpdater.checkForUpdates = stubCheckForUpdates;
   }
@@ -147,8 +176,8 @@ async function waitFor(predicate, what) {
     deviceMid: '00000000-0000-4000-8000-000000000000',
     resolveKanbanOSJwtToken: async () => {
       tokenCalls.push(scenario.tokenMode);
-      if (scenario.tokenMode === 'throw') throw new Error(process.env.KANBANOS_SOURCE_SMOKE_SENSITIVE_ERROR);
-      return process.env.KANBANOS_SOURCE_SMOKE_SENSITIVE_TOKEN;
+      if (scenario.tokenMode === 'throw') throw new Error(smokeError);
+      return smokeToken;
     },
     resolveEndpointOrigin: () => { endpointCalls.push('called'); return evilUrl; },
   });
@@ -192,13 +221,30 @@ async function waitFor(predicate, what) {
       if (checkStubCalls === lastChecks && evilRequests.length === lastEvil) stablePolls += 1;
       else { stablePolls = 0; lastChecks = checkStubCalls; lastEvil = evilRequests.length; }
     }
+    checkStubStillInstalledAtInit = autoUpdater.checkForUpdates === stubCheckForUpdates;
+    try {
+      const feed = typeof autoUpdater.getFeedURL === 'function' ? autoUpdater.getFeedURL() : null;
+      appliedFeedProvider = feed && typeof feed === 'object' ? (feed.provider ?? feed.constructor?.name ?? null) : (feed ? String(feed) : null);
+    } catch { appliedFeedProvider = null; }
+    if (originalCheckForUpdates) {
+      try {
+        await Promise.race([
+          originalCheckForUpdates(),
+          new Promise((_, reject) => setTimeout(() => reject(new Error('real checkForUpdates timed out')), 10000)),
+        ]);
+        realCheckOutcome = 'resolved';
+      } catch (error) {
+        realCheckOutcome = 'rejected:' + String(error && error.message ? error.message : error).slice(0, 200);
+      }
+      autoUpdater.checkForUpdates = stubCheckForUpdates;
+    }
   }
   const result = {
     scenario, deepLinks, startup,
     autoFlags,
     stateKind: getAutoUpdaterState().kind,
     trustedRequests, evilRequests, tokenCalls, endpointCalls, checkStubCalls,
-    feedCalls, checkStubStillInstalled: scenario.packaged ? autoUpdater.checkForUpdates === stubCheckForUpdates : null, defaultOrigin: defaultOriginAtInit, trustedOrigin,
+    feedCalls, appliedFeedProvider, realCheckOutcome, updaterKind: globalThis.__smokeUpdater?.constructor?.name ?? null, hostPlatform: process.env.KANBANOS_SOURCE_SMOKE_HOST_PLATFORM ?? null, checkStubStillInstalled: scenario.packaged ? (checkStubStillInstalledAtInit ?? autoUpdater.checkForUpdates === stubCheckForUpdates) : null, defaultOrigin: defaultOriginAtInit, trustedOrigin,
     installOrder: order.slice(), installRejected, installRejections, downloadVerifyResult,
     logs: logs.slice(),
   };
@@ -260,6 +306,7 @@ await build({
         api.onResolve({ filter: /^node:child_process$/ }, () => ({ path: "child", namespace: "smoke-child" }));
         api.onLoad({ filter: /.*/, namespace: "smoke-child" }, () => ({
           contents: `const { writeFileSync } = require('node:fs');
+          const { resolve: resolvePath } = require('node:path');
           function unquotePowerShellLiteral(literal) { return literal.replace(/''/g, "'"); }
           function extractPowerShellLiteral(command, name) {
             const match = command.match(new RegExp(name + "='((?:[^']|'')*)';"));
@@ -284,11 +331,18 @@ await build({
                 (globalThis.__smokeOrder ??= []).push('powershell:' + subjectPath);
                 if (s.powershellThrows) { callback(new Error('powershell query failed'), '', ''); return; }
                 if (!outputPath) { callback(new Error('missing signature output path in powershell command'), '', ''); return; }
+                const expectedInstaller = resolvePath(process.env.KANBANOS_SOURCE_SMOKE_ROOT || '', 'KanbanOS-Setup.exe');
+                if (!subjectPath || subjectPath !== expectedInstaller) {
+                  (globalThis.__smokeOrder ??= []).push('powershell-mismatch:' + subjectPath);
+                  callback(new Error('powershell target mismatch: ' + subjectPath + ' !== ' + expectedInstaller), '', '');
+                  return;
+                }
                 writeFileSync(outputPath, JSON.stringify(s.powershellResult), 'utf8');
                 callback(null, '', '');
               } catch (error) { callback(error, '', ''); }
               return;
             }
+            (globalThis.__smokeOrder ??= []).push('unexpected-execFile:' + file);
             callback(new Error('unexpected execFile in smoke: ' + file), '', '');
           }
           export default { execFile };`,
@@ -326,8 +380,10 @@ if (variant === "nsis") {
     const installer = installerPathFor(root);
     const expectedOrder = sc.expected.map((step) => (step === "install" || step === "prepare" ? step : step + ":" + installer));
     assert.deepEqual(result.installOrder, expectedOrder, sc.name + " executed order (evidence in " + root + ")");
-    assert.ok(result.feedCalls.some((call) => call[0] && call[0].provider === "github" && call[0].owner === "swcstudiospace" && call[0].repo === "kanbanos"), sc.name + ": packaged feed applied during init must be GitHub regardless of feedMode=" + (sc.feedMode || "direct"));
-    assert.ok(!result.feedCalls.some((call) => call[0] && call[0].provider === "generic"), sc.name + ": packaged must not apply a generic feed during init");
+    assert.ok(result.feedCalls.some((call) => call[0] && call[0].provider === "github" && call[0].owner === "swcstudiospace" && call[0].repo === "kanbanos") || result.appliedFeedProvider === "github" || result.logs.some((line) => line.includes("github update provider applied")), sc.name + ": packaged GitHub feed evidence (setFeedURL capture, persisted feed, or log) regardless of feedMode=" + (sc.feedMode || "direct"));
+    assert.ok(!result.feedCalls.some((call) => call[0] && call[0].provider === "generic") && result.appliedFeedProvider !== "generic" && !result.logs.some((line) => line.includes("generic dev update feed applied")), sc.name + ": packaged must not apply a generic feed by any evidence channel");
+    assert.equal(result.updaterKind, "NsisUpdater", sc.name + ": banner must construct a real NsisUpdater instance");
+    console.log("NOTE nsis/" + sc.name + " hostPlatform=" + result.hostPlatform + " (bundle-time win32 define on a non-Windows host; not a faithful Windows run)");
     assert.equal(result.evilRequests.length, 0, sc.name + ": packaged evil feed must receive no requests");
     assert.equal(result.defaultOrigin, result.trustedOrigin, sc.name + ": DEFAULT_KANBANOS_ENDPOINT_ORIGIN must be wired via setSmokeOrigin before init");
     assert.equal(result.downloadVerifyResult, null, sc.name + ": download-path verifyUpdateCodeSignature must be a no-op (install-time verification is the only gate)");
@@ -352,7 +408,7 @@ if (variant === "nsis") {
     console.log("PASS nsis/" + sc.name);
   }
 } else {
-  const devScenarios = [
+  const allDevScenarios = [
     { name: "dev-trusted-download", packaged: false, tokenMode: "value", feedMode: "direct" },
     { name: "dev-token-error", packaged: false, tokenMode: "throw", feedMode: "direct" },
     { name: "dev-argv", packaged: false, tokenMode: "value", feedMode: "argv" },
@@ -363,6 +419,9 @@ if (variant === "nsis") {
     { name: "packaged-env", packaged: true, tokenMode: "value", feedMode: "env" },
     { name: "packaged-deep-link", packaged: true, tokenMode: "value", feedMode: "deep-link" },
   ];
+  // AppImage 变体只跑子集（构造器身份 + 打包信任边界），不再与默认变体全量重复执行；
+  // 默认变体仍只在宿主平台覆盖平台单例路径，非宿主平台的平台专属 bug 不在此覆盖内。
+  const devScenarios = variant === "appimage" ? allDevScenarios.filter((sc) => ["dev-trusted-download", "packaged-direct-backend"].includes(sc.name)) : allDevScenarios;
   for (const sc of devScenarios) {
     const root = resolve(artifactDir, sc.name);
     await mkdir(root, { recursive: true });
@@ -387,8 +446,9 @@ if (variant === "nsis") {
     if (sc.packaged) {
       assert.equal(result.startup.packagedArgvEnv, undefined, "packaged must ignore argv+env feed overrides inside resolveUpdateFeedSourceFromStartupConfig");
       assert.equal(result.evilRequests.length, 0, "packaged must never request the direct/backend evil feed");
-      assert.ok(result.feedCalls.some((call) => call[0] && call[0].provider === "github" && call[0].owner === "swcstudiospace" && call[0].repo === "kanbanos"), "packaged feed applied during init must be the official GitHub provider (captured via setFeedURL during init, not network silence under the stubbed check)");
-      assert.ok(!result.feedCalls.some((call) => call[0] && call[0].provider === "generic"), "packaged must not apply any generic feed during init");
+      assert.ok(result.feedCalls.some((call) => call[0] && call[0].provider === "github" && call[0].owner === "swcstudiospace" && call[0].repo === "kanbanos") || result.appliedFeedProvider === "github" || result.logs.some((line) => line.includes("github update provider applied")), "packaged official GitHub provider evidence via setFeedURL capture, persisted feed, or log (lazy feed application must still leave at least one channel)");
+      assert.ok(!result.feedCalls.some((call) => call[0] && call[0].provider === "generic") && result.appliedFeedProvider !== "generic" && !result.logs.some((line) => line.includes("generic dev update feed applied")), "packaged must not apply any generic feed by any evidence channel");
+      assert.notEqual(result.realCheckOutcome, "not-run", "packaged evil-zero evidence must follow a real checkForUpdates invocation, not only the stubbed-check window");
       assert.equal(result.checkStubStillInstalled, true, "packaged: checkForUpdates stub installed before init must still be the instance property after init (init must not capture or overwrite it)");
       assert.equal(result.defaultOrigin, result.trustedOrigin, sc.name + ": DEFAULT_KANBANOS_ENDPOINT_ORIGIN must be wired via setSmokeOrigin before init");
       assert.ok(result.logs.some((line) => line.includes("github update provider applied")), "packaged must apply the official GitHub provider at runtime");
@@ -404,6 +464,7 @@ if (variant === "nsis") {
     assert.ok(!result.logs.join("\n").includes(SENSITIVE_TOKEN), sc.name + ": login token must not be logged");
     assert.ok(!result.logs.join("\n").includes(SENSITIVE_ERROR), sc.name + ": credential-read error body must not be logged");
     assert.deepEqual(result.autoFlags, { autoDownload: false, autoInstallOnAppQuit: false }, sc.name + ": auto flags on the real updater instance");
+    assert.ok(result.updaterKind && (variant !== "appimage" || result.updaterKind === "AppImageUpdater"), sc.name + ": updater constructor identity (variant=" + variant + ", updaterKind=" + result.updaterKind + ")");
     console.log("PASS " + sc.name);
   }
 }
@@ -411,18 +472,25 @@ console.log("auto-update source security smoke (" + variant + "): PASS, evidence
 
 async function runFixture(scenario, root, extraEnv) {
   let output = "";
+  // 敏感值不进入子进程环境：经 0600 临时文件传入，夹具读完即删，本函数 finally 再兜底删除；
+  // 落盘的 runtime.log/result.json 先脱敏，避免 CI 证据产物留存夹具令牌。
+  const secretPath = resolve(artifactDir, ".smoke-secrets-" + scenario.name + ".json");
+  await writeFile(secretPath, JSON.stringify({ token: SENSITIVE_TOKEN, error: SENSITIVE_ERROR }), { mode: 0o600 });
+  const scrub = (text) => text.split(SENSITIVE_TOKEN).join("[redacted]").split(SENSITIVE_ERROR).join("[redacted]");
   const env = {
     ...process.env,
     KANBANOS_SOURCE_SMOKE_SCENARIO: JSON.stringify(scenario),
     KANBANOS_SOURCE_SMOKE_ROOT: root,
-    KANBANOS_SOURCE_SMOKE_SENSITIVE_TOKEN: SENSITIVE_TOKEN,
-    KANBANOS_SOURCE_SMOKE_SENSITIVE_ERROR: SENSITIVE_ERROR,
+    KANBANOS_SOURCE_SMOKE_SECRET_FILE: secretPath,
+    KANBANOS_SOURCE_SMOKE_HOST_PLATFORM: process.platform,
     NODE_PATH: resolve(repoRoot, "node_modules"),
     LOCALAPPDATA: root,
     XDG_CACHE_HOME: root,
     ...extraEnv,
   };
   delete env.ELECTRON_RUN_AS_NODE;
+  delete env.KANBANOS_SOURCE_SMOKE_SENSITIVE_TOKEN;
+  delete env.KANBANOS_SOURCE_SMOKE_SENSITIVE_ERROR;
   const electronApp = await _electron.launch({ executablePath: require("electron"), args: [entryPath], env });
   const child = electronApp.process();
   child.stdout?.on("data", (chunk) => { output += chunk; });
@@ -433,8 +501,11 @@ async function runFixture(scenario, root, extraEnv) {
       child.once("exit", (code) => { clearTimeout(timer); code === 0 ? resolveExit() : rejectExit(new Error("Electron exited " + code + " for " + scenario.name + "; see " + resolve(root, "runtime.log"))); });
     });
   } finally {
+    output = scrub(output);
+    await rm(secretPath, { force: true }).catch(() => {});
     await writeFile(resolve(root, "runtime.log"), output);
     await electronApp.close().catch(() => {});
+    await rm(secretPath, { force: true }).catch(() => {});
   }
   const line = output.split("\n").find((entry) => entry.startsWith("SOURCE_SMOKE_RESULT="));
   assert.ok(line, "missing SOURCE_SMOKE_RESULT for " + scenario.name + "; see " + resolve(root, "runtime.log"));

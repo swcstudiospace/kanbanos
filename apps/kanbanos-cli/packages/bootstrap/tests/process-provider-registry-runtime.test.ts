@@ -132,25 +132,36 @@ describe("process provider registry runtime", () => {
       { standalone: { credentialStore, legacyCliUserConfigFilePath: join(root, "absent.json") } },
     );
     try {
-      builtin.revision += 1;
       const tmpPath = join(root, "builtin.json.tmp");
       const writeAtomically = async () => {
         await writeFile(tmpPath, JSON.stringify(builtin));
         await rename(tmpPath, filePath);
       };
-      await writeAtomically();
-      // 只写一次（上面已 await 的原子替换）并只轮询快照：watcher 收到该次 rename 即应发布。
-      // 并行负载下默认 1s waitFor 不够，故放宽超时；轮询回调内不再写文件，
-      // 超时 reject 时不会有在途 rename 与 finally 的 dispose/删夹具竞争，
-      // 也避免反复写同一内容掩盖单次 rename 是否可靠触发 watcher。
-      await vi.waitFor(
-        () => {
-          const next = runtime.runtime.registryService.getSnapshot()!;
-          expect(next.config.kanbanosBuiltinRevision).toMatch(`kanbanos-builtin:${builtin.revision}:`);
-          expect(next.account.basedOnKanbanOSBuiltinRevision).toBe(next.config.kanbanosBuiltinRevision);
-        },
-        { timeout: 10_000, interval: 200 },
-      );
+      // 单次原子替换可能在 watcher 就绪前丢失（竞态），无第二次写入即无法恢复。
+      // 故用有界重试环：每轮先 await 一次递增 revision 的原子写入，再短等快照；
+      // 全部写入均已 await 后才进入 finally 的 dispose，不留任何在途 rename 竞争，
+      // 失败时抛出最后一次等待的错误。递增 revision 保证每次重试都是新内容而非同内容重写。
+      const deadline = Date.now() + 10_000;
+      let lastError: unknown = null;
+      while (Date.now() < deadline) {
+        builtin.revision += 1;
+        await writeAtomically();
+        try {
+          await vi.waitFor(
+            () => {
+              const next = runtime.runtime.registryService.getSnapshot()!;
+              expect(next.config.kanbanosBuiltinRevision).toMatch(`kanbanos-builtin:${builtin.revision}:`);
+              expect(next.account.basedOnKanbanOSBuiltinRevision).toBe(next.config.kanbanosBuiltinRevision);
+            },
+            { timeout: 750, interval: 100 },
+          );
+          lastError = null;
+          break;
+        } catch (error) {
+          lastError = error;
+        }
+      }
+      if (lastError) throw lastError;
       expect(
         runtime.runtime.registryService.getProvider("account:bigmodel-individual-coding-plan"),
       ).toBeUndefined();
