@@ -314,12 +314,23 @@ export function planLinearColumnMove(
   const linear = linkedIssues.filter((issue) => issue.source === "linear");
   if (linear.length === 0) return { ok: false, reason: "no-linear-link" };
   if (column === "unclassified") return { ok: false, reason: "column-not-mappable" };
+  const override = normalizeLinearColumnStateOverrides(columnStateOverrides)[column];
+  // Fail-safe：覆盖若写的是另一可移动列的默认状态名（如把 done 映射到 Canceled），
+  // 视为污染/误配并回退本列默认，绝不静默移入另一列语义的状态。
+  const namesOtherColumnDefault =
+    override !== undefined &&
+    MOVABLE_LINEAR_COLUMNS.some(
+      (other) =>
+        other !== column &&
+        LINEAR_COLUMN_STATE[other].toLocaleLowerCase() === override.toLocaleLowerCase(),
+    );
   return {
     ok: true,
     issueRefs: linear.map((issue) => issue.identifier ?? issue.id),
     targetState:
-      normalizeLinearColumnStateOverrides(columnStateOverrides)[column] ??
-      LINEAR_COLUMN_STATE[column],
+      override !== undefined && !namesOtherColumnDefault
+        ? override
+        : LINEAR_COLUMN_STATE[column],
   };
 }
 

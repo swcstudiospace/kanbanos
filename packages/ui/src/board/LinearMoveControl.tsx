@@ -100,14 +100,12 @@ export function LinearMoveControl({
     setBusy(true);
     setFeedback(null);
     try {
-      // 移动直接用表单里当前草稿（未点保存也生效），与输入框展示一致。
-      const effectiveOverrides = onSaveColumnStateOverrides
-        ? overridesFromDraft(mappingDraft)
-        : columnStateOverrides;
+      // 移动只用已保存的映射：未保存的草稿必须先按 Enter 或点「保存映射」确认，
+      // 避免半截输入或误触 Enter 就带着未确认的本地覆盖发出真实移动。
       const result = await attemptLinearColumnMove({
         task,
         column,
-        columnStateOverrides: effectiveOverrides,
+        columnStateOverrides: columnStateOverrides,
         getToken: () => load(TRACKER_CREDENTIALS.linear),
       });
       setFeedback(result);
@@ -172,6 +170,12 @@ export function LinearMoveControl({
                   type="text"
                   value={mappingDraft[option] ?? ""}
                   placeholder={LINEAR_COLUMN_STATE[option]}
+                  onKeyDown={(event) => {
+                    // 输入框内按 Enter 只确认/保存映射，绝不冒泡成表单提交触发移动。
+                    if (event.key !== "Enter") return;
+                    event.preventDefault();
+                    saveMapping();
+                  }}
                   onChange={(event) => {
                     dirtyRef.current = true;
                     setMappingSaved(false);

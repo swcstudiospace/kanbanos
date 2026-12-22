@@ -277,6 +277,24 @@ describe("planLinearColumnMove / pickLinearStateId / groupTaskIssuesByState", ()
       ok: true,
       targetState: "Done",
     });
+    // 覆盖写成另一列的默认状态名（污染示例 done→Canceled）回退本列默认，不静默错移。
+    expect(planLinearColumnMove("done", [linear], { done: "Canceled" })).toMatchObject({
+      ok: true,
+      targetState: "Done",
+    });
+    expect(planLinearColumnMove("done", [linear], { done: "canceled" })).toMatchObject({
+      ok: true,
+      targetState: "Done",
+    });
+    expect(planLinearColumnMove("running", [linear], { running: "Done" })).toMatchObject({
+      ok: true,
+      targetState: "In Progress",
+    });
+    // 本列自己的默认名与非默认自定义名仍可用。
+    expect(planLinearColumnMove("failed", [linear], { failed: "Canceled" })).toMatchObject({
+      ok: true,
+      targetState: "Canceled",
+    });
   });
 
   it("normalizeLinearColumnStateOverrides keeps only movable columns with trimmed non-empty names", () => {
