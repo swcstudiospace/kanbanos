@@ -470,11 +470,39 @@ function normalizeProviderInit(
  * Host header, so fetch() cannot re-resolve to a different (rebound)
  * address. Literal-IP and bare-localhost targets are already pinned.
  */
+/**
+ * F-85: dispatchers created for one fetch (one per host+address set, reused
+ * across that fetch's redirect hops) are owned by that fetch and closed in
+ * its `finally`. Undici's graceful `close()` lets an in-flight streaming
+ * body drain before sockets close, so it is started without awaiting it
+ * here — awaiting before returning the Response would deadlock streaming
+ * callers that cannot read the body yet.
+ */
+function closePinnedDispatchers(cache: Map<string, unknown> | undefined): void {
+  if (!cache) return;
+  for (const dispatcher of new Set(cache.values())) {
+    try {
+      const candidate = dispatcher as { close?: unknown; destroy?: unknown } | null;
+      if (typeof candidate?.close === "function") {
+        void Promise.resolve((candidate.close as () => unknown)()).catch(() => undefined);
+      } else if (typeof candidate?.destroy === "function") {
+        void Promise.resolve((candidate.destroy as () => unknown)()).catch(() => undefined);
+      }
+    } catch {
+      // Best-effort disposal; a broken close must not mask the fetch result.
+    }
+  }
+}
+
 async function pinFetchTarget(
   rawUrl: string,
   init: RequestInit,
   options: ProviderFetchOptions,
-): Promise<{ url: string; init: RequestInit }> {
+  pinOptions: {
+    readonly requirePublicAddresses?: boolean;
+    readonly dispatcherCache?: Map<string, unknown>;
+  } = {},
+): Promise<{ url: string; init: RequestInit; dispatcher?: unknown }> {
   const parsed = new URL(rawUrl);
   const hostname = stripHostDecorations(parsed.hostname);
   if (isIpLiteralHost(hostname) || hostname === "localhost") return { url: rawUrl, init };
@@ -482,21 +510,39 @@ async function pinFetchTarget(
   if (!addresses || addresses.length === 0) {
     throw new Error(`供应商请求 DNS 未钉住校验地址: ${rawUrl}`);
   }
-  // Re-validate every pinned address itself with the literal classification.
+  // F-82: re-validate every pinned address itself with the literal
+  // classification, not only its parseability — for a non-local fetch a
+  // hook returning a blocked/local address (169.254.169.254, 127.0.0.1,
+  // fd00:ec2::254, …) must fail closed here instead of trusting the hook.
   for (const address of addresses) {
     if (!isIpLiteralHost(address.address)) throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
-    const probe = address.address.includes(":")
+    const isV6 = address.address.includes(":");
+    const probe = isV6
       ? parseIpv6Groups(stripHostDecorations(address.address))
       : parseIpv4Groups(address.address);
     if (!probe) throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
+    const classification = isV6 ? classifyIpv6Groups(probe) : classifyIpv4Octets(probe);
+    if (pinOptions.requirePublicAddresses && classification !== "other") {
+      throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
+    }
   }
   if (options.createPinnedDispatcher) {
     // Keep the original hostname in the URL so TLS SNI/certificate
     // verification and HTTP virtual-host routing use the DNS authority;
     // the dispatcher pins the actual connection to the validated addresses.
-    const dispatcher = await options.createPinnedDispatcher(new URL(rawUrl), addresses);
+    // F-85: reuse one dispatcher per host+address set across redirect hops
+    // of this fetch instead of minting (and leaking) a new Agent per hop.
+    const cacheKey = `${parsed.protocol}//${parsed.host}|${addresses
+      .map((entry) => `${entry.address}/${entry.family}`)
+      .join(",")}`;
+    let dispatcher = pinOptions.dispatcherCache?.get(cacheKey);
+    if (dispatcher === undefined) {
+      dispatcher = await options.createPinnedDispatcher(new URL(rawUrl), addresses);
+      pinOptions.dispatcherCache?.set(cacheKey, dispatcher);
+    }
     return {
       url: rawUrl,
+      dispatcher,
       init: { ...init, dispatcher } as RequestInit & { dispatcher: unknown },
     };
   }
@@ -604,19 +650,17 @@ function initAfterRedirectWithReplay(
 
 export function assertValidLocalRedirectTarget(currentUrl: string, location: string): string {
   const resolved = new URL(location, currentUrl);
-  if (resolved.search || resolved.hash || resolved.username || resolved.password) {
+  if (resolved.username || resolved.password) {
     throw new Error(`本地供应商重定向无效: ${resolved.toString()}`);
   }
-  // F-59/F-72: pin redirects to the exact configured origin AND path; a
-  // same-origin retarget to a different service/path (e.g. /api/<admin>)
-  // under an allowed prefix is never an acceptable hop.
+  // F-84: pin redirects to the configured origin only. Pathname may change
+  // (trailing-slash canonicalization, sibling inference path) and a query
+  // or fragment may be present — assertValidLocalHost below revalidates
+  // scheme, port, host class and the inference-path prefix for every hop.
   const current = new URL(currentUrl);
-  if (resolved.origin !== current.origin || resolved.pathname !== current.pathname) {
+  if (resolved.origin !== current.origin) {
     throw new Error(`本地供应商重定向无效: ${resolved.toString()}`);
   }
-  // F-66: same-origin alone is not enough — a trusted LAN inference endpoint
-  // must not 3xx the provider Authorization to an admin path on its origin.
-  // Re-apply the inference-path allowlist (no allowAnyPath) to every hop.
   assertValidLocalHost(resolved.origin + resolved.pathname);
   return resolved.toString();
 }
@@ -633,34 +677,39 @@ export async function fetchLocalProviderUrl(
   }
   assertValidLocalHost(parsed.origin + parsed.pathname);
   const normalized = normalizeProviderInit(url, init);
-  const redirectMode = normalized.init.redirect ?? "follow";
-  if (redirectMode === "error" || redirectMode === "manual") {
-    // F-70 (local): pin DNS-name targets (e.g. *.localhost if ever admitted)
-    // to the validated address from assertDestination, rewriting to the IP
-    // literal with the original Host header; literal-IP/bare-localhost
-    // targets are already pinned inside pinFetchTarget.
-    const pinned = await pinFetchTarget(url, normalized.init, options);
-    return fetch(pinned.url, { ...pinned.init, redirect: redirectMode });
+  const dispatcherCache = new Map<string, unknown>();
+  try {
+    const redirectMode = normalized.init.redirect ?? "follow";
+    if (redirectMode === "error" || redirectMode === "manual") {
+      // F-70 (local): pin DNS-name targets (e.g. *.localhost if ever admitted)
+      // to the validated address from assertDestination, rewriting to the IP
+      // literal with the original Host header; literal-IP/bare-localhost
+      // targets are already pinned inside pinFetchTarget.
+      const pinned = await pinFetchTarget(url, normalized.init, options, { dispatcherCache });
+      return fetch(pinned.url, { ...pinned.init, redirect: redirectMode });
+    }
+    let current = url;
+    let currentInit: RequestInit = { ...normalized.init };
+    let reusableBody = normalized.reusableBody;
+    for (let hop = 0; hop <= 5; hop += 1) {
+      const teed = teeReusableStreamBody(currentInit, reusableBody);
+      currentInit = teed.init;
+      reusableBody = teed.reusableBody;
+      const pinned = await pinFetchTarget(current, currentInit, options, { dispatcherCache });
+      const response = await fetch(pinned.url, { ...pinned.init, redirect: "manual" });
+      if (![301, 302, 303, 307, 308].includes(response.status)) return response;
+      const location = response.headers.get("location");
+      if (!location) return response;
+      if (hop === 5) throw new Error("本地供应商重定向过多");
+      current = assertValidLocalRedirectTarget(current, location);
+      const replay = initAfterRedirectWithReplay(currentInit, response.status, false, reusableBody);
+      currentInit = replay.init;
+      reusableBody = replay.reusableBody;
+    }
+    throw new Error("本地供应商重定向过多");
+  } finally {
+    closePinnedDispatchers(dispatcherCache);
   }
-  let current = url;
-  let currentInit: RequestInit = { ...normalized.init };
-  let reusableBody = normalized.reusableBody;
-  for (let hop = 0; hop <= 5; hop += 1) {
-    const teed = teeReusableStreamBody(currentInit, reusableBody);
-    currentInit = teed.init;
-    reusableBody = teed.reusableBody;
-    const pinned = await pinFetchTarget(current, currentInit, options);
-    const response = await fetch(pinned.url, { ...pinned.init, redirect: "manual" });
-    if (![301, 302, 303, 307, 308].includes(response.status)) return response;
-    const location = response.headers.get("location");
-    if (!location) return response;
-    if (hop === 5) throw new Error("本地供应商重定向过多");
-    current = assertValidLocalRedirectTarget(current, location);
-    const replay = initAfterRedirectWithReplay(currentInit, response.status, false, reusableBody);
-    currentInit = replay.init;
-    reusableBody = replay.reusableBody;
-  }
-  throw new Error("本地供应商重定向过多");
 }
 
 /**
@@ -682,39 +731,49 @@ export async function fetchProviderUrl(
   if (parsed.username || parsed.password) throw new Error(`供应商 baseUrl 无效: ${url}`);
   assertNotBlockedBaseUrl(parsed.origin + parsed.pathname);
   const normalized = normalizeProviderInit(url, init);
-  let reusableBody = normalized.reusableBody;
-  if ((normalized.init.redirect ?? "follow") !== "follow") {
-    const pinned = await pinFetchTarget(url, normalized.init, options);
-    return fetch(pinned.url, pinned.init);
-  }
-  let current = url;
-  let currentInit: RequestInit = { ...normalized.init };
-  for (let hop = 0; hop <= 5; hop += 1) {
-    const teed = teeReusableStreamBody(currentInit, reusableBody);
-    currentInit = teed.init;
-    reusableBody = teed.reusableBody;
-    const pinned = await pinFetchTarget(current, currentInit, options);
-    const response = await fetch(pinned.url, { ...pinned.init, redirect: "manual" });
-    if (![301, 302, 303, 307, 308].includes(response.status)) return response;
-    const location = response.headers.get("location");
-    if (!location) return response;
-    if (hop === 5) throw new Error("供应商重定向过多");
-    const resolved = new URL(location, current);
-    if (resolved.username || resolved.password) throw new Error(`供应商重定向无效: ${resolved}`);
-    if (hasEncodedPathTraversal(resolved.pathname)) throw new Error(`供应商重定向无效: ${resolved}`);
-    assertNotBlockedBaseUrl(resolved.origin + resolved.pathname);
-    // F-71: never follow a cross-origin hop at all (hook or not) — the
-    // resent body/non-stripped headers would otherwise reach an attacker
-    // host; same-origin hops are re-validated and re-pinned next iteration.
-    if (resolved.origin !== new URL(current).origin) {
-      throw new Error(`供应商重定向无效: ${resolved}`);
+  const dispatcherCache = new Map<string, unknown>();
+  try {
+    let reusableBody = normalized.reusableBody;
+    if ((normalized.init.redirect ?? "follow") !== "follow") {
+      const pinned = await pinFetchTarget(url, normalized.init, options, {
+        requirePublicAddresses: true,
+        dispatcherCache,
+      });
+      return fetch(pinned.url, pinned.init);
     }
-    current = resolved.toString();
-    const replay = initAfterRedirectWithReplay(currentInit, response.status, false, reusableBody);
-    currentInit = replay.init;
-    reusableBody = replay.reusableBody;
+    let current = url;
+    let currentInit: RequestInit = { ...normalized.init };
+    for (let hop = 0; hop <= 5; hop += 1) {
+      const teed = teeReusableStreamBody(currentInit, reusableBody);
+      currentInit = teed.init;
+      reusableBody = teed.reusableBody;
+      const pinned = await pinFetchTarget(current, currentInit, options, {
+        requirePublicAddresses: true,
+        dispatcherCache,
+      });
+      const response = await fetch(pinned.url, { ...pinned.init, redirect: "manual" });
+      if (![301, 302, 303, 307, 308].includes(response.status)) return response;
+      const location = response.headers.get("location");
+      if (!location) return response;
+      if (hop === 5) throw new Error("供应商重定向过多");
+      const resolved = new URL(location, current);
+      if (resolved.username || resolved.password) throw new Error(`供应商重定向无效: ${resolved}`);
+      if (hasEncodedPathTraversal(resolved.pathname)) throw new Error(`供应商重定向无效: ${resolved}`);
+      assertNotBlockedBaseUrl(resolved.origin + resolved.pathname);
+      // F-83: follow cross-origin hops (canonical host/CDN redirects) instead
+      // of rejecting them; the target is re-validated above and re-pinned
+      // next iteration, and initAfterRedirectWithReplay strips sensitive
+      // headers and drops the body cross-origin on 307/308.
+      const crossOrigin = resolved.origin !== new URL(current).origin;
+      current = resolved.toString();
+      const replay = initAfterRedirectWithReplay(currentInit, response.status, crossOrigin, reusableBody);
+      currentInit = replay.init;
+      reusableBody = replay.reusableBody;
+    }
+    throw new Error("供应商重定向过多");
+  } finally {
+    closePinnedDispatchers(dispatcherCache);
   }
-  throw new Error("供应商重定向过多");
 }
 
 /** True only for bare `localhost` or a literal loopback IP (shared with the UI key-harvest guard). */

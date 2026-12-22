@@ -1,0 +1,293 @@
+{
+  "briefHash": "7fb28476239004493c36df8b9d3c81e540368f4219a4c6f3d9323623eb3d466a",
+  "verdict": {
+    "briefHash": "7fb28476239004493c36df8b9d3c81e540368f4219a4c6f3d9323623eb3d466a",
+    "repo": "swcstudiospace/kanbanos",
+    "pr": 106,
+    "headSha": "eca60a69203f2a0d6988d54b430050f4bc725657",
+    "round": 11,
+    "score": {
+      "score": 4,
+      "rubricVersion": "v2",
+      "openBlockers": 0,
+      "openMajors": 0,
+      "openMinors": 1,
+      "openNits": 0,
+      "minorDeduction": 0.5,
+      "caps": [
+        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+      ],
+      "missingStages": [
+        "incumbent"
+      ],
+      "stagesComplete": false
+    },
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 106,
+        "headSha": "eca60a69203f2a0d6988d54b430050f4bc725657",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "packages/provider/src/config-service.ts"
+        },
+        "title": "pinFetchTarget claims to re-validate every pinned address with the literal classification, but it only parse-checks each address (isIpLiteralHost/parseIpv4Groups/parseIpv6Groups) and never applies cla",
+        "body": "pinFetchTarget claims to re-validate every pinned address with the literal classification, but it only parse-checks each address (isIpLiteralHost/parseIpv4Groups/parseIpv6Groups) and never applies classifyIpv4Octets/classifyIpv6Groups. The guardedFetch dispatcher path then hands all returned addresses to undici, so any blocked/local address present in the assertDestination result (e.g. a mixed DNS answer containing 169.254.169.254, a loopback/private address, or an IPv4-mapped IPv6 form) is dialable despite literal classification being the independent second line of defense.\n\nChain: 1) Attacker controls DNS for a non-local provider hostname and returns a mixed/rebound record set via its authoritative server. 2) The assertDestination hook returns the address set and pinFetchTarget parse-checks but does not classify-reject blocked/local/mapped entries. 3) guardedFetch's createPinnedDispatcher returns all pinned addresses from its undici lookup callback (all:true path), so undici may dial the blocked entry while keeping the original hostname/SNI. 4) The victim host connects to cloud-metadata, loopback, or private-LAN targets on the provider fetch, carrying the provider Authorization headers to a destination literal classification exists to exclude.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: pinFetchTarget's own comment states literal-classification revalidation while the loop only parses addresses, and the guardedFetch dispatcher returns the unclassified address list to undici\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 11
+        },
+        "roundRaised": 11,
+        "rubricVersion": "v2"
+      }
+    ],
+    "stageRuns": [
+      {
+        "stage": "kb-context",
+        "status": "ran",
+        "detail": "3 parts across 5 files"
+      },
+      {
+        "stage": "ember",
+        "status": "failed",
+        "detail": "ember review transport failed: muse completion failed (muse: workspace root: /home/runner/work/kanbanos/kanbanos (cwd default)\nmuse: warning: rules file at /home/runner/work/kanbanos/kanbanos/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Skills: 26 loaded ·)"
+      },
+      {
+        "stage": "claude",
+        "status": "failed",
+        "detail": "claude review failed (exit 127): env: ‘claude’: No such file or directory"
+      },
+      {
+        "stage": "security",
+        "status": "ran",
+        "detail": "1 trio findings"
+      },
+      {
+        "stage": "sca",
+        "status": "ran",
+        "detail": "no dependency manifest or lockfile changes"
+      },
+      {
+        "stage": "opengrep",
+        "status": "ran",
+        "detail": "0 finding(s) from 0 match(es) on added lines (4 file(s) scanned, engine cache)"
+      },
+      {
+        "stage": "ai-security",
+        "status": "ran",
+        "detail": "1 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      },
+      {
+        "stage": "adversary",
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/kanbanos/kanbanos (cwd default)\nmuse: warning: rules file at /home/runner/work/kanbanos/kanbanos/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Skills: 26 loaded ·)"
+      }
+    ],
+    "panelComplete": false,
+    "gateEligible": false,
+    "enforcement": {
+      "stages": [
+        {
+          "stage": "sca",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "opengrep",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "aiSecurity",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "trex",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "panel",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        }
+      ]
+    },
+    "synthesisAt": 1797956098041,
+    "signature": "d70ef3716b1dc6921f40d093789bb299d5af244421e9ac85311ff006ee822da7"
+  },
+  "panelScore": {
+    "score": 4,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 0,
+    "openMinors": 1,
+    "openNits": 0,
+    "minorDeduction": 0.5,
+    "caps": [
+      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+    ],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 2,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 1,
+    "openMinors": 4,
+    "openNits": 0,
+    "minorDeduction": 2,
+    "caps": [],
+    "missingStages": [],
+    "stagesComplete": true
+  },
+  "incumbentStageRuns": [
+    {
+      "stage": "incumbent",
+      "status": "ran"
+    },
+    {
+      "stage": "sca",
+      "status": "ran",
+      "detail": "no dependency manifest or lockfile changes"
+    },
+    {
+      "stage": "opengrep",
+      "status": "ran",
+      "detail": "0 finding(s) from 0 match(es) on added lines (15 file(s) scanned, engine cache)"
+    },
+    {
+      "stage": "ai-security",
+      "status": "ran",
+      "detail": "1 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+    }
+  ],
+  "diff": {
+    "agreed": [],
+    "panelOnly": [
+      "packages/provider/src/config-service.ts|security|pinFetchTarget claims to re-validate every pinned address with the literal classification, but it only parse-checks each"
+    ],
+    "incumbentOnly": [
+      "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts|runtime|guardedFetch creates a new undici Agent inside createPinnedDispatcher for every pinned DNS fetch and every redirect hop,",
+      "packages/provider/src/config-service.ts|correctness|assertValidLocalRedirectTarget rejects any local redirect whose pathname differs from the current request pathname and a",
+      "packages/provider/src/config-service.ts|correctness|fetchProviderUrl now throws for every cross-origin redirect instead of following it with the existing stripSensitiveHead",
+      "packages/provider/src/config-service.ts|security|pinFetchTarget claims to re-validate every pinned address with the literal classification, but the loop only parse-check",
+      "packages/provider/src/config-service.ts|security|pinFetchTarget re-validates pinned DNS addresses only for parseability, never with classifyIpv4Octets/classifyIpv6Groups"
+    ]
+  },
+  "perLens": [
+    {
+      "lens": "kb-context",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "ember",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "claude",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "security",
+      "raised": 1,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "adversary",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    }
+  ],
+  "spend": {
+    "runId": "ci-swcstudiospace/kanbanos-106-eca60a69203f",
+    "phase": "panel-shadow",
+    "estimatedTokens": 96500
+  }
+}
