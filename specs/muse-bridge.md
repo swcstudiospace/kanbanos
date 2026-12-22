@@ -61,7 +61,7 @@ Real endpoint: `wss://vps.hedgehog-mooneye.ts.net:8443/bridge/v1` (OpenClaw gate
 
 ## Bridge-53033 dispatch evidence (2026-12-22, Lane E)
 
-**Verdict: fixed-with-evidence (one listener timeout defect) + schema still Muse-side (§8 unpublished). Zero `link.sync` queue mutation: no sync frame was ever sent by KanbanOS.**
+**Verdict: one listener timeout defect evidenced at pre-fix pin `15b0b2b` (fix only claimed at `5b24dd71`, unverified in this PR — see below) + schema still Muse-side (§8 unpublished). Zero `link.sync` queue mutation: no sync frame was ever sent by KanbanOS.**
 
 ### What was tried (all live Hello World, no reply ever received)
 
@@ -72,26 +72,28 @@ Real endpoint: `wss://vps.hedgehog-mooneye.ts.net:8443/bridge/v1` (OpenClaw gate
 | 3 (post-sync timed)                              | flat, after `link.sync`                                                         | `503 no live bridge` registry race (bot-hardened listener), never sent                                     |
 | 4–6 (retries 2026-12-21 ~08:25Z/~11:20Z/~14:52Z) | flat, instant-on-live (VPS + Mac endpoints)                                     | No reply frame (only `link.ping`); session dropped +19 s / +19 s / +21 s → `503` failed-path (not timeout) |
 
-Injector machinery itself is proven against a fake bridge (12/12 dispatch tests; 40/40 listener suite at deploy): id-correlated `link.dispatch.result` replies, locked sends, 503/504 semantics (`test_bridge_endpoint.py`).
+Injector machinery itself is proven against a fake bridge (12/12 dispatch tests; 40/40 listener suite at the earlier deploy): id-correlated `link.dispatch.result` replies, locked sends, 503/504 semantics (`test_bridge_endpoint.py`). Those counts were **not** obtained at pin `5b24dd71` (see "Defect found" below) and are not evidence for that pin.
 
 ### Listener code inspected
 
-`connectors/substrate/infra/vps/embed-standby/standby.py` (substrate submodule pin `5b24dd71`, shipped by this PR and containing the fix below; `15b0b2b` was the pre-fix revision inspected for this evidence): `_bridge_dispatch` (sends flat frame, waits `BRIDGE_DISPATCH_TIMEOUT_S`, default 30 s, clamped ≤120 s), `_bridge_reply_valid` (fail-closed: keys ⊆ `{type,id,text,ok}`, non-empty `text`, boolean `ok`), reader loop in `_handle_bridge_ws` (acks every non-result frame `link.received`; correlates only well-typed `link.dispatch.result` on the originating connection).
+`connectors/substrate/infra/vps/embed-standby/standby.py` **as inspected at pre-fix pin `15b0b2b`** (the only pin whose code was read for this evidence; this PR bumps the pin to `5b24dd71`, whose code was **not** inspected in this checkout — the submodule is not checked out here, so nothing below about `15b0b2b` is asserted of `5b24dd71`): at `15b0b2b`, `_bridge_dispatch` (sends flat frame, waits `BRIDGE_DISPATCH_TIMEOUT_S`, default 30 s, clamped ≤120 s), `_bridge_reply_valid` (fail-closed: keys ⊆ `{type,id,text,ok}`, non-empty `text`, boolean `ok`), reader loop in `_handle_bridge_ws` (acks every non-result frame `link.received`; correlates only well-typed `link.dispatch.result` on the originating connection). Behavior at `5b24dd71` is unverified in this PR.
 
-### Defect found and fixed: 30 s socket timeout == 30 s dispatch timeout
+### Defect found at `15b0b2b` (fix claimed at `5b24dd71`, unverified here): 30 s socket timeout == 30 s dispatch timeout
 
-The greeted connection's socket read timeout was hard-coded `settimeout(30)` while the dispatch wait defaulted to 30 s. Consequences, either of which alone is a concrete KanbanOS-side defect:
+At pre-fix pin `15b0b2b`, the greeted connection's socket read timeout was hard-coded `settimeout(30)` in `_handle_bridge_ws` while the dispatch wait defaulted to 30 s. Consequences, either of which alone is a concrete KanbanOS-side defect at that pin:
 
 - A bridge silent for >30 s while generating a reply (LLM latency, no interim frame) is reaped by the listener's own socket timeout (`socket.timeout` ⊂ `OSError` escapes the reader loop → pending dispatch failed `503`) before its reply can arrive — a >30 s reply was structurally impossible, not merely slow.
 - Env-raised `BRIDGE_DISPATCH_TIMEOUT_S` up to 120 s was silently unreachable: the socket died at 30 s of silence regardless.
 
-Observed disconnects (+19/+21/+32 s) are _consistent_ with 30 s-after-last-frame (dispatch sent 9–11 s after a ping/sync) but also with Muse-side session rotation (~36–95 s sessions), and pre-fix logs cannot distinguish them (no close-receipt logging — the listener echoes closes silently). Fix (listener tolerance only): socket timeout is now `_bridge_dispatch_timeout_s() + 30.0` (60 s at default; margin also covers the ~26 s `link.ping` cadence plus jitter), and the reader logs type-only `bridge close received` on a peer close so the next retry distinguishes peer rotation from listener reap. No test pinned the old 30 s socket value. The fix ships in substrate commit `5b24dd71` (this PR's `connectors/substrate` pin; `15b0b2b` is only the inspected pre-fix revision): at that pin the raised timeout is applied to the greeted connection's socket in `_handle_bridge_ws`, and `socket.timeout` in the reader loop no longer escapes the loop to fail pending dispatches with `503`. Listener test suite at pin `5b24dd71` could not be confirmed locally in this checkout (the `connectors/substrate` submodule is not checked out here and no network/shell test run was available), so no pass count is claimed for that pin from this checkout. **This fix does not prove the disconnects were listener-caused; it removes a structural ceiling and makes the next attempt attributable.** Blind `link.sync` injection remains deliberately avoided: sync is a 28-item programme queue (`{dispatch_id,stage,status,tier,claimed_by,updated_at,version}`), full-vs-delta semantics unknown, a fabricated sync could clobber Muse's queue.
+Observed disconnects (+19/+21/+32 s) are _consistent_ with 30 s-after-last-frame (dispatch sent 9–11 s after a ping/sync) but also with Muse-side session rotation (~36–95 s sessions), and `15b0b2b` logs cannot distinguish them (no close-receipt logging — that listener echoes closes silently).
+
+**Claimed fix, unverified in this PR:** substrate commit `5b24dd71` (this PR's `connectors/substrate` pin) is said to raise the socket timeout to `_bridge_dispatch_timeout_s() + 30.0` (60 s at default; margin also covering the ~26 s `link.ping` cadence plus jitter), stop `socket.timeout` escaping the reader loop to fail pending dispatches with `503`, and log type-only `bridge close received` on a peer close. **None of that is verified here:** this PR's diff contains only the submodule hash — no substrate code and no test evidence for `5b24dd71` — and the submodule is not checked out in this checkout with no test run available, so the listener test suite at `5b24dd71` could not be confirmed and no pass count is claimed for that pin. Do not rely on the raised timeout, the `socket.timeout` handling, or close-receipt logging at `5b24dd71` until the submodule is checked out at that pin and its tests are run; the only verified statements in this section are about pre-fix pin `15b0b2b`. **Even if confirmed, this fix would not prove the disconnects were listener-caused; it would remove a structural ceiling and make the next attempt attributable.** Blind `link.sync` injection remains deliberately avoided: sync is a 28-item programme queue (`{dispatch_id,stage,status,tier,claimed_by,updated_at,version}`), full-vs-delta semantics unknown, a fabricated sync could clobber Muse's queue.
 
 ### Frame log format (existing discipline: types/keys/counts only, never values or tokens)
 
 - `bridge frame type=<type>` / `bridge frame unparsed`
 - `bridge sync keys=[...]`, `bridge sync dispatches=<n> item_keys=[...]` (first item only)
-- `bridge dispatch reply id=<id>`, `bridge disconnect`, `bridge hello accepted` (plus new `bridge close received`)
+- `bridge dispatch reply id=<id>`, `bridge disconnect`, `bridge hello accepted` (at `15b0b2b`; `bridge close received` is only claimed at unverified pin `5b24dd71` and has not been observed)
 
 Observed from Muse: `link.hello` → `link.sync` (`{type,owner,generated_at,dispatches}`, 28 items, keys above, no prompt field) → `link.ping` ~26 s cadence; listener acks `link.received`. **No `link.dispatch.result` (valid or invalid) has ever been observed**, so `_bridge_reply_valid` strictness has never been exercised live and there is no evidence it mismatches Muse's reply shape.
 
@@ -102,7 +104,7 @@ Observed from Muse: `link.hello` → `link.sync` (`{type,owner,generated_at,disp
 3. **Result/ack frame:** exact `type`; correlation field; success/failure field names (`text`/`ok` vs alternatives); does `link.received` suffice as ack for sync-originated dispatch, or is a distinct result required?
 4. **Unknown/malformed frame handling:** on an unrecognised `type`, does the bridge drop silently, reply an error frame, or close? (Observed: no error frame in logs; connection drops ~19–32 s after dispatch — is that rotation or a reaction to the frame?)
 5. **Session rotation:** expected session lifetime and redial cadence; close code/reason on rotation? (Needed to attribute disconnects in listener journals.)
-6. **Keepalive during generation:** does the bridge send `link.ping` while a >30 s reply is being generated? (Determines the safe idle timeout; listener now tolerates 60–150 s of silence depending on `BRIDGE_DISPATCH_TIMEOUT_S`.)
+6. **Keepalive during generation:** does the bridge send `link.ping` while a >30 s reply is being generated? (Determines the safe idle timeout; verified at `15b0b2b`: 30 s of silence reaps the socket regardless of `BRIDGE_DISPATCH_TIMEOUT_S`; claimed at unverified `5b24dd71`: 60–150 s depending on `BRIDGE_DISPATCH_TIMEOUT_S`.)
 7. **Ordering/concurrency:** must dispatch wait for the session's `link.sync` first? Maximum in-flight dispatches per connection? Any post-hello greeting/scope frame required before dispatch is accepted?
 
 ## UI states and quality bar
