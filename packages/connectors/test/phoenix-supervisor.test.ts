@@ -1,0 +1,274 @@
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { get as httpGet } from "node:http";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+
+import {
+  parseSwarmRoster,
+  PhoenixDispatchError,
+  PhoenixSupervisor,
+  PHOENIX_DRAIN_TIMEOUT_MS,
+  PHOENIX_MAX_LAUNCH_ATTEMPTS,
+  PHOENIX_PREFERRED_PORT,
+  PHOENIX_READY_PROBE_INTERVAL_MS,
+  PHOENIX_READY_TIMEOUT_MS,
+  type PhoenixSupervisorOptions,
+} from "../src/index.js";
+
+/**
+ * Stub Phoenix honouring exactly the three obligations in specs/phoenix-supervision.md:
+ * bind `127.0.0.1:$KANBANOS_SWARM_PORT`, require `Authorization: Bearer $KANBANOS_SWARM_BEARER_TOKEN`
+ * on every route, and answer the probe path with an authenticated 200. Each launch appends the
+ * bound port and a hash of the bearer it received (never the bearer itself) to the record file.
+ */
+const STUB_SOURCE = `
+import { createHash } from "node:crypto";
+import { appendFileSync } from "node:fs";
+import { createServer } from "node:http";
+const [mode, recordPath] = process.argv.slice(2);
+const port = Number(process.env.KANBANOS_SWARM_PORT ?? "0");
+const token = process.env.KANBANOS_SWARM_BEARER_TOKEN ?? "";
+appendFileSync(recordPath, JSON.stringify({
+  port,
+  tokenHash: createHash("sha256").update(token).digest("hex"),
+  tokenLength: token.length,
+}) + "\\n");
+if (mode === "crash") process.exit(1);
+const expected = mode === "reject" ? "a-different-bearer-token" : token;
+createServer((request, response) => {
+  if (request.headers.authorization === \`Bearer \${expected}\`) {
+    response.writeHead(200);
+    response.end("ok");
+  } else {
+    response.writeHead(401);
+    response.end("unauthorized");
+  }
+}).listen(port, "127.0.0.1");
+`;
+
+interface Stub {
+  readonly stubPath: string;
+  readonly recordPath: string;
+  records: () => { port: number; tokenHash: string; tokenLength: number }[];
+}
+
+function makeStub(): Stub {
+  const dir = mkdtempSync(join(tmpdir(), "phoenix-stub-"));
+  const stubPath = join(dir, "stub-phoenix.mjs");
+  const recordPath = join(dir, "launches.jsonl");
+  writeFileSync(stubPath, STUB_SOURCE);
+  return {
+    stubPath,
+    recordPath,
+    records: () =>
+      existsSync(recordPath)
+        ? readFileSync(recordPath, "utf8")
+            .trim()
+            .split("\n")
+            .filter((line) => line !== "")
+            .map((line) => JSON.parse(line) as { port: number; tokenHash: string; tokenLength: number })
+        : [],
+  };
+}
+
+function supervisorFor(stub: Stub, mode: string, overrides: Partial<PhoenixSupervisorOptions> = {}): PhoenixSupervisor {
+  return new PhoenixSupervisor({
+    binaryPath: process.execPath,
+    binaryArgs: [stub.stubPath, mode, stub.recordPath],
+    readyTimeoutMs: 2_000,
+    readyProbeIntervalMs: 25,
+    drainTimeoutMs: 500,
+    terminateGraceMs: 200,
+    ...overrides,
+  });
+}
+
+/** A loopback port free right now (bound on :0, read, released) — never a fixed port. */
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const probe = createServer();
+    probe.once("error", reject);
+    probe.listen(0, "127.0.0.1", () => {
+      const address = probe.address();
+      if (typeof address !== "object" || address === null) {
+        probe.close(() => reject(new Error("no ephemeral port")));
+        return;
+      }
+      const port = address.port;
+      probe.close(() => resolve(port));
+    });
+  });
+}
+
+function getBody(port: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const request = httpGet({ host: "127.0.0.1", port, path: "/" }, (response) => {
+      let body = "";
+      response.setEncoding("utf8");
+      response.on("data", (chunk: string) => {
+        body += chunk;
+      });
+      response.on("end", () => resolve(body));
+    });
+    request.once("error", reject);
+  });
+}
+
+const roster = parseSwarmRoster(
+  JSON.stringify({
+    schema: "swarm.manifest.v1",
+    shared_baseline: { tools: [], skills: ["swarm-core"] },
+    agents: [{ id: "A01", slug: "a01-orchestrator", name: "Orchestrator", description: "d", tools: ["Read"] }],
+  }),
+);
+
+describe("phoenix supervisor constants", () => {
+  it("names every spec constant once with its normative value", () => {
+    expect(PHOENIX_PREFERRED_PORT).toBe(4041);
+    expect(PHOENIX_READY_TIMEOUT_MS).toBe(10_000);
+    expect(PHOENIX_MAX_LAUNCH_ATTEMPTS).toBe(3);
+    expect(PHOENIX_DRAIN_TIMEOUT_MS).toBe(15_000);
+    expect(PHOENIX_READY_PROBE_INTERVAL_MS).toBeLessThanOrEqual(250);
+  });
+});
+
+describe("PhoenixSupervisor", () => {
+  it("4041-free (scenario 3): launches on the preferred port, health ok, bearer in env only", async () => {
+    const stub = makeStub();
+    const preferred = await freePort();
+    const supervisor = supervisorFor(stub, "good", { preferredPort: preferred });
+    try {
+      const started = await supervisor.start();
+      expect(started).toMatchObject({ phase: "listening", port: preferred, portSource: "preferred", launchAttempts: 1 });
+      const health = supervisor.healthWire(roster);
+      expect(health).toMatchObject({ status: "ok", port: preferred });
+      // Wire roster is the strict projection: no slug/skillDir/capabilities.
+      expect(health.roster).toEqual([{ id: "A01", name: "Orchestrator", description: "d", tools: ["Read"], skills: ["swarm-core"] }]);
+      const [launch] = stub.records();
+      expect(launch).toMatchObject({ port: preferred, tokenLength: 43 });
+      expect(JSON.stringify(health)).not.toContain(launch!.tokenHash);
+      expect(JSON.stringify(supervisor.status())).not.toContain(launch!.tokenHash);
+      expect(supervisor.record().bearer.present()).toBe(true);
+      expect(supervisor.toolState()).toEqual({ state: "ready" });
+    } finally {
+      await supervisor.stop();
+    }
+    expect(supervisor.status().phase).toBe("stopped");
+    expect(supervisor.record().bearer.present()).toBe(false);
+  }, 15_000);
+
+  it("4041 occupied (scenario 4): serves on a fallback port, health port-collision, occupant untouched", async () => {
+    const stub = makeStub();
+    const occupied = await freePort();
+    const occupant = createServer((request, response) => {
+      response.writeHead(200);
+      response.end("occupant");
+    });
+    await new Promise<void>((resolve) => occupant.listen(occupied, "127.0.0.1", resolve));
+    const supervisor = supervisorFor(stub, "good", { preferredPort: occupied });
+    try {
+      const started = await supervisor.start();
+      expect(started.phase).toBe("listening");
+      expect(started.portSource).toBe("fallback");
+      expect(started.port).not.toBe(occupied);
+      expect(supervisor.healthWire(roster)).toMatchObject({ status: "port-collision", port: started.port });
+      await expect(getBody(occupied)).resolves.toBe("occupant");
+    } finally {
+      await supervisor.stop();
+      await new Promise<void>((resolve) => occupant.close(() => resolve()));
+    }
+  }, 15_000);
+
+  it("crashes on every launch (scenario 5): at most MAX launches, fresh bearer each, then down", async () => {
+    const stub = makeStub();
+    const supervisor = supervisorFor(stub, "crash", { preferredPort: await freePort(), readyTimeoutMs: 1_000 });
+    try {
+      const settled = await supervisor.start();
+      expect(settled).toMatchObject({ phase: "failed", failureReason: "runtime-exit", launchAttempts: PHOENIX_MAX_LAUNCH_ATTEMPTS });
+      expect(supervisor.healthWire(roster)).toMatchObject({ status: "down" });
+      expect(supervisor.healthWire(roster).port).toBeUndefined();
+      expect(supervisor.toolState()).toEqual({ state: "failed", reason: "runtime-exit", retryable: false });
+      const launches = stub.records();
+      expect(launches).toHaveLength(PHOENIX_MAX_LAUNCH_ATTEMPTS);
+      expect(new Set(launches.map((launch) => launch.tokenHash)).size).toBe(launches.length);
+    } finally {
+      await supervisor.stop();
+    }
+  }, 15_000);
+
+  it("binary absent (scenario 6): health down / unavailable(not-bundled), no attempts consumed, roster still exposed", async () => {
+    const supervisor = new PhoenixSupervisor({
+      binaryPath: join(tmpdir(), "kanbanos-no-such-phoenix-binary"),
+      preferredPort: await freePort(),
+      readyTimeoutMs: 500,
+      readyProbeIntervalMs: 25,
+    });
+    const settled = await supervisor.start();
+    expect(settled).toMatchObject({ phase: "absent", launchAttempts: 0, failureReason: "not-bundled" });
+    expect(supervisor.toolState()).toEqual({ state: "unavailable", reason: "not-bundled" });
+    const health = supervisor.healthWire(roster);
+    expect(health.status).toBe("down");
+    expect(health.port).toBeUndefined();
+    expect(health.roster).toHaveLength(1);
+    await expect(supervisor.dispatch(async () => "never")).rejects.toMatchObject({ reason: "down" });
+  }, 15_000);
+
+  it("bearer rejected (401): child stopped, health down with bearer_rejected, no retry this boot", async () => {
+    const stub = makeStub();
+    const supervisor = supervisorFor(stub, "reject", { preferredPort: await freePort() });
+    try {
+      const settled = await supervisor.start();
+      expect(settled).toMatchObject({ phase: "failed", failureReason: "bearer_rejected", launchAttempts: 1 });
+      expect(supervisor.healthWire(roster).status).toBe("down");
+      expect(stub.records()).toHaveLength(1);
+      await expect(getBody(stub.records()[0]!.port)).rejects.toThrow();
+    } finally {
+      await supervisor.stop();
+    }
+  }, 15_000);
+
+  it("drain (scenario 7): new dispatches fail typed-draining, in-flight finishes, child stopped, bearer revoked", async () => {
+    const stub = makeStub();
+    const supervisor = supervisorFor(stub, "good", { preferredPort: await freePort(), drainTimeoutMs: 5_000 });
+    try {
+      await supervisor.start();
+      const gate = Promise.withResolvers<void>();
+      const inFlight = supervisor.dispatch(async () => {
+        await gate.promise;
+        return "done";
+      });
+      const draining = supervisor.drain();
+      await Promise.resolve();
+      expect(supervisor.status().phase).toBe("draining");
+      expect(supervisor.healthWire(roster).status).toBe("draining");
+      await expect(supervisor.dispatch(async () => "late")).rejects.toBeInstanceOf(PhoenixDispatchError);
+      await expect(supervisor.dispatch(async () => "late")).rejects.toMatchObject({ reason: "draining" });
+      gate.resolve();
+      await expect(inFlight).resolves.toBe("done");
+      await draining;
+      expect(supervisor.status().phase).toBe("stopped");
+      expect(supervisor.record().bearer.present()).toBe(false);
+      await expect(getBody(stub.records()[0]!.port)).rejects.toThrow();
+    } finally {
+      await supervisor.stop();
+    }
+  }, 15_000);
+
+  it("restart after stop generates a fresh bearer and resets the launch cap", async () => {
+    const stub = makeStub();
+    const supervisor = supervisorFor(stub, "good", { preferredPort: await freePort() });
+    try {
+      await supervisor.start();
+      await supervisor.stop();
+      const restarted = await supervisor.start();
+      expect(restarted).toMatchObject({ phase: "listening", launchAttempts: 1 });
+      const launches = stub.records();
+      expect(launches).toHaveLength(2);
+      expect(launches[0]!.tokenHash).not.toBe(launches[1]!.tokenHash);
+    } finally {
+      await supervisor.stop();
+    }
+  }, 15_000);
+});

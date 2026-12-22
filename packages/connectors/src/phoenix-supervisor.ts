@@ -1,0 +1,627 @@
+/**
+ * Phoenix supervisor (U3a, SPE-52302; normative contract in specs/phoenix-supervision.md).
+ *
+ * Launches the Phoenix/NIF child on loopback `127.0.0.1`, preferred port 4041 with sticky
+ * ephemeral fallback when 4041 is occupied, probes readiness with a per-launch bearer, relaunches
+ * a crashed child a bounded number of times, and drains in-flight dispatches on toggle-off.
+ *
+ * The bearer is generated per launch (32 bytes from the OS CSPRNG), lives only in this module's
+ * memory, is passed to the child solely via the `KANBANOS_SWARM_BEARER_TOKEN` environment variable,
+ * and is attached by the supervisor itself as an `Authorization` header on its own loopback calls.
+ * It is never in argv, never logged, never persisted, and never part of any health projection: the
+ * supervisor record (child handle + bearer) is internal and `swarm/health` is a projection of it.
+ * This package stays dependency-free (cf. toolkit-state.ts); the host validates the health shape
+ * against the shared wire schema before it reaches the renderer.
+ */
+import { spawn, type ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { get as httpGet } from "node:http";
+import { createServer } from "node:net";
+
+import type { SwarmQuarantinedEntry, SwarmRoster } from "./swarm-roster.js";
+import type { ToolkitToolState } from "./toolkit-state.js";
+
+/** Phoenix loopback host. Hard boundary: Phoenix is never bound to a non-loopback address. */
+export const PHOENIX_LOOPBACK_HOST = "127.0.0.1";
+/** Preferred Phoenix port; if occupied at pre-flight the supervisor serves on an ephemeral fallback. */
+export const PHOENIX_PREFERRED_PORT = 4041;
+/** Readiness probe deadline after each launch. */
+export const PHOENIX_READY_TIMEOUT_MS = 10_000;
+/** Upper bound on readiness-probe pollinginterval. */
+export const PHOENIX_READY_PROBE_INTERVAL_MS = 250;
+/** Launch cap per start sequence (crash relaunches included). A launch cap, not a probe cap. */
+export const PHOENIX_MAX_LAUNCH_ATTEMPTS = 3;
+/** How long in-flight dispatches may finish after toggle-off before the child is terminated. */
+export const PHOENIX_DRAIN_TIMEOUT_MS = 15_000;
+/** Grace between SIGTERM and SIGKILL when terminating the child. */
+export const PHOENIX_TERMINATE_GRACE_MS = 1_000;
+/** Environment variable carrying the chosen port to the Phoenix child. */
+export const PHOENIX_PORT_ENV_VAR = "KANBANOS_SWARM_PORT";
+/** Environment variable carrying the per-launch bearer to the Phoenix child. Contract name. */
+export const PHOENIX_BEARER_ENV_VAR = "KANBANOS_SWARM_BEARER_TOKEN";
+
+/**
+ * Opaque per-launch bearer. The token sits in a private field, so it cannot leak through
+ * JSON serialization, spreads, or casual inspection of the supervisor record.
+ */
+export class BearerHandle {
+  #token: string | null;
+
+  private constructor(token: string | null) {
+    this.#token = token;
+  }
+
+  /** Fresh bearer: 32 bytes from the OS CSPRNG, base64url-encoded. Exists only in supervisor memory. */
+  static generate(): BearerHandle {
+    return new BearerHandle(randomBytes(32).toString("base64url"));
+  }
+
+  /** Bearer before generation / after revocation: holds no token. */
+  static empty(): BearerHandle {
+    return new BearerHandle(null);
+  }
+
+  /** Whether a token is currently held. */
+  present(): boolean {
+    return this.#token !== null;
+  }
+
+  /** `Authorization` header value for the supervisor's own loopback calls, or null when revoked. */
+  authorizationHeader(): string | null {
+    return this.#token === null ? null : `Bearer ${this.#token}`;
+  }
+
+  /** Drops the token reference. A relaunch always generates a fresh bearer. */
+  revoke(): void {
+    this.#token = null;
+  }
+}
+
+export type PhoenixSupervisorPhase = "absent" | "starting" | "listening" | "draining" | "stopped" | "failed";
+
+/** Internal failure codes; surfaced to the host only as reason codes, never with token material. */
+export type PhoenixFailureReason = "not-bundled" | "bearer_rejected" | "runtime-exit" | "ready-timeout";
+
+/**
+ * Supervisor record (internal, never serialized whole): the `child` OS handle and the `bearer`
+ * are held only here in Main. `swarm/health` is a projection of this record (see `healthWire`).
+ */
+export interface PhoenixSupervisorRecord {
+  readonly phase: PhoenixSupervisorPhase;
+  readonly child: ChildProcess | null;
+  /** Actual bound port, once listening; null until the readiness probe succeeds. */
+  readonly port: number | null;
+  readonly portSource: "preferred" | "fallback" | null;
+  readonly launchAttempts: number;
+  readonly bearer: BearerHandle;
+}
+
+/** Bearer-free view of the record, safe to log or hand to the host. */
+export interface PhoenixSupervisorStatus {
+  readonly phase: PhoenixSupervisorPhase;
+  readonly port: number | null;
+  readonly portSource: "preferred" | "fallback" | null;
+  readonly launchAttempts: number;
+  readonly failureReason: PhoenixFailureReason | null;
+}
+
+/** Wire roster entry: the `KanbanOSSwarmRosterEntry` projection (slug/skillDir/capabilities stay internal). */
+export interface SwarmRosterWireEntry {
+  readonly id: string;
+  readonly name: string;
+  readonly description: string;
+  readonly tools: readonly string[];
+  readonly skills: readonly string[];
+}
+
+/** `swarm/health` wire shape (strict in @kanbanos/shared `kanbanosSwarmHealthSchema`). */
+export interface SwarmHealthWire {
+  readonly status: "down" | "starting" | "ok" | "port-collision" | "draining";
+  /** Present iff Phoenix is listening. */
+  readonly port?: number;
+  readonly roster: readonly SwarmRosterWireEntry[];
+  readonly quarantined: readonly SwarmQuarantinedEntry[];
+}
+
+/** Projects the internal roster to the wire roster; the roster is exposed regardless of Phoenix state. */
+export function projectSwarmRoster(roster: SwarmRoster): SwarmRosterWireEntry[] {
+  return roster.agents.map((agent) => ({
+    id: agent.id,
+    name: agent.name,
+    description: agent.description,
+    tools: [...agent.tools],
+    skills: [...agent.skills],
+  }));
+}
+
+export type PhoenixDispatchRejectReason = "draining" | "down";
+
+/** Typed rejection for a `swarm_*` dispatch attempted while Phoenix is not accepting work. */
+export class PhoenixDispatchError extends Error {
+  readonly reason: PhoenixDispatchRejectReason;
+
+  constructor(reason: PhoenixDispatchRejectReason) {
+    super(`phoenix dispatch rejected: ${reason}`);
+    this.name = "PhoenixDispatchError";
+    this.reason = reason;
+  }
+}
+
+export interface PhoenixSupervisorOptions {
+  /** Phoenix binary (or, in tests, the stub command). Absence surfaces as `ENOENT` at launch. */
+  readonly binaryPath: string;
+  /** Binary arguments. Must never contain the bearer; the bearer travels by env only. */
+  readonly binaryArgs?: readonly string[];
+  /** Preferred loopback port; defaults to `PHOENIX_PREFERRED_PORT`. */
+  readonly preferredPort?: number;
+  readonly readyTimeoutMs?: number;
+  readonly readyProbeIntervalMs?: number;
+  readonly maxLaunchAttempts?: number;
+  readonly drainTimeoutMs?: number;
+  readonly terminateGraceMs?: number;
+  /** Base environment for the child; the port/bearer variables are set on top of it. */
+  readonly baseEnv?: NodeJS.ProcessEnv;
+}
+
+type LaunchOutcome =
+  | { readonly kind: "ready" }
+  | { readonly kind: "exited" }
+  | { readonly kind: "bearer_rejected" }
+  | { readonly kind: "absent" }
+  | { readonly kind: "timeout" };
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** True when binding `127.0.0.1:<port>` fails (in practice `EADDRINUSE`). The probe socket is released at once. */
+function portInUse(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const probe = createServer();
+    probe.once("error", () => resolve(true));
+    probe.listen(port, PHOENIX_LOOPBACK_HOST, () => {
+      probe.close(() => resolve(false));
+    });
+  });
+}
+
+/** An OS-assigned free loopback port: bind `127.0.0.1:0`, read the port, release. */
+function ephemeralPort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const probe = createServer();
+    probe.once("error", reject);
+    probe.listen(0, PHOENIX_LOOPBACK_HOST, () => {
+      const address = probe.address();
+      if (typeof address !== "object" || address === null) {
+        probe.close(() => reject(new Error("ephemeral port probe returned no address")));
+        return;
+      }
+      const port = address.port;
+      probe.close(() => resolve(port));
+    });
+  });
+}
+
+export class PhoenixSupervisor {
+  readonly #binaryPath: string;
+  readonly #binaryArgs: readonly string[];
+  readonly #preferredPort: number;
+  readonly #readyTimeoutMs: number;
+  readonly #readyProbeIntervalMs: number;
+  readonly #maxLaunchAttempts: number;
+  readonly #drainTimeoutMs: number;
+  readonly #terminateGraceMs: number;
+  readonly #baseEnv: NodeJS.ProcessEnv;
+
+  #phase: PhoenixSupervisorPhase = "absent";
+  #child: ChildProcess | null = null;
+  #port: number | null = null;
+  #chosenPort: number | null = null;
+  #portSource: "preferred" | "fallback" | null = null;
+  #launchAttempts = 0;
+  #bearer: BearerHandle = BearerHandle.empty();
+  #failureReason: PhoenixFailureReason | null = null;
+  #inFlight = 0;
+  #inFlightDrained: (() => void) | null = null;
+  #startPromise: Promise<void> | null = null;
+  #stopRequested = false;
+
+  constructor(options: PhoenixSupervisorOptions) {
+    const preferredPort = options.preferredPort ?? PHOENIX_PREFERRED_PORT;
+    if (!Number.isInteger(preferredPort) || preferredPort < 1 || preferredPort > 65535) {
+      throw new Error(`phoenix preferred port must be an integer in 1-65535, got ${preferredPort}`);
+    }
+    this.#binaryPath = options.binaryPath;
+    this.#binaryArgs = options.binaryArgs ?? [];
+    this.#preferredPort = preferredPort;
+    this.#readyTimeoutMs = options.readyTimeoutMs ?? PHOENIX_READY_TIMEOUT_MS;
+    this.#readyProbeIntervalMs = Math.min(
+      options.readyProbeIntervalMs ?? PHOENIX_READY_PROBE_INTERVAL_MS,
+      PHOENIX_READY_PROBE_INTERVAL_MS,
+    );
+    this.#maxLaunchAttempts = options.maxLaunchAttempts ?? PHOENIX_MAX_LAUNCH_ATTEMPTS;
+    this.#drainTimeoutMs = options.drainTimeoutMs ?? PHOENIX_DRAIN_TIMEOUT_MS;
+    this.#terminateGraceMs = options.terminateGraceMs ?? PHOENIX_TERMINATE_GRACE_MS;
+    this.#baseEnv = options.baseEnv ?? process.env;
+  }
+
+  get phase(): PhoenixSupervisorPhase {
+    return this.#phase;
+  }
+
+  /** Internal record view (child + bearer). Never serialize, log, or put this on the wire. */
+  record(): PhoenixSupervisorRecord {
+    return {
+      phase: this.#phase,
+      child: this.#child,
+      port: this.#port,
+      portSource: this.#portSource,
+      launchAttempts: this.#launchAttempts,
+      bearer: this.#bearer,
+    };
+  }
+
+  /** Bearer-free status; safe to log or return to the host. */
+  status(): PhoenixSupervisorStatus {
+    return {
+      phase: this.#phase,
+      port: this.#port,
+      portSource: this.#portSource,
+      launchAttempts: this.#launchAttempts,
+      failureReason: this.#failureReason,
+    };
+  }
+
+  /** `swarm/health` projection of the record plus the roster (exposed in every Phoenix state). */
+  healthWire(roster: SwarmRoster): SwarmHealthWire {
+    const wireRoster = projectSwarmRoster(roster);
+    const quarantined = roster.quarantined.map((entry) => ({ id: entry.id, reason: entry.reason }));
+    switch (this.#phase) {
+      case "starting":
+        return { status: "starting", roster: wireRoster, quarantined };
+      case "listening":
+        return {
+          status: this.#portSource === "fallback" ? "port-collision" : "ok",
+          ...(this.#port === null ? {} : { port: this.#port }),
+          roster: wireRoster,
+          quarantined,
+        };
+      case "draining":
+        return {
+          status: "draining",
+          ...(this.#port === null ? {} : { port: this.#port }),
+          roster: wireRoster,
+          quarantined,
+        };
+      default:
+        return { status: "down", roster: wireRoster, quarantined };
+    }
+  }
+
+  /**
+   * Toolkit tool state for Swarm (spec failure modes): absent binary is `unavailable(not-bundled)`,
+   * exhausted/bearer-rejected launches are `failed(..., retryable=false)` until toggle-or-reboot.
+   */
+  toolState(): ToolkitToolState {
+    switch (this.#phase) {
+      case "listening":
+        return { state: "ready" };
+      case "starting":
+        return { state: "starting" };
+      case "absent":
+        return { state: "unavailable", reason: "not-bundled" };
+      case "failed":
+        return { state: "failed", reason: this.#failureReason ?? "runtime-exit", retryable: false };
+      case "draining":
+        return { state: "failed", reason: "draining", retryable: true };
+      case "stopped":
+        return { state: "disabled", source: "phoenix-supervisor" };
+    }
+  }
+
+  /** Whether new `swarm_*` dispatches are accepted right now (listening only). */
+  isAcceptingDispatches(): boolean {
+    return this.#phase === "listening";
+  }
+
+  /**
+   * Runs one dispatch against the listening Phoenix, tracked as in-flight so `drain()` can wait
+   * for it. Rejects immediately with a typed `PhoenixDispatchError` while draining or down.
+   */
+  async dispatch<T>(work: () => Promise<T>): Promise<T> {
+    if (this.#phase === "draining") throw new PhoenixDispatchError("draining");
+    if (this.#phase !== "listening") throw new PhoenixDispatchError("down");
+    this.#inFlight += 1;
+    try {
+      return await work();
+    } finally {
+      this.#inFlight -= 1;
+      if (this.#inFlight === 0) {
+        this.#inFlightDrained?.();
+        this.#inFlightDrained = null;
+      }
+    }
+  }
+
+  /**
+   * Starts supervision from pre-flight (idempotent while starting/listening). Resolves when Phoenix
+   * is listening or has settled into `absent`/`failed`; never rejects for child failures.
+   */
+  async start(): Promise<PhoenixSupervisorStatus> {
+    if (this.#phase === "listening") return this.status();
+    if (this.#startPromise !== null) {
+      await this.#startPromise;
+      return this.status();
+    }
+    if (this.#phase === "draining") return this.status();
+    this.#stopRequested = false;
+    this.#failureReason = null;
+    this.#launchAttempts = 0;
+    this.#port = null;
+    this.#startPromise = this.#preFlightAndLaunch().then(
+      () => undefined,
+      () => undefined,
+    );
+    try {
+      await this.#startPromise;
+    } finally {
+      this.#startPromise = null;
+    }
+    return this.status();
+  }
+
+  /**
+   * Toggle-off / quit: health → `draining`, new dispatches fail typed-`draining` immediately,
+   * in-flight runs get up to `PHOENIX_DRAIN_TIMEOUT_MS`, then the child is terminated
+   * (TERM, grace, KILL) and the bearer revoked. Never blocks on a stuck in-flight run.
+   */
+  async drain(): Promise<void> {
+    if (this.#phase === "absent" || this.#phase === "stopped" || this.#phase === "failed") {
+      this.#bearer.revoke();
+      return;
+    }
+    this.#stopRequested = true;
+    this.#phase = "draining";
+    if (this.#inFlight > 0) {
+      await Promise.race([
+        new Promise<void>((resolve) => {
+          this.#inFlightDrained = resolve;
+        }),
+        sleep(this.#drainTimeoutMs),
+      ]);
+      this.#inFlightDrained = null;
+    }
+    if (this.#startPromise !== null) {
+      await this.#startPromise;
+      this.#startPromise = null;
+    }
+    await this.#terminateChild();
+    this.#bearer.revoke();
+    this.#port = null;
+    this.#chosenPort = null;
+    this.#child = null;
+    this.#phase = "stopped";
+  }
+
+  /** Immediate stop (app quit after drain, cleanup): terminate only the tracked child, revoke the bearer. */
+  async stop(): Promise<void> {
+    this.#stopRequested = true;
+    if (this.#startPromise !== null) {
+      await this.#startPromise;
+      this.#startPromise = null;
+    }
+    await this.#terminateChild();
+    this.#bearer.revoke();
+    this.#child = null;
+    this.#port = null;
+    this.#chosenPort = null;
+    if (this.#phase !== "absent") this.#phase = "stopped";
+  }
+
+  async #preFlightAndLaunch(): Promise<void> {
+    this.#phase = "starting";
+    // Pre-flight: bind the preferred port ourselves. Occupied means fallback — never probe,
+    // kill, or adopt whatever owns 4041; the occupant is untouched.
+    let port = this.#preferredPort;
+    let source: "preferred" | "fallback" = "preferred";
+    if (await portInUse(this.#preferredPort)) {
+      port = await ephemeralPort();
+      source = "fallback";
+    }
+    this.#chosenPort = port;
+    this.#portSource = source;
+    await this.#launchLoop(port, source);
+  }
+
+  async #launchLoop(initialPort: number, initialSource: "preferred" | "fallback"): Promise<void> {
+    let port = initialPort;
+    let source = initialSource;
+    while (this.#launchAttempts < this.#maxLaunchAttempts) {
+      if (this.#stopRequested) {
+        this.#phase = "stopped";
+        return;
+      }
+      this.#phase = "starting";
+      this.#portSource = source;
+      this.#chosenPort = port;
+      const bearer = BearerHandle.generate();
+      this.#bearer = bearer;
+      const outcome = await this.#launchOnce(port, bearer);
+      if (outcome.kind === "ready" && this.#stopRequested) {
+        await this.#terminateChild();
+        this.#child = null;
+        bearer.revoke();
+        this.#phase = "stopped";
+        return;
+      }
+      if (outcome.kind === "ready") {
+        this.#phase = "listening";
+        this.#port = port;
+        this.#failureReason = null;
+        return;
+      }
+      bearer.revoke();
+      if (this.#child !== null && outcome.kind !== "exited") {
+        await this.#terminateChild();
+        this.#child = null;
+      }
+      if (outcome.kind === "absent") {
+        // Absent binary: no attempts consumed (see #launchOnce), no retry.
+        this.#failureReason = "not-bundled";
+        this.#phase = "absent";
+        return;
+      }
+      if (outcome.kind === "bearer_rejected") {
+        // 401 against the current bearer: not the instance we launched. Stop, no retry this boot.
+        this.#failureReason = "bearer_rejected";
+        this.#phase = "failed";
+        return;
+      }
+      if (this.#stopRequested) {
+        this.#phase = "stopped";
+        return;
+      }
+      if (outcome.kind === "exited" && source === "preferred" && port === this.#preferredPort) {
+        // Race window: pre-flight passed but 4041 was taken before Phoenix bound it. One
+        // collision consumes one fallback launch against the same cap; fallback is then sticky.
+        if (await portInUse(this.#preferredPort)) {
+          port = await ephemeralPort();
+          source = "fallback";
+          this.#portSource = source;
+          this.#chosenPort = port;
+        }
+      }
+      if (this.#launchAttempts >= this.#maxLaunchAttempts) {
+        this.#failureReason = outcome.kind === "timeout" ? "ready-timeout" : "runtime-exit";
+        this.#phase = "failed";
+        return;
+      }
+      // Crash (not collision): relaunch on the same port with a fresh bearer while attempts remain.
+    }
+    this.#failureReason = "runtime-exit";
+    this.#phase = "failed";
+  }
+
+  async #launchOnce(port: number, bearer: BearerHandle): Promise<LaunchOutcome> {
+    const header = bearer.authorizationHeader();
+    const child = spawn(this.#binaryPath, [...this.#binaryArgs], {
+      env: {
+        ...this.#baseEnv,
+        [PHOENIX_PORT_ENV_VAR]: String(port),
+        [PHOENIX_BEARER_ENV_VAR]: header === null ? "" : header.slice("Bearer ".length),
+      },
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    this.#child = child;
+    this.#launchAttempts += 1;
+
+    let spawnCode: string | undefined;
+    let exited = false;
+    let settle: () => void = () => undefined;
+    const childSettled = new Promise<void>((resolve) => {
+      settle = resolve;
+    });
+    child.once("error", (error: NodeJS.ErrnoException) => {
+      spawnCode = error.code;
+      exited = true;
+      settle();
+    });
+    child.once("exit", () => {
+      exited = true;
+      settle();
+    });
+
+    const probe = this.#probeUntilReady(port, header, () => exited);
+    const outcome = await Promise.race([
+      probe,
+      childSettled.then((): LaunchOutcome => {
+        if (spawnCode === "ENOENT") {
+          // Absent binary consumes no launch attempt.
+          this.#launchAttempts -= 1;
+          this.#child = null;
+          return { kind: "absent" };
+        }
+        return { kind: "exited" };
+      }),
+    ]);
+    if (outcome.kind !== "ready") {
+      await probe.catch(() => undefined);
+      return outcome;
+    }
+    // Post-ready crash: relaunch on the same port while the launch cap remains (fresh bearer,
+    // no restart loop beyond the cap; #launchLoop fails the supervisor when it is exhausted).
+    child.once("exit", () => {
+      if (this.#child === child && this.#phase === "listening" && !this.#stopRequested) {
+        this.#child = null;
+        this.#port = null;
+        this.#bearer.revoke();
+        this.#phase = "starting";
+        this.#startPromise = this.#launchLoop(port, this.#portSource ?? "preferred").then(
+          () => undefined,
+          () => undefined,
+        );
+        void this.#startPromise.then(() => {
+          this.#startPromise = null;
+        });
+      }
+    });
+    return outcome;
+  }
+
+  /** Polls `GET http://127.0.0.1:<port>/` with the bearer until any response, a 401, or the deadline. */
+  async #probeUntilReady(
+    port: number,
+    header: string | null,
+    isExited: () => boolean,
+  ): Promise<LaunchOutcome> {
+    const deadline = Date.now() + this.#readyTimeoutMs;
+    while (Date.now() < deadline) {
+      if (isExited() || this.#stopRequested) return { kind: "exited" };
+      try {
+        const status = await this.#probeOnce(port, header, Math.max(1, Math.min(this.#readyProbeIntervalMs, deadline - Date.now())));
+        if (status === 401) return { kind: "bearer_rejected" };
+        return { kind: "ready" };
+      } catch {
+        await sleep(this.#readyProbeIntervalMs);
+      }
+    }
+    return { kind: "timeout" };
+  }
+
+  #probeOnce(port: number, header: string | null, timeoutMs: number): Promise<number> {
+    return new Promise((resolve, reject) => {
+      const request = httpGet(
+        {
+          host: PHOENIX_LOOPBACK_HOST,
+          port,
+          path: "/",
+          headers: header === null ? {} : { Authorization: header },
+        },
+        (response) => {
+          response.resume();
+          resolve(response.statusCode ?? 0);
+        },
+      );
+      request.once("error", reject);
+      request.setTimeout(timeoutMs, () => {
+        request.destroy(new Error("phoenix readiness probe timed out"));
+      });
+    });
+  }
+
+  /** Terminates only the tracked child: TERM, brief grace, then KILL. */
+  async #terminateChild(): Promise<void> {
+    const child = this.#child;
+    if (child === null || child.exitCode !== null || child.signalCode !== null) return;
+    const exited = new Promise<void>((resolve) => {
+      child.once("exit", () => resolve());
+    });
+    child.kill("SIGTERM");
+    const graceful = await Promise.race([exited.then(() => true), sleep(this.#terminateGraceMs).then(() => false)]);
+    if (!graceful) {
+      child.kill("SIGKILL");
+      await Promise.race([exited, sleep(this.#terminateGraceMs)]);
+    }
+  }
+}
