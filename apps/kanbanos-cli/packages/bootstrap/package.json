@@ -23,7 +23,8 @@
       "import": "./dist/kanbanos-protocol/toolkit.js"
     },
     "./kanbanos-protocol/server-types": {
-      "types": "./dist/kanbanos-protocol/server-types.d.ts"
+      "types": "./dist/kanbanos-protocol/server-types.d.ts",
+      "import": "./dist/kanbanos-protocol/server-types.js"
     }
   },
   "scripts": {
