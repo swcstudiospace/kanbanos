@@ -67,12 +67,27 @@ const root = process.env.KANBANOS_SOURCE_SMOKE_ROOT;
 let smokeToken = '';
 let smokeError = '';
 let rawSecretForScrub = '';
+let rawSecretFragmentScrub = [];
+let rawSecretFragmentScrubFor = '';
 function scrubSmokeText(text) {
   let out = String(text);
+  // F-43: 投递失败路径上 smokeToken/smokeError 尚未赋值，错误信息里可能只带原始密钥文件的
+  // >=8 子串（token 片段）；只按整文件脱敏漏掉片段。此处缓存原始文件全部 >=8 片段的
+  // 字面与分隔符容忍脱敏，失败路径与正常路径同等覆盖。
+  if (rawSecretForScrub && rawSecretFragmentScrubFor !== rawSecretForScrub) {
+    rawSecretFragmentScrubFor = rawSecretForScrub;
+    const fragments = new Set();
+    for (let len = 8; len <= rawSecretForScrub.length; len++) for (let i = 0; i + len <= rawSecretForScrub.length; i++) fragments.add(rawSecretForScrub.slice(i, i + len));
+    rawSecretFragmentScrub = [...fragments].sort((a, b) => b.length - a.length).map((frag) => [frag, new RegExp(frag.split('').map((ch) => ch.replace(/[.*+?^\${}()|[\]\\]/g, '\\$&')).join('[\\s|,;"\\']*'), 'g')]);
+  }
   for (const value of [smokeToken, smokeError, rawSecretForScrub].filter(Boolean)) {
     const variants = [value, encodeURIComponent(value), encodeURI(value), Buffer.from(value).toString('base64'), Buffer.from(value).toString('base64url'), Buffer.from(value).toString('hex'), Buffer.from(value, 'utf16le').toString('base64')];
     for (const variant of variants.filter(Boolean)) out = out.split(variant).join('[redacted]');
-    if (value.length >= 8) out = out.replace(new RegExp(value.split('').map((ch) => ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[\\s|,;"\\']*'), 'g'), '[redacted]');
+    if (value.length >= 8) out = out.replace(new RegExp(value.split('').map((ch) => ch.replace(/[.*+?^\${}()|[\]\\]/g, '\\$&')).join('[\\s|,;"\\']*'), 'g'), '[redacted]');
+  }
+  for (const [frag, fragRegex] of rawSecretFragmentScrub) {
+    out = out.split(frag).join('[redacted]');
+    out = out.replace(fragRegex, '[redacted]');
   }
   return out;
 }
@@ -277,14 +292,20 @@ async function waitFor(predicate, what, timeoutMs) {
       // api.github.com/code/url 归因时才被外层接受；错 feed 指向不可达主机的拒绝不算通过。
       let realCheckTimedOut = false;
       let realCheckTimer = null;
+      const realPromise = (async () => originalCheckForUpdates())();
       const deadline = new Promise((resolveDeadline, rejectDeadline) => { realCheckTimer = setTimeout(() => { realCheckTimedOut = true; rejectDeadline(new Error('real GitHub check deadline exceeded')); }, 15000); });
       try {
-        await Promise.race([originalCheckForUpdates(), deadline]);
+        await Promise.race([realPromise, deadline]);
         realCheckOutcome = 'resolved';
       } catch (error) {
         const message = String(error && error.message ? error.message : error);
         const attribution = [error && error.code, error && error.url, error && error.request?.url, error && error.stack].filter(Boolean).join(' ');
         realCheckOutcome = (realCheckTimedOut ? 'timeout:' : 'rejected:') + (message + ' ' + attribution).replace(/\s+/g, ' ').slice(0, 300);
+        if (realCheckTimedOut) {
+          // F-42: race 超时不取消底层请求；先等底层 settle 再由下方重采 evil/feed 证据（30s 宽限仍未 settle 则抛错、不发 SOURCE_SMOKE_RESULT，外层判失败，避免迟到请求晚于取证）。
+          const settled = await Promise.race([realPromise.then(() => true, () => true), new Promise((done) => setTimeout(() => done(false), 30000))]);
+          if (!settled) throw new Error('real GitHub check did not settle after deadline grace; refusing premature evidence');
+        }
       } finally { clearTimeout(realCheckTimer); }
       autoUpdater.checkForUpdates = stubCheckForUpdates;
       try {
@@ -318,7 +339,7 @@ await build({
   platform: "node",
   format: "cjs",
   ...(variant === "nsis" ? { define: { "process.platform": '"win32"' } } : {}),
-  banner: { js: "globalThis.__smokeOrder=[];globalThis.__smokeLogs=[];" + (variant === "nsis" ? "{const __cp=require('child_process');const __EE=require('events').EventEmitter;const __orig={spawn:__cp.spawn,fork:__cp.fork,exec:__cp.exec,execFile:__cp.execFile,spawnSync:__cp.spawnSync,execSync:__cp.execSync,execFileSync:__cp.execFileSync};const __isHelper=(t)=>{const s=String(t||'');return s.includes('kanbanos-update-signature.exe')||s.includes('powershell.exe');};const __rec=(n,t)=>{globalThis.__smokeOrder.push('unexpected-'+n+':'+t);return new Error('unexpected '+n+' in smoke: '+t);};const __fake=(n,t)=>{const e=__rec(n,t);const c=new __EE();c.stdout=new __EE();c.stderr=new __EE();c.stdin=new __EE();c.pid=-1;c.kill=()=>false;c.on('error',()=>{});setImmediate(()=>c.emit('error',e));return c;};const __cb=(n,t,cb)=>{if(typeof cb==='function'){cb(__rec(n,t),'','');return undefined;}return __fake(n,t);};__cp.spawn=(f,...a)=>__isHelper(f)?__fake('spawn',f):__orig.spawn.call(__cp,f,...a);__cp.fork=(m,...a)=>__isHelper(m)?__fake('fork',m):__orig.fork.call(__cp,m,...a);__cp.exec=(cmd,o,cb)=>__isHelper(cmd)?__cb('exec',cmd,typeof o==='function'?o:cb):__orig.exec.call(__cp,cmd,o,cb);__cp.execFile=(f,a,o,cb)=>__isHelper(f)?__cb('execFile',f,typeof a==='function'?a:typeof o==='function'?o:cb):__orig.execFile.call(__cp,f,a,o,cb);__cp.spawnSync=(f,...a)=>{if(__isHelper(f))throw __rec('spawnSync',f);return __orig.spawnSync.call(__cp,f,...a);};__cp.execSync=(c,...a)=>{if(__isHelper(c))throw __rec('execSync',c);return __orig.execSync.call(__cp,c,...a);};__cp.execFileSync=(f,...a)=>{if(__isHelper(f))throw __rec('execFileSync',f);return __orig.execFileSync.call(__cp,f,...a);};}" : "") + "try{globalThis.__smokeUpdater=" + (variant === "nsis" ? 'new (require("electron-updater").NsisUpdater)()' : variant === "appimage" ? 'new (require("electron-updater").AppImageUpdater)()' : 'require("electron-updater").autoUpdater') + "}catch(e){globalThis.__smokeOrder.push('updater-construction-failed:'+String(e&&e.message||e));globalThis.__smokeUpdater=null;}" },
+  banner: { js: "globalThis.__smokeOrder=[];globalThis.__smokeLogs=[];" + (variant === "nsis" ? "{const __cp=require('child_process');const __EE=require('events').EventEmitter;const __orig={spawn:__cp.spawn,fork:__cp.fork,exec:__cp.exec,execFile:__cp.execFile,spawnSync:__cp.spawnSync,execSync:__cp.execSync,execFileSync:__cp.execFileSync};const __isHelper=(t)=>{const s=String(t||'');return s.includes('kanbanos-update-signature.exe')||s.includes('powershell.exe');};const __rec=(n,t)=>{globalThis.__smokeOrder.push('unexpected-'+n+':'+t);return new Error('unexpected '+n+' in smoke: '+t);};const __note=(n,t)=>{globalThis.__smokeOrder.push('unexpected-'+n+':'+t);};const __fake=(n,t)=>{const e=__rec(n,t);const c=new __EE();c.stdout=new __EE();c.stderr=new __EE();c.stdin=new __EE();c.pid=-1;c.kill=()=>false;c.on('error',()=>{});setImmediate(()=>c.emit('error',e));return c;};const __cb=(n,t,cb)=>{if(typeof cb==='function'){cb(__rec(n,t),'','');return undefined;}return __fake(n,t);};__cp.spawn=(f,...a)=>{if(__isHelper(f))return __fake('spawn',f);__note('spawn',f);return __orig.spawn.call(__cp,f,...a);};__cp.fork=(m,...a)=>{if(__isHelper(m))return __fake('fork',m);__note('fork',m);return __orig.fork.call(__cp,m,...a);};__cp.exec=(cmd,o,cb)=>{if(__isHelper(cmd))return __cb('exec',cmd,typeof o==='function'?o:cb);__note('exec',cmd);return __orig.exec.call(__cp,cmd,o,cb);};__cp.execFile=(f,a,o,cb)=>{if(__isHelper(f))return __cb('execFile',f,typeof a==='function'?a:typeof o==='function'?o:cb);__note('execFile',f);return __orig.execFile.call(__cp,f,a,o,cb);};__cp.spawnSync=(f,...a)=>{if(__isHelper(f))throw __rec('spawnSync',f);__note('spawnSync',f);return __orig.spawnSync.call(__cp,f,...a);};__cp.execSync=(c,...a)=>{if(__isHelper(c))throw __rec('execSync',c);__note('execSync',c);return __orig.execSync.call(__cp,c,...a);};__cp.execFileSync=(f,...a)=>{if(__isHelper(f))throw __rec('execFileSync',f);__note('execFileSync',f);return __orig.execFileSync.call(__cp,f,...a);};}" : "") + "try{globalThis.__smokeUpdater=" + (variant === "nsis" ? 'new (require("electron-updater").NsisUpdater)()' : variant === "appimage" ? 'new (require("electron-updater").AppImageUpdater)()' : 'require("electron-updater").autoUpdater') + "}catch(e){globalThis.__smokeOrder.push('updater-construction-failed:'+String(e&&e.message||e));globalThis.__smokeUpdater=null;}" },
   external: ["electron", "electron-updater", "semver"],
   alias: { "@kanbanos/shared": resolve(repoRoot, "packages/shared/src/index.ts") },
   plugins: [
@@ -379,14 +400,21 @@ await build({
             setImmediate(() => child.emit('error', err));
             return child;
           }
-          export function spawn(file) { return fakeChild('spawn', file); }
-          export function fork(mod) { return fakeChild('fork', mod); }
-          export function spawnSync(file) { throw unexpectedApi('spawnSync', file); }
-          export function execSync(cmd) { throw unexpectedApi('execSync', cmd); }
+          // F-41: 非 helper 调用与 banner 同步——透传真实实现而非一律失败（合法 spawn/execFile 不误杀）；
+          // 记录经 banner 完成：realChildProcess 即被 banner 改写过的同一模块对象，banner 对非 helper
+          // 先记 unexpected-* 再调用原实现，故 bundled 与外部导入两条通道各只记一次、均不遗漏。
+          const isHelperTarget = (target) => { const s = String(target || ''); return s.includes('kanbanos-update-signature.exe') || s.includes('powershell.exe'); };
+          export function spawn(file, ...args) { if (isHelperTarget(file)) return fakeChild('spawn', file); return realChildProcess.spawn(file, ...args); }
+          export function fork(mod, ...args) { if (isHelperTarget(mod)) return fakeChild('fork', mod); return realChildProcess.fork(mod, ...args); }
+          export function spawnSync(file, ...args) { if (isHelperTarget(file)) throw unexpectedApi('spawnSync', file); return realChildProcess.spawnSync(file, ...args); }
+          export function execSync(cmd, ...args) { if (isHelperTarget(cmd)) throw unexpectedApi('execSync', cmd); return realChildProcess.execSync(cmd, ...args); }
           export function exec(cmd, options, callback) {
-            if (typeof options === 'function') { callback = options; }
-            if (callback) { callback(unexpectedApi('exec', cmd), '', ''); return undefined; }
-            return fakeChild('exec', cmd);
+            if (typeof options === 'function') { callback = options; options = undefined; }
+            if (isHelperTarget(cmd)) {
+              if (callback) { callback(unexpectedApi('exec', cmd), '', ''); return undefined; }
+              return fakeChild('exec', cmd);
+            }
+            return realChildProcess.exec(cmd, options, callback);
           }
           exec[promisify.custom] = (cmd, options) => new Promise((resolvePromise, rejectPromise) => {
             exec(cmd, options, (error, stdout, stderr) => {
@@ -398,7 +426,7 @@ await build({
           execSync[promisify.custom] = async (...args) => execSync(...args);
           function unquotePowerShellLiteral(literal) { return literal.replace(/''/g, "'").replace(/[‘’‚‛]/g, (q) => q + q).replace(/([‘’‚‛])\1/g, "$1"); }
           function extractPowerShellLiteral(command, name) {
-            const esc = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            const esc = name.replace(/[.*+?^\${}()|[\]\\]/g, "\\$&");
             const match = command.match(new RegExp(esc + "\\s*=\\s*'((?:[^']|'')*)'\\s*;"));
             if (match) return unquotePowerShellLiteral(match[1]);
             // 兜底排版引号定界（escapePowerShellLiteral 双写 ‘ ’ ‚ ‛，回退时成对还原）。
@@ -444,8 +472,8 @@ await build({
               } catch (error) { callback(error, '', ''); }
               return;
             }
-            (globalThis.__smokeOrder ??= []).push('unexpected-execFile:' + file);
-            callback(new Error('unexpected execFile in smoke: ' + file), '', '');
+            // F-41: 非 helper 透传真实 execFile（banner 记录 unexpected-* 后调用原实现），不再误杀。
+            return realChildProcess.execFile(file, args, options, callback);
           }
           execFile[promisify.custom] = (file, args, options) => new Promise((resolvePromise, rejectPromise) => {
             execFile(file, args, options, (error, stdout, stderr) => {
@@ -484,8 +512,8 @@ await build({
               writeFileSync(outputPath, JSON.stringify(s.powershellResult), 'utf8');
               return asBuffer('');
             }
-            (globalThis.__smokeOrder ??= []).push('unexpected-execFileSync:' + file);
-            throw new Error('unexpected execFileSync in smoke: ' + file);
+            // F-41: 非 helper 透传真实 execFileSync（banner 记录 unexpected-* 后调用原实现），不再误杀。
+            return realChildProcess.execFileSync(file, args, options);
           }
           execFileSync[promisify.custom] = async (file, args, options) => execFileSync(file, args, options);
           export default { execFile, execFileSync, spawn, exec, fork, spawnSync, execSync };`,
