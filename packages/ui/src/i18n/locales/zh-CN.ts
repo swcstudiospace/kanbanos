@@ -2977,6 +2977,7 @@ const zhCN: Record<string, string> = {
   "board.issues.source.notion": "Notion",
   "board.move.label": "将关联的 Linear Issue 移到",
   "board.move.button": "移动",
+  "board.move.targetState": "Linear 状态：{state}",
   "board.move.moved": "已移动关联的 Linear Issue。",
   "board.move.illegal.no-linear-link": "此任务没有关联的 Linear Issue，未做任何修改。",
   "board.move.illegal.column-not-mappable": "该列没有对应的 Linear 状态，未做任何修改。",

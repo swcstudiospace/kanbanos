@@ -3224,6 +3224,7 @@ const enUS: Record<string, string> = {
   "board.issues.source.notion": "Notion",
   "board.move.label": "Move linked Linear issue to",
   "board.move.button": "Move",
+  "board.move.targetState": "Linear state: {state}",
   "board.move.moved": "Linked Linear issue moved.",
   "board.move.illegal.no-linear-link":
     "This task has no linked Linear issue, so nothing was moved.",

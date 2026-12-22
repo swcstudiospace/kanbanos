@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   LINEAR_COLUMN_STATE,
   normalizeLinearColumnStateOverrides,
+  planLinearColumnMove,
   type BoardColumnId,
   type KanbanOSTaskMeta,
   type LinearColumnStateOverrides,
@@ -54,12 +55,17 @@ export function LinearMoveControl({
   const scopeRef = useRef(scopeKey);
   const serializedRef = useRef(serializedProp);
   const dirtyRef = useRef(false);
-  // 移动只用「已保存」映射：本组件最近一次成功保存的规范化覆盖是其权威来源，
-  // 不直接读 prop——点保存后 prop 还没回流（父组件重渲染未到）时，move() 闭包里的
-  // prop 仍是旧值，会把刚存的映射漏掉（F-1）。外部新 prop 则在下方 effect 同步进来。
-  const savedOverridesRef = useRef<LinearColumnStateOverrides>(
-    normalizeLinearColumnStateOverrides(columnStateOverrides ?? {}),
-  );
+  // 移动只用「本窗口内成功保存」过的映射：prop 源自 localStorage（TaskWindow 读取），
+  // 可被共享画像/扩展等污染（如 done='Duplicate' 这类非默认状态名，plan 的跨列名
+  // fail-safe 拦不住），故 prop 只进草稿供查看、绝不直接信任为移动依据——与 BoardPage
+  // 对静默拖放 withholding 覆盖同理。用户在窗口内显式点「保存映射」成功后，其规范化
+  // 覆盖才成为可信来源（同时更新 ref 供 move() 与 state 供渲染展示目标状态，F-1）。
+  const savedOverridesRef = useRef<LinearColumnStateOverrides>({});
+  const [trustedOverrides, setTrustedOverrides] = useState<LinearColumnStateOverrides>({});
+  const applyTrustedOverrides = (next: LinearColumnStateOverrides) => {
+    savedOverridesRef.current = next;
+    setTrustedOverrides(next);
+  };
 
   useEffect(() => {
     const scopeChanged = scopeRef.current !== scopeKey;
@@ -67,7 +73,8 @@ export function LinearMoveControl({
     if (!scopeChanged && !externalChanged) return;
     scopeRef.current = scopeKey;
     serializedRef.current = serializedProp;
-    savedOverridesRef.current = normalizeLinearColumnStateOverrides(columnStateOverrides ?? {});
+    // 外部/新任务带来的 prop 只是待查看草稿，不是可信移动依据：清空可信覆盖回默认（F-1）。
+    applyTrustedOverrides({});
     if (scopeChanged || !dirtyRef.current) {
       dirtyRef.current = false;
       setMappingDraft({ ...normalizeLinearColumnStateOverrides(columnStateOverrides ?? {}) });
@@ -105,7 +112,7 @@ export function LinearMoveControl({
     }
     dirtyRef.current = false;
     serializedRef.current = JSON.stringify(next);
-    savedOverridesRef.current = next;
+    applyTrustedOverrides(next);
     setMappingSaveFailed(false);
     setMappingSaved(true);
   };
@@ -159,6 +166,14 @@ export function LinearMoveControl({
       <Button type="submit" variant="outline" size="sm" disabled={busy}>
         {intl.formatMessage({ id: "board.move.button" })}
       </Button>
+      {(() => {
+        const plan = planLinearColumnMove(column, task.linkedIssues ?? [], trustedOverrides);
+        return plan.ok ? (
+          <span className="text-xs text-muted-foreground" data-testid="board-linear-move-target">
+            {intl.formatMessage({ id: "board.move.targetState" }, { state: plan.targetState })}
+          </span>
+        ) : null;
+      })()}
       {feedback ? (
         <p
           role={feedback.ok ? "status" : "alert"}
