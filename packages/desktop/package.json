@@ -30,7 +30,7 @@
     "test:installer-nsh-smoke": "node scripts/test-installer-nsh-smoke.mjs",
     "test:auto-update-install-reentry-smoke": "node scripts/auto-update-install-reentry-smoke.mjs",
     "test:auto-update-ca-constraints-smoke": "node scripts/auto-update-ca-constraints-smoke.mjs",
-    "test:auto-update-source-security-smoke": "node scripts/auto-update-source-security-smoke.mjs --all-legacy",
+    "test:auto-update-source-security-smoke": "node scripts/auto-update-source-security-smoke.mjs --all-legacy && node scripts/auto-update-source-security-smoke.mjs --appimage && node scripts/auto-update-source-security-smoke.mjs --nsis",
     "test:auto-update-source-security-smoke:default": "node scripts/auto-update-source-security-smoke.mjs",
     "test:auto-update-source-security-smoke:appimage": "node scripts/auto-update-source-security-smoke.mjs --appimage",
     "test:auto-update-source-security-smoke:nsis": "node scripts/auto-update-source-security-smoke.mjs --nsis",

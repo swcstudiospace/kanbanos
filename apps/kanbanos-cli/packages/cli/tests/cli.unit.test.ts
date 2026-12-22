@@ -1263,6 +1263,37 @@ test("command center keeps local commands usable before login", async () => {
   assert.match(zhPromptResult.response, /没有可用模型/);
   assert.equal(zhAppCreated, false);
   assert.equal(zhResumeCalls, 0);
+
+  // F-29: 模型检查成功（存在可选模型）时普通 prompt 必须走 getApp().submitPrompt，
+  // 不得落到 resumeApp 兜底——上文只覆盖“无模型”早退路径，本段覆盖成功路径的 resume 误调回归。
+  let okResumeCalls = 0;
+  let okSubmitted: unknown;
+  const okCommandCenter = createCommandCenter({
+    getApp: async () =>
+      ({
+        sessionId: "session-ok",
+        traceId: "trace-ok",
+        submitPrompt: async (prompt: unknown) => {
+          okSubmitted = prompt;
+          return {
+            projection: fakeProjection as never,
+            response: String(prompt),
+            traceId: "trace-ok" as never,
+            turnId: "turn-ok" as never,
+          };
+        },
+      }) as never,
+    getLocale: () => "zh-CN",
+    hasSelectableModels: async () => true,
+    resumeApp: async () => {
+      okResumeCalls += 1;
+      throw new Error("resume should not be called after successful model check");
+    },
+  });
+  const okPromptResult = await okCommandCenter("hello model", {});
+  assert.equal(okPromptResult.loginRequired, undefined);
+  assert.equal(okSubmitted, "hello model");
+  assert.equal(okResumeCalls, 0);
 });
 
 const reviewCustomCommand = {

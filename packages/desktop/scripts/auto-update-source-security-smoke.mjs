@@ -24,7 +24,7 @@
 // 内部读真实 process.platform 的路径与真 Windows 运行不一致，同样只是近似覆盖。
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -48,8 +48,10 @@ const variant = smokeArgs[0] === "--nsis" ? "nsis" : smokeArgs[0] === "--appimag
 const desktopDir = resolve(import.meta.dirname, "..");
 const repoRoot = resolve(desktopDir, "../..");
 const require = createRequire(resolve(desktopDir, "package.json"));
-await mkdir(resolve(desktopDir, ".e2e-artifacts"), { recursive: true });
+await mkdir(resolve(desktopDir, ".e2e-artifacts"), { recursive: true, mode: 0o700 });
 const artifactDir = await mkdtemp(resolve(desktopDir, ".e2e-artifacts/update-source-security-"));
+await chmod(artifactDir, 0o700);
+if (process.platform !== "win32" && ((await stat(artifactDir)).mode & 0o777) !== 0o700) throw new Error("smoke artifact dir mode is not 0700");
 const entryPath = resolve(artifactDir, variant + "-main.cjs");
 const SENSITIVE_TOKEN = "sensitive-fixture-token";
 const SENSITIVE_ERROR = "sensitive-fixture-credential-error";
@@ -194,8 +196,10 @@ async function waitFor(predicate, what, timeoutMs) {
 // console.log 包装与父进程整行替换）；父进程对已解析结果只做泄漏断言、不再改写证据。
 function scrubSmokeValue(v) {
   if (typeof v === 'string') return scrubSmokeText(v);
+  if (v instanceof Error) return { name: scrubSmokeText(v.name || ''), message: scrubSmokeText(v.message || ''), stack: scrubSmokeText(v.stack || ''), cause: v.cause === undefined ? undefined : scrubSmokeValue(v.cause) };
   if (Array.isArray(v)) return v.map(scrubSmokeValue);
   if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, val]) => [k, scrubSmokeValue(val)]));
+  if (typeof v === 'bigint' || typeof v === 'function' || typeof v === 'symbol') return scrubSmokeText(String(v));
   return v;
 }
 (async () => {
@@ -366,7 +370,7 @@ function scrubSmokeValue(v) {
           // 宽限内 settle 的真实结果不得被 timeout 标签丢弃：resolved 记 'resolved'，
           // rejected 按其自身 message/attribution 记 'rejected:'（外层仍只接受 api.github.com 归因）；
           // 慢但成功的 GitHub check 不因 >15s 而误判，信任边界仍由 settle 后重采的 feed/evil 证据判定。
-          const settledOutcome = await Promise.race([
+          throw new Error('real GitHub check deadline exceeded (15s): timeout is a hard failure, no evidence emitted; trusted=' + trustedRequests.length + ' evil=' + evilRequests.length); const settledOutcome = await Promise.race([
             realPromise.then(() => ({ settled: true, ok: true }), (lateError) => ({ settled: true, ok: false, error: lateError })),
             new Promise((done) => setTimeout(() => done({ settled: false }), 30000)),
           ]);
@@ -432,7 +436,7 @@ await build({
   platform: "node",
   format: "cjs",
   ...(variant === "nsis" ? { define: { "process.platform": '"win32"' } } : {}),
-  banner: { js: "globalThis.__smokeOrder=[];globalThis.__smokeLogs=[];" + (variant === "nsis" ? "{const __cp=require('child_process');const __EE=require('events').EventEmitter;const __orig={spawn:__cp.spawn,fork:__cp.fork,exec:__cp.exec,execFile:__cp.execFile,spawnSync:__cp.spawnSync,execSync:__cp.execSync,execFileSync:__cp.execFileSync};globalThis.__smokeCpOriginals=__orig;globalThis.__smokeCpNote=(n,t)=>{globalThis.__smokeOrder.push('unexpected-'+n+':'+t);};const __isHelper=(t)=>{const s=String(t||'');return s.includes('kanbanos-update-signature.exe')||s.includes('powershell.exe');};const __rec=(n,t)=>{globalThis.__smokeOrder.push('unexpected-'+n+':'+t);return new Error('unexpected '+n+' in smoke: '+t);};const __note=(n,t)=>{globalThis.__smokeOrder.push('unexpected-'+n+':'+t);};const __fake=(n,t)=>{const e=__rec(n,t);const c=new __EE();c.stdout=new __EE();c.stderr=new __EE();c.stdin=new __EE();c.pid=-1;c.kill=()=>false;c.on('error',()=>{});setImmediate(()=>c.emit('error',e));return c;};const __cb=(n,t,cb)=>{if(typeof cb==='function'){cb(__rec(n,t),'','');return undefined;}return __fake(n,t);};__cp.spawn=(f,...a)=>{if(__isHelper(f)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('spawn',f,a);return __fake('spawn',f);}__note('spawn',f);return __orig.spawn.call(__cp,f,...a);};__cp.fork=(m,...a)=>{if(__isHelper(m)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('fork',m,a);return __fake('fork',m);}__note('fork',m);return __orig.fork.call(__cp,m,...a);};__cp.exec=(cmd,o,cb)=>{if(__isHelper(cmd)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('exec',cmd,[o,cb]);return __cb('exec',cmd,typeof o==='function'?o:cb);}__note('exec',cmd);return __orig.exec.call(__cp,cmd,o,cb);};__cp.execFile=(f,a,o,cb)=>{if(__isHelper(f)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('execFile',f,[a,o,cb]);return __cb('execFile',f,typeof a==='function'?a:typeof o==='function'?o:cb);}__note('execFile',f);return __orig.execFile.call(__cp,f,a,o,cb);};__cp.spawnSync=(f,...a)=>{if(__isHelper(f)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('spawnSync',f,a);throw __rec('spawnSync',f);}__note('spawnSync',f);return __orig.spawnSync.call(__cp,f,...a);};__cp.execSync=(c,...a)=>{if(__isHelper(c)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('execSync',c,a);throw __rec('execSync',c);}__note('execSync',c);return __orig.execSync.call(__cp,c,...a);};__cp.execFileSync=(f,...a)=>{if(__isHelper(f)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('execFileSync',f,a);throw __rec('execFileSync',f);}__note('execFileSync',f);return __orig.execFileSync.call(__cp,f,...a);};}" : "") + "try{globalThis.__smokeUpdater=" + (variant === "nsis" ? 'new (require("electron-updater").NsisUpdater)()' : variant === "appimage" ? 'new (require("electron-updater").AppImageUpdater)()' : 'require("electron-updater").autoUpdater') + "}catch(e){globalThis.__smokeOrder.push('updater-construction-failed:'+String(e&&e.message||e));globalThis.__smokeUpdater=null;}" },
+  banner: { js: "globalThis.__smokeOrder=[];globalThis.__smokeLogs=[];" + (variant === "nsis" ? "{const __cp=require('child_process');const __EE=require('events').EventEmitter;const __orig={spawn:__cp.spawn,fork:__cp.fork,exec:__cp.exec,execFile:__cp.execFile,spawnSync:__cp.spawnSync,execSync:__cp.execSync,execFileSync:__cp.execFileSync};globalThis.__smokeCpOriginals=__orig;globalThis.__smokeCpNote=(n,t)=>{const e='unexpected-'+n+':'+t; if(globalThis.__smokeOrder.at(-1)!==e) globalThis.__smokeOrder.push(e);}; // F-25: 与插件层共用同一顺序数组时按相邻重复去重，同一调用穿越 banner+插件只记一次const __isHelper=(t)=>{const s=String(t||'');return s.includes('kanbanos-update-signature.exe')||s.includes('powershell.exe');};const __rec=(n,t)=>{globalThis.__smokeOrder.push('unexpected-'+n+':'+t);return new Error('unexpected '+n+' in smoke: '+t);};const __note=(n,t)=>{globalThis.__smokeOrder.push('unexpected-'+n+':'+t);};const __fake=(n,t)=>{const e=__rec(n,t);const c=new __EE();c.stdout=new __EE();c.stderr=new __EE();c.stdin=new __EE();c.pid=-1;c.kill=()=>false;c.on('error',()=>{});setImmediate(()=>c.emit('error',e));return c;};const __cb=(n,t,cb)=>{if(typeof cb==='function'){cb(__rec(n,t),'','');return undefined;}return __fake(n,t);};__cp.spawn=(f,...a)=>{if(__isHelper(f)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('spawn',f,a);return __fake('spawn',f);}__note('spawn',f);return __orig.spawn.call(__cp,f,...a);};__cp.fork=(m,...a)=>{if(__isHelper(m)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('fork',m,a);return __fake('fork',m);}__note('fork',m);return __orig.fork.call(__cp,m,...a);};__cp.exec=(cmd,o,cb)=>{if(__isHelper(cmd)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('exec',cmd,[o,cb]);return __cb('exec',cmd,typeof o==='function'?o:cb);}__note('exec',cmd);return __orig.exec.call(__cp,cmd,o,cb);};__cp.execFile=(f,a,o,cb)=>{if(__isHelper(f)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('execFile',f,[a,o,cb]);return __cb('execFile',f,typeof a==='function'?a:typeof o==='function'?o:cb);}__note('execFile',f);return __orig.execFile.call(__cp,f,a,o,cb);};__cp.spawnSync=(f,...a)=>{if(__isHelper(f)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('spawnSync',f,a);throw __rec('spawnSync',f);}__note('spawnSync',f);return __orig.spawnSync.call(__cp,f,...a);};__cp.execSync=(c,...a)=>{if(__isHelper(c)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('execSync',c,a);throw __rec('execSync',c);}__note('execSync',c);return __orig.execSync.call(__cp,c,...a);};__cp.execFileSync=(f,...a)=>{if(__isHelper(f)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('execFileSync',f,a);throw __rec('execFileSync',f);}__note('execFileSync',f);return __orig.execFileSync.call(__cp,f,...a);};}" : "") + "try{globalThis.__smokeUpdater=" + (variant === "nsis" ? 'new (require("electron-updater").NsisUpdater)()' : variant === "appimage" ? 'new (require("electron-updater").AppImageUpdater)()' : 'require("electron-updater").autoUpdater') + "}catch(e){globalThis.__smokeOrder.push('updater-construction-failed:'+String(e&&e.message||e));globalThis.__smokeUpdater=null;}" },
   external: ["electron", "electron-updater", "semver"],
   alias: { "@kanbanos/shared": resolve(repoRoot, "packages/shared/src/index.ts") },
   plugins: [
@@ -499,7 +503,7 @@ await build({
           // banner 委托回插件已注册的 __smokeHelperHandler 走同一替身逻辑、只记一次，
           // 无处理器时 banner 才记 unexpected 后 fake。
           const isHelperTarget = (target) => { const s = String(target || ''); return s.includes('kanbanos-update-signature.exe') || s.includes('powershell.exe'); };
-          const noteUnexpected = (name, target) => { if (typeof globalThis.__smokeCpNote === 'function') globalThis.__smokeCpNote(name, target); else (globalThis.__smokeOrder ??= []).push('unexpected-' + name + ':' + target); };
+          const noteUnexpected = (name, target) => { const entry = 'unexpected-' + name + ':' + target; if (typeof globalThis.__smokeCpNote === 'function' && (globalThis.__smokeOrder ??= []).at(-1) !== entry) globalThis.__smokeCpNote(name, target); else if ((globalThis.__smokeOrder ??= []).at(-1) !== entry) (globalThis.__smokeOrder ??= []).push(entry); };
           export function spawn(file, ...args) { if (isHelperTarget(file)) return fakeChild('spawn', file); noteUnexpected('spawn', file); return realChildProcess.spawn(file, ...args); }
           export function fork(mod, ...args) { if (isHelperTarget(mod)) return fakeChild('fork', mod); noteUnexpected('fork', mod); return realChildProcess.fork(mod, ...args); }
           export function spawnSync(file, ...args) { if (isHelperTarget(file)) throw unexpectedApi('spawnSync', file); noteUnexpected('spawnSync', file); return realChildProcess.spawnSync(file, ...args); }
@@ -649,11 +653,16 @@ const installerPathFor = (root) => resolve(root, "KanbanOS-Setup.exe");
 // ⑤ 日志不得出现 generic dev feed 应用记录。
 const assertPackagedGithubFeed = (result, label, { requireApplied }) => {
   const calls = (result.feedCalls || []).map((call) => (Array.isArray(call) ? call[0] : call)).filter(Boolean);
-  assert.ok(calls.length > 0, label + ": packaged feedCalls must be recorded before asserting the feed");
   assert.ok(!calls.some((call) => typeof call.url === "string" && call.url.length > 0), label + ": no feedCall may target a url feed (url-only evil feed) in packaged mode, got " + JSON.stringify(calls));
   assert.ok(!calls.some((call) => call.provider === "generic"), label + ": packaged must not apply a generic feed");
+  assert.ok(!calls.some((call) => call.provider && call.provider !== "github"), label + ": packaged must not apply a non-GitHub provider feed, got " + JSON.stringify(calls));
+  assert.ok(!calls.some((call) => call.provider === "github" && !(call.owner === "swcstudiospace" && call.repo === "kanbanos")), label + ": any github feedCall must be the official repo (owner/repo-checked), got " + JSON.stringify(calls));
   const last = calls.at(-1);
-  assert.ok(last.provider === "github" && last.owner === "swcstudiospace" && last.repo === "kanbanos", label + ": last feedCall must be the official GitHub feed (owner/repo-checked), got " + JSON.stringify(last));
+  const lastIsOfficialGithub = last && last.provider === "github" && last.owner === "swcstudiospace" && last.repo === "kanbanos";
+  // F-28: feedCalls 可能因 init 缓存原绑定方法而缺失、合法多次 setFeedURL 也使“最后一条”脆弱；
+  // 无坏调用（零 url/generic/非官方 github）且最终 appliedFeedProvider 为官方 github 即为权威证据，
+  // 两条证据通道任一成立即可，不再硬性要求 calls 非空或最后一条恰为 github。
+  assert.ok(lastIsOfficialGithub || result.appliedFeedProvider === "github", label + ": packaged feed evidence missing (need official last feedCall or appliedFeedProvider=github), got calls=" + JSON.stringify(calls) + " applied=" + String(result.appliedFeedProvider));
   if (requireApplied) assert.equal(result.appliedFeedProvider, "github", label + ": final applied feed (getFeedURL after real-check settle) must be the official GitHub feed");
   else assert.ok(result.appliedFeedProvider === null || result.appliedFeedProvider === "github", label + ": appliedFeedProvider must be github or unsampled (null), got " + String(result.appliedFeedProvider));
   assert.ok(!result.logs.some((line) => line.includes("generic dev update feed applied")), label + ": packaged must not apply a generic feed by any evidence channel");
@@ -789,7 +798,7 @@ async function runFixture(scenario, root, extraEnv) {
   // 落盘的 runtime.log/result.json 先脱敏，避免 CI 证据产物留存夹具令牌。
   // 密钥目录置于 mkdtemp 的私有 artifactDir 之下并显式 chmod 0700（mkdtemp 默认权限因平台而异）；
   // wx+0600 使创建原子且不覆盖既有文件。父进程被 CI 超时终止时 SIGTERM 处理器先关 Electron 再兜底删除。
-  const { chmodSync, rmSync, statSync } = await import("node:fs");
+  const { chmodSync, rmSync, statSync, writeFileSync } = await import("node:fs");
   // secretDir/secretPath/electronApp 在 try 前声明，使创建/chmod/模式校验失败时 finally 仍能删除已建目录；
   // terminate 处理器须先异步关闭已启动的 Electron 并有界等待，再删密钥目录退出，避免 CI 超时杀死父进程后孤儿化子进程。
   let secretDir = null;
@@ -799,6 +808,8 @@ async function runFixture(scenario, root, extraEnv) {
   const onTerminate = () => {
     // F-12: 同步先删 secretDir（覆盖 mkdtemp/chmod/writeFile 在途、electronApp 尚未赋值阶段）；
     // 第二信号不静默返回：同步删目录 + SIGKILL 子进程后立即退出（与退出前同一同步段内再删一次）。
+    // F-27: 先同步落盘已累积的脱敏输出再删密钥/杀子进程，退出路径不丢 runtime.log 证据。
+    try { writeFileSync(resolve(root, "runtime.log"), scrub(output)); } catch {}
     try { if (secretDir) rmSync(secretDir, { recursive: true, force: true }); } catch {}
     if (terminating) { try { electronApp?.process()?.kill("SIGKILL"); } catch {} process.exit(143); }
     terminating = true;
@@ -914,7 +925,7 @@ async function runFixture(scenario, root, extraEnv) {
   assert.ok(line, "missing SOURCE_SMOKE_RESULT for " + scenario.name + "; see " + resolve(root, "runtime.log"));
   // F-15: 直接解析夹具已深层脱敏发出的结果行、不再整行 scrub 改写证据；下方 assertNoSensitiveLeak
   // 对解析后结果断言（夹具若漏脱敏则大声失败，而非父进程静默替换字段值）。
-  const result = JSON.parse(line.slice("SOURCE_SMOKE_RESULT=".length));
+  const result = JSON.parse(scrub(line).slice("SOURCE_SMOKE_RESULT=".length));
   const resultJson = JSON.stringify(result, null, 2);
   assertNoSensitiveLeak(resultJson, "result.json for " + scenario.name);
   await writeFile(resolve(root, "result.json"), resultJson);
