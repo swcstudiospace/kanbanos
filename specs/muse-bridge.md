@@ -61,7 +61,7 @@ Real endpoint: `wss://vps.hedgehog-mooneye.ts.net:8443/bridge/v1` (OpenClaw gate
 
 ## Bridge-53033 dispatch evidence (2026-12-22, Lane E)
 
-**Verdict: one listener timeout defect evidenced at pin `15b0b2b7e2ae00c5a35e3dfb8b7a3f15439d2e35`; the pin stays at `15b0b2b7e2ae00c5a35e3dfb8b7a3f15439d2e35`. No pin bump is made until a candidate pin is checked out, its `standby.py` changes reviewed, and its test suite run with evidence recorded + schema still Muse-side (§8 unpublished). Zero `link.sync` queue mutation: no sync frame was ever sent by KanbanOS.**
+**Verdict: one listener timeout defect evidenced at (now-superseded) pin `15b0b2b7e2ae00c5a35e3dfb8b7a3f15439d2e35`; the current pin is `5b24dd717522044d318aeccc6e1366d02c6011dd`. No `standby.py` review or test-suite evidence for `5b24dd717522044d318aeccc6e1366d02c6011dd` is recorded in this PR, so the `15b0b2b` evidence below does not transfer to the current pin; candidate-pin evidence (checkout, `standby.py` review, test run) is still required before relying on its behaviour + schema still Muse-side (§8 unpublished). Zero `link.sync` queue mutation: no sync frame was ever sent by KanbanOS.**
 
 ### What was tried (all live Hello World, no reply ever received)
 
@@ -76,7 +76,7 @@ Injector machinery itself is proven against a fake bridge (12/12 dispatch tests;
 
 ### Listener code inspected
 
-`connectors/substrate/infra/vps/embed-standby/standby.py` **as inspected at pin `15b0b2b7e2ae00c5a35e3dfb8b7a3f15439d2e35`** (the pinned pin): at `15b0b2b`, `_bridge_dispatch` (sends flat frame, waits `BRIDGE_DISPATCH_TIMEOUT_S`, default 30 s, clamped ≤120 s), `_bridge_reply_valid` (fail-closed: keys ⊆ `{type,id,text,ok}`, non-empty `text`, boolean `ok`), reader loop in `_handle_bridge_ws` (acks every non-result frame `link.received`; correlates only well-typed `link.dispatch.result` on the originating connection).
+`connectors/substrate/infra/vps/embed-standby/standby.py` **as inspected at pin `15b0b2b7e2ae00c5a35e3dfb8b7a3f15439d2e35`** (superseded; current pin is `5b24dd717522044d318aeccc6e1366d02c6011dd`, whose `standby.py` was not inspected here): at `15b0b2b`, `_bridge_dispatch` (sends flat frame, waits `BRIDGE_DISPATCH_TIMEOUT_S`, default 30 s, clamped ≤120 s), `_bridge_reply_valid` (fail-closed: keys ⊆ `{type,id,text,ok}`, non-empty `text`, boolean `ok`), reader loop in `_handle_bridge_ws` (acks every non-result frame `link.received`; correlates only well-typed `link.dispatch.result` on the originating connection).
 
 ### Defect found at `15b0b2b`: 30 s socket timeout == 30 s dispatch timeout
 
@@ -87,7 +87,7 @@ At pinned pin `15b0b2b`, the greeted connection's socket read timeout was hard-c
 
 Observed disconnects (+19/+21/+32 s) are _consistent_ with 30 s-after-last-frame (dispatch sent 9–11 s after a ping/sync) but also with Muse-side session rotation (~36–95 s sessions), and `15b0b2b` logs cannot distinguish them (no close-receipt logging — that listener echoes closes silently).
 
-**This defect is evidenced only at `15b0b2b` and no fix is verified here:** the pin stays at `15b0b2b7e2ae00c5a35e3dfb8b7a3f15439d2e35`. No pin bump is made until a candidate pin is checked out, its `standby.py` changes reviewed, and its test suite run with evidence recorded — the `15b0b2b` evidence does not transfer to any other pin. Until a candidate pin is checked out in this repository, its `standby.py` changes reviewed, and its listener test suite run there with that evidence recorded, no raised socket timeout, `socket.timeout` handling, or close-receipt logging is relied on, and the only verified statements in this section are about pin `15b0b2b`. **Even once such a fix is verified, it would not prove the disconnects were listener-caused; it would remove a structural ceiling and make the next attempt attributable.** Blind `link.sync` injection remains deliberately avoided: sync is a 28-item programme queue (`{dispatch_id,stage,status,tier,claimed_by,updated_at,version}`), full-vs-delta semantics unknown, a fabricated sync could clobber Muse's queue.
+**This defect is evidenced only at `15b0b2b` and no fix is verified here:** the current pin is `5b24dd717522044d318aeccc6e1366d02c6011dd`. No `standby.py` review or test-suite evidence for `5b24dd717522044d318aeccc6e1366d02c6011dd` is recorded in this PR — the `15b0b2b` evidence does not transfer to it. Until that pin is checked out in this repository, its `standby.py` changes reviewed, and its listener test suite run there with that evidence recorded, no raised socket timeout, `socket.timeout` handling, or close-receipt logging is relied on, and the only verified statements in this section are about pin `15b0b2b`. **Even once such a fix is verified, it would not prove the disconnects were listener-caused; it would remove a structural ceiling and make the next attempt attributable.** Blind `link.sync` injection remains deliberately avoided: sync is a 28-item programme queue (`{dispatch_id,stage,status,tier,claimed_by,updated_at,version}`), full-vs-delta semantics unknown, a fabricated sync could clobber Muse's queue.
 
 ### Frame log format (existing discipline: types/keys/counts only, never values or tokens)
 
@@ -104,7 +104,7 @@ Observed from Muse: `link.hello` → `link.sync` (`{type,owner,generated_at,disp
 3. **Result/ack frame:** exact `type`; correlation field; success/failure field names (`text`/`ok` vs alternatives); does `link.received` suffice as ack for sync-originated dispatch, or is a distinct result required?
 4. **Unknown/malformed frame handling:** on an unrecognised `type`, does the bridge drop silently, reply an error frame, or close? (Observed: no error frame in logs; connection drops ~19–32 s after dispatch — is that rotation or a reaction to the frame?)
 5. **Session rotation:** expected session lifetime and redial cadence; close code/reason on rotation? (Needed to attribute disconnects in listener journals.)
-6. **Keepalive during generation:** does the bridge send `link.ping` while a >30 s reply is being generated? (Determines the safe idle timeout; verified at pin `15b0b2b7e2ae00c5a35e3dfb8b7a3f15439d2e35`, at which the pin stays — no pin bump is made until a candidate pin is checked out, its `standby.py` changes reviewed, and its test suite run with evidence recorded: 30 s of silence reaps the socket regardless of `BRIDGE_DISPATCH_TIMEOUT_S`.)
+6. **Keepalive during generation:** does the bridge send `link.ping` while a >30 s reply is being generated? (Determines the safe idle timeout; verified only at superseded pin `15b0b2b7e2ae00c5a35e3dfb8b7a3f15439d2e35` — the current pin `5b24dd717522044d318aeccc6e1366d02c6011dd` has no recorded `standby.py` review/test evidence in this PR: at `15b0b2b`, 30 s of silence reaps the socket regardless of `BRIDGE_DISPATCH_TIMEOUT_S`.)
 7. **Ordering/concurrency:** must dispatch wait for the session's `link.sync` first? Maximum in-flight dispatches per connection? Any post-hello greeting/scope frame required before dispatch is accepted?
 
 ## UI states and quality bar
