@@ -222,14 +222,21 @@ export function LinearMoveControl({
                   placeholder={LINEAR_COLUMN_STATE[option]}
                   onKeyDown={(event) => {
                     // 输入框内按 Enter 只确认/保存映射，绝不冒泡成表单提交触发移动；
-                    // IME 组词中的 Enter 只确认候选，不保存（F-7）。
+                    // IME 组词中的 Enter 只确认候选，不保存（F-7）。组词 Enter 同样
+                    // 必须 preventDefault，否则浏览器会把这次 Enter 变成表单提交、
+                    // 直接触发真实移动（F-1）。
+                    const isEnterLike =
+                      event.key === "Enter" || event.nativeEvent.keyCode === 229;
                     if (
+                      !isEnterLike ||
                       !shouldSaveMappingOnKey(event.key, {
                         isComposing: event.nativeEvent.isComposing,
                         keyCode: event.nativeEvent.keyCode,
                       })
-                    )
+                    ) {
+                      if (isEnterLike) event.preventDefault();
                       return;
+                    }
                     event.preventDefault();
                     saveMapping();
                   }}

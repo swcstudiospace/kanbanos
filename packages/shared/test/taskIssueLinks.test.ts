@@ -290,6 +290,19 @@ describe("planLinearColumnMove / pickLinearStateId / groupTaskIssuesByState", ()
       ok: false,
       reason: "state-conflict",
     });
+    // 反向同样冲突：另一列的覆盖等于目标列默认名时，向目标列移动也拒绝（F-2）。
+    expect(planLinearColumnMove("done", [linear], { running: "Done" })).toEqual({
+      ok: false,
+      reason: "state-conflict",
+    });
+    expect(planLinearColumnMove("done", [linear], { running: "done" })).toEqual({
+      ok: false,
+      reason: "state-conflict",
+    });
+    expect(planLinearColumnMove("failed", [linear], { done: "Canceled" })).toEqual({
+      ok: false,
+      reason: "state-conflict",
+    });
     // 本列自己的默认名与非默认自定义名仍可用。
     expect(planLinearColumnMove("failed", [linear], { failed: "Canceled" })).toMatchObject({
       ok: true,

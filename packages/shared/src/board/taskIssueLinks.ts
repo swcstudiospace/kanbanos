@@ -322,22 +322,22 @@ export function planLinearColumnMove(
   if (column === "unclassified") return { ok: false, reason: "column-not-mappable" };
   const normalized = normalizeLinearColumnStateOverrides(columnStateOverrides);
   const override = normalized[column];
-  // 覆盖若与另一可移动列的生效状态名相同（不区分大小写）——无论对方用的是
-  // 默认名（如把 done 映射到 Canceled）还是自己的自定义覆盖名（如两列都填 'Shipped'）——
-  // 视为冲突并拒绝移动（state-conflict），绝不静默回退本列默认冒充已保存映射（F-4）。
-  const namesOtherColumnState =
-    override !== undefined &&
-    MOVABLE_LINEAR_COLUMNS.some(
-      (other) =>
-        other !== column &&
-        (normalized[other] ?? LINEAR_COLUMN_STATE[other]).toLowerCase() ===
-          override.toLowerCase(),
-    );
+  const targetState = override ?? LINEAR_COLUMN_STATE[column];
+  // 目标列的生效状态名（覆盖或默认）若与另一可移动列的生效状态名相同（不区分
+  // 大小写）——无论哪个是默认名、哪个是自定义覆盖（如 done 映射到 Canceled，
+  // 或 running 映射到 Done 时向 done 移动）——视为冲突并拒绝移动
+  // （state-conflict），绝不静默回退本列默认冒充已保存映射（F-2/F-4）。
+  const namesOtherColumnState = MOVABLE_LINEAR_COLUMNS.some(
+    (other) =>
+      other !== column &&
+      (normalized[other] ?? LINEAR_COLUMN_STATE[other]).toLowerCase() ===
+        targetState.toLowerCase(),
+  );
   if (namesOtherColumnState) return { ok: false, reason: "state-conflict" };
   return {
     ok: true,
     issueRefs: linear.map((issue) => issue.identifier ?? issue.id),
-    targetState: override ?? LINEAR_COLUMN_STATE[column],
+    targetState,
   };
 }
 

@@ -126,6 +126,52 @@ describe("LinearMoveControl wiring (F-8)", () => {
     expect(mutations).toEqual(["s-done"]);
   });
 
+  it("F-1: IME-composing Enter is prevented, saves nothing, and does not submit a move", async () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const onSave = vi.fn(() => true);
+    const onMoved = vi.fn();
+    await act(() => {
+      root?.render(
+        <KanbanOSIntlProvider initialLocale="en-US">
+          <ServiceProvider
+            services={{ credentialService: { load: async () => "tok" } } as never}
+          >
+            <LinearMoveControl
+              task={task("t1")}
+              onMoved={onMoved}
+              columnStateOverrides={{}}
+              onSaveColumnStateOverrides={onSave}
+            />
+          </ServiceProvider>
+        </KanbanOSIntlProvider>,
+      );
+    });
+    const doneInput = container.querySelector<HTMLInputElement>(
+      '[data-testid="board-linear-mapping-done"]',
+    );
+    expect(doneInput).toBeTruthy();
+    await act(async () => setInputValue(doneInput!, "Shipped"));
+    for (const composing of [true, false]) {
+      const event = new KeyboardEvent("keydown", {
+        key: "Enter",
+        bubbles: true,
+        cancelable: true,
+        ...(composing ? {} : { keyCode: 229 }),
+      });
+      Object.defineProperty(event, "isComposing", { value: composing });
+      await act(async () => {
+        doneInput!.dispatchEvent(event);
+      });
+      // 组词 Enter 必须被拦截：不落盘映射、不冒泡成表单提交触发移动（F-1）。
+      expect(event.defaultPrevented).toBe(true);
+      expect(onSave).not.toHaveBeenCalled();
+      expect(mutations).toEqual([]);
+      expect(onMoved).not.toHaveBeenCalled();
+    }
+  });
+
   it("F-6: persisted mapping is trusted on mount and survives an unrelated save", async () => {
     const container = document.createElement("div");
     document.body.appendChild(container);
