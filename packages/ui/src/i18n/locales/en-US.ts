@@ -2083,7 +2083,7 @@ const enUS: Record<string, string> = {
     "Local endpoints usually work without an API key. Enter one only if your local server requires it.",
   "login.local.emptyBaseUrlError": "Enter the local endpoint URL.",
   "login.local.invalidBaseUrlError":
-    "Enter a valid local endpoint URL (localhost, .local, or a loopback/private IP), for example http://localhost:11434/v1.",
+    "Enter a valid local endpoint URL (localhost or a loopback/private IP), for example http://localhost:11434/v1.",
   "login.providers.title": "Sign-in providers",
   "login.providers.unsupported": "Not available yet",
   "login.providers.starting": "Starting sign-in…",

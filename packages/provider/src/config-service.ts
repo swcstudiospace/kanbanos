@@ -167,6 +167,8 @@ function classifyIpv6Groups(groups: readonly number[]): "blocked" | "local" | "o
   if ((g0 & 0xffc0) === 0xfe80) return "blocked";
   // Multicast ff00::/8 and discard-only 0100::/8 are prefix ranges, not single groups.
   if ((g0 & 0xff00) === 0xff00 || (g0 & 0xff00) === 0x0100) return "blocked";
+  // AWS EC2 IMDS IPv6 address fd00:ec2::254: a single well-known metadata
+  // address inside ULA space, blocked like 169.254.169.254.
   if (
     g0 === 0xfd00 &&
     g1 === 0x0ec2 &&
@@ -183,17 +185,21 @@ function classifyIpv6Groups(groups: readonly number[]): "blocked" | "local" | "o
 }
 
 /**
- * Server-side mirror of the onboarding form's local-endpoint rule: only literal
- * loopback/private IPs or localhost/.local/.home.arpa names may be persisted for
- * the local template, regardless of which client calls createPersonalProvider.
- * Public DNS names are rejected so resolution/redirects cannot smuggle the
- * backend fetch to link-local, metadata, or other internal targets.
+ * Local-endpoint rule shared by the server and the onboarding UI (single copy,
+ * exported): only literal loopback/private IPs or `localhost`/`*.localhost`
+ * names may be persisted for the local template, regardless of which client
+ * calls createPersonalProvider. Other names (.local/.home.arpa/DNS) are
+ * rejected because their resolution is attacker-controllable (mDNS/DNS can
+ * point them at blocked internal addresses) and cannot be re-checked here.
+ * `localhost` is OS-defined loopback, so resolution cannot smuggle fetches
+ * off-machine; fetch-time callers must still refuse redirects (see
+ * fetchLocalProviderUrl) because a local endpoint can 3xx elsewhere.
  */
 function stripHostDecorations(hostnameRaw: string): string {
   return hostnameRaw.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
 }
 
-function assertValidLocalBaseUrl(value: string): void {
+function assertValidLocalHost(value: string): URL {
   let parsed: URL;
   try {
     parsed = new URL(value);
@@ -210,19 +216,12 @@ function assertValidLocalBaseUrl(value: string): void {
         ? classifyIpv6Groups(ipv6)
         : "blocked"
       : "name";
-  const isLocalName =
-    hostname === "localhost" ||
-    hostname.endsWith(".localhost") ||
-    hostname.endsWith(".local") ||
-    hostname === "home.arpa" ||
-    hostname.endsWith(".home.arpa");
+  const isLocalName = hostname === "localhost" || hostname.endsWith(".localhost");
   if (
     (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
     !hostname ||
     parsed.username ||
     parsed.password ||
-    parsed.search ||
-    parsed.hash ||
     hostname === "metadata.google.internal" ||
     hostname === "metadata" ||
     hostname === "instance-data" ||
@@ -231,6 +230,80 @@ function assertValidLocalBaseUrl(value: string): void {
   ) {
     throw new Error(`本地供应商 baseUrl 无效: ${value}`);
   }
+  return parsed;
+}
+
+export function assertValidLocalBaseUrl(value: string): void {
+  const parsed = assertValidLocalHost(value);
+  if (parsed.search || parsed.hash) {
+    throw new Error(`本地供应商 baseUrl 无效: ${value}`);
+  }
+}
+
+/** Canonical form shared with the UI: origin + pathname with trailing slashes stripped. */
+export function normalizeLocalBaseUrl(value: string): string | null {
+  try {
+    const parsed = assertValidLocalHost(value);
+    if (parsed.search || parsed.hash) return null;
+    const pathname = parsed.pathname.replace(/\/+$/, "");
+    return `${parsed.origin}${pathname === "" ? "/" : pathname}`;
+  } catch {
+    return null;
+  }
+}
+
+/** Blocked literal/metadata hosts are rejected for every provider, not only local-template ones. */
+function assertNotBlockedBaseUrl(value: string | undefined): void {
+  if (!value) return;
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    return;
+  }
+  const hostname = stripHostDecorations(parsed.hostname);
+  if (
+    hostname === "metadata.google.internal" ||
+    hostname === "metadata" ||
+    hostname === "instance-data"
+  ) {
+    throw new Error(`供应商 baseUrl 无效: ${value}`);
+  }
+  const ipv4 = parseIpv4Groups(hostname);
+  const classification = ipv4
+    ? classifyIpv4Octets(ipv4)
+    : hostname.includes(":")
+      ? (() => {
+          const groups = parseIpv6Groups(hostname);
+          return groups ? classifyIpv6Groups(groups) : "blocked";
+        })()
+      : "name";
+  if (classification === "blocked") {
+    throw new Error(`供应商 baseUrl 无效: ${value}`);
+  }
+}
+
+/**
+ * Fetch-time guard for local providers: re-validate the target host and refuse
+ * redirects entirely (`redirect: "error"`) so a permitted local endpoint cannot
+ * 3xx the backend request to a public or link-local/metadata target. Callers
+ * that must follow a redirect must re-validate each hop via
+ * assertValidLocalRedirectTarget instead of default following.
+ */
+export function assertValidLocalRedirectTarget(currentUrl: string, location: string): string {
+  const resolved = new URL(location, currentUrl);
+  assertValidLocalHost(resolved.origin + resolved.pathname);
+  return resolved.toString();
+}
+
+export async function fetchLocalProviderUrl(
+  input: string | URL,
+  init: RequestInit = {},
+): Promise<Response> {
+  const url = input.toString();
+  const parsed = new URL(url);
+  assertValidLocalHost(parsed.origin + parsed.pathname);
+  return fetch(url, { ...init, redirect: "error" });
 }
 
 /** Validate the effective (post-overlay) config of a local-template provider; a missing baseUrl is invalid, not a pass. */
@@ -293,10 +366,13 @@ export class ProviderConfigService implements ProviderSource<ProviderConfigSnaps
     // 全量导入/分发与字段编辑不同；新信封未带默认选择时必须清除，不能继承接收端旧值。
     return this.#personalRepository.update(() => {
       for (const rule of config.providers.rules()) {
-        if (rule.templateId !== LOCAL_TEMPLATE_ID) continue;
-        const template =
-          config.providerTemplates?.get(LOCAL_TEMPLATE_ID) ??
-          kanbanosBuiltin.providerTemplates?.get(LOCAL_TEMPLATE_ID);
+        if (rule.templateId !== LOCAL_TEMPLATE_ID) {
+          assertNotBlockedBaseUrl(rule.config.api?.baseUrl);
+          continue;
+        }
+        const template = config.providerTemplates
+          ? config.providerTemplates.get(LOCAL_TEMPLATE_ID)
+          : kanbanosBuiltin.providerTemplates?.get(LOCAL_TEMPLATE_ID);
         if (!template) throw new Error(`Provider Template 不存在: ${LOCAL_TEMPLATE_ID}`);
         assertValidLocalProviderConfig(template.config.overlay(rule.config));
       }
@@ -362,12 +438,23 @@ export class ProviderConfigService implements ProviderSource<ProviderConfigSnaps
       const carriedTemplateId = (
         next as unknown as { templateId?: unknown }
       ).templateId;
-      const writtenTemplateId =
-        metadata?.templateId ??
+      const candidateTemplateIds = [
+        metadata?.templateId,
+        current.providers.getRule(providerId)?.templateId,
+        kanbanosBuiltin.providers.getRule(providerId)?.templateId,
+        typeof carriedTemplateId === "string" ? carriedTemplateId : undefined,
+      ];
+      const persistedTemplateId =
         current.providers.getRule(providerId)?.templateId ??
-        kanbanosBuiltin.providers.getRule(providerId)?.templateId ??
-        (typeof carriedTemplateId === "string" ? carriedTemplateId : undefined);
-      if (writtenTemplateId === LOCAL_TEMPLATE_ID) {
+        kanbanosBuiltin.providers.getRule(providerId)?.templateId;
+      if (
+        persistedTemplateId === LOCAL_TEMPLATE_ID &&
+        metadata?.templateId !== undefined &&
+        metadata.templateId !== LOCAL_TEMPLATE_ID
+      ) {
+        throw new Error(`本地供应商不能改为其他模板: ${providerId}`);
+      }
+      if (candidateTemplateIds.includes(LOCAL_TEMPLATE_ID)) {
         const localTemplate =
           kanbanosBuiltin.providerTemplates?.get(LOCAL_TEMPLATE_ID) ??
           current.providerTemplates?.get(LOCAL_TEMPLATE_ID);
@@ -434,6 +521,8 @@ export class ProviderConfigService implements ProviderSource<ProviderConfigSnaps
       }
       // A keyless local template may still carry an optional api-key access for
       // endpoints that require one; that shape is allowed here.
+    } else {
+      assertNotBlockedBaseUrl(input.initialConfig?.api?.baseUrl);
     }
     let createdProviderId: ProviderId | undefined;
     await this.#updatePersonal((current) => {

@@ -1,5 +1,9 @@
 import { useId, useMemo, useState } from "react";
-import { isApiKeyAccess, resolveProviderTemplateName } from "@kanbanos/provider";
+import {
+  isApiKeyAccess,
+  normalizeLocalBaseUrl as normalizeSharedLocalBaseUrl,
+  resolveProviderTemplateName,
+} from "@kanbanos/provider";
 import { toZhOrEnLocale } from "@kanbanos/shared";
 import { ArrowLeftIcon, LoaderCircle, SearchIcon, TriangleAlertIcon } from "lucide-react";
 import { motion, useReducedMotion } from "motion/react";
@@ -150,19 +154,7 @@ function isLocalHost(hostnameRaw: string): boolean {
  * CGNAT、组播等始终拒绝，URL 内嵌凭据与 query/fragment 也拒绝。只返回校验后的规范 URL。
  */
 function normalizeLocalBaseUrl(value: string): string | null {
-  let parsed: URL;
-  try {
-    parsed = new URL(value);
-  } catch {
-    return null;
-  }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
-  if (!parsed.hostname || parsed.username || parsed.password || parsed.search || parsed.hash) {
-    return null;
-  }
-  if (isBlockedHost(parsed.hostname) || !isLocalHost(parsed.hostname)) return null;
-  const pathname = parsed.pathname.replace(/\/+$/, "");
-  return `${parsed.origin}${pathname === "" ? "/" : pathname}`;
+  return normalizeSharedLocalBaseUrl(value);
 }
 
 
@@ -385,7 +377,6 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
   if (selected) {
     return (
       <motion.form
-        noValidate
         initial={localFormMotion.initial}
         animate={localFormMotion.animate}
         className="flex flex-col gap-3"
@@ -415,6 +406,7 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
                 inputMode="url"
                 autoComplete="off"
                 spellCheck={false}
+                required
                 value={baseUrlValue}
                 disabled={saving}
                 onChange={(event) => setBaseUrlValue(event.target.value)}
@@ -442,6 +434,7 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
             type="password"
             autoComplete="off"
             spellCheck={false}
+            required={!isLocalSelected}
             value={apiKeyValue}
             disabled={saving}
             onChange={(event) => setApiKeyValue(event.target.value)}
@@ -534,10 +527,13 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
                 data-testid={`provider-onboarding-item-${template.templateId}`}
                 onClick={() => {
                   setSelectedTemplateId(template.templateId);
-                  // 本地模板不预填模板端点：模板值可能被改成远端/内网地址，始终用本地默认。
+                  // 预填模板的已配置本地端点（校验通过时）；模板值被改成远端/内网地址时回退本地默认。
+                  const templateBaseUrl = template.config.api?.baseUrl;
                   setBaseUrlValue(
                     template.templateId === LOCAL_PROVIDER_TEMPLATE_ID
-                      ? LOCAL_DEFAULT_BASE_URL
+                      ? templateBaseUrl && normalizeLocalBaseUrl(templateBaseUrl)
+                        ? templateBaseUrl
+                        : LOCAL_DEFAULT_BASE_URL
                       : "",
                   );
                 }}
