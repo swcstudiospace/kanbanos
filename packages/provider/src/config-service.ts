@@ -196,7 +196,14 @@ function classifyIpv6Groups(groups: readonly number[]): "blocked" | "local" | "o
  * fetchLocalProviderUrl) because a local endpoint can 3xx elsewhere.
  */
 function stripHostDecorations(hostnameRaw: string): string {
-  return hostnameRaw.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+  // URL.hostname is already bracketless/lowercase for IPv6; strip brackets
+  // only as a pair (never independently) and at most one trailing FQDN dot,
+  // so classification cannot diverge from URL parsing (`localhost..` stays
+  // non-local instead of collapsing onto `localhost`).
+  let hostname = hostnameRaw.toLowerCase();
+  if (hostname.startsWith("[") && hostname.endsWith("]")) hostname = hostname.slice(1, -1);
+  if (hostname.endsWith(".")) hostname = hostname.slice(0, -1);
+  return hostname;
 }
 
 function assertValidLocalHost(value: string): URL {
@@ -216,10 +223,15 @@ function assertValidLocalHost(value: string): URL {
         ? classifyIpv6Groups(ipv6)
         : "blocked"
       : "name";
-  const isLocalName = hostname === "localhost" || hostname.endsWith(".localhost");
+  // Only bare `localhost` (OS-defined loopback, no attacker DNS) is allowed
+  // as a name; `*.localhost` is rejected because subdomain resolution/
+  // rebinding is not pinned here and could smuggle a fetch to a blocked
+  // literal (link-local/metadata/CGNAT) that literal checks would reject.
+  const isLocalName = hostname === "localhost";
   if (
     (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
     !hostname ||
+    hostname.includes("%") ||
     parsed.username ||
     parsed.password ||
     hostname === "metadata.google.internal" ||
@@ -343,9 +355,55 @@ export async function fetchLocalProviderUrl(
   throw new Error("本地供应商重定向过多");
 }
 
+/**
+ * Single fetch entry for provider requests: re-validates the target at
+ * fetch time and never lets fetch follow redirects unchecked — local
+ * targets use fetchLocalProviderUrl's manual hops, non-local targets
+ * re-check every hop via assertNotBlockedBaseUrl. Backend provider
+ * fetches must call this instead of bare fetch(baseUrl).
+ */
+export async function fetchProviderUrl(
+  templateId: string | undefined,
+  input: string | URL,
+  init: RequestInit = {},
+): Promise<Response> {
+  const url = input.toString();
+  if (templateId === LOCAL_TEMPLATE_ID) return fetchLocalProviderUrl(url, init);
+  const parsed = new URL(url);
+  assertNotBlockedBaseUrl(parsed.origin + parsed.pathname);
+  if ((init.redirect ?? "follow") !== "follow") return fetch(url, init);
+  let current = url;
+  let currentInit: RequestInit = { ...init };
+  for (let hop = 0; hop <= 5; hop += 1) {
+    const response = await fetch(current, { ...currentInit, redirect: "manual" });
+    if (![301, 302, 303, 307, 308].includes(response.status)) return response;
+    const location = response.headers.get("location");
+    if (!location) return response;
+    if (hop === 5) throw new Error("供应商重定向过多");
+    const resolved = new URL(location, current);
+    if (resolved.username || resolved.password) throw new Error(`供应商重定向无效: ${resolved}`);
+    assertNotBlockedBaseUrl(resolved.origin + resolved.pathname);
+    current = resolved.toString();
+    const method = currentInit.method?.toUpperCase();
+    if (response.status === 303 || ((response.status === 301 || response.status === 302) && method === "POST")) {
+      currentInit = { ...currentInit, method: "GET", body: undefined };
+    }
+  }
+  throw new Error("供应商重定向过多");
+}
+
+/** True only for bare `localhost` or a literal loopback IP (shared with the UI key-harvest guard). */
+export function isLoopbackLocalBaseUrl(value: string): boolean {
+  try {
+    return isLoopbackHost(new URL(value).hostname);
+  } catch {
+    return false;
+  }
+}
+
 function isLoopbackHost(hostnameRaw: string): boolean {
   const hostname = stripHostDecorations(hostnameRaw);
-  if (hostname === "localhost" || hostname.endsWith(".localhost")) return true;
+  if (hostname === "localhost") return true;
   const ipv4 = parseIpv4Groups(hostname);
   if (ipv4) return ipv4[0] === 127;
   if (!hostname.includes(":")) return false;
@@ -431,15 +489,25 @@ export class ProviderConfigService implements ProviderSource<ProviderConfigSnaps
     // 全量导入/分发与字段编辑不同；新信封未带默认选择时必须清除，不能继承接收端旧值。
     return this.#personalRepository.update(() => {
       for (const rule of config.providers.rules()) {
-        if (rule.templateId !== LOCAL_TEMPLATE_ID) {
-          assertNotBlockedBaseUrl(rule.config.api?.baseUrl);
-          continue;
+        // Validate the runtime-effective config (template overlay wins for
+        // baseUrl at fetch time) for every rule, not only self-declared
+        // `local` ones: a bundle mislabelling a local rule with another
+        // templateId must not skip validation and smuggle a blocked
+        // baseUrl past the non-local check.
+        const template = rule.templateId
+          ? (config.providerTemplates?.get(rule.templateId) ??
+            kanbanosBuiltin.providerTemplates?.get(rule.templateId))
+          : undefined;
+        const effective = template ? template.config.overlay(rule.config) : rule.config;
+        if (rule.templateId === LOCAL_TEMPLATE_ID) {
+          const localTemplate =
+            config.providerTemplates?.get(LOCAL_TEMPLATE_ID) ??
+            kanbanosBuiltin.providerTemplates?.get(LOCAL_TEMPLATE_ID);
+          if (!localTemplate) throw new Error(`Provider Template 不存在: ${LOCAL_TEMPLATE_ID}`);
+          assertValidLocalProviderConfig(localTemplate.config.overlay(rule.config));
+        } else {
+          assertNotBlockedBaseUrl(effective.api?.baseUrl);
         }
-        const template = config.providerTemplates
-          ? config.providerTemplates.get(LOCAL_TEMPLATE_ID)
-          : kanbanosBuiltin.providerTemplates?.get(LOCAL_TEMPLATE_ID);
-        if (!template) throw new Error(`Provider Template 不存在: ${LOCAL_TEMPLATE_ID}`);
-        assertValidLocalProviderConfig(template.config.overlay(rule.config));
       }
       return config;
     });
@@ -512,6 +580,17 @@ export class ProviderConfigService implements ProviderSource<ProviderConfigSnaps
       const persistedTemplateId =
         current.providers.getRule(providerId)?.templateId ??
         kanbanosBuiltin.providers.getRule(providerId)?.templateId;
+      // Fail closed on any template disagreement: caller metadata, the
+      // persisted rule, the built-in rule and any templateId carried on the
+      // config must agree. Deriving the effective template from caller
+      // metadata alone let a non-local label skip local validation while
+      // the persisted local rule's baseUrl won at fetch time.
+      const declaredTemplateIds = new Set(
+        candidateTemplateIds.filter((id): id is string => typeof id === "string" && id !== ""),
+      );
+      if (declaredTemplateIds.size > 1) {
+        throw new Error(`本地供应商不能改为其他模板: ${providerId}`);
+      }
       if (
         persistedTemplateId === LOCAL_TEMPLATE_ID &&
         metadata?.templateId !== undefined &&
@@ -615,6 +694,16 @@ export class ProviderConfigService implements ProviderSource<ProviderConfigSnaps
         effectiveProviders,
       );
       const initial = input.initialConfig ?? new ProviderConfigValue();
+      // Fail closed inside the transaction too: re-resolve the local
+      // template from built-in or personal templates and re-validate the
+      // persisted-effective config, so a local create whose template was
+      // only resolved via a fallback (or not at all) cannot skip the check.
+      if (templateId === LOCAL_TEMPLATE_ID) {
+        const localTemplate =
+          template ?? current.providerTemplates?.get(LOCAL_TEMPLATE_ID);
+        if (!localTemplate) throw new Error(`Provider Template 不存在: ${LOCAL_TEMPLATE_ID}`);
+        assertValidLocalProviderConfig(localTemplate.config.overlay(initial));
+      }
       const providers = current.providers.setRule({
         providerId,
         ...(templateId ? { templateId } : {}),

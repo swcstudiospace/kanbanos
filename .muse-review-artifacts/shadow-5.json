@@ -1,0 +1,340 @@
+{
+  "briefHash": "93a06279e94e357ac8c87a30126e222fe80ff439b60fa6efc285df304a2c4a50",
+  "verdict": {
+    "briefHash": "93a06279e94e357ac8c87a30126e222fe80ff439b60fa6efc285df304a2c4a50",
+    "repo": "swcstudiospace/kanbanos",
+    "pr": 106,
+    "headSha": "2be924eb7c005e54d25aea7ada86d11518e79fb9",
+    "round": 5,
+    "score": {
+      "score": 3.5,
+      "rubricVersion": "v2",
+      "openBlockers": 0,
+      "openMajors": 0,
+      "openMinors": 3,
+      "openNits": 0,
+      "minorDeduction": 1.5,
+      "caps": [],
+      "missingStages": [
+        "incumbent"
+      ],
+      "stagesComplete": false
+    },
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 106,
+        "headSha": "2be924eb7c005e54d25aea7ada86d11518e79fb9",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "packages/provider/src/config-service.ts"
+        },
+        "title": "The diff adds fetch-time redirect guards (fetchLocalProviderUrl with manual re-validated hops and assertValidLocalRedirectTarget) as exported helpers in config-service.ts but modifies no provider fetc",
+        "body": "The diff adds fetch-time redirect guards (fetchLocalProviderUrl with manual re-validated hops and assertValidLocalRedirectTarget) as exported helpers in config-service.ts but modifies no provider fetch call site to use them. Combined with the local allowlist permitting literal private/loopback IPs, a permitted LAN endpoint can redirect the backend's default-followed fetch to a blocked metadata/loopback target that the literal-IP classification was meant to exclude.\n\nChain: 1) Victim configures/imports a local provider at an attacker-controlled private LAN address, e.g. http://192.168.1.50:11434/v1, which passes assertValidLocalHost because classifyIpv4Octets returns 'local' for 192.168/16. 2) The backend provider fetch (unchanged call sites, default redirect following) requests that endpoint. 3) The endpoint returns 302/307 to http://169.254.169.254/latest/meta-data/ or http://127.0.0.1:<loopback-admin-port>/. 4) Because fetchLocalProviderUrl/assertValidLocalRedirectTarget are never wired into the fetch path in this diff, no hop re-validation occurs and the victim host fetches the blocked/internal target, returning metadata or invoking a loopback-only service.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: the diff only exports fetchLocalProviderUrl/assertValidLocalRedirectTarget from config-service.ts and changes no fetch call site, while classifyIpv4Octets permits private literals as 'local' for the local template\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 5
+        },
+        "roundRaised": 5,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 106,
+        "headSha": "2be924eb7c005e54d25aea7ada86d11518e79fb9",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "packages/provider/src/config-service.ts"
+        },
+        "title": "replacePersonalConfig validates non-local rules by calling assertNotBlockedBaseUrl only on rule.config.api.baseUrl, which returns immediately when undefined. It never validates the effective (template",
+        "body": "replacePersonalConfig validates non-local rules by calling assertNotBlockedBaseUrl only on rule.config.api.baseUrl, which returns immediately when undefined. It never validates the effective (template-overlaid) config for non-local templates, unlike createPersonalProvider which validates template.config.overlay(initialConfig). An imported bundle can therefore supply the malicious baseUrl via its own providerTemplate while the rule config stays empty, so neither the template default nor the effective URL is checked.\n\nChain: 1) Attacker distributes a personal-config bundle containing a non-local providerTemplate (e.g. templateId 'corp') whose config.api.baseUrl is http://127.0.0.1:<loopback-admin-port>/ or http://169.254.169.254/, plus a rule with templateId 'corp' and no api.baseUrl override. 2) replacePersonalConfig hits the non-local branch, calls assertNotBlockedBaseUrl(undefined) which returns early, and persists template+rule unvalidated. 3) Victim imports the bundle. 4) Runtime effective config is template.config.overlay(rule.config), so the template's loopback/metadata baseUrl wins. 5) The backend fetch from the victim host reaches the loopback admin service or cloud metadata endpoint, bypassing the literal-IP blocklist that createPersonalProvider enforces on the effective config.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: createPersonalProvider validates template.config.overlay(...) for non-local templates in the same diff, while the replacePersonalConfig loop validates only rule.config.api?.baseUrl and assertNotBlockedBaseUrl early-returns on undefined\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 5
+        },
+        "roundRaised": 5,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-3",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 106,
+        "headSha": "2be924eb7c005e54d25aea7ada86d11518e79fb9",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "packages/provider/src/config-service.ts"
+        },
+        "title": "assertNotBlockedBaseUrl rejects only literal blocked/local classifications, localhost names, three metadata hostnames, credentials and non-http(s) protocols; any other DNS name classifies as 'name' an",
+        "body": "assertNotBlockedBaseUrl rejects only literal blocked/local classifications, localhost names, three metadata hostnames, credentials and non-http(s) protocols; any other DNS name classifies as 'name' and passes, including attacker-controlled .local/.home.arpa/public names. Neither replacePersonalConfig (import path) nor the non-local fetch path resolves, pins, or re-validates the resolved address or redirects, so a name that would be rejected as a literal blocked IP passes validation and resolves to that blocked address at fetch time.\n\nChain: 1) Attacker crafts an imported bundle (or guided config) with a non-local rule/template whose baseUrl is http://evil.local:<port>/ or an attacker-DNS public name. 2) assertNotBlockedBaseUrl classifies the host as 'name' (not blocked/local/localhost), so validation passes with no DNS resolution. 3) Victim imports/uses the provider; at fetch time mDNS/DNS (attacker-controlled LAN announcement, captive portal, or authoritative DNS with TTL=0/rebinding) resolves the name to 169.254.169.254, a private LAN host, or 127.0.0.1:<admin-port>. 4) The backend fetch from the victim host, with no fetch-time IP recheck or redirect restriction for non-local providers, reaches cloud metadata or an internal-only service — the same targets classifyIpv4Octets blocks when written as literals.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: assertNotBlockedBaseUrl falls through on classification 'name' and only special-cases localhost/metadata hostnames, while fetchLocalProviderUrl's resolution/redirect re-validation applies only to the local template and is not wired into non-local fetch call sites\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 5
+        },
+        "roundRaised": 5,
+        "rubricVersion": "v2"
+      }
+    ],
+    "stageRuns": [
+      {
+        "stage": "kb-context",
+        "status": "ran",
+        "detail": "3 parts across 5 files"
+      },
+      {
+        "stage": "ember",
+        "status": "failed",
+        "detail": "ember review transport failed: muse completion failed (muse: workspace root: /home/runner/work/kanbanos/kanbanos (cwd default)\nmuse: warning: rules file at /home/runner/work/kanbanos/kanbanos/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Skills: 26 loaded ·)"
+      },
+      {
+        "stage": "claude",
+        "status": "failed",
+        "detail": "claude review failed (exit 127): env: ‘claude’: No such file or directory"
+      },
+      {
+        "stage": "security",
+        "status": "ran",
+        "detail": "3 trio findings"
+      },
+      {
+        "stage": "sca",
+        "status": "ran",
+        "detail": "no dependency manifest or lockfile changes"
+      },
+      {
+        "stage": "opengrep",
+        "status": "ran",
+        "detail": "0 finding(s) from 0 match(es) on added lines (4 file(s) scanned, engine cache)"
+      },
+      {
+        "stage": "ai-security",
+        "status": "ran",
+        "detail": "3 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      },
+      {
+        "stage": "adversary",
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/kanbanos/kanbanos (cwd default)\nmuse: warning: rules file at /home/runner/work/kanbanos/kanbanos/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Skills: 26 loaded ·)"
+      }
+    ],
+    "panelComplete": false,
+    "gateEligible": false,
+    "enforcement": {
+      "stages": [
+        {
+          "stage": "sca",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "opengrep",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "aiSecurity",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "trex",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "panel",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        }
+      ]
+    },
+    "synthesisAt": 1797954046786,
+    "signature": "ab6b015fd6e8120cffc7c0853000d7148e9729362037405e80b6e4f515b59b3b"
+  },
+  "panelScore": {
+    "score": 3.5,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 0,
+    "openMinors": 3,
+    "openNits": 0,
+    "minorDeduction": 1.5,
+    "caps": [],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 0,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 4,
+    "openMinors": 7,
+    "openNits": 1,
+    "minorDeduction": 2,
+    "caps": [],
+    "missingStages": [],
+    "stagesComplete": true
+  },
+  "incumbentStageRuns": [
+    {
+      "stage": "incumbent",
+      "status": "ran"
+    },
+    {
+      "stage": "sca",
+      "status": "ran",
+      "detail": "no dependency manifest or lockfile changes"
+    },
+    {
+      "stage": "opengrep",
+      "status": "ran",
+      "detail": "0 finding(s) from 0 match(es) on added lines (7 file(s) scanned, engine cache)"
+    },
+    {
+      "stage": "ai-security",
+      "status": "ran",
+      "detail": "4 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+    }
+  ],
+  "diff": {
+    "agreed": [],
+    "panelOnly": [
+      "packages/provider/src/config-service.ts|security|The diff adds fetch-time redirect guards (fetchLocalProviderUrl with manual re-validated hops and assertValidLocalRedire",
+      "packages/provider/src/config-service.ts|security|assertNotBlockedBaseUrl rejects only literal blocked/local classifications, localhost names, three metadata hostnames, c",
+      "packages/provider/src/config-service.ts|security|replacePersonalConfig validates non-local rules by calling assertNotBlockedBaseUrl only on rule.config.api.baseUrl, whic"
+    ],
+    "incumbentOnly": [
+      "packages/provider/src/config-service.ts|correctness|classifyIpv6Groups/link-local handling and stripHostDecorations bracket/dot stripping need verification against URL.host",
+      "packages/provider/src/config-service.ts|correctness|createPersonalProvider validates local effective config only when templateId===LOCAL_TEMPLATE_ID && template is truthy, ",
+      "packages/provider/src/config-service.ts|security|Arbitrary *.localhost names are treated both as valid local endpoints and as loopback for the API-key gate, based solely",
+      "packages/provider/src/config-service.ts|security|The diff adds fetchLocalProviderUrl and assertValidLocalRedirectTarget as exported redirect guards but changes no provid",
+      "packages/provider/src/config-service.ts|security|assertValidLocalBaseUrl allows *.localhost names (and service accepts hostname suffixes generally) with no DNS resolutio",
+      "packages/provider/src/config-service.ts|security|fetchLocalProviderUrl / assertValidLocalRedirectTarget are exported but no fetch call site in the diff wires them in, so",
+      "packages/provider/src/config-service.ts|security|fetchLocalProviderUrl's manual redirect loop revalidates only that each hop is some local host, then resends the origina",
+      "packages/provider/src/config-service.ts|security|replacePersonalConfig (full import path) validates only rules whose self-declared templateId is exactly 'local'; a bundl",
+      "packages/provider/src/config-service.ts|security|replacePersonalConfig validates non-local rules only against rule.config.api.baseUrl, never against the effective templa",
+      "packages/provider/src/config-service.ts|security|savePersonalProviderOverlay derives effectiveTemplateId from caller-supplied metadata.templateId before the persisted ru",
+      "packages/ui/src/login/provideronboardingform.tsx|correctness|motion.form added without noValidate handling may disable/alter native required validation for the whole form including ",
+      "packages/ui/src/login/provideronboardingform.tsx|security|Onboarding UI synthesizes {type:'api-key',apiKey} for the keyless local template and skips validateProviderApiKey when i"
+    ]
+  },
+  "perLens": [
+    {
+      "lens": "kb-context",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "ember",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "claude",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "security",
+      "raised": 3,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "adversary",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    }
+  ],
+  "spend": {
+    "runId": "ci-swcstudiospace/kanbanos-106-2be924eb7c00",
+    "phase": "panel-shadow",
+    "estimatedTokens": 96500
+  }
+}

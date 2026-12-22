@@ -2084,6 +2084,8 @@ const enUS: Record<string, string> = {
   "login.local.emptyBaseUrlError": "Enter the local endpoint URL.",
   "login.local.invalidBaseUrlError":
     "Enter a valid local endpoint URL (localhost or a loopback/private IP), for example http://localhost:11434/v1.",
+  "login.local.apiKeyLoopbackError":
+    "An API key can only be sent to a loopback endpoint (localhost or a loopback IP). Clear the key or use a loopback endpoint.",
   "login.providers.title": "Sign-in providers",
   "login.providers.unsupported": "Not available yet",
   "login.providers.starting": "Starting sign-in…",

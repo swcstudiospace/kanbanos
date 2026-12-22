@@ -1,6 +1,7 @@
 import { useId, useMemo, useState } from "react";
 import {
   isApiKeyAccess,
+  isLoopbackLocalBaseUrl,
   normalizeLocalBaseUrl as normalizeSharedLocalBaseUrl,
   resolveProviderTemplateName,
 } from "@kanbanos/provider";
@@ -144,19 +145,9 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
       // Optional local API key is only sent to loopback endpoints (server
       // re-checks); refuse private-LAN endpoints here so a hostile local
       // service cannot harvest a reused key.
-      if (apiKey) {
-        const host = new URL(normalizedBaseUrl).hostname.replace(/^\[|\]$/g, "").toLowerCase();
-        const isLoopback =
-          host === "localhost" ||
-          host.endsWith(".localhost") ||
-          host === "::1" ||
-          host.startsWith("127.") ||
-          host.startsWith("::ffff:127.") ||
-          host.startsWith("::127.");
-        if (!isLoopback) {
-          setError(intl.formatMessage({ id: "login.local.invalidBaseUrlError" }));
-          return;
-        }
+      if (apiKey && !isLoopbackLocalBaseUrl(normalizedBaseUrl)) {
+        setError(intl.formatMessage({ id: "login.local.apiKeyLoopbackError" }));
+        return;
       }
     }
     setSaving(true);
@@ -286,6 +277,8 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
         noValidate={false}
         onSubmit={(event) => {
           event.preventDefault();
+          // Native required/constraint validation must run before connect().
+          if (!event.currentTarget.reportValidity()) return;
           void connect();
         }}
       >
