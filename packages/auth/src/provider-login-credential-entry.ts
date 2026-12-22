@@ -210,6 +210,28 @@ export async function credentialEntryResult(
     }
   }
   if (flow.providerId === "amazon-bedrock") {
+    const knownAwsRegions: ReadonlySet<string> = new Set([
+      "af-south-1", "ap-east-1", "ap-northeast-1", "ap-northeast-2", "ap-northeast-3",
+      "ap-south-1", "ap-south-2", "ap-southeast-1", "ap-southeast-2", "ap-southeast-3",
+      "ap-southeast-4", "ap-southeast-5", "ca-central-1", "ca-west-1", "cn-north-1",
+      "cn-northwest-1", "eu-central-1", "eu-north-1", "eu-south-1", "eu-south-2",
+      "eu-west-1", "eu-west-2", "eu-west-3", "il-central-1", "me-central-1", "me-south-1",
+      "mx-central-1", "sa-east-1", "us-east-1", "us-east-2", "us-gov-east-1",
+      "us-gov-west-1", "us-west-1", "us-west-2",
+    ]);
+    if (!knownAwsRegions.has(values["region"]!)) {
+      throw new AuthError("invalid_credential", "region is invalid");
+    }
+    const embeddedWhitespaceOrControl = /[\s\u0000-\u001f\u007f]/;
+    for (const name of ["accessKeyId", "secretAccessKey"] as const) {
+      if (embeddedWhitespaceOrControl.test(values[name]!)) {
+        throw new AuthError("invalid_credential", `${name} is invalid`);
+      }
+    }
+    const bedrockSessionToken = (flow.fields["sessionToken"] ?? "").trim();
+    if (bedrockSessionToken.length > 0 && embeddedWhitespaceOrControl.test(bedrockSessionToken)) {
+      throw new AuthError("invalid_credential", "sessionToken is invalid");
+    }
     // SigV4 凭据素材只进凭据库：序列化 {accessKeyId, secretAccessKey, sessionToken?} 为 accessToken，
     // apiKey 返回同一序列化（materialize 沿用），region 只进 endpoint。绝不写入 builtin 模板/provider 配置字段。
     const serializedCredentials: Record<string, string> = {

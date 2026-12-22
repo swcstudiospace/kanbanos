@@ -61,7 +61,8 @@ function resolveAzureCredential(apiKey: string | undefined): { apiKey: string | 
     ) {
       throw new Error("Azure OpenAI credential is malformed; sign in again");
     }
-    return { apiKey: key.trim(), tenantHost: tenantHost.trim() };
+    const trimmedHost = tenantHost.trim();
+    return { apiKey: key.trim(), tenantHost: /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmedHost) ? trimmedHost : `https://${trimmedHost}` };
   }
   return { apiKey: trimmed };
 }

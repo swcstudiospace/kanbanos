@@ -1148,7 +1148,7 @@ export function createKiroFetch(
         openAiBody = parsedBody as typeof openAiBody;
       }
     } catch {
-      // 空/非 JSON body 按无消息处理，下游 Kiro 会拒绝，错误原样透出优于本地猜测。
+      throw new Error("Kiro request body is not valid JSON; refusing to fabricate a prompt");
     }
     const model = openAiBody.model ?? "";
     const toolsDisabled = toolChoiceIsNone(openAiBody.tool_choice);
