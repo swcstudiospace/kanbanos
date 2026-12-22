@@ -1,0 +1,324 @@
+{
+  "briefHash": "c66694c43cebefa20d6496b49918ca6cda581cd9e781dd9e9718afec8ded7b45",
+  "verdict": {
+    "briefHash": "c66694c43cebefa20d6496b49918ca6cda581cd9e781dd9e9718afec8ded7b45",
+    "repo": "swcstudiospace/kanbanos",
+    "pr": 97,
+    "headSha": "dea1b2802effcf12e779322b41391266d7824a15",
+    "round": 3,
+    "score": {
+      "score": 2.5,
+      "rubricVersion": "v2",
+      "openBlockers": 0,
+      "openMajors": 2,
+      "openMinors": 1,
+      "openNits": 0,
+      "minorDeduction": 0.5,
+      "caps": [],
+      "missingStages": [
+        "incumbent"
+      ],
+      "stagesComplete": false
+    },
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 97,
+        "headSha": "dea1b2802effcf12e779322b41391266d7824a15",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": ".muse-review-artifacts/shadow-1.json and .muse-review-artifacts/shadow-2.json are added to the repository: stale panel verdicts for other heads (620f1d8bb2e26f01bf86c148a29f098fe38d6a35 and 9178baaa31",
+        "body": ".muse-review-artifacts/shadow-1.json and .muse-review-artifacts/shadow-2.json are added to the repository: stale panel verdicts for other heads (620f1d8bb2e26f01bf86c148a29f098fe38d6a35 and 9178baaa319b14929e9e789379b0fded7968b55a) unrelated to this change; they should not ship.",
+        "disposition": {
+          "status": "open",
+          "round": 3
+        },
+        "roundRaised": 3,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 97,
+        "headSha": "dea1b2802effcf12e779322b41391266d7824a15",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "packages/ui/src/board/LinearMoveControl.tsx: persisted overrides are not applied on a fresh mount. mappingDraft is seeded from the columnStateOverrides prop, but savedOverridesRef/trustedOverrides sta",
+        "body": "packages/ui/src/board/LinearMoveControl.tsx: persisted overrides are not applied on a fresh mount. mappingDraft is seeded from the columnStateOverrides prop, but savedOverridesRef/trustedOverrides start as {} and saveMapping only trusts columns recorded in editedColumnsRef; clicking Save mapping without editing a column reports mapping saved yet trustedNext remains {}, so move() and the target-state label use the column default (e.g. the inputs show done=Shipped after reload while the move targets Done) with no instruction to re-edit that column in-window. The saved mapping therefore does not take effect across reloads.",
+        "disposition": {
+          "status": "open",
+          "round": 3
+        },
+        "roundRaised": 3,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-3",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 97,
+        "headSha": "dea1b2802effcf12e779322b41391266d7824a15",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "packages/ui/src/board/LinearMoveControl.tsx"
+        },
+        "title": "Residual touch-to-trust laundering of polluted localStorage Linear overrides in the TaskWindow path: LinearMoveControl withholds the localStorage prop from a bare move (savedOverridesRef/trustedOverri",
+        "body": "Residual touch-to-trust laundering of polluted localStorage Linear overrides in the TaskWindow path: LinearMoveControl withholds the localStorage prop from a bare move (savedOverridesRef/trustedOverrides start empty), but seeds mappingDraft from it and marks a column as edited on any onChange touching its field, without comparing the saved value against the pre-seeded prop. A later Save therefore trusts the untouched-in-substance polluted value for that column, and planLinearColumnMove only rejects overrides colliding with another movable column's effective state, so a real non-default state such as Duplicate passes through, is resolved case-insensitively by pickLinearStateId, and mutates the victim's Linear issues with the victim's token; the only at-move disclosure is the small muted target-state label and success feedback is the generic moved message. saveMapping also persists the entire draft via overridesFromDraft, so polluted entries for unedited columns are written back to localStorage on an unrelated save and presented in later windows as the victim's saved mapping, awaiting a touch to launder them.\n\nChain: 1) Attacker able to write the victim origin's localStorage (shared-profile user or extension, the threat the in-diff BoardPage/LinearMoveControl comments themselves cite) sets kanbanos-board-linear-column-states[<workspaceKey>]={\"done\":\"Duplicate\"}, where Duplicate is a real workflow state of the victim's team but not any movable column's default/effective name. 2) Victim opens TaskWindow: readLinearColumnStateOverrides hydrates the prop and LinearMoveControl seeds mappingDraft with done=Duplicate while trustedOverrides/savedOverridesRef correctly stay {} so a bare move would use the Done default; the draft is shown as the existing mapping with no untrusted/polluted warning. 3) Victim touches the done field in any way (e.g. appends and deletes a character, or a space, leaving the value back at the attacker-chosen Duplicate) and clicks Save mapping or presses Enter: onChange added done to editedColumnsRef, and saveMapping builds trustedNext from the current draft value for edited columns and applyTrustedOverrides makes it the move source; any unrelated-column save in the same window also persists the whole draft including the polluted done entry via writeLinearColumnStateOverrides, making the pollution durable across windows. 4) Victim selects the done column and clicks Move, possibly without noticing the small muted 'Linear state: Duplicate' label: move() passes savedOverridesRef to attemptLinearColumnMove/moveLinkedLinearIssues. 5) planLinearColumnMove passes Duplicate through because it collides with no other column's effective name and is not done's own default, pickLinearStateId resolves it against the victim team's real workflow states, and the linked Linear issues are silently moved to Duplicate using the victim's stored token, corrupting workflow position and downstream automations keyed on state; feedback is only the generic 'Linked Linear issue moved.' message.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in diff (no deterministic D-ref and no kb-pack this round, hence capped at minor): LinearMoveControl.tsx comments explicitly threat-model a polluted localStorage done='Duplicate' value and BoardPage.tsx withholds overrides from the silent drag-and-drop path for the same reason, while taskIssueLinks.ts planLinearColumnMove only rejects overrides colliding with another movable column's effective state and LinearMoveControl's editedColumnsRef is touch-based (added on any onChange, never diffed against the seeded prop), so a touched-but-unautor​ed polluted value becomes trusted.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 3
+        },
+        "roundRaised": 3,
+        "rubricVersion": "v2"
+      }
+    ],
+    "stageRuns": [
+      {
+        "stage": "kb-context",
+        "status": "ran",
+        "detail": "3 parts across 12 files"
+      },
+      {
+        "stage": "ember",
+        "status": "ran",
+        "detail": "score 3 confidence 0.8"
+      },
+      {
+        "stage": "claude",
+        "status": "failed",
+        "detail": "claude review failed (exit 127): env: ‘claude’: No such file or directory"
+      },
+      {
+        "stage": "security",
+        "status": "ran",
+        "detail": "1 trio findings"
+      },
+      {
+        "stage": "sca",
+        "status": "ran",
+        "detail": "no dependency manifest or lockfile changes"
+      },
+      {
+        "stage": "opengrep",
+        "status": "ran",
+        "detail": "0 finding(s) from 0 match(es) on added lines (11 file(s) scanned, engine cache)"
+      },
+      {
+        "stage": "ai-security",
+        "status": "ran",
+        "detail": "1 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      },
+      {
+        "stage": "adversary",
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/kanbanos/kanbanos (cwd default)\nmuse: warning: rules file at /home/runner/work/kanbanos/kanbanos/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Skills: 26 loaded ·)"
+      }
+    ],
+    "panelComplete": false,
+    "gateEligible": false,
+    "enforcement": {
+      "stages": [
+        {
+          "stage": "sca",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "opengrep",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "aiSecurity",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "trex",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "panel",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        }
+      ]
+    },
+    "synthesisAt": 1797951624549,
+    "signature": "e3d263750723ceb098c79193733aa153375799ddd2e38be1e9b45b2678a95cdc"
+  },
+  "panelScore": {
+    "score": 2.5,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 2,
+    "openMinors": 1,
+    "openNits": 0,
+    "minorDeduction": 0.5,
+    "caps": [],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 2.5,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 1,
+    "openMinors": 3,
+    "openNits": 0,
+    "minorDeduction": 1.5,
+    "caps": [],
+    "missingStages": [],
+    "stagesComplete": true
+  },
+  "incumbentStageRuns": [
+    {
+      "stage": "incumbent",
+      "status": "ran"
+    },
+    {
+      "stage": "sca",
+      "status": "ran",
+      "detail": "no dependency manifest or lockfile changes"
+    },
+    {
+      "stage": "opengrep",
+      "status": "ran",
+      "detail": "0 finding(s) from 0 match(es) on added lines (12 file(s) scanned, engine cache)"
+    },
+    {
+      "stage": "ai-security",
+      "status": "ran",
+      "detail": "1 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+    }
+  ],
+  "diff": {
+    "agreed": [],
+    "panelOnly": [
+      "packages/ui/src/board/linearmovecontrol.tsx|security|Residual touch-to-trust laundering of polluted localStorage Linear overrides in the TaskWindow path: LinearMoveControl w",
+      "|correctness|.muse-review-artifacts/shadow-1.json and .muse-review-artifacts/shadow-2.json are added to the repository: stale panel v",
+      "|correctness|packages/ui/src/board/LinearMoveControl.tsx: persisted overrides are not applied on a fresh mount. mappingDraft is seede"
+    ],
+    "incumbentOnly": [
+      ".muse-review-artifacts/shadow-1.json|pattern-consistency|This diff commits .muse-review-artifacts/shadow-1.json and shadow-2.json, stale panel review verdicts for older heads un",
+      "packages/ui/src/board/linearcolumnstatepreference.ts|test-quality|No tests are added for the new security-critical UI trust logic in LinearMoveControl (edited-only promotion, fresh-mount",
+      "packages/ui/src/board/linearmovecontrol.tsx|correctness|Persisted column-state overrides are shown in the mapping inputs on a fresh mount but are never trusted for a move unles",
+      "packages/ui/src/board/linearmovecontrol.tsx|security|Residual localStorage-pollution promotion in LinearMoveControl: mappingDraft is pre-seeded from the localStorage-derived"
+    ]
+  },
+  "perLens": [
+    {
+      "lens": "kb-context",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "ember",
+      "raised": 2,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "claude",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "security",
+      "raised": 1,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "adversary",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    }
+  ],
+  "spend": {
+    "runId": "ci-swcstudiospace/kanbanos-97-dea1b2802eff",
+    "phase": "panel-shadow",
+    "estimatedTokens": 96500
+  }
+}

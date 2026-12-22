@@ -12,6 +12,13 @@ import { useCredentials } from "@/hooks/useCredentials.js";
 import { useKanbanOSIntl } from "@/i18n/IntlProvider.js";
 import { COLUMN_LABEL_ID } from "@/board/columnLabels.js";
 import { attemptLinearColumnMove } from "@/board/linearIssueMove.js";
+import {
+  initialTrustedOverrides,
+  overridesFromDraft,
+  shouldSaveMappingOnKey,
+  trustedOverridesAfterExternalChange,
+  trustedOverridesAfterSave,
+} from "@/board/linearMoveTrust.js";
 import { TRACKER_CREDENTIALS } from "@/board/trackers.js";
 
 const MOVABLE_COLUMNS: readonly Exclude<BoardColumnId, "unclassified">[] = [
@@ -60,11 +67,13 @@ export function LinearMoveControl({
   // fail-safe 拦不住），故 prop 只进草稿供查看、绝不直接信任为移动依据——与 BoardPage
   // 对静默拖放 withholding 覆盖同理。用户在窗口内显式点「保存映射」成功后，其规范化
   // 覆盖才成为可信来源（同时更新 ref 供 move() 与 state 供渲染展示目标状态，F-1）。
-  const savedOverridesRef = useRef<LinearColumnStateOverrides>({});
-  // 本窗口内真正被改过的列才可在保存时成为可信覆盖：草稿预填的 localStorage 值
-  // 未经手绝不因一次无关字段的保存而被信任（F-3）。
+  const savedOverridesRef = useRef<LinearColumnStateOverrides>(
+    initialTrustedOverrides(columnStateOverrides),
+  );
   const editedColumnsRef = useRef<Set<string>>(new Set());
-  const [trustedOverrides, setTrustedOverrides] = useState<LinearColumnStateOverrides>({});
+  const [trustedOverrides, setTrustedOverrides] = useState<LinearColumnStateOverrides>(() =>
+    initialTrustedOverrides(columnStateOverrides),
+  );
   const applyTrustedOverrides = (next: LinearColumnStateOverrides) => {
     savedOverridesRef.current = next;
     setTrustedOverrides(next);
@@ -76,8 +85,15 @@ export function LinearMoveControl({
     if (!scopeChanged && !externalChanged) return;
     scopeRef.current = scopeKey;
     serializedRef.current = serializedProp;
-    // 外部/新任务带来的 prop 只是待查看草稿，不是可信移动依据：清空可信覆盖回默认（F-1）。
-    applyTrustedOverrides({});
+    // 已持久化 prop 就是可信依据（与展示一致，F-7）；仅本窗口有未保存草稿时不替换。
+    applyTrustedOverrides(
+      trustedOverridesAfterExternalChange({
+        scopeChanged,
+        dirty: dirtyRef.current,
+        persisted: columnStateOverrides,
+        currentTrusted: savedOverridesRef.current,
+      }),
+    );
     editedColumnsRef.current = new Set();
     if (scopeChanged || !dirtyRef.current) {
       dirtyRef.current = false;
@@ -89,23 +105,6 @@ export function LinearMoveControl({
     }
   }, [scopeKey, serializedProp, columnStateOverrides]);
 
-  const overridesFromDraft = (
-    draft: Readonly<Record<string, string>>,
-  ): LinearColumnStateOverrides => {
-    const next: Record<string, string> = {};
-    for (const column of MOVABLE_COLUMNS) {
-      const value = (draft[column] ?? "").trim();
-      // 与默认名仅大小写不同（如 'done' vs 'Done'）也视为未改：留空的语义就是用默认，
-      // 不把大小写变体当作冗余覆盖落盘（F-5，比较与 plan 的大小写不敏感口径一致）。
-      if (
-        value !== "" &&
-        value.toLocaleLowerCase() !== LINEAR_COLUMN_STATE[column].toLocaleLowerCase()
-      )
-        next[column] = value;
-    }
-    return normalizeLinearColumnStateOverrides(next);
-  };
-
   const saveMapping = () => {
     if (!onSaveColumnStateOverrides) return;
     const next = overridesFromDraft(mappingDraft);
@@ -116,16 +115,9 @@ export function LinearMoveControl({
     }
     dirtyRef.current = false;
     serializedRef.current = JSON.stringify(next);
-    // 持久化仍存整份草稿，但可信覆盖只收本窗口改过的列（并入此前已确认的）：
-    // 未经手改动的预填值绝不因这次保存被信任去驱动真实移动（F-3）。
-    const trustedNext: LinearColumnStateOverrides = { ...savedOverridesRef.current };
-    for (const edited of editedColumnsRef.current) {
-      const editedColumn = edited as Exclude<BoardColumnId, "unclassified">;
-      if (next[editedColumn] !== undefined) trustedNext[editedColumn] = next[editedColumn];
-      else delete trustedNext[editedColumn];
-    }
+    // 点 Save 即确认所见整份映射：可信覆盖 = 本次保存的草稿（含未逐列编辑的已持久化列，F-7）。
     editedColumnsRef.current = new Set();
-    applyTrustedOverrides(normalizeLinearColumnStateOverrides(trustedNext));
+    applyTrustedOverrides(trustedOverridesAfterSave(next));
     setMappingSaveFailed(false);
     setMappingSaved(true);
   };
@@ -216,7 +208,7 @@ export function LinearMoveControl({
                   placeholder={LINEAR_COLUMN_STATE[option]}
                   onKeyDown={(event) => {
                     // 输入框内按 Enter 只确认/保存映射，绝不冒泡成表单提交触发移动。
-                    if (event.key !== "Enter") return;
+                    if (!shouldSaveMappingOnKey(event.key)) return;
                     event.preventDefault();
                     saveMapping();
                   }}
