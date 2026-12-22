@@ -142,6 +142,10 @@ jobs:
         with:
           node-version: 24.14.0
           cache: pnpm
+      # Same --ignore-scripts install as the other jobs (theirs use the
+      # shell-retry form): these suites need no install-time script output,
+      # and the only build output they resolve is produced explicitly by
+      # the next step, so a retried install cannot change what they see.
       - name: Install (retried; pnpm hoisted installs sometimes lose a rename race)
         run: |
           n=0
@@ -151,6 +155,11 @@ jobs:
             find . -name node_modules -type d -prune -exec rm -rf {} +
             sleep 5
           done
+      # In a clean checkout exactly two workspace packages resolve only to
+      # build output under the test runner: @kanbanos/e2e-report (exports
+      # import -> dist-node) and @kanbanos/contracts (import -> dist).
+      # Every other workspace package resolves to source under vitest.
+      # Without this step 4 suites fail to resolve their entry points.
       - name: Build workspace packages the suites resolve at runtime
         run: |
           pnpm --filter @kanbanos/e2e-report build:node
