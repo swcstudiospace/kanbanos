@@ -2,7 +2,8 @@
 // 用户在表单直接填 token + accountId + gatewayId,无 OAuth 跳转。begin 只做校验与会话登记,
 // 首次 poll 即完成：credential.accessToken 为序列化 JSON（凭据库口径）,poll.apiKey 为原始 token
 // （materialize 用）,credential.endpoint 为 {accountId, gatewayId} JSON（端点 token 替换用）。
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { readFile, realpath, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { OAuthCredential } from "#auth/credential";
@@ -78,22 +79,31 @@ function isUnderRoot(filePath: string, root: string): boolean {
 /** Vertex ADC 文件校验（同 oh-my-pi google-auth.ts 的来源形状）：
  * .json regular file (size-capped) contained under home/cwd/tmp (after
  * realpath, so symlinks cannot escape), parseable JSON, type
- * authorized_user|service_account with required fields present. */
-function validateGoogleVertexAdcPath(adcPath: string): string {
+ * authorized_user|service_account with required fields present.
+ * Async fs/promises only: a large/special file must never block the auth
+ * process with a synchronous read/stat. Returns the canonical realpath plus
+ * the SHA-256 of the validated file contents; the runtime requires this
+ * login fingerprint to still match, so a bare/imported path pointing at an
+ * ambient ADC file is not honored. */
+async function validateGoogleVertexAdcPath(
+  adcPath: string,
+): Promise<{ realPath: string; sha256: string }> {
   if (!/\.json$/i.test(adcPath) || /[\u0000-\u001f\u007f]/.test(adcPath)) invalidAdc();
   let text: string;
   let realPath: string;
   try {
     const resolved = resolve(adcPath);
-    const real = realpathSync(resolved);
+    const real = await realpath(resolved);
     realPath = real;
-    const roots = [homedir(), process.cwd(), tmpdir()].map((root) => {
-      try { return realpathSync(root); } catch { return resolve(root); }
-    });
+    const roots = await Promise.all(
+      [homedir(), process.cwd(), tmpdir()].map(async (root) => {
+        try { return await realpath(root); } catch { return resolve(root); }
+      }),
+    );
     if (!roots.some((root) => isUnderRoot(real, root))) invalidAdc();
-    const stat = statSync(real);
-    if (!stat.isFile() || stat.size > 1024 * 1024) invalidAdc();
-    text = readFileSync(real, "utf8");
+    const fileStat = await stat(real);
+    if (!fileStat.isFile() || fileStat.size > 1024 * 1024) invalidAdc();
+    text = await readFile(real, "utf8");
   } catch (error) {
     if (error instanceof AuthError) throw error;
     invalidAdc();
@@ -117,7 +127,7 @@ function validateGoogleVertexAdcPath(adcPath: string): string {
     (name) => typeof record?.[name] !== "string" || (record[name] as string).length === 0,
   );
   if (missing.length > 0) invalidAdc();
-  return realPath!;
+  return { realPath: realPath!, sha256: createHash("sha256").update(text!).digest("hex") };
 }
 
 export interface CredentialEntryResult {
@@ -139,10 +149,10 @@ function requireField(fields: Readonly<Record<string, string>>, name: string): s
  * 组装凭据录入结果（序列化同 oh-my-pi serializeCloudflareCredential：{token, accountId?, gatewayId?}）；
  * endpoint 只放 id 字段（网关 {accountId, gatewayId} / Workers {accountId}）。
  */
-export function credentialEntryResult(
+export async function credentialEntryResult(
   flow: ProviderCredentialEntryFlow,
   nowMs: number,
-): CredentialEntryResult {
+): Promise<CredentialEntryResult> {
   const spec = CREDENTIAL_ENTRY_SPECS[flow.providerId];
   if (spec === undefined) {
     throw new AuthError(
@@ -157,18 +167,21 @@ export function credentialEntryResult(
   if (flow.providerId === "google-vertex") {
     // Store the login-validated canonical realpath (absolute, contained), never the raw entered
     // (possibly relative) string: runtime rejects relative paths and re-checks containment.
-    const adcPath = validateGoogleVertexAdcPath(values["adcPath"]!);
-    // 只存路径引用：序列化凭据与 materialize 用的 apiKey 都是路径本身，绝不写入文件里的 token/私钥素材。
+    const { realPath, sha256 } = await validateGoogleVertexAdcPath(values["adcPath"]!);
+    // 只存路径引用 + 登录时文件内容指纹：序列化凭据与 materialize 用的 apiKey 都是
+    // {adcPath, adcSha256}，绝不写入文件里的 token/私钥素材。运行时要求指纹仍匹配，
+    // 因此裸路径/导入配置指向 ambient ADC 文件不会被当作登录凭据 honors。
+    const serialized = JSON.stringify({ adcPath: realPath, adcSha256: sha256 });
     return {
       credential: {
         kind: "oauth",
-        accessToken: new Secret(JSON.stringify({ adcPath })),
+        accessToken: new Secret(serialized),
         expiresAt: nowMs + 3650 * 24 * 60 * 60 * 1000,
         scopes: [],
         tokenType: "Bearer",
         endpoint: JSON.stringify({}),
       },
-      apiKey: new Secret(adcPath),
+      apiKey: new Secret(serialized),
     };
   }
   for (const name of spec.idFields) {

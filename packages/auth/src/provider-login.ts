@@ -279,7 +279,7 @@ export class ProviderLoginEngine {
     }
     if (flow.kind === "credential-entry") {
       const now = this.deps.now();
-      credentialEntryResult(flow, now); // begin 期同步校验字段(坏字段不建会话)
+      await credentialEntryResult(flow, now); // begin 期校验字段(坏字段不建会话)
       this.sessions.set(loginId, {
         kind: "credential-entry",
         loginId,
@@ -460,7 +460,7 @@ export class ProviderLoginEngine {
         return expired;
       }
       if (session.kind === "credential-entry") {
-        const result = credentialEntryResult(session.flow, this.deps.now());
+        const result = await credentialEntryResult(session.flow, this.deps.now());
         this.sessions.delete(session.loginId);
         return this.finish(session, {
           status: "complete",
