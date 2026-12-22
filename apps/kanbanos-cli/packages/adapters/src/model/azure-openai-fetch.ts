@@ -8,6 +8,11 @@
 
 const AZURE_API_VERSION = "v1";
 
+// api-key 只发往 https 且 host 属于 Azure 资源/APIM 形状（模板 baseUrl 为
+// *.openai.azure.com；APIM 网关默认 *.azure-api.net），其余 origin（http、
+// 攻击者域名、相对/非法 URL）一律 fail-closed，拒绝在铸造/转发凭据前外传。
+const AZURE_ALLOWED_HOST = /^[^.]+\.(?:openai|cognitiveservices)\.azure\.(?:com|cn)$|^[^.]+\.azure-api\.(?:net|cn)$/;
+
 /**
  * 包裹 Responses fetch：剥离 SDK 的 Authorization: Bearer 头，注入 api-key（调用方已显式设置的
  * 同名头优先，不覆盖），并在 URL 缺失时补 api-version=v1 查询参数（已有参数不覆盖）。
@@ -26,14 +31,20 @@ export function createAzureOpenAIResponsesFetch(
     const rawUrl =
       input instanceof Request ? input.url : typeof input === "string" ? input : input.href;
     let url = rawUrl;
+    let parsed: URL;
     try {
-      const parsed = new URL(rawUrl);
-      if (!parsed.searchParams.has("api-version")) {
-        parsed.searchParams.set("api-version", AZURE_API_VERSION);
-        url = parsed.toString();
-      }
+      parsed = new URL(rawUrl);
     } catch {
-      // 非绝对 URL（相对路径等）原样透传，交给底层 transport 处理。
+      throw new Error("Azure OpenAI request URL is invalid; refusing to send the api-key");
+    }
+    if (parsed.protocol !== "https:" || !AZURE_ALLOWED_HOST.test(parsed.hostname)) {
+      throw new Error(
+        `Azure OpenAI api-key is only sent to https://*.openai.azure.com (or *.azure-api.net) hosts; refusing ${parsed.origin}`,
+      );
+    }
+    if (!parsed.searchParams.has("api-version")) {
+      parsed.searchParams.set("api-version", AZURE_API_VERSION);
+      url = parsed.toString();
     }
     if (input instanceof Request) {
       // fetch(Request, init) 语义：init 中已定义的字段覆盖 Request，其余字段保留；

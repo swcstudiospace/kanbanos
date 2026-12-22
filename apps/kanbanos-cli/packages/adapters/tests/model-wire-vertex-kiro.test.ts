@@ -435,11 +435,34 @@ describe("google-vertex / kiro-api wire mapping", () => {
     let seenHeaders: Headers | undefined;
     const capturing = vi.fn<typeof fetch>(async (input, init) => { seenHeaders = new Request(input, init).headers; return Response.json({}); });
     const shim = createGoogleVertexFetch(capturing, { apiKey: "/nonexistent/adc.json", headers: { "x-kanbanos-vertex-project": "p" }, tokenFetch });
-    await shim("https://example.com/other", { method: "POST", headers: { "x-goog-api-key": "secret-key", "x-kanbanos-vertex-adc-path": "/nonexistent/adc.json", "x-custom": "keep" }, body: "{}" });
+    await shim("https://example.com/other", { method: "POST", headers: { "x-goog-api-key": "secret-key", authorization: "[REDACTED]", "x-kanbanos-vertex-adc-path": "/nonexistent/adc.json", "x-custom": "keep" }, body: "{}" });
     expect(seenHeaders?.get("x-goog-api-key")).toBeNull();
+    expect(seenHeaders?.get("authorization")).toBeNull();
     expect(seenHeaders?.get("x-kanbanos-vertex-adc-path")).toBeNull();
     expect(seenHeaders?.get("x-custom")).toBe("keep");
     expect(tokenFetch).not.toHaveBeenCalled();
+
+    let seenUrl = "";
+    let seenAuth: string | null = "unset";
+    const capturing2 = vi.fn<typeof fetch>(async (input, init) => { seenUrl = typeof input === "string" ? input : input instanceof URL ? input.href : input.url; seenAuth = new Headers(init?.headers).get("authorization"); return Response.json({}); });
+    const shim2 = createGoogleVertexFetch(capturing2, { apiKey: "/nonexistent/adc.json", headers: { "x-kanbanos-vertex-project": "p" }, tokenFetch });
+    await shim2("/v1/models/m:generateContent?key=secret-query&alt=json", { method: "POST", headers: { authorization: "[REDACTED]" }, body: "{}" });
+    expect(seenAuth).toBeNull();
+    expect(seenUrl).not.toContain("secret-query");
+    expect(seenUrl).toContain("alt=json");
+  });
+
+  it("vertex real API key misconfigured as credential fails generically without echoing the key", async () => {
+    const tokenFetch = vi.fn<typeof fetch>(async () => Response.json({ access_token: "tok", expires_in: 3600 }));
+    const underlying = vi.fn<typeof fetch>(async () => Response.json({}));
+    const secret = "AIzaSyRealSecretKeyValue1234567890";
+    const shim = createGoogleVertexFetch(underlying, { apiKey: secret, headers: { "x-kanbanos-vertex-project": "p" }, tokenFetch });
+    const error = await shim("https://aiplatform.googleapis.com/v1/models/gemini-2.5-flash:generateContent", { method: "POST", body: "{}" }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).not.toContain(secret);
+    expect((error as Error).message).toMatch(/not an ADC/i);
+    expect(tokenFetch).not.toHaveBeenCalled();
+    expect(underlying).not.toHaveBeenCalled();
   });
 
   it("kiro parallel same-name calls with distinct ids are not merged", async () => {

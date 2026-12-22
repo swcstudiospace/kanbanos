@@ -73,12 +73,30 @@ function isAdcCredentials(value: unknown): value is AdcCredentials {
   return false;
 }
 
-/** ADC 引用解析：凭据里存的 ADC 路径（materialized apiKey 本身即登录校验过的路径引用，不限扩展名）> 显式 header > GOOGLE_APPLICATION_CREDENTIALS > gcloud 默认路径。登录校验过的 apiKey 优先，header 不得覆盖它换到另一账号的凭据文件；非 .json 路径若回落环境/默认文件会串用另一账号的 token，故 materialized apiKey 只要非空即按路径 honors（SDK 占位 dummy 除外），读不到就 fail-closed 报错而非静默换文件。只存路径引用，不存 token 素材。 */
+/** ADC 引用解析：凭据里存的 ADC 路径（materialized apiKey 本身即登录校验过的路径引用，不限扩展名）> 显式 header > GOOGLE_APPLICATION_CREDENTIALS > gcloud 默认路径。登录校验过的 apiKey 优先，header 不得覆盖它换到另一账号的凭据文件；非 .json 路径若回落环境/默认文件会串用另一账号的 token，故 materialized apiKey 只要非空即按路径 honors（SDK 占位 dummy 除外），读不到就 fail-closed 报错而非静默换文件。只存路径引用，不存 token 素材。非路径形状的 materialized 值（如误配的真实 Google API key）按通用误配拒绝，错误信息永不回显该值本身，避免密钥落入日志/上层错误面。 */
+function isAdcPathLike(value: string): boolean {
+  return value.includes("/") || value.includes("\\") || value.endsWith(".json");
+}
+
 function resolveAdcPath(apiKey: string | undefined, headers: Record<string, string> | undefined): string {
   const materialized = apiKey?.trim();
-  if (materialized && materialized !== "vertex-adc") return materialized;
+  if (materialized && materialized !== "vertex-adc") {
+    if (!isAdcPathLike(materialized)) {
+      throw new Error(
+        "Google Vertex credential is not an ADC credentials path; sign in with an ADC path or set GOOGLE_APPLICATION_CREDENTIALS",
+      );
+    }
+    return materialized;
+  }
   const explicit = headerValue(headers, VERTEX_ADC_PATH_HEADER);
-  if (explicit) return explicit;
+  if (explicit) {
+    if (!isAdcPathLike(explicit)) {
+      throw new Error(
+        "Google Vertex ADC path header is not a file path; set it to an ADC credentials file path",
+      );
+    }
+    return explicit;
+  }
   const envPath = process.env["GOOGLE_APPLICATION_CREDENTIALS"];
   if (envPath) return envPath;
   return join(homedir(), ".config", "gcloud", "application_default_credentials.json");
@@ -260,6 +278,9 @@ export function createGoogleVertexFetch(
         for (const [name, value] of new Headers(init.headers)) passthroughHeaders.set(name, value);
       }
       passthroughHeaders.delete("x-goog-api-key");
+      // 非 publisher 分支不铸造/不保留 ADC bearer：Authorization 一律剥离，
+      // 否则相对/非法 URL 或非 Google origin 透传会把凭据头带往底层 transport。
+      passthroughHeaders.delete("authorization");
       passthroughHeaders.delete(VERTEX_PROJECT_HEADER);
       passthroughHeaders.delete(VERTEX_LOCATION_HEADER);
       passthroughHeaders.delete(VERTEX_ADC_PATH_HEADER);
@@ -267,6 +288,9 @@ export function createGoogleVertexFetch(
       if (parsed !== undefined) {
         parsed.searchParams.delete("key");
         passthroughUrl = parsed.toString();
+      } else {
+        // 相对/非法 URL 无法 URL 解析：文本剥离 key 查询参数，避免密钥随透传 URL 外带。
+        passthroughUrl = rawUrl.replace(/([?&])key=[^&#]*(&?)/g, (_m, sep: string, amp: string) => (amp ? sep : ""));
       }
       if (input instanceof Request) {
         const overrides: RequestInit & { duplex?: string } = { headers: passthroughHeaders };

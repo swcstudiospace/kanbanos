@@ -131,4 +131,15 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     await shim2(new Request("https://example.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" }));
     expect(requestRedirect).toBe("error");
   });
+
+  it("azure api-key refuses http/non-Azure/invalid hosts before underlying; APIM host allowed", async () => {
+    const underlying = vi.fn<typeof fetch>(async () => Response.json({}));
+    const shim = createAzureOpenAIResponsesFetch(underlying, "azure-key");
+    await expect(shim("https://evil.example.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/azure-api\.net/);
+    await expect(shim("http://example.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/azure-api\.net/);
+    await expect(shim("/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/invalid/);
+    expect(underlying).not.toHaveBeenCalled();
+    await shim("https://my-apim.azure-api.net/openai/v1/responses", { method: "POST", body: "{}" });
+    expect(underlying).toHaveBeenCalledTimes(1);
+  });
 });
