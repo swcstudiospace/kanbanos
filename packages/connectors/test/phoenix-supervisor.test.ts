@@ -1,5 +1,5 @@
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { get as httpGet } from "node:http";
+import { get as httpGet, createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -173,7 +173,7 @@ describe("PhoenixSupervisor", () => {
   it("4041 occupied (scenario 4): serves on a fallback port, health port-collision, occupant untouched", async () => {
     const stub = makeStub();
     const occupied = await freePort();
-    const occupant = createServer((request, response) => {
+    const occupant = createHttpServer((request, response) => {
       response.writeHead(200);
       response.end("occupant");
     });
