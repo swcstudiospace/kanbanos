@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   LINEAR_COLUMN_STATE,
   normalizeLinearColumnStateOverrides,
@@ -34,28 +34,65 @@ export function LinearMoveControl({
   task: KanbanOSTaskMeta;
   onMoved: () => void;
   columnStateOverrides?: LinearColumnStateOverrides;
-  onSaveColumnStateOverrides?: (overrides: LinearColumnStateOverrides) => void;
+  onSaveColumnStateOverrides?: (overrides: LinearColumnStateOverrides) => boolean;
 }) {
   const { intl } = useKanbanOSIntl();
   const { load } = useCredentials();
   const [column, setColumn] = useState<BoardColumnId>("done");
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; messageId: string } | null>(null);
-  const [mappingDraft, setMappingDraft] = useState<Readonly<Record<string, string>>>({});
+  const [mappingDraft, setMappingDraft] = useState<Readonly<Record<string, string>>>(() => ({
+    ...normalizeLinearColumnStateOverrides(columnStateOverrides ?? {}),
+  }));
   const [mappingSaved, setMappingSaved] = useState(false);
+  const [mappingSaveFailed, setMappingSaveFailed] = useState(false);
+  // 草稿按任务+workspace 定键；serialized 比较避免父组件换新对象引用就冲掉未保存输入。
+  const scopeKey = `${task.taskId}\0${task.workspacePath}\0${task.workspaceIdentity ?? ""}`;
+  const serializedProp = JSON.stringify(
+    normalizeLinearColumnStateOverrides(columnStateOverrides ?? {}),
+  );
+  const scopeRef = useRef(scopeKey);
+  const serializedRef = useRef(serializedProp);
+  const dirtyRef = useRef(false);
 
   useEffect(() => {
-    setMappingDraft({ ...(columnStateOverrides ?? {}) });
-  }, [columnStateOverrides]);
+    const scopeChanged = scopeRef.current !== scopeKey;
+    const externalChanged = serializedRef.current !== serializedProp;
+    if (!scopeChanged && !externalChanged) return;
+    scopeRef.current = scopeKey;
+    serializedRef.current = serializedProp;
+    if (scopeChanged || !dirtyRef.current) {
+      dirtyRef.current = false;
+      setMappingDraft({ ...normalizeLinearColumnStateOverrides(columnStateOverrides ?? {}) });
+      setMappingSaved(false);
+      setMappingSaveFailed(false);
+    } else {
+      setMappingSaved(false);
+    }
+  }, [scopeKey, serializedProp, columnStateOverrides]);
+
+  const overridesFromDraft = (
+    draft: Readonly<Record<string, string>>,
+  ): LinearColumnStateOverrides => {
+    const next: Record<string, string> = {};
+    for (const column of MOVABLE_COLUMNS) {
+      const value = (draft[column] ?? "").trim();
+      if (value !== "" && value !== LINEAR_COLUMN_STATE[column]) next[column] = value;
+    }
+    return normalizeLinearColumnStateOverrides(next);
+  };
 
   const saveMapping = () => {
     if (!onSaveColumnStateOverrides) return;
-    const next: Record<string, string> = {};
-    for (const column of MOVABLE_COLUMNS) {
-      const value = (mappingDraft[column] ?? "").trim();
-      if (value !== "" && value !== LINEAR_COLUMN_STATE[column]) next[column] = value;
+    const next = overridesFromDraft(mappingDraft);
+    if (!onSaveColumnStateOverrides(next)) {
+      setMappingSaved(false);
+      setMappingSaveFailed(true);
+      return;
     }
-    onSaveColumnStateOverrides(normalizeLinearColumnStateOverrides(next));
+    dirtyRef.current = false;
+    serializedRef.current = JSON.stringify(next);
+    setMappingSaveFailed(false);
     setMappingSaved(true);
   };
 
@@ -63,10 +100,14 @@ export function LinearMoveControl({
     setBusy(true);
     setFeedback(null);
     try {
+      // 移动直接用表单里当前草稿（未点保存也生效），与输入框展示一致。
+      const effectiveOverrides = onSaveColumnStateOverrides
+        ? overridesFromDraft(mappingDraft)
+        : columnStateOverrides;
       const result = await attemptLinearColumnMove({
         task,
         column,
-        columnStateOverrides,
+        columnStateOverrides: effectiveOverrides,
         getToken: () => load(TRACKER_CREDENTIALS.linear),
       });
       setFeedback(result);
@@ -132,7 +173,9 @@ export function LinearMoveControl({
                   value={mappingDraft[option] ?? ""}
                   placeholder={LINEAR_COLUMN_STATE[option]}
                   onChange={(event) => {
+                    dirtyRef.current = true;
                     setMappingSaved(false);
+                    setMappingSaveFailed(false);
                     setMappingDraft((current) => ({
                       ...current,
                       [option]: event.target.value,
@@ -157,6 +200,11 @@ export function LinearMoveControl({
             {mappingSaved ? (
               <span role="status" className="text-xs text-muted-foreground">
                 {intl.formatMessage({ id: "board.mapping.saved" })}
+              </span>
+            ) : null}
+            {mappingSaveFailed ? (
+              <span role="alert" className="text-xs text-destructive">
+                {intl.formatMessage({ id: "board.mapping.saveFailed" })}
               </span>
             ) : null}
           </span>

@@ -99,9 +99,12 @@ export function TaskWindow({
   useEffect(() => {
     setColumnOverrides(readLinearColumnStateOverrides(task.workspacePath, task.workspaceIdentity));
   }, [task.taskId, task.workspacePath, task.workspaceIdentity]);
-  const saveColumnOverrides = (overrides: LinearColumnStateOverrides) => {
-    writeLinearColumnStateOverrides(task.workspacePath, task.workspaceIdentity, overrides);
+  const saveColumnOverrides = (overrides: LinearColumnStateOverrides): boolean => {
+    if (!writeLinearColumnStateOverrides(task.workspacePath, task.workspaceIdentity, overrides)) {
+      return false;
+    }
     setColumnOverrides(normalizeLinearColumnStateOverrides(overrides));
+    return true;
   };
   const [timelineState, setTimelineState] = useState<
     | { readonly status: "loading" }

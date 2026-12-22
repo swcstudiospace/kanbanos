@@ -39,11 +39,11 @@ export function writeLinearColumnStateOverrides(
   workspacePath: string,
   workspaceIdentity: string | undefined,
   overrides: LinearColumnStateOverrides,
-): void {
+): boolean {
   const all = readAll();
   const key = workspaceKey(workspacePath, workspaceIdentity);
   const normalized = normalizeLinearColumnStateOverrides(overrides);
   if (Object.keys(normalized).length === 0) delete all[key];
   else all[key] = normalized;
-  writeSafeLocalStorage(STORAGE_KEY, JSON.stringify(all));
+  return writeSafeLocalStorage(STORAGE_KEY, JSON.stringify(all));
 }

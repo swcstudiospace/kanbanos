@@ -3200,6 +3200,7 @@ const enUS: Record<string, string> = {
     "Override the Linear workflow state name for a column. Blank uses the default shown as placeholder.",
   "board.mapping.save": "Save mapping",
   "board.mapping.saved": "Mapping saved",
+  "board.mapping.saveFailed": "Could not save the mapping; it will not persist after reload.",
   "board.timeline.error": "Could not load the session timeline.",
   "board.window.interruptFailed":
     "Could not interrupt this session. Open the session to stop it there.",

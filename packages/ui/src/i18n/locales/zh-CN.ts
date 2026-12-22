@@ -2954,6 +2954,7 @@ const zhCN: Record<string, string> = {
   "board.mapping.hint": "覆盖某列的 Linear 工作流状态名；留空使用占位所示默认值。",
   "board.mapping.save": "保存映射",
   "board.mapping.saved": "映射已保存",
+  "board.mapping.saveFailed": "无法保存映射，重新加载后将不会保留。",
   "board.timeline.error": "无法加载会话时间线。",
   "board.window.interruptFailed": "无法中断此会话，请打开会话后停止。",
   "board.window.issues": "Issue 与子 Issue",
