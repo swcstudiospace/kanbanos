@@ -138,6 +138,7 @@ describe("process provider registry runtime", () => {
         await writeFile(tmpPath, JSON.stringify(builtin));
         await rename(tmpPath, filePath);
       };
+      await writeAtomically();
       // 只写一次（上面已 await 的原子替换）并只轮询快照：watcher 收到该次 rename 即应发布。
       // 并行负载下默认 1s waitFor 不够，故放宽超时；轮询回调内不再写文件，
       // 超时 reject 时不会有在途 rename 与 finally 的 dispose/删夹具竞争，

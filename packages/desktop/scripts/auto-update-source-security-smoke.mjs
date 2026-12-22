@@ -1,8 +1,10 @@
 // 更新源信任边界运行时夹具：esbuild 打包真实 autoUpdater.ts / desktopDeepLinkUrl.ts，
 // 在真实 Electron 进程里执行 initAutoUpdater / resolveUpdateFeedSourceFromStartupConfig /
 // quitAndInstallUpdate，本机 HTTP 服务充当 trusted/evil 更新源并记录每次请求的 Authorization。
-// 默认与 --appimage 变体用真实 AppImageUpdater 跑下列场景（旧厂商 manifest provider 已移除，
-// 故不再有 8 次厂商 manifest 请求与 Bearer 断言；改为每场景真实 generic manifest+下载断言）：
+// 默认变体用 electron-updater 平台原生单例 autoUpdater（宿主平台解析，如 macOS CI 的 MacUpdater）
+// 跑下列场景，--appimage 变体另以强制构造的隔离 AppImageUpdater 实例跑同一场景集，两者不再重复：
+// （旧厂商 manifest provider 已移除，故不再有 8 次厂商 manifest 请求与 Bearer 断言；
+// 改为每场景真实 generic manifest+下载断言）：
 //   dev-trusted-download / dev-token-error / dev-argv / dev-env / dev-delimiter
 //                            开发态直传/argv/env 更新源真实下载、-- 后开关失效回退 env；
 //                            Token/endpoint resolver 在直连路径上必须零调用（见外层断言），
@@ -76,6 +78,7 @@ function makeServer(name, bucket) {
 const trustedRequests = [];
 const evilRequests = [];
 let checkStubCalls = 0;
+let stubCheckForUpdates = null;
 async function waitFor(predicate, what) {
   const deadline = Date.now() + 20000;
   while (!predicate()) {
@@ -119,7 +122,12 @@ async function waitFor(predicate, what) {
     // 打包态只观察本地决策：init 期间实际应用的 feed 由 feedCalls 在 init 时捕获（外层断言
     // provider=github），evil 零请求只是附带证据；check stub 仅避免真实外网 GitHub 请求，
     // 其存在本身不能证明 evil feed 被忽略，静默窗口也可能错过迟到的重试。
-    autoUpdater.checkForUpdates = () => { checkStubCalls++; return Promise.resolve(null); };
+    // initAutoUpdater 的 startup 检查走 triggerCheckForUpdates，在调用时才从实例上读取
+    // autoUpdater.checkForUpdates() 属性（autoUpdater.ts），并非 init 前捕获的方法引用；
+    // init 后仍断言该属性 === stubCheckForUpdates（checkStubStillInstalled），若 init 覆盖
+    // 或改走捕获引用，外层断言即失败，checkStubCalls 不再作为打包场景完成门禁。
+    stubCheckForUpdates = () => { checkStubCalls++; return Promise.resolve(null); };
+    autoUpdater.checkForUpdates = stubCheckForUpdates;
   }
   autoUpdater.quitAndInstall = () => { order.push('install'); };
   app.relaunch = () => { order.push('relaunch'); };
@@ -163,11 +171,17 @@ async function waitFor(predicate, what) {
         installRejected = null;
         try { await handler(); } catch (error) { installRejected = String(error && error.message ? error.message : error); }
         installRejections.push(installRejected);
+        if (attempt === 0 && scenario.retryEnvPatch) {
+          const patched = { ...JSON.parse(process.env.KANBANOS_NSIS_SCENARIO || '{}'), ...scenario.retryEnvPatch };
+          if ('nativeResult' in scenario.retryEnvPatch) delete patched.native;
+          if ('powershellResult' in scenario.retryEnvPatch) delete patched.powershellThrows;
+          process.env.KANBANOS_NSIS_SCENARIO = JSON.stringify(patched);
+        }
       }
     }
     await waitFor(() => order.includes('prepare') || installRejected !== null, 'install outcome');
   } else {
-    await waitFor(() => checkStubCalls > 0, 'stubbed startup check');
+    await waitFor(() => feedCalls.some((call) => call[0] && call[0].provider === 'github'), 'github feed applied during init');
     // 静默窗口：等 checkStubCalls 与 evilRequests 连续 1s 无变化再取证，
     // 迟到的 feed 解析/重试若在本窗口内发 evil 请求会被最终结果捕获。
     let stablePolls = 0;
@@ -184,7 +198,7 @@ async function waitFor(predicate, what) {
     autoFlags,
     stateKind: getAutoUpdaterState().kind,
     trustedRequests, evilRequests, tokenCalls, endpointCalls, checkStubCalls,
-    feedCalls, defaultOrigin: defaultOriginAtInit, trustedOrigin,
+    feedCalls, checkStubStillInstalled: scenario.packaged ? autoUpdater.checkForUpdates === stubCheckForUpdates : null, defaultOrigin: defaultOriginAtInit, trustedOrigin,
     installOrder: order.slice(), installRejected, installRejections, downloadVerifyResult,
     logs: logs.slice(),
   };
@@ -204,7 +218,7 @@ await build({
   platform: "node",
   format: "cjs",
   ...(variant === "nsis" ? { define: { "process.platform": '"win32"' } } : {}),
-  banner: { js: "globalThis.__smokeOrder=[]; globalThis.__smokeLogs=[]; globalThis.__smokeUpdater=" + (variant === "nsis" ? 'new (require("electron-updater").NsisUpdater)()' : 'new (require("electron-updater").AppImageUpdater)()') + ";" },
+  banner: { js: "globalThis.__smokeOrder=[]; globalThis.__smokeLogs=[]; globalThis.__smokeUpdater=" + (variant === "nsis" ? 'new (require("electron-updater").NsisUpdater)()' : variant === "appimage" ? 'new (require("electron-updater").AppImageUpdater)()' : 'require("electron-updater").autoUpdater') + ";" },
   external: ["electron", "electron-updater", "semver"],
   alias: { "@kanbanos/shared": resolve(repoRoot, "packages/shared/src/index.ts") },
   plugins: [
@@ -301,11 +315,14 @@ if (variant === "nsis") {
     { name: "powershell-throws", feedMode: "direct", nativeResult: { result: "unavailable", code: 0x80092013 }, powershellThrows: true, expected: ["verify", "powershell"], rejected: /verif/i },
     { name: "unavailable-retry-reverify", feedMode: "env", nativeResult: { result: "unavailable", code: 0x8007000b }, expected: ["verify", "verify"], rejected: /verif/i, installAttempts: 2 },
     { name: "valid-concurrent-double-invoke", feedMode: "argv", nativeResult: { result: "valid", subject: "CN=KanbanOS" }, expected: ["verify", "prepare", "install"], rejected: null, concurrentInstall: true, expectedRejections: [/already in progress/i] },
+    { name: "invalid-cached-across-retry", feedMode: "env", nativeResult: { result: "invalid", code: 0x800b0101 }, retryEnvPatch: { nativeResult: { result: "valid", subject: "CN=KanbanOS" } }, expected: ["verify"], rejected: /signature is invalid/i, rejectedAll: /signature is invalid/i, installAttempts: 2 },
+    { name: "powershell-failure-retry-reverify", feedMode: "direct", nativeResult: { result: "unavailable", code: 0x80092013 }, powershellThrows: true, retryEnvPatch: { nativeResult: { result: "valid", subject: "CN=KanbanOS" } }, expected: ["verify", "powershell", "verify", "prepare", "install"], rejected: null, firstRejected: /verif/i, installAttempts: 2 },
+    { name: "valid-second-sequential-install-rejected", feedMode: "argv", nativeResult: { result: "valid", subject: "CN=KanbanOS" }, expected: ["verify", "prepare", "install"], rejected: /already in progress/i, firstRejected: null, installAttempts: 2 },
   ];
   for (const sc of nsisScenarios) {
     const root = resolve(artifactDir, "nsis-" + sc.name);
     await mkdir(root, { recursive: true });
-    const result = await runFixture({ name: sc.name, packaged: true, triggerInstall: true, tokenMode: "value", feedMode: sc.feedMode || "direct", installAttempts: sc.installAttempts || 1, concurrentInstall: !!sc.concurrentInstall }, root, { KANBANOS_NSIS_SCENARIO: JSON.stringify(sc) });
+    const result = await runFixture({ name: sc.name, packaged: true, triggerInstall: true, tokenMode: "value", feedMode: sc.feedMode || "direct", installAttempts: sc.installAttempts || 1, concurrentInstall: !!sc.concurrentInstall, retryEnvPatch: sc.retryEnvPatch || null }, root, { KANBANOS_NSIS_SCENARIO: JSON.stringify(sc) });
     const installer = installerPathFor(root);
     const expectedOrder = sc.expected.map((step) => (step === "install" || step === "prepare" ? step : step + ":" + installer));
     assert.deepEqual(result.installOrder, expectedOrder, sc.name + " executed order (evidence in " + root + ")");
@@ -316,11 +333,21 @@ if (variant === "nsis") {
     assert.equal(result.downloadVerifyResult, null, sc.name + ": download-path verifyUpdateCodeSignature must be a no-op (install-time verification is the only gate)");
     assert.deepEqual(result.tokenCalls, [], sc.name + ": token resolver must not be invoked on packaged path");
     assert.deepEqual(result.endpointCalls, [], sc.name + ": endpoint resolver must not be invoked on packaged path");
+    assert.equal(result.checkStubStillInstalled, true, sc.name + ": checkForUpdates stub installed before init must still be the instance property after init (init must not capture or overwrite it)");
     if (sc.expectedRejections) {
       assert.equal(result.installRejections.filter(Boolean).length, sc.expectedRejections.length, sc.name + " concurrent rejections (evidence in " + root + ")");
       sc.expectedRejections.forEach((pattern, index) => assert.match(String(result.installRejections.filter(Boolean)[index]), pattern, sc.name + " concurrent rejection " + index));
-    } else if (sc.rejected === null) assert.equal(result.installRejected, null, sc.name + " must install, evidence in " + root);
-    else assert.match(String(result.installRejected), sc.rejected, sc.name + " must reject before prepare/install");
+    } else if (sc.rejectedAll) {
+      assert.equal(result.installRejections.length, sc.installAttempts, sc.name + " must attempt install twice (evidence in " + root + ")");
+      result.installRejections.forEach((rejection, index) => assert.match(String(rejection), sc.rejectedAll, sc.name + " attempt " + index + " must reject before prepare/install"));
+    } else {
+      if ("firstRejected" in sc) {
+        if (sc.firstRejected === null) assert.equal(result.installRejections[0], null, sc.name + " first attempt must install");
+        else assert.match(String(result.installRejections[0]), sc.firstRejected, sc.name + " first attempt must reject before prepare/install");
+      }
+      if (sc.rejected === null) assert.equal(result.installRejected, null, sc.name + " must install, evidence in " + root);
+      else assert.match(String(result.installRejected), sc.rejected, sc.name + " must reject before prepare/install");
+    }
     assert.deepEqual(result.autoFlags, { autoDownload: false, autoInstallOnAppQuit: false }, sc.name + " auto flags on real NsisUpdater");
     console.log("PASS nsis/" + sc.name);
   }
@@ -362,6 +389,7 @@ if (variant === "nsis") {
       assert.equal(result.evilRequests.length, 0, "packaged must never request the direct/backend evil feed");
       assert.ok(result.feedCalls.some((call) => call[0] && call[0].provider === "github" && call[0].owner === "swcstudiospace" && call[0].repo === "kanbanos"), "packaged feed applied during init must be the official GitHub provider (captured via setFeedURL during init, not network silence under the stubbed check)");
       assert.ok(!result.feedCalls.some((call) => call[0] && call[0].provider === "generic"), "packaged must not apply any generic feed during init");
+      assert.equal(result.checkStubStillInstalled, true, "packaged: checkForUpdates stub installed before init must still be the instance property after init (init must not capture or overwrite it)");
       assert.equal(result.defaultOrigin, result.trustedOrigin, sc.name + ": DEFAULT_KANBANOS_ENDPOINT_ORIGIN must be wired via setSmokeOrigin before init");
       assert.ok(result.logs.some((line) => line.includes("github update provider applied")), "packaged must apply the official GitHub provider at runtime");
       assert.ok(!result.logs.some((line) => line.includes("generic dev update feed applied")), "packaged must not apply the generic evil feed");
