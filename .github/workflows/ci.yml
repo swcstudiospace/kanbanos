@@ -149,7 +149,9 @@ jobs:
       - name: Install dependencies (with retry)
         run: |
           for i in 1 2 3; do
-            pnpm install --frozen-lockfile --ignore-scripts && break || { echo "Install attempt $i failed, retrying..."; rm -rf node_modules; sleep 5; }
+            if pnpm install --frozen-lockfile --ignore-scripts; then break; fi
+            if [ "$i" = 3 ]; then echo "Install failed after 3 attempts"; exit 1; fi
+            echo "Install attempt $i failed, retrying..."; rm -rf node_modules; sleep 5
           done
       # In a clean checkout exactly two workspace packages resolve only to
       # build output under the test runner: @kanbanos/e2e-report (exports
