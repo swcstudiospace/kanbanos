@@ -23,39 +23,24 @@
 // process.platform='win32' 只是 bundle 时定义、宿主仍是 macOS CI，banner 构造与 electron-updater
 // 内部读真实 process.platform 的路径与真 Windows 运行不一致，同样只是近似覆盖。
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { _electron } from "playwright-core";
 
 // F-35: 只识别唯一的已知变体旗标；任意位置的同名值/未知参数不得静默切变体。
 const smokeArgs = process.argv.slice(2);
-// F-20: 旧合并名保留兼容 shim（弃用窗口）：打印弃用警告后依次运行默认+appimage+nsis 三变体
-// （拆分前的原单脚本合并门禁语义），而非只跑默认变体静默丢失 AppImage/NSIS 覆盖，
-// 也非退出 2 让仍在调用旧名的外部 CI/手动调用方直接断裂；调用方须改用拆分名。
-const isLegacyName = smokeArgs.length === 1 && smokeArgs[0] === "--all-legacy";
-if (isLegacyName) {
-  console.error("auto-update-source-security-smoke: DEPRECATED legacy combined name test:auto-update-source-security-smoke (--all-legacy): running the combined default+appimage+nsis variants for compatibility; please migrate to test:auto-update-source-security-smoke:default, :appimage, or :nsis");
-}
+// F-15: 旧合并名已移除（无兼容 shim）：--all-legacy 落入下方未知参数校验退出 2，
+// 旧名调用方得到干净的迁移失败而非三变体串行总时长。
 const knownVariantFlags = ["--nsis", "--appimage"];
-if (smokeArgs.length > 1 || (smokeArgs.length === 1 && !isLegacyName && !knownVariantFlags.includes(smokeArgs[0]))) {
+if (smokeArgs.length > 1 || (smokeArgs.length === 1 && !knownVariantFlags.includes(smokeArgs[0]))) {
   console.error("auto-update-source-security-smoke: unknown or conflicting arguments: " + smokeArgs.join(" ") + " (expected no args, --nsis, or --appimage)");
   process.exit(2);
 }
 const variant = smokeArgs[0] === "--nsis" ? "nsis" : smokeArgs[0] === "--appimage" ? "appimage" : "default";
-if (isLegacyName) {
-  for (const legacyArgs of [[], ["--appimage"], ["--nsis"]]) {
-    const child = spawnSync(process.execPath, [fileURLToPath(import.meta.url), ...legacyArgs], { stdio: "inherit" });
-    if (child.error) { console.error("auto-update-source-security-smoke: failed to launch variant " + (legacyArgs[0] ?? "default") + ": " + child.error.message); process.exit(1); }
-    if (child.status !== 0) process.exit(child.status ?? 1);
-  }
-  process.exit(0);
-}
 const desktopDir = resolve(import.meta.dirname, "..");
 const repoRoot = resolve(desktopDir, "../..");
 const require = createRequire(resolve(desktopDir, "package.json"));
@@ -110,7 +95,8 @@ function scrubSmokeText(text) {
     const fragments = new Set();
     for (const value of [tokenForScrub, errorForScrub]) {
       if (!value) continue;
-      for (let len = 8; len <= value.length; len++) for (let i = 0; i + len <= value.length; i++) fragments.add(value.slice(i, i + len));
+      // F-14: 长值不枚举子串（O(n^2) 拖垮日志热路径），只做全值脱敏；短夹具令牌仍全量枚举。
+      if (value.length <= 64) for (let len = 8; len <= value.length; len++) for (let i = 0; i + len <= value.length; i++) fragments.add(value.slice(i, i + len));
     }
     const values = [...new Set([tokenForScrub, errorForScrub, rawSecretForScrub].filter(Boolean))];
     const literalVariants = new Set();
@@ -270,7 +256,8 @@ function scrubSmokeValue(v) {
   }
   autoUpdater.quitAndInstall = () => { order.push('install'); };
   app.relaunch = () => { order.push('relaunch'); };
-  app.exit = () => {};
+  const exitCalls = [];
+  app.exit = (code) => { exitCalls.push(code ?? null); };
   await initAutoUpdater({
     settingService,
     onBeforeQuitAndInstall: async () => { order.push('prepare'); },
@@ -376,12 +363,12 @@ function scrubSmokeValue(v) {
         const attribution = [error && error.code, error && error.url, error && error.request?.url, error && error.stack].filter(Boolean).join(' ');
         realCheckOutcome = (realCheckTimedOut ? 'timeout:' : 'rejected:') + (message + ' ' + attribution).replace(/\\s+/g, ' ').slice(0, 300);
         if (realCheckTimedOut) {
-          // F-42/F-10: race 超时不取消底层请求；先等底层 settle（30s 宽限）再由下方重采
+          // F-42/F-10: race 超时不取消底层请求；先等底层 settle（15s 宽限）再由下方重采
           // evil/feed 证据。不再 throw 丢弃证据：宽限内 settle 与否都记 timeout: outcome
           // 后照常发出 SOURCE_SMOKE_RESULT，由外层失败关闭并在 settle 后重采证据判定。
           const settledOutcome = await Promise.race([
             realPromise.then(() => ({ settled: true, ok: true }), (lateError) => ({ settled: true, ok: false, error: lateError })),
-            new Promise((done) => setTimeout(() => done({ settled: false }), 30000)),
+            new Promise((done) => setTimeout(() => done({ settled: false }), 15000)),
           ]);
           // F-13: 超时不因宽限内 settle 被洗成 resolved/rejected：保持 timeout: 前缀由外层失败关闭；
           // 宽限内未 settle 也不再 throw 丢弃证据，记 timeout outcome 后照常发出并由 settle 后重采/静默窗口取证。
@@ -408,12 +395,12 @@ function scrubSmokeValue(v) {
       appliedFeedProvider = feedProviderOf(feedFinal);
     } catch { appliedFeedProvider = null; }
   }
-  // F-13: 打包非安装路径在出证前等 evil/trusted 请求数静默 2s（上限 15s）：迟到重试落在窗口内被重采，
+  // F-13: 打包非安装路径在出证前等 evil/trusted 请求数静默 2s（上限 8s）：迟到重试落在窗口内被重采，
   // 不再在采样后命中 evil 服务；超时 outcome 已由上方保持 timeout: 前缀、不洗白。
   if (scenario.packaged && !scenario.triggerInstall) {
     let lastCount = trustedRequests.length + evilRequests.length;
     let quietSince = Date.now();
-    const quietDeadline = Date.now() + 15000;
+    const quietDeadline = Date.now() + 8000;
     while (Date.now() - quietSince < 2000 && Date.now() < quietDeadline) {
       await new Promise((done) => setTimeout(done, 250));
       const c = trustedRequests.length + evilRequests.length;
@@ -426,7 +413,7 @@ function scrubSmokeValue(v) {
     stateKind: getAutoUpdaterState().kind,
     trustedRequests, evilRequests, tokenCalls, endpointCalls, checkStubCalls,
     feedCalls, appliedFeedProvider, realCheckOutcome, updaterKind: globalThis.__smokeUpdater?.constructor?.name ?? null, hostPlatform: process.env.KANBANOS_SOURCE_SMOKE_HOST_PLATFORM ?? null, checkStubStillInstalled: scenario.packaged ? (checkStubStillInstalledAtInit ?? autoUpdater.checkForUpdates === stubCheckForUpdates) : null, defaultOrigin: defaultOriginAtInit, trustedOrigin,
-    installOrder: order.slice(), installRejected, installRejections, downloadVerifyResult,
+    installOrder: order.slice(), exitCalls, installRejected, installRejections, downloadVerifyResult,
     logs: logs.slice().map((line) => scrubSmokeText(line)),
   });
   console.log('SOURCE_SMOKE_RESULT=' + JSON.stringify(result));
@@ -445,7 +432,7 @@ await build({
   platform: "node",
   format: "cjs",
   ...(variant === "nsis" ? { define: { "process.platform": '"win32"' } } : {}),
-  banner: { js: "globalThis.__smokeOrder=[];globalThis.__smokeLogs=[];" + (variant === "nsis" ? "{const __cp=require('child_process');const __EE=require('events').EventEmitter;const __orig={spawn:__cp.spawn,fork:__cp.fork,exec:__cp.exec,execFile:__cp.execFile,spawnSync:__cp.spawnSync,execSync:__cp.execSync,execFileSync:__cp.execFileSync};globalThis.__smokeCpOriginals=__orig;globalThis.__smokeCpNote=(n,t)=>{globalThis.__smokeOrder.push('unexpected-'+n+':'+t);}; /* F-39: 同一调用只穿越一层（banner 直调原始实现，或委托插件已校验的原始实现），本通道无条件记一次、不做相邻去重 */const __isHelper=(t)=>{const s=String(t||'');return s.includes('kanbanos-update-signature.exe')||s.includes('powershell.exe');};const __rec=(n,t)=>{globalThis.__smokeOrder.push('unexpected-'+n+':'+t);return new Error('unexpected '+n+' in smoke: '+t);};const __note=(n,t)=>{globalThis.__smokeOrder.push('unexpected-'+n+':'+t);};const __fake=(n,t)=>{const e=__rec(n,t);const c=new __EE();c.stdout=new __EE();c.stderr=new __EE();c.stdin=new __EE();c.pid=-1;c.kill=()=>false;c.on('error',()=>{});setImmediate(()=>c.emit('error',e));return c;};const __cb=(n,t,cb)=>{if(typeof cb==='function'){cb(__rec(n,t),'','');return undefined;}return __fake(n,t);};__cp.spawn=(f,...a)=>{if(__isHelper(f)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('spawn',f,a);return __fake('spawn',f);}__note('spawn',f);return __orig.spawn.call(__cp,f,...a);};__cp.fork=(m,...a)=>{if(__isHelper(m)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('fork',m,a);return __fake('fork',m);}__note('fork',m);return __orig.fork.call(__cp,m,...a);};__cp.exec=(cmd,o,cb)=>{if(__isHelper(cmd)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('exec',cmd,[o,cb]);return __cb('exec',cmd,typeof o==='function'?o:cb);}__note('exec',cmd);return __orig.exec.call(__cp,cmd,o,cb);};__cp.execFile=(f,a,o,cb)=>{if(__isHelper(f)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('execFile',f,[a,o,cb]);return __cb('execFile',f,typeof a==='function'?a:typeof o==='function'?o:cb);}__note('execFile',f);return __orig.execFile.call(__cp,f,a,o,cb);};__cp.spawnSync=(f,...a)=>{if(__isHelper(f)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('spawnSync',f,a);throw __rec('spawnSync',f);}__note('spawnSync',f);return __orig.spawnSync.call(__cp,f,...a);};__cp.execSync=(c,...a)=>{if(__isHelper(c)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('execSync',c,a);throw __rec('execSync',c);}__note('execSync',c);return __orig.execSync.call(__cp,c,...a);};__cp.execFileSync=(f,...a)=>{if(__isHelper(f)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('execFileSync',f,a);throw __rec('execFileSync',f);}__note('execFileSync',f);return __orig.execFileSync.call(__cp,f,...a);};}" : "") + "try{globalThis.__smokeUpdater=" + (variant === "nsis" ? 'new (require("electron-updater").NsisUpdater)()' : variant === "appimage" ? 'new (require("electron-updater").AppImageUpdater)()' : 'require("electron-updater").autoUpdater') + "}catch(e){globalThis.__smokeOrder.push('updater-construction-failed:'+String(e&&e.message||e));globalThis.__smokeUpdater=null;}" },
+  banner: { js: ((__smokeBanner) => { if (__smokeBanner.includes("//")) throw new Error("smoke banner must not contain // in single-line banner (would comment out NSIS guard)"); return __smokeBanner; })("globalThis.__smokeOrder=[];globalThis.__smokeLogs=[];" + (variant === "nsis" ? "{const __cp=require('child_process');const __EE=require('events').EventEmitter;const __orig={spawn:__cp.spawn,fork:__cp.fork,exec:__cp.exec,execFile:__cp.execFile,spawnSync:__cp.spawnSync,execSync:__cp.execSync,execFileSync:__cp.execFileSync};globalThis.__smokeCpOriginals=__orig;globalThis.__smokeCpNote=(n,t)=>{globalThis.__smokeOrder.push('unexpected-'+n+':'+t);};const __isHelper=(t)=>{const s=String(t||'');return s.includes('kanbanos-update-signature.exe')||s.includes('powershell.exe');};const __rec=(n,t)=>{globalThis.__smokeOrder.push('unexpected-'+n+':'+t);return new Error('unexpected '+n+' in smoke: '+t);};const __note=(n,t)=>{globalThis.__smokeOrder.push('unexpected-'+n+':'+t);};const __fake=(n,t)=>{const e=__rec(n,t);const c=new __EE();c.stdout=new __EE();c.stderr=new __EE();c.stdin=new __EE();c.pid=-1;c.kill=()=>false;c.on('error',()=>{});setImmediate(()=>c.emit('error',e));return c;};const __cb=(n,t,cb)=>{if(typeof cb==='function'){cb(__rec(n,t),'','');return undefined;}return __fake(n,t);};__cp.spawn=(f,...a)=>{if(__isHelper(f)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('spawn',f,a);return __fake('spawn',f);}__note('spawn',f);return __orig.spawn.call(__cp,f,...a);};__cp.fork=(m,...a)=>{if(__isHelper(m)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('fork',m,a);return __fake('fork',m);}__note('fork',m);return __orig.fork.call(__cp,m,...a);};__cp.exec=(cmd,o,cb)=>{if(__isHelper(cmd)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('exec',cmd,[o,cb]);return __cb('exec',cmd,typeof o==='function'?o:cb);}__note('exec',cmd);return __orig.exec.call(__cp,cmd,o,cb);};__cp.execFile=(f,a,o,cb)=>{if(__isHelper(f)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('execFile',f,[a,o,cb]);return __cb('execFile',f,typeof a==='function'?a:typeof o==='function'?o:cb);}__note('execFile',f);return __orig.execFile.call(__cp,f,a,o,cb);};__cp.spawnSync=(f,...a)=>{if(__isHelper(f)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('spawnSync',f,a);throw __rec('spawnSync',f);}__note('spawnSync',f);return __orig.spawnSync.call(__cp,f,...a);};__cp.execSync=(c,...a)=>{if(__isHelper(c)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('execSync',c,a);throw __rec('execSync',c);}__note('execSync',c);return __orig.execSync.call(__cp,c,...a);};__cp.execFileSync=(f,...a)=>{if(__isHelper(f)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('execFileSync',f,a);throw __rec('execFileSync',f);}__note('execFileSync',f);return __orig.execFileSync.call(__cp,f,...a);};}" : "") + "try{globalThis.__smokeUpdater=" + (variant === "nsis" ? 'new (require("electron-updater").NsisUpdater)()' : variant === "appimage" ? 'new (require("electron-updater").AppImageUpdater)()' : 'require("electron-updater").autoUpdater') + "}catch(e){globalThis.__smokeOrder.push('updater-construction-failed:'+String(e&&e.message||e));globalThis.__smokeUpdater=null;}" ) },
   external: ["electron", "electron-updater", "semver"],
   alias: { "@kanbanos/shared": resolve(repoRoot, "packages/shared/src/index.ts") },
   plugins: [
@@ -724,6 +711,7 @@ if (variant === "nsis") {
     const installer = installerPathFor(root);
     const expectedOrder = sc.expected.map((step) => (step === "install" || step === "prepare" ? step : step + ":" + installer));
     assert.deepEqual(result.installOrder, expectedOrder, sc.name + " executed order (evidence in " + root + ")");
+    assert.deepEqual(result.exitCalls, [], sc.name + ": app.exit must not be called (stub records calls instead of silently swallowing termination)");
     assert.ok(!result.installOrder.some((entry) => entry.startsWith("unexpected-")), sc.name + ": banner/plugin must record zero unexpected child_process spawns, got " + result.installOrder.join(","));
     assertPackagedGithubFeed(result, sc.name + " packaged feed regardless of feedMode=" + (sc.feedMode || "direct"), { requireApplied: false });
     assert.ok(result.hostPlatform, sc.name + ": host platform must be recorded (bundle-time win32 define on a non-Windows host is not faithful Windows coverage)");
@@ -817,6 +805,7 @@ if (variant === "nsis") {
     assert.ok(!result.logs.join("\n").includes(SENSITIVE_TOKEN), sc.name + ": login token must not be logged");
     assert.ok(!result.logs.join("\n").includes(SENSITIVE_ERROR), sc.name + ": credential-read error body must not be logged");
     assert.deepEqual(result.autoFlags, { autoDownload: false, autoInstallOnAppQuit: false }, sc.name + ": auto flags on the real updater instance");
+    assert.deepEqual(result.exitCalls, [], sc.name + ": app.exit must not be called (stub records calls instead of silently swallowing termination)");
     assert.ok(result.updaterKind && (variant !== "appimage" || result.updaterKind === "AppImageUpdater"), sc.name + ": updater constructor identity (variant=" + variant + ", updaterKind=" + result.updaterKind + ")");
     console.log("PASS " + sc.name);
   }
@@ -863,7 +852,8 @@ async function runFixture(scenario, root, extraEnv) {
   activeTerminateHandler = onTerminate;
   const encodingsOf = (value) => [value, encodeURIComponent(value), encodeURI(value), JSON.stringify(value).slice(1, -1), Buffer.from(value).toString("base64"), Buffer.from(value).toString("base64url"), Buffer.from(value).toString("hex"), Buffer.from(value).toString("hex").toUpperCase(), Buffer.from(value, "utf16le").toString("base64"), Buffer.from(value, "utf16le").toString("hex")];
   // 覆盖被截断/拆分的片段泄漏（长度 >=8 的原文子串）：完整值之外只命中同样敏感的片段。
-  const fragmentsOf = (value) => { const out = []; for (let len = 8; len <= value.length; len++) for (let i = 0; i + len <= value.length; i++) out.push(value.slice(i, i + len)); return out; };
+  // F-14: 超过 64 字符只保留全值脱敏/断言，不枚举子串（O(n^2)）。
+  const fragmentsOf = (value) => { const out = []; if (value.length > 64) return out; for (let len = 8; len <= value.length; len++) for (let i = 0; i + len <= value.length; i++) out.push(value.slice(i, i + len)); return out; };
   // F-11: fragments 与分隔符正则只依赖常量 secret，每 runFixture 预计算一次；
   // scrub/assertNoSensitiveLeak 复用缓存，不再每调用重算片段或重编译数百条 RegExp。
   const secretFragments = [...new Set([...fragmentsOf(SENSITIVE_TOKEN), ...fragmentsOf(SENSITIVE_ERROR)])];
@@ -930,8 +920,8 @@ async function runFixture(scenario, root, extraEnv) {
         }
         await rm(secretDir, { recursive: true, force: true }).catch(() => {});
         if (!settled) { settled = true; rejectExit(new Error("Electron fixture timed out for " + scenario.name + "; see " + resolve(root, "runtime.log"))); }
-      // F-7: 须大于打包路径最坏预算之和（20s feed 等待 + 15s 真实 check + 30s 宽限 + 15s 静默窗口 = 80s），否则超时证据被外层杀死掩盖。
-      }, 120_000);
+      // F-13: 打包路径最坏预算 20s feed 等待 + 15s 真实 check + 15s 宽限 + 8s 静默窗口 = 58s，父预算 180s 保证夹具先发出 SOURCE_SMOKE_RESULT。
+      }, 180_000);
       exited.then((code) => {
         if (settled) return;
         settled = true;
