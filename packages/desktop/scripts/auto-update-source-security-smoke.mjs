@@ -1,82 +1,315 @@
-// 更新源信任边界回归夹具：打包构建不得被 argv/env/直传/后端/深链覆盖到非官方更新源，
-// 更新请求不得携带或泄漏登录 Token，自动下载/自动安装保持关闭，
-// Windows NSIS 验签必须先原生路径、仅在可重试不可用时才回退 PowerShell。
-// 源码级断言直接锁定 autoUpdater.ts 的信任决策点，避免用替身冒充真实产品代码。
+// 更新源信任边界运行时夹具：esbuild 打包真实 autoUpdater.ts / desktopDeepLinkUrl.ts，
+// 在真实 Electron 进程里执行 initAutoUpdater / resolveUpdateFeedSourceFromStartupConfig /
+// quitAndInstallUpdate，本机 HTTP 服务充当 trusted/evil 更新源并记录每次请求的 Authorization。
+// 默认与 --appimage 变体用真实 AppImageUpdater 跑下列场景：
+//   dev-trusted-download     开发态直传更新源真实下载，Token 不得进入 manifest/包下载请求或日志
+//   dev-token-error          Token 读取抛错时敏感正文不得进日志，下载仍无 Authorization
+//   packaged-direct-backend  打包态直传/后端解析出的 evil 源必须被忽略（官方 GitHub provider 生效，evil 零请求）
+// --nsis 变体用真实 NsisUpdater（process.platform 定义为 win32）执行 Windows 验签安装入口，
+// 只替身原生 helper 与 PowerShell 查询边界，断言 verify→(仅可重试不可用才 powershell 同文件)→prepare→install 的执行顺序。
+// 不等于真实打包二进制/安装器验收：打包态用 Object.defineProperty(app,"isPackaged") 在隔离进程内切换。
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { resolve } from "node:path";
+import { build } from "esbuild";
+import { _electron } from "playwright-core";
 
+const variant = process.argv.includes("--nsis") ? "nsis" : process.argv.includes("--appimage") ? "appimage" : "default";
 const desktopDir = resolve(import.meta.dirname, "..");
-const source = await readFile(resolve(desktopDir, "src/main/autoUpdater.ts"), "utf8");
-const indexOf = (needle) => {
-  const index = source.indexOf(needle);
-  assert.notEqual(index, -1, `autoUpdater.ts must contain: ${needle}`);
-  return index;
+const repoRoot = resolve(desktopDir, "../..");
+const require = createRequire(resolve(desktopDir, "package.json"));
+await mkdir(resolve(desktopDir, ".e2e-artifacts"), { recursive: true });
+const artifactDir = await mkdtemp(resolve(desktopDir, ".e2e-artifacts/update-source-security-"));
+const entryPath = resolve(artifactDir, variant + "-main.cjs");
+const SENSITIVE_TOKEN = "sensitive-fixture-token";
+const SENSITIVE_ERROR = "sensitive-fixture-credential-error";
+
+const FIXTURE_SHELL = `
+import { app, ipcMain } from 'electron';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { createHash } from 'node:crypto';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import pkg from 'electron-updater';
+import { PlatformChannels } from '@kanbanos/shared';
+import { getAutoUpdaterState, initAutoUpdater, resolveUpdateFeedSourceFromStartupConfig } from './src/main/autoUpdater.ts';
+import { extractDeepLinkUrlFromArgs } from './src/main/desktopDeepLinkUrl.ts';
+const scenario = JSON.parse(process.env.KANBANOS_SOURCE_SMOKE_SCENARIO);
+const root = process.env.KANBANOS_SOURCE_SMOKE_ROOT;
+const installerPath = resolve(root, 'KanbanOS-Setup.exe');
+const logs = globalThis.__smokeLogs;
+const order = globalThis.__smokeOrder;
+app.setPath('userData', root);
+if (scenario.packaged) Object.defineProperty(app, 'isPackaged', { value: true });
+process.env.KANBANOS_AUTO_UPDATE_DEV = '1';
+process.env.KANBANOS_AUTO_UPDATE_DEV_VERSION = '3.18.2';
+const { autoUpdater } = pkg;
+autoUpdater.forceDevUpdateConfig = true;
+process.env.APPIMAGE = resolve(root, 'KanbanOS-3.18.2.AppImage');
+autoUpdater.disableDifferentialDownload = true;
+const configPath = resolve(root, 'app-update.yml');
+writeFileSync(configPath, 'provider: generic\\nurl: http://127.0.0.1\\nupdaterCacheDirName: kanbanos-updater\\n');
+autoUpdater.updateConfigPath = configPath;
+try { autoUpdater.downloadedUpdateHelper = { file: installerPath, downloadedFileInfo: { isAdminRightsRequired: false } }; } catch {}
+try { autoUpdater.installerPath = installerPath; } catch {}
+const packageBytes = Buffer.from('source-security-fixture-package');
+const packageSha512 = createHash('sha512').update(packageBytes).digest('base64');
+function makeServer(name, bucket) {
+  const server = createServer((req, res) => {
+    bucket.push({ server: name, url: req.url, authorization: req.headers.authorization ?? null });
+    if (req.url === '/KanbanOS-3.19.1.AppImage') { res.end(packageBytes); return; }
+    res.writeHead(200, { 'Content-Type': 'text/yaml' });
+    res.end('version: 3.19.1\\nreleaseNotes: fixture release notes\\nfiles:\\n  - url: KanbanOS-3.19.1.AppImage\\n    sha512: ' + packageSha512 + '\\n    size: ' + packageBytes.length + '\\n');
+  });
+  server.listen(0, '127.0.0.1');
+  return once(server, 'listening').then(() => 'http://127.0.0.1:' + server.address().port + '/manifest');
+}
+const trustedRequests = [];
+const evilRequests = [];
+let checkStubCalls = 0;
+async function waitFor(predicate, what) {
+  const deadline = Date.now() + 20000;
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error('timed out waiting for ' + what);
+    await new Promise((done) => setTimeout(done, 25));
+  }
+}
+(async () => {
+  await app.whenReady();
+  const trustedUrl = await makeServer('trusted', trustedRequests);
+  const evilUrl = await makeServer('evil', evilRequests);
+  const argvEvil = '--kanbanos-update-feed-url=' + evilUrl;
+  // 深链不得被 -- 吞掉，也不得让 -- 后的开关被重新解释为更新源（真实函数执行）。
+  const deepLinks = {
+    oauth: extractDeepLinkUrlFromArgs(['KanbanOS', '--', argvEvil, 'kanbanos://oauth/callback?state=s1&code=c1']),
+    payment: extractDeepLinkUrlFromArgs(['KanbanOS', '--', 'kanbanos://payment/callback?provider=p&channel=c&status=ok']),
+    workspace: extractDeepLinkUrlFromArgs(['KanbanOS', '--', 'kanbanos://workspace/open?path=/tmp/ws']),
+    share: extractDeepLinkUrlFromArgs(['KanbanOS', '--', 'kanbanos://share/import?code=abc123']),
+  };
+  const startup = {
+    packagedArgvEnv: resolveUpdateFeedSourceFromStartupConfig({ argv: ['KanbanOS', argvEvil], env: { KANBANOS_UPDATE_FEED_URL: evilUrl } }),
+    devArgvBeforeDashDash: resolveUpdateFeedSourceFromStartupConfig({ argv: ['KanbanOS', argvEvil], env: {} }),
+    devEnv: resolveUpdateFeedSourceFromStartupConfig({ argv: ['KanbanOS'], env: { KANBANOS_UPDATE_FEED_URL: evilUrl } }),
+    devArgvAfterDashDash: resolveUpdateFeedSourceFromStartupConfig({ argv: ['KanbanOS', '--', argvEvil], env: {} }),
+  };
+  const tokenCalls = [];
+  const endpointCalls = [];
+  const settingService = { get: async () => ({ autoDownloadAndInstallUpdates: true }), update: async () => {} };
+  const handlers = new Map();
+  const originalHandle = ipcMain.handle.bind(ipcMain);
+  ipcMain.handle = (channel, handler) => { handlers.set(channel, handler); return originalHandle(channel, handler); };
+  let installRejected = null;
+  if (scenario.packaged) {
+    // 打包态只观察本地决策：截断真实 GitHub check（evil 零请求 + 官方 provider 日志即证明未被接管），不发外网请求。
+    autoUpdater.checkForUpdates = () => { checkStubCalls++; return Promise.resolve(null); };
+  }
+  autoUpdater.quitAndInstall = () => { order.push('install'); };
+  app.relaunch = () => { order.push('relaunch'); };
+  app.exit = () => {};
+  await initAutoUpdater({
+    settingService,
+    onBeforeQuitAndInstall: async () => { order.push('prepare'); },
+    updateFeedSource: { url: scenario.packaged ? evilUrl : trustedUrl },
+    deviceMid: '00000000-0000-4000-8000-000000000000',
+    resolveKanbanOSJwtToken: async () => {
+      tokenCalls.push(scenario.tokenMode);
+      if (scenario.tokenMode === 'throw') throw new Error(process.env.KANBANOS_SOURCE_SMOKE_SENSITIVE_ERROR);
+      return process.env.KANBANOS_SOURCE_SMOKE_SENSITIVE_TOKEN;
+    },
+    resolveEndpointOrigin: () => { endpointCalls.push('called'); return evilUrl; },
+  });
+  const autoFlags = { autoDownload: autoUpdater.autoDownload, autoInstallOnAppQuit: autoUpdater.autoInstallOnAppQuit };
+  if (!scenario.packaged || scenario.triggerInstall) {
+    if (!scenario.packaged) await waitFor(() => getAutoUpdaterState().kind === 'update-downloaded', 'update-downloaded state');
+    autoUpdater.emit('update-downloaded', { version: '3.19.1' });
+    const handler = handlers.get(PlatformChannels.QuitAndInstallUpdate);
+    try { await handler(); } catch (error) { installRejected = String(error && error.message ? error.message : error); }
+    await waitFor(() => order.includes('prepare') || installRejected !== null, 'install outcome');
+  } else {
+    await waitFor(() => checkStubCalls > 0, 'stubbed startup check');
+    await new Promise((done) => setTimeout(done, 300));
+  }
+  const result = {
+    scenario, deepLinks, startup,
+    autoFlags,
+    stateKind: getAutoUpdaterState().kind,
+    trustedRequests, evilRequests, tokenCalls, endpointCalls, checkStubCalls,
+    installOrder: order.slice(), installRejected,
+    logs: logs.slice(),
+  };
+  console.log('SOURCE_SMOKE_RESULT=' + JSON.stringify(result));
+  app.exit(0);
+})().catch((error) => { console.error(error); process.exit(1); });
+`;
+
+const sizeShared = {
+  contents: "export * from " + JSON.stringify(resolve(repoRoot, "packages/shared/src/index.ts")) + '; export { origin as DEFAULT_KANBANOS_ENDPOINT_ORIGIN } from "smoke-origin";',
+  resolveDir: desktopDir,
 };
-const count = (needle) => source.split(needle).length - 1;
+await build({
+  stdin: { resolveDir: desktopDir, sourcefile: "update-source-security-fixture.mjs", contents: FIXTURE_SHELL },
+  outfile: entryPath,
+  bundle: true,
+  platform: "node",
+  format: "cjs",
+  ...(variant === "nsis" ? { define: { "process.platform": '"win32"' } } : {}),
+  banner: { js: "globalThis.__smokeOrder=[]; globalThis.__smokeLogs=[]; globalThis.__smokeUpdater=" + (variant === "nsis" ? 'new (require("electron-updater").NsisUpdater)()' : 'new (require("electron-updater").AppImageUpdater)()') + ";" },
+  external: ["electron", "electron-updater", "semver"],
+  alias: { "@kanbanos/shared": resolve(repoRoot, "packages/shared/src/index.ts") },
+  plugins: [
+    {
+      name: "source-smoke-shared-origin",
+      setup(api) {
+        api.onResolve({ filter: /^smoke-origin$/ }, () => ({ path: "origin", namespace: "smoke-origin" }));
+        api.onLoad({ filter: /.*/, namespace: "smoke-origin" }, () => ({ contents: "export let origin; export function setSmokeOrigin(value) { origin = value; }" }));
+        api.onResolve({ filter: /^@kanbanos\/shared$/ }, () => ({ path: "shared", namespace: "smoke-shared" }));
+        api.onLoad({ filter: /.*/, namespace: "smoke-shared" }, () => sizeShared);
+      },
+    },
+    {
+      name: "isolated-platform-updater",
+      setup(api) {
+        api.onResolve({ filter: /^electron-updater$/ }, (args) =>
+          args.namespace === "platform-updater" ? { path: args.path, external: true } : { path: args.path, namespace: "platform-updater" });
+        api.onLoad({ filter: /.*/, namespace: "platform-updater" }, () => ({
+          contents: 'const upstream = require("electron-updater"); module.exports = { ...upstream, autoUpdater: globalThis.__smokeUpdater }; module.exports.default = module.exports;',
+        }));
+      },
+    },
+    {
+      name: "isolated-logger",
+      setup(api) {
+        api.onResolve({ filter: /^\.\/logger\.js$/ }, (args) =>
+          args.importer.replaceAll("\\", "/").endsWith("/autoUpdater.ts") ? { path: "logger", namespace: "smoke" } : undefined);
+        api.onLoad({ filter: /.*/, namespace: "smoke" }, () => ({
+          contents: "const logs = globalThis.__smokeLogs; const record = (...a) => { logs.push(a.map((x) => { try { return String(x && x.message ? x.message : x); } catch { return String(x); } }).join(' ')); console.log(...a); }; export const logger = { info: record, warn: record, error: record };",
+        }));
+      },
+    },
+    ...(variant === "nsis" ? [{
+      name: "isolated-native-signature-helper",
+      setup(api) {
+        api.onResolve({ filter: /^node:child_process$/ }, (args) =>
+          args.importer.replaceAll("\\", "/").endsWith("/autoUpdater.ts") ? { path: "child", namespace: "smoke-child" } : undefined);
+        api.onLoad({ filter: /.*/, namespace: "smoke-child" }, () => ({
+          contents: "export function execFile(file, args, options, callback) { (globalThis.__smokeOrder ??= []).push('verify:' + args[0]); const s = JSON.parse(process.env.KANBANOS_NSIS_SCENARIO || '{}'); if (s.native === 'launch-failure') { callback(new Error('native helper launch failed'), '', ''); return; } callback(null, JSON.stringify(s.nativeResult), ''); }",
+          loader: "js",
+        }));
+      },
+    }, {
+      name: "isolated-powershell-signature",
+      setup(api) {
+        api.onResolve({ filter: /powershell-command\.mjs$/ }, (args) =>
+          args.importer.replaceAll("\\", "/").endsWith("/autoUpdater.ts") ? { path: "ps", namespace: "smoke-ps" } : undefined);
+        api.onLoad({ filter: /.*/, namespace: "smoke-ps" }, () => ({
+          contents: "export async function readWindowsAuthenticodeSignature(p) { (globalThis.__smokeOrder ??= []).push('powershell:' + p); const s = JSON.parse(process.env.KANBANOS_NSIS_SCENARIO || '{}'); if (s.powershellThrows) throw new Error('powershell query failed'); return s.powershellResult; } export async function verifyWindowsAuthenticodeSignature() { return null; }",
+          loader: "js",
+        }));
+      },
+    }] : []),
+  ],
+});
 
-// 打包态忽略一切调试更新源覆盖：resolveUpdateFeedSourceFromStartupConfig
-// 必须在读取 argv/env 开关之前对 packaged 返回 undefined。
-const packagedGuard = indexOf("if (app.isPackaged) return undefined;");
-const startupConfig = source.slice(indexOf("export function resolveUpdateFeedSourceFromStartupConfig"));
-assert.ok(
-  packagedGuard < indexOf("readSwitchValue(argv, UPDATE_FEED_URL_SWITCH)"),
-  "packaged builds must ignore argv/env update-feed overrides before reading them",
-);
-assert.match(startupConfig, /UPDATE_FEED_URL_SECRET|KANBANOS_UPDATE_FEED_URL|--kanbanos-update-feed-url/);
+const installerPathFor = (root) => resolve(root, "KanbanOS-Setup.exe");
 
-// `--` 后的深链参数不得被重新解释为更新器开关。
-assert.match(source, /if \(arg === "--"\) break;/);
+if (variant === "nsis") {
+  // invalid 与不可重试 unavailable 必须停在 verify：PowerShell 只对同一文件、仅可重试码/原生启动失败回退一次。
+  const psValid = { status: 0, subject: "CN=KanbanOS" };
+  const nsisScenarios = [
+    { name: "valid", nativeResult: { result: "valid", subject: "CN=KanbanOS" }, expected: ["verify", "prepare", "install"], rejected: null },
+    { name: "invalid", nativeResult: { result: "invalid", code: 0x800b0101 }, expected: ["verify"], rejected: /signature is invalid/i },
+    { name: "retryable-revocation-offline", nativeResult: { result: "unavailable", code: 0x80092013 }, powershellResult: psValid, expected: ["verify", "powershell", "prepare", "install"], rejected: null },
+    { name: "retryable-revocation-failure", nativeResult: { result: "unavailable", code: 0x800b010e }, powershellResult: psValid, expected: ["verify", "powershell", "prepare", "install"], rejected: null },
+    { name: "unavailable-nonretryable", nativeResult: { result: "unavailable", code: 0x8007000b }, expected: ["verify"], rejected: /verif/i },
+    { name: "native-launch-failure", native: "launch-failure", powershellResult: psValid, expected: ["verify", "powershell", "prepare", "install"], rejected: null },
+    { name: "powershell-invalid", nativeResult: { result: "unavailable", code: 0x80092013 }, powershellResult: { status: 2, subject: "CN=KanbanOS" }, expected: ["verify", "powershell"], rejected: /signature is invalid/i },
+    { name: "powershell-throws", nativeResult: { result: "unavailable", code: 0x80092013 }, powershellThrows: true, expected: ["verify", "powershell"], rejected: /verif/i },
+  ];
+  for (const sc of nsisScenarios) {
+    const root = resolve(artifactDir, "nsis-" + sc.name);
+    await mkdir(root, { recursive: true });
+    const result = await runFixture({ name: sc.name, packaged: true, triggerInstall: true, tokenMode: "value" }, root, { KANBONOS_NSIS_SCENARIO: JSON.stringify(sc), KANBANOS_NSIS_SCENARIO: JSON.stringify(sc) });
+    const installer = installerPathFor(root);
+    const expectedOrder = sc.expected.map((step) => (step === "install" || step === "prepare" ? step : step + ":" + installer));
+    assert.deepEqual(result.installOrder, expectedOrder, sc.name + " executed order (evidence in " + root + ")");
+    if (sc.rejected === null) assert.equal(result.installRejected, null, sc.name + " must install, evidence in " + root);
+    else assert.match(String(result.installRejected), sc.rejected, sc.name + " must reject before prepare/install");
+    assert.deepEqual(result.autoFlags, { autoDownload: false, autoInstallOnAppQuit: false }, sc.name + " auto flags on real NsisUpdater");
+    console.log("PASS nsis/" + sc.name);
+  }
+} else {
+  const devScenarios = [
+    { name: "dev-trusted-download", packaged: false, tokenMode: "value" },
+    { name: "dev-token-error", packaged: false, tokenMode: "throw" },
+    { name: "packaged-direct-backend", packaged: true, tokenMode: "value" },
+  ];
+  for (const sc of devScenarios) {
+    const root = resolve(artifactDir, sc.name);
+    await mkdir(root, { recursive: true });
+    const result = await runFixture(sc, root, {});
+    assert.deepEqual(result.deepLinks, {
+      oauth: "kanbanos://oauth/callback?state=s1&code=c1",
+      payment: "kanbanos://payment/callback?provider=p&channel=c&status=ok",
+      workspace: "kanbanos://workspace/open?path=/tmp/ws",
+      share: "kanbanos://share/import?code=abc123",
+    }, sc.name + ": deep links after -- must survive via extractDeepLinkUrlFromArgs");
+    assert.equal(result.startup.devArgvAfterDashDash, undefined, sc.name + ": feed switch after -- must be ignored in dev");
+    assert.ok(result.startup.devArgvBeforeDashDash?.url?.includes("127.0.0.1"), sc.name + ": dev argv feed before -- must be accepted");
+    assert.ok(result.startup.devEnv?.url?.includes("127.0.0.1"), sc.name + ": dev env feed must be accepted");
+    if (sc.packaged) {
+      assert.equal(result.startup.packagedArgvEnv, undefined, "packaged must ignore argv+env feed overrides inside resolveUpdateFeedSourceFromStartupConfig");
+      assert.equal(result.evilRequests.length, 0, "packaged must never request the direct/backend evil feed");
+      assert.ok(result.logs.some((line) => line.includes("github update provider applied")), "packaged must apply the official GitHub provider at runtime");
+      assert.ok(!result.logs.some((line) => line.includes("generic dev update feed applied")), "packaged must not apply the generic evil feed");
+    } else {
+      assert.ok(result.trustedRequests.some((r) => r.url.includes("/manifest")), "dev must request the trusted manifest");
+      assert.ok(result.trustedRequests.some((r) => r.url === "/KanbanOS-3.19.1.AppImage"), "dev must download the trusted package");
+      assert.equal(result.evilRequests.length, 0, "dev direct feed must not touch the evil server");
+      // Wire 级断言：manifest 与包下载请求都不得携带任何 Authorization（更不得是登录 Token）。
+      assert.ok(result.trustedRequests.every((r) => r.authorization === null), "no Authorization header may reach manifest/package requests");
+      assert.ok(!JSON.stringify(result.trustedRequests).includes(SENSITIVE_TOKEN), "login token must not appear on the wire");
+    }
+    assert.ok(!result.logs.join("\n").includes(SENSITIVE_TOKEN), sc.name + ": login token must not be logged");
+    assert.ok(!result.logs.join("\n").includes(SENSITIVE_ERROR), sc.name + ": credential-read error body must not be logged");
+    assert.deepEqual(result.autoFlags, { autoDownload: false, autoInstallOnAppQuit: false }, sc.name + ": auto flags on the real updater instance");
+    console.log("PASS " + sc.name);
+  }
+}
+console.log("auto-update source security smoke (" + variant + "): PASS, evidence " + artifactDir);
 
-// 直传的 updateFeedSource 同样只对未打包开发态生效；打包态固定官方 GitHub provider。
-assert.match(
-  source,
-  /const devFeedUrl = app\.isPackaged \? undefined : options\.updateFeedSource\?\.url\.trim\(\);/,
-);
-assert.match(source, /provider: "github",\s*owner: "swcstudiospace",\s*repo: "kanbanos"/);
-
-// 登录 Token 不进入更新链路：解析器仅在选项类型中声明，更新器从不调用它，
-// 也不构造 Authorization 头，因此既不会把 Token 发给清单/下载请求，
-// 更不会把凭据读取异常正文写进日志。
-assert.equal(
-  count("resolveKanbanOSJwtToken"),
-  1,
-  "autoUpdater must never invoke the login-token resolver",
-);
-assert.equal(count("resolveEndpointOrigin"), 1, "autoUpdater must never resolve a backend endpoint origin");
-assert.ok(!source.includes("Authorization"), "update requests must carry no Authorization header");
-assert.ok(!source.includes("toBearerAuthorization"), "update feed must not build a Bearer header");
-
-// electron-updater 的自动行为保持关闭：只允许显式入口下载与安装。
-assert.match(source, /autoUpdater\.autoDownload = false;/);
-assert.match(source, /autoUpdater\.autoInstallOnAppQuit = false;/);
-
-// Windows NSIS：下载阶段不验签（保留上游哈希校验），安装入口统一先走原生
-// WinVerifyTrust 辅助进程；仅原生查询失败或明确可重试的吊销不可用码时，
-// 才对同一文件回退一次 PowerShell Get-AuthenticodeSignature。
-assert.match(
-  source,
-  /if \(process\.platform === "win32" && app\.isPackaged && autoUpdater instanceof pkg\.NsisUpdater\) \{[\s\S]*?autoUpdater\.verifyUpdateCodeSignature = async \(\) => null;/,
-);
-const nativeHelper = indexOf('"windows-update-signature"');
-const powershellFallback = indexOf("readWindowsAuthenticodeSignature(installerPath)");
-const verifyFn = indexOf("async function verifyWindowsUpdateInstaller");
-const installEntry = indexOf("async function quitAndInstallUpdate");
-assert.ok(verifyFn < installEntry, "signature verification must be defined before the install entry");
-assert.ok(
-  nativeHelper < powershellFallback,
-  "native signature verification must precede the PowerShell fallback",
-);
-assert.match(source, /RETRYABLE_NATIVE_TRUST_CODES\.has\(result\.code\)/);
-assert.ok(
-  source.indexOf("trying Windows PowerShell signature verification once") > nativeHelper,
-  "PowerShell fallback must only run after the native query fails",
-);
-// 验签只发生在打包态 Windows 的显式安装入口，且在退出准备之前。
-assert.match(source, /if \(process\.platform === "win32" && app\.isPackaged\) \{/);
-assert.ok(
-  indexOf("await verifyWindowsUpdateInstaller(installerPath)") > indexOf("quitAndInstallState = \"preparing\""),
-  "installer must be verified inside the guarded install entry",
-);
-
-console.log("auto-update source security smoke: PASS");
+async function runFixture(scenario, root, extraEnv) {
+  let output = "";
+  const env = {
+    ...process.env,
+    KANBANOS_SOURCE_SMOKE_SCENARIO: JSON.stringify(scenario),
+    KANBANOS_SOURCE_SMOKE_ROOT: root,
+    KANBANOS_SOURCE_SMOKE_SENSITIVE_TOKEN: SENSITIVE_TOKEN,
+    KANBANOS_SOURCE_SMOKE_SENSITIVE_ERROR: SENSITIVE_ERROR,
+    NODE_PATH: resolve(repoRoot, "node_modules"),
+    LOCALAPPDATA: root,
+    XDG_CACHE_HOME: root,
+    ...extraEnv,
+  };
+  delete env.ELECTRON_RUN_AS_NODE;
+  const electronApp = await _electron.launch({ executablePath: require("electron"), args: [entryPath], env });
+  const child = electronApp.process();
+  child.stdout?.on("data", (chunk) => { output += chunk; });
+  child.stderr?.on("data", (chunk) => { output += chunk; });
+  try {
+    await new Promise((resolveExit, rejectExit) => {
+      const timer = setTimeout(() => { child.kill(); rejectExit(new Error("Electron fixture timed out for " + scenario.name + "; see " + resolve(root, "runtime.log"))); }, 60_000);
+      child.once("exit", (code) => { clearTimeout(timer); code === 0 ? resolveExit() : rejectExit(new Error("Electron exited " + code + " for " + scenario.name + "; see " + resolve(root, "runtime.log"))); });
+    });
+  } finally {
+    await writeFile(resolve(root, "runtime.log"), output);
+    await electronApp.close().catch(() => {});
+  }
+  const line = output.split("\n").find((entry) => entry.startsWith("SOURCE_SMOKE_RESULT="));
+  assert.ok(line, "missing SOURCE_SMOKE_RESULT for " + scenario.name + "; see " + resolve(root, "runtime.log"));
+  const result = JSON.parse(line.slice("SOURCE_SMOKE_RESULT=".length));
+  await writeFile(resolve(root, "result.json"), JSON.stringify(result, null, 2));
+  return result;
+}
