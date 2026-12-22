@@ -179,6 +179,11 @@ export function classifyProviderLoginRule(
   if (asString(entry.envHook) === "google-vertex-adc") {
     return { flow: "declarative", hooks: [] };
   }
+  // Amazon Bedrock（omp env hook `aws-bedrock`）：IAM access key + region 的凭据录入由原生
+  // credential-entry 流执行（auth 层序列化进凭据库），非 keyless。
+  if (asString(entry.envHook) === "aws-bedrock") {
+    return { flow: "declarative", hooks: [] };
+  }
   if (kind === "none" || entry.allowsMissingApiKey === true) {
     return { flow: "keyless", hooks: [] };
   }
@@ -331,6 +336,9 @@ export function declarativeProviderLoginFlow(
     return { ok: true, flow: { kind: "credential-entry", providerId: entry.id } };
   }
   if (asString(entry.envHook) === "google-vertex-adc") {
+    return { ok: true, flow: { kind: "credential-entry", providerId: entry.id } };
+  }
+  if (asString(entry.envHook) === "aws-bedrock") {
     return { ok: true, flow: { kind: "credential-entry", providerId: entry.id } };
   }
   if (classification.flow !== "declarative" || entry.login === null) {

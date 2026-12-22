@@ -1,0 +1,585 @@
+// Amazon Bedrock ConverseStream 的 fetch 适配（SPE-53329 slice 3）：OpenAI-compatible
+// chat completions <-> Bedrock ConverseStream（SigV4 签名 + application/vnd.amazon.eventstream）。
+//
+// 路线证据：adapters 依赖 ai@6.0.193 / @ai-sdk/openai@3 / anthropic@3 / google@3，pnpm-workspace.yaml
+// 无 catalog、版本内联在 adapters/package.json；新增 @ai-sdk/amazon-bedrock 需改 lockfile 并冒 peer
+// 升级风险，故不引入依赖，走执行层 shim（同 vertex-kiro-fetch 的 Kiro 路线）。
+//
+// Provenance: oh-my-pi packages/ai/src/providers/amazon-bedrock.ts（MIT, Copyright (c) 2025 Mario Zechner;
+// (c) 2025-2026 Can Bölük; (c) 2026 Stencil Labs, Inc.）——ConverseStream 请求形状（messages/system/
+// inferenceConfig/toolConfig，:969）、端点 `/model/{id}/converse-stream`（resolveBedrockRequestUrl）、
+// 区域 host 重指向、事件形状（messageStart/contentBlockStart/contentBlockDelta/messageStop/metadata）
+// 与 usage 字段口径；签名算法同 oh-my-pi aws-sigv4.ts（AWS4-HMAC-SHA256、kSecret→kDate→kRegion→
+// kService→kSigning HMAC 链、host;x-amz-date;x-amz-content-sha256 等签名头），本切片按要求用
+// node:crypto 同步实现，替代上游 WebCrypto。凭据只来自登录凭据录入序列化的 apiKey JSON
+// （accessKeyId/secretAccessKey/sessionToken?/region?，见 auth credential-entry），缺失/非法直接报错，
+// 不发未签名请求。
+import { createHash, createHmac } from "node:crypto";
+
+export interface BedrockCredentials {
+  accessKeyId: string;
+  secretAccessKey: string;
+  sessionToken?: string;
+  region?: string;
+}
+
+/** 登录凭据录入的序列化凭据（credential store，经 materialize 成为 personal provider 的 apiKey）。 */
+export function decodeBedrockCredentials(apiKey: string | undefined): BedrockCredentials {
+  if (apiKey === undefined || apiKey.trim().length === 0) {
+    throw new Error("Amazon Bedrock credentials are missing; sign in with accessKeyId/secretAccessKey/region first");
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(apiKey);
+  } catch {
+    throw new Error("Amazon Bedrock credential is not the serialized access-key JSON; sign in again");
+  }
+  if (typeof parsed !== "object" || parsed === null) {
+    throw new Error("Amazon Bedrock credential is malformed; sign in again");
+  }
+  const record = parsed as Record<string, unknown>;
+  const accessKeyId = record["accessKeyId"];
+  const secretAccessKey = record["secretAccessKey"];
+  if (typeof accessKeyId !== "string" || accessKeyId.trim().length === 0 ||
+      typeof secretAccessKey !== "string" || secretAccessKey.trim().length === 0) {
+    throw new Error("Amazon Bedrock credential requires accessKeyId and secretAccessKey; sign in again");
+  }
+  const optional = (name: string): string | undefined => {
+    const value = record[name];
+    return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
+  };
+  const sessionToken = optional("sessionToken");
+  const region = optional("region");
+  return {
+    accessKeyId: accessKeyId.trim(),
+    secretAccessKey: secretAccessKey.trim(),
+    ...(sessionToken !== undefined ? { sessionToken } : {}),
+    ...(region !== undefined ? { region } : {}),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// SigV4（同步 node:crypto 版，对齐 omp aws-sigv4.ts 的 signRequest）
+// ---------------------------------------------------------------------------
+
+const ALGORITHM = "AWS4-HMAC-SHA256";
+const KEY_TYPE = "aws4_request";
+
+function sha256Hex(data: string | Uint8Array): string {
+  return createHash("sha256").update(data).digest("hex");
+}
+
+function hmacHex(key: string | Buffer, data: string): string {
+  return createHmac("sha256", key).update(data).digest("hex");
+}
+
+function hmacBytes(key: string | Buffer, data: string): Buffer {
+  return createHmac("sha256", key).update(data).digest();
+}
+
+function getSigningKey(secretAccessKey: string, shortDate: string, region: string): Buffer {
+  const kDate = hmacBytes(`AWS4${secretAccessKey}`, shortDate);
+  const kRegion = hmacBytes(kDate, region);
+  const kService = hmacBytes(kRegion, "bedrock");
+  return hmacBytes(kService, KEY_TYPE);
+}
+
+function encodeRfc3986(str: string): string {
+  return encodeURIComponent(str).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+}
+
+function canonicalPath(path: string): string {
+  return path.split("/").map((seg) => (seg.length === 0 ? "" : encodeRfc3986(seg))).join("/");
+}
+
+function formatAmzDate(d: Date): { longDate: string; shortDate: string } {
+  const iso = d.toISOString();
+  const longDate = `${iso.slice(0, 4)}${iso.slice(5, 7)}${iso.slice(8, 10)}T${iso.slice(11, 13)}${iso.slice(14, 16)}${iso.slice(17, 19)}Z`;
+  return { longDate, shortDate: longDate.slice(0, 8) };
+}
+
+interface SignedBedrockHeaders {
+  host: string;
+  "x-amz-date": string;
+  "x-amz-content-sha256": string;
+  authorization: string;
+  "x-amz-security-token"?: string;
+}
+
+function signBedrockRequest(params: {
+  host: string;
+  path: string;
+  body: string;
+  region: string;
+  credentials: BedrockCredentials;
+  now: Date;
+}): SignedBedrockHeaders {
+  const { host, path, body, region, credentials } = params;
+  const { longDate, shortDate } = formatAmzDate(params.now);
+  const payloadHash = sha256Hex(body);
+  const signed: Record<string, string> = {
+    host,
+    "x-amz-date": longDate,
+    "x-amz-content-sha256": payloadHash,
+    accept: "application/vnd.amazon.eventstream",
+    "content-type": "application/json",
+  };
+  if (credentials.sessionToken !== undefined) signed["x-amz-security-token"] = credentials.sessionToken;
+  const sortedNames = Object.keys(signed).sort();
+  const canonicalHeaders = `${sortedNames.map((n) => `${n}:${signed[n]}`).join("\n")}\n`;
+  const signedHeadersStr = sortedNames.join(";");
+  const canonicalRequest = [
+    "POST",
+    canonicalPath(path),
+    "",
+    canonicalHeaders,
+    signedHeadersStr,
+    payloadHash,
+  ].join("\n");
+  const scope = `${shortDate}/${region}/bedrock/${KEY_TYPE}`;
+  const stringToSign = [ALGORITHM, longDate, scope, sha256Hex(canonicalRequest)].join("\n");
+  const signature = hmacHex(getSigningKey(credentials.secretAccessKey, shortDate, region), stringToSign);
+  const out: SignedBedrockHeaders = {
+    host,
+    "x-amz-date": longDate,
+    "x-amz-content-sha256": payloadHash,
+    authorization: `${ALGORITHM} Credential=${credentials.accessKeyId}/${scope}, SignedHeaders=${signedHeadersStr}, Signature=${signature}`,
+  };
+  if (credentials.sessionToken !== undefined) out["x-amz-security-token"] = credentials.sessionToken;
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// OpenAI chat completions <-> ConverseStream
+// ---------------------------------------------------------------------------
+
+interface BedrockOpenAiTextPart {
+  type?: string;
+  text?: string;
+}
+interface BedrockOpenAiMessage {
+  role?: string;
+  content?: string | BedrockOpenAiTextPart[];
+  tool_call_id?: string;
+  tool_calls?: Array<{ id?: string; function?: { name?: string; arguments?: string } }>;
+}
+
+function openAiText(content: BedrockOpenAiMessage["content"]): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  let text = "";
+  for (const part of content) {
+    if (typeof part?.text === "string") text += part.text;
+  }
+  return text;
+}
+
+function buildConverseRequest(body: {
+  model?: string;
+  messages?: BedrockOpenAiMessage[];
+  tools?: unknown;
+  tool_choice?: unknown;
+  max_tokens?: number;
+  temperature?: number;
+  top_p?: number;
+}): Record<string, unknown> {
+  const system: Array<{ text: string }> = [];
+  const messages: Array<Record<string, unknown>> = [];
+  for (const message of body.messages ?? []) {
+    const text = openAiText(message.content);
+    if (message.role === "system" || message.role === "developer") {
+      if (text.length > 0) system.push({ text });
+    } else if (message.role === "assistant") {
+      const content: Array<Record<string, unknown>> = [];
+      if (text.length > 0) content.push({ text });
+      for (const [index, call] of (message.tool_calls ?? []).entries()) {
+        let input: unknown = {};
+        const raw = call.function?.arguments;
+        if (typeof raw === "string" && raw.trim().length > 0) {
+          try {
+            input = JSON.parse(raw) as unknown;
+          } catch {
+            input = {};
+          }
+        }
+        content.push({
+          toolUse: { toolUseId: call.id ?? `tool_${index}`, name: call.function?.name ?? "", input },
+        });
+      }
+      messages.push({ role: "assistant", content: content.length > 0 ? content : [{ text: "" }] });
+    } else if (message.role === "tool") {
+      messages.push({
+        role: "user",
+        content: [{ toolResult: { toolUseId: message.tool_call_id ?? "", content: [{ text }] } }],
+      });
+    } else {
+      messages.push({ role: "user", content: [{ text }] });
+    }
+  }
+  const tools = Array.isArray(body.tools)
+    ? body.tools.flatMap((tool: unknown) => {
+        if (typeof tool !== "object" || tool === null) return [];
+        const fn = (tool as Record<string, unknown>)["function"];
+        if (typeof fn !== "object" || fn === null) return [];
+        const record = fn as Record<string, unknown>;
+        if (typeof record["name"] !== "string") return [];
+        return [
+          {
+            toolSpec: {
+              name: record["name"],
+              ...(typeof record["description"] === "string" ? { description: record["description"] } : {}),
+              inputSchema: {
+                json:
+                  typeof record["parameters"] === "object" && record["parameters"] !== null
+                    ? record["parameters"]
+                    : { type: "object", properties: {} },
+              },
+            },
+          },
+        ];
+      })
+    : [];
+  let toolChoice: Record<string, unknown> | undefined;
+  if (body.tool_choice === "required") toolChoice = { any: {} };
+  else if (typeof body.tool_choice === "object" && body.tool_choice !== null) {
+    const fn = (body.tool_choice as Record<string, unknown>)["function"];
+    const name = typeof fn === "object" && fn !== null ? (fn as Record<string, unknown>)["name"] : undefined;
+    if (typeof name === "string") toolChoice = { tool: { name } };
+  }
+  const inferenceConfig: Record<string, unknown> = {};
+  if (typeof body.max_tokens === "number") inferenceConfig["maxTokens"] = body.max_tokens;
+  if (typeof body.temperature === "number") inferenceConfig["temperature"] = body.temperature;
+  if (typeof body.top_p === "number") inferenceConfig["topP"] = body.top_p;
+  return {
+    messages,
+    ...(system.length > 0 ? { system } : {}),
+    ...(Object.keys(inferenceConfig).length > 0 ? { inferenceConfig } : {}),
+    ...(tools.length > 0
+      ? { toolConfig: { tools, ...(toolChoice !== undefined ? { toolChoice } : { toolChoice: { auto: {} } }) } }
+      : {}),
+  };
+}
+
+// AWS event-stream 最小解码（同 vertex-kiro-fetch 口径）：按 prelude 总长切帧，
+// 只读 string/byte-array header 与 JSON payload；CRC 不校验（TLS 与长度边界兜底）。
+interface BedrockFrame {
+  eventType: string;
+  payload: Record<string, unknown>;
+}
+
+function parseEventStreamFrame(frame: Uint8Array): BedrockFrame | undefined {
+  const headersLen = frame[4]! * 2 ** 24 + frame[5]! * 2 ** 16 + frame[6]! * 2 ** 8 + frame[7]!;
+  const headersEnd = 12 + headersLen;
+  let offset = 12;
+  let eventType = "";
+  const fixedSizes: Record<number, number> = { 0: 0, 1: 0, 2: 1, 3: 2, 4: 4, 5: 8, 8: 8, 9: 16 };
+  while (offset < headersEnd) {
+    const nameLen = frame[offset]!;
+    offset += 1;
+    const name = new TextDecoder().decode(frame.subarray(offset, offset + nameLen));
+    offset += nameLen;
+    const valueType = frame[offset]!;
+    offset += 1;
+    if (valueType === 7 || valueType === 6) {
+      const valueLen = frame[offset]! * 256 + frame[offset + 1]!;
+      offset += 2;
+      const value = new TextDecoder().decode(frame.subarray(offset, offset + valueLen));
+      offset += valueLen;
+      if (name === ":event-type") eventType = value;
+    } else {
+      offset += fixedSizes[valueType] ?? 0;
+    }
+  }
+  if (eventType.length === 0) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(new TextDecoder().decode(frame.subarray(headersEnd, frame.length - 4)));
+    if (typeof parsed === "object" && parsed !== null) {
+      return { eventType, payload: parsed as Record<string, unknown> };
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+async function* iterateBedrockFrames(body: ReadableStream<Uint8Array>): AsyncGenerator<BedrockFrame> {
+  const reader = body.getReader();
+  let buffer = new Uint8Array(0);
+  try {
+    for (;;) {
+      if (buffer.length >= 12) {
+        const totalLen = buffer[0]! * 2 ** 24 + buffer[1]! * 2 ** 16 + buffer[2]! * 2 ** 8 + buffer[3]!;
+        if (buffer.length >= totalLen) {
+          const frame = parseEventStreamFrame(buffer.subarray(0, totalLen));
+          buffer = buffer.subarray(totalLen);
+          if (frame !== undefined) yield frame;
+          continue;
+        }
+      }
+      const { done, value } = await reader.read();
+      if (done) return;
+      const merged = new Uint8Array(buffer.length + value.length);
+      merged.set(buffer);
+      merged.set(value, buffer.length);
+      buffer = merged;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+function bedrockUsage(payload: Record<string, unknown>): Record<string, number> | undefined {
+  const usage = payload["usage"];
+  if (typeof usage !== "object" || usage === null) return undefined;
+  const record = usage as Record<string, unknown>;
+  const count = (value: unknown): number => (typeof value === "number" && value >= 0 ? value : 0);
+  const prompt = count(record["inputTokens"]);
+  const completion = count(record["outputTokens"]);
+  const totalValue = count(record["totalTokens"]);
+  return { prompt_tokens: prompt, completion_tokens: completion, total_tokens: totalValue > 0 ? totalValue : prompt + completion };
+}
+
+function mapFinishReason(stopReason: string | undefined): string {
+  switch (stopReason) {
+    case "tool_use":
+      return "tool_calls";
+    case "max_tokens":
+      return "length";
+    default:
+      // end_turn / stop_sequence 及其余终止原因（含 guardrail_intervened 等）按 stop 收束。
+      return "stop";
+  }
+}
+
+function openAiChunk(
+  model: string,
+  delta: Record<string, unknown>,
+  finishReason: string | null,
+  usage?: Record<string, number>,
+): string {
+  const chunk: Record<string, unknown> = {
+    id: "chatcmpl-bedrock",
+    object: "chat.completion.chunk",
+    created: Math.floor(Date.now() / 1000),
+    model,
+    choices: [{ index: 0, delta, finishReason }],
+  };
+  if (usage !== undefined) chunk["usage"] = usage;
+  return `data: ${JSON.stringify(chunk)}\n\n`;
+}
+
+interface BedrockToolCallState {
+  index: number;
+  id: string;
+  name: string;
+  arguments: string;
+}
+
+/**
+ * 包裹 OpenAI-compatible fetch：chat completions 请求翻译为 ConverseStream（SigV4），
+ * eventstream 的 text/toolUse delta 翻译回 chat.completion JSON（stream:false）或
+ * SSE chunk（stream:true）。reasoningContent delta 不翻译（同 Kiro 切片口径，历史轮
+ * reasoning 也不回放）。区域：凭据 region > baseUrl host 中的 bedrock-runtime.{region} > us-east-1；
+ * AWS 区域 host 按区域重指向（同 omp resolveBedrockBaseUrl），网关 baseUrl 的 origin/路径前缀保留。
+ */
+export function createBedrockConverseFetch(
+  underlying: typeof fetch,
+  options: { apiKey?: string; now?: () => Date },
+): typeof fetch {
+  return async (input, init) => {
+    const credentials = decodeBedrockCredentials(options.apiKey);
+    const requestText =
+      typeof init?.body === "string"
+        ? init.body
+        : input instanceof Request
+          ? await input.clone().text()
+          : "";
+    let openAiBody: {
+      model?: string;
+      messages?: BedrockOpenAiMessage[];
+      tools?: unknown;
+      tool_choice?: unknown;
+      max_tokens?: number;
+      temperature?: number;
+      top_p?: number;
+      stream?: boolean;
+    } = {};
+    try {
+      openAiBody = JSON.parse(requestText) as typeof openAiBody;
+    } catch {
+      // 空/非 JSON body 按无消息处理，Bedrock 会拒绝，错误原样透出优于本地猜测。
+    }
+    const model = openAiBody.model ?? "";
+    const payload = JSON.stringify(buildConverseRequest(openAiBody));
+    const rawUrl = input instanceof Request ? input.url : typeof input === "string" ? input : input.href;
+    let base: URL;
+    try {
+      base = new URL(rawUrl);
+    } catch {
+      return underlying(input, init);
+    }
+    const hostRegion = /^bedrock-runtime\.([a-z0-9-]+)\.amazonaws\.com$/.exec(base.host)?.[1];
+    const region = credentials.region ?? hostRegion ?? "us-east-1";
+    if (hostRegion !== undefined) base.host = `bedrock-runtime.${region}.amazonaws.com`;
+    const prefix = base.pathname.replace(/\/chat\/completions$/, "").replace(/\/+$/, "");
+    const urlPath = `${prefix}/model/${encodeURIComponent(model)}/converse-stream`;
+    const url = `${base.origin}${urlPath}`;
+    const signed = signBedrockRequest({
+      host: base.host,
+      path: urlPath,
+      body: payload,
+      region,
+      credentials,
+      now: (options.now ?? (() => new Date()))(),
+    });
+    const headers = new Headers({
+      "content-type": "application/json",
+      accept: "application/vnd.amazon.eventstream",
+      "x-amz-date": signed["x-amz-date"],
+      "x-amz-content-sha256": signed["x-amz-content-sha256"],
+      authorization: signed.authorization,
+    });
+    if (signed["x-amz-security-token"] !== undefined) {
+      headers.set("x-amz-security-token", signed["x-amz-security-token"]);
+    }
+    const response = await underlying(url, {
+      method: "POST",
+      headers,
+      body: payload,
+      ...(init?.signal !== undefined ? { signal: init.signal } : {}),
+    });
+    if (!response.ok || response.body === null) return response;
+
+    const isStream = openAiBody.stream === true;
+    const frames = iterateBedrockFrames(response.body);
+    if (isStream) {
+      const encoder = new TextEncoder();
+      const stream = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          try {
+            controller.enqueue(encoder.encode(openAiChunk(model, { role: "assistant", content: "" }, null)));
+            let stopReason: string | undefined;
+            let usage: Record<string, number> | undefined;
+            const toolByBlock = new Map<number, BedrockToolCallState>();
+            for await (const frame of frames) {
+              if (frame.eventType === "contentBlockStart") {
+                const start = frame.payload["start"];
+                const toolUse =
+                  typeof start === "object" && start !== null
+                    ? (start as Record<string, unknown>)["toolUse"]
+                    : undefined;
+                if (typeof toolUse === "object" && toolUse !== null) {
+                  const record = toolUse as Record<string, unknown>;
+                  const blockIndex = typeof frame.payload["contentBlockIndex"] === "number" ? frame.payload["contentBlockIndex"] : toolByBlock.size;
+                  const state: BedrockToolCallState = {
+                    index: toolByBlock.size,
+                    id: typeof record["toolUseId"] === "string" ? record["toolUseId"] : `tool_${toolByBlock.size}`,
+                    name: typeof record["name"] === "string" ? record["name"] : "",
+                    arguments: "",
+                  };
+                  toolByBlock.set(blockIndex, state);
+                  controller.enqueue(
+                    encoder.encode(
+                      openAiChunk(model, {
+                        tool_calls: [
+                          { index: state.index, id: state.id, type: "function", function: { name: state.name, arguments: "" } },
+                        ],
+                      }, null),
+                    ),
+                  );
+                }
+              } else if (frame.eventType === "contentBlockDelta") {
+                const delta = frame.payload["delta"];
+                if (typeof delta !== "object" || delta === null) continue;
+                const record = delta as Record<string, unknown>;
+                if (typeof record["text"] === "string" && record["text"].length > 0) {
+                  controller.enqueue(encoder.encode(openAiChunk(model, { content: record["text"] }, null)));
+                }
+                const toolUseDelta = record["toolUse"];
+                if (typeof toolUseDelta === "object" && toolUseDelta !== null) {
+                  const input = (toolUseDelta as Record<string, unknown>)["input"];
+                  const blockIndex = typeof frame.payload["contentBlockIndex"] === "number" ? frame.payload["contentBlockIndex"] : -1;
+                  const state = toolByBlock.get(blockIndex);
+                  if (typeof input === "string" && input.length > 0 && state !== undefined) {
+                    state.arguments += input;
+                    controller.enqueue(
+                      encoder.encode(
+                        openAiChunk(model, {
+                          tool_calls: [{ index: state.index, function: { arguments: input } }],
+                        }, null),
+                      ),
+                    );
+                  }
+                }
+              } else if (frame.eventType === "messageStop") {
+                stopReason = typeof frame.payload["stopReason"] === "string" ? frame.payload["stopReason"] : stopReason;
+              } else if (frame.eventType === "metadata") {
+                usage = bedrockUsage(frame.payload) ?? usage;
+              }
+            }
+            controller.enqueue(encoder.encode(openAiChunk(model, {}, mapFinishReason(stopReason), usage)));
+            controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+            controller.close();
+          } catch (error) {
+            controller.error(error);
+          }
+        },
+      });
+      return new Response(stream, { status: response.status, headers: { "content-type": "text/event-stream" } });
+    }
+
+    let text = "";
+    let stopReason: string | undefined;
+    let usage: Record<string, number> | undefined;
+    const toolByBlock = new Map<number, BedrockToolCallState>();
+    for await (const frame of frames) {
+      if (frame.eventType === "contentBlockStart") {
+        const start = frame.payload["start"];
+        const toolUse =
+          typeof start === "object" && start !== null ? (start as Record<string, unknown>)["toolUse"] : undefined;
+        if (typeof toolUse === "object" && toolUse !== null) {
+          const record = toolUse as Record<string, unknown>;
+          const blockIndex = typeof frame.payload["contentBlockIndex"] === "number" ? frame.payload["contentBlockIndex"] : toolByBlock.size;
+          toolByBlock.set(blockIndex, {
+            index: toolByBlock.size,
+            id: typeof record["toolUseId"] === "string" ? record["toolUseId"] : `tool_${toolByBlock.size}`,
+            name: typeof record["name"] === "string" ? record["name"] : "",
+            arguments: "",
+          });
+        }
+      } else if (frame.eventType === "contentBlockDelta") {
+        const delta = frame.payload["delta"];
+        if (typeof delta !== "object" || delta === null) continue;
+        const record = delta as Record<string, unknown>;
+        if (typeof record["text"] === "string") text += record["text"];
+        const toolUseDelta = record["toolUse"];
+        if (typeof toolUseDelta === "object" && toolUseDelta !== null) {
+          const input = (toolUseDelta as Record<string, unknown>)["input"];
+          const blockIndex = typeof frame.payload["contentBlockIndex"] === "number" ? frame.payload["contentBlockIndex"] : -1;
+          const state = toolByBlock.get(blockIndex);
+          if (typeof input === "string" && state !== undefined) state.arguments += input;
+        }
+      } else if (frame.eventType === "messageStop") {
+        stopReason = typeof frame.payload["stopReason"] === "string" ? frame.payload["stopReason"] : stopReason;
+      } else if (frame.eventType === "metadata") {
+        usage = bedrockUsage(frame.payload) ?? usage;
+      }
+    }
+    const finishReason = mapFinishReason(stopReason);
+    const toolCalls = [...toolByBlock.values()].map((state) => ({
+      id: state.id,
+      type: "function",
+      function: { name: state.name, arguments: state.arguments },
+    }));
+    const message: Record<string, unknown> = { role: "assistant", content: text };
+    if (toolCalls.length > 0) message["tool_calls"] = toolCalls;
+    return Response.json({
+      id: "chatcmpl-bedrock",
+      object: "chat.completion",
+      created: Math.floor(Date.now() / 1000),
+      model,
+      choices: [{ index: 0, message, finish_reason: finishReason }],
+      ...(usage !== undefined ? { usage } : {}),
+    });
+  };
+}

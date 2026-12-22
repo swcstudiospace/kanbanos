@@ -261,6 +261,8 @@ const CREDENTIAL_ENTRY_FIELDS: Readonly<Record<string, readonly string[]>> = {
   "cloudflare-workers-ai": ["token", "accountId"],
   "bedrock-mantle": ["token", "region"],
   "google-vertex": ["adcPath"],
+  // amazon-bedrock: sessionToken 可选（auth 层透传），必填三项在此声明；region 走下方 idPattern 校验。
+  "amazon-bedrock": ["accessKeyId", "secretAccessKey", "region"],
 };
 
 function credentialEntryFlow(
@@ -275,6 +277,9 @@ function credentialEntryFlow(
     if (value === "") missing.push(name);
     else values[name] = value;
   }
+  // 可选字段透传（amazon-bedrock sessionToken）：必填校验不含它，但 auth 层序列化时需要。
+  const sessionToken = fields?.["sessionToken"]?.trim() ?? "";
+  if (sessionToken.length > 0) values["sessionToken"] = sessionToken;
   if (missing.length > 0) {
     throw new ProtocolRequestError(-32602, `${providerId} requires fields: ${missing.join(", ")}`);
   }

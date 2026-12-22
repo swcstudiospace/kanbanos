@@ -107,9 +107,11 @@ const API_TYPE_BY_OMP_API = new Map([
   ["azure-openai-responses", "azure-openai-responses"],
   ["ollama-chat", "ollama-chat"],
   // SPE-53329 slice 2: Vertex（ADC bearer）与 Kiro（bearer + event-stream 翻译）已在适配器接线；
-  // bedrock 仍未接线，不在此添加。kiro 在 TIER_D_PROVIDER_IDS 内（owner policy），映射只对未来解禁生效。
+  // kiro 在 TIER_D_PROVIDER_IDS 内（owner policy），映射只对未来解禁生效。
   ["google-vertex", "google-vertex"],
   ["kiro-api", "kiro-api"],
+  // SPE-53329 slice 3: Bedrock ConverseStream（SigV4）已在适配器接线；凭据录入为 IAM access key（见下）。
+  ["bedrock-converse-stream", "bedrock-converse-stream"],
 ]);
 const API_TYPE_META = Object.freeze({
   "openai-chat-completions": { suffix: "chat", label: "Chat Completions" },
@@ -122,6 +124,7 @@ const API_TYPE_META = Object.freeze({
   "ollama-chat": { suffix: "ollama", label: "Ollama Chat" },
   "google-vertex": { suffix: "vertex", label: "Google Vertex AI" },
   "kiro-api": { suffix: "kiro", label: "Kiro" },
+  "bedrock-converse-stream": { suffix: "bedrock", label: "Bedrock Converse" },
 });
 /** Azure catalog 行不带可用的公开 endpoint（resource 名是运营者环境配置，见 omp resolveAzureConfig）；
  * 模板用占位 host，用户在个人配置里把 your-resource 换成自己的 Azure resource 名后才可校验/调用。 */
@@ -715,6 +718,10 @@ function declarativeLoginKind(auth) {
   if (!login && isRecord(auth?.env) && auth.env.hook === "google-vertex-adc") {
     return "device-code";
   }
+  // Amazon Bedrock: 无 login 规则,凭据录入(IAM access key + region)由原生 credential-entry 流执行,记 device-code（同 bedrock-mantle 口径）。
+  if (!login && isRecord(auth?.env) && auth.env.hook === "aws-bedrock") {
+    return "device-code";
+  }
   if (!login) return undefined;
   // 原生 custom login(如 kilo 设备授权流)按 device-code 记 loginKind：用户码 + 验证 URL + 轮询。
   if (login.kind === "custom") {
@@ -889,7 +896,12 @@ function analyzeProvider({
       continue;
     }
     // bedrock-mantle 例外：凭据录入的 bearer token 走通用 openai-responses 客户端即可（oh-my-pi 同样有 bearer 分支）。
-    if (nativeAuthApis.includes(api) && providerId !== "bedrock-mantle") {
+    // amazon-bedrock 例外：凭据录入的 IAM access key 走 SigV4 ConverseStream fetch shim（见 bedrock-converse-fetch）。
+    if (
+      nativeAuthApis.includes(api) &&
+      providerId !== "bedrock-mantle" &&
+      providerId !== "amazon-bedrock"
+    ) {
       skips.nativeAuth += 1;
       continue;
     }

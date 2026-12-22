@@ -27,6 +27,7 @@ import { createAnthropicCompatFetch } from "./anthropic-stream-compat.js";
 import { createGitLabDuoFetch } from "./gitlab-duo-fetch.js";
 import { createOpenAICodexFetch } from "./openai-codex-fetch.js";
 import { createAzureOpenAIResponsesFetch } from "./azure-openai-fetch.js";
+import { createBedrockConverseFetch } from "./bedrock-converse-fetch.js";
 import { createGoogleVertexFetch, createKiroFetch } from "./vertex-kiro-fetch.js";
 import { createModelRequestSecurityState } from "./request-security-edition/index.js";
 import type { ModelRequestSecurityState, ModelRequestSecurityPort } from "./request-security.js";
@@ -389,13 +390,19 @@ export class AiSdkModelExecution {
               ? "ollama"
               : providerConfig.providerOptions?.apiFormat === "kiro-api"
                 ? "kiro"
-                : undefined),
+                : providerConfig.providerOptions?.apiFormat === "bedrock-converse-stream"
+                  ? "bedrock"
+                  : undefined),
           // Kiro 无 AI SDK 客户端：chat completions 请求由 fetch 层翻译为 GenerateAssistantResponse 并把
           // event-stream 文本译回 chat.completion（见 vertex-kiro-fetch）；缺 key 时 shim 明确报错，dummy 只过 SDK 门。
+          // Bedrock 同理无 AI SDK 客户端：chat completions 由 fetch 层翻译为 ConverseStream 并 SigV4 签名
+          //（见 bedrock-converse-fetch），dummy 只过 SDK 门，缺真实凭据时 shim 明确报错。
           fetch:
             providerConfig.providerOptions?.apiFormat === "kiro-api"
               ? createKiroFetch(optionFetch, { apiKey })
-              : optionFetch,
+              : providerConfig.providerOptions?.apiFormat === "bedrock-converse-stream"
+                ? createBedrockConverseFetch(optionFetch, { apiKey })
+                : optionFetch,
           headers,
           // OpenAI Compatible 流式 usage 需要显式请求，Usage 是执行结果的一部分。
           includeUsage: true,
@@ -498,6 +505,10 @@ function toAiSdkProviderConfig(
       return { kind: "google", ...common };
     case "kiro-api":
       // Kiro 无 SDK 客户端：借 openai-compatible 的 chat completions 形状进出，fetch 层双向翻译（见 vertex-kiro-fetch）。
+      return { kind: "openai-compatible", name: providerId, ...common };
+    case "bedrock-converse-stream":
+      // Bedrock 无 SDK 客户端：借 openai-compatible 的 chat completions 形状进出，fetch 层翻译为
+      // ConverseStream 并 SigV4 签名、eventstream 译回 chat.completion（见 bedrock-converse-fetch）。
       return { kind: "openai-compatible", name: providerId, ...common };
     case "openai-chat-completions":
       return { kind: "openai-compatible", name: providerId, ...common };

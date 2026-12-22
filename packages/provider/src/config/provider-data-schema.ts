@@ -14,9 +14,12 @@ export const providerApiTypeDataSchema = z.enum([
   "azure-openai-responses",
   "ollama-chat",
   // SPE-53329 slice 2: Vertex 走 google-generative-ai transport + ADC bearer（config headers 带 project/location/ADC 路径引用），
-  // Kiro 走 bearer + event-stream 翻译（见 vertex-kiro-fetch.ts）。bedrock 仍缺席，下个切片随执行接线引入。
+  // Kiro 走 bearer + event-stream 翻译（见 vertex-kiro-fetch.ts）。
   "google-vertex",
   "kiro-api",
+  // SPE-53329 slice 3: Bedrock 走 openai-compatible transport + SigV4 ConverseStream fetch shim
+  //（见 bedrock-converse-fetch.ts；凭据为登录录入序列化的 access key JSON，不进模板配置）。
+  "bedrock-converse-stream",
 ]);
 export const providerGroupDataSchema = z.enum([
   "standard-personal",

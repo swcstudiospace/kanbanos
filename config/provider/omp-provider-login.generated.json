@@ -12,7 +12,8 @@
       "name": "Amazon Bedrock",
       "authKind": "cloud-credential",
       "login": null,
-      "envHook": "aws-bedrock"
+      "envHook": "aws-bedrock",
+      "templateIds": ["omp-amazon-bedrock"]
     },
     {
       "id": "antigravity-cli",

@@ -21,6 +21,8 @@ interface CredentialEntrySpec {
   readonly required: readonly string[];
   /** Fields validated against the URL-path-safe id charset. */
   readonly idFields: readonly string[];
+  /** Optional fields copied into the serialized credential when present. */
+  readonly optional?: readonly string[];
 }
 
 /** Per-provider entry specs (mirrors the bootstrap port's required-fields map). */
@@ -41,6 +43,13 @@ const CREDENTIAL_ENTRY_SPECS: Readonly<Record<string, CredentialEntrySpec>> = {
   "google-vertex": {
     required: ["adcPath"],
     idFields: [],
+  },
+  // Amazon Bedrock（omp env hook `aws-bedrock`）：录入 IAM access key + region，sessionToken 可选；
+  // 密钥序列化进凭据库（同 bedrock-mantle 的 sink 口径），region 只进 endpoint 元数据。
+  "amazon-bedrock": {
+    required: ["accessKeyId", "secretAccessKey", "region"],
+    idFields: ["region"],
+    optional: ["sessionToken"],
   },
 };
 
@@ -127,6 +136,30 @@ export function credentialEntryResult(
         `${name} may only contain letters, digits, '-' and '_'`,
       );
     }
+  }
+  if (flow.providerId === "amazon-bedrock") {
+    // SigV4 凭据素材只进凭据库：序列化 {accessKeyId, secretAccessKey, sessionToken?} 为 accessToken，
+    // apiKey 返回同一序列化（materialize 沿用），region 只进 endpoint。绝不写入 builtin 模板/provider 配置字段。
+    const serializedCredentials: Record<string, string> = {
+      accessKeyId: values["accessKeyId"]!,
+      secretAccessKey: values["secretAccessKey"]!,
+      // region 必须随序列化凭据走：执行层 shim 只拿到 materialize 后的 apiKey，靠它选 SigV4 region/重指向 host。
+      region: values["region"]!,
+    };
+    const sessionToken = (flow.fields["sessionToken"] ?? "").trim();
+    if (sessionToken.length > 0) serializedCredentials["sessionToken"] = sessionToken;
+    const serializedJson = JSON.stringify(serializedCredentials);
+    return {
+      credential: {
+        kind: "oauth",
+        accessToken: new Secret(serializedJson),
+        expiresAt: nowMs + 3650 * 24 * 60 * 60 * 1000,
+        scopes: [],
+        tokenType: "Bearer",
+        endpoint: JSON.stringify({ region: values["region"]! }),
+      },
+      apiKey: new Secret(serializedJson),
+    };
   }
   const serialized: Record<string, string> = { token: values["token"]! };
   if (values["accountId"] !== undefined) serialized["accountId"] = values["accountId"];

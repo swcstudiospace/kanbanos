@@ -39,10 +39,9 @@
     {
       "id": "amazon-bedrock",
       "name": "Amazon Bedrock",
-      "disposition": "login-required",
+      "disposition": "generated",
       "authKind": "cloud-credential",
-      "reason": "credential-hook",
-      "detail": "hook: aws-bedrock"
+      "loginKind": "device-code"
     },
     {
       "id": "anthropic",
