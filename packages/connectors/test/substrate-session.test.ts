@@ -120,7 +120,8 @@ describe("Substrate SessionStart hook (specs/phoenix-supervision.md U3b)", () =>
     expect(register).toHaveBeenCalledTimes(1);
 
     expect(registry.handleSessionStart("s1")).toEqual(registry.getStatus("s1"));
-    expect(scheduler.flushNext()).toBe(false); // nothing new scheduled by the duplicate fire
+    // F-66: only the periodic re-verification remains scheduled, no second register from the duplicate fire.
+    expect(scheduler.pendingDelays()).toEqual([30_000]);
     expect(probe).toHaveBeenCalledTimes(1);
     expect(register).toHaveBeenCalledTimes(1);
   });
@@ -400,6 +401,28 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     registry.endSession("s1");
     expect(registry.hasVerifiedAttach("s1")).toBe(false);
     expect(registry.getStatus("s1")).toBeUndefined();
+  });
+
+  it("F-66: periodic re-verification detaches when the responder no longer verifies", async () => {
+    let probeCalls = 0;
+    const probe = vi.fn(async () => { probeCalls += 1; return probeCalls === 1; });
+    const { registry, scheduler } = setup({ probe });
+    await attachSession(registry, scheduler);
+    expect(registry.hasVerifiedAttach("s1")).toBe(true);
+    expect(scheduler.pendingDelays()).toEqual([30_000]);
+    scheduler.flushNext();
+    await settle();
+    expect(registry.getStatus("s1")?.state).toBe("offline");
+    expect(registry.hasVerifiedAttach("s1")).toBe(false);
+  });
+
+  it("F-67/F-70: same-address bearer-bearing entry is evicted regardless of shape spelling, distinct user entries kept", () => {
+    expect(removeSubstrateMcpEntry({ substrate: { type: "http", url: "http://127.0.0.1:7410/", bearerTokenEnvVar: "SUBSTRATE_TOKEN" } } as never)).toEqual({});
+    expect(removeSubstrateMcpEntry({ substrate: { type: "http", url: "http://localhost:7410" } } as never)).toEqual({});
+    const distinct = { type: "http", url: "http://127.0.0.1:9999/custom" };
+    expect(removeSubstrateMcpEntry({ substrate: distinct } as never)).toEqual({ substrate: distinct });
+    const stdio = { type: "stdio", command: "mine" };
+    expect(removeSubstrateMcpEntry({ substrate: stdio } as never)).toEqual({ substrate: stdio });
   });
 
   it("F-52: duplicate sender agentIds fail closed even with a permissive verifier", async () => {

@@ -1485,9 +1485,9 @@ export async function runKanbanOSProtocolAgent(
       // F-56: verified attach completed after session creation (getter was "0" at
       // creation) — trigger a re-prepare for this live session now so the substrate
       // entry merges without waiting for a file change or next poll.
-      if (status.state === "attached") {
-        void serverForCleanup?.refreshSessionMcpTrust(status.sessionId).catch(() => undefined);
-      }
+      // F-56/F-66: refresh on every transition so verified attach merges the entry
+      // and failed periodic re-verification (detached/offline) evicts it live.
+      void serverForCleanup?.refreshSessionMcpTrust(status.sessionId).catch(() => undefined);
     },
   });
   substrateRegistryRef.current = substrateRegistry;
@@ -2330,12 +2330,17 @@ export async function runKanbanOSProtocolAgent(
               // bare toggle — otherwise a squatter on 7410 becomes a trusted MCP server.
               // F-62: without a sessionId this session has not itself verified —
               // fail closed instead of trusting any other session's verified attach.
-              get: () =>
-                appOptions.sessionId !== undefined &&
-                substrateEnabledFlag &&
-                substrateRegistry.hasVerifiedAttach(appOptions.sessionId)
-                  ? "1"
-                  : "0",
+              // F-69: appOptions.sessionId is captured at creation and may be undefined/stale
+              // (app created before its runtime sessionId is known); fall back to any
+              // currently verified (periodically re-probed, F-66) attach in that case.
+              get: () => {
+                if (!substrateEnabledFlag) return "0";
+                const sid = appOptions.sessionId;
+                if (sid !== undefined && substrateRegistry.getStatus(sid) !== undefined) {
+                  return substrateRegistry.hasVerifiedAttach(sid) ? "1" : "0";
+                }
+                return substrateRegistry.hasVerifiedAttach() ? "1" : "0";
+              },
             });
             return env;
           })(),

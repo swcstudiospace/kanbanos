@@ -14,6 +14,7 @@
  * against the shared wire schema before it reaches the renderer.
  */
 import { spawn, type ChildProcess } from "node:child_process";
+import { readFileSync, readdirSync, readlinkSync } from "node:fs";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { get as httpGet } from "node:http";
 import { createServer } from "node:net";
@@ -185,6 +186,36 @@ function portInUse(port: number): Promise<boolean> {
       probe.close(() => resolve(false));
     });
   });
+}
+
+/** F-68: best-effort Linux ownership proof — pid's fd table holds the listening socket inode for the port in /proc/net/tcp{,6}. Unverifiable (non-Linux, races) returns false, so classification falls back to timeout/retry. */
+function childOwnsLoopbackPort(pid: number, port: number): boolean {
+  try {
+    const inodes = new Set<string>();
+    for (const table of ["/proc/net/tcp", "/proc/net/tcp6"]) {
+      let rows: string[];
+      try { rows = readFileSync(table, "utf8").split("\n"); } catch { continue; }
+      for (const row of rows) {
+        const cols = row.trim().split(/\s+/);
+        const local = cols[1] ?? "";
+        const state = cols[3] ?? "";
+        if (state !== "0A") continue;
+        const localPort = Number.parseInt(local.split(":").pop() ?? "", 16);
+        if (localPort === port && cols[9]) inodes.add(cols[9]);
+      }
+    }
+    if (inodes.size === 0) return false;
+    for (const fd of readdirSync(`/proc/${pid}/fd`)) {
+      try {
+        const target = readlinkSync(`/proc/${pid}/fd/${fd}`);
+        const m = /^socket:\[(\d+)\]$/.exec(target);
+        if (m && inodes.has(m[1]!)) return true;
+      } catch { /* fd closed meanwhile */ }
+    }
+    return false;
+  } catch {
+    return false;
+  }
 }
 
 /** An OS-assigned free loopback port: bind `127.0.0.1:0`, read the port, release. */
@@ -521,7 +552,7 @@ export class PhoenixSupervisor {
         this.#phase = "stopped";
         return;
       }
-      if ((outcome.kind === "exited" || outcome.kind === "bearer_rejected") && source === "preferred" && port === this.#preferredPort) {
+      if ((outcome.kind === "exited" || outcome.kind === "bearer_rejected" || outcome.kind === "timeout") && source === "preferred" && port === this.#preferredPort) {
         // Race window: pre-flight passed but 4041 was taken before Phoenix bound it. One
         // collision consumes one fallback launch against the same cap; fallback is then sticky.
         if (await portInUse(this.#preferredPort)) {
@@ -654,20 +685,11 @@ export class PhoenixSupervisor {
           timingSafeEqual(proofBuf, expectedBuf);
         const pidOk = childPid !== null && pid === String(childPid);
         if ((proof !== "" || pid !== "") && pidOk && !proofOk) {
+          // F-68: pid is observable/guessable (/proc), so pid+bad-proof — however many
+          // polls — never settles bearer_rejected early. Keep polling until child exit
+          // (bind failure vs squatter) or the deadline; classify only at the deadline
+          // and only if the still-live child verifiably owns the listening port.
           badProofStreak += 1;
-          // F-59: only a sustained pid+bad-proof streak from a still-live child is a
-          // genuine rejection; a transient squatter answering early polls (while our
-          // child is still starting / failing to bind) must not settle terminally —
-          // keep polling so child exit / timeout drive the launch-loop fallback.
-          if (
-            badProofStreak >= 3 &&
-            !isExited() &&
-            this.#child !== null &&
-            this.#child.exitCode === null &&
-            this.#child.signalCode === null
-          ) {
-            return { kind: "bearer_rejected" };
-          }
           await sleep(this.#readyProbeIntervalMs);
           continue;
         }
@@ -680,6 +702,17 @@ export class PhoenixSupervisor {
         badProofStreak = 0;
         await sleep(this.#readyProbeIntervalMs);
       }
+    }
+    if (
+      badProofStreak >= 3 &&
+      !isExited() &&
+      this.#child !== null &&
+      this.#child.exitCode === null &&
+      this.#child.signalCode === null &&
+      childPid !== null &&
+      childOwnsLoopbackPort(childPid, port)
+    ) {
+      return { kind: "bearer_rejected" };
     }
     return { kind: "timeout" };
   }

@@ -10,7 +10,6 @@
  */
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import {
-  buildSubstrateMcpEntry,
   decideSubstrateAttachState,
   type SubstrateAttachState,
   type SubstrateMcpEntry,
@@ -32,6 +31,8 @@ export const SUBSTRATE_PROBE_TIMEOUT_MS = 3_000;
 export const SUBSTRATE_REGISTER_TIMEOUT_MS = 5_000;
 /** Per-session memory of applied steering requestIds. Never evicted: at capacity, new ids are dropped (F-24). */
 export const SUBSTRATE_MAX_SEEN_REQUEST_IDS = 512;
+/** F-66: attached sessions are periodically re-probed/re-registered (HMAC proof) so a squatter that later takes 7410 is detected and the entry evicted instead of trusted forever on a one-time proof. */
+export const SUBSTRATE_REVERIFY_INTERVAL_MS = 30_000;
 const DEFAULT_RETRY_INITIAL_MS = 1_000;
 const DEFAULT_RETRY_MAX_MS = 30_000;
 
@@ -130,6 +131,8 @@ export interface SubstrateSessionDeps {
   /** Called on every status transition (the `substrate/attachStatus` publish point). Errors are swallowed. */
   readonly onStatus?: (status: SubstrateAttachStatus) => void;
   readonly schedule?: SubstrateScheduler;
+  /** F-66 re-verification interval for attached sessions; default SUBSTRATE_REVERIFY_INTERVAL_MS. */
+  readonly reverifyIntervalMs?: number;
   readonly retryInitialMs?: number;
   readonly retryMaxMs?: number;
   /** Extra self-identity source for steering eligibility beyond the registered `agentId`. */
@@ -622,6 +625,10 @@ export class SubstrateSessionRegistry {
       record.steeringToken = randomBytes(32).toString("hex"); // F-33: per-attach steering secret
       record.failures = 0;
       this.#transition(record); // attached
+      // F-66: never trust the one-time proof forever — re-probe/re-register periodically.
+      // A failed re-verify transitions to offline/detached, hasVerifiedAttach goes false,
+      // and the entrypoint refresh (onStatus) evicts the entry from live sessions.
+      this.#scheduleAttach(record, this.#deps.reverifyIntervalMs ?? SUBSTRATE_REVERIFY_INTERVAL_MS);
     } catch (error) {
       if (stale()) return;
       if (error instanceof SubstrateCredentialRejectedError) {
@@ -661,29 +668,41 @@ export function mergeSubstrateMcpEntry<T extends { readonly type: string }>(
  * toggle-off re-prepare evicts it from existing sessions. A user-defined same-name
  * server with a different shape is kept.
  */
+/**
+ * F-67/F-70 single eviction predicate, shared by removeSubstrateMcpEntry, mcp-config
+ * re-prepare and the toolkit live-check. Provenance (plugin/built-in/explicit/file) is
+ * irrelevant: any `substrate` entry that targets the loopback substrate address
+ * (127.0.0.1/localhost/[::1]:7410, any path/spelling) or bears SUBSTRATE_TOKEN toward
+ * it must be evicted on toggle-off, otherwise the MCP client presents the long-lived
+ * token (or unauthenticated tools) to whatever squats 7410. Provably-distinct user
+ * entries (stdio, or http to a non-7410 address) are kept. For live-status projections
+ * without a URL, non-stdio transport cannot prove distinctness, so it is evictable.
+ */
+export function isBuiltInSubstrateMcpEntry(value: unknown): boolean {
+  if (value === null || typeof value !== "object") return false;
+  const entry = value as Record<string, unknown>;
+  const url = typeof entry["url"] === "string" ? entry["url"] : typeof entry["serverUrl"] === "string" ? entry["serverUrl"] : undefined;
+  if (url !== undefined) {
+    try {
+      const parsed = new URL(url);
+      const loopback = parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost" || parsed.hostname === "[::1]" || parsed.hostname === "::1";
+      return parsed.protocol === "http:" && loopback && parsed.port === "7410";
+    } catch {
+      return entry["bearerTokenEnvVar"] === SUBSTRATE_TOKEN_ENV_VAR;
+    }
+  }
+  if (entry["bearerTokenEnvVar"] === SUBSTRATE_TOKEN_ENV_VAR) return true;
+  const transport = typeof entry["transport"] === "string" ? entry["transport"] : typeof entry["type"] === "string" ? entry["type"] : undefined;
+  if (transport !== undefined) return transport !== "stdio";
+  return false;
+}
+
 export function removeSubstrateMcpEntry<T extends { readonly type: string }>(
   servers: Record<string, T>,
 ): Record<string, T> {
   const safeServers =
     servers !== null && typeof servers === "object" && !Array.isArray(servers) ? servers : ({} as Record<string, T>);
-  const existing = safeServers[SUBSTRATE_MCP_SERVER_NAME] as SubstrateMcpEntry | undefined;
-  // F-58: recognize both built-in shapes — the F-31 auto-merged entry (no
-  // bearerTokenEnvVar) and the bearer-bearing opt-in entry — with URL normalized
-  // via URL parsing so a missing trailing slash still matches.
-  const builtIn = buildSubstrateMcpEntry(SUBSTRATE_DEFAULT_URL, SUBSTRATE_TOKEN_ENV_VAR);
-  let normalizedUrl = existing?.url;
-  try {
-    normalizedUrl = existing === undefined ? undefined : new URL(existing.url).toString();
-  } catch {
-    normalizedUrl = existing?.url;
-  }
-  const matchesBuiltIn =
-    existing !== undefined &&
-    existing.type === builtIn.type &&
-    normalizedUrl === builtIn.url &&
-    (existing.bearerTokenEnvVar === undefined ||
-      existing.bearerTokenEnvVar === SUBSTRATE_TOKEN_ENV_VAR);
-  if (!matchesBuiltIn) {
+  if (!isBuiltInSubstrateMcpEntry(safeServers[SUBSTRATE_MCP_SERVER_NAME])) {
     return { ...servers };
   }
   const next = { ...servers };

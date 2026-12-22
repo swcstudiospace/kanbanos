@@ -1,7 +1,7 @@
 // 五个内置工具的状态快照与开关（specs/five-tools-boot-runtime.md）。
 // 工具 id 就是内置 connector id，状态唯一来源是 ConnectorBootHandle 的快照；这里只做映射与严格校验，
 // 不持有状态、不持久化（持久化归 Host 偏好，Host 启动时用 toolkit/toggle 重放）。
-import { SubstrateUnknownSessionError, toolkitEntriesFromSnapshot } from "@kanbanos/connectors";
+import { isBuiltInSubstrateMcpEntry, SubstrateUnknownSessionError, toolkitEntriesFromSnapshot } from "@kanbanos/connectors";
 import {
   kanbanosProtocolErrorCodes,
   kanbanosSteeringPauseParamsSchema,
@@ -108,31 +108,19 @@ export async function toggleToolkitTool(
         // F-50: reload success alone does not prove eviction — a config-source that does
         // not re-prepare on reload leaves the (formerly auto-merged) substrate entry live.
         // Verify against the session's live server list when available and fail closed.
-        if (typeof record.app.listMcpServers === "function") {
-          const live = await record.app.listMcpServers();
-          const entry =
-            live !== null && typeof live === "object"
-              ? (live as Record<string, unknown>)["substrate"]
-              : undefined;
-          if (entry !== undefined && entry !== null) {
-            // F-61: only the built-in auto-merged entry counts as failed revocation.
-            // A user-owned `substrate` server (different URL, or non-http transport)
-            // is intentionally retained and must not report applied=false forever.
-            const fields = typeof entry === "object" ? (entry as Record<string, unknown>) : {};
-            const url =
-              typeof fields["url"] === "string"
-                ? fields["url"]
-                : typeof fields["serverUrl"] === "string"
-                  ? fields["serverUrl"]
-                  : undefined;
-            const isBuiltIn =
-              url !== undefined
-                ? url === "http://127.0.0.1:7410/" || url === "http://127.0.0.1:7410"
-                : fields["transport"] !== "stdio";
-            if (isBuiltIn) {
-              throw new Error("substrate MCP entry still live after toggle-off reload");
-            }
-          }
+        // F-67/F-70: verify with the same unified predicate as eviction. A session
+        // without verification must fail closed (applied=false), never silently pass
+        // while a stale/token-bearing substrate entry may still be live.
+        if (typeof record.app.listMcpServers !== "function") {
+          throw new Error("listMcpServers unavailable; cannot verify substrate eviction");
+        }
+        const live = await record.app.listMcpServers();
+        const entry =
+          live !== null && typeof live === "object"
+            ? (live as Record<string, unknown>)["substrate"]
+            : undefined;
+        if (entry !== undefined && entry !== null && isBuiltInSubstrateMcpEntry(entry)) {
+          throw new Error("substrate MCP entry still live after toggle-off reload");
         }
       }),
     );
