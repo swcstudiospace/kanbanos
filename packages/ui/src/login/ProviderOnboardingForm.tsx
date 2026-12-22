@@ -122,7 +122,13 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
         return;
       }
       try {
-        new URL(baseUrl);
+        const parsed = new URL(baseUrl);
+        if (
+          (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+          !parsed.hostname
+        ) {
+          throw new Error("invalid baseUrl");
+        }
       } catch {
         setError(intl.formatMessage({ id: "login.local.invalidBaseUrlError" }));
         return;
@@ -241,6 +247,7 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
   if (selected) {
     return (
       <motion.form
+        noValidate
         initial={localFormMotion.initial}
         animate={localFormMotion.animate}
         className="flex flex-col gap-3"
@@ -266,11 +273,10 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
                 { provider: selected.label },
               )}
               <Input
-                type="url"
+                type="text"
                 inputMode="url"
                 autoComplete="off"
                 spellCheck={false}
-                required
                 value={baseUrlValue}
                 disabled={saving}
                 onChange={(event) => setBaseUrlValue(event.target.value)}
