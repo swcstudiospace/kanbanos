@@ -30,128 +30,13 @@ interface ProviderOnboardingFormProps {
 
 /** 本地（keyless）供应商模板 id；其端点没有远端 Key，保存时只要求填写 baseUrl。 */
 const LOCAL_PROVIDER_TEMPLATE_ID = "local";
-const LOCAL_DEFAULT_BASE_URL = "http://localhost:11434/v1";
 const LOCAL_FORM_ENTER_DURATION_SECONDS = 0.18;
 const LOCAL_FORM_ENTER_EASING = [0.23, 1, 0.32, 1] as const;
 
-function stripHostDecorations(hostnameRaw: string): string {
-  return hostnameRaw.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
-}
-
-function parseIpv4(hostname: string): readonly number[] | null {
-  const parts = hostname.split(".");
-  if (parts.length !== 4) return null;
-  const octets = parts.map((part) => (/^\d{1,3}$/.test(part) ? Number(part) : Number.NaN));
-  return octets.every((octet) => octet >= 0 && octet <= 255) ? octets : null;
-}
-
-/** Expand every IPv6 spelling (compressed, expanded, mapped/compatible dotted tail) to 8 groups. */
-function parseIpv6Groups(hostnameRaw: string): readonly number[] | null {
-  let hostname = hostnameRaw;
-  const dottedTail = hostname.match(/(\d{1,3}(?:\.\d{1,3}){3})$/);
-  if (dottedTail) {
-    const octets = parseIpv4(dottedTail[1]);
-    if (!octets || dottedTail.index === 0 || hostname[dottedTail.index - 1] !== ":") return null;
-    const hi = ((octets[0] << 8) | octets[1]).toString(16);
-    const lo = ((octets[2] << 8) | octets[3]).toString(16);
-    hostname = `${hostname.slice(0, dottedTail.index)}${hi}:${lo}`;
-  }
-  const halves = hostname.split("::");
-  if (halves.length > 2) return null;
-  const parseHalf = (half: string): number[] | null => {
-    if (half === "") return [];
-    const groups = half.split(":").map((group) => (/^[0-9a-f]{1,4}$/.test(group) ? parseInt(group, 16) : Number.NaN));
-    return groups.every((group) => !Number.isNaN(group)) ? groups : null;
-  };
-  const left = parseHalf(halves[0] ?? "");
-  const right = halves.length === 2 ? parseHalf(halves[1] ?? "") : null;
-  if (!left || (halves.length === 2 && !right)) return null;
-  if (halves.length === 1) return left.length === 8 ? left : null;
-  const missing = 8 - left.length - (right?.length ?? 0);
-  return missing >= 1 ? [...left, ...Array<number>(missing).fill(0), ...(right ?? [])] : null;
-}
-
-type IpClass = "blocked" | "local" | "other";
-
-function classifyIpv4(octets: readonly number[]): IpClass {
-  const [a, b, c] = octets as [number, number, number, number];
-  if (
-    a === 0 ||
-    a >= 224 ||
-    (a === 100 && b >= 64 && b <= 127) ||
-    (a === 169 && b === 254) ||
-    (a === 192 && b === 0 && c === 0) ||
-    (a === 198 && (b === 18 || b === 19))
-  ) {
-    return "blocked";
-  }
-  return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)
-    ? "local"
-    : "other";
-}
-
-function classifyIpv6(groups: readonly number[]): IpClass {
-  const [g0, g1, g2, g3, g4, g5, g6, g7] = groups as [number, number, number, number, number, number, number, number];
-  const embedded = [g6 >> 8, g6 & 255, g7 >> 8, g7 & 255];
-  if (groups.every((group) => group === 0)) return "blocked";
-  if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0 && g6 === 0 && g7 === 1) {
-    return "local";
-  }
-  // IPv4-mapped ::ffff:a.b.c.d and IPv4-compatible ::a.b.c.d classify by the embedded IPv4.
-  if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && (g5 === 0xffff || g5 === 0)) {
-    return classifyIpv4(embedded);
-  }
-  if ((g0 & 0xffc0) === 0xfe80) return "blocked";
-  // Multicast ff00::/8 and discard-only 0100::/8 are prefix ranges, not single groups.
-  if ((g0 & 0xff00) === 0xff00 || (g0 & 0xff00) === 0x0100) return "blocked";
-  if (g0 === 0xfd00 && g1 === 0x0ec2 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0 && g6 === 0 && g7 === 0x254) {
-    return "blocked";
-  }
-  return (g0 & 0xfe00) === 0xfc00 ? "local" : "other";
-}
-
-function classifyHost(hostnameRaw: string): IpClass | "name" {
-  const hostname = stripHostDecorations(hostnameRaw);
-  const ipv4 = parseIpv4(hostname);
-  if (ipv4) return classifyIpv4(ipv4);
-  if (hostname.includes(":")) {
-    const groups = parseIpv6Groups(hostname);
-    return groups ? classifyIpv6(groups) : "blocked";
-  }
-  return "name";
-}
-
-function isBlockedHost(hostnameRaw: string): boolean {
-  const hostname = stripHostDecorations(hostnameRaw);
-  if (
-    hostname === "metadata.google.internal" ||
-    hostname === "metadata" ||
-    hostname === "instance-data"
-  ) {
-    return true;
-  }
-  const classification = classifyHost(hostnameRaw);
-  return classification === "blocked";
-}
-
-function isLocalHost(hostnameRaw: string): boolean {
-  const hostname = stripHostDecorations(hostnameRaw);
-  if (
-    hostname === "localhost" ||
-    hostname.endsWith(".localhost") ||
-    hostname.endsWith(".local") ||
-    hostname === "home.arpa" ||
-    hostname.endsWith(".home.arpa")
-  ) {
-    return true;
-  }
-  return classifyHost(hostnameRaw) === "local";
-}
-
 /**
- * 本地端点只允许字面 loopback/私有 IP 或 localhost/.local/.home.arpa 名称（http/https 均可）；
- * 公网 DNS 名（含 https）不放行，避免其解析/重定向到内网或元数据地址；link-local/云元数据、
- * CGNAT、组播等始终拒绝，URL 内嵌凭据与 query/fragment 也拒绝。只返回校验后的规范 URL。
+ * 本地端点只允许字面 loopback/私有 IP 或 localhost/*.localhost（http/https 均可），
+ * 与服务端共用同一份校验（normalizeSharedLocalBaseUrl）；URL 内嵌凭据与
+ * query/fragment 也拒绝。只返回校验后的规范 URL。
  */
 function normalizeLocalBaseUrl(value: string): string | null {
   return normalizeSharedLocalBaseUrl(value);
@@ -256,6 +141,23 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
         return;
       }
       normalizedBaseUrl = normalized;
+      // Optional local API key is only sent to loopback endpoints (server
+      // re-checks); refuse private-LAN endpoints here so a hostile local
+      // service cannot harvest a reused key.
+      if (apiKey) {
+        const host = new URL(normalizedBaseUrl).hostname.replace(/^\[|\]$/g, "").toLowerCase();
+        const isLoopback =
+          host === "localhost" ||
+          host.endsWith(".localhost") ||
+          host === "::1" ||
+          host.startsWith("127.") ||
+          host.startsWith("::ffff:127.") ||
+          host.startsWith("::127.");
+        if (!isLoopback) {
+          setError(intl.formatMessage({ id: "login.local.invalidBaseUrlError" }));
+          return;
+        }
+      }
     }
     setSaving(true);
     setError(null);
@@ -381,6 +283,7 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
         animate={localFormMotion.animate}
         className="flex flex-col gap-3"
         data-testid="provider-onboarding-key-form"
+        noValidate={false}
         onSubmit={(event) => {
           event.preventDefault();
           void connect();
@@ -527,14 +430,16 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
                 data-testid={`provider-onboarding-item-${template.templateId}`}
                 onClick={() => {
                   setSelectedTemplateId(template.templateId);
-                  // 预填模板的已配置本地端点（校验通过时）；模板值被改成远端/内网地址时回退本地默认。
+                  // 预填模板的已配置端点：本地模板仅在模板值通过本地校验时预填，
+                  // 模板没有 baseUrl 时留空让用户填写，不再静默回退到 11434 默认端口；
+                  // 非本地模板预填其模板默认 baseUrl（字段不展示时不发送）。
                   const templateBaseUrl = template.config.api?.baseUrl;
                   setBaseUrlValue(
                     template.templateId === LOCAL_PROVIDER_TEMPLATE_ID
                       ? templateBaseUrl && normalizeLocalBaseUrl(templateBaseUrl)
                         ? templateBaseUrl
-                        : LOCAL_DEFAULT_BASE_URL
-                      : "",
+                        : ""
+                      : (templateBaseUrl ?? ""),
                   );
                 }}
                 className="flex min-h-12 w-full min-w-0 items-center gap-3 rounded-lg border border-border bg-surface px-3 py-2 text-left transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"

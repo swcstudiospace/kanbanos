@@ -252,7 +252,12 @@ export function normalizeLocalBaseUrl(value: string): string | null {
   }
 }
 
-/** Blocked literal/metadata hosts are rejected for every provider, not only local-template ones. */
+/**
+ * Non-local providers must never point at loopback/private/link-local or
+ * metadata targets: only blocked hosts were rejected before, so an imported
+ * bundle or a non-local createPersonalProvider could aim the backend at
+ * internal services (127.0.0.0/8, 10/8, 172.16/12, 192.168/16, localhost).
+ */
 function assertNotBlockedBaseUrl(value: string | undefined): void {
   if (!value) return;
   let parsed: URL;
@@ -262,10 +267,15 @@ function assertNotBlockedBaseUrl(value: string | undefined): void {
     return;
   }
   const hostname = stripHostDecorations(parsed.hostname);
+  const isLocalName = hostname === "localhost" || hostname.endsWith(".localhost");
   if (
     hostname === "metadata.google.internal" ||
     hostname === "metadata" ||
-    hostname === "instance-data"
+    hostname === "instance-data" ||
+    isLocalName ||
+    (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+    parsed.username ||
+    parsed.password
   ) {
     throw new Error(`供应商 baseUrl 无效: ${value}`);
   }
@@ -278,7 +288,7 @@ function assertNotBlockedBaseUrl(value: string | undefined): void {
           return groups ? classifyIpv6Groups(groups) : "blocked";
         })()
       : "name";
-  if (classification === "blocked") {
+  if (classification === "blocked" || classification === "local") {
     throw new Error(`供应商 baseUrl 无效: ${value}`);
   }
 }
@@ -292,6 +302,12 @@ function assertNotBlockedBaseUrl(value: string | undefined): void {
  */
 export function assertValidLocalRedirectTarget(currentUrl: string, location: string): string {
   const resolved = new URL(location, currentUrl);
+  // Same rules as a configured local baseUrl: reject search/hash (and
+  // credentials) instead of silently dropping them from the check while
+  // returning them in the result.
+  if (resolved.search || resolved.hash || resolved.username || resolved.password) {
+    throw new Error(`本地供应商重定向无效: ${resolved.toString()}`);
+  }
   assertValidLocalHost(resolved.origin + resolved.pathname);
   return resolved.toString();
 }
@@ -303,7 +319,47 @@ export async function fetchLocalProviderUrl(
   const url = input.toString();
   const parsed = new URL(url);
   assertValidLocalHost(parsed.origin + parsed.pathname);
-  return fetch(url, { ...init, redirect: "error" });
+  const redirectMode = init.redirect ?? "follow";
+  if (redirectMode === "error" || redirectMode === "manual") {
+    return fetch(url, { ...init, redirect: redirectMode });
+  }
+  // Default fetch following is replaced by manual hops re-validated via
+  // assertValidLocalRedirectTarget, so a local endpoint cannot 3xx the
+  // backend request (with its API key) to a public/internal target.
+  let current = url;
+  let currentInit: RequestInit = { ...init };
+  for (let hop = 0; hop <= 5; hop += 1) {
+    const response = await fetch(current, { ...currentInit, redirect: "manual" });
+    if (![301, 302, 303, 307, 308].includes(response.status)) return response;
+    const location = response.headers.get("location");
+    if (!location) return response;
+    if (hop === 5) throw new Error("本地供应商重定向过多");
+    current = assertValidLocalRedirectTarget(current, location);
+    const method = currentInit.method?.toUpperCase();
+    if (response.status === 303 || ((response.status === 301 || response.status === 302) && method === "POST")) {
+      currentInit = { ...currentInit, method: "GET", body: undefined };
+    }
+  }
+  throw new Error("本地供应商重定向过多");
+}
+
+function isLoopbackHost(hostnameRaw: string): boolean {
+  const hostname = stripHostDecorations(hostnameRaw);
+  if (hostname === "localhost" || hostname.endsWith(".localhost")) return true;
+  const ipv4 = parseIpv4Groups(hostname);
+  if (ipv4) return ipv4[0] === 127;
+  if (!hostname.includes(":")) return false;
+  const groups = parseIpv6Groups(hostname);
+  if (!groups) return false;
+  if (groups.every((group, index) => group === (index === 7 ? 1 : 0))) return true;
+  const [g0, g1, g2, g3, g4, g5, g6] = groups as unknown as [
+    number, number, number, number, number, number, number, number,
+  ];
+  return (
+    g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 &&
+    (g5 === 0xffff || g5 === 0) &&
+    (g6 >> 8) === 127
+  );
 }
 
 /** Validate the effective (post-overlay) config of a local-template provider; a missing baseUrl is invalid, not a pass. */
@@ -313,6 +369,15 @@ function assertValidLocalProviderConfig(config: ProviderConfig): void {
     throw new Error(`本地供应商 baseUrl 无效: ${baseUrl ?? ""}`);
   }
   assertValidLocalBaseUrl(baseUrl);
+  // An optional API key synthesised for a keyless local template is only
+  // persisted/sent to loopback endpoints; a guided/imported private-LAN
+  // endpoint must not be able to harvest a reused key.
+  const access = config.access;
+  if (access?.type === "api-key" && access.apiKey) {
+    if (!isLoopbackHost(new URL(baseUrl).hostname)) {
+      throw new Error(`本地供应商 API Key 仅可用于 loopback 端点: ${baseUrl}`);
+    }
+  }
 }
 
 export class ProviderConfigService implements ProviderSource<ProviderConfigSnapshot> {
@@ -461,6 +526,9 @@ export class ProviderConfigService implements ProviderSource<ProviderConfigSnaps
         const baseline = builtin ?? localTemplate?.config ?? membershipBaseline;
         if (!baseline) throw new Error(`Provider Template 不存在: ${LOCAL_TEMPLATE_ID}`);
         assertValidLocalProviderConfig(baseline.overlay(next));
+      } else {
+        const effective = membershipBaseline ? membershipBaseline.overlay(next) : next;
+        assertNotBlockedBaseUrl(effective.api?.baseUrl);
       }
       const currentRule = current.providers.getRule(providerId);
       const providers = current.providers.setRule({
@@ -522,7 +590,13 @@ export class ProviderConfigService implements ProviderSource<ProviderConfigSnaps
       // A keyless local template may still carry an optional api-key access for
       // endpoints that require one; that shape is allowed here.
     } else {
-      assertNotBlockedBaseUrl(input.initialConfig?.api?.baseUrl);
+      // Validate the effective (template-merged) baseUrl, not only the
+      // caller-supplied override, so a non-local template cannot smuggle a
+      // loopback/private default past creation.
+      const effective = template
+        ? template.config.overlay(input.initialConfig ?? new ProviderConfigValue({}))
+        : input.initialConfig;
+      assertNotBlockedBaseUrl(effective?.api?.baseUrl);
     }
     let createdProviderId: ProviderId | undefined;
     await this.#updatePersonal((current) => {
