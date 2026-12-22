@@ -45,7 +45,9 @@ function runPreload(workspaceDir: string, env: NodeJS.ProcessEnv): PreloadRun {
       ...process.env,
       // 未显式设置 CDN_DOMAIN 的用例统一使用与显式用例相同的 mock 域名：
       // 脚本已移除内置默认域名、提交阶段要求显式域名，此前这些用例依赖发布
-      // 环境环境变量的隐式传入，干净环境（CI）下脚本会直接退出。
+      // 环境环境变量的隐式传入，干净环境（CI）下脚本会直接退出。默认值在
+      // ...env 之前展开，显式传入的值（包括刻意传空）始终优先，见下方
+      // “提交阶段未配置 CDN_DOMAIN 时直接失败”用例。
       CDN_DOMAIN: "cdn-zcode.z.ai,cdn.zcode-ai.com",
       ...env,
       CDN_PRELOAD_TASKS_FILE: join(workspaceDir, "cdn-preload-tasks.txt"),
@@ -1038,5 +1040,30 @@ exit 1
         encoding: "utf-8",
       }),
     ).toThrow(/No preload task manifest found at .*missing\.txt/);
+  }, 30_000);
+
+  it("提交阶段未配置 CDN_DOMAIN 时直接失败", () => {
+    const workspaceDir = makeTempDir("cdn-preload-missing-domain-");
+    const cdnUrlsIn = join(workspaceDir, "cdn-urls.txt");
+    writeFileSync(
+      cdnUrlsIn,
+      "https://cdn-zcode.z.ai/zcode/electron/releases/1.3.0/ZCode-1.3.0-mac-arm64.dmg\t3145728\n",
+      "utf-8",
+    );
+
+    expect(() =>
+      execFileSync("bash", ["scripts/cdn-preload.sh"], {
+        cwd: REPO_ROOT,
+        env: {
+          ...process.env,
+          CDN_DOMAIN: "",
+          CDN_URLS_IN: cdnUrlsIn,
+          CDN_PRELOAD_TASKS_FILE: join(workspaceDir, "cdn-preload-tasks.txt"),
+          CDN_PRELOAD_RESULT_FILE: join(workspaceDir, "cdn-preload-result.json"),
+        },
+        stdio: "pipe",
+        encoding: "utf-8",
+      }),
+    ).toThrow(/CDN_DOMAIN must contain at least one domain/);
   }, 30_000);
 });
