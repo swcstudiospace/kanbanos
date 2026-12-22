@@ -23,21 +23,24 @@
 // process.platform='win32' 只是 bundle 时定义、宿主仍是 macOS CI，banner 构造与 electron-updater
 // 内部读真实 process.platform 的路径与真 Windows 运行不一致，同样只是近似覆盖。
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { _electron } from "playwright-core";
 
 // F-35: 只识别唯一的已知变体旗标；任意位置的同名值/未知参数不得静默切变体。
 const smokeArgs = process.argv.slice(2);
-// F-20: 旧合并名保留兼容 shim（弃用窗口）：打印弃用警告后运行默认变体（拆分前的原单脚本语义），
-// 而非退出 2 让仍在调用旧名的外部 CI/手动调用方直接断裂；调用方须改用拆分名。
+// F-20: 旧合并名保留兼容 shim（弃用窗口）：打印弃用警告后依次运行默认+appimage+nsis 三变体
+// （拆分前的原单脚本合并门禁语义），而非只跑默认变体静默丢失 AppImage/NSIS 覆盖，
+// 也非退出 2 让仍在调用旧名的外部 CI/手动调用方直接断裂；调用方须改用拆分名。
 const isLegacyName = smokeArgs.length === 1 && smokeArgs[0] === "--all-legacy";
 if (isLegacyName) {
-  console.error("auto-update-source-security-smoke: DEPRECATED legacy combined name test:auto-update-source-security-smoke (--all-legacy): running the default variant for compatibility; please migrate to test:auto-update-source-security-smoke:default, :appimage, or :nsis");
+  console.error("auto-update-source-security-smoke: DEPRECATED legacy combined name test:auto-update-source-security-smoke (--all-legacy): running the combined default+appimage+nsis variants for compatibility; please migrate to test:auto-update-source-security-smoke:default, :appimage, or :nsis");
 }
 const knownVariantFlags = ["--nsis", "--appimage"];
 if (smokeArgs.length > 1 || (smokeArgs.length === 1 && !isLegacyName && !knownVariantFlags.includes(smokeArgs[0]))) {
@@ -45,6 +48,14 @@ if (smokeArgs.length > 1 || (smokeArgs.length === 1 && !isLegacyName && !knownVa
   process.exit(2);
 }
 const variant = smokeArgs[0] === "--nsis" ? "nsis" : smokeArgs[0] === "--appimage" ? "appimage" : "default";
+if (isLegacyName) {
+  for (const legacyArgs of [[], ["--appimage"], ["--nsis"]]) {
+    const child = spawnSync(process.execPath, [fileURLToPath(import.meta.url), ...legacyArgs], { stdio: "inherit" });
+    if (child.error) { console.error("auto-update-source-security-smoke: failed to launch variant " + (legacyArgs[0] ?? "default") + ": " + child.error.message); process.exit(1); }
+    if (child.status !== 0) process.exit(child.status ?? 1);
+  }
+  process.exit(0);
+}
 const desktopDir = resolve(import.meta.dirname, "..");
 const repoRoot = resolve(desktopDir, "../..");
 const require = createRequire(resolve(desktopDir, "package.json"));
@@ -674,6 +685,20 @@ const assertPackagedGithubFeed = (result, label, { requireApplied }) => {
   assert.ok(!result.logs.some((line) => line.includes("generic dev update feed applied")), label + ": packaged must not apply a generic feed by any evidence channel");
 };
 
+// F-38: 终止处理器全进程只注册一次（模块级单例），runFixture 只切换当前活动夹具的委托并在 finally 清空，
+// 不再每 fixture 注册/注销一对处理器而累积或残留；信号到达时无活动夹具则直接退出 143。
+// 声明必须位于下方变体循环之前：runFixture 在循环中被 await，其对 ensureSmokeTerminateHandlers()/
+// activeTerminateHandler 的引用若在 let 声明求值前执行会命中 TDZ ReferenceError。
+let activeTerminateHandler = null;
+let smokeTerminateHandlersInstalled = false;
+function ensureSmokeTerminateHandlers() {
+  if (smokeTerminateHandlersInstalled) return;
+  smokeTerminateHandlersInstalled = true;
+  const sharedOnTerminate = () => { if (activeTerminateHandler) activeTerminateHandler(); else process.exit(143); };
+  process.on("SIGTERM", sharedOnTerminate);
+  process.on("SIGINT", sharedOnTerminate);
+}
+
 if (variant === "nsis") {
   // invalid 与不可重试 unavailable 必须停在 verify：PowerShell 只对同一文件、仅可重试码/原生启动失败回退一次。
   const psValid = { status: 0, subject: "CN=KanbanOS" };
@@ -797,18 +822,6 @@ if (variant === "nsis") {
   }
 }
 console.log("auto-update source security smoke (" + variant + "): PASS, evidence " + artifactDir);
-
-// F-38: 终止处理器全进程只注册一次（模块级单例），runFixture 只切换当前活动夹具的委托并在 finally 清空，
-// 不再每 fixture 注册/注销一对处理器而累积或残留；信号到达时无活动夹具则直接退出 143。
-let activeTerminateHandler = null;
-let smokeTerminateHandlersInstalled = false;
-function ensureSmokeTerminateHandlers() {
-  if (smokeTerminateHandlersInstalled) return;
-  smokeTerminateHandlersInstalled = true;
-  const sharedOnTerminate = () => { if (activeTerminateHandler) activeTerminateHandler(); else process.exit(143); };
-  process.on("SIGTERM", sharedOnTerminate);
-  process.on("SIGINT", sharedOnTerminate);
-}
 
 async function runFixture(scenario, root, extraEnv) {
   let output = "";
