@@ -724,8 +724,6 @@ async function runFixture(scenario, root, extraEnv) {
   if (process.platform !== "win32" && (statSync(secretDir).mode & 0o777) !== 0o700) throw new Error("smoke secret dir mode is not 0700");
   const secretPath = resolve(secretDir, ".smoke-secrets-" + scenario.name + ".json");
   const onTerminate = () => { try { rmSync(secretDir, { recursive: true, force: true }); } catch {} process.exit(143); };
-  process.on("SIGTERM", onTerminate);
-  process.on("SIGINT", onTerminate);
   const encodingsOf = (value) => [value, encodeURIComponent(value), encodeURI(value), JSON.stringify(value).slice(1, -1), Buffer.from(value).toString("base64"), Buffer.from(value).toString("base64url"), Buffer.from(value).toString("hex"), Buffer.from(value).toString("hex").toUpperCase(), Buffer.from(value, "utf16le").toString("base64"), Buffer.from(value, "utf16le").toString("hex")];
   // 覆盖被截断/拆分的片段泄漏（长度 >=8 的原文子串）：完整值之外只命中同样敏感的片段。
   const fragmentsOf = (value) => { const out = []; for (let len = 8; len <= value.length; len++) for (let i = 0; i + len <= value.length; i++) out.push(value.slice(i, i + len)); return out; };
@@ -765,6 +763,10 @@ async function runFixture(scenario, root, extraEnv) {
   let thrownError = null;
   let cleanupError = null;
   try {
+    // 注册 terminate 处理器须在 try 内、写密钥文件之前：try 前的设置代码
+    // （片段/正则预计算等）若抛错，不会留下未被 finally process.off 的处理器累积。
+    process.on("SIGTERM", onTerminate);
+    process.on("SIGINT", onTerminate);
     await writeFile(secretPath, JSON.stringify({ token: SENSITIVE_TOKEN, error: SENSITIVE_ERROR }), { mode: 0o600, flag: "wx" });
     // F-31: writeFile mode 受已存在文件/umask 影响（wx 只挡覆盖），写后验 0600 不合即抛。
     if (process.platform !== "win32" && (statSync(secretPath).mode & 0o777) !== 0o600) throw new Error("smoke secret file mode is not 0600");
