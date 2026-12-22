@@ -1,0 +1,491 @@
+/**
+ * Substrate session attach registry + SessionStart hook + steering consumer (specs/phoenix-supervision.md §U3b).
+ *
+ * Event order: SessionStart (sync ack, no inline network) -> background probe -> background register ->
+ * `attached`. Single owner: this registry owns per-session attach state, steering pause flags, seen
+ * requestIds and pending steering. Idempotency key: `sessionId` for attach, `requestId` per session for
+ * steering. Stale-result rule: a generation counter per session invalidates probe/register results that
+ * settle after a toggle-off, dispose, or newer attach attempt. All transport is injectable; the defaults
+ * talk only to the loopback Substrate URL and never surface the credential value anywhere.
+ */
+import {
+  buildSubstrateMcpEntry,
+  decideSubstrateAttachState,
+  type SubstrateAttachState,
+  type SubstrateMcpEntry,
+} from "./substrate-attach.js";
+
+export const SUBSTRATE_DEFAULT_URL = "http://127.0.0.1:7410/";
+export const SUBSTRATE_TOKEN_ENV_VAR = "SUBSTRATE_TOKEN";
+export const SUBSTRATE_MCP_SERVER_NAME = "substrate";
+export const SUBSTRATE_PROBE_TIMEOUT_MS = 3_000;
+export const SUBSTRATE_REGISTER_TIMEOUT_MS = 5_000;
+/** Bounded per-session memory of applied steering requestIds (FIFO eviction). */
+export const SUBSTRATE_MAX_SEEN_REQUEST_IDS = 512;
+const DEFAULT_RETRY_INITIAL_MS = 1_000;
+const DEFAULT_RETRY_MAX_MS = 30_000;
+
+export interface SubstrateAttachStatus {
+  readonly sessionId: string;
+  readonly state: SubstrateAttachState;
+  /** Present iff `attached`: the id Substrate assigned this session's registration. */
+  readonly agentId?: string;
+  readonly steeringPaused: boolean;
+}
+
+export interface SteeringRequest {
+  readonly requestId: string;
+  readonly targetSessionId: string;
+  readonly fromAgentId: string;
+  readonly message: string;
+}
+
+export type SteeringDropReason = "unknown-session" | "detached" | "paused" | "self" | "duplicate";
+
+export type SteeringReceiveResult =
+  | { readonly status: "accepted"; readonly requestId: string }
+  | { readonly status: "dropped"; readonly requestId: string; readonly reason: SteeringDropReason };
+
+/** One application at a turn boundary: `additionalContext` for the model turn + the visible timeline entry. */
+export interface AppliedSteering {
+  readonly requestId: string;
+  readonly fromAgentId: string;
+  readonly message: string;
+  readonly additionalContext: string;
+  readonly timeline: {
+    readonly kind: "steering";
+    readonly requestId: string;
+    readonly fromAgentId: string;
+    readonly message: string;
+  };
+}
+
+/** Thrown by default register when Substrate rejects the credential (HTTP 401). Carries no secret. */
+export class SubstrateCredentialRejectedError extends Error {
+  override readonly name = "SubstrateCredentialRejectedError";
+  constructor() {
+    super("substrate credential rejected");
+  }
+}
+
+/** Typed error for `substrate/steeringPause` on a session this registry does not own. No state is created. */
+export class SubstrateUnknownSessionError extends Error {
+  override readonly name = "SubstrateUnknownSessionError";
+  readonly reason = "unknown-session" as const;
+  constructor(readonly sessionId: string) {
+    super(`unknown substrate session: ${sessionId}`);
+  }
+}
+
+export type SubstrateProbe = (url: string, timeoutMs: number) => Promise<boolean>;
+export type SubstrateRegister = (args: {
+  readonly sessionId: string;
+  readonly url: string;
+  readonly token: string | undefined;
+  readonly timeoutMs: number;
+}) => Promise<{ readonly agentId: string }>;
+
+/** Returns a cancel function. */
+export type SubstrateScheduler = (run: () => void, delayMs: number) => () => void;
+
+export interface SubstrateSessionDeps {
+  /** Combined with `setEnabled`: attach runs only while both the toggle and this allow it. Default: always. */
+  readonly enabled?: () => boolean;
+  /** Presence only; the value is read separately via `credential` at register time. Default: env presence. */
+  readonly hasCredential?: () => boolean;
+  /** Bearer value for the register call only; never stored in status/results. Default: `SUBSTRATE_TOKEN` env. */
+  readonly credential?: () => string | undefined;
+  /** Loopback URL resolver; `undefined` falls back to {@link SUBSTRATE_DEFAULT_URL}. */
+  readonly substrateUrl?: () => string | undefined;
+  readonly probe?: SubstrateProbe;
+  readonly register?: SubstrateRegister;
+  /** Called on every status transition (the `substrate/attachStatus` publish point). Errors are swallowed. */
+  readonly onStatus?: (status: SubstrateAttachStatus) => void;
+  readonly schedule?: SubstrateScheduler;
+  readonly retryInitialMs?: number;
+  readonly retryMaxMs?: number;
+  /** Extra self-identity source for steering eligibility beyond the registered `agentId`. */
+  readonly ownAgentId?: (sessionId: string) => string | undefined;
+}
+
+interface SessionRecord {
+  sessionId: string;
+  reachable: boolean | undefined;
+  registered: boolean;
+  agentId: string | undefined;
+  credentialRejected: boolean;
+  steeringPaused: boolean;
+  seenRequestIds: Set<string>;
+  pending: SteeringRequest[];
+  failures: number;
+  generation: number;
+  cancelScheduled: (() => void) | undefined;
+  state: SubstrateAttachState;
+}
+
+const defaultSchedule: SubstrateScheduler = (run, delayMs) => {
+  const timer = setTimeout(run, delayMs);
+  timer.unref?.();
+  return () => clearTimeout(timer);
+};
+
+const defaultProbe: SubstrateProbe = async (url, timeoutMs) => {
+  try {
+    await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+    return true; // any HTTP response proves reachability; auth is proven by register
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Default register: POST `{sessionId}` to the Substrate loopback URL with the bearer header.
+ * DEVIATION: no register route is defined in the pinned spec/checkouts, so this transport is an
+ * injectable seam — hosts with the real Substrate contract pass `deps.register`.
+ */
+const defaultRegister: SubstrateRegister = async ({ sessionId, url, token, timeoutMs }) => {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
+    },
+    body: JSON.stringify({ sessionId }),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (response.status === 401) throw new SubstrateCredentialRejectedError();
+  if (!response.ok) throw new Error(`substrate register failed: ${response.status}`);
+  const body: unknown = await response.json().catch(() => undefined);
+  const agentId =
+    typeof body === "object" && body !== null && "agentId" in body && typeof body.agentId === "string"
+      ? body.agentId
+      : sessionId;
+  return { agentId };
+};
+
+export class SubstrateSessionRegistry {
+  readonly #deps: SubstrateSessionDeps;
+  readonly #probe: SubstrateProbe;
+  readonly #register: SubstrateRegister;
+  readonly #schedule: SubstrateScheduler;
+  readonly #sessions = new Map<string, SessionRecord>();
+  #toggleEnabled = true;
+
+  constructor(deps: SubstrateSessionDeps = {}) {
+    this.#deps = deps;
+    this.#probe = deps.probe ?? defaultProbe;
+    this.#register = deps.register ?? defaultRegister;
+    this.#schedule = deps.schedule ?? defaultSchedule;
+  }
+
+  /**
+   * SessionStart hook handler: synchronous ack only (local bookkeeping, ≤50 ms budget).
+   * The probe/register sequence is scheduled as a background task; nothing here awaits the network
+   * and nothing throws into session start. A repeat fire for a known sessionId is a no-op returning
+   * the current status — no second probe, no second registration.
+   */
+  handleSessionStart(sessionId: string): SubstrateAttachStatus {
+    if (sessionId === "") {
+      return { sessionId, state: "detached", steeringPaused: false };
+    }
+    const existing = this.#sessions.get(sessionId);
+    if (existing !== undefined) return this.#statusOf(existing);
+
+    const record: SessionRecord = {
+      sessionId,
+      reachable: undefined,
+      registered: false,
+      agentId: undefined,
+      credentialRejected: false,
+      steeringPaused: false,
+      seenRequestIds: new Set(),
+      pending: [],
+      failures: 0,
+      generation: 0,
+      cancelScheduled: undefined,
+      state: "attaching",
+    };
+    this.#sessions.set(sessionId, record);
+    record.state = this.#decide(record);
+    this.#publish(record);
+    if (record.state === "attaching") this.#scheduleAttach(record, 0);
+    return this.#statusOf(record);
+  }
+
+  /** The hook surface a runtime SessionStart registration consumes: `{event, handle({sessionId})}`. */
+  sessionStartHook(): {
+    readonly event: "SessionStart";
+    readonly handle: (input: { readonly sessionId: string }) => SubstrateAttachStatus;
+  } {
+    return {
+      event: "SessionStart",
+      handle: (input) => this.handleSessionStart(input.sessionId),
+    };
+  }
+
+  getStatus(sessionId: string): SubstrateAttachStatus | undefined {
+    const record = this.#sessions.get(sessionId);
+    return record === undefined ? undefined : this.#statusOf(record);
+  }
+
+  /** Substrate toggle. Off: every session `detached`, scheduled work cancelled, in-flight results
+   *  invalidated by generation. On: background attach re-runs for every live session. */
+  setEnabled(enabled: boolean): void {
+    this.#toggleEnabled = enabled;
+    for (const record of this.#sessions.values()) {
+      record.generation += 1;
+      record.cancelScheduled?.();
+      record.cancelScheduled = undefined;
+      if (!enabled) {
+        record.registered = false;
+        record.agentId = undefined;
+        record.reachable = undefined;
+        record.state = "detached";
+        this.#publish(record);
+      } else {
+        record.state = this.#decide(record);
+        this.#publish(record);
+        if (record.state === "attaching") this.#scheduleAttach(record, 0);
+      }
+    }
+  }
+
+  /** `substrate/steeringPause`. Unknown session -> typed error, no state created. Reflected in the next status. */
+  setSteeringPaused(sessionId: string, paused: boolean): SubstrateAttachStatus {
+    const record = this.#sessions.get(sessionId);
+    if (record === undefined) throw new SubstrateUnknownSessionError(sessionId);
+    record.steeringPaused = paused;
+    record.state = this.#decide(record);
+    this.#publish(record);
+    return this.#statusOf(record);
+  }
+
+  /** A credential became available: clear any 401 rejection and re-run attach without a restart.
+   *  Without `sessionId`, retries every session currently `needs-credentials`. */
+  notifyCredentialAvailable(sessionId?: string): void {
+    const targets =
+      sessionId === undefined
+        ? [...this.#sessions.values()].filter((r) => r.state === "needs-credentials")
+        : [this.#sessions.get(sessionId)].filter((r) => r !== undefined);
+    for (const record of targets) {
+      if (record.state === "attached" || record.state === "attaching") continue;
+      record.credentialRejected = false;
+      record.failures = 0;
+      record.state = this.#decide(record);
+      this.#publish(record);
+      if (record.state === "attaching") this.#scheduleAttach(record, 0);
+    }
+  }
+
+  /** Manual re-trigger of the background sequence (e.g. bounded-backoff recovery point). No-op when attached. */
+  retryNow(sessionId: string): SubstrateAttachStatus | undefined {
+    const record = this.#sessions.get(sessionId);
+    if (record === undefined) return undefined;
+    if (record.state !== "attached") {
+      record.cancelScheduled?.();
+      record.state = this.#decide(record);
+      if (record.state === "attaching") this.#scheduleAttach(record, 0);
+    }
+    return this.#statusOf(record);
+  }
+
+  /**
+   * Steering intake. Eligible iff the session exists, is `attached`, is not paused, the sender is not
+   * the session's own agent, and `requestId` was never accepted for this session. Accepted requests are
+   * held only until the next turn boundary (`drainSteeringAtTurnBoundary`); ineligible ones are dropped
+   * with a recorded reason — never queued, never thrown.
+   */
+  receiveSteering(request: SteeringRequest): SteeringReceiveResult {
+    const dropped = (reason: SteeringDropReason): SteeringReceiveResult => ({
+      status: "dropped",
+      requestId: request.requestId,
+      reason,
+    });
+    const record = this.#sessions.get(request.targetSessionId);
+    if (record === undefined) return dropped("unknown-session");
+    if (record.state !== "attached") return dropped("detached");
+    if (record.steeringPaused) return dropped("paused");
+    const ownAgentId = record.agentId ?? this.#deps.ownAgentId?.(record.sessionId);
+    if (ownAgentId !== undefined && request.fromAgentId === ownAgentId) return dropped("self");
+    if (record.seenRequestIds.has(request.requestId)) return dropped("duplicate");
+
+    record.seenRequestIds.add(request.requestId);
+    while (record.seenRequestIds.size > SUBSTRATE_MAX_SEEN_REQUEST_IDS) {
+      const oldest = record.seenRequestIds.values().next().value;
+      if (oldest === undefined) break;
+      record.seenRequestIds.delete(oldest);
+    }
+    record.pending.push(request);
+    return { status: "accepted", requestId: request.requestId };
+  }
+
+  /**
+   * Turn-boundary application: returns each pending accepted steering as `additionalContext` text plus
+   * its visible attributed timeline entry, in arrival order, exactly once. Pending entries are discarded
+   * unpaired if the session has since paused or detached — nothing is applied late.
+   */
+  drainSteeringAtTurnBoundary(sessionId: string): AppliedSteering[] {
+    const record = this.#sessions.get(sessionId);
+    if (record === undefined || record.pending.length === 0) return [];
+    const pending = record.pending;
+    record.pending = [];
+    if (record.state !== "attached" || record.steeringPaused) return [];
+    return pending.map((request) => ({
+      requestId: request.requestId,
+      fromAgentId: request.fromAgentId,
+      message: request.message,
+      additionalContext:
+        `[Steering from agent ${request.fromAgentId} (request ${request.requestId})] ${request.message}`,
+      timeline: {
+        kind: "steering" as const,
+        requestId: request.requestId,
+        fromAgentId: request.fromAgentId,
+        message: request.message,
+      },
+    }));
+  }
+
+  /** Session end: drop the record, its seen requestIds and any pending steering. */
+  endSession(sessionId: string): void {
+    const record = this.#sessions.get(sessionId);
+    if (record === undefined) return;
+    record.generation += 1;
+    record.cancelScheduled?.();
+    this.#sessions.delete(sessionId);
+  }
+
+  dispose(): void {
+    for (const sessionId of [...this.#sessions.keys()]) this.endSession(sessionId);
+  }
+
+  #isEnabled(): boolean {
+    return this.#toggleEnabled && (this.#deps.enabled?.() ?? true);
+  }
+
+  #hasCredential(record: SessionRecord): boolean {
+    if (record.credentialRejected) return false;
+    if (this.#deps.hasCredential !== undefined) return this.#deps.hasCredential();
+    return (this.#deps.credential?.() ?? process.env[SUBSTRATE_TOKEN_ENV_VAR]) !== undefined;
+  }
+
+  #decide(record: SessionRecord): SubstrateAttachState {
+    return decideSubstrateAttachState({
+      enabled: this.#isEnabled(),
+      hasCredential: this.#hasCredential(record),
+      reachable: record.reachable,
+      registered: record.registered,
+    });
+  }
+
+  #statusOf(record: SessionRecord): SubstrateAttachStatus {
+    return {
+      sessionId: record.sessionId,
+      state: record.state,
+      ...(record.state === "attached" && record.agentId !== undefined ? { agentId: record.agentId } : {}),
+      steeringPaused: record.steeringPaused,
+    };
+  }
+
+  #publish(record: SessionRecord): void {
+    try {
+      this.#deps.onStatus?.(this.#statusOf(record));
+    } catch {
+      // A status sink failure must never throw into session start or a toggle.
+    }
+  }
+
+  #transition(record: SessionRecord): void {
+    record.state = this.#decide(record);
+    this.#publish(record);
+  }
+
+  #scheduleAttach(record: SessionRecord, delayMs: number): void {
+    record.cancelScheduled?.();
+    const generation = record.generation;
+    record.cancelScheduled = this.#schedule(() => {
+      record.cancelScheduled = undefined;
+      if (record.generation !== generation || this.#sessions.get(record.sessionId) !== record) return;
+      void this.#runAttach(record, generation).catch(() => undefined);
+    }, delayMs);
+  }
+
+  #scheduleRetry(record: SessionRecord): void {
+    const initial = this.#deps.retryInitialMs ?? DEFAULT_RETRY_INITIAL_MS;
+    const max = this.#deps.retryMaxMs ?? DEFAULT_RETRY_MAX_MS;
+    const delay = Math.min(initial * 2 ** record.failures, max);
+    record.failures += 1;
+    this.#scheduleAttach(record, delay);
+  }
+
+  async #runAttach(record: SessionRecord, generation: number): Promise<void> {
+    const stale = () => record.generation !== generation || this.#sessions.get(record.sessionId) !== record;
+    const url = this.#deps.substrateUrl?.() ?? SUBSTRATE_DEFAULT_URL;
+
+    if (!this.#isEnabled()) {
+      record.state = "detached";
+      this.#publish(record);
+      return;
+    }
+    if (!this.#hasCredential(record)) {
+      this.#transition(record); // needs-credentials; re-triggered by notifyCredentialAvailable
+      return;
+    }
+
+    record.reachable = undefined;
+    record.registered = false;
+    record.agentId = undefined;
+    this.#transition(record); // attaching
+
+    let reachable: boolean;
+    try {
+      reachable = await this.#probe(url, SUBSTRATE_PROBE_TIMEOUT_MS);
+    } catch {
+      reachable = false;
+    }
+    if (stale()) return;
+    record.reachable = reachable;
+    if (!reachable) {
+      this.#transition(record); // offline
+      this.#scheduleRetry(record);
+      return;
+    }
+
+    try {
+      const { agentId } = await this.#register({
+        sessionId: record.sessionId,
+        url,
+        token: this.#deps.credential?.() ?? process.env[SUBSTRATE_TOKEN_ENV_VAR],
+        timeoutMs: SUBSTRATE_REGISTER_TIMEOUT_MS,
+      });
+      if (stale()) return;
+      record.registered = true;
+      record.agentId = agentId;
+      record.failures = 0;
+      this.#transition(record); // attached
+    } catch (error) {
+      if (stale()) return;
+      if (error instanceof SubstrateCredentialRejectedError) {
+        record.credentialRejected = true;
+        record.reachable = undefined;
+        this.#transition(record); // needs-credentials (no distinct state in the wire enum)
+        return;
+      }
+      record.reachable = false; // register timeout/failure is indistinguishable from unreachable
+      this.#transition(record); // offline
+      this.#scheduleRetry(record);
+    }
+  }
+}
+
+/**
+ * Merge the built-in Substrate MCP entry into a session MCP config exactly once: an existing
+ * `substrate` server (user-defined or previously merged) always wins, so re-assembly never
+ * duplicates. The entry carries only the bearer env-var *name*, never a token value.
+ */
+export function mergeSubstrateMcpEntry<T extends { readonly type: string }>(
+  servers: Record<string, T>,
+  entry: SubstrateMcpEntry = buildSubstrateMcpEntry(SUBSTRATE_DEFAULT_URL, SUBSTRATE_TOKEN_ENV_VAR),
+): Record<string, T | SubstrateMcpEntry> {
+  if (SUBSTRATE_MCP_SERVER_NAME in servers) return { ...servers };
+  return { [SUBSTRATE_MCP_SERVER_NAME]: entry, ...servers };
+}

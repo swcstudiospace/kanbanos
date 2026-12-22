@@ -15,6 +15,7 @@ import {
   KANBANOS_CUA_PLUGIN_AUTHORITY_ENV_KEY,
   KANBANOS_PLUGIN_ID_ENV_KEY,
 } from "@kanbanos/shared";
+import { mergeSubstrateMcpEntry } from "@kanbanos/connectors";
 
 export { KANBANOS_CUA_BROKER_SOCKET_ENV_KEY as KANBANOS_CUA_BROKER_SOCKET_ENV } from "@kanbanos/shared";
 // 保留环境变量名供旧诊断脚本读取；迁移后的配置路径不会据此启动独立 CUA MCP。
@@ -220,8 +221,12 @@ export function resolveEffectiveMcpConfiguration(input: {
   explicit?: Partial<McpConfigurationSnapshot>;
   builtInServers?: Record<string, McpServerConfig>;
   computerUse?: boolean;
+  /** Substrate 就绪时合并内置 substrate http 入口（最低优先级：用户/插件同名服务器优先），缺省不合并。 */
+  substrateEnabled?: boolean;
 }): { configuredServers: Record<string, McpServerConfig>; mcp: McpConfigurationSnapshot } {
-  const configured = {
+  const configured: Record<string, McpServerConfig> = {
+    // 内置 substrate 条目在最底层：用户或插件已定义同名服务器时胜出，重复装配不产生第二份。
+    ...(input.substrateEnabled ? mergeSubstrateMcpEntry(input.pluginServers ?? {}) : {}),
     ...input.pluginServers,
     ...(input.explicit?.servers ?? input.servers),
     ...input.builtInServers,

@@ -1,0 +1,318 @@
+import { describe, expect, it, vi } from "vitest";
+
+import {
+  mergeSubstrateMcpEntry,
+  SUBSTRATE_DEFAULT_URL,
+  SubstrateCredentialRejectedError,
+  SubstrateSessionRegistry,
+  SubstrateUnknownSessionError,
+  type SubstrateAttachStatus,
+  type SubstrateSessionDeps,
+} from "../src/index.js";
+
+/** Manual scheduler: background work runs only when the test flushes it, so sync-ack is observable. */
+class ManualScheduler {
+  readonly tasks: { run: () => void; delayMs: number; cancelled: boolean }[] = [];
+  readonly schedule = (run: () => void, delayMs: number): (() => void) => {
+    const task = { run, delayMs, cancelled: false };
+    this.tasks.push(task);
+    return () => {
+      task.cancelled = true;
+    };
+  };
+  flushNext(): boolean {
+    const task = this.tasks.find((t) => !t.cancelled);
+    if (task === undefined) return false;
+    this.tasks.splice(this.tasks.indexOf(task), 1);
+    task.run();
+    return true;
+  }
+  pendingDelays(): number[] {
+    return this.tasks.filter((t) => !t.cancelled).map((t) => t.delayMs);
+  }
+}
+
+/** Drain the microtask queue: every stubbed probe/register chain settles within a bounded number of turns. */
+async function settle(): Promise<void> {
+  for (let i = 0; i < 20; i += 1) await Promise.resolve();
+}
+
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+function setup(overrides: Partial<SubstrateSessionDeps> = {}) {
+  const scheduler = new ManualScheduler();
+  const statuses: SubstrateAttachStatus[] = [];
+  const deps: SubstrateSessionDeps = {
+    hasCredential: () => true,
+    credential: () => "test-token",
+    probe: async () => true,
+    register: async ({ sessionId }) => ({ agentId: `agent:${sessionId}` }),
+    onStatus: (status) => statuses.push(status),
+    schedule: scheduler.schedule,
+    retryInitialMs: 10,
+    retryMaxMs: 100,
+    ...overrides,
+  };
+  return { registry: new SubstrateSessionRegistry(deps), scheduler, statuses, deps };
+}
+
+async function attachSession(registry: SubstrateSessionRegistry, scheduler: ManualScheduler, sessionId = "s1") {
+  registry.handleSessionStart(sessionId);
+  scheduler.flushNext();
+  await settle();
+}
+
+const steering = (overrides: Partial<{ requestId: string; targetSessionId: string; fromAgentId: string; message: string }> = {}) => ({
+  requestId: "r1",
+  targetSessionId: "s1",
+  fromAgentId: "agent:other",
+  message: "please re-check the failing test",
+  ...overrides,
+});
+
+describe("Substrate SessionStart hook (specs/phoenix-supervision.md U3b)", () => {
+  it("scenario 9: returns without awaiting the network, then attaches in the background with agentId", async () => {
+    const probeGate = deferred<boolean>();
+    const probe = vi.fn(() => probeGate.promise);
+    const register = vi.fn(async ({ sessionId }: { sessionId: string }) => ({ agentId: `agent:${sessionId}` }));
+    const { registry, scheduler, statuses } = setup({ probe, register });
+
+    const ack = registry.handleSessionStart("s1");
+    expect(ack).toEqual({ sessionId: "s1", state: "attaching", steeringPaused: false });
+    expect(probe).not.toHaveBeenCalled(); // no inline network on the ack path
+
+    scheduler.flushNext();
+    expect(probe).toHaveBeenCalledTimes(1);
+    expect(register).not.toHaveBeenCalled(); // slow probe has not delayed the ack, session proceeds
+
+    probeGate.resolve(true);
+    await settle();
+    expect(register).toHaveBeenCalledTimes(1);
+    expect(registry.getStatus("s1")).toEqual({
+      sessionId: "s1",
+      state: "attached",
+      agentId: "agent:s1",
+      steeringPaused: false,
+    });
+    expect(statuses.map((s) => s.state)).toEqual(["attaching", "attaching", "attached"]);
+  });
+
+  it("scenario 10: double SessionStart for one session is a no-op — one probe, one registration", async () => {
+    const probe = vi.fn(async () => true);
+    const register = vi.fn(async ({ sessionId }: { sessionId: string }) => ({ agentId: `agent:${sessionId}` }));
+    const { registry, scheduler } = setup({ probe, register });
+
+    const first = registry.handleSessionStart("s1");
+    const second = registry.handleSessionStart("s1");
+    expect(second).toEqual(first);
+
+    scheduler.flushNext();
+    await settle();
+    expect(probe).toHaveBeenCalledTimes(1);
+    expect(register).toHaveBeenCalledTimes(1);
+
+    expect(registry.handleSessionStart("s1")).toEqual(registry.getStatus("s1"));
+    expect(scheduler.flushNext()).toBe(false); // nothing new scheduled by the duplicate fire
+    expect(probe).toHaveBeenCalledTimes(1);
+    expect(register).toHaveBeenCalledTimes(1);
+  });
+
+  it("scenario 11: no credential -> needs-credentials, session usable; supplying one attaches without restart", async () => {
+    let credential = false;
+    const { registry, scheduler } = setup({ hasCredential: () => credential });
+
+    expect(registry.handleSessionStart("s1").state).toBe("needs-credentials");
+    expect(scheduler.pendingDelays()).toEqual([]); // no background probe without a credential
+
+    credential = true;
+    registry.notifyCredentialAvailable("s1");
+    scheduler.flushNext();
+    await settle();
+    expect(registry.getStatus("s1")?.state).toBe("attached");
+  });
+
+  it("401 on register -> needs-credentials, and a later credential re-triggers attach", async () => {
+    let registerCalls = 0;
+    const register = vi.fn(async ({ sessionId }: { sessionId: string }) => {
+      registerCalls += 1;
+      if (registerCalls === 1) throw new SubstrateCredentialRejectedError();
+      return { agentId: `agent:${sessionId}` };
+    });
+    const { registry, scheduler } = setup({ register });
+
+    registry.handleSessionStart("s1");
+    scheduler.flushNext();
+    await settle();
+    expect(registry.getStatus("s1")?.state).toBe("needs-credentials");
+
+    registry.notifyCredentialAvailable("s1");
+    scheduler.flushNext();
+    await settle();
+    expect(registry.getStatus("s1")).toMatchObject({ state: "attached", agentId: "agent:s1" });
+    expect(register).toHaveBeenCalledTimes(2);
+  });
+
+  it("scenario 12: 7410 down -> offline with backoff scheduled; recovery re-attaches on the same session", async () => {
+    let probeCalls = 0;
+    const probe = vi.fn(async () => {
+      probeCalls += 1;
+      return probeCalls > 1;
+    });
+    const { registry, scheduler } = setup({ probe });
+
+    const ack = registry.handleSessionStart("s1");
+    expect(ack.state).toBe("attaching");
+    scheduler.flushNext();
+    await settle();
+    expect(registry.getStatus("s1")?.state).toBe("offline");
+    expect(scheduler.pendingDelays()).toEqual([10]); // bounded backoff retry armed
+
+    scheduler.flushNext();
+    await settle();
+    expect(registry.getStatus("s1")).toMatchObject({ state: "attached", agentId: "agent:s1" });
+    expect(probe).toHaveBeenCalledTimes(2);
+  });
+
+  it("scenario 13: toggled off -> detached with no probe or registration; re-enable re-attaches live sessions", async () => {
+    const probe = vi.fn(async () => true);
+    const register = vi.fn(async ({ sessionId }: { sessionId: string }) => ({ agentId: `agent:${sessionId}` }));
+    const { registry, scheduler } = setup({ probe, register });
+
+    await attachSession(registry, scheduler);
+    expect(registry.getStatus("s1")?.state).toBe("attached");
+
+    registry.setEnabled(false);
+    expect(registry.getStatus("s1")).toEqual({ sessionId: "s1", state: "detached", steeringPaused: false });
+    const callsWhenOff = [probe.mock.calls.length, register.mock.calls.length];
+    expect(registry.handleSessionStart("s2").state).toBe("detached");
+    expect(scheduler.flushNext()).toBe(false);
+    expect([probe.mock.calls.length, register.mock.calls.length]).toEqual(callsWhenOff);
+
+    registry.setEnabled(true);
+    scheduler.flushNext();
+    await settle();
+    expect(registry.getStatus("s1")?.state).toBe("attached");
+    scheduler.flushNext();
+    await settle();
+    expect(registry.getStatus("s2")?.state).toBe("attached");
+  });
+
+  it("a probe result settling after toggle-off is discarded as stale", async () => {
+    const probeGate = deferred<boolean>();
+    const register = vi.fn(async () => ({ agentId: "agent:s1" }));
+    const { registry, scheduler } = setup({ probe: () => probeGate.promise, register });
+
+    registry.handleSessionStart("s1");
+    scheduler.flushNext();
+    registry.setEnabled(false);
+    probeGate.resolve(true);
+    await settle();
+    expect(register).not.toHaveBeenCalled();
+    expect(registry.getStatus("s1")?.state).toBe("detached");
+  });
+});
+
+describe("steering consumer", () => {
+  it("scenario 14: applied once at the turn boundary as attributed context; redelivery dropped as duplicate", async () => {
+    const { registry, scheduler } = setup();
+    await attachSession(registry, scheduler);
+
+    expect(registry.receiveSteering(steering())).toEqual({ status: "accepted", requestId: "r1" });
+    expect(registry.receiveSteering(steering())).toEqual({ status: "dropped", requestId: "r1", reason: "duplicate" });
+
+    const applied = registry.drainSteeringAtTurnBoundary("s1");
+    expect(applied).toHaveLength(1);
+    expect(applied[0]).toMatchObject({
+      requestId: "r1",
+      fromAgentId: "agent:other",
+      message: "please re-check the failing test",
+      timeline: { kind: "steering", requestId: "r1", fromAgentId: "agent:other" },
+    });
+    expect(applied[0]!.additionalContext).toContain("agent:other");
+    expect(applied[0]!.additionalContext).toContain("r1");
+    expect(applied[0]!.additionalContext).toContain("please re-check the failing test");
+
+    expect(registry.drainSteeringAtTurnBoundary("s1")).toEqual([]);
+    expect(registry.receiveSteering(steering())).toMatchObject({ status: "dropped", reason: "duplicate" });
+  });
+
+  it("scenario 15: paused steering is dropped, not queued; only post-resume arrivals apply", async () => {
+    const { registry, scheduler } = setup();
+    await attachSession(registry, scheduler);
+
+    expect(registry.setSteeringPaused("s1", true).steeringPaused).toBe(true);
+    expect(registry.receiveSteering(steering({ requestId: "while-paused" }))).toEqual({
+      status: "dropped",
+      requestId: "while-paused",
+      reason: "paused",
+    });
+
+    registry.setSteeringPaused("s1", false);
+    expect(registry.drainSteeringAtTurnBoundary("s1")).toEqual([]); // nothing was queued while paused
+
+    expect(registry.receiveSteering(steering({ requestId: "after-resume" })).status).toBe("accepted");
+    expect(registry.drainSteeringAtTurnBoundary("s1").map((a) => a.requestId)).toEqual(["after-resume"]);
+  });
+
+  it("drops steering to unknown, unattached and self sessions with recorded reasons", async () => {
+    const { registry, scheduler } = setup();
+    await attachSession(registry, scheduler);
+    registry.handleSessionStart("s-offline"); // attaching, not yet attached
+
+    expect(registry.receiveSteering(steering({ targetSessionId: "nope" }))).toMatchObject({
+      status: "dropped",
+      reason: "unknown-session",
+    });
+    expect(registry.receiveSteering(steering({ targetSessionId: "s-offline" }))).toMatchObject({
+      status: "dropped",
+      reason: "detached",
+    });
+    expect(registry.receiveSteering(steering({ fromAgentId: "agent:s1" }))).toMatchObject({
+      status: "dropped",
+      reason: "self",
+    });
+    expect(registry.drainSteeringAtTurnBoundary("s1")).toEqual([]);
+  });
+
+  it("steeringPause on an unknown session is a typed error and creates no state", () => {
+    const { registry } = setup();
+    expect(() => registry.setSteeringPaused("ghost", true)).toThrow(SubstrateUnknownSessionError);
+    expect(registry.getStatus("ghost")).toBeUndefined();
+  });
+
+  it("pending steering accepted before a pause is not applied late", async () => {
+    const { registry, scheduler } = setup();
+    await attachSession(registry, scheduler);
+    expect(registry.receiveSteering(steering()).status).toBe("accepted");
+    registry.setSteeringPaused("s1", true);
+    expect(registry.drainSteeringAtTurnBoundary("s1")).toEqual([]);
+    registry.setSteeringPaused("s1", false);
+    expect(registry.drainSteeringAtTurnBoundary("s1")).toEqual([]);
+  });
+});
+
+describe("merged Substrate MCP entry (scenario 16)", () => {
+  it("assembling twice yields exactly one substrate http entry with the env-var name and no token value", () => {
+    const once = mergeSubstrateMcpEntry({});
+    const twice = mergeSubstrateMcpEntry(once);
+    expect(Object.keys(twice)).toEqual(["substrate"]);
+    expect(twice.substrate).toEqual({
+      type: "http",
+      url: SUBSTRATE_DEFAULT_URL,
+      bearerTokenEnvVar: "SUBSTRATE_TOKEN",
+    });
+    expect(JSON.stringify(twice)).not.toContain("test-token");
+  });
+
+  it("a user-defined substrate server wins and the built-in is skipped", () => {
+    const userEntry = { type: "http", url: "http://127.0.0.1:9999/custom" };
+    const merged = mergeSubstrateMcpEntry({ substrate: userEntry });
+    expect(merged.substrate).toBe(userEntry);
+  });
+});

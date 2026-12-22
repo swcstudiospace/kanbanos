@@ -11,5 +11,6 @@ export type { Exec, ExecResult, RuntimeProbe, Version } from "./prerequisites.js
 export * from "./swarm-roster.js";
 export * from "./phoenix-supervisor.js";
 export * from "./substrate-attach.js";
+export * from "./substrate-session.js";
 export * from "./toolkit-state.js";
 export * from "./probe-schedule.js";
