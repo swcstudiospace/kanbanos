@@ -453,6 +453,27 @@ export class PhoenixSupervisor {
   }
 
   async #launchLoop(initialPort: number, initialSource: "preferred" | "fallback"): Promise<void> {
+    try {
+      await this.#launchLoopInner(initialPort, initialSource);
+    } catch {
+      // F-15: settle at loop level (e.g. ephemeralPort failure after a crash) so
+      // startPromise callers never hang/reject and bearer/child state stays consistent.
+      try {
+        await this.#terminateChild();
+      } catch {
+        // terminating below is best-effort; settling is mandatory
+      }
+      this.#child = null;
+      this.#bearer.revoke();
+      this.#port = null;
+      if (this.#phase === "starting" || this.#phase === "listening") {
+        this.#failureReason ??= "runtime-exit";
+        this.#phase = this.#stopRequested ? "stopped" : "failed";
+      }
+    }
+  }
+
+  async #launchLoopInner(initialPort: number, initialSource: "preferred" | "fallback"): Promise<void> {
     let port = initialPort;
     let source = initialSource;
     while (this.#launchAttempts < this.#maxLaunchAttempts) {
@@ -609,7 +630,12 @@ export class PhoenixSupervisor {
       try {
         const status = await this.#probeOnce(port, header, Math.max(1, Math.min(this.#readyProbeIntervalMs, deadline - Date.now())));
         if (status === 401) return { kind: "bearer_rejected" };
-        return { kind: "ready" };
+        // F-12: only an authenticated 2xx proves our child is listening; any other
+        // status (e.g. an impostor's 404 on a TOCTOU-won port) is not readiness.
+        if (status >= 200 && status < 300 && !isExited() && this.#child !== null && this.#child.exitCode === null) {
+          return { kind: "ready" };
+        }
+        await sleep(this.#readyProbeIntervalMs);
       } catch {
         await sleep(this.#readyProbeIntervalMs);
       }

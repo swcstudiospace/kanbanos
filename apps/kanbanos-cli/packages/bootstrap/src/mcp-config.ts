@@ -15,7 +15,7 @@ import {
   KANBANOS_CUA_PLUGIN_AUTHORITY_ENV_KEY,
   KANBANOS_PLUGIN_ID_ENV_KEY,
 } from "@kanbanos/shared";
-import { mergeSubstrateMcpEntry } from "@kanbanos/connectors";
+import { mergeSubstrateMcpEntry, removeSubstrateMcpEntry } from "@kanbanos/connectors";
 
 export { KANBANOS_CUA_BROKER_SOCKET_ENV_KEY as KANBANOS_CUA_BROKER_SOCKET_ENV } from "@kanbanos/shared";
 // 保留环境变量名供旧诊断脚本读取；迁移后的配置路径不会据此启动独立 CUA MCP。
@@ -231,6 +231,15 @@ export function resolveEffectiveMcpConfiguration(input: {
     ...(input.explicit?.servers ?? input.servers),
     ...input.builtInServers,
   };
+  // F-14: toggle-off must evict a previously merged built-in substrate entry on
+  // re-prepare of existing sessions (live env getter), not only skip merging.
+  if (input.substrateEnabled === false) {
+    const cleaned = removeSubstrateMcpEntry(configured);
+    for (const key of Object.keys(configured)) {
+      if (!(key in cleaned)) delete configured[key];
+    }
+    Object.assign(configured, cleaned);
+  }
   const trusted = resolveTrustedOfficialCuaServerNames(configured, input.pluginServers ?? {});
   const bridgeNames = new Set(trusted);
   if (input.computerUse && configured.node_repl) bridgeNames.add("node_repl");

@@ -38,7 +38,10 @@ appendFileSync(recordPath, JSON.stringify({
 if (mode === "crash") process.exit(1);
 const expected = mode === "reject" ? "a-different-bearer-token" : token;
 createServer((request, response) => {
-  if (request.headers.authorization === \`Bearer \${expected}\`) {
+  if (mode === "notfound") {
+    response.writeHead(404);
+    response.end("not found");
+  } else if (request.headers.authorization === \`Bearer \${expected}\`) {
     response.writeHead(200);
     response.end("ok");
   } else {
