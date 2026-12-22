@@ -35,7 +35,8 @@ import { _electron } from "playwright-core";
 // F-35: 只识别唯一的已知变体旗标；任意位置的同名值/未知参数不得静默切变体。
 const smokeArgs = process.argv.slice(2);
 // 旧合并脚本名 test:auto-update-source-security-smoke 已在 package.json 恢复为兼容 shim
-// （依次调用 default/appimage/nsis 三拆分名）；--all-legacy 仍落入下方未知参数校验退出 2。
+// （依次调用 default/appimage 两拆分名；nsis 仅 win32、经 :nsis 单独运行，不进 shim 以免
+// 非 win32 宿主在变体通过后仍因退出 2 整体失败）；--all-legacy 仍落入下方未知参数校验退出 2。
 const knownVariantFlags = ["--nsis", "--appimage"];
 if (smokeArgs.length > 1 || (smokeArgs.length === 1 && !knownVariantFlags.includes(smokeArgs[0]))) {
   console.error("auto-update-source-security-smoke: unknown or conflicting arguments: " + smokeArgs.join(" ") + " (expected no args, --nsis, or --appimage)");
