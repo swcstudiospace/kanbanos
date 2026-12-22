@@ -418,7 +418,7 @@ export async function runKanbanOSProtocolAgent(
       });
       logger.warn(
         realmEnvPlan === undefined
-          ? "Realm env routing failed; per-session KANBANOS_REALM and KANBANOS_RUNTIME_ENV will be stripped fail-closed"
+          ? "Realm env routing failed; per-session KANBANOS_REALM will be forced to read_only fail-closed and KANBANOS_RUNTIME_ENV stripped"
           : "Realm env routing failed after a valid plan was computed; per-session env will keep the computed plan",
         {
           event: "kanbanos_protocol.realm_env.routing_failed",

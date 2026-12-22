@@ -185,12 +185,17 @@ export function resolveRealmEnvOverlay(
  * `KANBANOS_RUNTIME_ENV` is rewritten to the startup runtime (never left
  * verbatim, so a per-session `development` cannot make a downstream `off`
  * honourable), and `KANBANOS_REALM` is rewritten to the honoured value.
- * With no honoured startup value, only a caller-supplied canonical
- * `read_only` pin is preserved (it only narrows); a caller-supplied `on`
- * (which would widen past an unproven provision — `on` is never honoured
- * without one, see `resolveRealmEnvOverlay`) and a caller-supplied `off`
- * are deleted, as is any routed `on`. A missing plan (routing threw)
- * strips both keys fail-closed.
+ * The plan exclusively owns `KANBANOS_REALM`: a caller-supplied value —
+ * including a canonical `read_only` pin from a lower-privilege per-session
+ * env supplier — is never preserved, because downstream `read_only` would
+ * downgrade a proven-active Realm the startup operator provisioned. With
+ * no honoured startup value (or a routed `on`, which is never honoured
+ * without a proven provision, see `resolveRealmEnvOverlay`) the key is
+ * deleted, so downstream mode is re-derived from its own provision.
+ * A missing plan (routing threw before computing one) forces
+ * `read_only` and strips the runtime key: unknown intent must fail
+ * closed to the narrowing mode, not fall through to the
+ * provision-derived `on` that stripping alone would produce.
  */
 export function applyRealmEnvOverlay(
   env: Readonly<Record<string, string | undefined>>,
@@ -198,19 +203,21 @@ export function applyRealmEnvOverlay(
 ): Record<string, string | undefined> {
   const result: Record<string, string | undefined> = { ...env };
   if (plan === undefined) {
-    delete result[REALM_ENV_KEY];
+    // Unknown startup intent: force the narrowing mode instead of stripping
+    // to unset, which downstream would resolve to `on` for an active
+    // provision and so widen an intended `read_only` session.
+    result[REALM_ENV_KEY] = realmModeEnvValue("read_only");
     delete result[RUNTIME_ENV_KEY];
     return result;
   }
   result[RUNTIME_ENV_KEY] = plan.runtimeEnv;
   const routed = parseRealmModeEnv(plan.envOverlay[REALM_ENV_KEY]);
-  const caller = parseRealmModeEnv(result[REALM_ENV_KEY]);
   let effective: RealmMode | undefined;
   if (plan.offHonoured || routed === "off") effective = "off";
-  else if (routed === "read_only" || caller === "read_only") effective = "read_only";
-  // Routed/caller `on` and caller `off` fall through to stripped: `on` was
-  // never proven by a provision outcome here, and `off` was not honoured by
-  // the startup plan, so neither may be (re)introduced downstream.
+  else if (routed === "read_only") effective = "read_only";
+  // Any caller-supplied value (including `read_only`) and a routed `on`
+  // fall through to stripped: the startup plan is the sole owner of the
+  // key, and `on` was never proven by a provision outcome here.
   if (effective === undefined) delete result[REALM_ENV_KEY];
   else result[REALM_ENV_KEY] = realmModeEnvValue(effective);
   return result;
