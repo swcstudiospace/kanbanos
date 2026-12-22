@@ -30,20 +30,19 @@ export function overridesFromDraft(
 }
 
 /**
- * 挂载时可信覆盖 = 已持久化覆盖（F-7）：输入框展示的已保存映射必须就是
- * 移动实际依据，禁止「展示自定义名、实际用默认名」的静默不一致。
- * prop 始终经 normalize 清洗（未知列/非字符串/默认名变体丢弃）。
+ * 挂载时不可信已持久化覆盖：prop 源自 localStorage，可被共享画像/扩展污染
+ * （如 done='Duplicate' 这类非默认真实状态名，plan 的跨列冲突拦不住），
+ * 故仅进草稿供查看，绝不直接成为移动依据——须在本窗口内逐列编辑并保存后才可信。
  */
 export function initialTrustedOverrides(
-  persisted: LinearColumnStateOverrides | undefined,
+  _persisted: LinearColumnStateOverrides | undefined,
 ): LinearColumnStateOverrides {
-  return normalizeLinearColumnStateOverrides(persisted ?? {});
+  return {};
 }
 
 /**
- * 外部 prop 变化后的可信覆盖：新任务/workspace（scopeChanged）或本窗口
- * 无未保存草稿时，采用新的已持久化值；有未保存草稿时保留当前可信值，
- * 不让外部变化悄悄替换用户正在编辑窗口的移动依据。
+ * 外部 prop 变化后不采纳新的已持久化值（另一窗口/标签页或 workspace 切换带来的
+ * 污染值不得静默成为移动依据）：同 scope 保留当前可信值，scope 变更则重置为空。
  */
 export function trustedOverridesAfterExternalChange(params: {
   scopeChanged: boolean;
@@ -51,15 +50,33 @@ export function trustedOverridesAfterExternalChange(params: {
   persisted: LinearColumnStateOverrides | undefined;
   currentTrusted: LinearColumnStateOverrides;
 }): LinearColumnStateOverrides {
-  if (params.scopeChanged || !params.dirty) return initialTrustedOverrides(params.persisted);
-  return params.currentTrusted;
+  if (params.scopeChanged) return {};
+  return normalizeLinearColumnStateOverrides(params.currentTrusted);
 }
 
-/** 保存成功后可信覆盖 = 本次保存的整份草稿（点 Save 即确认所见映射，含未逐列编辑的已持久化列）。 */
+/**
+ * 保存成功后仅逐列授权的列可信：本窗口内编辑过的列取本次保存值（清掉则移除），
+ * 其余列保留先前已可信值——未编辑的已持久化列（仅种子进草稿）不因一次无关保存被洗白。
+ * 未提供编辑列集合时不新增任何信任（fail-closed）。
+ */
 export function trustedOverridesAfterSave(
   saved: LinearColumnStateOverrides,
+  editedColumns?: Iterable<string>,
+  currentTrusted: LinearColumnStateOverrides = {},
 ): LinearColumnStateOverrides {
-  return normalizeLinearColumnStateOverrides(saved);
+  const normalizedSaved = normalizeLinearColumnStateOverrides(saved);
+  const trusted: Record<string, string> = {
+    ...normalizeLinearColumnStateOverrides(currentTrusted),
+  };
+  if (!editedColumns) return normalizeLinearColumnStateOverrides(trusted);
+  const edited = new Set(editedColumns);
+  for (const column of MOVABLE_LINEAR_COLUMNS) {
+    if (!edited.has(column)) continue;
+    const value = normalizedSaved[column];
+    if (value !== undefined) trusted[column] = value;
+    else delete trusted[column];
+  }
+  return normalizeLinearColumnStateOverrides(trusted);
 }
 
 export function shouldSaveMappingOnKey(key: string): boolean {

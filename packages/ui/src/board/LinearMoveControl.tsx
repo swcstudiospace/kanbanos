@@ -62,11 +62,11 @@ export function LinearMoveControl({
   const scopeRef = useRef(scopeKey);
   const serializedRef = useRef(serializedProp);
   const dirtyRef = useRef(false);
-  // 移动只用「本窗口内成功保存」过的映射：prop 源自 localStorage（TaskWindow 读取），
+  // 移动只用「本窗口内逐列编辑并成功保存」过的映射：prop 源自 localStorage（TaskWindow 读取），
   // 可被共享画像/扩展等污染（如 done='Duplicate' 这类非默认状态名，plan 的跨列名
   // fail-safe 拦不住），故 prop 只进草稿供查看、绝不直接信任为移动依据——与 BoardPage
-  // 对静默拖放 withholding 覆盖同理。用户在窗口内显式点「保存映射」成功后，其规范化
-  // 覆盖才成为可信来源（同时更新 ref 供 move() 与 state 供渲染展示目标状态，F-1）。
+  // 对静默拖放 withholding 覆盖同理。用户在窗口内编辑某列并点「保存映射」成功后，
+  // 仅该列的规范化覆盖成为可信来源（同时更新 ref 供 move() 与 state 供渲染展示目标状态）。
   const savedOverridesRef = useRef<LinearColumnStateOverrides>(
     initialTrustedOverrides(columnStateOverrides),
   );
@@ -85,7 +85,7 @@ export function LinearMoveControl({
     if (!scopeChanged && !externalChanged) return;
     scopeRef.current = scopeKey;
     serializedRef.current = serializedProp;
-    // 已持久化 prop 就是可信依据（与展示一致，F-7）；仅本窗口有未保存草稿时不替换。
+    // 外部 prop 变化不采纳为可信依据（同 scope 保留当前可信值，换 scope 重置为空）。
     applyTrustedOverrides(
       trustedOverridesAfterExternalChange({
         scopeChanged,
@@ -115,9 +115,14 @@ export function LinearMoveControl({
     }
     dirtyRef.current = false;
     serializedRef.current = JSON.stringify(next);
-    // 点 Save 即确认所见整份映射：可信覆盖 = 本次保存的草稿（含未逐列编辑的已持久化列，F-7）。
+    // 仅本窗口内编辑过的列经本次保存获得信任；未编辑的已持久化列不洗白。
+    const trusted = trustedOverridesAfterSave(
+      next,
+      editedColumnsRef.current,
+      savedOverridesRef.current,
+    );
     editedColumnsRef.current = new Set();
-    applyTrustedOverrides(trustedOverridesAfterSave(next));
+    applyTrustedOverrides(trusted);
     setMappingSaveFailed(false);
     setMappingSaved(true);
   };

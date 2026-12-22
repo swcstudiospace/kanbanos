@@ -22,29 +22,37 @@ function installStorage(initial: Record<string, string> = {}) {
 }
 afterEach(() => vi.unstubAllGlobals());
 
-describe("linearMoveTrust (F-7/F-9)", () => {
-  it("fresh mount trusts persisted overrides so display and move agree", () => {
-    expect(initialTrustedOverrides({ done: "Shipped" })).toEqual({ done: "Shipped" });
+describe("linearMoveTrust", () => {
+  it("fresh mount never trusts persisted overrides, polluted values included", () => {
+    expect(initialTrustedOverrides({ done: "Duplicate" })).toEqual({});
+    expect(initialTrustedOverrides({ done: "Shipped" })).toEqual({});
     expect(initialTrustedOverrides(undefined)).toEqual({});
-    expect(initialTrustedOverrides({ done: "DONE", bogus: "X" } as never)).toEqual({});
   });
-  it("save without editing promotes the whole displayed draft; edited column included", () => {
-    const saved = overridesFromDraft({ done: "Shipped", running: "Shipping", backlog: " " });
-    expect(saved).toEqual({ done: "Shipped", running: "Shipping" });
-    expect(trustedOverridesAfterSave(saved)).toEqual(saved);
+  it("save trusts only columns edited in this window, never untouched seeded entries", () => {
+    const saved = overridesFromDraft({ done: "Duplicate", running: "Shipping", backlog: " " });
+    expect(saved).toEqual({ done: "Duplicate", running: "Shipping" });
+    // Saving unrelated running column must not launder untouched polluted done.
+    expect(trustedOverridesAfterSave(saved, new Set(["running"]))).toEqual({ running: "Shipping" });
+    // Editing done authorises exactly that column; prior trusted entries accumulate.
+    expect(
+      trustedOverridesAfterSave(saved, ["done"], { running: "Shipping" }),
+    ).toEqual({ done: "Duplicate", running: "Shipping" });
+    // Clearing an edited column removes its trust; no edited-set info trusts nothing new.
+    expect(trustedOverridesAfterSave({}, new Set(["done"]), { done: "Shipped" })).toEqual({});
+    expect(trustedOverridesAfterSave(saved)).toEqual({});
     // default-name case variant is not an override
     expect(overridesFromDraft({ done: "done" })).toEqual({});
   });
-  it("external change: adopts persisted unless dirty in same scope; scope change always adopts", () => {
+  it("external change never adopts persisted; scope change resets trust", () => {
     expect(
-      trustedOverridesAfterExternalChange({ scopeChanged: false, dirty: false, persisted: { done: "Shipped" }, currentTrusted: {} }),
-    ).toEqual({ done: "Shipped" });
+      trustedOverridesAfterExternalChange({ scopeChanged: false, dirty: false, persisted: { done: "Duplicate" }, currentTrusted: {} }),
+    ).toEqual({});
     expect(
       trustedOverridesAfterExternalChange({ scopeChanged: false, dirty: true, persisted: { done: "Other" }, currentTrusted: { done: "Shipped" } }),
     ).toEqual({ done: "Shipped" });
     expect(
       trustedOverridesAfterExternalChange({ scopeChanged: true, dirty: true, persisted: { done: "Other" }, currentTrusted: { done: "Shipped" } }),
-    ).toEqual({ done: "Other" });
+    ).toEqual({});
   });
   it("Enter saves mapping, other keys do not", () => {
     expect(shouldSaveMappingOnKey("Enter")).toBe(true);
