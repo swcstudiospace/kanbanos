@@ -282,16 +282,22 @@ const MOVABLE_LINEAR_COLUMNS: readonly Exclude<BoardColumnId, "unclassified">[] 
   "backlog",
 ];
 
-/** 清洗任意输入为合法覆盖表：只认可移动列、字符串值 trim 非空；其余（未知键/空值/非字符串）一律丢弃。 */
+/**
+ * 清洗任意输入为合法覆盖表：只认可移动列、字符串值 trim 非空；其余（未知键/空值/非字符串）一律丢弃。
+ * 与本列默认名仅大小写不同的值（如 'done' vs 'Done'）也丢弃：默认状态名的大小写变体
+ * 就是「未覆盖」，留着只会落出冗余的持久化覆盖（F-5）。
+ */
 export function normalizeLinearColumnStateOverrides(input: unknown): LinearColumnStateOverrides {
   if (typeof input !== "object" || input === null || Array.isArray(input)) return {};
   const record = input as Record<string, unknown>;
   const overrides: LinearColumnStateOverrides = {};
   for (const column of MOVABLE_LINEAR_COLUMNS) {
     const value = record[column];
-    if (typeof value === "string" && value.trim() !== "") {
-      overrides[column] = value.trim();
-    }
+    if (typeof value !== "string") continue;
+    const trimmed = value.trim();
+    if (trimmed === "") continue;
+    if (trimmed.toLocaleLowerCase() === LINEAR_COLUMN_STATE[column].toLocaleLowerCase()) continue;
+    overrides[column] = trimmed;
   }
   return overrides;
 }
@@ -314,21 +320,24 @@ export function planLinearColumnMove(
   const linear = linkedIssues.filter((issue) => issue.source === "linear");
   if (linear.length === 0) return { ok: false, reason: "no-linear-link" };
   if (column === "unclassified") return { ok: false, reason: "column-not-mappable" };
-  const override = normalizeLinearColumnStateOverrides(columnStateOverrides)[column];
-  // Fail-safe：覆盖若写的是另一可移动列的默认状态名（如把 done 映射到 Canceled），
-  // 视为污染/误配并回退本列默认，绝不静默移入另一列语义的状态。
-  const namesOtherColumnDefault =
+  const normalized = normalizeLinearColumnStateOverrides(columnStateOverrides);
+  const override = normalized[column];
+  // Fail-safe：覆盖若与另一可移动列的生效状态名相同（不区分大小写）——无论对方用的是
+  // 默认名（如把 done 映射到 Canceled）还是自己的自定义覆盖名（如两列都填 'Shipped'）——
+  // 都视为污染/误配并回退本列默认，绝不静默移入另一列语义的状态（F-4）。
+  const namesOtherColumnState =
     override !== undefined &&
     MOVABLE_LINEAR_COLUMNS.some(
       (other) =>
         other !== column &&
-        LINEAR_COLUMN_STATE[other].toLocaleLowerCase() === override.toLocaleLowerCase(),
+        (normalized[other] ?? LINEAR_COLUMN_STATE[other]).toLocaleLowerCase() ===
+          override.toLocaleLowerCase(),
     );
   return {
     ok: true,
     issueRefs: linear.map((issue) => issue.identifier ?? issue.id),
     targetState:
-      override !== undefined && !namesOtherColumnDefault
+      override !== undefined && !namesOtherColumnState
         ? override
         : LINEAR_COLUMN_STATE[column],
   };

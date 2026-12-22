@@ -54,6 +54,12 @@ export function LinearMoveControl({
   const scopeRef = useRef(scopeKey);
   const serializedRef = useRef(serializedProp);
   const dirtyRef = useRef(false);
+  // 移动只用「已保存」映射：本组件最近一次成功保存的规范化覆盖是其权威来源，
+  // 不直接读 prop——点保存后 prop 还没回流（父组件重渲染未到）时，move() 闭包里的
+  // prop 仍是旧值，会把刚存的映射漏掉（F-1）。外部新 prop 则在下方 effect 同步进来。
+  const savedOverridesRef = useRef<LinearColumnStateOverrides>(
+    normalizeLinearColumnStateOverrides(columnStateOverrides ?? {}),
+  );
 
   useEffect(() => {
     const scopeChanged = scopeRef.current !== scopeKey;
@@ -61,6 +67,7 @@ export function LinearMoveControl({
     if (!scopeChanged && !externalChanged) return;
     scopeRef.current = scopeKey;
     serializedRef.current = serializedProp;
+    savedOverridesRef.current = normalizeLinearColumnStateOverrides(columnStateOverrides ?? {});
     if (scopeChanged || !dirtyRef.current) {
       dirtyRef.current = false;
       setMappingDraft({ ...normalizeLinearColumnStateOverrides(columnStateOverrides ?? {}) });
@@ -77,7 +84,13 @@ export function LinearMoveControl({
     const next: Record<string, string> = {};
     for (const column of MOVABLE_COLUMNS) {
       const value = (draft[column] ?? "").trim();
-      if (value !== "" && value !== LINEAR_COLUMN_STATE[column]) next[column] = value;
+      // 与默认名仅大小写不同（如 'done' vs 'Done'）也视为未改：留空的语义就是用默认，
+      // 不把大小写变体当作冗余覆盖落盘（F-5，比较与 plan 的大小写不敏感口径一致）。
+      if (
+        value !== "" &&
+        value.toLocaleLowerCase() !== LINEAR_COLUMN_STATE[column].toLocaleLowerCase()
+      )
+        next[column] = value;
     }
     return normalizeLinearColumnStateOverrides(next);
   };
@@ -92,6 +105,7 @@ export function LinearMoveControl({
     }
     dirtyRef.current = false;
     serializedRef.current = JSON.stringify(next);
+    savedOverridesRef.current = next;
     setMappingSaveFailed(false);
     setMappingSaved(true);
   };
@@ -102,10 +116,12 @@ export function LinearMoveControl({
     try {
       // 移动只用已保存的映射：未保存的草稿必须先按 Enter 或点「保存映射」确认，
       // 避免半截输入或误触 Enter 就带着未确认的本地覆盖发出真实移动。
+      // 用最近一次成功保存的规范化覆盖（savedOverridesRef），不用可能还没回流的 prop，
+      // 这样「刚点保存就移动」也会应用刚存下的映射（F-1）。
       const result = await attemptLinearColumnMove({
         task,
         column,
-        columnStateOverrides: columnStateOverrides,
+        columnStateOverrides: savedOverridesRef.current,
         getToken: () => load(TRACKER_CREDENTIALS.linear),
       });
       setFeedback(result);

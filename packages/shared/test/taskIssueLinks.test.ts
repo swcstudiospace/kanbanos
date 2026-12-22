@@ -295,6 +295,22 @@ describe("planLinearColumnMove / pickLinearStateId / groupTaskIssuesByState", ()
       ok: true,
       targetState: "Canceled",
     });
+    // 两列撞上同一自定义名（大小写不敏感）时任一列的移动都回退本列默认，
+    // 绝不静默移入另一列语义的状态（F-4）；目标列的单列自定义名不受影响。
+    expect(
+      planLinearColumnMove("done", [linear], { done: "Shipped", running: "Shipping" }),
+    ).toMatchObject({ ok: true, targetState: "Shipped" });
+    expect(
+      planLinearColumnMove("done", [linear], { done: "Shipped", running: "Shipped" }),
+    ).toMatchObject({ ok: true, targetState: "Done" });
+    expect(
+      planLinearColumnMove("running", [linear], { done: "shipped", running: "SHIPPED" }),
+    ).toMatchObject({ ok: true, targetState: "In Progress" });
+    // 本列默认名的大小写变体等同于未覆盖，走本列默认（F-5）。
+    expect(planLinearColumnMove("done", [linear], { done: "DONE" })).toMatchObject({
+      ok: true,
+      targetState: "Done",
+    });
   });
 
   it("normalizeLinearColumnStateOverrides keeps only movable columns with trimmed non-empty names", () => {
@@ -307,7 +323,15 @@ describe("planLinearColumnMove / pickLinearStateId / groupTaskIssuesByState", ()
         unclassified: "Anywhere",
         bogus: "Nope",
       }),
-    ).toEqual({ done: "Shipped", running: "In Progress" });
+    ).toEqual({ done: "Shipped" });
+    // 本列默认名的大小写变体视同未覆盖，不落冗余覆盖（F-5）；真正的自定义名保留原样。
+    expect(normalizeLinearColumnStateOverrides({ done: "done" })).toEqual({});
+    expect(normalizeLinearColumnStateOverrides({ done: "DONE" })).toEqual({});
+    expect(normalizeLinearColumnStateOverrides({ running: "in progress" })).toEqual({});
+    expect(normalizeLinearColumnStateOverrides({ failed: "canceled" })).toEqual({});
+    expect(normalizeLinearColumnStateOverrides({ done: "Shipped" })).toEqual({
+      done: "Shipped",
+    });
     expect(normalizeLinearColumnStateOverrides(null)).toEqual({});
     expect(normalizeLinearColumnStateOverrides("x")).toEqual({});
   });

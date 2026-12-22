@@ -286,6 +286,9 @@ export const BoardMainView = memo(function BoardMainView({
       </div>
       {selectedTask ? (
         <TaskWindow
+          // 按任务+workspace 定键：切换任务整体重挂载，窗口内派生状态（含列映射覆盖）
+          // 不会带着上一任务的值先渲染一帧（F-2）。
+          key={`${selectedTask.taskId}\0${selectedTask.workspacePath}\0${selectedTask.workspaceIdentity ?? ""}`}
           task={selectedTask}
           column={
             view.columns.find((entry) =>
