@@ -61,39 +61,27 @@ export function LinearMoveControl({
   const serializedProp = serializeLinearColumnStateOverrides(columnStateOverrides);
   const scopeRef = useRef(scopeKey);
   const serializedRef = useRef(serializedProp);
-  const dirtyRef = useRef(false);
-  // 移动只用「本窗口内逐列编辑并成功保存」过的映射：prop 源自 localStorage（TaskWindow 读取），
-  // 可被共享画像/扩展等污染（如 done='Duplicate' 这类非默认状态名，plan 的跨列名
-  // fail-safe 拦不住），故 prop 只进草稿供查看、绝不直接信任为移动依据——与 BoardPage
-  // 对静默拖放 withholding 覆盖同理。用户在窗口内编辑某列并点「保存映射」成功后，
-  // 仅该列的规范化覆盖成为可信来源（同时更新 ref 供 move() 与 state 供渲染展示目标状态）。
-  const savedOverridesRef = useRef<LinearColumnStateOverrides>(
-    initialTrustedOverrides(columnStateOverrides),
-  );
-  const editedColumnsRef = useRef<Set<string>>(new Set());
+  // 可信映射与编辑追踪一律用 state：渲染期（adjustment）只调用 setState，
+  // 绝不在渲染中写 ref；move() 直接读 trustedOverrides state，与渲染展示同源（F-8）。
+  // 落盘映射经 normalize 后在挂载时即可信依据（跨列冲突由 plan 拒绝），
+  // 未保存草稿只进 mappingDraft、不进 trustedOverrides（F-6）。
+  const [dirty, setDirty] = useState(false);
+  const [editedColumns, setEditedColumns] = useState<ReadonlySet<string>>(new Set());
   const [trustedOverrides, setTrustedOverrides] = useState<LinearColumnStateOverrides>(() =>
     initialTrustedOverrides(columnStateOverrides),
   );
-  // scope 变化在渲染期重置（React adjustment 模式，重置在 commit 前完成）：
-  // 不靠 key 也无 stale frame，旧任务的草稿/可信映射不会被新任务的一帧沿用（F-1）。
   const [prevScopeKey, setPrevScopeKey] = useState(scopeKey);
   if (prevScopeKey !== scopeKey) {
     setPrevScopeKey(scopeKey);
-    const nextTrusted = initialTrustedOverrides(columnStateOverrides);
-    setTrustedOverrides(nextTrusted);
-    savedOverridesRef.current = nextTrusted;
-    editedColumnsRef.current = new Set();
-    dirtyRef.current = false;
+    setTrustedOverrides(initialTrustedOverrides(columnStateOverrides));
+    setEditedColumns(new Set());
+    setDirty(false);
     setMappingDraft({ ...normalizeLinearColumnStateOverrides(columnStateOverrides ?? {}) });
     setMappingSaved(false);
     setMappingSaveFailed(false);
     setFeedback(null);
-  } else {
-    // 展示（trustedOverrides state）与执行（move 读 ref）同源于每次渲染的同一快照（F-7）。
-    savedOverridesRef.current = trustedOverrides;
   }
   const applyTrustedOverrides = (next: LinearColumnStateOverrides) => {
-    savedOverridesRef.current = next;
     setTrustedOverrides(next);
   };
 
@@ -103,22 +91,23 @@ export function LinearMoveControl({
     if (!scopeChanged && !externalChanged) return;
     scopeRef.current = scopeKey;
     serializedRef.current = serializedProp;
-    // 外部 prop 变化不采纳为可信依据（同 scope 保留当前可信值，换 scope 重置为空）。
+    // 外部 prop 变化后采纳其规范化落盘值为可信值；脏草稿保留、不进 trusted（F-6）。
     applyTrustedOverrides(
       trustedOverridesAfterExternalChange({
         scopeChanged,
-        dirty: dirtyRef.current,
+        dirty,
         persisted: columnStateOverrides,
-        currentTrusted: savedOverridesRef.current,
+        currentTrusted: trustedOverrides,
       }),
     );
-    editedColumnsRef.current = editedColumnsAfterExternalChange({
+    const nextEdited = editedColumnsAfterExternalChange({
       scopeChanged,
-      dirty: dirtyRef.current,
-      editedColumns: editedColumnsRef.current,
+      dirty,
+      editedColumns,
     });
-    if (scopeChanged || !dirtyRef.current) {
-      dirtyRef.current = false;
+    if (scopeChanged || !dirty) {
+      setEditedColumns(nextEdited);
+      setDirty(false);
       setMappingDraft({ ...normalizeLinearColumnStateOverrides(columnStateOverrides ?? {}) });
       setMappingSaved(false);
       setMappingSaveFailed(false);
@@ -129,21 +118,17 @@ export function LinearMoveControl({
 
   const saveMapping = () => {
     if (!onSaveColumnStateOverrides) return;
-    // 落盘只写「编辑列合并先前可信基底」：未编辑的种子条目（可能被污染）随本次
-    // 保存一并从 localStorage 丢弃，不得把整个草稿写回重新确认（F-7）。
-    const next = persistedOverridesAfterSave(
-      mappingDraft,
-      editedColumnsRef.current,
-      savedOverridesRef.current,
-    );
+    // 落盘写「编辑列合并先前可信基底」：先前可信基底即已持久化映射，故无编辑
+    // 保存只会原样保留它，不再误删 workspace 键（F-6）。
+    const next = persistedOverridesAfterSave(mappingDraft, editedColumns, trustedOverrides);
     if (!onSaveColumnStateOverrides(next)) {
       setMappingSaved(false);
       setMappingSaveFailed(true);
       return;
     }
-    dirtyRef.current = false;
+    setDirty(false);
     serializedRef.current = serializeLinearColumnStateOverrides(next);
-    editedColumnsRef.current = new Set();
+    setEditedColumns(new Set());
     // 落盘值即本次保存后唯一可信值；草稿同步收敛到它，未编辑种子条目不再残留。
     applyTrustedOverrides(next);
     setMappingDraft({ ...next });
@@ -157,12 +142,12 @@ export function LinearMoveControl({
     try {
       // 移动只用已保存的映射：未保存的草稿必须先按 Enter 或点「保存映射」确认，
       // 避免半截输入或误触 Enter 就带着未确认的本地覆盖发出真实移动。
-      // 用最近一次成功保存的规范化覆盖（savedOverridesRef），不用可能还没回流的 prop，
-      // 这样「刚点保存就移动」也会应用刚存下的映射（F-1）。
+      // 用 trustedOverrides state（挂载即含已持久化映射、保存后即新落盘值），
+      // 不用可能还没回流的 prop，这样「刚点保存就移动」也会应用刚存下的映射（F-6/F-8）。
       const result = await attemptLinearColumnMove({
         task,
         column,
-        columnStateOverrides: savedOverridesRef.current,
+        columnStateOverrides: trustedOverrides,
         getToken: () => load(TRACKER_CREDENTIALS.linear),
       });
       setFeedback(result);
@@ -236,14 +221,21 @@ export function LinearMoveControl({
                   value={mappingDraft[option] ?? ""}
                   placeholder={LINEAR_COLUMN_STATE[option]}
                   onKeyDown={(event) => {
-                    // 输入框内按 Enter 只确认/保存映射，绝不冒泡成表单提交触发移动。
-                    if (!shouldSaveMappingOnKey(event.key)) return;
+                    // 输入框内按 Enter 只确认/保存映射，绝不冒泡成表单提交触发移动；
+                    // IME 组词中的 Enter 只确认候选，不保存（F-7）。
+                    if (
+                      !shouldSaveMappingOnKey(event.key, {
+                        isComposing: event.nativeEvent.isComposing,
+                        keyCode: event.nativeEvent.keyCode,
+                      })
+                    )
+                      return;
                     event.preventDefault();
                     saveMapping();
                   }}
                   onChange={(event) => {
-                    dirtyRef.current = true;
-                    editedColumnsRef.current.add(option);
+                    setDirty(true);
+                    setEditedColumns((prev) => new Set(prev).add(option));
                     setMappingSaved(false);
                     setMappingSaveFailed(false);
                     setMappingDraft((current) => ({

@@ -30,19 +30,21 @@ export function overridesFromDraft(
 }
 
 /**
- * 挂载时无可信移动依据：prop 源自 localStorage，可被共享画像/扩展等污染
- * （如 done='Duplicate'），只能进草稿供查看，绝不直接信任为移动依据。
- * 仅本窗口内逐列编辑并成功保存的列成为可信来源（F-1）。
+ * 挂载时信任已持久化的规范化映射：值已由 normalize 清洗（只认可移动列、
+ * trim 非空、默认名大小写变体丢弃），跨列同名冲突由 planLinearColumnMove
+ * 以 state-conflict 拒绝。先前永不信任落盘值会让上一会话保存的映射在重开
+ * 窗口后只显示在草稿里、实际移动却回退默认列（F-6）。
  */
 export function initialTrustedOverrides(
-  _persisted?: LinearColumnStateOverrides,
+  persisted?: LinearColumnStateOverrides,
 ): LinearColumnStateOverrides {
-  return {};
+  return normalizeLinearColumnStateOverrides(persisted ?? {});
 }
 
 /**
- * 外部 prop 变化后的可信值：换 scope 重置为空；同 scope 保留当前可信值。
- * 已持久化 prop 永不直接采纳为可信依据，与挂载时一致（F-1）。
+ * 外部 prop 变化后的可信值：即新持久化值的规范化结果（换 scope 亦然，
+ * 新 scope 未保存映射时自然回退默认）。未保存草稿只存在于草稿 state、
+ * 不进 trusted，故脏草稿期间采纳落盘值不会把半截输入用于移动（F-6）。
  */
 export function trustedOverridesAfterExternalChange(params: {
   scopeChanged: boolean;
@@ -50,8 +52,10 @@ export function trustedOverridesAfterExternalChange(params: {
   persisted: LinearColumnStateOverrides | undefined;
   currentTrusted: LinearColumnStateOverrides;
 }): LinearColumnStateOverrides {
-  if (params.scopeChanged) return {};
-  return normalizeLinearColumnStateOverrides(params.currentTrusted);
+  void params.scopeChanged;
+  void params.dirty;
+  void params.currentTrusted;
+  return normalizeLinearColumnStateOverrides(params.persisted ?? {});
 }
 
 /**
@@ -71,7 +75,8 @@ export function trustedOverridesAfterSave(
     ...normalizeLinearColumnStateOverrides(currentTrusted),
   };
   if (!editedColumns) {
-    return normalizeLinearColumnStateOverrides(trusted);
+    // 无编辑列信息时 `saved` 即完整落盘值（含先前可信基底合并结果），直接信任之（F-6）。
+    return normalizedSaved;
   }
   const edited = new Set(editedColumns);
   for (const column of MOVABLE_LINEAR_COLUMNS) {
@@ -123,6 +128,11 @@ export function serializeLinearColumnStateOverrides(
   return JSON.stringify(canonical);
 }
 
-export function shouldSaveMappingOnKey(key: string): boolean {
+export function shouldSaveMappingOnKey(
+  key: string,
+  opts?: { readonly isComposing?: boolean; readonly keyCode?: number },
+): boolean {
+  // IME 组词中按 Enter 确认候选（keyCode 229）不得触发保存（F-7）。
+  if (opts?.isComposing || opts?.keyCode === 229) return false;
   return key === "Enter";
 }
