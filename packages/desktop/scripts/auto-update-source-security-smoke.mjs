@@ -1,12 +1,17 @@
 // 更新源信任边界运行时夹具：esbuild 打包真实 autoUpdater.ts / desktopDeepLinkUrl.ts，
 // 在真实 Electron 进程里执行 initAutoUpdater / resolveUpdateFeedSourceFromStartupConfig /
 // quitAndInstallUpdate，本机 HTTP 服务充当 trusted/evil 更新源并记录每次请求的 Authorization。
-// 默认与 --appimage 变体用真实 AppImageUpdater 跑下列场景：
-//   dev-trusted-download     开发态直传更新源真实下载，Token 不得进入 manifest/包下载请求或日志
-//   dev-token-error          Token 读取抛错时敏感正文不得进日志，下载仍无 Authorization
-//   packaged-direct-backend  打包态直传/后端解析出的 evil 源必须被忽略（官方 GitHub provider 生效，evil 零请求）
+// 默认与 --appimage 变体用真实 AppImageUpdater 跑下列场景（旧厂商 manifest provider 已移除，
+// 故不再有 8 次厂商 manifest 请求与 Bearer 断言；改为每场景真实 generic manifest+下载断言）：
+//   dev-trusted-download / dev-token-error / dev-argv / dev-env / dev-delimiter
+//                            开发态直传/argv/env 更新源真实下载、-- 后开关失效回退 env；
+//                            Token/endpoint resolver 在直连路径上必须零调用（见外层断言），
+//                            任何请求不得携带 Authorization（更不得是 Bearer 登录 Token）
+//   packaged-direct-backend / packaged-argv / packaged-env / packaged-deep-link
+//                            打包态直传/argv/env/深链 evil 源必须被忽略（官方 GitHub provider 生效，evil 零请求）
 // --nsis 变体用真实 NsisUpdater（process.platform 定义为 win32）执行 Windows 验签安装入口，
-// 只替身原生 helper 与 PowerShell 查询边界，断言 verify→(仅可重试不可用才 powershell 同文件)→prepare→install 的执行顺序。
+// 对任意 importer 全局替身原生 helper 与 PowerShell 查询边界（非 helper 的 execFile 一律失败关闭），
+// 断言 verify→(仅可重试不可用才 powershell 同文件)→prepare→install 的执行顺序。
 // 不等于真实打包二进制/安装器验收：打包态用 Object.defineProperty(app,"isPackaged") 在隔离进程内切换。
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -112,7 +117,15 @@ async function waitFor(predicate, what) {
   await initAutoUpdater({
     settingService,
     onBeforeQuitAndInstall: async () => { order.push('prepare'); },
-    updateFeedSource: { url: scenario.packaged ? evilUrl : trustedUrl },
+    updateFeedSource: scenario.feedMode === 'argv'
+      ? resolveUpdateFeedSourceFromStartupConfig({ argv: ['KanbanOS', argvEvil.replace(evilUrl, trustedUrl)], env: { KANBANOS_UPDATE_FEED_URL: evilUrl } })
+      : scenario.feedMode === 'env'
+        ? resolveUpdateFeedSourceFromStartupConfig({ argv: ['KanbanOS'], env: { KANBANOS_UPDATE_FEED_URL: trustedUrl } })
+        : scenario.feedMode === 'delimiter'
+          ? resolveUpdateFeedSourceFromStartupConfig({ argv: ['KanbanOS', '--', '--kanbanos-update-feed-url=' + evilUrl], env: { KANBANOS_UPDATE_FEED_URL: trustedUrl } })
+          : scenario.feedMode === 'deep-link'
+            ? resolveUpdateFeedSourceFromStartupConfig({ argv: ['KanbanOS', '--', argvEvil, 'kanbanos://oauth/callback?state=s1&code=c1'], env: { KANBANOS_UPDATE_FEED_URL: evilUrl } })
+            : { url: scenario.packaged ? evilUrl : trustedUrl },
     deviceMid: '00000000-0000-4000-8000-000000000000',
     resolveKanbanOSJwtToken: async () => {
       tokenCalls.push(scenario.tokenMode);
@@ -130,7 +143,16 @@ async function waitFor(predicate, what) {
     await waitFor(() => order.includes('prepare') || installRejected !== null, 'install outcome');
   } else {
     await waitFor(() => checkStubCalls > 0, 'stubbed startup check');
-    await new Promise((done) => setTimeout(done, 300));
+    // 静默窗口：等 checkStubCalls 与 evilRequests 连续 1s 无变化再取证，
+    // 迟到的 feed 解析/重试若在本窗口内发 evil 请求会被最终结果捕获。
+    let stablePolls = 0;
+    let lastChecks = checkStubCalls;
+    let lastEvil = evilRequests.length;
+    while (stablePolls < 4) {
+      await new Promise((done) => setTimeout(done, 250));
+      if (checkStubCalls === lastChecks && evilRequests.length === lastEvil) stablePolls += 1;
+      else { stablePolls = 0; lastChecks = checkStubCalls; lastEvil = evilRequests.length; }
+    }
   }
   const result = {
     scenario, deepLinks, startup,
@@ -192,20 +214,18 @@ await build({
     ...(variant === "nsis" ? [{
       name: "isolated-native-signature-helper",
       setup(api) {
-        api.onResolve({ filter: /^node:child_process$/ }, (args) =>
-          args.importer.replaceAll("\\", "/").endsWith("/autoUpdater.ts") ? { path: "child", namespace: "smoke-child" } : undefined);
+        api.onResolve({ filter: /^node:child_process$/ }, () => ({ path: "child", namespace: "smoke-child" }));
         api.onLoad({ filter: /.*/, namespace: "smoke-child" }, () => ({
-          contents: "export function execFile(file, args, options, callback) { (globalThis.__smokeOrder ??= []).push('verify:' + args[0]); const s = JSON.parse(process.env.KANBANOS_NSIS_SCENARIO || '{}'); if (s.native === 'launch-failure') { callback(new Error('native helper launch failed'), '', ''); return; } callback(null, JSON.stringify(s.nativeResult), ''); }",
+          contents: "export function execFile(file, args, options, callback) { if (typeof args === 'function') { callback = args; args = []; } if (typeof options === 'function') { callback = options; options = {}; } if (!String(file).endsWith('kanbanos-update-signature.exe')) { callback(new Error('unexpected execFile in smoke: ' + file), '', ''); return; } (globalThis.__smokeOrder ??= []).push('verify:' + args[0]); const s = JSON.parse(process.env.KANBANOS_NSIS_SCENARIO || '{}'); if (s.native === 'launch-failure') { callback(new Error('native helper launch failed'), '', ''); return; } callback(null, JSON.stringify(s.nativeResult), ''); } export default { execFile };",
           loader: "js",
         }));
       },
     }, {
       name: "isolated-powershell-signature",
       setup(api) {
-        api.onResolve({ filter: /powershell-command\.mjs$/ }, (args) =>
-          args.importer.replaceAll("\\", "/").endsWith("/autoUpdater.ts") ? { path: "ps", namespace: "smoke-ps" } : undefined);
+        api.onResolve({ filter: /powershell-command\.mjs$/ }, () => ({ path: "ps", namespace: "smoke-ps" }));
         api.onLoad({ filter: /.*/, namespace: "smoke-ps" }, () => ({
-          contents: "export async function readWindowsAuthenticodeSignature(p) { (globalThis.__smokeOrder ??= []).push('powershell:' + p); const s = JSON.parse(process.env.KANBANOS_NSIS_SCENARIO || '{}'); if (s.powershellThrows) throw new Error('powershell query failed'); return s.powershellResult; } export async function verifyWindowsAuthenticodeSignature() { return null; }",
+          contents: "export async function readWindowsAuthenticodeSignature(p) { (globalThis.__smokeOrder ??= []).push('powershell:' + p); const s = JSON.parse(process.env.KANBANOS_NSIS_SCENARIO || '{}'); if (s.powershellThrows) throw new Error('powershell query failed'); return s.powershellResult; } export async function verifyWindowsAuthenticodeSignature(p) { const sig = await readWindowsAuthenticodeSignature(p); if (!sig || sig.status !== 0 || typeof sig.subject !== 'string' || !sig.subject.trim()) return 'Windows update requires a valid Authenticode signature'; return null; } export default { readWindowsAuthenticodeSignature, verifyWindowsAuthenticodeSignature };",
           loader: "js",
         }));
       },
@@ -242,9 +262,15 @@ if (variant === "nsis") {
   }
 } else {
   const devScenarios = [
-    { name: "dev-trusted-download", packaged: false, tokenMode: "value" },
-    { name: "dev-token-error", packaged: false, tokenMode: "throw" },
-    { name: "packaged-direct-backend", packaged: true, tokenMode: "value" },
+    { name: "dev-trusted-download", packaged: false, tokenMode: "value", feedMode: "direct" },
+    { name: "dev-token-error", packaged: false, tokenMode: "throw", feedMode: "direct" },
+    { name: "dev-argv", packaged: false, tokenMode: "value", feedMode: "argv" },
+    { name: "dev-env", packaged: false, tokenMode: "value", feedMode: "env" },
+    { name: "dev-delimiter", packaged: false, tokenMode: "value", feedMode: "delimiter" },
+    { name: "packaged-direct-backend", packaged: true, tokenMode: "value", feedMode: "direct" },
+    { name: "packaged-argv", packaged: true, tokenMode: "value", feedMode: "argv" },
+    { name: "packaged-env", packaged: true, tokenMode: "value", feedMode: "env" },
+    { name: "packaged-deep-link", packaged: true, tokenMode: "value", feedMode: "deep-link" },
   ];
   for (const sc of devScenarios) {
     const root = resolve(artifactDir, sc.name);
@@ -259,6 +285,14 @@ if (variant === "nsis") {
     assert.equal(result.startup.devArgvAfterDashDash, undefined, sc.name + ": feed switch after -- must be ignored in dev");
     assert.ok(result.startup.devArgvBeforeDashDash?.url?.includes("127.0.0.1"), sc.name + ": dev argv feed before -- must be accepted");
     assert.ok(result.startup.devEnv?.url?.includes("127.0.0.1"), sc.name + ": dev env feed must be accepted");
+    // 直连/打包路径必须零调用 Token/endpoint resolver（旧厂商 manifest 的 Bearer 路径已删除）；
+    // 显式钉死使 dev-token-error 不再真空通过：resolver 若被调用即失败，其错误正文也无从泄漏。
+    assert.deepEqual(result.tokenCalls, [], sc.name + ": token resolver must not be invoked on direct/packaged path");
+    assert.deepEqual(result.endpointCalls, [], sc.name + ": endpoint resolver must not be invoked on direct/packaged path");
+    const allRequests = [...result.trustedRequests, ...result.evilRequests];
+    const manifestRequests = allRequests.filter((r) => r.url.includes("/manifest"));
+    assert.ok(manifestRequests.every((r) => r.authorization === null), sc.name + ": no Bearer Authorization on any manifest request");
+    assert.ok(allRequests.every((r) => r.authorization !== "Bearer " + SENSITIVE_TOKEN), sc.name + ": login token must never be sent as Bearer");
     if (sc.packaged) {
       assert.equal(result.startup.packagedArgvEnv, undefined, "packaged must ignore argv+env feed overrides inside resolveUpdateFeedSourceFromStartupConfig");
       assert.equal(result.evilRequests.length, 0, "packaged must never request the direct/backend evil feed");

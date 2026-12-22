@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -133,12 +133,19 @@ describe("process provider registry runtime", () => {
     );
     try {
       builtin.revision += 1;
-      await writeFile(filePath, JSON.stringify(builtin));
+      const tmpPath = join(root, "builtin.json.tmp");
+      const writeAtomically = async () => {
+        await writeFile(tmpPath, JSON.stringify(builtin));
+        await rename(tmpPath, filePath);
+      };
+      await writeAtomically();
       // fs.watch 事件在写盘中途可能被合成为一次并读到半截 JSON（watch-error 后不再重试），
-      // 并行负载下默认 1s waitFor 也不够。每次轮询重写同一内容重新触发 watcher。
+      // 并行负载下默认 1s waitFor 也不够。每次轮询用临时文件 + rename 原子替换同一内容
+      // 重新触发 watcher：rename 在断言前已 await 完成，断言通过时无在途写文件，
+      // dispose/删夹具不会与半截写竞争。
       await vi.waitFor(
         async () => {
-          await writeFile(filePath, JSON.stringify(builtin));
+          await writeAtomically();
           const next = runtime.runtime.registryService.getSnapshot()!;
           expect(next.config.kanbanosBuiltinRevision).toMatch(`kanbanos-builtin:${builtin.revision}:`);
           expect(next.account.basedOnKanbanOSBuiltinRevision).toBe(next.config.kanbanosBuiltinRevision);
