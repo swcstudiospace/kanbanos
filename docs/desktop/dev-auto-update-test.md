@@ -30,3 +30,7 @@ pnpm dev:desktop:test
 - 自定义更新源只接受未打包开发态配置；`--` 后的开关一律忽略。
 - 开发态会设置 `electron-updater` 的 `forceDevUpdateConfig`，并读取 `packages/desktop/dev-app-update.yml` 作为本地缓存初始化占位；真实下载 URL 仍来自测试环境 manifest 响应。
 - 开发态点击“重启以更新”只重启当前 dev app，用于验证 UI 状态闭环，不尝试让未打包应用接管真实安装器。
+
+## CI 回归门禁
+
+CI 在 macOS E2E runner 上运行 `pnpm --filter @kanbanos/desktop test:auto-update-source-security-smoke`（对应 `packages/desktop/scripts/auto-update-source-security-smoke.mjs`）：updater／manifest／深链／endpoint 相关 MR、schedule 流水线与 release 流水线均会触发该脚本，锁定打包态更新源信任边界、Token 不泄漏、`autoDownload`／`autoInstallOnAppQuit` 关闭与 NSIS 验签回退顺序。
