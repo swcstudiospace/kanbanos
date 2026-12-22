@@ -4,7 +4,7 @@ import { defineConfig } from "vitest/config";
 const uiSrc = resolve(import.meta.dirname, "../ui/src");
 const bootstrapSrc = resolve(
   import.meta.dirname,
-  "../../../apps/kanbanos-cli/packages/bootstrap/src",
+  "../../apps/kanbanos-cli/packages/bootstrap/src",
 );
 
 // 根单测引用固定项目入口；缺失此文件会在发现公共测试前直接终止。
@@ -32,7 +32,7 @@ export default defineConfig({
         find: /^@kanbanos\/adapters$/,
         replacement: resolve(
           import.meta.dirname,
-          "../../../apps/kanbanos-cli/packages/adapters/src/index.ts",
+          "../../apps/kanbanos-cli/packages/adapters/src/index.ts",
         ),
       },
       {
