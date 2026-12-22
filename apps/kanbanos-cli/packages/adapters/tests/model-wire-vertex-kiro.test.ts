@@ -14,7 +14,10 @@ function createExecution(fetchFn: typeof fetch): AiSdkModelExecution {
   const state: ModelRequestSecurityState = {
     createExecution: vi.fn(() => ({ protectTransport: vi.fn(() => fetchFn), take: vi.fn(() => []) })),
   };
-  return new AiSdkModelExecution({}, { requestSecurityState: state });
+  return new AiSdkModelExecution(
+    { env: { ...process.env, KANBANOS_ALLOW_UNAUTHENTICATED_EVENTSTREAM_TOOL_CALLS: "1" } },
+    { requestSecurityState: state },
+  );
 }
 
 function writeAdcFile(credentials: Record<string, unknown>): string {
@@ -22,7 +25,12 @@ function writeAdcFile(credentials: Record<string, unknown>): string {
   const adcPath = join(dir, "application_default_credentials.json");
   const content = JSON.stringify(credentials);
   writeFileSync(adcPath, content, "utf8");
-  return JSON.stringify({ adcPath, adcSha256: createHash("sha256").update(content).digest("hex") });
+  return JSON.stringify({
+    adcPath,
+    adcSha256: createHash("sha256").update(content).digest("hex"),
+    project: "kanbanos-proj",
+    location: "us-central1",
+  });
 }
 
 function vertexFetchHarness(seen: {

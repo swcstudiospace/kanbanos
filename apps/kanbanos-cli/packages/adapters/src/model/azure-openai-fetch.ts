@@ -26,6 +26,44 @@ const AZURE_PLACEHOLDER_HOSTS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * Azure 凭据的登录绑定形态：materialized apiKey 为凭据库序列化的
+ * {apiKey, tenantHost} JSON（同 Vertex ADC {adcPath,adcSha256}、Bedrock
+ * {accessKeyId,secretAccessKey,region} 的口径）时，tenant pin 只取自该凭据
+ * 本身的 tenantHost——即登录时录入并写入凭据库的资源主机，与导入/共享的
+ * endpoint 配置（baseUrl 与任何 provider-config header）无关。裸字符串
+ * apiKey 无登录绑定，pin 只能来自本机操作者环境变量
+ * KANBANOS_AZURE_TENANT_HOST（同样不来自导入配置）；两者皆无则 fail-closed，
+ * 绝不从 providerConfig.headers 的 x-kanbanos-azure-tenant-host 取 pin
+ * （同一导入 bundle 可同时伪造 baseUrl 与该 header 使检查恒真）。
+ */
+function resolveAzureCredential(apiKey: string | undefined): { apiKey: string | undefined; tenantHost?: string } {
+  const trimmed = apiKey?.trim();
+  if (!trimmed) return { apiKey: undefined };
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+        const record = parsed as Record<string, unknown>;
+        const key = record["apiKey"] ?? record["key"];
+        const tenantHost = record["tenantHost"];
+        if (typeof key === "string" && key.trim().length > 0 && typeof tenantHost === "string" && tenantHost.trim().length > 0) {
+          return { apiKey: key.trim(), tenantHost: tenantHost.trim() };
+        }
+      }
+    } catch {
+      // 非 JSON 形态按裸 apiKey 处理（pin 另行从环境变量取，缺失则拒绝）。
+    }
+  }
+  return { apiKey: trimmed };
+}
+
+function envAzureTenantPin(): string | undefined {
+  const raw = process.env["KANBANOS_AZURE_TENANT_HOST"]?.trim();
+  if (!raw) return undefined;
+  return /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `https://${raw}`;
+}
+
+/**
  * 包裹 Responses fetch：剥离 SDK 的 Authorization: Bearer 头，注入 api-key（调用方已显式设置的
  * 同名头优先，不覆盖），并在 URL 缺失时补 api-version=v1 查询参数（已有参数不覆盖）。
  */
@@ -35,13 +73,18 @@ export function createAzureOpenAIResponsesFetch(
   options?: { expectedBaseUrl?: string },
 ): typeof fetch {
   return async (input, init) => {
+    const credential = resolveAzureCredential(apiKey);
+    const effectiveApiKey = credential.apiKey;
+    // pin 来源优先级：登录凭据绑定 tenantHost > 本机环境变量 > 调用方显式 options
+    // （仅限代码内受信调用方直接传参；model-execution 不再从 provider-config headers 派生）。
+    const tenantPin = credential.tenantHost ?? envAzureTenantPin() ?? options?.expectedBaseUrl;
     const headers = new Headers(input instanceof Request ? input.headers : undefined);
     if (init?.headers !== undefined) {
       for (const [name, value] of new Headers(init.headers)) headers.set(name, value);
     }
     headers.delete("authorization");
     headers.delete("x-kanbanos-azure-tenant-host");
-    if (apiKey && !headers.has("api-key")) headers.set("api-key", apiKey);
+    if (effectiveApiKey && !headers.has("api-key")) headers.set("api-key", effectiveApiKey);
     const rawUrl =
       input instanceof Request ? input.url : typeof input === "string" ? input : input.href;
     let url = rawUrl;
@@ -61,15 +104,15 @@ export function createAzureOpenAIResponsesFetch(
         `Azure OpenAI api-key is only sent to https://*.openai.azure.com hosts; refusing ${parsed.origin}`,
       );
     }
-    if (apiKey && options?.expectedBaseUrl === undefined) {
-      throw new Error("Azure OpenAI api-key requires an independently pinned tenant host (x-kanbanos-azure-tenant-host); refusing to send to an unpinned tenant");
+    if (effectiveApiKey && tenantPin === undefined) {
+      throw new Error("Azure OpenAI api-key requires a tenant host pinned by login credential provenance (tenantHost in the materialized credential) or the KANBANOS_AZURE_TENANT_HOST environment variable; provider-config headers are not trusted for this pin; refusing to send to an unpinned tenant");
     }
-    if (options?.expectedBaseUrl !== undefined) {
+    if (tenantPin !== undefined) {
       let expected: URL;
       try {
-        expected = new URL(options.expectedBaseUrl);
+        expected = new URL(tenantPin);
       } catch {
-        throw new Error("Azure OpenAI configured endpoint is invalid; refusing to send the api-key");
+        throw new Error("Azure OpenAI pinned tenant host is invalid; refusing to send the api-key");
       }
       if (
         expected.protocol !== "https:" ||
@@ -78,7 +121,7 @@ export function createAzureOpenAIResponsesFetch(
         parsed.hostname !== expected.hostname
       ) {
         throw new Error(
-          `Azure OpenAI api-key is only sent to the configured tenant host ${expected.hostname}; refusing ${parsed.origin}`,
+          `Azure OpenAI api-key is only sent to the login-pinned tenant host ${expected.hostname}; refusing ${parsed.origin}`,
         );
       }
     }

@@ -11,7 +11,10 @@ function createExecution(fetchFn: typeof fetch): AiSdkModelExecution {
   const state: ModelRequestSecurityState = {
     createExecution: vi.fn(() => ({ protectTransport: vi.fn(() => fetchFn), take: vi.fn(() => []) })),
   };
-  return new AiSdkModelExecution({}, { requestSecurityState: state });
+  return new AiSdkModelExecution(
+    { env: { ...process.env, KANBANOS_ALLOW_UNAUTHENTICATED_EVENTSTREAM_TOOL_CALLS: "1" } },
+    { requestSecurityState: state },
+  );
 }
 
 function crc32(bytes: Uint8Array): number {

@@ -46,6 +46,9 @@ const CREDENTIAL_ENTRY_SPECS: Readonly<Record<string, CredentialEntrySpec>> = {
   "google-vertex": {
     required: ["adcPath"],
     idFields: [],
+    // project/location 可选录入：登录时写入 materialized 凭据成为目的地绑定，
+    // 运行时不再从导入的 provider-config headers 取目的地（见 vertex-kiro-fetch）。
+    optional: ["project", "location"],
   },
   // Amazon Bedrock（omp env hook `aws-bedrock`）：录入 IAM access key + region，sessionToken 可选；
   // 密钥序列化进凭据库（同 bedrock-mantle 的 sink 口径），region 只进 endpoint 元数据。
@@ -172,7 +175,20 @@ export async function credentialEntryResult(
     // 只存路径引用 + 登录时文件内容指纹：序列化凭据与 materialize 用的 apiKey 都是
     // {adcPath, adcSha256}，绝不写入文件里的 token/私钥素材。运行时要求指纹仍匹配，
     // 因此裸路径/导入配置指向 ambient ADC 文件不会被当作登录凭据 honors。
-    const serialized = JSON.stringify({ adcPath: realPath, adcSha256: sha256 });
+    const vertexProject = (flow.fields["project"] ?? "").trim();
+    const vertexLocation = (flow.fields["location"] ?? "").trim();
+    if (vertexProject.length > 0 && !/^[A-Za-z0-9][A-Za-z0-9-]*$/.test(vertexProject)) {
+      throw new AuthError("invalid_credential", "project is invalid");
+    }
+    if (vertexLocation.length > 0 && !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(vertexLocation)) {
+      throw new AuthError("invalid_credential", "location is invalid");
+    }
+    const serialized = JSON.stringify({
+      adcPath: realPath,
+      adcSha256: sha256,
+      ...(vertexProject.length > 0 ? { project: vertexProject } : {}),
+      ...(vertexLocation.length > 0 ? { location: vertexLocation } : {}),
+    });
     return {
       credential: {
         kind: "oauth",

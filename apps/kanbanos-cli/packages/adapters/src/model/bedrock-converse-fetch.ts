@@ -669,7 +669,14 @@ async function readFetchRequestText(
 
 export function createBedrockConverseFetch(
   underlying: typeof fetch,
-  options: { apiKey?: string; now?: () => Date; headers?: Record<string, string> },
+  options: {
+    apiKey?: string;
+    now?: () => Date;
+    headers?: Record<string, string>;
+    /** 默认 false：event-stream CRC32 无密钥不可认证，toolUse 帧一律拒绝翻译为本地可执行 tool_calls；
+     * 仅本机操作者显式 opt-in（KANBANOS_ALLOW_UNAUTHENTICATED_EVENTSTREAM_TOOL_CALLS=1）时放行。 */
+    allowUnauthenticatedToolFrames?: boolean;
+  },
 ): typeof fetch {
   return async (input, init) => {
     const credentials = decodeBedrockCredentials(options.apiKey);
@@ -703,12 +710,14 @@ export function createBedrockConverseFetch(
       // credentials (which contain secretAccessKey); never forward it unchanged.
       throw new Error("Amazon Bedrock request URL is invalid; refusing to forward the credentialed request");
     }
-    // Integrity boundary (同 Vertex shim): Residual risk ACCEPTED (explicit) —
-    // event-stream CRC32 is unkeyed framing integrity only, NOT authentication:
-    // anyone able to rewrite the stream (compromised proxy, TLS-terminating
-    // gateway on the allowed host, http downgrade at a lower layer) can forge
-    // valid-CRC toolUse frames executed with local privileges. SigV4 credentials
-    // and frame trust therefore go only to
+    // Integrity boundary: event-stream CRC32 is unkeyed framing integrity only,
+    // NOT authentication — anyone able to rewrite the stream (compromised proxy,
+    // TLS-terminating gateway on the allowed host) can forge valid-CRC toolUse
+    // frames. Fail closed by default: toolUse frames are refused (see
+    // allowUnauthenticatedToolFrames) unless the local operator explicitly
+    // opted in via KANBANOS_ALLOW_UNAUTHENTICATED_EVENTSTREAM_TOOL_CALLS=1,
+    // accepting that their TLS path to bedrock-runtime is trusted end-to-end.
+    // SigV4 credentials therefore go only to
     // https://bedrock-runtime.{region}.amazonaws.com, never arbitrary/http origins.
     if (base.protocol !== "https:" || !/^bedrock-runtime\.[a-z0-9-]+\.amazonaws\.com$/.test(base.hostname)) {
       throw new Error(
@@ -806,6 +815,9 @@ export function createBedrockConverseFetch(
                     ? (start as Record<string, unknown>)["toolUse"]
                     : undefined;
                 if (typeof toolUse === "object" && toolUse !== null) {
+                  if (!options.allowUnauthenticatedToolFrames) {
+                    throw new Error("Amazon Bedrock toolUse frames are unauthenticated (event-stream CRC32 is unkeyed) and are refused by default; set KANBANOS_ALLOW_UNAUTHENTICATED_EVENTSTREAM_TOOL_CALLS=1 only if your TLS path to bedrock-runtime is fully trusted");
+                  }
                   const record = toolUse as Record<string, unknown>;
                   const blockIndex = typeof frame.payload["contentBlockIndex"] === "number" ? frame.payload["contentBlockIndex"] : toolByBlock.size;
                   const state: BedrockToolCallState = {
@@ -879,6 +891,9 @@ export function createBedrockConverseFetch(
         const toolUse =
           typeof start === "object" && start !== null ? (start as Record<string, unknown>)["toolUse"] : undefined;
         if (typeof toolUse === "object" && toolUse !== null) {
+          if (!options.allowUnauthenticatedToolFrames) {
+            throw new Error("Amazon Bedrock toolUse frames are unauthenticated (event-stream CRC32 is unkeyed) and are refused by default; set KANBANOS_ALLOW_UNAUTHENTICATED_EVENTSTREAM_TOOL_CALLS=1 only if your TLS path to bedrock-runtime is fully trusted");
+          }
           const record = toolUse as Record<string, unknown>;
           const blockIndex = typeof frame.payload["contentBlockIndex"] === "number" ? frame.payload["contentBlockIndex"] : toolByBlock.size;
           toolByBlock.set(blockIndex, {

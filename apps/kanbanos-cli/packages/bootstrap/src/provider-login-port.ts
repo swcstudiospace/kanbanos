@@ -283,6 +283,13 @@ function credentialEntryFlow(
     const sessionToken = fields?.["sessionToken"]?.trim() ?? "";
     if (sessionToken.length > 0) values["sessionToken"] = sessionToken;
   }
+  // google-vertex 可选目的地绑定：project/location 透传到 auth 层写入 materialized 凭据。
+  if (providerId === "google-vertex") {
+    for (const name of ["project", "location"] as const) {
+      const value = fields?.[name]?.trim() ?? "";
+      if (value.length > 0) values[name] = value;
+    }
+  }
   if (missing.length > 0) {
     throw new ProtocolRequestError(-32602, `${providerId} requires fields: ${missing.join(", ")}`);
   }

@@ -50,9 +50,9 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
         api: {
           type: "azure-openai-responses",
           baseUrl: "https://example.openai.azure.com/openai/v1",
-          headers: { "x-kanbanos-azure-tenant-host": "example.openai.azure.com" },
         },
-        access: { type: "api-key", apiKey: "azure-key" },
+        // 登录绑定凭据：tenant pin 只来自凭据本身的 tenantHost，不取配置 headers。
+        access: { type: "api-key", apiKey: JSON.stringify({ apiKey: "azure-key", tenantHost: "example.openai.azure.com" }) },
       },
     });
     const resolved = bound.resolveRequest({

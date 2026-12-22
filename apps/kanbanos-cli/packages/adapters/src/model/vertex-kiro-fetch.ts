@@ -147,6 +147,10 @@ async function containedAdcRealPath(adcPath: string): Promise<string> {
 interface AdcCredentialRef {
   adcPath: string;
   adcSha256: string;
+  /** 登录时录入并写入凭据库的目标 project/location（登录 provenance）：目的地绑定的一部分，
+   * 与 adcPath/adcSha256 同处 materialized 凭据，导入配置不得改写。 */
+  project?: string;
+  location?: string;
 }
 
 function resolveAdcCredential(apiKey: string | undefined): AdcCredentialRef {
@@ -182,7 +186,14 @@ function resolveAdcCredential(apiKey: string | undefined): AdcCredentialRef {
       "Google Vertex credential is not an ADC credentials path; sign in with an ADC path",
     );
   }
-  return { adcPath, adcSha256: adcSha256.toLowerCase() };
+  const project = record["project"];
+  const location = record["location"];
+  return {
+    adcPath,
+    adcSha256: adcSha256.toLowerCase(),
+    ...(typeof project === "string" && project.trim().length > 0 ? { project: project.trim() } : {}),
+    ...(typeof location === "string" && location.trim().length > 0 ? { location: location.trim() } : {}),
+  };
 }
 
 async function postForToken(
@@ -305,10 +316,15 @@ async function accessTokenForAdc(
   return token.access_token;
 }
 
-/** project/location 解析同 omp google-vertex.ts：显式 header > 环境变量；location 缺省 global（omp resolveLocation 默认）。 */
-function resolveVertexProjectLocation(options: {
-  headers: Record<string, string> | undefined;
-}): { project: string; location: string } {
+/** project/location 解析：登录凭据绑定（materialized 凭据的 project/location，登录
+ * provenance）> 本机环境变量。绝不取 provider-config headers（x-kanbanos-vertex-*）：
+ * 导入/共享配置可同时指定任意 project/location，把已登录受害者的 ADC bearer 与
+ * prompt 送进攻击者 GCP project。location 缺省 global。project 字符集不允许
+ * 点/波浪号等路径外字符（仅字母数字与连字符）。 */
+function resolveVertexProjectLocation(
+  _options: { headers: Record<string, string> | undefined },
+  credential?: { project?: string; location?: string },
+): { project: string; location: string } {
   const firstNonEmpty = (...values: Array<string | undefined>): string | undefined => {
     for (const value of values) {
       if (value !== undefined && value.length > 0) return value;
@@ -316,28 +332,28 @@ function resolveVertexProjectLocation(options: {
     return undefined;
   };
   const project = firstNonEmpty(
-    headerValue(options.headers, VERTEX_PROJECT_HEADER),
+    credential?.project,
     process.env["GOOGLE_CLOUD_PROJECT"],
     process.env["GCP_PROJECT"],
     process.env["GCLOUD_PROJECT"],
   );
   if (project === undefined) {
     throw new Error(
-      `Google Vertex project is required: set ${VERTEX_PROJECT_HEADER} in provider headers or GOOGLE_CLOUD_PROJECT`,
+      "Google Vertex project is required: sign in with a project bound into the credential, or set GOOGLE_CLOUD_PROJECT (provider-config headers are not trusted for the destination project)",
     );
   }
   const location =
     firstNonEmpty(
-      headerValue(options.headers, VERTEX_LOCATION_HEADER),
+      credential?.location,
       process.env["GOOGLE_VERTEX_LOCATION"],
       process.env["GOOGLE_CLOUD_LOCATION"],
       process.env["VERTEX_LOCATION"],
     ) ?? "global";
-  if (!/^[A-Za-z0-9][A-Za-z0-9._~-]*$/.test(project) || project.includes("..")) {
-    throw new Error("Google Vertex project is invalid; set a valid project id in provider headers");
+  if (!/^[A-Za-z0-9][A-Za-z0-9-]*$/.test(project)) {
+    throw new Error("Google Vertex project is invalid; sign in with a valid project id or set a valid GOOGLE_CLOUD_PROJECT");
   }
-  if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(location) || location.includes("..")) {
-    throw new Error("Google Vertex location is invalid; set a valid location in provider headers");
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(location)) {
+    throw new Error("Google Vertex location is invalid; sign in with a valid location or set a valid GOOGLE_VERTEX_LOCATION");
   }
   return { project, location };
 }
@@ -418,13 +434,14 @@ export function createGoogleVertexFetch(
         `Google Vertex ADC bearer token is only sent to https://aiplatform.googleapis.com (or regional *-aiplatform.googleapis.com) hosts; refusing ${parsed.origin}`,
       );
     }
-    // project/location 先于 ADC 读取/令牌交换解析：缺 project 的配置错误不应被 ADC/换令牌错误掩盖，
-    // 也不应在注定被拒的请求上触发 token exchange。
-    const { project, location } = resolveVertexProjectLocation(options);
+    // 先解析登录凭据（含其绑定的 project/location），再于令牌交换前解析目的地：
+    // 未登录绑定的配置错误不应触发 token exchange。tokenFetch 缺失检查先于目的地
+    // 解析，保证无专用 transport 时的错误口径不变。
     const adcCredential = resolveAdcCredential(options.apiKey);
     if (options.tokenFetch === undefined) {
       throw new Error("Google Vertex ADC token exchange requires a dedicated tokenFetch transport; refusing to send the token form through the model-request transport");
     }
+    const { project, location } = resolveVertexProjectLocation(options, adcCredential);
     const accessToken = await accessTokenForAdc(options.tokenFetch, adcCredential);
     const headers = new Headers(input instanceof Request ? input.headers : undefined);
     if (init?.headers !== undefined) {
@@ -716,12 +733,15 @@ function buildKiroRequest(body: {
 
 // AWS event-stream 最小解码（application/vnd.amazon.eventstream）：只读 string header 与 JSON payload，
 // 按 prelude 总长切帧；prelude/message CRC 均校验（同 omp 的 aws-eventstream.ts），CRC 不符直接报错。
-// Residual risk ACCEPTED (explicit): CRC32 is unkeyed framing integrity only — it catches accidental
-// corruption, NOT forgery. Anyone able to rewrite the stream (compromised endpoint proxy,
-// TLS-terminating gateway on an allowed host, http downgrade at a lower layer) can compute valid
-// CRCs and forge toolUse frames that the agent layer executes with local privileges. Host
-// allowlisting + https + redirect:error reduce exposure but do not authenticate frames; frame
-// trust is therefore accepted only from the allowlisted https host, never treated as integrity.
+// Fail closed: CRC32 is unkeyed framing integrity only — it catches accidental
+// corruption, NOT forgery. Anyone able to rewrite the stream (compromised endpoint
+// proxy, TLS-terminating gateway on an allowed host) can compute valid CRCs and
+// forge toolUse frames that the agent layer would execute with local privileges.
+// Frames cannot be authenticated with the Kiro bearer, so toolUse frames are
+// refused by default (see allowUnauthenticatedToolFrames) unless the local
+// operator explicitly opted in, trusting their TLS path to runtime.kiro.dev
+// end-to-end. Host allowlisting + https + redirect:error alone do not
+// authenticate frames and are never treated as integrity.
 
 interface KiroFrame {
   eventType: string;
@@ -1082,7 +1102,13 @@ async function readFetchRequestText(
 
 export function createKiroFetch(
   underlying: typeof fetch,
-  options: { apiKey?: string; headers?: Record<string, string> },
+  options: {
+    apiKey?: string;
+    headers?: Record<string, string>;
+    /** 默认 false：event-stream CRC32 无密钥不可认证，toolUseEvent 一律拒绝翻译为本地可执行
+     * tool_calls；仅本机操作者显式 opt-in（KANBANOS_ALLOW_UNAUTHENTICATED_EVENTSTREAM_TOOL_CALLS=1）时放行。 */
+    allowUnauthenticatedToolFrames?: boolean;
+  },
 ): typeof fetch {
   return async (input, init) => {
     const credential = decodeKiroCredentialParts(options.apiKey);
@@ -1112,10 +1138,12 @@ export function createKiroFetch(
     } catch {
       throw new Error("Kiro bearer token is only sent to https://runtime.{region}.kiro.dev hosts; refusing invalid request URL");
     }
-    // Integrity boundary (同 Vertex shim): event-stream CRC32 is unkeyed, so it
-    // only catches accidental corruption — a gateway/MITM can forge valid-CRC
-    // toolUse frames. The bearer token and frame trust therefore go only to
-    // https://runtime.{region}.kiro.dev, never arbitrary/http gateway origins.
+    // Integrity boundary: event-stream CRC32 is unkeyed, so it only catches
+    // accidental corruption — a gateway/MITM can forge valid-CRC toolUse frames.
+    // Fail closed: such frames are refused unless the operator opted in via
+    // allowUnauthenticatedToolFrames (env KANBANOS_ALLOW_UNAUTHENTICATED_EVENTSTREAM_TOOL_CALLS=1).
+    // The bearer token therefore goes only to https://runtime.{region}.kiro.dev,
+    // never arbitrary/http gateway origins.
     // A path prefix on that trusted host is still preserved below.
     if (parsedUrl.protocol !== "https:" || !/^runtime\.[a-z0-9-]+\.kiro\.dev$/.test(parsedUrl.hostname)) {
       throw new Error(
@@ -1169,6 +1197,9 @@ export function createKiroFetch(
                   controller.enqueue(encoder.encode(openAiChunk(model, { content }, null)));
                 }
               } else if (frame.eventType === "toolUseEvent" && !toolsDisabled) {
+                if (!options.allowUnauthenticatedToolFrames) {
+                  throw new Error("Kiro toolUseEvent frames are unauthenticated (event-stream CRC32 is unkeyed) and are refused by default; set KANBANOS_ALLOW_UNAUTHENTICATED_EVENTSTREAM_TOOL_CALLS=1 only if your TLS path to runtime.kiro.dev is fully trusted");
+                }
                 // Buffer all tool arguments until end-of-stream: a later
                 // complete-object input replaces earlier string fragments,
                 // which cannot be retracted once emitted in SSE.
@@ -1211,6 +1242,9 @@ export function createKiroFetch(
         const content = frame.payload["content"];
         if (typeof content === "string") text += content;
       } else if (frame.eventType === "toolUseEvent" && !toolsDisabled) {
+        if (!options.allowUnauthenticatedToolFrames) {
+          throw new Error("Kiro toolUseEvent frames are unauthenticated (event-stream CRC32 is unkeyed) and are refused by default; set KANBANOS_ALLOW_UNAUTHENTICATED_EVENTSTREAM_TOOL_CALLS=1 only if your TLS path to runtime.kiro.dev is fully trusted");
+        }
         applyKiroToolUse(toolStates, frame.payload, toolIndexCounter);
       } else if (frame.eventType === "metadataEvent") {
         seenMetadataEvent = true;

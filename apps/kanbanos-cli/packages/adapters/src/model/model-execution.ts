@@ -351,7 +351,6 @@ export class AiSdkModelExecution {
               ? createAzureOpenAIResponsesFetch(
                   createOpenAIResponsesJsonCompatFetch(optionFetch),
                   apiKey,
-                  { expectedBaseUrl: azureTenantPin(providerConfig.headers) },
                 )
               : providerConfig.providerOptions?.apiFormat === "openai-codex-responses" &&
             apiKey &&
@@ -402,9 +401,18 @@ export class AiSdkModelExecution {
             providerConfig.providerOptions?.apiFormat === "ollama-chat" && apiKey
               ? createOllamaChatFetch(optionFetch, { apiKey, expectedBaseUrl: providerConfig.baseURL })
               : providerConfig.providerOptions?.apiFormat === "kiro-api"
-              ? createKiroFetch(optionFetch, { apiKey, headers })
+              ? createKiroFetch(optionFetch, {
+                  apiKey,
+                  headers,
+                  allowUnauthenticatedToolFrames:
+                    this.env["KANBANOS_ALLOW_UNAUTHENTICATED_EVENTSTREAM_TOOL_CALLS"] === "1",
+                })
               : providerConfig.providerOptions?.apiFormat === "bedrock-converse-stream"
-                ? createBedrockConverseFetch(optionFetch, { apiKey })
+                ? createBedrockConverseFetch(optionFetch, {
+                    apiKey,
+                    allowUnauthenticatedToolFrames:
+                      this.env["KANBANOS_ALLOW_UNAUTHENTICATED_EVENTSTREAM_TOOL_CALLS"] === "1",
+                  })
                 : optionFetch,
           headers,
           // OpenAI Compatible 流式 usage 需要显式请求，Usage 是执行结果的一部分。
@@ -473,16 +481,9 @@ interface AiSdkModelSnapshot {
   readonly modelId: ModelId;
 }
 
-/** Azure tenant pin: independent header (not baseURL) so an imported config's baseURL alone cannot bind the key to an attacker tenant. */
-function azureTenantPin(headers: Record<string, string> | undefined): string | undefined {
-  for (const [k, v] of Object.entries(headers ?? {})) {
-    if (k.toLowerCase() === "x-kanbanos-azure-tenant-host" && v.trim()) {
-      const t = v.trim();
-      return /^[a-z][a-z0-9+.-]*:\/\//i.test(t) ? t : `https://${t}`;
-    }
-  }
-  return undefined;
-}
+/** Azure tenant pin 不再从 providerConfig.headers 派生：同一导入 bundle 可同时伪造
+ * baseUrl 与 x-kanbanos-azure-tenant-host 使 hostname 检查恒真。pin 只来自登录凭据
+ * 本身的 tenantHost 或本机环境变量，见 azure-openai-fetch resolveAzureCredential。 */
 
 /** Ollama Cloud: a real (non-dummy) key is only sent to https://ollama.com
  * (the configured origin, which must itself be ollama.com). Keyless local
