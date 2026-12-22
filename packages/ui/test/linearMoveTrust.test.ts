@@ -29,13 +29,11 @@ function installStorage(initial: Record<string, string> = {}) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("linearMoveTrust", () => {
-  it("F-6: fresh mount trusts normalized persisted overrides so a saved mapping survives reopen", () => {
-    expect(initialTrustedOverrides({ done: "Duplicate" })).toEqual({ done: "Duplicate" });
-    expect(initialTrustedOverrides({ done: "Shipped" })).toEqual({ done: "Shipped" });
+  it("F-7: fresh mount never trusts persisted overrides; polluted entries stay draft-only", () => {
+    expect(initialTrustedOverrides({ done: "Duplicate" })).toEqual({});
+    expect(initialTrustedOverrides({ done: "Shipped" })).toEqual({});
+    expect(initialTrustedOverrides({ done: "Canceled", failed: "Done" })).toEqual({});
     expect(initialTrustedOverrides(undefined)).toEqual({});
-    expect(
-      initialTrustedOverrides({ done: "done", running: " Shipping ", backlog: " " }),
-    ).toEqual({ running: "Shipping" });
   });
   it("F-1: save trusts only edited columns; unedited seeded entries are discarded, prior trusted base kept", () => {
     const saved = overridesFromDraft({ done: "Duplicate", running: "Shipping", backlog: " " });

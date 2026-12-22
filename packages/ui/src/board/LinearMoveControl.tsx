@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import {
   LINEAR_COLUMN_STATE,
   normalizeLinearColumnStateOverrides,
@@ -13,7 +13,6 @@ import { useKanbanOSIntl } from "@/i18n/IntlProvider.js";
 import { COLUMN_LABEL_ID } from "@/board/columnLabels.js";
 import { attemptLinearColumnMove } from "@/board/linearIssueMove.js";
 import {
-  editedColumnsAfterExternalChange,
   initialTrustedOverrides,
   persistedOverridesAfterSave,
   serializeLinearColumnStateOverrides,
@@ -59,20 +58,24 @@ export function LinearMoveControl({
   // 草稿按任务+workspace 定键；serialized 比较避免父组件换新对象引用就冲掉未保存输入。
   const scopeKey = `${task.taskId}\0${linearColumnStateScopeKey(task.workspacePath, task.workspaceIdentity)}`;
   const serializedProp = serializeLinearColumnStateOverrides(columnStateOverrides);
-  const scopeRef = useRef(scopeKey);
-  const serializedRef = useRef(serializedProp);
-  // 可信映射与编辑追踪一律用 state：渲染期（adjustment）只调用 setState，
-  // 绝不在渲染中写 ref；move() 直接读 trustedOverrides state，与渲染展示同源（F-8）。
-  // 落盘映射经 normalize 后在挂载时即可信依据（跨列冲突由 plan 拒绝），
-  // 未保存草稿只进 mappingDraft、不进 trustedOverrides（F-6）。
+  // 单一渲染期 adjustment 同时处理换 scope 与外部 prop 变化（F-9）：不再有
+  // useEffect+ref 双通道同步，saveMapping 也不预写 ref 压制父组件回声。
+  // 落盘值挂载不信任（F-7）、只作草稿种子；move() 只读本会话保存确立的 trusted。
   const [dirty, setDirty] = useState(false);
   const [editedColumns, setEditedColumns] = useState<ReadonlySet<string>>(new Set());
   const [trustedOverrides, setTrustedOverrides] = useState<LinearColumnStateOverrides>(() =>
     initialTrustedOverrides(columnStateOverrides),
   );
+  // 本会话 saveMapping 落盘值的序列化：父组件回声与之相同即自家保存（信任
+  // 已由 saveMapping 确立，无需再采纳）；不同则为真正的外部变化（或父组件
+  // 规范化出不同值），fail-closed 清信任、只更新种子草稿，绝不采纳（F-7/F-9）。
+  const [ownSavedSerialized, setOwnSavedSerialized] = useState<string | null>(null);
   const [prevScopeKey, setPrevScopeKey] = useState(scopeKey);
+  const [prevSerializedProp, setPrevSerializedProp] = useState(serializedProp);
   if (prevScopeKey !== scopeKey) {
     setPrevScopeKey(scopeKey);
+    setPrevSerializedProp(serializedProp);
+    setOwnSavedSerialized(null);
     setTrustedOverrides(initialTrustedOverrides(columnStateOverrides));
     setEditedColumns(new Set());
     setDirty(false);
@@ -80,45 +83,28 @@ export function LinearMoveControl({
     setMappingSaved(false);
     setMappingSaveFailed(false);
     setFeedback(null);
-  }
-  const applyTrustedOverrides = (next: LinearColumnStateOverrides) => {
-    setTrustedOverrides(next);
-  };
-
-  useEffect(() => {
-    const scopeChanged = scopeRef.current !== scopeKey;
-    const externalChanged = serializedRef.current !== serializedProp;
-    if (!scopeChanged && !externalChanged) return;
-    scopeRef.current = scopeKey;
-    serializedRef.current = serializedProp;
-    // 外部 prop 变化后采纳其规范化落盘值为可信值；脏草稿保留、不进 trusted（F-6）。
-    applyTrustedOverrides(
-      trustedOverridesAfterExternalChange({
-        scopeChanged,
-        dirty,
-        persisted: columnStateOverrides,
-        currentTrusted: trustedOverrides,
-      }),
-    );
-    const nextEdited = editedColumnsAfterExternalChange({
-      scopeChanged,
-      dirty,
-      editedColumns,
-    });
-    if (scopeChanged || !dirty) {
-      setEditedColumns(nextEdited);
-      setDirty(false);
-      setMappingDraft({ ...normalizeLinearColumnStateOverrides(columnStateOverrides ?? {}) });
-      setMappingSaved(false);
-      setMappingSaveFailed(false);
-    } else {
-      setMappingSaved(false);
+  } else if (prevSerializedProp !== serializedProp) {
+    setPrevSerializedProp(serializedProp);
+    if (serializedProp !== ownSavedSerialized) {
+      setTrustedOverrides(
+        trustedOverridesAfterExternalChange({
+          scopeChanged: false,
+          dirty,
+          persisted: columnStateOverrides,
+          currentTrusted: trustedOverrides,
+        }),
+      );
+      setOwnSavedSerialized(null);
+      if (!dirty) {
+        setEditedColumns(new Set());
+        setMappingDraft({ ...normalizeLinearColumnStateOverrides(columnStateOverrides ?? {}) });
+        setMappingSaved(false);
+        setMappingSaveFailed(false);
+      } else {
+        setMappingSaved(false);
+      }
     }
-    // dirty/trustedOverrides/editedColumns are read via closure above: they
-    // must be deps (F-4) so an external change coinciding with an edit never
-    // acts on a stale snapshot. The scopeRef/serializedRef guard makes the
-    // extra runs no-ops once refs are synced.
-  }, [scopeKey, serializedProp, columnStateOverrides, dirty, trustedOverrides, editedColumns]);
+  }
 
   const saveMapping = () => {
     if (!onSaveColumnStateOverrides) return;
@@ -135,10 +121,12 @@ export function LinearMoveControl({
     // normalization the parent applies), not the pre-normalization `next`,
     // so a parent-normalized prop cannot later differ and discard this trust.
     const persisted = normalizeLinearColumnStateOverrides(next);
-    serializedRef.current = serializeLinearColumnStateOverrides(persisted);
+    // 不预写任何 ref（F-9）：父组件回声经状态比对识别为自家保存后由渲染期
+    // adjustment 忽略；父组件规范化不同则在那里 fail-closed 清信任对齐。
+    setOwnSavedSerialized(serializeLinearColumnStateOverrides(persisted));
     setEditedColumns(new Set());
-    // 落盘值即本次保存后唯一可信值；草稿同步收敛到它，未编辑种子条目不再残留。
-    applyTrustedOverrides(persisted);
+    // 本次保存值即本会话唯一可信值；草稿同步收敛到它，未编辑种子条目不再残留（F-7）。
+    setTrustedOverrides(persisted);
     setMappingDraft({ ...persisted });
     setMappingSaveFailed(false);
     setMappingSaved(true);

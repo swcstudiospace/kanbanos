@@ -30,21 +30,22 @@ export function overridesFromDraft(
 }
 
 /**
- * 挂载时信任已持久化的规范化映射：值已由 normalize 清洗（只认可移动列、
- * trim 非空、默认名大小写变体丢弃），跨列同名冲突由 planLinearColumnMove
- * 以 state-conflict 拒绝。先前永不信任落盘值会让上一会话保存的映射在重开
- * 窗口后只显示在草稿里、实际移动却回退默认列（F-6）。
+ * 挂载不信任已持久化映射（fail-closed，F-7）：normalize 只校验形状，任意
+ * 非空字符串（如污染写入的 {done:'Duplicate'}）都能通过，与上一会话用户
+ * 在窗口内显式保存的值无法靠取值区分。落盘值只作草稿种子显示，只有本会话
+ * 内在窗口里编辑+保存（trustedOverridesAfterSave）才进可信映射。
  */
 export function initialTrustedOverrides(
   persisted?: LinearColumnStateOverrides,
 ): LinearColumnStateOverrides {
-  return normalizeLinearColumnStateOverrides(persisted ?? {});
+  void persisted;
+  return {};
 }
 
 /**
- * 外部 prop 变化后的可信值：即新持久化值的规范化结果（换 scope 亦然，
- * 新 scope 未保存映射时自然回退默认）。未保存草稿只存在于草稿 state、
- * 不进 trusted，故脏草稿期间采纳落盘值不会把半截输入用于移动（F-6）。
+ * 外部 prop 变化不采纳落盘值为可信值（F-7）：同理，外部写入/被污染的持久化
+ * 值只能更新草稿种子供用户查看与清除，不得直接用于移动；本会话保存的回声
+ * 由 saveMapping 的 trusted state 自行确立，不经此处。
  */
 export function trustedOverridesAfterExternalChange(params: {
   scopeChanged: boolean;
@@ -54,8 +55,9 @@ export function trustedOverridesAfterExternalChange(params: {
 }): LinearColumnStateOverrides {
   void params.scopeChanged;
   void params.dirty;
+  void params.persisted;
   void params.currentTrusted;
-  return normalizeLinearColumnStateOverrides(params.persisted ?? {});
+  return {};
 }
 
 /**

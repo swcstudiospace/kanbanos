@@ -1,0 +1,385 @@
+{
+  "briefHash": "4447a0da9422aeccf76cb99621f5cb40fb92593d2d04864169684c79a972c63f",
+  "verdict": {
+    "briefHash": "4447a0da9422aeccf76cb99621f5cb40fb92593d2d04864169684c79a972c63f",
+    "repo": "swcstudiospace/kanbanos",
+    "pr": 97,
+    "headSha": "63c3f445f071603eedd52caf92909bd971c92b51",
+    "round": 2,
+    "score": {
+      "score": 0,
+      "rubricVersion": "v2",
+      "openBlockers": 0,
+      "openMajors": 4,
+      "openMinors": 2,
+      "openNits": 0,
+      "minorDeduction": 1,
+      "caps": [],
+      "missingStages": [
+        "incumbent"
+      ],
+      "stagesComplete": false
+    },
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 97,
+        "headSha": "63c3f445f071603eedd52caf92909bd971c92b51",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "packages/ui/src/board/LinearMoveControl.tsx: saveMapping pre-writes serializedRef.current to the anticipated persisted value, but the effect (deps include dirty/trustedOverrides/editedColumns) next co",
+        "body": "packages/ui/src/board/LinearMoveControl.tsx: saveMapping pre-writes serializedRef.current to the anticipated persisted value, but the effect (deps include dirty/trustedOverrides/editedColumns) next compares that ref to the actual prop. If the parent does not echo the new prop in the same batch - e.g. the included test stub onSave returning true without updating columnStateOverrides - the unchanged prop is treated as an external change, trustedOverridesAfterExternalChange adopts the old prop and the draft is reset, discarding the just-saved mapping before move; the included save-then-move test expectations cannot hold as written.",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 97,
+        "headSha": "63c3f445f071603eedd52caf92909bd971c92b51",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "packages/shared/src/board/taskIssueLinks.ts: planLinearColumnMove's state-conflict guard compares the target only against other columns' effective names (normalized[other] ?? default), not their defau",
+        "body": "packages/shared/src/board/taskIssueLinks.ts: planLinearColumnMove's state-conflict guard compares the target only against other columns' effective names (normalized[other] ?? default), not their default names. A pair-swapped map such as {done: 'Canceled', failed: 'Done'} therefore passes the guard for both columns and routes the Done column to Linear's Canceled state, contrary to the comment claiming default/override coverage in both directions.",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-3",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 97,
+        "headSha": "63c3f445f071603eedd52caf92909bd971c92b51",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "packages/ui/src/board/BoardPage.tsx: the drag/keyboard path reads raw persisted overrides via readLinearColumnStateOverrides(task.workspacePath, task.workspaceIdentity) and executes attemptLinearColum",
+        "body": "packages/ui/src/board/BoardPage.tsx: the drag/keyboard path reads raw persisted overrides via readLinearColumnStateOverrides(task.workspacePath, task.workspaceIdentity) and executes attemptLinearColumnMove with the victim's Linear token without displaying or confirming the target state, unlike LinearMoveControl's target label. A same-origin localStorage write can set an arbitrary existing workflow state name (e.g. done: 'Duplicate') and a victim drag silently moves the linked issue there.",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-4",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 97,
+        "headSha": "63c3f445f071603eedd52caf92909bd971c92b51",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": ".muse-review-artifacts/shadow-1.json (312 lines of generated panel data for a stale head) plus empty shadow-2.json/shadow-3.json are committed despite the new .gitignore entry for that directory; alre",
+        "body": ".muse-review-artifacts/shadow-1.json (312 lines of generated panel data for a stale head) plus empty shadow-2.json/shadow-3.json are committed despite the new .gitignore entry for that directory; already-tracked files are not untracked by the ignore rule, so generated review artifacts ship in the repo contrary to the added comment.",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-5",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 97,
+        "headSha": "63c3f445f071603eedd52caf92909bd971c92b51",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "packages/ui/src/board/BoardPage.tsx"
+        },
+        "title": "Polluted localStorage Linear column-state overrides are executed silently on the board drag/keyboard path with the victim's Linear token, routing linked issues to arbitrary workflow states (e.g. Cance",
+        "body": "Polluted localStorage Linear column-state overrides are executed silently on the board drag/keyboard path with the victim's Linear token, routing linked issues to arbitrary workflow states (e.g. Canceled/Duplicate) that the cross-column conflict guard was meant to prevent.\n\nChain: 1) Attacker with a limited same-origin localStorage write that cannot read the Linear credential vault writes kanbanos-board-linear-column-states for the victim workspace key, e.g. pair-swapped {done:'Canceled',failed:'Done'} or single {done:'Duplicate'}. 2) normalizeLinearColumnStateOverrides keeps any trimmed non-empty string differing from its own column default, with no allowlist of legitimate workflow states. 3) Victim drags a Linear-linked task to Done; BoardPage reads the raw map via readLinearColumnStateOverrides(task.workspacePath, task.workspaceIdentity) on every drag and passes it to attemptLinearColumnMove, with no target-state display or confirmation on that path. 4) planLinearColumnMove's state-conflict check only compares the target against other movable columns' effective names (normalized[other] ?? default), so pair-swapped Canceled or non-column states like Duplicate pass. 5) pickLinearStateId case-insensitively matches any team workflow state by that name and moveLinkedLinearIssues issues the issueUpdate mutation with the victim's token, silently moving the issue to the attacker-chosen state.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the diff: normalizeLinearColumnStateOverrides in taskIssueLinks.ts accepts arbitrary non-default strings and BoardPage.tsx independently reads persisted localStorage on every drag, separate from LinearMoveControl's trustedOverrides and target-state label\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-6",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 97,
+        "headSha": "63c3f445f071603eedd52caf92909bd971c92b51",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "packages/ui/src/board/linearMoveTrust.ts"
+        },
+        "title": "A polluted persisted mapping is legitimized as trusted on mount, survives unrelated saves that were meant to discard unedited seeded entries, spreads by workspace identity alone, and can persistently ",
+        "body": "A polluted persisted mapping is legitimized as trusted on mount, survives unrelated saves that were meant to discard unedited seeded entries, spreads by workspace identity alone, and can persistently block unrelated column moves with no reset surface on the drag path.\n\nChain: 1) Attacker writes one polluted entry such as {done:'Canceled'} under a workspace identity key; linearColumnStateScopeKey/workspaceKey uses trimmed workspaceIdentity over path, so the entry applies to any task sharing that identity regardless of workspacePath. 2) LinearMoveControl initialTrustedOverrides and trustedOverridesAfterExternalChange adopt the normalized persisted map as trusted on mount/external change. 3) persistedOverridesAfterSave/trustedOverridesAfterSave seed the result from that trusted base, so saving an unrelated edited column preserves the polluted unedited entry instead of discarding the seed as intended. 4) While present, planLinearColumnMove('failed',...) computes target Canceled, finds it equal to done's effective name, and returns state-conflict, moving nothing; collided pairs likewise block both columns. 5) BoardPage drag/keyboard moves read the same map fresh each time and offer no mapping display or reset, so board and Linear silently desynchronize across sessions until the victim finds the TaskWindow editor.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the diff: initialTrustedOverrides/trustedOverridesAfterExternalChange trust persisted values while persistedOverridesAfterSave preserves the prior trusted base for unedited columns, and the shared test codifies planLinearColumnMove('failed',[linear],{done:'Canceled'}) returning state-conflict\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      }
+    ],
+    "stageRuns": [
+      {
+        "stage": "kb-context",
+        "status": "ran",
+        "detail": "5 parts across 19 files"
+      },
+      {
+        "stage": "ember",
+        "status": "ran",
+        "detail": "score 2 confidence 0.7"
+      },
+      {
+        "stage": "claude",
+        "status": "failed",
+        "detail": "claude review failed (exit 127): env: ‘claude’: No such file or directory"
+      },
+      {
+        "stage": "security",
+        "status": "ran",
+        "detail": "2 trio findings"
+      },
+      {
+        "stage": "sca",
+        "status": "ran",
+        "detail": "no dependency manifest or lockfile changes"
+      },
+      {
+        "stage": "opengrep",
+        "status": "ran",
+        "detail": "0 finding(s) from 0 match(es) on added lines (18 file(s) scanned, engine cache)"
+      },
+      {
+        "stage": "ai-security",
+        "status": "ran",
+        "detail": "2 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      },
+      {
+        "stage": "adversary",
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/kanbanos/kanbanos (cwd default)\nmuse: warning: rules file at /home/runner/work/kanbanos/kanbanos/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Skills: 26 loaded ·)"
+      }
+    ],
+    "panelComplete": false,
+    "gateEligible": false,
+    "enforcement": {
+      "stages": [
+        {
+          "stage": "sca",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "opengrep",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "aiSecurity",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "trex",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "panel",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        }
+      ]
+    },
+    "synthesisAt": 1797973439651,
+    "signature": "1c1b95deb8b1143d7a9feee031bd5bcc8c351cb1eb906e9a3c922b6c1368edb0"
+  },
+  "panelScore": {
+    "score": 0,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 4,
+    "openMinors": 2,
+    "openNits": 0,
+    "minorDeduction": 1,
+    "caps": [],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 2,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 1,
+    "openMinors": 6,
+    "openNits": 0,
+    "minorDeduction": 2,
+    "caps": [],
+    "missingStages": [],
+    "stagesComplete": true
+  },
+  "incumbentStageRuns": [
+    {
+      "stage": "incumbent",
+      "status": "ran"
+    },
+    {
+      "stage": "sca",
+      "status": "ran",
+      "detail": "no dependency manifest or lockfile changes"
+    },
+    {
+      "stage": "opengrep",
+      "status": "ran",
+      "detail": "0 finding(s) from 0 match(es) on added lines (16 file(s) scanned, engine cache)"
+    },
+    {
+      "stage": "ai-security",
+      "status": "ran",
+      "detail": "3 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+    }
+  ],
+  "diff": {
+    "agreed": [],
+    "panelOnly": [
+      "packages/ui/src/board/boardpage.tsx|security|Polluted localStorage Linear column-state overrides are executed silently on the board drag/keyboard path with the victi",
+      "packages/ui/src/board/linearmovetrust.ts|security|A polluted persisted mapping is legitimized as trusted on mount, survives unrelated saves that were meant to discard une",
+      "|correctness|.muse-review-artifacts/shadow-1.json (312 lines of generated panel data for a stale head) plus empty shadow-2.json/shado",
+      "|correctness|packages/shared/src/board/taskIssueLinks.ts: planLinearColumnMove's state-conflict guard compares the target only agains",
+      "|correctness|packages/ui/src/board/BoardPage.tsx: the drag/keyboard path reads raw persisted overrides via readLinearColumnStateOverr",
+      "|correctness|packages/ui/src/board/LinearMoveControl.tsx: saveMapping pre-writes serializedRef.current to the anticipated persisted v"
+    ],
+    "incumbentOnly": [
+      ".muse-review-artifacts/shadow-2.json|pattern-consistency|Empty review-artifact placeholder files (.muse-review-artifacts/shadow-2.json, shadow-3.json) are committed even though ",
+      "packages/shared/src/board/taskissuelinks.ts|security|The same polluted-map primitive creates a silent availability/desynchronization chain in the opposite direction: a singl",
+      "packages/ui/src/board/boardpage.tsx|correctness|BoardPage reads the raw persisted map on every drag/keyboard move with no display/reset surface. Combined with the cross",
+      "packages/ui/src/board/boardpage.tsx|security|BoardPage's drag/keyboard path executes persisted Linear column-state overrides from localStorage with the victim's Line",
+      "packages/ui/src/board/linearmovecontrol.tsx|correctness|The useEffect dependency array includes dirty/trustedOverrides/editedColumns but the body early-returns when scope and s",
+      "packages/ui/src/board/linearmovecontrol.tsx|security|Persisted overrides are trusted on mount (initialTrustedOverrides/trustedOverridesAfterExternalChange) and on the BoardP",
+      "packages/ui/src/board/linearmovetrust.ts|security|Once polluted, the malicious mapping is workspace-scoped and self-preserving: it applies to every task in that workspace"
+    ]
+  },
+  "perLens": [
+    {
+      "lens": "kb-context",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "ember",
+      "raised": 4,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "claude",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "security",
+      "raised": 2,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "adversary",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    }
+  ],
+  "spend": {
+    "runId": "ci-swcstudiospace/kanbanos-97-63c3f445f071",
+    "phase": "panel-shadow",
+    "estimatedTokens": 96500
+  }
+}

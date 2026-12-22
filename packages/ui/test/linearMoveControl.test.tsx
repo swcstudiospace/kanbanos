@@ -210,16 +210,17 @@ describe("LinearMoveControl wiring (F-8)", () => {
         </KanbanOSIntlProvider>,
       );
     });
-    // Persisted mapping is trusted on mount: draft, displayed target, and the
-    // actual move all use it after reopening the window (F-6).
+    // F-7: persisted seed shows in the draft only; mount does not trust it, so
+    // the displayed/executed target is the column default until an explicit
+    // in-session edit+save. A polluted {done:'Duplicate'} would behave likewise.
     expect(container.querySelector<HTMLInputElement>('[data-testid="board-linear-mapping-done"]')?.value).toBe("Shipped");
-    expect(container.querySelector('[data-testid="board-linear-move-target"]')?.textContent).toContain("Shipped");
+    expect(container.querySelector('[data-testid="board-linear-move-target"]')?.textContent).toContain("Done");
     const moveButton = container.querySelector<HTMLButtonElement>('[data-testid="board-linear-move"] button[type="submit"]');
     await act(async () => moveButton?.click());
-    expect(mutations).toEqual(["s-shipped"]);
+    expect(mutations).toEqual(["s-done"]);
 
-    // Editing+saving an unrelated column preserves the unedited persisted
-    // 'done' entry instead of dropping it from localStorage/trust.
+    // Editing+saving an unrelated column discards the unedited persisted seed
+    // (reset surface, F-8): only the edited column is persisted/trusted.
     mutations.length = 0;
     const runningInput = container.querySelector<HTMLInputElement>(
       '[data-testid="board-linear-mapping-running"]',
@@ -228,9 +229,9 @@ describe("LinearMoveControl wiring (F-8)", () => {
     await act(async () => setInputValue(runningInput!, "Shipping"));
     const saveButton = container.querySelector<HTMLButtonElement>('[data-testid="board-linear-mapping-save"]');
     await act(async () => saveButton?.click());
-    expect(onSave).toHaveBeenCalledWith({ done: "Shipped", running: "Shipping" });
-    expect(container.querySelector<HTMLInputElement>('[data-testid="board-linear-mapping-done"]')?.value).toBe("Shipped");
+    expect(onSave).toHaveBeenCalledWith({ running: "Shipping" });
+    expect(container.querySelector<HTMLInputElement>('[data-testid="board-linear-mapping-done"]')?.value).toBe("");
     await act(async () => moveButton?.click());
-    expect(mutations).toEqual(["s-shipped"]);
+    expect(mutations).toEqual(["s-done"]);
   });
 });
