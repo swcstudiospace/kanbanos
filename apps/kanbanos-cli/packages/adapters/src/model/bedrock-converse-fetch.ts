@@ -310,6 +310,7 @@ function buildConverseRequest(body: {
   max_tokens?: number;
   temperature?: number;
   top_p?: number;
+  stop?: string | string[];
 }): Record<string, unknown> {
   const system: Array<{ text: string }> = [];
   const messages: Array<Record<string, unknown>> = [];
@@ -391,6 +392,10 @@ function buildConverseRequest(body: {
   if (typeof body.max_tokens === "number") inferenceConfig["maxTokens"] = body.max_tokens;
   if (typeof body.temperature === "number") inferenceConfig["temperature"] = body.temperature;
   if (typeof body.top_p === "number") inferenceConfig["topP"] = body.top_p;
+  const stopSequences = (typeof body.stop === "string" ? [body.stop] : Array.isArray(body.stop) ? body.stop : []).filter(
+    (s): s is string => typeof s === "string" && s.length > 0,
+  );
+  if (stopSequences.length > 0) inferenceConfig["stopSequences"] = stopSequences;
   return {
     messages,
     ...(system.length > 0 ? { system } : {}),

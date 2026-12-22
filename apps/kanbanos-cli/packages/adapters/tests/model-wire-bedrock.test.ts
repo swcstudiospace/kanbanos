@@ -286,6 +286,19 @@ describe("bedrock-converse-stream wire mapping", () => {
     ]);
   });
 
+  it("stop sequences map to inferenceConfig.stopSequences (string and array)", async () => {
+    const seen: Array<unknown> = [];
+    const underlying = vi.fn<typeof fetch>(async (input, init) => {
+      seen.push(((await new Request(input, init).json()) as { inferenceConfig?: { stopSequences?: unknown } }).inferenceConfig?.stopSequences);
+      return new Response(bedrockFrames(), { headers: { "content-type": "application/vnd.amazon.eventstream" } });
+    });
+    const shim = createBedrockConverseFetch(underlying, { apiKey: TEST_CREDENTIALS });
+    for (const stop of [["STOP", "END"], "HALT"]) {
+      await shim("https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }], stop }) });
+    }
+    expect(seen).toEqual([["STOP", "END"], ["HALT"]]);
+  });
+
   it("zero-length event-stream frame errors instead of spinning", async () => {
     const underlying = vi.fn<typeof fetch>(async () => new Response(new Uint8Array(12)));
     const shim = createBedrockConverseFetch(underlying, { apiKey: TEST_CREDENTIALS });

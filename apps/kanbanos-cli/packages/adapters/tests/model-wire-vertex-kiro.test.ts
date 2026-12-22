@@ -363,6 +363,47 @@ describe("google-vertex / kiro-api wire mapping", () => {
     expect(text).not.toContain('"finishReason"');
   });
 
+  it("kiro merges name-only start with id-bearing delta into one tool call (and vice versa)", async () => {
+    const mk = (frames: Uint8Array[]) => {
+      const bytes = new Uint8Array(frames.reduce((s, f) => s + f.length, 0));
+      let o = 0; for (const f of frames) { bytes.set(f, o); o += f.length; }
+      return new Response(bytes, { headers: { "content-type": "application/vnd.amazon.eventstream" } });
+    };
+    const meta = encodeKiroFrame("metadataEvent", { tokenUsage: { uncachedInputTokens: 1, outputTokens: 1 } });
+    const cases: Array<Array<Record<string, unknown>>> = [
+      [{ name: "f" }, { id: "call_1", name: "f", input: "{\"x\":1}" }],
+      [{ id: "call_1", name: "f" }, { name: "f", input: "{\"x\":1}" }],
+      [{ name: "f", input: "{\"x\":" }, { id: "call_1", input: "1}" }],
+    ];
+    for (const events of cases) {
+      const underlying = vi.fn<typeof fetch>(async () => mk([...events.map((p) => encodeKiroFrame("toolUseEvent", p)), meta]));
+      const shim = createKiroFetch(underlying, { apiKey: "ksk_test-token" });
+      const res = await shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) });
+      const body = (await res.json()) as { choices: Array<{ message: { tool_calls?: Array<{ id: string; function: { name: string; arguments: string } }> } }> };
+      expect(body.choices[0]?.message.tool_calls).toHaveLength(1);
+      expect(body.choices[0]?.message.tool_calls?.[0]?.id).toBe("call_1");
+      expect(body.choices[0]?.message.tool_calls?.[0]?.function.name).toBe("f");
+      expect(JSON.parse(body.choices[0]?.message.tool_calls?.[0]?.function.arguments ?? "{}")).toEqual({ x: 1 });
+    }
+  });
+
+  it("vertex re-reads rotated ADC file instead of reusing cached token for old account", async () => {
+    const adcPath = writeAdcFile({ type: "authorized_user", client_id: "cid", client_secret: "cs", refresh_token: "rt-old" });
+    const authorizations: Array<string | null> = [];
+    const tokenFetch = vi.fn<typeof fetch>(async (input, init) => {
+      const rt = new URLSearchParams(await new Request(input, init).text()).get("refresh_token");
+      return Response.json({ access_token: `tok-${rt}`, expires_in: 3600 });
+    });
+    const underlying = vi.fn<typeof fetch>(async (input, init) => { authorizations.push(new Request(input, init).headers.get("authorization")); return Response.json({}); });
+    const shim = createGoogleVertexFetch(underlying, { apiKey: adcPath, headers: { "x-kanbanos-vertex-project": "p", "x-kanbanos-vertex-location": "us-central1" }, tokenFetch });
+    const url = "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent";
+    await shim(url, { method: "POST", body: "{}" });
+    writeFileSync(adcPath, JSON.stringify({ type: "authorized_user", client_id: "cid", client_secret: "cs", refresh_token: "rt-new" }), "utf8");
+    await shim(url, { method: "POST", body: "{}" });
+    expect(authorizations).toEqual(["Bearer [REDACTED]", "Bearer [REDACTED]"]);
+    expect(tokenFetch).toHaveBeenCalledTimes(2);
+  });
+
   it("vertex resolves project before token exchange; non-publisher URLs strip secret/config headers", async () => {
     const tokenFetch = vi.fn<typeof fetch>(async () => Response.json({ access_token: "ya29.vertex-test", expires_in: 3600 }));
     const underlying = vi.fn<typeof fetch>(async () => Response.json({}));

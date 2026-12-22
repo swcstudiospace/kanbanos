@@ -13,7 +13,7 @@
 // 工具只做规格与历史 toolUses/toolResults 的结构映射，响应翻译 assistantResponseEvent text、
 // toolUseEvent 工具调用（stream 与非 stream；stream 下参数缓冲至流尾一次性发出）与 metadataEvent usage，reasoning 事件丢弃（见返回合成说明）。
 
-import { createSign } from "node:crypto";
+import { createHash, createSign } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -45,6 +45,7 @@ type AdcCredentials = AdcAuthorizedUser | AdcServiceAccount;
 interface CachedToken {
   token: string;
   expiresAtMs: number;
+  fingerprint: string;
 }
 const tokenCache = new Map<string, CachedToken>();
 
@@ -155,10 +156,6 @@ async function accessTokenForAdc(
 ): Promise<string> {
   // underlying 必须是 option-map 之下的 transport：token 表单 body 不是 JSON，
   // 过 option-map fetch 会被当模型请求体解析而 fail-closed，并污染 rawRequestBodyCapture。
-  const cached = tokenCache.get(adcPath);
-  if (cached !== undefined && cached.expiresAtMs - TOKEN_REFRESH_SKEW_MS > Date.now()) {
-    return cached.token;
-  }
   let text: string;
   try {
     text = await readFile(adcPath, "utf8");
@@ -166,6 +163,17 @@ async function accessTokenForAdc(
     throw new Error(
       `Google Vertex ADC credentials file not found: ${adcPath} (set the ADC path in provider headers or GOOGLE_APPLICATION_CREDENTIALS)`,
     );
+  }
+  // Re-read on every call and fingerprint the contents: a rotated credentials
+  // file at the same path must not keep using the previous account's token.
+  const fingerprint = createHash("sha256").update(text).digest("hex");
+  const cached = tokenCache.get(adcPath);
+  if (
+    cached !== undefined &&
+    cached.fingerprint === fingerprint &&
+    cached.expiresAtMs - TOKEN_REFRESH_SKEW_MS > Date.now()
+  ) {
+    return cached.token;
   }
   let parsed: unknown;
   try {
@@ -182,6 +190,7 @@ async function accessTokenForAdc(
   tokenCache.set(adcPath, {
     token: token.access_token,
     expiresAtMs: Date.now() + token.expires_in * 1000,
+    fingerprint,
   });
   return token.access_token;
 }
@@ -695,13 +704,55 @@ function applyKiroToolUse(
 ): { state: KiroToolCallState; delta: string; bufferedComplete: boolean } | undefined {
   const extracted = extractKiroToolUse(payload);
   if (extracted === undefined) return undefined;
-  const key =
-    extracted.id ??
-    (extracted.name !== undefined
-      ? `name:${extracted.name}`
-      : ([...states.keys()].find((k) => k.startsWith("index:")) ?? `index:${states.size}`));
-  let state = states.get(key);
+  // Alias-aware lookup: an event may carry only id, only name, or both, while
+  // earlier events for the same tool may have carried the other identifier.
+  // Match on stored id/name (not just the map key) so a name-only start
+  // followed by an id-bearing delta (or vice versa) merges into one state.
+  const entries = [...states.entries()];
+  const byId =
+    extracted.id !== undefined
+      ? entries.find(([k, s]) => k === extracted.id || s.id === extracted.id)?.[1]
+      : undefined;
+  const byName =
+    extracted.name !== undefined && extracted.name.length > 0
+      ? entries.find(([k, s]) => k === `name:${extracted.name}` || s.name === extracted.name)?.[1]
+      : undefined;
+  let state: KiroToolCallState | undefined;
+  if (byId !== undefined && byName !== undefined && byId !== byName) {
+    // Bridging event: two states were created for one tool; fold the later
+    // one into the earlier so only a single tool call is emitted.
+    const survivor = byId.index <= byName.index ? byId : byName;
+    const other = survivor === byId ? byName : byId;
+    if (other.bufferedComplete && !survivor.bufferedComplete) {
+      survivor.arguments = other.arguments;
+      survivor.bufferedComplete = true;
+    } else if (!other.bufferedComplete && !survivor.bufferedComplete) {
+      survivor.arguments += other.arguments;
+    }
+    survivor.emitted = survivor.emitted || other.emitted;
+    if (other.emittedArguments.length > 0 && survivor.emittedArguments.length === 0) survivor.emittedArguments = other.emittedArguments;
+    for (const [k, s] of [...states.entries()]) if (s === other) states.delete(k);
+    state = survivor;
+  } else {
+    state = byId ?? byName;
+  }
+  if (state === undefined && extracted.id === undefined && extracted.name === undefined && entries.length > 0) {
+    state = entries.find(([k]) => k.startsWith("index:"))?.[1] ?? entries[0]?.[1];
+  }
+  if (state === undefined && states.size === 1 && (extracted.id !== undefined) !== (extracted.name !== undefined)) {
+    // Disjoint identifiers for a lone tool: adopt the sole state missing the
+    // supplied identifier rather than emitting a duplicate empty call.
+    const sole = states.values().next().value as KiroToolCallState;
+    const soleIsSyntheticId = sole.id === `tool_${sole.index}`;
+    if (extracted.name !== undefined && sole.name.length === 0) state = sole;
+    else if (extracted.id !== undefined && soleIsSyntheticId) state = sole;
+  }
   if (state === undefined) {
+    const key =
+      extracted.id ??
+      (extracted.name !== undefined
+        ? `name:${extracted.name}`
+        : `index:${states.size}`);
     state = {
       index: states.size,
       id: extracted.id ?? `tool_${states.size}`,
@@ -712,6 +763,13 @@ function applyKiroToolUse(
       emittedArguments: "",
     };
     states.set(key, state);
+  } else if (extracted.id !== undefined) {
+    // Migrate the map key to the real id so later id-only events hit it.
+    let canonical = false;
+    for (const [k, s] of [...states.entries()]) {
+      if (s === state) { if (k === extracted.id) canonical = true; else states.delete(k); }
+    }
+    if (!canonical) states.set(extracted.id, state);
   }
   if (extracted.name !== undefined && extracted.name.length > 0) state.name = extracted.name;
   if (extracted.id !== undefined && extracted.id.length > 0) state.id = extracted.id;
