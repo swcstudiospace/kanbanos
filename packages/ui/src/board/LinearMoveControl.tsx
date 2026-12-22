@@ -13,7 +13,7 @@ import { COLUMN_LABEL_ID } from "@/board/columnLabels.js";
 import { attemptLinearColumnMove } from "@/board/linearIssueMove.js";
 import { TRACKER_CREDENTIALS } from "@/board/trackers.js";
 
-const MOVABLE_COLUMNS: readonly BoardColumnId[] = [
+const MOVABLE_COLUMNS: readonly Exclude<BoardColumnId, "unclassified">[] = [
   "backlog",
   "running",
   "blocked",

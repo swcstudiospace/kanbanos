@@ -54,6 +54,7 @@ export async function moveLinkedLinearIssues(
   params: {
     readonly column: BoardColumnId;
     readonly linkedIssues?: readonly KanbanOSTaskLinkedIssue[];
+    readonly columnStateOverrides?: LinearColumnStateOverrides;
   } & TrackerSourceDeps,
 ): Promise<LinearMoveResult> {
   const plan = planLinearColumnMove(
@@ -117,7 +118,8 @@ export async function attemptLinearColumnMove(params: {
   readonly fetchImpl?: typeof fetch;
 }): Promise<LinearMoveFeedback> {
   try {
-    const result = await moveLinkedLinearIssues(params);
+    const { task, ...rest } = params;
+    const result = await moveLinkedLinearIssues({ ...rest, linkedIssues: task.linkedIssues });
     return result.status === "moved"
       ? { ok: true, messageId: "board.move.moved" }
       : { ok: false, messageId: `board.move.illegal.${result.reason}` };
