@@ -1211,6 +1211,7 @@ test("command center localizes the Coding Plan setup picker", async () => {
 
 test("command center keeps local commands usable before login", async () => {
   let appCreated = false;
+  let resumeCalls = 0;
   const commandCenter = createCommandCenter({
     getApp: async () => {
       appCreated = true;
@@ -1220,6 +1221,7 @@ test("command center keeps local commands usable before login", async () => {
     // 登录判定改为“是否存在可选模型”，由注入的检查器回答，命令中心自身不创建 App。
     hasSelectableModels: async () => false,
     resumeApp: async () => {
+      resumeCalls += 1;
       throw new Error("resume should not be called");
     },
     setLocale: async (locale) => ({
@@ -1236,6 +1238,7 @@ test("command center keeps local commands usable before login", async () => {
   assert.equal(localeResult.locale, "zh-CN");
   assert.match(localeResult.response, /Locale switched to zh-CN/);
   assert.equal(appCreated, false);
+  assert.equal(resumeCalls, 0);
 
   const zhCommandCenter = createCommandCenter({
     getApp: async () => {
@@ -1244,6 +1247,7 @@ test("command center keeps local commands usable before login", async () => {
     getLocale: () => "zh-CN",
     hasSelectableModels: async () => false,
     resumeApp: async () => {
+      resumeCalls += 1;
       throw new Error("resume should not be called");
     },
   });
@@ -1251,6 +1255,7 @@ test("command center keeps local commands usable before login", async () => {
 
   assert.equal(zhPromptResult.loginRequired, true);
   assert.match(zhPromptResult.response, /没有可用模型/);
+  assert.equal(resumeCalls, 0);
 });
 
 const reviewCustomCommand = {

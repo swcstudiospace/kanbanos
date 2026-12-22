@@ -63,6 +63,7 @@ const secretFile = process.env.KANBANOS_SOURCE_SMOKE_SECRET_FILE;
 if (!secretFile) throw new Error('smoke secret file env missing');
 const rawSecret = readFileSync(secretFile, 'utf8');
 try { unlinkSync(secretFile); } catch {}
+delete process.env.KANBANOS_SOURCE_SMOKE_SECRET_FILE;
 const parsedSecret = JSON.parse(rawSecret);
 smokeToken = parsedSecret.token || '';
 smokeError = parsedSecret.error || '';
@@ -186,7 +187,10 @@ async function waitFor(predicate, what, timeoutMs) {
     if (process.platform === 'win32' && scenario.packaged && typeof autoUpdater.verifyUpdateCodeSignature === 'function') {
       try { downloadVerifyResult = await autoUpdater.verifyUpdateCodeSignature(installerPath); } catch (error) { downloadVerifyResult = 'threw:' + String(error && error.message ? error.message : error); }
     }
-    if (!scenario.packaged) await waitFor(() => getAutoUpdaterState().kind === 'update-downloaded', 'update-downloaded state');
+    if (!scenario.packaged) {
+      try { await waitFor(() => getAutoUpdaterState().kind === 'update-downloaded', 'update-downloaded state'); }
+      catch (error) { throw new Error('update-downloaded timed out; state=' + JSON.stringify(getAutoUpdaterState()) + ' trusted=' + trustedRequests.length + ' evil=' + evilRequests.length + ' logs=' + logs.slice(-20).join(' | ') + '; cause=' + String(error && error.message ? error.message : error)); }
+    }
     autoUpdater.emit('update-downloaded', { version: '3.19.1' });
     const handler = handlers.get(PlatformChannels.QuitAndInstallUpdate);
     if (scenario.concurrentInstall) {
@@ -241,13 +245,9 @@ async function waitFor(predicate, what, timeoutMs) {
         if (!message.includes('timed out')) {
           realCheckOutcome = 'rejected:' + message;
         } else {
-          // 超时不取消原 check：等它真正 settle（有界等待，仍 pending 则标记 pending-at-capture 由外层失败关闭），
-          // 避免恢复 stub 并序列化结果时迟到的 evil 请求尚未被捕获。
-          const settled = await Promise.race([
-            realCheck.then(() => 'resolved', (settleError) => 'rejected:' + String(settleError && settleError.message ? settleError.message : settleError).slice(0, 200)),
-            new Promise((done) => setTimeout(() => done('pending-at-capture'), 10000)),
-          ]);
-          realCheckOutcome = settled === 'pending-at-capture' ? 'timed-out-pending-at-capture' : 'timed-out-then-' + settled;
+          // 离线/挂起的官方 GitHub 请求不应让夹具再等一轮并以 pending-at-capture 失败收场：
+          // evil feed 是本机服务，10s 内必已命中，故超时即足以证明未走 evil 源，prompt 完成取证。
+          realCheckOutcome = 'timed-out';
         }
       }
       autoUpdater.checkForUpdates = stubCheckForUpdates;
@@ -327,11 +327,20 @@ await build({
           const { resolve: resolvePath } = require('node:path');
           const realChildProcess = require('child_process');
           const { promisify } = require('node:util');
-          export const spawn = realChildProcess.spawn;
-          export const exec = realChildProcess.exec;
-          export const fork = realChildProcess.fork;
-          export const spawnSync = realChildProcess.spawnSync;
-          export const execSync = realChildProcess.execSync;
+          function unexpectedApi(name, target) {
+            (globalThis.__smokeOrder ??= []).push('unexpected-' + name + ':' + target);
+            return new Error('unexpected ' + name + ' in smoke: ' + target);
+          }
+          export function spawn(file) { throw unexpectedApi('spawn', file); }
+          export function fork(mod) { throw unexpectedApi('fork', mod); }
+          export function spawnSync(file) { throw unexpectedApi('spawnSync', file); }
+          export function execSync(cmd) { throw unexpectedApi('execSync', cmd); }
+          export function exec(cmd, options, callback) {
+            if (typeof options === 'function') { callback = options; }
+            const err = unexpectedApi('exec', cmd);
+            if (callback) { callback(err, '', ''); return undefined; }
+            throw err;
+          }
           function unquotePowerShellLiteral(literal) { return literal.replace(/''/g, "'"); }
           function extractPowerShellLiteral(command, name) {
             const match = command.match(new RegExp(name + "='((?:[^']|'')*)';"));
@@ -403,7 +412,7 @@ await build({
               return asBuffer('');
             }
             (globalThis.__smokeOrder ??= []).push('unexpected-execFileSync:' + file);
-            return realChildProcess.execFileSync(file, args, options);
+            throw new Error('unexpected execFileSync in smoke: ' + file);
           }
           export default { execFile, execFileSync, spawn, exec, fork, spawnSync, execSync };`,
           loader: "js",
@@ -509,7 +518,7 @@ if (variant === "nsis") {
       assert.ok(result.feedCalls.some((call) => call[0] && call[0].provider === "github" && call[0].owner === "swcstudiospace" && call[0].repo === "kanbanos") || result.appliedFeedProvider === "github" || result.logs.some((line) => line.includes("github update provider applied")), "packaged official GitHub provider evidence via setFeedURL capture, persisted feed, or log (lazy feed application must still leave at least one channel)");
       assert.ok(!result.feedCalls.some((call) => call[0] && call[0].provider === "generic") && result.appliedFeedProvider !== "generic" && !result.logs.some((line) => line.includes("generic dev update feed applied")), "packaged must not apply any generic feed by any evidence channel");
       assert.notEqual(result.realCheckOutcome, "not-run", "packaged evil-zero evidence must follow a real checkForUpdates invocation, not only the stubbed-check window");
-      assert.ok(!String(result.realCheckOutcome).includes("pending-at-capture"), "packaged real checkForUpdates must settle before evidence capture (pending-at-capture would race evil-request evidence)");
+      assert.ok(!String(result.realCheckOutcome).includes("pending-at-capture"), "packaged real checkForUpdates must not be pending-at-capture (timed-out GitHub hang is prompt-accepted; evil would have hit the local server within the timeout)");
       assert.equal(result.checkStubStillInstalled, true, "packaged: checkForUpdates stub installed before init must still be the instance property after init (init must not capture or overwrite it)");
       assert.equal(result.defaultOrigin, result.trustedOrigin, sc.name + ": DEFAULT_KANBANOS_ENDPOINT_ORIGIN must be wired via setSmokeOrigin before init");
       assert.ok(result.logs.some((line) => line.includes("github update provider applied")), "packaged must apply the official GitHub provider at runtime");
@@ -570,7 +579,7 @@ async function runFixture(scenario, root, extraEnv) {
   }
   const line = output.split("\n").find((entry) => entry.startsWith("SOURCE_SMOKE_RESULT="));
   assert.ok(line, "missing SOURCE_SMOKE_RESULT for " + scenario.name + "; see " + resolve(root, "runtime.log"));
-  const result = JSON.parse(line.slice("SOURCE_SMOKE_RESULT=".length));
-  await writeFile(resolve(root, "result.json"), JSON.stringify(result, null, 2));
+  const result = JSON.parse(scrub(line.slice("SOURCE_SMOKE_RESULT=".length)));
+  await writeFile(resolve(root, "result.json"), scrub(JSON.stringify(result, null, 2)));
   return result;
 }

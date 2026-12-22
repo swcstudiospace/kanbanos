@@ -143,25 +143,40 @@ describe("process provider registry runtime", () => {
       // 失败时抛出最后一次等待的错误。递增 revision 保证每次重试都是新内容而非同内容重写。
       const deadline = Date.now() + 10_000;
       let lastError: unknown = null;
+      let observed = false;
+      let attempts = 0;
+      let lastExpectedRevision: number | undefined;
+      let backoffMs = 100;
       while (Date.now() < deadline) {
+        attempts += 1;
         builtin.revision += 1;
+        lastExpectedRevision = builtin.revision;
         await writeAtomically();
         try {
           await vi.waitFor(
             () => {
               const next = runtime.runtime.registryService.getSnapshot()!;
-              expect(next.config.kanbanosBuiltinRevision).toMatch(`kanbanos-builtin:${builtin.revision}:`);
+              expect(next.config.kanbanosBuiltinRevision).toMatch(`kanbanos-builtin:${lastExpectedRevision}:`);
               expect(next.account.basedOnKanbanOSBuiltinRevision).toBe(next.config.kanbanosBuiltinRevision);
             },
             { timeout: 750, interval: 100 },
           );
+          observed = true;
           lastError = null;
           break;
         } catch (error) {
           lastError = error;
+          await new Promise((resolve) => setTimeout(resolve, backoffMs));
+          backoffMs = Math.min(backoffMs * 2, 500);
         }
       }
-      if (lastError) throw lastError;
+      if (!observed) {
+        const snapshotRevision = runtime.runtime.registryService.getSnapshot()?.config.kanbanosBuiltinRevision;
+        throw new Error(
+          `builtin revision ${lastExpectedRevision} not observed after ${attempts} attempts (snapshot=${String(snapshotRevision)})`,
+          { cause: lastError ?? undefined },
+        );
+      }
       expect(
         runtime.runtime.registryService.getProvider("account:bigmodel-individual-coding-plan"),
       ).toBeUndefined();
