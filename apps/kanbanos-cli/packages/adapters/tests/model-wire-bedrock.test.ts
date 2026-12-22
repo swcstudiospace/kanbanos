@@ -14,6 +14,15 @@ function createExecution(fetchFn: typeof fetch): AiSdkModelExecution {
   return new AiSdkModelExecution({}, { requestSecurityState: state });
 }
 
+function crc32(bytes: Uint8Array): number {
+  let crc = 0xffffffff;
+  for (const byte of bytes) {
+    crc ^= byte;
+    for (let k = 0; k < 8; k += 1) crc = crc & 1 ? 0xedb88320 ^ (crc >>> 1) : crc >>> 1;
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
 function encodeBedrockFrame(eventType: string, payload: Record<string, unknown>): Uint8Array {
   const payloadBytes = new TextEncoder().encode(JSON.stringify(payload));
   const nameBytes = new TextEncoder().encode(":event-type");
@@ -24,7 +33,6 @@ function encodeBedrockFrame(eventType: string, payload: Record<string, unknown>)
   const view = new DataView(frame.buffer);
   view.setUint32(0, totalLen);
   view.setUint32(4, headersLen);
-  view.setUint32(8, 0);
   let offset = 12;
   frame[offset] = nameBytes.length;
   offset += 1;
@@ -37,6 +45,8 @@ function encodeBedrockFrame(eventType: string, payload: Record<string, unknown>)
   frame.set(valueBytes, offset);
   offset += valueBytes.length;
   frame.set(payloadBytes, offset);
+  view.setUint32(8, crc32(frame.subarray(0, 8)));
+  view.setUint32(totalLen - 4, crc32(frame.subarray(0, totalLen - 4)));
   return frame;
 }
 
@@ -308,5 +318,24 @@ describe("bedrock-converse-stream wire mapping", () => {
         body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }),
       }),
     ).rejects.toThrow(/event-stream frame length: 0/);
+  });
+
+  it("guardrail_intervened maps to content_filter, unknown stopReason throws, bad CRC rejects, redirect:error", async () => {
+    const framesFor = (stopReason: string) => {
+      const frames = [encodeBedrockFrame("messageStop", { stopReason }), encodeBedrockFrame("metadata", { usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } })];
+      const bytes = new Uint8Array(frames.reduce((s, f) => s + f.length, 0));
+      let o = 0; for (const f of frames) { bytes.set(f, o); o += f.length; }
+      return bytes;
+    };
+    let seenRedirect: string | undefined;
+    const shimFor = (bytes: Uint8Array) => createBedrockConverseFetch(vi.fn<typeof fetch>(async (_input, init) => { seenRedirect = init?.redirect; return new Response(bytes); }), { apiKey: TEST_CREDENTIALS });
+    const init = { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) };
+    const guardrail = (await (await shimFor(framesFor("guardrail_intervened"))("https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions", init)).json()) as { choices: Array<{ finish_reason: string }> };
+    expect(guardrail.choices[0]?.finish_reason).toBe("content_filter");
+    expect(seenRedirect).toBe("error");
+    await expect(shimFor(framesFor("some_new_reason"))("https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions", init)).rejects.toThrow(/Unknown Amazon Bedrock stopReason/);
+    const bad = framesFor("end_turn");
+    bad[bad.length - 1] = (bad[bad.length - 1] ?? 0) ^ 0xff;
+    await expect(shimFor(bad)("https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions", init)).rejects.toThrow(/CRC/);
   });
 });

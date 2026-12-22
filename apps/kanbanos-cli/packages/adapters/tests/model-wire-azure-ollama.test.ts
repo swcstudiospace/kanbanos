@@ -120,4 +120,15 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     expect(seen.url.pathname).toBe("/v1/chat/completions");
     expect(seen.authorization).toBe("Bearer ollama");
   });
+
+  it("azure credentialed calls use redirect:error (string and Request branches)", async () => {
+    let seenRedirect: string | undefined;
+    const shim = createAzureOpenAIResponsesFetch(vi.fn<typeof fetch>(async (_input, init) => { seenRedirect = init?.redirect; return Response.json({}); }), "azure-key");
+    await shim("https://example.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" });
+    expect(seenRedirect).toBe("error");
+    let requestRedirect: string | undefined;
+    const shim2 = createAzureOpenAIResponsesFetch(vi.fn<typeof fetch>(async (input) => { requestRedirect = new Request(input).redirect; return Response.json({}); }), "azure-key");
+    await shim2(new Request("https://example.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" }));
+    expect(requestRedirect).toBe("error");
+  });
 });

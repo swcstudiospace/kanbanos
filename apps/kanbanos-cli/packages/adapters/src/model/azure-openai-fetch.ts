@@ -44,10 +44,11 @@ export function createAzureOpenAIResponsesFetch(
       for (const key of ["method", "body", "signal", "mode", "credentials", "cache", "redirect", "referrer", "referrerPolicy", "integrity", "keepalive", "duplex"] as const) {
         if (record?.[key] !== undefined) (overrides as Record<string, unknown>)[key] = record[key];
       }
+      overrides.redirect = "error";
       const overridden = new Request(request, overrides as RequestInit);
       overridden.headers.delete("authorization");
       return underlying(overridden);
     }
-    return underlying(url, { ...init, headers });
+    return underlying(url, { ...init, headers, redirect: "error" });
   };
 }

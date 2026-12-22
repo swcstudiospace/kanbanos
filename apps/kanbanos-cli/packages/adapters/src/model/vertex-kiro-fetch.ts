@@ -73,11 +73,12 @@ function isAdcCredentials(value: unknown): value is AdcCredentials {
   return false;
 }
 
-/** ADC 引用解析：显式 header > 凭据里存的 ADC 路径（apiKey 以 .json 结尾）> GOOGLE_APPLICATION_CREDENTIALS > gcloud 默认路径。只存路径引用，不存 token 素材。 */
+/** ADC 引用解析：显式 header > 凭据里存的 ADC 路径（materialized apiKey 本身即登录校验过的路径引用，不限扩展名）> GOOGLE_APPLICATION_CREDENTIALS > gcloud 默认路径。只存路径引用，不存 token 素材。非 .json 路径若回落环境/默认文件会串用另一账号的 token，故 materialized apiKey 只要非空即按路径 honors（SDK 占位 dummy 除外），读不到就 fail-closed 报错而非静默换文件。 */
 function resolveAdcPath(apiKey: string | undefined, headers: Record<string, string> | undefined): string {
   const explicit = headerValue(headers, VERTEX_ADC_PATH_HEADER);
   if (explicit) return explicit;
-  if (apiKey !== undefined && apiKey.endsWith(".json")) return apiKey;
+  const materialized = apiKey?.trim();
+  if (materialized && materialized !== "vertex-adc") return materialized;
   const envPath = process.env["GOOGLE_APPLICATION_CREDENTIALS"];
   if (envPath) return envPath;
   return join(homedir(), ".config", "gcloud", "application_default_credentials.json");
@@ -91,6 +92,7 @@ async function postForToken(
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: body.toString(),
+    redirect: "error",
   });
   if (!response.ok) {
     const detail = await response.text().catch(() => "");
@@ -272,6 +274,7 @@ export function createGoogleVertexFetch(
         for (const key of ["method", "body", "signal", "mode", "credentials", "cache", "redirect", "referrer", "referrerPolicy", "integrity", "keepalive", "duplex"] as const) {
           if (record?.[key] !== undefined) (overrides as Record<string, unknown>)[key] = record[key];
         }
+        overrides.redirect = "error";
         const request = new Request(passthroughUrl, input);
         const overridden = new Request(request, overrides as RequestInit);
         overridden.headers.delete("x-goog-api-key");
@@ -280,7 +283,7 @@ export function createGoogleVertexFetch(
         overridden.headers.delete(VERTEX_ADC_PATH_HEADER);
         return underlying(overridden);
       }
-      return underlying(passthroughUrl, { ...init, headers: passthroughHeaders });
+      return underlying(passthroughUrl, { ...init, headers: passthroughHeaders, redirect: "error" });
     }
     // project/location 先于 ADC 读取/令牌交换解析：缺 project 的配置错误不应被 ADC/换令牌错误掩盖，
     // 也不应在注定被拒的请求上触发 token exchange。
@@ -319,6 +322,7 @@ export function createGoogleVertexFetch(
       for (const key of ["method", "body", "signal", "mode", "credentials", "cache", "redirect", "referrer", "referrerPolicy", "integrity", "keepalive", "duplex"] as const) {
         if (record?.[key] !== undefined) (overrides as Record<string, unknown>)[key] = record[key];
       }
+      overrides.redirect = "error";
       const request = new Request(cloned, overrides as RequestInit);
       request.headers.delete("x-goog-api-key");
       request.headers.delete(VERTEX_PROJECT_HEADER);
@@ -326,7 +330,7 @@ export function createGoogleVertexFetch(
       request.headers.delete(VERTEX_ADC_PATH_HEADER);
       return underlying(request);
     }
-    return underlying(url, { ...init, headers });
+    return underlying(url, { ...init, headers, redirect: "error" });
   };
 }
 
@@ -565,15 +569,45 @@ function buildKiroRequest(body: {
 }
 
 // AWS event-stream 最小解码（application/vnd.amazon.eventstream）：只读 string header 与 JSON payload，
-// 按 prelude 总长切帧；prelude/message CRC 不校验（omp 的 aws-eventstream.ts 会校验，本切片的
-// 完整性由 TLS 与长度边界兜底，CRC 校验留待流式翻译完整化时补上）。
+// 按 prelude 总长切帧；prelude/message CRC 均校验（同 omp 的 aws-eventstream.ts），CRC 不符直接报错，
+// 不把未鉴权载荷译成 assistant 文本/tool 调用（非 TLS 网关下可防 MITM 伪造帧）。
 
 interface KiroFrame {
   eventType: string;
   payload: Record<string, unknown>;
 }
 
+const CRC32_TABLE: readonly number[] = (() => {
+  const table: number[] = [];
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table.push(c >>> 0);
+  }
+  return table;
+})();
+
+function crc32(bytes: Uint8Array): number {
+  let crc = 0xffffffff;
+  for (const byte of bytes) crc = CRC32_TABLE[(crc ^ byte) & 0xff]! ^ (crc >>> 8);
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function readUint32Be(bytes: Uint8Array, offset: number): number {
+  return bytes[offset]! * 2 ** 24 + bytes[offset + 1]! * 2 ** 16 + bytes[offset + 2]! * 2 ** 8 + bytes[offset + 3]!;
+}
+
+function verifyKiroFrameCrc(frame: Uint8Array): void {
+  if (frame.length < 16 || crc32(frame.subarray(0, 8)) !== readUint32Be(frame, 8)) {
+    throw new Error("Invalid Kiro event-stream prelude CRC");
+  }
+  if (crc32(frame.subarray(0, frame.length - 4)) !== readUint32Be(frame, frame.length - 4)) {
+    throw new Error("Invalid Kiro event-stream message CRC");
+  }
+}
+
 function parseEventStreamFrame(frame: Uint8Array): KiroFrame | undefined {
+  verifyKiroFrameCrc(frame);
   const headersLen = frame[4]! * 2 ** 24 + frame[5]! * 2 ** 16 + frame[6]! * 2 ** 8 + frame[7]!;
   const headersEnd = 12 + headersLen;
   let offset = 12;
@@ -713,10 +747,23 @@ function applyKiroToolUse(
     extracted.id !== undefined
       ? entries.find(([k, s]) => k === extracted.id || s.id === extracted.id)?.[1]
       : undefined;
-  const byName =
+  let byName =
     extracted.name !== undefined && extracted.name.length > 0
-      ? entries.find(([k, s]) => k === `name:${extracted.name}` || s.name === extracted.name)?.[1]
+      ? [...entries].reverse().find(([k, s]) => k === `name:${extracted.name}` || s.name === extracted.name)?.[1]
       : undefined;
+  if (
+    byName !== undefined &&
+    extracted.id !== undefined &&
+    byId === undefined &&
+    byName.id !== extracted.id &&
+    byName.id !== `tool_${byName.index}`
+  ) {
+    // A new distinct id starts a parallel call to the same tool: never fold
+    // it into an existing real-id state by name (that would merge arguments
+    // and overwrite the first call's id). A synthetic-id state (name-only
+    // start) is adoptable; a real distinct id is not.
+    byName = undefined;
+  }
   let state: KiroToolCallState | undefined;
   if (byId !== undefined && byName !== undefined && byId !== byName) {
     // Bridging event: two states were created for one tool; fold the later
@@ -913,6 +960,7 @@ export function createKiroFetch(
       method: "POST",
       headers,
       body: JSON.stringify(payload),
+      redirect: "error",
       ...(signal !== undefined ? { signal } : {}),
     });
     if (!response.ok || response.body === null) return response;

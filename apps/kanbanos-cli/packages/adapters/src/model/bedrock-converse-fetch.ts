@@ -407,13 +407,43 @@ function buildConverseRequest(body: {
 }
 
 // AWS event-stream 最小解码（同 vertex-kiro-fetch 口径）：按 prelude 总长切帧，
-// 只读 string/byte-array header 与 JSON payload；CRC 不校验（TLS 与长度边界兜底）。
+// 只读 string/byte-array header 与 JSON payload；prelude/message CRC 均校验，不符直接报错。
 interface BedrockFrame {
   eventType: string;
   payload: Record<string, unknown>;
 }
 
+const CRC32_TABLE: readonly number[] = (() => {
+  const table: number[] = [];
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table.push(c >>> 0);
+  }
+  return table;
+})();
+
+function crc32(bytes: Uint8Array): number {
+  let crc = 0xffffffff;
+  for (const byte of bytes) crc = CRC32_TABLE[(crc ^ byte) & 0xff]! ^ (crc >>> 8);
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function readUint32Be(bytes: Uint8Array, offset: number): number {
+  return bytes[offset]! * 2 ** 24 + bytes[offset + 1]! * 2 ** 16 + bytes[offset + 2]! * 2 ** 8 + bytes[offset + 3]!;
+}
+
+function verifyBedrockFrameCrc(frame: Uint8Array): void {
+  if (frame.length < 16 || crc32(frame.subarray(0, 8)) !== readUint32Be(frame, 8)) {
+    throw new Error("Invalid Amazon Bedrock event-stream prelude CRC");
+  }
+  if (crc32(frame.subarray(0, frame.length - 4)) !== readUint32Be(frame, frame.length - 4)) {
+    throw new Error("Invalid Amazon Bedrock event-stream message CRC");
+  }
+}
+
 function parseEventStreamFrame(frame: Uint8Array): BedrockFrame | undefined {
+  verifyBedrockFrameCrc(frame);
   const headersLen = frame[4]! * 2 ** 24 + frame[5]! * 2 ** 16 + frame[6]! * 2 ** 8 + frame[7]!;
   const headersEnd = 12 + headersLen;
   let offset = 12;
@@ -542,9 +572,14 @@ function mapFinishReason(stopReason: string | undefined): string {
       return "tool_calls";
     case "max_tokens":
       return "length";
-    default:
-      // end_turn / stop_sequence 及其余终止原因（含 guardrail_intervened 等）按 stop 收束。
+    case "guardrail_intervened":
+      return "content_filter";
+    case "end_turn":
+    case "stop_sequence":
+    case undefined:
       return "stop";
+    default:
+      throw new Error(`Unknown Amazon Bedrock stopReason: ${stopReason}`);
   }
 }
 
@@ -659,6 +694,7 @@ export function createBedrockConverseFetch(
       method: "POST",
       headers,
       body: payload,
+      redirect: "error",
       ...(signal !== undefined ? { signal } : {}),
     });
     if (!response.ok || response.body === null) return response;

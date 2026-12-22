@@ -75,6 +75,15 @@ function bindVertex(execution: AiSdkModelExecution, adcPath: string) {
   });
 }
 
+function crc32(bytes: Uint8Array): number {
+  let crc = 0xffffffff;
+  for (const byte of bytes) {
+    crc ^= byte;
+    for (let k = 0; k < 8; k += 1) crc = crc & 1 ? 0xedb88320 ^ (crc >>> 1) : crc >>> 1;
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
 function encodeKiroFrame(eventType: string, payload: Record<string, unknown>): Uint8Array {
   const payloadBytes = new TextEncoder().encode(JSON.stringify(payload));
   const nameBytes = new TextEncoder().encode(":event-type");
@@ -85,7 +94,6 @@ function encodeKiroFrame(eventType: string, payload: Record<string, unknown>): U
   const view = new DataView(frame.buffer);
   view.setUint32(0, totalLen);
   view.setUint32(4, headersLen);
-  view.setUint32(8, 0);
   let offset = 12;
   frame[offset] = nameBytes.length;
   offset += 1;
@@ -98,6 +106,8 @@ function encodeKiroFrame(eventType: string, payload: Record<string, unknown>): U
   frame.set(valueBytes, offset);
   offset += valueBytes.length;
   frame.set(payloadBytes, offset);
+  view.setUint32(8, crc32(frame.subarray(0, 8)));
+  view.setUint32(totalLen - 4, crc32(frame.subarray(0, totalLen - 4)));
   return frame;
 }
 
@@ -420,5 +430,43 @@ describe("google-vertex / kiro-api wire mapping", () => {
     expect(seenHeaders?.get("x-kanbanos-vertex-adc-path")).toBeNull();
     expect(seenHeaders?.get("x-custom")).toBe("keep");
     expect(tokenFetch).not.toHaveBeenCalled();
+  });
+
+  it("kiro parallel same-name calls with distinct ids are not merged", async () => {
+    const frames = [
+      encodeKiroFrame("toolUseEvent", { id: "call_1", name: "f", input: "{\"a\":1}" }),
+      encodeKiroFrame("toolUseEvent", { id: "call_2", name: "f", input: "{\"b\":2}" }),
+      encodeKiroFrame("metadataEvent", { tokenUsage: { uncachedInputTokens: 1, outputTokens: 1 } }),
+    ];
+    const bytes = new Uint8Array(frames.reduce((s, f) => s + f.length, 0));
+    let o = 0; for (const f of frames) { bytes.set(f, o); o += f.length; }
+    const shim = createKiroFetch(vi.fn<typeof fetch>(async () => new Response(bytes)), { apiKey: "ksk_test" });
+    const res = await shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) });
+    const body = (await res.json()) as { choices: Array<{ message: { tool_calls?: Array<{ id: string; function: { arguments: string } }> } }> };
+    expect(body.choices[0]?.message.tool_calls?.map((c) => c.id)).toEqual(["call_1", "call_2"]);
+    expect(body.choices[0]?.message.tool_calls?.map((c) => JSON.parse(c.function.arguments))).toEqual([{ a: 1 }, { b: 2 }]);
+  });
+
+  it("vertex honors a materialized ADC path without .json extension", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "kanbanos-vertex-adc-"));
+    const adcPath = join(dir, "creds-noext");
+    writeFileSync(adcPath, JSON.stringify({ type: "authorized_user", client_id: "cid", client_secret: "cs", refresh_token: "rt-noext" }), "utf8");
+    const tokenBodies: string[] = [];
+    const tokenFetch = vi.fn<typeof fetch>(async (input, init) => { tokenBodies.push(await new Request(input, init).text()); return Response.json({ access_token: "ya29.x", expires_in: 3600 }); });
+    const shim = createGoogleVertexFetch(vi.fn<typeof fetch>(async () => Response.json({})), { apiKey: adcPath, headers: { "x-kanbanos-vertex-project": "p" }, tokenFetch });
+    await shim("https://aiplatform.googleapis.com/v1/publishers/google/models/m:generateContent", { method: "POST", body: "{}" });
+    expect(new URLSearchParams(tokenBodies[0] ?? "").get("refresh_token")).toBe("rt-noext");
+  });
+
+  it("kiro rejects a frame with a bad message CRC; credentialed calls use redirect:error", async () => {
+    const bad = encodeKiroFrame("assistantResponseEvent", { content: "injected" });
+    bad[bad.length - 1] = (bad[bad.length - 1] ?? 0) ^ 0xff;
+    const meta = encodeKiroFrame("metadataEvent", { tokenUsage: { uncachedInputTokens: 1, outputTokens: 1 } });
+    const bytes = new Uint8Array(bad.length + meta.length);
+    bytes.set(bad); bytes.set(meta, bad.length);
+    let seenRedirect: string | undefined;
+    const shim = createKiroFetch(vi.fn<typeof fetch>(async (_input, init) => { seenRedirect = init?.redirect; return new Response(bytes); }), { apiKey: "ksk_test" });
+    await expect(shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) })).rejects.toThrow(/CRC/);
+    expect(seenRedirect).toBe("error");
   });
 });
