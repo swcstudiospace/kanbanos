@@ -148,4 +148,85 @@ describe("bedrock-converse-stream wire mapping", () => {
     ).rejects.toThrow(/credentials are missing/);
     expect(underlying).not.toHaveBeenCalled();
   });
+
+  it("malformed URL fails closed instead of forwarding credentialed init", async () => {
+    const underlying = vi.fn<typeof fetch>(async () => new Response("never"));
+    const shim = createBedrockConverseFetch(underlying, { apiKey: TEST_CREDENTIALS });
+    await expect(
+      shim("not-a-url", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${TEST_CREDENTIALS}` },
+        body: JSON.stringify({ model: "m", messages: [] }),
+      }),
+    ).rejects.toThrow(/request URL is invalid/);
+    expect(underlying).not.toHaveBeenCalled();
+  });
+
+  it('tool_choice "none" maps to {none:{}}; unknown values throw instead of becoming auto', async () => {
+    let seenToolChoice: unknown;
+    const underlying = vi.fn<typeof fetch>(async (input, init) => {
+      seenToolChoice = ((await new Request(input, init).json()) as { toolConfig?: { toolChoice?: unknown } }).toolConfig?.toolChoice;
+      return new Response(bedrockFrames(), { headers: { "content-type": "application/vnd.amazon.eventstream" } });
+    });
+    const shim = createBedrockConverseFetch(underlying, { apiKey: TEST_CREDENTIALS });
+    const tools = [{ type: "function", function: { name: "f", parameters: { type: "object" } } }];
+    await shim("https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions", {
+      method: "POST",
+      body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }], tools, tool_choice: "none" }),
+    });
+    expect(seenToolChoice).toEqual({ none: {} });
+    await expect(
+      shim("https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions", {
+        method: "POST",
+        body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }], tools, tool_choice: "bogus" }),
+      }),
+    ).rejects.toThrow(/Unsupported tool_choice/);
+  });
+
+  it("image-only user message becomes a Bedrock image block, not empty text", async () => {
+    let seenBody: { messages?: Array<{ content?: unknown }> } = {};
+    const underlying = vi.fn<typeof fetch>(async (input, init) => {
+      seenBody = (await new Request(input, init).json()) as typeof seenBody;
+      return new Response(bedrockFrames(), { headers: { "content-type": "application/vnd.amazon.eventstream" } });
+    });
+    const shim = createBedrockConverseFetch(underlying, { apiKey: TEST_CREDENTIALS });
+    await shim("https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions", {
+      method: "POST",
+      body: JSON.stringify({
+        model: "m",
+        messages: [{ role: "user", content: [{ type: "image_url", image_url: { url: "data:image/png;base64,aGVsbG8=" } }] }],
+      }),
+    });
+    expect(seenBody.messages).toEqual([
+      { role: "user", content: [{ image: { format: "png", source: { bytes: "aGVsbG8=" } } }] },
+    ]);
+  });
+
+  it("assistant replay rejects non-object and malformed tool arguments", async () => {
+    const underlying = vi.fn<typeof fetch>(async () => new Response("never"));
+    const shim = createBedrockConverseFetch(underlying, { apiKey: TEST_CREDENTIALS });
+    for (const args of ["[1,2]", '"str"', "not-json"]) {
+      await expect(
+        shim("https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions", {
+          method: "POST",
+          body: JSON.stringify({
+            model: "m",
+            messages: [{ role: "assistant", content: "", tool_calls: [{ id: "t1", function: { name: "f", arguments: args } }] }],
+          }),
+        }),
+      ).rejects.toThrow(/tool call arguments/);
+    }
+    expect(underlying).not.toHaveBeenCalled();
+  });
+
+  it("zero-length event-stream frame errors instead of spinning", async () => {
+    const underlying = vi.fn<typeof fetch>(async () => new Response(new Uint8Array(12)));
+    const shim = createBedrockConverseFetch(underlying, { apiKey: TEST_CREDENTIALS });
+    await expect(
+      shim("https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions", {
+        method: "POST",
+        body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }),
+      }),
+    ).rejects.toThrow(/event-stream frame length: 0/);
+  });
 });

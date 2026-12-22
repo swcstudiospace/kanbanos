@@ -257,6 +257,9 @@ export function createGoogleVertexFetch(
       const request = new Request(url, input);
       for (const [name, value] of headers) request.headers.set(name, value);
       request.headers.delete("x-goog-api-key");
+      request.headers.delete(VERTEX_PROJECT_HEADER);
+      request.headers.delete(VERTEX_LOCATION_HEADER);
+      request.headers.delete(VERTEX_ADC_PATH_HEADER);
       return underlying(request);
     }
     return underlying(url, { ...init, headers });
@@ -369,22 +372,25 @@ function decodeKiroCredentialParts(apiKey: string | undefined): KiroCredentialPa
   }
   const trimmed = apiKey.trim();
   if (trimmed.startsWith("{")) {
+    let parsed: unknown;
     try {
-      const parsed: unknown = JSON.parse(trimmed);
-      if (typeof parsed === "object" && parsed !== null) {
-        const record = parsed as Record<string, unknown>;
-        const token = record["token"];
-        if (typeof token === "string" && token.length > 0) {
-          const profileArn = record["profileArn"];
-          return {
-            token,
-            ...(typeof profileArn === "string" && profileArn.length > 0 ? { profileArn } : {}),
-          };
-        }
-      }
+      parsed = JSON.parse(trimmed) as unknown;
     } catch {
-      // 非 JSON 编码凭据按裸 token 继续（同 omp 对 raw ksk_ key 的处理）。
+      throw new Error("Kiro credential JSON is malformed; provide {token,profileArn} JSON or a raw token");
     }
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      throw new Error("Kiro credential JSON requires a token; sign in again");
+    }
+    const record = parsed as Record<string, unknown>;
+    const token = record["token"];
+    if (typeof token !== "string" || token.length === 0) {
+      throw new Error("Kiro credential JSON requires a token; sign in again");
+    }
+    const profileArn = record["profileArn"];
+    return {
+      token,
+      ...(typeof profileArn === "string" && profileArn.length > 0 ? { profileArn } : {}),
+    };
   }
   return { token: trimmed };
 }
@@ -516,6 +522,8 @@ function parseEventStreamFrame(frame: Uint8Array): KiroFrame | undefined {
   return undefined;
 }
 
+const MAX_EVENT_STREAM_FRAME_BYTES = 16 * 1024 * 1024;
+
 async function* iterateKiroFrames(body: ReadableStream<Uint8Array>): AsyncGenerator<KiroFrame> {
   const reader = body.getReader();
   let buffer = new Uint8Array(0);
@@ -523,6 +531,13 @@ async function* iterateKiroFrames(body: ReadableStream<Uint8Array>): AsyncGenera
     for (;;) {
       if (buffer.length >= 12) {
         const totalLen = buffer[0]! * 2 ** 24 + buffer[1]! * 2 ** 16 + buffer[2]! * 2 ** 8 + buffer[3]!;
+        const headersLen = buffer[4]! * 2 ** 24 + buffer[5]! * 2 ** 16 + buffer[6]! * 2 ** 8 + buffer[7]!;
+        if (totalLen < 16 || totalLen > MAX_EVENT_STREAM_FRAME_BYTES) {
+          throw new Error(`Invalid Kiro event-stream frame length: ${totalLen}`);
+        }
+        if (headersLen > totalLen - 16) {
+          throw new Error(`Invalid Kiro event-stream headers length: ${headersLen}`);
+        }
         if (buffer.length >= totalLen) {
           const frame = parseEventStreamFrame(buffer.subarray(0, totalLen));
           buffer = buffer.subarray(totalLen);
@@ -531,7 +546,10 @@ async function* iterateKiroFrames(body: ReadableStream<Uint8Array>): AsyncGenera
         }
       }
       const { done, value } = await reader.read();
-      if (done) return;
+      if (done) {
+        if (buffer.length > 0) throw new Error("Truncated Kiro event-stream frame");
+        return;
+      }
       const merged = new Uint8Array(buffer.length + value.length);
       merged.set(buffer);
       merged.set(value, buffer.length);

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { generateText } from "ai";
 import { AiSdkModelExecution } from "../src/model/model-execution.js";
+import { createGoogleVertexFetch, createKiroFetch } from "../src/model/vertex-kiro-fetch.js";
 import type { ModelRequestSecurityState } from "../src/model/request-security.js";
 
 // 同 model-wire-azure-ollama.test.ts：注入 requestSecurityState，用 mock fetch 截获 SDK 最终请求（无网络）；
@@ -233,5 +234,68 @@ describe("google-vertex / kiro-api wire mapping", () => {
     expect(seen.body.conversationState?.currentMessage?.userInputMessage?.content).toBe("hello");
     expect(seen.body.conversationState?.currentMessage?.userInputMessage?.modelId).toBe("claude-sonnet-4-5");
     expect(seen.body.conversationState?.currentMessage?.userInputMessage?.origin).toBe("KIRO_CLI");
+  });
+
+  it("vertex Request branch strips x-kanbanos-vertex-* headers from the cloned request", async () => {
+    const adcPath = writeAdcFile({
+      type: "authorized_user",
+      client_id: "test-client-id",
+      client_secret: "test-client-secret",
+      refresh_token: "test-refresh-token",
+    });
+    const tokenFetch = vi.fn<typeof fetch>(async () =>
+      Response.json({ access_token: "ya29.vertex-test", expires_in: 3600 }),
+    );
+    let seenHeaders: Headers | undefined;
+    const underlying = vi.fn<typeof fetch>(async (input) => {
+      seenHeaders = new Request(input).headers;
+      return Response.json({});
+    });
+    const shim = createGoogleVertexFetch(underlying, {
+      apiKey: adcPath,
+      headers: { "x-kanbanos-vertex-project": "kanbanos-proj", "x-kanbanos-vertex-location": "us-central1" },
+      tokenFetch,
+    });
+    await shim(
+      new Request("https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent", {
+        method: "POST",
+        headers: {
+          "x-goog-api-key": "secret-key",
+          "x-kanbanos-vertex-project": "kanbanos-proj",
+          "x-kanbanos-vertex-location": "us-central1",
+          "x-kanbanos-vertex-adc-path": adcPath,
+        },
+        body: "{}",
+      }),
+    );
+    expect(seenHeaders?.get("x-goog-api-key")).toBeNull();
+    expect(seenHeaders?.get("x-kanbanos-vertex-project")).toBeNull();
+    expect(seenHeaders?.get("x-kanbanos-vertex-location")).toBeNull();
+    expect(seenHeaders?.get("x-kanbanos-vertex-adc-path")).toBeNull();
+  });
+
+  it("kiro JSON-looking credentials that are malformed or lack token throw instead of becoming the bearer token", async () => {
+    const underlying = vi.fn<typeof fetch>(async () => new Response("never"));
+    for (const apiKey of ['{"token":', '{"profileArn":"arn:aws:codewhisperer:us-east-1:123:profile/x"}']) {
+      const shim = createKiroFetch(underlying, { apiKey });
+      await expect(
+        shim("https://runtime.us-east-1.kiro.dev/", {
+          method: "POST",
+          body: JSON.stringify({ model: "m", messages: [] }),
+        }),
+      ).rejects.toThrow(/Kiro credential JSON/);
+    }
+    expect(underlying).not.toHaveBeenCalled();
+  });
+
+  it("kiro zero-length event-stream frame errors instead of spinning", async () => {
+    const underlying = vi.fn<typeof fetch>(async () => new Response(new Uint8Array(12)));
+    const shim = createKiroFetch(underlying, { apiKey: "ksk_test-token" });
+    await expect(
+      shim("https://runtime.us-east-1.kiro.dev/", {
+        method: "POST",
+        body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }),
+      }),
+    ).rejects.toThrow(/event-stream frame length: 0/);
   });
 });

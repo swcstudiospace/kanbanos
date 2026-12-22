@@ -156,6 +156,8 @@ function signBedrockRequest(params: {
 interface BedrockOpenAiTextPart {
   type?: string;
   text?: string;
+  image_url?: string | { url?: string };
+  source?: { type?: string; media_type?: string; data?: string; url?: string };
 }
 interface BedrockOpenAiMessage {
   role?: string;
@@ -164,14 +166,110 @@ interface BedrockOpenAiMessage {
   tool_calls?: Array<{ id?: string; function?: { name?: string; arguments?: string } }>;
 }
 
+const BEDROCK_IMAGE_FORMATS: Record<string, string> = {
+  "image/png": "png",
+  "image/jpeg": "jpeg",
+  "image/gif": "gif",
+  "image/webp": "webp",
+};
+
+function bedrockImageBlock(part: BedrockOpenAiTextPart): Record<string, unknown> {
+  const source = part.source;
+  if (source?.type === "base64" && typeof source.data === "string") {
+    const format = source.media_type !== undefined ? BEDROCK_IMAGE_FORMATS[source.media_type] : undefined;
+    if (format === undefined) {
+      throw new Error(`Unsupported Amazon Bedrock image media type: ${source.media_type ?? "(missing)"}`);
+    }
+    return { image: { format, source: { bytes: source.data.replace(/\s+/g, "") } } };
+  }
+  const url =
+    typeof part.image_url === "string"
+      ? part.image_url
+      : typeof part.image_url?.url === "string"
+        ? part.image_url.url
+        : typeof source?.url === "string"
+          ? source.url
+          : undefined;
+  if (url === undefined) throw new Error("Amazon Bedrock image content part is missing an image URL");
+  const dataMatch = /^data:([^;,]*)(;base64)?,([\s\S]*)$/.exec(url);
+  if (dataMatch === null) {
+    // Bedrock Converse image blocks embed bytes; remote URLs cannot be forwarded as-is.
+    throw new Error("Amazon Bedrock image content must be a data URL; remote image URLs are unsupported");
+  }
+  const format = BEDROCK_IMAGE_FORMATS[dataMatch[1] ?? ""];
+  if (format === undefined) {
+    throw new Error(`Unsupported Amazon Bedrock image media type: ${dataMatch[1] || "(missing)"}`);
+  }
+  const data = dataMatch[3] ?? "";
+  const bytes =
+    dataMatch[2] !== undefined
+      ? data.replace(/\s+/g, "")
+      : Buffer.from(decodeURIComponent(data), "binary").toString("base64");
+  return { image: { format, source: { bytes } } };
+}
+
+function isBedrockImagePart(part: BedrockOpenAiTextPart): boolean {
+  return (
+    part.type === "image_url" ||
+    part.type === "input_image" ||
+    part.type === "image" ||
+    part.image_url !== undefined ||
+    (part.type === undefined && part.source !== undefined)
+  );
+}
+
+function openAiBlocks(content: BedrockOpenAiMessage["content"]): Array<Record<string, unknown>> {
+  if (typeof content === "string") return [{ text: content }];
+  if (!Array.isArray(content)) return [];
+  const blocks: Array<Record<string, unknown>> = [];
+  for (const part of content) {
+    if (typeof part === "string") {
+      blocks.push({ text: part });
+    } else if (part !== null && typeof part === "object" && isBedrockImagePart(part)) {
+      blocks.push(bedrockImageBlock(part));
+    } else if (part !== null && typeof part === "object" && typeof part.text === "string") {
+      blocks.push({ text: part.text });
+    } else {
+      throw new Error(
+        `Unsupported content part type for Amazon Bedrock: ${typeof part === "object" && part !== null ? (part.type ?? "(missing)") : typeof part}`,
+      );
+    }
+  }
+  return blocks;
+}
+
 function openAiText(content: BedrockOpenAiMessage["content"]): string {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
   let text = "";
   for (const part of content) {
-    if (typeof part?.text === "string") text += part.text;
+    if (typeof part === "string") {
+      text += part;
+    } else if (part !== null && typeof part === "object" && isBedrockImagePart(part)) {
+      throw new Error("Amazon Bedrock image content is only supported in user/tool messages");
+    } else if (part !== null && typeof part === "object" && typeof part.text === "string") {
+      text += part.text;
+    } else {
+      throw new Error(
+        `Unsupported content part type for Amazon Bedrock: ${typeof part === "object" && part !== null ? (part.type ?? "(missing)") : typeof part}`,
+      );
+    }
   }
   return text;
+}
+
+function parseBedrockToolArguments(raw: string | undefined): Record<string, unknown> {
+  if (raw === undefined || raw.trim().length === 0) return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw) as unknown;
+  } catch {
+    throw new Error("Amazon Bedrock tool call arguments are malformed JSON; refusing to replay as empty input");
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error("Amazon Bedrock tool call arguments must be a JSON object; refusing to replay non-object input");
+  }
+  return parsed as Record<string, unknown>;
 }
 
 function buildConverseRequest(body: {
@@ -186,34 +284,29 @@ function buildConverseRequest(body: {
   const system: Array<{ text: string }> = [];
   const messages: Array<Record<string, unknown>> = [];
   for (const message of body.messages ?? []) {
-    const text = openAiText(message.content);
     if (message.role === "system" || message.role === "developer") {
+      const text = openAiText(message.content);
       if (text.length > 0) system.push({ text });
     } else if (message.role === "assistant") {
+      const text = openAiText(message.content);
       const content: Array<Record<string, unknown>> = [];
       if (text.length > 0) content.push({ text });
       for (const [index, call] of (message.tool_calls ?? []).entries()) {
-        let input: unknown = {};
-        const raw = call.function?.arguments;
-        if (typeof raw === "string" && raw.trim().length > 0) {
-          try {
-            input = JSON.parse(raw) as unknown;
-          } catch {
-            input = {};
-          }
-        }
+        const input = parseBedrockToolArguments(call.function?.arguments);
         content.push({
           toolUse: { toolUseId: call.id ?? `tool_${index}`, name: call.function?.name ?? "", input },
         });
       }
       messages.push({ role: "assistant", content: content.length > 0 ? content : [{ text: "" }] });
     } else if (message.role === "tool") {
+      const blocks = openAiBlocks(message.content);
       messages.push({
         role: "user",
-        content: [{ toolResult: { toolUseId: message.tool_call_id ?? "", content: [{ text }] } }],
+        content: [{ toolResult: { toolUseId: message.tool_call_id ?? "", content: blocks.length > 0 ? blocks : [{ text: "" }] } }],
       });
     } else {
-      messages.push({ role: "user", content: [{ text }] });
+      const blocks = openAiBlocks(message.content);
+      messages.push({ role: "user", content: blocks.length > 0 ? blocks : [{ text: "" }] });
     }
   }
   const tools = Array.isArray(body.tools)
@@ -241,10 +334,17 @@ function buildConverseRequest(body: {
     : [];
   let toolChoice: Record<string, unknown> | undefined;
   if (body.tool_choice === "required") toolChoice = { any: {} };
-  else if (typeof body.tool_choice === "object" && body.tool_choice !== null) {
-    const fn = (body.tool_choice as Record<string, unknown>)["function"];
-    const name = typeof fn === "object" && fn !== null ? (fn as Record<string, unknown>)["name"] : undefined;
-    if (typeof name === "string") toolChoice = { tool: { name } };
+  else if (body.tool_choice === "none") toolChoice = { none: {} };
+  else if (body.tool_choice === "auto") toolChoice = { auto: {} };
+  else if (body.tool_choice !== undefined) {
+    if (typeof body.tool_choice === "object" && body.tool_choice !== null && !Array.isArray(body.tool_choice)) {
+      const fn = (body.tool_choice as Record<string, unknown>)["function"];
+      const name = typeof fn === "object" && fn !== null ? (fn as Record<string, unknown>)["name"] : undefined;
+      if (typeof name === "string" && name.length > 0) toolChoice = { tool: { name } };
+    }
+    if (toolChoice === undefined) {
+      throw new Error(`Unsupported tool_choice value for Amazon Bedrock: ${JSON.stringify(body.tool_choice)}`);
+    }
   }
   const inferenceConfig: Record<string, unknown> = {};
   if (typeof body.max_tokens === "number") inferenceConfig["maxTokens"] = body.max_tokens;
@@ -302,6 +402,8 @@ function parseEventStreamFrame(frame: Uint8Array): BedrockFrame | undefined {
   return undefined;
 }
 
+const MAX_EVENT_STREAM_FRAME_BYTES = 16 * 1024 * 1024;
+
 async function* iterateBedrockFrames(body: ReadableStream<Uint8Array>): AsyncGenerator<BedrockFrame> {
   const reader = body.getReader();
   let buffer = new Uint8Array(0);
@@ -309,6 +411,13 @@ async function* iterateBedrockFrames(body: ReadableStream<Uint8Array>): AsyncGen
     for (;;) {
       if (buffer.length >= 12) {
         const totalLen = buffer[0]! * 2 ** 24 + buffer[1]! * 2 ** 16 + buffer[2]! * 2 ** 8 + buffer[3]!;
+        const headersLen = buffer[4]! * 2 ** 24 + buffer[5]! * 2 ** 16 + buffer[6]! * 2 ** 8 + buffer[7]!;
+        if (totalLen < 16 || totalLen > MAX_EVENT_STREAM_FRAME_BYTES) {
+          throw new Error(`Invalid Amazon Bedrock event-stream frame length: ${totalLen}`);
+        }
+        if (headersLen > totalLen - 16) {
+          throw new Error(`Invalid Amazon Bedrock event-stream headers length: ${headersLen}`);
+        }
         if (buffer.length >= totalLen) {
           const frame = parseEventStreamFrame(buffer.subarray(0, totalLen));
           buffer = buffer.subarray(totalLen);
@@ -317,7 +426,10 @@ async function* iterateBedrockFrames(body: ReadableStream<Uint8Array>): AsyncGen
         }
       }
       const { done, value } = await reader.read();
-      if (done) return;
+      if (done) {
+        if (buffer.length > 0) throw new Error("Truncated Amazon Bedrock event-stream frame");
+        return;
+      }
       const merged = new Uint8Array(buffer.length + value.length);
       merged.set(buffer);
       merged.set(value, buffer.length);
@@ -416,7 +528,9 @@ export function createBedrockConverseFetch(
     try {
       base = new URL(rawUrl);
     } catch {
-      return underlying(input, init);
+      // Fail closed: init may carry Authorization built from the serialized
+      // credentials (which contain secretAccessKey); never forward it unchanged.
+      throw new Error("Amazon Bedrock request URL is invalid; refusing to forward the credentialed request");
     }
     const hostRegion = /^bedrock-runtime\.([a-z0-9-]+)\.amazonaws\.com$/.exec(base.host)?.[1];
     const region = credentials.region ?? hostRegion ?? "us-east-1";
