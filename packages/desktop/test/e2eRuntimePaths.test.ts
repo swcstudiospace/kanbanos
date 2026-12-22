@@ -38,6 +38,11 @@ const REMOTE_TMP_ASSERTION_SOURCES = new Set([
   "conversation-session/remote/installation/conversation-session-ssh-remote-install-killed.test.ts",
   "conversation-session/remote/installation/conversation-session-ssh-remote-legacy-install-handoff.test.ts",
   "helpers/remote-restart-stale-daemon.ts",
+  // manual-review/pending 用例的 electron.execute 桩返回假桥状态数据：
+  // extensionDirectory 是被测 UI 要展示的桥目录字符串（真实桥目录在宿主上
+  // 位于系统 /tmp），不是 E2E runtime 落盘路径；桩函数被序列化进主进程，
+  // 无法调用路径 helper 拼装。
+  "browser/settings/manual-review/pending/browser-default-browser-setting.test.ts",
   // 本机 Unix socket 需要短绝对路径（sun_path 约 104 字符上限），放进隔离 HOME 会超长；
   // 文件只是监听地址，不承载 E2E runtime 状态，用例结束即删除。
   "conversation-session/remote/installation/conversation-session-r3-docker-daemon-unavailable.test.ts",
