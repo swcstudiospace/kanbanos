@@ -50,8 +50,12 @@ describe("linearMoveTrust", () => {
     ).toEqual({ done: "Duplicate", running: "Shipping" });
     // Clearing an edited column removes it; no edited-set info fails closed to the trusted base.
     expect(trustedOverridesAfterSave({}, new Set(["done"]), { done: "Shipped" })).toEqual({});
-    expect(trustedOverridesAfterSave(saved)).toEqual({ done: "Duplicate", running: "Shipping" });
-    expect(trustedOverridesAfterSave(saved, undefined, { done: "Shipped" })).toEqual(saved);
+    // No edited-columns set: fail closed to only the prior trusted base (F-2),
+    // never whole-draft trust.
+    expect(trustedOverridesAfterSave(saved)).toEqual({});
+    expect(trustedOverridesAfterSave(saved, undefined, { done: "Shipped" })).toEqual({
+      done: "Shipped",
+    });
     // default-name case variant is not an override
     expect(overridesFromDraft({ done: "done" })).toEqual({});
   });
@@ -70,7 +74,11 @@ describe("linearMoveTrust", () => {
     // must not destroy the saved mapping (F-6).
     expect(persistedOverridesAfterSave({ done: "Shipped" }, new Set(), { done: "Shipped" })).toEqual({ done: "Shipped" });
     expect(persistedOverridesAfterSave({ done: "Shipped" }, new Set())).toEqual({});
-    expect(persistedOverridesAfterSave(draft)).toEqual({ done: "Duplicate", running: "Shipping", backlog: "Todo+" });
+    // No edited-columns set: fail closed to the (empty) trusted base, not the whole draft (F-2).
+    expect(persistedOverridesAfterSave(draft)).toEqual({});
+    expect(persistedOverridesAfterSave(draft, undefined, { done: "Shipped" })).toEqual({
+      done: "Shipped",
+    });
   });
   it("F-6: external change adopts normalized persisted map (scope change adopts the new scope's map)", () => {
     expect(
@@ -167,6 +175,19 @@ describe("linearColumnStatePreference (F-9)", () => {
     expect(writeLinearColumnStateOverrides("/repo", "  ", { backlog: "Todo+" })).toBe(true);
     expect(readLinearColumnStateOverrides("/repo")).toEqual({ backlog: "Todo+" });
     expect(readLinearColumnStateOverrides("/repo", "")).toEqual({ backlog: "Todo+" });
+  });
+  it("F-1: drag-path wiring — saved override for the task workspace is what planLinearColumnMove targets", () => {
+    installStorage();
+    writeLinearColumnStateOverrides("/repo", "ws-1", { done: "Shipped" });
+    const linear = [{ source: "linear" as const, id: "SPE-1", identifier: "SPE-1" }];
+    // BoardPage drag/keyboard path reads per-task workspace overrides and passes
+    // them to the move; the plan must target the saved state, not the default.
+    expect(
+      planLinearColumnMove("done", linear, readLinearColumnStateOverrides("/repo", "ws-1")),
+    ).toMatchObject({ targetState: "Shipped" });
+    expect(
+      planLinearColumnMove("done", linear, readLinearColumnStateOverrides("/other", "ws-2")),
+    ).toMatchObject({ targetState: "Done" });
   });
   it("empty overrides delete the workspace key; other workspaces untouched", () => {
     const { store } = installStorage();

@@ -75,8 +75,9 @@ export function trustedOverridesAfterSave(
     ...normalizeLinearColumnStateOverrides(currentTrusted),
   };
   if (!editedColumns) {
-    // 无编辑列信息时 `saved` 即完整落盘值（含先前可信基底合并结果），直接信任之（F-6）。
-    return normalizedSaved;
+    // 无编辑列信息时无从证明任何列在本窗口被编辑过：只保留先前可信基底，
+    // 绝不采纳整份 saved 草稿（fail-closed，与上方 docstring 一致）。
+    return normalizeLinearColumnStateOverrides(currentTrusted);
   }
   const edited = new Set(editedColumns);
   for (const column of MOVABLE_LINEAR_COLUMNS) {
