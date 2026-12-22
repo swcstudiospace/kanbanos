@@ -1241,6 +1241,8 @@ test("command center keeps local commands usable before login", async () => {
   assert.equal(resumeCalls, 0);
 
   // 第二实例用独立计数器/标志：共享 resumeCalls 无法区分是哪一实例误调 resume。
+  // 第一实例的断言已在上文对其计数器完成；下面只对 zh 实例自己的计数器/标志断言，
+  // zhAppCreated 在 getApp 抛错前置位，故命令中心捕获抛错并当未登录处理也会被检出。
   let zhAppCreated = false;
   let zhResumeCalls = 0;
   const zhCommandCenter = createCommandCenter({
@@ -1261,7 +1263,6 @@ test("command center keeps local commands usable before login", async () => {
   assert.match(zhPromptResult.response, /没有可用模型/);
   assert.equal(zhAppCreated, false);
   assert.equal(zhResumeCalls, 0);
-  assert.equal(resumeCalls, 0);
 });
 
 const reviewCustomCommand = {
