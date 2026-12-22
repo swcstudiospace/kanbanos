@@ -65,12 +65,12 @@ Real endpoint: `wss://vps.hedgehog-mooneye.ts.net:8443/bridge/v1` (OpenClaw gate
 
 ### What was tried (all live Hello World, no reply ever received)
 
-| Attempt | Frame sent | Outcome |
-| --- | --- | --- |
-| 1 (flat) | `{"type":"link.dispatch","id":"<uuid>","prompt":"Hello World"}` instant-on-live | No reply frame; waiter `504` at 30 s; Muse disconnect ~+32 s, then redial |
-| 2 (payload-wrapped shape) | nested-payload variant (exact JSON not recorded in-repo) | No reply within 30 s; disconnect ~+30 s both shapes, then redial |
-| 3 (post-sync timed) | flat, after `link.sync` | `503 no live bridge` registry race (bot-hardened listener), never sent |
-| 4–6 (retries 2026-12-21 ~08:25Z/~11:20Z/~14:52Z) | flat, instant-on-live (VPS + Mac endpoints) | No reply frame (only `link.ping`); session dropped +19 s / +19 s / +21 s → `503` failed-path (not timeout) |
+| Attempt                                          | Frame sent                                                                      | Outcome                                                                                                    |
+| ------------------------------------------------ | ------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| 1 (flat)                                         | `{"type":"link.dispatch","id":"<uuid>","prompt":"Hello World"}` instant-on-live | No reply frame; waiter `504` at 30 s; Muse disconnect ~+32 s, then redial                                  |
+| 2 (payload-wrapped shape)                        | nested-payload variant (exact JSON not recorded in-repo)                        | No reply within 30 s; disconnect ~+30 s both shapes, then redial                                           |
+| 3 (post-sync timed)                              | flat, after `link.sync`                                                         | `503 no live bridge` registry race (bot-hardened listener), never sent                                     |
+| 4–6 (retries 2026-12-21 ~08:25Z/~11:20Z/~14:52Z) | flat, instant-on-live (VPS + Mac endpoints)                                     | No reply frame (only `link.ping`); session dropped +19 s / +19 s / +21 s → `503` failed-path (not timeout) |
 
 Injector machinery itself is proven against a fake bridge (12/12 dispatch tests; 40/40 listener suite at deploy): id-correlated `link.dispatch.result` replies, locked sends, 503/504 semantics (`test_bridge_endpoint.py`).
 
@@ -85,7 +85,7 @@ The greeted connection's socket read timeout was hard-coded `settimeout(30)` whi
 - A bridge silent for >30 s while generating a reply (LLM latency, no interim frame) is reaped by the listener's own socket timeout (`socket.timeout` ⊂ `OSError` escapes the reader loop → pending dispatch failed `503`) before its reply can arrive — a >30 s reply was structurally impossible, not merely slow.
 - Env-raised `BRIDGE_DISPATCH_TIMEOUT_S` up to 120 s was silently unreachable: the socket died at 30 s of silence regardless.
 
-Observed disconnects (+19/+21/+32 s) are *consistent* with 30 s-after-last-frame (dispatch sent 9–11 s after a ping/sync) but also with Muse-side session rotation (~36–95 s sessions), and pre-fix logs cannot distinguish them (no close-receipt logging — the listener echoes closes silently). Fix (listener tolerance only): socket timeout is now `_bridge_dispatch_timeout_s() + 30.0` (60 s at default; margin also covers the ~26 s `link.ping` cadence plus jitter), and the reader logs type-only `bridge close received` on a peer close so the next retry distinguishes peer rotation from listener reap. No test pinned the old 30 s socket value. **This fix does not prove the disconnects were listener-caused; it removes a structural ceiling and makes the next attempt attributable.** Blind `link.sync` injection remains deliberately avoided: sync is a 28-item programme queue (`{dispatch_id,stage,status,tier,claimed_by,updated_at,version}`), full-vs-delta semantics unknown, a fabricated sync could clobber Muse's queue.
+Observed disconnects (+19/+21/+32 s) are _consistent_ with 30 s-after-last-frame (dispatch sent 9–11 s after a ping/sync) but also with Muse-side session rotation (~36–95 s sessions), and pre-fix logs cannot distinguish them (no close-receipt logging — the listener echoes closes silently). Fix (listener tolerance only): socket timeout is now `_bridge_dispatch_timeout_s() + 30.0` (60 s at default; margin also covers the ~26 s `link.ping` cadence plus jitter), and the reader logs type-only `bridge close received` on a peer close so the next retry distinguishes peer rotation from listener reap. No test pinned the old 30 s socket value. **This fix does not prove the disconnects were listener-caused; it removes a structural ceiling and makes the next attempt attributable.** Blind `link.sync` injection remains deliberately avoided: sync is a 28-item programme queue (`{dispatch_id,stage,status,tier,claimed_by,updated_at,version}`), full-vs-delta semantics unknown, a fabricated sync could clobber Muse's queue.
 
 ### Frame log format (existing discipline: types/keys/counts only, never values or tokens)
 
