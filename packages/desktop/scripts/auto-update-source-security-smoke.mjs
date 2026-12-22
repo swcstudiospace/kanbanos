@@ -26,6 +26,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { build } from "esbuild";
 import { _electron } from "playwright-core";
@@ -153,7 +154,9 @@ async function waitFor(predicate, what, timeoutMs) {
     // 或改走捕获引用，外层断言即失败，checkStubCalls 不再作为打包场景完成门禁。
     // 真实 checkForUpdates 在稳定窗口后另行调用一次（realCheckOutcome）：若 feed 被回归为
     // evil generic，它会真实命中本机 evil 服务，evilRequests 断言由此从 stub 期证据加强为真调用证据；
-    // 若 feed 为 github 则只会尝试外网 GitHub（离线时被 10s 超时截断并记录为 rejected，不影响 evil 断言）。
+    // 若 feed 为 github 则只会尝试外网 GitHub。不设短超时 race：race 超时不能取消底层请求，
+    // 挂起时以 pending-at-capture 收尾会漏掉迟到的 evil 命中，故必须等真实 check settle 才取证，
+    // 持续挂起由外层 fixture 总超时失败关闭，而不是以 timed-out 证据通过。
     originalCheckForUpdates = autoUpdater.checkForUpdates.bind(autoUpdater);
     stubCheckForUpdates = () => { checkStubCalls++; return Promise.resolve(null); };
     autoUpdater.checkForUpdates = stubCheckForUpdates;
@@ -232,23 +235,11 @@ async function waitFor(predicate, what, timeoutMs) {
       appliedFeedProvider = feed && typeof feed === 'object' ? (feed.provider ?? feed.constructor?.name ?? null) : (feed ? String(feed) : null);
     } catch { appliedFeedProvider = null; }
     if (originalCheckForUpdates) {
-      const realCheck = Promise.resolve().then(() => originalCheckForUpdates());
-      realCheck.catch(() => {});
       try {
-        await Promise.race([
-          realCheck,
-          new Promise((_, reject) => setTimeout(() => reject(new Error('real checkForUpdates timed out')), 10000)),
-        ]);
+        await originalCheckForUpdates();
         realCheckOutcome = 'resolved';
       } catch (error) {
-        const message = String(error && error.message ? error.message : error).slice(0, 200);
-        if (!message.includes('timed out')) {
-          realCheckOutcome = 'rejected:' + message;
-        } else {
-          // 离线/挂起的官方 GitHub 请求不应让夹具再等一轮并以 pending-at-capture 失败收场：
-          // evil feed 是本机服务，10s 内必已命中，故超时即足以证明未走 evil 源，prompt 完成取证。
-          realCheckOutcome = 'timed-out';
-        }
+        realCheckOutcome = 'rejected:' + String(error && error.message ? error.message : error).slice(0, 200);
       }
       autoUpdater.checkForUpdates = stubCheckForUpdates;
       try {
@@ -341,6 +332,16 @@ await build({
             if (callback) { callback(err, '', ''); return undefined; }
             throw err;
           }
+          exec[promisify.custom] = (cmd, options) => new Promise((resolvePromise, rejectPromise) => {
+            exec(cmd, options, (error, stdout, stderr) => {
+              if (error) { error.stdout = stdout; error.stderr = stderr; rejectPromise(error); }
+              else resolvePromise({ stdout, stderr });
+            });
+          });
+          spawn[promisify.custom] = async (...args) => spawn(...args);
+          fork[promisify.custom] = async (...args) => fork(...args);
+          spawnSync[promisify.custom] = async (...args) => spawnSync(...args);
+          execSync[promisify.custom] = async (...args) => execSync(...args);
           function unquotePowerShellLiteral(literal) { return literal.replace(/''/g, "'"); }
           function extractPowerShellLiteral(command, name) {
             const match = command.match(new RegExp(name + "='((?:[^']|'')*)';"));
@@ -348,7 +349,9 @@ await build({
           }
           export function execFile(file, args, options, callback) {
             if (typeof args === 'function') { callback = args; args = []; }
+            else if (!Array.isArray(args)) { if (typeof options === 'function') { callback = options; } options = args; args = []; }
             if (typeof options === 'function') { callback = options; options = {}; }
+            if (typeof callback !== 'function') callback = () => {};
             const s = JSON.parse(process.env.KANBANOS_NSIS_SCENARIO || '{}');
             const target = String(file);
             if (target.endsWith('kanbanos-update-signature.exe')) {
@@ -414,6 +417,7 @@ await build({
             (globalThis.__smokeOrder ??= []).push('unexpected-execFileSync:' + file);
             throw new Error('unexpected execFileSync in smoke: ' + file);
           }
+          execFileSync[promisify.custom] = async (file, args, options) => execFileSync(file, args, options);
           export default { execFile, execFileSync, spawn, exec, fork, spawnSync, execSync };`,
           loader: "js",
         }));
@@ -518,10 +522,9 @@ if (variant === "nsis") {
       assert.ok(result.feedCalls.some((call) => call[0] && call[0].provider === "github" && call[0].owner === "swcstudiospace" && call[0].repo === "kanbanos") || result.appliedFeedProvider === "github" || result.logs.some((line) => line.includes("github update provider applied")), "packaged official GitHub provider evidence via setFeedURL capture, persisted feed, or log (lazy feed application must still leave at least one channel)");
       assert.ok(!result.feedCalls.some((call) => call[0] && call[0].provider === "generic") && result.appliedFeedProvider !== "generic" && !result.logs.some((line) => line.includes("generic dev update feed applied")), "packaged must not apply any generic feed by any evidence channel");
       assert.notEqual(result.realCheckOutcome, "not-run", "packaged evil-zero evidence must follow a real checkForUpdates invocation, not only the stubbed-check window");
-      assert.ok(!String(result.realCheckOutcome).includes("pending-at-capture"), "packaged real checkForUpdates must not be pending-at-capture (timed-out GitHub hang is prompt-accepted; evil would have hit the local server within the timeout)");
+      assert.ok(/^(resolved|rejected:)/.test(String(result.realCheckOutcome)), "packaged real checkForUpdates must settle before capture (pending/timed-out evidence is unreliable: a slow evil hit could be missed)");
       assert.equal(result.checkStubStillInstalled, true, "packaged: checkForUpdates stub installed before init must still be the instance property after init (init must not capture or overwrite it)");
       assert.equal(result.defaultOrigin, result.trustedOrigin, sc.name + ": DEFAULT_KANBANOS_ENDPOINT_ORIGIN must be wired via setSmokeOrigin before init");
-      assert.ok(result.logs.some((line) => line.includes("github update provider applied")), "packaged must apply the official GitHub provider at runtime");
       assert.ok(!result.logs.some((line) => line.includes("generic dev update feed applied")), "packaged must not apply the generic evil feed");
     } else {
       assert.ok(result.trustedRequests.some((r) => r.url.includes("/manifest")), "dev must request the trusted manifest");
@@ -544,9 +547,10 @@ async function runFixture(scenario, root, extraEnv) {
   let output = "";
   // 敏感值不进入子进程环境：经 0600 临时文件传入，夹具读完即删，本函数 finally 再兜底删除；
   // 落盘的 runtime.log/result.json 先脱敏，避免 CI 证据产物留存夹具令牌。
-  const secretPath = resolve(artifactDir, ".smoke-secrets-" + scenario.name + ".json");
-  await writeFile(secretPath, JSON.stringify({ token: SENSITIVE_TOKEN, error: SENSITIVE_ERROR }), { mode: 0o600 });
-  const scrub = (text) => text.split(SENSITIVE_TOKEN).join("[redacted]").split(SENSITIVE_ERROR).join("[redacted]");
+  const secretDir = await mkdtemp(resolve(tmpdir(), "kanbanos-smoke-secret-"));
+  const secretPath = resolve(secretDir, ".smoke-secrets-" + scenario.name + ".json");
+  const scrubVariants = [...new Set([SENSITIVE_TOKEN, SENSITIVE_ERROR, encodeURIComponent(SENSITIVE_TOKEN), encodeURIComponent(SENSITIVE_ERROR), JSON.stringify(SENSITIVE_TOKEN).slice(1, -1), JSON.stringify(SENSITIVE_ERROR).slice(1, -1), Buffer.from(SENSITIVE_TOKEN).toString("base64"), Buffer.from(SENSITIVE_ERROR).toString("base64"), Buffer.from(SENSITIVE_TOKEN).toString("base64url"), Buffer.from(SENSITIVE_ERROR).toString("base64url")].filter(Boolean))].sort((a, b) => b.length - a.length);
+  const scrub = (text) => { let out = String(text); for (const variant of scrubVariants) out = out.split(variant).join("[redacted]"); return out; };
   const env = {
     ...process.env,
     KANBANOS_SOURCE_SMOKE_SCENARIO: JSON.stringify(scenario),
@@ -561,21 +565,27 @@ async function runFixture(scenario, root, extraEnv) {
   delete env.ELECTRON_RUN_AS_NODE;
   delete env.KANBANOS_SOURCE_SMOKE_SENSITIVE_TOKEN;
   delete env.KANBANOS_SOURCE_SMOKE_SENSITIVE_ERROR;
-  const electronApp = await _electron.launch({ executablePath: require("electron"), args: [entryPath], env });
-  const child = electronApp.process();
-  child.stdout?.on("data", (chunk) => { output += chunk; });
-  child.stderr?.on("data", (chunk) => { output += chunk; });
+  let electronApp = null;
   try {
+    await writeFile(secretPath, JSON.stringify({ token: SENSITIVE_TOKEN, error: SENSITIVE_ERROR }), { mode: 0o600 });
+    electronApp = await _electron.launch({ executablePath: require("electron"), args: [entryPath], env });
+    const child = electronApp.process();
+    child.stdout?.on("data", (chunk) => { output += chunk; });
+    child.stderr?.on("data", (chunk) => { output += chunk; });
     await new Promise((resolveExit, rejectExit) => {
       const timer = setTimeout(() => { child.kill(); rejectExit(new Error("Electron fixture timed out for " + scenario.name + "; see " + resolve(root, "runtime.log"))); }, 60_000);
       child.once("exit", (code) => { clearTimeout(timer); code === 0 ? resolveExit() : rejectExit(new Error("Electron exited " + code + " for " + scenario.name + "; see " + resolve(root, "runtime.log"))); });
     });
-  } finally {
+  } catch (error) {
     output = scrub(output);
-    await rm(secretPath, { force: true }).catch(() => {});
-    await writeFile(resolve(root, "runtime.log"), output);
-    await electronApp.close().catch(() => {});
-    await rm(secretPath, { force: true }).catch(() => {});
+    if (error && typeof error.message === "string") error.message = scrub(error.message);
+    throw error;
+  } finally {
+    await rm(secretDir, { recursive: true, force: true }).catch(() => {});
+    output = scrub(output);
+    await writeFile(resolve(root, "runtime.log"), output).catch(() => {});
+    await electronApp?.close().catch(() => {});
+    await rm(secretDir, { recursive: true, force: true }).catch(() => {});
   }
   const line = output.split("\n").find((entry) => entry.startsWith("SOURCE_SMOKE_RESULT="));
   assert.ok(line, "missing SOURCE_SMOKE_RESULT for " + scenario.name + "; see " + resolve(root, "runtime.log"));
