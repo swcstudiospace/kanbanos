@@ -39,7 +39,8 @@ import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import pkg from 'electron-updater';
-import { PlatformChannels } from '@kanbanos/shared';
+import { PlatformChannels, DEFAULT_KANBANOS_ENDPOINT_ORIGIN } from '@kanbanos/shared';
+import { setSmokeOrigin } from 'smoke-origin';
 import { getAutoUpdaterState, initAutoUpdater, resolveUpdateFeedSourceFromStartupConfig } from './src/main/autoUpdater.ts';
 import { extractDeepLinkUrlFromArgs } from './src/main/desktopDeepLinkUrl.ts';
 const scenario = JSON.parse(process.env.KANBANOS_SOURCE_SMOKE_SCENARIO);
@@ -86,6 +87,9 @@ async function waitFor(predicate, what) {
   await app.whenReady();
   const trustedUrl = await makeServer('trusted', trustedRequests);
   const evilUrl = await makeServer('evil', evilRequests);
+  const trustedOrigin = new URL(trustedUrl).origin;
+  setSmokeOrigin(trustedOrigin);
+  const defaultOriginAtInit = DEFAULT_KANBANOS_ENDPOINT_ORIGIN;
   const argvEvil = '--kanbanos-update-feed-url=' + evilUrl;
   // 深链不得被 -- 吞掉，也不得让 -- 后的开关被重新解释为更新源（真实函数执行）。
   const deepLinks = {
@@ -107,8 +111,14 @@ async function waitFor(predicate, what) {
   const originalHandle = ipcMain.handle.bind(ipcMain);
   ipcMain.handle = (channel, handler) => { handlers.set(channel, handler); return originalHandle(channel, handler); };
   let installRejected = null;
+  const installRejections = [];
+  const feedCalls = [];
+  const originalSetFeedURL = autoUpdater.setFeedURL.bind(autoUpdater);
+  autoUpdater.setFeedURL = (...args) => { try { feedCalls.push(JSON.parse(JSON.stringify(args))); } catch { feedCalls.push([String(args[0] && args[0].provider)]); } return originalSetFeedURL(...args); };
   if (scenario.packaged) {
-    // 打包态只观察本地决策：截断真实 GitHub check（evil 零请求 + 官方 provider 日志即证明未被接管），不发外网请求。
+    // 打包态只观察本地决策：init 期间实际应用的 feed 由 feedCalls 在 init 时捕获（外层断言
+    // provider=github），evil 零请求只是附带证据；check stub 仅避免真实外网 GitHub 请求，
+    // 其存在本身不能证明 evil feed 被忽略，静默窗口也可能错过迟到的重试。
     autoUpdater.checkForUpdates = () => { checkStubCalls++; return Promise.resolve(null); };
   }
   autoUpdater.quitAndInstall = () => { order.push('install'); };
@@ -135,11 +145,26 @@ async function waitFor(predicate, what) {
     resolveEndpointOrigin: () => { endpointCalls.push('called'); return evilUrl; },
   });
   const autoFlags = { autoDownload: autoUpdater.autoDownload, autoInstallOnAppQuit: autoUpdater.autoInstallOnAppQuit };
+  let downloadVerifyResult = 'not-probed';
   if (!scenario.packaged || scenario.triggerInstall) {
+    if (process.platform === 'win32' && scenario.packaged && typeof autoUpdater.verifyUpdateCodeSignature === 'function') {
+      try { downloadVerifyResult = await autoUpdater.verifyUpdateCodeSignature(installerPath); } catch (error) { downloadVerifyResult = 'threw:' + String(error && error.message ? error.message : error); }
+    }
     if (!scenario.packaged) await waitFor(() => getAutoUpdaterState().kind === 'update-downloaded', 'update-downloaded state');
     autoUpdater.emit('update-downloaded', { version: '3.19.1' });
     const handler = handlers.get(PlatformChannels.QuitAndInstallUpdate);
-    try { await handler(); } catch (error) { installRejected = String(error && error.message ? error.message : error); }
+    if (scenario.concurrentInstall) {
+      const settled = await Promise.allSettled([handler(), handler()]);
+      for (const outcome of settled) installRejections.push(outcome.status === 'rejected' ? String(outcome.reason && outcome.reason.message ? outcome.reason.message : outcome.reason) : null);
+      installRejected = installRejections.filter(Boolean).at(-1) ?? null;
+    } else {
+      const attempts = scenario.installAttempts || 1;
+      for (let attempt = 0; attempt < attempts; attempt++) {
+        installRejected = null;
+        try { await handler(); } catch (error) { installRejected = String(error && error.message ? error.message : error); }
+        installRejections.push(installRejected);
+      }
+    }
     await waitFor(() => order.includes('prepare') || installRejected !== null, 'install outcome');
   } else {
     await waitFor(() => checkStubCalls > 0, 'stubbed startup check');
@@ -159,7 +184,8 @@ async function waitFor(predicate, what) {
     autoFlags,
     stateKind: getAutoUpdaterState().kind,
     trustedRequests, evilRequests, tokenCalls, endpointCalls, checkStubCalls,
-    installOrder: order.slice(), installRejected,
+    feedCalls, defaultOrigin: defaultOriginAtInit, trustedOrigin,
+    installOrder: order.slice(), installRejected, installRejections, downloadVerifyResult,
     logs: logs.slice(),
   };
   console.log('SOURCE_SMOKE_RESULT=' + JSON.stringify(result));
@@ -212,20 +238,46 @@ await build({
       },
     },
     ...(variant === "nsis" ? [{
+      // 只替身系统进程边界：原生 helper 与 powershell.exe 的 execFile。
+      // powershell-command.mjs 的真实 read/verify（含命令构造、临时输出文件解析、
+      // status/subject 判定）照常执行；替身仅按真实脚本写出的输出路径落盘夹具结果。
       name: "isolated-native-signature-helper",
       setup(api) {
         api.onResolve({ filter: /^node:child_process$/ }, () => ({ path: "child", namespace: "smoke-child" }));
         api.onLoad({ filter: /.*/, namespace: "smoke-child" }, () => ({
-          contents: "export function execFile(file, args, options, callback) { if (typeof args === 'function') { callback = args; args = []; } if (typeof options === 'function') { callback = options; options = {}; } if (!String(file).endsWith('kanbanos-update-signature.exe')) { callback(new Error('unexpected execFile in smoke: ' + file), '', ''); return; } (globalThis.__smokeOrder ??= []).push('verify:' + args[0]); const s = JSON.parse(process.env.KANBANOS_NSIS_SCENARIO || '{}'); if (s.native === 'launch-failure') { callback(new Error('native helper launch failed'), '', ''); return; } callback(null, JSON.stringify(s.nativeResult), ''); } export default { execFile };",
-          loader: "js",
-        }));
-      },
-    }, {
-      name: "isolated-powershell-signature",
-      setup(api) {
-        api.onResolve({ filter: /powershell-command\.mjs$/ }, () => ({ path: "ps", namespace: "smoke-ps" }));
-        api.onLoad({ filter: /.*/, namespace: "smoke-ps" }, () => ({
-          contents: "export async function readWindowsAuthenticodeSignature(p) { (globalThis.__smokeOrder ??= []).push('powershell:' + p); const s = JSON.parse(process.env.KANBANOS_NSIS_SCENARIO || '{}'); if (s.powershellThrows) throw new Error('powershell query failed'); return s.powershellResult; } export async function verifyWindowsAuthenticodeSignature(p) { const sig = await readWindowsAuthenticodeSignature(p); if (!sig || sig.status !== 0 || typeof sig.subject !== 'string' || !sig.subject.trim()) return 'Windows update requires a valid Authenticode signature'; return null; } export default { readWindowsAuthenticodeSignature, verifyWindowsAuthenticodeSignature };",
+          contents: `const { writeFileSync } = require('node:fs');
+          function unquotePowerShellLiteral(literal) { return literal.replace(/''/g, "'"); }
+          function extractPowerShellLiteral(command, name) {
+            const match = command.match(new RegExp(name + "='((?:[^']|'')*)';"));
+            return match ? unquotePowerShellLiteral(match[1]) : null;
+          }
+          export function execFile(file, args, options, callback) {
+            if (typeof args === 'function') { callback = args; args = []; }
+            if (typeof options === 'function') { callback = options; options = {}; }
+            const s = JSON.parse(process.env.KANBANOS_NSIS_SCENARIO || '{}');
+            const target = String(file);
+            if (target.endsWith('kanbanos-update-signature.exe')) {
+              (globalThis.__smokeOrder ??= []).push('verify:' + args[0]);
+              if (s.native === 'launch-failure') { callback(new Error('native helper launch failed'), '', ''); return; }
+              callback(null, JSON.stringify(s.nativeResult), '');
+              return;
+            }
+            if (target.endsWith('powershell.exe')) {
+              try {
+                const command = Buffer.from(String(args[args.length - 1]), 'base64').toString('utf16le');
+                const outputPath = extractPowerShellLiteral(command, 'kanbanosSignatureOutput');
+                const subjectPath = extractPowerShellLiteral(command, 'kanbanosArg0');
+                (globalThis.__smokeOrder ??= []).push('powershell:' + subjectPath);
+                if (s.powershellThrows) { callback(new Error('powershell query failed'), '', ''); return; }
+                if (!outputPath) { callback(new Error('missing signature output path in powershell command'), '', ''); return; }
+                writeFileSync(outputPath, JSON.stringify(s.powershellResult), 'utf8');
+                callback(null, '', '');
+              } catch (error) { callback(error, '', ''); }
+              return;
+            }
+            callback(new Error('unexpected execFile in smoke: ' + file), '', '');
+          }
+          export default { execFile };`,
           loader: "js",
         }));
       },
@@ -239,23 +291,35 @@ if (variant === "nsis") {
   // invalid 与不可重试 unavailable 必须停在 verify：PowerShell 只对同一文件、仅可重试码/原生启动失败回退一次。
   const psValid = { status: 0, subject: "CN=KanbanOS" };
   const nsisScenarios = [
-    { name: "valid", nativeResult: { result: "valid", subject: "CN=KanbanOS" }, expected: ["verify", "prepare", "install"], rejected: null },
-    { name: "invalid", nativeResult: { result: "invalid", code: 0x800b0101 }, expected: ["verify"], rejected: /signature is invalid/i },
-    { name: "retryable-revocation-offline", nativeResult: { result: "unavailable", code: 0x80092013 }, powershellResult: psValid, expected: ["verify", "powershell", "prepare", "install"], rejected: null },
-    { name: "retryable-revocation-failure", nativeResult: { result: "unavailable", code: 0x800b010e }, powershellResult: psValid, expected: ["verify", "powershell", "prepare", "install"], rejected: null },
-    { name: "unavailable-nonretryable", nativeResult: { result: "unavailable", code: 0x8007000b }, expected: ["verify"], rejected: /verif/i },
-    { name: "native-launch-failure", native: "launch-failure", powershellResult: psValid, expected: ["verify", "powershell", "prepare", "install"], rejected: null },
-    { name: "powershell-invalid", nativeResult: { result: "unavailable", code: 0x80092013 }, powershellResult: { status: 2, subject: "CN=KanbanOS" }, expected: ["verify", "powershell"], rejected: /signature is invalid/i },
-    { name: "powershell-throws", nativeResult: { result: "unavailable", code: 0x80092013 }, powershellThrows: true, expected: ["verify", "powershell"], rejected: /verif/i },
+    { name: "valid", feedMode: "argv", nativeResult: { result: "valid", subject: "CN=KanbanOS" }, expected: ["verify", "prepare", "install"], rejected: null },
+    { name: "invalid", feedMode: "env", nativeResult: { result: "invalid", code: 0x800b0101 }, expected: ["verify"], rejected: /signature is invalid/i },
+    { name: "retryable-revocation-offline", feedMode: "deep-link", nativeResult: { result: "unavailable", code: 0x80092013 }, powershellResult: psValid, expected: ["verify", "powershell", "prepare", "install"], rejected: null },
+    { name: "retryable-revocation-failure", feedMode: "direct", nativeResult: { result: "unavailable", code: 0x800b010e }, powershellResult: psValid, expected: ["verify", "powershell", "prepare", "install"], rejected: null },
+    { name: "unavailable-nonretryable", feedMode: "argv", nativeResult: { result: "unavailable", code: 0x8007000b }, expected: ["verify"], rejected: /verif/i },
+    { name: "native-launch-failure", feedMode: "env", native: "launch-failure", powershellResult: psValid, expected: ["verify", "powershell", "prepare", "install"], rejected: null },
+    { name: "powershell-invalid", feedMode: "deep-link", nativeResult: { result: "unavailable", code: 0x80092013 }, powershellResult: { status: 2, subject: "CN=KanbanOS" }, expected: ["verify", "powershell"], rejected: /signature is invalid/i },
+    { name: "powershell-throws", feedMode: "direct", nativeResult: { result: "unavailable", code: 0x80092013 }, powershellThrows: true, expected: ["verify", "powershell"], rejected: /verif/i },
+    { name: "unavailable-retry-reverify", feedMode: "env", nativeResult: { result: "unavailable", code: 0x8007000b }, expected: ["verify", "verify"], rejected: /verif/i, installAttempts: 2 },
+    { name: "valid-concurrent-double-invoke", feedMode: "argv", nativeResult: { result: "valid", subject: "CN=KanbanOS" }, expected: ["verify", "prepare", "install"], rejected: null, concurrentInstall: true, expectedRejections: [/already in progress/i] },
   ];
   for (const sc of nsisScenarios) {
     const root = resolve(artifactDir, "nsis-" + sc.name);
     await mkdir(root, { recursive: true });
-    const result = await runFixture({ name: sc.name, packaged: true, triggerInstall: true, tokenMode: "value" }, root, { KANBONOS_NSIS_SCENARIO: JSON.stringify(sc), KANBANOS_NSIS_SCENARIO: JSON.stringify(sc) });
+    const result = await runFixture({ name: sc.name, packaged: true, triggerInstall: true, tokenMode: "value", feedMode: sc.feedMode || "direct", installAttempts: sc.installAttempts || 1, concurrentInstall: !!sc.concurrentInstall }, root, { KANBANOS_NSIS_SCENARIO: JSON.stringify(sc) });
     const installer = installerPathFor(root);
     const expectedOrder = sc.expected.map((step) => (step === "install" || step === "prepare" ? step : step + ":" + installer));
     assert.deepEqual(result.installOrder, expectedOrder, sc.name + " executed order (evidence in " + root + ")");
-    if (sc.rejected === null) assert.equal(result.installRejected, null, sc.name + " must install, evidence in " + root);
+    assert.ok(result.feedCalls.some((call) => call[0] && call[0].provider === "github" && call[0].owner === "swcstudiospace" && call[0].repo === "kanbanos"), sc.name + ": packaged feed applied during init must be GitHub regardless of feedMode=" + (sc.feedMode || "direct"));
+    assert.ok(!result.feedCalls.some((call) => call[0] && call[0].provider === "generic"), sc.name + ": packaged must not apply a generic feed during init");
+    assert.equal(result.evilRequests.length, 0, sc.name + ": packaged evil feed must receive no requests");
+    assert.equal(result.defaultOrigin, result.trustedOrigin, sc.name + ": DEFAULT_KANBANOS_ENDPOINT_ORIGIN must be wired via setSmokeOrigin before init");
+    assert.equal(result.downloadVerifyResult, null, sc.name + ": download-path verifyUpdateCodeSignature must be a no-op (install-time verification is the only gate)");
+    assert.deepEqual(result.tokenCalls, [], sc.name + ": token resolver must not be invoked on packaged path");
+    assert.deepEqual(result.endpointCalls, [], sc.name + ": endpoint resolver must not be invoked on packaged path");
+    if (sc.expectedRejections) {
+      assert.equal(result.installRejections.filter(Boolean).length, sc.expectedRejections.length, sc.name + " concurrent rejections (evidence in " + root + ")");
+      sc.expectedRejections.forEach((pattern, index) => assert.match(String(result.installRejections.filter(Boolean)[index]), pattern, sc.name + " concurrent rejection " + index));
+    } else if (sc.rejected === null) assert.equal(result.installRejected, null, sc.name + " must install, evidence in " + root);
     else assert.match(String(result.installRejected), sc.rejected, sc.name + " must reject before prepare/install");
     assert.deepEqual(result.autoFlags, { autoDownload: false, autoInstallOnAppQuit: false }, sc.name + " auto flags on real NsisUpdater");
     console.log("PASS nsis/" + sc.name);
@@ -296,6 +360,9 @@ if (variant === "nsis") {
     if (sc.packaged) {
       assert.equal(result.startup.packagedArgvEnv, undefined, "packaged must ignore argv+env feed overrides inside resolveUpdateFeedSourceFromStartupConfig");
       assert.equal(result.evilRequests.length, 0, "packaged must never request the direct/backend evil feed");
+      assert.ok(result.feedCalls.some((call) => call[0] && call[0].provider === "github" && call[0].owner === "swcstudiospace" && call[0].repo === "kanbanos"), "packaged feed applied during init must be the official GitHub provider (captured via setFeedURL during init, not network silence under the stubbed check)");
+      assert.ok(!result.feedCalls.some((call) => call[0] && call[0].provider === "generic"), "packaged must not apply any generic feed during init");
+      assert.equal(result.defaultOrigin, result.trustedOrigin, sc.name + ": DEFAULT_KANBANOS_ENDPOINT_ORIGIN must be wired via setSmokeOrigin before init");
       assert.ok(result.logs.some((line) => line.includes("github update provider applied")), "packaged must apply the official GitHub provider at runtime");
       assert.ok(!result.logs.some((line) => line.includes("generic dev update feed applied")), "packaged must not apply the generic evil feed");
     } else {

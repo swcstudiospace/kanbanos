@@ -138,14 +138,12 @@ describe("process provider registry runtime", () => {
         await writeFile(tmpPath, JSON.stringify(builtin));
         await rename(tmpPath, filePath);
       };
-      await writeAtomically();
-      // fs.watch 事件在写盘中途可能被合成为一次并读到半截 JSON（watch-error 后不再重试），
-      // 并行负载下默认 1s waitFor 也不够。每次轮询用临时文件 + rename 原子替换同一内容
-      // 重新触发 watcher：rename 在断言前已 await 完成，断言通过时无在途写文件，
-      // dispose/删夹具不会与半截写竞争。
+      // 只写一次（上面已 await 的原子替换）并只轮询快照：watcher 收到该次 rename 即应发布。
+      // 并行负载下默认 1s waitFor 不够，故放宽超时；轮询回调内不再写文件，
+      // 超时 reject 时不会有在途 rename 与 finally 的 dispose/删夹具竞争，
+      // 也避免反复写同一内容掩盖单次 rename 是否可靠触发 watcher。
       await vi.waitFor(
-        async () => {
-          await writeAtomically();
+        () => {
           const next = runtime.runtime.registryService.getSnapshot()!;
           expect(next.config.kanbanosBuiltinRevision).toMatch(`kanbanos-builtin:${builtin.revision}:`);
           expect(next.account.basedOnKanbanOSBuiltinRevision).toBe(next.config.kanbanosBuiltinRevision);
