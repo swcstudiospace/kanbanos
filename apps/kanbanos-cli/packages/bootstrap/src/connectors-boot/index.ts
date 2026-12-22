@@ -83,19 +83,24 @@ export const ULTRATHINK_HOST_ENV_KEY = "ULTRATHINK_HOST";
 export const ULTRATHINK_HOST_ID = "kanbanos";
 
 /**
- * Session-env overlay identifying KanbanOS-spawned Ultrathink processes. An
- * operator-forced `ULTRATHINK_HOST` always wins. Callers must pass
- * `ultrathinkEnabled` only for the active snapshot states (`ready`/`degraded`,
- * the same states that contribute connector roots); starting, unavailable,
- * disabled or any error-like state advertises nothing.
+ * Session-env overlay identifying KanbanOS-spawned Ultrathink processes. This
+ * module owns `ULTRATHINK_HOST` outright: when enabled the overlay always
+ * sets `kanbanos` (overwriting any pre-seeded value, so a per-session env
+ * cannot impersonate another host's per-host state), and when disabled it
+ * sets `undefined` (stripping any pre-seeded value when spread). Callers
+ * must pass `ultrathinkEnabled` only for the active snapshot states
+ * (`ready`/`degraded`, the same states that contribute connector roots);
+ * starting, unavailable, disabled or any error-like state advertises nothing.
+ * The `env` parameter is retained for call-site compatibility and ignored:
+ * no pre-existing value is ever preserved.
  */
 export function resolveUltrathinkHostEnv(
-  env: Readonly<Record<string, string | undefined>>,
+  _env: Readonly<Record<string, string | undefined>>,
   ultrathinkEnabled: boolean,
-): Readonly<Record<string, string>> {
-  if (!ultrathinkEnabled) return {};
-  if (env[ULTRATHINK_HOST_ENV_KEY]?.trim()) return {};
-  return { [ULTRATHINK_HOST_ENV_KEY]: ULTRATHINK_HOST_ID };
+): Readonly<Record<string, string | undefined>> {
+  return {
+    [ULTRATHINK_HOST_ENV_KEY]: ultrathinkEnabled ? ULTRATHINK_HOST_ID : undefined,
+  };
 }
 
 export type ConnectorBootState =

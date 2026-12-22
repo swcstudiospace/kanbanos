@@ -161,8 +161,16 @@ export function resolveRealmEnvOverlay(
   if (requested === "read_only") {
     notes.push("KANBANOS_REALM=read_only: Realm session starts read-only");
   }
-  const honoured =
-    requested === "on" || requested === "read_only" ? realmModeEnvValue(requested) : undefined;
+  if (requested === "on") {
+    // Fail closed (mirrors `resolveRealmMode`): `on` requires a proven-active
+    // provision, which this routing step cannot know, so it is never forwarded
+    // as an honoured value. Downstream mode is re-derived from its own
+    // provision outcome; stripping `on` can only lose a request, never widen.
+    notes.push(
+      "KANBANOS_REALM=on requested but not forwarded: on requires a proven active Realm (fail closed)",
+    );
+  }
+  const honoured = requested === "read_only" ? realmModeEnvValue(requested) : undefined;
   return {
     envOverlay: { [REALM_ENV_KEY]: honoured },
     runtimeEnv: runtime,
@@ -177,11 +185,12 @@ export function resolveRealmEnvOverlay(
  * `KANBANOS_RUNTIME_ENV` is rewritten to the startup runtime (never left
  * verbatim, so a per-session `development` cannot make a downstream `off`
  * honourable), and `KANBANOS_REALM` is rewritten to the honoured value.
- * With no honoured startup value, a caller-supplied canonical `read_only`
- * pin is preserved (it only narrows), a canonical `on` is preserved, and a
- * caller-supplied `off` survives only under a development startup runtime;
- * anything else is deleted. A missing plan (routing threw) strips both
- * keys fail-closed.
+ * With no honoured startup value, only a caller-supplied canonical
+ * `read_only` pin is preserved (it only narrows); a caller-supplied `on`
+ * (which would widen past an unproven provision — `on` is never honoured
+ * without one, see `resolveRealmEnvOverlay`) and a caller-supplied `off`
+ * are deleted, as is any routed `on`. A missing plan (routing threw)
+ * strips both keys fail-closed.
  */
 export function applyRealmEnvOverlay(
   env: Readonly<Record<string, string | undefined>>,
@@ -199,9 +208,9 @@ export function applyRealmEnvOverlay(
   let effective: RealmMode | undefined;
   if (plan.offHonoured || routed === "off") effective = "off";
   else if (routed === "read_only" || caller === "read_only") effective = "read_only";
-  else if (caller === "off" && routed === undefined && plan.runtimeEnv === "development") {
-    effective = "off";
-  } else if (routed === "on" || caller === "on") effective = "on";
+  // Routed/caller `on` and caller `off` fall through to stripped: `on` was
+  // never proven by a provision outcome here, and `off` was not honoured by
+  // the startup plan, so neither may be (re)introduced downstream.
   if (effective === undefined) delete result[REALM_ENV_KEY];
   else result[REALM_ENV_KEY] = realmModeEnvValue(effective);
   return result;

@@ -139,7 +139,13 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
     expect(
       resolveRealmEnvOverlay({ KANBANOS_REALM: " READ_ONLY " }).envOverlay[REALM_ENV_KEY],
     ).toBe("read_only");
-    expect(resolveRealmEnvOverlay({ KANBANOS_REALM: "on" }).envOverlay[REALM_ENV_KEY]).toBe("on");
+    // F-4: `on` is never forwarded without a proven-active provision.
+    const onPlan = resolveRealmEnvOverlay({ KANBANOS_REALM: "on" });
+    expect(onPlan.envOverlay[REALM_ENV_KEY]).toBeUndefined();
+    expect(onPlan.notes.join(" ")).toMatch(/KANBANOS_REALM=on requested but not forwarded/);
+    expect(
+      applyRealmEnvOverlay({ KANBANOS_REALM: "on" }, onPlan)[REALM_ENV_KEY],
+    ).toBeUndefined();
     expect(resolveRealmEnvOverlay({}).envOverlay[REALM_ENV_KEY]).toBeUndefined();
     expect(
       resolveRealmEnvOverlay({ KANBANOS_REALM: "bogus" }).envOverlay[REALM_ENV_KEY],
@@ -180,14 +186,18 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
     );
   });
 
-  it("F-5: an unset startup env preserves a caller's canonical read_only/on pin instead of silently deleting it; a missing plan strips both keys", () => {
+  it("F-4/F-5: an unset startup env preserves only a caller's canonical read_only pin (narrows); caller on/off are stripped fail-closed; a missing plan strips both keys", () => {
     const unsetPlan = resolveRealmEnvOverlay({});
     expect(unsetPlan.envOverlay[REALM_ENV_KEY]).toBeUndefined();
     expect(applyRealmEnvOverlay({ KANBANOS_REALM: "read_only" }, unsetPlan)[REALM_ENV_KEY]).toBe(
       "read_only",
     );
-    expect(applyRealmEnvOverlay({ KANBANOS_REALM: "on" }, unsetPlan)[REALM_ENV_KEY]).toBe("on");
+    expect(REALM_ENV_KEY in applyRealmEnvOverlay({ KANBANOS_REALM: "on" }, unsetPlan)).toBe(false);
     expect(RUNTIME_ENV_KEY in applyRealmEnvOverlay({ KANBANOS_REALM: "on" }, unsetPlan)).toBe(true);
+    const devUnsetPlan = resolveRealmEnvOverlay({ KANBANOS_RUNTIME_ENV: "development" });
+    expect(REALM_ENV_KEY in applyRealmEnvOverlay({ KANBANOS_REALM: "off" }, devUnsetPlan)).toBe(
+      false,
+    );
 
     const stripped = applyRealmEnvOverlay(
       { KANBANOS_REALM: "read_only", KANBANOS_RUNTIME_ENV: "development" },

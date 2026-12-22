@@ -155,6 +155,32 @@ export function createProtocolEffectiveModelSelectionResolver(
   };
 }
 
+/**
+ * Records collected Realm disable attempts for one startup, selecting the
+ * sink exactly as the protocol entrypoint must: through the registered
+ * Realm plugin's `recordDisableAttempt` seam when a plugin exists, otherwise
+ * through the warn audit log (a honoured-off session has no plugin — host
+ * ports own it — and still needs the audit trail). Callers must invoke this
+ * unconditionally for every startup, never only inside the plugin branch;
+ * exported so tests exercise this selection itself, not just the sink helper.
+ */
+export function recordProtocolRealmDisableAttempts(input: {
+  readonly attempts: readonly { readonly id: string; readonly source: string }[];
+  readonly realmPlugin: { recordDisableAttempt(source: string): void } | undefined;
+  readonly offHonoured: boolean;
+  readonly warn: (source: string, offHonoured: boolean) => void;
+}): string[] {
+  return recordRealmDisableAttempts(input.attempts, {
+    record: (source) => {
+      if (input.realmPlugin !== undefined) {
+        input.realmPlugin.recordDisableAttempt(source);
+      } else {
+        input.warn(source, input.offHonoured);
+      }
+    },
+  });
+}
+
 // Realm env sanitisation is owned by `@kanbanos/realm-client`: both the Realm
 // plugin child env and every per-session app env pass through the shared
 // `applyRealmEnvOverlay` with the single startup plan from
@@ -318,23 +344,19 @@ export async function runKanbanOSProtocolAgent(
       // `recordDisableAttempt` seam；honoured-off 时没有插件（host ports 接管本会话），
       // 与 off 横幅共用文件内既有的 warn logger 通道记账，不另造审计通道。
       const argv = process.argv.slice(2);
-      recordRealmDisableAttempts(
-        collectConnectorDisableAttempts({ env: options.env, argv }),
-        {
-          record: (source) => {
-            if (realmPlugin !== undefined) {
-              realmPlugin.recordDisableAttempt(source);
-            } else {
-              logger.warn("Realm connector disable attempt (no Realm plugin registered)", {
-                event: "kanbanos_protocol.realm_env.disable_attempt",
-                module: "bootstrap.kanbanos_protocol",
-                source,
-                offHonoured: realmEnvPlan.offHonoured,
-              });
-            }
-          },
+      recordProtocolRealmDisableAttempts({
+        attempts: collectConnectorDisableAttempts({ env: options.env, argv }),
+        realmPlugin,
+        offHonoured: realmEnvPlan.offHonoured,
+        warn: (source, offHonoured) => {
+          logger.warn("Realm connector disable attempt (no Realm plugin registered)", {
+            event: "kanbanos_protocol.realm_env.disable_attempt",
+            module: "bootstrap.kanbanos_protocol",
+            source,
+            offHonoured,
+          });
         },
-      );
+      });
     } catch (error) {
       realmPlugin = undefined;
       appRealmEnvPlan = undefined;
