@@ -1239,7 +1239,9 @@ test("command center keeps local commands usable before login", async () => {
   assert.match(localeResult.response, /Locale switched to zh-CN/);
   assert.equal(appCreated, false);
   assert.equal(resumeCalls, 0);
+});
 
+test("command center localizes the pre-login prompt in zh-CN", async () => {
   // 第二实例用独立计数器/标志：共享 resumeCalls 无法区分是哪一实例误调 resume。
   // 第一实例的断言已在上文对其计数器完成；下面只对 zh 实例自己的计数器/标志断言，
   // zhAppCreated 在 getApp 抛错前置位，故命令中心捕获抛错并当未登录处理也会被检出。
@@ -1263,8 +1265,10 @@ test("command center keeps local commands usable before login", async () => {
   assert.match(zhPromptResult.response, /没有可用模型/);
   assert.equal(zhAppCreated, false);
   assert.equal(zhResumeCalls, 0);
+});
 
-  // F-29: 模型检查成功（存在可选模型）时普通 prompt 必须走 getApp().submitPrompt，
+test("command center submits prompt via getApp when models are selectable (no resume fallback)", async () => {
+  // 模型检查成功（存在可选模型）时普通 prompt 必须走 getApp().submitPrompt，
   // 不得落到 resumeApp 兜底——上文只覆盖“无模型”早退路径，本段覆盖成功路径的 resume 误调回归。
   let okResumeCalls = 0;
   let okSubmitted: unknown;

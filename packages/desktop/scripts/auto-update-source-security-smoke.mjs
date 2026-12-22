@@ -19,9 +19,10 @@
 // PowerShell 替身落盘前必须断言其目标文件与下载的 installerPath 完全一致。
 // 诚实边界：打包态用 Object.defineProperty(app,"isPackaged") 在隔离进程内切换、仅开发态设
 // forceDevUpdateConfig 且打包态用 github 版 app-update.yml——这不是真实打包二进制/安装器验收，
-// 按真实打包二进制/内嵌配置键入的回归不在本夹具覆盖内（需真实打包 E2E）；NSIS 变体的
-// process.platform='win32' 只是 bundle 时定义、宿主仍是 macOS CI，banner 构造与 electron-updater
-// 内部读真实 process.platform 的路径与真 Windows 运行不一致，同样只是近似覆盖。
+// 按真实打包二进制/内嵌配置键入的回归不在本夹具覆盖内（需真实打包 E2E）；NSIS 变体仅允许在
+// 真实 win32 宿主上运行（非 win32 直接退出 2）：bundle 时 define 的 process.platform='win32'
+// 无法改变 electron-updater/Node 运行时读取的真实平台，banner 构造期先以 defineProperty 改写
+// 运行时 platform 再构造 NsisUpdater 亦只是纵深防御，不得在 macOS 等宿主上假通过。
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -33,14 +34,18 @@ import { _electron } from "playwright-core";
 
 // F-35: 只识别唯一的已知变体旗标；任意位置的同名值/未知参数不得静默切变体。
 const smokeArgs = process.argv.slice(2);
-// F-15: 旧合并名已移除（无兼容 shim）：--all-legacy 落入下方未知参数校验退出 2，
-// 旧名调用方得到干净的迁移失败而非三变体串行总时长。
+// 旧合并脚本名 test:auto-update-source-security-smoke 已在 package.json 恢复为兼容 shim
+// （依次调用 default/appimage/nsis 三拆分名）；--all-legacy 仍落入下方未知参数校验退出 2。
 const knownVariantFlags = ["--nsis", "--appimage"];
 if (smokeArgs.length > 1 || (smokeArgs.length === 1 && !knownVariantFlags.includes(smokeArgs[0]))) {
   console.error("auto-update-source-security-smoke: unknown or conflicting arguments: " + smokeArgs.join(" ") + " (expected no args, --nsis, or --appimage)");
   process.exit(2);
 }
 const variant = smokeArgs[0] === "--nsis" ? "nsis" : smokeArgs[0] === "--appimage" ? "appimage" : "default";
+if (variant === "nsis" && process.platform !== "win32") {
+  console.error("auto-update-source-security-smoke: --nsis requires a real win32 host (hostPlatform=" + process.platform + "); bundle-time process.platform define cannot make electron-updater runtime platform checks faithful on this host, refusing a false pass");
+  process.exit(2);
+}
 const desktopDir = resolve(import.meta.dirname, "..");
 const repoRoot = resolve(desktopDir, "../..");
 const require = createRequire(resolve(desktopDir, "package.json"));
@@ -95,19 +100,20 @@ function scrubSmokeText(text) {
     const fragments = new Set();
     for (const value of [tokenForScrub, errorForScrub]) {
       if (!value) continue;
-      // F-14: 长值不枚举子串（O(n^2) 拖垮日志热路径），只做全值脱敏；短夹具令牌仍全量枚举。
-      if (value.length <= 64) for (let len = 8; len <= value.length; len++) for (let i = 0; i + len <= value.length; i++) fragments.add(value.slice(i, i + len));
+      // 全值枚举所有长度 >=8 的子串（不按值长设上限）：>64 字符的真实形状令牌截断/拆分泄漏同样须脱敏；
+      // 枚举结果经 cacheKey 只构建一次，日志热路径不重算。
+      for (let len = 8; len <= value.length; len++) for (let i = 0; i + len <= value.length; i++) fragments.add(value.slice(i, i + len));
     }
     const values = [...new Set([tokenForScrub, errorForScrub, rawSecretForScrub].filter(Boolean))];
     const literalVariants = new Set();
     for (const value of values) {
-      for (const variant of [value, encodeURIComponent(value), encodeURI(value), Buffer.from(value).toString('base64'), Buffer.from(value).toString('base64url'), Buffer.from(value).toString('hex'), Buffer.from(value, 'utf16le').toString('base64')]) if (variant) literalVariants.add(variant);
+      for (const variant of [value, encodeURIComponent(value), encodeURI(value), Buffer.from(value).toString('base64'), Buffer.from(value).toString('base64url'), Buffer.from(value).toString('hex'), Buffer.from(value, 'utf16le').toString('base64')]) if (variant) { literalVariants.add(variant); for (let i = 0; i + 8 <= variant.length; i++) literalVariants.add(variant.slice(i, i + 8)); }
     }
     for (const frag of fragments) literalVariants.add(frag);
     // F-19: 分隔符容忍正则仅用于 token/error 全值与短片段（<=16）：全文 rawSecret JSON 与编码变体
     // 只做字面替换，避免每行日志都跑长串「逐字符可选分隔符」正则而回溯/超时。
     const sepLiterals = new Set([tokenForScrub, errorForScrub].filter(Boolean));
-    for (const frag of fragments) if (frag.length <= 16) sepLiterals.add(frag);
+    for (const frag of fragments) sepLiterals.add(frag);
     scrubEntries = [...literalVariants].sort((a, b) => b.length - a.length).filter((lit) => lit.length >= 8 || sepLiterals.has(lit)).map((lit) => [lit, sepLiterals.has(lit) ? sepRegex(lit) : null]);
   }
   for (const [lit, litRegex] of scrubEntries) {
@@ -257,7 +263,8 @@ function scrubSmokeValue(v) {
   autoUpdater.quitAndInstall = () => { order.push('install'); };
   app.relaunch = () => { order.push('relaunch'); };
   const exitCalls = [];
-  app.exit = (code) => { exitCalls.push(code ?? null); };
+  const originalAppExit = app.exit.bind(app);
+  app.exit = (code) => { exitCalls.push(code ?? null); originalAppExit(code); };
   await initAutoUpdater({
     settingService,
     onBeforeQuitAndInstall: async () => { order.push('prepare'); },
@@ -324,13 +331,11 @@ function scrubSmokeValue(v) {
       if (typeof feed === 'string' && feed) {
         try {
           const url = new URL(feed);
-          if (url.hostname === 'api.github.com' || url.hostname === 'github.com') {
-            const repoMatch = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)(?:\/|$)/) || url.pathname.match(/^\/([^/]+)\/([^/]+)(?:\/|$)/);
-            if (repoMatch && repoMatch[1] === 'swcstudiospace' && repoMatch[2] === 'kanbanos') return 'github';
-            if (repoMatch) return 'github-unverified';
-            const lastCall = feedCalls.at(-1)?.[0];
-            return lastCall?.provider === 'github' && lastCall.owner === 'swcstudiospace' && lastCall.repo === 'kanbanos' ? 'github' : 'github-unverified';
+          if (url.hostname === 'api.github.com') {
+            const repoMatch = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)(?:\/|$)/);
+            return repoMatch && repoMatch[1] === 'swcstudiospace' && repoMatch[2] === 'kanbanos' ? 'github' : 'github-unverified';
           }
+          if (url.hostname === 'github.com') return 'github-unverified';
           return 'generic';
         } catch { return null; }
       }
@@ -366,10 +371,16 @@ function scrubSmokeValue(v) {
           // F-42/F-10: race 超时不取消底层请求；先等底层 settle（15s 宽限）再由下方重采
           // evil/feed 证据。不再 throw 丢弃证据：宽限内 settle 与否都记 timeout: outcome
           // 后照常发出 SOURCE_SMOKE_RESULT，由外层失败关闭并在 settle 后重采证据判定。
-          const settledOutcome = await Promise.race([
-            realPromise.then(() => ({ settled: true, ok: true }), (lateError) => ({ settled: true, ok: false, error: lateError })),
-            new Promise((done) => setTimeout(() => done({ settled: false }), 15000)),
-          ]);
+          let settledOutcome = null;
+          const settleDeadline = Date.now() + 60000;
+          while (Date.now() < settleDeadline) {
+            settledOutcome = await Promise.race([
+              realPromise.then(() => ({ settled: true, ok: true }), (lateError) => ({ settled: true, ok: false, error: lateError })),
+              new Promise((done) => setTimeout(() => done(null), 250)),
+            ]);
+            if (settledOutcome) break;
+          }
+          if (!settledOutcome) settledOutcome = { settled: false };
           // F-13: 超时不因宽限内 settle 被洗成 resolved/rejected：保持 timeout: 前缀由外层失败关闭；
           // 宽限内未 settle 也不再 throw 丢弃证据，记 timeout outcome 后照常发出并由 settle 后重采/静默窗口取证。
           if (!settledOutcome.settled) { realCheckOutcome = 'timeout:did-not-settle-within-grace'; } else if (settledOutcome.ok) {
@@ -657,6 +668,7 @@ const installerPathFor = (root) => resolve(root, "KanbanOS-Setup.exe");
 // ⑤ 日志不得出现 generic dev feed 应用记录。
 const assertPackagedGithubFeed = (result, label, { requireApplied }) => {
   const calls = (result.feedCalls || []).map((call) => (Array.isArray(call) ? call[0] : call)).filter(Boolean);
+  assert.ok(!String(result.realCheckOutcome ?? "").startsWith("timeout"), label + ": real GitHub check timeout fails closed for every packaged variant (uncancellable underlying request may hit evil after sampling), got " + String(result.realCheckOutcome));
   assert.ok(!calls.some((call) => typeof call.url === "string" && call.url.length > 0), label + ": no feedCall may target a url feed (url-only evil feed) in packaged mode, got " + JSON.stringify(calls));
   assert.ok(!calls.some((call) => call.provider === "generic"), label + ": packaged must not apply a generic feed");
   assert.ok(!calls.some((call) => call.provider && call.provider !== "github"), label + ": packaged must not apply a non-GitHub provider feed, got " + JSON.stringify(calls));
@@ -853,7 +865,7 @@ async function runFixture(scenario, root, extraEnv) {
   const encodingsOf = (value) => [value, encodeURIComponent(value), encodeURI(value), JSON.stringify(value).slice(1, -1), Buffer.from(value).toString("base64"), Buffer.from(value).toString("base64url"), Buffer.from(value).toString("hex"), Buffer.from(value).toString("hex").toUpperCase(), Buffer.from(value, "utf16le").toString("base64"), Buffer.from(value, "utf16le").toString("hex")];
   // 覆盖被截断/拆分的片段泄漏（长度 >=8 的原文子串）：完整值之外只命中同样敏感的片段。
   // F-14: 超过 64 字符只保留全值脱敏/断言，不枚举子串（O(n^2)）。
-  const fragmentsOf = (value) => { const out = []; if (value.length > 64) return out; for (let len = 8; len <= value.length; len++) for (let i = 0; i + len <= value.length; i++) out.push(value.slice(i, i + len)); return out; };
+  const fragmentsOf = (value) => { const out = []; for (let len = 8; len <= value.length; len++) for (let i = 0; i + len <= value.length; i++) out.push(value.slice(i, i + len)); return out; };
   // F-11: fragments 与分隔符正则只依赖常量 secret，每 runFixture 预计算一次；
   // scrub/assertNoSensitiveLeak 复用缓存，不再每调用重算片段或重编译数百条 RegExp。
   const secretFragments = [...new Set([...fragmentsOf(SENSITIVE_TOKEN), ...fragmentsOf(SENSITIVE_ERROR)])];
@@ -868,6 +880,7 @@ async function runFixture(scenario, root, extraEnv) {
     const joined = String(text).replace(/[\s|,;"']+/g, "");
     for (const raw of [SENSITIVE_TOKEN, SENSITIVE_ERROR]) assert.ok(!joined.includes(raw), "sensitive fixture value must not persist (separator-stripped) in " + label);
     for (const frag of secretFragments) assert.ok(!joined.includes(frag), "sensitive fixture fragment must not persist (separator-stripped) in " + label);
+    for (const raw of [SENSITIVE_TOKEN, SENSITIVE_ERROR]) for (const enc of encodingsOf(raw)) { assert.ok(!joined.includes(enc), "sensitive fixture encoding must not persist in " + label); for (let i = 0; i + 8 <= enc.length; i++) assert.ok(!joined.includes(enc.slice(i, i + 8)), "sensitive fixture encoded fragment must not persist in " + label); }
   };
   // 最小 env 白名单：不 spreading process.env，避免外层凭据被无谓地继承给夹具子进程。
   const envAllowlist = ["PATH", "HOME", "USERPROFILE", "SystemRoot", "windir", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL", "TZ", "DISPLAY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"];

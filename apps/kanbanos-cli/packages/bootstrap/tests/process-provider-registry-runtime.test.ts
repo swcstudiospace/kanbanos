@@ -153,11 +153,11 @@ describe("process provider registry runtime", () => {
       let lastError: unknown = null;
       let observed = false;
       let attempts = 0;
-      const assertObservedNewer = () => {
+      const assertObservedNewer = (expectedRevision: number) => {
         const next = runtime.runtime.registryService.getSnapshot()!;
         const m = /^kanbanos-builtin:(\d+):/.exec(next.config.kanbanosBuiltinRevision);
         expect(m).toBeTruthy();
-        expect(Number(m![1])).toBeGreaterThanOrEqual(initialRevision + 1);
+        expect(Number(m![1])).toBe(expectedRevision);
         expect(next.account.basedOnKanbanOSBuiltinRevision).toBe(next.config.kanbanosBuiltinRevision);
       };
       for (let attempt = 0; attempt < 2 && !observed; attempt++) {
@@ -165,7 +165,7 @@ describe("process provider registry runtime", () => {
         builtin.revision = initialRevision + attempts;
         await writeAtomically();
         try {
-          await vi.waitFor(assertObservedNewer, { timeout: 1_500, interval: 100 });
+          await vi.waitFor(() => assertObservedNewer(initialRevision + attempts), { timeout: 1_500, interval: 100 });
           observed = true;
           lastError = null;
         } catch (error) {
@@ -173,7 +173,7 @@ describe("process provider registry runtime", () => {
         }
       }
       if (!observed) {
-        await vi.waitFor(assertObservedNewer, { timeout: 1_000, interval: 50 }).then(
+        await vi.waitFor(() => assertObservedNewer(initialRevision + attempts), { timeout: 1_000, interval: 50 }).then(
           () => {
             observed = true;
             lastError = null;
@@ -184,10 +184,13 @@ describe("process provider registry runtime", () => {
       if (!observed) {
         const snapshotRevision = runtime.runtime.registryService.getSnapshot()?.config.kanbanosBuiltinRevision;
         throw new Error(
-          `new builtin revision >= ${initialRevision + 1} not observed after ${attempts} attempts (snapshot=${String(snapshotRevision)})`,
+          `latest builtin revision ${initialRevision + attempts} not observed after ${attempts} attempts (snapshot=${String(snapshotRevision)})`,
           { cause: lastError ?? undefined },
         );
       }
+      const onDiskRevision = (JSON.parse(await readFile(filePath, "utf8")) as { revision: number }).revision;
+      expect(onDiskRevision).toBe(initialRevision + attempts);
+      assertObservedNewer(onDiskRevision);
       expect(
         runtime.runtime.registryService.getProvider("account:bigmodel-individual-coding-plan"),
       ).toBeUndefined();
