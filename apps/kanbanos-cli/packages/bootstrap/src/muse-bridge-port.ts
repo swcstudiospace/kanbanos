@@ -75,7 +75,11 @@ function validateEndpoint(endpoint: string): boolean {
   if (url.protocol === "http:" || url.protocol === "ws:") {
     const host = url.hostname.toLowerCase();
     const isLoopback =
-      host === "localhost" || host.endsWith(".localhost") || host === "::1" || host === "[::1]" || host.startsWith("127.");
+      host === "localhost" ||
+      host.endsWith(".localhost") ||
+      host === "::1" ||
+      host === "[::1]" ||
+      /^127\.\d+\.\d+\.\d+$/.test(host);
     if (!isLoopback) return false;
   }
   return true;
