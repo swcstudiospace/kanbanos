@@ -83,15 +83,45 @@ describe("src subpath exports resolve through package resolution (non-alias)", (
             hooks: [],
           });
         } else if (runtimeExport === "moveLinkedLinearIssues") {
+          const move = fn as (params: unknown) => Promise<unknown>;
           await expect(
-            (fn as (params: unknown) => Promise<unknown>)({
-              column: "unclassified",
-              linkedIssues: [],
-              getToken: async () => "token",
-            }),
+            move({ column: "unclassified", linkedIssues: [], getToken: async () => "token" }),
           ).resolves.toEqual({ status: "illegal", reason: "column-not-mappable" });
+          // Resolved-file (non-alias) validation: a done-column move queries
+          // then updates with the mapped stateId and the caller token only
+          // in the Authorization header; an unavailable state never writes.
+          const calls: Array<{ variables: Record<string, unknown>; authorization?: string }> = [];
+          const states = [
+            { id: "s-todo", name: "Todo" },
+            { id: "s-done", name: "Done" },
+          ];
+          const fetchImpl = (async (_input: unknown, init?: RequestInit) => {
+            const body = JSON.parse(String(init?.body ?? "{}")) as { variables?: Record<string, unknown> };
+            const variables = body.variables ?? {};
+            calls.push({ variables, authorization: new Headers(init?.headers).get("authorization") ?? undefined });
+            if (typeof variables.stateId === "string") {
+              return new Response(JSON.stringify({ data: { issueUpdate: { success: true } } }), {
+                status: 200,
+                headers: { "content-type": "application/json" },
+              });
+            }
+            return new Response(
+              JSON.stringify({ data: { issue: { id: "issue-1", team: { states: { nodes: states } } } } }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            );
+          }) as typeof fetch;
+          const moved = await move({
+            column: "done",
+            linkedIssues: [{ source: "linear", id: "SPE-1", identifier: "SPE-1" }],
+            getToken: async () => "lin_api_test_token",
+            fetchImpl,
+          });
+          expect(moved).toEqual({ status: "moved" });
+          expect(calls.map((c) => c.variables)).toEqual([{ id: "SPE-1" }, { id: "issue-1", stateId: "s-done" }]);
+          expect(calls.every((c) => c.authorization === "lin_api_test_token")).toBe(true);
+          expect(JSON.stringify(moved)).not.toContain("lin_api_test_token");
         }
-        expect(declared.endsWith(resolved.split("/").pop() ?? "")).toBe(true);
+        expect(realpathSync(resolved)).toBe(realpathSync(declared));
       });
     });
   }
