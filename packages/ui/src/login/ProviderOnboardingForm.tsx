@@ -161,7 +161,8 @@ function normalizeLocalBaseUrl(value: string): string | null {
     return null;
   }
   if (isBlockedHost(parsed.hostname) || !isLocalHost(parsed.hostname)) return null;
-  return `${parsed.origin}${parsed.pathname.replace(/\/+$/, "")}`;
+  const pathname = parsed.pathname.replace(/\/+$/, "");
+  return `${parsed.origin}${pathname === "" ? "/" : pathname}`;
 }
 
 
@@ -537,7 +538,7 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
                   setBaseUrlValue(
                     template.templateId === LOCAL_PROVIDER_TEMPLATE_ID
                       ? LOCAL_DEFAULT_BASE_URL
-                      : (template.config.api?.baseUrl ?? LOCAL_DEFAULT_BASE_URL),
+                      : "",
                   );
                 }}
                 className="flex min-h-12 w-full min-w-0 items-center gap-3 rounded-lg border border-border bg-surface px-3 py-2 text-left transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"

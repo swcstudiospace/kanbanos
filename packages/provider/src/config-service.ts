@@ -297,9 +297,8 @@ export class ProviderConfigService implements ProviderSource<ProviderConfigSnaps
         const template =
           config.providerTemplates?.get(LOCAL_TEMPLATE_ID) ??
           kanbanosBuiltin.providerTemplates?.get(LOCAL_TEMPLATE_ID);
-        assertValidLocalProviderConfig(
-          template ? template.config.overlay(rule.config) : rule.config,
-        );
+        if (!template) throw new Error(`Provider Template 不存在: ${LOCAL_TEMPLATE_ID}`);
+        assertValidLocalProviderConfig(template.config.overlay(rule.config));
       }
       return config;
     });
@@ -357,12 +356,24 @@ export class ProviderConfigService implements ProviderSource<ProviderConfigSnaps
           membership?.inheritedModelIds,
         ),
       );
-      const effectiveTemplateId =
-        metadata?.templateId ?? current.providers.getRule(providerId)?.templateId;
-      if (effectiveTemplateId === LOCAL_TEMPLATE_ID) {
-        assertValidLocalProviderConfig(
-          membershipBaseline ? membershipBaseline.overlay(next) : next,
-        );
+      // Validate based on the rule actually being written, not only caller metadata:
+      // include the persisted rule's current templateId, any templateId carried on
+      // the supplied config object, and the built-in rule merged under this overlay.
+      const carriedTemplateId = (
+        next as unknown as { templateId?: unknown }
+      ).templateId;
+      const writtenTemplateId =
+        metadata?.templateId ??
+        current.providers.getRule(providerId)?.templateId ??
+        kanbanosBuiltin.providers.getRule(providerId)?.templateId ??
+        (typeof carriedTemplateId === "string" ? carriedTemplateId : undefined);
+      if (writtenTemplateId === LOCAL_TEMPLATE_ID) {
+        const localTemplate =
+          kanbanosBuiltin.providerTemplates?.get(LOCAL_TEMPLATE_ID) ??
+          current.providerTemplates?.get(LOCAL_TEMPLATE_ID);
+        const baseline = builtin ?? localTemplate?.config ?? membershipBaseline;
+        if (!baseline) throw new Error(`Provider Template 不存在: ${LOCAL_TEMPLATE_ID}`);
+        assertValidLocalProviderConfig(baseline.overlay(next));
       }
       const currentRule = current.providers.getRule(providerId);
       const providers = current.providers.setRule({
@@ -404,7 +415,8 @@ export class ProviderConfigService implements ProviderSource<ProviderConfigSnaps
     if (input.initialConfig?.builtinModelIds !== undefined) {
       throw new Error("initialConfig 不能包含 builtinModelIds");
     }
-    if (templateId === LOCAL_TEMPLATE_ID && template) {
+    if (templateId === LOCAL_TEMPLATE_ID) {
+      if (!template) throw new Error(`Provider Template 不存在: ${templateId}`);
       // Validate the persisted-effective baseUrl (template merged with initialConfig),
       // so omitting baseUrl cannot fall back to an unvalidated template default.
       const effective = template.config.overlay(
