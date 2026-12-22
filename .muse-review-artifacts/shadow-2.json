@@ -1,10 +1,10 @@
 {
-  "briefHash": "1c2140385e2f97c6c0b42d7b0eccc00e9f9611f52650846333ea5a9504e5a44e",
+  "briefHash": "c55af931152ad858b245ca69d89dd703f232fca203bfdd2ad0cf710b7ca3a637",
   "verdict": {
-    "briefHash": "1c2140385e2f97c6c0b42d7b0eccc00e9f9611f52650846333ea5a9504e5a44e",
+    "briefHash": "c55af931152ad858b245ca69d89dd703f232fca203bfdd2ad0cf710b7ca3a637",
     "repo": "swcstudiospace/kanbanos",
     "pr": 104,
-    "headSha": "22062a661e8f4309a04400efb133d3d6df6a2863",
+    "headSha": "727fd7ec961a7d519722f56da64ae64175e97588",
     "round": 2,
     "score": {
       "score": 4,
@@ -27,16 +27,16 @@
         "id": "F-1",
         "repo": "swcstudiospace/kanbanos",
         "pr": 104,
-        "headSha": "22062a661e8f4309a04400efb133d3d6df6a2863",
+        "headSha": "727fd7ec961a7d519722f56da64ae64175e97588",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
           "path": "packages/realm-client/src/mode.ts"
         },
-        "title": "applyRealmEnvOverlay preserves a caller-supplied canonical read_only even when the startup plan honoured off, because the plan check runs first is not the issue; the exploitable gap is the reverse ord",
-        "body": "applyRealmEnvOverlay preserves a caller-supplied canonical read_only even when the startup plan honoured off, because the plan check runs first is not the issue; the exploitable gap is the reverse ordering for runtime: plan.runtimeEnv is written, but routed off is checked via plan.offHonoured/routed before caller, so a startup read_only plan plus a per-session caller env cannot widen. The residual chain is via unset-plan caller read_only combined with the new resolveRealmMode read_only-always-wins path: a per-session env supplier (lower-privilege than the startup operator) can force every downstream session spawned from appOptions.env into read_only even against a proven-active Realm, denying the active isolation/write capability the startup operator provisioned — an integrity/availability downgrade introduced by preserving caller read_only in applyRealmEnvOverlay and honouring it unconditionally in resolveRealmMode.\n\nChain: 1) Startup in production with active Realm provision and no KANBANOS_REALM (plan: routed=undefined). 2) Per-session/app env supplier sets KANBANOS_REALM=read_only in appOptions.env passed to createKanbanOSApp closure in kanbanos-protocol-entrypoint.ts. 3) applyRealmEnvOverlay({...telemetryEnv,...appOptions.env}, plan) sees caller==read_only and does not strip it (only on/off are stripped), writing canonical read_only. 4) Downstream resolveRealmMode now returns read_only in every runtime whatever provisioning produced, before the active=>on check. 5) Result: a per-session env writer who cannot set startup env can persistently downgrade an otherwise-on Realm session to read-only for all tool spawns inheriting appEnv, bypassing the startup operator's intended active mode — impact no single deterministic finding shows because both functions are individually described as 'only narrows'.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: call-site in kanbanos-protocol-entrypoint.ts spreads appOptions.env into applyRealmEnvOverlay input and passes result as createKanbanOSApp env consumed by per-session spawns, while resolveRealmMode read_only branch precedes the provision-active branch in mode.ts\" is not driver-verifiable and does not lift the ceiling",
+        "title": "Per-session env can persistently downgrade a proven-active Realm to read_only: applyRealmEnvOverlay preserves a caller-supplied canonical read_only when the startup plan has no honoured value, and the",
+        "body": "Per-session env can persistently downgrade a proven-active Realm to read_only: applyRealmEnvOverlay preserves a caller-supplied canonical read_only when the startup plan has no honoured value, and the new resolveRealmMode branch honours read_only unconditionally before the provision-active=>on branch. The entrypoint spreads appOptions.env into the app env passed through applyRealmEnvOverlay, so a lower-privilege per-session env supplier who cannot set startup env or create a Realm can force every downstream spawn inheriting appEnv into read_only, denying the write/isolation capability the startup operator provisioned.\n\nChain: 1) Startup with active Realm provision and no KANBANOS_REALM (plan routed=undefined, offHonoured=false). 2) Per-session supplier sets KANBANOS_REALM=read_only in appOptions.env. 3) Entrypoint computes appEnv=applyRealmEnvOverlay({...telemetryEnv,...appOptions.env}, plan); only caller on/off are stripped, caller read_only is preserved as canonical read_only. 4) createKanbanOSApp env carries read_only to tool spawns. 5) Downstream resolveRealmMode returns read_only before checking provision.kind==active, so even a proven-active Realm is downgraded. Impact is integrity/availability loss of the operator-provisioned active mode, which neither function alone shows because each is framed as only-narrows.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: entrypoint spread of appOptions.env into applyRealmEnvOverlay and resolveRealmMode read_only branch preceding the active branch in mode.ts\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 2
@@ -183,8 +183,8 @@
         }
       ]
     },
-    "synthesisAt": 1797956879861,
-    "signature": "dfba63ae84be881a0c997e2c79c51c9d3d8f0a0919dd4050f3842f2d5790ad6b"
+    "synthesisAt": 1797958211378,
+    "signature": "9fea1d8130052835d26d401188f3622d13e929979b439ec71613c539286acfd1"
   },
   "panelScore": {
     "score": 4,
@@ -203,10 +203,10 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 4,
+    "score": 0,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 0,
+    "openMajors": 4,
     "openMinors": 2,
     "openNits": 0,
     "minorDeduction": 1,
@@ -232,17 +232,21 @@
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "1 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      "detail": "3 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
     }
   ],
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "packages/realm-client/src/mode.ts|security|applyRealmEnvOverlay preserves a caller-supplied canonical read_only even when the startup plan honoured off, because th"
+      "packages/realm-client/src/mode.ts|security|Per-session env can persistently downgrade a proven-active Realm to read_only: applyRealmEnvOverlay preserves a caller-s"
     ],
     "incumbentOnly": [
-      "apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol-entrypoint.ts|correctness|Disable-attempt recording is placed after createRealmPlugin inside the same try, so if plugin creation, attempt collecti",
-      "apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol-entrypoint.ts|security|collectConnectorDisableAttempts is invoked with options.env rather than the effective realmBaseEnv (options.env ?? proce"
+      "apps/kanbanos-cli/packages/bootstrap/src/connectors-boot/index.ts|security|resolveUltrathinkHostEnv spreads {ULTRATHINK_HOST: undefined} when disabled, which sets the key to undefined rather than",
+      "apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol-entrypoint.ts|correctness|appRealmEnvPlan is assigned only after resolveRealmEnvOverlay succeeds inside the try, and the catch unconditionally set",
+      "apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol-entrypoint.ts|correctness|collectRealmDisableAttempts uses options.env instead of the effective realmBaseEnv (options.env ?? process.env) used for",
+      "apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol-entrypoint.ts|security|Disable-attempt audit evasion through an env-source mismatch. Routing resolves the effective env as options.env falling ",
+      "packages/realm-client/src/mode.ts|security|A lower-privilege per-session env supplier can force a persistent read_only downgrade of a proven-active Realm session. ",
+      "packages/realm-client/src/mode.ts|security|Routing-failure path widens an intended read_only session to on downstream. The catch block clears appRealmEnvPlan to un"
     ]
   },
   "perLens": [
@@ -283,7 +287,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/kanbanos-104-22062a661e8f",
+    "runId": "ci-swcstudiospace/kanbanos-104-727fd7ec961a",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

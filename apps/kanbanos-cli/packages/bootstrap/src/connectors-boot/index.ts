@@ -83,24 +83,30 @@ export const ULTRATHINK_HOST_ENV_KEY = "ULTRATHINK_HOST";
 export const ULTRATHINK_HOST_ID = "kanbanos";
 
 /**
- * Session-env overlay identifying KanbanOS-spawned Ultrathink processes. This
- * module owns `ULTRATHINK_HOST` outright: when enabled the overlay always
- * sets `kanbanos` (overwriting any pre-seeded value, so a per-session env
- * cannot impersonate another host's per-host state), and when disabled it
- * sets `undefined` (stripping any pre-seeded value when spread). Callers
- * must pass `ultrathinkEnabled` only for the active snapshot states
+ * Session env identifying KanbanOS-spawned Ultrathink processes. This
+ * module owns `ULTRATHINK_HOST` outright: when enabled the returned copy
+ * always sets `kanbanos` (overwriting any pre-seeded value, so a per-session
+ * env cannot impersonate another host's per-host state), and when disabled
+ * it deletes the key from the returned copy (like `applyRealmEnvOverlay`),
+ * so a pre-seeded value cannot survive into spawned sessions. Callers must
+ * use the returned record as the env itself, not spread it as an overlay
+ * over a pre-seeded env (a missing key spread over one would not delete it).
+ * Callers must pass `ultrathinkEnabled` only for the active snapshot states
  * (`ready`/`degraded`, the same states that contribute connector roots);
  * starting, unavailable, disabled or any error-like state advertises nothing.
- * The `env` parameter is retained for call-site compatibility and ignored:
- * no pre-existing value is ever preserved.
+ * No pre-existing host value is ever preserved.
  */
 export function resolveUltrathinkHostEnv(
-  _env: Readonly<Record<string, string | undefined>>,
+  env: Readonly<Record<string, string | undefined>>,
   ultrathinkEnabled: boolean,
-): Readonly<Record<string, string | undefined>> {
-  return {
-    [ULTRATHINK_HOST_ENV_KEY]: ultrathinkEnabled ? ULTRATHINK_HOST_ID : undefined,
-  };
+): Record<string, string | undefined> {
+  const result: Record<string, string | undefined> = { ...env };
+  if (ultrathinkEnabled) {
+    result[ULTRATHINK_HOST_ENV_KEY] = ULTRATHINK_HOST_ID;
+  } else {
+    delete result[ULTRATHINK_HOST_ENV_KEY];
+  }
+  return result;
 }
 
 export type ConnectorBootState =

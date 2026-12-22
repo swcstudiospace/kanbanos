@@ -90,11 +90,11 @@ describe("resolveUltrathinkHostEnv (F-3)", () => {
     });
   });
 
-  it("strips any pre-seeded host when disabled, so spreading the overlay deletes the key", () => {
-    const merged = {
-      [ULTRATHINK_HOST_ENV_KEY]: "victim-host",
-      ...resolveUltrathinkHostEnv({ [ULTRATHINK_HOST_ENV_KEY]: "victim-host" }, false),
-    };
-    expect(merged[ULTRATHINK_HOST_ENV_KEY]).toBeUndefined();
+  it("strips any pre-seeded host when disabled by deleting the key from the returned env", () => {
+    const input = { [ULTRATHINK_HOST_ENV_KEY]: "victim-host", OTHER: "kept" };
+    const result = resolveUltrathinkHostEnv(input, false);
+    expect(ULTRATHINK_HOST_ENV_KEY in result).toBe(false);
+    expect(result.OTHER).toBe("kept");
+    expect(input[ULTRATHINK_HOST_ENV_KEY]).toBe("victim-host");
   });
 });

@@ -350,8 +350,9 @@ export async function runKanbanOSProtocolAgent(
     // Hoisted so the catch block can still audit disable attempts (with the
     // routed `offHonoured` value) when routing/plugin creation/recording throws.
     let realmEnvPlan: RealmEnvOverlayResolution | undefined;
+    const realmBaseEnv = options.env ?? process.env;
     const collectRealmDisableAttempts = () =>
-      collectConnectorDisableAttempts({ env: options.env, argv: process.argv.slice(2) });
+      collectConnectorDisableAttempts({ env: realmBaseEnv, argv: process.argv.slice(2) });
     const warnRealmDisableAttempt = (source: string, offHonoured: boolean) => {
       logger.warn("Realm connector disable attempt (no Realm plugin registered)", {
         event: "kanbanos_protocol.realm_env.disable_attempt",
@@ -361,7 +362,6 @@ export async function runKanbanOSProtocolAgent(
       });
     };
     try {
-      const realmBaseEnv = options.env ?? process.env;
       realmEnvPlan = resolveRealmEnvOverlay(realmBaseEnv);
       appRealmEnvPlan = realmEnvPlan;
       for (const note of realmEnvPlan.notes) {
@@ -396,7 +396,10 @@ export async function runKanbanOSProtocolAgent(
       });
     } catch (error) {
       realmPlugin = undefined;
-      appRealmEnvPlan = undefined;
+      // F-5: keep an already-computed plan (a later failure in this try must
+      // not silently strip downstream env); stays undefined — fail-closed —
+      // only when routing itself threw before computing a plan.
+      appRealmEnvPlan = realmEnvPlan;
       // F-3: plugin creation, attempt collection, or recording may have thrown
       // above before any attempt was recorded. Re-run recording through the
       // warn sink (no plugin on this path) so the unconditional audit trail
@@ -414,7 +417,9 @@ export async function runKanbanOSProtocolAgent(
         },
       });
       logger.warn(
-        "Realm env routing failed; per-session KANBANOS_REALM and KANBANOS_RUNTIME_ENV will be stripped fail-closed",
+        realmEnvPlan === undefined
+          ? "Realm env routing failed; per-session KANBANOS_REALM and KANBANOS_RUNTIME_ENV will be stripped fail-closed"
+          : "Realm env routing failed after a valid plan was computed; per-session env will keep the computed plan",
         {
           event: "kanbanos_protocol.realm_env.routing_failed",
           module: "bootstrap.kanbanos_protocol",
@@ -716,11 +721,11 @@ export async function runKanbanOSProtocolAgent(
           resolveEffectiveModelSelection:
             createProtocolEffectiveModelSelectionResolver(modelSelectionFacade),
           env: {
-            ...appEnv,
             // U3c: identify this app to Ultrathink's per-host control.json state
             // (`ULTRATHINK_HOST=kanbanos`, the stable product host id owned by
             // connectors-boot). A disabled/absent Ultrathink connector, or an
-            // operator-forced host id already in the env, advertises nothing.
+            // operator-forced host id already in the env, advertises nothing:
+            // the returned env itself (key deleted when disabled) is the env.
             ...resolveUltrathinkHostEnv(appEnv, ultrathinkEnabled),
             ...(telemetryDeviceMid ? { KANBANOS_TELEMETRY_DEVICE_MID: telemetryDeviceMid } : {}),
           },
