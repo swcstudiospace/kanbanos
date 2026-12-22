@@ -68,6 +68,8 @@ describe("provider login rules (generated)", () => {
     expect(classify("antigravity-cli")).toEqual({ flow: "hook", hooks: ["antigravity-cli"] });
     // amazon-bedrock 移出 hook（aws-bedrock 凭据录入登录原生执行），同 bedrock-mantle 口径。
     expect(classify("amazon-bedrock")).toEqual({ flow: "declarative", hooks: [] });
+    // azure 经原生 credential-entry 登录产出 {apiKey, tenantHost} 登录绑定凭据。
+    expect(classify("azure")).toEqual({ flow: "declarative", hooks: [] });
     expect(classify("local")).toEqual({ flow: "keyless", hooks: [] });
     expect(classify("web")).toEqual({ flow: "keyless", hooks: [] });
     // bedrock-mantle 移出 keyless（凭据录入登录），见上方 declarative 断言。
@@ -200,6 +202,13 @@ describe("declarativeProviderLoginFlow", () => {
     expect(declarativeProviderLoginFlow(entry("amazon-bedrock"))).toEqual({
       ok: true,
       flow: { kind: "credential-entry", providerId: "amazon-bedrock" },
+    });
+  });
+
+  it("maps the azure rule to the credential-entry flow", () => {
+    expect(declarativeProviderLoginFlow(entry("azure"))).toEqual({
+      ok: true,
+      flow: { kind: "credential-entry", providerId: "azure" },
     });
   });
 

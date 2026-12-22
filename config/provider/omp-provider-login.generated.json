@@ -25,6 +25,13 @@
       }
     },
     {
+      "id": "azure",
+      "name": "Azure OpenAI",
+      "authKind": "api-key",
+      "login": null,
+      "templateIds": ["omp-azure"]
+    },
+    {
       "id": "bedrock-mantle",
       "name": "Amazon Bedrock Mantle",
       "authKind": "local",

@@ -404,7 +404,7 @@ export class AiSdkModelExecution {
           // Bedrock 同理无 AI SDK 客户端：chat completions 由 fetch 层翻译为 ConverseStream 并 SigV4 签名
           //（见 bedrock-converse-fetch），dummy 只过 SDK 门，缺真实凭据时 shim 明确报错。
           fetch:
-            providerConfig.providerOptions?.apiFormat === "ollama-chat" && apiKey
+            providerConfig.providerOptions?.apiFormat === "ollama-chat"
               ? createOllamaChatFetch(optionFetch, { apiKey, expectedBaseUrl: providerConfig.baseURL })
               : providerConfig.providerOptions?.apiFormat === "kiro-api"
               ? createKiroFetch(optionFetch, {
@@ -492,9 +492,12 @@ interface AiSdkModelSnapshot {
  * baseUrl 拼请求 URL，以它为 pin 恒真）。pin 只来自登录凭据本身的 tenantHost 或
  * 本机环境变量，见 azure-openai-fetch resolveAzureCredential。 */
 
-/** Ollama Cloud: a real (non-dummy) key is only sent to https://ollama.com
- * (the configured origin, which must itself be ollama.com). Keyless local
- * Ollama never reaches here (apiKey undefined -> dummy "ollama" only). */
+/** Ollama destination guard (installed for credentialed and keyless alike):
+ * a real (non-dummy) key is only sent to https://ollama.com (the configured
+ * origin, which must itself be ollama.com); keyless requests (apiKey
+ * undefined, dummy "ollama" only) may only go to a loopback http(s) origin
+ * or https://ollama.com. Any other http/https baseUrl from an imported or
+ * shared config is refused before the chat body is sent. */
 export function createOllamaChatFetch(
   underlying: typeof fetch,
   options: { apiKey?: string; expectedBaseUrl?: string },
@@ -505,8 +508,14 @@ export function createOllamaChatFetch(
     try { parsed = new URL(rawUrl); } catch { throw new Error("Ollama Cloud request URL is invalid; refusing to send the api-key"); }
     let expectedOrigin: string | undefined;
     try { expectedOrigin = options.expectedBaseUrl !== undefined ? new URL(options.expectedBaseUrl).origin : undefined; } catch { expectedOrigin = undefined; }
-    if (parsed.protocol !== "https:" || parsed.hostname !== "ollama.com" || (expectedOrigin !== undefined && parsed.origin !== expectedOrigin)) {
-      throw new Error(`Ollama Cloud api-key is only sent to https://ollama.com; refusing ${parsed.origin}`);
+    const isLoopbackHost =
+      parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1" || parsed.hostname === "::1" || parsed.hostname === "[::1]";
+    const isCloudOrigin =
+      parsed.protocol === "https:" && parsed.hostname === "ollama.com" && (expectedOrigin === undefined || parsed.origin === expectedOrigin);
+    const isKeylessLoopback =
+      !options.apiKey && isLoopbackHost && (parsed.protocol === "http:" || parsed.protocol === "https:");
+    if (!isCloudOrigin && !isKeylessLoopback) {
+      throw new Error(`Ollama requests are only sent to https://ollama.com (credentialed) or a loopback http(s) origin (keyless local); refusing ${parsed.origin}`);
     }
     // redirect:"error" 同 Azure/Bedrock/Kiro/Vertex shim：host 校验挡不住可信端点
     // 返回 307/308（或该路径上的 MITM/代理）时 underlying 跟随重定向并把

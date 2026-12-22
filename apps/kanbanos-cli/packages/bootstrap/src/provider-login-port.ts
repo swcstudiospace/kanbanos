@@ -153,6 +153,24 @@ function substituteEndpointTokens(
   if (templateBaseUrl.startsWith(SNOWFLAKE_PLACEHOLDER_ORIGIN)) {
     return endpoint + templateBaseUrl.slice(SNOWFLAKE_PLACEHOLDER_ORIGIN.length);
   }
+  if (templateBaseUrl.includes("your-resource")) {
+    // Azure 模板占位 tenant：登录绑定的 tenantHost（endpoint 元数据）替换占位资源名，
+    // 使物化出的 Personal Provider 指向操作者自己的 tenant 而非 your-resource。
+    let tenantHost: unknown;
+    try {
+      const parsed: unknown = JSON.parse(endpoint);
+      tenantHost =
+        typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+          ? (parsed as Record<string, unknown>)["tenantHost"]
+          : undefined;
+    } catch {
+      throw new Error("Login endpoint metadata is invalid; sign in again");
+    }
+    if (typeof tenantHost !== "string" || tenantHost.trim() === "") {
+      throw new Error("Login endpoint metadata is invalid; sign in again");
+    }
+    return templateBaseUrl.replace("your-resource", tenantHost.trim().split(".")[0]!);
+  }
   if (presentTokens.length === 0) return undefined;
   let metadata: Record<string, unknown>;
   try {
@@ -263,6 +281,7 @@ const CREDENTIAL_ENTRY_FIELDS: Readonly<Record<string, readonly string[]>> = {
   "google-vertex": ["adcPath"],
   // amazon-bedrock: sessionToken 可选（auth 层透传），必填三项在此声明；region 走下方 idPattern 校验。
   "amazon-bedrock": ["accessKeyId", "secretAccessKey", "region"],
+  "azure": ["apiKey", "tenantHost"],
 };
 
 function credentialEntryFlow(

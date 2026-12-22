@@ -57,6 +57,13 @@ const CREDENTIAL_ENTRY_SPECS: Readonly<Record<string, CredentialEntrySpec>> = {
     idFields: ["region"],
     optional: ["sessionToken"],
   },
+  // Azure OpenAI：录入 apiKey + tenantHost，序列化为凭据库的 {apiKey, tenantHost}
+  // 登录绑定凭据（见 azure-openai-fetch resolveAzureCredential），使 shim 的
+  // tenant pin 来自登录 provenance 而不依赖本机环境变量或导入配置。
+  "azure": {
+    required: ["apiKey", "tenantHost"],
+    idFields: [],
+  },
 };
 
 /** Uniform ADC validation failure: never echo the path or distinguish
@@ -253,6 +260,41 @@ export async function credentialEntryResult(
         endpoint: JSON.stringify({ region: values["region"]! }),
       },
       apiKey: new Secret(serializedJson),
+    };
+  }
+  if (flow.providerId === "azure") {
+    const azureApiKey = values["apiKey"]!;
+    if (/[\s\u0000-\u001f\u007f]/.test(azureApiKey)) {
+      throw new AuthError("invalid_credential", "apiKey is invalid");
+    }
+    const rawTenantHost = values["tenantHost"]!;
+    let tenantUrl: URL;
+    try {
+      tenantUrl = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(rawTenantHost) ? rawTenantHost : `https://${rawTenantHost}`);
+    } catch {
+      throw new AuthError("invalid_credential", "tenantHost is invalid");
+    }
+    const tenantHost = tenantUrl.hostname;
+    if (
+      tenantUrl.protocol !== "https:" ||
+      tenantUrl.username !== "" ||
+      tenantUrl.password !== "" ||
+      !/^[^.]+\.(?:openai|cognitiveservices)\.azure\.(?:com|cn)$/.test(tenantHost) ||
+      tenantHost.startsWith("your-resource.")
+    ) {
+      throw new AuthError("invalid_credential", "tenantHost must be a *.openai.azure.com resource host and not the your-resource placeholder");
+    }
+    const serializedAzure = JSON.stringify({ apiKey: azureApiKey, tenantHost });
+    return {
+      credential: {
+        kind: "oauth",
+        accessToken: new Secret(serializedAzure),
+        expiresAt: nowMs + 3650 * 24 * 60 * 60 * 1000,
+        scopes: [],
+        tokenType: "Bearer",
+        endpoint: JSON.stringify({ tenantHost }),
+      },
+      apiKey: new Secret(serializedAzure),
     };
   }
   const serialized: Record<string, string> = { token: values["token"]! };

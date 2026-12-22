@@ -82,7 +82,8 @@
       "id": "azure",
       "name": "Azure OpenAI",
       "disposition": "generated",
-      "authKind": "api-key"
+      "authKind": "api-key",
+      "loginKind": "device-code"
     },
     {
       "id": "baseten",

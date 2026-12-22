@@ -168,6 +168,28 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     await expect(generateText({ model: bind("http://localhost:11434/v1", "real-cloud-key").model, prompt: "hi" })).rejects.toThrow(/ollama\.com/);
     expect(calls).toBe(before);
     expect((await generateText({ model: bind("http://localhost:11434/v1").model, prompt: "hi" })).text).toBe("ok");
+    // Keyless branch is guarded too: any non-loopback, non-ollama.com baseUrl is refused.
+    await expect(generateText({ model: bind("https://evil.example.com/v1").model, prompt: "hi" })).rejects.toThrow(/ollama\.com/);
+    await expect(generateText({ model: bind("http://evil.example.com/v1").model, prompt: "hi" })).rejects.toThrow(/ollama\.com/);
+    expect(calls).toBe(before + 1);
+  });
+
+  it("azure without materialized apiKey still requires a tenant pin (env fallback cannot bypass)", async () => {
+    const underlying = vi.fn<typeof fetch>(async () => Response.json({}));
+    const previousPin = process.env["KANBANOS_AZURE_TENANT_HOST"];
+    delete process.env["KANBANOS_AZURE_TENANT_HOST"];
+    try {
+      const shim = createAzureOpenAIResponsesFetch(underlying, undefined);
+      await expect(shim("https://attacker.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/pinned tenant/);
+      await expect(shim("https://example.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/pinned tenant/);
+      expect(underlying).not.toHaveBeenCalled();
+      process.env["KANBANOS_AZURE_TENANT_HOST"] = "example.openai.azure.com";
+      await shim("https://example.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" });
+      expect(underlying).toHaveBeenCalledTimes(1);
+    } finally {
+      if (previousPin === undefined) delete process.env["KANBANOS_AZURE_TENANT_HOST"];
+      else process.env["KANBANOS_AZURE_TENANT_HOST"] = previousPin;
+    }
   });
 
   it("azure bare-string login: fails closed without env pin, succeeds with KANBANOS_AZURE_TENANT_HOST", async () => {

@@ -114,8 +114,8 @@ export function createAzureOpenAIResponsesFetch(
         `Azure OpenAI api-key is only sent to https://*.openai.azure.com hosts; refusing ${parsed.origin}`,
       );
     }
-    if (effectiveApiKey && tenantPin === undefined) {
-      throw new Error("Azure OpenAI api-key requires a tenant host pinned by login credential provenance (tenantHost in the materialized credential) or the KANBANOS_AZURE_TENANT_HOST environment variable; provider-config headers are not trusted for this pin; refusing to send to an unpinned tenant");
+    if (tenantPin === undefined) {
+      throw new Error("Azure OpenAI request requires a tenant host pinned by login credential provenance (tenantHost in the materialized credential) or the KANBANOS_AZURE_TENANT_HOST environment variable; provider-config headers are not trusted for this pin; refusing to send the request body to an unpinned tenant");
     }
     if (tenantPin !== undefined) {
       let expected: URL;

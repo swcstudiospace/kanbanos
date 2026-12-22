@@ -166,7 +166,9 @@ function requiredLoginRuleHooks(login: Readonly<Record<string, unknown>>): strin
  * - `hook`：其余情况（custom login、afterExchange/url hook、云凭据 env hook）。`hooks` 列出需要移植的 hook 名。
  */
 export function classifyProviderLoginRule(
-  entry: Pick<ProviderLoginRuleEntry, "login" | "envHook" | "allowsMissingApiKey">,
+  entry: Pick<ProviderLoginRuleEntry, "login" | "envHook" | "allowsMissingApiKey"> & {
+    readonly id?: string;
+  },
 ): ProviderLoginRuleClassification {
   const login = entry.login ?? {};
   const kind = asString(login.kind);
@@ -182,6 +184,11 @@ export function classifyProviderLoginRule(
   // Amazon Bedrock（omp env hook `aws-bedrock`）：IAM access key + region 的凭据录入由原生
   // credential-entry 流执行（auth 层序列化进凭据库），非 keyless。
   if (asString(entry.envHook) === "aws-bedrock") {
+    return { flow: "declarative", hooks: [] };
+  }
+  // Azure OpenAI：apiKey + tenantHost 的凭据录入由原生 credential-entry 流执行，
+  // 序列化 {apiKey, tenantHost} 登录绑定凭据供 azure shim 的 tenant pin 使用。
+  if (entry.id === "azure") {
     return { flow: "declarative", hooks: [] };
   }
   if (kind === "none" || entry.allowsMissingApiKey === true) {
@@ -339,6 +346,9 @@ export function declarativeProviderLoginFlow(
     return { ok: true, flow: { kind: "credential-entry", providerId: entry.id } };
   }
   if (asString(entry.envHook) === "aws-bedrock") {
+    return { ok: true, flow: { kind: "credential-entry", providerId: entry.id } };
+  }
+  if (entry.id === "azure") {
     return { ok: true, flow: { kind: "credential-entry", providerId: entry.id } };
   }
   if (classification.flow !== "declarative" || entry.login === null) {
