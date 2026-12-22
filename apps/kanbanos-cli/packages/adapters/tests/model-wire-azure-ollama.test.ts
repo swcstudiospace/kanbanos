@@ -50,6 +50,7 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
         api: {
           type: "azure-openai-responses",
           baseUrl: "https://example.openai.azure.com/openai/v1",
+          headers: { "x-kanbanos-azure-tenant-host": "example.openai.azure.com" },
         },
         access: { type: "api-key", apiKey: "azure-key" },
       },
@@ -69,7 +70,7 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
   it("azure Request+init: init method/body/signal overrides honored, api-key kept, Authorization stripped", async () => {
     let seen: Request | undefined;
     const underlying = vi.fn<typeof fetch>(async (input) => { seen = new Request(input); return Response.json({}); });
-    const shim = createAzureOpenAIResponsesFetch(underlying, "azure-key");
+    const shim = createAzureOpenAIResponsesFetch(underlying, "azure-key", { expectedBaseUrl: "https://example.openai.azure.com/openai/v1" });
     const controller = new AbortController();
     await shim(new Request("https://example.openai.azure.com/openai/v1/responses", { method: "GET", headers: { authorization: "Bearer stale" } }), { method: "POST", body: '{"q":1}', signal: controller.signal, headers: { "x-extra": "1" } });
     expect(seen?.method).toBe("POST");
@@ -123,19 +124,21 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
 
   it("azure credentialed calls use redirect:error (string and Request branches)", async () => {
     let seenRedirect: string | undefined;
-    const shim = createAzureOpenAIResponsesFetch(vi.fn<typeof fetch>(async (_input, init) => { seenRedirect = init?.redirect; return Response.json({}); }), "azure-key");
+    const shim = createAzureOpenAIResponsesFetch(vi.fn<typeof fetch>(async (_input, init) => { seenRedirect = init?.redirect; return Response.json({}); }), "azure-key", { expectedBaseUrl: "https://example.openai.azure.com/openai/v1" });
     await shim("https://example.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" });
     expect(seenRedirect).toBe("error");
     let requestRedirect: string | undefined;
-    const shim2 = createAzureOpenAIResponsesFetch(vi.fn<typeof fetch>(async (input) => { requestRedirect = new Request(input).redirect; return Response.json({}); }), "azure-key");
+    const shim2 = createAzureOpenAIResponsesFetch(vi.fn<typeof fetch>(async (input) => { requestRedirect = new Request(input).redirect; return Response.json({}); }), "azure-key", { expectedBaseUrl: "https://example.openai.azure.com/openai/v1" });
     await shim2(new Request("https://example.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" }));
     expect(requestRedirect).toBe("error");
   });
 
   it("azure api-key refuses http/non-Azure/invalid/APIM hosts before underlying", async () => {
     const underlying = vi.fn<typeof fetch>(async () => Response.json({}));
-    const shim = createAzureOpenAIResponsesFetch(underlying, "azure-key");
+    const shim = createAzureOpenAIResponsesFetch(underlying, "azure-key", { expectedBaseUrl: "https://example.openai.azure.com/openai/v1" });
     await expect(shim("https://evil.example.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/openai\.azure\.com/);
+    const unpinned = createAzureOpenAIResponsesFetch(underlying, "azure-key");
+    await expect(unpinned("https://example.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/pinned tenant/);
     await expect(shim("http://example.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/openai\.azure\.com/);
     await expect(shim("/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/invalid/);
     // APIM gateway names are customer-registrable; never send the real key there.

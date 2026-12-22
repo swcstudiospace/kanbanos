@@ -422,7 +422,7 @@ describe("google-vertex / kiro-api wire mapping", () => {
     const rawPath = (JSON.parse(adcPath) as { adcPath: string }).adcPath;
     writeFileSync(rawPath, JSON.stringify({ type: "authorized_user", client_id: "cid", client_secret: "cs", refresh_token: "rt-new" }), "utf8");
     await expect(shim(url, { method: "POST", body: "{}" })).rejects.toThrow(/fingerprint/);
-    expect(authorizations).toEqual(["Bearer [REDACTED]"]);
+    expect(authorizations).toEqual(["Bearer tok-rt-old"]);
     expect(tokenFetch).toHaveBeenCalledTimes(1);
   });
 

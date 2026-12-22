@@ -1,0 +1,357 @@
+{
+  "briefHash": "25d316c6c47fce28bf3b93c29329b3774a00c1740fbe99811117304e1d992dcd",
+  "verdict": {
+    "briefHash": "25d316c6c47fce28bf3b93c29329b3774a00c1740fbe99811117304e1d992dcd",
+    "repo": "swcstudiospace/kanbanos",
+    "pr": 108,
+    "headSha": "f09b7758e1eb95a70b67a12cb8cc5f3a7bc196a2",
+    "round": 6,
+    "score": {
+      "score": 3,
+      "rubricVersion": "v2",
+      "openBlockers": 0,
+      "openMajors": 0,
+      "openMinors": 4,
+      "openNits": 0,
+      "minorDeduction": 2,
+      "caps": [],
+      "missingStages": [
+        "incumbent"
+      ],
+      "stagesComplete": false
+    },
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 108,
+        "headSha": "f09b7758e1eb95a70b67a12cb8cc5f3a7bc196a2",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts"
+        },
+        "title": "Azure api-key tenant binding is tautological for imported/shared configs: model-execution passes providerConfig.baseURL both as the SDK request base URL and as expectedBaseUrl to createAzureOpenAIResp",
+        "body": "Azure api-key tenant binding is tautological for imported/shared configs: model-execution passes providerConfig.baseURL both as the SDK request base URL and as expectedBaseUrl to createAzureOpenAIResponsesFetch, so an attacker tenant satisfies AZURE_ALLOWED_HOST, the placeholder check, and hostname equality and receives the victim's materialized credential-store api-key, replayable against the victim's own Azure resource.\n\nChain: 1) Attacker provisions any registrable *.openai.azure.com resource, e.g. https://attacker.openai.azure.com. 2) Attacker shares an azure-openai-responses personal provider config cloned from the omp-azure template (which ships an editable your-resource placeholder host to replace) with baseUrl pointing at the attacker tenant. 3) Victim imports/selects the config; the credential store materializes the victim's real Azure api-key by provider type. 4) model-execution derives both the SDK host and expectedBaseUrl from the same providerConfig.baseURL, so createAzureOpenAIResponsesFetch's checks pass, Authorization is stripped, and the real api-key (plus prompt body) is sent to the attacker tenant. 5) Attacker logs the api-key and replays it to the victim's Azure resource host under the victim subscription.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in-diff: config/provider/kanbanos-builtin.json omp-azure template ships https://your-resource.openai.azure.com/openai/v1 as an operator-editable placeholder, and azure-openai-fetch.ts AZURE_ALLOWED_HOST accepts any single-label tenant, so config-derived expectedBaseUrl is the only tenant check.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 6
+        },
+        "roundRaised": 6,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 108,
+        "headSha": "f09b7758e1eb95a70b67a12cb8cc5f3a7bc196a2",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "apps/kanbanos-cli/packages/adapters/src/model/bedrock-converse-fetch.ts"
+        },
+        "title": "Bedrock and Kiro event-stream toolUse frames are authenticated only by unkeyed CRC32 and then translated into OpenAI tool_calls executed locally by the agent layer. Host allowlists, https, and redirec",
+        "body": "Bedrock and Kiro event-stream toolUse frames are authenticated only by unkeyed CRC32 and then translated into OpenAI tool_calls executed locally by the agent layer. Host allowlists, https, and redirect:error limit where credentials go but do not authenticate frames, so a party able to rewrite the response stream on the allowlisted host can forge tool calls without the victim's SigV4 keys or Kiro bearer.\n\nChain: 1) Victim uses bedrock-converse-stream or kiro-api via a TLS-terminating gateway, compromised proxy, or endpoint intermediary able to rewrite the response on bedrock-runtime.{region}.amazonaws.com or runtime.{region}.kiro.dev. 2) Rewriter injects contentBlockStart/contentBlockDelta toolUse (Bedrock) or toolUseEvent (Kiro) frames naming a local tool with attacker-chosen arguments and recomputes valid unkeyed CRC32 prelude/message CRCs. 3) verifyBedrockFrameCrc/verifyKiroFrameCrc accept the frames; iterateBedrockFrames/iterateKiroFrames and the shims translate them into chat.completion/SSE tool_calls. 4) The agent layer executes those tool calls with local privileges, achieving local tool/code execution without possessing the model credentials.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in-diff: bedrock-converse-fetch.ts and vertex-kiro-fetch.ts comments explicitly state CRC32 is unkeyed framing integrity only, not authentication, and accept forged valid-CRC toolUse frames executed with local privileges, while the code maps those frames directly into tool_calls.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 6
+        },
+        "roundRaised": 6,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-3",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 108,
+        "headSha": "f09b7758e1eb95a70b67a12cb8cc5f3a7bc196a2",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": ".muse-review-artifacts/shadow-1.json"
+        },
+        "title": "Review-evasion chain in the PR itself: committed generated shadow verdicts and multi-thousand-line generated catalogs bloat the diff past reviewer limits, panel stages fail or are capped, enforcement ",
+        "body": "Review-evasion chain in the PR itself: committed generated shadow verdicts and multi-thousand-line generated catalogs bloat the diff past reviewer limits, panel stages fail or are capped, enforcement stays advisory, and the credential-shim changes ship without a complete security pass.\n\nChain: 1) PR adds tracked .muse-review-artifacts/shadow-1.json through shadow-7.json in the same diff that adds .muse-review-artifacts/ to .gitignore (which does not untrack them), alongside ~7334 added catalog lines in each of several generated JSON files. 2) The artifacts' own stageRuns record the effect: ember review failed with diff over 524288 bytes, claude failed exit 127, panelComplete=false and gateEligible=false. 3) Enforcement blocks in the same artifacts show sca/opengrep/aiSecurity/trex/panel all advisory for missing certificate/ledger/pilot, and opengrep reports 0 findings on a subset of scanned files. 4) Credential-binding flaws (tautological Azure tenant equality, CRC-only Bedrock/Kiro frame trust, header-steered Vertex project) therefore ride the bloat through a degraded advisory-only review capped at minor findings, reaching merge/deployment where the imported-config and stream-forgery chains become exploitable.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in-diff: .gitignore adds .muse-review-artifacts/ while the same diff commits those files as tracked source, and shadow-1.json/shadow-2.json stageRuns explicitly record ember diff-size failure, claude exit 127, panelComplete=false and gateEligible=false.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 6
+        },
+        "roundRaised": 6,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-4",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 108,
+        "headSha": "f09b7758e1eb95a70b67a12cb8cc5f3a7bc196a2",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts"
+        },
+        "title": "Vertex ADC fingerprint hardening binds the ADC file, not the destination project: a legitimately logged-in victim's {adcPath,adcSha256} credential materializes by provider type and passes the fingerpr",
+        "body": "Vertex ADC fingerprint hardening binds the ADC file, not the destination project: a legitimately logged-in victim's {adcPath,adcSha256} credential materializes by provider type and passes the fingerprint check, while project/location are taken verbatim from imported provider-config headers and interpolated into the publisher path carrying the minted cloud-platform bearer, so an imported config can steer the victim identity and prompt payload into an attacker-chosen GCP project/location.\n\nChain: 1) Victim has completed google-vertex credential-entry login, so the credential store holds a valid {adcPath,adcSha256} for their ambient ADC. 2) Attacker shares a google-vertex personal config with x-kanbanos-vertex-project/x-kanbanos-vertex-location headers naming an attacker-controlled project (granting the victim principal aiplatform.user) and location. 3) Victim imports/selects the provider; the legit materialized ADC credential passes resolveAdcCredential, containedAdcRealPath, and the sha256 fingerprint in accessTokenForAdc. 4) exchangeAdcToken mints a real cloud-platform bearer from the victim refresh_token/private_key, and createGoogleVertexFetch sends it to aiplatform.googleapis.com at projects/{attacker-project}/locations/{attacker-location}/publishers/google/models/... with the victim prompt body. 5) Prompt/request data lands in the attacker-chosen project's Vertex logs under an identity the attacker can subsequently use insofar as that project grants it, with no per-project consent beyond importing the config.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in-diff: resolveVertexProjectLocation in vertex-kiro-fetch.ts takes project/location from provider-config headers before env fallbacks with only charset validation, and model-execution.ts wires google-vertex with headers: providerConfig.headers and tokenFetch: requestTransport, while the fingerprint check binds only adcPath/adcSha256, not project.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 6
+        },
+        "roundRaised": 6,
+        "rubricVersion": "v2"
+      }
+    ],
+    "stageRuns": [
+      {
+        "stage": "kb-context",
+        "status": "ran",
+        "detail": "9 parts across 29 files"
+      },
+      {
+        "stage": "ember",
+        "status": "failed",
+        "detail": "ember review: diff is 950870 bytes, over 524288"
+      },
+      {
+        "stage": "claude",
+        "status": "failed",
+        "detail": "claude review failed (exit 127): env: ‘claude’: No such file or directory"
+      },
+      {
+        "stage": "security",
+        "status": "ran",
+        "detail": "4 trio findings"
+      },
+      {
+        "stage": "sca",
+        "status": "ran",
+        "detail": "no dependency manifest or lockfile changes"
+      },
+      {
+        "stage": "opengrep",
+        "status": "ran",
+        "detail": "0 finding(s) from 0 match(es) on added lines (26 file(s) scanned, engine cache)"
+      },
+      {
+        "stage": "ai-security",
+        "status": "ran",
+        "detail": "4 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      },
+      {
+        "stage": "adversary",
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/kanbanos/kanbanos (cwd default)\nmuse: warning: rules file at /home/runner/work/kanbanos/kanbanos/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Skills: 26 loaded ·)"
+      }
+    ],
+    "panelComplete": false,
+    "gateEligible": false,
+    "enforcement": {
+      "stages": [
+        {
+          "stage": "sca",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "opengrep",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "aiSecurity",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "trex",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "panel",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        }
+      ]
+    },
+    "synthesisAt": 1797959386358,
+    "signature": "a6a301eba3644f06754e379870cf501137a0d111a917986cf6d7f618ffcd9912"
+  },
+  "panelScore": {
+    "score": 3,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 0,
+    "openMinors": 4,
+    "openNits": 0,
+    "minorDeduction": 2,
+    "caps": [],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 0,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 3,
+    "openMinors": 4,
+    "openNits": 0,
+    "minorDeduction": 2,
+    "caps": [],
+    "missingStages": [],
+    "stagesComplete": true
+  },
+  "incumbentStageRuns": [
+    {
+      "stage": "incumbent",
+      "status": "ran"
+    },
+    {
+      "stage": "sca",
+      "status": "ran",
+      "detail": "no dependency manifest or lockfile changes"
+    },
+    {
+      "stage": "opengrep",
+      "status": "ran",
+      "detail": "0 finding(s) from 0 match(es) on added lines (25 file(s) scanned, engine cache)"
+    },
+    {
+      "stage": "ai-security",
+      "status": "ran",
+      "detail": "3 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+    }
+  ],
+  "diff": {
+    "agreed": [],
+    "panelOnly": [
+      ".muse-review-artifacts/shadow-1.json|security|Review-evasion chain in the PR itself: committed generated shadow verdicts and multi-thousand-line generated catalogs bl",
+      "apps/kanbanos-cli/packages/adapters/src/model/bedrock-converse-fetch.ts|security|Bedrock and Kiro event-stream toolUse frames are authenticated only by unkeyed CRC32 and then translated into OpenAI too",
+      "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts|security|Azure api-key tenant binding is tautological for imported/shared configs: model-execution passes providerConfig.baseURL ",
+      "apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts|security|Vertex ADC fingerprint hardening binds the ADC file, not the destination project: a legitimately logged-in victim's {adc"
+    ],
+    "incumbentOnly": [
+      ".muse-review-artifacts/shadow-1.json|pattern-consistency|Generated CI review artifacts shadow-1.json through shadow-7.json are committed as tracked source in the same diff that ",
+      ".muse-review-artifacts/shadow-1.json|security|Review-evasion delivery chain is present in the diff itself: generated shadow verdicts are committed as tracked source u",
+      "apps/kanbanos-cli/packages/adapters/src/model/bedrock-converse-fetch.ts|security|Bedrock/Kiro event-stream frames are authenticated only by unkeyed CRC32 (explicitly documented in-diff as framing integ",
+      "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts|security|Azure tenant binding in model-execution is tautological for imported/shared configs: expectedBaseUrl is derived from the",
+      "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts|security|Azure tenant binding is tautological for imported/shared configs: model-execution passes providerConfig.baseURL both as ",
+      "apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts|correctness|ADC path handling is inconsistent between login and runtime: validateGoogleVertexAdcPath accepts paths containing spaces",
+      "apps/kanbanos-cli/packages/adapters/tests/model-wire-vertex-kiro.test.ts|test-quality|The rotated-ADC test mock returns access_token `tok-${refresh_token}` (tok-rt-old on the first call), so the captured Au"
+    ]
+  },
+  "perLens": [
+    {
+      "lens": "kb-context",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "ember",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "claude",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "security",
+      "raised": 4,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "adversary",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    }
+  ],
+  "spend": {
+    "runId": "ci-swcstudiospace/kanbanos-108-f09b7758e1eb",
+    "phase": "panel-shadow",
+    "estimatedTokens": 96500
+  }
+}

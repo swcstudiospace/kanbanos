@@ -40,6 +40,7 @@ export function createAzureOpenAIResponsesFetch(
       for (const [name, value] of new Headers(init.headers)) headers.set(name, value);
     }
     headers.delete("authorization");
+    headers.delete("x-kanbanos-azure-tenant-host");
     if (apiKey && !headers.has("api-key")) headers.set("api-key", apiKey);
     const rawUrl =
       input instanceof Request ? input.url : typeof input === "string" ? input : input.href;
@@ -59,6 +60,9 @@ export function createAzureOpenAIResponsesFetch(
       throw new Error(
         `Azure OpenAI api-key is only sent to https://*.openai.azure.com hosts; refusing ${parsed.origin}`,
       );
+    }
+    if (apiKey && options?.expectedBaseUrl === undefined) {
+      throw new Error("Azure OpenAI api-key requires an independently pinned tenant host (x-kanbanos-azure-tenant-host); refusing to send to an unpinned tenant");
     }
     if (options?.expectedBaseUrl !== undefined) {
       let expected: URL;

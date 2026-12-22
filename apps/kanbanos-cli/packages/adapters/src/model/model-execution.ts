@@ -351,7 +351,7 @@ export class AiSdkModelExecution {
               ? createAzureOpenAIResponsesFetch(
                   createOpenAIResponsesJsonCompatFetch(optionFetch),
                   apiKey,
-                  { expectedBaseUrl: providerConfig.baseURL },
+                  { expectedBaseUrl: azureTenantPin(providerConfig.headers) },
                 )
               : providerConfig.providerOptions?.apiFormat === "openai-codex-responses" &&
             apiKey &&
@@ -471,6 +471,17 @@ interface AiSdkModelSnapshot {
   readonly providerConfig: AiSdkProviderConfig;
   readonly providerId: ModelProviderId;
   readonly modelId: ModelId;
+}
+
+/** Azure tenant pin: independent header (not baseURL) so an imported config's baseURL alone cannot bind the key to an attacker tenant. */
+function azureTenantPin(headers: Record<string, string> | undefined): string | undefined {
+  for (const [k, v] of Object.entries(headers ?? {})) {
+    if (k.toLowerCase() === "x-kanbanos-azure-tenant-host" && v.trim()) {
+      const t = v.trim();
+      return /^[a-z][a-z0-9+.-]*:\/\//i.test(t) ? t : `https://${t}`;
+    }
+  }
+  return undefined;
 }
 
 /** Ollama Cloud: a real (non-dummy) key is only sent to https://ollama.com

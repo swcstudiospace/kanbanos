@@ -5,7 +5,7 @@
 import { createHash } from "node:crypto";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { OAuthCredential } from "#auth/credential";
 import { AuthError } from "#auth/errors";
 import { Secret } from "#auth/secret";
@@ -92,7 +92,8 @@ async function validateGoogleVertexAdcPath(
   let text: string;
   let realPath: string;
   try {
-    const resolved = resolve(adcPath);
+    const expanded = adcPath === "~" ? homedir() : /^~[\\/]/.test(adcPath) ? join(homedir(), adcPath.slice(2)) : adcPath;
+    const resolved = resolve(expanded);
     const real = await realpath(resolved);
     realPath = real;
     const roots = await Promise.all(

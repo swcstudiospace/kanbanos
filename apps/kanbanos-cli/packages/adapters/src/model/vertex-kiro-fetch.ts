@@ -86,7 +86,7 @@ function isAdcPathLike(value: string): boolean {
   // cwd and carry no login provenance — a shared/imported config could point
   // them at the operator's ambient ADC file. Login stores the validated
   // absolute realpath, so legitimate materialized credentials are absolute.
-  if (/[\s\u0000-\u001f\u007f]/.test(value)) return false;
+  if (/[\u0000-\u001f\u007f]/.test(value)) return false;
   return (
     value.startsWith("/") ||
     value.startsWith("\\\\") ||
