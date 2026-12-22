@@ -450,7 +450,14 @@ describe("google-vertex / kiro-api wire mapping", () => {
     let seenHeaders: Headers | undefined;
     const capturing = vi.fn<typeof fetch>(async (input, init) => { seenHeaders = new Request(input, init).headers; return Response.json({}); });
     const shim = createGoogleVertexFetch(capturing, { apiKey: "/nonexistent/adc.json", headers: { "x-kanbanos-vertex-project": "p" }, tokenFetch });
-    await shim("https://example.com/other", { method: "POST", headers: { "x-goog-api-key": "secret-key", authorization: "[REDACTED]", "x-kanbanos-vertex-adc-path": "/nonexistent/adc.json", "x-custom": "keep" }, body: "{}" });
+    // Non-publisher passthrough is allowlist-bound too: off-Google / http /
+    // relative URLs refuse before the model body reaches underlying.
+    await expect(shim("https://example.com/other", { method: "POST", headers: { "x-goog-api-key": "secret-key", authorization: "[REDACTED]", "x-kanbanos-vertex-adc-path": "/nonexistent/adc.json", "x-custom": "keep" }, body: "{}" })).rejects.toThrow(/aiplatform\.googleapis\.com/);
+    await expect(shim("http://aiplatform.googleapis.com/other", { method: "POST", body: "{}" })).rejects.toThrow(/aiplatform\.googleapis\.com/);
+    await expect(shim("/v1/models/m:generateContent?key=secret-query&alt=json", { method: "POST", headers: { authorization: "[REDACTED]" }, body: "{}" })).rejects.toThrow(/aiplatform\.googleapis\.com|invalid URL/);
+    expect(capturing).not.toHaveBeenCalled();
+    // Allowed-host non-publisher passthrough still strips secret/config headers.
+    await shim("https://aiplatform.googleapis.com/other?key=secret-query&alt=json", { method: "POST", headers: { "x-goog-api-key": "secret-key", authorization: "[REDACTED]", "x-kanbanos-vertex-adc-path": "/nonexistent/adc.json", "x-custom": "keep" }, body: "{}" });
     expect(seenHeaders?.get("x-goog-api-key")).toBeNull();
     expect(seenHeaders?.get("authorization")).toBeNull();
     expect(seenHeaders?.get("x-kanbanos-vertex-adc-path")).toBeNull();
@@ -461,7 +468,7 @@ describe("google-vertex / kiro-api wire mapping", () => {
     let seenAuth: string | null = "unset";
     const capturing2 = vi.fn<typeof fetch>(async (input, init) => { seenUrl = typeof input === "string" ? input : input instanceof URL ? input.href : input.url; seenAuth = new Headers(init?.headers).get("authorization"); return Response.json({}); });
     const shim2 = createGoogleVertexFetch(capturing2, { apiKey: "/nonexistent/adc.json", headers: { "x-kanbanos-vertex-project": "p" }, tokenFetch });
-    await shim2("/v1/models/m:generateContent?key=secret-query&alt=json", { method: "POST", headers: { authorization: "[REDACTED]" }, body: "{}" });
+    await shim2("https://aiplatform.googleapis.com/v1/other?key=secret-query&alt=json", { method: "POST", headers: { authorization: "[REDACTED]" }, body: "{}" });
     expect(seenAuth).toBeNull();
     expect(seenUrl).not.toContain("secret-query");
     expect(seenUrl).toContain("alt=json");

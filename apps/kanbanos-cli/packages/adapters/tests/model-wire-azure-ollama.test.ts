@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { generateText } from "ai";
-import { AiSdkModelExecution } from "../src/model/model-execution.js";
+import { AiSdkModelExecution, createOllamaChatFetch } from "../src/model/model-execution.js";
 import { createAzureOpenAIResponsesFetch } from "../src/model/azure-openai-fetch.js";
 import type { ModelRequestSecurityState } from "../src/model/request-security.js";
 
@@ -201,5 +201,18 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
       await expect(shim("https://example.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/credential is malformed/);
     }
     expect(underlying).not.toHaveBeenCalled();
+  });
+
+  it("ollama cloud: redirect:error forced (string and Request branches), body preserved", async () => {
+    let seenRedirect: string | undefined;
+    const shim = createOllamaChatFetch(vi.fn<typeof fetch>(async (_input, init) => { seenRedirect = init?.redirect; return Response.json({}); }), { apiKey: "real-cloud-key", expectedBaseUrl: "https://ollama.com/v1" });
+    await shim("https://ollama.com/v1/chat/completions", { method: "POST", body: "{}", redirect: "follow" });
+    expect(seenRedirect).toBe("error");
+    let seenRequest: Request | undefined;
+    const shim2 = createOllamaChatFetch(vi.fn<typeof fetch>(async (input) => { seenRequest = new Request(input); return Response.json({}); }), { apiKey: "real-cloud-key", expectedBaseUrl: "https://ollama.com/v1" });
+    await shim2(new Request("https://ollama.com/v1/chat/completions", { method: "POST", body: '{"prompt":"hi"}', redirect: "follow", headers: { authorization: "Bearer [REDACTED]" } }));
+    expect(seenRequest?.redirect).toBe("error");
+    expect(seenRequest?.headers.get("authorization")).toBe("Bearer [REDACTED]");
+    expect(await seenRequest?.text()).toBe('{"prompt":"hi"}');
   });
 });

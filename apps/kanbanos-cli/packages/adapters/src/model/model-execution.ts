@@ -508,7 +508,26 @@ export function createOllamaChatFetch(
     if (parsed.protocol !== "https:" || parsed.hostname !== "ollama.com" || (expectedOrigin !== undefined && parsed.origin !== expectedOrigin)) {
       throw new Error(`Ollama Cloud api-key is only sent to https://ollama.com; refusing ${parsed.origin}`);
     }
-    return underlying(input, init);
+    // redirect:"error" 同 Azure/Bedrock/Kiro/Vertex shim：host 校验挡不住可信端点
+    // 返回 307/308（或该路径上的 MITM/代理）时 underlying 跟随重定向并把
+    // POST body（prompt+history）重发到重定向目标——fetch 对 Authorization 的
+    // 同源剥离不保护 body。Request 输入同样须改写其原始 redirect 模式，
+    // 故按其它 shim 的两步 Request 克隆口径强制覆盖，string/URL 输入走 init。
+    if (input instanceof Request) {
+      const headers = new Headers(input.headers);
+      if (init?.headers !== undefined) {
+        for (const [name, value] of new Headers(init.headers)) headers.set(name, value);
+      }
+      const request = new Request(rawUrl, input);
+      const overrides: RequestInit & { duplex?: string } = { headers };
+      const record = init as Record<string, unknown> | undefined;
+      for (const key of ["method", "body", "signal", "mode", "credentials", "cache", "redirect", "referrer", "referrerPolicy", "integrity", "keepalive", "duplex"] as const) {
+        if (record?.[key] !== undefined) (overrides as Record<string, unknown>)[key] = record[key];
+      }
+      overrides.redirect = "error";
+      return underlying(new Request(request, overrides as RequestInit));
+    }
+    return underlying(input, { ...init, redirect: "error" });
   };
 }
 

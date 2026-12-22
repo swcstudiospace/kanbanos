@@ -383,9 +383,21 @@ export function createGoogleVertexFetch(
     } catch {
       match = null;
     }
+    const isVertexHost =
+      parsed !== undefined &&
+      (parsed.hostname === "aiplatform.googleapis.com" ||
+        /^[a-z0-9][a-z0-9-]*-aiplatform\.googleapis\.com$/.test(parsed.hostname));
     // 非 Vertex publisher 形状（含相对 URL）：不解析 ADC/project，但仍剥离配置/密钥头后再透传，
     // 否则 SDK 的 x-goog-api-key 与 x-kanbanos-vertex-* 会被发往底层 transport（同 publisher 路径口径）。
+    // 透传同样 fail-closed：仅 https + aiplatform allowlist host 可达，任何其它 origin/scheme
+    // 或无法解析的相对 URL 在发送模型请求体前拒绝——allowlist 不能只守 publisher 分支，
+    // 否则 URL 规范化（dot-segments 等）塌陷出非 publisher 路径即可把 prompt/history 外带。
     if (parsed === undefined || match === null) {
+      if (parsed === undefined || parsed.protocol !== "https:" || !isVertexHost) {
+        throw new Error(
+          `Google Vertex requests are only sent to https://aiplatform.googleapis.com (or regional *-aiplatform.googleapis.com) hosts; refusing ${parsed?.origin ?? "invalid URL"}`,
+        );
+      }
       const passthroughHeaders = new Headers(input instanceof Request ? input.headers : undefined);
       if (init?.headers !== undefined) {
         for (const [name, value] of new Headers(init.headers)) passthroughHeaders.set(name, value);
@@ -426,9 +438,6 @@ export function createGoogleVertexFetch(
     // {location}-aiplatform.googleapis.com）：绝不放行任意 *.googleapis.com 子域——
     // 配置可指向 googleapis.com 下任意/被攻陷的服务外传可重放的 cloud-platform bearer，
     // 故在铸造 token 之前拒发其它 origin。
-    const isVertexHost =
-      parsed.hostname === "aiplatform.googleapis.com" ||
-      /^[a-z0-9][a-z0-9-]*-aiplatform\.googleapis\.com$/.test(parsed.hostname);
     if (parsed.protocol !== "https:" || !isVertexHost) {
       throw new Error(
         `Google Vertex ADC bearer token is only sent to https://aiplatform.googleapis.com (or regional *-aiplatform.googleapis.com) hosts; refusing ${parsed.origin}`,
