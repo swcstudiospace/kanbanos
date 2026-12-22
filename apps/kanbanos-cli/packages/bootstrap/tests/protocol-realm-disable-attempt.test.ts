@@ -96,6 +96,78 @@ describe("recordProtocolRealmDisableAttemptsOnFailure (F-3 catch path)", () => {
     expect(warned).toEqual([]);
     expect(failures).toEqual([]);
   });
+
+  it("F-4: partial progress plumbed via onRecorded survives a mid-loop sink throw, so the catch-path retry does not duplicate earlier attempts", () => {
+    const twoRealmAttempts = [
+      { id: "realm", source: "env:KANBANOS_DISABLE_REALM" },
+      { id: "realm", source: "flag:--disable-connector" },
+    ];
+    const sinkRecorded: string[] = [];
+    let failSecondOnce = true;
+    const flakyPlugin = {
+      recordDisableAttempt: (source: string) => {
+        if (source === "flag:--disable-connector" && failSecondOnce) {
+          failSecondOnce = false;
+          throw new Error("sink failed mid-loop");
+        }
+        sinkRecorded.push(source);
+      },
+    };
+    // Mirror the real entrypoint call site: collect partials via onRecorded
+    // into the same array the catch block later passes as alreadyRecorded.
+    const recordedRealmDisableAttempts: string[] = [];
+    let retryRecorded: string[] = [];
+    const failures: unknown[] = [];
+    try {
+      recordProtocolRealmDisableAttempts({
+        attempts: twoRealmAttempts,
+        realmPlugin: flakyPlugin,
+        offHonoured: false,
+        warn: () => undefined,
+        onRecorded: (source) => recordedRealmDisableAttempts.push(source),
+      });
+    } catch {
+      retryRecorded = recordProtocolRealmDisableAttemptsOnFailure({
+        collectAttempts: () => twoRealmAttempts,
+        realmPlugin: flakyPlugin,
+        alreadyRecorded: recordedRealmDisableAttempts,
+        offHonoured: false,
+        warn: () => undefined,
+        onFailure: (error) => failures.push(error),
+      });
+    }
+    expect(recordedRealmDisableAttempts).toEqual(["env:KANBANOS_DISABLE_REALM"]);
+    expect(retryRecorded).toEqual(["flag:--disable-connector"]);
+    expect(sinkRecorded).toEqual([
+      "env:KANBANOS_DISABLE_REALM",
+      "flag:--disable-connector",
+    ]);
+    expect(failures).toEqual([]);
+  });
+
+  it("F-4: OnFailure returns the partial sources recorded before its own sink throws", () => {
+    const twoRealmAttempts = [
+      { id: "realm", source: "env:KANBANOS_DISABLE_REALM" },
+      { id: "realm", source: "flag:--disable-connector" },
+    ];
+    const sinkRecorded: string[] = [];
+    const failures: unknown[] = [];
+    const recorded = recordProtocolRealmDisableAttemptsOnFailure({
+      collectAttempts: () => twoRealmAttempts,
+      realmPlugin: {
+        recordDisableAttempt: (source) => {
+          if (source === "flag:--disable-connector") throw new Error("sink failed mid-loop");
+          sinkRecorded.push(source);
+        },
+      },
+      offHonoured: false,
+      warn: () => undefined,
+      onFailure: (error) => failures.push(error),
+    });
+    expect(recorded).toEqual(["env:KANBANOS_DISABLE_REALM"]);
+    expect(sinkRecorded).toEqual(["env:KANBANOS_DISABLE_REALM"]);
+    expect(failures).toHaveLength(1);
+  });
 });
 
 describe("resolveUltrathinkHostEnv (F-3)", () => {

@@ -260,16 +260,22 @@ export interface RealmDisableAttemptSink {
  * how the session was routed (including a honoured-off session with no
  * plugin). Returns the recorded sources. Callers must invoke this
  * unconditionally for every startup, not only when a plugin exists.
+ * `options.onRecorded` fires after each successful `sink.record`, before the
+ * next attempt: when the sink throws mid-loop the return value is lost, so
+ * callers that retry on failure must collect partial progress through it
+ * instead of assuming nothing was recorded.
  */
 export function recordRealmDisableAttempts(
   attempts: readonly { readonly id: string; readonly source: string }[],
   sink: RealmDisableAttemptSink,
+  options?: { readonly onRecorded?: (source: string) => void },
 ): string[] {
   const recorded: string[] = [];
   for (const attempt of attempts) {
     if (attempt.id !== "realm") continue;
     sink.record(attempt.source);
     recorded.push(attempt.source);
+    options?.onRecorded?.(attempt.source);
   }
   return recorded;
 }

@@ -169,16 +169,26 @@ export function recordProtocolRealmDisableAttempts(input: {
   readonly realmPlugin: { recordDisableAttempt(source: string): void } | undefined;
   readonly offHonoured: boolean;
   readonly warn: (source: string, offHonoured: boolean) => void;
+  /**
+   * Fired after each successful recording, before the next attempt. The
+   * startup caller collects its partial progress here so a sink throw
+   * mid-loop cannot lose already-recorded sources from the catch-path retry.
+   */
+  readonly onRecorded?: (source: string) => void;
 }): string[] {
-  return recordRealmDisableAttempts(input.attempts, {
-    record: (source) => {
-      if (input.realmPlugin !== undefined) {
-        input.realmPlugin.recordDisableAttempt(source);
-      } else {
-        input.warn(source, input.offHonoured);
-      }
+  return recordRealmDisableAttempts(
+    input.attempts,
+    {
+      record: (source) => {
+        if (input.realmPlugin !== undefined) {
+          input.realmPlugin.recordDisableAttempt(source);
+        } else {
+          input.warn(source, input.offHonoured);
+        }
+      },
     },
-  });
+    { onRecorded: input.onRecorded },
+  );
 }
 
 /**
@@ -187,8 +197,10 @@ export function recordProtocolRealmDisableAttempts(input: {
  * and failed mid-record, remaining attempts are recorded through that same
  * plugin seam (preserving the lifecycle event stream); only with no plugin do
  * they go to the warn sink. Sources in `alreadyRecorded` (recorded before the
- * throw) are skipped, so a partial recording is not duplicated. Best-effort
- * by construction: a collection/recording failure here is reported via
+ * throw) are skipped, so a partial recording is not duplicated. On a throw
+ * mid-recording the sources recorded before it are returned (and forwarded
+ * to `onRecorded` as they land) instead of being lost. Best-effort by
+ * construction: a collection/recording failure here is reported via
  * `onFailure` and swallowed, so it can never escape the catch block and abort
  * startup. Exported so tests exercise this failure path itself.
  */
@@ -199,7 +211,9 @@ export function recordProtocolRealmDisableAttemptsOnFailure(input: {
   readonly offHonoured: boolean;
   readonly warn: (source: string, offHonoured: boolean) => void;
   readonly onFailure: (error: unknown) => void;
+  readonly onRecorded?: (source: string) => void;
 }): string[] {
+  const partialRecorded: string[] = [];
   try {
     const remaining = [...(input.alreadyRecorded ?? [])];
     const attempts = input.collectAttempts().filter((attempt) => {
@@ -213,10 +227,14 @@ export function recordProtocolRealmDisableAttemptsOnFailure(input: {
       realmPlugin: input.realmPlugin,
       offHonoured: input.offHonoured,
       warn: input.warn,
+      onRecorded: (source) => {
+        partialRecorded.push(source);
+        input.onRecorded?.(source);
+      },
     });
   } catch (error) {
     input.onFailure(error);
-    return [];
+    return partialRecorded;
   }
 }
 
@@ -399,11 +417,16 @@ export async function runKanbanOSProtocolAgent(
       // 配置恰恰最需要审计痕迹，不能随 else 一起被跳过。有插件 handle 时走既有
       // `recordDisableAttempt` seam；honoured-off 时没有插件（host ports 接管本会话），
       // 与 off 横幅共用文件内既有的 warn logger 通道记账，不另造审计通道。
+      // F-4: `onRecorded` appends each source to `recordedRealmDisableAttempts`
+      // as it lands, so if the sink throws mid-loop the catch-path retry below
+      // receives the partial list and does not re-record earlier attempts.
+      // On success the assignment replaces it with the complete returned list.
       recordedRealmDisableAttempts = recordProtocolRealmDisableAttempts({
         attempts: collectRealmDisableAttempts(),
         realmPlugin,
         offHonoured: realmEnvPlan.offHonoured,
         warn: warnRealmDisableAttempt,
+        onRecorded: (source) => recordedRealmDisableAttempts.push(source),
       });
     } catch (error) {
       // Keep `realmPlugin` when it was created: the failure-path retry below
@@ -416,6 +439,9 @@ export async function runKanbanOSProtocolAgent(
       // above before any attempt was recorded. Re-run recording through the
       // warn sink (no plugin on this path) so the unconditional audit trail
       // survives the failure; the helper swallows/reports its own failure.
+      // F-4: `alreadyRecorded` here is the partial list plumbed in via
+      // `onRecorded` above (populated even when recording threw mid-loop),
+      // so the retry records only the attempts that never landed.
       recordProtocolRealmDisableAttemptsOnFailure({
         collectAttempts: collectRealmDisableAttempts,
         realmPlugin,
