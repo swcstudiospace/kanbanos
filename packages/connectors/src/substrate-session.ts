@@ -436,11 +436,13 @@ export class SubstrateSessionRegistry {
       expectedBuf.length > 0 &&
       tokenBuf.length === expectedBuf.length &&
       timingSafeEqual(tokenBuf, expectedBuf);
+    // F-57: authenticate exactly once. A known attached sender is proven by its
+    // per-attach steering token (tokenOk); do not re-invoke the verifier, which
+    // would duplicate the same token comparison. Unknown senders fall through to
+    // the verifier alone (production verifier fails closed for them).
     const authenticated =
       !ambiguousSender &&
-      (senderRecord !== undefined
-        ? tokenOk && (verifier === undefined || verifier(request))
-        : verifier !== undefined && verifier(request));
+      (senderRecord !== undefined ? tokenOk : verifier !== undefined && verifier(request));
     if (!authenticated) return dropped("unauthenticated");
     if (record.seenRequestIds.has(request.requestId)) return dropped("duplicate");
     // F-24: never evict seen ids (exactly-once) and bound pending (memory).
@@ -665,13 +667,23 @@ export function removeSubstrateMcpEntry<T extends { readonly type: string }>(
   const safeServers =
     servers !== null && typeof servers === "object" && !Array.isArray(servers) ? servers : ({} as Record<string, T>);
   const existing = safeServers[SUBSTRATE_MCP_SERVER_NAME] as SubstrateMcpEntry | undefined;
+  // F-58: recognize both built-in shapes — the F-31 auto-merged entry (no
+  // bearerTokenEnvVar) and the bearer-bearing opt-in entry — with URL normalized
+  // via URL parsing so a missing trailing slash still matches.
   const builtIn = buildSubstrateMcpEntry(SUBSTRATE_DEFAULT_URL, SUBSTRATE_TOKEN_ENV_VAR);
-  if (
-    existing === undefined ||
-    existing.type !== builtIn.type ||
-    existing.url !== builtIn.url ||
-    (existing.bearerTokenEnvVar !== undefined && existing.bearerTokenEnvVar !== builtIn.bearerTokenEnvVar)
-  ) {
+  let normalizedUrl = existing?.url;
+  try {
+    normalizedUrl = existing === undefined ? undefined : new URL(existing.url).toString();
+  } catch {
+    normalizedUrl = existing?.url;
+  }
+  const matchesBuiltIn =
+    existing !== undefined &&
+    existing.type === builtIn.type &&
+    normalizedUrl === builtIn.url &&
+    (existing.bearerTokenEnvVar === undefined ||
+      existing.bearerTokenEnvVar === SUBSTRATE_TOKEN_ENV_VAR);
+  if (!matchesBuiltIn) {
     return { ...servers };
   }
   const next = { ...servers };

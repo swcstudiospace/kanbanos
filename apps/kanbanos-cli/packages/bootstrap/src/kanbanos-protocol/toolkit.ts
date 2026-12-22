@@ -110,8 +110,28 @@ export async function toggleToolkitTool(
         // Verify against the session's live server list when available and fail closed.
         if (typeof record.app.listMcpServers === "function") {
           const live = await record.app.listMcpServers();
-          if (live !== null && typeof live === "object" && "substrate" in live) {
-            throw new Error("substrate MCP entry still live after toggle-off reload");
+          const entry =
+            live !== null && typeof live === "object"
+              ? (live as Record<string, unknown>)["substrate"]
+              : undefined;
+          if (entry !== undefined && entry !== null) {
+            // F-61: only the built-in auto-merged entry counts as failed revocation.
+            // A user-owned `substrate` server (different URL, or non-http transport)
+            // is intentionally retained and must not report applied=false forever.
+            const fields = typeof entry === "object" ? (entry as Record<string, unknown>) : {};
+            const url =
+              typeof fields["url"] === "string"
+                ? fields["url"]
+                : typeof fields["serverUrl"] === "string"
+                  ? fields["serverUrl"]
+                  : undefined;
+            const isBuiltIn =
+              url !== undefined
+                ? url === "http://127.0.0.1:7410/" || url === "http://127.0.0.1:7410"
+                : fields["transport"] !== "stdio";
+            if (isBuiltIn) {
+              throw new Error("substrate MCP entry still live after toggle-off reload");
+            }
           }
         }
       }),

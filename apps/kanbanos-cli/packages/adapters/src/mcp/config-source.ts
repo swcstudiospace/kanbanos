@@ -122,13 +122,15 @@ function createConfigView(
   let refreshing = false;
   let notifyQueued = false;
   const listeners = new Set<() => void>();
-  // F-35: never notify synchronously during a read, and skip prepare entirely when the
-  // loaded entry is unchanged (same reference) — repeated polls must not re-run prepare.
-  // A read may refresh from live prepare state (F-23 toggle), but listener notification
-  // is deferred to a microtask after the read returns.
+  // F-35: never notify synchronously during a read; listener notification is deferred
+  // to a microtask after the read returns.
+  // F-56: prepare must re-run on each read even when the loaded entry reference is
+  // unchanged — prepare reads live state (the substrate verified-attach env getter),
+  // which flips after session creation when background attach completes. Gating on
+  // entry.current() reference change would never merge the substrate entry for such
+  // sessions. Change detection still gates notification via currentKey.
   const refreshedSnapshot = () => {
     if (refreshing || closed) return current;
-    if (entry.current() === lastLoaded) return current;
     refreshing = true;
     try {
       const loaded = entry.current();
@@ -136,6 +138,7 @@ function createConfigView(
       const nextKey = mcpConfigKey(next);
       // F-46: only advance after snapshot/key succeed; on throw the next read retries.
       lastLoaded = loaded;
+      void lastLoaded;
       if (nextKey !== currentKey) {
         logger?.debug("MCP configuration snapshot published", {
           serverNames: Object.keys(next.servers),
@@ -144,10 +147,16 @@ function createConfigView(
         currentKey = nextKey;
         if (!notifyQueued) {
           notifyQueued = true;
+          // F-60: capture listeners at queue time so a listener subscribing after the
+          // queue but before the microtask is not called spuriously for a change that
+          // predates it; still skip listeners removed (or a closed view) by then.
+          const targets = Array.from(listeners);
           queueMicrotask(() => {
             notifyQueued = false;
             if (closed) return;
-            for (const listener of Array.from(listeners)) listener();
+            for (const listener of targets) {
+              if (listeners.has(listener)) listener();
+            }
           });
         }
       }

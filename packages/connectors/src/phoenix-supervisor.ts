@@ -633,6 +633,10 @@ export class PhoenixSupervisor {
   ): Promise<LaunchOutcome> {
     const token = header === null ? null : header.slice("Bearer ".length);
     const deadline = Date.now() + this.#readyTimeoutMs;
+    // F-59: consecutive pid+bad-proof polls required before classifying as
+    // bearer_rejected, so a transient TOCTOU squatter that briefly answers with a
+    // guessed sequential pid cannot force a terminal rejection on the first poll.
+    let badProofStreak = 0;
     while (Date.now() < deadline) {
       if (isExited() || this.#stopRequested) return { kind: "exited" };
       try {
@@ -650,13 +654,30 @@ export class PhoenixSupervisor {
           timingSafeEqual(proofBuf, expectedBuf);
         const pidOk = childPid !== null && pid === String(childPid);
         if ((proof !== "" || pid !== "") && pidOk && !proofOk) {
-          return { kind: "bearer_rejected" };
+          badProofStreak += 1;
+          // F-59: only a sustained pid+bad-proof streak from a still-live child is a
+          // genuine rejection; a transient squatter answering early polls (while our
+          // child is still starting / failing to bind) must not settle terminally —
+          // keep polling so child exit / timeout drive the launch-loop fallback.
+          if (
+            badProofStreak >= 3 &&
+            !isExited() &&
+            this.#child !== null &&
+            this.#child.exitCode === null &&
+            this.#child.signalCode === null
+          ) {
+            return { kind: "bearer_rejected" };
+          }
+          await sleep(this.#readyProbeIntervalMs);
+          continue;
         }
+        badProofStreak = 0;
         if (status >= 200 && status < 300 && proofOk && pidOk && !isExited() && this.#child !== null && this.#child.exitCode === null) {
           return { kind: "ready" };
         }
         await sleep(this.#readyProbeIntervalMs);
       } catch {
+        badProofStreak = 0;
         await sleep(this.#readyProbeIntervalMs);
       }
     }

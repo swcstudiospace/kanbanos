@@ -1458,6 +1458,10 @@ export async function runKanbanOSProtocolAgent(
       const statuses = registry.listStatuses();
       const target = statuses.find((status) => status.sessionId === request.targetSessionId);
       if (target?.agentId !== undefined && target.agentId === request.fromAgentId) return false;
+      // F-57: relationship gate beyond sender uniqueness — the target must itself be
+      // an attached, unpaused session; a token alone does not authorize steering an
+      // arbitrary or non-attached target.
+      if (target === undefined || target.state !== "attached" || target.steeringPaused) return false;
       const senders = statuses.filter(
         (status) =>
           status.state === "attached" &&
@@ -1471,13 +1475,20 @@ export async function runKanbanOSProtocolAgent(
       const expectedBuf = Buffer.from(expected);
       return actualBuf.length === expectedBuf.length && timingSafeEqual(actualBuf, expectedBuf);
     },
-    onStatus: (status) =>
+    onStatus: (status) => {
       logger.debug("Substrate session attach status changed", {
         event: "kanbanos_protocol.substrate.attach_status",
         sessionId: status.sessionId,
         state: status.state,
         steeringPaused: status.steeringPaused,
-      }),
+      });
+      // F-56: verified attach completed after session creation (getter was "0" at
+      // creation) — trigger a re-prepare for this live session now so the substrate
+      // entry merges without waiting for a file change or next poll.
+      if (status.state === "attached") {
+        void serverForCleanup?.refreshSessionMcpTrust(status.sessionId).catch(() => undefined);
+      }
+    },
   });
   substrateRegistryRef.current = substrateRegistry;
   const substratePort = {
@@ -2317,8 +2328,12 @@ export async function runKanbanOSProtocolAgent(
               enumerable: true,
               // F-48: gate on verified attach (register's HMAC responder proof), not the
               // bare toggle — otherwise a squatter on 7410 becomes a trusted MCP server.
+              // F-62: without a sessionId this session has not itself verified —
+              // fail closed instead of trusting any other session's verified attach.
               get: () =>
-                substrateEnabledFlag && substrateRegistry.hasVerifiedAttach(appOptions.sessionId)
+                appOptions.sessionId !== undefined &&
+                substrateEnabledFlag &&
+                substrateRegistry.hasVerifiedAttach(appOptions.sessionId)
                   ? "1"
                   : "0",
             });

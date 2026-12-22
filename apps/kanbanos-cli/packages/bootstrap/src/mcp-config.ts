@@ -15,7 +15,12 @@ import {
   KANBANOS_CUA_PLUGIN_AUTHORITY_ENV_KEY,
   KANBANOS_PLUGIN_ID_ENV_KEY,
 } from "@kanbanos/shared";
-import { mergeSubstrateMcpEntry, removeSubstrateMcpEntry } from "@kanbanos/connectors";
+import {
+  mergeSubstrateMcpEntry,
+  removeSubstrateMcpEntry,
+  SUBSTRATE_DEFAULT_URL,
+  SUBSTRATE_TOKEN_ENV_VAR,
+} from "@kanbanos/connectors";
 
 export { KANBANOS_CUA_BROKER_SOCKET_ENV_KEY as KANBANOS_CUA_BROKER_SOCKET_ENV } from "@kanbanos/shared";
 // 保留环境变量名供旧诊断脚本读取；迁移后的配置路径不会据此启动独立 CUA MCP。
@@ -244,10 +249,26 @@ export function resolveEffectiveMcpConfiguration(input: {
   // re-prepare of existing sessions (live env getter), not only skip merging.
   // F-34: only evict the auto-merged entry — a user/plugin/explicit `substrate` server wins
   // even when it exactly matches the built-in shape, so provenance (not shape) gates removal.
+  // F-58: an explicit-servers snapshot entry that exactly matches the built-in
+  // auto-merged shape is a stale merged entry carried over in the snapshot, not
+  // user provenance — it must not defeat toggle-off eviction. Plugin/built-in map
+  // presence is true provenance; an explicit entry with any other shape is user's.
+  const isBuiltInSubstrateShape = (value: unknown): boolean => {
+    if (value === null || typeof value !== "object") return false;
+    const entry = value as { type?: unknown; url?: unknown; bearerTokenEnvVar?: unknown };
+    return (
+      entry.type === "http" &&
+      entry.url === SUBSTRATE_DEFAULT_URL &&
+      (entry.bearerTokenEnvVar === undefined ||
+        entry.bearerTokenEnvVar === SUBSTRATE_TOKEN_ENV_VAR)
+    );
+  };
   const userDefinedSubstrate =
     "substrate" in (pluginServers ?? {}) ||
-    "substrate" in (explicitServers ?? {}) ||
-    "substrate" in (builtInServers ?? {});
+    "substrate" in (builtInServers ?? {}) ||
+    (explicitServers !== undefined &&
+      "substrate" in explicitServers &&
+      !isBuiltInSubstrateShape(explicitServers["substrate"]));
   if (input.substrateEnabled === false && !userDefinedSubstrate) {
     const cleaned = removeSubstrateMcpEntry(configured);
     for (const key of Object.keys(configured)) {

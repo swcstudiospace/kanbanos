@@ -335,6 +335,11 @@ export class KanbanOSProtocolAgentServer {
     return this.context;
   }
 
+  /** F-56: re-prepare one live session's MCP config (substrate verified-attach just flipped). */
+  async refreshSessionMcpTrust(sessionId: string): Promise<void> {
+    await this.context.sessions.get(sessionId)?.app.reloadWorkspaceMcpTrust?.();
+  }
+
   private messageSink?: (message: KanbanOSProtocolOutboundMessage) => void;
   private clientDisconnectError?: Error;
   private readonly context: KanbanOSProtocolAgentServerContext;
