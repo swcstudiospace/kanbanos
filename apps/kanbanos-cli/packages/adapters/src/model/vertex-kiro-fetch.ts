@@ -496,10 +496,20 @@ function decodeKiroCredentialParts(apiKey: string | undefined): KiroCredentialPa
   return { token: trimmed };
 }
 
+function toolChoiceIsNone(toolChoice: unknown): boolean {
+  return (
+    toolChoice === "none" ||
+    (typeof toolChoice === "object" &&
+      toolChoice !== null &&
+      (toolChoice as Record<string, unknown>)["type"] === "none")
+  );
+}
+
 function buildKiroRequest(body: {
   model?: string;
   messages?: KiroOpenAiMessage[];
   tools?: unknown;
+  tool_choice?: unknown;
   profileArn?: string;
 }): Record<string, unknown> {
   const modelId = body.model ?? "";
@@ -527,7 +537,7 @@ function buildKiroRequest(body: {
           },
         },
   );
-  const toolSpecs = Array.isArray(body.tools)
+  const toolSpecs = toolChoiceIsNone(body.tool_choice) ? [] : Array.isArray(body.tools)
     ? body.tools.flatMap((tool: unknown) => {
         if (typeof tool !== "object" || tool === null) return [];
         const fn = (tool as Record<string, unknown>)["function"];
@@ -928,6 +938,7 @@ export function createKiroFetch(
       model?: string;
       messages?: KiroOpenAiMessage[];
       tools?: unknown;
+      tool_choice?: unknown;
       stream?: boolean;
     } = {};
     try {
@@ -939,6 +950,7 @@ export function createKiroFetch(
       // 空/非 JSON body 按无消息处理，下游 Kiro 会拒绝，错误原样透出优于本地猜测。
     }
     const model = openAiBody.model ?? "";
+    const toolsDisabled = toolChoiceIsNone(openAiBody.tool_choice);
     const payload = buildKiroRequest({ ...openAiBody, profileArn: credential.profileArn });
     const rawUrl = input instanceof Request ? input.url : typeof input === "string" ? input : input.href;
     let runtimeUrl = rawUrl;
@@ -995,7 +1007,7 @@ export function createKiroFetch(
                 if (typeof content === "string" && content.length > 0) {
                   controller.enqueue(encoder.encode(openAiChunk(model, { content }, null)));
                 }
-              } else if (frame.eventType === "toolUseEvent") {
+              } else if (frame.eventType === "toolUseEvent" && !toolsDisabled) {
                 // Buffer all tool arguments until end-of-stream: a later
                 // complete-object input replaces earlier string fragments,
                 // which cannot be retracted once emitted in SSE.
@@ -1037,7 +1049,7 @@ export function createKiroFetch(
       if (frame.eventType === "assistantResponseEvent") {
         const content = frame.payload["content"];
         if (typeof content === "string") text += content;
-      } else if (frame.eventType === "toolUseEvent") {
+      } else if (frame.eventType === "toolUseEvent" && !toolsDisabled) {
         applyKiroToolUse(toolStates, frame.payload, toolIndexCounter);
       } else if (frame.eventType === "metadataEvent") {
         seenMetadata = true;

@@ -458,6 +458,44 @@ describe("google-vertex / kiro-api wire mapping", () => {
     expect(new URLSearchParams(tokenBodies[0] ?? "").get("refresh_token")).toBe("rt-noext");
   });
 
+  it("vertex publisher-shaped URL on a non-Google host refuses before token minting", async () => {
+    const tokenFetch = vi.fn<typeof fetch>(async () => Response.json({ access_token: "tok", expires_in: 3600 }));
+    const underlying = vi.fn<typeof fetch>(async () => Response.json({}));
+    const shim = createGoogleVertexFetch(underlying, { apiKey: "/nonexistent/adc.json", headers: { "x-kanbanos-vertex-project": "p" }, tokenFetch });
+    await expect(shim("https://evil.example.com/v1/publishers/google/models/gemini-2.5-flash:generateContent", { method: "POST", body: "{}" })).rejects.toThrow(/googleapis\.com/);
+    await expect(shim("http://aiplatform.googleapis.com/v1/models/gemini-2.5-flash:generateContent", { method: "POST", body: "{}" })).rejects.toThrow(/googleapis\.com/);
+    expect(tokenFetch).not.toHaveBeenCalled();
+    expect(underlying).not.toHaveBeenCalled();
+  });
+
+  it('kiro tool_choice "none" sends no tool specs and suppresses toolUseEvents (stream and non-stream)', async () => {
+    const frames = [
+      encodeKiroFrame("assistantResponseEvent", { content: "hi" }),
+      encodeKiroFrame("toolUseEvent", { id: "call_1", name: "f", input: "{\"x\":1}" }),
+      encodeKiroFrame("metadataEvent", { tokenUsage: { uncachedInputTokens: 1, outputTokens: 1 } }),
+    ];
+    const bytes = new Uint8Array(frames.reduce((s, f) => s + f.length, 0));
+    let o = 0;
+    for (const f of frames) { bytes.set(f, o); o += f.length; }
+    let seenTools: unknown = "unset";
+    const underlying = vi.fn<typeof fetch>(async (input, init) => {
+      const body = (await new Request(input, init).json()) as { conversationState?: { currentMessage?: { userInputMessage?: { userInputMessageContext?: { tools?: unknown } } } } };
+      seenTools = body.conversationState?.currentMessage?.userInputMessage?.userInputMessageContext?.tools;
+      return new Response(new Uint8Array(bytes), { headers: { "content-type": "application/vnd.amazon.eventstream" } });
+    });
+    const shim = createKiroFetch(underlying, { apiKey: "ksk_test" });
+    const tools = [{ type: "function", function: { name: "f", parameters: { type: "object" } } }];
+    const res = await shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }], tools, tool_choice: "none" }) });
+    const body = (await res.json()) as { choices: Array<{ message: { content: string; tool_calls?: unknown[] }; finish_reason: string }> };
+    expect(seenTools).toBeUndefined();
+    expect(body.choices[0]?.message.tool_calls).toBeUndefined();
+    expect(body.choices[0]?.finish_reason).toBe("stop");
+    const streamed = await shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }], tools, tool_choice: "none", stream: true }) });
+    const text = await streamed.text();
+    expect(text).not.toContain("tool_calls");
+    expect(text).toContain('"finish_reason":"stop"');
+  });
+
   it("kiro rejects a frame with a bad message CRC; credentialed calls use redirect:error", async () => {
     const bad = encodeKiroFrame("assistantResponseEvent", { content: "injected" });
     bad[bad.length - 1] = (bad[bad.length - 1] ?? 0) ^ 0xff;

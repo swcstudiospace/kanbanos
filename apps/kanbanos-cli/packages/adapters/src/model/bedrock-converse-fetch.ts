@@ -569,10 +569,12 @@ function bedrockUsage(payload: Record<string, unknown>): Record<string, number> 
 function mapFinishReason(stopReason: string | undefined): string {
   switch (stopReason) {
     case "tool_use":
+    case "malformed_tool_use":
       return "tool_calls";
     case "max_tokens":
       return "length";
     case "guardrail_intervened":
+    case "content_filtered":
       return "content_filter";
     case "end_turn":
     case "stop_sequence":

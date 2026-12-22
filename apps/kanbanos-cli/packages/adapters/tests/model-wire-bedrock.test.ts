@@ -320,7 +320,7 @@ describe("bedrock-converse-stream wire mapping", () => {
     ).rejects.toThrow(/event-stream frame length: 0/);
   });
 
-  it("guardrail_intervened maps to content_filter, unknown stopReason throws, bad CRC rejects, redirect:error", async () => {
+  it("guardrail_intervened/content_filtered map to content_filter, malformed_tool_use maps to tool_calls, unknown stopReason throws, bad CRC rejects, redirect:error", async () => {
     const framesFor = (stopReason: string) => {
       const frames = [encodeBedrockFrame("messageStop", { stopReason }), encodeBedrockFrame("metadata", { usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } })];
       const bytes = new Uint8Array(frames.reduce((s, f) => s + f.length, 0));
@@ -332,6 +332,10 @@ describe("bedrock-converse-stream wire mapping", () => {
     const init = { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) };
     const guardrail = (await (await shimFor(framesFor("guardrail_intervened"))("https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions", init)).json()) as { choices: Array<{ finish_reason: string }> };
     expect(guardrail.choices[0]?.finish_reason).toBe("content_filter");
+    const filtered = (await (await shimFor(framesFor("content_filtered"))("https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions", init)).json()) as { choices: Array<{ finish_reason: string }> };
+    expect(filtered.choices[0]?.finish_reason).toBe("content_filter");
+    const malformed = (await (await shimFor(framesFor("malformed_tool_use"))("https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions", init)).json()) as { choices: Array<{ finish_reason: string }> };
+    expect(malformed.choices[0]?.finish_reason).toBe("tool_calls");
     expect(seenRedirect).toBe("error");
     await expect(shimFor(framesFor("some_new_reason"))("https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions", init)).rejects.toThrow(/Unknown Amazon Bedrock stopReason/);
     const bad = framesFor("end_turn");
