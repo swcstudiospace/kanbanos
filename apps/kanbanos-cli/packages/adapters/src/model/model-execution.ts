@@ -399,7 +399,7 @@ export class AiSdkModelExecution {
           //（见 bedrock-converse-fetch），dummy 只过 SDK 门，缺真实凭据时 shim 明确报错。
           fetch:
             providerConfig.providerOptions?.apiFormat === "kiro-api"
-              ? createKiroFetch(optionFetch, { apiKey })
+              ? createKiroFetch(optionFetch, { apiKey, headers })
               : providerConfig.providerOptions?.apiFormat === "bedrock-converse-stream"
                 ? createBedrockConverseFetch(optionFetch, { apiKey })
                 : optionFetch,

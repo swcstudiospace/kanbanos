@@ -554,7 +554,7 @@ function openAiChunk(
     object: "chat.completion.chunk",
     created: Math.floor(Date.now() / 1000),
     model,
-    choices: [{ index: 0, delta, finishReason }],
+    choices: [{ index: 0, delta, finish_reason: finishReason }],
   };
   if (usage !== undefined) chunk["usage"] = usage;
   return `data: ${JSON.stringify(chunk)}\n\n`;

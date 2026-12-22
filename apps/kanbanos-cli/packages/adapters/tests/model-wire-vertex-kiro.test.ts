@@ -298,7 +298,7 @@ describe("google-vertex / kiro-api wire mapping", () => {
     await shim(new Request("https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent", { method: "GET", headers: { "x-kanbanos-vertex-project": "p" } }), { method: "POST", body: '{"q":1}', signal: controller.signal, headers: { "x-extra": "1" } });
     expect(seen?.method).toBe("POST");
     expect(await seen?.text()).toBe('{"q":1}');
-    expect(seen?.headers.get("authorization")).toBe("Bearer [REDACTED]");
+    expect(seen?.headers.get("authorization")).toBe("Bearer ya29.vertex-test");
     expect(seen?.headers.get("x-extra")).toBe("1");
     expect(seen?.signal.aborted).toBe(false);
     controller.abort();
@@ -330,5 +330,54 @@ describe("google-vertex / kiro-api wire mapping", () => {
         body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }),
       }),
     ).rejects.toThrow(/event-stream frame length: 0/);
+  });
+
+  it("kiro preserves caller/provider headers and baseUrl path prefix, streamed chunk uses finish_reason", async () => {
+    let seenUrl = "";
+    let seenHeaders: Headers | undefined;
+    const underlying = vi.fn<typeof fetch>(async (input, init) => {
+      const request = new Request(input, init);
+      seenUrl = request.url;
+      seenHeaders = request.headers;
+      const frames = [
+        encodeKiroFrame("assistantResponseEvent", { content: "hi" }),
+        encodeKiroFrame("metadataEvent", { stopReason: "END_TURN", tokenUsage: { uncachedInputTokens: 1, outputTokens: 1 } }),
+      ];
+      const bytes = new Uint8Array(frames.reduce((sum, f) => sum + f.length, 0));
+      let offset = 0;
+      for (const frame of frames) { bytes.set(frame, offset); offset += frame.length; }
+      return new Response(bytes, { headers: { "content-type": "application/vnd.amazon.eventstream" } });
+    });
+    const shim = createKiroFetch(underlying, { apiKey: "ksk_test-token", headers: { "x-provider": "2" } });
+    const response = await shim("https://gateway.example.com/prefix/chat/completions", {
+      method: "POST",
+      headers: { "x-custom": "1", authorization: "Bearer caller-dummy" },
+      body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }], stream: true }),
+    });
+    const text = await response.text();
+    expect(new URL(seenUrl).pathname).toBe("/prefix/");
+    expect(seenHeaders?.get("x-custom")).toBe("1");
+    expect(seenHeaders?.get("x-provider")).toBe("2");
+    expect(seenHeaders?.get("authorization")).toBe("Bearer ksk_test-token");
+    expect(text).toContain('"finish_reason":"stop"');
+    expect(text).not.toContain('"finishReason"');
+  });
+
+  it("vertex resolves project before token exchange; non-publisher URLs strip secret/config headers", async () => {
+    const tokenFetch = vi.fn<typeof fetch>(async () => Response.json({ access_token: "ya29.vertex-test", expires_in: 3600 }));
+    const underlying = vi.fn<typeof fetch>(async () => Response.json({}));
+    const missingProject = createGoogleVertexFetch(underlying, { apiKey: "/nonexistent/adc.json", headers: {}, tokenFetch });
+    await expect(missingProject("https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent", { method: "POST", body: "{}" })).rejects.toThrow(/project is required/);
+    expect(tokenFetch).not.toHaveBeenCalled();
+    expect(underlying).not.toHaveBeenCalled();
+
+    let seenHeaders: Headers | undefined;
+    const capturing = vi.fn<typeof fetch>(async (input, init) => { seenHeaders = new Request(input, init).headers; return Response.json({}); });
+    const shim = createGoogleVertexFetch(capturing, { apiKey: "/nonexistent/adc.json", headers: { "x-kanbanos-vertex-project": "p" }, tokenFetch });
+    await shim("https://example.com/other", { method: "POST", headers: { "x-goog-api-key": "secret-key", "x-kanbanos-vertex-adc-path": "/nonexistent/adc.json", "x-custom": "keep" }, body: "{}" });
+    expect(seenHeaders?.get("x-goog-api-key")).toBeNull();
+    expect(seenHeaders?.get("x-kanbanos-vertex-adc-path")).toBeNull();
+    expect(seenHeaders?.get("x-custom")).toBe("keep");
+    expect(tokenFetch).not.toHaveBeenCalled();
   });
 });

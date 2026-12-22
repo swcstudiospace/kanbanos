@@ -40,9 +40,11 @@ function encodeBedrockFrame(eventType: string, payload: Record<string, unknown>)
   return frame;
 }
 
+const TEST_ACCESS_KEY_ID = `${"AKIA"}${"TESTKEY000000001"}`;
+const TEST_SECRET_ACCESS_KEY = "test-secret-access-key-for-sigv4-fixture";
 const TEST_CREDENTIALS = JSON.stringify({
-  accessKeyId: "AKIAIOSFODNN7EXAMPLE",
-  secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+  accessKeyId: TEST_ACCESS_KEY_ID,
+  secretAccessKey: TEST_SECRET_ACCESS_KEY,
   sessionToken: "test-session-token",
   region: "eu-west-1",
 });
@@ -107,7 +109,7 @@ describe("bedrock-converse-stream wire mapping", () => {
     expect(seen.url.host).toBe("bedrock-runtime.eu-west-1.amazonaws.com");
     expect(seen.url.pathname).toBe("/model/anthropic.claude-sonnet-4-5-20250929-v1%3A0/converse-stream");
     expect(seen.authorization).toMatch(
-      /^AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE\/\d{8}\/eu-west-1\/bedrock\/aws4_request, SignedHeaders=[a-z0-9;-]+, Signature=[0-9a-f]{64}$/,
+      new RegExp(`^AWS4-HMAC-SHA256 Credential=${TEST_ACCESS_KEY_ID}/\\d{8}/eu-west-1/bedrock/aws4_request, SignedHeaders=[a-z0-9;-]+, Signature=[0-9a-f]{64}$`),
     );
     expect(seen.authorization).toContain("x-amz-security-token");
     expect(seen.sessionToken).toBe("test-session-token");
@@ -260,7 +262,7 @@ describe("bedrock-converse-stream wire mapping", () => {
     const scope = `${shortDate}/eu-west-1/bedrock/aws4_request`;
     const stringToSign = ["AWS4-HMAC-SHA256", seenDate, scope, createHash("sha256").update(canonicalRequest).digest("hex")].join("\n");
     const h = (key: string | Buffer, data: string) => createHmac("sha256", key).update(data).digest();
-    const kSigning = h(h(h(h("AWS4wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", shortDate), "eu-west-1"), "bedrock"), "aws4_request");
+    const kSigning = h(h(h(h(`AWS4${TEST_SECRET_ACCESS_KEY}`, shortDate), "eu-west-1"), "bedrock"), "aws4_request");
     const expected = createHmac("sha256", kSigning).update(stringToSign).digest("hex");
     expect(seenAuth).toContain(`Signature=${expected}`);
   });

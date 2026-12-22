@@ -233,11 +233,37 @@ export function createGoogleVertexFetch(
     } catch {
       match = null;
     }
-    // 非 Vertex publisher 形状（含相对 URL）：不解析 ADC/project，原样透传交给 underlying 处理/拒绝。
-    if (parsed === undefined || match === null) return underlying(input, init);
+    // 非 Vertex publisher 形状（含相对 URL）：不解析 ADC/project，但仍剥离配置/密钥头后再透传，
+    // 否则 SDK 的 x-goog-api-key 与 x-kanbanos-vertex-* 会被发往底层 transport（同 publisher 路径口径）。
+    if (parsed === undefined || match === null) {
+      const passthroughHeaders = new Headers(input instanceof Request ? input.headers : undefined);
+      if (init?.headers !== undefined) {
+        for (const [name, value] of new Headers(init.headers)) passthroughHeaders.set(name, value);
+      }
+      passthroughHeaders.delete("x-goog-api-key");
+      passthroughHeaders.delete(VERTEX_PROJECT_HEADER);
+      passthroughHeaders.delete(VERTEX_LOCATION_HEADER);
+      passthroughHeaders.delete(VERTEX_ADC_PATH_HEADER);
+      if (input instanceof Request) {
+        const overrides: RequestInit & { duplex?: string } = { headers: passthroughHeaders };
+        const record = init as Record<string, unknown> | undefined;
+        for (const key of ["method", "body", "signal", "mode", "credentials", "cache", "redirect", "referrer", "referrerPolicy", "integrity", "keepalive", "duplex"] as const) {
+          if (record?.[key] !== undefined) (overrides as Record<string, unknown>)[key] = record[key];
+        }
+        const request = new Request(input, overrides as RequestInit);
+        request.headers.delete("x-goog-api-key");
+        request.headers.delete(VERTEX_PROJECT_HEADER);
+        request.headers.delete(VERTEX_LOCATION_HEADER);
+        request.headers.delete(VERTEX_ADC_PATH_HEADER);
+        return underlying(request);
+      }
+      return underlying(input, { ...init, headers: passthroughHeaders });
+    }
+    // project/location 先于 ADC 读取/令牌交换解析：缺 project 的配置错误不应被 ADC/换令牌错误掩盖，
+    // 也不应在注定被拒的请求上触发 token exchange。
+    const { project, location } = resolveVertexProjectLocation(options);
     const adcPath = resolveAdcPath(options.apiKey, options.headers);
     const accessToken = await accessTokenForAdc(options.tokenFetch ?? underlying, adcPath);
-    const { project, location } = resolveVertexProjectLocation(options);
     const headers = new Headers(input instanceof Request ? input.headers : undefined);
     if (init?.headers !== undefined) {
       for (const [name, value] of new Headers(init.headers)) headers.set(name, value);
@@ -725,7 +751,7 @@ function openAiChunk(model: string, delta: Record<string, unknown>, finishReason
     object: "chat.completion.chunk",
     created: Math.floor(Date.now() / 1000),
     model,
-    choices: [{ index: 0, delta, finishReason }],
+    choices: [{ index: 0, delta, finish_reason: finishReason }],
   };
   if (usage !== undefined) chunk["usage"] = usage;
   return `data: ${JSON.stringify(chunk)}\n\n`;
@@ -739,7 +765,7 @@ function openAiChunk(model: string, delta: Record<string, unknown>, finishReason
  */
 export function createKiroFetch(
   underlying: typeof fetch,
-  options: { apiKey?: string },
+  options: { apiKey?: string; headers?: Record<string, string> },
 ): typeof fetch {
   return async (input, init) => {
     const credential = decodeKiroCredentialParts(options.apiKey);
@@ -765,17 +791,30 @@ export function createKiroFetch(
     const rawUrl = input instanceof Request ? input.url : typeof input === "string" ? input : input.href;
     let runtimeUrl = rawUrl;
     try {
-      runtimeUrl = `${new URL(rawUrl).origin}/`;
+      const parsedUrl = new URL(rawUrl);
+      // 网关 baseUrl 的路径前缀保留（同 Bedrock shim）：剥 SDK 拼的 /chat/completions 后接回前缀；
+      // 无前缀时即 origin + "/"，与原口径一致。
+      const prefix = parsedUrl.pathname.replace(/\/chat\/completions$/, "").replace(/\/+$/, "");
+      runtimeUrl = `${parsedUrl.origin}${prefix}/`;
     } catch {
       // 相对 URL 原样透传给 underlying 由其报错。
     }
-    const headers = new Headers({
-      "content-type": "application/x-amz-json-1.0",
-      "x-amz-target": "AmazonCodeWhispererStreamingService.GenerateAssistantResponse",
-      authorization: `Bearer ${credential.token}`,
-      "x-amzn-codewhisperer-optout": "true",
-      accept: "*/*",
-    });
+    const headers = new Headers(input instanceof Request ? input.headers : undefined);
+    if (init?.headers !== undefined) {
+      for (const [name, value] of new Headers(init.headers)) headers.set(name, value);
+    }
+    if (options.headers !== undefined) {
+      for (const [name, value] of Object.entries(options.headers)) headers.set(name, value);
+    }
+    // 受管头在下面整表替换；其余 caller/provider-config 头（网关路由、归因等）保留发出（同 Bedrock shim）。
+    for (const name of ["authorization", "content-type", "accept", "host", "content-length", "tokentype", "x-amz-target"]) {
+      headers.delete(name);
+    }
+    headers.set("content-type", "application/x-amz-json-1.0");
+    headers.set("x-amz-target", "AmazonCodeWhispererStreamingService.GenerateAssistantResponse");
+    headers.set("authorization", `Bearer ${credential.token}`);
+    headers.set("x-amzn-codewhisperer-optout", "true");
+    headers.set("accept", "*/*");
     if (credential.token.startsWith("ksk_")) headers.set("tokentype", "API_KEY");
     const response = await underlying(runtimeUrl, {
       method: "POST",
