@@ -142,18 +142,14 @@ jobs:
         with:
           node-version: 24.14.0
           cache: pnpm
-      # Same --ignore-scripts install as the other jobs (theirs use the
-      # shell-retry form): these suites need no install-time script output,
-      # and the only build output they resolve is produced explicitly by
-      # the next step, so a retried install cannot change what they see.
-      - name: Install (retried; pnpm hoisted installs sometimes lose a rename race)
+      # The identical install block the other jobs use: these suites need
+      # no install-time script output, and the only build output they
+      # resolve is produced explicitly by the next step, so a retried
+      # install cannot change what the suites see.
+      - name: Install dependencies (with retry)
         run: |
-          n=0
-          until pnpm install --frozen-lockfile --ignore-scripts; do
-            n=$((n + 1))
-            if [ "$n" -ge 3 ]; then exit 1; fi
-            find . -name node_modules -type d -prune -exec rm -rf {} +
-            sleep 5
+          for i in 1 2 3; do
+            pnpm install --frozen-lockfile --ignore-scripts && break || { echo "Install attempt $i failed, retrying..."; rm -rf node_modules; sleep 5; }
           done
       # In a clean checkout exactly two workspace packages resolve only to
       # build output under the test runner: @kanbanos/e2e-report (exports

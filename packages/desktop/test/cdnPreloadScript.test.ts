@@ -43,9 +43,9 @@ function runPreload(workspaceDir: string, env: NodeJS.ProcessEnv): PreloadRun {
     cwd: REPO_ROOT,
     env: {
       ...process.env,
-      // 未显式设置 CDN_DOMAIN 的用例统一使用与显式用例相同的 mock 域名：
-      // 脚本已移除内置默认域名、提交阶段要求显式域名，此前这些用例依赖发布
-      // 环境环境变量的隐式传入，干净环境（CI）下脚本会直接退出。默认值在
+      // CDN_DOMAIN 默认值：脚本删掉内置默认域名后，提交阶段缺域名即退出，
+      // 而这些用例原本靠发布环境的变量隐式传入，在干净环境（CI）必挂。
+      // 故未显式设置的用例统一补上与显式用例相同的 mock 域名。默认值在
       // ...env 之前展开，显式传入的值（包括刻意传空）始终优先，见下方
       // “提交阶段未配置 CDN_DOMAIN 时直接失败”用例。
       CDN_DOMAIN: "cdn-zcode.z.ai,cdn.zcode-ai.com",
