@@ -4,12 +4,16 @@
 // mask a broken exports-map target. This test instead resolves each
 // subpath the way a real consumer does — native Node package resolution
 // (createRequire, unaffected by vite aliases) must land on the file the
-// exports map in that package.json declares, and that file must exist and
-// declare the runtime export phase8 relies on. @kanbanos/bootstrap dist
+// exports map in that package.json declares, that file must exist, and
+// importing the resolved file (absolute file URL, bypassing the aliases)
+// must yield a callable runtime export phase8 relies on: an export that is
+// merely named in source text but unloadable at load time fails the import.
+// @kanbanos/bootstrap dist
 // subpaths are covered by bootstrap-dist-exports.test.ts (built dist/, not src/).
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 
 const nodeRequire = createRequire(import.meta.url);
@@ -67,12 +71,27 @@ describe("src subpath exports resolve through package resolution (non-alias)", (
         expect(resolved).toBe(declared);
       });
 
-      it(`resolved file declares runtime export ${runtimeExport}`, () => {
-        const target = resolve(packageRoot, exportsTarget(packageRoot, subpath));
-        const source = readFileSync(target, "utf8");
-        expect(source).toMatch(
-          new RegExp(`export\\s+(async\\s+)?(function|const)\\s+${runtimeExport}\\b`),
-        );
+      it(`imports and calls runtime export ${runtimeExport} from the resolved file`, async () => {
+        const declared = resolve(packageRoot, exportsTarget(packageRoot, subpath));
+        const resolved = nodeRequire.resolve(`${packageName}${subpath}`);
+        const mod = (await import(pathToFileURL(resolved).href)) as Record<string, unknown>;
+        const fn = mod[runtimeExport];
+        expect(typeof fn, `${runtimeExport} from ${resolved}`).toBe("function");
+        if (runtimeExport === "classifyProviderLoginRule") {
+          expect((fn as (entry: unknown) => unknown)({ login: { kind: "none" } })).toEqual({
+            flow: "keyless",
+            hooks: [],
+          });
+        } else if (runtimeExport === "moveLinkedLinearIssues") {
+          await expect(
+            (fn as (params: unknown) => Promise<unknown>)({
+              column: "unclassified",
+              linkedIssues: [],
+              getToken: async () => "token",
+            }),
+          ).resolves.toEqual({ status: "illegal", reason: "column-not-mappable" });
+        }
+        expect(declared.endsWith(resolved.split("/").pop() ?? "")).toBe(true);
       });
     });
   }

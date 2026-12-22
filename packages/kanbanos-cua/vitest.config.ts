@@ -47,9 +47,22 @@ export default defineConfig({
         find: /^@kanbanos\/ui\/board\/linearIssueMove$/,
         replacement: resolve(uiSrc, "board/linearIssueMove.ts"),
       },
-      // "@/…/*.js" 必须排在 "@/…" 之前并直接换成同名 .ts：别名替换是单遍的，
-      // 先命中 "@/" 再改后缀不会二次改写。无后缀形式落到下一条按原样解析。
-      { find: /^@\/(.+)\.js$/, replacement: `${uiSrc}/$1.ts` },
+      // 只改写 linearIssueMove 实际传递依赖的 "@/…/*.js" 模块到同名 .ts；
+      // 不做 ".js" 通配改写，避免把引用 .tsx 组件的导入误指向不存在的 .ts。
+      // 其余 "@/…" 无后缀形式落到下一条按原样解析（Vite 扩展名解析）。
+      {
+        find: /^@\/board\/linearIssueSource\.js$/,
+        replacement: resolve(uiSrc, "board/linearIssueSource.ts"),
+      },
+      {
+        find: /^@\/board\/trackers\.js$/,
+        replacement: resolve(uiSrc, "board/trackers.ts"),
+      },
+      {
+        find: /^@\/board\/taskIssueSource\.js$/,
+        replacement: resolve(uiSrc, "board/taskIssueSource.ts"),
+      },
+      { find: /^@\/logger\.js$/, replacement: resolve(uiSrc, "logger.ts") },
       { find: /^@\/(.+)$/, replacement: `${uiSrc}/$1` },
     ],
   },
