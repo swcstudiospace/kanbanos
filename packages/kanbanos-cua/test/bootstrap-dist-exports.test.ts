@@ -8,9 +8,9 @@
 // validation matrix (endpoint/token/no-store-on-failure, toolkit toggle)
 // against the built dist code consumers resolve — src-only coverage in
 // phase8-scenarios.test.ts cannot catch a divergent dist build. A missing
-// dist fails in CI (where @kanbanos/bootstrap is built before this
-// project); KANBANOS_SKIP_BOOTSTRAP_DIST_CHECK=1 is the explicit opt-out,
-// and a missing dist skips only in non-CI local runs. The exports-shape
+// or partial dist fails everywhere (in CI @kanbanos/bootstrap is built
+// before this project); KANBANOS_SKIP_BOOTSTRAP_DIST_CHECK=1 is the
+// explicit local opt-out and is never honored in CI. The exports-shape
 // test always runs.
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -47,17 +47,11 @@ const distCheckOptOut =
   process.env.KANBANOS_SKIP_BOOTSTRAP_DIST_CHECK === "1" ||
   process.env.KANBANOS_SKIP_BOOTSTRAP_DIST_CHECK === "true";
 const isCI = Boolean(process.env.CI) && process.env.CI !== "false";
-const bootstrapDistBuilt = NEW_SUBPATHS.every((subpath) => {
-  const entry = pkg.exports[subpath];
-  return [entry?.types, entry?.import].every(
-    (target) => typeof target === "string" && existsSync(resolve(bootstrapRoot, target)),
-  );
-});
-// Explicit opt-out always skips; an absent/partial dist skips only outside
-// CI, so clean local checkouts of this placeholder package stay green. In
-// CI the per-target existsSync assertions below fail loudly (prompting a
-// build of @kanbanos/bootstrap first) instead of passing on missing dist.
-const skipDistTest = distCheckOptOut || (!bootstrapDistBuilt && !isCI);
+// F-16: a missing/partial dist must fail loudly everywhere (the per-target
+// existsSync assertions below are the point of this test), never silently
+// skip — locally it previously passed green on an unloadable dist. The
+// only skip is the explicit local opt-out, and it never applies in CI.
+const skipDistTest = distCheckOptOut && !isCI;
 
 const importTargetFile = (subpath: keyof typeof EXPECTED_EXPORTS): string => {
   const target = pkg.exports[subpath]?.import;

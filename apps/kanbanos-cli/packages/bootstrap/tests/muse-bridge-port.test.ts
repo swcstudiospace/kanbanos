@@ -105,7 +105,14 @@ describe("muse bridge port", () => {
       ok: false,
       reason: "not_configured",
     });
-    for (const bad of ["ftp://muse.test/bridge", "not a url", "https://user:pass@muse.test/bridge"]) {
+    for (const bad of [
+      "ftp://muse.test/bridge",
+      "not a url",
+      "https://user:pass@muse.test/bridge",
+      // 非回环明文端点会让 Bearer token 明文外发，必须在发请求前拒绝。
+      "http://muse.test/bridge",
+      "ws://muse.test/bridge",
+    ]) {
       await expect(port.connect({ token, endpoint: bad })).resolves.toEqual({
         ok: false,
         reason: "invalid_endpoint",

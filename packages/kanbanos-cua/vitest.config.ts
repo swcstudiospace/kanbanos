@@ -49,7 +49,7 @@ export default defineConfig({
       },
       // 只改写 linearIssueMove 实际传递依赖的 "@/…/*.js" 模块到同名 .ts；
       // 不做 ".js" 通配改写，避免把引用 .tsx 组件的导入误指向不存在的 .ts。
-      // 其余 "@/…" 无后缀形式落到下一条按原样解析（Vite 扩展名解析）。
+      // F-18: 其余 "@/…" 一律不设别名；未列出的传递依赖响亮失败，不再被通配别名误载到 ui/src。
       {
         find: /^@\/board\/linearIssueSource\.js$/,
         replacement: resolve(uiSrc, "board/linearIssueSource.ts"),
@@ -63,7 +63,6 @@ export default defineConfig({
         replacement: resolve(uiSrc, "board/taskIssueSource.ts"),
       },
       { find: /^@\/logger\.js$/, replacement: resolve(uiSrc, "logger.ts") },
-      { find: /^@\/(.+)$/, replacement: `${uiSrc}/$1` },
     ],
   },
   test: {

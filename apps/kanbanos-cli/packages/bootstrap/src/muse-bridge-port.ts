@@ -60,7 +60,9 @@ function normalizeEndpoint(raw: string | null | undefined): string | undefined {
   return trimmed !== undefined && trimmed.length > 0 ? trimmed : undefined;
 }
 
-/** 只接受 http(s)/ws(s) 且不含 userinfo 的端点；返回值仅用于校验。 */
+/** 只接受 http(s)/ws(s) 且不含 userinfo 的端点；返回值仅用于校验。
+ * 明文 http/ws 只允许回环目标（本地开发桥），非回环端点必须 https/wss，
+ * 避免 Bearer token 经明文请求发送到任意远端 origin。 */
 function validateEndpoint(endpoint: string): boolean {
   let url: URL;
   try {
@@ -69,7 +71,14 @@ function validateEndpoint(endpoint: string): boolean {
     return false;
   }
   if (!["http:", "https:", "ws:", "wss:"].includes(url.protocol)) return false;
-  return url.username.length === 0 && url.password.length === 0;
+  if (url.username.length > 0 || url.password.length > 0) return false;
+  if (url.protocol === "http:" || url.protocol === "ws:") {
+    const host = url.hostname.toLowerCase();
+    const isLoopback =
+      host === "localhost" || host.endsWith(".localhost") || host === "::1" || host === "[::1]" || host.startsWith("127.");
+    if (!isLoopback) return false;
+  }
+  return true;
 }
 
 function bridgeClientPlatform(): string {
