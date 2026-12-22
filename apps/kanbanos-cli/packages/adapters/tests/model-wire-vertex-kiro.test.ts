@@ -1,0 +1,237 @@
+import { generateKeyPairSync } from "node:crypto";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import { generateText } from "ai";
+import { AiSdkModelExecution } from "../src/model/model-execution.js";
+import type { ModelRequestSecurityState } from "../src/model/request-security.js";
+
+// 同 model-wire-azure-ollama.test.ts：注入 requestSecurityState，用 mock fetch 截获 SDK 最终请求（无网络）；
+// Vertex 的 token 端点与 Kiro 的 runtime 端点都由同一个 mock 按 URL 分发。
+function createExecution(fetchFn: typeof fetch): AiSdkModelExecution {
+  const state: ModelRequestSecurityState = {
+    createExecution: vi.fn(() => ({ protectTransport: vi.fn(() => fetchFn), take: vi.fn(() => []) })),
+  };
+  return new AiSdkModelExecution({}, { requestSecurityState: state });
+}
+
+function writeAdcFile(credentials: Record<string, unknown>): string {
+  const dir = mkdtempSync(join(tmpdir(), "kanbanos-vertex-adc-"));
+  const adcPath = join(dir, "application_default_credentials.json");
+  writeFileSync(adcPath, JSON.stringify(credentials), "utf8");
+  return adcPath;
+}
+
+function vertexFetchHarness(seen: {
+  tokenBody: string;
+  url: URL;
+  authorization: string | null;
+  googApiKey: string | null;
+  vertexProjectHeader: string | null;
+}): typeof fetch {
+  const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
+    const request = new Request(input, init);
+    if (request.url === "https://oauth2.googleapis.com/token") {
+      seen.tokenBody = await request.text();
+      return Response.json({ access_token: "ya29.vertex-test", expires_in: 3600, token_type: "Bearer" });
+    }
+    seen.url = new URL(request.url);
+    seen.authorization = request.headers.get("authorization");
+    seen.googApiKey = request.headers.get("x-goog-api-key");
+    seen.vertexProjectHeader = request.headers.get("x-kanbanos-vertex-project");
+    return Response.json({
+      candidates: [
+        {
+          content: { role: "model", parts: [{ text: "vertex-ok" }] },
+          finishReason: "STOP",
+          index: 0,
+        },
+      ],
+      usageMetadata: { promptTokenCount: 3, candidatesTokenCount: 2, totalTokenCount: 5 },
+    });
+  });
+  return fetchFn;
+}
+
+function bindVertex(execution: AiSdkModelExecution, adcPath: string) {
+  return execution.bindModel({
+    providerId: "google-vertex",
+    modelId: "gemini-2.5-flash",
+    supportsJsonSchemaOutput: false,
+    optionSpecs: { reasoningLevel: { map: "{}" }, maxOutputTokens: { map: "{}" } },
+    providerConfig: {
+      api: {
+        type: "google-vertex",
+        baseUrl: "https://aiplatform.googleapis.com",
+        headers: {
+          "x-kanbanos-vertex-project": "kanbanos-proj",
+          "x-kanbanos-vertex-location": "us-central1",
+        },
+      },
+      access: { type: "api-key", apiKey: adcPath },
+    },
+  });
+}
+
+function encodeKiroFrame(eventType: string, payload: Record<string, unknown>): Uint8Array {
+  const payloadBytes = new TextEncoder().encode(JSON.stringify(payload));
+  const nameBytes = new TextEncoder().encode(":event-type");
+  const valueBytes = new TextEncoder().encode(eventType);
+  const headersLen = 1 + nameBytes.length + 1 + 2 + valueBytes.length;
+  const totalLen = 12 + headersLen + payloadBytes.length + 4;
+  const frame = new Uint8Array(totalLen);
+  const view = new DataView(frame.buffer);
+  view.setUint32(0, totalLen);
+  view.setUint32(4, headersLen);
+  view.setUint32(8, 0);
+  let offset = 12;
+  frame[offset] = nameBytes.length;
+  offset += 1;
+  frame.set(nameBytes, offset);
+  offset += nameBytes.length;
+  frame[offset] = 7;
+  offset += 1;
+  view.setUint16(offset, valueBytes.length);
+  offset += 2;
+  frame.set(valueBytes, offset);
+  offset += valueBytes.length;
+  frame.set(payloadBytes, offset);
+  return frame;
+}
+
+describe("google-vertex / kiro-api wire mapping", () => {
+  it("vertex authorized_user: refresh_token 换 bearer，publisher 路径改写，x-goog-api-key 不发出", async () => {
+    const adcPath = writeAdcFile({
+      type: "authorized_user",
+      client_id: "test-client-id",
+      client_secret: "test-client-secret",
+      refresh_token: "test-refresh-token",
+    });
+    const seen = {
+      tokenBody: "",
+      url: new URL("https://placeholder.invalid/"),
+      authorization: null as string | null,
+      googApiKey: null as string | null,
+      vertexProjectHeader: null as string | null,
+    };
+    const execution = createExecution(vertexFetchHarness(seen));
+    const resolved = bindVertex(execution, adcPath).resolveRequest({
+      options: { reasoningLevel: "disabled", maxOutputTokens: 32 },
+    });
+    expect((await generateText({ model: resolved.model, prompt: "hello" })).text).toBe("vertex-ok");
+    const grant = new URLSearchParams(seen.tokenBody);
+    expect(grant.get("grant_type")).toBe("refresh_token");
+    expect(grant.get("refresh_token")).toBe("test-refresh-token");
+    expect(grant.get("client_id")).toBe("test-client-id");
+    expect(seen.url.pathname).toBe(
+      "/v1beta1/projects/kanbanos-proj/locations/us-central1/publishers/google/models/gemini-2.5-flash:generateContent",
+    );
+    expect(seen.url.searchParams.has("key")).toBe(false);
+    expect(seen.authorization).toBe("Bearer ya29.vertex-test");
+    expect(seen.googApiKey).toBeNull();
+    expect(seen.vertexProjectHeader).toBeNull();
+  });
+
+  it("vertex service_account: RS256 JWT bearer 断言的 iss/scope/aud 与签名头", async () => {
+    const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const privateKeyPem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+    const adcPath = writeAdcFile({
+      type: "service_account",
+      client_email: "svc@kanbanos-proj.iam.gserviceaccount.com",
+      private_key: privateKeyPem,
+      private_key_id: "test-key-id",
+    });
+    const seen = {
+      tokenBody: "",
+      url: new URL("https://placeholder.invalid/"),
+      authorization: null as string | null,
+      googApiKey: null as string | null,
+      vertexProjectHeader: null as string | null,
+    };
+    const execution = createExecution(vertexFetchHarness(seen));
+    const resolved = bindVertex(execution, adcPath).resolveRequest({
+      options: { reasoningLevel: "disabled", maxOutputTokens: 32 },
+    });
+    expect((await generateText({ model: resolved.model, prompt: "hello" })).text).toBe("vertex-ok");
+    const grant = new URLSearchParams(seen.tokenBody);
+    expect(grant.get("grant_type")).toBe("urn:ietf:params:oauth:grant-type:jwt-bearer");
+    const assertion = grant.get("assertion") ?? "";
+    const [headerSegment, claimsSegment] = assertion.split(".");
+    const header = JSON.parse(Buffer.from(headerSegment ?? "", "base64url").toString("utf8")) as Record<
+      string,
+      unknown
+    >;
+    const claims = JSON.parse(Buffer.from(claimsSegment ?? "", "base64url").toString("utf8")) as Record<
+      string,
+      unknown
+    >;
+    expect(header["alg"]).toBe("RS256");
+    expect(header["kid"]).toBe("test-key-id");
+    expect(claims["iss"]).toBe("svc@kanbanos-proj.iam.gserviceaccount.com");
+    expect(claims["scope"]).toBe("https://www.googleapis.com/auth/cloud-platform");
+    expect(claims["aud"]).toBe("https://oauth2.googleapis.com/token");
+    expect(seen.authorization).toBe("Bearer ya29.vertex-test");
+  });
+
+  it("kiro: chat completions 翻译为 GenerateAssistantResponse（Bearer），event-stream 文本译回 completion", async () => {
+    const seen: {
+      url: URL;
+      authorization: string | null;
+      target: string | null;
+      contentType: string | null;
+      body: {
+        agentMode?: string;
+        conversationState?: {
+          currentMessage?: { userInputMessage?: { content?: string; modelId?: string; origin?: string } };
+        };
+      };
+    } = { url: new URL("https://placeholder.invalid/"), authorization: null, target: null, contentType: null, body: {} };
+    const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
+      const request = new Request(input, init);
+      seen.url = new URL(request.url);
+      seen.authorization = request.headers.get("authorization");
+      seen.target = request.headers.get("x-amz-target");
+      seen.contentType = request.headers.get("content-type");
+      seen.body = (await request.json()) as typeof seen.body;
+      const frames = [
+        encodeKiroFrame("assistantResponseEvent", { content: "kiro-" }),
+        encodeKiroFrame("assistantResponseEvent", { content: "ok" }),
+        encodeKiroFrame("metadataEvent", {
+          stopReason: "END_TURN",
+          tokenUsage: { uncachedInputTokens: 4, outputTokens: 2 },
+        }),
+      ];
+      const bytes = new Uint8Array(frames.reduce((sum, frame) => sum + frame.length, 0));
+      let offset = 0;
+      for (const frame of frames) {
+        bytes.set(frame, offset);
+        offset += frame.length;
+      }
+      return new Response(bytes, { headers: { "content-type": "application/vnd.amazon.eventstream" } });
+    });
+    const execution = createExecution(fetchFn);
+    const bound = execution.bindModel({
+      providerId: "kiro",
+      modelId: "claude-sonnet-4-5",
+      supportsJsonSchemaOutput: false,
+      optionSpecs: { reasoningLevel: { map: "{}" }, maxOutputTokens: { map: "{}" } },
+      providerConfig: {
+        api: { type: "kiro-api", baseUrl: "https://runtime.us-east-1.kiro.dev" },
+        access: { type: "api-key", apiKey: "ksk_test-token" },
+      },
+    });
+    const resolved = bound.resolveRequest({
+      options: { reasoningLevel: "disabled", maxOutputTokens: 32 },
+    });
+    expect((await generateText({ model: resolved.model, prompt: "hello" })).text).toBe("kiro-ok");
+    expect(seen.url.pathname).toBe("/");
+    expect(seen.authorization).toBe("Bearer ksk_test-token");
+    expect(seen.target).toBe("AmazonCodeWhispererStreamingService.GenerateAssistantResponse");
+    expect(seen.contentType).toBe("application/x-amz-json-1.0");
+    expect(seen.body.agentMode).toBe("vibe");
+    expect(seen.body.conversationState?.currentMessage?.userInputMessage?.content).toBe("hello");
+    expect(seen.body.conversationState?.currentMessage?.userInputMessage?.modelId).toBe("claude-sonnet-4-5");
+    expect(seen.body.conversationState?.currentMessage?.userInputMessage?.origin).toBe("KIRO_CLI");
+  });
+});

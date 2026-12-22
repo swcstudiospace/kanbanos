@@ -2,6 +2,7 @@
 // 用户在表单直接填 token + accountId + gatewayId,无 OAuth 跳转。begin 只做校验与会话登记,
 // 首次 poll 即完成：credential.accessToken 为序列化 JSON（凭据库口径）,poll.apiKey 为原始 token
 // （materialize 用）,credential.endpoint 为 {accountId, gatewayId} JSON（端点 token 替换用）。
+import { readFileSync } from "node:fs";
 import type { OAuthCredential } from "#auth/credential";
 import { AuthError } from "#auth/errors";
 import { Secret } from "#auth/secret";
@@ -36,7 +37,38 @@ const CREDENTIAL_ENTRY_SPECS: Readonly<Record<string, CredentialEntrySpec>> = {
     required: ["token", "region"],
     idFields: ["region"],
   },
+  // Google Vertex：只录 ADC 文件路径引用（校验与序列化在 credentialEntryResult 特判），token 素材不进凭据库。
+  "google-vertex": {
+    required: ["adcPath"],
+    idFields: [],
+  },
 };
+
+/** Vertex ADC 文件校验（同 oh-my-pi google-auth.ts 的来源形状）：存在、可解析 JSON、type 为 authorized_user|service_account。 */
+function validateGoogleVertexAdcPath(adcPath: string): void {
+  let text: string;
+  try {
+    text = readFileSync(adcPath, "utf8");
+  } catch {
+    throw new AuthError("invalid_credential", `ADC credentials file not found: ${adcPath}`);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text) as unknown;
+  } catch {
+    throw new AuthError("invalid_credential", `ADC credentials file is not valid JSON: ${adcPath}`);
+  }
+  const type =
+    typeof parsed === "object" && parsed !== null
+      ? (parsed as Record<string, unknown>)["type"]
+      : undefined;
+  if (type !== "authorized_user" && type !== "service_account") {
+    throw new AuthError(
+      "invalid_credential",
+      `ADC credentials type must be authorized_user or service_account: ${adcPath}`,
+    );
+  }
+}
 
 export interface CredentialEntryResult {
   readonly credential: OAuthCredential;
@@ -71,6 +103,22 @@ export function credentialEntryResult(
   const values: Record<string, string> = {};
   for (const name of spec.required) {
     values[name] = requireField(flow.fields, name);
+  }
+  if (flow.providerId === "google-vertex") {
+    const adcPath = values["adcPath"]!;
+    validateGoogleVertexAdcPath(adcPath);
+    // 只存路径引用：序列化凭据与 materialize 用的 apiKey 都是路径本身，绝不写入文件里的 token/私钥素材。
+    return {
+      credential: {
+        kind: "oauth",
+        accessToken: new Secret(JSON.stringify({ adcPath })),
+        expiresAt: nowMs + 3650 * 24 * 60 * 60 * 1000,
+        scopes: [],
+        tokenType: "Bearer",
+        endpoint: JSON.stringify({}),
+      },
+      apiKey: new Secret(adcPath),
+    };
   }
   for (const name of spec.idFields) {
     if (!CLOUDFLARE_ID_PATTERN.test(values[name] ?? "")) {

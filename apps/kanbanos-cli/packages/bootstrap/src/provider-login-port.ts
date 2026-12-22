@@ -260,6 +260,7 @@ const CREDENTIAL_ENTRY_FIELDS: Readonly<Record<string, readonly string[]>> = {
   "cloudflare-ai-gateway": ["token", "accountId", "gatewayId"],
   "cloudflare-workers-ai": ["token", "accountId"],
   "bedrock-mantle": ["token", "region"],
+  "google-vertex": ["adcPath"],
 };
 
 function credentialEntryFlow(

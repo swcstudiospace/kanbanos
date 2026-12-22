@@ -259,7 +259,8 @@
       "name": "Google Vertex AI",
       "authKind": "cloud-credential",
       "login": null,
-      "envHook": "google-vertex-adc"
+      "envHook": "google-vertex-adc",
+      "templateIds": ["omp-google-vertex"]
     },
     {
       "id": "kilo",

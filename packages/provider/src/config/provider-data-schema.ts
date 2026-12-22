@@ -11,9 +11,12 @@ export const providerApiTypeDataSchema = z.enum([
   "google-interactions",
   "google-generative-ai",
   // SPE-53329 U2e-1: Azure Responses（api-key 头 + api-version，见 specs/provider-onboarding.md）与 Ollama OpenAI 兼容面。
-  // bedrock / vertex / kiro 不在此添加，下个切片随执行接线一起引入。
   "azure-openai-responses",
   "ollama-chat",
+  // SPE-53329 slice 2: Vertex 走 google-generative-ai transport + ADC bearer（config headers 带 project/location/ADC 路径引用），
+  // Kiro 走 bearer + event-stream 翻译（见 vertex-kiro-fetch.ts）。bedrock 仍缺席，下个切片随执行接线引入。
+  "google-vertex",
+  "kiro-api",
 ]);
 export const providerGroupDataSchema = z.enum([
   "standard-personal",

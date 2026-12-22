@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "revision": 71,
+  "revision": 72,
   "config": {
     "providerConfigRules": {
       "templateRules": [
@@ -2305,6 +2305,36 @@
               "baseUrl": "https://api.gmi-serving.com/v1"
             },
             "builtinModelIds": ["deepseek-ai/DeepSeek-V4-Flash"]
+          }
+        },
+        {
+          "templateId": "omp-google-vertex",
+          "templateNameMap": {
+            "zh-CN": "Google Vertex AI",
+            "en-US": "Google Vertex AI"
+          },
+          "config": {
+            "access": {
+              "type": "api-key"
+            },
+            "api": {
+              "type": "google-vertex",
+              "baseUrl": "https://aiplatform.googleapis.com"
+            },
+            "builtinModelIds": [
+              "gemini-4-neon",
+              "gemini-3-flash-preview",
+              "gemini-3.1-flash-lite",
+              "gemini-3.1-pro-preview",
+              "gemini-3.1-pro-preview-customtools",
+              "gemini-3.5-flash",
+              "gemini-3.5-flash-lite",
+              "gemini-3.8-flash",
+              "gemini-4-argon",
+              "gemini-4-carbon",
+              "gemini-4-hydrogen"
+            ],
+            "loginKind": "device-code"
           }
         },
         {
@@ -29254,6 +29284,215 @@
             "optionSpecs": {
               "maxOutputTokens": {
                 "max": 384000
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-google-vertex",
+          "modelId": "gemini-3-flash-preview",
+          "config": {
+            "properties": {
+              "contextWindow": 1048576,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 65536
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-google-vertex",
+          "modelId": "gemini-3.1-flash-lite",
+          "config": {
+            "properties": {
+              "contextWindow": 1048576,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 65536
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-google-vertex",
+          "modelId": "gemini-3.1-pro-preview",
+          "config": {
+            "properties": {
+              "contextWindow": 1048576,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 65536
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-google-vertex",
+          "modelId": "gemini-3.1-pro-preview-customtools",
+          "config": {
+            "properties": {
+              "contextWindow": 1048576,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 65536
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-google-vertex",
+          "modelId": "gemini-3.5-flash",
+          "config": {
+            "properties": {
+              "contextWindow": 1048576,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 65536
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-google-vertex",
+          "modelId": "gemini-3.5-flash-lite",
+          "config": {
+            "properties": {
+              "contextWindow": 1048576,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 65536
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-google-vertex",
+          "modelId": "gemini-3.8-flash",
+          "config": {
+            "properties": {
+              "contextWindow": 1048576,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 65536
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-google-vertex",
+          "modelId": "gemini-4-argon",
+          "config": {
+            "properties": {
+              "contextWindow": 1048576,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 262144
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-google-vertex",
+          "modelId": "gemini-4-carbon",
+          "config": {
+            "properties": {
+              "contextWindow": 1048576,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 262144
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-google-vertex",
+          "modelId": "gemini-4-hydrogen",
+          "config": {
+            "properties": {
+              "contextWindow": 1048576,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 262144
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-google-vertex",
+          "modelId": "gemini-4-neon",
+          "config": {
+            "properties": {
+              "contextWindow": 1048576,
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": true,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "max": 262144
               }
             }
           }

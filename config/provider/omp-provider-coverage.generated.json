@@ -286,10 +286,9 @@
     {
       "id": "google-vertex",
       "name": "Google Vertex AI",
-      "disposition": "login-required",
+      "disposition": "generated",
       "authKind": "cloud-credential",
-      "reason": "credential-hook",
-      "detail": "hook: google-vertex-adc"
+      "loginKind": "device-code"
     },
     {
       "id": "groq",

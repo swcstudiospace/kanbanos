@@ -103,10 +103,13 @@ const API_TYPE_BY_OMP_API = new Map([
   ["google-generative-ai", "google-generative-ai"],
   ["gitlab-duo-agent", "gitlab-duo-agent"],
   ["openai-codex-responses", "openai-codex-responses"],
-  // SPE-53329 U2e-1: Azure Responses 与 Ollama 兼容面已在适配器接线（specs/provider-onboarding.md）；
-  // bedrock / vertex / kiro 仍未接线，不在此添加。
+  // SPE-53329 U2e-1: Azure Responses 与 Ollama 兼容面已在适配器接线（specs/provider-onboarding.md）。
   ["azure-openai-responses", "azure-openai-responses"],
   ["ollama-chat", "ollama-chat"],
+  // SPE-53329 slice 2: Vertex（ADC bearer）与 Kiro（bearer + event-stream 翻译）已在适配器接线；
+  // bedrock 仍未接线，不在此添加。kiro 在 TIER_D_PROVIDER_IDS 内（owner policy），映射只对未来解禁生效。
+  ["google-vertex", "google-vertex"],
+  ["kiro-api", "kiro-api"],
 ]);
 const API_TYPE_META = Object.freeze({
   "openai-chat-completions": { suffix: "chat", label: "Chat Completions" },
@@ -117,10 +120,17 @@ const API_TYPE_META = Object.freeze({
   "openai-codex-responses": { suffix: "codex", label: "OpenAI Codex Responses" },
   "azure-openai-responses": { suffix: "azure", label: "Azure OpenAI Responses" },
   "ollama-chat": { suffix: "ollama", label: "Ollama Chat" },
+  "google-vertex": { suffix: "vertex", label: "Google Vertex AI" },
+  "kiro-api": { suffix: "kiro", label: "Kiro" },
 });
 /** Azure catalog 行不带可用的公开 endpoint（resource 名是运营者环境配置，见 omp resolveAzureConfig）；
  * 模板用占位 host，用户在个人配置里把 your-resource 换成自己的 Azure resource 名后才可校验/调用。 */
 const AZURE_PLACEHOLDER_BASE_URL = "https://your-resource.openai.azure.com/openai/v1";
+/** Vertex catalog endpoint 带 {location} 模板（GOOGLE_VERTEX_BASE_URL），normalizeBaseUrl 后为 null；
+ * 模板用全球端点占位，project/location 由用户在个人配置 headers（x-kanbanos-vertex-*）给出。 */
+const VERTEX_PLACEHOLDER_BASE_URL = "https://aiplatform.googleapis.com";
+/** Kiro runtime endpoint 按 region 分 host（runtime.{region}.kiro.dev）；无 region 的模板用 us-east-1 占位，凭据里的 region 决定实际 host。 */
+const KIRO_PLACEHOLDER_BASE_URL = "https://runtime.us-east-1.kiro.dev";
 
 /**
  * oh-my-pi provider id -> KanbanOS templates that already serve it. Ids missing from the current
@@ -701,6 +711,10 @@ function declarativeLoginKind(auth) {
   if (!login && isRecord(auth?.env) && auth.env.hook === "aws-bedrock-mantle") {
     return "device-code";
   }
+  // Google Vertex ADC: 无 login 规则,凭据录入(ADC 路径引用)由原生 credential-entry 流执行,记 device-code（同 bedrock-mantle 口径）。
+  if (!login && isRecord(auth?.env) && auth.env.hook === "google-vertex-adc") {
+    return "device-code";
+  }
   if (!login) return undefined;
   // 原生 custom login(如 kilo 设备授权流)按 device-code 记 loginKind：用户码 + 验证 URL + 轮询。
   if (login.kind === "custom") {
@@ -887,6 +901,12 @@ function analyzeProvider({
     }
     if (baseUrl === null && apiType === "azure-openai-responses") {
       baseUrl = AZURE_PLACEHOLDER_BASE_URL;
+    }
+    if (baseUrl === null && apiType === "google-vertex") {
+      baseUrl = VERTEX_PLACEHOLDER_BASE_URL;
+    }
+    if (baseUrl === null && apiType === "kiro-api") {
+      baseUrl = KIRO_PLACEHOLDER_BASE_URL;
     }
     if (baseUrl === null) {
       skips.badEndpoint += 1;

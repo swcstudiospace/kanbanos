@@ -174,6 +174,11 @@ export function classifyProviderLoginRule(
   if (asString(entry.envHook) === "aws-bedrock-mantle") {
     return { flow: "declarative", hooks: [] };
   }
+  // Google Vertex ADC（同 oh-my-pi registry/hooks/env.ts 的 google-vertex-adc）：本机 ADC 文件路径的
+  // 凭据录入由原生 credential-entry 流执行（auth 层校验文件类型、只存路径引用），非 keyless。
+  if (asString(entry.envHook) === "google-vertex-adc") {
+    return { flow: "declarative", hooks: [] };
+  }
   if (kind === "none" || entry.allowsMissingApiKey === true) {
     return { flow: "keyless", hooks: [] };
   }
@@ -323,6 +328,9 @@ export function declarativeProviderLoginFlow(
     return { ok: false, reason: "keyless", hooks: [], missing: [] };
   }
   if (asString(entry.envHook) === "aws-bedrock-mantle") {
+    return { ok: true, flow: { kind: "credential-entry", providerId: entry.id } };
+  }
+  if (asString(entry.envHook) === "google-vertex-adc") {
     return { ok: true, flow: { kind: "credential-entry", providerId: entry.id } };
   }
   if (classification.flow !== "declarative" || entry.login === null) {

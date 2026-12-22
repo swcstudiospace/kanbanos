@@ -1,0 +1,673 @@
+// Google Vertex (google-generative-ai transport + ADC bearer) 与 Kiro
+// (chat completions <-> GenerateAssistantResponse event-stream) 的 fetch 适配。
+//
+// Vertex provenance: oh-my-pi packages/ai/src/providers/google-vertex.ts 与 google-auth.ts (MIT,
+// Copyright (c) 2025 Mario Zechner; (c) 2025-2026 Can Bölük; (c) 2026 Stencil Labs, Inc.)——
+// ADC 来源优先级、token 交换端点、host/project/location 解析沿用同上游；JWT RS256 签名按本切片要求
+// 用 node:crypto 而非上游 WebCrypto。API 版本取上游 v1beta1。
+//
+// Kiro auth evidence（同 oh-my-pi packages/catalog/src/wire/kiro-cli.ts `kiroCliServiceHeaders` 与
+// packages/ai/src/providers/kiro/stream.ts）：Kiro runtime 是 bearer 鉴权，不是 AWS SigV4——
+// `authorization: Bearer <token>`，ksk_ key 额外带 `tokentype: API_KEY`。本切片只接 bearer 路径；
+// 请求体最小 text 形状（agentMode/conversationState/userInputMessage）同 omp kiro/transform.ts，
+// 工具只做规格与历史 toolUses/toolResults 的结构映射，响应只取 assistantResponseEvent text delta，
+// reasoning/toolUseEvent 的流式翻译不在本切片内（见返回合成说明）。
+
+import { createSign } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+const OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token";
+const VERTEX_API_VERSION = "v1beta1";
+const CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platform";
+const JWT_BEARER_GRANT = "urn:ietf:params:oauth:grant-type:jwt-bearer";
+const TOKEN_REFRESH_SKEW_MS = 60_000;
+
+export const VERTEX_PROJECT_HEADER = "x-kanbanos-vertex-project";
+export const VERTEX_LOCATION_HEADER = "x-kanbanos-vertex-location";
+export const VERTEX_ADC_PATH_HEADER = "x-kanbanos-vertex-adc-path";
+
+interface AdcAuthorizedUser {
+  type: "authorized_user";
+  client_id: string;
+  client_secret: string;
+  refresh_token: string;
+}
+interface AdcServiceAccount {
+  type: "service_account";
+  client_email: string;
+  private_key: string;
+  private_key_id?: string;
+}
+type AdcCredentials = AdcAuthorizedUser | AdcServiceAccount;
+
+interface CachedToken {
+  token: string;
+  expiresAtMs: number;
+}
+const tokenCache = new Map<string, CachedToken>();
+
+function headerValue(headers: Record<string, string> | undefined, name: string): string | undefined {
+  if (headers === undefined) return undefined;
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === name) return value;
+  }
+  return undefined;
+}
+
+function isAdcCredentials(value: unknown): value is AdcCredentials {
+  if (typeof value !== "object" || value === null) return false;
+  const record = value as Record<string, unknown>;
+  if (record["type"] === "authorized_user") {
+    return (
+      typeof record["client_id"] === "string" &&
+      typeof record["client_secret"] === "string" &&
+      typeof record["refresh_token"] === "string"
+    );
+  }
+  if (record["type"] === "service_account") {
+    return typeof record["client_email"] === "string" && typeof record["private_key"] === "string";
+  }
+  return false;
+}
+
+/** ADC 引用解析：显式 header > 凭据里存的 ADC 路径（apiKey 以 .json 结尾）> GOOGLE_APPLICATION_CREDENTIALS > gcloud 默认路径。只存路径引用，不存 token 素材。 */
+function resolveAdcPath(apiKey: string | undefined, headers: Record<string, string> | undefined): string {
+  const explicit = headerValue(headers, VERTEX_ADC_PATH_HEADER);
+  if (explicit) return explicit;
+  if (apiKey !== undefined && apiKey.endsWith(".json")) return apiKey;
+  const envPath = process.env["GOOGLE_APPLICATION_CREDENTIALS"];
+  if (envPath) return envPath;
+  return join(homedir(), ".config", "gcloud", "application_default_credentials.json");
+}
+
+async function postForToken(
+  underlying: typeof fetch,
+  body: URLSearchParams,
+): Promise<{ access_token: string; expires_in: number }> {
+  const response = await underlying(OAUTH_TOKEN_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: body.toString(),
+  });
+  if (!response.ok) {
+    const detail = await response.text().catch(() => "");
+    throw new Error(`Google OAuth token exchange failed (${response.status}): ${detail}`);
+  }
+  const parsed = (await response.json()) as { access_token?: unknown; expires_in?: unknown };
+  if (typeof parsed.access_token !== "string" || parsed.access_token.length === 0) {
+    throw new Error("Google OAuth token exchange returned no access_token");
+  }
+  return {
+    access_token: parsed.access_token,
+    expires_in: typeof parsed.expires_in === "number" ? parsed.expires_in : 3600,
+  };
+}
+
+function base64Url(value: string | Buffer): string {
+  return Buffer.from(value).toString("base64url");
+}
+
+function signServiceAccountJwt(creds: AdcServiceAccount): string {
+  const now = Math.floor(Date.now() / 1000);
+  const header: Record<string, unknown> = { alg: "RS256", typ: "JWT" };
+  if (creds.private_key_id !== undefined) header["kid"] = creds.private_key_id;
+  const claims = {
+    iss: creds.client_email,
+    scope: CLOUD_PLATFORM_SCOPE,
+    aud: OAUTH_TOKEN_URL,
+    exp: now + 3600,
+    iat: now,
+  };
+  const unsigned = `${base64Url(JSON.stringify(header))}.${base64Url(JSON.stringify(claims))}`;
+  const signer = createSign("RSA-SHA256");
+  signer.update(unsigned);
+  const signature = signer.sign(creds.private_key);
+  return `${unsigned}.${base64Url(signature)}`;
+}
+
+async function exchangeAdcToken(
+  underlying: typeof fetch,
+  creds: AdcCredentials,
+): Promise<{ access_token: string; expires_in: number }> {
+  if (creds.type === "authorized_user") {
+    return postForToken(
+      underlying,
+      new URLSearchParams({
+        client_id: creds.client_id,
+        client_secret: creds.client_secret,
+        refresh_token: creds.refresh_token,
+        grant_type: "refresh_token",
+      }),
+    );
+  }
+  const assertion = signServiceAccountJwt(creds);
+  return postForToken(
+    underlying,
+    new URLSearchParams({ grant_type: JWT_BEARER_GRANT, assertion }),
+  );
+}
+
+async function accessTokenForAdc(
+  underlying: typeof fetch,
+  adcPath: string,
+): Promise<string> {
+  // underlying 必须是 option-map 之下的 transport：token 表单 body 不是 JSON，
+  // 过 option-map fetch 会被当模型请求体解析而 fail-closed，并污染 rawRequestBodyCapture。
+  const cached = tokenCache.get(adcPath);
+  if (cached !== undefined && cached.expiresAtMs - TOKEN_REFRESH_SKEW_MS > Date.now()) {
+    return cached.token;
+  }
+  let text: string;
+  try {
+    text = await readFile(adcPath, "utf8");
+  } catch {
+    throw new Error(
+      `Google Vertex ADC credentials file not found: ${adcPath} (set the ADC path in provider headers or GOOGLE_APPLICATION_CREDENTIALS)`,
+    );
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text) as unknown;
+  } catch {
+    throw new Error(`Google Vertex ADC credentials file is not valid JSON: ${adcPath}`);
+  }
+  if (!isAdcCredentials(parsed)) {
+    throw new Error(
+      `Google Vertex ADC credentials must be authorized_user or service_account: ${adcPath}`,
+    );
+  }
+  const token = await exchangeAdcToken(underlying, parsed);
+  tokenCache.set(adcPath, {
+    token: token.access_token,
+    expiresAtMs: Date.now() + token.expires_in * 1000,
+  });
+  return token.access_token;
+}
+
+/** project/location 解析同 omp google-vertex.ts：显式 header > 环境变量；location 缺省 global（omp resolveLocation 默认）。 */
+function resolveVertexProjectLocation(options: {
+  headers: Record<string, string> | undefined;
+}): { project: string; location: string } {
+  const project =
+    headerValue(options.headers, VERTEX_PROJECT_HEADER) ??
+    process.env["GOOGLE_CLOUD_PROJECT"] ??
+    process.env["GCP_PROJECT"] ??
+    process.env["GCLOUD_PROJECT"];
+  if (project === undefined || project.length === 0) {
+    throw new Error(
+      `Google Vertex project is required: set ${VERTEX_PROJECT_HEADER} in provider headers or GOOGLE_CLOUD_PROJECT`,
+    );
+  }
+  const location =
+    headerValue(options.headers, VERTEX_LOCATION_HEADER) ??
+    process.env["GOOGLE_VERTEX_LOCATION"] ??
+    process.env["GOOGLE_CLOUD_LOCATION"] ??
+    process.env["VERTEX_LOCATION"] ??
+    "global";
+  return { project, location };
+}
+
+/**
+ * 包裹 Google Generative AI fetch：SDK 的 /models/{id}:generateContent|:streamGenerateContent
+ * 改写为 Vertex publisher 路径，剥 x-goog-api-key 与 x-kanbanos-vertex-* 配置头，
+ * Authorization 换 ADC bearer token。host 由配置 baseUrl 给出（区域 host 或全球 aiplatform）。
+ */
+export function createGoogleVertexFetch(
+  underlying: typeof fetch,
+  options: {
+    apiKey?: string;
+    headers?: Record<string, string>;
+    /** token 交换专用 transport（option-map 之下）；缺省回落 underlying（测试单 mock 场景）。 */
+    tokenFetch?: typeof fetch;
+  },
+): typeof fetch {
+  return async (input, init) => {
+    const adcPath = resolveAdcPath(options.apiKey, options.headers);
+    const accessToken = await accessTokenForAdc(options.tokenFetch ?? underlying, adcPath);
+    const { project, location } = resolveVertexProjectLocation(options);
+    const headers = new Headers(input instanceof Request ? input.headers : undefined);
+    if (init?.headers !== undefined) {
+      for (const [name, value] of new Headers(init.headers)) headers.set(name, value);
+    }
+    headers.delete("x-goog-api-key");
+    headers.delete(VERTEX_PROJECT_HEADER);
+    headers.delete(VERTEX_LOCATION_HEADER);
+    headers.delete(VERTEX_ADC_PATH_HEADER);
+    headers.set("Authorization", `Bearer ${accessToken}`);
+    const rawUrl = input instanceof Request ? input.url : typeof input === "string" ? input : input.href;
+    let url = rawUrl;
+    try {
+      const parsed = new URL(rawUrl);
+      const match = /\/models\/([^/:]+)(?::([A-Za-z]+))?/.exec(parsed.pathname);
+      if (match !== null) {
+        const modelId = match[1]!;
+        const action = match[2] ?? "generateContent";
+        parsed.pathname =
+          `/${VERTEX_API_VERSION}/projects/${project}/locations/${location}` +
+          `/publishers/google/models/${modelId}:${action}`;
+        parsed.searchParams.delete("key");
+        url = parsed.toString();
+      }
+    } catch {
+      // 非绝对 URL 原样透传（同 azure shim 约定），鉴权头仍已注入。
+    }
+    if (input instanceof Request) {
+      const request = new Request(url, input);
+      for (const [name, value] of headers) request.headers.set(name, value);
+      request.headers.delete("x-goog-api-key");
+      return underlying(request);
+    }
+    return underlying(url, { ...init, headers });
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Kiro：OpenAI-compatible chat completions <-> GenerateAssistantResponse
+// ---------------------------------------------------------------------------
+
+interface KiroOpenAiTextPart {
+  type?: string;
+  text?: string;
+}
+interface KiroOpenAiMessage {
+  role?: string;
+  content?: string | KiroOpenAiTextPart[];
+  tool_call_id?: string;
+  tool_calls?: Array<{
+    id?: string;
+    function?: { name?: string; arguments?: string };
+  }>;
+}
+interface KiroTurn {
+  role: "user" | "assistant";
+  text: string;
+  toolUses: Array<{ name: string; toolUseId: string; input: Record<string, unknown> }>;
+  toolResults: Array<{ content: Array<{ text: string }>; status: string; toolUseId: string }>;
+}
+
+function openAiText(content: KiroOpenAiMessage["content"]): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  let text = "";
+  for (const part of content) {
+    if (typeof part?.text === "string") text += part.text;
+  }
+  return text;
+}
+
+function parseToolArguments(raw: string | undefined): Record<string, unknown> {
+  if (raw === undefined || raw.trim().length === 0) return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    // 非 JSON arguments 按空对象透传结构，内容丢失在日志层不可见——Kiro 只接受对象 input。
+  }
+  return {};
+}
+
+function toKiroTurns(messages: KiroOpenAiMessage[]): KiroTurn[] {
+  const turns: KiroTurn[] = [];
+  let system = "";
+  const userTurn = (): KiroTurn => {
+    const last = turns.at(-1);
+    if (last?.role === "user") return last;
+    const turn: KiroTurn = { role: "user", text: "", toolUses: [], toolResults: [] };
+    turns.push(turn);
+    return turn;
+  };
+  for (const message of messages) {
+    if (message.role === "system") {
+      system = system.length > 0 ? `${system}\n${openAiText(message.content)}` : openAiText(message.content);
+    } else if (message.role === "assistant") {
+      const turn: KiroTurn = {
+        role: "assistant",
+        text: openAiText(message.content),
+        toolUses: (message.tool_calls ?? []).map((call, index) => ({
+          name: call.function?.name ?? "",
+          toolUseId: call.id ?? `tool_${index}`,
+          input: parseToolArguments(call.function?.arguments),
+        })),
+        toolResults: [],
+      };
+      turns.push(turn);
+    } else if (message.role === "tool") {
+      userTurn().toolResults.push({
+        content: [{ text: openAiText(message.content) }],
+        status: "success",
+        toolUseId: message.tool_call_id ?? "",
+      });
+    } else {
+      const turn = userTurn();
+      const text = openAiText(message.content);
+      turn.text = turn.text.length > 0 ? `${turn.text}\n${text}` : text;
+    }
+  }
+  if (system.length > 0) {
+    const firstUser = turns.find((turn) => turn.role === "user");
+    if (firstUser !== undefined) {
+      firstUser.text = firstUser.text.length > 0 ? `${system}\n${firstUser.text}` : system;
+    } else {
+      turns.unshift({ role: "user", text: system, toolUses: [], toolResults: [] });
+    }
+  }
+  return turns;
+}
+
+interface KiroCredentialParts {
+  token: string;
+  profileArn?: string;
+}
+
+function decodeKiroCredentialParts(apiKey: string | undefined): KiroCredentialParts {
+  if (apiKey === undefined || apiKey.trim().length === 0) {
+    throw new Error("Kiro credential is missing: configure a Kiro SSO token or ksk_ API key");
+  }
+  const trimmed = apiKey.trim();
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (typeof parsed === "object" && parsed !== null) {
+        const record = parsed as Record<string, unknown>;
+        const token = record["token"];
+        if (typeof token === "string" && token.length > 0) {
+          const profileArn = record["profileArn"];
+          return {
+            token,
+            ...(typeof profileArn === "string" && profileArn.length > 0 ? { profileArn } : {}),
+          };
+        }
+      }
+    } catch {
+      // 非 JSON 编码凭据按裸 token 继续（同 omp 对 raw ksk_ key 的处理）。
+    }
+  }
+  return { token: trimmed };
+}
+
+function buildKiroRequest(body: {
+  model?: string;
+  messages?: KiroOpenAiMessage[];
+  tools?: unknown;
+  profileArn?: string;
+}): Record<string, unknown> {
+  const modelId = body.model ?? "";
+  const turns = toKiroTurns(body.messages ?? []);
+  const current: KiroTurn =
+    turns.at(-1)?.role === "user"
+      ? turns.pop()!
+      : { role: "user", text: "", toolUses: [], toolResults: [] };
+  const history = turns.map((turn) =>
+    turn.role === "assistant"
+      ? {
+          assistantResponseMessage: {
+            content: turn.text,
+            ...(turn.toolUses.length > 0 ? { toolUses: turn.toolUses } : {}),
+          },
+        }
+      : {
+          userInputMessage: {
+            content: turn.text,
+            modelId,
+            origin: "KIRO_CLI",
+            ...(turn.toolResults.length > 0
+              ? { userInputMessageContext: { toolResults: turn.toolResults } }
+              : {}),
+          },
+        },
+  );
+  const toolSpecs = Array.isArray(body.tools)
+    ? body.tools.flatMap((tool: unknown) => {
+        if (typeof tool !== "object" || tool === null) return [];
+        const fn = (tool as Record<string, unknown>)["function"];
+        if (typeof fn !== "object" || fn === null) return [];
+        const record = fn as Record<string, unknown>;
+        if (typeof record["name"] !== "string") return [];
+        return [
+          {
+            toolSpecification: {
+              name: record["name"],
+              description: typeof record["description"] === "string" ? record["description"] : "",
+              inputSchema: {
+                json:
+                  typeof record["parameters"] === "object" && record["parameters"] !== null
+                    ? (record["parameters"] as Record<string, unknown>)
+                    : { type: "object", properties: {} },
+              },
+            },
+          },
+        ];
+      })
+    : [];
+  const currentToolResults = current.toolResults;
+  const userInputMessage: Record<string, unknown> = {
+    content: current.text.length > 0 ? current.text : "Continue",
+    modelId,
+    origin: "KIRO_CLI",
+  };
+  if (currentToolResults.length > 0 || toolSpecs.length > 0) {
+    userInputMessage["userInputMessageContext"] = {
+      ...(currentToolResults.length > 0 ? { toolResults: currentToolResults } : {}),
+      ...(toolSpecs.length > 0 ? { tools: toolSpecs } : {}),
+    };
+  }
+  return {
+    agentMode: "vibe",
+    conversationState: {
+      chatTriggerType: "MANUAL",
+      agentTaskType: "vibe",
+      conversationId: crypto.randomUUID(),
+      currentMessage: { userInputMessage },
+      ...(history.length > 0 ? { history } : {}),
+    },
+    ...(body.profileArn !== undefined ? { profileArn: body.profileArn } : {}),
+  };
+}
+
+// AWS event-stream 最小解码（application/vnd.amazon.eventstream）：只读 string header 与 JSON payload，
+// 按 prelude 总长切帧；prelude/message CRC 不校验（omp 的 aws-eventstream.ts 会校验，本切片的
+// 完整性由 TLS 与长度边界兜底，CRC 校验留待流式翻译完整化时补上）。
+
+interface KiroFrame {
+  eventType: string;
+  payload: Record<string, unknown>;
+}
+
+function parseEventStreamFrame(frame: Uint8Array): KiroFrame | undefined {
+  const headersLen = frame[4]! * 2 ** 24 + frame[5]! * 2 ** 16 + frame[6]! * 2 ** 8 + frame[7]!;
+  const headersEnd = 12 + headersLen;
+  let offset = 12;
+  let eventType = "";
+  const fixedSizes: Record<number, number> = { 0: 0, 1: 0, 2: 1, 3: 2, 4: 4, 5: 8, 8: 8, 9: 16 };
+  while (offset < headersEnd) {
+    const nameLen = frame[offset]!;
+    offset += 1;
+    const name = new TextDecoder().decode(frame.subarray(offset, offset + nameLen));
+    offset += nameLen;
+    const valueType = frame[offset]!;
+    offset += 1;
+    if (valueType === 7) {
+      const valueLen = frame[offset]! * 256 + frame[offset + 1]!;
+      offset += 2;
+      const value = new TextDecoder().decode(frame.subarray(offset, offset + valueLen));
+      offset += valueLen;
+      if (name === ":event-type") eventType = value;
+    } else if (valueType === 6) {
+      const valueLen = frame[offset]! * 256 + frame[offset + 1]!;
+      offset += 2 + valueLen;
+    } else {
+      offset += fixedSizes[valueType] ?? 0;
+    }
+  }
+  if (eventType.length === 0) return undefined;
+  const payloadBytes = frame.subarray(headersEnd, frame.length - 4);
+  try {
+    const parsed: unknown = JSON.parse(new TextDecoder().decode(payloadBytes));
+    if (typeof parsed === "object" && parsed !== null) {
+      return { eventType, payload: parsed as Record<string, unknown> };
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+async function* iterateKiroFrames(body: ReadableStream<Uint8Array>): AsyncGenerator<KiroFrame> {
+  const reader = body.getReader();
+  let buffer = new Uint8Array(0);
+  try {
+    for (;;) {
+      if (buffer.length >= 12) {
+        const totalLen = buffer[0]! * 2 ** 24 + buffer[1]! * 2 ** 16 + buffer[2]! * 2 ** 8 + buffer[3]!;
+        if (buffer.length >= totalLen) {
+          const frame = parseEventStreamFrame(buffer.subarray(0, totalLen));
+          buffer = buffer.subarray(totalLen);
+          if (frame !== undefined) yield frame;
+          continue;
+        }
+      }
+      const { done, value } = await reader.read();
+      if (done) return;
+      const merged = new Uint8Array(buffer.length + value.length);
+      merged.set(buffer);
+      merged.set(value, buffer.length);
+      buffer = merged;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+function kiroUsage(payload: Record<string, unknown>): Record<string, number> | undefined {
+  const usage = payload["tokenUsage"];
+  if (typeof usage !== "object" || usage === null) return undefined;
+  const record = usage as Record<string, unknown>;
+  const count = (value: unknown): number => (typeof value === "number" && value >= 0 ? value : 0);
+  const prompt = count(record["uncachedInputTokens"]) + count(record["cacheReadInputTokens"]);
+  const completion = count(record["outputTokens"]);
+  return { prompt_tokens: prompt, completion_tokens: completion, total_tokens: prompt + completion };
+}
+
+function openAiChunk(model: string, delta: Record<string, unknown>, finishReason: string | null, usage?: Record<string, number>): string {
+  const chunk: Record<string, unknown> = {
+    id: "chatcmpl-kiro",
+    object: "chat.completion.chunk",
+    created: Math.floor(Date.now() / 1000),
+    model,
+    choices: [{ index: 0, delta, finishReason }],
+  };
+  if (usage !== undefined) chunk["usage"] = usage;
+  return `data: ${JSON.stringify(chunk)}\n\n`;
+}
+
+/**
+ * 包裹 OpenAI-compatible fetch：chat completions 请求翻译为 Kiro GenerateAssistantResponse
+ * （bearer，非 SigV4，见文件头证据），event-stream 的 assistantResponseEvent 文本翻译回
+ * chat.completion JSON（stream:false）或 SSE chunk（stream:true）。reasoning/toolUseEvent
+ * 的增量翻译不在本切片：reasoning 事件丢弃，toolUseEvent 不成 tool_calls（历史轮的
+ * toolUses/toolResults 结构映射仍保留，见 buildKiroRequest）。
+ */
+export function createKiroFetch(
+  underlying: typeof fetch,
+  options: { apiKey?: string },
+): typeof fetch {
+  return async (input, init) => {
+    const credential = decodeKiroCredentialParts(options.apiKey);
+    const requestText =
+      typeof init?.body === "string"
+        ? init.body
+        : input instanceof Request
+          ? await input.clone().text()
+          : "";
+    let openAiBody: {
+      model?: string;
+      messages?: KiroOpenAiMessage[];
+      tools?: unknown;
+      stream?: boolean;
+    } = {};
+    try {
+      openAiBody = JSON.parse(requestText) as typeof openAiBody;
+    } catch {
+      // 空/非 JSON body 按无消息处理，下游 Kiro 会拒绝，错误原样透出优于本地猜测。
+    }
+    const model = openAiBody.model ?? "";
+    const payload = buildKiroRequest({ ...openAiBody, profileArn: credential.profileArn });
+    const rawUrl = input instanceof Request ? input.url : typeof input === "string" ? input : input.href;
+    let runtimeUrl = rawUrl;
+    try {
+      runtimeUrl = `${new URL(rawUrl).origin}/`;
+    } catch {
+      // 相对 URL 原样透传给 underlying 由其报错。
+    }
+    const headers = new Headers({
+      "content-type": "application/x-amz-json-1.0",
+      "x-amz-target": "AmazonCodeWhispererStreamingService.GenerateAssistantResponse",
+      authorization: `Bearer ${credential.token}`,
+      "x-amzn-codewhisperer-optout": "true",
+      accept: "*/*",
+    });
+    if (credential.token.startsWith("ksk_")) headers.set("tokentype", "API_KEY");
+    const response = await underlying(runtimeUrl, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(payload),
+      ...(init?.signal !== undefined ? { signal: init.signal } : {}),
+    });
+    if (!response.ok || response.body === null) return response;
+    if (openAiBody.stream === true) {
+      const encoder = new TextEncoder();
+      const frames = iterateKiroFrames(response.body);
+      const stream = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          try {
+            controller.enqueue(encoder.encode(openAiChunk(model, { role: "assistant", content: "" }, null)));
+            let usage: Record<string, number> | undefined;
+            for await (const frame of frames) {
+              if (frame.eventType === "assistantResponseEvent") {
+                const content = frame.payload["content"];
+                if (typeof content === "string" && content.length > 0) {
+                  controller.enqueue(encoder.encode(openAiChunk(model, { content }, null)));
+                }
+              } else if (frame.eventType === "metadataEvent") {
+                usage = kiroUsage(frame.payload) ?? usage;
+              }
+            }
+            controller.enqueue(encoder.encode(openAiChunk(model, {}, "stop", usage)));
+            controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+            controller.close();
+          } catch (error) {
+            controller.error(error);
+          }
+        },
+      });
+      return new Response(stream, {
+        status: response.status,
+        headers: { "content-type": "text/event-stream" },
+      });
+    }
+    let text = "";
+    let usage: Record<string, number> | undefined;
+    for await (const frame of iterateKiroFrames(response.body)) {
+      if (frame.eventType === "assistantResponseEvent") {
+        const content = frame.payload["content"];
+        if (typeof content === "string") text += content;
+      } else if (frame.eventType === "metadataEvent") {
+        usage = kiroUsage(frame.payload) ?? usage;
+      }
+    }
+    return Response.json({
+      id: "chatcmpl-kiro",
+      object: "chat.completion",
+      created: Math.floor(Date.now() / 1000),
+      model,
+      choices: [
+        { index: 0, message: { role: "assistant", content: text }, finish_reason: "stop" },
+      ],
+      ...(usage !== undefined ? { usage } : {}),
+    });
+  };
+}

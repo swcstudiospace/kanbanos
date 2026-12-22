@@ -27,6 +27,7 @@ import { createAnthropicCompatFetch } from "./anthropic-stream-compat.js";
 import { createGitLabDuoFetch } from "./gitlab-duo-fetch.js";
 import { createOpenAICodexFetch } from "./openai-codex-fetch.js";
 import { createAzureOpenAIResponsesFetch } from "./azure-openai-fetch.js";
+import { createGoogleVertexFetch, createKiroFetch } from "./vertex-kiro-fetch.js";
 import { createModelRequestSecurityState } from "./request-security-edition/index.js";
 import type { ModelRequestSecurityState, ModelRequestSecurityPort } from "./request-security.js";
 import { createOpenAIResponsesJsonCompatFetch } from "./openai-responses-json-compat.js";
@@ -384,8 +385,17 @@ export class AiSdkModelExecution {
           // 有凭据（如 Ollama Cloud）时原样使用。
           apiKey:
             apiKey ??
-            (providerConfig.providerOptions?.apiFormat === "ollama-chat" ? "ollama" : undefined),
-          fetch: optionFetch,
+            (providerConfig.providerOptions?.apiFormat === "ollama-chat"
+              ? "ollama"
+              : providerConfig.providerOptions?.apiFormat === "kiro-api"
+                ? "kiro"
+                : undefined),
+          // Kiro 无 AI SDK 客户端：chat completions 请求由 fetch 层翻译为 GenerateAssistantResponse 并把
+          // event-stream 文本译回 chat.completion（见 vertex-kiro-fetch）；缺 key 时 shim 明确报错，dummy 只过 SDK 门。
+          fetch:
+            providerConfig.providerOptions?.apiFormat === "kiro-api"
+              ? createKiroFetch(optionFetch, { apiKey })
+              : optionFetch,
           headers,
           // OpenAI Compatible 流式 usage 需要显式请求，Usage 是执行结果的一部分。
           includeUsage: true,
@@ -397,11 +407,21 @@ export class AiSdkModelExecution {
       }
 
       case "google": {
-        // 鉴权沿用 SDK 默认的 x-goog-api-key；不加兼容 fetch，复用同一条 option map / 安全 / 路由链。
+        // 鉴权沿用 SDK 默认的 x-goog-api-key；google-vertex 例外：fetch 层换 ADC bearer 并改写 publisher 路径
+        // （project/location/ADC 路径由 provider config headers 给出，见 vertex-kiro-fetch）。其余复用同一条链。
         const provider = createGoogleGenerativeAI({
-          apiKey,
+          // Vertex 纯 ADC（无 apiKey 配置）时 SDK 会因缺 key 在发请求前拒绝；dummy 只过 SDK 门，shim 剥掉 x-goog-api-key 换 bearer。
+          apiKey:
+            apiKey ?? (providerConfig.providerOptions?.apiFormat === "google-vertex" ? "vertex-adc" : undefined),
           baseURL: providerConfig.baseURL,
-          fetch: optionFetch,
+          fetch:
+            providerConfig.providerOptions?.apiFormat === "google-vertex"
+              ? createGoogleVertexFetch(optionFetch, {
+                  apiKey,
+                  headers: providerConfig.headers,
+                  tokenFetch: fetch,
+                })
+              : optionFetch,
           headers,
         });
         return (
@@ -472,6 +492,12 @@ function toAiSdkProviderConfig(
       return { kind: "openai", ...common };
     case "ollama-chat":
       // Ollama 的 OpenAI 兼容面（chat completions）：baseUrl 含 /v1，本机免 key 由工厂层 dummy key 容忍。
+      return { kind: "openai-compatible", name: providerId, ...common };
+    case "google-vertex":
+      // 与 google-generative-ai 共用 Google SDK payload；publisher 路径改写与 ADC bearer 由 fetch 层完成。
+      return { kind: "google", ...common };
+    case "kiro-api":
+      // Kiro 无 SDK 客户端：借 openai-compatible 的 chat completions 形状进出，fetch 层双向翻译（见 vertex-kiro-fetch）。
       return { kind: "openai-compatible", name: providerId, ...common };
     case "openai-chat-completions":
       return { kind: "openai-compatible", name: providerId, ...common };
