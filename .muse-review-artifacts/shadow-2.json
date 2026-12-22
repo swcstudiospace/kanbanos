@@ -1,10 +1,10 @@
 {
-  "briefHash": "6e4829f80982e7a3725edf6f526f42a7f1f3cb6a6aa26afca092abfbe530cc2f",
+  "briefHash": "b0822f322ae2c175154595142be56ca9bfd1099f0cf2c65b6b3ac71d07dea52e",
   "verdict": {
-    "briefHash": "6e4829f80982e7a3725edf6f526f42a7f1f3cb6a6aa26afca092abfbe530cc2f",
+    "briefHash": "b0822f322ae2c175154595142be56ca9bfd1099f0cf2c65b6b3ac71d07dea52e",
     "repo": "swcstudiospace/kanbanos",
     "pr": 104,
-    "headSha": "0e82c5e1335afdeefa292ffad6c255327b67d22a",
+    "headSha": "f0cb834ca2d9b3efbaf1eb09279fa4478360e6ae",
     "round": 2,
     "score": {
       "score": 4,
@@ -27,16 +27,16 @@
         "id": "F-1",
         "repo": "swcstudiospace/kanbanos",
         "pr": 104,
-        "headSha": "0e82c5e1335afdeefa292ffad6c255327b67d22a",
+        "headSha": "f0cb834ca2d9b3efbaf1eb09279fa4478360e6ae",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
           "path": "packages/realm-client/src/mode.ts"
         },
-        "title": "The no-plan fallback in applyRealmEnvOverlay pins KANBANOS_RUNTIME_ENV from the caller/per-session env instead of the startup env. If startup routing threw before a plan existed (appRealmEnvPlan stays",
-        "body": "The no-plan fallback in applyRealmEnvOverlay pins KANBANOS_RUNTIME_ENV from the caller/per-session env instead of the startup env. If startup routing threw before a plan existed (appRealmEnvPlan stays undefined), a per-session appOptions.env carrying KANBANOS_RUNTIME_ENV=development is canonicalised to 'development' and survives into the session env, even though KANBANOS_REALM is forced to read_only. Any downstream dev-only gate keyed solely on KANBANOS_RUNTIME_ENV=development (the same class of gate that honours Realm off) then opens in a session whose startup runtime was never proven to be development, because the plan that owned the runtime value is missing and the attacker-controlled per-session value replaces it.\n\nChain: 1) resolveRealmEnvOverlay throws at startup (e.g. hostile/throwing env getter) so realmEnvPlan and appRealmEnvPlan remain undefined. 2) Per-session createKanbanOSApp closure calls applyRealmEnvOverlay({...telemetryEnv, ...appOptions.env}, undefined). 3) Fallback deletes owned keys but re-pins KANBANOS_RUNTIME_ENV=normalizeRuntimeEnv(caller value) taken from that per-session env, so appOptions.env KANBANOS_RUNTIME_ENV=development is preserved canonically. 4) Downstream spawned tools/sessions inherit development runtime paired with forced read_only Realm, enabling any other development-gated weakening in a production/caller session that routing failed to classify.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: code comment in entrypoint catch states missing plan must force read_only and pin runtime to its canonical value, but implementation sources that canonical value from callerRuntimeKey in the supplied per-session env rather than the startup env (mode.ts fallback branch vs catch log message 'KANBANOS_RUNTIME_ENV pinned to its canonical value')\" is not driver-verifiable and does not lift the ceiling",
+        "title": "Chained fail-open when startup Realm routing fails: the no-plan fallback in applyRealmEnvOverlay re-pins KANBANOS_RUNTIME_ENV from the caller/per-session env instead of any startup value, and the fail",
+        "body": "Chained fail-open when startup Realm routing fails: the no-plan fallback in applyRealmEnvOverlay re-pins KANBANOS_RUNTIME_ENV from the caller/per-session env instead of any startup value, and the failure-path disable-attempt recorder re-reads the same failing env and swallows collection errors, so a session that never proved its runtime can carry a caller-chosen development runtime into spawned processes while losing the disable-attempt audit trail that the same entrypoint otherwise records unconditionally.\n\nChain: 1) resolveRealmEnvOverlay(realmBaseEnv) throws before computing a plan (e.g. a throwing env getter or a non-string env value reaching parseRealmModeEnv), so realmEnvPlan/appRealmEnvPlan stay undefined and the entrypoint catch block runs. 2) In the catch block, recordProtocolRealmDisableAttemptsOnFailure re-runs collectRealmDisableAttempts over the same options.env verbatim; if collection throws on the same hostile value, the helper swallows the error via onFailure and returns [], so no Realm disable attempt is audited despite the unconditional-recording requirement. 3) A later per-session createKanbanOSApp call builds the env as {...telemetryEnv, ...appOptions.env} (per-session values win the spread) and passes it with the still-undefined plan to applyRealmEnvOverlay. 4) The fallback forces KANBANOS_REALM=read_only but pins KANBANOS_RUNTIME_ENV=normalizeRuntimeEnv(env[callerRuntimeKey]) sourced from that per-session env, so an appOptions.env carrying KANBANOS_RUNTIME_ENV=development survives canonically into the session env. 5) Spawned tools/subprocesses inherit a development runtime that startup routing never proved, paired with the forced read_only mode; any downstream development-gated weakening keyed on KANBANOS_RUNTIME_ENV alone opens in this unclassified session, with no disable-attempt audit entry from step 2.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: the entrypoint catch log claims KANBANOS_RUNTIME_ENV is 'pinned to its canonical value', but the mode.ts fallback branch sources that value via callerRuntimeKey from the supplied per-session env rather than the startup env, and recordProtocolRealmDisableAttemptsOnFailure visibly swallows collectAttempts failures by returning []\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 2
@@ -183,8 +183,8 @@
         }
       ]
     },
-    "synthesisAt": 1797964574894,
-    "signature": "1be9da617ca2708dc87d978e3683f94408ac8a4d3bf98e9f70425055d622a812"
+    "synthesisAt": 1797971901314,
+    "signature": "ca666ec88862a2bd9e86ad9bb1d1459f26520bd9d05ebf7c1c3ba66e99a85d33"
   },
   "panelScore": {
     "score": 4,
@@ -203,13 +203,13 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 4,
+    "score": 3,
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 1,
-    "openMinors": 0,
+    "openMinors": 2,
     "openNits": 0,
-    "minorDeduction": 0,
+    "minorDeduction": 1,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -227,21 +227,23 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (7 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (8 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      "detail": "1 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
     }
   ],
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "packages/realm-client/src/mode.ts|security|The no-plan fallback in applyRealmEnvOverlay pins KANBANOS_RUNTIME_ENV from the caller/per-session env instead of the st"
+      "packages/realm-client/src/mode.ts|security|Chained fail-open when startup Realm routing fails: the no-plan fallback in applyRealmEnvOverlay re-pins KANBANOS_RUNTIM"
     ],
     "incumbentOnly": [
-      "apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol-entrypoint.ts|correctness|In relayModelChangeAcked the assignment overwrites the outer pendingRelayModels entry with {pending: false, acked: true}"
+      ".muse-review-artifacts/shadow-2.json|correctness|Generated review artifact .muse-review-artifacts/shadow-2.json is committed despite the new .gitignore entry for that di",
+      "packages/realm-client/src/mode.ts|security|No-plan fallback in applyRealmEnvOverlay sources the pinned KANBANOS_RUNTIME_ENV from the caller-supplied per-session en",
+      "packages/realm-client/src/mode.ts|security|No-plan fallback pins KANBANOS_RUNTIME_ENV from the per-session/caller env via normalizeRuntimeEnv(env[callerRuntimeKey]"
     ]
   },
   "perLens": [
@@ -282,7 +284,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/kanbanos-104-0e82c5e1335a",
+    "runId": "ci-swcstudiospace/kanbanos-104-f0cb834ca2d9",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

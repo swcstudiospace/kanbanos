@@ -186,7 +186,7 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
     );
   });
 
-  it("caller read_only narrowing is preserved, caller on/off stripped, routed on forwarded; a missing plan pins canonical runtime", () => {
+  it("caller read_only narrowing is preserved, caller on/off stripped, routed on forwarded; a missing plan pins production fail-closed", () => {
     const unsetPlan = resolveRealmEnvOverlay({});
     expect(unsetPlan.envOverlay[REALM_ENV_KEY]).toBeUndefined();
     for (const callerValue of ["read_only", " READ_ONLY "]) {
@@ -217,16 +217,25 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
       applyRealmEnvOverlay({ KANBANOS_REALM: "read_only" }, onPlan)[REALM_ENV_KEY],
     ).toBe("read_only");
 
-    // Routing threw before a plan existed: force read_only and pin the
-    // canonical runtime (explicit pin kept canonicalised, unset -> production).
-    const fallback = applyRealmEnvOverlay(
-      { KANBANOS_REALM: "read_only", KANBANOS_RUNTIME_ENV: "development" },
+    // Routing threw before a plan existed: force read_only and pin
+    // production fail-closed — the caller runtime was never proven at
+    // startup, so even development/test must not survive.
+    for (const callerRuntime of ["development", "test", " DEVELOPMENT "]) {
+      const fallback = applyRealmEnvOverlay(
+        { KANBANOS_REALM: "off", KANBANOS_RUNTIME_ENV: callerRuntime },
+        undefined,
+      );
+      expect(fallback[REALM_ENV_KEY]).toBe("read_only");
+      expect(fallback[RUNTIME_ENV_KEY]).toBe("production");
+      expect(resolveRealmMode(fallback, active).mode).toBe("read_only");
+      expect(resolveRealmMode(fallback, failed).mode).toBe("read_only");
+    }
+    const fallbackVariant = applyRealmEnvOverlay(
+      { kanbanos_runtime_env: "development" },
       undefined,
     );
-    expect(fallback[REALM_ENV_KEY]).toBe("read_only");
-    expect(fallback[RUNTIME_ENV_KEY]).toBe("development");
-    expect(resolveRealmMode(fallback, active).mode).toBe("read_only");
-    expect(resolveRealmMode(fallback, failed).mode).toBe("read_only");
+    expect("kanbanos_runtime_env" in fallbackVariant).toBe(false);
+    expect(fallbackVariant[RUNTIME_ENV_KEY]).toBe("production");
     const fallbackUnset = applyRealmEnvOverlay({}, undefined);
     expect(fallbackUnset[RUNTIME_ENV_KEY]).toBe("production");
   });

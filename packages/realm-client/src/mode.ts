@@ -206,10 +206,10 @@ export function resolveRealmEnvOverlay(
  * never preserved. With no honoured startup value the key is deleted, so
  * downstream mode is re-derived from its own provision.
  * A missing plan (routing threw before computing one) forces `read_only`
- * and pins `KANBANOS_RUNTIME_ENV` to its canonical value
- * (`normalizeRuntimeEnv` of the supplied env, `production` when unset):
- * unknown intent must fail closed to the narrowing mode, without silently
- * discarding an explicit runtime pin or re-defaulting it implicitly.
+ * and pins `KANBANOS_RUNTIME_ENV` to `production` fail-closed: the runtime
+ * was never proven at startup, so the per-session/caller value must not be
+ * trusted — a caller `development` would open downstream dev-only gates
+ * keyed on runtime alone.
  * Owned keys are removed case-insensitively first (Windows env names are
  * case-insensitive), so a case-variant key cannot resurrect a stripped value.
  */
@@ -221,7 +221,6 @@ export function applyRealmEnvOverlay(
   const findKey = (key: string) =>
     Object.keys(env).find((candidate) => candidate.toLowerCase() === key.toLowerCase());
   const callerRealmKey = findKey(REALM_ENV_KEY);
-  const callerRuntimeKey = findKey(RUNTIME_ENV_KEY);
   const callerReadOnly =
     callerRealmKey !== undefined &&
     parseRealmModeEnv(env[callerRealmKey]) === "read_only";
@@ -234,11 +233,10 @@ export function applyRealmEnvOverlay(
   if (plan === undefined) {
     // Unknown startup intent: force the narrowing mode instead of stripping
     // to unset, which downstream would resolve to `on` for an active
-    // provision; pin the canonical runtime explicitly rather than deleting it.
+    // provision; pin production fail-closed rather than trusting the
+    // caller runtime (never proven at startup) or deleting the key.
     result[REALM_ENV_KEY] = realmModeEnvValue("read_only");
-    result[RUNTIME_ENV_KEY] = normalizeRuntimeEnv(
-      callerRuntimeKey !== undefined ? env[callerRuntimeKey] : undefined,
-    );
+    result[RUNTIME_ENV_KEY] = "production";
     return result;
   }
   result[RUNTIME_ENV_KEY] = plan.runtimeEnv;
