@@ -4,7 +4,7 @@
 // （materialize 用）,credential.endpoint 为 {accountId, gatewayId} JSON（端点 token 替换用）。
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { isAbsolute, relative, resolve } from "node:path";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { OAuthCredential } from "#auth/credential";
 import { AuthError } from "#auth/errors";
 import { Secret } from "#auth/secret";
@@ -64,19 +64,29 @@ function invalidAdc(): never {
 
 function isUnderRoot(filePath: string, root: string): boolean {
   const rel = relative(root, filePath);
-  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+  // Escape is exactly ".." or "../" / "..\"-prefixed; a name like "..hidden/x" under the root is contained.
+  return (
+    rel === "" ||
+    (rel !== ".." &&
+      !rel.startsWith(`..${sep}`) &&
+      !rel.startsWith("../") &&
+      !rel.startsWith("..\\") &&
+      !isAbsolute(rel))
+  );
 }
 
 /** Vertex ADC 文件校验（同 oh-my-pi google-auth.ts 的来源形状）：
  * .json regular file (size-capped) contained under home/cwd/tmp (after
  * realpath, so symlinks cannot escape), parseable JSON, type
  * authorized_user|service_account with required fields present. */
-function validateGoogleVertexAdcPath(adcPath: string): void {
+function validateGoogleVertexAdcPath(adcPath: string): string {
   if (!/\.json$/i.test(adcPath) || /[\u0000-\u001f\u007f]/.test(adcPath)) invalidAdc();
   let text: string;
+  let realPath: string;
   try {
     const resolved = resolve(adcPath);
     const real = realpathSync(resolved);
+    realPath = real;
     const roots = [homedir(), process.cwd(), tmpdir()].map((root) => {
       try { return realpathSync(root); } catch { return resolve(root); }
     });
@@ -107,6 +117,7 @@ function validateGoogleVertexAdcPath(adcPath: string): void {
     (name) => typeof record?.[name] !== "string" || (record[name] as string).length === 0,
   );
   if (missing.length > 0) invalidAdc();
+  return realPath!;
 }
 
 export interface CredentialEntryResult {
@@ -144,8 +155,9 @@ export function credentialEntryResult(
     values[name] = requireField(flow.fields, name);
   }
   if (flow.providerId === "google-vertex") {
-    const adcPath = values["adcPath"]!;
-    validateGoogleVertexAdcPath(adcPath);
+    // Store the login-validated canonical realpath (absolute, contained), never the raw entered
+    // (possibly relative) string: runtime rejects relative paths and re-checks containment.
+    const adcPath = validateGoogleVertexAdcPath(values["adcPath"]!);
     // 只存路径引用：序列化凭据与 materialize 用的 apiKey 都是路径本身，绝不写入文件里的 token/私钥素材。
     return {
       credential: {

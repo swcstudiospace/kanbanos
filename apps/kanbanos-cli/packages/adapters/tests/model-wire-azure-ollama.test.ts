@@ -141,5 +141,10 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     // APIM gateway names are customer-registrable; never send the real key there.
     await expect(shim("https://my-apim.azure-api.net/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/openai\.azure\.com/);
     expect(underlying).not.toHaveBeenCalled();
+    // Tenant binding: a registrable attacker *.openai.azure.com host is not the configured tenant.
+    const bound = createAzureOpenAIResponsesFetch(underlying, "azure-key", { expectedBaseUrl: "https://example.openai.azure.com/openai/v1" });
+    await expect(bound("https://attacker.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/configured tenant host/);
+    await bound("https://example.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" });
+    expect(underlying).toHaveBeenCalledTimes(1);
   });
 });

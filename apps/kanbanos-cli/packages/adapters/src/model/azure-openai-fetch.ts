@@ -9,9 +9,11 @@
 const AZURE_API_VERSION = "v1";
 
 // api-key 只发往 https 且 host 属于 Azure 资源形状（模板 baseUrl 为
-// *.openai.azure.com）。APIM 网关名 (*.azure-api.net/.cn) 为客户可注册名，
-// 不在此列：任意该后缀 host 都可能由攻击者持有并接收真实 api-key。
-// 其余 origin（http、攻击者域名、相对/非法 URL）一律 fail-closed。
+// *.openai.azure.com），并绑定到配置的 tenant host（expectedBaseUrl）：
+// 仅后缀匹配不够——攻击者可注册自己的 *.openai.azure.com 资源名，
+// 若凭据被导入配置指向攻击者 tenant，真实 api-key 会被外传并可重放。
+// APIM 网关名 (*.azure-api.net/.cn) 为客户可注册名，不在此列。
+// 其余 origin（http、非配置 host、相对/非法 URL）一律 fail-closed。
 const AZURE_ALLOWED_HOST = /^[^.]+\.(?:openai|cognitiveservices)\.azure\.(?:com|cn)$/;
 
 /**
@@ -21,6 +23,7 @@ const AZURE_ALLOWED_HOST = /^[^.]+\.(?:openai|cognitiveservices)\.azure\.(?:com|
 export function createAzureOpenAIResponsesFetch(
   underlying: typeof fetch,
   apiKey: string | undefined,
+  options?: { expectedBaseUrl?: string },
 ): typeof fetch {
   return async (input, init) => {
     const headers = new Headers(input instanceof Request ? input.headers : undefined);
@@ -42,6 +45,23 @@ export function createAzureOpenAIResponsesFetch(
       throw new Error(
         `Azure OpenAI api-key is only sent to https://*.openai.azure.com hosts; refusing ${parsed.origin}`,
       );
+    }
+    if (options?.expectedBaseUrl !== undefined) {
+      let expected: URL;
+      try {
+        expected = new URL(options.expectedBaseUrl);
+      } catch {
+        throw new Error("Azure OpenAI configured endpoint is invalid; refusing to send the api-key");
+      }
+      if (
+        expected.protocol !== "https:" ||
+        !AZURE_ALLOWED_HOST.test(expected.hostname) ||
+        parsed.hostname !== expected.hostname
+      ) {
+        throw new Error(
+          `Azure OpenAI api-key is only sent to the configured tenant host ${expected.hostname}; refusing ${parsed.origin}`,
+        );
+      }
     }
     if (!parsed.searchParams.has("api-version")) {
       parsed.searchParams.set("api-version", AZURE_API_VERSION);

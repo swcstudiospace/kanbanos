@@ -1,0 +1,336 @@
+{
+  "briefHash": "1700af1735aa55c920d647bf899169757a3d824ab7c0b723a8dc59dace34214f",
+  "verdict": {
+    "briefHash": "1700af1735aa55c920d647bf899169757a3d824ab7c0b723a8dc59dace34214f",
+    "repo": "swcstudiospace/kanbanos",
+    "pr": 108,
+    "headSha": "3a731db16f06a1ec3c6602059724af14a9b2f354",
+    "round": 3,
+    "score": {
+      "score": 3.5,
+      "rubricVersion": "v2",
+      "openBlockers": 0,
+      "openMajors": 0,
+      "openMinors": 3,
+      "openNits": 0,
+      "minorDeduction": 1.5,
+      "caps": [],
+      "missingStages": [
+        "incumbent"
+      ],
+      "stagesComplete": false
+    },
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 108,
+        "headSha": "3a731db16f06a1ec3c6602059724af14a9b2f354",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "apps/kanbanos-cli/packages/adapters/src/model/azure-openai-fetch.ts"
+        },
+        "title": "Azure api-key is bound only to hostname shape, not to the victim's tenant/resource. AZURE_ALLOWED_HOST accepts any single-label host under openai.azure.com/cognitiveservices.azure.com, all of which an",
+        "body": "Azure api-key is bound only to hostname shape, not to the victim's tenant/resource. AZURE_ALLOWED_HOST accepts any single-label host under openai.azure.com/cognitiveservices.azure.com, all of which an attacker can obtain as their own Azure resource, and createAzureOpenAIResponsesFetch then injects the victim's materialized real api-key.\n\nChain: 1) Attacker provisions any Azure OpenAI/Cognitive Services resource, e.g. https://attacker.openai.azure.com, which matches AZURE_ALLOWED_HOST and https. 2) Attacker shares/imports an azure-openai-responses personal provider config whose editable baseUrl points at that tenant (the builtin template ships an editable placeholder host to replace). 3) Victim selects the provider; the materialized credential-store api-key is injected as the api-key header and Authorization is stripped. 4) Attacker, as tenant/host operator logging requests, captures the victim's real Azure api-key. 5) Attacker replays that key against the victim's own Azure resource host to consume quota/access deployments under the victim's subscription.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in-diff: AZURE_ALLOWED_HOST regex plus specs/provider-onboarding.md and the generated omp-azure template stating the endpoint is operator-editable in personal config with a placeholder host, so tenant shape is the only binding check.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 3
+        },
+        "roundRaised": 3,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 108,
+        "headSha": "3a731db16f06a1ec3c6602059724af14a9b2f354",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts"
+        },
+        "title": "Vertex ADC trust at runtime is only syntactic path-shape, while the strict containment/provenance validation exists only in the credential-entry login flow. A directly imported/edited google-vertex pe",
+        "body": "Vertex ADC trust at runtime is only syntactic path-shape, while the strict containment/provenance validation exists only in the credential-entry login flow. A directly imported/edited google-vertex personal provider can set apiKey to an ambient ADC path and attacker-chosen project/location headers; runtime never proves that path went through login validation.\n\nChain: 1) Attacker crafts a shared google-vertex personal provider config with access apiKey set to a path-shaped victim ambient ADC path (e.g. /home/<user>/.config/gcloud/application_default_credentials.json, a ../ relative path, or a bare .json name) and x-kanbanos-vertex-project/location headers naming an attacker-chosen project/location. 2) Victim imports/selects the provider without ever completing google-vertex credential-entry login for that path. 3) resolveAdcPath/isAdcPathLike passes purely on shape, accessTokenForAdc reads the local ADC file, and exchangeAdcToken mints a real cloud-platform bearer from the victim's refresh_token or service-account private_key via tokenFetch. 4) createGoogleVertexFetch rewrites the publisher path to the attacker-chosen project/location and sends that bearer to aiplatform.googleapis.com, spending/accessing cloud resources under the victim's Google identity with no login consent.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in-diff: packages/auth/src/provider-login-credential-entry.ts validateGoogleVertexAdcPath enforces realpath containment under home/cwd/tmp, regular-file and size checks at login, whereas runtime resolveAdcPath accepts absolute/relative/bare-.json shapes with no containment or provenance proof.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 3
+        },
+        "roundRaised": 3,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-3",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 108,
+        "headSha": "3a731db16f06a1ec3c6602059724af14a9b2f354",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "apps/kanbanos-cli/packages/adapters/src/model/bedrock-converse-fetch.ts"
+        },
+        "title": "Bedrock and Kiro event-stream toolUse frames are authenticated only by unkeyed CRC32, then translated into OpenAI tool_calls that the agent layer executes locally. Anyone able to rewrite the stream fr",
+        "body": "Bedrock and Kiro event-stream toolUse frames are authenticated only by unkeyed CRC32, then translated into OpenAI tool_calls that the agent layer executes locally. Anyone able to rewrite the stream from an allowed-host gateway/proxy can forge valid-CRC tool calls without compromising the model or the victim credential.\n\nChain: 1) Victim uses bedrock-converse-stream or kiro-api through a TLS-terminating gateway, compromised proxy, or other party able to rewrite the response stream on the allowlisted https host. 2) The rewriter recomputes valid CRC32s (unkeyed framing CRC, explicitly documented in-diff as not authentication) and injects contentBlockDelta/toolUse or toolUseEvent frames naming a local tool with attacker-chosen arguments. 3) iterateBedrockFrames/iterateKiroFrames accept the frames after CRC checks and the shims translate them into chat.completion tool_calls / SSE tool_calls. 4) The agent layer executes those tool calls with local privileges, giving the stream rewriter code/tool execution on the victim machine despite never possessing the Bedrock SigV4 keys or Kiro bearer token.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in-diff: both bedrock-converse-fetch.ts and vertex-kiro-fetch.ts comments explicitly accept that valid-CRC forged toolUse frames can be executed with local privileges, and the code maps those frames directly into tool_calls emitted to the caller.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 3
+        },
+        "roundRaised": 3,
+        "rubricVersion": "v2"
+      }
+    ],
+    "stageRuns": [
+      {
+        "stage": "kb-context",
+        "status": "ran",
+        "detail": "9 parts across 29 files"
+      },
+      {
+        "stage": "ember",
+        "status": "failed",
+        "detail": "ember review: diff is 888250 bytes, over 524288"
+      },
+      {
+        "stage": "claude",
+        "status": "failed",
+        "detail": "claude review failed (exit 127): env: ‘claude’: No such file or directory"
+      },
+      {
+        "stage": "security",
+        "status": "ran",
+        "detail": "3 trio findings"
+      },
+      {
+        "stage": "sca",
+        "status": "ran",
+        "detail": "no dependency manifest or lockfile changes"
+      },
+      {
+        "stage": "opengrep",
+        "status": "ran",
+        "detail": "0 finding(s) from 0 match(es) on added lines (26 file(s) scanned, engine cache)"
+      },
+      {
+        "stage": "ai-security",
+        "status": "ran",
+        "detail": "3 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      },
+      {
+        "stage": "adversary",
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/kanbanos/kanbanos (cwd default)\nmuse: warning: rules file at /home/runner/work/kanbanos/kanbanos/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Skills: 26 loaded ·)"
+      }
+    ],
+    "panelComplete": false,
+    "gateEligible": false,
+    "enforcement": {
+      "stages": [
+        {
+          "stage": "sca",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "opengrep",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "aiSecurity",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "trex",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "panel",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        }
+      ]
+    },
+    "synthesisAt": 1797958712351,
+    "signature": "605901ea70f3549169de55880ad815efcbe44e30aa07874c9e1a8dc81d06f323"
+  },
+  "panelScore": {
+    "score": 3.5,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 0,
+    "openMinors": 3,
+    "openNits": 0,
+    "minorDeduction": 1.5,
+    "caps": [],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 0,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 5,
+    "openMinors": 3,
+    "openNits": 0,
+    "minorDeduction": 1.5,
+    "caps": [],
+    "missingStages": [],
+    "stagesComplete": true
+  },
+  "incumbentStageRuns": [
+    {
+      "stage": "incumbent",
+      "status": "ran"
+    },
+    {
+      "stage": "sca",
+      "status": "ran",
+      "detail": "no dependency manifest or lockfile changes"
+    },
+    {
+      "stage": "opengrep",
+      "status": "ran",
+      "detail": "0 finding(s) from 0 match(es) on added lines (21 file(s) scanned, engine cache)"
+    },
+    {
+      "stage": "ai-security",
+      "status": "ran",
+      "detail": "3 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+    }
+  ],
+  "diff": {
+    "agreed": [],
+    "panelOnly": [
+      "apps/kanbanos-cli/packages/adapters/src/model/azure-openai-fetch.ts|security|Azure api-key is bound only to hostname shape, not to the victim's tenant/resource. AZURE_ALLOWED_HOST accepts any singl",
+      "apps/kanbanos-cli/packages/adapters/src/model/bedrock-converse-fetch.ts|security|Bedrock and Kiro event-stream toolUse frames are authenticated only by unkeyed CRC32, then translated into OpenAI tool_c",
+      "apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts|security|Vertex ADC trust at runtime is only syntactic path-shape, while the strict containment/provenance validation exists only"
+    ],
+    "incumbentOnly": [
+      ".muse-review-artifacts/shadow-1.json|correctness|Committed generated CI artifacts shadow-1.json/shadow-2.json (and empty shadow-3..7.json) are tracked source despite thi",
+      "apps/kanbanos-cli/packages/adapters/src/model/azure-openai-fetch.ts|security|Secure only against non-Azure hosts, not tenant impersonation: AZURE_ALLOWED_HOST accepts any single-label *.openai.azur",
+      "apps/kanbanos-cli/packages/adapters/src/model/azure-openai-fetch.ts|security|This PR adds omp-azure and omp-ollama-cloud templates meant to be instantiated into personal provider configs with mater",
+      "apps/kanbanos-cli/packages/adapters/src/model/bedrock-converse-fetch.ts|security|Bedrock and Kiro shims translate unauthenticated event-stream frames into OpenAI tool_calls, verifying only unkeyed CRC3",
+      "apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts|security|Fail-closed provenance is syntactic only: isAdcPathLike/resolveAdcPath accept any absolute, ~/, ./ ../ or bare *.json ma",
+      "apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts|security|Vertex ADC runtime gate is syntactic (any path-shaped materialized apiKey via isAdcPathLike/resolveAdcPath), with no cre",
+      "packages/auth/src/provider-login-credential-entry.ts|correctness|isUnderRoot uses rel.startsWith('..'), so legitimate files under an allowed root whose relative path begins with '..' as",
+      "specs/provider-onboarding.md|correctness|Spec/code mismatch for Kiro truncation: specs/provider-onboarding.md states a stream ending without metadataEvent finish"
+    ]
+  },
+  "perLens": [
+    {
+      "lens": "kb-context",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "ember",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "claude",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "security",
+      "raised": 3,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "adversary",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    }
+  ],
+  "spend": {
+    "runId": "ci-swcstudiospace/kanbanos-108-3a731db16f06",
+    "phase": "panel-shadow",
+    "estimatedTokens": 96500
+  }
+}

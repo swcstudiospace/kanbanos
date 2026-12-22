@@ -475,8 +475,19 @@ describe("google-vertex / kiro-api wire mapping", () => {
     expect((slashJsonError as Error).message).toMatch(/not an ADC/i);
     const bareShim = createGoogleVertexFetch(underlying, { apiKey: "creds.json", headers: { "x-kanbanos-vertex-project": "p" }, tokenFetch });
     const bareError = await bareShim("https://aiplatform.googleapis.com/v1/models/gemini-2.5-flash:generateContent", { method: "POST", body: "{}" }).catch((e: unknown) => e);
-    expect((bareError as Error).message).not.toMatch(/not an ADC/i);
-    expect((bareError as Error).message).toMatch(/not found/i);
+    expect((bareError as Error).message).toMatch(/not an ADC/i);
+    // Relative/traversal and non-contained absolute paths are rejected at runtime (no ambient ADC).
+    for (const relKey of ["../creds.json", "./creds.json", "sub/creds.json"]) {
+      const relShim = createGoogleVertexFetch(underlying, { apiKey: relKey, headers: { "x-kanbanos-vertex-project": "p" }, tokenFetch });
+      const relError = await relShim("https://aiplatform.googleapis.com/v1/models/gemini-2.5-flash:generateContent", { method: "POST", body: "{}" }).catch((e: unknown) => e);
+      expect((relError as Error).message).toMatch(/not an ADC/i);
+      expect((relError as Error).message).not.toContain(relKey);
+    }
+    const outsideShim = createGoogleVertexFetch(underlying, { apiKey: "/nonexistent-outside/adc.json", headers: { "x-kanbanos-vertex-project": "p" }, tokenFetch });
+    const outsideError = await outsideShim("https://aiplatform.googleapis.com/v1/models/gemini-2.5-flash:generateContent", { method: "POST", body: "{}" }).catch((e: unknown) => e);
+    expect((outsideError as Error).message).toMatch(/not found/i);
+    expect((outsideError as Error).message).not.toContain("/nonexistent-outside/adc.json");
+    expect(tokenFetch).not.toHaveBeenCalled();
     // Missing tokenFetch fails closed instead of falling back to underlying.
     const noTokenShim = createGoogleVertexFetch(underlying, { apiKey: "/nonexistent/adc.json", headers: { "x-kanbanos-vertex-project": "p" } });
     await expect(noTokenShim("https://aiplatform.googleapis.com/v1/models/gemini-2.5-flash:generateContent", { method: "POST", body: "{}" })).rejects.toThrow(/tokenFetch/);

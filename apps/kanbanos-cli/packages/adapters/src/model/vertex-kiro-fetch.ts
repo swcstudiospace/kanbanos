@@ -14,7 +14,9 @@
 // toolUseEvent 工具调用（stream 与非 stream；stream 下参数缓冲至流尾一次性发出）与 metadataEvent usage，reasoning 事件丢弃（见返回合成说明）。
 
 import { createHash, createSign } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readFile, realpath } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
 const OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token";
 const VERTEX_API_VERSION = "v1beta1";
@@ -73,19 +75,67 @@ function isAdcCredentials(value: unknown): value is AdcCredentials {
 
 /** ADC 引用解析（fail-closed）：runtime 只 honors 凭据录入登录校验后 materialize 的 adcPath（apiKey 本身即路径引用，不限扩展名，只存路径不存 token 素材）。无 materialized apiKey（缺失/空/SDK 占位 dummy "vertex-adc"）时绝不回落 x-kanbanos-vertex-adc-path header、GOOGLE_APPLICATION_CREDENTIALS 或默认 gcloud 文件——那会让导入/共享的 google-vertex 配置在从未走 credential-entry 登录时静默使用操作者本地 ambient Google 凭据、为配置选定的 project 铸 token。非路径形状的 materialized 值（如误配的真实 Google API key）按通用误配拒绝，错误信息永不回显该值本身，避免密钥落入日志/上层错误面。 */
 function isAdcPathLike(value: string): boolean {
-  // Strict path shapes only: absolute, ~/, ./ ../ prefixes, or a bare
-  // *.json filename (credential-entry accepts any existing file path, incl.
-  // bare relative names). A generic slash-containing secret ending .json is
-  // NOT a path, and whitespace/control anywhere rejects the value.
+  // Absolute shapes only (/ , UNC, drive-letter, ~/ expanded later). Relative
+  // forms (bare name, ./, ../) are rejected: they resolve against the process
+  // cwd and carry no login provenance — a shared/imported config could point
+  // them at the operator's ambient ADC file. Login stores the validated
+  // absolute realpath, so legitimate materialized credentials are absolute.
   if (/[\s\u0000-\u001f\u007f]/.test(value)) return false;
   return (
     value.startsWith("/") ||
     value.startsWith("\\\\") ||
     /^[A-Za-z]:[\\/]/.test(value) ||
-    /^~[\\/]/.test(value) ||
-    /^\.\.?[\\/]/.test(value) ||
-    /^[^/\\:]+\.json$/i.test(value)
+    /^~[\\/]/.test(value)
   );
+}
+
+function isUnderRoot(filePath: string, root: string): boolean {
+  const rel = relative(root, filePath);
+  return (
+    rel === "" ||
+    (rel !== ".." &&
+      !rel.startsWith(`..${sep}`) &&
+      !rel.startsWith("../") &&
+      !rel.startsWith("..\\") &&
+      !isAbsolute(rel))
+  );
+}
+
+/** Runtime containment re-check (same roots as credential-entry login): expand ~/, realpath,
+ * and require the result under home/cwd/tmp. Never echoes the path. */
+async function containedAdcRealPath(adcPath: string): Promise<string> {
+  const expanded =
+    adcPath === "~"
+      ? homedir()
+      : /^~[\\/]/.test(adcPath)
+        ? join(homedir(), adcPath.slice(2))
+        : adcPath;
+  if (!isAbsolute(expanded)) {
+    throw new Error("Google Vertex credential is not an ADC credentials path; sign in with an ADC path");
+  }
+  let real: string;
+  try {
+    real = await realpath(expanded);
+  } catch {
+    throw new Error(
+      "Google Vertex ADC credentials file not found (sign in again with this ADC path)",
+    );
+  }
+  const roots = await Promise.all(
+    [homedir(), process.cwd(), tmpdir()].map(async (root) => {
+      try {
+        return await realpath(root);
+      } catch {
+        return resolve(root);
+      }
+    }),
+  );
+  if (!roots.some((root) => isUnderRoot(real, root))) {
+    throw new Error(
+      "Google Vertex credential is not an ADC credentials path under home, current, or temp directory; sign in again",
+    );
+  }
+  return real;
 }
 
 function resolveAdcPath(apiKey: string | undefined): string {
@@ -177,9 +227,10 @@ async function accessTokenForAdc(
 ): Promise<string> {
   // underlying 必须是 option-map 之下的 transport：token 表单 body 不是 JSON，
   // 过 option-map fetch 会被当模型请求体解析而 fail-closed，并污染 rawRequestBodyCapture。
+  const realAdcPath = await containedAdcRealPath(adcPath);
   let text: string;
   try {
-    text = await readFile(adcPath, "utf8");
+    text = await readFile(realAdcPath, "utf8");
   } catch {
     throw new Error(
       "Google Vertex ADC credentials file not found (sign in again with this ADC path)",
