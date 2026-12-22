@@ -98,7 +98,8 @@ function classifyIpv6(groups: readonly number[]): IpClass {
     return classifyIpv4(embedded);
   }
   if ((g0 & 0xffc0) === 0xfe80) return "blocked";
-  if (g0 === 0xff00 || (g0 === 0x0100 && g1 === 0 && g2 === 0 && g3 === 0)) return "blocked";
+  // Multicast ff00::/8 and discard-only 0100::/8 are prefix ranges, not single groups.
+  if ((g0 & 0xff00) === 0xff00 || (g0 & 0xff00) === 0x0100) return "blocked";
   if (g0 === 0xfd00 && g1 === 0x0ec2 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0 && g6 === 0 && g7 === 0x254) {
     return "blocked";
   }
@@ -270,11 +271,7 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
       const template = view.providerTemplates.find(
         (item) => item.templateId === selected.template.templateId,
       );
-      if (
-        !template ||
-        (!isLocal && !isApiKeyAccess(template.config.access)) ||
-        (apiKey && !isApiKeyAccess(template.config.access))
-      ) {
+      if (!template || (!isLocal && !isApiKeyAccess(template.config.access))) {
         setError(
           intl.formatMessage(
             { id: "login.apiKey.providerMissingError" },
@@ -284,10 +281,14 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
         return;
       }
       const templateAccess = template.config.access;
-      // 只按模板自身的 api-key 访问形状保存 Key；模板为非 api-key 型或无 access 时
-      // 上面的守卫已拒绝，不再合成与模板不一致的 access。未填则省略 access。
+      // 保存可选 Key：模板为 api-key 型时沿用其 type；本地 keyless 模板则合成 api-key
+      // access 而非丢弃用户填写的 Key。非本地模板的 api-key 形状已由上面的守卫保证。
       const access =
-        apiKey && isApiKeyAccess(templateAccess) ? { type: templateAccess.type, apiKey } : undefined;
+        apiKey && isApiKeyAccess(templateAccess)
+          ? { type: templateAccess.type, apiKey }
+          : apiKey && isLocal
+            ? { type: "api-key" as const, apiKey }
+            : undefined;
       // 本地端点跳过 Key 校验（keyless 语义）：校验走模板默认端点、与用户填的 baseUrl 无关，
       // 把 Key 发去默认端点反而会绕过/误拒，故本地不走 validateProviderApiKey。
       if (apiKey && !isLocal) {

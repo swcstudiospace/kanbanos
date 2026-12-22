@@ -165,7 +165,8 @@ function classifyIpv6Groups(groups: readonly number[]): "blocked" | "local" | "o
     return classifyIpv4Octets([g6 >> 8, g6 & 255, g7 >> 8, g7 & 255]);
   }
   if ((g0 & 0xffc0) === 0xfe80) return "blocked";
-  if (g0 === 0xff00 || (g0 === 0x0100 && g1 === 0 && g2 === 0 && g3 === 0)) return "blocked";
+  // Multicast ff00::/8 and discard-only 0100::/8 are prefix ranges, not single groups.
+  if ((g0 & 0xff00) === 0xff00 || (g0 & 0xff00) === 0x0100) return "blocked";
   if (
     g0 === 0xfd00 &&
     g1 === 0x0ec2 &&
@@ -188,6 +189,10 @@ function classifyIpv6Groups(groups: readonly number[]): "blocked" | "local" | "o
  * Public DNS names are rejected so resolution/redirects cannot smuggle the
  * backend fetch to link-local, metadata, or other internal targets.
  */
+function stripHostDecorations(hostnameRaw: string): string {
+  return hostnameRaw.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+}
+
 function assertValidLocalBaseUrl(value: string): void {
   let parsed: URL;
   try {
@@ -195,7 +200,7 @@ function assertValidLocalBaseUrl(value: string): void {
   } catch {
     throw new Error(`本地供应商 baseUrl 无效: ${value}`);
   }
-  const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+  const hostname = stripHostDecorations(parsed.hostname);
   const ipv4 = parseIpv4Groups(hostname);
   const ipv6 = !ipv4 && hostname.includes(":") ? parseIpv6Groups(hostname) : null;
   const classification = ipv4
@@ -226,6 +231,15 @@ function assertValidLocalBaseUrl(value: string): void {
   ) {
     throw new Error(`本地供应商 baseUrl 无效: ${value}`);
   }
+}
+
+/** Validate the effective (post-overlay) config of a local-template provider; a missing baseUrl is invalid, not a pass. */
+function assertValidLocalProviderConfig(config: ProviderConfig): void {
+  const baseUrl = config.api?.baseUrl;
+  if (typeof baseUrl !== "string" || !baseUrl) {
+    throw new Error(`本地供应商 baseUrl 无效: ${baseUrl ?? ""}`);
+  }
+  assertValidLocalBaseUrl(baseUrl);
 }
 
 export class ProviderConfigService implements ProviderSource<ProviderConfigSnapshot> {
@@ -271,10 +285,24 @@ export class ProviderConfigService implements ProviderSource<ProviderConfigSnaps
   }
 
   /** 仅供版本迁移或事实源 cutover 原子替换完整 Personal Overlay。 */
-  replacePersonalConfig(config: ProviderConfigLayerUpdate): Promise<ProviderConfigLayerSnapshot> {
+  async replacePersonalConfig(
+    config: ProviderConfigLayerUpdate,
+  ): Promise<ProviderConfigLayerSnapshot> {
     this.#assertNotDisposed();
+    const kanbanosBuiltin = await this.#kanbanosBuiltinSource.read();
     // 全量导入/分发与字段编辑不同；新信封未带默认选择时必须清除，不能继承接收端旧值。
-    return this.#personalRepository.update(() => config);
+    return this.#personalRepository.update(() => {
+      for (const rule of config.providers.rules()) {
+        if (rule.templateId !== LOCAL_TEMPLATE_ID) continue;
+        const template =
+          config.providerTemplates?.get(LOCAL_TEMPLATE_ID) ??
+          kanbanosBuiltin.providerTemplates?.get(LOCAL_TEMPLATE_ID);
+        assertValidLocalProviderConfig(
+          template ? template.config.overlay(rule.config) : rule.config,
+        );
+      }
+      return config;
+    });
   }
 
   async savePersonalProviderOverlay(
@@ -329,6 +357,13 @@ export class ProviderConfigService implements ProviderSource<ProviderConfigSnaps
           membership?.inheritedModelIds,
         ),
       );
+      const effectiveTemplateId =
+        metadata?.templateId ?? current.providers.getRule(providerId)?.templateId;
+      if (effectiveTemplateId === LOCAL_TEMPLATE_ID) {
+        assertValidLocalProviderConfig(
+          membershipBaseline ? membershipBaseline.overlay(next) : next,
+        );
+      }
       const currentRule = current.providers.getRule(providerId);
       const providers = current.providers.setRule({
         ...currentRule,
@@ -369,18 +404,24 @@ export class ProviderConfigService implements ProviderSource<ProviderConfigSnaps
     if (input.initialConfig?.builtinModelIds !== undefined) {
       throw new Error("initialConfig 不能包含 builtinModelIds");
     }
-    if (templateId === LOCAL_TEMPLATE_ID) {
-      const localBaseUrl = input.initialConfig?.api?.baseUrl;
-      if (localBaseUrl != null) assertValidLocalBaseUrl(localBaseUrl);
-      const templateAccessType = template?.config.access?.type;
-      const initialAccess = input.initialConfig?.access;
-      if (templateAccessType && initialAccess && initialAccess.type !== templateAccessType) {
+    if (templateId === LOCAL_TEMPLATE_ID && template) {
+      // Validate the persisted-effective baseUrl (template merged with initialConfig),
+      // so omitting baseUrl cannot fall back to an unvalidated template default.
+      const effective = template.config.overlay(
+        input.initialConfig ?? new ProviderConfigValue({}),
+      );
+      assertValidLocalProviderConfig(effective);
+      const templateAccessType = template.config.access?.type;
+      const effectiveAccessType = effective.access?.type;
+      if (
+        templateAccessType &&
+        effectiveAccessType &&
+        effectiveAccessType !== templateAccessType
+      ) {
         throw new Error("initialConfig access 类型与模板不一致");
       }
-      if (!templateAccessType && initialAccess?.type === "api-key") {
-        // 无模板 access 时不合成 api-key 形状；仅拒绝与模板声明不符的显式 api-key 覆盖。
-        throw new Error("模板未声明 api-key access，不能写入 api-key 型 access");
-      }
+      // A keyless local template may still carry an optional api-key access for
+      // endpoints that require one; that shape is allowed here.
     }
     let createdProviderId: ProviderId | undefined;
     await this.#updatePersonal((current) => {
