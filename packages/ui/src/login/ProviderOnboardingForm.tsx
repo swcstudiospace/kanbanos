@@ -30,8 +30,21 @@ const LOCAL_DEFAULT_BASE_URL = "http://localhost:11434/v1";
 const LOCAL_FORM_ENTER_DURATION_SECONDS = 0.18;
 const LOCAL_FORM_ENTER_EASING = [0.23, 1, 0.32, 1] as const;
 
+function normalizeHostname(hostnameRaw: string): string {
+  const hostname = hostnameRaw.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+  const mappedDotted = hostname.match(/^::ffff:(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (mappedDotted) return mappedDotted.slice(1).join(".");
+  const mappedHex = hostname.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+  if (mappedHex) {
+    const hi = parseInt(mappedHex[1], 16);
+    const lo = parseInt(mappedHex[2], 16);
+    return `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
+  }
+  return hostname;
+}
+
 function isLoopbackOrPrivateHost(hostnameRaw: string): boolean {
-  const hostname = hostnameRaw.toLowerCase().replace(/^\[|\]$/g, "");
+  const hostname = normalizeHostname(hostnameRaw);
   if (hostname === "localhost" || hostname.endsWith(".localhost") || hostname.endsWith(".local")) {
     return true;
   }
@@ -51,12 +64,14 @@ function isLoopbackOrPrivateHost(hostnameRaw: string): boolean {
 }
 
 function isBlockedHost(hostnameRaw: string): boolean {
-  const hostname = hostnameRaw.toLowerCase().replace(/^\[|\]$/g, "");
+  const hostname = normalizeHostname(hostnameRaw);
   if (
     hostname === "metadata.google.internal" ||
     hostname === "100.100.100.200" ||
     hostname === "0.0.0.0" ||
-    hostname === "::"
+    hostname === "::" ||
+    hostname === "fd00:ec2::254" ||
+    /^fd00:0?ec2:(?:0:){5}254$/.test(hostname)
   ) {
     return true;
   }
@@ -194,16 +209,14 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
         return;
       }
       const templateAccess = template.config.access;
-      // 保留模板 access 类型；仅当模板为 api-key 类且用户填了 Key 时才带 apiKey，
-      // 无 Key 时不凭空造 api-key 访问（本地模板可为 keyless）。
-      const access = templateAccess
+      // 本地 keyless：填了 Key 时按 api-key 访问保存（模板非 api-key 型时改用 api-key 型）；
+      // 未填则省略 access，不造无 Key 的 api-key 访问。
+      const access = apiKey
         ? {
-            type: templateAccess.type,
-            ...(isApiKeyAccess(templateAccess) && apiKey ? { apiKey } : {}),
+            type: isApiKeyAccess(templateAccess) ? templateAccess.type : ("api-key" as const),
+            apiKey,
           }
-        : apiKey
-          ? { type: "api-key" as const, apiKey }
-          : undefined;
+        : undefined;
       // 本地端点跳过 Key 校验（keyless 语义）：校验走模板默认端点、与用户填的 baseUrl 无关，
       // 把 Key 发去默认端点反而会绕过/误拒，故本地不走 validateProviderApiKey。
       if (apiKey && !isLocal) {
