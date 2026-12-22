@@ -146,13 +146,13 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     expect(underlying).not.toHaveBeenCalled();
     // Tenant binding: a registrable attacker *.openai.azure.com host is not the configured tenant.
     const bound = createAzureOpenAIResponsesFetch(underlying, "azure-key", { expectedBaseUrl: "https://example.openai.azure.com/openai/v1" });
-    await expect(bound("https://attacker.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/configured tenant host/);
+    await expect(bound("https://attacker.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/login-pinned tenant host/);
     await bound("https://example.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" });
     expect(underlying).toHaveBeenCalledTimes(1);
     // Shipped placeholder tenant must never receive a real key.
     await expect(shim("https://your-resource.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/placeholder/);
     const placeholderBound = createAzureOpenAIResponsesFetch(underlying, "azure-key", { expectedBaseUrl: "https://your-resource.openai.azure.com/openai/v1" });
-    await expect(placeholderBound("https://your-resource.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/placeholder|configured tenant/);
+    await expect(placeholderBound("https://your-resource.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/placeholder|login-pinned tenant/);
     expect(underlying).toHaveBeenCalledTimes(1);
   });
 
@@ -168,5 +168,38 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     await expect(generateText({ model: bind("http://localhost:11434/v1", "real-cloud-key").model, prompt: "hi" })).rejects.toThrow(/ollama\.com/);
     expect(calls).toBe(before);
     expect((await generateText({ model: bind("http://localhost:11434/v1").model, prompt: "hi" })).text).toBe("ok");
+  });
+
+  it("azure bare-string login: execution layer pins to configured baseUrl host", async () => {
+    let seenApiKey: string | null = null;
+    const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
+      seenApiKey = new Request(input, init).headers.get("api-key");
+      return Response.json({
+        id: "resp_azure", object: "response", created_at: 1, status: "completed", model: "my-deployment",
+        output: [{ id: "msg", type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: "azure-ok", annotations: [] }] }],
+        usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+      });
+    });
+    const execution = createExecution(fetchFn);
+    const bound = execution.bindModel({
+      providerId: "azure", modelId: "my-deployment", supportsJsonSchemaOutput: false,
+      optionSpecs: { reasoningLevel: { map: "{}" }, maxOutputTokens: { map: "{}" } },
+      providerConfig: {
+        api: { type: "azure-openai-responses", baseUrl: "https://example.openai.azure.com/openai/v1" },
+        access: { type: "api-key", apiKey: "azure-key" },
+      },
+    });
+    const resolved = bound.resolveRequest({ options: { reasoningLevel: "disabled", maxOutputTokens: 32 } });
+    expect((await generateText({ model: resolved.model, prompt: "hello" })).text).toBe("azure-ok");
+    expect(seenApiKey).toBe("azure-key");
+  });
+
+  it("azure JSON-looking credentials without tenantHost shape fail closed instead of becoming the api-key", async () => {
+    const underlying = vi.fn<typeof fetch>(async () => Response.json({}));
+    for (const apiKey of ['{"apiKey":', '{"apiKey":"azure-key"}']) {
+      const shim = createAzureOpenAIResponsesFetch(underlying, apiKey, { expectedBaseUrl: "https://example.openai.azure.com/openai/v1" });
+      await expect(shim("https://example.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/credential is malformed/);
+    }
+    expect(underlying).not.toHaveBeenCalled();
   });
 });

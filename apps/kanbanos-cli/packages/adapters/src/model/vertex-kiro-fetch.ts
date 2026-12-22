@@ -685,11 +685,11 @@ function buildKiroRequest(body: {
   );
   const toolSpecs = toolChoiceIsNone(body.tool_choice) ? [] : Array.isArray(body.tools)
     ? body.tools.flatMap((tool: unknown) => {
-        if (typeof tool !== "object" || tool === null) return [];
+        if (typeof tool !== "object" || tool === null) throw new Error("Malformed Kiro tool spec: tool entry must be an object");
         const fn = (tool as Record<string, unknown>)["function"];
-        if (typeof fn !== "object" || fn === null) return [];
+        if (typeof fn !== "object" || fn === null) throw new Error("Malformed Kiro tool spec: missing function object");
         const record = fn as Record<string, unknown>;
-        if (typeof record["name"] !== "string") return [];
+        if (typeof record["name"] !== "string" || record["name"].length === 0) throw new Error("Malformed Kiro tool spec: function.name must be a non-empty string");
         return [
           {
             toolSpecification: {

@@ -74,10 +74,6 @@ function bindVertex(execution: AiSdkModelExecution, adcPath: string) {
       api: {
         type: "google-vertex",
         baseUrl: "https://aiplatform.googleapis.com",
-        headers: {
-          "x-kanbanos-vertex-project": "kanbanos-proj",
-          "x-kanbanos-vertex-location": "us-central1",
-        },
       },
       access: { type: "api-key", apiKey: adcPath },
     },
@@ -406,7 +402,7 @@ describe("google-vertex / kiro-api wire mapping", () => {
     ];
     for (const events of cases) {
       const underlying = vi.fn<typeof fetch>(async () => mk([...events.map((p) => encodeKiroFrame("toolUseEvent", p)), meta]));
-      const shim = createKiroFetch(underlying, { apiKey: "ksk_test-token" });
+      const shim = createKiroFetch(underlying, { apiKey: "ksk_test-token", allowUnauthenticatedToolFrames: true });
       const res = await shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) });
       const body = (await res.json()) as { choices: Array<{ message: { tool_calls?: Array<{ id: string; function: { name: string; arguments: string } }> } }> };
       expect(body.choices[0]?.message.tool_calls).toHaveLength(1);
@@ -437,8 +433,17 @@ describe("google-vertex / kiro-api wire mapping", () => {
   it("vertex resolves project before token exchange; non-publisher URLs strip secret/config headers", async () => {
     const tokenFetch = vi.fn<typeof fetch>(async () => Response.json({ access_token: "ya29.vertex-test", expires_in: 3600 }));
     const underlying = vi.fn<typeof fetch>(async () => Response.json({}));
-    const missingProject = createGoogleVertexFetch(underlying, { apiKey: "/nonexistent/adc.json", headers: {}, tokenFetch });
-    await expect(missingProject("https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent", { method: "POST", body: "{}" })).rejects.toThrow(/project is required/);
+    const savedProjectEnv = ["GOOGLE_CLOUD_PROJECT", "GCP_PROJECT", "GCLOUD_PROJECT"].map((name) => [name, process.env[name]] as const);
+    for (const [name] of savedProjectEnv) delete process.env[name];
+    try {
+      const missingProject = createGoogleVertexFetch(underlying, { apiKey: JSON.stringify({ adcPath: "/nonexistent/adc.json", adcSha256: "0".repeat(64) }), headers: {}, tokenFetch });
+      await expect(missingProject("https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent", { method: "POST", body: "{}" })).rejects.toThrow(/project is required/);
+    } finally {
+      for (const [name, value] of savedProjectEnv) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
     expect(tokenFetch).not.toHaveBeenCalled();
     expect(underlying).not.toHaveBeenCalled();
 
@@ -524,7 +529,7 @@ describe("google-vertex / kiro-api wire mapping", () => {
     ];
     const bytes = new Uint8Array(frames.reduce((s, f) => s + f.length, 0));
     let o = 0; for (const f of frames) { bytes.set(f, o); o += f.length; }
-    const shim = createKiroFetch(vi.fn<typeof fetch>(async () => new Response(bytes)), { apiKey: "ksk_test" });
+    const shim = createKiroFetch(vi.fn<typeof fetch>(async () => new Response(bytes)), { apiKey: "ksk_test", allowUnauthenticatedToolFrames: true });
     const res = await shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) });
     const body = (await res.json()) as { choices: Array<{ message: { tool_calls?: Array<{ id: string; function: { arguments: string } }> } }> };
     expect(body.choices[0]?.message.tool_calls?.map((c) => c.id)).toEqual(["call_1", "call_2"]);
@@ -538,7 +543,7 @@ describe("google-vertex / kiro-api wire mapping", () => {
     writeFileSync(adcPath, content, "utf8");
     const tokenBodies: string[] = [];
     const tokenFetch = vi.fn<typeof fetch>(async (input, init) => { tokenBodies.push(await new Request(input, init).text()); return Response.json({ access_token: "ya29.x", expires_in: 3600 }); });
-    const shim = createGoogleVertexFetch(vi.fn<typeof fetch>(async () => Response.json({})), { apiKey: JSON.stringify({ adcPath, adcSha256: createHash("sha256").update(content).digest("hex") }), headers: { "x-kanbanos-vertex-project": "p" }, tokenFetch });
+    const shim = createGoogleVertexFetch(vi.fn<typeof fetch>(async () => Response.json({})), { apiKey: JSON.stringify({ adcPath, adcSha256: createHash("sha256").update(content).digest("hex"), project: "p", location: "us-central1" }), tokenFetch });
     await shim("https://aiplatform.googleapis.com/v1/publishers/google/models/m:generateContent", { method: "POST", body: "{}" });
     expect(new URLSearchParams(tokenBodies[0] ?? "").get("refresh_token")).toBe("rt-noext");
   });
@@ -597,8 +602,9 @@ describe("google-vertex / kiro-api wire mapping", () => {
     const adc = writeAdcFile({ type: "authorized_user", client_id: "cid", client_secret: "cs", refresh_token: "rt" });
     const tokenFetch = vi.fn<typeof fetch>(async () => Response.json({ access_token: "tok", expires_in: 3600 }));
     const underlying = vi.fn<typeof fetch>(async () => Response.json({}));
-    for (const headers of [{ "x-kanbanos-vertex-project": "a/b" }, { "x-kanbanos-vertex-project": "../evil" }, { "x-kanbanos-vertex-project": "p", "x-kanbanos-vertex-location": "us/../x" }, { "x-kanbanos-vertex-project": "p", "x-kanbanos-vertex-location": "a/b" }]) {
-      const shim = createGoogleVertexFetch(underlying, { apiKey: adc, headers, tokenFetch });
+    const baseCredential = JSON.parse(adc) as Record<string, string>;
+    for (const bad of [{ project: "a/b" }, { project: "../evil" }, { location: "us/../x" }, { location: "a/b" }]) {
+      const shim = createGoogleVertexFetch(underlying, { apiKey: JSON.stringify({ ...baseCredential, ...bad }), headers: { "x-kanbanos-vertex-project": "p", "x-kanbanos-vertex-location": "us-central1" }, tokenFetch });
       await expect(shim("https://aiplatform.googleapis.com/v1/models/m:generateContent", { method: "POST", body: "{}" })).rejects.toThrow(/invalid/);
     }
     expect(tokenFetch).not.toHaveBeenCalled();
@@ -650,7 +656,7 @@ describe("google-vertex / kiro-api wire mapping", () => {
     ];
     const bytes = new Uint8Array(frames.reduce((s, f) => s + f.length, 0));
     let o = 0; for (const f of frames) { bytes.set(f, o); o += f.length; }
-    const shim = createKiroFetch(vi.fn<typeof fetch>(async () => new Response(bytes)), { apiKey: "ksk_test" });
+    const shim = createKiroFetch(vi.fn<typeof fetch>(async () => new Response(bytes)), { apiKey: "ksk_test", allowUnauthenticatedToolFrames: true });
     const res = await shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) });
     const body = (await res.json()) as { choices: Array<{ message: { tool_calls?: Array<{ function: { arguments: string } }> } }> };
     expect(JSON.parse(body.choices[0]?.message.tool_calls?.[0]?.function.arguments ?? "{}")).toEqual({ x: 1 });
@@ -666,11 +672,20 @@ describe("google-vertex / kiro-api wire mapping", () => {
       encodeKiroFrame("assistantResponseEvent", { content: "no-meta-" }),
       encodeKiroFrame("toolUseEvent", { id: "call_1", name: "f", input: "{\"x\":1}" }),
     ];
-    const shim = createKiroFetch(vi.fn<typeof fetch>(async () => mk(frames)), { apiKey: "ksk_test" });
+    const shim = createKiroFetch(vi.fn<typeof fetch>(async () => mk(frames)), { apiKey: "ksk_test", allowUnauthenticatedToolFrames: true });
     await expect(
       shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) }),
     ).rejects.toThrow(/Truncated Kiro event stream: missing metadataEvent/);
     const streamed = await shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }], stream: true }) });
     await expect(streamed.text()).rejects.toThrow(/Truncated Kiro/);
+  });
+
+  it("kiro rejects malformed tool specs instead of silently dropping them", async () => {
+    const underlying = vi.fn<typeof fetch>(async () => new Response("never"));
+    const shim = createKiroFetch(underlying, { apiKey: "ksk_test", allowUnauthenticatedToolFrames: true });
+    for (const tools of [[null], ["x"], [{}], [{ function: { name: "" } }], [{ function: { name: 42 } }]]) {
+      await expect(shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }], tools }) })).rejects.toThrow(/Malformed Kiro tool spec/);
+    }
+    expect(underlying).not.toHaveBeenCalled();
   });
 });

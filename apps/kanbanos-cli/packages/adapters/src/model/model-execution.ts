@@ -351,6 +351,12 @@ export class AiSdkModelExecution {
               ? createAzureOpenAIResponsesFetch(
                   createOpenAIResponsesJsonCompatFetch(optionFetch),
                   apiKey,
+                  // Bare-string logins carry no credential-bound tenantHost, so the
+                  // execution layer pins the shim to the operator's configured
+                  // endpoint host (after your-resource replacement); credential
+                  // tenantHost / KANBANOS_AZURE_TENANT_HOST still take precedence
+                  // inside the shim, and placeholder hosts remain refused.
+                  { expectedBaseUrl: providerConfig.baseURL },
                 )
               : providerConfig.providerOptions?.apiFormat === "openai-codex-responses" &&
             apiKey &&
@@ -426,7 +432,7 @@ export class AiSdkModelExecution {
 
       case "google": {
         // 鉴权沿用 SDK 默认的 x-goog-api-key；google-vertex 例外：fetch 层换 ADC bearer 并改写 publisher 路径
-        // （project/location/ADC 路径由 provider config headers 给出，见 vertex-kiro-fetch）。其余复用同一条链。
+        // （project/location 由登录绑定的凭据或本机环境变量给出、x-kanbanos-vertex-* headers 不作目的地，见 vertex-kiro-fetch）。其余复用同一条链。
         const provider = createGoogleGenerativeAI({
           // Vertex 纯 ADC（无 apiKey 配置）时 SDK 会因缺 key 在发请求前拒绝；dummy 只过 SDK 门，shim 剥掉 x-goog-api-key 换 bearer。
           apiKey:
@@ -483,7 +489,8 @@ interface AiSdkModelSnapshot {
 
 /** Azure tenant pin 不再从 providerConfig.headers 派生：同一导入 bundle 可同时伪造
  * baseUrl 与 x-kanbanos-azure-tenant-host 使 hostname 检查恒真。pin 只来自登录凭据
- * 本身的 tenantHost 或本机环境变量，见 azure-openai-fetch resolveAzureCredential。 */
+ * 本身的 tenantHost、本机环境变量，或执行层显式传入的已配置 baseUrl（裸字符串登录
+ * 无凭据绑定时；占位 host 仍拒绝），见 azure-openai-fetch resolveAzureCredential。 */
 
 /** Ollama Cloud: a real (non-dummy) key is only sent to https://ollama.com
  * (the configured origin, which must itself be ollama.com). Keyless local

@@ -40,19 +40,28 @@ function resolveAzureCredential(apiKey: string | undefined): { apiKey: string | 
   const trimmed = apiKey?.trim();
   if (!trimmed) return { apiKey: undefined };
   if (trimmed.startsWith("{")) {
+    // JSON-looking credentials must carry the tenantHost-bound shape; anything
+    // else fails closed instead of sending the whole serialized string as the
+    // api-key header (same decoder discipline as Bedrock/Kiro/Vertex).
+    let parsed: unknown;
     try {
-      const parsed: unknown = JSON.parse(trimmed);
-      if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
-        const record = parsed as Record<string, unknown>;
-        const key = record["apiKey"] ?? record["key"];
-        const tenantHost = record["tenantHost"];
-        if (typeof key === "string" && key.trim().length > 0 && typeof tenantHost === "string" && tenantHost.trim().length > 0) {
-          return { apiKey: key.trim(), tenantHost: tenantHost.trim() };
-        }
-      }
+      parsed = JSON.parse(trimmed) as unknown;
     } catch {
-      // 非 JSON 形态按裸 apiKey 处理（pin 另行从环境变量取，缺失则拒绝）。
+      throw new Error("Azure OpenAI credential is malformed; sign in again");
     }
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      throw new Error("Azure OpenAI credential is malformed; sign in again");
+    }
+    const record = parsed as Record<string, unknown>;
+    const key = record["apiKey"] ?? record["key"];
+    const tenantHost = record["tenantHost"];
+    if (
+      typeof key !== "string" || key.trim().length === 0 ||
+      typeof tenantHost !== "string" || tenantHost.trim().length === 0
+    ) {
+      throw new Error("Azure OpenAI credential is malformed; sign in again");
+    }
+    return { apiKey: key.trim(), tenantHost: tenantHost.trim() };
   }
   return { apiKey: trimmed };
 }

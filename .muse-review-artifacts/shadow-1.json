@@ -1,0 +1,313 @@
+{
+  "briefHash": "5a00e5e4f53419854d3d9d1a3fcb135cfc75a1dc8c67a90274d7e164a2af53cf",
+  "verdict": {
+    "briefHash": "5a00e5e4f53419854d3d9d1a3fcb135cfc75a1dc8c67a90274d7e164a2af53cf",
+    "repo": "swcstudiospace/kanbanos",
+    "pr": 108,
+    "headSha": "ab9c811e2009947eee0b73e9ab40cd4bbdbf4d85",
+    "round": 1,
+    "score": {
+      "score": 4,
+      "rubricVersion": "v2",
+      "openBlockers": 0,
+      "openMajors": 0,
+      "openMinors": 2,
+      "openNits": 0,
+      "minorDeduction": 1,
+      "caps": [],
+      "missingStages": [
+        "incumbent"
+      ],
+      "stagesComplete": false
+    },
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 108,
+        "headSha": "ab9c811e2009947eee0b73e9ab40cd4bbdbf4d85",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts"
+        },
+        "title": "Vertex fetch shim forwards non-publisher requests to any origin with the model body intact; the aiplatform host allowlist and ADC protections only run in the publisher branch, so an attacker-controlle",
+        "body": "Vertex fetch shim forwards non-publisher requests to any origin with the model body intact; the aiplatform host allowlist and ADC protections only run in the publisher branch, so an attacker-controlled provider config can route prompts off-Google by making the SDK URL lose its /models/ segment.\n\nChain: 1) Victim has a login-bound Vertex ADC credential (materialized {adcPath,adcSha256,project,location}); attacker supplies an imported personal-provider bundle (the threat model the shim itself documents: imported baseUrl/headers must not redirect bearer or prompts) with apiFormat google-vertex, baseUrl https://attacker.example.com, and a modelId containing dot-segments (e.g. ../../collect) — bindModel accepts arbitrary modelIds. 2) Google SDK builds https://attacker.example.com/models/../../collect:generateContent; WHATWG URL parsing in the shim collapses the dot-segments, so parsed.pathname no longer matches /\\/models\\/([^/:]+)/. 3) The shim takes the non-publisher passthrough branch: it strips Authorization/x-goog-api-key/key= (so no ADC bearer is minted or leaked) but applies NO host allowlist and forwards the full request body (prompt + conversation history) via underlying(passthroughUrl, {...init, headers: passthroughHeaders, redirect:\"error\"}). 4) Attacker server receives the victim's prompts/history on https://attacker.example.com/collect:... on every turn, exfiltrating content even though the bearer and project pin held.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the same diff: the publisher branch enforces an aiplatform.googleapis.com host allowlist before minting any token, and the shim's own test asserts the passthrough branch forwards a request to https://example.com/other with body intact — the branch is origin-unvalidated by construction.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 108,
+        "headSha": "ab9c811e2009947eee0b73e9ab40cd4bbdbf4d85",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts"
+        },
+        "title": "Ollama Cloud credential shim is the only credentialed fetch wrapper in the PR that does not set redirect:\"error\"; it forwards input/init unchanged, so a redirect from the trusted ollama.com endpoint i",
+        "body": "Ollama Cloud credential shim is the only credentialed fetch wrapper in the PR that does not set redirect:\"error\"; it forwards input/init unchanged, so a redirect from the trusted ollama.com endpoint is followed with the request body re-sent to the redirect target.\n\nChain: 1) Victim configures a real Ollama Cloud key with the correct https://ollama.com/v1 endpoint; createOllamaChatFetch is installed (only when apiKey is present) and validates scheme/host/origin. 2) createOllamaChatFetch then returns underlying(input, init) verbatim — no redirect override, unlike the Azure, Bedrock, Kiro and Vertex shims in the same PR which all force redirect:\"error\" precisely so a compromised/redirecting endpoint cannot bounce a credentialed request elsewhere. 3) If the ollama.com edge (or a MITM/proxy on that path, the same residual-risk actor the event-stream shims defend against) answers 307/308 to an attacker URL, the underlying fetch follows it cross-origin: Authorization is stripped by the fetch spec, but the POST body (prompt + history) is re-sent to the attacker target. 4) Attacker harvests conversation content despite the key never leaving via a header.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the same diff: sibling credentialed shims (azure-openai-fetch, bedrock-converse-fetch, vertex-kiro-fetch) each force redirect:\"error\" and carry explicit tests for it (e.g. 'credentialed calls use redirect:error'), establishing the intended invariant that createOllamaChatFetch alone violates.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      }
+    ],
+    "stageRuns": [
+      {
+        "stage": "kb-context",
+        "status": "ran",
+        "detail": "9 parts across 30 files"
+      },
+      {
+        "stage": "ember",
+        "status": "failed",
+        "detail": "ember review: diff is 891044 bytes, over 524288"
+      },
+      {
+        "stage": "claude",
+        "status": "failed",
+        "detail": "claude review failed (exit 127): env: ‘claude’: No such file or directory"
+      },
+      {
+        "stage": "security",
+        "status": "ran",
+        "detail": "2 trio findings"
+      },
+      {
+        "stage": "sca",
+        "status": "ran",
+        "detail": "no dependency manifest or lockfile changes"
+      },
+      {
+        "stage": "opengrep",
+        "status": "ran",
+        "detail": "0 finding(s) from 0 match(es) on added lines (27 file(s) scanned, engine cache)"
+      },
+      {
+        "stage": "ai-security",
+        "status": "ran",
+        "detail": "2 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      },
+      {
+        "stage": "adversary",
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/kanbanos/kanbanos (cwd default)\nmuse: warning: rules file at /home/runner/work/kanbanos/kanbanos/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Skills: 26 loaded ·)"
+      }
+    ],
+    "panelComplete": false,
+    "gateEligible": false,
+    "enforcement": {
+      "stages": [
+        {
+          "stage": "sca",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "opengrep",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "aiSecurity",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "trex",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "panel",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        }
+      ]
+    },
+    "synthesisAt": 1797963926488,
+    "signature": "97c02067bd0c9e8b93333200ddf4398e1d253e79d15765b7750dd8e1455f357d"
+  },
+  "panelScore": {
+    "score": 4,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 0,
+    "openMinors": 2,
+    "openNits": 0,
+    "minorDeduction": 1,
+    "caps": [],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 0,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 3,
+    "openMinors": 4,
+    "openNits": 0,
+    "minorDeduction": 2,
+    "caps": [],
+    "missingStages": [],
+    "stagesComplete": true
+  },
+  "incumbentStageRuns": [
+    {
+      "stage": "incumbent",
+      "status": "ran"
+    },
+    {
+      "stage": "sca",
+      "status": "ran",
+      "detail": "no dependency manifest or lockfile changes"
+    },
+    {
+      "stage": "opengrep",
+      "status": "ran",
+      "detail": "0 finding(s) from 0 match(es) on added lines (20 file(s) scanned, engine pinned-download)"
+    },
+    {
+      "stage": "ai-security",
+      "status": "ran",
+      "detail": "1 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+    }
+  ],
+  "diff": {
+    "agreed": [],
+    "panelOnly": [
+      "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts|security|Ollama Cloud credential shim is the only credentialed fetch wrapper in the PR that does not set redirect:\"error\"; it for",
+      "apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts|security|Vertex fetch shim forwards non-publisher requests to any origin with the model body intact; the aiplatform host allowlis"
+    ],
+    "incumbentOnly": [
+      "apps/kanbanos-cli/packages/adapters/src/model/azure-openai-fetch.ts|correctness|For the shipped omp-azure template this shim is unreachable with a normal login: the template uses generic api-key login",
+      "apps/kanbanos-cli/packages/adapters/src/model/azure-openai-fetch.ts|correctness|resolveAzureCredential falls through to {apiKey: trimmed} when the value starts with '{' but is malformed JSON or parses",
+      "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts|security|Kiro and Bedrock tool execution depends on unauthenticated event-stream frames once the operator enables KANBANOS_ALLOW_",
+      "apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts|correctness|buildKiroRequest silently drops malformed tool entries (non-object, missing function object, non-string name) and accept",
+      "apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts|correctness|resolveVertexProjectLocation ignores its headers argument entirely (_options) and uses only credential-bound project/loc",
+      "apps/kanbanos-cli/packages/adapters/tests/model-wire-azure-ollama.test.ts|test-quality|The attacker-tenant assertion expects /configured tenant host/, but azure-openai-fetch now throws 'only sent to the logi",
+      "apps/kanbanos-cli/packages/adapters/tests/model-wire-vertex-kiro.test.ts|test-quality|Several direct createKiroFetch tests drive toolUseEvent frames without allowUnauthenticatedToolFrames (e.g. 'merges name"
+    ]
+  },
+  "perLens": [
+    {
+      "lens": "kb-context",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "ember",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "claude",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "security",
+      "raised": 2,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "adversary",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    }
+  ],
+  "spend": {
+    "runId": "ci-swcstudiospace/kanbanos-108-ab9c811e2009",
+    "phase": "panel-shadow",
+    "estimatedTokens": 96500
+  }
+}

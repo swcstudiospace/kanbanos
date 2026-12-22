@@ -131,7 +131,7 @@ const API_TYPE_META = Object.freeze({
  * 模板用占位 host，用户在个人配置里把 your-resource 换成自己的 Azure resource 名后才可校验/调用。 */
 const AZURE_PLACEHOLDER_BASE_URL = "https://your-resource.openai.azure.com/openai/v1";
 /** Vertex catalog endpoint 带 {location} 模板（GOOGLE_VERTEX_BASE_URL），normalizeBaseUrl 后为 null；
- * 模板用全球端点占位，project/location 由用户在个人配置 headers（x-kanbanos-vertex-*）给出。 */
+ * 模板用全球端点占位，project/location 由用户登录时录入凭据（或本机 env）给出；x-kanbanos-vertex-* headers 不被当作目的地。 */
 const VERTEX_PLACEHOLDER_BASE_URL = "https://aiplatform.googleapis.com";
 /** Kiro runtime endpoint 按 region 分 host（runtime.{region}.kiro.dev）；无 region 的模板用 us-east-1 占位，凭据里的 region 决定实际 host。 */
 const KIRO_PLACEHOLDER_BASE_URL = "https://runtime.us-east-1.kiro.dev";
