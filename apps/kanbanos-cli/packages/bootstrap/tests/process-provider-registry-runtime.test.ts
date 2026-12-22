@@ -144,69 +144,47 @@ describe("process provider registry runtime", () => {
       // 失败时抛出最后一次等待的错误。递增 revision 保证每次重试都是新内容而非同内容重写。
       // 重试预算截断到 3s，并给本 it 显式 10s 超时，为 finally 的 dispose 与 afterEach 清理留余量，
       // 避免诊断错误被 Vitest 默认 5s 超时吞掉。
-      const deadline = Date.now() + 3_000;
+      // F-14: 最多两次写入、每次固定 1.5s 等待窗（不再按剩余时间截断到近零而自旋）：
+      // 先写一次递增 revision 并等快照发布，仅当该写未被观察到才写第二次，避免 watcher
+      // 迟滞时每轮无条件递增+重写覆盖在途 rename。观察谓词接受任一 >= 初始+1 的新 revision：
+      // watcher 迟滞处理第一次写入时快照可能停在第一次的 revision，仍证明更新已重新发布
+      //（只认最后一次写入值会把已落地的写入误判/漏掉）。收尾再有界轮询 1s 覆盖末次落地迟滞。
+      const initialRevision = builtin.revision as number;
       let lastError: unknown = null;
       let observed = false;
       let attempts = 0;
-      let lastExpectedRevision: number | undefined;
-      let backoffMs = 100;
-      while (Date.now() < deadline) {
+      const assertObservedNewer = () => {
+        const next = runtime.runtime.registryService.getSnapshot()!;
+        const m = /^kanbanos-builtin:(\d+):/.exec(next.config.kanbanosBuiltinRevision);
+        expect(m).toBeTruthy();
+        expect(Number(m![1])).toBeGreaterThanOrEqual(initialRevision + 1);
+        expect(next.account.basedOnKanbanOSBuiltinRevision).toBe(next.config.kanbanosBuiltinRevision);
+      };
+      for (let attempt = 0; attempt < 2 && !observed; attempt++) {
         attempts += 1;
-        builtin.revision += 1;
-        lastExpectedRevision = builtin.revision;
+        builtin.revision = initialRevision + attempts;
+        await writeAtomically();
         try {
-          await writeAtomically();
-          const remaining = deadline - Date.now();
-          if (remaining <= 0) break;
-          await vi.waitFor(
-            () => {
-              const next = runtime.runtime.registryService.getSnapshot()!;
-              expect(next.config.kanbanosBuiltinRevision).toMatch(`kanbanos-builtin:${lastExpectedRevision}:`);
-              expect(next.account.basedOnKanbanOSBuiltinRevision).toBe(next.config.kanbanosBuiltinRevision);
-            },
-            { timeout: Math.min(750, remaining), interval: 100 },
-          );
+          await vi.waitFor(assertObservedNewer, { timeout: 1_500, interval: 100 });
           observed = true;
           lastError = null;
-          break;
         } catch (error) {
           lastError = error;
-          const remaining = deadline - Date.now();
-          if (remaining <= 0) break;
-          await new Promise((resolve) => setTimeout(resolve, Math.min(backoffMs, remaining)));
-          backoffMs = Math.min(backoffMs * 2, 500);
         }
       }
-      if (!observed && lastExpectedRevision !== undefined) {
-        // Deadline boundary: the last writeAtomically() may have landed just
-        // before the deadline while the watcher has not processed the rename
-        // yet. Poll (bounded, past the loop deadline) instead of one immediate
-        // snapshot read, so a successful write is not lost to watcher lag.
-        await vi
-          .waitFor(
-            () => {
-              const finalSnapshot = runtime.runtime.registryService.getSnapshot()!;
-              expect(finalSnapshot.config.kanbanosBuiltinRevision).toMatch(
-                `kanbanos-builtin:${lastExpectedRevision}:`,
-              );
-              expect(finalSnapshot.account.basedOnKanbanOSBuiltinRevision).toBe(
-                finalSnapshot.config.kanbanosBuiltinRevision,
-              );
-            },
-            { timeout: 1_000, interval: 50 },
-          )
-          .then(
-            () => {
-              observed = true;
-              lastError = null;
-            },
-            () => {},
-          );
+      if (!observed) {
+        await vi.waitFor(assertObservedNewer, { timeout: 1_000, interval: 50 }).then(
+          () => {
+            observed = true;
+            lastError = null;
+          },
+          () => {},
+        );
       }
       if (!observed) {
         const snapshotRevision = runtime.runtime.registryService.getSnapshot()?.config.kanbanosBuiltinRevision;
         throw new Error(
-          `builtin revision ${lastExpectedRevision} not observed after ${attempts} attempts (snapshot=${String(snapshotRevision)})`,
+          `new builtin revision >= ${initialRevision + 1} not observed after ${attempts} attempts (snapshot=${String(snapshotRevision)})`,
           { cause: lastError ?? undefined },
         );
       }
