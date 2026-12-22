@@ -177,6 +177,22 @@ describe("process provider registry runtime", () => {
           backoffMs = Math.min(backoffMs * 2, 500);
         }
       }
+      if (!observed && lastExpectedRevision !== undefined) {
+        // Deadline boundary: the last writeAtomically()/waitFor may have landed
+        // after the loop sliced the remaining budget; re-check the snapshot
+        // once before throwing so success does not depend on wall-clock slicing.
+        const finalSnapshot = runtime.runtime.registryService.getSnapshot();
+        if (
+          finalSnapshot?.config.kanbanosBuiltinRevision.startsWith(
+            `kanbanos-builtin:${lastExpectedRevision}:`,
+          ) &&
+          finalSnapshot.account.basedOnKanbanOSBuiltinRevision ===
+            finalSnapshot.config.kanbanosBuiltinRevision
+        ) {
+          observed = true;
+          lastError = null;
+        }
+      }
       if (!observed) {
         const snapshotRevision = runtime.runtime.registryService.getSnapshot()?.config.kanbanosBuiltinRevision;
         throw new Error(

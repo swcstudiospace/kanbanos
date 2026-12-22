@@ -67,27 +67,44 @@ const root = process.env.KANBANOS_SOURCE_SMOKE_ROOT;
 let smokeToken = '';
 let smokeError = '';
 let rawSecretForScrub = '';
-let rawSecretFragmentScrub = [];
-let rawSecretFragmentScrubFor = '';
+let scrubCacheKey = '';
+let scrubEntries = [];
 function scrubSmokeText(text) {
   let out = String(text);
-  // F-43: 投递失败路径上 smokeToken/smokeError 尚未赋值，错误信息里可能只带原始密钥文件的
-  // >=8 子串（token 片段）；只按整文件脱敏漏掉片段。此处缓存原始文件全部 >=8 片段的
-  // 字面与分隔符容忍脱敏，失败路径与正常路径同等覆盖。
-  if (rawSecretForScrub && rawSecretFragmentScrubFor !== rawSecretForScrub) {
-    rawSecretFragmentScrubFor = rawSecretForScrub;
+  // F-43: 投递失败路径上 smokeToken/smokeError 尚未赋值，错误信息里可能只带 token/error 片段；
+  // 此时从原始密钥 JSON 中仅提取 token/error 值（不对其全文做 O(n^2) 子串枚举）。
+  // 片段只从这两个值派生（长度 >=8、去重、按长度降序），分隔符容忍正则按
+  // 「distinct 值集合」预编译一次并缓存，避免每次 console/logger 调用重建。
+  let tokenForScrub = smokeToken;
+  let errorForScrub = smokeError;
+  if ((!tokenForScrub || !errorForScrub) && rawSecretForScrub) {
+    try {
+      const parsed = JSON.parse(rawSecretForScrub);
+      if (!tokenForScrub && typeof parsed.token === 'string') tokenForScrub = parsed.token;
+      if (!errorForScrub && typeof parsed.error === 'string') errorForScrub = parsed.error;
+    } catch {}
+  }
+  const cacheKey = [tokenForScrub, errorForScrub, rawSecretForScrub].join('\0');
+  if (cacheKey !== scrubCacheKey) {
+    scrubCacheKey = cacheKey;
+    const sepRegex = (value) => new RegExp(value.split('').map((ch) => ch.replace(/[.*+?^\${}()|[\]\\]/g, '\\$&')).join('[\\s|,;"\\']*'), 'g');
     const fragments = new Set();
-    for (let len = 8; len <= rawSecretForScrub.length; len++) for (let i = 0; i + len <= rawSecretForScrub.length; i++) fragments.add(rawSecretForScrub.slice(i, i + len));
-    rawSecretFragmentScrub = [...fragments].sort((a, b) => b.length - a.length).map((frag) => [frag, new RegExp(frag.split('').map((ch) => ch.replace(/[.*+?^\${}()|[\]\\]/g, '\\$&')).join('[\\s|,;"\\']*'), 'g')]);
+    for (const value of [tokenForScrub, errorForScrub]) {
+      if (!value) continue;
+      for (let len = 8; len <= value.length; len++) for (let i = 0; i + len <= value.length; i++) fragments.add(value.slice(i, i + len));
+    }
+    const values = [...new Set([tokenForScrub, errorForScrub, rawSecretForScrub].filter(Boolean))];
+    const literalVariants = new Set();
+    for (const value of values) {
+      for (const variant of [value, encodeURIComponent(value), encodeURI(value), Buffer.from(value).toString('base64'), Buffer.from(value).toString('base64url'), Buffer.from(value).toString('hex'), Buffer.from(value, 'utf16le').toString('base64')]) if (variant) literalVariants.add(variant);
+    }
+    for (const frag of fragments) literalVariants.add(frag);
+    const sepLiterals = new Set([...values, ...fragments]);
+    scrubEntries = [...literalVariants].sort((a, b) => b.length - a.length).filter((lit) => lit.length >= 8 || sepLiterals.has(lit)).map((lit) => [lit, sepLiterals.has(lit) && lit.length >= 8 ? sepRegex(lit) : null]);
   }
-  for (const value of [smokeToken, smokeError, rawSecretForScrub].filter(Boolean)) {
-    const variants = [value, encodeURIComponent(value), encodeURI(value), Buffer.from(value).toString('base64'), Buffer.from(value).toString('base64url'), Buffer.from(value).toString('hex'), Buffer.from(value, 'utf16le').toString('base64')];
-    for (const variant of variants.filter(Boolean)) out = out.split(variant).join('[redacted]');
-    if (value.length >= 8) out = out.replace(new RegExp(value.split('').map((ch) => ch.replace(/[.*+?^\${}()|[\]\\]/g, '\\$&')).join('[\\s|,;"\\']*'), 'g'), '[redacted]');
-  }
-  for (const [frag, fragRegex] of rawSecretFragmentScrub) {
-    out = out.split(frag).join('[redacted]');
-    out = out.replace(fragRegex, '[redacted]');
+  for (const [lit, litRegex] of scrubEntries) {
+    out = out.split(lit).join('[redacted]');
+    if (litRegex) out = out.replace(litRegex, '[redacted]');
   }
   return out;
 }
@@ -312,16 +329,16 @@ async function waitFor(predicate, what, timeoutMs) {
       autoUpdater.checkForUpdates = stubCheckForUpdates;
       try {
         const feedAfterCheck = typeof autoUpdater.getFeedURL === 'function' ? autoUpdater.getFeedURL() : null;
-        if (feedAfterCheck) appliedFeedProvider = feedProviderOf(feedAfterCheck);
-      } catch {}
+        appliedFeedProvider = feedAfterCheck ? feedProviderOf(feedAfterCheck) : null;
+      } catch { appliedFeedProvider = null; }
     }
     // F-45: 最终 feed 证据无条件重采一次——不依赖真实 check 是否运行/ settle（skipRealCheck
     // 的 appimage 子集没有上方重采机会、慢 CI 上 feed 也可能在 check 期间才迟到应用）；
     // 上方 20s 等待已给 init 期应用留足时间，此处重采覆盖等到与 check 返回后的两种时点。
     try {
       const feedFinal = typeof autoUpdater.getFeedURL === 'function' ? autoUpdater.getFeedURL() : null;
-      if (feedFinal) appliedFeedProvider = feedProviderOf(feedFinal);
-    } catch {}
+      appliedFeedProvider = feedFinal ? feedProviderOf(feedFinal) : null;
+    } catch { appliedFeedProvider = null; }
   }
   const result = {
     scenario, deepLinks, startup,
@@ -728,10 +745,10 @@ async function runFixture(scenario, root, extraEnv) {
         const graceful = await Promise.race([exited.then(() => true), new Promise((done) => setTimeout(() => done(false), 5_000))]);
         if (!graceful) {
           try { child.kill("SIGKILL"); } catch {}
-          // F-45: SIGKILL 不可被子进程忽略——须无条件等到真实 exit 才 rm(secretDir)/reject。
-          // 原 5s race 放弃等待会让仍存活的夹具进程在后续场景复用同一 artifactDir 时
-          // 继续持有/写入 secret 与 root；不设第二道超时，卡死在此即胜过假成功推进。
-          await exited;
+          // Bounded final deadline after SIGKILL: if `exited` never fires
+          // (already reaped/zombie/platform semantics), do not hang forever —
+          // force-remove secretDir below and reject with the timeout error.
+          await Promise.race([exited, new Promise((done) => setTimeout(done, 5_000))]);
         }
         await rm(secretDir, { recursive: true, force: true }).catch(() => {});
         if (!settled) { settled = true; rejectExit(new Error("Electron fixture timed out for " + scenario.name + "; see " + resolve(root, "runtime.log"))); }
