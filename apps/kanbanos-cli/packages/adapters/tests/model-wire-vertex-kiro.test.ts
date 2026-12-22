@@ -303,6 +303,15 @@ describe("google-vertex / kiro-api wire mapping", () => {
     expect(underlying).not.toHaveBeenCalled();
   });
 
+  it("kiro malformed and non-object JSON bodies fail closed instead of fabricating a prompt", async () => {
+    const underlying = vi.fn<typeof fetch>(async () => new Response("never"));
+    const shim = createKiroFetch(underlying, { apiKey: "ksk_test-token" });
+    for (const body of ["{not json", "", '["hi"]', '"hi"', "null", "42"]) {
+      await expect(shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body })).rejects.toThrow(/Kiro request body is not (valid JSON|a JSON object)/);
+    }
+    expect(underlying).not.toHaveBeenCalled();
+  });
+
   it("vertex Request+init: init method/body/signal overrides are honored, merged headers keep Authorization", async () => {
     const adcPath = writeAdcFile({ type: "authorized_user", client_id: "cid", client_secret: "cs", refresh_token: "rt" });
     const tokenFetch = vi.fn<typeof fetch>(async () => Response.json({ access_token: "ya29.vertex-test", expires_in: 3600 }));

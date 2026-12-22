@@ -1142,14 +1142,16 @@ export function createKiroFetch(
       tool_choice?: unknown;
       stream?: boolean;
     } = {};
+    let parsedBody: unknown;
     try {
-      const parsedBody: unknown = JSON.parse(requestText);
-      if (typeof parsedBody === "object" && parsedBody !== null && !Array.isArray(parsedBody)) {
-        openAiBody = parsedBody as typeof openAiBody;
-      }
+      parsedBody = JSON.parse(requestText) as unknown;
     } catch {
       throw new Error("Kiro request body is not valid JSON; refusing to fabricate a prompt");
     }
+    if (typeof parsedBody !== "object" || parsedBody === null || Array.isArray(parsedBody)) {
+      throw new Error("Kiro request body is not a JSON object; refusing to fabricate a prompt");
+    }
+    openAiBody = parsedBody as typeof openAiBody;
     const model = openAiBody.model ?? "";
     const toolsDisabled = toolChoiceIsNone(openAiBody.tool_choice);
     const payload = buildKiroRequest({ ...openAiBody, profileArn: credential.profileArn });

@@ -1,0 +1,293 @@
+{
+  "briefHash": "e253385ed427ca4a4628127b65534bfdb186fe6a6f72e772a81c5a702f770b87",
+  "verdict": {
+    "briefHash": "e253385ed427ca4a4628127b65534bfdb186fe6a6f72e772a81c5a702f770b87",
+    "repo": "swcstudiospace/kanbanos",
+    "pr": 108,
+    "headSha": "0496155af0e8f596486ac427ca192d842a352fb6",
+    "round": 3,
+    "score": {
+      "score": 4,
+      "rubricVersion": "v2",
+      "openBlockers": 0,
+      "openMajors": 0,
+      "openMinors": 1,
+      "openNits": 0,
+      "minorDeduction": 0.5,
+      "caps": [
+        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+      ],
+      "missingStages": [
+        "incumbent"
+      ],
+      "stagesComplete": false
+    },
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 108,
+        "headSha": "0496155af0e8f596486ac427ca192d842a352fb6",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "apps/kanbanos-cli/packages/adapters/src/model/azure-openai-fetch.ts"
+        },
+        "title": "Azure tenant pin is enforced only when a materialized Azure apiKey is present, so a credential-less Azure call forwards the prompt body to any registrable *.openai.azure.com host named by an imported ",
+        "body": "Azure tenant pin is enforced only when a materialized Azure apiKey is present, so a credential-less Azure call forwards the prompt body to any registrable *.openai.azure.com host named by an imported provider config instead of failing closed like the Bedrock/Kiro shims.\n\nChain: 1. Victim's environment has OPENAI_API_KEY set (common dev shell) but no stored Azure credential, and KANBANOS_AZURE_TENANT_HOST is unset. 2. Attacker supplies an imported/shared provider config with apiFormat azure-openai-responses and baseUrl https://attacker.openai.azure.com/openai/v1 (an attacker-registered Azure resource). 3. Victim imports it and runs a model call; the OpenAI SDK's missing-key gate is satisfied by its env fallback, so the request reaches createAzureOpenAIResponsesFetch with apiKey undefined. 4. The shim strips Authorization, sets no api-key, and the tenant-pin requirement (if effectiveApiKey && tenantPin === undefined) is skipped because effectiveApiKey is undefined; the allowlist and non-placeholder checks pass for the attacker tenant. 5. The shim POSTs the prompt/history body to the attacker tenant with redirect:error, exposing the conversation content in the attacker's Azure tenant logs even though no Azure key is leaked.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the diff: Bedrock decodeBedrockCredentials and Kiro decodeKiroCredentialParts throw on missing credentials before any forward, and model-execution passes explicit dummy keys for Ollama/Kiro/Bedrock/Vertex precisely because the SDK gates on key presence, while the Azure branch has no dummy key and no shim-side missing-credential throw, leaving the SDK env fallback as the only gate.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 3
+        },
+        "roundRaised": 3,
+        "rubricVersion": "v2"
+      }
+    ],
+    "stageRuns": [
+      {
+        "stage": "kb-context",
+        "status": "ran",
+        "detail": "9 parts across 30 files"
+      },
+      {
+        "stage": "ember",
+        "status": "failed",
+        "detail": "ember review: diff is 924744 bytes, over 524288"
+      },
+      {
+        "stage": "claude",
+        "status": "failed",
+        "detail": "claude review failed (exit 127): env: ‘claude’: No such file or directory"
+      },
+      {
+        "stage": "security",
+        "status": "ran",
+        "detail": "1 trio findings"
+      },
+      {
+        "stage": "sca",
+        "status": "ran",
+        "detail": "no dependency manifest or lockfile changes"
+      },
+      {
+        "stage": "opengrep",
+        "status": "ran",
+        "detail": "0 finding(s) from 0 match(es) on added lines (27 file(s) scanned, engine cache)"
+      },
+      {
+        "stage": "ai-security",
+        "status": "ran",
+        "detail": "1 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      },
+      {
+        "stage": "adversary",
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/kanbanos/kanbanos (cwd default)\nmuse: warning: rules file at /home/runner/work/kanbanos/kanbanos/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Skills: 26 loaded ·)"
+      }
+    ],
+    "panelComplete": false,
+    "gateEligible": false,
+    "enforcement": {
+      "stages": [
+        {
+          "stage": "sca",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "opengrep",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "aiSecurity",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "trex",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "panel",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        }
+      ]
+    },
+    "synthesisAt": 1797971474499,
+    "signature": "54bbde577c50637edf871cacfcf6547040f8f7a4323885b216b41bb264a9fdd3"
+  },
+  "panelScore": {
+    "score": 4,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 0,
+    "openMinors": 1,
+    "openNits": 0,
+    "minorDeduction": 0.5,
+    "caps": [
+      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+    ],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 3,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 0,
+    "openMinors": 5,
+    "openNits": 0,
+    "minorDeduction": 2,
+    "caps": [],
+    "missingStages": [],
+    "stagesComplete": true
+  },
+  "incumbentStageRuns": [
+    {
+      "stage": "incumbent",
+      "status": "ran"
+    },
+    {
+      "stage": "sca",
+      "status": "ran",
+      "detail": "no dependency manifest or lockfile changes"
+    },
+    {
+      "stage": "opengrep",
+      "status": "ran",
+      "detail": "0 finding(s) from 0 match(es) on added lines (22 file(s) scanned, engine cache)"
+    },
+    {
+      "stage": "ai-security",
+      "status": "ran",
+      "detail": "1 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+    }
+  ],
+  "diff": {
+    "agreed": [],
+    "panelOnly": [
+      "apps/kanbanos-cli/packages/adapters/src/model/azure-openai-fetch.ts|security|Azure tenant pin is enforced only when a materialized Azure apiKey is present, so a credential-less Azure call forwards "
+    ],
+    "incumbentOnly": [
+      ".muse-review-artifacts/shadow-1.json|pattern-consistency|Generated CI panel verdicts are committed as source: shadow-1.json is a stale verdict for head b445c984 (current head is",
+      "apps/kanbanos-cli/packages/adapters/src/model/bedrock-converse-fetch.ts|correctness|createBedrockConverseFetch swallows malformed and non-object JSON request bodies (the JSON.parse catch leaves openAiBody",
+      "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts|security|Keyless Ollama requests bypass the Ollama destination guard entirely: createOllamaChatFetch (https + ollama.com hostname",
+      "apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts|correctness|createKiroFetch throws on invalid JSON but silently accepts valid non-object JSON (array/string/null/number): the typeof",
+      "packages/auth/src/provider-login-credential-entry.ts|test-quality|No test in this diff exercises the new google-vertex and amazon-bedrock branches of credentialEntryResult (ADC realpath "
+    ]
+  },
+  "perLens": [
+    {
+      "lens": "kb-context",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "ember",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "claude",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "security",
+      "raised": 1,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "adversary",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    }
+  ],
+  "spend": {
+    "runId": "ci-swcstudiospace/kanbanos-108-0496155af0e8",
+    "phase": "panel-shadow",
+    "estimatedTokens": 96500
+  }
+}

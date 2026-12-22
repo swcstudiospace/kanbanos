@@ -691,14 +691,16 @@ export function createBedrockConverseFetch(
       top_p?: number;
       stream?: boolean;
     } = {};
+    let parsedBody: unknown;
     try {
-      const parsedBody: unknown = JSON.parse(requestText);
-      if (typeof parsedBody === "object" && parsedBody !== null && !Array.isArray(parsedBody)) {
-        openAiBody = parsedBody as typeof openAiBody;
-      }
+      parsedBody = JSON.parse(requestText) as unknown;
     } catch {
-      // 空/非 JSON body 按无消息处理，Bedrock 会拒绝，错误原样透出优于本地猜测。
+      throw new Error("Amazon Bedrock request body is not valid JSON; refusing to fabricate an empty prompt");
     }
+    if (typeof parsedBody !== "object" || parsedBody === null || Array.isArray(parsedBody)) {
+      throw new Error("Amazon Bedrock request body is not a JSON object; refusing to fabricate an empty prompt");
+    }
+    openAiBody = parsedBody as typeof openAiBody;
     const model = openAiBody.model ?? "";
     const payload = JSON.stringify(buildConverseRequest(openAiBody));
     const rawUrl = input instanceof Request ? input.url : typeof input === "string" ? input : input.href;

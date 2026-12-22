@@ -190,6 +190,16 @@ describe("bedrock-converse-stream wire mapping", () => {
     expect(underlying).not.toHaveBeenCalled();
   });
 
+  it("malformed and non-object JSON bodies fail closed instead of signing an empty ConverseStream request", async () => {
+    const underlying = vi.fn<typeof fetch>(async () => new Response("never"));
+    const shim = createBedrockConverseFetch(underlying, { apiKey: TEST_CREDENTIALS });
+    const url = "https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions";
+    for (const body of ["{not json", "", '["hi"]', '"hi"', "null", "42"]) {
+      await expect(shim(url, { method: "POST", body })).rejects.toThrow(/Amazon Bedrock request body is not (valid JSON|a JSON object)/);
+    }
+    expect(underlying).not.toHaveBeenCalled();
+  });
+
   it("malformed URL fails closed instead of forwarding credentialed init", async () => {
     const underlying = vi.fn<typeof fetch>(async () => new Response("never"));
     const shim = createBedrockConverseFetch(underlying, { apiKey: TEST_CREDENTIALS });
