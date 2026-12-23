@@ -675,6 +675,15 @@ function mapFinishReason(stopReason: string | undefined): string {
   }
 }
 
+function toolChoiceIsNone(toolChoice: unknown): boolean {
+  return (
+    toolChoice === "none" ||
+    (typeof toolChoice === "object" &&
+      toolChoice !== null &&
+      (toolChoice as Record<string, unknown>)["type"] === "none")
+  );
+}
+
 function openAiChunk(
   model: string,
   delta: Record<string, unknown>,
@@ -760,6 +769,7 @@ export function createBedrockConverseFetch(
     }
     openAiBody = parsedBody as typeof openAiBody;
     const model = openAiBody.model ?? "";
+    const toolsDisabled = toolChoiceIsNone(openAiBody.tool_choice);
     const payload = JSON.stringify(buildConverseRequest(openAiBody));
     const rawUrl = input instanceof Request ? input.url : typeof input === "string" ? input : input.href;
     let base: URL;
@@ -877,7 +887,7 @@ export function createBedrockConverseFetch(
                   typeof start === "object" && start !== null
                     ? (start as Record<string, unknown>)["toolUse"]
                     : undefined;
-                if (typeof toolUse === "object" && toolUse !== null) {
+                if (typeof toolUse === "object" && toolUse !== null && !toolsDisabled) {
                   if (!options.allowUnauthenticatedToolFrames) {
                     throw new Error("Amazon Bedrock toolUse frames are unauthenticated (event-stream CRC32 is unkeyed) and are refused by default; set KANBANOS_ALLOW_UNAUTHENTICATED_EVENTSTREAM_TOOL_CALLS=1 only if your TLS path to bedrock-runtime is fully trusted");
                   }
@@ -940,7 +950,7 @@ export function createBedrockConverseFetch(
                 );
               }
             }
-            controller.enqueue(encoder.encode(openAiChunk(model, {}, mapFinishReason(stopReason), usage)));
+            controller.enqueue(encoder.encode(openAiChunk(model, {}, toolsDisabled ? "stop" : mapFinishReason(stopReason), usage)));
             controller.enqueue(encoder.encode("data: [DONE]\n\n"));
             controller.close();
           } catch (error) {
@@ -962,7 +972,7 @@ export function createBedrockConverseFetch(
         const start = frame.payload["start"];
         const toolUse =
           typeof start === "object" && start !== null ? (start as Record<string, unknown>)["toolUse"] : undefined;
-        if (typeof toolUse === "object" && toolUse !== null) {
+        if (typeof toolUse === "object" && toolUse !== null && !toolsDisabled) {
           if (!options.allowUnauthenticatedToolFrames) {
             throw new Error("Amazon Bedrock toolUse frames are unauthenticated (event-stream CRC32 is unkeyed) and are refused by default; set KANBANOS_ALLOW_UNAUTHENTICATED_EVENTSTREAM_TOOL_CALLS=1 only if your TLS path to bedrock-runtime is fully trusted");
           }
@@ -995,7 +1005,7 @@ export function createBedrockConverseFetch(
       }
     }
     if (!seenMessageStop) throw new Error("Truncated Amazon Bedrock event stream: missing messageStop");
-    const finishReason = mapFinishReason(stopReason);
+    const finishReason = toolsDisabled ? "stop" : mapFinishReason(stopReason);
     const toolCalls = [...toolByBlock.values()].map((state) => ({
       id: state.id,
       type: "function",

@@ -483,6 +483,33 @@ describe("bedrock-converse-stream wire mapping", () => {
     expect(JSON.parse(streamedArguments)).toEqual({});
   });
 
+  it('tool_choice "none" suppresses toolUse frames and returns text (stream and non-stream, with and without tool-frame opt-in)', async () => {
+    const frames = [
+      encodeBedrockFrame("messageStart", { role: "assistant" }),
+      encodeBedrockFrame("contentBlockDelta", { contentBlockIndex: 0, delta: { text: "hi-text" } }),
+      encodeBedrockFrame("contentBlockStart", { contentBlockIndex: 1, start: { toolUse: { toolUseId: "t1", name: "f" } } }),
+      encodeBedrockFrame("contentBlockDelta", { contentBlockIndex: 1, delta: { toolUse: { input: "{\"x\":1}" } } }),
+      encodeBedrockFrame("messageStop", { stopReason: "tool_use" }),
+      encodeBedrockFrame("metadata", { usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } }),
+    ];
+    const bytes = new Uint8Array(frames.reduce((s, f) => s + f.length, 0));
+    let offset = 0;
+    for (const frame of frames) { bytes.set(frame, offset); offset += frame.length; }
+    const url = "https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions";
+    const tools = [{ type: "function", function: { name: "f", parameters: { type: "object" } } }];
+    for (const allowUnauthenticatedToolFrames of [false, true]) {
+      const shim = createBedrockConverseFetch(vi.fn<typeof fetch>(async () => new Response(bytes.slice())), { apiKey: TEST_CREDENTIALS, allowUnauthenticatedToolFrames });
+      const body = (await (await shim(url, { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }], tools, tool_choice: "none" }) })).json()) as { choices: Array<{ message: { content: string; tool_calls?: unknown[] }; finish_reason: string }> };
+      expect(body.choices[0]?.message.content).toBe("hi-text");
+      expect(body.choices[0]?.message.tool_calls).toBeUndefined();
+      expect(body.choices[0]?.finish_reason).toBe("stop");
+      const streamed = await (await shim(url, { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }], tools, tool_choice: "none", stream: true }) })).text();
+      expect(streamed).toContain("hi-text");
+      expect(streamed).not.toContain("tool_calls");
+      expect(streamed).toContain('"finish_reason":"stop"');
+    }
+  });
+
   it("ok response with null body is a truncation error, not a successful empty completion (stream and non-stream)", async () => {
     const shim = createBedrockConverseFetch(vi.fn<typeof fetch>(async () => new Response(null, { status: 200 })), { apiKey: TEST_CREDENTIALS });
     for (const stream of [false, true]) {
