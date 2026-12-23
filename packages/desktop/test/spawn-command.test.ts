@@ -122,7 +122,12 @@ describe("trusted Windows pnpm path (F-11)", () => {
     // F-49: PNPM_HOME-named root ignored even with solitary %/!; a canonical
     // profile whose name contains a solitary % is still trusted.
     expect(isTrustedWindowsPnpmPath("C:\\100%tools\\a!b\\pnpm.cmd", pctEnv, nodeExe)).toBe(false);
-    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev%tools\\AppData\\Local\\pnpm\\pnpm.cmd", { ...env, USERPROFILE: "C:\\Users\\dev%tools" }, nodeExe)).toBe(true);
+    // F-7 (round-3): any %/! in a trust-checked path fails closed.
+    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev%tools\\AppData\\Local\\pnpm\\pnpm.cmd", { ...env, USERPROFILE: "C:\\Users\\dev%tools" }, nodeExe)).toBe(false);
+    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\AppData\\Roaming\\npm\\npm.cmd", env, nodeExe)).toBe(false);
+    for (const bad of ["%PATH", "%%x", "%1x", "a%PATH%25b"]) {
+      expect(() => quoteArgsForWindowsShell([bad])).toThrow();
+    }
     expect(isTrustedWindowsPnpmPath("C:\\Tools%PATH%\\pnpm.cmd", { ...env, PNPM_HOME: "C:\\Tools%PATH%" }, nodeExe)).toBe(false);
     // node.exe at drive root must not degenerate to trusting all of C:\
     expect(isTrustedWindowsPnpmPath("C:\\Temp\\evil\\pnpm.cmd", env, "C:\\node.exe")).toBe(false);
@@ -166,8 +171,9 @@ describe("trusted Windows pnpm path (F-11)", () => {
     expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\.local\\bin\\PNPM~1.CMD", env, nodeExe)).toBe(false);
     expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\.local\\bin\\con\\pnpm.cmd", env, nodeExe)).toBe(false);
     expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\scoop...\\shims\\pnpm.cmd", env, nodeExe)).toBe(false);
-    expect(isTrustedWindowsPnpmPath("C:\\ProgramData\\chocolatey\\bin\\pnpm.cmd", env, nodeExe, (p) => p)).toBe(true);
-    expect(isTrustedWindowsPnpmPath("C:\\ProgramData\\chocolatey\\lib\\pnpm\\tools\\pnpm.cmd", env, nodeExe, (p) => p)).toBe(true);
+    // F-2 (round-3): ProgramData roots are never trusted on existence alone.
+    expect(isTrustedWindowsPnpmPath("C:\\ProgramData\\chocolatey\\bin\\pnpm.cmd", env, nodeExe, (p) => p)).toBe(false);
+    expect(isTrustedWindowsPnpmPath("C:\\ProgramData\\chocolatey\\lib\\pnpm\\tools\\pnpm.cmd", env, nodeExe, (p) => p)).toBe(false);
     expect(isTrustedWindowsPnpmPath("C:\\ProgramData\\chocolatey\\bin\\pnpm.cmd", env, nodeExe, () => { throw new Error("not installed"); })).toBe(false);
     const scoopEnv = { ...env, USERPROFILE: "C:\\Users\\dev", SCOOP: "C:\\Users\\dev\\scoop" };
     expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\scoop\\shims\\pnpm.cmd", scoopEnv, nodeExe)).toBe(true);

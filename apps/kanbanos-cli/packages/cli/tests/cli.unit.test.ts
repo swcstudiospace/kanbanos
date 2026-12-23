@@ -1264,16 +1264,16 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
   const _optionalMembersExhaustive: [_ListKeys] extends [_ExpectedOptional] ? ([_ExpectedOptional] extends [_ListKeys] ? true : never) : never = true;
   void _optionalMembersExhaustive;
   const optionalMembers = new Set<string>(optionalMemberList);
-  void optionalMembers;
   return new Proxy(dummyTarget, {
     get(target, prop) {
       if (prop in target) return Reflect.get(target, prop);
       if (typeof prop === "symbol" || prop === "then") return undefined;
-      // F-8: record EVERY non-target access, optional members included, so a
-      // pre-login call to app.getMode()/setTarget()/listPlugins() etc. fails
-      // the deepEqual(unexpected, []) assertions instead of reading as an
-      // absent capability. The list above stays only as the compile-time
-      // exhaustiveness oracle for _ExpectedOptional.
+      // F-6 (round-3): optional CommandCenterApp members read as undefined
+      // (like a real app lacking them) WITHOUT recording — legitimate
+      // `app?.member?.()` capability probes must not false-fail
+      // deepEqual(unexpected, []). The compile-time list now gates the trap.
+      // Only truly unknown members are recorded as unexpected.
+      if (typeof prop === "string" && optionalMembers.has(prop)) return undefined;
       unexpectedAccesses.push(String(prop));
       return undefined;
     },

@@ -28,5 +28,5 @@ pnpm dev:desktop:test
 
 ## 本地手动烟测（不是 CI 门禁）
 
-> 运行时夹具 `auto-update-source-security-smoke`（`pnpm --filter @kanbanos/desktop test:auto-update-source-security-smoke`，含 `--appimage`/`--nsis` 运行，属 CI 门禁）：
+> 运行时夹具 `auto-update-source-security-smoke`（`pnpm --filter @kanbanos/desktop test:auto-update-source-security-smoke`，含 `--appimage`/`--nsis` 运行，手动运行、不是 CI 门禁，无 CI workflow 接线）：该夹具以假 electron-updater/原生 helper/PowerShell 边界驱动真实 `initAutoUpdater` 分支，不发真实 HTTP、不验真实 Authenticode，不能替代真实更新源与签名包验收；
 > 在 Electron 进程中执行 `resolveUpdateFeedSourceFromStartupConfig`/`initAutoUpdater`，断言打包态忽略 argv/env/direct/`--` 后及 endpoint/deep-link 风格覆盖、恒走由打包配置派生的 GitHub provider、检查与下载请求均不发送 Authorization 且凭据读取失败不进日志、`autoDownload`/`autoInstallOnAppQuit` 为 false，并且 `--appimage` 实际选中 `AppImageUpdater`；`--nsis` 以受控的原生 helper/PowerShell 边界结果驱动真实验签分支，覆盖无效/不可用不安装、吊销离线回退 PowerShell、重试后恢复安装及验签先于 prepare 的顺序。Authorization 契约见 `docs/desktop/auto-update-service-manifest.md`「Authorization 与凭据契约」。仅为源码 Electron 夹具验收，不冒充完整签名包验收。

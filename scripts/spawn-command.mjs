@@ -46,7 +46,11 @@ export function resolveSpawnRuntimeOptions(command, platform = process.platform)
 // A trailing backslash is unsafe only when the arg will be quoted (it would
 // escape the closing quote); unquoted trailing-backslash paths pass through.
 const windowsShellUnsafePattern = /[\u0000-\u0008\u000a-\u001f"`]/;
-const windowsShellExpansionPattern = /%[^%\s][^%]*%|![^!\s][^!]*!/;
+// F-7 (round-3): also catch %% / %1..%9 / %* / %~ positional forms and an
+// unterminated %VAR[:~n,m] / !VAR at end-of-string, which cmd.exe can still
+// expand in batch/call contexts; a solitary % (100%) or %20 URL escape and a
+// lone ! (a!b) remain literal and pass.
+const windowsShellExpansionPattern = /%%|%[1-9*~]|%[^%\s][^%]*%|![^!\s][^!]*!|%[A-Za-z_][A-Za-z0-9_]*(?::[^%\s]*)?$|![A-Za-z_][^!\s]*$/;
 const hasWindowsShellExpansion = (value) => windowsShellExpansionPattern.test(value);
 // Quote (don't reject) only what cmd.exe tokenizes/interprets bare:
 // whitespace and & | < > ^. ';' ',' '(' ')' and a leading '-' need no quoting
@@ -104,10 +108,11 @@ const windowsReservedDeviceNames = new Set([
 function normalizeWindowsAbsolutePath(value) {
   if (typeof value !== "string") return null;
   const v = value.trim().replace(/\//g, "\\").replace(/\\+$/, "");
-  // F-9 (round-2): reject only paired %VAR%/!VAR! expansion here too, so
-  // legitimate installs under a profile/dir with a solitary % or ! can be
-  // trusted and quoted instead of being unusable with no fallback.
-  if (!/^[a-zA-Z]:\\/.test(v) || /%[^%\s][^%]*%|![^!\s][^!]*!/.test(v)) return null;
+  // F-7 (round-3): paths are fail-closed on ANY % or ! — trust matching runs
+  // on the unexpanded string while cmd.exe expands even inside quotes, so a
+  // solitary-% path that slips the lexical check could expand to another
+  // executable. Such profiles/dirs are simply not trusted (no fallback).
+  if (!/^[a-zA-Z]:\\/.test(v) || /[%!]/.test(v)) return null;
   const segments = [];
   for (const rawSeg of v.slice(2).split("\\")) {
     if (rawSeg === "" || rawSeg === ".") continue;
@@ -218,6 +223,9 @@ export function isTrustedWindowsPnpmPath(
   // junction inside a trusted root pointing outside no longer passes lexically.
   // A root/candidate that fails to resolve is skipped/rejected fail-closed.
   resolveRealPath = null,
+  // F-1 (round-3): bare npm is trust-resolved like pnpm; callers pass the
+  // tool's basenames so an npm.cmd candidate is never trusted as pnpm.
+  allowedBasenames = ["pnpm.cmd", "pnpm.exe"],
 ) {
   if (typeof candidate !== "string") return false;
   // F-9: single canonicalizer shared with the System32 helpers (ADS, 8.3,
@@ -226,7 +234,7 @@ export function isTrustedWindowsPnpmPath(
   const normalized = normalize(candidate);
   if (!normalized) return false;
   const basename = normalized.split("\\").pop();
-  if (basename !== "pnpm.cmd" && basename !== "pnpm.exe") return false;
+  if (!allowedBasenames.includes(basename)) return false;
   const segmentCount = (p) => p.slice(3).split("\\").filter(Boolean).length;
   const segmentsOf = (p) => p.slice(3).split("\\").filter(Boolean);
   // Roots are {path, minExtra}: candidate must sit at least minExtra segments
@@ -319,32 +327,12 @@ export function isTrustedWindowsPnpmPath(
   // single-segment env.ProgramData, or a bare drive-letter SystemDrive — and
   // only when a realpath resolver proves the installed dir exists. Arbitrary
   // env.ChocolateyInstall / env.SCOOP / env.SCOOP_GLOBAL dirs are ignored.
-  const addProgramDataRoot = (value, minExtra = 1) => {
-    if (!resolveRealPath) return;
-    const n = normalize(value);
-    if (!n) return;
-    try {
-      const r = resolveRealPath(value);
-      if (typeof r !== "string" || !normalize(r)) return;
-    } catch {
-      return;
-    }
-    roots.push({ path: n, minExtra, maxExtra: minExtra });
-  };
-  const canonicalProgramData = normalize(env.ProgramData);
-  const programDataRoots = [
-    "C:\\ProgramData",
-    canonicalProgramData && segmentsOf(canonicalProgramData).length === 1 && segmentsOf(canonicalProgramData)[0] === "programdata" ? canonicalProgramData : "",
-    typeof env.SystemDrive === "string" && /^[a-zA-Z]:$/.test(env.SystemDrive.trim()) ? `${env.SystemDrive.trim()}\\ProgramData` : "",
-  ].filter(Boolean);
-  for (const pd of [...new Set(programDataRoots)]) {
-    addProgramDataRoot(`${pd}\\chocolatey\\bin`);
-    addProgramDataRoot(`${pd}\\chocolatey\\lib\\pnpm\\tools`);
-    addProgramDataRoot(`${pd}\\scoop\\shims`);
-    addProgramDataRoot(`${pd}\\scoop\\apps\\pnpm`);
-    addProgramDataRoot(`${pd}\\Microsoft\\WinGet\\Links`);
-    addProgramDataRoot(`${pd}\\Microsoft\\WinGet\\Packages`, 2);
-  }
+  // F-2 (round-3): ProgramData manager roots (chocolatey/scoop-global/WinGet)
+  // are NOT trusted. Existence via realpath is not provenance — standard
+  // users can create missing subdirs under C:\ProgramData and plant a shim
+  // that would pass shape/depth checks, enabling local privilege escalation
+  // in an elevated build. No ACL/provenance verifier is available here, so
+  // fail closed: machine-scope installs under ProgramData are untrusted.
   const nodePath = normalize(execPath);
   if (nodePath && segmentCount(nodePath) >= 2) {
     // F-58: the node.exe directory is trusted only at a canonical Node
@@ -440,18 +428,30 @@ function resolveWindowsShellSpawn(command, options = {}) {
     throw new Error(`refusing Windows shell spawn without a trusted ComSpec cmd.exe for: ${command}`);
   }
   let effective = command;
-  if (/^pnpm(\.cmd)?$/i.test(command)) {
+  // F-1 (round-3): cmd.exe searches cwd before PATH, so NO bare or relative
+  // shell name may pass through unresolved — a planted npm.cmd/other .cmd in
+  // the working dir would run instead of the toolchain tool. Bare pnpm/npm
+  // are where.exe-resolved + trust-checked; every other bare .cmd/.bat and
+  // every relative/path .cmd/.bat without a trust check fails closed.
+  const bareName = /^([a-z][a-z0-9._-]*)$/i.exec(command)?.[1];
+  const toolBasenames = (n) => n === "pnpm" ? ["pnpm.cmd", "pnpm.exe"] : n === "npm" ? ["npm.cmd", "npm.exe"] : null;
+  const stemOf = bareName ? bareName.replace(/\.(cmd|bat|exe)$/i, "").toLowerCase() : null;
+  if (bareName && toolBasenames(stemOf)) {
     const whereExe = trustedWindowsWhereExePath(env, resolveReal);
-    if (!whereExe) throw new Error(`refusing bare pnpm spawn without a trusted where.exe: ${command}`);
-    const found = spawnSync(whereExe, [command], { encoding: "utf8", env });
+    if (!whereExe) throw new Error(`refusing bare ${stemOf} spawn without a trusted where.exe: ${command}`);
+    const found = spawnSync(whereExe, [bareName], { encoding: "utf8", env });
     const candidates = String(found.stdout ?? "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-    const trusted = candidates.find((c) => isTrustedWindowsPnpmPath(c, env, process.execPath, resolveReal));
-    if (!trusted) throw new Error(`refusing untrusted Windows pnpm resolution for ${command}: ${candidates.join(", ")}`);
+    const trusted = candidates.find((c) => isTrustedWindowsPnpmPath(c, env, process.execPath, resolveReal, toolBasenames(stemOf)));
+    if (!trusted) throw new Error(`refusing untrusted Windows ${stemOf} resolution for ${command}: ${candidates.join(", ")}`);
     effective = trusted;
-  } else if (/pnpm\.(cmd|exe)$/i.test(command) && /[\\/]/.test(command)) {
-    if (!isTrustedWindowsPnpmPath(command, env, process.execPath, resolveReal)) {
-      throw new Error(`refusing untrusted Windows pnpm path: ${command}`);
+  } else if (/\.(cmd|bat)$/i.test(command)) {
+    const stem = command.split(/[\\/]/).pop().replace(/\.(cmd|bat|exe)$/i, "").toLowerCase();
+    const basenames = toolBasenames(stem);
+    if (!basenames || !/[\\/]/.test(command) || /^[a-zA-Z]:[\\/]/.test(command) === false || !isTrustedWindowsPnpmPath(command, env, process.execPath, resolveReal, basenames)) {
+      throw new Error(`refusing untrusted Windows shell command path: ${command}`);
     }
+  } else if (bareName) {
+    throw new Error(`refusing bare Windows shell command without trust resolution: ${command}`);
   }
   return { shell, command: quoteWindowsShellCommand(effective) };
 }

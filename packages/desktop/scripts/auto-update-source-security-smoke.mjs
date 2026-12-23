@@ -1,10 +1,13 @@
 // Runtime Electron fixture for packaged update-source trust (F-5/F-6, F-1/F-2/F-3 round-2).
 // Bundles the real autoUpdater.ts and drives it in a packaged Electron process.
-// The electron-updater boundary is faked (no real vendor network in CI), but the
-// fake records every check/download request the production code makes (feed +
-// requestHeaders) and scenario-controlled native-helper/PowerShell outcomes flow
-// through the real verifyWindowsUpdateInstaller branching: invalid/unavailable
-// results must block prepare/quitAndInstall, only a valid signature installs.
+// LIMITATION (F-3 round-3): electron-updater, the native helper, and the
+// PowerShell Authenticode reader are all FAKED at their boundaries — this makes
+// no real HTTP request and verifies no real signature, so it cannot detect a
+// JWT leaking via real provider request construction or a real-reader parsing
+// regression. It is a MANUAL regression aid, not a CI gate (no workflow wires
+// it), and does not replace the real HTTP fixture / signed-package acceptance.
+// The fake records every check/download request (feed + requestHeaders + call
+// args) and scenario-controlled outcomes flow through the real branching.
 // --appimage selects the fake AppImageUpdater (asserted by class); --nsis
 // selects NsisUpdater under a win32 platform define. Expected owner/repo are
 // derived host-side from electron-builder.config.js publish config.

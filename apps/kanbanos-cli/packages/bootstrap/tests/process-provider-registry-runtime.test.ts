@@ -156,12 +156,17 @@ describe("process provider registry runtime", () => {
       // a fatal throw reports attempts + last disk/snapshot revision, not nothing.
       let lastStaleSnapshotRevision: string | undefined;
       let lastStaleDiskRevision: number | undefined;
+      // F-5 (round-3): diagnostics recorded inside the poll, not re-read in catch.
+      let polledSnapshotRevision: string | undefined;
+      let polledAccountMismatch = false;
       const assertObservedExact = (expectedRevision: number) => {
         const next = runtime.runtime.registryService.getSnapshot()!;
+        polledSnapshotRevision = next.config.kanbanosBuiltinRevision;
+        polledAccountMismatch = next.account.basedOnKanbanOSBuiltinRevision !== next.config.kanbanosBuiltinRevision;
         const m = /^kanbanos-builtin:(\d+):/.exec(next.config.kanbanosBuiltinRevision);
         expect(m).toBeTruthy();
         expect(Number(m![1])).toBe(expectedRevision);
-        expect(next.account.basedOnKanbanOSBuiltinRevision).toBe(next.config.kanbanosBuiltinRevision);
+        expect(polledAccountMismatch).toBe(false);
       };
       for (let attempt = 0; attempt < 2 && !observed; attempt++) {
         attempts += 1;
@@ -185,8 +190,12 @@ describe("process provider registry runtime", () => {
           } catch { /* diagnostic only; the loop error below carries the cause */ }
           const snapRev = mm ? Number(mm[1]) : null;
           const expectedRev = initialRevision + attempts;
-          const accountMismatch = !!snap && snap.account.basedOnKanbanOSBuiltinRevision !== snap.config.kanbanosBuiltinRevision;
-          if (!mm || (snapRev === expectedRev && accountMismatch)) {
+          // F-5 (round-3): account mismatch is fatal at ANY revision (even a
+          // parseable-but-stale snapshot) — it is a shape regression, not
+          // not-yet-caught-up; use poll-recorded values over the catch re-read.
+          const accountMismatch = polledAccountMismatch || (!!snap && snap.account.basedOnKanbanOSBuiltinRevision !== snap.config.kanbanosBuiltinRevision);
+          if (polledSnapshotRevision) lastStaleSnapshotRevision = polledSnapshotRevision;
+          if (!mm || accountMismatch) {
             throw new Error(
               `builtin snapshot shape regression after ${attempts} attempts (latest on disk=${String(lastStaleDiskRevision ?? "unknown")}, snapshot=${String(lastStaleSnapshotRevision ?? "none")})`,
               { cause: loopError instanceof Error ? loopError : undefined },
