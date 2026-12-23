@@ -1368,7 +1368,14 @@ export function createKiroFetch(
     openAiBody = parsedBody as typeof openAiBody;
     const model = openAiBody.model ?? "";
     const toolsDisabled = toolChoiceIsNone(openAiBody.tool_choice);
-    const toolsEnabled = !toolsDisabled && Array.isArray(openAiBody.tools) && openAiBody.tools.length > 0;
+    // Refuse unauthenticated text on tool_choice:none/no-tools turns: it
+    // would enter provider-agnostic history and be replayed verbatim by
+    // Azure/credentialed Ollama/other tools-enabled providers. Text on
+    // tools-advertised turns is accepted (legitimate preamble/text answers);
+    // toolUseEvent remains refused. The guard variable is inverted here:
+    // true means "refuse text".
+    const toolsEnabled =
+      toolsDisabled || !Array.isArray(openAiBody.tools) || openAiBody.tools.length === 0;
     const payload = buildKiroRequest({ ...openAiBody, profileArn: credential.profileArn });
     const rawUrl = input instanceof Request ? input.url : typeof input === "string" ? input : input.href;
     let parsedUrl: URL;

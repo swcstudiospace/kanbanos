@@ -610,7 +610,10 @@ async function guardOllamaLoopbackResponse(response: Response): Promise<Response
   try {
     const reader = response.clone().body!.getReader();
     const decoder = new TextDecoder();
-    while (prefix.length < 4096) {
+    // Whitespace-only padding must not stop the sniff: a rogue service can
+    // pad >4096 whitespace before a JSON tool_calls body. Keep reading while
+    // everything so far is whitespace (bounded by the 8MiB assert cap).
+    while (prefix.length < 4096 || (prefix.trim() === "" && prefix.length < 8 * 1024 * 1024)) {
       const { done, value } = await reader.read();
       if (done) break;
       prefix += decoder.decode(value, { stream: true });
@@ -675,7 +678,11 @@ function wrapOllamaLoopbackSse(response: Response): Response {
   let failed = false;
   const check = (frame: string): boolean => {
     const data = readSseFrame(frame).data?.trim();
-    if (!data || data === "[DONE]") return true;
+    if (!data || data === "[DONE]") {
+      // No SSE data frame: a whitespace-padded non-streaming JSON body must
+      // not pass unchecked just because it carries no data: prefix.
+      return !/"tool_calls"\s*:|"function_call"\s*:/.test(frame);
+    }
     const parsed = safeParseRecord(data);
     if (parsed && ollamaBodyHasToolCalls(parsed)) return false;
     if (!parsed && /"tool_calls"\s*:|"function_call"\s*:/.test(data)) return false;
@@ -748,7 +755,7 @@ export function createOllamaChatFetch(
     // only for tools-disabled turns; the origin-string pin over http has no
     // TLS/process peer authentication, so tools-enabled bodies stay refused.
     const isKeylessLoopback =
-      !options.apiKey && isLoopbackHost && parsed.port === "11434" && (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      !options.apiKey && isLoopbackHost && parsed.port === "11434" && parsed.protocol === "https:" &&
       loopbackPinOrigin !== undefined && parsed.origin === loopbackPinOrigin;
     if (!isCloudOrigin && !isKeylessLoopback) {
       throw new Error(`Ollama requests are only sent to https://ollama.com (credentialed) or a loopback http(s) origin pinned by expectedBaseUrl or the KANBANOS_OLLAMA_BASE_URL environment variable (keyless local); refusing ${parsed.origin}`);

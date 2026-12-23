@@ -932,11 +932,13 @@ export function createBedrockConverseFetch(
     openAiBody = parsedBody as typeof openAiBody;
     const model = openAiBody.model ?? "";
     const toolsDisabled = toolChoiceIsNone(openAiBody.tool_choice);
-    // Text deltas are refused only on tools-enabled turns (same condition as
-    // stripAssistantText in buildConverseRequest): forged text must not enter
-    // a turn that may produce locally executed tool calls. Text-only turns
-    // (no tools, or tool_choice:"none") accept text normally.
-    const toolsEnabled = !toolsDisabled && Array.isArray(openAiBody.tools) && openAiBody.tools.length > 0;
+    // Refuse unauthenticated text on tool_choice:none/no-tools turns: it
+    // would enter provider-agnostic history and be replayed verbatim by
+    // Azure/credentialed Ollama/other tools-enabled providers. Text on
+    // tools-advertised turns is accepted (legitimate preamble/text answers);
+    // toolUse frames remain refused. Guard variable inverted: true = refuse.
+    const toolsEnabled =
+      toolsDisabled || !Array.isArray(openAiBody.tools) || openAiBody.tools.length === 0;
     const payload = JSON.stringify(buildConverseRequest(openAiBody));
     const rawUrl = input instanceof Request ? input.url : typeof input === "string" ? input : input.href;
     let base: URL;
