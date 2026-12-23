@@ -35,28 +35,22 @@ export function resolveSpawnRuntimeOptions(command, platform = process.platform)
 // F-14/F-19: cmd.exe 即使在双引号内也会展开成对的 %VAR%（延迟展开时 !VAR!），
 // 故默认拒绝「成对」的环境变量展开形态；但孤立的 % / !（如 "100%"、百分号编码
 // URL 的 %20、含 ! 的合法路径段）不是展开序列，一律硬拒会破坏此前可用的调用方。
-// 真正需要成对形态的字面量可显式传 { allowEnvExpansionChars: true } 承担展开语义，
-// 共享 helper 不再无条件失败关闭合法输入。
+// F-51: 不再提供 allowEnvExpansionChars 逃生口——cmd.exe 在引号内也会展开成对
+// %VAR%/!VAR!，展开值可把字面路径替换为另一可执行文件，故成对形态一律拒绝。
 const windowsShellUnsafePattern = /[\u0000-\u0008\u000a-\u001f"]/;
 const windowsShellEnvExpansionPattern = /%[^%\s]+%|![^!\s]+!/;
 // Quote (don't reject) anything cmd.exe could tokenize or interpret bare:
 // whitespace, metacharacters & | < > ^ ( ) ; , and a leading '-' (option-like).
 const windowsShellNeedsQuotePattern = /[\s&|<>^();,]|^-/;
-const hasUnsafeWindowsShellChars = (value, { allowEnvExpansionChars = false } = {}) =>
-  windowsShellUnsafePattern.test(value) ||
-  (!allowEnvExpansionChars && windowsShellEnvExpansionPattern.test(value));
-export function quoteArgsForWindowsShell(args, options = {}) {
+const hasUnsafeWindowsShellChars = (value) =>
+  windowsShellUnsafePattern.test(value) || windowsShellEnvExpansionPattern.test(value);
+export function quoteArgsForWindowsShell(args) {
   return args.map((arg) => {
-    if (hasUnsafeWindowsShellChars(arg, options)) {
+    if (hasUnsafeWindowsShellChars(arg)) {
       throw new Error(`refusing to quote argument containing a double quote, control character (other than tab), cmd metacharacter, or paired %VAR%/!VAR! env expansion for cmd.exe: ${JSON.stringify(arg)}`);
     }
     if (arg === "") return '""';
-    // F-38: with allowEnvExpansionChars a paired %VAR%/!VAR! is expanded by
-    // cmd.exe even inside quotes, but unquoted the expanded value could split
-    // or inject metacharacters — force-quote it like quoteWindowsShellCommand
-    // (F-30) so the expansion stays a single token.
-    const hasPairedExpansion = windowsShellEnvExpansionPattern.test(arg);
-    if (windowsShellNeedsQuotePattern.test(arg) || (options.allowEnvExpansionChars && hasPairedExpansion)) {
+    if (windowsShellNeedsQuotePattern.test(arg)) {
       if (/\\$/.test(arg)) {
         throw new Error(`refusing to quote argument ending with a backslash for cmd.exe: ${JSON.stringify(arg)}`);
       }
@@ -69,21 +63,15 @@ export function quoteArgsForWindowsShell(args, options = {}) {
 // 与参数同一规则处理命令本身：shell:true 的整条命令行字符串里，命令也必须先引用
 // （完整路径含空格时）。路径含双引号/换行或以反斜杠结尾（引用后收尾引号会被转义、
 // 或可借此注入）时拒绝执行，而不是拼出可被路径内容操纵的 cmd 行。
-export function quoteWindowsShellCommand(command, options = {}) {
-  if (!command || hasUnsafeWindowsShellChars(command, options) || /\\$/.test(command)) {
+export function quoteWindowsShellCommand(command) {
+  if (!command || hasUnsafeWindowsShellChars(command) || /\\$/.test(command)) {
     throw new Error(`refusing to run unsafe Windows shell command path: ${JSON.stringify(command)}`);
   }
   // F-29: metacharacters in a command path are quoted, not rejected (same rule as
   // args above): only embedded quotes, control chars, paired %VAR%/!VAR!
-  // expansion (unless allowEnvExpansionChars) and a trailing backslash reject.
-  // F-30: with allowEnvExpansionChars the caller explicitly opts into cmd.exe
-  // expansion semantics; still force quotes when a paired expansion is present
-  // so the expanded result stays a single token instead of silently changing
-  // tokenization of a literal path.
-  const hasPairedExpansion = windowsShellEnvExpansionPattern.test(command);
-  return windowsShellNeedsQuotePattern.test(command) || (options.allowEnvExpansionChars && hasPairedExpansion)
-    ? `"${command}"`
-    : command;
+  // expansion and a trailing backslash reject. F-51: no opt-in re-enables
+  // expansion — quoting cannot neutralize %VAR% expansion inside quotes.
+  return windowsShellNeedsQuotePattern.test(command) ? `"${command}"` : command;
 }
 
 // F-41/F-43: trusted System32 tools (where.exe, cmd.exe) must be pinned by
@@ -107,12 +95,22 @@ function normalizeWindowsAbsolutePath(value) {
 }
 
 export function resolveTrustedWindowsSystemRoot(env = process.env) {
-  const raw =
-    env.SystemRoot ||
-    env.windir ||
-    (env.SystemDrive ? `${env.SystemDrive}\\Windows` : "");
-  if (!raw) return null;
-  return normalizeWindowsAbsolutePath(raw);
+  // F-49: SystemRoot/windir/SystemDrive are attacker-controllable env (e.g. a
+  // repo .npmrc or CI shell exporting them). Only the canonical fixed shape
+  // `<drive>:\Windows` is accepted as an anchor — a planted writable dir
+  // (C:\Temp\evil, C:\evil\planted) can never become the system root.
+  const candidates = [
+    env.SystemRoot,
+    env.windir,
+    typeof env.SystemDrive === "string" && /^[a-zA-Z]:$/.test(env.SystemDrive.trim())
+      ? `${env.SystemDrive.trim()}\\Windows`
+      : "",
+  ];
+  for (const raw of candidates) {
+    const n = normalizeWindowsAbsolutePath(raw);
+    if (n && n.slice(3).split("\\").filter(Boolean).length === 1 && n.endsWith("\\windows")) return n;
+  }
+  return null;
 }
 
 function resolveTrustedWindowsSystemTool(env, fileName, resolveRealPath, dirs = ["System32", "SysWOW64"]) {
@@ -220,14 +218,36 @@ export function isTrustedWindowsPnpmPath(
     if (!n || segmentCount(n) < 1) return;
     roots.push({ path: n, minExtra });
   };
-  addRoot(env.PNPM_HOME);
-  addRoot(env.npm_config_prefix);
-  if (env.LOCALAPPDATA) addRoot(`${env.LOCALAPPDATA}\\pnpm`);
-  if (env.APPDATA) addRoot(`${env.APPDATA}\\npm`);
-  if (env.VOLTA_HOME) addRoot(`${env.VOLTA_HOME}\\bin`);
-  addRoot(env.ProgramFiles, 2);
-  addRoot(env["ProgramFiles(x86)"], 2);
-  addRoot(env.ProgramW6432, 2);
+  // F-49: never trust arbitrary env-named dirs (PNPM_HOME, npm_config_prefix,
+  // VOLTA_HOME, or raw LOCALAPPDATA/APPDATA values): a repo .npmrc or CI env
+  // can point them at a planted writable dir. Anchors are fixed canonical
+  // shapes only — a `<drive>:\Users\<name>` profile with fixed suffixes
+  // (pnpm standalone default, .local\bin, Volta, npm, Scoop, WinGet — the
+  // F-50 layouts) plus the fixed Program Files trees. Env values failing
+  // the canonical shape are ignored.
+  const canonicalProfile = (() => {
+    const p = normalize(env.USERPROFILE);
+    if (!p) return null;
+    const segs = segmentsOf(p);
+    return segs.length === 2 && segs[0] === "users" ? p : null;
+  })();
+  if (canonicalProfile) {
+    addRoot(`${canonicalProfile}\\.local\\bin`);
+    addRoot(`${canonicalProfile}\\appdata\\local\\pnpm`);
+    addRoot(`${canonicalProfile}\\appdata\\roaming\\npm`);
+    addRoot(`${canonicalProfile}\\appdata\\local\\volta\\bin`);
+    addRoot(`${canonicalProfile}\\scoop\\shims`);
+    addRoot(`${canonicalProfile}\\scoop\\apps\\pnpm`);
+    addRoot(`${canonicalProfile}\\scoop\\apps`, 2);
+    addRoot(`${canonicalProfile}\\appdata\\local\\microsoft\\winget\\links`);
+    addRoot(`${canonicalProfile}\\appdata\\local\\microsoft\\winget\\packages`, 2);
+  }
+  addRoot("C:\\Program Files", 2);
+  addRoot("C:\\Program Files (x86)", 2);
+  for (const [name, base] of [["program files", env.ProgramFiles], ["program files (x86)", env["ProgramFiles(x86)"]], ["programw6432", env.ProgramW6432]]) {
+    const n = normalize(base);
+    if (n && segmentsOf(n).length === 1 && segmentsOf(n)[0] === name) addRoot(n, 2);
+  }
   // F-42: never trust the whole %SystemRoot%\Windows tree — Temp/Tasks etc.
   // are user-writable, so C:\Windows\Temp\<any>\pnpm.cmd must not pass.
   // Only the admin-writable System32/SysWOW64 dirs are trusted.
@@ -257,22 +277,11 @@ export function isTrustedWindowsPnpmPath(
   // the Packages tree they resolve to (machine-scope under ProgramData too).
   // Explicit env roots win; SystemDrive/ProgramData/USERPROFILE fallbacks
   // cover installs where those vars are unset in the CI shell.
-  const addChocolateyRoots = (base) => {
-    if (!base) return;
-    addRoot(`${base}\\bin`);
-    addRoot(`${base}\\lib\\pnpm\\tools`);
-  };
-  const addScoopRoots = (base) => {
-    if (!base) return;
-    addRoot(`${base}\\shims`);
-    addRoot(`${base}\\apps\\pnpm`);
-    addRoot(`${base}\\apps`, 2);
-  };
-  addChocolateyRoots(env.ChocolateyInstall);
-  // F-42: ProgramData is shared/user-writable when a manager is not actually
-  // installed, so SystemDrive/ProgramData-derived fallbacks are only trusted
-  // when a realpath resolver demonstrably resolves the installed dir;
-  // without a resolver they fail closed (explicit env roots above remain).
+  // F-49/F-42: machine-scope manager roots (Chocolatey, Scoop global, WinGet)
+  // only under a canonical `<drive>:\ProgramData` — fixed C: tree, a
+  // single-segment env.ProgramData, or a bare drive-letter SystemDrive — and
+  // only when a realpath resolver proves the installed dir exists. Arbitrary
+  // env.ChocolateyInstall / env.SCOOP / env.SCOOP_GLOBAL dirs are ignored.
   const addProgramDataRoot = (value, minExtra = 1) => {
     if (!resolveRealPath) return;
     const n = normalize(value);
@@ -285,27 +294,19 @@ export function isTrustedWindowsPnpmPath(
     }
     roots.push({ path: n, minExtra });
   };
-  if (env.ProgramData) {
-    addProgramDataRoot(`${env.ProgramData}\\chocolatey\\bin`);
-    addProgramDataRoot(`${env.ProgramData}\\chocolatey\\lib\\pnpm\\tools`);
-    addProgramDataRoot(`${env.ProgramData}\\scoop\\shims`);
-    addProgramDataRoot(`${env.ProgramData}\\scoop\\apps\\pnpm`);
-    addProgramDataRoot(`${env.ProgramData}\\Microsoft\\WinGet\\Links`);
-    addProgramDataRoot(`${env.ProgramData}\\Microsoft\\WinGet\\Packages`, 2);
-  }
-  if (env.SystemDrive) {
-    addProgramDataRoot(`${env.SystemDrive}\\ProgramData\\chocolatey\\bin`);
-    addProgramDataRoot(`${env.SystemDrive}\\ProgramData\\scoop\\shims`);
-    addProgramDataRoot(`${env.SystemDrive}\\ProgramData\\scoop\\apps\\pnpm`);
-    addProgramDataRoot(`${env.SystemDrive}\\ProgramData\\Microsoft\\WinGet\\Links`);
-    addProgramDataRoot(`${env.SystemDrive}\\ProgramData\\Microsoft\\WinGet\\Packages`, 2);
-  }
-  addScoopRoots(env.SCOOP);
-  addScoopRoots(env.SCOOP_GLOBAL);
-  if (env.USERPROFILE) addScoopRoots(`${env.USERPROFILE}\\scoop`);
-  if (env.LOCALAPPDATA) {
-    addRoot(`${env.LOCALAPPDATA}\\Microsoft\\WinGet\\Links`);
-    addRoot(`${env.LOCALAPPDATA}\\Microsoft\\WinGet\\Packages`, 2);
+  const canonicalProgramData = normalize(env.ProgramData);
+  const programDataRoots = [
+    "C:\\ProgramData",
+    canonicalProgramData && segmentsOf(canonicalProgramData).length === 1 && segmentsOf(canonicalProgramData)[0] === "programdata" ? canonicalProgramData : "",
+    typeof env.SystemDrive === "string" && /^[a-zA-Z]:$/.test(env.SystemDrive.trim()) ? `${env.SystemDrive.trim()}\\ProgramData` : "",
+  ].filter(Boolean);
+  for (const pd of [...new Set(programDataRoots)]) {
+    addProgramDataRoot(`${pd}\\chocolatey\\bin`);
+    addProgramDataRoot(`${pd}\\chocolatey\\lib\\pnpm\\tools`);
+    addProgramDataRoot(`${pd}\\scoop\\shims`);
+    addProgramDataRoot(`${pd}\\scoop\\apps\\pnpm`);
+    addProgramDataRoot(`${pd}\\Microsoft\\WinGet\\Links`);
+    addProgramDataRoot(`${pd}\\Microsoft\\WinGet\\Packages`, 2);
   }
   const nodePath = normalize(execPath);
   if (nodePath && segmentCount(nodePath) >= 2) {

@@ -55,14 +55,13 @@ describe("Windows shell command quoting", () => {
     expect(quoteArgsForWindowsShell(["a!b", "100%", "https://x/%20y", "C:\\My Dir%\\x"])).toEqual(["a!b", "100%", "https://x/%20y", '"C:\\My Dir%\\x"']);
     expect(() => quoteWindowsShellCommand("C:\\Tools%PATH%\\pnpm.cmd")).toThrow();
     expect(() => quoteWindowsShellCommand("C:\\Tools!PATH!\\pnpm.cmd")).toThrow();
-    // F-30: allowEnvExpansionChars opts into expansion but still forces quotes
-    // so the expanded command remains a single token (never bare/unquoted).
-    expect(quoteWindowsShellCommand("C:\\Tools%PATH%\\pnpm.cmd", { allowEnvExpansionChars: true })).toBe('"C:\\Tools%PATH%\\pnpm.cmd"');
-    // F-38: paired expansion args must also be force-quoted under the opt-in,
-    // never returned bare where the expanded value could split/inject.
-    expect(quoteArgsForWindowsShell(["%PATH%"], { allowEnvExpansionChars: true })).toEqual(['"%PATH%"']);
-    expect(quoteArgsForWindowsShell(["C:\\Tools%PATH%\\x"], { allowEnvExpansionChars: true })).toEqual(['"C:\\Tools%PATH%\\x"']);
-    expect(quoteArgsForWindowsShell(["!PATH!\\x"], { allowEnvExpansionChars: true })).toEqual(['"!PATH!\\x"']);
+    // F-51: no allowEnvExpansionChars opt-in remains — paired expansion is
+    // rejected even when a caller passes the old option object, because
+    // cmd.exe expands %VAR% inside quotes and could swap the executable.
+    expect(() => quoteWindowsShellCommand("C:\\Tools%PATH%\\pnpm.cmd", { allowEnvExpansionChars: true })).toThrow();
+    expect(() => quoteArgsForWindowsShell(["%PATH%"], { allowEnvExpansionChars: true })).toThrow();
+    expect(() => quoteArgsForWindowsShell(["C:\\Tools%PATH%\\x"], { allowEnvExpansionChars: true })).toThrow();
+    expect(() => quoteArgsForWindowsShell(["!PATH!\\x"], { allowEnvExpansionChars: true })).toThrow();
     expect(quoteArgsForWindowsShell(["100%", "a!b"], { allowEnvExpansionChars: true })).toEqual(["100%", "a!b"]);
   });
 
@@ -83,19 +82,30 @@ describe("trusted Windows pnpm path (F-11)", () => {
     ProgramFiles: "C:\\Program Files",
     SystemDrive: "C:",
     PNPM_HOME: "C:\\Users\\dev\\pnpm-home",
+    USERPROFILE: "C:\\Users\\dev",
   };
   const nodeExe = "C:\\Program Files\\nodejs\\node.exe";
 
   it("accepts pnpm under trusted local installation roots", () => {
     expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\AppData\\Local\\pnpm\\pnpm.cmd", env, nodeExe)).toBe(true);
     expect(isTrustedWindowsPnpmPath("C:\\Program Files\\nodejs\\pnpm.cmd", env, nodeExe)).toBe(true);
-    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\pnpm-home\\pnpm.exe", env, nodeExe)).toBe(true);
+    // F-49: arbitrary env-named roots (PNPM_HOME) are no longer trusted.
+    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\pnpm-home\\pnpm.exe", env, nodeExe)).toBe(false);
+    // F-50: standalone/corepack-adjacent layouts under the canonical profile.
+    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\.local\\bin\\pnpm.cmd", env, nodeExe)).toBe(true);
+    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\AppData\\Local\\Volta\\bin\\pnpm.cmd", env, nodeExe)).toBe(true);
+    // F-49: spoofed SystemRoot/LOCALAPPDATA anchors fail canonical shape.
+    expect(isTrustedWindowsPnpmPath("C:\\Temp\\evil\\AppData\\Local\\pnpm\\pnpm.cmd", { ...env, LOCALAPPDATA: "C:\\Temp\\evil\\AppData\\Local", SystemRoot: "C:\\Temp\\evil" }, nodeExe)).toBe(false);
+    expect(trustedWindowsComSpecPath({ SystemRoot: "C:\\Temp\\evil" }, (p: string) => p)).toBeNull();
     expect(isTrustedWindowsPnpmPath("c:/program files/nodejs/pnpm.cmd", env, nodeExe)).toBe(true);
   });
 
   it("F-23: solitary %/! roots pass, drive-root node.exe and drive-root files under broad trees do not", () => {
     const pctEnv = { ...env, PNPM_HOME: "C:\\100%tools\\a!b" };
-    expect(isTrustedWindowsPnpmPath("C:\\100%tools\\a!b\\pnpm.cmd", pctEnv, nodeExe)).toBe(true);
+    // F-49: PNPM_HOME-named root ignored even with solitary %/!; a canonical
+    // profile whose name contains a solitary % is still trusted.
+    expect(isTrustedWindowsPnpmPath("C:\\100%tools\\a!b\\pnpm.cmd", pctEnv, nodeExe)).toBe(false);
+    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev%tools\\AppData\\Local\\pnpm\\pnpm.cmd", { ...env, USERPROFILE: "C:\\Users\\dev%tools" }, nodeExe)).toBe(true);
     expect(isTrustedWindowsPnpmPath("C:\\Tools%PATH%\\pnpm.cmd", { ...env, PNPM_HOME: "C:\\Tools%PATH%" }, nodeExe)).toBe(false);
     // node.exe at drive root must not degenerate to trusting all of C:\
     expect(isTrustedWindowsPnpmPath("C:\\Temp\\evil\\pnpm.cmd", env, "C:\\node.exe")).toBe(false);

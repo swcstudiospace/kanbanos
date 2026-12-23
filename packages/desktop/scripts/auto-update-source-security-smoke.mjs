@@ -980,9 +980,21 @@ async function runFixture(scenario, root, extraEnv) {
     // F-38: 第一信号同步段内先 SIGKILL 已启动的 Electron 子进程再删密钥/退出，不等异步 close 的 5s 竞速，
     // 避免父进程退出后孤儿持有密钥路径；异步段复查 electronApp 覆盖信号时 launch 尚在途（尚未赋值）的情况。
     try { electronApp?.process()?.kill("SIGKILL"); } catch {}
-    try { if (!runtimeLogPersisted) { runtimeLogPersisted = true; writeFileSync(resolve(root, "runtime.log"), scrub(output)); } } catch {}
+    // F-48: assert BEFORE writing (same gate as the finally path) — if scrub
+    // misses a fragment the leaking log must never reach disk; and before any
+    // exit below, delete a handler-persisted log that the finally assert/delete
+    // would have caught, since process.exit bypasses finally.
+    try {
+      if (!runtimeLogPersisted) {
+        const scrubbed = scrub(output);
+        assertNoSensitiveLeak(scrubbed, "runtime.log (signal handler) for " + scenario.name);
+        runtimeLogPersisted = true;
+        writeFileSync(resolve(root, "runtime.log"), scrubbed);
+      }
+    } catch {}
+    const discardLeakingLogSync = () => { try { if (runtimeLogPersisted) assertNoSensitiveLeak(scrub(output), "runtime.log (signal handler) for " + scenario.name); } catch { try { rmSync(resolve(root, "runtime.log"), { force: true }); runtimeLogPersisted = false; } catch {} } };
     try { removeSecretDirSync(); } catch {}
-    if (terminating) { process.exit(143); }
+    if (terminating) { discardLeakingLogSync(); process.exit(143); }
     terminating = true;
     void (async () => {
       try {
@@ -992,6 +1004,7 @@ async function runFixture(scenario, root, extraEnv) {
         try { electronApp?.process()?.kill("SIGKILL"); } catch {}
       } catch {}
       try { removeSecretDirSync(); } catch {}
+      discardLeakingLogSync();
       process.exit(143);
     })();
   };
