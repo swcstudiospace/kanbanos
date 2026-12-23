@@ -1,10 +1,10 @@
 {
-  "briefHash": "17594987ac00ac85f2d23037e8dcb55193cfd086fad628eb2e77299406b0c878",
+  "briefHash": "c5666d3a54fcb38d3ed0574aba1012a9fce5f6da7a380584f7dfe7e22ab8a85d",
   "verdict": {
-    "briefHash": "17594987ac00ac85f2d23037e8dcb55193cfd086fad628eb2e77299406b0c878",
+    "briefHash": "c5666d3a54fcb38d3ed0574aba1012a9fce5f6da7a380584f7dfe7e22ab8a85d",
     "repo": "swcstudiospace/kanbanos",
     "pr": 104,
-    "headSha": "eb3a9e57c91f035de6eb86c56a65887134ee0ddd",
+    "headSha": "dfe88149d1ae7924351e61f094f514354a101c02",
     "round": 2,
     "score": {
       "score": 4,
@@ -12,7 +12,7 @@
       "openBlockers": 0,
       "openMajors": 1,
       "openMinors": 0,
-      "openNits": 1,
+      "openNits": 0,
       "minorDeduction": 0,
       "caps": [],
       "missingStages": [
@@ -25,33 +25,12 @@
         "id": "F-1",
         "repo": "swcstudiospace/kanbanos",
         "pr": 104,
-        "headSha": "eb3a9e57c91f035de6eb86c56a65887134ee0ddd",
+        "headSha": "dfe88149d1ae7924351e61f094f514354a101c02",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": ".muse-review-artifacts/shadow-2.json is committed in the same diff that adds .muse-review-artifacts/ to .gitignore as generated non-source; a tracked file is not ignored, so this stale generated artif",
-        "body": ".muse-review-artifacts/shadow-2.json is committed in the same diff that adds .muse-review-artifacts/ to .gitignore as generated non-source; a tracked file is not ignored, so this stale generated artifact for a prior head pollutes the repo and will keep churning instead of being ignored.",
-        "disposition": {
-          "status": "open",
-          "round": 2
-        },
-        "roundRaised": 2,
-        "rubricVersion": "v2"
-      },
-      {
-        "id": "F-2",
-        "repo": "swcstudiospace/kanbanos",
-        "pr": 104,
-        "headSha": "eb3a9e57c91f035de6eb86c56a65887134ee0ddd",
-        "kind": "security",
-        "severity": "nit",
-        "provenance": "panel:security",
-        "location": {
-          "path": "packages/realm-client/src/mode.ts"
-        },
-        "title": "No exploitable chain is corroborated by this diff alone. The realm overlay now pins read_only by default in resolveRealmMode (honourExplicitReadOnly defaults to honouring, only explicit false retains ",
-        "body": "No exploitable chain is corroborated by this diff alone. The realm overlay now pins read_only by default in resolveRealmMode (honourExplicitReadOnly defaults to honouring, only explicit false retains legacy fall-through), applyRealmEnvOverlay strips case-variant KANBANOS_REALM/KANBANOS_RUNTIME_ENV keys and rewrites both from the single startup plan, the missing-plan path forces read_only+production, a forwarded on still requires a proven-active provision in resolveRealmMode, caller on/off/unknown are never preserved, and resolveUltrathinkHostEnv deletes case variants and overwrites/deletes ULTRATHINK_HOST in the returned record which the entrypoint uses directly as sessionEnv. The committed .muse-review-artifacts/shadow-2.json despite the new .gitignore entry is repo pollution/staleness, not attacker-reachable code execution or privilege widening on this evidence, and no deterministic finding corroborates a chain.\n\nChain: 1) Startup: resolveRealmEnvOverlay on realmBaseEnv decides honoured value; prod off/unknown stripped, dev off only honoured, read_only/on forwarded canonically. 2) Plugin child env and per-session app env both pass applyRealmEnvOverlay with that plan (or undefined on routing throw -> read_only+production), deleting case-variant owned keys and never preserving caller on/off. 3) Downstream resolveRealmMode honours explicit read_only by default and fails closed to read_only for explicit on without proven-active provision, so no step widens to on/off. 4) Ultrathink host env similarly overwrites/deletes ULTRATHINK_HOST case-insensitively and entrypoint uses returned record directly. No attacker-controlled step reaches a wider mode or another host state.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: code paths in mode.ts (default read_only pin, fail-closed on, case-variant stripping) and kanbanos-protocol-entrypoint.ts (single plan, fail-closed undefined plan, returned sessionEnv used directly) plus mode.test.ts F-3/F-1/F-4 assertions\" is not driver-verifiable and does not lift the ceiling",
+        "title": ".muse-review-artifacts/shadow-2.json is committed in the same diff that adds .muse-review-artifacts/ to .gitignore; a tracked file is not ignored, so this stale generated artifact for prior head eb3a9",
+        "body": ".muse-review-artifacts/shadow-2.json is committed in the same diff that adds .muse-review-artifacts/ to .gitignore; a tracked file is not ignored, so this stale generated artifact for prior head eb3a9e57c91f035de6eb86c56a65887134ee0ddd pollutes the repo and will keep churning instead of being ignored.",
         "disposition": {
           "status": "open",
           "round": 2
@@ -69,7 +48,7 @@
       {
         "stage": "ember",
         "status": "ran",
-        "detail": "score 4 confidence 0.82"
+        "detail": "score 4 confidence 0.86"
       },
       {
         "stage": "claude",
@@ -79,7 +58,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "1 trio findings"
+        "detail": "0 trio findings"
       },
       {
         "stage": "sca",
@@ -94,7 +73,7 @@
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "1 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+        "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
       },
       {
         "stage": "adversary",
@@ -198,8 +177,8 @@
         }
       ]
     },
-    "synthesisAt": 1798046572416,
-    "signature": "045c1bd6a810ce4953d34910562df1f855d04d3820649e42ee98ade8c01c5c94"
+    "synthesisAt": 1798046818126,
+    "signature": "4a258f5b8a2bbb120a585e249eea73f064900a7877adef2f6cf0437d394ec171"
   },
   "panelScore": {
     "score": 4,
@@ -207,7 +186,7 @@
     "openBlockers": 0,
     "openMajors": 1,
     "openMinors": 0,
-    "openNits": 1,
+    "openNits": 0,
     "minorDeduction": 0,
     "caps": [],
     "missingStages": [
@@ -251,8 +230,7 @@
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "packages/realm-client/src/mode.ts|security|No exploitable chain is corroborated by this diff alone. The realm overlay now pins read_only by default in resolveRealm",
-      "|correctness|.muse-review-artifacts/shadow-2.json is committed in the same diff that adds .muse-review-artifacts/ to .gitignore as ge"
+      "|correctness|.muse-review-artifacts/shadow-2.json is committed in the same diff that adds .muse-review-artifacts/ to .gitignore; a tr"
     ],
     "incumbentOnly": [
       ".muse-review-artifacts/shadow-2.json|pattern-consistency|.muse-review-artifacts/shadow-2.json is committed in the same diff that adds .muse-review-artifacts/ to .gitignore as ge"
@@ -282,9 +260,9 @@
     },
     {
       "lens": "security",
-      "raised": 1,
+      "raised": 0,
       "matched": 0,
-      "precision": 0,
+      "precision": 1,
       "recall": 0
     },
     {
@@ -296,7 +274,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/kanbanos-104-eb3a9e57c91f",
+    "runId": "ci-swcstudiospace/kanbanos-104-dfe88149d1ae",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }
