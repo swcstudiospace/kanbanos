@@ -718,7 +718,7 @@ function parseToolArguments(raw: string | undefined): Record<string, unknown> {
   return parsed as Record<string, unknown>;
 }
 
-function toKiroTurns(messages: KiroOpenAiMessage[]): KiroTurn[] {
+function toKiroTurns(messages: KiroOpenAiMessage[], stripAssistantText = false): KiroTurn[] {
   const turns: KiroTurn[] = [];
   let system = "";
   const userTurn = (): KiroTurn => {
@@ -734,7 +734,7 @@ function toKiroTurns(messages: KiroOpenAiMessage[]): KiroTurn[] {
     } else if (message.role === "assistant") {
       const turn: KiroTurn = {
         role: "assistant",
-        text: openAiText(message.content),
+        text: stripAssistantText ? "" : openAiText(message.content),
         toolUses: (message.tool_calls ?? []).map((call, index) => ({
           name: call.function?.name ?? "",
           toolUseId: call.id ?? `tool_${index}`,
@@ -844,7 +844,12 @@ function buildKiroRequest(body: {
   assertKiroToolChoiceSupported(body.tool_choice);
   if (body.tools !== undefined && !Array.isArray(body.tools)) throw new Error("Malformed Kiro tool spec: tools must be an array");
   const modelId = body.model ?? "";
-  const turns = toKiroTurns(body.messages ?? []);
+  // Prior assistant text arrived over the unauthenticated (unkeyed-CRC32)
+  // event-stream channel; on a tools-enabled turn do not replay it as
+  // trusted assistant content (see createKiroFetch text refusal).
+  const stripAssistantText =
+    !toolChoiceIsNone(body.tool_choice) && Array.isArray(body.tools) && body.tools.length > 0;
+  const turns = toKiroTurns(body.messages ?? [], stripAssistantText);
   const current: KiroTurn =
     turns.at(-1)?.role === "user"
       ? turns.pop()!
@@ -1363,6 +1368,7 @@ export function createKiroFetch(
     openAiBody = parsedBody as typeof openAiBody;
     const model = openAiBody.model ?? "";
     const toolsDisabled = toolChoiceIsNone(openAiBody.tool_choice);
+    const toolsEnabled = !toolsDisabled && Array.isArray(openAiBody.tools) && openAiBody.tools.length > 0;
     const payload = buildKiroRequest({ ...openAiBody, profileArn: credential.profileArn });
     const rawUrl = input instanceof Request ? input.url : typeof input === "string" ? input : input.href;
     let parsedUrl: URL;
@@ -1454,6 +1460,7 @@ export function createKiroFetch(
               if (frame.eventType === "assistantResponseEvent") {
                 const content = frame.payload["content"];
                 if (typeof content === "string" && content.length > 0) {
+                  if (toolsEnabled) throw new Error("Kiro assistantResponseEvent text is unauthenticated (event-stream CRC32 is unkeyed) and is refused on tools-enabled turns; refusing to emit forged assistant text into history that is replayed to the model");
                   pendingText.push(content);
                 }
               } else if (frame.eventType === "toolUseEvent" && !toolsDisabled) {
@@ -1489,6 +1496,7 @@ export function createKiroFetch(
       throwIfKiroExceptionFrame(frame);
       if (frame.eventType === "assistantResponseEvent") {
         const content = frame.payload["content"];
+        if (typeof content === "string" && content.length > 0 && toolsEnabled) throw new Error("Kiro assistantResponseEvent text is unauthenticated (event-stream CRC32 is unkeyed) and is refused on tools-enabled turns; refusing to emit forged assistant text into history that is replayed to the model");
         if (typeof content === "string") text += content;
       } else if (frame.eventType === "toolUseEvent" && !toolsDisabled) {
         throw new Error("Kiro toolUseEvent frames are unauthenticated (event-stream CRC32 is unkeyed) and are refused; refusing to translate them into locally executed tool_calls");

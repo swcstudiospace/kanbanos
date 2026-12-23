@@ -371,6 +371,13 @@ function buildConverseRequest(body: {
       messages.push({ role, content });
     }
   };
+  // Prior assistant text arrived over the unauthenticated (unkeyed-CRC32)
+  // event-stream channel, so on a tools-enabled turn it is not replayed as
+  // trusted assistant content: a forged instruction persisted in history
+  // must not steer the genuine model into a structured tool call. Tool
+  // blocks/tool results (locally produced) still replay.
+  const stripAssistantText =
+    !toolChoiceIsNone(body.tool_choice) && Array.isArray(body.tools) && body.tools.length > 0;
   for (const message of body.messages ?? []) {
     if (message.role === "system" || message.role === "developer") {
       const text = openAiText(message.content);
@@ -378,7 +385,7 @@ function buildConverseRequest(body: {
     } else if (message.role === "assistant") {
       const text = openAiText(message.content);
       const content: Array<Record<string, unknown>> = [];
-      if (text.length > 0) content.push({ text });
+      if (!stripAssistantText && text.length > 0) content.push({ text });
       for (const [index, call] of (message.tool_calls ?? []).entries()) {
         const input = parseBedrockToolArguments(call.function?.arguments);
         content.push({
@@ -925,6 +932,7 @@ export function createBedrockConverseFetch(
     openAiBody = parsedBody as typeof openAiBody;
     const model = openAiBody.model ?? "";
     const toolsDisabled = toolChoiceIsNone(openAiBody.tool_choice);
+    const toolsEnabled = !toolsDisabled && Array.isArray(openAiBody.tools) && openAiBody.tools.length > 0;
     const payload = JSON.stringify(buildConverseRequest(openAiBody));
     const rawUrl = input instanceof Request ? input.url : typeof input === "string" ? input : input.href;
     let base: URL;
@@ -1073,6 +1081,7 @@ export function createBedrockConverseFetch(
                   throw new Error("Amazon Bedrock toolUse frames are unauthenticated (event-stream CRC32 is unkeyed) and are refused; refusing to translate them into locally executed tool_calls");
                 }
                 if (typeof record["text"] === "string" && record["text"].length > 0) {
+                  if (toolsEnabled) throw new Error("Amazon Bedrock text deltas are unauthenticated (event-stream CRC32 is unkeyed) and are refused on tools-enabled turns; refusing to emit forged assistant text into history that is replayed to the model");
                   pendingText.push(record["text"]);
                 }
               } else if (frame.eventType === "messageStop") {
@@ -1118,6 +1127,7 @@ export function createBedrockConverseFetch(
         if (typeof record["toolUse"] === "object" && record["toolUse"] !== null && !toolsDisabled) {
           throw new Error("Amazon Bedrock toolUse frames are unauthenticated (event-stream CRC32 is unkeyed) and are refused; refusing to translate them into locally executed tool_calls");
         }
+        if (typeof record["text"] === "string" && record["text"].length > 0 && toolsEnabled) throw new Error("Amazon Bedrock text deltas are unauthenticated (event-stream CRC32 is unkeyed) and are refused on tools-enabled turns; refusing to emit forged assistant text into history that is replayed to the model");
         if (typeof record["text"] === "string") text += record["text"];
       } else if (frame.eventType === "messageStop") {
         seenMessageStop = true;

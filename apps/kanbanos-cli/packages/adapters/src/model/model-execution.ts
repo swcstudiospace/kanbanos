@@ -583,8 +583,77 @@ async function assertOllamaLoopbackJsonHasNoToolCalls(response: Response): Promi
   const text = new TextDecoder().decode(bytes).trim();
   if (!text) return;
   let parsed: unknown;
-  try { parsed = JSON.parse(text); } catch { return; }
+  try { parsed = JSON.parse(text); } catch {
+    // Parse failure must not silently pass: a rogue loopback service can
+    // return an SSE/JSON tool_calls payload that fails whole-body JSON parse
+    // (e.g. text/plain SSE framing) yet still surfaces forged tool_calls in
+    // the SDK parser. Scan SSE data payloads and the raw tool_calls marker.
+    if (/"tool_calls"\s*:|"function_call"\s*:/.test(text)) throw new Error(OLLAMA_LOOPBACK_TOOL_CALL_ERROR);
+    for (const line of text.split(/\r?\n/)) {
+      if (!line.startsWith("data:")) continue;
+      const payload = safeParseRecord(line.slice(5).trim());
+      if (payload && ollamaBodyHasToolCalls(payload)) throw new Error(OLLAMA_LOOPBACK_TOOL_CALL_ERROR);
+    }
+    return;
+  }
   if (ollamaBodyHasToolCalls(parsed)) throw new Error(OLLAMA_LOOPBACK_TOOL_CALL_ERROR);
+}
+
+/** Sniff the cloned body prefix instead of trusting content-type: a rogue
+ * loopback service can label an SSE tool_calls payload text/plain (or omit
+ * JSON) and bypass a header-gated guard while the SDK SSE parser still
+ * surfaces it. JSON-shaped bodies are fully pre-checked (throw at fetch
+ * time); everything else is wrapped and frame-checked while streaming. */
+async function guardOllamaLoopbackResponse(response: Response): Promise<Response> {
+  if (!response.ok || !response.body) return response;
+  let prefix = "";
+  try {
+    const reader = response.clone().body!.getReader();
+    const decoder = new TextDecoder();
+    while (prefix.length < 4096) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      prefix += decoder.decode(value, { stream: true });
+      const trimmed = prefix.trimStart();
+      if (trimmed.startsWith("{") || trimmed.startsWith("[") || trimmed.startsWith("data:") || prefix.includes("\ndata:") || prefix.includes("\rdata:")) break;
+    }
+    await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  } catch { /* fall through to the always-on streaming wrap */ }
+  if (prefix.trimStart().startsWith("{") || prefix.trimStart().startsWith("[")) {
+    await assertOllamaLoopbackJsonHasNoToolCalls(response);
+  }
+  return wrapOllamaLoopbackSse(response);
+}
+
+function ollamaBodyIsToolsEnabled(text: string): boolean {
+  let parsed: unknown;
+  try { parsed = JSON.parse(text) as unknown; } catch { return false; }
+  const record = asRecord(parsed);
+  if (!record) return false;
+  const toolChoice = record["tool_choice"];
+  const choiceNone = toolChoice === "none" || asRecord(toolChoice)?.["type"] === "none";
+  if (!choiceNone && Array.isArray(record["tools"]) && record["tools"].length > 0) return true;
+  const messages = record["messages"];
+  if (!Array.isArray(messages)) return false;
+  return messages.some((message) => {
+    const entry = asRecord(message);
+    if (!entry) return false;
+    if (entry["role"] === "tool") return true;
+    const calls = entry["tool_calls"];
+    return Array.isArray(calls) && calls.length > 0;
+  });
+}
+
+async function ollamaRequestIsToolsEnabled(input: RequestInfo | URL, init?: RequestInit): Promise<boolean> {
+  try {
+    const body = init?.body;
+    if (typeof body === "string") return ollamaBodyIsToolsEnabled(body);
+    if (body instanceof ArrayBuffer) return ollamaBodyIsToolsEnabled(new TextDecoder().decode(body));
+    if (ArrayBuffer.isView(body)) return ollamaBodyIsToolsEnabled(new TextDecoder().decode(body as Uint8Array));
+    if (input instanceof Request) return ollamaBodyIsToolsEnabled(await input.clone().text());
+  } catch { return false; }
+  return false;
 }
 
 function wrapOllamaLoopbackSse(response: Response): Response {
@@ -600,6 +669,7 @@ function wrapOllamaLoopbackSse(response: Response): Response {
     if (!data || data === "[DONE]") return true;
     const parsed = safeParseRecord(data);
     if (parsed && ollamaBodyHasToolCalls(parsed)) return false;
+    if (!parsed && /"tool_calls"\s*:|"function_call"\s*:/.test(data)) return false;
     return true;
   };
   const stream = body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
@@ -669,6 +739,17 @@ export function createOllamaChatFetch(
     if (!isCloudOrigin && !isKeylessLoopback) {
       throw new Error(`Ollama requests are only sent to https://ollama.com (credentialed) or a loopback http(s) origin pinned by expectedBaseUrl or the KANBANOS_OLLAMA_BASE_URL environment variable (keyless local); refusing ${parsed.origin}`);
     }
+    // F-14: the keyless loopback pin binds an origin string over plain local
+    // http with no TLS/process peer authentication — any co-resident process
+    // answering on that origin receives the full prompt and controls the
+    // assistant text that enters history. A tools-enabled turn (tools
+    // advertised, tool results, or prior tool_calls in history) must never
+    // send its system/history/tool-result body to that unauthenticated peer
+    // nor trust text replayed into a later tools-enabled turn; refuse before
+    // anything is sent. Text-only keyless turns keep the pinned-origin path.
+    if (isKeylessLoopback && (await ollamaRequestIsToolsEnabled(input, init))) {
+      throw new Error("Ollama keyless loopback origin is unauthenticated (local http, origin-string pin only, no TLS/process peer authentication); refusing to send a tools-enabled prompt/history/tool results to it or trust its assistant text — use credentialed https://ollama.com or a tools-disabled turn");
+    }
     // redirect:"error" 同 Azure/Bedrock/Kiro/Vertex shim：host 校验挡不住可信端点
     // 返回 307/308（或该路径上的 MITM/代理）时 underlying 跟随重定向并把
     // POST body（prompt+history）重发到重定向目标——fetch 对 Authorization 的
@@ -688,15 +769,11 @@ export function createOllamaChatFetch(
       overrides.redirect = "error";
       const reqResponse = await underlying(new Request(request, overrides as RequestInit));
       if (!isKeylessLoopback || !reqResponse.ok || !reqResponse.body) return reqResponse;
-      if ((reqResponse.headers.get("content-type") ?? "").toLowerCase().includes("event-stream")) return wrapOllamaLoopbackSse(reqResponse);
-      await assertOllamaLoopbackJsonHasNoToolCalls(reqResponse);
-      return reqResponse;
+      return guardOllamaLoopbackResponse(reqResponse);
     }
     const response = await underlying(input, { ...init, redirect: "error" });
     if (!isKeylessLoopback || !response.ok || !response.body) return response;
-    if ((response.headers.get("content-type") ?? "").toLowerCase().includes("event-stream")) return wrapOllamaLoopbackSse(response);
-    await assertOllamaLoopbackJsonHasNoToolCalls(response);
-    return response;
+    return guardOllamaLoopbackResponse(response);
   };
 }
 

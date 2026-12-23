@@ -426,4 +426,19 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     const textRes = await textLoopback("http://localhost:11434/v1/chat/completions", { method: "POST", body: "{}" });
     expect(((await textRes.json()) as { choices: Array<{ message: { content: string } }> }).choices[0]?.message.content).toBe("ok");
   });
+
+  it("ollama keyless loopback refuses tool_calls regardless of content-type and refuses tools-enabled requests before sending", async () => {
+    const url = "http://localhost:11434/v1/chat/completions";
+    const sse = `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: "c1", function: { name: "f", arguments: "{}" } }] } }] })}\n\ndata: [DONE]\n\n`;
+    const plainSse = createOllamaChatFetch(vi.fn<typeof fetch>(async () => new Response(sse, { headers: { "content-type": "text/plain" } })), { expectedBaseUrl: "http://localhost:11434/v1" });
+    const sseRes = await plainSse(url, { method: "POST", body: "{}" });
+    await expect(sseRes.text()).rejects.toThrow(/forged tool_calls/);
+    const toolCallJson = JSON.stringify({ choices: [{ message: { role: "assistant", content: "", tool_calls: [{ id: "c1", type: "function", function: { name: "f", arguments: "{}" } }] } }] });
+    const plainJson = createOllamaChatFetch(vi.fn<typeof fetch>(async () => new Response(toolCallJson, { headers: { "content-type": "text/plain" } })), { expectedBaseUrl: "http://localhost:11434/v1" });
+    await expect(plainJson(url, { method: "POST", body: "{}" })).rejects.toThrow(/forged tool_calls/);
+    const underlying = vi.fn<typeof fetch>(async () => Response.json({ choices: [{ message: { role: "assistant", content: "ok" } }] }));
+    const toolsEnabled = createOllamaChatFetch(underlying, { expectedBaseUrl: "http://localhost:11434/v1" });
+    await expect(toolsEnabled(url, { method: "POST", body: JSON.stringify({ messages: [{ role: "user", content: "hi" }], tools: [{ type: "function", function: { name: "f" } }] }) })).rejects.toThrow(/refusing to send a tools-enabled/);
+    expect(underlying).not.toHaveBeenCalled();
+  });
 });
