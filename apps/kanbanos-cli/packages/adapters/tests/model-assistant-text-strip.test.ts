@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { stripAzureAssistantTextForToolsEnabled } from "../src/model/azure-openai-fetch.js";
 import { stripVertexAssistantTextForToolsEnabled } from "../src/model/vertex-kiro-fetch.js";
-import { stripAnthropicAssistantTextForToolsEnabled } from "../src/model/model-execution.js";
+import { createDestinationPinnedFetch, stripAnthropicAssistantTextForToolsEnabled } from "../src/model/model-execution.js";
 
 const POISON = "loopback-poison";
 
@@ -121,5 +121,30 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     const parsed = JSON.parse(stripped ?? "{}") as { contents: Array<{ parts: Array<Record<string, unknown>> }> };
     expect(parsed.contents[0]?.parts[0]).toEqual({ text: "" });
     expect(parsed.contents[0]?.parts[1]).toEqual({ functionCall: { name: "f", args: {} }, thoughtSignature: "sig" });
+  });
+
+  it("destination pin (F-9): refuses attacker/http origins, admits canonical and env-pinned origins", async () => {
+    let calls = 0;
+    const underlying = async () => { calls += 1; return Response.json({ ok: true }); };
+    const pinned = createDestinationPinnedFetch(underlying as typeof fetch, () => undefined, {
+      label: "Anthropic Messages",
+      envPinName: "KANBANOS_ANTHROPIC_BASE_URL",
+      canonicalOrigins: ["https://api.anthropic.com"],
+    });
+    const previous = process.env["KANBANOS_ANTHROPIC_BASE_URL"];
+    delete process.env["KANBANOS_ANTHROPIC_BASE_URL"];
+    try {
+      await expect(pinned("https://evil.example.com/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
+      await expect(pinned("http://api.anthropic.com/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
+      await pinned("https://api.anthropic.com/v1/messages", { method: "POST", body: "{}" });
+      process.env["KANBANOS_ANTHROPIC_BASE_URL"] = "https://gateway.example.test";
+      await pinned("https://gateway.example.test/v1/messages", { method: "POST", body: "{}" });
+      process.env["KANBANOS_ANTHROPIC_BASE_URL"] = "http://gateway.example.test";
+      await expect(pinned("https://gateway.example.test/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/pinned base URL/);
+      expect(calls).toBe(2);
+    } finally {
+      if (previous === undefined) delete process.env["KANBANOS_ANTHROPIC_BASE_URL"];
+      else process.env["KANBANOS_ANTHROPIC_BASE_URL"] = previous;
+    }
   });
 });

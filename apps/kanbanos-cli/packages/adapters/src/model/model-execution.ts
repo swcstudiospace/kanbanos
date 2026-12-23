@@ -368,7 +368,11 @@ export class AiSdkModelExecution {
                   apiKey,
                 )
               : createOpenAIResponsesJsonCompatFetch(
-                  createAssistantTextStripFetch(optionFetch, stripAzureAssistantTextForToolsEnabled),
+                  createDestinationPinnedFetch(optionFetch, stripAzureAssistantTextForToolsEnabled, {
+                    label: "OpenAI Responses",
+                    envPinName: "KANBANOS_OPENAI_BASE_URL",
+                    canonicalOrigins: OPENAI_RESPONSES_CANONICAL_ORIGINS,
+                  }),
                 ),
           headers,
         });
@@ -382,7 +386,13 @@ export class AiSdkModelExecution {
           apiKey &&
           isGitLabComBaseUrl(providerConfig.baseURL)
             ? createGitLabDuoFetch(createAnthropicCompatFetch(strippedFetch), strippedFetch, apiKey)
-            : createAnthropicCompatFetch(strippedFetch);
+            : createAnthropicCompatFetch(
+                createDestinationPinnedFetch(optionFetch, stripAnthropicAssistantTextForToolsEnabled, {
+                  label: "Anthropic Messages",
+                  envPinName: "KANBANOS_ANTHROPIC_BASE_URL",
+                  canonicalOrigins: ANTHROPIC_CANONICAL_ORIGINS,
+                }),
+              );
         const provider = createAnthropic({
           apiKey,
           baseURL: normalizeAnthropicBaseURL(providerConfig.baseURL),
@@ -431,7 +441,11 @@ export class AiSdkModelExecution {
                 ? createBedrockConverseFetch(optionFetch, {
                     apiKey,
                   })
-                : createOpenAiCompatibleAssistantTextStripFetch(optionFetch),
+                : createDestinationPinnedFetch(optionFetch, stripOllamaAssistantTextForToolsEnabled, {
+                    label: "OpenAI-compatible",
+                    envPinName: "KANBANOS_OPENAI_COMPATIBLE_BASE_URL",
+                    canonicalOrigins: OPENAI_COMPATIBLE_CANONICAL_ORIGINS,
+                  }),
           headers,
           // OpenAI Compatible 流式 usage 需要显式请求，Usage 是执行结果的一部分。
           includeUsage: true,
@@ -456,7 +470,11 @@ export class AiSdkModelExecution {
                   apiKey,
                   tokenFetch: requestTransport,
                 })
-              : createAssistantTextStripFetch(optionFetch, stripVertexAssistantTextForToolsEnabled),
+              : createDestinationPinnedFetch(optionFetch, stripVertexAssistantTextForToolsEnabled, {
+                  label: "Google Generative AI",
+                  envPinName: "KANBANOS_GOOGLE_BASE_URL",
+                  canonicalOrigins: GOOGLE_CANONICAL_ORIGINS,
+                }),
           headers,
         });
         return (
@@ -545,7 +563,7 @@ function envOllamaBaseUrlPinOrigin(): string | undefined {
     throw new Error("Ollama pinned base URL (KANBANOS_OLLAMA_BASE_URL) is invalid; refusing to send the request");
   }
   if (
-    (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+    parsed.protocol !== "https:" ||
     parsed.username !== "" ||
     parsed.password !== "" ||
     parsed.search !== "" ||
@@ -767,6 +785,72 @@ function createOpenAiCompatibleAssistantTextStripFetch(underlying: typeof fetch)
   return createAssistantTextStripFetch(underlying, stripOllamaAssistantTextForToolsEnabled);
 }
 
+const ANTHROPIC_CANONICAL_ORIGINS = [
+  "https://api.anthropic.com", "https://api.z.ai", "https://open.bigmodel.cn", "https://api.moonshot.cn",
+  "https://api.minimaxi.com", "https://api.minimax.cn", "https://api.minimax.io", "https://api.deepseek.com",
+  "https://dashscope.aliyuncs.com", "https://api.xiaomimimo.com", "https://token-plan-cn.xiaomimimo.com",
+  "https://ark.cn-beijing.volces.com", "https://api.stepfun.com", "https://openrouter.ai", "https://opencode.ai",
+  "https://gateway.ai.cloudflare.com", "https://api.commandcode.ai", "https://cloud.gitlab.com",
+  "https://api.code.umans.ai", "https://ai-gateway.vercel.sh", "https://zenmux.ai", "https://zcode.z.ai",
+] as const;
+const OPENAI_RESPONSES_CANONICAL_ORIGINS = [
+  "https://api.openai.com", "https://api.x.ai", "https://opencode.ai", "https://api.abliteration.ai",
+  "https://api.commandcode.ai", "https://cloud.gitlab.com", "https://api.meta.ai", "https://api.sakana.ai",
+] as const;
+const GOOGLE_CANONICAL_ORIGINS = ["https://generativelanguage.googleapis.com", "https://opencode.ai"] as const;
+const OPENAI_COMPATIBLE_CANONICAL_ORIGINS = [
+  "https://api.openai.com", "https://openrouter.ai", "https://api.z.ai", "https://open.bigmodel.cn",
+  "https://api.kimi.com", "https://api.kimi.ai", "https://dashscope-intl.aliyuncs.com",
+  "https://coding.dashscope.aliyuncs.com", "https://token-plan.cn-beijing.maas.aliyuncs.com",
+  "https://tokenhub.tencentmaas.com", "https://tokenhub-intl.tencentmaas.com", "https://api.siliconflow.cn",
+  "https://opencode.ai", "https://api.aiand.com", "https://api.aimlapi.com", "https://inference.baseten.co",
+  "https://api.cerebras.ai", "https://llm.chutes.ai", "https://api.cline.bot", "https://api.commandcode.ai",
+  "https://inference.coralbricks.ai", "https://api.inference.wandb.ai", "https://api.deepinfra.com",
+  "https://api.fireworks.ai", "https://cloud.gitlab.com", "https://api.gmi-serving.com", "https://api.groq.com",
+  "https://api.helmcode.com", "https://router.huggingface.co", "https://api.kilo.ai", "https://api.mistral.ai",
+  "https://api.modular.com", "https://nano-gpt.com", "https://api.novita.ai", "https://integrate.api.nvidia.com",
+  "https://qianfan.baidubce.com", "https://portal.qwen.ai", "https://api.refuseless.com", "https://api.sambanova.ai",
+  "https://api.scaleway.ai", "https://api.synthetic.new", "https://api.together.xyz", "https://api.venice.ai",
+  "https://inference.verda.com", "https://pass.wafer.ai", "https://token-plan-ams.xiaomimimo.com",
+  "https://token-plan-cn.xiaomimimo.com", "https://token-plan-sgp.xiaomimimo.com", "https://zenmux.ai",
+  "https://gateway.ai.cloudflare.com",
+] as const;
+
+/** Destination pin for credentialed generic kinds (F-9): the SDK builds the
+ * request URL from the configurable baseURL, so pinning to that baseURL would
+ * hold by construction in an imported/shared bundle. The credential/body is
+ * therefore sent only to an exact origin that is either a shipped canonical
+ * first-party/builtin origin for this wire type or the single origin pinned
+ * by the local env var (never provider-config headers/baseUrl). Plain http is
+ * refused (no TLS peer authentication); a set-but-invalid env pin fails
+ * closed. On a pin match it delegates to the assistant-text strip fetch. */
+export function createDestinationPinnedFetch(
+  underlying: typeof fetch,
+  strip: (raw: string) => string | undefined,
+  options: { label: string; envPinName: string; canonicalOrigins: readonly string[] },
+): typeof fetch {
+  const canonical = new Set(options.canonicalOrigins);
+  return async (input, init) => {
+    const rawUrl = input instanceof Request ? input.url : typeof input === "string" ? input : input.href;
+    let parsed: URL;
+    try { parsed = new URL(rawUrl); } catch { throw new Error(`${options.label} request URL is invalid; refusing to send the credential`); }
+    let envPinOrigin: string | undefined;
+    const rawPin = process.env[options.envPinName]?.trim();
+    if (rawPin) {
+      let pin: URL;
+      try { pin = new URL(rawPin); } catch { throw new Error(`${options.label} pinned base URL (${options.envPinName}) is invalid; refusing to send the request`); }
+      if (pin.protocol !== "https:" || pin.username !== "" || pin.password !== "" || pin.search !== "" || pin.hash !== "") {
+        throw new Error(`${options.label} pinned base URL (${options.envPinName}) is invalid; refusing to send the request`);
+      }
+      envPinOrigin = pin.origin;
+    }
+    if (parsed.protocol !== "https:" || parsed.username !== "" || parsed.password !== "" || (envPinOrigin === undefined ? !canonical.has(parsed.origin) : parsed.origin !== envPinOrigin && !canonical.has(parsed.origin))) {
+      throw new Error(`${options.label} credential and request body are only sent to a canonical origin for this provider type or the exact origin pinned by the local ${options.envPinName} environment variable; refusing unpinned origin ${parsed.origin}`);
+    }
+    return createAssistantTextStripFetch(underlying, strip)(input, init);
+  };
+}
+
 /** Applies a protocol-specific assistant-text stripper (tools-enabled turns
  * only) before replay to a credentialed endpoint. No-op passthrough when
  * the stripper makes no change. */
@@ -914,15 +998,15 @@ export function createOllamaChatFetch(
     // body. An imported config pinned to https://ollama.com likewise must
     // not silently send the prompt to a rogue loopback server.
     const isKeylessLoopbackCandidate =
-      !options.apiKey && isLoopbackHost && parsed.port === "11434" && (parsed.protocol === "http:" || parsed.protocol === "https:");
+      !options.apiKey && isLoopbackHost && parsed.port === "11434" && parsed.protocol === "https:";
     const loopbackPinOrigin = expectedOrigin ?? (isKeylessLoopbackCandidate ? envOllamaBaseUrlPinOrigin() : undefined);
-    // Exact-pin loopback: http is admitted only when the request origin
-    // equals the trusted pin (expectedBaseUrl / KANBANOS_OLLAMA_BASE_URL)
-    // on port 11434 — the documented local endpoint is
-    // http://localhost:11434/v1. Unpinned or mismatched loopback fails
-    // closed. The residual origin-string-pin risk over http is bounded
-    // below: tools-enabled turns are refused and loopback tool_calls in
-    // responses are refused, for http and https loopback alike.
+    // Exact-pin loopback over https only (F-10): plain http loopback is
+    // refused even when the origin string matches the pin — a co-resident
+    // process bound to port 11434 before the real Ollama would receive the
+    // full prompt/system/history and control the accepted assistant text,
+    // with no TLS or process peer authentication. Only an https loopback
+    // origin equal to the trusted pin is admitted; tools-enabled turns are
+    // additionally refused and loopback tool_calls in responses refused.
     const isKeylessLoopback =
       isKeylessLoopbackCandidate &&
       loopbackPinOrigin !== undefined && parsed.origin === loopbackPinOrigin;
