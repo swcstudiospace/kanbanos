@@ -147,7 +147,12 @@ class SqliteDwfJournalStore implements JournalStorePort, DwfRunIntrospectionQuer
     // failures never throw into the journal store.
     try {
       // Deferred off the journal hot path (setImmediate drain in the adapter).
-      if (isEnabled()) enqueueMirror(() => mirrorRunCreate(record));
+      if (isEnabled()) {
+        // Snapshot synchronously: the deferred drain must plan from the
+        // values actually written, not a caller-mutated record.
+        const recordSnapshot: RunRecord = { ...record, caps: record.caps ? { ...record.caps } : record.caps };
+        enqueueMirror(() => mirrorRunCreate(recordSnapshot));
+      }
     } catch {
       // The adapter never throws by contract; this guard keeps the hook
       // fail-soft even if that contract is ever broken.
@@ -235,12 +240,14 @@ class SqliteDwfJournalStore implements JournalStorePort, DwfRunIntrospectionQuer
   ): void {
     try {
       if (!isEnabled()) return;
+      // Snapshot the needed fields synchronously before enqueueing.
+      const fromStatus = previousRun?.status;
+      const scriptHash = previousRun?.scriptHash;
+      const failureMessage = settlement?.failure?.message;
       enqueueMirror(() =>
-        mirrorRunStatus(runId, previousRun?.status, status, {
-        scriptHash: previousRun?.scriptHash,
-        ...(settlement?.failure?.message === undefined
-          ? {}
-          : { reason: `dwf run failed: ${settlement.failure.message}` }),
+        mirrorRunStatus(runId, fromStatus, status, {
+          scriptHash,
+          ...(failureMessage === undefined ? {} : { reason: `dwf run failed: ${failureMessage}` }),
         }),
       );
     } catch {
@@ -465,7 +472,16 @@ class SqliteDwfJournalStore implements JournalStorePort, DwfRunIntrospectionQuer
     // Wave 6 continuum mirror (additive, fail-soft, env-gated inside the
     // adapter): mirror failures never throw into the journal store.
     try {
-      if (isEnabled()) enqueueMirror(() => mirrorNodeTransition(record, previousNode));
+      if (isEnabled()) {
+        // Snapshot synchronously: the deferred drain must mirror the
+        // values actually written, not a reused/mutated caller record.
+        const recordSnapshot: NodeRecord = {
+          ...record,
+          ...(record.error ? { error: { ...record.error } } : {}),
+        };
+        const previousSnapshot: NodeRecord | undefined = previousNode ? { ...previousNode } : previousNode;
+        enqueueMirror(() => mirrorNodeTransition(recordSnapshot, previousSnapshot));
+      }
     } catch {
       // The adapter never throws by contract; fail-soft regardless.
     }

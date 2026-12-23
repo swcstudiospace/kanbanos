@@ -60,7 +60,7 @@
 
 import { execFileSync } from "node:child_process";
 import { createHmac, randomBytes } from "node:crypto";
-import { accessSync, appendFileSync, chmodSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, appendFileSync, chmodSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -777,46 +777,77 @@ function publish(cfg: AdapterConfig, subject: string, payload: unknown): string 
   }
 }
 
+/** Minimum accepted length for a pre-existing outbox HMAC key. */
+const OUTBOX_KEY_MIN_LENGTH = 32;
+
+/**
+ * Read and validate a pre-existing key file: it must be a regular file,
+ * owned by this user, mode exactly 0600, and at least
+ * {@link OUTBOX_KEY_MIN_LENGTH} chars. Anything else is "invalid":
+ * the key bytes may have been readable by others (or planted), so they
+ * must never be trusted — and never silently overwritten either (that
+ * would orphan entries signed with the winner's key under a race).
+ */
+function readValidOutboxKey(keyPath: string): { status: "valid"; key: string } | { status: "invalid" } | { status: "missing" } {
+  let stat;
+  try {
+    stat = statSync(keyPath);
+  } catch {
+    return { status: "missing" };
+  }
+  if (!stat.isFile()) return { status: "invalid" };
+  try {
+    const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
+    if (uid !== undefined && stat.uid !== uid) return { status: "invalid" };
+  } catch {
+    return { status: "invalid" };
+  }
+  if ((stat.mode & 0o777) !== 0o600) return { status: "invalid" };
+  let key: string;
+  try {
+    key = readFileSync(keyPath, "utf8").trim();
+  } catch {
+    return { status: "missing" };
+  }
+  if (key.length < OUTBOX_KEY_MIN_LENGTH) return { status: "invalid" };
+  return { status: "valid", key };
+}
+
+function sleepSyncMs(ms: number): void {
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  } catch {
+    // Backoff is best-effort; the retry bound still applies.
+  }
+}
+
 /** HMAC key for outbox entries, stored owner-only beside the outbox. */
 function outboxKey(cfg: AdapterConfig): string {
   const keyPath = `${cfg.outboxPath}.key`;
-  try {
-    const existing = readFileSync(keyPath, "utf8").trim();
-    if (existing) return existing;
-  } catch {
-    // Create below.
-  }
+  const existing = readValidOutboxKey(keyPath);
+  if (existing.status === "valid") return existing.key;
+  if (existing.status === "invalid") return "";
   try {
     mkdirSync(dirname(cfg.outboxPath), { recursive: true, mode: 0o700 });
-    const key = randomBytes(32).toString("hex");
-    try {
-      // Exclusive create: the first writer's key wins. A concurrent
-      // process that loses the race re-reads the winner's key instead of
-      // overwriting it, which would orphan entries signed with it.
-      writeFileSync(keyPath, key, { mode: 0o600, flag: "wx" });
-    } catch {
-      let existingNow = "";
-      for (let attempt = 0; attempt < 50 && !existingNow; attempt++) {
-        try {
-          existingNow = readFileSync(keyPath, "utf8").trim();
-        } catch {
-          existingNow = "";
-        }
-      }
-      if (existingNow) return existingNow;
-      // Pre-existing empty placeholder: no valid key to preserve, so a
-      // plain write is safe; tighten its mode explicitly.
-      writeFileSync(keyPath, key, { mode: 0o600 });
-      try {
-        chmodSync(keyPath, 0o600);
-      } catch {
-        // Best-effort tightening of a pre-existing file.
-      }
-    }
-    return key;
   } catch {
     return "";
   }
+  const key = randomBytes(32).toString("hex");
+  // Exclusive create: the first writer's key wins. A loser backs off and
+  // retries the exclusive create / validated re-read, and fails closed
+  // rather than ever overwriting an existing (even empty/partial) file.
+  for (let attempt = 0; attempt < 30; attempt++) {
+    try {
+      writeFileSync(keyPath, key, { mode: 0o600, flag: "wx" });
+      return key;
+    } catch {
+      const now = readValidOutboxKey(keyPath);
+      if (now.status === "valid") return now.key;
+      if (now.status === "invalid") return "";
+      sleepSyncMs(Math.min(5 * 2 ** attempt, 100));
+    }
+  }
+  return "";
 }
 
 function signOutboxEntry(cfg: AdapterConfig, entry: Record<string, unknown>): string {
@@ -1274,6 +1305,28 @@ export function mirrorEvent(
     actor.send(event);
     const history = actor.getSnapshot().context.history;
     if (history.length === before) {
+      // The machine refused this event from the current state. If the
+      // exact event is already in the ledger history at an earlier seq,
+      // this is a replay of a transition whose publish failed before a
+      // later transition for the same node succeeded (an outbox entry
+      // from that failure): publish the historical ledger record by seq
+      // instead of retaining the entry forever as a poison refusal. A
+      // genuinely new identical event is unaffected — the send above
+      // would have grown history and taken the normal path.
+      const replayIdx = history.findIndex(
+        (rec) => rec.event === event.type && rec.at === event.at && (rec.note ?? "") === expectedNote,
+      );
+      if (replayIdx >= 0) {
+        const rec = history[replayIdx] as HistoryRecord;
+        try {
+          publish(cfg, `continuum.machine.${nodeId}`, { node_id: nodeId, seq: replayIdx + 1, ...rec });
+          persistSnapshot(cfg, actor, nodeId);
+        } catch (error) {
+          actors.delete(nodeId);
+          throw error;
+        }
+        return { nodeId, event: event.type, refused: false, seq: replayIdx + 1, toState: rec.to };
+      }
       return {
         ...base,
         why: `machine refused ${event.type} in state ${String(actor.getSnapshot().value)}`,
@@ -1584,7 +1637,7 @@ export function board(prefix: string): Array<Record<string, string>> {
     const likePrefix = prefix.replace(/\\/g, "\\\\").replace(/%/g, "\\%").replace(/_/g, "\\_");
     const rows = sqlRows(
       cfg,
-      `SELECT node_id, state, gate_question, hold_reason, hold_origin FROM continuum_snapshots WHERE node_id LIKE '${esc(likePrefix)}%' ESCAPE '\\' AND state IN ('held', 'gated') ORDER BY node_id`,
+      `SELECT node_id, state, gate_question, hold_reason, hold_origin FROM continuum_snapshots WHERE node_id LIKE '${esc(likePrefix)}%' ESCAPE '\\\\' AND state IN ('held', 'gated') ORDER BY node_id`,
     );
     return rows.map(([node_id, state, gate_question, hold_reason, hold_origin]) => ({
       node_id: node_id as string,
@@ -1603,14 +1656,18 @@ export function board(prefix: string): Array<Record<string, string>> {
  * the outbox. Returns how many flushed and how many remain.
  */
 export function flushOutbox(): { flushed: number; remaining: number } {
-  if (!config) return { flushed: 0, remaining: 0 };
-  const cfg = config;
+  // Resolve config when unset (fresh process, or init failed earlier):
+  // try init once, then fall back to the outbox-only config so queued
+  // entries are at least counted instead of reported as already gone.
+  if (!config) initContinuumAdapter();
+  const cfg = config ?? outboxConfig();
   let lines: string[] = [];
   try {
     lines = readFileSync(cfg.outboxPath, "utf8").split("\n").filter((line) => line.trim());
   } catch {
     return { flushed: 0, remaining: 0 };
   }
+  if (!config) return { flushed: 0, remaining: lines.length };
   const remaining: string[] = [];
   let flushed = 0;
   for (const line of lines) {
