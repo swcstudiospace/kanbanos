@@ -284,8 +284,8 @@ const MOVABLE_LINEAR_COLUMNS: readonly Exclude<BoardColumnId, "unclassified">[] 
 
 /**
  * 清洗任意输入为合法覆盖表：只认可移动列、字符串值 trim 非空；其余（未知键/空值/非字符串）一律丢弃。
- * 与本列默认名仅大小写不同的值也原样保留（F-19）：规范化只做 trim/键过滤，不把显式
- * 输入静默改写为「未覆盖」——调用方存的 raw map 与生效映射保持一致，冲突判定按生效名比较。
+ * 与本列默认名仅大小写不同的值视同未覆盖，不落冗余覆盖（F-5/F-25）：生效名即列默认名，
+ * 大小写变体不会成为目标状态名，避免存下的映射与默认大小写不一致。
  */
 export function normalizeLinearColumnStateOverrides(input: unknown): LinearColumnStateOverrides {
   if (typeof input !== "object" || input === null || Array.isArray(input)) return {};
@@ -296,6 +296,7 @@ export function normalizeLinearColumnStateOverrides(input: unknown): LinearColum
     if (typeof value !== "string") continue;
     const trimmed = value.trim();
     if (trimmed === "") continue;
+    if (trimmed.toLowerCase() === LINEAR_COLUMN_STATE[column].toLowerCase()) continue;
     overrides[column] = trimmed;
   }
   return overrides;
@@ -310,10 +311,9 @@ export type LinearMovePlan =
 /**
  * 看板列移动 → Linear 目标状态。没有 Linear 关联或列没有映射时（含 unclassified）判为非法移动：
  * 调用方必须拒绝并什么都不写。
- * 覆盖表默认不生效（F-15）：仅任务窗口路径（展示目标状态、用户在本窗口显式保存后）可传
- * `{ allowColumnStateOverrides: true }` 启用；拖拽/键盘等其他调用方即便误传 overrides 也
- * 一律按列默认规划，不会静默套用自定义/冲突映射。生效名冲突比较见下（F-19：按规范化后
- * 的生效名（含显式默认名大小写变体）比较，不存在绕过规范化的路径）。
+ * 覆盖表传入即生效，除非调用方显式传 `{ allowColumnStateOverrides: false }`（F-15/F-23）：
+ * 任务窗口路径传 trusted 覆盖并显式启用；拖拽/键盘路径根本不传覆盖（且 moveLinkedLinearIssues
+ * 未启用时不转发覆盖），仍一律按列默认规划。生效名冲突比较见下（按规范化后的生效名比较）。
  */
 export function planLinearColumnMove(
   column: BoardColumnId,
@@ -324,9 +324,10 @@ export function planLinearColumnMove(
   const linear = linkedIssues.filter((issue) => issue.source === "linear");
   if (linear.length === 0) return { ok: false, reason: "no-linear-link" };
   if (column === "unclassified") return { ok: false, reason: "column-not-mappable" };
-  const normalized = options?.allowColumnStateOverrides
-    ? normalizeLinearColumnStateOverrides(columnStateOverrides)
-    : {};
+  const normalized =
+    options?.allowColumnStateOverrides === false
+      ? {}
+      : normalizeLinearColumnStateOverrides(columnStateOverrides);
   const override = normalized[column];
   const targetState = override ?? LINEAR_COLUMN_STATE[column];
   // 目标列的生效状态名（覆盖或默认）若与另一可移动列的生效状态名相同（不区分

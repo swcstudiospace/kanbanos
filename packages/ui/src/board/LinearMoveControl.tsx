@@ -187,7 +187,9 @@ export function LinearMoveControl({
         {intl.formatMessage({ id: "board.move.button" })}
       </Button>
       {(() => {
-        const plan = planLinearColumnMove(column, task.linkedIssues ?? [], trustedOverrides);
+        const plan = planLinearColumnMove(column, task.linkedIssues ?? [], trustedOverrides, {
+          allowColumnStateOverrides: true,
+        });
         return plan.ok ? (
           <span className="text-xs text-muted-foreground" data-testid="board-linear-move-target">
             {intl.formatMessage({ id: "board.move.targetState" }, { state: plan.targetState })}

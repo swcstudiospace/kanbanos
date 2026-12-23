@@ -28,12 +28,13 @@ function readAll(): Record<string, LinearColumnStateOverrides> {
 }
 
 /**
- * Compound key identity+path (F-16): trim(identity)||path let distinct workspaces
- * sharing an identity (or path) collide on one entry. Both parts always included;
- * blank identity stays blank rather than falling back to path-only matching.
+ * Scope key (F-29/F-30): a non-blank trimmed identity wins over path (same
+ * identity shared across paths); blank/missing identity falls back to the
+ * path-only key.
  */
 function workspaceKey(workspacePath: string, workspaceIdentity?: string): string {
-  return `${workspaceIdentity?.trim() ?? ""}\0${workspacePath}`;
+  const identity = workspaceIdentity?.trim() ?? "";
+  return identity === "" ? workspacePath : identity;
 }
 
 /** 作用域键与 storage key 同源（trim 后 identity 或 path），避免 ' ws-1 ' 与 'ws-1' 误判为不同 scope。 */

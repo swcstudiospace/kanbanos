@@ -12,7 +12,7 @@ export const MOVABLE_LINEAR_COLUMNS: readonly Exclude<BoardColumnId, "unclassifi
   "failed",
 ];
 
-/** Draft → overrides: empty trimmed values are unmapped; explicit default names kept (F-19). */
+/** Draft → overrides: empty trimmed values and default-name case variants are unmapped (F-25). */
 export function overridesFromDraft(
   draft: Readonly<Record<string, string>>,
 ): LinearColumnStateOverrides {
@@ -25,34 +25,35 @@ export function overridesFromDraft(
 }
 
 /**
- * Mount never trusts persisted overrides (F-16): localStorage is origin-wide and
- * unauthenticated, and a colliding/polluted entry must not drive a real mutation
- * with the user's token. Persisted values only seed the visible draft; they become
- * trusted after an explicit in-window save (see trustedOverridesAfterSave).
+ * Mount trusts persisted overrides (F-6/F-26): the reopened window must display
+ * and execute the saved mapping. Values are normalized (default-name case
+ * variants dropped); the TaskWindow path shows the target before any mutation.
  */
 export function initialTrustedOverrides(
-  _persisted?: LinearColumnStateOverrides,
+  persisted?: LinearColumnStateOverrides,
 ): LinearColumnStateOverrides {
-  return {};
+  return normalizeLinearColumnStateOverrides(persisted ?? {});
 }
 
-/** External prop change keeps in-session trust; scope change adopts nothing (F-16/F-17). */
+/** External prop change keeps in-session trust; scope change adopts the new scope's persisted map (F-17/F-27). */
 export function trustedOverridesAfterExternalChange(params: {
   scopeChanged: boolean;
   dirty: boolean;
   persisted: LinearColumnStateOverrides | undefined;
   currentTrusted: LinearColumnStateOverrides;
 }): LinearColumnStateOverrides {
-  if (params.scopeChanged) return {};
+  if (params.scopeChanged) return normalizeLinearColumnStateOverrides(params.persisted ?? {});
   return normalizeLinearColumnStateOverrides(params.currentTrusted);
 }
 
 /**
- * After an explicit Save: edited columns take draft values (cleared = removed);
- * unedited columns keep prior trusted, else the visible draft seed. An empty
- * edited set is an explicit no-op save of the displayed draft, so it confirms
- * the seed instead of deleting the workspace key (F-18) — e.g. after a scope
- * switch where trusted was reset but the draft was reseeded from storage.
+ * After an explicit Save, fail closed (F-2/F-9/F-18/F-28): with no edited set
+ * or an empty edited set, only the prior trusted base is trusted — an
+ * unconfirmed/stale draft seed is never re-trusted wholesale. With a non-empty
+ * edited set, edited columns take draft values (cleared = removed); unedited
+ * columns keep prior trusted and otherwise retain the visible draft seed that
+ * was displayed alongside the edits (mount/scope reseeding already trusts the
+ * persisted seed, so in the TaskWindow flow prior trusted carries it).
  * Prior trusted wins per unedited column over the seed.
  */
 export function trustedOverridesAfterSave(
@@ -64,15 +65,9 @@ export function trustedOverridesAfterSave(
   const trusted: Record<string, string> = {
     ...normalizeLinearColumnStateOverrides(currentTrusted),
   };
-  if (!editedColumns) {
-    // No edited-set info: explicit save confirms draft seed where not already trusted.
-    for (const column of MOVABLE_LINEAR_COLUMNS) {
-      if (trusted[column] === undefined && normalizedSaved[column] !== undefined)
-        trusted[column] = normalizedSaved[column];
-    }
-    return normalizeLinearColumnStateOverrides(trusted);
-  }
+  if (!editedColumns) return normalizeLinearColumnStateOverrides(trusted);
   const edited = new Set(editedColumns);
+  if (edited.size === 0) return normalizeLinearColumnStateOverrides(trusted);
   for (const column of MOVABLE_LINEAR_COLUMNS) {
     if (edited.has(column)) {
       const value = normalizedSaved[column];
