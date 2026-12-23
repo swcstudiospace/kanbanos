@@ -60,6 +60,11 @@ import {
   type DwfRunSessionListItem,
 } from "./dwf-journal-codecs.js";
 import {
+  mirrorNodeTransition,
+  mirrorRunCreate,
+  mirrorRunStatus,
+} from "./dwf-continuum-adapter.js";
+import {
   countNodesByStatus,
   getRunRow,
   listRecentLogEvents,
@@ -135,6 +140,15 @@ class SqliteDwfJournalStore implements JournalStorePort, DwfRunIntrospectionQuer
       }
       throw error;
     }
+    // Wave 6 continuum mirror (additive, fail-soft, env-gated inside the
+    // adapter): the run node is created in kernel `proposed`. Mirror
+    // failures never throw into the journal store.
+    try {
+      mirrorRunCreate(record);
+    } catch {
+      // The adapter never throws by contract; this guard keeps the hook
+      // fail-soft even if that contract is ever broken.
+    }
   }
 
   getRun(runId: string): RunRecord | undefined {
@@ -146,6 +160,16 @@ class SqliteDwfJournalStore implements JournalStorePort, DwfRunIntrospectionQuer
 
   updateRunStatus(runId: string, status: RunStatus, settlement?: RunSettlementRecord): void {
     const now = Date.now();
+    // Wave 6 continuum mirror: read the previous row BEFORE the write so
+    // the adapter can plan from->to. Read failure (unknown run) leaves
+    // `previousRun` undefined; the store's own assertRunTouched below
+    // remains the authority that throws for unknown runs.
+    let previousRun: RunRecord | undefined;
+    try {
+      previousRun = this.getRun(runId);
+    } catch {
+      previousRun = undefined;
+    }
     // 非终态 = 无 settlement：resume 把 run 翻回 running 时必须清掉上一世的 failure_json /
     // result_json——引擎的 resume 分支不带结算袋，「缺席键 = 不触碰」的终态语义会让孤儿收敛
     // 写下的 Interrupted 失败与 running 并存。矛盾的结算袋（非终态却携带 failure/result）
@@ -164,6 +188,7 @@ class SqliteDwfJournalStore implements JournalStorePort, DwfRunIntrospectionQuer
         )
         .run(status, now, runId);
       this.assertRunTouched(changes, runId);
+      this.mirrorRunStatusHook(runId, previousRun, status, settlement);
       return;
     }
     // 终态与产物**一笔写**：分两条 UPDATE 会开出崩溃窗口，造出「completed 但 result_json
@@ -191,6 +216,26 @@ class SqliteDwfJournalStore implements JournalStorePort, DwfRunIntrospectionQuer
       )
       .run(encoded.status, encoded.failureJson, encodeResultJson(settlement?.result), now, runId);
     this.assertRunTouched(changes, runId);
+    this.mirrorRunStatusHook(runId, previousRun, status, settlement);
+  }
+
+  /** Wave 6 continuum mirror seam for updateRunStatus (fail-soft). */
+  private mirrorRunStatusHook(
+    runId: string,
+    previousRun: RunRecord | undefined,
+    status: RunStatus,
+    settlement?: RunSettlementRecord,
+  ): void {
+    try {
+      mirrorRunStatus(runId, previousRun?.status, status, {
+        scriptHash: previousRun?.scriptHash,
+        ...(settlement?.failure?.message === undefined
+          ? {}
+          : { reason: `dwf run failed: ${settlement.failure.message}` }),
+      });
+    } catch {
+      // Mirror failures never throw into the journal store.
+    }
   }
 
   updateRunUsage(runId: string, spentTokens: number): void {
@@ -344,6 +389,14 @@ class SqliteDwfJournalStore implements JournalStorePort, DwfRunIntrospectionQuer
   }
 
   putNode(record: NodeRecord): void {
+    // Wave 6 continuum mirror: read the previous row BEFORE the upsert so
+    // the adapter can plan from->to (undefined on first sighting).
+    let previousNode: NodeRecord | undefined;
+    try {
+      previousNode = this.getNode(record.runId, record.siteId, record.ordinal);
+    } catch {
+      previousNode = undefined;
+    }
     // 准入（running）→ 结算 → 统计回填都走同一条 upsert，键是 (run_id, site_id, ordinal)。
     const now = Date.now();
     this.db
@@ -396,6 +449,13 @@ class SqliteDwfJournalStore implements JournalStorePort, DwfRunIntrospectionQuer
         now,
         now,
       );
+    // Wave 6 continuum mirror (additive, fail-soft, env-gated inside the
+    // adapter): mirror failures never throw into the journal store.
+    try {
+      mirrorNodeTransition(record, previousNode);
+    } catch {
+      // The adapter never throws by contract; fail-soft regardless.
+    }
   }
 
   // ---- 节点 / 事件 / actor 的列表读：SQL 与论证住在 dwf-journal-reads.ts（读面选项全部下推）。
