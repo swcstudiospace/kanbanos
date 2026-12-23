@@ -405,6 +405,34 @@ export interface ProviderFetchOptions {
     target: URL,
     addresses: readonly PinnedAddress[],
   ) => Promise<unknown> | unknown;
+  /**
+   * F-5: fetch implementation that honors `dispatcher` (undici fetch).
+   * Spec-compliant global fetch may drop the `dispatcher` init field, which
+   * would silently lose DNS pinning; when a dispatcher is present this is
+   * used instead of global fetch.
+   */
+  readonly pinnedFetch?: (url: string, init: RequestInit) => Promise<Response>;
+}
+
+/** F-5: dispatch through pinnedFetch/undici fetch when a dispatcher is carried. */
+async function dispatchFetch(
+  url: string,
+  init: RequestInit,
+  options: ProviderFetchOptions,
+): Promise<Response> {
+  const dispatcher = (init as RequestInit & { dispatcher?: unknown }).dispatcher;
+  if (dispatcher !== undefined) {
+    if (options.pinnedFetch) return options.pinnedFetch(url, init);
+    try {
+      const undici = (await import("undici" as string)) as {
+        fetch?: (input: string, init?: RequestInit) => Promise<Response>;
+      };
+      if (typeof undici.fetch === "function") return undici.fetch(url, init);
+    } catch {
+      // Fall through to global fetch (Node's global fetch is undici-based).
+    }
+  }
+  return fetch(url, init);
 }
 
 function isIpLiteralHost(hostnameRaw: string): boolean {
@@ -484,7 +512,21 @@ function closePinnedDispatchers(cache: Map<string, unknown> | undefined): void {
     try {
       const candidate = dispatcher as { close?: unknown; destroy?: unknown } | null;
       if (typeof candidate?.close === "function") {
-        void Promise.resolve((candidate.close as () => unknown)()).catch(() => undefined);
+        // F-5: destroy after graceful close settles so keep-alive sockets
+        // cannot linger on an abandoned per-fetch dispatcher.
+        void Promise.resolve((candidate.close as () => unknown)())
+          .catch(() => undefined)
+          .then(() => {
+            if (typeof candidate.destroy === "function") {
+              try {
+                void Promise.resolve((candidate.destroy as () => unknown)()).catch(
+                  () => undefined,
+                );
+              } catch {
+                // Best-effort disposal.
+              }
+            }
+          });
       } else if (typeof candidate?.destroy === "function") {
         void Promise.resolve((candidate.destroy as () => unknown)()).catch(() => undefined);
       }
@@ -505,7 +547,24 @@ async function pinFetchTarget(
 ): Promise<{ url: string; init: RequestInit; dispatcher?: unknown }> {
   const parsed = new URL(rawUrl);
   const hostname = stripHostDecorations(parsed.hostname);
-  if (isIpLiteralHost(hostname) || hostname === "localhost") return { url: rawUrl, init };
+  if (isIpLiteralHost(hostname) || hostname === "localhost") {
+    // F-1: literal IPs are already pinned, but a non-local fetch must still
+    // refuse a literal loopback/private/blocked address here (defense in
+    // depth beyond assertNotBlockedBaseUrl on the URL string).
+    if (pinOptions.requirePublicAddresses) {
+      const isV6 = hostname.includes(":");
+      const probe = isV6 ? parseIpv6Groups(hostname) : parseIpv4Groups(hostname);
+      const classification = probe
+        ? isV6
+          ? classifyIpv6Groups(probe)
+          : classifyIpv4Octets(probe)
+        : "blocked";
+      if (hostname === "localhost" || classification !== "other") {
+        throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
+      }
+    }
+    return { url: rawUrl, init };
+  }
   const addresses = options.assertDestination ? await options.assertDestination(new URL(rawUrl)) : undefined;
   if (!addresses || addresses.length === 0) {
     throw new Error(`供应商请求 DNS 未钉住校验地址: ${rawUrl}`);
@@ -607,6 +666,9 @@ function teeReusableStreamBody(
   ) {
     return { init, reusableBody };
   }
+  // F-2: never tee() a locked/consumed stream (e.g. a branch fetch already
+  // took); fail closed with a clear error instead of a TypeError from tee().
+  if (init.body.locked) throw new Error("供应商请求 body 已被消费");
   const [first, second] = init.body.tee() as [
     ReadableStream<Uint8Array>,
     ReadableStream<Uint8Array>,
@@ -635,11 +697,20 @@ function initAfterRedirectWithReplay(
     status === 303 || ((status === 301 || status === 302) && method === "POST");
   if (downgradedToGet) return { init: next, reusableBody: undefined };
   if (reusableBody && !crossOrigin) {
+    // F-2: pre-tee the untouched branch now, before it is handed to fetch.
+    // Returning it with reusableBody=undefined forced the next loop
+    // iteration to tee() a stream fetch had just consumed/locked, throwing
+    // on multi-hop 307/308 streaming replays.
+    if (reusableBody.locked) throw new Error("供应商请求 body 已被消费");
+    const [first, second] = reusableBody.tee() as [
+      ReadableStream<Uint8Array>,
+      ReadableStream<Uint8Array>,
+    ];
     return {
-      init: { ...next, body: reusableBody, duplex: "half" } as RequestInit & {
+      init: { ...next, body: first, duplex: "half" } as RequestInit & {
         duplex: "half";
       },
-      reusableBody: undefined,
+      reusableBody: second,
     };
   }
   if (crossOrigin && (status === 307 || status === 308)) {
@@ -686,7 +757,7 @@ export async function fetchLocalProviderUrl(
       // literal with the original Host header; literal-IP/bare-localhost
       // targets are already pinned inside pinFetchTarget.
       const pinned = await pinFetchTarget(url, normalized.init, options, { dispatcherCache });
-      return fetch(pinned.url, { ...pinned.init, redirect: redirectMode });
+      return dispatchFetch(pinned.url, { ...pinned.init, redirect: redirectMode }, options);
     }
     let current = url;
     let currentInit: RequestInit = { ...normalized.init };
@@ -696,7 +767,11 @@ export async function fetchLocalProviderUrl(
       currentInit = teed.init;
       reusableBody = teed.reusableBody;
       const pinned = await pinFetchTarget(current, currentInit, options, { dispatcherCache });
-      const response = await fetch(pinned.url, { ...pinned.init, redirect: "manual" });
+      const response = await dispatchFetch(
+        pinned.url,
+        { ...pinned.init, redirect: "manual" },
+        options,
+      );
       if (![301, 302, 303, 307, 308].includes(response.status)) return response;
       const location = response.headers.get("location");
       if (!location) return response;
@@ -739,7 +814,7 @@ export async function fetchProviderUrl(
         requirePublicAddresses: true,
         dispatcherCache,
       });
-      return fetch(pinned.url, pinned.init);
+      return dispatchFetch(pinned.url, pinned.init, options);
     }
     let current = url;
     let currentInit: RequestInit = { ...normalized.init };
@@ -751,7 +826,11 @@ export async function fetchProviderUrl(
         requirePublicAddresses: true,
         dispatcherCache,
       });
-      const response = await fetch(pinned.url, { ...pinned.init, redirect: "manual" });
+      const response = await dispatchFetch(
+        pinned.url,
+        { ...pinned.init, redirect: "manual" },
+        options,
+      );
       if (![301, 302, 303, 307, 308].includes(response.status)) return response;
       const location = response.headers.get("location");
       if (!location) return response;

@@ -356,10 +356,13 @@ export class AiSdkModelExecution {
       if (parsed.username || parsed.password) throw new Error(`供应商请求 URL 无效: ${url}`);
       let isLocal = false;
       let configuredOrigin: string | undefined;
+      const trimmedBaseUrl = providerConfig.baseURL?.trim() ?? "";
       try {
-        assertValidLocalBaseUrl(providerConfig.baseURL);
+        // F-3: validate/derive the origin from the same trimmed value the
+        // fallback below parses, so surrounding whitespace cannot diverge.
+        assertValidLocalBaseUrl(trimmedBaseUrl);
         isLocal = true;
-        configuredOrigin = new URL(providerConfig.baseURL).origin;
+        configuredOrigin = new URL(trimmedBaseUrl).origin;
       } catch {
         // F-76: fail closed — a missing/invalid baseURL, or one whose host
         // looks local (loopback/private/single-label/.local/.lan/.internal/
@@ -431,6 +434,13 @@ export class AiSdkModelExecution {
                     },
                   },
                 });
+              },
+              // F-5: undici fetch honors `dispatcher`; global spec fetch may drop it.
+              pinnedFetch: async (pinnedUrl: string, pinnedInit: RequestInit) => {
+                const undici = (await import("undici" as string)) as {
+                  fetch: (input: string, init?: RequestInit) => Promise<Response>;
+                };
+                return undici.fetch(pinnedUrl, pinnedInit);
               },
             }),
       });
