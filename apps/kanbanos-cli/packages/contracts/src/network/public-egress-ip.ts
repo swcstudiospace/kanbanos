@@ -73,5 +73,68 @@ export function getPublicEgressIpBlockReason(value: string): PublicEgressIpBlock
     }
   }
 
+  if (version === 6) {
+    const embedded = getEmbeddedIpv4BlockReason(normalized);
+    if (embedded) return { reason: embedded, version };
+  }
+
+  return undefined;
+}
+
+/** Parse an IPv6 literal (incl. dotted tail) into 8 groups, or null. */
+function parseIpv6Groups(value: string): readonly number[] | null {
+  let hostname = value;
+  const dottedTail = hostname.match(/(\d{1,3}(?:\.\d{1,3}){3})$/);
+  if (dottedTail) {
+    const octets = dottedTail[1].split(".").map(Number);
+    if (hostname[dottedTail.index - 1] !== ":") return null;
+    const hi = ((octets[0] << 8) | octets[1]).toString(16);
+    const lo = ((octets[2] << 8) | octets[3]).toString(16);
+    hostname = `${hostname.slice(0, dottedTail.index)}${hi}:${lo}`;
+  }
+  const halves = hostname.split("::");
+  if (halves.length > 2) return null;
+  const parseHalf = (half: string): number[] | null => {
+    if (half === "") return [];
+    const groups = half
+      .split(":")
+      .map((group) => (/^[0-9a-f]{1,4}$/.test(group) ? parseInt(group, 16) : Number.NaN));
+    return groups.every((group) => !Number.isNaN(group)) ? groups : null;
+  };
+  const left = parseHalf(halves[0] ?? "");
+  const right = halves.length === 2 ? parseHalf(halves[1] ?? "") : null;
+  if (!left || (halves.length === 2 && !right)) return null;
+  if (halves.length === 1) return left.length === 8 ? left : null;
+  const missing = 8 - left.length - (right?.length ?? 0);
+  return missing >= 1 ? [...left, ...Array<number>(missing).fill(0), ...(right ?? [])] : null;
+}
+
+/**
+ * NAT64 (64:ff9b::/96, 64:ff9b:1::/48) and 6to4 (2002::/16) embed an IPv4
+ * target that a translation/relay network dials instead of the IPv6 form;
+ * BlockList CIDR checks do not unwrap them (unlike ::ffff: mapped forms),
+ * so classify the embedded IPv4 against the blocked IPv4 ranges.
+ */
+function getEmbeddedIpv4BlockReason(value: string): string | undefined {
+  const groups = parseIpv6Groups(value);
+  if (!groups) return undefined;
+  const [g0, g1, g2, g3, g4, g5, g6, g7] = groups as [
+    number, number, number, number, number, number, number, number,
+  ];
+  let octets: readonly number[] | undefined;
+  if (g0 === 0x0064 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) {
+    octets = [g6 >> 8, g6 & 255, g7 >> 8, g7 & 255];
+  } else if (g0 === 0x0064 && g1 === 0xff9b && g2 === 0x0001) {
+    octets = [g3 >> 8, g3 & 255, g4 >> 8, g4 & 255];
+  } else if (g0 === 0x2002) {
+    octets = [g1 >> 8, g1 & 255, g2 >> 8, g2 & 255];
+  }
+  if (!octets) return undefined;
+  const ipv4 = octets.join(".");
+  for (const range of BLOCKED_PUBLIC_EGRESS_RANGES) {
+    if (range.family === "ipv4" && range.blockList.check(ipv4, "ipv4")) {
+      return range.reason;
+    }
+  }
   return undefined;
 }

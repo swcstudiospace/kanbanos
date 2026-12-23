@@ -164,6 +164,22 @@ function classifyIpv6Groups(groups: readonly number[]): "blocked" | "local" | "o
   if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && (g5 === 0xffff || g5 === 0)) {
     return classifyIpv4Octets([g6 >> 8, g6 & 255, g7 >> 8, g7 & 255]);
   }
+  // NAT64 well-known 64:ff9b::/96 embeds the IPv4 target in the low 32 bits;
+  // on a translation network the dispatcher dials that embedded address, so
+  // e.g. 64:ff9b::a9fe:a9fe must classify like 169.254.169.254, not "other".
+  if (g0 === 0x0064 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) {
+    return classifyIpv4Octets([g6 >> 8, g6 & 255, g7 >> 8, g7 & 255]);
+  }
+  // NAT64 local-use 64:ff9b:1::/48 embeds the IPv4 target at bits 48-79
+  // (RFC 6052 /48 layout: g3 is its high 16 bits, g4 its low 16 bits).
+  if (g0 === 0x0064 && g1 === 0xff9b && g2 === 0x0001) {
+    return classifyIpv4Octets([g3 >> 8, g3 & 255, g4 >> 8, g4 & 255]);
+  }
+  // 6to4 2002::/16 embeds the IPv4 relay in g1,g2; a relay that is a blocked
+  // or local IPv4 must not classify as a public "other" IPv6 address.
+  if (g0 === 0x2002) {
+    return classifyIpv4Octets([g1 >> 8, g1 & 255, g2 >> 8, g2 & 255]);
+  }
   if ((g0 & 0xffc0) === 0xfe80) return "blocked";
   // Multicast ff00::/8 and discard-only 0100::/8 are prefix ranges, not single groups.
   if ((g0 & 0xff00) === 0xff00 || (g0 & 0xff00) === 0x0100) return "blocked";
@@ -394,6 +410,15 @@ export interface ProviderFetchOptions {
    * fetched without returned addresses fails closed.
    */
   readonly assertDestination?: (url: URL) => Promise<PinnedAddress[] | void> | PinnedAddress[] | void;
+  /**
+   * F-2: configured local base path (e.g. "/v1" from the provider baseURL).
+   * Local redirects — and the initial local request when set — must stay
+   * under this path, not merely under any allowlisted inference prefix or a
+   * broad /api/* path, so a local endpoint cannot 307 credentials/body to a
+   * different same-origin admin path. "" or "/" (root base) allows any
+   * allowlisted inference path. Undefined preserves legacy callers.
+   */
+  readonly configuredBasePath?: string;
   /**
    * Build a fetch dispatcher (e.g. undici Agent) whose connect lookup pins
    * the connection to `addresses` while the URL keeps the original hostname,
@@ -719,7 +744,7 @@ function initAfterRedirectWithReplay(
   return { init: next, reusableBody };
 }
 
-export function assertValidLocalRedirectTarget(currentUrl: string, location: string): string {
+export function assertValidLocalRedirectTarget(currentUrl: string, location: string, configuredBasePath?: string): string {
   const resolved = new URL(location, currentUrl);
   if (resolved.username || resolved.password) {
     throw new Error(`本地供应商重定向无效: ${resolved.toString()}`);
@@ -733,6 +758,19 @@ export function assertValidLocalRedirectTarget(currentUrl: string, location: str
     throw new Error(`本地供应商重定向无效: ${resolved.toString()}`);
   }
   assertValidLocalHost(resolved.origin + resolved.pathname);
+  // F-2: when a configured base path is known, the redirect must stay under
+  // it — the broad inference prefixes above would let a local endpoint 307
+  // (with Authorization/body replayed, crossOrigin=false) to a different
+  // same-origin admin path such as /api/<admin-action> outside the base.
+  if (configuredBasePath !== undefined) {
+    const base = (decodePathFully(configuredBasePath) ?? configuredBasePath).replace(/\/+$/, "");
+    if (base !== "") {
+      const target = (decodePathFully(resolved.pathname) ?? resolved.pathname).replace(/\/+$/, "");
+      if (target !== base && !target.startsWith(`${base}/`)) {
+        throw new Error(`本地供应商重定向无效: ${resolved.toString()}`);
+      }
+    }
+  }
   return resolved.toString();
 }
 
