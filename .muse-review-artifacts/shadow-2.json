@@ -1,19 +1,19 @@
 {
-  "briefHash": "79378c840353c11076d226251fda489058de8c4d4c8a574e77851d2bfb632997",
+  "briefHash": "dad95a889b95e127748349230099847df82953fdf7a44d13dee95394596262c8",
   "verdict": {
-    "briefHash": "79378c840353c11076d226251fda489058de8c4d4c8a574e77851d2bfb632997",
+    "briefHash": "dad95a889b95e127748349230099847df82953fdf7a44d13dee95394596262c8",
     "repo": "swcstudiospace/kanbanos",
     "pr": 104,
-    "headSha": "8f6ac4a5e9219d3806a799d0839689001121b037",
+    "headSha": "4ed911b38dd9df0c43075a720e44ebe641f060af",
     "round": 2,
     "score": {
       "score": 4,
       "rubricVersion": "v2",
       "openBlockers": 0,
       "openMajors": 0,
-      "openMinors": 0,
+      "openMinors": 1,
       "openNits": 0,
-      "minorDeduction": 0,
+      "minorDeduction": 0.5,
       "caps": [
         "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
       ],
@@ -22,7 +22,29 @@
       ],
       "stagesComplete": false
     },
-    "findings": [],
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 104,
+        "headSha": "4ed911b38dd9df0c43075a720e44ebe641f060af",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "packages/realm-client/src/mode.ts"
+        },
+        "title": "Read-only narrowing is silently widened to a writable realm downstream: applyRealmEnvOverlay preserves/forces a KANBANOS_REALM=read_only pin (including the missing-plan fail-closed pin and caller narr",
+        "body": "Read-only narrowing is silently widened to a writable realm downstream: applyRealmEnvOverlay preserves/forces a KANBANOS_REALM=read_only pin (including the missing-plan fail-closed pin and caller narrowing of a honoured-off startup, for which the entrypoint provisions a per-session plugin and logs fail-closed), but resolveRealmMode by default falls through on explicit read_only to the provision-derived mode, and no production caller in this diff passes honourExplicitReadOnly:true to hold the pin. With an active provision the session therefore runs as 'on' (writable) instead of read_only, defeating the narrowing the host relied on.\n\nChain: 1) Trusted host narrows an untrusted session with KANBANOS_REALM=read_only (or routing fails and applyRealmEnvOverlay(undefined plan) forces read_only+production). 2) applyRealmEnvOverlay preserves/forces the pin and needsPerSessionRealmPlugin provisions a Realm plugin, so the session advertises read_only semantics. 3) Downstream resolveRealmMode is called under the prior contract without honourExplicitReadOnly:true, so explicit read_only falls through. 4) With a proven-active provision it returns mode 'on'. 5) The untrusted session, expected to be unable to mutate the workspace, runs in a writable realm and can write/modify workspace files.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the diff itself: mode.test.ts explicitly asserts resolveRealmMode(merged, active).mode === 'on' by default both for a caller read_only pin and for the missing-plan fallback, while mode.ts comments state pins hold downstream only for callers passing honourExplicitReadOnly:true and no call site in the diff passes it.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      }
+    ],
     "stageRuns": [
       {
         "stage": "kb-context",
@@ -31,8 +53,8 @@
       },
       {
         "stage": "ember",
-        "status": "failed",
-        "detail": "ember review transport failed: muse completion failed (muse: workspace root: /home/runner/work/kanbanos/kanbanos (cwd default)\nmuse: warning: rules file at /home/runner/work/kanbanos/kanbanos/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Skills: 26 loaded ·)"
+        "status": "ran",
+        "detail": "score 5 confidence 0.85"
       },
       {
         "stage": "claude",
@@ -42,7 +64,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "0 trio findings"
+        "detail": "1 trio findings"
       },
       {
         "stage": "sca",
@@ -57,12 +79,12 @@
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+        "detail": "1 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
       },
       {
         "stage": "adversary",
-        "status": "ran",
-        "detail": "0 refutation runs"
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/kanbanos/kanbanos (cwd default)\nmuse: warning: rules file at /home/runner/work/kanbanos/kanbanos/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Skills: 26 loaded ·)"
       }
     ],
     "panelComplete": false,
@@ -161,17 +183,17 @@
         }
       ]
     },
-    "synthesisAt": 1798048987893,
-    "signature": "5b09101b58df866e712eacbec930938930f101b6de8de37875aa473da0f51572"
+    "synthesisAt": 1798049358009,
+    "signature": "407807c501f7189f7f5c3a8830f70a2c80527e4b436a06c95d1cf0b23d249206"
   },
   "panelScore": {
     "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 0,
-    "openMinors": 0,
+    "openMinors": 1,
     "openNits": 0,
-    "minorDeduction": 0,
+    "minorDeduction": 0.5,
     "caps": [
       "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
     ],
@@ -181,13 +203,13 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 1,
+    "score": 1.5,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 3,
-    "openMinors": 2,
+    "openMajors": 2,
+    "openMinors": 3,
     "openNits": 0,
-    "minorDeduction": 1,
+    "minorDeduction": 1.5,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -205,23 +227,25 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (7 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (8 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      "detail": "2 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
     }
   ],
   "diff": {
     "agreed": [],
-    "panelOnly": [],
+    "panelOnly": [
+      "packages/realm-client/src/mode.ts|security|Read-only narrowing is silently widened to a writable realm downstream: applyRealmEnvOverlay preserves/forces a KANBANOS"
+    ],
     "incumbentOnly": [
-      ".muse-review-artifacts/shadow-2.json|correctness|Correctness: `.muse-review-artifacts/shadow-2.json` is added as a new empty file while `.gitignore` now ignores `.muse-r",
-      "apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol-entrypoint.ts|correctness|Security/correctness: `resolveUltrathinkHostEnv` only deletes case-variants when called on its result, but in `kanbanos-",
-      "apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol-entrypoint.ts|security|Correctness: In the catch block, `appRealmEnvPlan = realmEnvPlan` — if `resolveRealmEnvOverlay` succeeded but `createRea",
-      "apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol-entrypoint.ts|test-quality|Correctness: `recordProtocolRealmDisableAttemptsOnFailure` filters `alreadyRecorded` only for `id==='realm'` attempts vi",
-      "packages/realm-client/src/mode.ts|correctness|Correctness/regression: `resolveRealmMode` now honours explicit `read_only` by default even with a proven-active provisi"
+      "apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol-entrypoint.ts|correctness|When needsPerSessionRealmPlugin triggers via an 'on' or unset claim (startup plugin-creation/routing failure with offHon",
+      "apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol-entrypoint.ts|correctness|appOptions.realmPlugin = perSessionRealmPlugin mutates the caller-supplied options object, and the no-plugin-needed path",
+      "apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol-entrypoint.ts|security|The per-session Realm plugin child env is built from the raw startup env (options.env ?? process.env) with only KANBANOS",
+      "packages/realm-client/src/mode.ts|security|Fail-closed/narrowed read_only pins emitted by applyRealmEnvOverlay are not honoured by default downstream: resolveRealm",
+      "packages/realm-client/src/mode.ts|security|No production caller passes honourExplicitReadOnly:true — only tests in this diff do — so resolveRealmMode's default fal"
     ]
   },
   "perLens": [
@@ -248,9 +272,9 @@
     },
     {
       "lens": "security",
-      "raised": 0,
+      "raised": 1,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -262,7 +286,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/kanbanos-104-8f6ac4a5e921",
+    "runId": "ci-swcstudiospace/kanbanos-104-4ed911b38dd9",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

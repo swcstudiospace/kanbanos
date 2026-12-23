@@ -4,6 +4,7 @@ import {
   REALM_OFF_BANNER,
   applyRealmEnvOverlay,
   parseRealmModeEnv,
+  realmModeEnvValue,
   recordRealmDisableAttempts,
   resolveRealmEnvOverlay,
   type RealmEnvOverlayResolution,
@@ -317,6 +318,28 @@ export function needsPerSessionRealmPlugin(input: {
   // otherwise only a routing/plugin-creation failure leaves a
   // plugin-less session, and it must provision (fail closed on throw).
   return !input.offHonoured;
+}
+
+/** F-4: copies `sessionEnv` with the effective mode from the env the per-session plugin was built from, so plugin and session env cannot disagree (`on`/unset vs provisioned `read_only`). */
+export function narrowSessionEnvToRealmEnv(
+  sessionEnv: Readonly<Record<string, string | undefined>>,
+  narrowedRealmEnv: Readonly<Record<string, string | undefined>>,
+): Record<string, string | undefined> {
+  const effective = parseRealmModeEnv(narrowedRealmEnv[REALM_ENV_KEY]) ?? "read_only";
+  const result: Record<string, string | undefined> = { ...sessionEnv };
+  for (const key of Object.keys(result)) {
+    if (key.toLowerCase() === REALM_ENV_KEY.toLowerCase()) delete result[key];
+  }
+  result[REALM_ENV_KEY] = realmModeEnvValue(effective);
+  return result;
+}
+
+/** F-5: returns a new options object carrying `plugin` (or a copy with no added plugin); never mutates the caller's object, so a reused object cannot leak an earlier session's plugin into a later no-plugin session. */
+export function withPerSessionRealmPlugin<T extends object>(
+  options: T,
+  plugin: KanbanOSAppOptions["realmPlugin"],
+): T & { realmPlugin?: KanbanOSAppOptions["realmPlugin"] } {
+  return plugin === undefined ? { ...options } : { ...options, realmPlugin: plugin };
 }
 
 // Realm env sanitisation is owned by `@kanbanos/realm-client`: both the Realm
@@ -832,7 +855,7 @@ export async function runKanbanOSProtocolAgent(
         // Use the returned env itself (never spread as an overlay): when
         // enabled it overwrites any pre-seeded host to `kanbanos`, when
         // disabled the key is deleted from this record.
-        const sessionEnv = resolveUltrathinkHostEnv(appEnv, ultrathinkEnabled);
+        let sessionEnv = resolveUltrathinkHostEnv(appEnv, ultrathinkEnabled);
         if (telemetryDeviceMid) {
           sessionEnv.KANBANOS_TELEMETRY_DEVICE_MID = telemetryDeviceMid;
         }
@@ -842,6 +865,7 @@ export async function runKanbanOSProtocolAgent(
         // narrowed child env) so the session env never claims an isolation
         // layer that does not exist; a creation failure throws and fails
         // session creation closed instead of degrading to plugin-less.
+        let appOptionsWithPerSessionRealmPlugin = appOptions;
         if (
           needsPerSessionRealmPlugin({
             sessionEnv,
@@ -859,7 +883,15 @@ export async function runKanbanOSProtocolAgent(
             logger,
           });
           sessionRealmPlugins.push(perSessionRealmPlugin);
-          appOptions.realmPlugin = perSessionRealmPlugin;
+          // F-4: write the plugin's effective mode into the session env so
+          // it cannot advertise `on`/unset while backed by a `read_only`
+          // plugin. F-5: do not mutate `appOptions`; the plugin is passed
+          // through the new options object below instead.
+          sessionEnv = narrowSessionEnvToRealmEnv(sessionEnv, narrowedRealmEnv);
+          appOptionsWithPerSessionRealmPlugin = withPerSessionRealmPlugin(
+            appOptionsWithPerSessionRealmPlugin,
+            perSessionRealmPlugin,
+          );
           logger.warn(
             "Provisioned a per-session Realm plugin for a read_only-narrowed session in a honoured-off startup",
             {
@@ -870,7 +902,7 @@ export async function runKanbanOSProtocolAgent(
         }
         return createKanbanOSApp({
           ...applyProtocolProviderRegistry(
-            applyProtocolPresentationSurface(appOptions, presentationSurface),
+            applyProtocolPresentationSurface(appOptionsWithPerSessionRealmPlugin, presentationSurface),
             activeProviderRegistryRuntime.runtime.registryService,
             activeProviderRegistryRuntime.configuredDefaultModelSelection,
           ),

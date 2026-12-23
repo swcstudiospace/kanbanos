@@ -7,8 +7,10 @@ import {
 } from "../src/connectors-boot/index.js";
 import {
   needsPerSessionRealmPlugin,
+  narrowSessionEnvToRealmEnv,
   recordProtocolRealmDisableAttempts,
   recordProtocolRealmDisableAttemptsOnFailure,
+  withPerSessionRealmPlugin,
 } from "../src/kanbanos-protocol-entrypoint.js";
 
 describe("recordProtocolRealmDisableAttempts (entrypoint sink selection)", () => {
@@ -371,5 +373,25 @@ describe("needsPerSessionRealmPlugin (F-4)", () => {
         hasStartupRealmPlugin: false,
       }),
     ).toBe(false);
+  });
+});
+
+describe("per-session Realm plugin env/options binding (F-4/F-5)", () => {
+  it("F-4: session env adopts the plugin env's effective read_only, whatever it claimed before", () => {
+    for (const claimed of [{ KANBANOS_REALM: "on" }, {}, { kanbanos_realm: "on" }]) {
+      const narrowed = narrowSessionEnvToRealmEnv(claimed, { KANBANOS_REALM: "read_only" });
+      expect(narrowed.KANBANOS_REALM).toBe("read_only");
+      expect("kanbanos_realm" in narrowed).toBe(false);
+    }
+  });
+
+  it("F-5: withPerSessionRealmPlugin never mutates the caller's options, so a reused object gains no stale plugin", () => {
+    const plugin = { recordDisableAttempt: () => undefined } as never;
+    const reused: { sessionId?: string; realmPlugin?: unknown } = {};
+    const first = withPerSessionRealmPlugin(reused, plugin);
+    expect(first.realmPlugin).toBe(plugin);
+    expect("realmPlugin" in reused).toBe(false);
+    const second = withPerSessionRealmPlugin(reused, undefined);
+    expect("realmPlugin" in second).toBe(false);
   });
 });
