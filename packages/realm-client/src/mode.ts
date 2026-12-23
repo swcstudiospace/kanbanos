@@ -128,7 +128,7 @@ export function stripRealmDisableEnvKeys(result: Record<string, string | undefin
           // recorded as `realm` downstream), not the verbatim token:
           // `(swarm)` must be emitted as `swarm`, or a child stripping
           // punctuation would see a token the dedup here did not account for.
-          const strippedToken = subToken.replace(/^[^a-z0-9]+/i, "").replace(/[^a-z0-9]+$/, "");
+          const strippedToken = subToken.replace(/^[^a-z0-9]+/i, "").replace(/[^a-z0-9]+$/i, "");
           const canonicalToken = strippedToken.toLowerCase();
           if (
             strippedToken.length === 0 ||

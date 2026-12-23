@@ -66,6 +66,18 @@ describe("collectConnectorDisableAttempts (F-8 case variants)", () => {
     expect(ids("(swarm);(realm)")).toEqual(["swarm", "realm"]);
   });
 
+  it("uppercase bulk/flag tokens are not stripped to empty or truncated, and punctuation flag ids judge as realm", () => {
+    const bulkIds = (bulk: string) =>
+      collectConnectorDisableAttempts({ env: { KANBANOS_DISABLE_CONNECTORS: bulk } }).map((a) => a.id);
+    expect(bulkIds("REALM,SWARM,ULTRATHINK,myTOOL")).toEqual(["realm", "swarm", "ultrathink", "mytool"]);
+    const flagIds = (argv: string[]) => collectConnectorDisableAttempts({ argv }).map((a) => a.id);
+    expect(flagIds(["--disable-connector=_realm_"])).toEqual(["realm"]);
+    expect(flagIds(['--disable-connector="realm"'])).toEqual(["realm"]);
+    expect(flagIds(["--disable-connector=(realm)"])).toEqual(["realm"]);
+    expect(flagIds(["--disable-connector", "_REALM_"])).toEqual(["realm"]);
+    expect(flagIds(["--disable-connector=SWARM"])).toEqual(["swarm"]);
+  });
+
   it("F-8: per-connector env attempts carry the canonical lower-case realm id", () => {
     for (const env of [{ KANBANOS_DISABLE_REALM: "1" }, { KANBANOS_CONNECTOR_REALM_DISABLED: "true" }]) {
       expect(collectConnectorDisableAttempts({ env }).filter((a) => a.id === "realm")).toHaveLength(1);

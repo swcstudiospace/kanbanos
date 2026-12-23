@@ -517,6 +517,25 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
     expect(applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "_swarm_,core" }, plan)[REALM_DISABLE_CONNECTORS_ENV_KEY]).toBe("swarm,core");
   });
 
+  it("uppercase bulk tokens are preserved (not stripped to empty/truncated) while uppercase REALM still drops", () => {
+    const plan = resolveRealmEnvOverlay({});
+    expect(
+      applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "SWARM,ULTRATHINK,myTOOL" }, plan)[
+        REALM_DISABLE_CONNECTORS_ENV_KEY
+      ],
+    ).toBe("SWARM,ULTRATHINK,myTOOL");
+    expect(
+      applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "REALM,SWARM" }, plan)[
+        REALM_DISABLE_CONNECTORS_ENV_KEY
+      ],
+    ).toBe("SWARM");
+    expect(
+      applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "_SWARM_,swarm" }, plan)[
+        REALM_DISABLE_CONNECTORS_ENV_KEY
+      ],
+    ).toBe("SWARM");
+  });
+
   it("F-4: applyRealmEnvOverlay deletes prototype-mutator env keys fail-closed", () => {
     const plan = resolveRealmEnvOverlay({});
     const hostile = JSON.parse(

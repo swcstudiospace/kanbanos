@@ -278,7 +278,7 @@ export function collectConnectorDisableAttempts(input: {
       // (`isRealmLikeBulkToken`/`stripRealmDisableEnvKeys` in
       // `@kanbanos/realm-client`), so `_realm_`/`-realm-`/`realm_` judge as
       // `realm` here and are dropped there, never surviving one path only.
-      const id = rawId.replace(/^[^a-z0-9]+/i, "").replace(/[^a-z0-9]+$/, "").toLowerCase();
+      const id = rawId.replace(/^[^a-z0-9]+/i, "").replace(/[^a-z0-9]+$/i, "").toLowerCase();
       if (id.length > 0) attempts.push({ id, source: "env:KANBANOS_DISABLE_CONNECTORS" });
     }
   }
@@ -297,14 +297,26 @@ export function collectConnectorDisableAttempts(input: {
       continue;
     }
     if (arg.startsWith("--disable-connector=")) {
-      const id = arg.slice("--disable-connector=".length).trim().toLowerCase();
+      // Same edge-strip as bulk tokens, so `_realm_`/`"realm"`/`(realm)`
+      // judge as `realm` downstream instead of escaping the exact-id audit.
+      const id = arg
+        .slice("--disable-connector=".length)
+        .trim()
+        .replace(/^[^a-z0-9]+/i, "")
+        .replace(/[^a-z0-9]+$/i, "")
+        .toLowerCase();
       if (id.length > 0) attempts.push({ id, source: "flag:--disable-connector" });
       continue;
     }
     if (arg === "--disable-connector") {
-      const id = argv[index + 1];
-      if (id !== undefined && !id.startsWith("--")) {
-        attempts.push({ id: id.trim().toLowerCase(), source: "flag:--disable-connector" });
+      const rawId = argv[index + 1];
+      if (rawId !== undefined && !rawId.startsWith("--")) {
+        const id = rawId
+          .trim()
+          .replace(/^[^a-z0-9]+/i, "")
+          .replace(/[^a-z0-9]+$/i, "")
+          .toLowerCase();
+        if (id.length > 0) attempts.push({ id, source: "flag:--disable-connector" });
         index++;
       }
     }
