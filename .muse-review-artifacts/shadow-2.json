@@ -1,19 +1,19 @@
 {
-  "briefHash": "a81639851c3a41294dc1b1042dcf0d81a820c225decd10cded4211584d30db9e",
+  "briefHash": "17594987ac00ac85f2d23037e8dcb55193cfd086fad628eb2e77299406b0c878",
   "verdict": {
-    "briefHash": "a81639851c3a41294dc1b1042dcf0d81a820c225decd10cded4211584d30db9e",
+    "briefHash": "17594987ac00ac85f2d23037e8dcb55193cfd086fad628eb2e77299406b0c878",
     "repo": "swcstudiospace/kanbanos",
     "pr": 104,
-    "headSha": "62e70239615518e042724168a447ea13564c5f0c",
+    "headSha": "eb3a9e57c91f035de6eb86c56a65887134ee0ddd",
     "round": 2,
     "score": {
-      "score": 2.5,
+      "score": 4,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 2,
-      "openMinors": 1,
-      "openNits": 0,
-      "minorDeduction": 0.5,
+      "openMajors": 1,
+      "openMinors": 0,
+      "openNits": 1,
+      "minorDeduction": 0,
       "caps": [],
       "missingStages": [
         "incumbent"
@@ -25,12 +25,12 @@
         "id": "F-1",
         "repo": "swcstudiospace/kanbanos",
         "pr": 104,
-        "headSha": "62e70239615518e042724168a447ea13564c5f0c",
+        "headSha": "eb3a9e57c91f035de6eb86c56a65887134ee0ddd",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "packages/realm-client/src/mode.ts: applyRealmEnvOverlay and the fail-closed undefined-plan path produce KANBANOS_REALM=read_only, but no production caller in the diff passes honourExplicitReadOnly to ",
-        "body": "packages/realm-client/src/mode.ts: applyRealmEnvOverlay and the fail-closed undefined-plan path produce KANBANOS_REALM=read_only, but no production caller in the diff passes honourExplicitReadOnly to resolveRealmMode (only tests do, and the F-6 test expects bare read_only with an active provision to resolve to on), so the narrowed/fail-closed read_only is widened back to on downstream instead of being pinned.",
+        "title": ".muse-review-artifacts/shadow-2.json is committed in the same diff that adds .muse-review-artifacts/ to .gitignore as generated non-source; a tracked file is not ignored, so this stale generated artif",
+        "body": ".muse-review-artifacts/shadow-2.json is committed in the same diff that adds .muse-review-artifacts/ to .gitignore as generated non-source; a tracked file is not ignored, so this stale generated artifact for a prior head pollutes the repo and will keep churning instead of being ignored.",
         "disposition": {
           "status": "open",
           "round": 2
@@ -42,33 +42,16 @@
         "id": "F-2",
         "repo": "swcstudiospace/kanbanos",
         "pr": 104,
-        "headSha": "62e70239615518e042724168a447ea13564c5f0c",
-        "kind": "correctness",
-        "severity": "major",
-        "provenance": "panel:ember",
-        "title": ".muse-review-artifacts/shadow-2.json is committed in the same diff that adds .muse-review-artifacts/ to .gitignore as generated non-source; a tracked file is not ignored, so this stale generated artif",
-        "body": ".muse-review-artifacts/shadow-2.json is committed in the same diff that adds .muse-review-artifacts/ to .gitignore as generated non-source; a tracked file is not ignored, so this stale generated artifact for old head 7fb533515b281961f702e82818f47fcc2f047615 pollutes the repo and will keep churning instead of being ignored.",
-        "disposition": {
-          "status": "open",
-          "round": 2
-        },
-        "roundRaised": 2,
-        "rubricVersion": "v2"
-      },
-      {
-        "id": "F-3",
-        "repo": "swcstudiospace/kanbanos",
-        "pr": 104,
-        "headSha": "62e70239615518e042724168a447ea13564c5f0c",
+        "headSha": "eb3a9e57c91f035de6eb86c56a65887134ee0ddd",
         "kind": "security",
-        "severity": "minor",
+        "severity": "nit",
         "provenance": "panel:security",
         "location": {
           "path": "packages/realm-client/src/mode.ts"
         },
-        "title": "The new read-only narrowing produced by applyRealmEnvOverlay is not enforced by any production resolveRealmMode caller: the honourExplicitReadOnly opt-in is added (and exercised only in tests) but no ",
-        "body": "The new read-only narrowing produced by applyRealmEnvOverlay is not enforced by any production resolveRealmMode caller: the honourExplicitReadOnly opt-in is added (and exercised only in tests) but no production call site in the diff passes it, so the default legacy fall-through resolves a canonical read_only env to provision-derived on whenever the Realm provision is active. This silently nullifies both preserved caller read_only narrowing and the fail-closed read_only forced when the startup plan is missing.\n\nChain: 1) A trusted caller/host or the fail-closed missing-plan path intends a read-only session and applyRealmEnvOverlay emits exactly KANBANOS_REALM=read_only (callerReadOnly preservation, or plan===undefined forcing read_only+production). 2) The downstream tool/app resolves that env with resolveRealmMode(env, provision) without honourExplicitReadOnly (no production caller was updated to pass it). 3) By the F-6 default, explicit read_only falls through to the provision-derived mode, and the test itself asserts read_only+active resolves to on. 4) An untrusted workload that was supposed to run read-only instead gets a writable on session, defeating the narrowing/fail-closed intent without any env spoofing.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"mode.test.ts F-6 test asserting default resolveRealmMode(read_only, active) === 'on', plus absence of any production honourExplicitReadOnly call site in the diff and the shadow-2.json incumbentOnly security note flagging the unpinned read_only\" is not driver-verifiable and does not lift the ceiling",
+        "title": "No exploitable chain is corroborated by this diff alone. The realm overlay now pins read_only by default in resolveRealmMode (honourExplicitReadOnly defaults to honouring, only explicit false retains ",
+        "body": "No exploitable chain is corroborated by this diff alone. The realm overlay now pins read_only by default in resolveRealmMode (honourExplicitReadOnly defaults to honouring, only explicit false retains legacy fall-through), applyRealmEnvOverlay strips case-variant KANBANOS_REALM/KANBANOS_RUNTIME_ENV keys and rewrites both from the single startup plan, the missing-plan path forces read_only+production, a forwarded on still requires a proven-active provision in resolveRealmMode, caller on/off/unknown are never preserved, and resolveUltrathinkHostEnv deletes case variants and overwrites/deletes ULTRATHINK_HOST in the returned record which the entrypoint uses directly as sessionEnv. The committed .muse-review-artifacts/shadow-2.json despite the new .gitignore entry is repo pollution/staleness, not attacker-reachable code execution or privilege widening on this evidence, and no deterministic finding corroborates a chain.\n\nChain: 1) Startup: resolveRealmEnvOverlay on realmBaseEnv decides honoured value; prod off/unknown stripped, dev off only honoured, read_only/on forwarded canonically. 2) Plugin child env and per-session app env both pass applyRealmEnvOverlay with that plan (or undefined on routing throw -> read_only+production), deleting case-variant owned keys and never preserving caller on/off. 3) Downstream resolveRealmMode honours explicit read_only by default and fails closed to read_only for explicit on without proven-active provision, so no step widens to on/off. 4) Ultrathink host env similarly overwrites/deletes ULTRATHINK_HOST case-insensitively and entrypoint uses returned record directly. No attacker-controlled step reaches a wider mode or another host state.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: code paths in mode.ts (default read_only pin, fail-closed on, case-variant stripping) and kanbanos-protocol-entrypoint.ts (single plan, fail-closed undefined plan, returned sessionEnv used directly) plus mode.test.ts F-3/F-1/F-4 assertions\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 2
@@ -215,17 +198,17 @@
         }
       ]
     },
-    "synthesisAt": 1798046151420,
-    "signature": "90e0a2c93d1a1f9675920f0335a5bd90abf766c606298d448101678b8283de36"
+    "synthesisAt": 1798046572416,
+    "signature": "045c1bd6a810ce4953d34910562df1f855d04d3820649e42ee98ade8c01c5c94"
   },
   "panelScore": {
-    "score": 2.5,
+    "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 2,
-    "openMinors": 1,
-    "openNits": 0,
-    "minorDeduction": 0.5,
+    "openMajors": 1,
+    "openMinors": 0,
+    "openNits": 1,
+    "minorDeduction": 0,
     "caps": [],
     "missingStages": [
       "incumbent"
@@ -233,13 +216,13 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 2.5,
+    "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 1,
-    "openMinors": 3,
+    "openMinors": 0,
     "openNits": 0,
-    "minorDeduction": 1.5,
+    "minorDeduction": 0,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -262,21 +245,17 @@
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "2 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
     }
   ],
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "packages/realm-client/src/mode.ts|security|The new read-only narrowing produced by applyRealmEnvOverlay is not enforced by any production resolveRealmMode caller: ",
-      "|correctness|.muse-review-artifacts/shadow-2.json is committed in the same diff that adds .muse-review-artifacts/ to .gitignore as ge",
-      "|correctness|packages/realm-client/src/mode.ts: applyRealmEnvOverlay and the fail-closed undefined-plan path produce KANBANOS_REALM=r"
+      "packages/realm-client/src/mode.ts|security|No exploitable chain is corroborated by this diff alone. The realm overlay now pins read_only by default in resolveRealm",
+      "|correctness|.muse-review-artifacts/shadow-2.json is committed in the same diff that adds .muse-review-artifacts/ to .gitignore as ge"
     ],
     "incumbentOnly": [
-      ".muse-review-artifacts/shadow-2.json|pattern-consistency|.muse-review-artifacts/ is added to .gitignore as generated non-source, yet .muse-review-artifacts/shadow-2.json is comm",
-      ".muse-review-artifacts/shadow-2.json|security|The same diff adds .muse-review-artifacts/ to .gitignore as generated non-source while committing .muse-review-artifacts",
-      "packages/realm-client/src/mode.ts|security|Fail-closed and caller-requested read_only narrowing is not enforced by the default production resolver: applyRealmEnvOv",
-      "packages/realm-client/src/mode.ts|security|applyRealmEnvOverlay forces/preserves KANBANOS_REALM=read_only, including fail-closed for undefined plan, but no product"
+      ".muse-review-artifacts/shadow-2.json|pattern-consistency|.muse-review-artifacts/shadow-2.json is committed in the same diff that adds .muse-review-artifacts/ to .gitignore as ge"
     ]
   },
   "perLens": [
@@ -289,7 +268,7 @@
     },
     {
       "lens": "ember",
-      "raised": 2,
+      "raised": 1,
       "matched": 0,
       "precision": 0,
       "recall": 0
@@ -317,7 +296,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/kanbanos-104-62e702396155",
+    "runId": "ci-swcstudiospace/kanbanos-104-eb3a9e57c91f",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }
