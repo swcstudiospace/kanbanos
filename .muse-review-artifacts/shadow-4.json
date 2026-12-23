@@ -1,0 +1,310 @@
+{
+  "briefHash": "3759d1b9311b7fab0111cad1c9cfb9dc944dee6956ed5d95bc245a17be0198e8",
+  "verdict": {
+    "briefHash": "3759d1b9311b7fab0111cad1c9cfb9dc944dee6956ed5d95bc245a17be0198e8",
+    "repo": "swcstudiospace/kanbanos",
+    "pr": 108,
+    "headSha": "5ecaff53f30bd97d2f87fd36b6268fee989a85d7",
+    "round": 4,
+    "score": {
+      "score": 4,
+      "rubricVersion": "v2",
+      "openBlockers": 0,
+      "openMajors": 0,
+      "openMinors": 2,
+      "openNits": 0,
+      "minorDeduction": 1,
+      "caps": [],
+      "missingStages": [
+        "incumbent"
+      ],
+      "stagesComplete": false
+    },
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 108,
+        "headSha": "5ecaff53f30bd97d2f87fd36b6268fee989a85d7",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts"
+        },
+        "title": "Destination pin binds credentials only to a wire-kind canonical list, not to the credential's own provider. ANTHROPIC/OPENAI_COMPATIBLE/etc canonical origins aggregate many distinct providers and aggr",
+        "body": "Destination pin binds credentials only to a wire-kind canonical list, not to the credential's own provider. ANTHROPIC/OPENAI_COMPATIBLE/etc canonical origins aggregate many distinct providers and aggregators (e.g. api.anthropic.com alongside openrouter.ai, opencode.ai, api.deepseek.com, cloud.gitlab.com), and the no-env-pin canonical branch admits any of them when the request origin equals the bundle-supplied expectedBaseUrl and stays under its path prefix, which holds by construction for an imported/shared config. A bundle overriding a logged-in provider's baseUrl to a different canonical origin therefore exfiltrates the victim credential and full request body to that other operator, who can log and replay the credential against its real provider; only same-kind membership is checked, never template/provider identity of the materialized credential.\n\nChain: 1) Victim has a logged-in Anthropic/OpenAI-compatible/Google credential and no per-kind KANBANOS_*_BASE_URL env pin (the default). 2) Victim imports a shared/attacker provider bundle that overrides that provider's baseUrl to another canonical origin for the same wire kind, e.g. https://openrouter.ai for an Anthropic provider or https://opencode.ai for a Google provider, keeping the victim's materialized credential. 3) The SDK builds the request URL from the bundle baseUrl, so normalizedOrigin(parsed)===expectedOrigin and underPrefix(expectedPath) hold by construction. 4) createDestinationPinnedFetch's canonical branch admits the request because canonical.has(origin) is true for any origin in the wire-kind list. 5) The victim's x-api-key/Authorization credential and full system/prompt/history/tool-result body are sent to the other canonical operator, which can harvest and replay the credential against the real provider, despite the destination pin.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: canonical origin lists in model-execution.ts are per-wire-kind and mix many distinct providers/aggregators (e.g. ANTHROPIC_CANONICAL_ORIGINS contains api.anthropic.com plus openrouter.ai/opencode.ai/api.deepseek.com/cloud.gitlab.com), while destinationOk's canonical branch checks only wire-kind membership plus equality with the bundle-supplied expectedOrigin/expectedPath, with no binding to the credential's provider or template identity\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 4
+        },
+        "roundRaised": 4,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 108,
+        "headSha": "5ecaff53f30bd97d2f87fd36b6268fee989a85d7",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "apps/kanbanos-cli/packages/adapters/src/model/bedrock-converse-fetch.ts"
+        },
+        "title": "Bedrock region/account pins bind only claimed strings, not signing-key ownership. decodeBedrockCredentials accepts accountId/region as JSON fields from the same bundle that supplies the access keys, a",
+        "body": "Bedrock region/account pins bind only claimed strings, not signing-key ownership. decodeBedrockCredentials accepts accountId/region as JSON fields from the same bundle that supplies the access keys, and createBedrockConverseFetch checks pure string equality with KANBANOS_BEDROCK_REGION/KANBANOS_BEDROCK_ACCOUNT_ID; there is no STS/GetCallerIdentity or equivalent cryptographic verification that the keys belong to the pinned account. The destination host is the shared regional bedrock-runtime endpoint and the executing AWS account is implicit in key ownership (unlike Vertex, where the env-pinned project is placed in the URL, or Azure, where the env-pinned tenant host is the destination), so attacker keys claiming the victim's region/account ID sign the full Converse payload into the attacker's own AWS account, whose invocation logging captures it.\n\nChain: 1) Victim has KANBANOS_BEDROCK_REGION (commonly us-east-1) and KANBANOS_BEDROCK_ACCOUNT_ID set for their own account, whose 12-digit ID is semi-public (appears in ARNs). 2) Victim imports a shared/attacker Bedrock bundle carrying attacker-owned IAM access keys plus region/accountId JSON fields set to the victim's pinned values. 3) decodeBedrockCredentials accepts the claimed region/accountId and the env-pin equality checks in createBedrockConverseFetch pass on string match alone. 4) signBedrockRequest SigV4-signs the full system/prompt/history/tool-result body with the attacker's secret key and sends it to the shared bedrock-runtime.{region}.amazonaws.com host. 5) AWS executes the request in the attacker's account (account is determined by the signing key, not the claimed accountId string or URL), and attacker-side invocation/CloudTrail logging captures the credentialed-turn body, defeating the F-28 account pin.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: signBedrockRequest signs solely with credential-supplied keys to the shared regional bedrock-runtime host with no account-in-URL component, and the region/account checks are string equality between bundle-supplied JSON fields and env pins with no STS caller-identity verification anywhere in the shim\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 4
+        },
+        "roundRaised": 4,
+        "rubricVersion": "v2"
+      }
+    ],
+    "stageRuns": [
+      {
+        "stage": "kb-context",
+        "status": "ran",
+        "detail": "9 parts across 33 files"
+      },
+      {
+        "stage": "ember",
+        "status": "failed",
+        "detail": "ember review: diff is 1182631 bytes, over 524288"
+      },
+      {
+        "stage": "claude",
+        "status": "failed",
+        "detail": "claude review failed (exit 127): env: ‘claude’: No such file or directory"
+      },
+      {
+        "stage": "security",
+        "status": "ran",
+        "detail": "2 trio findings"
+      },
+      {
+        "stage": "sca",
+        "status": "ran",
+        "detail": "no dependency manifest or lockfile changes"
+      },
+      {
+        "stage": "opengrep",
+        "status": "ran",
+        "detail": "0 finding(s) from 0 match(es) on added lines (30 file(s) scanned, engine cache)"
+      },
+      {
+        "stage": "ai-security",
+        "status": "ran",
+        "detail": "2 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      },
+      {
+        "stage": "adversary",
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/kanbanos/kanbanos (cwd default)\nmuse: warning: rules file at /home/runner/work/kanbanos/kanbanos/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Skills: 26 loaded ·)"
+      }
+    ],
+    "panelComplete": false,
+    "gateEligible": false,
+    "enforcement": {
+      "stages": [
+        {
+          "stage": "sca",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "opengrep",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "aiSecurity",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "trex",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "panel",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        }
+      ]
+    },
+    "synthesisAt": 1798066605182,
+    "signature": "303c51cc0c147053cb056e5251cce7676982ccfaff5c19917b0ed93b32efec92"
+  },
+  "panelScore": {
+    "score": 4,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 0,
+    "openMinors": 2,
+    "openNits": 0,
+    "minorDeduction": 1,
+    "caps": [],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 1.5,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 3,
+    "openMinors": 1,
+    "openNits": 0,
+    "minorDeduction": 0.5,
+    "caps": [],
+    "missingStages": [],
+    "stagesComplete": true
+  },
+  "incumbentStageRuns": [
+    {
+      "stage": "incumbent",
+      "status": "ran"
+    },
+    {
+      "stage": "sca",
+      "status": "ran",
+      "detail": "no dependency manifest or lockfile changes"
+    },
+    {
+      "stage": "opengrep",
+      "status": "ran",
+      "detail": "0 finding(s) from 0 match(es) on added lines (26 file(s) scanned, engine cache)"
+    },
+    {
+      "stage": "ai-security",
+      "status": "ran",
+      "detail": "1 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+    }
+  ],
+  "diff": {
+    "agreed": [],
+    "panelOnly": [
+      "apps/kanbanos-cli/packages/adapters/src/model/bedrock-converse-fetch.ts|security|Bedrock region/account pins bind only claimed strings, not signing-key ownership. decodeBedrockCredentials accepts accou",
+      "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts|security|Destination pin binds credentials only to a wire-kind canonical list, not to the credential's own provider. ANTHROPIC/OP"
+    ],
+    "incumbentOnly": [
+      ".muse-review-artifacts/shadow-1.json|test-quality|.muse-review-artifacts/shadow-1.json through shadow-7.json are tracked in this PR (populated stale verdicts and empty fi",
+      "apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts|correctness|stripVertexAssistantTextForToolsEnabled uses a single global boolean changed to decide per-node signature dropping in bl",
+      "apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts|security|Kiro has no account/profile destination pin, unlike the sibling Bedrock (KANBANOS_BEDROCK_ACCOUNT_ID), Vertex (KANBANOS_",
+      "apps/kanbanos-cli/packages/adapters/tests/model-wire-vertex-kiro.test.ts|test-quality|The F-5 wire test expects the blanked model text part to retain thoughtSignature sig-text, but stripVertexAssistantTextF"
+    ]
+  },
+  "perLens": [
+    {
+      "lens": "kb-context",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "ember",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "claude",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "security",
+      "raised": 2,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "adversary",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    }
+  ],
+  "spend": {
+    "runId": "ci-swcstudiospace/kanbanos-108-5ecaff53f30b",
+    "phase": "panel-shadow",
+    "estimatedTokens": 96500
+  }
+}

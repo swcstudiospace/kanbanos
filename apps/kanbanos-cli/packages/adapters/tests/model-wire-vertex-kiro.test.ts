@@ -473,7 +473,7 @@ describe("google-vertex / kiro-api wire mapping", () => {
     };
     await shim(url, { method: "POST", body: JSON.stringify(toolsBody) });
     const sent = JSON.parse(bodies[0] ?? "{}") as typeof toolsBody;
-    expect(sent.contents[1]?.parts[0]).toEqual({ text: "", thoughtSignature: "sig-text" });
+    expect(sent.contents[1]?.parts[0]).toEqual({ text: "" });
     expect(sent.contents[1]?.parts[1]).toEqual({ functionCall: { id: "c1", name: "Read", args: {} }, thoughtSignature: "sig-call" });
     expect(sent.contents[2]).toEqual(toolsBody.contents[2]);
     expect(sent.contents[3]?.parts[0]).toEqual({ text: "" });

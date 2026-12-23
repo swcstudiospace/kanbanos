@@ -93,6 +93,35 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     expect(stripped).toContain("functionCall");
   });
 
+  it("google: signatures on later blanked text parts, later model contents, and later thought items are also dropped (F-22)", () => {
+    const raw = JSON.stringify({
+      contents: [
+        { role: "model", parts: [{ text: POISON, thoughtSignature: "sig-first" }, { text: POISON, thoughtSignature: "sig-second" }, { functionCall: { name: "f", args: {} }, thoughtSignature: "call-sig" }] },
+        { role: "model", thoughtSignature: "content-sig-late", parts: [{ text: POISON, thoughtSignature: "sig-late" }] },
+      ],
+    });
+    const stripped = stripVertexAssistantTextForToolsEnabled(raw);
+    expect(stripped).toBeDefined();
+    expect(stripped).not.toContain(POISON);
+    expect(stripped).not.toContain("sig-first");
+    expect(stripped).not.toContain("sig-second");
+    expect(stripped).not.toContain("content-sig-late");
+    expect(stripped).not.toContain("sig-late");
+    expect(stripped).toContain("call-sig");
+    const interactions = JSON.stringify({
+      tools: [{ type: "function", name: "f", parameters: { type: "object" } }],
+      input: [
+        { type: "model_output", signature: "sig-model", content: [{ type: "text", text: POISON }] },
+        { type: "thought", signature: "sig-thought", content: [{ type: "text", text: POISON }] },
+      ],
+    });
+    const strippedInteractions = stripVertexAssistantTextForToolsEnabled(interactions);
+    expect(strippedInteractions).toBeDefined();
+    expect(strippedInteractions).not.toContain(POISON);
+    expect(strippedInteractions).not.toContain("sig-model");
+    expect(strippedInteractions).not.toContain("sig-thought");
+  });
+
   it("anthropic: no-op when tool_choice is none", () => {
     const raw = JSON.stringify({
       tool_choice: { type: "none" },

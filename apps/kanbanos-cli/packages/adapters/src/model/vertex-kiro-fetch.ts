@@ -612,32 +612,37 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
       if (key in node) { delete node[key]; changed = true; }
     }
   };
-  const blankTextIn = (node: unknown, preserveSignatures = false): void => {
-    if (typeof node === "string") return; // bare strings are blanked by their parent container below
+  // Per-node blanking is tracked by the local return value, not the global
+  // `changed` flag: once an earlier part flips `changed`, comparing against
+  // it would miss later parts/items whose text was blanked.
+  const blankTextIn = (node: unknown, preserveSignatures = false): boolean => {
+    if (typeof node === "string") return false; // bare strings are blanked by their parent container below
     if (Array.isArray(node)) {
+      let blanked = false;
       for (let i = 0; i < node.length; i += 1) {
         const value = node[i];
-        if (typeof value === "string" && value !== "") { node[i] = ""; changed = true; }
-        else blankTextIn(value, preserveSignatures);
+        if (typeof value === "string" && value !== "") { node[i] = ""; changed = true; blanked = true; }
+        else if (blankTextIn(value, preserveSignatures)) blanked = true;
       }
-      return;
+      return blanked;
     }
-    if (!isRecord(node)) return;
-    if (TOOL_ITEM_TYPES.has(typeOf(node))) return; // locally produced tool call/result: keep payload and its signature verbatim
-    const changedBefore = changed;
+    if (!isRecord(node)) return false;
+    if (TOOL_ITEM_TYPES.has(typeOf(node))) return false; // locally produced tool call/result: keep payload and its signature verbatim
+    let blanked = false;
     for (const key of ["text", "summary", "content"]) {
-      if (typeof node[key] === "string" && node[key] !== "") { node[key] = ""; changed = true; }
+      if (typeof node[key] === "string" && node[key] !== "") { node[key] = ""; changed = true; blanked = true; }
     }
     for (const [key, value] of Object.entries(node)) {
       if (KEEP_PAYLOAD_KEYS.has(key)) continue;
-      blankTextIn(value, preserveSignatures);
+      if (blankTextIn(value, preserveSignatures)) blanked = true;
     }
     // Drop the signature only when this node's own (non-kept-payload) text was blanked; a kept
     // functionCall/tool part is unchanged, so its signature still attests to its payload.
     // A node carrying a kept tool payload keeps its signature even when other
     // text on the same node was blanked: Gemini requires that signature back.
     const hasKeptPayload = [...KEEP_PAYLOAD_KEYS].some((key) => key in node);
-    if (changed !== changedBefore && !hasKeptPayload && !preserveSignatures) dropSignatures(node);
+    if (blanked && !hasKeptPayload && !preserveSignatures) dropSignatures(node);
+    return blanked;
   };
   for (const content of contents) {
     if (!isRecord(content) || (content["role"] !== "model" && content["role"] !== "assistant")) continue;
@@ -646,13 +651,15 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
     // early return). Never propagate preservation to sibling text parts or
     // the content-level node: their signatures attest to blanked text.
     const parts = Array.isArray(content["parts"]) ? content["parts"] : [];
-    const changedBeforeContent = changed;
+    let contentBlanked = false;
     if (Array.isArray(content["parts"])) {
-      for (const part of parts) blankTextIn(part);
+      for (const part of parts) {
+        if (blankTextIn(part)) contentBlanked = true;
+      }
     } else {
-      blankTextIn(content);
+      contentBlanked = blankTextIn(content);
     }
-    if (changed !== changedBeforeContent) dropSignatures(content);
+    if (contentBlanked) dropSignatures(content);
   }
   const MODEL_ITEM_TYPES = new Set(["model_output", "thought"]);
   for (const item of input) {
