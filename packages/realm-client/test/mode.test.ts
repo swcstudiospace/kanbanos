@@ -374,7 +374,7 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
         undefined,
       );
       expect(fallback[REALM_ENV_KEY]).toBe("read_only");
-      expect(fallback[RUNTIME_ENV_KEY]).toBe("production");
+      expect(RUNTIME_ENV_KEY in fallback).toBe(false);
       // F-3: the missing-plan pin holds downstream by default; only an
       // explicit honour:false falls through to the provision-derived mode.
       expect(resolveRealmMode(fallback, active).mode).toBe("read_only");
@@ -391,9 +391,14 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
       undefined,
     );
     expect("kanbanos_runtime_env" in fallbackVariant).toBe(false);
-    expect(fallbackVariant[RUNTIME_ENV_KEY]).toBe("production");
+    expect(RUNTIME_ENV_KEY in fallbackVariant).toBe(false);
     const fallbackUnset = applyRealmEnvOverlay({}, undefined);
-    expect(fallbackUnset[RUNTIME_ENV_KEY]).toBe("production");
+    expect(RUNTIME_ENV_KEY in fallbackUnset).toBe(false);
+    // Caller read_only ahead of a missing plan also leaves runtime unset.
+    expect(
+      RUNTIME_ENV_KEY in
+        applyRealmEnvOverlay({ KANBANOS_REALM: "read_only", KANBANOS_RUNTIME_ENV: "development" }, undefined),
+    ).toBe(false);
   });
 
   it("F-4: applyRealmEnvOverlay strips realm-disable keys case-insensitively on every plan path and dedups bulk tokens preserving separators", () => {
@@ -414,7 +419,7 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
         expect(key.toLowerCase()).not.toBe("kanbanos_disable_realm");
         expect(key.toLowerCase()).not.toBe("kanbanos_connector_realm_disabled");
       }
-      expect(merged[REALM_DISABLE_CONNECTORS_ENV_KEY]).toBe("swarm,ultrathink");
+      expect(merged[REALM_DISABLE_CONNECTORS_ENV_KEY]).toBe("swarm,SWARM ultrathink");
       expect(merged.UNRELATED).toBe("kept");
     }
     // Untouched input: the overlay sanitises a copy, callers audit the raw env.
@@ -432,7 +437,7 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
       unsetPlan,
     );
     expect("kanbanos_disable_connectors" in variantBulk).toBe(false);
-    expect(variantBulk[REALM_DISABLE_CONNECTORS_ENV_KEY]).toBe("");
+    expect(REALM_DISABLE_CONNECTORS_ENV_KEY in variantBulk).toBe(false);
     // The caller read_only-narrowing path strips too.
     const narrowed = applyRealmEnvOverlay(
       { KANBANOS_REALM: "read_only", kanbanos_disable_realm: "1", KANBANOS_DISABLE_CONNECTORS: "realm,core" },
@@ -491,7 +496,7 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
     const plan = resolveRealmEnvOverlay({});
     for (const bulk of ["realm;other,swarm", '"realm",swarm', "'realm' swarm", "realm;,swarm", "(realm),swarm", "core,REALM;swarm", "realm_,swarm"]) {
       const merged = applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: bulk }, plan);
-      expect(merged[REALM_DISABLE_CONNECTORS_ENV_KEY]?.toLowerCase()).not.toContain("realm");
+      expect((merged[REALM_DISABLE_CONNECTORS_ENV_KEY] ?? "").toLowerCase()).not.toContain("realm");
     }
     // Only the Realm sub-token drops; `;`-siblings are kept.
     expect(applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "realm;other,swarm" }, plan)[REALM_DISABLE_CONNECTORS_ENV_KEY]).toBe("other,swarm");
@@ -506,18 +511,18 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
     // stripper keeps them rather than losing a non-Realm token unaudited.
     expect(applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "re-alm,swarm" }, plan)[REALM_DISABLE_CONNECTORS_ENV_KEY]).toBe("re-alm,swarm");
     expect(applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: 'r"ealm,swarm' }, plan)[REALM_DISABLE_CONNECTORS_ENV_KEY]).toBe('r"ealm,swarm');
-    expect(applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: '"re"alm,swarm' }, plan)[REALM_DISABLE_CONNECTORS_ENV_KEY]).toBe('re"alm,swarm');
-    // F-3: dropped `;` sub-tokens leave no dangling separator clusters, and
-    // `_`/`-`-edge realm tokens drop exactly as downstream judges them.
-    expect(applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "(swarm);(realm),core" }, plan)[REALM_DISABLE_CONNECTORS_ENV_KEY]).toBe("swarm,core");
+    expect(applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: '"re"alm,swarm' }, plan)[REALM_DISABLE_CONNECTORS_ENV_KEY]).toBe('"re"alm,swarm');
+    // F-3 (verbatim): kept tokens preserve punctuation/duplicates exactly;
+    // only Realm-like tokens drop, and a realm-only list deletes the key.
+    expect(applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "(swarm);(realm),core" }, plan)[REALM_DISABLE_CONNECTORS_ENV_KEY]).toBe("(swarm),core");
     expect(applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "swarm;realm,core" }, plan)[REALM_DISABLE_CONNECTORS_ENV_KEY]).toBe("swarm,core");
-    expect(applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "(swarm);(realm)" }, plan)[REALM_DISABLE_CONNECTORS_ENV_KEY]).toBe("swarm");
-    expect(applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "realm;" }, plan)[REALM_DISABLE_CONNECTORS_ENV_KEY]).toBe("");
+    expect(applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "(swarm);(realm)" }, plan)[REALM_DISABLE_CONNECTORS_ENV_KEY]).toBe("(swarm)");
+    expect(REALM_DISABLE_CONNECTORS_ENV_KEY in applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "realm;" }, plan)).toBe(false);
     expect(applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: ";swarm;" }, plan)[REALM_DISABLE_CONNECTORS_ENV_KEY]).toBe("swarm");
     for (const bulk of ["_realm_,swarm", "-realm-,swarm", ":realm:,swarm"]) {
       expect(applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: bulk }, plan)[REALM_DISABLE_CONNECTORS_ENV_KEY]).toBe("swarm");
     }
-    expect(applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "_swarm_,core" }, plan)[REALM_DISABLE_CONNECTORS_ENV_KEY]).toBe("swarm,core");
+    expect(applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "_swarm_,core" }, plan)[REALM_DISABLE_CONNECTORS_ENV_KEY]).toBe("_swarm_,core");
     // F-6: honoured-off + caller read_only keeps `off` only when a startup
     // plugin exists; without one the narrowing stands (per-session plugin).
     const devOffPlan2 = resolveRealmEnvOverlay({ KANBANOS_REALM: "off", KANBANOS_RUNTIME_ENV: "development" });
@@ -542,7 +547,7 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
       applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "_SWARM_,swarm" }, plan)[
         REALM_DISABLE_CONNECTORS_ENV_KEY
       ],
-    ).toBe("SWARM");
+    ).toBe("_SWARM_,swarm");
   });
 
   it("F-4: applyRealmEnvOverlay deletes prototype-mutator env keys fail-closed", () => {

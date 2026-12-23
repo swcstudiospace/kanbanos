@@ -69,6 +69,27 @@ describe("collectConnectorDisableAttempts (F-8 case variants)", () => {
     expect(ids("re-alm")).toEqual(["re-alm"]);
   });
 
+  it("F-3: stripped bulk env re-parses downstream to parent attempts minus realm (verbatim tokens)", () => {
+    const ids = (env: Record<string, string>) =>
+      collectConnectorDisableAttempts({ env }).map((a) => a.id);
+    for (const bulk of [
+      "Realm,swarm,SWARM realm ultrathink",
+      "(swarm);(realm),core",
+      "_swarm_,core",
+      "swarm;realm,core",
+      "re-alm,swarm",
+      "realm",
+    ]) {
+      const parent = ids({ KANBANOS_DISABLE_CONNECTORS: bulk }).filter((id) => id !== "realm");
+      const stripped = resolveUltrathinkHostEnv({ KANBANOS_DISABLE_CONNECTORS: bulk }, false);
+      expect(ids(stripped as Record<string, string>)).toEqual(parent);
+    }
+    expect(
+      "KANBANOS_DISABLE_CONNECTORS" in
+        resolveUltrathinkHostEnv({ KANBANOS_DISABLE_CONNECTORS: "realm" }, false),
+    ).toBe(false);
+  });
+
   it("uppercase bulk/flag tokens are not stripped to empty or truncated, and punctuation flag ids judge as realm", () => {
     const bulkIds = (bulk: string) =>
       collectConnectorDisableAttempts({ env: { KANBANOS_DISABLE_CONNECTORS: bulk } }).map((a) => a.id);
@@ -327,6 +348,47 @@ describe("recordProtocolRealmDisableAttemptsOnFailure (F-3 catch path)", () => {
       }
       expect(logText).toContain("env:KANBANOS_DISABLE_REALM");
       expect(logText).not.toContain("env:KANBANOS_CONNECTOR_REALM_DISABLED");
+    } finally {
+      realmPluginMock.controller = null;
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+
+  it("F-5 integration: runKanbanOSProtocolAgent failure path + startup finally sweep share one cleared-plugin close", async () => {
+    realmPluginMock.recorded.length = 0;
+    realmPluginMock.calls = 1; // first record increments to 2 and throws in the mock
+    realmPluginMock.closes = 0;
+    const controller = new AbortController();
+    realmPluginMock.controller = controller;
+    const root = await mkdtemp(join(tmpdir(), "kanbanos-realm-lifecycle-"));
+    try {
+      const input = new PassThrough();
+      input.end();
+      await expect(
+        runKanbanOSProtocolAgent({
+          cwd: root,
+          env: {
+            KANBANOS_CONNECTORS_ROOT: join(root, "no-connectors"),
+            KANBANOS_DISABLE_REALM: "1",
+            KANBANOS_LOG_DIR: join(root, "log"),
+            KANBANOS_SESSION_DB_PATH: join(root, "session.sqlite"),
+            KANBANOS_STORAGE_DIR: root,
+          },
+          input,
+          lifecycle: { requestShutdown: () => undefined, signal: controller.signal },
+          output: new Writable({
+            write(_chunk, _encoding, callback) {
+              callback();
+            },
+          }),
+        } as never),
+      ).rejects.toThrow();
+      // Cleared-plugin bounded disposal (catch) and the startup finally
+      // sweep (3-round registry sweep) must share the single pending
+      // close via the WeakMap/WeakSet state machine: exactly one close,
+      // no double-close, and the throwing source never landed on the plugin.
+      expect(realmPluginMock.closes).toBe(1);
+      expect(realmPluginMock.recorded).toEqual([]);
     } finally {
       realmPluginMock.controller = null;
       await rm(root, { force: true, recursive: true });
@@ -749,7 +811,7 @@ describe("resolveUltrathinkHostEnv (F-3)", () => {
         expect(key.toLowerCase()).not.toBe("kanbanos_disable_realm");
         expect(key.toLowerCase()).not.toBe("kanbanos_connector_realm_disabled");
       }
-      expect(result.KANBANOS_DISABLE_CONNECTORS).toBe("swarm,ultrathink");
+      expect(result.KANBANOS_DISABLE_CONNECTORS).toBe("swarm,SWARM ultrathink");
       expect(result.OTHER).toBe("kept");
       if (enabled) expect(result[ULTRATHINK_HOST_ENV_KEY]).toBe(ULTRATHINK_HOST_ID);
       else expect(ULTRATHINK_HOST_ENV_KEY in result).toBe(false);
@@ -767,7 +829,7 @@ describe("resolveUltrathinkHostEnv (F-3)", () => {
       false,
     );
     expect("kanbanos_disable_connectors" in variantBulk).toBe(false);
-    expect(variantBulk.KANBANOS_DISABLE_CONNECTORS).toBe("");
+    expect("KANBANOS_DISABLE_CONNECTORS" in variantBulk).toBe(false);
 
     // F-4: prototype-mutator keys are deleted fail-closed, never passed through.
     const hostile = JSON.parse(

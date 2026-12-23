@@ -32,17 +32,13 @@ const REALM_DISABLE_ENV_KEY_SET = new Set<string>(
 
 /**
  * Removes Realm-disable keys (and any `realm` token of the bulk disable list)
- * from `result` in place. Remaining bulk tokens keep their original
- * separators and first spelling (minus surrounding punctuation, which is
- * stripped exactly as downstream parsers strip it); dedup is
- * case-insensitive over that stripped form. Tokens are split on comma and
- * whitespace; a `;`-joined cluster is sub-tokenised on `;` and each
- * sub-token judged separately (only Realm-like sub-tokens drop), emitted
- * with their `;` separators, so a kept token is
- * emitted as a token a child will parse — never verbatim with punctuation
- * a child could strip to resurrect a deduped/disabled token. A
- * bulk key that held only `realm` tokens stays present with an empty value
- * (presence is not mutated away).
+ * from `result` in place. The rewrite is limited to removing Realm tokens:
+ * every other token is preserved verbatim (spelling, case, duplicates and
+ * surrounding punctuation) with its original separator, so a child parsing
+ * the emitted value with the downstream grammar (`[,\s;]+` split + edge
+ * strip) records exactly the non-Realm attempts the parent recorded. A
+ * bulk key whose tokens all drop is deleted (never left present-but-empty,
+ * which callers distinguishing unset from empty would read differently).
  */
 /**
  * Realm-token test for one bulk token, aligned with the downstream parser
@@ -91,7 +87,6 @@ export function stripPrototypeMutatorEnvKeys(result: Record<string, string | und
 
 export function stripRealmDisableEnvKeys(result: Record<string, string | undefined>): void {
   stripPrototypeMutatorEnvKeys(result);
-  const seenBulkTokens = new Set<string>();
   let bulkValue = "";
   let sawBulkDisableList = false;
   for (const key of Object.keys(result)) {
@@ -122,24 +117,16 @@ export function stripRealmDisableEnvKeys(result: Record<string, string | undefin
         for (let subIndex = 0; subIndex < subParts.length; subIndex += 2) {
           const subToken = subParts[subIndex] ?? "";
           const intraSeparator = subParts[subIndex + 1] ?? "";
-          // Emit the punctuation-stripped token (same leading/trailing strip
-          // downstream parsers apply: `[^a-z0-9]` at both edges, exactly as
-          // `isRealmLikeBulkToken` and `collectConnectorDisableAttempts`
-          // judge the token, so `_realm_`/`-realm-` are dropped here and
-          // recorded as `realm` downstream), not the verbatim token:
-          // `(swarm)` must be emitted as `swarm`, or a child stripping
-          // punctuation would see a token the dedup here did not account for.
+          // Emit kept tokens verbatim (no dedup, no edge-strip): only
+          // Realm-like tokens drop (`_realm_`/`-realm-` judge as `realm`
+          // downstream and drop here). Downstream edge-strips when it
+          // records, so `(swarm)`/`_swarm_` still record as `swarm` in a
+          // child exactly as in the parent.
           const strippedToken = subToken.replace(/^[^a-z0-9]+/i, "").replace(/[^a-z0-9]+$/i, "");
-          const canonicalToken = strippedToken.toLowerCase();
-          if (
-            strippedToken.length === 0 ||
-            isRealmLikeBulkToken(subToken) ||
-            seenBulkTokens.has(canonicalToken)
-          ) {
+          if (strippedToken.length === 0 || isRealmLikeBulkToken(subToken)) {
             continue;
           }
-          seenBulkTokens.add(canonicalToken);
-          kept.push({ text: strippedToken, cluster, intraSeparator, clusterSeparator: separator });
+          kept.push({ text: subToken, cluster, intraSeparator, clusterSeparator: separator });
         }
       }
       let rebuilt = "";
@@ -158,7 +145,7 @@ export function stripRealmDisableEnvKeys(result: Record<string, string | undefin
       delete result[key];
     }
   }
-  if (sawBulkDisableList) {
+  if (sawBulkDisableList && bulkValue.replace(/[,\s;]+$/, "").length > 0) {
     result[REALM_DISABLE_CONNECTORS_ENV_KEY] = bulkValue.replace(/[,\s;]+$/, "");
   }
 }
@@ -446,10 +433,10 @@ export function resolveRealmEnvOverlay(
  * Pins this overlay emits are honoured by `resolveRealmMode` by default
  * (see there); only an explicit `honourExplicitReadOnly: false` opts out.
  * A missing plan (routing threw before computing one) forces `read_only`
- * and pins `KANBANOS_RUNTIME_ENV` to `production` fail-closed: the runtime
- * was never proven at startup, so the per-session/caller value must not be
- * trusted — a caller `development` would open downstream dev-only gates
- * keyed on runtime alone.
+ * and deletes `KANBANOS_RUNTIME_ENV` (leaving it unset) fail-closed: the
+ * runtime was never proven at startup, so no production claim is fabricated
+ * and the per-session/caller value must not be trusted — a caller
+ * `development` would open downstream dev-only gates keyed on runtime alone.
  * Owned keys are removed case-insensitively first (Windows env names are
  * case-insensitive), so a case-variant key cannot resurrect a stripped value.
  * Realm-disable keys (`KANBANOS_DISABLE_REALM`,
@@ -490,16 +477,15 @@ export function applyRealmEnvOverlay(
   // narrowing, so `read_only` stands.
   if (callerNarrowedToReadOnly && !(plan?.offHonoured && options?.hasStartupRealmPlugin)) {
     result[REALM_ENV_KEY] = realmModeEnvValue("read_only");
-    result[RUNTIME_ENV_KEY] = plan?.runtimeEnv ?? "production";
+    if (plan !== undefined) result[RUNTIME_ENV_KEY] = plan.runtimeEnv;
     return result;
   }
   if (plan === undefined) {
     // Unknown startup intent: force the narrowing mode instead of stripping
     // to unset, which downstream would resolve to `on` for an active
-    // provision; pin production fail-closed rather than trusting the
-    // caller runtime (never proven at startup) or deleting the key.
+    // provision; leave the runtime unset (already deleted above) rather
+    // than trusting the caller runtime or fabricating a production claim.
     result[REALM_ENV_KEY] = realmModeEnvValue("read_only");
-    result[RUNTIME_ENV_KEY] = "production";
     return result;
   }
   result[RUNTIME_ENV_KEY] = plan.runtimeEnv;
