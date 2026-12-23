@@ -1,0 +1,308 @@
+{
+  "briefHash": "9810fd4a1679ce5ef9eaa2ac6e0132b4d79301c3354fcd3b4c1c82284698400e",
+  "verdict": {
+    "briefHash": "9810fd4a1679ce5ef9eaa2ac6e0132b4d79301c3354fcd3b4c1c82284698400e",
+    "repo": "swcstudiospace/kanbanos",
+    "pr": 104,
+    "headSha": "023b075eaeeac7a5206e5f2f74aed28a3d7bcace",
+    "round": 2,
+    "score": {
+      "score": 4,
+      "rubricVersion": "v2",
+      "openBlockers": 0,
+      "openMajors": 0,
+      "openMinors": 2,
+      "openNits": 0,
+      "minorDeduction": 1,
+      "caps": [],
+      "missingStages": [
+        "incumbent"
+      ],
+      "stagesComplete": false
+    },
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 104,
+        "headSha": "023b075eaeeac7a5206e5f2f74aed28a3d7bcace",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "packages/realm-client/src/mode.ts"
+        },
+        "title": "The read_only narrowing/fail-closed pin emitted by applyRealmEnvOverlay does not hold downstream by default: resolveRealmMode returns provision-derived 'on' for an explicit read_only unless the caller",
+        "body": "The read_only narrowing/fail-closed pin emitted by applyRealmEnvOverlay does not hold downstream by default: resolveRealmMode returns provision-derived 'on' for an explicit read_only unless the caller passes the new honourExplicitReadOnly:true opt-in, and no production caller in this diff was updated to pass that opt-in (only tests do). A startup-requested read_only, a caller-narrowed read_only, and the missing-plan fail-closed read_only+production pin therefore all silently widen to a writable 'on' Realm whenever provisioning yields an active Realm.\n\nChain: 1. Operator/startup routing or a trusted caller requests read_only (or routing throws before a plan exists, so applyRealmEnvOverlay pins KANBANOS_REALM=read_only and KANBANOS_RUNTIME_ENV=production fail-closed). 2. The pinned env reaches the Realm plugin/session provisioning, whose existing resolveRealmMode(env, provision) call has no honourExplicitReadOnly option. 3. resolveRealmMode parses read_only but falls through with a note to the provision-derived mode and, for a proven-active provision, returns mode 'on'. 4. The session that was supposed to be confined read-only is created writable, letting agent/tool code in an untrusted workspace write and execute in the Realm the pin was meant to deny.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the diff itself: mode.ts comments concede the pin holds only through an honourExplicitReadOnly caller, and mode.test.ts asserts resolveRealmMode(merged, active) === 'on' without the opt-in while passing it in every pinned case; no non-test caller in the diff passes honourExplicitReadOnly:true.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 104,
+        "headSha": "023b075eaeeac7a5206e5f2f74aed28a3d7bcace",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "packages/realm-client/src/mode.ts"
+        },
+        "title": "applyRealmEnvOverlay gives a startup-honoured dev-only 'off' precedence over a caller-supplied per-session read_only narrowing, converting an explicit request for enforced read-only isolation back int",
+        "body": "applyRealmEnvOverlay gives a startup-honoured dev-only 'off' precedence over a caller-supplied per-session read_only narrowing, converting an explicit request for enforced read-only isolation back into 'off' (no isolation) and re-pinning KANBANOS_RUNTIME_ENV to the startup runtime (development). A safer per-session narrowing is silently discarded in favour of the less safe ambient startup value.\n\nChain: 1. A less-trusted startup launcher environment sets KANBANOS_REALM=off with KANBANOS_RUNTIME_ENV=development, so the startup plan is offHonoured. 2. A trusted embedder/host that creates a session for untrusted agent/tool code explicitly narrows that session with per-session KANBANOS_REALM=read_only, expecting enforced isolation. 3. applyRealmEnvOverlay sees plan.offHonoured/routed 'off' first and sets effective='off' regardless of callerReadOnly, also writing the plan runtime 'development'. 4. Downstream resolveRealmMode(off, development) returns mode 'off' and Realm ports are refused, so tools execute host-direct with no Realm isolation despite the explicit read_only request.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the diff itself: mode.test.ts explicitly asserts applyRealmEnvOverlay({KANBANOS_REALM:'read_only'}, devOffPlan) yields 'off' and resolves to mode 'off', confirming the precedence is implemented behavior rather than a reading error.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      }
+    ],
+    "stageRuns": [
+      {
+        "stage": "kb-context",
+        "status": "ran",
+        "detail": "4 parts across 8 files"
+      },
+      {
+        "stage": "ember",
+        "status": "failed",
+        "detail": "ember review transport failed: muse completion failed (muse: workspace root: /home/runner/work/kanbanos/kanbanos (cwd default)\nmuse: warning: rules file at /home/runner/work/kanbanos/kanbanos/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Skills: 26 loaded ·)"
+      },
+      {
+        "stage": "claude",
+        "status": "failed",
+        "detail": "claude review failed (exit 127): env: ‘claude’: No such file or directory"
+      },
+      {
+        "stage": "security",
+        "status": "ran",
+        "detail": "2 trio findings"
+      },
+      {
+        "stage": "sca",
+        "status": "ran",
+        "detail": "no dependency manifest or lockfile changes"
+      },
+      {
+        "stage": "opengrep",
+        "status": "ran",
+        "detail": "0 finding(s) from 0 match(es) on added lines (8 file(s) scanned, engine cache)"
+      },
+      {
+        "stage": "ai-security",
+        "status": "ran",
+        "detail": "2 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      },
+      {
+        "stage": "adversary",
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/kanbanos/kanbanos (cwd default)\nmuse: warning: rules file at /home/runner/work/kanbanos/kanbanos/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Skills: 26 loaded ·)"
+      }
+    ],
+    "panelComplete": false,
+    "gateEligible": false,
+    "enforcement": {
+      "stages": [
+        {
+          "stage": "sca",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "opengrep",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "aiSecurity",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "trex",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "panel",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        }
+      ]
+    },
+    "synthesisAt": 1798048080137,
+    "signature": "308698566399496a4420bdb339b592ca8d966f0ad9c79e0cc668225a7455b2b7"
+  },
+  "panelScore": {
+    "score": 4,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 0,
+    "openMinors": 2,
+    "openNits": 0,
+    "minorDeduction": 1,
+    "caps": [],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 4,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 0,
+    "openMinors": 2,
+    "openNits": 0,
+    "minorDeduction": 1,
+    "caps": [],
+    "missingStages": [],
+    "stagesComplete": true
+  },
+  "incumbentStageRuns": [
+    {
+      "stage": "incumbent",
+      "status": "ran"
+    },
+    {
+      "stage": "sca",
+      "status": "ran",
+      "detail": "no dependency manifest or lockfile changes"
+    },
+    {
+      "stage": "opengrep",
+      "status": "ran",
+      "detail": "0 finding(s) from 0 match(es) on added lines (7 file(s) scanned, engine pinned-download)"
+    },
+    {
+      "stage": "ai-security",
+      "status": "ran",
+      "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+    }
+  ],
+  "diff": {
+    "agreed": [],
+    "panelOnly": [
+      "packages/realm-client/src/mode.ts|security|The read_only narrowing/fail-closed pin emitted by applyRealmEnvOverlay does not hold downstream by default: resolveReal",
+      "packages/realm-client/src/mode.ts|security|applyRealmEnvOverlay gives a startup-honoured dev-only 'off' precedence over a caller-supplied per-session read_only nar"
+    ],
+    "incumbentOnly": [
+      ".muse-review-artifacts/shadow-2.json|pattern-consistency|Empty generated review artifact is committed and tracked in the same change that adds .muse-review-artifacts/ to .gitign",
+      "packages/realm-client/src/mode.ts|correctness|applyRealmEnvOverlay emits read_only pins (startup/caller narrowing and the missing-plan pin described as fail-closed), "
+    ]
+  },
+  "perLens": [
+    {
+      "lens": "kb-context",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "ember",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "claude",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "security",
+      "raised": 2,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "adversary",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    }
+  ],
+  "spend": {
+    "runId": "ci-swcstudiospace/kanbanos-104-023b075eaeea",
+    "phase": "panel-shadow",
+    "estimatedTokens": 96500
+  }
+}
