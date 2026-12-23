@@ -1277,6 +1277,16 @@ test("command center submits prompt via getApp when models are selectable (no re
       ({
         sessionId: "session-ok",
         traceId: "trace-ok",
+        // Success path only calls these optionally via attachCurrentSessionMetadata
+        // (app?.getLocale?.() etc.) plus submitPrompt; provide them so the mock
+        // mirrors the CommandCenterApp surface the path actually touches.
+        getLocale: () => "zh-CN",
+        getModel: () => "openai/gpt-test",
+        getTheme: () => undefined,
+        getThoughtLevel: () => "medium",
+        resume: async () => {
+          throw new Error("resume should not be called after successful model check");
+        },
         submitPrompt: async (prompt: unknown) => {
           okSubmitted = prompt;
           return {
@@ -1295,7 +1305,11 @@ test("command center submits prompt via getApp when models are selectable (no re
     },
   });
   const okPromptResult = await okCommandCenter("hello model", {});
-  assert.equal(okPromptResult.loginRequired, undefined);
+  // Verified against create.ts success path: it returns attachCurrentSessionMetadata(
+  // await app.submitPrompt(...)) without setting loginRequired (mock result omits it,
+  // metadata.ts does not add it), so assert the contract "not login-required" rather
+  // than pinning undefined vs false.
+  assert.notEqual(okPromptResult.loginRequired, true);
   assert.equal(okSubmitted, "hello model");
   assert.equal(okResumeCalls, 0);
 });

@@ -30,7 +30,7 @@
     "test:installer-nsh-smoke": "node scripts/test-installer-nsh-smoke.mjs",
     "test:auto-update-install-reentry-smoke": "node scripts/auto-update-install-reentry-smoke.mjs",
     "test:auto-update-ca-constraints-smoke": "node scripts/auto-update-ca-constraints-smoke.mjs",
-    "test:auto-update-source-security-smoke": "pnpm run test:auto-update-source-security-smoke:default && pnpm run test:auto-update-source-security-smoke:appimage && node -e \"if(process.platform==='win32')require('node:child_process').execSync('pnpm run test:auto-update-source-security-smoke:nsis',{stdio:'inherit',shell:true})\"",
+    "test:auto-update-source-security-smoke": "node scripts/auto-update-source-security-smoke-all.mjs",
     "test:auto-update-source-security-smoke:default": "node scripts/auto-update-source-security-smoke.mjs",
     "test:auto-update-source-security-smoke:appimage": "node scripts/auto-update-source-security-smoke.mjs --appimage",
     "test:auto-update-source-security-smoke:nsis": "node scripts/auto-update-source-security-smoke.mjs --nsis",

@@ -144,20 +144,20 @@ describe("process provider registry runtime", () => {
       // 失败时抛出最后一次等待的错误。递增 revision 保证每次重试都是新内容而非同内容重写。
       // 重试预算截断到 3s，并给本 it 显式 10s 超时，为 finally 的 dispose 与 afterEach 清理留余量，
       // 避免诊断错误被 Vitest 默认 5s 超时吞掉。
-      // F-14: 最多两次写入、每次固定 1.5s 等待窗（不再按剩余时间截断到近零而自旋）：
-      // 先写一次递增 revision 并等快照发布，仅当该写未被观察到才写第二次，避免 watcher
-      // 迟滞时每轮无条件递增+重写覆盖在途 rename。观察谓词接受任一 >= 初始+1 的新 revision：
-      // watcher 迟滞处理第一次写入时快照可能停在第一次的 revision，仍证明更新已重新发布
-      //（只认最后一次写入值会把已落地的写入误判/漏掉）。收尾再有界轮询 1s 覆盖末次落地迟滞。
+      // 最多两次写入、每次固定 1.5s 等待窗：先写一次递增 revision 并等快照发布，
+      // 仅当该写未被观察到才写第二次，避免 watcher 迟滞时每轮无条件递增+重写。
+      // 观察谓词保留精确契约：只认当前轮写入的精确 revision（== initial+attempts），
+      // 收尾再有界轮询等快照追平最后一次落盘写入后才做 getProvider 断言——
+      // “>= 任一新 revision”会放行快照尚未反映盘上最新写入的过期快照。
       const initialRevision = builtin.revision as number;
       let lastError: unknown = null;
       let observed = false;
       let attempts = 0;
-      const assertObservedNewer = (minimumRevision: number) => {
+      const assertObservedExact = (expectedRevision: number) => {
         const next = runtime.runtime.registryService.getSnapshot()!;
         const m = /^kanbanos-builtin:(\d+):/.exec(next.config.kanbanosBuiltinRevision);
         expect(m).toBeTruthy();
-        expect(Number(m![1])).toBeGreaterThanOrEqualTo(minimumRevision);
+        expect(Number(m![1])).toBe(expectedRevision);
         expect(next.account.basedOnKanbanOSBuiltinRevision).toBe(next.config.kanbanosBuiltinRevision);
       };
       for (let attempt = 0; attempt < 2 && !observed; attempt++) {
@@ -165,7 +165,7 @@ describe("process provider registry runtime", () => {
         builtin.revision = initialRevision + attempts;
         await writeAtomically();
         try {
-          await vi.waitFor(() => assertObservedNewer(initialRevision + 1), { timeout: 1_500, interval: 100 });
+          await vi.waitFor(() => assertObservedExact(initialRevision + attempts), { timeout: 1_500, interval: 100 });
           observed = true;
           lastError = null;
         } catch (error) {
@@ -173,7 +173,7 @@ describe("process provider registry runtime", () => {
         }
       }
       if (!observed) {
-        await vi.waitFor(() => assertObservedNewer(initialRevision + 1), { timeout: 1_000, interval: 50 }).then(
+        await vi.waitFor(() => assertObservedExact(initialRevision + attempts), { timeout: 1_000, interval: 50 }).then(
           () => {
             observed = true;
             lastError = null;
@@ -184,13 +184,16 @@ describe("process provider registry runtime", () => {
       if (!observed) {
         const snapshotRevision = runtime.runtime.registryService.getSnapshot()?.config.kanbanosBuiltinRevision;
         throw new Error(
-          `no builtin revision >= ${initialRevision + 1} observed after ${attempts} attempts (latest on disk=${initialRevision + attempts}, snapshot=${String(snapshotRevision)})`,
+          `builtin revision ${initialRevision + attempts} not observed after ${attempts} attempts (latest on disk=${initialRevision + attempts}, snapshot=${String(snapshotRevision)})`,
           { cause: lastError ?? undefined },
         );
       }
+      // 快照须追平盘上最后一次写入的精确 revision 后才断言 getProvider，
+      // 否则 watcher 迟滞时断言的是尚未反映盘上写入的过期快照。
+      await vi.waitFor(() => assertObservedExact(initialRevision + attempts), { timeout: 1_000, interval: 50 });
       const onDiskRevision = (JSON.parse(await readFile(filePath, "utf8")) as { revision: number }).revision;
       expect(onDiskRevision).toBe(initialRevision + attempts);
-      assertObservedNewer(initialRevision + 1);
+      assertObservedExact(initialRevision + attempts);
       expect(
         runtime.runtime.registryService.getProvider("account:bigmodel-individual-coding-plan"),
       ).toBeUndefined();

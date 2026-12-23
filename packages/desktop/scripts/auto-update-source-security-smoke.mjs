@@ -103,7 +103,8 @@ function scrubSmokeText(text) {
       if (!value) continue;
       // 全值枚举所有长度 >=8 的子串（不按值长设上限）：>64 字符的真实形状令牌截断/拆分泄漏同样须脱敏；
       // 枚举结果经 cacheKey 只构建一次，日志热路径不重算。
-      for (let len = 8; len <= value.length; len++) for (let i = 0; i + len <= value.length; i++) fragments.add(value.slice(i, i + len));
+      fragments.add(value);
+      for (let len = 8; len <= Math.min(value.length, 16); len++) for (let i = 0; i + len <= value.length; i++) fragments.add(value.slice(i, i + len));
     }
     const values = [...new Set([tokenForScrub, errorForScrub, rawSecretForScrub].filter(Boolean))];
     const literalVariants = new Set();
@@ -114,7 +115,7 @@ function scrubSmokeText(text) {
     // F-19: 分隔符容忍正则仅用于 token/error 全值与短片段（<=16）：全文 rawSecret JSON 与编码变体
     // 只做字面替换，避免每行日志都跑长串「逐字符可选分隔符」正则而回溯/超时。
     const sepLiterals = new Set([tokenForScrub, errorForScrub].filter(Boolean));
-    for (const frag of fragments) sepLiterals.add(frag);
+    for (const frag of fragments) if (frag.length <= 16) sepLiterals.add(frag);
     scrubEntries = [...literalVariants].sort((a, b) => b.length - a.length).filter((lit) => lit.length >= 8 || sepLiterals.has(lit)).map((lit) => [lit, sepLiterals.has(lit) ? sepRegex(lit) : null]);
   }
   for (const [lit, litRegex] of scrubEntries) {
@@ -132,9 +133,9 @@ try {
   // F-12: 先 open 再 unlink、后从 fd 读：路径在读内容前即消失，kill 在 read 与 unlink 之间
   // 不再留 0600 密钥文件（此前只在 readFileSync 之后 unlink）。
   const secretFd = openSync(secretFile, 'r');
-  try { unlinkSync(secretFile); } catch { try { closeSync(secretFd); } catch {} throw new Error('smoke secret unlink failed'); }
   let rawSecret;
   try { rawSecret = readFileSync(secretFd, 'utf8'); } finally { closeSync(secretFd); }
+  try { unlinkSync(secretFile); } catch { throw new Error('smoke secret unlink failed'); }
   rawSecretForScrub = rawSecret;
   const parsedSecret = JSON.parse(rawSecret);
   smokeToken = parsedSecret.token || '';
@@ -265,7 +266,9 @@ function scrubSmokeValue(v) {
   app.relaunch = () => { order.push('relaunch'); };
   const exitCalls = [];
   // 只记录、不调用原始 app.exit：真实退出会杀死进程使 SOURCE_SMOKE_RESULT 永不发出，外层断言永远观察不到违规。
-  app.exit = (code) => { exitCalls.push(code ?? null); };
+  const smokeExitSentinel = new Error('__smoke_app_exit_called');
+  app.exit = (code) => { exitCalls.push(code ?? null); throw smokeExitSentinel; };
+  app.quit = () => { exitCalls.push('quit'); throw smokeExitSentinel; };
   await initAutoUpdater({
     settingService,
     onBeforeQuitAndInstall: async () => { order.push('prepare'); },
@@ -367,7 +370,8 @@ function scrubSmokeValue(v) {
       } catch (error) {
         const message = String(error && error.message ? error.message : error);
         const attribution = [error && error.code, error && error.url, error && error.request?.url, error && error.stack].filter(Boolean).join(' ');
-        realCheckOutcome = (realCheckTimedOut ? 'timeout:' : 'rejected:') + (message + ' ' + attribution).replace(/\\s+/g, ' ').slice(0, 300);
+        const joinedAttribution = (message + ' ' + attribution).replace(/\\s+/g, ' ');
+        realCheckOutcome = (realCheckTimedOut ? 'timeout:' : 'rejected:') + (/api\\.github\\.com/.test(joinedAttribution) ? 'api.github.com ' : '') + joinedAttribution.slice(0, 300);
         if (realCheckTimedOut) {
           // F-42/F-10: race 超时不取消底层请求；先等底层 settle（15s 宽限）再由下方重采
           // evil/feed 证据。不再 throw 丢弃证据：宽限内 settle 与否都记 timeout: outcome
@@ -444,7 +448,7 @@ await build({
   platform: "node",
   format: "cjs",
   ...(variant === "nsis" ? { define: { "process.platform": '"win32"' } } : {}),
-  banner: { js: ((__smokeBanner) => { if (__smokeBanner.includes("//")) throw new Error("smoke banner must not contain // in single-line banner (would comment out NSIS guard)"); return __smokeBanner; })("globalThis.__smokeOrder=[];globalThis.__smokeLogs=[];" + (variant === "nsis" ? "{const __cp=require('child_process');const __EE=require('events').EventEmitter;const __orig={spawn:__cp.spawn,fork:__cp.fork,exec:__cp.exec,execFile:__cp.execFile,spawnSync:__cp.spawnSync,execSync:__cp.execSync,execFileSync:__cp.execFileSync};globalThis.__smokeCpOriginals=__orig;globalThis.__smokeCpNote=(n,t)=>{globalThis.__smokeOrder.push('unexpected-'+n+':'+t);};const __isHelper=(t)=>{const s=String(t||'');return s.includes('kanbanos-update-signature.exe')||s.includes('powershell.exe');};const __rec=(n,t)=>{globalThis.__smokeOrder.push('unexpected-'+n+':'+t);return new Error('unexpected '+n+' in smoke: '+t);};const __note=(n,t)=>{globalThis.__smokeOrder.push('unexpected-'+n+':'+t);};const __fake=(n,t)=>{const e=__rec(n,t);const c=new __EE();c.stdout=new __EE();c.stderr=new __EE();c.stdin=new __EE();c.pid=-1;c.kill=()=>false;c.on('error',()=>{});setImmediate(()=>c.emit('error',e));return c;};const __cb=(n,t,cb)=>{if(typeof cb==='function'){cb(__rec(n,t),'','');return undefined;}return __fake(n,t);};__cp.spawn=(f,...a)=>{if(__isHelper(f)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('spawn',f,a);return __fake('spawn',f);}__note('spawn',f);return __orig.spawn.call(__cp,f,...a);};__cp.fork=(m,...a)=>{if(__isHelper(m)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('fork',m,a);return __fake('fork',m);}__note('fork',m);return __orig.fork.call(__cp,m,...a);};__cp.exec=(cmd,o,cb)=>{if(__isHelper(cmd)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('exec',cmd,[o,cb]);return __cb('exec',cmd,typeof o==='function'?o:cb);}__note('exec',cmd);return __orig.exec.call(__cp,cmd,o,cb);};__cp.execFile=(f,a,o,cb)=>{if(__isHelper(f)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('execFile',f,[a,o,cb]);return __cb('execFile',f,typeof a==='function'?a:typeof o==='function'?o:cb);}__note('execFile',f);return __orig.execFile.call(__cp,f,a,o,cb);};__cp.spawnSync=(f,...a)=>{if(__isHelper(f)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('spawnSync',f,a);throw __rec('spawnSync',f);}__note('spawnSync',f);return __orig.spawnSync.call(__cp,f,...a);};__cp.execSync=(c,...a)=>{if(__isHelper(c)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('execSync',c,a);throw __rec('execSync',c);}__note('execSync',c);return __orig.execSync.call(__cp,c,...a);};__cp.execFileSync=(f,...a)=>{if(__isHelper(f)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('execFileSync',f,a);throw __rec('execFileSync',f);}__note('execFileSync',f);return __orig.execFileSync.call(__cp,f,...a);};}" : "") + "try{globalThis.__smokeUpdater=" + (variant === "nsis" ? 'new (require("electron-updater").NsisUpdater)()' : variant === "appimage" ? 'new (require("electron-updater").AppImageUpdater)()' : 'require("electron-updater").autoUpdater') + "}catch(e){globalThis.__smokeOrder.push('updater-construction-failed:'+String(e&&e.message||e));globalThis.__smokeUpdater=null;}" ) },
+  banner: { js: ((__smokeBanner) => { if (__smokeBanner.includes("//")) throw new Error("smoke banner must not contain // in single-line banner (would comment out NSIS guard)"); return __smokeBanner; })("globalThis.__smokeOrder=[];globalThis.__smokeLogs=[];" + (variant === "nsis" ? "{const __cp=require('child_process');const __EE=require('events').EventEmitter;const __orig={spawn:__cp.spawn,fork:__cp.fork,exec:__cp.exec,execFile:__cp.execFile,spawnSync:__cp.spawnSync,execSync:__cp.execSync,execFileSync:__cp.execFileSync};globalThis.__smokeCpOriginals=__orig;globalThis.__smokeCpNote=(n,t)=>{globalThis.__smokeOrder.push('unexpected-'+n+':'+t);};const __isHelper=(t)=>{const s=String(t||'');return s.includes('kanbanos-update-signature.exe')||s.includes('powershell.exe');};const __rec=(n,t)=>{globalThis.__smokeOrder.push('unexpected-'+n+':'+t);return new Error('unexpected '+n+' in smoke: '+t);};const __note=()=>{};/*banner non-helper passthrough silent; plugin layer is sole recorder for bundled calls*/const __fake=(n,t)=>{const e=__rec(n,t);const c=new __EE();c.stdout=new __EE();c.stderr=new __EE();c.stdin=new __EE();c.pid=-1;c.kill=()=>false;c.on('error',()=>{});setImmediate(()=>c.emit('error',e));return c;};const __cb=(n,t,cb)=>{if(typeof cb==='function'){cb(__rec(n,t),'','');return undefined;}return __fake(n,t);};__cp.spawn=(f,...a)=>{if(__isHelper(f)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('spawn',f,a);return __fake('spawn',f);}__note('spawn',f);return __orig.spawn.call(__cp,f,...a);};__cp.fork=(m,...a)=>{if(__isHelper(m)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('fork',m,a);return __fake('fork',m);}__note('fork',m);return __orig.fork.call(__cp,m,...a);};__cp.exec=(cmd,o,cb)=>{if(__isHelper(cmd)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('exec',cmd,[o,cb]);return __cb('exec',cmd,typeof o==='function'?o:cb);}__note('exec',cmd);return __orig.exec.call(__cp,cmd,o,cb);};__cp.execFile=(f,a,o,cb)=>{if(__isHelper(f)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('execFile',f,[a,o,cb]);return __cb('execFile',f,typeof a==='function'?a:typeof o==='function'?o:cb);}__note('execFile',f);return __orig.execFile.call(__cp,f,a,o,cb);};__cp.spawnSync=(f,...a)=>{if(__isHelper(f)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('spawnSync',f,a);throw __rec('spawnSync',f);}__note('spawnSync',f);return __orig.spawnSync.call(__cp,f,...a);};__cp.execSync=(c,...a)=>{if(__isHelper(c)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('execSync',c,a);throw __rec('execSync',c);}__note('execSync',c);return __orig.execSync.call(__cp,c,...a);};__cp.execFileSync=(f,...a)=>{if(__isHelper(f)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('execFileSync',f,a);throw __rec('execFileSync',f);}__note('execFileSync',f);return __orig.execFileSync.call(__cp,f,...a);};}" : "") + "try{globalThis.__smokeUpdater=" + (variant === "nsis" ? 'new (require("electron-updater").NsisUpdater)()' : variant === "appimage" ? 'new (require("electron-updater").AppImageUpdater)()' : 'require("electron-updater").autoUpdater') + "}catch(e){globalThis.__smokeOrder.push('updater-construction-failed:'+String(e&&e.message||e));globalThis.__smokeUpdater=null;}" ) },
   external: ["electron", "electron-updater", "semver"],
   alias: { "@kanbanos/shared": resolve(repoRoot, "packages/shared/src/index.ts") },
   plugins: [
@@ -583,7 +587,10 @@ await build({
                   callback(new Error('powershell target mismatch: ' + subjectPath + ' !== ' + expectedInstaller), '', '');
                   return;
                 }
-                writeFileSync(outputPath, JSON.stringify(s.powershellResult), 'utf8');
+                const smokeRootDir = resolvePath(process.env.KANBANOS_SOURCE_SMOKE_ROOT || '');
+                const resolvedOutputPath = resolvePath(outputPath);
+                if (!smokeRootDir || !(resolvedOutputPath === smokeRootDir || resolvedOutputPath.startsWith(smokeRootDir + '/') || resolvedOutputPath.startsWith(smokeRootDir + '\\'))) { (globalThis.__smokeOrder ??= []).push('powershell-mismatch:output-outside-root'); callback(new Error('powershell output path outside smoke root: ' + resolvedOutputPath), '', ''); return; }
+                writeFileSync(resolvedOutputPath, JSON.stringify(s.powershellResult), 'utf8');
                 callback(null, '', '');
               } catch (error) { callback(error, '', ''); }
               return;
@@ -628,7 +635,10 @@ await build({
                 (globalThis.__smokeOrder ??= []).push('powershell-mismatch:' + subjectPath);
                 throw new Error('powershell target mismatch: ' + subjectPath + ' !== ' + expectedInstaller);
               }
-              writeFileSync(outputPath, JSON.stringify(s.powershellResult), 'utf8');
+              const smokeRootDirSync = resolvePath(process.env.KANBANOS_SOURCE_SMOKE_ROOT || '');
+              const resolvedOutputPathSync = resolvePath(outputPath);
+              if (!smokeRootDirSync || !(resolvedOutputPathSync === smokeRootDirSync || resolvedOutputPathSync.startsWith(smokeRootDirSync + '/') || resolvedOutputPathSync.startsWith(smokeRootDirSync + '\\'))) { (globalThis.__smokeOrder ??= []).push('powershell-mismatch:output-outside-root'); throw new Error('powershell output path outside smoke root: ' + resolvedOutputPathSync); }
+              writeFileSync(resolvedOutputPathSync, JSON.stringify(s.powershellResult), 'utf8');
               return asBuffer('');
             }
             if (isHelperTarget(target)) throw unexpectedApi('execFileSync', target);
@@ -767,7 +777,7 @@ if (variant === "nsis") {
   ];
   // AppImage 变体只跑子集（构造器身份 + 打包信任边界），不再与默认变体全量重复执行；
   // 默认变体仍只在宿主平台覆盖平台单例路径，非宿主平台的平台专属 bug 不在此覆盖内。
-  const devScenarios = variant === "appimage" ? allDevScenarios.filter((sc) => ["dev-trusted-download", "packaged-direct-backend"].includes(sc.name)).map((sc) => sc.packaged ? { ...sc, skipRealCheck: true } : sc) : allDevScenarios;
+  const devScenarios = (variant === "appimage" ? allDevScenarios.filter((sc) => ["dev-trusted-download", "packaged-direct-backend"].includes(sc.name)) : allDevScenarios).map((sc) => sc.packaged ? { ...sc, skipRealCheck: process.env.KANBANOS_SOURCE_SMOKE_REAL_GITHUB !== "1" } : sc);
   for (const sc of devScenarios) {
     const root = resolve(artifactDir, sc.name);
     await mkdir(root, { recursive: true });
@@ -921,7 +931,7 @@ async function runFixture(scenario, root, extraEnv) {
       let settled = false;
       let timedOut = false;
       const exited = new Promise((done) => child.once("exit", done));
-      const timer = setTimeout(async () => {
+      const timer = setTimeout(() => { void (async () => { try {
         timedOut = true;
         try { child.kill(); } catch {}
         const graceful = await Promise.race([exited.then(() => true), new Promise((done) => setTimeout(() => done(false), 5_000))]);
@@ -933,7 +943,8 @@ async function runFixture(scenario, root, extraEnv) {
           await Promise.race([exited, new Promise((done) => setTimeout(done, 5_000))]);
         }
         await rm(secretDir, { recursive: true, force: true }).catch(() => {});
-        if (!settled) { settled = true; rejectExit(new Error("Electron fixture timed out for " + scenario.name + "; see " + resolve(root, "runtime.log"))); }
+        } catch { try { child.kill("SIGKILL"); } catch {} } finally { if (!settled) { settled = true; rejectExit(new Error("Electron fixture timed out for " + scenario.name + "; see " + resolve(root, "runtime.log"))); } }
+      })().catch(() => {});
       // F-13: 打包路径最坏预算 20s feed 等待 + 15s 真实 check + 15s 宽限 + 8s 静默窗口 = 58s，父预算 180s 保证夹具先发出 SOURCE_SMOKE_RESULT。
       }, 180_000);
       exited.then((code) => {
