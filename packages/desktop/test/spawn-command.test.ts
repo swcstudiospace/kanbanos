@@ -159,7 +159,10 @@ describe("trusted Windows pnpm path (F-11)", () => {
     expect(isTrustedWindowsPnpmPath("C:\\Windows\\Temp\\evil\\pnpm.cmd", env, nodeExe)).toBe(false);
     expect(isTrustedWindowsPnpmPath("C:\\Windows\\Temp\\evil\\pnpm.cmd", { ...env, PNPM_HOME: "C:\\Windows\\Temp\\evil" }, nodeExe)).toBe(false);
     expect(isTrustedWindowsPnpmPath("C:\\Windows\\foo\\bar\\pnpm.cmd", env, nodeExe)).toBe(false);
-    expect(isTrustedWindowsPnpmPath("C:\\Windows\\System32\\Tasks\\evil\\pnpm.cmd", env, nodeExe)).toBe(true);
+    expect(isTrustedWindowsPnpmPath("C:\\Windows\\System32\\Tasks\\evil\\pnpm.cmd", env, nodeExe)).toBe(false);
+    // Arbitrary nested paths under any trusted root are not provenance.
+    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\AppData\\Local\\pnpm\\nested\\evil\\pnpm.cmd", env, nodeExe)).toBe(false);
+    expect(isTrustedWindowsPnpmPath("C:\\Program Files\\nodejs\\evil\\pnpm.cmd", env, nodeExe)).toBe(false);
   });
 
   it("F-41/F-43: trusted where.exe/cmd.exe pin to System32 and fail closed without SystemRoot", () => {
@@ -194,11 +197,19 @@ describe("trusted Windows pnpm path (F-11)", () => {
       "pnpm.cmd",
       "C:pnpm.cmd",
       "C:\\Program Files\\..\\Temp\\pnpm.cmd",
+      // Win32 strips trailing dots/spaces, so these spell parent components.
+      "C:\\Program Files\\nodejs\\.. \\..\\Temp\\pnpm.cmd",
+      "C:\\Program Files\\nodejs\\.. .\\..\\Temp\\pnpm.cmd",
+      "C:\\Users\\dev\\AppData\\Local\\pnpm\\...\\pnpm.cmd",
       "C:\\Program Files\\nodejs\\evil.cmd",
       "C:\\Program Files\\nodejs\\pnpm.cmd\\extra",
     ]) {
       expect(isTrustedWindowsPnpmPath(bad, env, nodeExe)).toBe(false);
     }
+    // Shared Public profile is writable by every local user: never an anchor.
+    const publicEnv = { ...env, USERPROFILE: "C:\\Users\\Public" };
+    expect(isTrustedWindowsPnpmPath("C:\\Users\\Public\\AppData\\Local\\pnpm\\pnpm.cmd", publicEnv, nodeExe)).toBe(false);
+    expect(isTrustedWindowsPnpmPath("C:\\Users\\Public\\scoop\\shims\\pnpm.cmd", publicEnv, nodeExe)).toBe(false);
   });
 });
 

@@ -54,16 +54,6 @@ GET /api/v1/releases/electron/manifest
 | `channel`    | `X-Release-Channel` | 标准通道 `1`；抢先体验/preview 通道 `3`                                          |
 | `device_mid` | `X-Device-Mid`      | 桌面端 telemetry 复用的 uuidv4 风格设备 ID                                       |
 
-已登录时，manifest 请求携带 `Authorization: Bearer <kanbanosjwttoken>`。每次请求前通过
-注入的凭据读取函数获取当前 KanbanOS JWT，不缓存启动时的登录状态；未登录或 Token 为空时
-省略该 header。退出或切换账号后的下一次检查使用新的凭据状态。
-更新检查与 telemetry 共用 `@kanbanos/shared` 的 `toBearerAuthorization`：先 trim，再检查
-Token 是否全部为可见 ASCII 字符（`0x21–0x7e`），合法时生成 Bearer 头，否则返回空值。
-这是请求头字符校验，不校验 JWT 签名、有效期或登录身份。
-Token 只用于 manifest 请求，不写入 URL、日志或 updater 全局请求头，安装包与 blockmap
-下载不携带该 Token。凭据读取失败时，只记录固定、不含异常正文的 warn，继续发送不带
-Authorization 的 manifest 请求；不清理登录态。Token 内容不合法时也省略该头。
-
 回归入口已退役（2026-12-22，SPE-52290）：源安全 smoke 夹具已删除，
 其断言的登录态 Bearer 合同随 `applyGitHubUpdateProvider` 一并删除，
 剩余行为以 `autoUpdater.ts` 源码与工程测试为准。

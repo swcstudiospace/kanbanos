@@ -87,7 +87,9 @@ function normalizeWindowsAbsolutePath(value) {
   const segments = [];
   for (const seg of v.slice(2).split("\\")) {
     if (seg === "" || seg === ".") continue;
-    if (seg === "..") return null;
+    // Win32 strips trailing dots/spaces per segment, so ".. ", ".. .", "..."
+    // resolve as parent/current components despite not spelling exactly "..".
+    if (/^[. ]+$/.test(seg) || seg.replace(/[. ]+$/, "") === "..") return null;
     segments.push(seg.toLowerCase());
   }
   if (segments.length < 1) return null;
@@ -194,7 +196,9 @@ export function isTrustedWindowsPnpmPath(
     const segments = [];
     for (const seg of v.slice(2).split("\\")) {
       if (seg === "" || seg === ".") continue;
-      if (seg === "..") return null;
+      // Win32 strips trailing dots/spaces per segment, so ".. ", ".. .", "..."
+      // resolve as parent/current components despite not spelling exactly "..".
+      if (/^[. ]+$/.test(seg) || seg.replace(/[. ]+$/, "") === "..") return null;
       segments.push(seg.toLowerCase());
     }
     return `${v.slice(0, 2).toLowerCase()}\\${segments.join("\\")}`;
@@ -211,10 +215,10 @@ export function isTrustedWindowsPnpmPath(
   // require minExtra 2 (file inside a subdirectory, not planted at the tree
   // root); narrower explicit homes require 1.
   const roots = [];
-  const addRoot = (value, minExtra = 1) => {
+  const addRoot = (value, minExtra = 1, maxExtra = minExtra) => {
     const n = normalize(value);
     if (!n || segmentCount(n) < 1) return;
-    roots.push({ path: n, minExtra });
+    roots.push({ path: n, minExtra, maxExtra });
   };
   // F-49: never trust arbitrary env-named dirs (PNPM_HOME, npm_config_prefix,
   // VOLTA_HOME, or raw LOCALAPPDATA/APPDATA values): a repo .npmrc or CI env
@@ -227,7 +231,10 @@ export function isTrustedWindowsPnpmPath(
     const p = normalize(env.USERPROFILE);
     if (!p) return null;
     const segs = segmentsOf(p);
-    return segs.length === 2 && segs[0] === "users" ? p : null;
+    // Shared profiles (Public etc.) are writable by every local user, so a
+    // planted shim there proves nothing about the profile owner.
+    const sharedProfiles = new Set(["public", "default", "default user", "all users"]);
+    return segs.length === 2 && segs[0] === "users" && !sharedProfiles.has(segs[1]) ? p : null;
   })();
   if (canonicalProfile) {
     addRoot(`${canonicalProfile}\\.local\\bin`);
@@ -235,7 +242,7 @@ export function isTrustedWindowsPnpmPath(
     addRoot(`${canonicalProfile}\\appdata\\roaming\\npm`);
     addRoot(`${canonicalProfile}\\appdata\\local\\volta\\bin`);
     addRoot(`${canonicalProfile}\\scoop\\shims`);
-    addRoot(`${canonicalProfile}\\scoop\\apps\\pnpm`);
+    addRoot(`${canonicalProfile}\\scoop\\apps\\pnpm`, 1, 2);
     addRoot(`${canonicalProfile}\\scoop\\apps`, 2);
     addRoot(`${canonicalProfile}\\appdata\\local\\microsoft\\winget\\links`);
     addRoot(`${canonicalProfile}\\appdata\\local\\microsoft\\winget\\packages`, 2);
@@ -292,7 +299,7 @@ export function isTrustedWindowsPnpmPath(
     } catch {
       return;
     }
-    roots.push({ path: n, minExtra });
+    roots.push({ path: n, minExtra, maxExtra: minExtra });
   };
   const canonicalProgramData = normalize(env.ProgramData);
   const programDataRoots = [
@@ -326,7 +333,7 @@ export function isTrustedWindowsPnpmPath(
       (nodeSegs[0] === "programdata" && nodeSegs.includes("chocolatey") && (nodeSegs.includes("nodejs") || nodeSegs.includes("node"))) ||
       (rest !== null && rest.some((s) => ["volta", ".volta", "fnm_multishells", "fnm", "nvm", ".nvm", "mise", ".mise"].includes(s))) ||
       roots.some(({ path }) => { const rs = segmentsOf(path); return rs.length < nodeSegs.length && rs.every((s, i) => nodeSegs[i] === s); });
-    if (isCanonicalNodeDir) roots.push({ path: nodeDir, minExtra: 1 });
+    if (isCanonicalNodeDir) roots.push({ path: nodeDir, minExtra: 1, maxExtra: 1 });
   }
   const resolveOne = (p) => {
     if (!resolveRealPath) return p;
@@ -340,11 +347,15 @@ export function isTrustedWindowsPnpmPath(
   const resolvedCandidate = resolveOne(normalized);
   if (!resolvedCandidate) return false;
   if (resolveRealPath && segmentsOf(resolvedCandidate).pop() !== basename) return false;
-  return roots.some(({ path, minExtra }) => {
+  return roots.some(({ path, minExtra, maxExtra }) => {
     const root = resolveOne(path);
     if (!root || segmentCount(root) < 1) return false;
     if (!resolvedCandidate.startsWith(`${root}\\`)) return false;
-    return segmentCount(resolvedCandidate) - segmentCount(root) >= minExtra;
+    // Containment alone is not provenance: the shim must sit at the exact
+    // expected depth below its root (direct child for narrow roots, one
+    // package level for broad trees), never an arbitrary nested path.
+    const depth = segmentCount(resolvedCandidate) - segmentCount(root);
+    return depth >= minExtra && depth <= maxExtra;
   });
 }
 
