@@ -12,7 +12,7 @@ function createExecution(fetchFn: typeof fetch): AiSdkModelExecution {
     createExecution: vi.fn(() => ({ protectTransport: vi.fn(() => fetchFn), take: vi.fn(() => []) })),
   };
   return new AiSdkModelExecution(
-    { env: { ...process.env, KANBANOS_ALLOW_UNAUTHENTICATED_EVENTSTREAM_TOOL_CALLS: "1" } },
+    { env: { ...process.env } },
     { requestSecurityState: state },
   );
 }
@@ -375,11 +375,11 @@ describe("bedrock-converse-stream wire mapping", () => {
     const bytes = new Uint8Array(frames.reduce((s, f) => s + f.length, 0));
     let o = 0;
     for (const f of frames) { bytes.set(f, o); o += f.length; }
-    const shim = createBedrockConverseFetch(vi.fn<typeof fetch>(async () => new Response(bytes.slice())), { apiKey: TEST_CREDENTIALS, allowUnauthenticatedToolFrames: true });
+    const shim = createBedrockConverseFetch(vi.fn<typeof fetch>(async () => new Response(bytes.slice())), { apiKey: TEST_CREDENTIALS });
     const url = "https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions";
-    await expect(shim(url, { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) })).rejects.toThrow(/incomplete or malformed JSON/);
+    await expect(shim(url, { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) })).rejects.toThrow(/unauthenticated/);
     const streamed = await shim(url, { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }], stream: true }) });
-    await expect(streamed.text()).rejects.toThrow(/incomplete or malformed JSON/);
+    await expect(streamed.text()).rejects.toThrow(/unauthenticated/);
     // The announcement chunk (id/name) must be withheld until validation:
     // reading the stream chunk-by-chunk, no tool_calls chunk may arrive
     // before the end-of-stream validation error.
@@ -393,7 +393,7 @@ describe("bedrock-converse-stream wire mapping", () => {
         received += new TextDecoder().decode(value);
       }
     })();
-    await expect(drain).rejects.toThrow(/incomplete or malformed JSON/);
+    await expect(drain).rejects.toThrow(/unauthenticated/);
     expect(received).not.toContain("tool_calls");
   });
 
@@ -570,19 +570,11 @@ describe("bedrock-converse-stream wire mapping", () => {
     const bytes = new Uint8Array(frames.reduce((s, f) => s + f.length, 0));
     let offset = 0;
     for (const frame of frames) { bytes.set(frame, offset); offset += frame.length; }
-    const shim = createBedrockConverseFetch(vi.fn<typeof fetch>(async () => new Response(bytes.slice())), { apiKey: TEST_CREDENTIALS, allowUnauthenticatedToolFrames: true });
+    const shim = createBedrockConverseFetch(vi.fn<typeof fetch>(async () => new Response(bytes.slice())), { apiKey: TEST_CREDENTIALS });
     const url = "https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions";
-    const nonStream = (await (await shim(url, { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) })).json()) as { choices: Array<{ message: { tool_calls: Array<{ id: string; function: { name: string; arguments: string } }> } }> };
-    expect(nonStream.choices[0]?.message.tool_calls).toEqual([{ id: "t-empty", type: "function", function: { name: "noop", arguments: "{}" } }]);
-    const streamed = await (await shim(url, { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }], stream: true }) })).text();
-    let streamedArguments = "";
-    for (const line of streamed.split("\n")) {
-      if (!line.startsWith("data: ") || line === "data: [DONE]") continue;
-      const chunk = JSON.parse(line.slice(6)) as { choices: Array<{ delta: { tool_calls?: Array<{ function?: { arguments?: string } }> } }> };
-      for (const call of chunk.choices[0]?.delta.tool_calls ?? []) streamedArguments += call.function?.arguments ?? "";
-    }
-    expect(streamedArguments).toBe("{}");
-    expect(JSON.parse(streamedArguments)).toEqual({});
+    await expect(shim(url, { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) })).rejects.toThrow(/unauthenticated/);
+    const streamed = await shim(url, { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }], stream: true }) });
+    await expect(streamed.text()).rejects.toThrow(/unauthenticated/);
   });
 
   it('tool_choice "none" suppresses toolUse frames and returns text (stream and non-stream, with and without tool-frame opt-in)', async () => {
@@ -599,8 +591,7 @@ describe("bedrock-converse-stream wire mapping", () => {
     for (const frame of frames) { bytes.set(frame, offset); offset += frame.length; }
     const url = "https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions";
     const tools = [{ type: "function", function: { name: "f", parameters: { type: "object" } } }];
-    for (const allowUnauthenticatedToolFrames of [false, true]) {
-      const shim = createBedrockConverseFetch(vi.fn<typeof fetch>(async () => new Response(bytes.slice())), { apiKey: TEST_CREDENTIALS, allowUnauthenticatedToolFrames });
+    const shim = createBedrockConverseFetch(vi.fn<typeof fetch>(async () => new Response(bytes.slice())), { apiKey: TEST_CREDENTIALS });
       const body = (await (await shim(url, { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }], tools, tool_choice: "none" }) })).json()) as { choices: Array<{ message: { content: string; tool_calls?: unknown[] }; finish_reason: string }> };
       expect(body.choices[0]?.message.content).toBe("hi-text");
       expect(body.choices[0]?.message.tool_calls).toBeUndefined();
@@ -609,7 +600,21 @@ describe("bedrock-converse-stream wire mapping", () => {
       expect(streamed).toContain("hi-text");
       expect(streamed).not.toContain("tool_calls");
       expect(streamed).toContain('"finish_reason":"stop"');
-    }
+  });
+
+  it("oversized error body is capped (stream cancelled) and still becomes an OpenAI-shaped error", async () => {
+    let cancelled = false;
+    const chunk = new TextEncoder().encode("x".repeat(64 * 1024));
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) { for (let i = 0; i < 64; i++) controller.enqueue(chunk); controller.close(); },
+      cancel() { cancelled = true; },
+    });
+    const shim = createBedrockConverseFetch(vi.fn<typeof fetch>(async () => new Response(body, { status: 400 })), { apiKey: TEST_CREDENTIALS });
+    const res = await shim("https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) });
+    expect(res.status).toBe(400);
+    const parsed = (await res.json()) as { error: { message: string } };
+    expect(parsed.error.message.length).toBeLessThan(600);
+    expect(cancelled).toBe(true);
   });
 
   it("ok response with null body is a truncation error, not a successful empty completion (stream and non-stream)", async () => {

@@ -799,11 +799,9 @@ function buildKiroRequest(body: {
 // corruption, NOT forgery. Anyone able to rewrite the stream (compromised endpoint
 // proxy, TLS-terminating gateway on an allowed host) can compute valid CRCs and
 // forge toolUse frames that the agent layer would execute with local privileges.
-// Frames cannot be authenticated with the Kiro bearer, so toolUse frames are
-// refused by default (see allowUnauthenticatedToolFrames) unless the local
-// operator explicitly opted in, trusting their TLS path to runtime.kiro.dev
-// end-to-end. Host allowlisting + https + redirect:error alone do not
-// authenticate frames and are never treated as integrity.
+// Frames cannot be authenticated with the Kiro bearer and there is no opt-in
+// escape hatch: toolUse frames are always refused. Host allowlisting + https +
+// redirect:error alone do not authenticate frames and are never treated as integrity.
 
 interface KiroFrame {
   eventType: string;
@@ -957,8 +955,48 @@ function errorDetailFromPayload(payload: Record<string, unknown>): { message?: s
 /** !ok 时把 Kiro JSON / event-stream 错误译成 OpenAI 形 JSON 错误（保状态码）：
  * 否则 SDK 按 OpenAI 错误形解析会得不到可读消息，stream:true 时原生
  * event-stream 4xx 体还会直通 SSE 解析器。 */
+const MAX_ERROR_RESPONSE_BYTES = 1024 * 1024;
+
+/** Read at most MAX_ERROR_RESPONSE_BYTES from an error body and cancel the
+ * stream past the cap, so a compromised endpoint/proxy on the allowlisted
+ * host cannot force unbounded allocation on the error path. */
+async function readCappedErrorBytes(response: Response): Promise<Uint8Array> {
+  if (response.body === null) {
+    const buf = await response.arrayBuffer().catch(() => new ArrayBuffer(0));
+    return new Uint8Array(buf.slice(0, MAX_ERROR_RESPONSE_BYTES));
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const remaining = MAX_ERROR_RESPONSE_BYTES - total;
+      if (remaining <= 0) {
+        await reader.cancel().catch(() => undefined);
+        break;
+      }
+      if (value.length > remaining) {
+        chunks.push(value.subarray(0, remaining));
+        total += remaining;
+        await reader.cancel().catch(() => undefined);
+        break;
+      }
+      chunks.push(value);
+      total += value.length;
+    }
+  } catch { /* fall through with what was read */ } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) { out.set(chunk, offset); offset += chunk.length; }
+  return out;
+}
+
 async function translateKiroErrorResponse(response: Response): Promise<Response> {
-  const bytes = await response.arrayBuffer().catch(() => new ArrayBuffer(0));
+  const bytes = await readCappedErrorBytes(response);
   const text = new TextDecoder().decode(bytes).trim();
   let detail: { message?: string; code?: string } = {};
   if (text.startsWith("{")) {
@@ -1229,9 +1267,6 @@ export function createKiroFetch(
   options: {
     apiKey?: string;
     headers?: Record<string, string>;
-    /** 默认 false：event-stream CRC32 无密钥不可认证，toolUseEvent 一律拒绝翻译为本地可执行
-     * tool_calls；仅本机操作者显式 opt-in（KANBANOS_ALLOW_UNAUTHENTICATED_EVENTSTREAM_TOOL_CALLS=1）时放行。 */
-    allowUnauthenticatedToolFrames?: boolean;
   },
 ): typeof fetch {
   return async (input, init) => {
@@ -1266,11 +1301,11 @@ export function createKiroFetch(
     }
     // Integrity boundary: event-stream CRC32 is unkeyed, so it only catches
     // accidental corruption — a gateway/MITM can forge valid-CRC toolUse frames.
-    // Fail closed: such frames are refused unless the operator opted in via
-    // allowUnauthenticatedToolFrames (env KANBANOS_ALLOW_UNAUTHENTICATED_EVENTSTREAM_TOOL_CALLS=1).
+    // Fail closed: such frames are always refused; there is no opt-in.
     // The bearer token therefore goes only to https://runtime.{region}.kiro.dev,
     // never arbitrary/http gateway origins.
-    // A path prefix on that trusted host is still preserved below.
+    // A path prefix on that trusted host is still preserved below. (No opt-in:
+    // toolUseEvent frames are refused unconditionally.)
     if (parsedUrl.protocol !== "https:" || !/^runtime\.[a-z0-9-]+\.kiro\.dev$/.test(parsedUrl.hostname)) {
       throw new Error(
         `Kiro bearer token is only sent to https://runtime.{region}.kiro.dev hosts; refusing ${parsedUrl.origin}`,
@@ -1348,9 +1383,7 @@ export function createKiroFetch(
                   controller.enqueue(encoder.encode(openAiChunk(model, { content }, null)));
                 }
               } else if (frame.eventType === "toolUseEvent" && !toolsDisabled) {
-                if (!options.allowUnauthenticatedToolFrames) {
-                  throw new Error("Kiro toolUseEvent frames are unauthenticated (event-stream CRC32 is unkeyed) and are refused by default; set KANBANOS_ALLOW_UNAUTHENTICATED_EVENTSTREAM_TOOL_CALLS=1 only if your TLS path to runtime.kiro.dev is fully trusted");
-                }
+                throw new Error("Kiro toolUseEvent frames are unauthenticated (event-stream CRC32 is unkeyed) and are refused; refusing to translate them into locally executed tool_calls");
                 // Buffer all tool arguments until end-of-stream: a later
                 // complete-object input replaces earlier string fragments,
                 // which cannot be retracted once emitted in SSE.
@@ -1397,9 +1430,7 @@ export function createKiroFetch(
         const content = frame.payload["content"];
         if (typeof content === "string") text += content;
       } else if (frame.eventType === "toolUseEvent" && !toolsDisabled) {
-        if (!options.allowUnauthenticatedToolFrames) {
-          throw new Error("Kiro toolUseEvent frames are unauthenticated (event-stream CRC32 is unkeyed) and are refused by default; set KANBANOS_ALLOW_UNAUTHENTICATED_EVENTSTREAM_TOOL_CALLS=1 only if your TLS path to runtime.kiro.dev is fully trusted");
-        }
+        throw new Error("Kiro toolUseEvent frames are unauthenticated (event-stream CRC32 is unkeyed) and are refused; refusing to translate them into locally executed tool_calls");
         applyKiroToolUse(toolStates, frame.payload, toolIndexCounter);
       } else if (frame.eventType === "metadataEvent") {
         seenMetadataEvent = true;

@@ -410,14 +410,10 @@ export class AiSdkModelExecution {
               ? createKiroFetch(optionFetch, {
                   apiKey,
                   headers,
-                  allowUnauthenticatedToolFrames:
-                    this.env["KANBANOS_ALLOW_UNAUTHENTICATED_EVENTSTREAM_TOOL_CALLS"] === "1",
                 })
               : providerConfig.providerOptions?.apiFormat === "bedrock-converse-stream"
                 ? createBedrockConverseFetch(optionFetch, {
                     apiKey,
-                    allowUnauthenticatedToolFrames:
-                      this.env["KANBANOS_ALLOW_UNAUTHENTICATED_EVENTSTREAM_TOOL_CALLS"] === "1",
                   })
                 : optionFetch,
           headers,

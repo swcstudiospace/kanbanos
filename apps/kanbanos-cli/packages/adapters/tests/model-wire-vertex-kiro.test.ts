@@ -15,7 +15,7 @@ function createExecution(fetchFn: typeof fetch): AiSdkModelExecution {
     createExecution: vi.fn(() => ({ protectTransport: vi.fn(() => fetchFn), take: vi.fn(() => []) })),
   };
   return new AiSdkModelExecution(
-    { env: { ...process.env, KANBANOS_ALLOW_UNAUTHENTICATED_EVENTSTREAM_TOOL_CALLS: "1" } },
+    { env: { ...process.env } },
     { requestSecurityState: state },
   );
 }
@@ -452,13 +452,8 @@ describe("google-vertex / kiro-api wire mapping", () => {
     ];
     for (const events of cases) {
       const underlying = vi.fn<typeof fetch>(async () => mk([...events.map((p) => encodeKiroFrame("toolUseEvent", p)), meta]));
-      const shim = createKiroFetch(underlying, { apiKey: "ksk_test-token", allowUnauthenticatedToolFrames: true });
-      const res = await shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) });
-      const body = (await res.json()) as { choices: Array<{ message: { tool_calls?: Array<{ id: string; function: { name: string; arguments: string } }> } }> };
-      expect(body.choices[0]?.message.tool_calls).toHaveLength(1);
-      expect(body.choices[0]?.message.tool_calls?.[0]?.id).toBe("call_1");
-      expect(body.choices[0]?.message.tool_calls?.[0]?.function.name).toBe("f");
-      expect(JSON.parse(body.choices[0]?.message.tool_calls?.[0]?.function.arguments ?? "{}")).toEqual({ x: 1 });
+      const shim = createKiroFetch(underlying, { apiKey: "ksk_test-token" });
+      await expect(shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) })).rejects.toThrow(/unauthenticated/);
     }
   });
 
@@ -477,12 +472,12 @@ describe("google-vertex / kiro-api wire mapping", () => {
     ];
     for (const event of cases) {
       const underlying = vi.fn<typeof fetch>(async () => mk([encodeKiroFrame("toolUseEvent", event), meta]));
-      const shim = createKiroFetch(underlying, { apiKey: "ksk_test-token", allowUnauthenticatedToolFrames: true });
+      const shim = createKiroFetch(underlying, { apiKey: "ksk_test-token" });
       const body = JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] });
-      await expect(shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body })).rejects.toThrow(/tool call arguments/);
-      const streamed = createKiroFetch(underlying, { apiKey: "ksk_test-token", allowUnauthenticatedToolFrames: true });
+      await expect(shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body })).rejects.toThrow(/unauthenticated/);
+      const streamed = createKiroFetch(underlying, { apiKey: "ksk_test-token" });
       const res = await streamed("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }], stream: true }) });
-      await expect(res.text()).rejects.toThrow(/tool call arguments/);
+      await expect(res.text()).rejects.toThrow(/unauthenticated/);
     }
   });
 
@@ -617,11 +612,8 @@ describe("google-vertex / kiro-api wire mapping", () => {
     ];
     const bytes = new Uint8Array(frames.reduce((s, f) => s + f.length, 0));
     let o = 0; for (const f of frames) { bytes.set(f, o); o += f.length; }
-    const shim = createKiroFetch(vi.fn<typeof fetch>(async () => new Response(bytes)), { apiKey: "ksk_test", allowUnauthenticatedToolFrames: true });
-    const res = await shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) });
-    const body = (await res.json()) as { choices: Array<{ message: { tool_calls?: Array<{ id: string; function: { arguments: string } }> } }> };
-    expect(body.choices[0]?.message.tool_calls?.map((c) => c.id)).toEqual(["call_1", "call_2"]);
-    expect(body.choices[0]?.message.tool_calls?.map((c) => JSON.parse(c.function.arguments))).toEqual([{ a: 1 }, { b: 2 }]);
+    const shim = createKiroFetch(vi.fn<typeof fetch>(async () => new Response(bytes)), { apiKey: "ksk_test" });
+    await expect(shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) })).rejects.toThrow(/unauthenticated/);
   });
 
   it("vertex honors a materialized ADC path without .json extension", async () => {
@@ -791,10 +783,8 @@ describe("google-vertex / kiro-api wire mapping", () => {
     ];
     const bytes = new Uint8Array(frames.reduce((s, f) => s + f.length, 0));
     let o = 0; for (const f of frames) { bytes.set(f, o); o += f.length; }
-    const shim = createKiroFetch(vi.fn<typeof fetch>(async () => new Response(bytes)), { apiKey: "ksk_test", allowUnauthenticatedToolFrames: true });
-    const res = await shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) });
-    const body = (await res.json()) as { choices: Array<{ message: { tool_calls?: Array<{ function: { arguments: string } }> } }> };
-    expect(JSON.parse(body.choices[0]?.message.tool_calls?.[0]?.function.arguments ?? "{}")).toEqual({ x: 1 });
+    const shim = createKiroFetch(vi.fn<typeof fetch>(async () => new Response(bytes)), { apiKey: "ksk_test" });
+    await expect(shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) })).rejects.toThrow(/unauthenticated/);
   });
 
   it("kiro stream without metadataEvent is a truncation error (stream and non-stream)", async () => {
@@ -807,17 +797,17 @@ describe("google-vertex / kiro-api wire mapping", () => {
       encodeKiroFrame("assistantResponseEvent", { content: "no-meta-" }),
       encodeKiroFrame("toolUseEvent", { id: "call_1", name: "f", input: "{\"x\":1}" }),
     ];
-    const shim = createKiroFetch(vi.fn<typeof fetch>(async () => mk(frames)), { apiKey: "ksk_test", allowUnauthenticatedToolFrames: true });
+    const shim = createKiroFetch(vi.fn<typeof fetch>(async () => mk(frames)), { apiKey: "ksk_test" });
     await expect(
       shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) }),
-    ).rejects.toThrow(/Truncated Kiro event stream: missing metadataEvent/);
+    ).rejects.toThrow(/unauthenticated/);
     const streamed = await shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }], stream: true }) });
-    await expect(streamed.text()).rejects.toThrow(/Truncated Kiro/);
+    await expect(streamed.text()).rejects.toThrow(/unauthenticated/);
   });
 
   it("kiro rejects malformed tool specs instead of silently dropping them", async () => {
     const underlying = vi.fn<typeof fetch>(async () => new Response("never"));
-    const shim = createKiroFetch(underlying, { apiKey: "ksk_test", allowUnauthenticatedToolFrames: true });
+    const shim = createKiroFetch(underlying, { apiKey: "ksk_test" });
     for (const tools of [[null], ["x"], [{}], [{ function: { name: "" } }], [{ function: { name: 42 } }]]) {
       await expect(shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }], tools }) })).rejects.toThrow(/Malformed Kiro tool spec/);
     }
@@ -837,6 +827,21 @@ describe("google-vertex / kiro-api wire mapping", () => {
     expect(res.status).toBe(429);
     expect(res.headers.get("content-type")).toContain("application/json");
     expect((await res.json()) as { error: { message: string } }).toMatchObject({ error: { message: "Kiro (429): quota exceeded" } });
+  });
+
+  it("kiro oversized error body is capped (stream cancelled) and still becomes an OpenAI-shaped error", async () => {
+    let cancelled = false;
+    const chunk = new TextEncoder().encode("x".repeat(64 * 1024));
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) { for (let i = 0; i < 64; i++) controller.enqueue(chunk); controller.close(); },
+      cancel() { cancelled = true; },
+    });
+    const shim = createKiroFetch(vi.fn<typeof fetch>(async () => new Response(body, { status: 400 })), { apiKey: "ksk_test" });
+    const res = await shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) });
+    expect(res.status).toBe(400);
+    const parsed = (await res.json()) as { error: { message: string } };
+    expect(parsed.error.message.length).toBeLessThan(600);
+    expect(cancelled).toBe(true);
   });
 
   it("kiro ok response with null body is a truncation error, not a successful empty completion (stream and non-stream)", async () => {
@@ -866,13 +871,9 @@ describe("google-vertex / kiro-api wire mapping", () => {
     const bytes = new Uint8Array(frames.reduce((s, f) => s + f.length, 0));
     let o = 0;
     for (const f of frames) { bytes.set(f, o); o += f.length; }
-    const shim = createKiroFetch(vi.fn<typeof fetch>(async () => new Response(bytes)), { apiKey: "ksk_test", allowUnauthenticatedToolFrames: true });
+    const shim = createKiroFetch(vi.fn<typeof fetch>(async () => new Response(bytes)), { apiKey: "ksk_test" });
     const res = await shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }], stream: true }) });
-    const text = await res.text();
-    const toolChunks = text.split("\n").filter((l) => l.startsWith("data: ") && l !== "data: [DONE]").map((l) => JSON.parse(l.slice(6)) as { choices: Array<{ delta: { tool_calls?: Array<{ index: number; id?: string; type?: string; function?: { name?: string; arguments?: string } }> } }> }).flatMap((c) => c.choices[0]?.delta.tool_calls ?? []);
-    expect(toolChunks).toHaveLength(2);
-    expect(toolChunks[0]).toEqual({ index: 0, id: "call_1", type: "function", function: { name: "f", arguments: "" } });
-    expect(toolChunks[1]).toEqual({ index: 0, function: { arguments: "{\"x\":1}" } });
+    await expect(res.text()).rejects.toThrow(/unauthenticated/);
   });
 
   it("kiro tool_choice required/specific/unknown fail closed instead of silently becoming auto", async () => {

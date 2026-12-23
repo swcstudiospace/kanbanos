@@ -586,8 +586,48 @@ function errorDetailFromPayload(payload: Record<string, unknown>): { message?: s
 /** !ok 时把 AWS JSON / event-stream 错误译成 OpenAI 形 JSON 错误（保状态码）：
  * 否则 SDK 按 OpenAI 错误形解析会得不到可读消息，stream:true 时原生
  * event-stream 4xx 体还会直通 SSE 解析器。 */
+const MAX_ERROR_RESPONSE_BYTES = 1024 * 1024;
+
+/** Read at most MAX_ERROR_RESPONSE_BYTES from an error body and cancel the
+ * stream past the cap, so a compromised endpoint/proxy on the allowlisted
+ * host cannot force unbounded allocation on the error path. */
+async function readCappedErrorBytes(response: Response): Promise<Uint8Array> {
+  if (response.body === null) {
+    const buf = await response.arrayBuffer().catch(() => new ArrayBuffer(0));
+    return new Uint8Array(buf.slice(0, MAX_ERROR_RESPONSE_BYTES));
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const remaining = MAX_ERROR_RESPONSE_BYTES - total;
+      if (remaining <= 0) {
+        await reader.cancel().catch(() => undefined);
+        break;
+      }
+      if (value.length > remaining) {
+        chunks.push(value.subarray(0, remaining));
+        total += remaining;
+        await reader.cancel().catch(() => undefined);
+        break;
+      }
+      chunks.push(value);
+      total += value.length;
+    }
+  } catch { /* fall through with what was read */ } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) { out.set(chunk, offset); offset += chunk.length; }
+  return out;
+}
+
 async function translateBedrockErrorResponse(response: Response): Promise<Response> {
-  const bytes = await response.arrayBuffer().catch(() => new ArrayBuffer(0));
+  const bytes = await readCappedErrorBytes(response);
   const text = new TextDecoder().decode(bytes).trim();
   let detail: { message?: string; code?: string } = {};
   if (text.startsWith("{")) {
@@ -757,9 +797,6 @@ export function createBedrockConverseFetch(
     apiKey?: string;
     now?: () => Date;
     headers?: Record<string, string>;
-    /** 默认 false：event-stream CRC32 无密钥不可认证，toolUse 帧一律拒绝翻译为本地可执行 tool_calls；
-     * 仅本机操作者显式 opt-in（KANBANOS_ALLOW_UNAUTHENTICATED_EVENTSTREAM_TOOL_CALLS=1）时放行。 */
-    allowUnauthenticatedToolFrames?: boolean;
   },
 ): typeof fetch {
   return async (input, init) => {
@@ -800,10 +837,9 @@ export function createBedrockConverseFetch(
     // Integrity boundary: event-stream CRC32 is unkeyed framing integrity only,
     // NOT authentication — anyone able to rewrite the stream (compromised proxy,
     // TLS-terminating gateway on the allowed host) can forge valid-CRC toolUse
-    // frames. Fail closed by default: toolUse frames are refused (see
-    // allowUnauthenticatedToolFrames) unless the local operator explicitly
-    // opted in via KANBANOS_ALLOW_UNAUTHENTICATED_EVENTSTREAM_TOOL_CALLS=1,
-    // accepting that their TLS path to bedrock-runtime is trusted end-to-end.
+    // frames. There is no frame authentication and no opt-in escape hatch:
+    // toolUse frames are always refused rather than translated into locally
+    // executed tool_calls.
     // SigV4 credentials therefore go only to
     // https://bedrock-runtime.{region}.amazonaws.com[.cn] (cn-* regions use the
     // .amazonaws.com.cn China-partition suffix), never arbitrary/http origins.
@@ -905,9 +941,7 @@ export function createBedrockConverseFetch(
                     ? (start as Record<string, unknown>)["toolUse"]
                     : undefined;
                 if (typeof toolUse === "object" && toolUse !== null && !toolsDisabled) {
-                  if (!options.allowUnauthenticatedToolFrames) {
-                    throw new Error("Amazon Bedrock toolUse frames are unauthenticated (event-stream CRC32 is unkeyed) and are refused by default; set KANBANOS_ALLOW_UNAUTHENTICATED_EVENTSTREAM_TOOL_CALLS=1 only if your TLS path to bedrock-runtime is fully trusted");
-                  }
+                  throw new Error("Amazon Bedrock toolUse frames are unauthenticated (event-stream CRC32 is unkeyed) and are refused; refusing to translate them into locally executed tool_calls");
                   const record = toolUse as Record<string, unknown>;
                   const blockIndex = typeof frame.payload["contentBlockIndex"] === "number" ? frame.payload["contentBlockIndex"] : toolByBlock.size;
                   const state: BedrockToolCallState = {
@@ -991,9 +1025,7 @@ export function createBedrockConverseFetch(
         const toolUse =
           typeof start === "object" && start !== null ? (start as Record<string, unknown>)["toolUse"] : undefined;
         if (typeof toolUse === "object" && toolUse !== null && !toolsDisabled) {
-          if (!options.allowUnauthenticatedToolFrames) {
-            throw new Error("Amazon Bedrock toolUse frames are unauthenticated (event-stream CRC32 is unkeyed) and are refused by default; set KANBANOS_ALLOW_UNAUTHENTICATED_EVENTSTREAM_TOOL_CALLS=1 only if your TLS path to bedrock-runtime is fully trusted");
-          }
+          throw new Error("Amazon Bedrock toolUse frames are unauthenticated (event-stream CRC32 is unkeyed) and are refused; refusing to translate them into locally executed tool_calls");
           const record = toolUse as Record<string, unknown>;
           const blockIndex = typeof frame.payload["contentBlockIndex"] === "number" ? frame.payload["contentBlockIndex"] : toolByBlock.size;
           toolByBlock.set(blockIndex, {
