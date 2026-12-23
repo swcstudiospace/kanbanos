@@ -405,12 +405,10 @@ export class AiSdkModelExecution {
           //（见 bedrock-converse-fetch），dummy 只过 SDK 门，缺真实凭据时 shim 明确报错。
           fetch:
             providerConfig.providerOptions?.apiFormat === "ollama-chat"
-              // No expectedBaseUrl pin from providerConfig.baseURL: SDK builds
-              // the request URL from that same config value, so pinning to it
-              // holds by construction (attacker config self-matches). The shim
-              // pins keyless to canonical loopback:11434 and credentialed to
-              // https://ollama.com instead.
-              ? createOllamaChatFetch(optionFetch, { apiKey })
+              // Pin to the configured baseUrl origin: keyless loopback must
+              // match that exact origin, not any loopback:11434 service a
+              // rewritten request URL could redirect the prompt to.
+              ? createOllamaChatFetch(optionFetch, { apiKey, expectedBaseUrl: providerConfig.baseURL })
               : providerConfig.providerOptions?.apiFormat === "kiro-api"
               ? createKiroFetch(optionFetch, {
                   apiKey,

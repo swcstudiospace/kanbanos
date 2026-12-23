@@ -1098,17 +1098,14 @@ function fragmentOrderOf(fragment) {
 }
 
 /**
- * Emission order of the previously committed fragment, read only from the
- * on-disk catalog in this checkout (which pre-dates this run's writes).
- * Deliberately no `git show origin/main`: remote-ref availability differs
- * across CI checkouts (shallow/detached/no-origin) and would silently change
- * emission order, making generated output non-reproducible.
+ * Emission order oracle derived from the source-of-truth Built-in release
+ * (baseRelease, loaded by loadTargets) rather than whatever generated
+ * fragment happens to be on disk: a fresh/shallow checkout without the
+ * fragment would otherwise fall back to generator order and make
+ * --check non-reproducible depending on checkout state.
  */
-async function loadPreviousFragmentOrder() {
-  const committedText = await readTextIfExists(resolve(repositoryRoot, OUTPUT_PATHS.fragment));
-  return committedText === null
-    ? { templateRuleKeys: [], templateModelRuleKeys: [] }
-    : fragmentOrderOf(JSON.parse(committedText));
+function loadPreviousFragmentOrder(baseRelease) {
+  return fragmentOrderOf(baseRelease ?? {});
 }
 
 function generate(source, baseRelease, previousOrder = null) {
@@ -1627,7 +1624,7 @@ async function runWrite(options) {
     );
   }
   // Coverage is decided against the production file; the test twin receives the same fragment.
-  const previousOrder = await loadPreviousFragmentOrder();
+  const previousOrder = loadPreviousFragmentOrder(targets[0].json);
   const generated = generate(source, targets[0].json, previousOrder);
 
   // Validate every merged release before writing anything.
@@ -1703,7 +1700,7 @@ async function runCheck(options) {
     );
   }
   const problems = [];
-  const previousOrder = source ? await loadPreviousFragmentOrder() : null;
+  const previousOrder = source ? loadPreviousFragmentOrder(targets[0].json) : null;
   const generated = source ? generate(source, targets[0].json, previousOrder) : null;
 
   const committedFragmentText = await readTextIfExists(

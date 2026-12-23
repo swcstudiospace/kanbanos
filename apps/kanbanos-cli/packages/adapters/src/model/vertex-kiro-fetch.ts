@@ -383,7 +383,7 @@ async function accessTokenForAdc(
   // Cache key includes the content fingerprint; prune expired entries on
   // every lookup and cap size so bearer tokens neither accumulate unbounded
   // across distinct ADC paths nor linger past expiry in memory.
-  const cacheKey = `${adcPath}\0${fingerprint}`;
+  const cacheKey = `${realAdcPath}\0${fingerprint}`;
   pruneTokenCache(Date.now());
   const cached = tokenCache.get(cacheKey);
   if (cached !== undefined && cached.expiresAtMs - TOKEN_REFRESH_SKEW_MS > Date.now()) {
@@ -519,6 +519,15 @@ export function createGoogleVertexFetch(
       // body (prompt/history) can reach underlying to an arbitrary path.
       throw new Error(
         `Google Vertex requests are only sent to publisher model endpoints on https://aiplatform.googleapis.com (or regional *-aiplatform.googleapis.com) hosts; refusing ${parsed?.origin ?? "invalid URL"}`,
+      );
+    }
+    // The /models/{id}[:action] match must be the terminal segment: a
+    // remainder (e.g. a second /models/ segment or trailing path) would be
+    // silently dropped by the rewrite below, smuggling an unexpected
+    // publisher path shape to the bearer-authorized endpoint.
+    if (match.index + match[0].length !== parsed.pathname.length) {
+      throw new Error(
+        `Google Vertex requests are only sent to publisher model endpoints on https://aiplatform.googleapis.com (or regional *-aiplatform.googleapis.com) hosts; refusing non-terminal model path ${parsed.pathname}`,
       );
     }
     // ADC bearer 只发往 allowlist 的 Vertex/AI Platform host（全球 aiplatform 或区域
@@ -1130,6 +1139,10 @@ async function translateKiroErrorResponse(response: Response): Promise<Response>
 }
 
 const MAX_EVENT_STREAM_FRAME_BYTES = 16 * 1024 * 1024;
+/** Aggregate cap on the whole buffered stream (pendingText/text accumulate until
+ * metadataEvent validates): the per-frame cap alone let a misbehaving endpoint
+ * stream unbounded frames and grow that buffer without limit. */
+const MAX_EVENT_STREAM_TOTAL_BYTES = 64 * 1024 * 1024;
 
 async function* iterateKiroFrames(body: ReadableStream<Uint8Array>): AsyncGenerator<KiroFrame> {
   const reader = body.getReader();
@@ -1139,6 +1152,7 @@ async function* iterateKiroFrames(body: ReadableStream<Uint8Array>): AsyncGenera
   let head = 0;
   let headOffset = 0;
   let bufferedLength = 0;
+  let totalStreamBytes = 0;
   const peekBytes = (n: number): Uint8Array => {
     const out = new Uint8Array(n);
     let written = 0;
@@ -1201,6 +1215,10 @@ async function* iterateKiroFrames(body: ReadableStream<Uint8Array>): AsyncGenera
         return;
       }
       if (value.length > 0) {
+        totalStreamBytes += value.length;
+        if (totalStreamBytes > MAX_EVENT_STREAM_TOTAL_BYTES) {
+          throw new Error(`Kiro event-stream exceeds the ${MAX_EVENT_STREAM_TOTAL_BYTES}-byte aggregate limit; refusing to buffer unbounded response text`);
+        }
         chunks.push(value);
         bufferedLength += value.length;
       }
@@ -1224,10 +1242,11 @@ function mapKiroFinishReason(stopReason: unknown, toolsDisabled: boolean): strin
     throw new Error("Kiro metadata stopReason indicates a failed generation; refusing to present it as a successful completion");
   }
   if (normalized.includes("tool")) {
-    // No toolsDisabled exemption: a tool_use stopReason means the server
-    // attempted a tool call; mapping it to "stop" would silently present a
-    // suppressed, unvalidated tool attempt as a successful text completion.
-    void toolsDisabled;
+    // tool_choice "none" (toolsDisabled) deliberately suppresses tool use:
+    // a server-reported tool_use reason is then a successful text turn,
+    // mirroring Bedrock's toolsDisabled -> "stop" mapping. Malformed
+    // reasons already threw above, even under toolsDisabled.
+    if (toolsDisabled) return "stop";
     throw new Error("Kiro metadata stopReason indicates tool use, but no tool calls are emitted; refusing to present it as a successful completion");
   }
   return "stop";

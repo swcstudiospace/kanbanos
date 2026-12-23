@@ -88,7 +88,7 @@ export function decodeBedrockCredentials(apiKey: string | undefined): BedrockCre
   return {
     accessKeyId: accessKeyId.trim(),
     secretAccessKey: secretAccessKey.trim(),
-    ...(sessionToken !== undefined ? { sessionToken } : {}),
+    ...(sessionToken !== undefined ? { sessionToken: sessionToken.trim() } : {}),
     region,
   };
 }
@@ -689,6 +689,10 @@ async function translateBedrockErrorResponse(response: Response): Promise<Respon
 }
 
 const MAX_EVENT_STREAM_FRAME_BYTES = 16 * 1024 * 1024;
+/** Aggregate cap on the whole buffered stream (pendingText/text accumulate until
+ * messageStop/metadata validates): the per-frame cap alone let a misbehaving
+ * endpoint stream unbounded frames and grow that buffer without limit. */
+const MAX_EVENT_STREAM_TOTAL_BYTES = 64 * 1024 * 1024;
 
 async function* iterateBedrockFrames(body: ReadableStream<Uint8Array>): AsyncGenerator<BedrockFrame> {
   const reader = body.getReader();
@@ -699,6 +703,7 @@ async function* iterateBedrockFrames(body: ReadableStream<Uint8Array>): AsyncGen
   let head = 0;
   let headOffset = 0;
   let bufferedLength = 0;
+  let totalStreamBytes = 0;
   const peekBytes = (n: number): Uint8Array => {
     const out = new Uint8Array(n);
     let written = 0;
@@ -761,6 +766,10 @@ async function* iterateBedrockFrames(body: ReadableStream<Uint8Array>): AsyncGen
         return;
       }
       if (value.length > 0) {
+        totalStreamBytes += value.length;
+        if (totalStreamBytes > MAX_EVENT_STREAM_TOTAL_BYTES) {
+          throw new Error(`Amazon Bedrock event-stream exceeds the ${MAX_EVENT_STREAM_TOTAL_BYTES}-byte aggregate limit; refusing to buffer unbounded response text`);
+        }
         chunks.push(value);
         bufferedLength += value.length;
       }
