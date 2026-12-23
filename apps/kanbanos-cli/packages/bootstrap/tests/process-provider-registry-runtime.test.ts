@@ -150,7 +150,6 @@ describe("process provider registry runtime", () => {
       // 收尾再有界轮询等快照追平最后一次落盘写入后才做 getProvider 断言——
       // “>= 任一新 revision”会放行快照尚未反映盘上最新写入的过期快照。
       const initialRevision = builtin.revision as number;
-      let lastError: unknown = null;
       let observed = false;
       let attempts = 0;
       const assertObservedExact = (expectedRevision: number) => {
@@ -167,22 +166,16 @@ describe("process provider registry runtime", () => {
         try {
           await vi.waitFor(() => assertObservedExact(initialRevision + attempts), { timeout: 1_500, interval: 100 });
           observed = true;
-          lastError = null;
-        } catch (error) {
-          lastError = error;
+        } catch {
+          // 未观察到本轮写入：下一轮递增 revision 重写；末轮失败由下方收尾追平窗再等 1s。
         }
       }
       // F-23: no writes happen after the loop, so read the on-disk revision once and
       // require the snapshot to catch up to exactly that revision — never assume
       // initial+attempts, and never assert getProvider against a possibly-stale snapshot.
       const onDiskRevision = (JSON.parse(await readFile(filePath, "utf8")) as { revision: number }).revision;
-      if (!observed) {
-        const snapshotRevision = runtime.runtime.registryService.getSnapshot()?.config.kanbanosBuiltinRevision;
-        throw new Error(
-          `builtin revision ${onDiskRevision} not observed after ${attempts} attempts (latest on disk=${onDiskRevision}, snapshot=${String(snapshotRevision)})`,
-          { cause: lastError ?? undefined },
-        );
-      }
+      // 收尾追平窗对两种结局都执行：已观察时立即通过，未观察时给最后一次写入额外 1s
+      // 窗（合计 1.5s+1s）才判定失败——不得在此先抛 !observed，否则该窗永不可达。
       // F-39: 不再二次 readFile（外部写入者可令其与之前捕获的 onDiskRevision 不一致而 flake）；
       // onDiskRevision 只读一次，追平窗计入上方 4s 总预算（2×1.5s + 1s）。
       try {

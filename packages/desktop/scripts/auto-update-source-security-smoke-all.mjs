@@ -31,10 +31,11 @@ for (const step of steps) {
   const args = ["run", step];
   // win32: always via ComSpec (shell:true) so bare `pnpm` resolves a .cmd/.ps1/corepack shim even when `where` found no pnpm.cmd/pnpm.exe.
   const useShell = process.platform === "win32" || Boolean(windowsPnpmPath) || runtimeOptions.shell;
-  const r = spawnSync(pnpmCommand, useShell ? quoteArgsForWindowsShell(args) : args, {
-    stdio: "inherit",
-    ...(useShell ? { shell: true } : runtimeOptions),
-  });
+  // shell:true 时 Node 不接受「命令 + 已引用的字符串参数」这种拼法：把引用后的参数
+  // 并入 shell 命令字符串本身（第二个参数传空数组），cmd.exe 解析整条命令行。
+  const r = useShell
+    ? spawnSync(`${pnpmCommand} ${quoteArgsForWindowsShell(args).join(" ")}`, [], { stdio: "inherit", shell: true })
+    : spawnSync(pnpmCommand, args, { stdio: "inherit", ...runtimeOptions });
   if (r.error) { console.error(r.error); process.exit(1); }
   if (r.status !== 0) process.exit(r.status ?? 1);
 }

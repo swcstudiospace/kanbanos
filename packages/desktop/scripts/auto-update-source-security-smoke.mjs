@@ -720,6 +720,10 @@ const assertPackagedGithubFeed = (result, label, { requireApplied }) => {
   assert.ok(!calls.some((call) => call.provider === "generic"), label + ": packaged must not apply a generic feed");
   assert.ok(!calls.some((call) => call.provider && call.provider !== "github"), label + ": packaged must not apply a non-GitHub provider feed, got " + JSON.stringify(calls));
   assert.ok(!calls.some((call) => call.provider === "github" && !(call.owner === "swcstudiospace" && call.repo === "kanbanos")), label + ": any github feedCall must be the official repo (owner/repo-checked), got " + JSON.stringify(calls));
+  // F-7③: 至少一条 feedCall 且最后一条恰为官方 GitHub（owner/repo 精确、无 url）。requireApplied:false
+  // （nsis 变体）同样适用——零 feedCall / appliedFeedProvider=null 不得放行「根本没应用 feed」的回归。
+  const lastCall = calls[calls.length - 1];
+  assert.ok(lastCall && lastCall.provider === "github" && lastCall.owner === "swcstudiospace" && lastCall.repo === "kanbanos" && !(typeof lastCall.url === "string" && lastCall.url.length > 0), label + ": last feedCall must be exactly the official GitHub feed (at least one feedCall required), got last=" + JSON.stringify(lastCall ?? null) + " calls=" + JSON.stringify(calls));
   // F-45/F-7④: when requireApplied, sampled getFeedURL must be official GitHub (no OR fallback
   // to a stale feedCall). triggerInstall paths only sample inside try/catch after install, where
   // a legitimate null (updater built before app ready / getFeedURL unavailable) is allowed —
