@@ -421,6 +421,46 @@ describe("google-vertex / kiro-api wire mapping", () => {
     }
   });
 
+  it("kiro truncated fragments and non-object complete inputs fail closed on both paths", async () => {
+    const mk = (frames: Uint8Array[]) => {
+      const bytes = new Uint8Array(frames.reduce((s, f) => s + f.length, 0));
+      let o = 0; for (const f of frames) { bytes.set(f, o); o += f.length; }
+      return new Response(bytes, { headers: { "content-type": "application/vnd.amazon.eventstream" } });
+    };
+    const meta = encodeKiroFrame("metadataEvent", { tokenUsage: { uncachedInputTokens: 1, outputTokens: 1 } });
+    const cases: Array<Record<string, unknown>> = [
+      { id: "c1", name: "f", input: "{\"x\":" },
+      { id: "c1", name: "f", input: [1, 2] },
+      { id: "c1", name: "f", input: 42 },
+      { id: "c1", name: "f", input: "[1,2]" },
+    ];
+    for (const event of cases) {
+      const underlying = vi.fn<typeof fetch>(async () => mk([encodeKiroFrame("toolUseEvent", event), meta]));
+      const shim = createKiroFetch(underlying, { apiKey: "ksk_test-token", allowUnauthenticatedToolFrames: true });
+      const body = JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] });
+      await expect(shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body })).rejects.toThrow(/tool call arguments/);
+      const streamed = createKiroFetch(underlying, { apiKey: "ksk_test-token", allowUnauthenticatedToolFrames: true });
+      const res = await streamed("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }], stream: true }) });
+      await expect(res.text()).rejects.toThrow(/tool call arguments/);
+    }
+  });
+
+  it("vertex refuses non-canonical /models/ prefixes before minting the ADC token", async () => {
+    const tokenFetch = vi.fn<typeof fetch>(async () => Response.json({ access_token: "tok", expires_in: 3600 }));
+    const underlying = vi.fn<typeof fetch>(async () => Response.json({}));
+    const shim = createGoogleVertexFetch(underlying, { apiKey: "/nonexistent/adc.json", tokenFetch });
+    for (const url of [
+      "https://aiplatform.googleapis.com/attacker/v1/models/m:generateContent",
+      "https://aiplatform.googleapis.com/v1/attacker/models/m:generateContent",
+      "https://aiplatform.googleapis.com/attacker/models/m:generateContent",
+      "https://us-central1-aiplatform.googleapis.com/%2e%2e/v1/models/m:generateContent",
+    ]) {
+      await expect(shim(url, { method: "POST", body: "{}" })).rejects.toThrow(/publisher model|non-canonical/);
+    }
+    expect(tokenFetch).not.toHaveBeenCalled();
+    expect(underlying).not.toHaveBeenCalled();
+  });
+
   it("vertex rejects ADC file rotated after login (fingerprint mismatch) instead of reusing old token", async () => {
     const adcPath = writeAdcFile({ type: "authorized_user", client_id: "cid", client_secret: "cs", refresh_token: "rt-old" });
     const authorizations: Array<string | null> = [];

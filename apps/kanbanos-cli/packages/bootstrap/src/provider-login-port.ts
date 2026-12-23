@@ -170,7 +170,16 @@ function substituteEndpointTokens(
     if (typeof tenantHost !== "string" || tenantHost.trim() === "") {
       throw new Error("Login endpoint metadata is invalid; sign in again");
     }
-    return templateBaseUrl.replace(/your-resource\.[^/]+/, tenantHost.trim());
+    // Bare Azure hostname only (same shape as the auth login layer): no
+    // scheme, '/', '@', '?', '#', or port may be injected into baseUrl.
+    const bareTenantHost = tenantHost.trim().toLowerCase();
+    if (
+      !/^[^.]+\.(?:openai|cognitiveservices)\.azure\.(?:com|cn)$/.test(bareTenantHost) ||
+      bareTenantHost.startsWith("your-resource.")
+    ) {
+      throw new Error("Login endpoint metadata is invalid; sign in again");
+    }
+    return templateBaseUrl.replace(/your-resource\.[^/]+/, bareTenantHost);
   }
   if (presentTokens.length === 0) return undefined;
   let metadata: Record<string, unknown>;

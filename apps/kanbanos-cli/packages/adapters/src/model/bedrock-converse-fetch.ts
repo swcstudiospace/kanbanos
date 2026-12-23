@@ -667,8 +667,11 @@ function bedrockUsage(payload: Record<string, unknown>): Record<string, number> 
 function mapFinishReason(stopReason: string | undefined): string {
   switch (stopReason) {
     case "tool_use":
-    case "malformed_tool_use":
       return "tool_calls";
+    case "malformed_tool_use":
+      // Unreachable: both paths throw on malformed_tool_use before emitting.
+      // Never present it as a well-formed tool_calls finish.
+      return "stop";
     case "max_tokens":
       return "length";
     case "guardrail_intervened":
@@ -947,6 +950,7 @@ export function createBedrockConverseFetch(
               }
             }
             if (!seenMessageStop) throw new Error("Truncated Amazon Bedrock event stream: missing messageStop");
+            if (stopReason === "malformed_tool_use") throw new Error("Amazon Bedrock stopReason malformed_tool_use: tool block is invalid; refusing to emit it as a tool call");
             for (const state of toolByBlock.values()) validateBedrockToolCallArguments(state);
             for (const state of toolByBlock.values()) {
               controller.enqueue(
@@ -1010,6 +1014,7 @@ export function createBedrockConverseFetch(
       }
     }
     if (!seenMessageStop) throw new Error("Truncated Amazon Bedrock event stream: missing messageStop");
+    if (stopReason === "malformed_tool_use") throw new Error("Amazon Bedrock stopReason malformed_tool_use: tool block is invalid; refusing to emit it as a tool call");
     for (const state of toolByBlock.values()) validateBedrockToolCallArguments(state);
     const finishReason = toolsDisabled ? "stop" : mapFinishReason(stopReason);
     const toolCalls = [...toolByBlock.values()].map((state) => ({

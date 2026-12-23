@@ -438,6 +438,22 @@ export function createGoogleVertexFetch(
         `Google Vertex ADC bearer token is only sent to https://aiplatform.googleapis.com (or regional *-aiplatform.googleapis.com) hosts; refusing ${parsed.origin}`,
       );
     }
+    // Canonical prefix only: the segment before /models/ may consist solely
+    // of the known publisher/API-version suffixes. Anything left over after
+    // stripping them (/attacker/v1/models/..., dot-segments, encoded
+    // segments) is a non-canonical prefix on the allowlisted host and must
+    // be refused before any ADC token is minted or sent.
+    let canonicalPrefix = parsed.pathname.slice(0, match.index).replace(/\/+$/, "");
+    for (;;) {
+      const suffix = ["/publishers/google", `/${VERTEX_API_VERSION}`, "/v1"].find((s) => canonicalPrefix.endsWith(s));
+      if (suffix === undefined) break;
+      canonicalPrefix = canonicalPrefix.slice(0, -suffix.length);
+    }
+    if (canonicalPrefix !== "") {
+      throw new Error(
+        `Google Vertex requests are only sent to publisher model endpoints on https://aiplatform.googleapis.com (or regional *-aiplatform.googleapis.com) hosts; refusing non-canonical path prefix ${parsed.pathname}`,
+      );
+    }
     // 先解析登录凭据（含其绑定的 project/location），再于令牌交换前解析目的地：
     // 未登录绑定的配置错误不应触发 token exchange。tokenFetch 缺失检查先于目的地
     // 解析，保证无专用 transport 时的错误口径不变。
@@ -562,6 +578,23 @@ function parseToolArguments(raw: string | undefined): Record<string, unknown> {
     throw new Error("Kiro tool call arguments must be a JSON object; refusing to replay non-object input");
   }
   return parsed as Record<string, unknown>;
+}
+
+/** Emission-side mirror of parseToolArguments (same discipline as Bedrock's
+ * validateBedrockToolCallArguments): accumulated fragments must be complete
+ * JSON and a JSON object — truncated/corrupt strings and non-object complete
+ * inputs (array/scalar from extractKiroToolUse) fail closed, never emitted. */
+function validateKiroToolCallArguments(state: KiroToolCallState): void {
+  if (state.arguments.length === 0) return;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(state.arguments) as unknown;
+  } catch {
+    throw new Error("Kiro tool call arguments are incomplete or malformed JSON; refusing to emit them as a tool call");
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error("Kiro tool call arguments must be a JSON object; refusing to emit non-object input as a tool call");
+  }
 }
 
 function toKiroTurns(messages: KiroOpenAiMessage[]): KiroTurn[] {
@@ -1275,6 +1308,7 @@ export function createKiroFetch(
               }
             }
             if (!seenMetadataEvent) throw new Error("Truncated Kiro event stream: missing metadataEvent");
+            for (const state of toolStates.values()) validateKiroToolCallArguments(state);
             for (const state of toolStates.values()) {
               const args = state.arguments.length > 0 ? state.arguments : "{}";
               // OpenAI streaming sequence: announcement chunk (id/name, empty
@@ -1320,6 +1354,7 @@ export function createKiroFetch(
       }
     }
     if (!seenMetadataEvent) throw new Error("Truncated Kiro event stream: missing metadataEvent");
+    for (const state of toolStates.values()) validateKiroToolCallArguments(state);
     const toolCalls = [...toolStates.values()].map((state) => ({
       id: state.id,
       type: "function",

@@ -492,6 +492,32 @@ interface AiSdkModelSnapshot {
  * baseUrl 拼请求 URL，以它为 pin 恒真）。pin 只来自登录凭据本身的 tenantHost 或
  * 本机环境变量，见 azure-openai-fetch resolveAzureCredential。 */
 
+/** Loopback for keyless Ollama: localhost + *.localhost (RFC 6761, trailing dot
+ * tolerated), the whole 127.0.0.0/8, IPv4-mapped IPv6 (::ffff:127.x untangled
+ * from URL's hex normalization e.g. [::ffff:7f00:1]), ::1, and the unspecified
+ * 0.0.0.0/:: which routes to local on Linux. URL hostname lowercases and
+ * bracket-wraps IPv6, so normalize first. */
+function isOllamaLoopbackHost(hostname: string): boolean {
+  let host = hostname.toLowerCase();
+  if (host.startsWith("[") && host.endsWith("]")) host = host.slice(1, -1);
+  if (host.endsWith(".")) host = host.slice(0, -1);
+  if (host === "localhost" || host.endsWith(".localhost")) return true;
+  if (host === "::1" || host === "0:0:0:0:0:0:0:1" || host === "::" || host === "0.0.0.0") return true;
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (ipv4 !== null) {
+    return Number(ipv4[1]) === 127 && [ipv4[2], ipv4[3], ipv4[4]].every((p) => Number(p) <= 255);
+  }
+  const mappedDotted = /^::ffff:(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (mappedDotted !== null) {
+    return Number(mappedDotted[1]) === 127 && [mappedDotted[2], mappedDotted[3], mappedDotted[4]].every((p) => Number(p) <= 255);
+  }
+  const mappedHex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(host);
+  if (mappedHex !== null) return (Number.parseInt(mappedHex[1]!, 16) >> 8) === 0x7f;
+  const expandedMappedHex = /^0:0:0:0:0:ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(host);
+  if (expandedMappedHex !== null) return (Number.parseInt(expandedMappedHex[1]!, 16) >> 8) === 0x7f;
+  return false;
+}
+
 /** Ollama destination guard (installed for credentialed and keyless alike):
  * a real (non-dummy) key is only sent to https://ollama.com (the configured
  * origin, which must itself be ollama.com); keyless requests (apiKey
@@ -510,8 +536,7 @@ export function createOllamaChatFetch(
     if (options.expectedBaseUrl !== undefined) {
       try { expectedOrigin = new URL(options.expectedBaseUrl).origin; } catch { throw new Error("Ollama configured base URL is invalid; refusing to send the request"); }
     }
-    const isLoopbackHost =
-      parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1" || parsed.hostname === "::1" || parsed.hostname === "[::1]";
+    const isLoopbackHost = isOllamaLoopbackHost(parsed.hostname);
     const isCloudOrigin =
       parsed.protocol === "https:" && parsed.hostname === "ollama.com" && (expectedOrigin === undefined || parsed.origin === expectedOrigin);
     // Keyless loopback must also match the configured origin when one is known:

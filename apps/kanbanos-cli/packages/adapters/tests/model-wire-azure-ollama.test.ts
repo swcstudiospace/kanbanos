@@ -265,6 +265,34 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     expect(underlying).toHaveBeenCalledTimes(1);
   });
 
+  it("ollama keyless loopback covers 127/8, IPv6 ::1, v4-mapped, 0.0.0.0 and *.localhost; lookalikes refused", async () => {
+    const underlying = vi.fn<typeof fetch>(async () => Response.json({}));
+    const keyless = createOllamaChatFetch(underlying, {});
+    for (const url of [
+      "http://127.0.0.2:11434/v1/chat/completions",
+      "http://[::1]:11434/v1/chat/completions",
+      "http://[0:0:0:0:0:0:0:1]:11434/v1/chat/completions",
+      "http://[::ffff:127.0.0.1]:11434/v1/chat/completions",
+      "http://0.0.0.0:11434/v1/chat/completions",
+      "http://foo.localhost:11434/v1/chat/completions",
+      "http://localhost.:11434/v1/chat/completions",
+    ]) {
+      await keyless(url, { method: "POST", body: "{}" });
+    }
+    expect(underlying).toHaveBeenCalledTimes(7);
+    for (const url of [
+      "http://128.0.0.1:11434/v1/chat/completions",
+      "http://localhost.evil.com/v1/chat/completions",
+      "http://evil-localhost.com/v1/chat/completions",
+      "http://127.0.0.1.evil.com/v1/chat/completions",
+    ]) {
+      await expect(keyless(url, { method: "POST", body: "{}" })).rejects.toThrow(/loopback/);
+    }
+    expect(underlying).toHaveBeenCalledTimes(7);
+    const cloudPinned = createOllamaChatFetch(underlying, { expectedBaseUrl: "https://ollama.com/v1" });
+    await expect(cloudPinned("http://foo.localhost:11434/v1/chat/completions", { method: "POST", body: "{}" })).rejects.toThrow(/loopback/);
+  });
+
   it("azure login credential always wins over a caller-supplied api-key header", async () => {
     let seenApiKey: string | null = null;
     const underlying = vi.fn<typeof fetch>(async (input, init) => { seenApiKey = new Request(input, init).headers.get("api-key"); return Response.json({}); });
