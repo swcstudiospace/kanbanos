@@ -940,6 +940,25 @@ describe("google-vertex / kiro-api wire mapping", () => {
     expect(((await lengthRes.json()) as { choices: Array<{ finish_reason: string }> }).choices[0]?.finish_reason).toBe("length");
   });
 
+  it("kiro malformed_tool_use stopReason fails closed under tool_choice none (stream and non-stream)", async () => {
+    const mk = (frames: Uint8Array[]) => {
+      const bytes = new Uint8Array(frames.reduce((s, f) => s + f.length, 0));
+      let off = 0; for (const f of frames) { bytes.set(f, off); off += f.length; }
+      return new Response(bytes, { headers: { "content-type": "application/vnd.amazon.eventstream" } });
+    };
+    const frames = [
+      encodeKiroFrame("assistantResponseEvent", { content: "partial" }),
+      encodeKiroFrame("metadataEvent", { stopReason: "malformed_tool_use", tokenUsage: { uncachedInputTokens: 1, outputTokens: 1 } }),
+    ];
+    const shim = createKiroFetch(vi.fn<typeof fetch>(async () => mk(frames)), { apiKey: "ksk_test" });
+    const body = { model: "m", messages: [{ role: "user", content: "hi" }], tool_choice: "none" };
+    await expect(
+      shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify(body) }),
+    ).rejects.toThrow(/Kiro metadata stopReason/);
+    const streamed = await shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ ...body, stream: true }) });
+    await expect(streamed.text()).rejects.toThrow(/Kiro metadata stopReason/);
+  });
+
   it("kiro rejects malformed tool specs instead of silently dropping them", async () => {
     const underlying = vi.fn<typeof fetch>(async () => new Response("never"));
     const shim = createKiroFetch(underlying, { apiKey: "ksk_test" });

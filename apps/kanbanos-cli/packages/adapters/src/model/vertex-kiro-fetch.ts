@@ -1186,12 +1186,12 @@ function mapKiroFinishReason(stopReason: unknown, toolsDisabled: boolean): strin
   if (normalized === "" || normalized === "end_turn" || normalized === "end-turn" || normalized === "stop" || normalized === "stop_sequence") return "stop";
   if (normalized === "max_tokens" || normalized === "max_output_tokens" || normalized === "length") return "length";
   if (normalized === "content_filtered" || normalized === "guardrail_intervened" || normalized === "content_filter") return "content_filter";
+  if (normalized.includes("malformed") || normalized.includes("error") || normalized.includes("fail") || normalized.includes("invalid") || normalized.includes("abort") || normalized.includes("cancel")) {
+    throw new Error("Kiro metadata stopReason indicates a failed generation; refusing to present it as a successful completion");
+  }
   if (normalized.includes("tool")) {
     if (toolsDisabled) return "stop";
     throw new Error("Kiro metadata stopReason indicates tool use, but no tool calls are emitted; refusing to present it as a successful completion");
-  }
-  if (normalized.includes("malformed") || normalized.includes("error") || normalized.includes("fail") || normalized.includes("invalid") || normalized.includes("abort") || normalized.includes("cancel")) {
-    throw new Error("Kiro metadata stopReason indicates a failed generation; refusing to present it as a successful completion");
   }
   return "stop";
 }
