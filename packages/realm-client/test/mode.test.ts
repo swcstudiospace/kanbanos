@@ -303,6 +303,15 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
         ),
     ).toBe(false);
 
+    // F-4: off+on mixed variants claim off (read_only > off > on), and
+    // the overlay agrees per plan: routed on/missing -> read_only,
+    // honoured dev off -> off, unset -> stripped.
+    const mixedOffOn = { KANBANOS_REALM: "on", kanbanos_realm: "off" };
+    expect(applyRealmEnvOverlay(mixedOffOn, onPlan)[REALM_ENV_KEY]).toBe("read_only");
+    expect(applyRealmEnvOverlay(mixedOffOn, undefined)[REALM_ENV_KEY]).toBe("read_only");
+    expect(applyRealmEnvOverlay(mixedOffOn, devOffPlan)[REALM_ENV_KEY]).toBe("off");
+    expect(REALM_ENV_KEY in applyRealmEnvOverlay(mixedOffOn, unsetPlan)).toBe(false);
+
     // Routing threw before a plan existed: force read_only and pin
     // production fail-closed — the caller runtime was never proven at
     // startup, so even development/test must not survive.

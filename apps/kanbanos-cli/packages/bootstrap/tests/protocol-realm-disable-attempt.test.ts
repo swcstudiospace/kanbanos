@@ -701,15 +701,32 @@ describe("needsPerSessionRealmPlugin (F-4)", () => {
         hasStartupRealmPlugin: false,
       }),
     ).toBe(false);
-    // F-9: safest-mode precedence shared with perSessionRealmClaim —
-    // off+on claims off (no plugin), read_only+off claims read_only.
+    // F-9/F-4: safest-mode precedence shared with perSessionRealmClaim —
+    // off+on claims off, but the overlay maps that mix to read_only
+    // under every non-honoured-off plan, so behind a non-honoured-off
+    // startup it still needs a plugin; only a honoured-off startup
+    // (overlay keeps it off) needs none. read_only+off claims read_only.
     expect(
       needsPerSessionRealmPlugin({
         sessionEnv: { KANBANOS_REALM: "on", kanbanos_realm: "off" },
         offHonoured: false,
         hasStartupRealmPlugin: false,
       }),
+    ).toBe(true);
+    expect(
+      needsPerSessionRealmPlugin({
+        sessionEnv: { KANBANOS_REALM: "on", kanbanos_realm: "off" },
+        offHonoured: true,
+        hasStartupRealmPlugin: false,
+      }),
     ).toBe(false);
+    expect(
+      needsPerSessionRealmPlugin({
+        sessionEnv: { KANBANOS_REALM: "off" },
+        offHonoured: false,
+        hasStartupRealmPlugin: false,
+      }),
+    ).toBe(true);
     expect(
       needsPerSessionRealmPlugin({
         sessionEnv: { KANBANOS_REALM: "read_only", kanbanos_realm: "off" },
@@ -749,12 +766,34 @@ describe("per-session Realm plugin env/options binding (F-4/F-5)", () => {
   it("F-11: off+on cross-variant through needs->build->overlay never widens to on", () => {
     const onPlan = resolveRealmEnvOverlay({ KANBANOS_REALM: "on" });
     const mixed = { KANBANOS_REALM: "on", kanbanos_realm: "off" };
-    expect(needsPerSessionRealmPlugin({ sessionEnv: mixed, offHonoured: false, hasStartupRealmPlugin: false })).toBe(false);
+    // F-4: off+on claims off, but build/overlay maps it to read_only on
+    // the routed-on plan, so needs must agree and provision a plugin.
+    expect(needsPerSessionRealmPlugin({ sessionEnv: mixed, offHonoured: false, hasStartupRealmPlugin: false })).toBe(true);
     expect(buildPerSessionRealmEnv({ sessionEnv: mixed, startupEnv: {}, plan: onPlan }).KANBANOS_REALM).toBe("read_only");
     const narrowed = { KANBANOS_REALM: "read_only", kanbanos_realm: "off" };
     expect(needsPerSessionRealmPlugin({ sessionEnv: narrowed, offHonoured: false, hasStartupRealmPlugin: false })).toBe(true);
     expect(buildPerSessionRealmEnv({ sessionEnv: narrowed, startupEnv: {}, plan: onPlan }).KANBANOS_REALM).toBe("read_only");
     expect(buildPerSessionRealmEnv({ sessionEnv: { KANBANOS_REALM: "on" }, startupEnv: {}, plan: onPlan }).KANBANOS_REALM).toBe("on");
+  });
+
+  it("F-5: re-entrant app.close during installation (setter invoking boundClose) does not hit the originalDescriptor TDZ and closes cleanly once", async () => {
+    let closes = 0;
+    const plugin = { close: async () => { closes++; } };
+    const plugins: { close(): Promise<void> }[] = [plugin];
+    let appCloses = 0;
+    let stored: () => Promise<void> = async () => { appCloses++; };
+    const app: { close?: () => Promise<void> } = {};
+    Object.defineProperty(app, "close", {
+      configurable: true,
+      enumerable: true,
+      get: () => stored,
+      set: (v: () => Promise<void>) => { stored = v; void v(); },
+    });
+    bindPerSessionRealmPluginToAppClose({ app, sessionRealmPlugins: plugins, plugin });
+    await app.close?.();
+    expect(appCloses).toBe(1);
+    expect(closes).toBe(1);
+    expect(plugins).toEqual([]);
   });
 
   it("round-2 F-3: app close disposes its per-session plugin once and removes it; creation-failure disposal also removes it", async () => {

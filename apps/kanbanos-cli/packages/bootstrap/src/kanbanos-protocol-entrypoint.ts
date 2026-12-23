@@ -309,11 +309,18 @@ export function needsPerSessionRealmPlugin(input: {
   if (input.hasStartupRealmPlugin) return false;
   // Shared safest-mode precedence (`read_only > off > on`) over all case
   // variants — identical to `perSessionRealmClaim`, so an `off`+`on`
-  // session claims `off` here too instead of provisioning a plugin whose
-  // env would claim `off` downstream.
+  // session claims `off` here too. But the claim alone does not settle
+  // plugin need: `applyRealmEnvOverlay` maps that same off+on mix (and a
+  // plain `off`) to `read_only` (routed `on`/`read_only` or missing plan)
+  // or unset (unset plan) under every non-honoured-off plan, and only a
+  // honoured-off plan keeps it `off`. So an `off` claim behind a
+  // non-honoured-off startup still needs a per-session plugin —
+  // otherwise the session would carry the overlay's `read_only` env
+  // claiming Realm isolation with no plugin behind it (the dangling
+  // claim this helper exists to prevent).
   const claimedMode = perSessionRealmClaim(input.sessionEnv);
   if (claimedMode === "read_only" || claimedMode === "on") return true;
-  if (claimedMode === "off") return false;
+  if (claimedMode === "off") return !input.offHonoured;
   // Unset: behind a honoured-off startup the host ports own the session;
   // otherwise only a routing/plugin-creation failure leaves a
   // plugin-less session, and it must provision (fail closed on throw).
@@ -624,6 +631,16 @@ export function bindPerSessionRealmPluginToAppClose(input: {
   let inFlight: Promise<void> | undefined;
   let pluginDisposed = false;
   let originalClosed = false;
+  // Hoisted above `boundClose` (F-5): the setter below (`input.app.close =
+  // boundClose`) or any re-entrant close during installation can invoke
+  // `boundClose` before the installation code runs; referencing the
+  // descriptor there must not hit the TDZ.
+  let originalDescriptor: PropertyDescriptor | undefined;
+  try {
+    originalDescriptor = Object.getOwnPropertyDescriptor(input.app, "close");
+  } catch {
+    originalDescriptor = undefined;
+  }
   const boundClose = () => {
     if (disposed) return Promise.resolve();
     // F-4: concurrent callers share the in-flight close instead of returning
@@ -704,12 +721,6 @@ export function bindPerSessionRealmPluginToAppClose(input: {
   // creation after it succeeded: fall back to `defineProperty` when the
   // property is configurable, otherwise leave disposal to the startup
   // registry sweep (the plugin stays registered) and report best-effort.
-  let originalDescriptor: PropertyDescriptor | undefined;
-  try {
-    originalDescriptor = Object.getOwnPropertyDescriptor(input.app, "close");
-  } catch {
-    originalDescriptor = undefined;
-  }
   // With no own descriptor, assignment would create an own property with
   // default enumerability (true), shadowing a possibly non-enumerable
   // inherited close. Skip assignment in that case and let defineProperty
