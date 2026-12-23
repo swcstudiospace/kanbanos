@@ -859,7 +859,7 @@ describe("google-vertex / kiro-api wire mapping", () => {
   it("kiro rejects malformed tool specs instead of silently dropping them", async () => {
     const underlying = vi.fn<typeof fetch>(async () => new Response("never"));
     const shim = createKiroFetch(underlying, { apiKey: "ksk_test" });
-    for (const tools of [[null], ["x"], [{}], [{ function: { name: "" } }], [{ function: { name: 42 } }]]) {
+    for (const tools of [[null], ["x"], [{}], [{ function: { name: "" } }], [{ function: { name: 42 } }], [[{ function: { name: "f" } }]], [{ function: { name: "f", parameters: [] } }], [{ function: { name: "f", parameters: "x" } }], [{ function: { name: "f", parameters: null } }]]) {
       await expect(shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }], tools }) })).rejects.toThrow(/Malformed Kiro tool spec/);
     }
     expect(underlying).not.toHaveBeenCalled();

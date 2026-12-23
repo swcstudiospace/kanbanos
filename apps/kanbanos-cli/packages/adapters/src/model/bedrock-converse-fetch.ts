@@ -383,11 +383,12 @@ function buildConverseRequest(body: {
   }
   const tools = Array.isArray(body.tools)
     ? body.tools.flatMap((tool: unknown) => {
-        if (typeof tool !== "object" || tool === null) throw new Error("Malformed Amazon Bedrock tool spec: tool entry must be an object");
+        if (typeof tool !== "object" || tool === null || Array.isArray(tool)) throw new Error("Malformed Amazon Bedrock tool spec: tool entry must be an object");
         const fn = (tool as Record<string, unknown>)["function"];
-        if (typeof fn !== "object" || fn === null) throw new Error("Malformed Amazon Bedrock tool spec: missing function object");
+        if (typeof fn !== "object" || fn === null || Array.isArray(fn)) throw new Error("Malformed Amazon Bedrock tool spec: missing function object");
         const record = fn as Record<string, unknown>;
         if (typeof record["name"] !== "string" || record["name"].length === 0) throw new Error("Malformed Amazon Bedrock tool spec: function.name must be a non-empty string");
+        if (record["parameters"] !== undefined && (typeof record["parameters"] !== "object" || record["parameters"] === null || Array.isArray(record["parameters"]))) throw new Error("Malformed Amazon Bedrock tool spec: function.parameters must be a JSON schema object");
         return [
           {
             toolSpec: {
@@ -676,34 +677,78 @@ const MAX_EVENT_STREAM_FRAME_BYTES = 16 * 1024 * 1024;
 
 async function* iterateBedrockFrames(body: ReadableStream<Uint8Array>): AsyncGenerator<BedrockFrame> {
   const reader = body.getReader();
-  let buffer = new Uint8Array(0);
+  // Chunked accumulation: retain read chunks (head-indexed) and materialize a
+  // frame only once complete, so many tiny chunks for a large frame cost
+  // O(frame) total copying instead of O(n^2) re-copying per chunk.
+  const chunks: Uint8Array[] = [];
+  let head = 0;
+  let headOffset = 0;
+  let bufferedLength = 0;
+  const peekBytes = (n: number): Uint8Array => {
+    const out = new Uint8Array(n);
+    let written = 0;
+    let skip = headOffset;
+    for (let i = head; i < chunks.length && written < n; i += 1) {
+      const chunk = chunks[i]!;
+      const avail = chunk.length - skip;
+      if (avail <= 0) { skip = 0; continue; }
+      const take = Math.min(avail, n - written);
+      out.set(chunk.subarray(skip, skip + take), written);
+      written += take;
+      skip = 0;
+    }
+    return out;
+  };
+  const takeBytes = (n: number): Uint8Array => {
+    const out = peekBytes(n);
+    let remaining = n;
+    while (remaining > 0) {
+      const chunk = chunks[head]!;
+      const avail = chunk.length - headOffset;
+      if (avail <= remaining) {
+        remaining -= avail;
+        bufferedLength -= avail;
+        head += 1;
+        headOffset = 0;
+      } else {
+        headOffset += remaining;
+        bufferedLength -= remaining;
+        remaining = 0;
+      }
+    }
+    if (head > 1024 && head * 2 > chunks.length) {
+      chunks.splice(0, head);
+      head = 0;
+    }
+    return out;
+  };
   try {
     for (;;) {
-      if (buffer.length >= 12) {
-        const totalLen = buffer[0]! * 2 ** 24 + buffer[1]! * 2 ** 16 + buffer[2]! * 2 ** 8 + buffer[3]!;
-        const headersLen = buffer[4]! * 2 ** 24 + buffer[5]! * 2 ** 16 + buffer[6]! * 2 ** 8 + buffer[7]!;
+      if (bufferedLength >= 12) {
+        const prefix = peekBytes(12);
+        const totalLen = prefix[0]! * 2 ** 24 + prefix[1]! * 2 ** 16 + prefix[2]! * 2 ** 8 + prefix[3]!;
+        const headersLen = prefix[4]! * 2 ** 24 + prefix[5]! * 2 ** 16 + prefix[6]! * 2 ** 8 + prefix[7]!;
         if (totalLen < 16 || totalLen > MAX_EVENT_STREAM_FRAME_BYTES) {
           throw new Error(`Invalid Amazon Bedrock event-stream frame length: ${totalLen}`);
         }
         if (headersLen > totalLen - 16) {
           throw new Error(`Invalid Amazon Bedrock event-stream headers length: ${headersLen}`);
         }
-        if (buffer.length >= totalLen) {
-          const frame = parseEventStreamFrame(buffer.subarray(0, totalLen));
-          buffer = buffer.subarray(totalLen);
+        if (bufferedLength >= totalLen) {
+          const frame = parseEventStreamFrame(takeBytes(totalLen));
           if (frame !== undefined) yield frame;
           continue;
         }
       }
       const { done, value } = await reader.read();
       if (done) {
-        if (buffer.length > 0) throw new Error("Truncated Amazon Bedrock event-stream frame");
+        if (bufferedLength > 0) throw new Error("Truncated Amazon Bedrock event-stream frame");
         return;
       }
-      const merged = new Uint8Array(buffer.length + value.length);
-      merged.set(buffer);
-      merged.set(value, buffer.length);
-      buffer = merged;
+      if (value.length > 0) {
+        chunks.push(value);
+        bufferedLength += value.length;
+      }
     }
   } finally {
     await reader.cancel().catch(() => undefined);
@@ -725,9 +770,12 @@ function bedrockUsage(payload: Record<string, unknown>): Record<string, number> 
 function mapFinishReason(stopReason: string | undefined): string {
   switch (stopReason) {
     case "tool_use":
-      // Unreachable with tool calls: toolUse frames are refused above, so no
-      // tool_calls are ever emitted; never report a tool_calls finish.
-      return "stop";
+      // Fail closed like Kiro: toolUse frames are refused above, so a
+      // tool_use stop with no emitted tool calls is a truncated/malformed
+      // tool-use turn -- never present it as a successful "stop" completion.
+      // Callers only reach here when tools are not disabled
+      // (tool_choice:"none" suppression deliberately maps to "stop").
+      throw new Error("Amazon Bedrock stopReason tool_use: no tool calls are emitted; refusing to present it as a successful completion");
     case "malformed_tool_use":
       // Unreachable: both paths throw on malformed_tool_use before emitting.
       // Never present it as a well-formed tool_calls finish.

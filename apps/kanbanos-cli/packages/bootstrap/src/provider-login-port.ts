@@ -181,7 +181,13 @@ function substituteEndpointTokens(
     }
     // Replacer function: a string replacement would expand `$` sequences
     // ($&, $', $$, ...) in a caller-controlled host as substitution patterns.
-    return templateBaseUrl.replace(/your-resource\.[^/]+/, () => bareTenantHost);
+    const substituted = templateBaseUrl.replace(/your-resource\.[^/]+/, () => bareTenantHost);
+    if (substituted === templateBaseUrl) {
+      // "your-resource" without a dotted host suffix (e.g. https://your-resource/openai/v1):
+      // the regex is a no-op and would silently keep the placeholder host.
+      throw new Error("Login endpoint metadata is invalid; sign in again");
+    }
+    return substituted;
   }
   if (presentTokens.length === 0) return undefined;
   let metadata: Record<string, unknown>;

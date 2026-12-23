@@ -3,7 +3,7 @@
 // 首次 poll 即完成：credential.accessToken 为序列化 JSON（凭据库口径）,poll.apiKey 为原始 token
 // （materialize 用）,credential.endpoint 为 {accountId, gatewayId} JSON（端点 token 替换用）。
 import { createHash } from "node:crypto";
-import { readFile, realpath, stat } from "node:fs/promises";
+import { open, realpath } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { OAuthCredential } from "#auth/credential";
@@ -112,9 +112,26 @@ async function validateGoogleVertexAdcPath(
       }),
     );
     if (!roots.some((root) => isUnderRoot(real, root))) invalidAdc();
-    const fileStat = await stat(real);
-    if (!fileStat.isFile() || fileStat.size > 1024 * 1024) invalidAdc();
-    text = await readFile(real, "utf8");
+    // Bounded read: enforce 1MiB during the read itself, not only via stat,
+    // so a file grown/swapped after stat is never loaded unbounded.
+    const handle = await open(real, "r");
+    try {
+      const fileStat = await handle.stat();
+      if (!fileStat.isFile() || fileStat.size > 1024 * 1024) invalidAdc();
+      const chunks: Buffer[] = [];
+      let total = 0;
+      for (;;) {
+        const buf = Buffer.alloc(64 * 1024);
+        const { bytesRead } = await handle.read(buf, 0, buf.length, null);
+        if (bytesRead === 0) break;
+        total += bytesRead;
+        if (total > 1024 * 1024) invalidAdc();
+        chunks.push(buf.subarray(0, bytesRead));
+      }
+      text = Buffer.concat(chunks, total).toString("utf8");
+    } finally {
+      await handle.close().catch(() => undefined);
+    }
   } catch (error) {
     if (error instanceof AuthError) throw error;
     invalidAdc();
@@ -138,6 +155,7 @@ async function validateGoogleVertexAdcPath(
     (name) => typeof record?.[name] !== "string" || (record[name] as string).length === 0,
   );
   if (missing.length > 0) invalidAdc();
+  if (type === "service_account" && record["private_key_id"] !== undefined && typeof record["private_key_id"] !== "string") invalidAdc();
   return { realPath: realPath!, sha256: createHash("sha256").update(text!).digest("hex") };
 }
 

@@ -14,7 +14,7 @@
 // 与 metadataEvent usage；toolUseEvent 一律拒绝（CRC 无密钥），不产出工具调用，reasoning 事件丢弃（见返回合成说明）。
 
 import { createHash, createSign } from "node:crypto";
-import { readFile, realpath, stat } from "node:fs/promises";
+import { open, realpath } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
@@ -60,7 +60,11 @@ function isAdcCredentials(value: unknown): value is AdcCredentials {
     );
   }
   if (record["type"] === "service_account") {
-    return typeof record["client_email"] === "string" && typeof record["private_key"] === "string";
+    return (
+      typeof record["client_email"] === "string" &&
+      typeof record["private_key"] === "string" &&
+      (record["private_key_id"] === undefined || typeof record["private_key_id"] === "string")
+    );
   }
   return false;
 }
@@ -258,6 +262,35 @@ async function exchangeAdcToken(
   );
 }
 
+const ADC_MAX_BYTES = 1024 * 1024;
+
+/** Bounded read: enforce the 1MiB cap during the read itself (not only via a
+ * prior stat), so a file swapped/grown after stat is never loaded unbounded. */
+async function readAdcFileCapped(path: string): Promise<string> {
+  const handle = await open(path, "r");
+  try {
+    const fileStat = await handle.stat();
+    if (!fileStat.isFile() || fileStat.size > ADC_MAX_BYTES) {
+      throw new Error("Google Vertex ADC credentials file exceeds the 1MiB sign-in size limit; sign in again");
+    }
+    const chunks: Buffer[] = [];
+    let total = 0;
+    for (;;) {
+      const buf = Buffer.alloc(64 * 1024);
+      const { bytesRead } = await handle.read(buf, 0, buf.length, null);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > ADC_MAX_BYTES) {
+        throw new Error("Google Vertex ADC credentials file exceeds the 1MiB sign-in size limit; sign in again");
+      }
+      chunks.push(buf.subarray(0, bytesRead));
+    }
+    return Buffer.concat(chunks, total).toString("utf8");
+  } finally {
+    await handle.close().catch(() => undefined);
+  }
+}
+
 async function accessTokenForAdc(
   underlying: typeof fetch,
   credential: AdcCredentialRef,
@@ -266,23 +299,14 @@ async function accessTokenForAdc(
   // underlying 必须是 option-map 之下的 transport：token 表单 body 不是 JSON，
   // 过 option-map fetch 会被当模型请求体解析而 fail-closed，并污染 rawRequestBodyCapture。
   const realAdcPath = await containedAdcRealPath(adcPath);
-  // Same 1MiB cap as login validation: stat before reading so a replaced/oversized
-  // ADC file is never loaded fully into memory just to fingerprint-mismatch.
-  try {
-    const fileStat = await stat(realAdcPath);
-    if (!fileStat.isFile() || fileStat.size > 1024 * 1024) {
-      throw new Error("Google Vertex ADC credentials file exceeds the 1MiB sign-in size limit; sign in again");
-    }
-  } catch (error) {
-    if (error instanceof Error && /1MiB/.test(error.message)) throw error;
-    throw new Error(
-      "Google Vertex ADC credentials file not found (sign in again with this ADC path)",
-    );
-  }
+  // Same 1MiB cap as login validation, enforced during the read itself so a
+  // file swapped/grown between any stat and read is never loaded unbounded
+  // just to fingerprint-mismatch.
   let text: string;
   try {
-    text = await readFile(realAdcPath, "utf8");
-  } catch {
+    text = await readAdcFileCapped(realAdcPath);
+  } catch (error) {
+    if (error instanceof Error && /1MiB/.test(error.message)) throw error;
     throw new Error(
       "Google Vertex ADC credentials file not found (sign in again with this ADC path)",
     );
@@ -723,11 +747,12 @@ function buildKiroRequest(body: {
   );
   const toolSpecs = toolChoiceIsNone(body.tool_choice) ? [] : Array.isArray(body.tools)
     ? body.tools.flatMap((tool: unknown) => {
-        if (typeof tool !== "object" || tool === null) throw new Error("Malformed Kiro tool spec: tool entry must be an object");
+        if (typeof tool !== "object" || tool === null || Array.isArray(tool)) throw new Error("Malformed Kiro tool spec: tool entry must be an object");
         const fn = (tool as Record<string, unknown>)["function"];
-        if (typeof fn !== "object" || fn === null) throw new Error("Malformed Kiro tool spec: missing function object");
+        if (typeof fn !== "object" || fn === null || Array.isArray(fn)) throw new Error("Malformed Kiro tool spec: missing function object");
         const record = fn as Record<string, unknown>;
         if (typeof record["name"] !== "string" || record["name"].length === 0) throw new Error("Malformed Kiro tool spec: function.name must be a non-empty string");
+        if (record["parameters"] !== undefined && (typeof record["parameters"] !== "object" || record["parameters"] === null || Array.isArray(record["parameters"]))) throw new Error("Malformed Kiro tool spec: function.parameters must be a JSON schema object");
         return [
           {
             toolSpecification: {
@@ -1025,34 +1050,77 @@ const MAX_EVENT_STREAM_FRAME_BYTES = 16 * 1024 * 1024;
 
 async function* iterateKiroFrames(body: ReadableStream<Uint8Array>): AsyncGenerator<KiroFrame> {
   const reader = body.getReader();
-  let buffer = new Uint8Array(0);
+  // Chunked accumulation (same as Bedrock): retain chunks head-indexed and
+  // materialize a frame only once complete -- O(frame) copying, not O(n^2).
+  const chunks: Uint8Array[] = [];
+  let head = 0;
+  let headOffset = 0;
+  let bufferedLength = 0;
+  const peekBytes = (n: number): Uint8Array => {
+    const out = new Uint8Array(n);
+    let written = 0;
+    let skip = headOffset;
+    for (let i = head; i < chunks.length && written < n; i += 1) {
+      const chunk = chunks[i]!;
+      const avail = chunk.length - skip;
+      if (avail <= 0) { skip = 0; continue; }
+      const take = Math.min(avail, n - written);
+      out.set(chunk.subarray(skip, skip + take), written);
+      written += take;
+      skip = 0;
+    }
+    return out;
+  };
+  const takeBytes = (n: number): Uint8Array => {
+    const out = peekBytes(n);
+    let remaining = n;
+    while (remaining > 0) {
+      const chunk = chunks[head]!;
+      const avail = chunk.length - headOffset;
+      if (avail <= remaining) {
+        remaining -= avail;
+        bufferedLength -= avail;
+        head += 1;
+        headOffset = 0;
+      } else {
+        headOffset += remaining;
+        bufferedLength -= remaining;
+        remaining = 0;
+      }
+    }
+    if (head > 1024 && head * 2 > chunks.length) {
+      chunks.splice(0, head);
+      head = 0;
+    }
+    return out;
+  };
   try {
     for (;;) {
-      if (buffer.length >= 12) {
-        const totalLen = buffer[0]! * 2 ** 24 + buffer[1]! * 2 ** 16 + buffer[2]! * 2 ** 8 + buffer[3]!;
-        const headersLen = buffer[4]! * 2 ** 24 + buffer[5]! * 2 ** 16 + buffer[6]! * 2 ** 8 + buffer[7]!;
+      if (bufferedLength >= 12) {
+        const prefix = peekBytes(12);
+        const totalLen = prefix[0]! * 2 ** 24 + prefix[1]! * 2 ** 16 + prefix[2]! * 2 ** 8 + prefix[3]!;
+        const headersLen = prefix[4]! * 2 ** 24 + prefix[5]! * 2 ** 16 + prefix[6]! * 2 ** 8 + prefix[7]!;
         if (totalLen < 16 || totalLen > MAX_EVENT_STREAM_FRAME_BYTES) {
           throw new Error(`Invalid Kiro event-stream frame length: ${totalLen}`);
         }
         if (headersLen > totalLen - 16) {
           throw new Error(`Invalid Kiro event-stream headers length: ${headersLen}`);
         }
-        if (buffer.length >= totalLen) {
-          const frame = parseEventStreamFrame(buffer.subarray(0, totalLen));
-          buffer = buffer.subarray(totalLen);
+        if (bufferedLength >= totalLen) {
+          const frame = parseEventStreamFrame(takeBytes(totalLen));
           if (frame !== undefined) yield frame;
           continue;
         }
       }
       const { done, value } = await reader.read();
       if (done) {
-        if (buffer.length > 0) throw new Error("Truncated Kiro event-stream frame");
+        if (bufferedLength > 0) throw new Error("Truncated Kiro event-stream frame");
         return;
       }
-      const merged = new Uint8Array(buffer.length + value.length);
-      merged.set(buffer);
-      merged.set(value, buffer.length);
-      buffer = merged;
+      if (value.length > 0) {
+        chunks.push(value);
+        bufferedLength += value.length;
+      }
     }
   } finally {
     await reader.cancel().catch(() => undefined);

@@ -541,6 +541,9 @@ describe("bedrock-converse-stream wire mapping", () => {
     await expect(shimFor(framesFor("malformed_tool_use"))("https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions", init)).rejects.toThrow(/malformed_tool_use/);
     const malformedStream = await shimFor(framesFor("malformed_tool_use"))("https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }], stream: true }) });
     await expect(malformedStream.text()).rejects.toThrow(/malformed_tool_use/);
+    await expect(shimFor(framesFor("tool_use"))("https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions", init)).rejects.toThrow(/tool_use/);
+    const toolUseStream = await shimFor(framesFor("tool_use"))("https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }], stream: true }) });
+    await expect(toolUseStream.text()).rejects.toThrow(/tool_use/);
     expect(seenRedirect).toBe("error");
     const unknown = (await (await shimFor(framesFor("some_new_reason"))("https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions", init)).json()) as { choices: Array<{ finish_reason: string; message: { content: string } }> };
     expect(unknown.choices[0]?.finish_reason).toBe("stop");
@@ -572,7 +575,7 @@ describe("bedrock-converse-stream wire mapping", () => {
   it("malformed tool specs throw instead of being silently dropped", async () => {
     const underlying = vi.fn<typeof fetch>(async () => new Response("never"));
     const shim = createBedrockConverseFetch(underlying, { apiKey: TEST_CREDENTIALS });
-    for (const tools of [[null], ["x"], [{}], [{ function: {} }], [{ function: { name: 42 } }], [{ function: { name: "" } }]]) {
+    for (const tools of [[null], ["x"], [{}], [{ function: {} }], [{ function: { name: 42 } }], [{ function: { name: "" } }], [[{ function: { name: "f" } }]], [{ function: { name: "f", parameters: [] } }], [{ function: { name: "f", parameters: "x" } }], [{ function: { name: "f", parameters: null } }]]) {
       await expect(
         shim("https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions", {
           method: "POST",
