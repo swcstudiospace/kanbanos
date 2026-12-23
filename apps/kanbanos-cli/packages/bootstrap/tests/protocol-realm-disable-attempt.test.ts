@@ -6,6 +6,7 @@ import {
   resolveUltrathinkHostEnv,
 } from "../src/connectors-boot/index.js";
 import {
+  needsPerSessionRealmPlugin,
   recordProtocolRealmDisableAttempts,
   recordProtocolRealmDisableAttemptsOnFailure,
 } from "../src/kanbanos-protocol-entrypoint.js";
@@ -302,5 +303,31 @@ describe("resolveUltrathinkHostEnv (F-3)", () => {
     const result = resolveUltrathinkHostEnv({ ultrathink_host: "victim-host", OTHER: "kept" }, false);
     expect("ultrathink_host" in result).toBe(false);
     expect(result.OTHER).toBe("kept");
+  });
+});
+
+describe("needsPerSessionRealmPlugin (F-4)", () => {
+  it("is true only for a read_only-narrowed session in a honoured-off startup with no startup plugin", () => {
+    const narrowed = { KANBANOS_REALM: "read_only" };
+    expect(
+      needsPerSessionRealmPlugin({ sessionEnv: narrowed, offHonoured: true, hasStartupRealmPlugin: false }),
+    ).toBe(true);
+    expect(
+      needsPerSessionRealmPlugin({ sessionEnv: { kanbanos_realm: " READ_ONLY " }, offHonoured: true, hasStartupRealmPlugin: false }),
+    ).toBe(true);
+    // Startup plugin already registered, or the session was not narrowed.
+    expect(
+      needsPerSessionRealmPlugin({ sessionEnv: narrowed, offHonoured: true, hasStartupRealmPlugin: true }),
+    ).toBe(false);
+    expect(
+      needsPerSessionRealmPlugin({ sessionEnv: narrowed, offHonoured: false, hasStartupRealmPlugin: false }),
+    ).toBe(false);
+    expect(
+      needsPerSessionRealmPlugin({
+        sessionEnv: { KANBANOS_REALM: "off" },
+        offHonoured: true,
+        hasStartupRealmPlugin: false,
+      }),
+    ).toBe(false);
   });
 });

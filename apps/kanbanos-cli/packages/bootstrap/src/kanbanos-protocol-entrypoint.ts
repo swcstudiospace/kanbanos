@@ -1,7 +1,9 @@
 import { createNodePluginAdapter } from "@kanbanos/adapters/plugins";
 import {
+  REALM_ENV_KEY,
   REALM_OFF_BANNER,
   applyRealmEnvOverlay,
+  parseRealmModeEnv,
   recordRealmDisableAttempts,
   resolveRealmEnvOverlay,
   type RealmEnvOverlayResolution,
@@ -275,6 +277,28 @@ export function recordProtocolRealmDisableAttemptsOnFailure(input: {
   }
 }
 
+/**
+ * True when a per-session app must provision its own Realm plugin: the
+ * startup plan honoured a dev-only `off` (so no startup-global plugin was
+ * registered), yet the caller's `read_only` narrowing made the session env
+ * `read_only`. Env semantics alone would claim a Realm session that has no
+ * plugin/provision behind it, so the entrypoint creates a per-session
+ * plugin for exactly this case (and fails session creation if that throws,
+ * rather than silently handing out a plugin-less `read_only` session).
+ */
+export function needsPerSessionRealmPlugin(input: {
+  readonly sessionEnv: Readonly<Record<string, string | undefined>>;
+  readonly offHonoured: boolean;
+  readonly hasStartupRealmPlugin: boolean;
+}): boolean {
+  if (!input.offHonoured || input.hasStartupRealmPlugin) return false;
+  return Object.keys(input.sessionEnv).some(
+    (key) =>
+      key.toLowerCase() === REALM_ENV_KEY.toLowerCase() &&
+      parseRealmModeEnv(input.sessionEnv[key]) === "read_only",
+  );
+}
+
 // Realm env sanitisation is owned by `@kanbanos/realm-client`: both the Realm
 // plugin child env and every per-session app env pass through the shared
 // `applyRealmEnvOverlay` with the single startup plan from
@@ -341,6 +365,9 @@ export async function runKanbanOSProtocolAgent(
   let mcpTelemetryTracker: McpTelemetryTracker | undefined;
   let connectorBoot: ConnectorBootHandle | undefined;
   let realmPlugin: ReturnType<typeof createRealmPlugin> | undefined;
+  // Per-session plugins provisioned for narrowed sessions in a honoured-off
+  // startup (see `needsPerSessionRealmPlugin`); closed with the startup one.
+  const sessionRealmPlugins: ReturnType<typeof createRealmPlugin>[] = [];
   // 启动期 realm 路由结果，留给 createKanbanOSApp 闭包净化每会话 app env（见
   // `applyRealmEnvOverlay`）。try 内赋值；路由若抛错保持 undefined，闭包 fail-closed 删键。
   let appRealmEnvPlan: RealmEnvOverlayResolution | undefined;
@@ -789,6 +816,38 @@ export async function runKanbanOSProtocolAgent(
         if (telemetryDeviceMid) {
           sessionEnv.KANBANOS_TELEMETRY_DEVICE_MID = telemetryDeviceMid;
         }
+        // F-4: a caller `read_only` narrowing of a honoured-off startup gets
+        // `read_only` env semantics, but startup-global registration skipped
+        // the Realm plugin entirely. Provision a per-session plugin (with the
+        // narrowed child env) so the session env never claims an isolation
+        // layer that does not exist; a creation failure throws and fails
+        // session creation closed instead of degrading to plugin-less.
+        if (
+          needsPerSessionRealmPlugin({
+            sessionEnv,
+            offHonoured: appRealmEnvPlan?.offHonoured ?? false,
+            hasStartupRealmPlugin: realmPlugin !== undefined,
+          })
+        ) {
+          const narrowedRealmEnv = applyRealmEnvOverlay(
+            { ...(options.env ?? process.env), [REALM_ENV_KEY]: "read_only" },
+            appRealmEnvPlan,
+          );
+          const perSessionRealmPlugin = createRealmPlugin({
+            workspaceRoot: options.cwd ?? process.cwd(),
+            env: narrowedRealmEnv,
+            logger,
+          });
+          sessionRealmPlugins.push(perSessionRealmPlugin);
+          appOptions.realmPlugin = perSessionRealmPlugin;
+          logger.warn(
+            "Provisioned a per-session Realm plugin for a read_only-narrowed session in a honoured-off startup",
+            {
+              event: "kanbanos_protocol.realm_env.narrowed_session_plugin_provisioned",
+              module: "bootstrap.kanbanos_protocol",
+            },
+          );
+        }
         return createKanbanOSApp({
           ...applyProtocolProviderRegistry(
             applyProtocolPresentationSurface(appOptions, presentationSurface),
@@ -926,6 +985,7 @@ export async function runKanbanOSProtocolAgent(
   } finally {
     connectorBoot?.close();
     await realmPlugin?.close().catch(() => undefined);
+    await Promise.allSettled(sessionRealmPlugins.map((plugin) => plugin.close()));
     credentialCipherBridge?.dispose();
     options.lifecycle?.requestShutdown();
     await officialCommandEndpoint?.close().catch((error: unknown) => {
