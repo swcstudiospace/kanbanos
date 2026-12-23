@@ -70,7 +70,7 @@ export function decodeBedrockCredentials(apiKey: string | undefined): BedrockCre
     ["secretAccessKey", secretAccessKey],
     ...(sessionToken !== undefined ? [["sessionToken", sessionToken] as const] : []),
   ] as const) {
-    if (EMBEDDED_WHITESPACE_OR_CONTROL.test(value.trim())) {
+    if (EMBEDDED_WHITESPACE_OR_CONTROL.test(value)) {
       throw new Error(`Amazon Bedrock credential ${name} is invalid; sign in again`);
     }
   }
@@ -381,6 +381,7 @@ function buildConverseRequest(body: {
       pushMessage("user", blocks.length > 0 ? blocks : [{ text: "" }]);
     }
   }
+  if (body.tools !== undefined && !Array.isArray(body.tools)) throw new Error("Malformed Amazon Bedrock tool spec: tools must be an array");
   const tools = Array.isArray(body.tools)
     ? body.tools.flatMap((tool: unknown) => {
         if (typeof tool !== "object" || tool === null || Array.isArray(tool)) throw new Error("Malformed Amazon Bedrock tool spec: tool entry must be an object");
@@ -923,7 +924,7 @@ export function createBedrockConverseFetch(
     // "a/../../b", "..%2F..%2Fb") — so the model id stays a single path
     // segment in the signed URL. Separators per se are fine: legitimate
     // custom-model / provisioned-throughput ARNs contain "/", and
-    // encodeURIComponent(model) below keeps them one %2F segment. Fail closed.
+    // encodeRfc3986(model) below keeps them one %2F segment. Fail closed.
     let decodedModel = model;
     try {
       decodedModel = decodeURIComponent(model);
@@ -934,7 +935,7 @@ export function createBedrockConverseFetch(
       throw new Error(`Amazon Bedrock model id is invalid: refusing dot-segment model id ${JSON.stringify(model)}`);
     }
     const prefix = base.pathname.replace(/\/chat\/completions$/, "").replace(/\/+$/, "");
-    const urlPath = `${prefix}/model/${encodeURIComponent(model)}/converse-stream`;
+    const urlPath = `${prefix}/model/${encodeRfc3986(model)}/converse-stream`;
     const url = `${base.origin}${urlPath}`;
     const signed = signBedrockRequest({
       host: base.host,

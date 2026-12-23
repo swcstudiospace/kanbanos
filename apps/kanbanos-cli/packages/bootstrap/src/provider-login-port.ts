@@ -137,6 +137,7 @@ function unsupportedLoginMessage(
 function substituteEndpointTokens(
   templateBaseUrl: string,
   endpoint: string | undefined,
+  templateApiType?: string,
 ): string | undefined {
   const tokenKeys = [
     ["<account>", "accountId"],
@@ -153,7 +154,7 @@ function substituteEndpointTokens(
   if (templateBaseUrl.startsWith(SNOWFLAKE_PLACEHOLDER_ORIGIN)) {
     return endpoint + templateBaseUrl.slice(SNOWFLAKE_PLACEHOLDER_ORIGIN.length);
   }
-  if (templateBaseUrl.includes("your-resource")) {
+  if (templateApiType === "azure-openai-responses" && templateBaseUrl.includes("your-resource")) {
     // Azure 模板占位 tenant：登录绑定的 tenantHost（endpoint 元数据）替换整个占位 host 段，
     // 使物化出的 Personal Provider 指向操作者自己的 tenant 而非 your-resource；
     // 只换首标签会保留模板的 .openai.azure.com 后缀，与 *.azure.cn/*.cognitiveservices.* pin 不符。
@@ -244,7 +245,7 @@ export async function materializeLoginProvider(
     const substitutedBaseUrl =
       templateBaseUrl === undefined
         ? undefined
-        : substituteEndpointTokens(templateBaseUrl, input.endpoint);
+        : substituteEndpointTokens(templateBaseUrl, input.endpoint, template?.api?.type);
     const apiOverride =
       substitutedBaseUrl === undefined
         ? undefined
@@ -310,9 +311,10 @@ function credentialEntryFlow(
   const values: Record<string, string> = {};
   const missing: string[] = [];
   for (const name of required) {
-    const value = fields?.[name]?.trim() ?? "";
+    const rawValue = fields?.[name] ?? "";
+    const value = rawValue.trim();
     if (value === "") missing.push(name);
-    else values[name] = value;
+    else values[name] = providerId === "amazon-bedrock" && (name === "accessKeyId" || name === "secretAccessKey") ? rawValue : value;
   }
   // 可选字段透传仅限声明它的 provider（amazon-bedrock sessionToken）；其余 provider 即使
   // 调用方带了 stray sessionToken 也不得进入 values（auth 层按各 provider spec 拒绝/忽略）。

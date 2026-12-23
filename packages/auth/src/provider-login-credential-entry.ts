@@ -70,7 +70,7 @@ const CREDENTIAL_ENTRY_SPECS: Readonly<Record<string, CredentialEntrySpec>> = {
  * not-found / invalid-JSON / wrong-type, so login validation cannot be used
  * as a local file existence/content oracle. */
 function invalidAdc(): never {
-  throw new AuthError("invalid_credential", "ADC credentials file is invalid; enter a readable ADC .json file under your home, current, or temp directory");
+  throw new AuthError("invalid_credential", "ADC credentials file is invalid; enter a readable ADC file under your home, current, or temp directory");
 }
 
 function isUnderRoot(filePath: string, root: string): boolean {
@@ -87,7 +87,7 @@ function isUnderRoot(filePath: string, root: string): boolean {
 }
 
 /** Vertex ADC 文件校验（同 oh-my-pi google-auth.ts 的来源形状）：
- * .json regular file (size-capped) contained under home/cwd/tmp (after
+ * regular file (size-capped, any extension — the runtime honors noext paths) contained under home/cwd/tmp (after
  * realpath, so symlinks cannot escape), parseable JSON, type
  * authorized_user|service_account with required fields present.
  * Async fs/promises only: a large/special file must never block the auth
@@ -98,7 +98,7 @@ function isUnderRoot(filePath: string, root: string): boolean {
 async function validateGoogleVertexAdcPath(
   adcPath: string,
 ): Promise<{ realPath: string; sha256: string }> {
-  if (!/\.json$/i.test(adcPath) || /[\u0000-\u001f\u007f]/.test(adcPath)) invalidAdc();
+  if (/[\u0000-\u001f\u007f]/.test(adcPath)) invalidAdc();
   let text: string;
   let realPath: string;
   try {
@@ -249,7 +249,8 @@ export async function credentialEntryResult(
     }
     const embeddedWhitespaceOrControl = /[\s\u0000-\u001f\u007f]/;
     for (const name of ["accessKeyId", "secretAccessKey"] as const) {
-      if (embeddedWhitespaceOrControl.test(values[name]!)) {
+      const rawValue = flow.fields[name] ?? "";
+      if (rawValue !== rawValue.trim() || embeddedWhitespaceOrControl.test(values[name]!)) {
         throw new AuthError("invalid_credential", `${name} is invalid`);
       }
     }

@@ -72,6 +72,14 @@ describe("credentialEntryResult — google-vertex ADC validation", () => {
     expect(JSON.parse(result.credential.endpoint)).toEqual({});
   });
 
+  it("accepts a valid ADC file without a .json extension (runtime honors noext paths)", async () => {
+    const adcPath = await writeAdc(roots.tmp, "creds-noext", VALID_ADC);
+    const result = await credentialEntryResult(vertexFlow({ adcPath }), NOW_MS);
+    const serialized = JSON.parse(result.apiKey.reveal()) as Record<string, string>;
+    expect(serialized["adcPath"]).toBe(await realpath(adcPath));
+    expect(serialized["adcSha256"]).toBe(createHash("sha256").update(VALID_ADC).digest("hex"));
+  });
+
   it("rejects an ADC file outside home/cwd/tmp roots", async () => {
     const outside = await mkdtemp(join(dirname(roots.tmp), "kanbanos-auth-outside-"));
     outsideDirs.push(outside);
@@ -84,9 +92,8 @@ describe("credentialEntryResult — google-vertex ADC validation", () => {
     );
   });
 
-  it("rejects non-.json, oversized, malformed-JSON and wrong-type ADC files", async () => {
+  it("rejects oversized, malformed-JSON and wrong-type ADC files", async () => {
     const cases: Array<[string, string]> = [
-      ["adc.txt", VALID_ADC],
       ["big.json", "x".repeat(1024 * 1024 + 1)],
       ["broken.json", "{not json"],
       ["wrong-type.json", JSON.stringify({ type: "external_account" })],
@@ -168,6 +175,12 @@ describe("credentialEntryResult — amazon-bedrock validation", () => {
     await expect(
       credentialEntryResult(bedrockFlow({ ...validFields, sessionToken: "tok en" }), NOW_MS),
     ).rejects.toThrow(/sessionToken is invalid/);
+    await expect(
+      credentialEntryResult(bedrockFlow({ ...validFields, accessKeyId: " AKIAEXAMPLE" }), NOW_MS),
+    ).rejects.toThrow(/accessKeyId is invalid/);
+    await expect(
+      credentialEntryResult(bedrockFlow({ ...validFields, secretAccessKey: "secretExample123 " }), NOW_MS),
+    ).rejects.toThrow(/secretAccessKey is invalid/);
   });
 });
 

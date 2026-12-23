@@ -40,11 +40,9 @@ function normalizeExpiresInSec(value: unknown): number {
  * token endpoint cannot force unbounded allocation via response.json(). */
 async function readTokenResponseText(response: Response): Promise<string> {
   if (response.body === null) {
-    const buf = await response.arrayBuffer();
-    if (buf.byteLength > MAX_TOKEN_RESPONSE_BYTES) {
-      throw new Error("Google OAuth token exchange response exceeds the 1MiB size limit");
-    }
-    return new TextDecoder().decode(buf);
+    // No stream to bound during the read: refusing beats an unbounded
+    // arrayBuffer() allocation that is only size-checked afterwards.
+    throw new Error("Google OAuth token exchange response body is missing; refusing an unbounded read past the 1MiB size limit");
   }
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -771,6 +769,7 @@ function buildKiroRequest(body: {
   profileArn?: string;
 }): Record<string, unknown> {
   assertKiroToolChoiceSupported(body.tool_choice);
+  if (body.tools !== undefined && !Array.isArray(body.tools)) throw new Error("Malformed Kiro tool spec: tools must be an array");
   const modelId = body.model ?? "";
   const turns = toKiroTurns(body.messages ?? []);
   const current: KiroTurn =

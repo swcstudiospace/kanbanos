@@ -260,6 +260,12 @@ describe("bedrock-converse-stream wire mapping", () => {
     expect(() =>
       decodeBedrockCredentials(JSON.stringify({ accessKeyId: "AKIA", secretAccessKey: "s\ncret" })),
     ).toThrow(/secretAccessKey is invalid/);
+    expect(() =>
+      decodeBedrockCredentials(JSON.stringify({ accessKeyId: " AKIA", secretAccessKey: "s", region: "us-east-1" })),
+    ).toThrow(/accessKeyId is invalid/);
+    expect(() =>
+      decodeBedrockCredentials(JSON.stringify({ accessKeyId: "AKIA", secretAccessKey: "s ", region: "us-east-1" })),
+    ).toThrow(/secretAccessKey is invalid/);
     // Missing region fails closed instead of falling back to hostRegion/us-east-1 at fetch time.
     expect(() =>
       decodeBedrockCredentials(JSON.stringify({ accessKeyId: "AKIA", secretAccessKey: "s" })),
