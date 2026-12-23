@@ -336,20 +336,22 @@ export function planLinearColumnMove(
       : normalizeLinearColumnStateOverrides(columnStateOverrides);
   const override = normalized[column];
   const targetState = override ?? LINEAR_COLUMN_STATE[column];
-  // 目标列的生效状态名（覆盖或默认）若与另一可移动列的生效状态名相同（不区分
-  // 大小写）——无论哪个是默认名、哪个是自定义覆盖（如 done 映射到 Canceled，
-  // 或 running 映射到 Done 时向 done 移动）——视为冲突并拒绝移动
-  // （state-conflict），绝不静默回退本列默认冒充已保存映射（F-2/F-4）。
+  // 任两可移动列的生效状态名相同（不区分大小写）——无论涉及目标列与否、
+  // 无论哪个是默认名哪个是自定义覆盖——映射整体即冲突，拒绝移动
+  // （state-conflict，F-22），绝不静默回退本列默认冒充已保存映射（F-2/F-4）。
   // 只比其他列的生效名（覆盖或默认）：某列已被覆盖改名（如 failed→'Closed'）
   // 就让出了其默认名 'Canceled'，done→'Canceled' 不再与任何列生效名相撞，
   // 不得仅因撞上已让出的默认名误判冲突（F-8）。
-  const targetLower = targetState.toLowerCase();
-  const namesOtherColumnState = MOVABLE_LINEAR_COLUMNS.some(
-    (other) =>
-      other !== column &&
-      (normalized[other] ?? LINEAR_COLUMN_STATE[other]).toLowerCase() === targetLower,
-  );
-  if (namesOtherColumnState) return { ok: false, reason: "state-conflict" };
+  // F-22: the whole effective mapping must be unambiguous, not only vs the
+  // target column — two non-target columns sharing an effective name
+  // (e.g. {done:'Shipped', running:'SHIPPED'}) make the persisted mapping
+  // ambiguous, so any move under it is a state-conflict.
+  const seenNames = new Map<string, BoardColumnId>();
+  for (const movable of MOVABLE_LINEAR_COLUMNS) {
+    const effective = (normalized[movable] ?? LINEAR_COLUMN_STATE[movable]).toLowerCase();
+    if (seenNames.has(effective)) return { ok: false, reason: "state-conflict" };
+    seenNames.set(effective, movable);
+  }
   return {
     ok: true,
     issueRefs: linear.map((issue) => issue.identifier ?? issue.id),

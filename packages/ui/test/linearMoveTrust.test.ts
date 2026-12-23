@@ -43,7 +43,7 @@ describe("linearMoveTrust", () => {
     expect(saved).toEqual({ done: "Duplicate", running: "Shipping" });
     // F-12: with no prior trusted base, saving one column must not adopt
     // unedited draft-seed columns wholesale.
-    expect(trustedOverridesAfterSave(saved, new Set(["running"]))).toEqual({
+    expect(trustedOverridesAfterSave(saved, new Set(["running"]), {})).toEqual({
       running: "Shipping",
     });
     // Mount/scope seed retained via the trusted base (initialTrustedOverrides).
@@ -58,7 +58,7 @@ describe("linearMoveTrust", () => {
     expect(trustedOverridesAfterSave({}, new Set(["done"]), { done: "Shipped" })).toEqual({});
     // No edited-columns set: fail closed to only the prior trusted base (F-2),
     // never whole-draft trust.
-    expect(trustedOverridesAfterSave(saved)).toEqual({});
+    expect(trustedOverridesAfterSave(saved, undefined, {})).toEqual({});
     expect(trustedOverridesAfterSave(saved, undefined, { done: "Shipped" })).toEqual({
       done: "Shipped",
     });
@@ -69,7 +69,7 @@ describe("linearMoveTrust", () => {
     const draft = { done: "Duplicate", running: "Shipping", backlog: "Todo+" };
     // F-12: no trusted base => only the edited column is persisted/trusted;
     // unedited draft seeds are not adopted.
-    expect(persistedOverridesAfterSave(draft, new Set(["running"]))).toEqual({
+    expect(persistedOverridesAfterSave(draft, new Set(["running"]), {})).toEqual({
       running: "Shipping",
     });
     // Trusted base (mount seed) retained for unedited columns only.
@@ -82,11 +82,11 @@ describe("linearMoveTrust", () => {
     expect(persistedOverridesAfterSave({ done: "Shipped" }, new Set(), { done: "Shipped" })).toEqual({ done: "Shipped" });
     // Empty edited set fails closed to the trusted base like the undefined-set
     // path: a stale/externally-changed draft seed is never re-trusted wholesale (F-9).
-    expect(trustedOverridesAfterSave({ done: "Duplicate" }, new Set())).toEqual({});
+    expect(trustedOverridesAfterSave({ done: "Duplicate" }, new Set(), {})).toEqual({});
     expect(trustedOverridesAfterSave({ done: "Duplicate" }, new Set(), { running: "Shipping" })).toEqual({ running: "Shipping" });
-    expect(persistedOverridesAfterSave({ done: "Shipped" }, new Set())).toEqual({});
+    expect(persistedOverridesAfterSave({ done: "Shipped" }, new Set(), {})).toEqual({});
     // No edited-columns set: fail closed to the (empty) trusted base, not the whole draft (F-2).
-    expect(persistedOverridesAfterSave(draft)).toEqual({});
+    expect(persistedOverridesAfterSave(draft, undefined, {})).toEqual({});
     expect(persistedOverridesAfterSave(draft, undefined, { done: "Shipped" })).toEqual({
       done: "Shipped",
     });

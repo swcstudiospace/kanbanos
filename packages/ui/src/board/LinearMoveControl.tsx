@@ -80,15 +80,17 @@ export function LinearMoveControl({
   useEffect(() => () => {
     moveGenerationRef.current += 1;
   }, []);
-  // Scope-change generation bump lives in an effect, not render (F-11):
-  // mutating a ref during render breaks under StrictMode double-render
-  // (the reset branch can be skipped on the second pass). The render
-  // adjustment below still resets state synchronously; this effect only
-  // invalidates in-flight moves, which settle after commit.
+  // F-19: the scope-change generation bump also lives in the render-phase
+  // adjustment below (synchronous with the state reset), so a move promise
+  // settling between the scope-change commit and this passive effect flush
+  // already sees a stale generation. A spurious bump from a discarded
+  // render only fails closed (invalidates an in-flight move). The effect
+  // stays as a belt-and-braces invalidation on commit.
   useEffect(() => {
     moveGenerationRef.current += 1;
   }, [scopeKey]);
   if (prevScopeKey !== scopeKey) {
+    moveGenerationRef.current += 1;
     setPrevScopeKey(scopeKey);
     setPrevSerializedProp(serializedProp);
     setOwnSavedSerialized(null);

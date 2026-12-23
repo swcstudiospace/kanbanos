@@ -2,6 +2,7 @@ import {
   normalizeLinearColumnStateOverrides,
   type LinearColumnStateOverrides,
 } from "@kanbanos/shared";
+import { useSyncExternalStore } from "react";
 import { readSafeLocalStorage, writeSafeLocalStorage } from "@/lib/browserEnvironment.js";
 
 /** 看板列→Linear 状态名覆盖表（按 workspace 存于 localStorage；渲染端本地偏好，非服务端事实）。 */
@@ -64,5 +65,56 @@ export function writeLinearColumnStateOverrides(
   const normalized = normalizeLinearColumnStateOverrides(overrides);
   if (Object.keys(normalized).length === 0) delete all[key];
   else all[key] = normalized;
-  return writeSafeLocalStorage(STORAGE_KEY, JSON.stringify(all));
+  const ok = writeSafeLocalStorage(STORAGE_KEY, JSON.stringify(all));
+  if (ok) notifyLinearColumnStateOverridesListeners();
+  return ok;
+}
+
+// F-21: localStorage is an external mutable store — subscribe via
+// useSyncExternalStore (cached snapshot per raw value) instead of reading
+// it impurely in render. Same-tab writes notify directly; other tabs
+// arrive via the window "storage" event.
+const EMPTY_OVERRIDES: LinearColumnStateOverrides = {};
+const listeners = new Set<() => void>();
+let cachedRaw: string | null | undefined;
+let cachedAll: Record<string, LinearColumnStateOverrides> | undefined;
+function notifyLinearColumnStateOverridesListeners(): void {
+  for (const listener of [...listeners]) listener();
+}
+export function subscribeLinearColumnStateOverrides(onStoreChange: () => void): () => void {
+  listeners.add(onStoreChange);
+  const onStorage = (event: StorageEvent): void => {
+    if (event.key === null || event.key === STORAGE_KEY) onStoreChange();
+  };
+  try {
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      window.addEventListener("storage", onStorage);
+    }
+  } catch { /* storage-less env: same-tab notify still works */ }
+  return () => {
+    listeners.delete(onStoreChange);
+    try {
+      if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+        window.removeEventListener("storage", onStorage);
+      }
+    } catch { /* ignore */ }
+  };
+}
+function snapshotFor(workspacePath: string, workspaceIdentity?: string): LinearColumnStateOverrides {
+  const raw = readSafeLocalStorage(STORAGE_KEY);
+  if (raw !== cachedRaw || cachedAll === undefined) {
+    cachedRaw = raw;
+    cachedAll = readAll();
+  }
+  return cachedAll[workspaceKey(workspacePath, workspaceIdentity)] ?? EMPTY_OVERRIDES;
+}
+export function useLinearColumnStateOverrides(
+  workspacePath: string,
+  workspaceIdentity?: string,
+): LinearColumnStateOverrides {
+  return useSyncExternalStore(
+    subscribeLinearColumnStateOverrides,
+    () => snapshotFor(workspacePath, workspaceIdentity),
+    () => EMPTY_OVERRIDES,
+  );
 }

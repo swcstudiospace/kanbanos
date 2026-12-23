@@ -67,8 +67,10 @@ export function trustedOverridesAfterExternalChange(params: {
  */
 export function trustedOverridesAfterSave(
   saved: LinearColumnStateOverrides,
-  editedColumns?: Iterable<string>,
-  currentTrusted: LinearColumnStateOverrides = {},
+  editedColumns: Iterable<string> | undefined,
+  // F-20: required (pass {} explicitly when there is none) so no caller can
+  // silently drop the trusted base a no-edit/draft-seed save depends on.
+  currentTrusted: LinearColumnStateOverrides,
 ): LinearColumnStateOverrides {
   const normalizedSaved = normalizeLinearColumnStateOverrides(saved);
   const trusted: Record<string, string> = {
@@ -88,8 +90,9 @@ export function trustedOverridesAfterSave(
 
 export function persistedOverridesAfterSave(
   draft: Readonly<Record<string, string>>,
-  editedColumns?: Iterable<string>,
-  currentTrusted: LinearColumnStateOverrides = {},
+  editedColumns: Iterable<string> | undefined,
+  // F-20: required trusted base ({} explicitly when none) — see above.
+  currentTrusted: LinearColumnStateOverrides,
 ): LinearColumnStateOverrides {
   return trustedOverridesAfterSave(overridesFromDraft(draft), editedColumns, currentTrusted);
 }

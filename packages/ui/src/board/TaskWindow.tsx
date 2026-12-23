@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
   groupTaskIssuesByState,
   type BoardColumnId,
@@ -16,7 +16,7 @@ import { TrackerTokenForm } from "@/board/TrackerTokenForm.js";
 import { LinearMoveControl } from "@/board/LinearMoveControl.js";
 import {
   linearColumnStateScopeKey,
-  readLinearColumnStateOverrides,
+  useLinearColumnStateOverrides,
   writeLinearColumnStateOverrides,
 } from "@/board/linearColumnStatePreference.js";
 import { deriveSessionTimeline, type SessionTimelineEntry } from "@/board/sessionTimelineModel.js";
@@ -102,18 +102,11 @@ export function TaskWindow({
   // nor can execute a move with it. Call sites also key TaskWindow by
   // task+scope (BoardMainView), so remount is the common path.
   // overridesVersion bumps after a save so the memo re-reads storage.
-  const [overridesVersion, setOverridesVersion] = useState(0);
-  const columnOverrides = useMemo(
-    () => readLinearColumnStateOverrides(task.workspacePath, task.workspaceIdentity),
-    [task.workspacePath, task.workspaceIdentity, overridesVersion],
-  );
-  const saveColumnOverrides = (overrides: LinearColumnStateOverrides): boolean => {
-    if (!writeLinearColumnStateOverrides(task.workspacePath, task.workspaceIdentity, overrides)) {
-      return false;
-    }
-    setOverridesVersion((version) => version + 1);
-    return true;
-  };
+  // F-21: external store via useSyncExternalStore — other-tab/writer
+  // changes notify subscribers; scope changes resnapshot synchronously.
+  const columnOverrides = useLinearColumnStateOverrides(task.workspacePath, task.workspaceIdentity);
+  const saveColumnOverrides = (overrides: LinearColumnStateOverrides): boolean =>
+    writeLinearColumnStateOverrides(task.workspacePath, task.workspaceIdentity, overrides);
   const [timelineState, setTimelineState] = useState<
     | { readonly status: "loading" }
     | { readonly status: "error" }
