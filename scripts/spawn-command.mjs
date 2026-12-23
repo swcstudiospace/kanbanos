@@ -127,10 +127,9 @@ function resolveTrustedWindowsSystemTool(env, fileName, resolveRealPath, dirs = 
       return null;
     }
   };
-  const expectedReal = expected.map(tryReal).filter(Boolean);
   for (const candidate of expected) {
     const resolved = tryReal(candidate);
-    if (resolved && expectedReal.includes(resolved)) return candidate;
+    if (resolved && expected.includes(resolved)) return candidate;
   }
   return null;
 }
@@ -158,8 +157,7 @@ export function trustedWindowsComSpecPath(env = process.env, resolveRealPath = n
       }
     };
     const resolved = tryReal(given);
-    const expectedReal = expected.map(tryReal).filter(Boolean);
-    return resolved && expectedReal.includes(resolved) ? resolved : null;
+    return resolved && expected.includes(resolved) ? resolved : null;
   }
   return resolveTrustedWindowsSystemTool(env, "cmd.exe", resolveRealPath);
 }

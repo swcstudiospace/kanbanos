@@ -174,6 +174,15 @@ describe("trusted Windows pnpm path (F-11)", () => {
     expect(trustedWindowsComSpecPath({ SystemRoot: "C:\\Windows", ComSpec: "C:\\Temp\\evil\\cmd.exe" }, identity)).toBeNull();
     expect(trustedWindowsComSpecPath({ SystemRoot: "C:\\Windows", ComSpec: "C:\\Windows\\System32\\cmd.exe" }, identity)).toBe("c:\\windows\\system32\\cmd.exe");
     expect(trustedWindowsComSpecPath({ SystemRoot: "C:\\Windows" }, throwing)).toBeNull();
+    // F-1 (round-2): a System32 junction to an evil target must not pass —
+    // the resolved target is checked against the lexical expected set, not
+    // against realpaths of the expected candidates themselves.
+    const junctionToEvil = (p: string) =>
+      p.toLowerCase().endsWith("\\where.exe") ? "C:\\Temp\\evil\\where.exe" :
+      p.toLowerCase().endsWith("\\cmd.exe") ? "C:\\Temp\\evil\\cmd.exe" : p;
+    expect(trustedWindowsWhereExePath({ SystemRoot: "C:\\Windows" }, junctionToEvil)).toBeNull();
+    expect(trustedWindowsComSpecPath({ SystemRoot: "C:\\Windows", ComSpec: "C:\\Windows\\System32\\cmd.exe" }, junctionToEvil)).toBeNull();
+    expect(trustedWindowsComSpecPath({ SystemRoot: "C:\\Windows" }, junctionToEvil)).toBeNull();
   });
 
   it("rejects UNC, device, relative, traversal and writable-PATH candidates", () => {
