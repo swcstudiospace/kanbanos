@@ -562,6 +562,8 @@ function loadKernel(): KernelModule {
 
 // The password goes in the environment (an argv is readable by every local user), and in its own variable so no
 // character of it has to survive URL parsing. A DSN inherited from the caller would override the flags.
+// The journal calls the mirror synchronously: a stalled plane must not hang its writes; the step goes to the outbox.
+const PLANE_TIMEOUT_MS = 10_000;
 const CONNECTION = ["--host", "127.0.0.1", "--port", "18000", "--user", "omega_prime", "--database", "default", "--tls", "false"];
 
 function password(cfg: AdapterConfig): string {
@@ -573,6 +575,7 @@ function sql(cfg: AdapterConfig, query: string): string {
   delete env.BENDSQL_DSN;
   return execFileSync(cfg.bendsql, [...CONNECTION, `--query=SET ROLE omega_plane; USE kanbanos_bridge; ${query}`], {
     encoding: "utf8",
+    timeout: PLANE_TIMEOUT_MS,
     env,
   });
 }
@@ -594,7 +597,7 @@ function publish(cfg: AdapterConfig, subject: string, payload: unknown, msgId: s
     writeFileSync(file, JSON.stringify(payload));
     const inherited = PUBLISH_ENV.flatMap((key) => (process.env[key] === undefined ? [] : [[key, process.env[key] as string]]));
     const env: Record<string, string> = { ...Object.fromEntries(inherited), CONTINUUM_NATS_URL: cfg.natsUrl };
-    return execFileSync(cfg.python, [cfg.publishScript, subject, file, msgId], { encoding: "utf8", env }).trim();
+    return execFileSync(cfg.python, [cfg.publishScript, subject, file, msgId], { encoding: "utf8", env, timeout: PLANE_TIMEOUT_MS }).trim();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
