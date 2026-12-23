@@ -279,21 +279,73 @@ describe("bedrock-converse-stream wire mapping", () => {
     expect(seenBody.messages).toEqual([{ role: "user", content: [{ image: { format: "png", source: { bytes: "aGVsbG8=" } } }] }]);
   });
 
-  it("assistant replay rejects non-object and malformed tool arguments", async () => {
-    const underlying = vi.fn<typeof fetch>(async () => new Response("never"));
+  it("assistant replay accepts non-object JSON tool input and rejects malformed JSON", async () => {
+    let seenInputs: unknown[] = [];
+    const underlying = vi.fn<typeof fetch>(async (input, init) => {
+      const body = (await new Request(input, init).json()) as { messages: Array<{ content: Array<{ toolUse?: { input?: unknown } }> }> };
+      seenInputs = body.messages[0]?.content.map((b) => b.toolUse?.input) ?? [];
+      return new Response(bedrockFrames(), { headers: { "content-type": "application/vnd.amazon.eventstream" } });
+    });
     const shim = createBedrockConverseFetch(underlying, { apiKey: TEST_CREDENTIALS });
-    for (const args of ["[1,2]", '"str"', "not-json"]) {
-      await expect(
-        shim("https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions", {
-          method: "POST",
-          body: JSON.stringify({
-            model: "m",
-            messages: [{ role: "assistant", content: "", tool_calls: [{ id: "t1", function: { name: "f", arguments: args } }] }],
-          }),
+    const url = "https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions";
+    for (const [args, expected] of [["[1,2]", [1, 2]], ['"str"', "str"], ["42", 42]] as const) {
+      await shim(url, {
+        method: "POST",
+        body: JSON.stringify({
+          model: "m",
+          messages: [{ role: "assistant", content: "", tool_calls: [{ id: "t1", function: { name: "f", arguments: args } }] }, { role: "user", content: "hi" }],
         }),
-      ).rejects.toThrow(/tool call arguments/);
+      });
+      expect(seenInputs).toEqual([expected]);
     }
-    expect(underlying).not.toHaveBeenCalled();
+    const never = vi.fn<typeof fetch>(async () => new Response("never"));
+    const strictShim = createBedrockConverseFetch(never, { apiKey: TEST_CREDENTIALS });
+    await expect(
+      strictShim(url, {
+        method: "POST",
+        body: JSON.stringify({
+          model: "m",
+          messages: [{ role: "assistant", content: "", tool_calls: [{ id: "t1", function: { name: "f", arguments: "not-json" } }] }],
+        }),
+      }),
+    ).rejects.toThrow(/tool call arguments are malformed JSON/);
+    expect(never).not.toHaveBeenCalled();
+  });
+
+  it("explicit tool_choice is honoured when the tools list is empty", async () => {
+    const seen: Array<unknown> = [];
+    const underlying = vi.fn<typeof fetch>(async (input, init) => {
+      seen.push(((await new Request(input, init).json()) as { toolConfig?: unknown }).toolConfig);
+      return new Response(bedrockFrames(), { headers: { "content-type": "application/vnd.amazon.eventstream" } });
+    });
+    const shim = createBedrockConverseFetch(underlying, { apiKey: TEST_CREDENTIALS });
+    const url = "https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions";
+    const cases: Array<[unknown, unknown]> = [
+      ["none", { tools: [], toolChoice: { none: {} } }],
+      ["required", { tools: [], toolChoice: { any: {} } }],
+      [{ type: "function", function: { name: "f" } }, { tools: [], toolChoice: { tool: { name: "f" } } }],
+    ];
+    for (const [toolChoice] of cases) {
+      await shim(url, { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }], tool_choice: toolChoice }) });
+    }
+    expect(seen).toEqual(cases.map(([, expected]) => expected));
+  });
+
+  it("truncated/corrupt streamed tool arguments fail closed (stream and non-stream)", async () => {
+    const frames = [
+      encodeBedrockFrame("contentBlockStart", { contentBlockIndex: 0, start: { toolUse: { toolUseId: "t1", name: "f" } } }),
+      encodeBedrockFrame("contentBlockDelta", { contentBlockIndex: 0, delta: { toolUse: { input: "{\"x\":" } } }),
+      encodeBedrockFrame("messageStop", { stopReason: "tool_use" }),
+      encodeBedrockFrame("metadata", { usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } }),
+    ];
+    const bytes = new Uint8Array(frames.reduce((s, f) => s + f.length, 0));
+    let o = 0;
+    for (const f of frames) { bytes.set(f, o); o += f.length; }
+    const shim = createBedrockConverseFetch(vi.fn<typeof fetch>(async () => new Response(bytes.slice())), { apiKey: TEST_CREDENTIALS, allowUnauthenticatedToolFrames: true });
+    const url = "https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions";
+    await expect(shim(url, { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) })).rejects.toThrow(/incomplete or malformed JSON/);
+    const streamed = await shim(url, { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }], stream: true }) });
+    await expect(streamed.text()).rejects.toThrow(/incomplete or malformed JSON/);
   });
 
   it("SigV4 signs the single-encoded canonical path (no %25 double-encoding)", async () => {

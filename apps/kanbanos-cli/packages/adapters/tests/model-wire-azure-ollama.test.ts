@@ -264,4 +264,25 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     await loopbackPinned("http://localhost:11434/v1/chat/completions", { method: "POST", body: "{}" });
     expect(underlying).toHaveBeenCalledTimes(1);
   });
+
+  it("azure login credential always wins over a caller-supplied api-key header", async () => {
+    let seenApiKey: string | null = null;
+    const underlying = vi.fn<typeof fetch>(async (input, init) => { seenApiKey = new Request(input, init).headers.get("api-key"); return Response.json({}); });
+    const shim = createAzureOpenAIResponsesFetch(underlying, "credential-key", { expectedBaseUrl: "https://example.openai.azure.com/openai/v1" });
+    await shim("https://example.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}", headers: { "api-key": "caller-key" } });
+    expect(seenApiKey).toBe("credential-key");
+    await shim(new Request("https://example.openai.azure.com/openai/v1/responses", { method: "POST", headers: { "api-key": "caller-key" } }));
+    expect(seenApiKey).toBe("credential-key");
+  });
+
+  it("ollama refuses when the configured expectedBaseUrl is unparseable", async () => {
+    const underlying = vi.fn<typeof fetch>(async () => Response.json({}));
+    for (const expectedBaseUrl of ["not a url", "", "/relative/path"]) {
+      const keyless = createOllamaChatFetch(underlying, { expectedBaseUrl });
+      await expect(keyless("http://localhost:11434/v1/chat/completions", { method: "POST", body: "{}" })).rejects.toThrow(/configured base URL is invalid/);
+      const credentialed = createOllamaChatFetch(underlying, { apiKey: "real-cloud-key", expectedBaseUrl });
+      await expect(credentialed("https://ollama.com/v1/chat/completions", { method: "POST", body: "{}" })).rejects.toThrow(/configured base URL is invalid/);
+    }
+    expect(underlying).not.toHaveBeenCalled();
+  });
 });

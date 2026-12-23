@@ -78,8 +78,8 @@ function envAzureTenantPin(): string | undefined {
 }
 
 /**
- * 包裹 Responses fetch：剥离 SDK 的 Authorization: Bearer 头，注入 api-key（调用方已显式设置的
- * 同名头优先，不覆盖），并在 URL 缺失时补 api-version=v1 查询参数（已有参数不覆盖）。
+ * 包裹 Responses fetch：剥离 SDK 的 Authorization: Bearer 头，注入 api-key（登录凭据恒优先，
+ * 覆盖调用方同名头），并在 URL 缺失时补 api-version=v1 查询参数（已有参数不覆盖）。
  */
 export function createAzureOpenAIResponsesFetch(
   underlying: typeof fetch,
@@ -98,7 +98,10 @@ export function createAzureOpenAIResponsesFetch(
     }
     headers.delete("authorization");
     headers.delete("x-kanbanos-azure-tenant-host");
-    if (effectiveApiKey && !headers.has("api-key")) headers.set("api-key", effectiveApiKey);
+    // The login credential always wins: a caller/provider-config api-key
+    // header must never replace the credential-bound key (tenant pin alone
+    // does not make a substituted key safe).
+    if (effectiveApiKey) headers.set("api-key", effectiveApiKey);
     const rawUrl =
       input instanceof Request ? input.url : typeof input === "string" ? input : input.href;
     let url = rawUrl;

@@ -420,46 +420,14 @@ export function createGoogleVertexFetch(
     // 或无法解析的相对 URL 在发送模型请求体前拒绝——allowlist 不能只守 publisher 分支，
     // 否则 URL 规范化（dot-segments 等）塌陷出非 publisher 路径即可把 prompt/history 外带。
     if (parsed === undefined || match === null) {
-      if (parsed === undefined || parsed.protocol !== "https:" || !isVertexHost) {
-        throw new Error(
-          `Google Vertex requests are only sent to https://aiplatform.googleapis.com (or regional *-aiplatform.googleapis.com) hosts; refusing ${parsed?.origin ?? "invalid URL"}`,
-        );
-      }
-      const passthroughHeaders = new Headers(input instanceof Request ? input.headers : undefined);
-      if (init?.headers !== undefined) {
-        for (const [name, value] of new Headers(init.headers)) passthroughHeaders.set(name, value);
-      }
-      passthroughHeaders.delete("x-goog-api-key");
-      // 非 publisher 分支不铸造/不保留 ADC bearer：Authorization 一律剥离，
-      // 否则相对/非法 URL 或非 Google origin 透传会把凭据头带往底层 transport。
-      passthroughHeaders.delete("authorization");
-      passthroughHeaders.delete(VERTEX_PROJECT_HEADER);
-      passthroughHeaders.delete(VERTEX_LOCATION_HEADER);
-      passthroughHeaders.delete(VERTEX_ADC_PATH_HEADER);
-      let passthroughUrl = rawUrl;
-      if (parsed !== undefined) {
-        parsed.searchParams.delete("key");
-        passthroughUrl = parsed.toString();
-      } else {
-        // 相对/非法 URL 无法 URL 解析：文本剥离 key 查询参数，避免密钥随透传 URL 外带。
-        passthroughUrl = rawUrl.replace(/([?&])key=[^&#]*(&?)/g, (_m, sep: string, amp: string) => (amp ? sep : ""));
-      }
-      if (input instanceof Request) {
-        const overrides: RequestInit & { duplex?: string } = { headers: passthroughHeaders };
-        const record = init as Record<string, unknown> | undefined;
-        for (const key of ["method", "body", "signal", "mode", "credentials", "cache", "redirect", "referrer", "referrerPolicy", "integrity", "keepalive", "duplex"] as const) {
-          if (record?.[key] !== undefined) (overrides as Record<string, unknown>)[key] = record[key];
-        }
-        overrides.redirect = "error";
-        const request = new Request(passthroughUrl, input);
-        const overridden = new Request(request, overrides as RequestInit);
-        overridden.headers.delete("x-goog-api-key");
-        overridden.headers.delete(VERTEX_PROJECT_HEADER);
-        overridden.headers.delete(VERTEX_LOCATION_HEADER);
-        overridden.headers.delete(VERTEX_ADC_PATH_HEADER);
-        return underlying(overridden);
-      }
-      return underlying(passthroughUrl, { ...init, headers: passthroughHeaders, redirect: "error" });
+      // Fail closed: no unauthenticated passthrough. The Vertex SDK only
+      // issues publisher-shaped model requests (handled below); anything
+      // else — relative/invalid URLs, non-publisher paths on an allowlisted
+      // host, or any non-aiplatform origin — is refused before the request
+      // body (prompt/history) can reach underlying to an arbitrary path.
+      throw new Error(
+        `Google Vertex requests are only sent to publisher model endpoints on https://aiplatform.googleapis.com (or regional *-aiplatform.googleapis.com) hosts; refusing ${parsed?.origin ?? "invalid URL"}`,
+      );
     }
     // ADC bearer 只发往 allowlist 的 Vertex/AI Platform host（全球 aiplatform 或区域
     // {location}-aiplatform.googleapis.com）：绝不放行任意 *.googleapis.com 子域——
@@ -1309,7 +1277,10 @@ export function createKiroFetch(
             if (!seenMetadataEvent) throw new Error("Truncated Kiro event stream: missing metadataEvent");
             for (const state of toolStates.values()) {
               const args = state.arguments.length > 0 ? state.arguments : "{}";
-              controller.enqueue(encoder.encode(openAiChunk(model, { tool_calls: [{ index: state.index, id: state.id, type: "function", function: { name: state.name, arguments: args } }] }, null)));
+              // OpenAI streaming sequence: announcement chunk (id/name, empty
+              // arguments) first, then a separate arguments delta chunk.
+              controller.enqueue(encoder.encode(openAiChunk(model, { tool_calls: [{ index: state.index, id: state.id, type: "function", function: { name: state.name, arguments: "" } }] }, null)));
+              controller.enqueue(encoder.encode(openAiChunk(model, { tool_calls: [{ index: state.index, function: { arguments: args } }] }, null)));
               state.emitted = true;
               state.emittedArguments = args;
             }

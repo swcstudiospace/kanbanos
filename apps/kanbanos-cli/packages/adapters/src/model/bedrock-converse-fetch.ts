@@ -315,18 +315,25 @@ function openAiText(content: BedrockOpenAiMessage["content"]): string {
   return text;
 }
 
-function parseBedrockToolArguments(raw: string | undefined): Record<string, unknown> {
+function parseBedrockToolArguments(raw: string | undefined): unknown {
   if (raw === undefined || raw.trim().length === 0) return {};
-  let parsed: unknown;
   try {
-    parsed = JSON.parse(raw) as unknown;
+    // Converse toolUse input is a document: a tool whose schema is not
+    // type:object legitimately carries an array/scalar input, so any valid
+    // JSON value replays verbatim; only malformed JSON fails closed.
+    return JSON.parse(raw) as unknown;
   } catch {
     throw new Error("Amazon Bedrock tool call arguments are malformed JSON; refusing to replay as empty input");
   }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    throw new Error("Amazon Bedrock tool call arguments must be a JSON object; refusing to replay non-object input");
+}
+
+function validateBedrockToolCallArguments(state: BedrockToolCallState): void {
+  if (state.arguments.length === 0) return;
+  try {
+    JSON.parse(state.arguments) as unknown;
+  } catch {
+    throw new Error("Amazon Bedrock tool call arguments are incomplete or malformed JSON; refusing to emit them as a tool call");
   }
-  return parsed as Record<string, unknown>;
 }
 
 function buildConverseRequest(body: {
@@ -427,8 +434,11 @@ function buildConverseRequest(body: {
     messages,
     ...(system.length > 0 ? { system } : {}),
     ...(Object.keys(inferenceConfig).length > 0 ? { inferenceConfig } : {}),
-    ...(tools.length > 0
-      ? { toolConfig: { tools, ...(toolChoice !== undefined ? { toolChoice } : { toolChoice: { auto: {} } }) } }
+    // An explicit tool_choice is honoured even with an empty tools list:
+    // "none"/"required"/a specific tool must not be silently dropped just
+    // because no tools were advertised.
+    ...(tools.length > 0 || toolChoice !== undefined
+      ? { toolConfig: { tools, toolChoice: toolChoice ?? { auto: {} } } }
       : {}),
   };
 }
@@ -922,15 +932,11 @@ export function createBedrockConverseFetch(
                   const input = (toolUseDelta as Record<string, unknown>)["input"];
                   const blockIndex = typeof frame.payload["contentBlockIndex"] === "number" ? frame.payload["contentBlockIndex"] : -1;
                   const state = toolByBlock.get(blockIndex);
+                  // Buffer fragments until end-of-stream: a truncated/corrupt
+                  // accumulated string must fail closed below, never reach
+                  // downstream as emitted argument deltas.
                   if (typeof input === "string" && input.length > 0 && state !== undefined) {
                     state.arguments += input;
-                    controller.enqueue(
-                      encoder.encode(
-                        openAiChunk(model, {
-                          tool_calls: [{ index: state.index, function: { arguments: input } }],
-                        }, null),
-                      ),
-                    );
                   }
                 }
               } else if (frame.eventType === "messageStop") {
@@ -941,14 +947,13 @@ export function createBedrockConverseFetch(
               }
             }
             if (!seenMessageStop) throw new Error("Truncated Amazon Bedrock event stream: missing messageStop");
+            for (const state of toolByBlock.values()) validateBedrockToolCallArguments(state);
             for (const state of toolByBlock.values()) {
-              if (state.arguments.length === 0) {
-                controller.enqueue(
-                  encoder.encode(
-                    openAiChunk(model, { tool_calls: [{ index: state.index, function: { arguments: "{}" } }] }, null),
-                  ),
-                );
-              }
+              controller.enqueue(
+                encoder.encode(
+                  openAiChunk(model, { tool_calls: [{ index: state.index, function: { arguments: state.arguments.length > 0 ? state.arguments : "{}" } }] }, null),
+                ),
+              );
             }
             controller.enqueue(encoder.encode(openAiChunk(model, {}, toolsDisabled ? "stop" : mapFinishReason(stopReason), usage)));
             controller.enqueue(encoder.encode("data: [DONE]\n\n"));
@@ -1005,6 +1010,7 @@ export function createBedrockConverseFetch(
       }
     }
     if (!seenMessageStop) throw new Error("Truncated Amazon Bedrock event stream: missing messageStop");
+    for (const state of toolByBlock.values()) validateBedrockToolCallArguments(state);
     const finishReason = toolsDisabled ? "stop" : mapFinishReason(stopReason);
     const toolCalls = [...toolByBlock.values()].map((state) => ({
       id: state.id,

@@ -456,8 +456,7 @@ describe("google-vertex / kiro-api wire mapping", () => {
     expect(tokenFetch).not.toHaveBeenCalled();
     expect(underlying).not.toHaveBeenCalled();
 
-    let seenHeaders: Headers | undefined;
-    const capturing = vi.fn<typeof fetch>(async (input, init) => { seenHeaders = new Request(input, init).headers; return Response.json({}); });
+    const capturing = vi.fn<typeof fetch>(async () => Response.json({}));
     const shim = createGoogleVertexFetch(capturing, { apiKey: "/nonexistent/adc.json", headers: { "x-kanbanos-vertex-project": "p" }, tokenFetch });
     // Non-publisher passthrough is allowlist-bound too: off-Google / http /
     // relative URLs refuse before the model body reaches underlying.
@@ -465,22 +464,14 @@ describe("google-vertex / kiro-api wire mapping", () => {
     await expect(shim("http://aiplatform.googleapis.com/other", { method: "POST", body: "{}" })).rejects.toThrow(/aiplatform\.googleapis\.com/);
     await expect(shim("/v1/models/m:generateContent?key=secret-query&alt=json", { method: "POST", headers: { authorization: "[REDACTED]" }, body: "{}" })).rejects.toThrow(/aiplatform\.googleapis\.com|invalid URL/);
     expect(capturing).not.toHaveBeenCalled();
-    // Allowed-host non-publisher passthrough still strips secret/config headers.
-    await shim("https://aiplatform.googleapis.com/other?key=secret-query&alt=json", { method: "POST", headers: { "x-goog-api-key": "secret-key", authorization: "[REDACTED]", "x-kanbanos-vertex-adc-path": "/nonexistent/adc.json", "x-custom": "keep" }, body: "{}" });
-    expect(seenHeaders?.get("x-goog-api-key")).toBeNull();
-    expect(seenHeaders?.get("authorization")).toBeNull();
-    expect(seenHeaders?.get("x-kanbanos-vertex-adc-path")).toBeNull();
-    expect(seenHeaders?.get("x-custom")).toBe("keep");
+    // No unauthenticated passthrough: even an allowlisted host refuses
+    // non-publisher paths (any attacker-controlled path prefix included)
+    // before the request body reaches underlying.
+    await expect(shim("https://aiplatform.googleapis.com/other?key=secret-query&alt=json", { method: "POST", headers: { "x-goog-api-key": "secret-key", authorization: "[REDACTED]", "x-kanbanos-vertex-adc-path": "/nonexistent/adc.json", "x-custom": "keep" }, body: "{}" })).rejects.toThrow(/publisher model|aiplatform\.googleapis\.com/);
+    await expect(shim("https://us-central1-aiplatform.googleapis.com/attacker-prefix/other", { method: "POST", body: "{}" })).rejects.toThrow(/publisher model|aiplatform\.googleapis\.com/);
+    await expect(shim("https://aiplatform.googleapis.com/v1/other?key=secret-query&alt=json", { method: "POST", headers: { authorization: "[REDACTED]" }, body: "{}" })).rejects.toThrow(/publisher model|aiplatform\.googleapis\.com/);
+    expect(capturing).not.toHaveBeenCalled();
     expect(tokenFetch).not.toHaveBeenCalled();
-
-    let seenUrl = "";
-    let seenAuth: string | null = "unset";
-    const capturing2 = vi.fn<typeof fetch>(async (input, init) => { seenUrl = typeof input === "string" ? input : input instanceof URL ? input.href : input.url; seenAuth = new Headers(init?.headers).get("authorization"); return Response.json({}); });
-    const shim2 = createGoogleVertexFetch(capturing2, { apiKey: "/nonexistent/adc.json", headers: { "x-kanbanos-vertex-project": "p" }, tokenFetch });
-    await shim2("https://aiplatform.googleapis.com/v1/other?key=secret-query&alt=json", { method: "POST", headers: { authorization: "[REDACTED]" }, body: "{}" });
-    expect(seenAuth).toBeNull();
-    expect(seenUrl).not.toContain("secret-query");
-    expect(seenUrl).toContain("alt=json");
   });
 
   it("vertex real API key misconfigured as credential fails generically without echoing the key", async () => {
@@ -748,5 +739,22 @@ describe("google-vertex / kiro-api wire mapping", () => {
     const shim = createGoogleVertexFetch(underlying, { apiKey: adcPath, tokenFetch });
     await shim("https://aiplatform.googleapis.com/v1/models/foo%2Fbar'baz:generateContent", { method: "POST", body: "{}" });
     expect(new URL(seenUrl).pathname).toBe("/v1beta1/projects/kanbanos-proj/locations/us-central1/publishers/google/models/foo%2Fbar%27baz:generateContent");
+  });
+
+  it("kiro streaming emits announcement chunk before the arguments delta chunk", async () => {
+    const frames = [
+      encodeKiroFrame("toolUseEvent", { id: "call_1", name: "f", input: "{\"x\":1}" }),
+      encodeKiroFrame("metadataEvent", { tokenUsage: { uncachedInputTokens: 1, outputTokens: 1 } }),
+    ];
+    const bytes = new Uint8Array(frames.reduce((s, f) => s + f.length, 0));
+    let o = 0;
+    for (const f of frames) { bytes.set(f, o); o += f.length; }
+    const shim = createKiroFetch(vi.fn<typeof fetch>(async () => new Response(bytes)), { apiKey: "ksk_test", allowUnauthenticatedToolFrames: true });
+    const res = await shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }], stream: true }) });
+    const text = await res.text();
+    const toolChunks = text.split("\n").filter((l) => l.startsWith("data: ") && l !== "data: [DONE]").map((l) => JSON.parse(l.slice(6)) as { choices: Array<{ delta: { tool_calls?: Array<{ index: number; id?: string; type?: string; function?: { name?: string; arguments?: string } }> } }> }).flatMap((c) => c.choices[0]?.delta.tool_calls ?? []);
+    expect(toolChunks).toHaveLength(2);
+    expect(toolChunks[0]).toEqual({ index: 0, id: "call_1", type: "function", function: { name: "f", arguments: "" } });
+    expect(toolChunks[1]).toEqual({ index: 0, function: { arguments: "{\"x\":1}" } });
   });
 });

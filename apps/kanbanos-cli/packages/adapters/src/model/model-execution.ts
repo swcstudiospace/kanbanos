@@ -507,7 +507,9 @@ export function createOllamaChatFetch(
     let parsed: URL;
     try { parsed = new URL(rawUrl); } catch { throw new Error("Ollama Cloud request URL is invalid; refusing to send the api-key"); }
     let expectedOrigin: string | undefined;
-    try { expectedOrigin = options.expectedBaseUrl !== undefined ? new URL(options.expectedBaseUrl).origin : undefined; } catch { expectedOrigin = undefined; }
+    if (options.expectedBaseUrl !== undefined) {
+      try { expectedOrigin = new URL(options.expectedBaseUrl).origin; } catch { throw new Error("Ollama configured base URL is invalid; refusing to send the request"); }
+    }
     const isLoopbackHost =
       parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1" || parsed.hostname === "::1" || parsed.hostname === "[::1]";
     const isCloudOrigin =
