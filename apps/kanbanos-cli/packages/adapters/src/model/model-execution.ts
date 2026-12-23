@@ -361,7 +361,12 @@ export class AiSdkModelExecution {
               : providerConfig.providerOptions?.apiFormat === "openai-codex-responses" &&
             apiKey &&
             isChatGptBaseUrl(providerConfig.baseURL)
-              ? createOpenAICodexFetch(createOpenAIResponsesJsonCompatFetch(optionFetch), apiKey)
+              ? createOpenAICodexFetch(
+                  createOpenAIResponsesJsonCompatFetch(
+                    createAssistantTextStripFetch(optionFetch, stripAzureAssistantTextForToolsEnabled),
+                  ),
+                  apiKey,
+                )
               : createOpenAIResponsesJsonCompatFetch(
                   createAssistantTextStripFetch(optionFetch, stripAzureAssistantTextForToolsEnabled),
                 ),
