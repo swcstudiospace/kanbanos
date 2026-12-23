@@ -10,7 +10,7 @@
 
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -716,6 +716,33 @@ describe("review regressions: atomic snapshot, ledger rebuild, outbox, LIKE, tok
       mirrorEvent(`outboxdir${process.pid}/n1`, { type: "ACTIVATE", at: AT });
       expect(statSync(plane.dir).mode & 0o777).toBe(0o755);
       expect(statSync(plane.env.CONTINUUM_OUTBOX as string).mode & 0o777).toBe(0o600);
+    } finally {
+      plane.restore();
+    }
+  });
+
+  it("Databend DSN requires verified TLS (never sslmode=disable)", () => {
+    const plane = fakePlane(`printf '%s\\n' "$BENDSQL_DSN" >> '__LOG__'`);
+    try {
+      mirrorEvent(`dsn${process.pid}/n1`, { type: "ACTIVATE", at: AT });
+      const log = readFileSync(plane.log, "utf8");
+      expect(log).toContain("sslmode=verify-full");
+      expect(log).not.toContain("sslmode=disable");
+    } finally {
+      plane.restore();
+    }
+  });
+
+  it("reclaims an aged torn (empty) outbox key so signing recovers", () => {
+    const plane = fakePlane(`exit 1`);
+    try {
+      const keyPath = `${plane.env.CONTINUUM_OUTBOX}.key`;
+      writeFileSync(keyPath, "", { mode: 0o600 });
+      const old = new Date(Date.now() - 60_000);
+      utimesSync(keyPath, old, old);
+      mirrorEvent(`tornkey${process.pid}/n1`, { type: "ACTIVATE", at: AT });
+      expect(readFileSync(keyPath, "utf8").trim().length).toBeGreaterThanOrEqual(32);
+      expect(readFileSync(plane.env.CONTINUUM_OUTBOX as string, "utf8")).toContain("mirrorEvent");
     } finally {
       plane.restore();
     }

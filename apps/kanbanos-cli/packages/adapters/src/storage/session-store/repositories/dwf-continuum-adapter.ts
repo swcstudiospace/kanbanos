@@ -59,7 +59,7 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { accessSync, chmodSync, closeSync, constants, existsSync, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -902,7 +902,17 @@ function dsn(cfg: AdapterConfig): string {
   const pass = readValidPassFile(cfg.passFile).trim();
   // URL-encode the password: reserved characters (@ : / ? # % ...) would
   // otherwise break authority parsing or change the parsed user/host.
-  return `databend://omega_prime:${encodeURIComponent(pass)}@127.0.0.1:18000/default?sslmode=disable`;
+  // sslmode=verify-full (never disable): the password must not go over
+  // plaintext to whatever local process binds the loopback port while
+  // the real plane is down — TLS with server verification, mirroring
+  // the NATS path's tls-only rule. An optional CA bundle may be pinned
+  // via CONTINUUM_DATABEND_SSLROOTCERT (absolute path); otherwise the
+  // system trust store verifies the server certificate.
+  const sslRootCert = process.env.CONTINUUM_DATABEND_SSLROOTCERT;
+  if (sslRootCert !== undefined && !sslRootCert.startsWith("/")) {
+    throw new Error("CONTINUUM_DATABEND_SSLROOTCERT must be an absolute path");
+  }
+  return `databend://omega_prime:${encodeURIComponent(pass)}@127.0.0.1:18000/default?sslmode=verify-full${sslRootCert ? `&sslrootcert=${encodeURIComponent(sslRootCert)}` : ""}`;
 }
 
 // The DSN carries the password, so it goes in the (owner-only) environment,
@@ -1126,6 +1136,41 @@ function isTransientInvalidOutboxKey(keyPath: string): boolean {
   return (stat.mode & 0o777) === 0o600;
 }
 
+/**
+ * Reclaim a torn key file: a creator that crashed between the O_EXCL
+ * create and writeSync leaves an empty/short owner-only file that no
+ * later process can ever validate (nothing was ever signed with it, so
+ * replacing it orphans nothing). Only an aged short file (past a grace
+ * window a live creator writes within) is moved aside + deleted;
+ * anything else fails closed as before.
+ */
+function reclaimTornOutboxKey(keyPath: string): boolean {
+  try {
+    const stat = lstatSync(keyPath);
+    if (stat.isSymbolicLink() || !stat.isFile()) return false;
+    if (!trustedOutboxDir(dirname(keyPath))) return false;
+    const uid = currentUid();
+    if ((uid !== undefined && stat.uid !== uid) || (stat.mode & 0o777) !== 0o600) return false;
+    if (stat.size >= OUTBOX_KEY_MIN_LENGTH) return false;
+    if (Date.now() - stat.mtimeMs < 2000) return false;
+    // Re-check through an fd so a late write by the creator is not raced.
+    const fd = openSync(keyPath, constants.O_RDONLY | constants.O_NOFOLLOW);
+    try {
+      const fst = fstatSync(fd);
+      if (!fst.isFile() || fst.size >= OUTBOX_KEY_MIN_LENGTH) return false;
+      if (Date.now() - fst.mtimeMs < 2000) return false;
+    } finally {
+      closeSync(fd);
+    }
+    const trash = `${keyPath}.torn-${process.pid}-${randomBytes(4).toString("hex")}`;
+    renameSync(keyPath, trash);
+    rmSync(trash, { force: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** HMAC key for outbox entries, stored owner-only beside the outbox. */
 function outboxKey(cfg: AdapterConfig): string {
   const keyPath = `${cfg.outboxPath}.key`;
@@ -1159,6 +1204,10 @@ function outboxKey(cfg: AdapterConfig): string {
   } catch {
     return "";
   }
+  // A short key file older than the grace window is a torn create (its
+  // creator crashed before writeSync): reclaim it so signing can recover
+  // instead of failing closed forever.
+  reclaimTornOutboxKey(keyPath);
   const key = randomBytes(32).toString("hex");
   // Exclusive create: the first writer's key wins. A loser backs off and
   // retries the exclusive create / validated re-read, and fails closed
@@ -1187,6 +1236,7 @@ function outboxKey(cfg: AdapterConfig): string {
       const now = readValidOutboxKey(keyPath);
       if (now.status === "valid") return now.key;
       if (now.status === "invalid" && !isTransientInvalidOutboxKey(keyPath)) return "";
+      if (reclaimTornOutboxKey(keyPath)) continue;
       sleepSyncMs(Math.min(5 * 2 ** attempt, 100));
     }
   }
@@ -1210,6 +1260,8 @@ function verifyOutboxEntry(cfg: AdapterConfig, entry: Record<string, unknown>, s
 const outboxLockHolders = new Map<string, { fd: number; count: number }>();
 /** Lines appended by THIS process while a flush replays (set per flush). */
 let flushAppendLog: { outboxPath: string; lines: string[] } | null = null;
+/** Deterministic event ids for the journal intent currently replaying in flushOutboxImpl (see drivePlan). */
+let replayEventIdsForFlush: readonly string[] | undefined;
 function acquireOutboxLock(outboxPath: string): boolean {
   const held = outboxLockHolders.get(outboxPath);
   if (held) { held.count++; return true; }
@@ -1886,7 +1938,12 @@ function mirrorEventImpl(
       const idRows = sqlRows(cfg, `SELECT seq FROM continuum_event_ids WHERE event_id = '${esc(replayEventId)}' AND node_id = '${esc(nodeId)}'`);
       const appliedSeq = idRows.length ? Number((idRows[0] as string[])[0]) : 0;
       const appliedRec = appliedSeq > 0 ? beforeHistory[appliedSeq - 1] : undefined;
-      if (appliedRec && appliedRec.event === event.type && appliedRec.at === event.at && (appliedRec.note ?? "") === expectedNote) {
+      // Identity is the event_id row, not the replanned timestamp: a
+      // replayed journal intent replans with at=now(), so requiring
+      // appliedRec.at === event.at would miss the resume shortcut after
+      // a crash between COMMIT and publish. The applied record carries
+      // the original `at` into the resumed publish payload.
+      if (appliedRec && appliedRec.event === event.type && (appliedRec.note ?? "") === expectedNote) {
         try {
           publish(cfg, `continuum.machine.${nodeId}`, { node_id: nodeId, seq: appliedSeq, ...appliedRec });
           persistSnapshot(cfg, actor, nodeId);
@@ -1979,6 +2036,18 @@ function drivePlan(
   title?: string,
   owner?: string,
 ): MirrorResult[] {
+  // Deterministic per-index event ids for an outbox-intent replay (set by
+  // flushOutboxImpl from the signed intent line): the same line replays
+  // with the same ids, so a crash after the transition transaction COMMIT
+  // but before JetStream publish resumes via the continuum_event_ids
+  // shortcut instead of minting a fresh id and being machine-refused.
+  const replayEventIds = replayEventIdsForFlush;
+  const eventArgs = (index: number, node: string, ev: ContinuumEvent, expectedEvidence?: EvidenceExpectation) => ({
+    nodeId: node,
+    event: ev,
+    ...(replayEventIds?.[index] ? { eventId: replayEventIds[index] } : {}),
+    ...(expectedEvidence ? { expectedEvidence } : {}),
+  });
   if (plan.kind === "refused") {
     return [{ nodeId, event: plan.event, refused: true, why: plan.why }];
   }
@@ -1991,7 +2060,7 @@ function drivePlan(
     // flushOutbox can replay the plan in order once the plane recovers.
     const cfg = outboxConfig();
     const queuedResults: MirrorResult[] = [];
-    for (const kernelEvent of plan.events) {
+    for (const [index, kernelEvent] of plan.events.entries()) {
       if (kernelEvent.type === "LAND" && land) {
         const expectedEvidence: EvidenceExpectation = {
           outcome: land.outcome,
@@ -2006,10 +2075,10 @@ function drivePlan(
           { id: land.receiptId, tool: land.tool, outcome: land.outcome, detail: stripTabsNewlines(land.detail), correlationId: land.correlationId },
           new Error("continuum adapter not initialised"),
         );
-        toOutbox(cfg, "mirrorEvent", { nodeId, event: landEvent, expectedEvidence }, new Error("continuum adapter not initialised"));
+        toOutbox(cfg, "mirrorEvent", eventArgs(index, nodeId, landEvent, expectedEvidence), new Error("continuum adapter not initialised"));
         queuedResults.push({ nodeId, event: "LAND", refused: true, queued: true, why: "kanbanos continuum adapter not initialised; queued to outbox" });
       } else {
-        toOutbox(cfg, "mirrorEvent", { nodeId, event: kernelEvent }, new Error("continuum adapter not initialised"));
+        toOutbox(cfg, "mirrorEvent", eventArgs(index, nodeId, kernelEvent), new Error("continuum adapter not initialised"));
         queuedResults.push({ nodeId, event: kernelEvent.type, refused: true, queued: true, why: "kanbanos continuum adapter not initialised; queued to outbox" });
       }
     }
@@ -2039,10 +2108,10 @@ function drivePlan(
           { id: land.receiptId, tool: land.tool, outcome: land.outcome, detail: stripTabsNewlines(land.detail), correlationId: land.correlationId },
           new Error("queued behind earlier planned event"),
         );
-        toOutbox(cfg, "mirrorEvent", { nodeId, event: landEvent, expectedEvidence }, new Error("queued behind earlier planned event"));
+        toOutbox(cfg, "mirrorEvent", eventArgs(i, nodeId, landEvent, expectedEvidence), new Error("queued behind earlier planned event"));
         queuedResults.push({ nodeId, event: "LAND", refused: true, queued: true, why: "queued behind earlier planned event; queued to outbox" });
       } else {
-        toOutbox(cfg, "mirrorEvent", { nodeId, event: kernelEvent }, new Error("queued behind earlier planned event"));
+        toOutbox(cfg, "mirrorEvent", eventArgs(i, nodeId, kernelEvent), new Error("queued behind earlier planned event"));
         queuedResults.push({ nodeId, event: kernelEvent.type, refused: true, queued: true, why: "queued behind earlier planned event; queued to outbox" });
       }
     }
@@ -2067,21 +2136,21 @@ function drivePlan(
         toOutbox(
           config ?? defaultConfig(),
           "mirrorEvent",
-          { nodeId, event: landEvent, expectedEvidence },
+          eventArgs(index, nodeId, landEvent, expectedEvidence),
           new Error("seedReceipt failed"),
         );
         results.push({ nodeId, event: "LAND", refused: true, queued: true, why: "evidence seed failed; LAND queued to outbox" });
         results.push(...queueRemaining(index + 1));
         break;
       }
-      const landResult = mirrorEventImpl(nodeId, landEvent, title, owner, expectedEvidence, false);
+      const landResult = mirrorEventImpl(nodeId, landEvent, title, owner, expectedEvidence, replayEventIds !== undefined, replayEventIds?.[index]);
       results.push(landResult);
       if (landResult.queued) {
         results.push(...queueRemaining(index + 1));
         break;
       }
     } else {
-      const result = mirrorEventImpl(nodeId, kernelEvent, title, owner, undefined, false);
+      const result = mirrorEventImpl(nodeId, kernelEvent, title, owner, undefined, replayEventIds !== undefined, replayEventIds?.[index]);
       results.push(result);
       // Infrastructure failure of this event was queued by guarded():
       // driving the next planned event against the still-unadvanced
@@ -2433,6 +2502,12 @@ function flushOutboxImpl(): { flushed: number; remaining: number } {
         if (failedNodes.has(intentNodeId)) {
           remaining.push(line);
         } else {
+          // Same signed intent line -> same deterministic event ids on
+          // every replay, so a COMMIT-then-crash-before-publish resumes
+          // via continuum_event_ids instead of dead-lettering as a dup.
+          replayEventIdsForFlush = Array.from({ length: 4 }, (_, i) =>
+            createHash("sha256").update(`${line}\0${i}`).digest("hex"),
+          );
           const results =
             entry.op === "mirrorRunCreate"
               ? mirrorRunCreate(entry.args.record as RunRecord)
@@ -2442,6 +2517,7 @@ function flushOutboxImpl(): { flushed: number; remaining: number } {
                     reason: entry.args.reason,
                   })
                 : mirrorNodeTransition(entry.args.record as NodeRecord, entry.args.previous);
+          replayEventIdsForFlush = undefined;
           // Consumed only when every sub-result landed or was durably
           // queued; a refused-not-queued sub-result would be lost and
           // must keep the intent (and block later entries for the node).
@@ -2542,7 +2618,21 @@ function flushOutboxImpl(): { flushed: number; remaining: number } {
   const keyOf = (l: string): string => {
     try {
       const parsed = JSON.parse(l) as { op?: string; args?: unknown };
-      return `${parsed.op ?? ""}|${JSON.stringify(parsed.args ?? null)}`;
+      // Canonical key order: drivePlan-queued LAND entries serialize args
+      // as nodeId,event,expectedEvidence,eventId (toOutbox appends
+      // eventId last) while guarded requeues serialize
+      // nodeId,event,eventId,expectedEvidence — raw JSON.stringify keys
+      // never match, so dedup must sort object keys recursively.
+      const stable = (v: unknown): string =>
+        Array.isArray(v)
+          ? `[${v.map(stable).join(",")}]`
+          : v !== null && typeof v === "object"
+            ? `{${Object.keys(v as Record<string, unknown>)
+                .sort()
+                .map((k) => `${JSON.stringify(k)}:${stable((v as Record<string, unknown>)[k])}`)
+                .join(",")}}`
+            : (JSON.stringify(v) ?? "null");
+      return `${parsed.op ?? ""}|${stable(parsed.args ?? null)}`;
     } catch {
       return l;
     }
