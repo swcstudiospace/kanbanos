@@ -270,6 +270,32 @@ describe("LinearMoveControl wiring (F-8)", () => {
     expect(onSave).toHaveBeenCalledWith({ done: "Shipped" });
   });
 
+  it("F-10: no token configured shows notConfigured feedback and moves nothing", async () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const onMoved = vi.fn();
+    await act(async () => {
+      root?.render(
+        <KanbanOSIntlProvider initialLocale="en-US">
+          <ServiceProvider services={{ credentialService: { load: async () => null } } as never}>
+            <LinearMoveControl
+              task={task("t1")}
+              onMoved={onMoved}
+              columnStateOverrides={{}}
+              onSaveColumnStateOverrides={() => true}
+            />
+          </ServiceProvider>
+        </KanbanOSIntlProvider>,
+      );
+    });
+    const moveButton = container.querySelector<HTMLButtonElement>('[data-testid="board-linear-move"] button[type="submit"]');
+    await act(async () => moveButton?.click());
+    expect(mutations).toEqual([]);
+    expect(onMoved).not.toHaveBeenCalled();
+    expect(container.textContent).toContain("Linear API key");
+  });
+
   it("F-6: BoardPage drag/keyboard path ignores persisted overrides and uses the column default", async () => {
     window.localStorage.clear();
     expect(writeLinearColumnStateOverrides("/repo", "ws-1", { done: "Shipped" })).toBe(true);

@@ -55,14 +55,15 @@ export function trustedOverridesAfterExternalChange(params: {
 }
 
 /**
- * After an explicit Save, fail closed (F-2/F-9/F-18/F-28): with no edited set
- * or an empty edited set, only the prior trusted base is trusted — an
- * unconfirmed/stale draft seed is never re-trusted wholesale. With a non-empty
- * edited set, edited columns take draft values (cleared = removed); unedited
- * columns keep prior trusted and otherwise retain the visible draft seed that
- * was displayed alongside the edits (mount/scope reseeding already trusts the
- * persisted seed, so in the TaskWindow flow prior trusted carries it).
- * Prior trusted wins per unedited column over the seed.
+ * After an explicit Save, fail closed (F-2/F-9/F-12/F-18/F-28): with no edited
+ * set or an empty edited set, only the prior trusted base is trusted. With a
+ * non-empty edited set, edited columns take draft values (cleared = removed);
+ * unedited columns keep only prior trusted — a draft seed is never adopted
+ * wholesale. The mount/scope seed is safe precisely because
+ * initialTrustedOverrides already put it in the trusted base; an externally
+ * changed seed arriving while dirty never enters trusted
+ * (trustedOverridesAfterExternalChange preserves in-session trust), so it
+ * must not be re-trusted here either.
  */
 export function trustedOverridesAfterSave(
   saved: LinearColumnStateOverrides,
@@ -77,13 +78,10 @@ export function trustedOverridesAfterSave(
   const edited = new Set(editedColumns);
   if (edited.size === 0) return normalizeLinearColumnStateOverrides(trusted);
   for (const column of MOVABLE_LINEAR_COLUMNS) {
-    if (edited.has(column)) {
-      const value = normalizedSaved[column];
-      if (value !== undefined) trusted[column] = value;
-      else delete trusted[column];
-    } else if (trusted[column] === undefined && normalizedSaved[column] !== undefined) {
-      trusted[column] = normalizedSaved[column];
-    }
+    if (!edited.has(column)) continue;
+    const value = normalizedSaved[column];
+    if (value !== undefined) trusted[column] = value;
+    else delete trusted[column];
   }
   return normalizeLinearColumnStateOverrides(trusted);
 }

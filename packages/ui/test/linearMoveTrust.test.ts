@@ -41,11 +41,15 @@ describe("linearMoveTrust", () => {
   it("F-1: save trusts only edited columns; unedited seeded entries are discarded, prior trusted base kept", () => {
     const saved = overridesFromDraft({ done: "Duplicate", running: "Shipping", backlog: " " });
     expect(saved).toEqual({ done: "Duplicate", running: "Shipping" });
-    // Saving an unrelated column retains other persisted columns (F-6).
+    // F-12: with no prior trusted base, saving one column must not adopt
+    // unedited draft-seed columns wholesale.
     expect(trustedOverridesAfterSave(saved, new Set(["running"]))).toEqual({
-      done: "Duplicate",
       running: "Shipping",
     });
+    // Mount/scope seed retained via the trusted base (initialTrustedOverrides).
+    expect(
+      trustedOverridesAfterSave(saved, new Set(["running"]), { done: "Duplicate" }),
+    ).toEqual({ done: "Duplicate", running: "Shipping" });
     // Unedited columns keep only the prior trusted base, not the draft seed.
     expect(
       trustedOverridesAfterSave(saved, ["done"], { running: "Shipping" }),
@@ -63,13 +67,13 @@ describe("linearMoveTrust", () => {
   });
   it("F-6: save persists edited columns, retains unedited persisted columns; clearing an edited column removes it", () => {
     const draft = { done: "Duplicate", running: "Shipping", backlog: "Todo+" };
+    // F-12: no trusted base => only the edited column is persisted/trusted;
+    // unedited draft seeds are not adopted.
     expect(persistedOverridesAfterSave(draft, new Set(["running"]))).toEqual({
-      done: "Duplicate",
       running: "Shipping",
-      backlog: "Todo+",
     });
+    // Trusted base (mount seed) retained for unedited columns only.
     expect(persistedOverridesAfterSave(draft, new Set(["backlog"]), { running: "Shipping" })).toEqual({
-      done: "Duplicate",
       running: "Shipping",
       backlog: "Todo+",
     });
@@ -199,9 +203,9 @@ describe("linearMoveTrust", () => {
     );
     expect(writeSafeLocalStorage("k", "v")).toBe(false);
     vi.unstubAllGlobals();
-    // F-6: no window/storage at all (SSR) — nothing persisted, so false.
-    expect(writeSafeLocalStorage("k", "v")).toBe(false);
-    expect(writeLinearColumnStateOverrides("/a", undefined, { done: "Shipped" })).toBe(false);
+    // F-13: no window/storage at all (SSR) — persistence not expected, no-op success.
+    expect(writeSafeLocalStorage("k", "v")).toBe(true);
+    expect(writeLinearColumnStateOverrides("/a", undefined, { done: "Shipped" })).toBe(true);
   });
   it("Enter saves mapping, other keys do not; IME composing Enter does not (F-7)", () => {
     expect(shouldSaveMappingOnKey("Enter")).toBe(true);

@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   groupTaskIssuesByState,
   type BoardColumnId,
@@ -6,10 +6,7 @@ import {
 } from "@kanbanos/shared";
 import { Button } from "@/components/ui/button.js";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog.js";
-import {
-  normalizeLinearColumnStateOverrides,
-  type LinearColumnStateOverrides,
-} from "@kanbanos/shared";
+import type { LinearColumnStateOverrides } from "@kanbanos/shared";
 import { useKanbanOSIntl } from "@/i18n/IntlProvider.js";
 import { buildTaskIssueTree, type TaskIssueNode } from "@/board/taskIssueSource.js";
 import { useTaskIssues } from "@/board/useTaskIssues.js";
@@ -99,22 +96,22 @@ export function TaskWindow({
   // （React 推荐的 render-adjustment 模式），复用同一实例也不会先渲染上一
   // workspace 的覆盖、再用它发移动（F-2/F-3）。readSafeLocalStorage 在 SSR
   // 返回 {}，故渲染期读一次（仅 scope 变化时）无 SSR/tear 风险。
-  const overridesScopeKey = linearColumnStateScopeKey(task.workspacePath, task.workspaceIdentity);
-  const [columnOverrides, setColumnOverrides] = useState<LinearColumnStateOverrides>(() =>
-    readLinearColumnStateOverrides(task.workspacePath, task.workspaceIdentity),
+  // Overrides are derived synchronously from the current task/scope via
+  // useMemo (F-15): a scope change recomputes in the same render, so a
+  // reused instance (no key) never renders the previous workspace's map
+  // nor can execute a move with it. Call sites also key TaskWindow by
+  // task+scope (BoardMainView), so remount is the common path.
+  // overridesVersion bumps after a save so the memo re-reads storage.
+  const [overridesVersion, setOverridesVersion] = useState(0);
+  const columnOverrides = useMemo(
+    () => readLinearColumnStateOverrides(task.workspacePath, task.workspaceIdentity),
+    [task.workspacePath, task.workspaceIdentity, overridesVersion],
   );
-  const [prevOverridesScopeKey, setPrevOverridesScopeKey] = useState(overridesScopeKey);
-  if (prevOverridesScopeKey !== overridesScopeKey) {
-    setPrevOverridesScopeKey(overridesScopeKey);
-    setColumnOverrides(
-      readLinearColumnStateOverrides(task.workspacePath, task.workspaceIdentity),
-    );
-  }
   const saveColumnOverrides = (overrides: LinearColumnStateOverrides): boolean => {
     if (!writeLinearColumnStateOverrides(task.workspacePath, task.workspaceIdentity, overrides)) {
       return false;
     }
-    setColumnOverrides(normalizeLinearColumnStateOverrides(overrides));
+    setOverridesVersion((version) => version + 1);
     return true;
   };
   const [timelineState, setTimelineState] = useState<

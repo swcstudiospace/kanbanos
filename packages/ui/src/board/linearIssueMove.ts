@@ -128,7 +128,8 @@ export async function attemptLinearColumnMove(params: {
     return {
       ok: false,
       messageId:
-        error instanceof TrackerNotConfiguredError
+        error instanceof TrackerNotConfiguredError ||
+        (error instanceof Error && error.name === "TrackerNotConfiguredError")
           ? "board.move.notConfigured"
           : "board.move.failed",
     };

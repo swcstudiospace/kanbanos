@@ -372,6 +372,15 @@ describe("planLinearColumnMove / pickLinearStateId / groupTaskIssuesByState", ()
     });
     expect(normalizeLinearColumnStateOverrides(null)).toEqual({});
     expect(normalizeLinearColumnStateOverrides("x")).toEqual({});
+    // F-14: control characters (incl. embedded newline/tab/DEL) and
+    // implausibly long names are rejected, normal names kept.
+    expect(normalizeLinearColumnStateOverrides({ done: "Ship\nped" })).toEqual({});
+    expect(normalizeLinearColumnStateOverrides({ done: "Ship\tped" })).toEqual({});
+    expect(normalizeLinearColumnStateOverrides({ done: "Ship\u007Fped" })).toEqual({});
+    expect(normalizeLinearColumnStateOverrides({ done: "x".repeat(101) })).toEqual({});
+    expect(normalizeLinearColumnStateOverrides({ done: "x".repeat(100) })).toEqual({
+      done: "x".repeat(100),
+    });
   });
 
   it("picks the workflow state id case-insensitively and returns null when absent", () => {

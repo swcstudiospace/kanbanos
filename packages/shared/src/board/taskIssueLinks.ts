@@ -296,6 +296,12 @@ export function normalizeLinearColumnStateOverrides(input: unknown): LinearColum
     if (typeof value !== "string") continue;
     const trimmed = value.trim();
     if (trimmed === "") continue;
+    // Reject control characters (incl. embedded newlines/tabs/DEL/C1) and
+    // implausibly long names (F-14): they round-trip through storage JSON
+    // into the target-state label/log and can never match a real Linear
+    // state via pickLinearStateId's trim+lowercase comparison anyway.
+    if (/[\u0000-\u001F\u007F-\u009F]/.test(trimmed)) continue;
+    if (trimmed.length > 100) continue;
     if (trimmed.toLowerCase() === LINEAR_COLUMN_STATE[column].toLowerCase()) continue;
     overrides[column] = trimmed;
   }

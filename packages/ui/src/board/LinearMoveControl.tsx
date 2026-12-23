@@ -20,7 +20,7 @@ import {
   trustedOverridesAfterExternalChange,
 } from "@/board/linearMoveTrust.js";
 import { linearColumnStateScopeKey } from "@/board/linearColumnStatePreference.js";
-import { TRACKER_CREDENTIALS } from "@/board/trackers.js";
+import { TRACKER_CREDENTIALS, TrackerNotConfiguredError } from "@/board/trackers.js";
 
 const MOVABLE_COLUMNS: readonly Exclude<BoardColumnId, "unclassified">[] = [
   "backlog",
@@ -80,8 +80,15 @@ export function LinearMoveControl({
   useEffect(() => () => {
     moveGenerationRef.current += 1;
   }, []);
-  if (prevScopeKey !== scopeKey) {
+  // Scope-change generation bump lives in an effect, not render (F-11):
+  // mutating a ref during render breaks under StrictMode double-render
+  // (the reset branch can be skipped on the second pass). The render
+  // adjustment below still resets state synchronously; this effect only
+  // invalidates in-flight moves, which settle after commit.
+  useEffect(() => {
     moveGenerationRef.current += 1;
+  }, [scopeKey]);
+  if (prevScopeKey !== scopeKey) {
     setPrevScopeKey(scopeKey);
     setPrevSerializedProp(serializedProp);
     setOwnSavedSerialized(null);
@@ -167,6 +174,20 @@ export function LinearMoveControl({
       if (generation !== moveGenerationRef.current) return;
       setFeedback(result);
       if (result.ok) onMoved();
+    } catch (error) {
+      // attemptLinearColumnMove normally converts failures (including a
+      // missing token) into feedback, but never let an unexpected throw —
+      // e.g. TrackerNotConfiguredError from a duplicate module instance
+      // failing instanceof — escape as an unhandled rejection with no
+      // user-visible reason (F-10).
+      if (generation !== moveGenerationRef.current) return;
+      const notConfigured =
+        error instanceof TrackerNotConfiguredError ||
+        (error instanceof Error && error.name === "TrackerNotConfiguredError");
+      setFeedback({
+        ok: false,
+        messageId: notConfigured ? "board.move.notConfigured" : "board.move.failed",
+      });
     } finally {
       if (generation === moveGenerationRef.current) setBusy(false);
     }
