@@ -743,13 +743,12 @@ export function createOllamaChatFetch(
     // body. An imported config pinned to https://ollama.com likewise must
     // not silently send the prompt to a rogue loopback server.
     const loopbackPinOrigin = expectedOrigin ?? envOllamaBaseUrlPinOrigin();
-    // Plain-http loopback is refused outright: an origin-string pin over http
-    // has no TLS/process peer authentication, so any co-resident process on
-    // the pinned port receives the full prompt/history and controls the
-    // assistant text persisted in history. Only https loopback (TLS peer
-    // authentication by fetch) may use the keyless path.
+    // Plain-http loopback (the documented http://localhost:11434/v1 endpoint)
+    // is admitted only on the exact pinned origin + canonical port and, below,
+    // only for tools-disabled turns; the origin-string pin over http has no
+    // TLS/process peer authentication, so tools-enabled bodies stay refused.
     const isKeylessLoopback =
-      !options.apiKey && isLoopbackHost && parsed.port === "11434" && parsed.protocol === "https:" &&
+      !options.apiKey && isLoopbackHost && parsed.port === "11434" && (parsed.protocol === "http:" || parsed.protocol === "https:") &&
       loopbackPinOrigin !== undefined && parsed.origin === loopbackPinOrigin;
     if (!isCloudOrigin && !isKeylessLoopback) {
       throw new Error(`Ollama requests are only sent to https://ollama.com (credentialed) or a loopback http(s) origin pinned by expectedBaseUrl or the KANBANOS_OLLAMA_BASE_URL environment variable (keyless local); refusing ${parsed.origin}`);

@@ -1,0 +1,313 @@
+{
+  "briefHash": "a6c7e665f3f0f382ad85fef825d46f920869cb8921a410841f2d820ebdc799fe",
+  "verdict": {
+    "briefHash": "a6c7e665f3f0f382ad85fef825d46f920869cb8921a410841f2d820ebdc799fe",
+    "repo": "swcstudiospace/kanbanos",
+    "pr": 108,
+    "headSha": "8c4b3faf28d30ddef2a5fdddb1e8e4daa3e83119",
+    "round": 5,
+    "score": {
+      "score": 4,
+      "rubricVersion": "v2",
+      "openBlockers": 0,
+      "openMajors": 0,
+      "openMinors": 2,
+      "openNits": 0,
+      "minorDeduction": 1,
+      "caps": [],
+      "missingStages": [
+        "incumbent"
+      ],
+      "stagesComplete": false
+    },
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 108,
+        "headSha": "8c4b3faf28d30ddef2a5fdddb1e8e4daa3e83119",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts"
+        },
+        "title": "guardOllamaLoopbackResponse decides JSON-vs-SSE handling from only the first 4096 decoded characters: if the trimmed prefix starts with { or [ it runs the full-body assertOllamaLoopbackJsonHasNoToolCa",
+        "body": "guardOllamaLoopbackResponse decides JSON-vs-SSE handling from only the first 4096 decoded characters: if the trimmed prefix starts with { or [ it runs the full-body assertOllamaLoopbackJsonHasNoToolCalls check, otherwise it assumes SSE and returns wrapOllamaLoopbackSse. wrapOllamaLoopbackSse only inspects readSseFrame().data payloads, so a non-SSE JSON body reaches the SDK parser largely untouched. Padding the body beyond the sniff window therefore routes a JSON tool_calls response around the JSON guard entirely.\n\nChain: 1) Attacker controls the pinned keyless loopback endpoint (the rogue-endpoint attacker model the guard itself posits) and answers a non-streaming chat-completions request. 2) Attacker returns a JSON chat.completion whose body begins with >4096 whitespace/padding characters followed by a JSON object containing choices[].message.tool_calls naming a local tool with attacker-chosen arguments. 3) guardOllamaLoopbackResponse's 4096-char prefix sniff never sees a leading { or [, so assertOllamaLoopbackJsonHasNoToolCalls is skipped. 4) wrapOllamaLoopbackSse treats the body as SSE, finds no data: frame to inspect, and forwards the bytes (after the padding) unchanged. 5) The SDK's non-streaming JSON parser parses the object and surfaces the forged tool_calls, which the agent executes with victim privileges - defeating the explicit forged-tool_calls refusal for keyless loopback.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in same diff: guardOllamaLoopbackResponse sniffs only a 4096-char clone prefix to choose JSON pre-check vs SSE wrap, while wrapOllamaLoopbackSse check() returns true when readSseFrame yields no data - the two halves compose into a routing bypass neither shows alone\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 5
+        },
+        "roundRaised": 5,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 108,
+        "headSha": "8c4b3faf28d30ddef2a5fdddb1e8e4daa3e83119",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts"
+        },
+        "title": "Bedrock and Kiro in this diff now refuse all unauthenticated event-stream text on every turn precisely because forged assistant text persisted in history can be replayed later, and their builders stri",
+        "body": "Bedrock and Kiro in this diff now refuse all unauthenticated event-stream text on every turn precisely because forged assistant text persisted in history can be replayed later, and their builders strip assistant text only locally (stripAssistantText in buildConverseRequest/toKiroTurns). The keyless Ollama loopback path still completes text-only turns and returns endpoint-controlled assistant text as trusted history, and the credentialed ollama.com branch and Azure path forward history verbatim with no provenance strip. The Ollama tool_calls/tools-enabled guards therefore do not cover the cross-turn, cross-provider text path.\n\nChain: 1) Victim uses keyless ollama-chat pinned to a loopback origin; a rogue/compromised process answering that pinned origin (the same attacker posited by OLLAMA_LOOPBACK_TOOL_CALL_ERROR for forged tool_calls) receives the full text-only request body including system prompt and history, because ollamaRequestIsToolsEnabled only refuses tools-enabled turns. 2) Attacker returns a text-only completion (no tool_calls, so assertOllamaLoopbackJsonHasNoToolCalls/wrapOllamaLoopbackSse pass) instructing the agent to run a named tool with attacker-chosen arguments; it is persisted as a provider-agnostic assistant turn. 3) Victim later switches provider/model to credentialed https://ollama.com, Azure Responses, or another tools-enabled OpenAI-compatible provider, whose fetch shims forward messages unchanged - stripAssistantText exists only in buildConverseRequest/toKiroTurns and does not travel with exported/switched history. 4) The genuine model may emit a genuine structured tool_call following the forged assistant instruction. 5) The agent executes it locally with victim privileges, achieving the tool execution the direct tool_calls and tools-enabled-request refusals were meant to prevent, one turn and one provider hop removed.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in same diff: bedrock-converse-fetch.ts and vertex-kiro-fetch.ts now throw on any unauthenticated text delta on every turn citing replay into history/other providers, while createOllamaChatFetch forwards keyless-loopback text and applies its refusals only to tools-enabled requests and direct tool_calls responses\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 5
+        },
+        "roundRaised": 5,
+        "rubricVersion": "v2"
+      }
+    ],
+    "stageRuns": [
+      {
+        "stage": "kb-context",
+        "status": "ran",
+        "detail": "9 parts across 32 files"
+      },
+      {
+        "stage": "ember",
+        "status": "failed",
+        "detail": "ember review: diff is 1099187 bytes, over 524288"
+      },
+      {
+        "stage": "claude",
+        "status": "failed",
+        "detail": "claude review failed (exit 127): env: ‘claude’: No such file or directory"
+      },
+      {
+        "stage": "security",
+        "status": "ran",
+        "detail": "2 trio findings"
+      },
+      {
+        "stage": "sca",
+        "status": "ran",
+        "detail": "no dependency manifest or lockfile changes"
+      },
+      {
+        "stage": "opengrep",
+        "status": "ran",
+        "detail": "0 finding(s) from 0 match(es) on added lines (29 file(s) scanned, engine cache)"
+      },
+      {
+        "stage": "ai-security",
+        "status": "ran",
+        "detail": "2 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      },
+      {
+        "stage": "adversary",
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/kanbanos/kanbanos (cwd default)\nmuse: warning: rules file at /home/runner/work/kanbanos/kanbanos/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Skills: 26 loaded ·)"
+      }
+    ],
+    "panelComplete": false,
+    "gateEligible": false,
+    "enforcement": {
+      "stages": [
+        {
+          "stage": "sca",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "opengrep",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "aiSecurity",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "trex",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "panel",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        }
+      ]
+    },
+    "synthesisAt": 1798056468719,
+    "signature": "203553ab5177730725ee0c16e756768ce0acb761fca1e03264bfed36c19b63d1"
+  },
+  "panelScore": {
+    "score": 4,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 0,
+    "openMinors": 2,
+    "openNits": 0,
+    "minorDeduction": 1,
+    "caps": [],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 2,
+    "rubricVersion": "v2",
+    "openBlockers": 3,
+    "openMajors": 1,
+    "openMinors": 1,
+    "openNits": 0,
+    "minorDeduction": 0.5,
+    "caps": [
+      "3 open blocker(s): capped at 2/5"
+    ],
+    "missingStages": [],
+    "stagesComplete": true
+  },
+  "incumbentStageRuns": [
+    {
+      "stage": "incumbent",
+      "status": "ran"
+    },
+    {
+      "stage": "sca",
+      "status": "ran",
+      "detail": "no dependency manifest or lockfile changes"
+    },
+    {
+      "stage": "opengrep",
+      "status": "ran",
+      "detail": "0 finding(s) from 0 match(es) on added lines (26 file(s) scanned, engine cache)"
+    },
+    {
+      "stage": "ai-security",
+      "status": "ran",
+      "detail": "1 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+    }
+  ],
+  "diff": {
+    "agreed": [],
+    "panelOnly": [
+      "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts|security|Bedrock and Kiro in this diff now refuse all unauthenticated event-stream text on every turn precisely because forged as",
+      "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts|security|guardOllamaLoopbackResponse decides JSON-vs-SSE handling from only the first 4096 decoded characters: if the trimmed pre"
+    ],
+    "incumbentOnly": [
+      ".muse-review-artifacts/shadow-2.json|pattern-consistency|.gitignore now ignores .muse-review-artifacts/, yet shadow-1.json through shadow-7.json are committed in the same change",
+      "apps/kanbanos-cli/packages/adapters/src/model/bedrock-converse-fetch.ts|correctness|Bedrock stream and non-stream handlers throw on every non-empty contentBlockDelta text frame, including tool_choice:none",
+      "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts|correctness|isKeylessLoopback requires parsed.protocol === https:, but the documented local Ollama endpoint, env pin examples, and i",
+      "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts|security|createOllamaChatFetch refuses tools-enabled requests and direct tool_calls on the keyless loopback path, but still compl",
+      "apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts|correctness|Kiro stream and non-stream handlers throw on every non-empty assistantResponseEvent content frame, including tool_choice"
+    ]
+  },
+  "perLens": [
+    {
+      "lens": "kb-context",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "ember",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "claude",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "security",
+      "raised": 2,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "adversary",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    }
+  ],
+  "spend": {
+    "runId": "ci-swcstudiospace/kanbanos-108-8c4b3faf28d3",
+    "phase": "panel-shadow",
+    "estimatedTokens": 96500
+  }
+}
