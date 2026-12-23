@@ -24,8 +24,34 @@ export function resolveSpawnRuntimeOptions(command, platform = process.platform)
 // Windows 上仓库路径含空格时（如 E:\KanbanOS\...），pnpm --dir 的路径会被 cmd 按空格
 // 截断成 E:\Z 并报 ENOENT: lstat。这里按 cmd.exe 规则给含空格的参数补双引号；
 // 无空格参数保持原样，不影响现有无空格路径与 CI 行为。
+// 含双引号/换行的参数无法被 cmd.exe 可靠转义（会截断或注入命令行），必须失败关闭而非拼入。
 export function quoteArgsForWindowsShell(args) {
-  return args.map((arg) => (/\s/.test(arg) ? `"${arg}"` : arg));
+  return args.map((arg) => {
+    if (/["\r\n]/.test(arg)) {
+      throw new Error(`refusing to quote argument containing a double quote or newline for cmd.exe: ${JSON.stringify(arg)}`);
+    }
+    if (arg === "") return '""';
+    // 含空白时加引号；结尾反斜杠在引号前翻倍，避免被子进程 argv 解析成转义的收尾引号。
+    return /\s/.test(arg) ? `"${arg.replace(/\\+$/, (m) => m + m)}"` : arg;
+  });
+}
+
+// 与参数同一规则处理命令本身：shell:true 的整条命令行字符串里，命令也必须先引用
+// （完整路径含空格时）。路径含双引号/换行或以反斜杠结尾（引用后收尾引号会被转义、
+// 或可借此注入）时拒绝执行，而不是拼出可被路径内容操纵的 cmd 行。
+export function quoteWindowsShellCommand(command) {
+  if (!command || /["\r\n]/.test(command) || /\\$/.test(command)) {
+    throw new Error(`refusing to run unsafe Windows shell command path: ${JSON.stringify(command)}`);
+  }
+  return /\s/.test(command) ? `"${command}"` : command;
+}
+
+// spawnSync 被信号终止时 status 为 null；映射为显式失败码 1（由调用方记录 signal），
+// 不能用 `status ?? 1` 静默吞掉信号语义。0 表示成功。
+export function spawnFailureExitCode(result) {
+  if (result.error || result.signal) return 1;
+  if (typeof result.status === "number") return result.status === 0 ? 0 : result.status;
+  return 1;
 }
 
 export function runCommand(command, args, options = {}) {
