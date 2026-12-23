@@ -741,7 +741,7 @@ function wrapOllamaLoopbackSse(response: Response): Response {
       // No SSE data frame: a whitespace-padded non-streaming JSON body must
       // not pass unchecked just because it carries no data: prefix.
       const parsedFrame = safeParseRecord(frame.trim());
-      if (parsedFrame && ollamaBodyHasToolCalls(parsedFrame)) return false;
+      if (parsedFrame) return !ollamaBodyHasToolCalls(parsedFrame);
       return !/"tool_calls"|"function_call"/.test(frame);
     }
     const parsed = safeParseRecord(data);
@@ -810,7 +810,9 @@ export function createOllamaChatFetch(
     // any co-resident loopback service on 11434 would receive the full chat
     // body. An imported config pinned to https://ollama.com likewise must
     // not silently send the prompt to a rogue loopback server.
-    const loopbackPinOrigin = expectedOrigin ?? envOllamaBaseUrlPinOrigin();
+    const isKeylessLoopbackCandidate =
+      !options.apiKey && isLoopbackHost && parsed.port === "11434" && (parsed.protocol === "http:" || parsed.protocol === "https:");
+    const loopbackPinOrigin = expectedOrigin ?? (isKeylessLoopbackCandidate ? envOllamaBaseUrlPinOrigin() : undefined);
     // Plain-http loopback (the documented http://localhost:11434/v1 endpoint)
     // is admitted only on the exact pinned origin + canonical port and, below,
     // only for tools-disabled turns; the origin-string pin over http has no

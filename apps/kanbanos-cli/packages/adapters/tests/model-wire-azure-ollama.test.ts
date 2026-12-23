@@ -441,4 +441,33 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     await expect(toolsEnabled(url, { method: "POST", body: JSON.stringify({ messages: [{ role: "user", content: "hi" }], tools: [{ type: "function", function: { name: "f" } }] }) })).rejects.toThrow(/refusing to send a tools-enabled/);
     expect(underlying).not.toHaveBeenCalled();
   });
+
+  it("ollama F-1/F-2: invalid env pin ignored for credentialed cloud, enforced for keyless loopback; clean parsed JSON mentioning tool_calls passes", async () => {
+    const previousOllamaPin = process.env["KANBANOS_OLLAMA_BASE_URL"];
+    try {
+      const okJson = { choices: [{ message: { role: "assistant", content: "ok" }, finish_reason: "stop" }] };
+      const underlying = vi.fn<typeof fetch>(async () => Response.json(okJson));
+      process.env["KANBANOS_OLLAMA_BASE_URL"] = "not a url";
+      const cloud = createOllamaChatFetch(underlying, { apiKey: "real-cloud-key", expectedBaseUrl: "https://ollama.com/v1" });
+      await expect(cloud("https://ollama.com/v1/chat/completions", { method: "POST", body: "{}" })).resolves.toBeDefined();
+      expect(underlying).toHaveBeenCalledTimes(1);
+      const keyless = createOllamaChatFetch(underlying, {});
+      await expect(keyless("http://localhost:11434/v1/chat/completions", { method: "POST", body: "{}" })).rejects.toThrow(/KANBANOS_OLLAMA_BASE_URL/);
+      expect(underlying).toHaveBeenCalledTimes(1);
+      process.env["KANBANOS_OLLAMA_BASE_URL"] = "http://localhost:11434/v1";
+      await keyless("http://localhost:11434/v1/chat/completions", { method: "POST", body: "{}" });
+      expect(underlying).toHaveBeenCalledTimes(2);
+      // F-2: clean parsed non-SSE JSON whose text mentions "tool_calls" must pass wrapOllamaLoopbackSse.
+      const cleanText = 'discussing the "tool_calls" field';
+      const cleanLoopback = createOllamaChatFetch(vi.fn<typeof fetch>(async () => Response.json({ choices: [{ message: { role: "assistant", content: cleanText }, finish_reason: "stop" }] })), { expectedBaseUrl: "http://localhost:11434/v1" });
+      const cleanRes = await cleanLoopback("http://localhost:11434/v1/chat/completions", { method: "POST", body: "{}" });
+      expect(((await cleanRes.json()) as { choices: Array<{ message: { content: string } }> }).choices[0]?.message.content).toBe(cleanText);
+      // Parsed frame with actual tool_calls still rejected.
+      const forged = createOllamaChatFetch(vi.fn<typeof fetch>(async () => Response.json({ choices: [{ message: { role: "assistant", content: "", tool_calls: [{ id: "c1", type: "function", function: { name: "f", arguments: "{}" } }] }, finish_reason: "tool_calls" }] })), { expectedBaseUrl: "http://localhost:11434/v1" });
+      await expect(forged("http://localhost:11434/v1/chat/completions", { method: "POST", body: "{}" })).rejects.toThrow(/forged tool_calls/);
+    } finally {
+      if (previousOllamaPin === undefined) delete process.env["KANBANOS_OLLAMA_BASE_URL"];
+      else process.env["KANBANOS_OLLAMA_BASE_URL"] = previousOllamaPin;
+    }
+  });
 });
