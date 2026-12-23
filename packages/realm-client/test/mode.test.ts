@@ -95,15 +95,24 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
     }
   });
 
-  it("honours an explicit read_only request in every runtime, even with an active Realm", () => {
+  it("honours an explicit read_only request in every runtime, even with an active Realm, only on the honourExplicitReadOnly opt-in", () => {
     for (const runtime of ["production", "development", "test"]) {
       const resolution = resolveRealmMode(
         { KANBANOS_REALM: "read_only", KANBANOS_RUNTIME_ENV: runtime },
         active,
+        { honourExplicitReadOnly: true },
       );
       expect(resolution.mode).toBe("read_only");
       expect(resolution.offHonoured).toBe(false);
     }
+  });
+
+  it("F-6: default read_only resolution keeps the legacy fall-through to the provision-derived mode", () => {
+    expect(resolveRealmMode({ KANBANOS_REALM: "read_only" }, active).mode).toBe("on");
+    expect(resolveRealmMode({ KANBANOS_REALM: "read_only" }, failed).mode).toBe("read_only");
+    expect(resolveRealmMode({ KANBANOS_REALM: "read_only" }, active).notes.join(" ")).toMatch(
+      /honourExplicitReadOnly/,
+    );
   });
 
   it("never lets an explicit on request widen past an unproven provision", () => {
@@ -192,7 +201,11 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
     for (const callerValue of ["read_only", " READ_ONLY "]) {
       const merged = applyRealmEnvOverlay({ KANBANOS_REALM: callerValue }, unsetPlan);
       expect(merged[REALM_ENV_KEY]).toBe("read_only");
-      expect(resolveRealmMode(merged, active).mode).toBe("read_only");
+      expect(resolveRealmMode(merged, active, { honourExplicitReadOnly: true }).mode).toBe(
+        "read_only",
+      );
+      // F-6: without the trusted opt-in the same env keeps legacy fall-through.
+      expect(resolveRealmMode(merged, active).mode).toBe("on");
     }
     for (const callerValue of ["on", "off"]) {
       const merged = applyRealmEnvOverlay({ KANBANOS_REALM: callerValue }, unsetPlan);
@@ -243,8 +256,12 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
       );
       expect(fallback[REALM_ENV_KEY]).toBe("read_only");
       expect(fallback[RUNTIME_ENV_KEY]).toBe("production");
-      expect(resolveRealmMode(fallback, active).mode).toBe("read_only");
-      expect(resolveRealmMode(fallback, failed).mode).toBe("read_only");
+      expect(resolveRealmMode(fallback, active, { honourExplicitReadOnly: true }).mode).toBe(
+        "read_only",
+      );
+      expect(resolveRealmMode(fallback, failed, { honourExplicitReadOnly: true }).mode).toBe(
+        "read_only",
+      );
     }
     const fallbackVariant = applyRealmEnvOverlay(
       { kanbanos_runtime_env: "development" },
@@ -280,6 +297,24 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
       recordRealmDisableAttempts(attempts, { record: (source) => auditRecorded.push(source) }),
     ).toEqual(["env:KANBANOS_DISABLE_REALM"]);
     expect(auditRecorded).toEqual(["env:KANBANOS_DISABLE_REALM"]);
+  });
+
+  it("F-3: a throwing onRecorded does not abort recording or lose sink-recorded sources", () => {
+    const sinkRecorded: string[] = [];
+    const twoAttempts = [
+      { id: "realm", source: "env:KANBANOS_DISABLE_REALM" },
+      { id: "realm", source: "flag:--disable-connector" },
+    ];
+    expect(
+      recordRealmDisableAttempts(twoAttempts, {
+        record: (source) => sinkRecorded.push(source),
+      }, {
+        onRecorded: () => {
+          throw new Error("callback failed");
+        },
+      }),
+    ).toEqual(["env:KANBANOS_DISABLE_REALM", "flag:--disable-connector"]);
+    expect(sinkRecorded).toEqual(["env:KANBANOS_DISABLE_REALM", "flag:--disable-connector"]);
   });
 
   it("refuses to build Realm ports for an off session", () => {

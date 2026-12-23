@@ -61,21 +61,22 @@ export function normalizeRuntimeEnv(value: string | undefined): RuntimeEnvName {
 }
 
 /**
- * Narrowing contract (migration note): an explicit `KANBANOS_REALM=read_only`
- * is honoured as `read_only` in every runtime, even with a proven-active
- * provision. This deliberately changes the earlier fall-through, under which
- * `read_only` resolved to `on` whenever provisioning was active; callers that
- * passed `read_only` coincidentally (e.g. from a generic env template) expecting
- * the provision-derived `on` will now be narrowed, never widened. An in-repo
- * audit found no caller relying on the old fall-through: `resolveRealmMode`
- * has no production call site in this repository, and the startup/per-session
- * env suppliers are the entrypoint paths documented on
- * `applyRealmEnvOverlay`, where a `read_only` pin is an explicit narrowing
- * request. `on` is unchanged: it still requires a proven-active provision.
+ * Compatibility contract (F-6): by default an explicit
+ * `KANBANOS_REALM=read_only` keeps its legacy fall-through — it resolves to
+ * the provision-derived mode (`on` for a proven-active provision,
+ * fail-closed `read_only` otherwise). Generic env templates and downstream
+ * child processes that inherited a canonicalised `read_only` therefore keep
+ * the behaviour they had before any narrowing change, instead of being
+ * silently pinned read-only. Trusted in-process narrowing (the overlay
+ * paths on `applyRealmEnvOverlay`) opts in explicitly with
+ * `options.honourExplicitReadOnly`, which honours `read_only` in every
+ * runtime — narrowing only, never widening. `on` always still requires a
+ * proven-active provision.
  */
 export function resolveRealmMode(
   env: Readonly<Record<string, string | undefined>>,
   provision: ProvisionOutcome,
+  options?: { readonly honourExplicitReadOnly?: boolean },
 ): RealmModeResolution {
   const notes: string[] = [];
   const rawRequested = env[REALM_ENV_KEY];
@@ -97,11 +98,18 @@ export function resolveRealmMode(
     );
   }
 
-  // Explicit `read_only` only ever narrows: honoured in every runtime, whatever
-  // provisioning produced, and never wider than the fail-closed outcome below.
-  if (requested === "read_only") {
+  // Explicit `read_only` only ever narrows, and only on the trusted opt-in:
+  // honoured in every runtime, whatever provisioning produced, and never
+  // wider than the fail-closed outcome below. By default it falls through
+  // to the provision-derived mode (legacy compatibility, F-6).
+  if (requested === "read_only" && options?.honourExplicitReadOnly === true) {
     notes.push("read-only session: KANBANOS_REALM=read_only requested");
     return { mode: "read_only", offHonoured: false, notes };
+  }
+  if (requested === "read_only") {
+    notes.push(
+      "KANBANOS_REALM=read_only not pinned by default (legacy fall-through to provision-derived mode); pass honourExplicitReadOnly to narrow",
+    );
   }
 
   // Fail closed: anything but a proven-active Realm is read-only. A failed or impossible
@@ -202,7 +210,11 @@ export function resolveRealmEnvOverlay(
  * honourable), and `KANBANOS_REALM` is rewritten to the honoured value.
  * A caller-supplied canonical `read_only` is preserved (narrowing only):
  * a trusted in-process caller that explicitly narrows must not be widened
- * back to provision-derived `on`. Caller `on`/`off`/unknown values are
+ * back to provision-derived `on` by this overlay. Downstream
+ * `resolveRealmMode` applies that pin only with its
+ * `honourExplicitReadOnly` opt-in; its default legacy fall-through (F-6)
+ * resolves a bare inherited `read_only` from the provision instead.
+ * Caller `on`/`off`/unknown values are
  * never preserved. With no honoured startup value the key is deleted, so
  * downstream mode is re-derived from its own provision.
  * A missing plan (routing threw before computing one) forces `read_only`
@@ -262,7 +274,10 @@ export interface RealmDisableAttemptSink {
  * `options.onRecorded` fires after each successful `sink.record`, before the
  * next attempt: when the sink throws mid-loop the return value is lost, so
  * callers that retry on failure must collect partial progress through it
- * instead of assuming nothing was recorded.
+ * instead of assuming nothing was recorded. It is notification only — a
+ * throwing `onRecorded` is isolated (F-3): the source the sink already
+ * recorded stays recorded, remaining attempts are still recorded, and the
+ * callback error never masquerades as a sink failure.
  */
 export function recordRealmDisableAttempts(
   attempts: readonly { readonly id: string; readonly source: string }[],
@@ -274,7 +289,12 @@ export function recordRealmDisableAttempts(
     if (attempt.id !== "realm") continue;
     sink.record(attempt.source);
     recorded.push(attempt.source);
-    options?.onRecorded?.(attempt.source);
+    try {
+      options?.onRecorded?.(attempt.source);
+    } catch {
+      // Notification only (F-3): sink already recorded this source; do not
+      // abort the loop or treat the callback throw as a recording failure.
+    }
   }
   return recorded;
 }
