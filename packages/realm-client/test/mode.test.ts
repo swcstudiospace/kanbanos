@@ -264,10 +264,25 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
     expect(
       resolveRealmMode(applyRealmEnvOverlay({}, devOffPlan), active).mode,
     ).toBe("off");
-    // Caller case variants are never preserved either.
+    // Caller case variants are never preserved either. Precedence: the
+    // canonical key wins over a stray variant, so a canonical `on` strips
+    // despite a `read_only` variant (and vice versa); with no canonical
+    // key, conflicting variants strip instead of narrowing via ANY.
     expect(
       REALM_ENV_KEY in
         applyRealmEnvOverlay({ KANBANOS_REALM: "on", kanbanos_realm: "read_only" }, unsetPlan),
+    ).toBe(false);
+    expect(
+      applyRealmEnvOverlay({ KANBANOS_REALM: "read_only", kanbanos_realm: "on" }, unsetPlan)[
+        REALM_ENV_KEY
+      ],
+    ).toBe("read_only");
+    expect(
+      REALM_ENV_KEY in
+        applyRealmEnvOverlay(
+          { kanbanos_realm: "on", Kanbanos_Realm: "read_only" },
+          unsetPlan,
+        ),
     ).toBe(false);
 
     // Routing threw before a plan existed: force read_only and pin

@@ -1,0 +1,341 @@
+{
+  "briefHash": "5cb85bba2219c1ece1bc39829ccc93b77c5c49a4c21433f656162536bff566ed",
+  "verdict": {
+    "briefHash": "5cb85bba2219c1ece1bc39829ccc93b77c5c49a4c21433f656162536bff566ed",
+    "repo": "swcstudiospace/kanbanos",
+    "pr": 104,
+    "headSha": "e9375ffff114e3e53db31dcea7a48d23351139bf",
+    "round": 2,
+    "score": {
+      "score": 1.5,
+      "rubricVersion": "v2",
+      "openBlockers": 0,
+      "openMajors": 3,
+      "openMinors": 1,
+      "openNits": 0,
+      "minorDeduction": 0.5,
+      "caps": [],
+      "missingStages": [
+        "incumbent"
+      ],
+      "stagesComplete": false
+    },
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 104,
+        "headSha": "e9375ffff114e3e53db31dcea7a48d23351139bf",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "packages/realm-client/test/mode.test.ts (F-5 test): expects applyRealmEnvOverlay({ KANBANOS_REALM: \"on\", kanbanos_realm: \"read_only\" }, unsetPlan) to strip KANBANOS_REALM entirely, but applyRealmEnvOv",
+        "body": "packages/realm-client/test/mode.test.ts (F-5 test): expects applyRealmEnvOverlay({ KANBANOS_REALM: \"on\", kanbanos_realm: \"read_only\" }, unsetPlan) to strip KANBANOS_REALM entirely, but applyRealmEnvOverlay in packages/realm-client/src/mode.ts treats any case-variant read_only via callerNarrowedToReadOnly and returns canonical read_only, so REALM_ENV_KEY in merged is true; the test contradicts the implementation's read_only-wins semantics and fails.",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 104,
+        "headSha": "e9375ffff114e3e53db31dcea7a48d23351139bf",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol-entrypoint.ts (Realm routing catch path): the cleared plugin is pushed to sessionRealmPlugins for disposePerSessionRealmPlugin, which splices",
+        "body": "apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol-entrypoint.ts (Realm routing catch path): the cleared plugin is pushed to sessionRealmPlugins for disposePerSessionRealmPlugin, which splices it from the registry before awaiting close() (1s timeout in this path); on close failure/timeout it is neither marked disposed nor present for the startup finally sweep, contrary to the comment claiming the sweep owns it if disposal returns failure, so a transient close failure leaks the plugin with no retry.",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-3",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 104,
+        "headSha": "e9375ffff114e3e53db31dcea7a48d23351139bf",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "Stray empty file .muse-review-artifacts/shadow-2.json is committed in the PR even though the diff adds /.muse-review-artifacts/ to .gitignore; a tracked file is not affected by the ignore rule, so rem",
+        "body": "Stray empty file .muse-review-artifacts/shadow-2.json is committed in the PR even though the diff adds /.muse-review-artifacts/ to .gitignore; a tracked file is not affected by the ignore rule, so remove it from the PR.",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-4",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 104,
+        "headSha": "e9375ffff114e3e53db31dcea7a48d23351139bf",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "packages/realm-client/src/mode.ts"
+        },
+        "title": "Per-session env sanitisation owns only KANBANOS_REALM/KANBANOS_RUNTIME_ENV (and ULTRATHINK_HOST), leaving Realm-disable env keys untouched in the caller-supplied app env that becomes the session env.",
+        "body": "Per-session env sanitisation owns only KANBANOS_REALM/KANBANOS_RUNTIME_ENV (and ULTRATHINK_HOST), leaving Realm-disable env keys untouched in the caller-supplied app env that becomes the session env.\n\nChain: 1) A caller controlling per-session appOptions.env sets KANBANOS_DISABLE_REALM=1 or KANBANOS_CONNECTOR_REALM_DISABLED=1 alongside a spoofed/benign KANBANOS_REALM. 2) runKanbanOSProtocolAgent builds sessionEnv via applyRealmEnvOverlay({...telemetryEnv, ...appOptions.env}, appRealmEnvPlan), which deletes/canonicalises only the two Realm keys and passes all other keys through verbatim; resolveUltrathinkHostEnv likewise only touches ULTRATHINK_HOST. 3) createKanbanOSApp receives env: sessionEnv, so processes/sub-agents spawned by that session inherit the disable keys. 4) Downstream connector boot honours those keys (the same keys startup collectConnectorDisableAttempts in this diff treats as Realm disable attempts), disabling Realm for the child while the parent session was provisioned/advertised as on or read_only with a per-session/startup Realm plugin. 5) Tool execution in the child escapes the parent session's Realm isolation. No per-session disable-attempt recording occurs because collection runs only against startup options.env/argv.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"diff-internal second signal: collectConnectorDisableAttempts/recordProtocolRealmDisableAttempts treat KANBANOS_DISABLE_REALM and KANBANOS_CONNECTOR_REALM_DISABLED env values as Realm disable attempts at startup, while applyRealmEnvOverlay documents and implements ownership of only KANBANOS_REALM and KANBANOS_RUNTIME_ENV\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      }
+    ],
+    "stageRuns": [
+      {
+        "stage": "kb-context",
+        "status": "ran",
+        "detail": "4 parts across 8 files"
+      },
+      {
+        "stage": "ember",
+        "status": "ran",
+        "detail": "score 3 confidence 0.85"
+      },
+      {
+        "stage": "claude",
+        "status": "failed",
+        "detail": "claude review failed (exit 127): env: ‘claude’: No such file or directory"
+      },
+      {
+        "stage": "security",
+        "status": "ran",
+        "detail": "1 trio findings"
+      },
+      {
+        "stage": "sca",
+        "status": "ran",
+        "detail": "no dependency manifest or lockfile changes"
+      },
+      {
+        "stage": "opengrep",
+        "status": "ran",
+        "detail": "0 finding(s) from 0 match(es) on added lines (8 file(s) scanned, engine cache)"
+      },
+      {
+        "stage": "ai-security",
+        "status": "ran",
+        "detail": "1 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      },
+      {
+        "stage": "adversary",
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/kanbanos/kanbanos (cwd default)\nmuse: warning: rules file at /home/runner/work/kanbanos/kanbanos/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Skills: 26 loaded ·)"
+      }
+    ],
+    "panelComplete": false,
+    "gateEligible": false,
+    "enforcement": {
+      "stages": [
+        {
+          "stage": "sca",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "opengrep",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "aiSecurity",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "trex",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "panel",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        }
+      ]
+    },
+    "synthesisAt": 1798051477376,
+    "signature": "508bf7ad34af1458cdcef8ac8867ebf4e922183279fc50ab179783590ef6e763"
+  },
+  "panelScore": {
+    "score": 1.5,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 3,
+    "openMinors": 1,
+    "openNits": 0,
+    "minorDeduction": 0.5,
+    "caps": [],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 3,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 1,
+    "openMinors": 2,
+    "openNits": 0,
+    "minorDeduction": 1,
+    "caps": [],
+    "missingStages": [],
+    "stagesComplete": true
+  },
+  "incumbentStageRuns": [
+    {
+      "stage": "incumbent",
+      "status": "ran"
+    },
+    {
+      "stage": "sca",
+      "status": "ran",
+      "detail": "no dependency manifest or lockfile changes"
+    },
+    {
+      "stage": "opengrep",
+      "status": "ran",
+      "detail": "0 finding(s) from 0 match(es) on added lines (7 file(s) scanned, engine pinned-download)"
+    },
+    {
+      "stage": "ai-security",
+      "status": "ran",
+      "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+    }
+  ],
+  "diff": {
+    "agreed": [],
+    "panelOnly": [
+      "packages/realm-client/src/mode.ts|security|Per-session env sanitisation owns only KANBANOS_REALM/KANBANOS_RUNTIME_ENV (and ULTRATHINK_HOST), leaving Realm-disable ",
+      "|correctness|Stray empty file .muse-review-artifacts/shadow-2.json is committed in the PR even though the diff adds /.muse-review-art",
+      "|correctness|apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol-entrypoint.ts (Realm routing catch path): the cleared plugin ",
+      "|correctness|packages/realm-client/test/mode.test.ts (F-5 test): expects applyRealmEnvOverlay({ KANBANOS_REALM: \"on\", kanbanos_realm:"
+    ],
+    "incumbentOnly": [
+      ".muse-review-artifacts/shadow-2.json|pattern-consistency|Empty .muse-review-artifacts/shadow-2.json is added in the same diff that gitignores /.muse-review-artifacts/. A tracked",
+      "apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol-entrypoint.ts|correctness|In disposePerSessionRealmPlugin the comment/test policy says presence in the registry is the already-disposed signal, bu",
+      "packages/realm-client/src/mode.ts|correctness|applyRealmEnvOverlay preserves a caller read_only narrowing when ANY case-variant key parses to read_only (Object.keys(."
+    ]
+  },
+  "perLens": [
+    {
+      "lens": "kb-context",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "ember",
+      "raised": 3,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "claude",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "security",
+      "raised": 1,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "adversary",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    }
+  ],
+  "spend": {
+    "runId": "ci-swcstudiospace/kanbanos-104-e9375ffff114",
+    "phase": "panel-shadow",
+    "estimatedTokens": 96500
+  }
+}

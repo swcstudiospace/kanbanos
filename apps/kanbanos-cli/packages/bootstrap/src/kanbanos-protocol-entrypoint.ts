@@ -400,10 +400,14 @@ export function narrowSessionEnvToRealmEnv(
  * accumulate plugin/provision resources across sessions. Removal happens
  * first, so a throwing `close()` neither resurrects the entry nor blocks the
  * sweep of the remaining plugins in the startup `finally`; the error is
- * reported via `onError` and swallowed (best-effort cleanup).
+ * reported via `onError` and swallowed (best-effort cleanup). `close()` is
+ * attempted at most once per plugin: a failed close may have partially run
+ * and plugin `close()` is not guaranteed idempotent, so no later call
+ * re-closes it.
  */
 const inFlightPerSessionDisposals = new WeakMap<object, Promise<void>>();
 const successfullyDisposedPerSessionPlugins = new WeakSet<object>();
+const attemptedPerSessionDisposals = new WeakSet<object>();
 
 export async function disposePerSessionRealmPlugin(
   sessionRealmPlugins: readonly { close(): Promise<void> }[],
@@ -431,27 +435,22 @@ export async function disposePerSessionRealmPlugin(
     }
     return successfullyDisposedPerSessionPlugins.has(plugin);
   }
+  // Close is attempted at most once (F-5): the plugin is spliced out below
+  // before `close()` runs, so registry presence cannot signal a failed
+  // attempt on a later call — `attemptedPerSessionDisposals` does. A later
+  // call for an already-attempted (but not successfully disposed) plugin
+  // returns failure without re-closing: its first close may have partially
+  // run and plugin `close()` is not guaranteed idempotent.
+  if (attemptedPerSessionDisposals.has(plugin)) return false;
+  attemptedPerSessionDisposals.add(plugin);
   // Registry mutation is best-effort (F-6): a registry that rejects splice
-  // (e.g. frozen) must not skip or mask `plugin.close()` below. Presence in
-  // the registry is also the already-disposed signal (F-5): a plugin removed
-  // by an earlier disposal is not closed a second time.
-  let present = false;
-  let registryFailed = false;
+  // (e.g. frozen) must not skip or mask `plugin.close()` below.
   try {
     const index = sessionRealmPlugins.indexOf(plugin);
-    present = index >= 0;
-    if (present) (sessionRealmPlugins as { close(): Promise<void> }[]).splice(index, 1);
+    if (index >= 0) (sessionRealmPlugins as { close(): Promise<void> }[]).splice(index, 1);
   } catch (error) {
-    registryFailed = true;
     report(error);
   }
-  // Not present in the registry is not proof of disposal: a plugin whose
-  // earlier close failed was already spliced out, and a later retry must
-  // still be able to close it. Only `successfullyDisposed...` (checked
-  // above) prevents a second close. `present`/`registryFailed` are
-  // retained for the splice attempt above.
-  void present;
-  void registryFailed;
   const closing = (async () => {
     await plugin.close();
   })();
@@ -540,7 +539,8 @@ export function bindPerSessionRealmPluginToAppClose(input: {
           // F-8: mark disposed only on a successful plugin close. On
           // failure leave both flags unset (originalClosed stays true, so
           // a retry does not re-run the app close) and return without
-          // marking `disposed`, so a later app.close() retries the plugin.
+          // marking `disposed`; a later app.close() re-enters disposal,
+          // which returns failure without re-closing (attempted once).
           const pluginDisposedOk = await disposePerSessionRealmPlugin(
             input.sessionRealmPlugins,
             input.plugin,
@@ -836,9 +836,8 @@ export async function runKanbanOSProtocolAgent(
       // not leaked for the process lifetime (or re-provisioned per-session
       // alongside it). Best-effort: a close failure never escapes this catch.
       if (clearedRealmPlugin !== undefined) {
-        // F-7: route through the registry disposal helper (registered
-        // first, so the startup sweep owns it if this returns failure)
-        // with a bounded close, so a hanging close cannot block the
+        // F-7: route through the registry disposal helper with a
+        // bounded close, so a hanging close cannot block the
         // warn-sink retry below; `realmPlugin` was already cleared above
         // so the startup `finally` does not also close it.
         sessionRealmPlugins.push(clearedRealmPlugin);

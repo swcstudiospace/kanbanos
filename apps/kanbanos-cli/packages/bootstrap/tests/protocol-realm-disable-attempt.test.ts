@@ -360,7 +360,7 @@ describe("recordProtocolRealmDisableAttemptsOnFailure (F-3 catch path)", () => {
     expect(errors).toHaveLength(1);
   });
 
-  it("round-5 F-8: a failed plugin close is retried on a later app.close without re-running the original close", async () => {
+  it("round-5 F-8: a failed plugin close is not retried on a later app.close (close attempted at most once, no double-close)", async () => {
     let appCloses = 0;
     const app: { close?: () => Promise<void> } = { close: async () => { appCloses++; } };
     let pluginCloses = 0;
@@ -377,10 +377,12 @@ describe("recordProtocolRealmDisableAttemptsOnFailure (F-3 catch path)", () => {
     expect(pluginCloses).toBe(1);
     await app.close?.();
     expect(appCloses).toBe(1);
-    expect(pluginCloses).toBe(2);
+    // Not retried: the failed close may have partially run and plugin
+    // close is not guaranteed idempotent, so it is attempted at most once.
+    expect(pluginCloses).toBe(1);
     expect(plugins).toEqual([]);
     await app.close?.();
-    expect(pluginCloses).toBe(2);
+    expect(pluginCloses).toBe(1);
   });
 
   it("round-4 F-4: bind tolerates a non-writable close (configurable installs fallback, non-configurable does not throw)", async () => {

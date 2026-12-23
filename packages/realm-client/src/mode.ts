@@ -209,7 +209,8 @@ export function resolveRealmEnvOverlay(
  * honourable), and `KANBANOS_REALM` is rewritten to the honoured value.
  * No caller-supplied widening value is ever preserved — not `on`, `off`,
  * or unknown. The single caller value that survives is a deliberate
- * per-session `read_only` narrowing (any case variant): `read_only` only
+ * per-session `read_only` narrowing (canonical key wins when present,
+ * otherwise every case variant present must agree): `read_only` only
  * ever narrows, so it wins over every plan — a honoured dev-only `off`
  * plan, a routed `on` plan, an unset plan, and the missing-plan
  * fail-closed pin alike — keeping the narrowing visible in the plain
@@ -232,14 +233,19 @@ export function applyRealmEnvOverlay(
   plan: RealmEnvOverlayResolution | undefined,
 ): Record<string, string | undefined> {
   const result: Record<string, string | undefined> = { ...env };
-  // A caller-supplied `read_only` under any case variant is a narrowing
-  // that must survive every plan (see doc comment); capture it before the
-  // owned keys are stripped below.
-  const callerNarrowedToReadOnly = Object.keys(env).some(
-    (key) =>
-      key.toLowerCase() === REALM_ENV_KEY.toLowerCase() &&
-      parseRealmModeEnv(env[key]) === "read_only",
+  // A caller-supplied `read_only` is a narrowing that must survive every
+  // plan (see doc comment); capture it before the owned keys are stripped
+  // below. Precedence: the canonical key, when present, is the only caller
+  // value consulted, so a stray case variant cannot narrow past it; with
+  // no canonical key, every variant present must parse to `read_only`, so
+  // conflicting variants strip to the plan instead of narrowing via ANY.
+  const realmKeys = Object.keys(env).filter(
+    (key) => key.toLowerCase() === REALM_ENV_KEY.toLowerCase(),
   );
+  const callerNarrowedToReadOnly = realmKeys.includes(REALM_ENV_KEY)
+    ? parseRealmModeEnv(env[REALM_ENV_KEY]) === "read_only"
+    : realmKeys.length > 0 &&
+      realmKeys.every((key) => parseRealmModeEnv(env[key]) === "read_only");
   for (const key of Object.keys(result)) {
     const lower = key.toLowerCase();
     if (lower === REALM_ENV_KEY.toLowerCase() || lower === RUNTIME_ENV_KEY.toLowerCase()) {
