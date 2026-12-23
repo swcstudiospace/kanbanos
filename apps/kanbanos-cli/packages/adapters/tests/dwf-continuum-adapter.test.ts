@@ -433,6 +433,22 @@ describe("enabled mirror (stand-in ledger)", () => {
     });
   });
 
+  it("steps behind a queued one queue after it and replay in order", () => {
+    withPlane((dir, ledger) => {
+      const node = `order-${process.pid}/n1`;
+      writeFileSync(join(dir, "down"), "");
+      expect(mirrorEvent(node, { type: "ACTIVATE", at: AT2 }).why).toContain("outbox");
+      expect(mirrorEvent(node, { type: "HOLD", at: "2026-12-23T01:00:01.000Z", reason: "wait" }).why).toContain("behind");
+      expect(flushOutbox()).toMatchObject({ flushed: 0, remaining: 2 });
+      rmSync(join(dir, "down"));
+      expect(flushOutbox()).toEqual({ flushed: 2, remaining: 0, rejected: 0 });
+      expect(ledger().rows.map((r) => [r.seq, r.to])).toEqual([
+        [1, "active"],
+        [2, "held"],
+      ]);
+    });
+  });
+
   it("a pending run is registered at proposed, and a completion without a script hash is refused", () => {
     withPlane((_dir, ledger) => {
       const runId = `run-${process.pid}`;

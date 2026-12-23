@@ -566,9 +566,7 @@ function loadKernel(): KernelModule {
 const PLANE_TIMEOUT_MS = 10_000;
 const CONNECTION = ["--host", "127.0.0.1", "--port", "18000", "--user", "omega_prime", "--database", "default", "--tls", "false"];
 
-function password(cfg: AdapterConfig): string {
-  return readFileSync(cfg.passFile, "utf8").trim();
-}
+const password = (cfg: AdapterConfig): string => readFileSync(cfg.passFile, "utf8").trim();
 
 function sql(cfg: AdapterConfig, query: string): string {
   const env: NodeJS.ProcessEnv = { ...process.env, BENDSQL_PASSWORD: password(cfg) };
@@ -606,8 +604,7 @@ function publish(cfg: AdapterConfig, subject: string, payload: unknown, msgId: s
 // Outbox entries are signed with a key derived from the plane password: only a process that may write the ledger can
 // queue a replay for it.
 function outboxMac(cfg: AdapterConfig, body: string): Buffer {
-  const key = createHmac("sha256", password(cfg)).update("kanbanos-continuum-outbox").digest();
-  return createHmac("sha256", key).update(body).digest();
+  return createHmac("sha256", createHmac("sha256", password(cfg)).update("kanbanos-continuum-outbox").digest()).update(body).digest();
 }
 
 function toOutbox(cfg: AdapterConfig, op: string, args: unknown, error: unknown): void {
@@ -621,6 +618,21 @@ function toOutbox(cfg: AdapterConfig, op: string, args: unknown, error: unknown)
     // The outbox itself is best-effort; the warning below still fires.
   }
   console.warn(`[dwf-continuum-adapter] ${op} failed, queued to outbox: ${line}`);
+}
+
+/** Whether the outbox still holds a step for this node. */
+function hasQueued(cfg: AdapterConfig, nodeId: string): boolean {
+  return existsSync(cfg.outboxPath) && readFileSync(cfg.outboxPath, "utf8").includes(`"nodeId":${JSON.stringify(nodeId)}`);
+}
+
+/** A read-only plane query: a failure is warned, never queued, as there would be nothing to replay. */
+function readPlane<T>(op: string, fallback: T, run: () => T): T {
+  try {
+    return run();
+  } catch (error) {
+    console.warn(`[dwf-continuum-adapter] ${op} failed: ${error instanceof Error ? error.message : String(error)}`);
+    return fallback;
+  }
 }
 
 /** Run one mirror op; on failure queue it in the outbox instead of throwing. */
@@ -709,11 +721,8 @@ function persistSnapshot(cfg: AdapterConfig, actor: ActorLike, nodeId: string): 
 
 /** Guard §4.1: a LAND ref resolves only against a real continuum_receipts row. */
 function resolveEvidence(cfg: AdapterConfig, ref: string | undefined): boolean {
-  if (!ref) return false;
-  const match = /^ledger:\/\/receipts\/(.+)$/.exec(ref);
-  if (!match) return false;
-  const rows = sqlRows(cfg, `SELECT receipt_id FROM continuum_receipts WHERE receipt_id = '${esc(match[1] as string)}'`);
-  return rows.length > 0;
+  const id = /^ledger:\/\/receipts\/(.+)$/.exec(ref ?? "")?.[1];
+  return !!id && sqlRows(cfg, `SELECT receipt_id FROM continuum_receipts WHERE receipt_id = '${esc(id)}'`).length > 0;
 }
 
 function writeReceipt(cfg: AdapterConfig, id: string, tool: string, outcome: string, detail: string, correlationId: string): void {
@@ -728,12 +737,8 @@ function writeReceipt(cfg: AdapterConfig, id: string, tool: string, outcome: str
 export function seedReceipt(id: string, tool: string, outcome: string, detail: string, correlationId = ""): boolean {
   if (!continuumReady()) return false;
   const cfg = config as AdapterConfig;
-  return (
-    guarded("seedReceipt", { id, tool, outcome, detail, correlationId }, () => {
-      writeReceipt(cfg, id, tool, outcome, detail, correlationId);
-      return true;
-    }) ?? false
-  );
+  const write = () => (writeReceipt(cfg, id, tool, outcome, detail, correlationId), true);
+  return guarded("seedReceipt", { id, tool, outcome, detail, correlationId }, write) ?? false;
 }
 
 /** Register a node at proposed (createRun), so state and board views see it before its first transition. */
@@ -788,7 +793,13 @@ export function mirrorEvent(nodeId: string, event: ContinuumEvent, title?: strin
   if (!continuumReady()) return { ...base, why: "kanbanos continuum adapter disabled or not initialised" };
   if (!NODE_ID.test(nodeId)) return { ...base, why: `invalid node id: ${nodeId}` };
   const cfg = config as AdapterConfig;
-  const result = guarded("mirrorEvent", { nodeId, event, title, owner }, () => driveNode(cfg, nodeId, event, title, owner));
+  const args = { nodeId, event, title, owner };
+  // Behind an earlier queued step the machine would refuse this one and it would be lost: it queues after.
+  if (hasQueued(cfg, nodeId)) {
+    toOutbox(cfg, "mirrorEvent", args, new Error("earlier steps of this node are queued"));
+    return { ...base, why: "queued to outbox behind earlier steps of this node" };
+  }
+  const result = guarded("mirrorEvent", args, () => driveNode(cfg, nodeId, event, title, owner));
   return result ?? { ...base, why: "mirror failed; queued to outbox" };
 }
 
@@ -960,7 +971,7 @@ export function driveEvent(nodeId: string, title: string, owner: string, event: 
 export function nodeState(nodeId: string): Record<string, unknown> {
   if (!continuumReady()) return { exists: false, node_id: nodeId, why: "adapter disabled or not initialised" };
   const cfg = config as AdapterConfig;
-  const result = guarded("nodeState", { nodeId }, (): Record<string, unknown> => {
+  return readPlane<Record<string, unknown>>("nodeState", { exists: false, node_id: nodeId, why: "nodeState failed" }, () => {
     const rows = sqlRows(
       cfg,
       `SELECT state, to_base64(coalesce(gate_question, '')), to_base64(coalesce(hold_reason, '')), coalesce(hold_origin, ''), coalesce(kernel_version, ''), coalesce(saved_at, '') FROM continuum_snapshots WHERE node_id = '${esc(nodeId)}'`,
@@ -971,14 +982,13 @@ export function nodeState(nodeId: string): Record<string, unknown> {
     const count = Number(sqlRows(cfg, `SELECT count() FROM continuum_transitions WHERE node_id = '${esc(nodeId)}'`)[0]?.[0] ?? 0);
     return { exists: true, node_id: nodeId, state, gate_question, hold_reason, hold_origin, kernel_version, saved_at, transitions: count };
   });
-  return result ?? { exists: false, node_id: nodeId, why: "nodeState failed; queued to outbox" };
 }
 
 /** Held + gated nodes under a node-id prefix (the board view). */
 export function board(prefix: string): Array<Record<string, string>> {
   if (!continuumReady()) return [];
   const cfg = config as AdapterConfig;
-  const result = guarded("board", { prefix }, (): Array<Record<string, string>> => {
+  return readPlane<Array<Record<string, string>>>("board", [], () => {
     const rows = sqlRows(
       cfg,
       `SELECT node_id, state, to_base64(coalesce(gate_question, '')), to_base64(coalesce(hold_reason, '')), coalesce(hold_origin, '') FROM continuum_snapshots WHERE node_id LIKE '${esc(prefix)}%' AND state IN ('held', 'gated') ORDER BY node_id`,
@@ -991,7 +1001,6 @@ export function board(prefix: string): Array<Record<string, string>> {
       hold_origin: hold_origin as string,
     }));
   });
-  return result ?? [];
 }
 
 /**
@@ -1014,6 +1023,8 @@ export function flushOutbox(): { flushed: number; remaining: number; rejected: n
   }
   const remaining: string[] = [];
   const rejected: string[] = [];
+  // A node or receipt whose entry has to stay holds back its later entries, so they apply in order.
+  const blocked = new Set<string>();
   let flushed = 0;
   for (const line of lines) {
     let entry: OutboxEntry;
@@ -1027,11 +1038,18 @@ export function flushOutbox(): { flushed: number; remaining: number; rejected: n
       rejected.push(line);
       continue;
     }
+    const { nodeId, id, event } = entry.args;
+    const keys = [nodeId, id, event?.type === "LAND" ? event.evidenceRef.replace("ledger://receipts/", "") : ""].filter(Boolean) as string[];
+    if (keys.some((key) => blocked.has(key))) {
+      remaining.push(line);
+      continue;
+    }
     try {
       replay(cfg, entry);
       flushed++;
     } catch {
       remaining.push(line);
+      for (const key of keys) blocked.add(key);
     }
   }
   if (rejected.length) appendFileSync(`${cfg.outboxPath}.rejected`, `${rejected.join("\n")}\n`);
@@ -1042,17 +1060,8 @@ export function flushOutbox(): { flushed: number; remaining: number; rejected: n
 interface OutboxEntry {
   at: string;
   op: string;
-  args: {
-    nodeId?: string;
-    event?: ContinuumEvent;
-    title?: string;
-    owner?: string;
-    id?: string;
-    tool?: string;
-    outcome?: string;
-    detail?: string;
-    correlationId?: string;
-  };
+  args: { nodeId?: string; event?: ContinuumEvent; title?: string; owner?: string } &
+    { id?: string; tool?: string; outcome?: string; detail?: string; correlationId?: string };
   error: string;
 }
 
