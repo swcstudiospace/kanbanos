@@ -1235,13 +1235,28 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
       partCount: 0,
     }),
   };
+  // F-4 (round-1): every optional CommandCenterApp member must read as undefined (like the
+  // real app lacking it), so legitimate `app?.member?.()` probes and capability checks in
+  // correct production code don't throw. Only a truly unknown member is recorded (the tests'
+  // deepEqual(unexpected, []) is the failure signal), and it still reads as undefined —
+  // never a throwing function — so data-property reads aren't conflated with calls; a caller
+  // that then calls it fails naturally as "not a function".
+  const optionalMembers = new Set([
+    "getMode", "getCurrentModelOption", "loadSessionTranscript", "readSubagents",
+    "readSubagentTranscript", "readTarget", "setTarget", "updateTargetStatus", "clearTarget",
+    "continueActiveTarget", "listPlugins", "setPluginEnabled", "uninstallPlugin",
+    "listMcpServers", "listCheckpoints", "connectMcpServer", "disconnectMcpServer",
+    "expertWorkflowStatus", "listDynamicWorkflowRuns", "replayDynamicWorkflowRuns",
+    "cancelBackgroundTask", "resumeWorkflowRun", "forkFromCheckpoint",
+    "recallPreviousInputHistory", "resumeExpertWorkflow", "runExpertWorkflow", "sendInput",
+    "setModel", "setThoughtLevel", "setLocale", "stopExpertWorkflow",
+  ]);
   return new Proxy(dummyTarget, {
     get(target, prop) {
       if (prop in target) return Reflect.get(target, prop);
       if (typeof prop === "symbol" || prop === "then") return undefined;
-      // F-23: record + throw on any missing member instead of silently returning undefined fn.
-      unexpectedAccesses.push(String(prop));
-      return () => { unexpectedAccesses.push(String(prop)); throw new Error(`pre-login dummy: unexpected CommandCenterApp.${String(prop)} access`); };
+      if (!optionalMembers.has(String(prop))) unexpectedAccesses.push(String(prop));
+      return undefined;
     },
   }) as never;
 }

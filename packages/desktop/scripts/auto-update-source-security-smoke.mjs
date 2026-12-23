@@ -281,9 +281,12 @@ function scrubSmokeValue(v) {
   let realCheckUsedCurrentProperty = null;
   let appliedFeedProvider = null;
   if (scenario.packaged) {
+    // F-6 (round-1): 不再在 init 前替换 autoUpdater.checkForUpdates——替身改写了被测对象，
+    // init 捕获原引用/覆盖属性的回归会被替身存在性证据掩盖。改为完全不改写该属性运行
+    // initAutoUpdater 的未修改产品路径（其 startup check 的拒绝由产品 catch 收口），仅记录
+    // init 前捕获的 fn 身份供 init 后核对属性仍为上游原型方法、无实例影子。
     // 打包态只观察本地决策：init 期间实际应用的 feed 由 feedCalls 在 init 时捕获（外层断言
-    // provider=github），evil 零请求只是附带证据；check stub 仅避免真实外网 GitHub 请求，
-    // 其存在本身不能证明 evil feed 被忽略，静默窗口也可能错过迟到的重试。
+    // provider=github），evil 零请求只是附带证据，静默窗口也可能错过迟到的重试。
     // initAutoUpdater 的 startup 检查走 triggerCheckForUpdates，在调用时才从实例上读取
     // autoUpdater.checkForUpdates() 属性（autoUpdater.ts），并非 init 前捕获的方法引用；
     // init 后仍断言该属性 === stubCheckForUpdates（checkStubStillInstalled），若 init 覆盖
@@ -296,9 +299,8 @@ function scrubSmokeValue(v) {
     // rejected 仅当错误可归因于 api.github.com 时才被外层接受，任意拒绝不算通过。
     // F-26: capture unbound upstream fn identity before stubbing; bound copy cannot prove genuineness.
     globalThis.__smokeUpstreamCheckForUpdates = autoUpdater.checkForUpdates;
-    originalCheckForUpdates = autoUpdater.checkForUpdates.bind(autoUpdater);
-    stubCheckForUpdates = () => { checkStubCalls++; return Promise.resolve(null); };
-    autoUpdater.checkForUpdates = stubCheckForUpdates;
+    originalCheckForUpdates = autoUpdater.checkForUpdates;
+    stubCheckForUpdates = null; // F-6: no stub installed; property left exactly as upstream built it
   }
   autoUpdater.quitAndInstall = () => { order.push('install'); };
   app.relaunch = () => { order.push('relaunch'); };
@@ -407,7 +409,7 @@ function scrubSmokeValue(v) {
     // （F-45：2s 太短，迟到的 feed 应用会被误判缺失），故与 waitFor 默认上限一致等 20s，
     // 缺失仍不直接失败——真实 check 之后的无条件重采（下方）才是最终证据起点。
     await waitFor(() => feedCalls.some((call) => call[0] && call[0].provider === 'github' && call[0].owner === 'swcstudiospace' && call[0].repo === 'kanbanos'), 'github feed applied during init', 20000).catch(() => {});
-    checkStubStillInstalledAtInit = autoUpdater.checkForUpdates === stubCheckForUpdates;
+    checkStubStillInstalledAtInit = autoUpdater.checkForUpdates === globalThis.__smokeUpstreamCheckForUpdates && !Object.prototype.hasOwnProperty.call(autoUpdater, "checkForUpdates");
     // F-34/F-18: getFeedURL() 返回 URL 字符串而非 options 对象，故由该 URL 派生 applied provider：
     // api.github.com/repos/<owner>/<repo>/... 且 owner/repo 精确匹配才记 'github'；github 主机但
     // owner/repo 不符或不可解析记 'github-unverified'，其它 URL 记 'generic'。URL 为空/不可用
@@ -469,7 +471,7 @@ function scrubSmokeValue(v) {
           }
         }
       } finally { clearTimeout(realCheckTimer); }
-      autoUpdater.checkForUpdates = stubCheckForUpdates;
+      // F-6: no stub was installed, so nothing to restore/delete — property is left unmodified.
       try {
         const feedAfterCheck = typeof autoUpdater.getFeedURL === 'function' ? autoUpdater.getFeedURL() : null;
         appliedFeedProvider = feedProviderOf(feedAfterCheck);
@@ -514,7 +516,7 @@ function scrubSmokeValue(v) {
     autoFlags,
     stateKind: getAutoUpdaterState().kind,
     trustedRequests, evilRequests, tokenCalls, endpointCalls, checkStubCalls,
-    feedCalls, appliedFeedProvider, realCheckOutcome, realCheckUsedCurrentProperty, updaterKind: globalThis.__smokeUpdater?.constructor?.name ?? null, hostPlatform: process.env.KANBANOS_SOURCE_SMOKE_HOST_PLATFORM ?? null, checkStubStillInstalled: scenario.packaged ? (checkStubStillInstalledAtInit ?? autoUpdater.checkForUpdates === stubCheckForUpdates) : null, defaultOrigin: defaultOriginAtInit, trustedOrigin,
+    feedCalls, appliedFeedProvider, realCheckOutcome, realCheckUsedCurrentProperty, updaterKind: globalThis.__smokeUpdater?.constructor?.name ?? null, hostPlatform: process.env.KANBANOS_SOURCE_SMOKE_HOST_PLATFORM ?? null, checkStubStillInstalled: scenario.packaged ? (checkStubStillInstalledAtInit ?? (autoUpdater.checkForUpdates === globalThis.__smokeUpstreamCheckForUpdates && !Object.prototype.hasOwnProperty.call(autoUpdater, "checkForUpdates"))) : null, defaultOrigin: defaultOriginAtInit, trustedOrigin,
     installOrder: order.slice(0, probeOrderLength).concat(order.slice(probeOrderLength + downloadVerifyOrder.length)), downloadVerifyOrder, exitCalls, installRejected, installRejections, downloadVerifyResult,
     logs: logs.slice().map((line) => scrubSmokeText(line)),
   });
@@ -772,6 +774,9 @@ const assertPackagedGithubFeed = (result, label, { requireApplied }) => {
   assert.ok(!calls.some((call) => call.provider === "generic"), label + ": packaged must not apply a generic feed");
   assert.ok(!calls.some((call) => call.provider && call.provider !== "github"), label + ": packaged must not apply a non-GitHub provider feed, got " + JSON.stringify(calls));
   assert.ok(!calls.some((call) => call.provider === "github" && !(call.owner === "swcstudiospace" && call.repo === "kanbanos")), label + ": any github feedCall must be the official repo (owner/repo-checked), got " + JSON.stringify(calls));
+  // F-8 (round-1): EVERY captured feedCall must be exactly the official GitHub feed — not just the last. An evil feed applied then overwritten by a final official call must fail here even though the final sample/last call look clean; combined with the sampled appliedFeedProvider checks below, re-applying GitHub last no longer launders an intermediate evil application captured in feedCalls.
+  assert.ok(calls.every((call) => call.provider === "github" && call.owner === "swcstudiospace" && call.repo === "kanbanos" && !(typeof call.url === "string" && call.url.length > 0)), label + ": every feedCall must be exactly the official GitHub feed (intermediate evil application must not pass by re-applying GitHub last), got " + JSON.stringify(calls));
+  if (Array.isArray(result.appliedFeedSamples)) assert.ok(result.appliedFeedSamples.length > 0 && result.appliedFeedSamples.every((s) => s === "github"), label + ": every sampled applied feed must be the official GitHub feed, got " + JSON.stringify(result.appliedFeedSamples));
   // F-7③: 至少一条 feedCall 且最后一条恰为官方 GitHub（owner/repo 精确、无 url）。requireApplied:false
   // （nsis 变体）同样适用——零 feedCall / appliedFeedProvider=null 不得放行「根本没应用 feed」的回归。
   const lastCall = calls[calls.length - 1];
@@ -996,7 +1001,7 @@ async function runFixture(scenario, root, extraEnv) {
   const scrubVariants = [...new Set([...encodingsOf(SENSITIVE_TOKEN), ...encodingsOf(SENSITIVE_ERROR), ...secretFragments, ...encodedFragments].filter(Boolean))].sort((a, b) => b.length - a.length);
   // F-32: 与 fixture scrubSmokeText 同款——字符间可插 [\s|,;"'] 的分隔符版本一并脱敏；
   // 断言对整文剥除该分隔符集合后查完整值与 >=8 片段，覆盖 'sensitive-|fixture-token' 式拆分。
-  const separatorRegexFor = (value) => new RegExp(value.split("").map((ch) => ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("[\\s|,;\"']*"), "g");
+  const separatorRegexFor = (value) => new RegExp(value.split("").map((ch) => ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("[\\s|,;\"'/._+:@#%()\\[\\]{}<>*?~`\\\\-]*"), "g");
   // F-6/F-15: separator regexes cover full values, every 8-char raw fragment,
   // every full encoding, and every 8-char encoded window, so a separator-split
   // encoded fragment is scrubbed before persist like the assertion's
@@ -1007,10 +1012,12 @@ async function runFixture(scenario, root, extraEnv) {
   const scrub = (text) => { let out = String(text); for (const variant of scrubVariants) out = out.split(variant).join("[redacted]"); for (const re of separatorRegexes) out = out.replace(re, "[redacted]"); return out; };
   const assertNoSensitiveLeak = (text, label) => {
     for (const variant of scrubVariants) assert.ok(!String(text).includes(variant), "sensitive fixture value must not persist in " + label);
-    const joined = String(text).replace(/[\s|,;"']+/g, "");
-    for (const raw of [SENSITIVE_TOKEN, SENSITIVE_ERROR]) assert.ok(!joined.includes(raw), "sensitive fixture value must not persist (separator-stripped) in " + label);
-    for (const frag of secretFragments) assert.ok(!joined.includes(frag), "sensitive fixture fragment must not persist (separator-stripped) in " + label);
-    for (const raw of [SENSITIVE_TOKEN, SENSITIVE_ERROR]) for (const enc of encodingsOf(raw)) { assert.ok(!joined.includes(enc), "sensitive fixture encoding must not persist in " + label); for (let len = 8; len <= 16; len++) for (let i = 0; i + len <= enc.length; i++) assert.ok(!joined.includes(enc.slice(i, i + len)), "sensitive fixture encoded fragment must not persist in " + label); }
+    // F-7 (round-1): strip a broad separator class (incl. / . - _ + : @ # % ( ) [ ] { } < > * ? ~ ` \) from BOTH text and needles, so a >16-char leak split by any of those separators evades neither scrub nor assertion; windows stay 8..16 (any >=8 leak contains one) but separator-tolerant matching no longer depends on the separator being in the old small set.
+    const stripSeps = (s) => String(s).replace(/[\s|,;"'/._+:@#%()\[\]{}<>*?~`\\-]+/g, "");
+    const joined = stripSeps(text);
+    for (const raw of [SENSITIVE_TOKEN, SENSITIVE_ERROR]) assert.ok(!joined.includes(stripSeps(raw)), "sensitive fixture value must not persist (separator-stripped) in " + label);
+    for (const frag of secretFragments) assert.ok(!joined.includes(stripSeps(frag)), "sensitive fixture fragment must not persist (separator-stripped) in " + label);
+    for (const raw of [SENSITIVE_TOKEN, SENSITIVE_ERROR]) for (const enc of encodingsOf(raw)) { const strippedEnc = stripSeps(enc); assert.ok(!joined.includes(strippedEnc), "sensitive fixture encoding must not persist in " + label); for (let len = 8; len <= 16; len++) for (let i = 0; i + len <= enc.length; i++) assert.ok(!joined.includes(stripSeps(enc.slice(i, i + len))), "sensitive fixture encoded fragment must not persist in " + label); }
   };
   // 最小 env 白名单：不 spreading process.env，避免外层凭据被无谓地继承给夹具子进程。
   const envAllowlist = ["PATH", "HOME", "USERPROFILE", "SystemRoot", "windir", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL", "TZ", "DISPLAY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"];

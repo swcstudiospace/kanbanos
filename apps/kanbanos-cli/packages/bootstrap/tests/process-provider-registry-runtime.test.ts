@@ -178,17 +178,23 @@ describe("process provider registry runtime", () => {
       // 窗（合计 1.5s+1s）才判定失败——不得在此先抛 !observed，否则该窗永不可达。
       // F-39: 不再二次 readFile（外部写入者可令其与之前捕获的 onDiskRevision 不一致而 flake）；
       // onDiskRevision 只读一次，追平窗计入上方 4s 总预算（2×1.5s + 1s）。
-      // F-22: snapshot may jump past onDiskRevision (watcher coalescing/external write);
-      // accept >= onDisk (newer-valid, self-consistent) instead of exact equality that can never pass.
-      const assertObservedAtLeast = (minRevision: number) => {
+      // F-3 (round-1): the final assertion must enforce the same exact contract as the
+      // loop, not >= on a snapshot read once. Re-read the file on every poll and require
+      // snapshot revision == on-disk revision at that moment; if the watcher coalesced
+      // past a loop revision the disk target simply moves with the newest write, and a
+      // snapshot newer than the file (external writer raced the single pre-read) fails
+      // this poll and is retried against the fresh disk value instead of passing blind.
+      const assertObservedMatchesDisk = async () => {
+        const diskRevision = (JSON.parse(await readFile(filePath, "utf8")) as { revision: number }).revision;
         const next = runtime.runtime.registryService.getSnapshot()!;
         const m = /^kanbanos-builtin:(\d+):/.exec(next.config.kanbanosBuiltinRevision);
         expect(m).toBeTruthy();
-        expect(Number(m![1])).toBeGreaterThanOrEqual(minRevision);
+        expect(Number(m![1])).toBe(diskRevision);
         expect(next.account.basedOnKanbanOSBuiltinRevision).toBe(next.config.kanbanosBuiltinRevision);
       };
+      void onDiskRevision;
       try {
-        await vi.waitFor(() => assertObservedAtLeast(onDiskRevision), { timeout: 1_000, interval: 50 });
+        await vi.waitFor(assertObservedMatchesDisk, { timeout: 1_000, interval: 50 });
       } catch (error) {
         const snapshotRevision = runtime.runtime.registryService.getSnapshot()?.config.kanbanosBuiltinRevision;
         throw new Error(

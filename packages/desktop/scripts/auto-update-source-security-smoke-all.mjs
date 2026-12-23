@@ -68,6 +68,10 @@ try {
 }
 for (const step of steps) {
   const args = ["run", step];
+  // F-5 (round-1): validate the fixed tokens before they enter the single shell string;
+  // quoteArgsForWindowsShell now also quotes metachars/parens/leading-dash, but these
+  // step names are constants, so anything else fails closed instead of reaching cmd.exe.
+  if (!args.every((a) => /^[A-Za-z0-9:._/-]+$/.test(a))) { console.error("auto-update-source-security-smoke: unsafe pnpm step argument rejected: " + args.join(" ")); process.exit(1); }
   const useShell = process.platform === "win32" || Boolean(windowsPnpmPath) || runtimeOptions.shell;
   // shell:true 时 Node 不接受「命令 + 已引用的字符串参数」这种拼法：把引用后的参数
   // 并入 shell 命令字符串本身（第二个参数传空数组），cmd.exe 解析整条命令行；

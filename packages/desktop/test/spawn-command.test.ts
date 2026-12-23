@@ -33,11 +33,13 @@ describe("Windows shell command quoting", () => {
     expect(() => quoteWindowsShellCommand("")).toThrow();
   });
 
-  it("cmd 元字符必须拒绝（引号内仍可能被解释），不得靠加引号放行（F-5/F-16）", () => {
-    for (const meta of ["&", "|", "<", ">", "^"]) {
-      expect(() => quoteWindowsShellCommand(`C:\\Tools${meta}Utils\\pnpm.cmd`)).toThrow();
-      expect(() => quoteArgsForWindowsShell([`a${meta}b`])).toThrow();
+  it("cmd 元字符应加引号放行而非硬拒（F-2 回归：合法含 & 等路径此前可用），双引号/控制字符仍拒绝", () => {
+    for (const meta of ["&", "|", "<", ">", "^", "(", ")", ";", ","]) {
+      expect(quoteWindowsShellCommand(`C:\\Tools${meta}Utils\\pnpm.cmd`)).toBe(`"C:\\Tools${meta}Utils\\pnpm.cmd"`);
+      expect(quoteArgsForWindowsShell([`a${meta}b`])).toEqual([`"a${meta}b"`]);
     }
+    expect(quoteArgsForWindowsShell(["-rf"])).toEqual(['"-rf"']);
+    expect(() => quoteArgsForWindowsShell(['a"b'])).toThrow();
   });
 
   it("含 tab 的合法参数/路径应加引号而非硬失败，% 与 ! 必须拒绝（cmd 展开防注入，F-14）", () => {

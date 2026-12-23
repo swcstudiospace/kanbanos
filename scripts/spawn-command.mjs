@@ -24,10 +24,12 @@ export function resolveSpawnRuntimeOptions(command, platform = process.platform)
 // Windows 上仓库路径含空格时（如 E:\KanbanOS\...），pnpm --dir 的路径会被 cmd 按空格
 // 截断成 E:\Z 并报 ENOENT: lstat。这里按 cmd.exe 规则给含空格的参数补双引号；
 // 无空格参数保持原样，不影响现有无空格路径与 CI 行为。
-// F-5/F-16: cmd 元字符（& | < > ^）、双引号与控制字符在 cmd.exe 的某些解析
-// 上下文中即使加引号仍会被解释（引号终止引用、换行分隔命令），无法可靠转义，
-// 必须失败关闭而非拼入命令行。结尾反斜杠在引号前同样拒绝：翻倍依赖目标进程的
-// CRT argv 规则，对 .cmd shim 的 cmd.exe 解析会改写路径，故不做翻倍。
+// F-5/F-16 + F-2/F-5 (round-1): cmd 元字符（& | < > ^ ( ) ; ,）与前导 '-' 在双引号内
+// 对 cmd.exe 是字面量，故不再硬拒绝含这些字符的合法路径/参数（此前硬拒破坏了引用后
+// 本可用的 Windows 调用方，且只有 %/! 有逃生口、&|< >^+ 没有），改为强制加引号。
+// 真正无法可靠转义的只有双引号（终止引用）与控制字符（换行分隔命令），仍失败关闭。
+// 结尾反斜杠在引号前同样拒绝：翻倍依赖目标进程的 CRT argv 规则，对 .cmd shim 的
+// cmd.exe 解析会改写路径，故不做翻倍。
 // 制表符 (\u0009) 例外：它是合法空白（见下方 \s needs-quote 检查），含 tab 的
 // 路径/参数应被加引号而非硬失败，故从控制字符范围中排除 \t。
 // F-14/F-19: cmd.exe 即使在双引号内也会展开成对的 %VAR%（延迟展开时 !VAR!），
@@ -35,9 +37,11 @@ export function resolveSpawnRuntimeOptions(command, platform = process.platform)
 // URL 的 %20、含 ! 的合法路径段）不是展开序列，一律硬拒会破坏此前可用的调用方。
 // 真正需要成对形态的字面量可显式传 { allowEnvExpansionChars: true } 承担展开语义，
 // 共享 helper 不再无条件失败关闭合法输入。
-const windowsShellUnsafePattern = /[\u0000-\u0008\u000a-\u001f"&|<>^]/;
+const windowsShellUnsafePattern = /[\u0000-\u0008\u000a-\u001f"]/;
 const windowsShellEnvExpansionPattern = /%[^%\s]+%|![^!\s]+!/;
-const windowsShellNeedsQuotePattern = /\s/;
+// Quote (don't reject) anything cmd.exe could tokenize or interpret bare:
+// whitespace, metacharacters & | < > ^ ( ) ; , and a leading '-' (option-like).
+const windowsShellNeedsQuotePattern = /[\s&|<>^();,]|^-/;
 const hasUnsafeWindowsShellChars = (value, { allowEnvExpansionChars = false } = {}) =>
   windowsShellUnsafePattern.test(value) ||
   (!allowEnvExpansionChars && windowsShellEnvExpansionPattern.test(value));
