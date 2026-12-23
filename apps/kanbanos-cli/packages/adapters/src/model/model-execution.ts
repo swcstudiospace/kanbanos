@@ -384,9 +384,13 @@ export class AiSdkModelExecution {
           // looking base that failed the local allowlist still fails
           // closed downstream (literal local/blocked classification or
           // blocked-hostname check in the public path).
-          configuredOrigin = new URL(trimmedBaseUrl).origin;
-        } catch {
-          throw new Error(`供应商 baseURL 无效: ${trimmedBaseUrl}`);
+          let configured: URL;
+          try {
+            configured = new URL(trimmedBaseUrl);
+          } catch {
+            throw new Error(`供应商 baseURL 无效: ${trimmedBaseUrl}`);
+          }
+          configuredOrigin = configured.origin;
         }
       }
       if (isLocal && parsed.origin !== configuredOrigin) {

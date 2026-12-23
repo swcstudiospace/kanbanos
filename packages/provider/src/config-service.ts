@@ -157,22 +157,55 @@ function classifyIpv6Groups(groups: readonly number[]): "blocked" | "local" | "o
     number,
     number,
   ];
-  if (groups.every((group) => group === 0)) return "blocked";
-  if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0 && g6 === 0 && g7 === 1) {
-    return "local";
-  }
-  if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && (g5 === 0xffff || g5 === 0)) {
-    return classifyIpv4Octets([g6 >> 8, g6 & 255, g7 >> 8, g7 & 255]);
-  }
-  // IPv4-translated ::ffff:0:0/96 (SIIT): groups [0,0,0,0,0xffff,0,g6,g7].
-  if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0xffff && g5 === 0) {
-    return classifyIpv4Octets([g6 >> 8, g6 & 255, g7 >> 8, g7 & 255]);
+  // Combine the base-prefix classification with every embedded
+  // classification and take the strictest (blocked > local > other):
+  // an ISATAP/NAT64/6to4 embedding of a public IPv4 under a blocked
+  // prefix (e.g. fe80::5efe:808:808, ff00::5efe:808:808,
+  // 0100::5efe:808:808, fd00::5efe:808:808) must not classify as
+  // other/public solely on the embedded address.
+  const classifications: ReturnType<typeof classifyIpv4Octets>[] = [];
+  const isUnspecified = groups.every((group) => group === 0);
+  const isLoopback =
+    g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0 && g6 === 0 && g7 === 1;
+  if (isUnspecified) {
+    classifications.push("blocked");
+  } else if (isLoopback) {
+    classifications.push("local");
+  } else {
+    // Base-prefix classification.
+    const isEc2Metadata =
+      g0 === 0xfd00 &&
+      g1 === 0x0ec2 &&
+      g2 === 0 &&
+      g3 === 0 &&
+      g4 === 0 &&
+      g5 === 0 &&
+      g6 === 0 &&
+      g7 === 0x254;
+    if (
+      (g0 & 0xffc0) === 0xfe80 ||
+      (g0 & 0xff00) === 0xff00 ||
+      (g0 & 0xff00) === 0x0100 ||
+      isEc2Metadata
+    ) {
+      classifications.push("blocked");
+    } else if ((g0 & 0xfe00) === 0xfc00) {
+      classifications.push("local");
+    } else {
+      classifications.push("other");
+    }
+    if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && (g5 === 0xffff || g5 === 0)) {
+      classifications.push(classifyIpv4Octets([g6 >> 8, g6 & 255, g7 >> 8, g7 & 255]));
+    }
+    // IPv4-translated ::ffff:0:0/96 (SIIT): groups [0,0,0,0,0xffff,0,g6,g7].
+    if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0xffff && g5 === 0) {
+      classifications.push(classifyIpv4Octets([g6 >> 8, g6 & 255, g7 >> 8, g7 & 255]));
+    }
   }
   // Transitional embeddings can overlap (e.g. 6to4 2002:a9fe:a9fe:0:0:5efe:808:808
   // embeds a blocked relay in g1,g2 and a public ISATAP tail in g6,g7), so
-  // classify every applicable embedding and take the strictest result
-  // (blocked > local > other) instead of returning on the first branch.
-  const embeddedClassifications: ReturnType<typeof classifyIpv4Octets>[] = [];
+  // classify every applicable embedding instead of returning on the first branch.
+  const embeddedClassifications = classifications;
   // ISATAP identifier ::0:5efe:a.b.c.d under any prefix.
   if (g4 === 0 && g5 === 0x5efe) {
     embeddedClassifications.push(classifyIpv4Octets([g6 >> 8, g6 & 255, g7 >> 8, g7 & 255]));
@@ -193,29 +226,9 @@ function classifyIpv6Groups(groups: readonly number[]): "blocked" | "local" | "o
   if (g0 === 0x2002) {
     embeddedClassifications.push(classifyIpv4Octets([g1 >> 8, g1 & 255, g2 >> 8, g2 & 255]));
   }
-  if (embeddedClassifications.length > 0) {
-    if (embeddedClassifications.includes("blocked")) return "blocked";
-    if (embeddedClassifications.includes("local")) return "local";
-    return "other";
-  }
-  if ((g0 & 0xffc0) === 0xfe80) return "blocked";
-  // Multicast ff00::/8 and discard-only 0100::/8 are prefix ranges, not single groups.
-  if ((g0 & 0xff00) === 0xff00 || (g0 & 0xff00) === 0x0100) return "blocked";
-  // AWS EC2 IMDS IPv6 address fd00:ec2::254: a single well-known metadata
-  // address inside ULA space, blocked like 169.254.169.254.
-  if (
-    g0 === 0xfd00 &&
-    g1 === 0x0ec2 &&
-    g2 === 0 &&
-    g3 === 0 &&
-    g4 === 0 &&
-    g5 === 0 &&
-    g6 === 0 &&
-    g7 === 0x254
-  ) {
-    return "blocked";
-  }
-  return (g0 & 0xfe00) === 0xfc00 ? "local" : "other";
+  if (embeddedClassifications.includes("blocked")) return "blocked";
+  if (embeddedClassifications.includes("local")) return "local";
+  return "other";
 }
 
 /**
