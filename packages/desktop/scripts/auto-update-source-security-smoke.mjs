@@ -327,7 +327,9 @@ function scrubSmokeValue(v) {
       // F-34: probe 的 verify/unexpected 记录与 quitAndInstall 顺序无关，探针前后截断 order，
       // 否则真实 win32 上探针多出的前导 verify 会污染 verify->prepare->install 断言。
       const probeOrderLength = order.length;
-      try { downloadVerifyResult = await autoUpdater.verifyUpdateCodeSignature(installerPath); } catch (error) { downloadVerifyResult = 'threw:' + String(error && error.message ? error.message : error); }
+      // F-40: upstream NsisUpdater signature is verifyUpdateCodeSignature(publishers, filePath);
+      // a single string would be treated as the publishers argument.
+      try { downloadVerifyResult = await autoUpdater.verifyUpdateCodeSignature(['CN=KanbanOS'], installerPath); } catch (error) { downloadVerifyResult = 'threw:' + String(error && error.message ? error.message : error); }
       order.length = probeOrderLength;
     }
     if (!scenario.packaged) {
