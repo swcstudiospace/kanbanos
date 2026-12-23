@@ -31,7 +31,7 @@ import {
   createCommandCenter,
   parseSlashCommand,
 } from "../src/command-center.js";
-import type { CommandCenterTarget } from "../src/command-center.js";
+import type { CommandCenterApp, CommandCenterTarget } from "../src/command-center.js";
 import { expandCliCustomCommandPrompt } from "../src/custom-command-expand.js";
 import { findDotenv, loadCliDotenv, prepareCliRuntimeEnv } from "../src/env.js";
 import { runPluginsCommand } from "../src/plugins-command.js";
@@ -1241,7 +1241,14 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
   // deepEqual(unexpected, []) is the failure signal), and it still reads as undefined —
   // never a throwing function — so data-property reads aren't conflated with calls; a caller
   // that then calls it fails naturally as "not a function".
-  const optionalMembers = new Set([
+  // F-32: tie the list to CommandCenterApp at compile time — adding an
+  // optional member to the interface without extending this list (or removing
+  // one) is a type error here, not a spurious runtime failure/missed access.
+  // Members implemented on dummyTarget above are the _ProvidedKeys exclusion.
+  type _OptionalKeys = { [K in keyof CommandCenterApp]: {} extends Pick<CommandCenterApp, K> ? K : never }[keyof CommandCenterApp];
+  type _ProvidedKeys = "getLocale" | "getModel" | "getTheme" | "getThoughtLevel" | "listModels" | "listThoughtLevels";
+  type _ExpectedOptional = Exclude<_OptionalKeys, _ProvidedKeys>;
+  const optionalMemberList = [
     "getMode", "getCurrentModelOption", "loadSessionTranscript", "readSubagents",
     "readSubagentTranscript", "readTarget", "setTarget", "updateTargetStatus", "clearTarget",
     "continueActiveTarget", "listPlugins", "setPluginEnabled", "uninstallPlugin",
@@ -1250,7 +1257,11 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
     "cancelBackgroundTask", "resumeWorkflowRun", "forkFromCheckpoint",
     "recallPreviousInputHistory", "resumeExpertWorkflow", "runExpertWorkflow", "sendInput",
     "setModel", "setThoughtLevel", "setLocale", "stopExpertWorkflow",
-  ]);
+  ] satisfies readonly _ExpectedOptional[];
+  type _ListKeys = (typeof optionalMemberList)[number];
+  const _optionalMembersExhaustive: [_ListKeys] extends [_ExpectedOptional] ? ([_ExpectedOptional] extends [_ListKeys] ? true : never) : never = true;
+  void _optionalMembersExhaustive;
+  const optionalMembers = new Set<string>(optionalMemberList);
   return new Proxy(dummyTarget, {
     get(target, prop) {
       if (prop in target) return Reflect.get(target, prop);

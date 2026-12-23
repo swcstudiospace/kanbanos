@@ -68,8 +68,17 @@ export function quoteWindowsShellCommand(command, options = {}) {
   if (!command || hasUnsafeWindowsShellChars(command, options) || /\\$/.test(command)) {
     throw new Error(`refusing to run unsafe Windows shell command path: ${JSON.stringify(command)}`);
   }
-  // F-16: 元字符在命令路径中一律拒绝（见上），引号仅用于含空白的完整路径。
-  return windowsShellNeedsQuotePattern.test(command) ? `"${command}"` : command;
+  // F-29: metacharacters in a command path are quoted, not rejected (same rule as
+  // args above): only embedded quotes, control chars, paired %VAR%/!VAR!
+  // expansion (unless allowEnvExpansionChars) and a trailing backslash reject.
+  // F-30: with allowEnvExpansionChars the caller explicitly opts into cmd.exe
+  // expansion semantics; still force quotes when a paired expansion is present
+  // so the expanded result stays a single token instead of silently changing
+  // tokenization of a literal path.
+  const hasPairedExpansion = windowsShellEnvExpansionPattern.test(command);
+  return windowsShellNeedsQuotePattern.test(command) || (options.allowEnvExpansionChars && hasPairedExpansion)
+    ? `"${command}"`
+    : command;
 }
 
 // F-11 (round-2): a where-resolved pnpm.cmd/pnpm.exe must prove provenance, not
@@ -87,12 +96,20 @@ export function isTrustedWindowsPnpmPath(
   candidate,
   env = process.env,
   execPath = process.execPath,
+  // F-24: optional resolver (e.g. fs.realpathSync) injected by the executing
+  // caller. When given, candidate and roots are realpath-resolved (junctions/
+  // symlinks followed) and containment is checked on resolved paths, so a
+  // junction inside a trusted root pointing outside no longer passes lexically.
+  // A root/candidate that fails to resolve is skipped/rejected fail-closed.
+  resolveRealPath = null,
 ) {
   if (typeof candidate !== "string") return false;
   const normalize = (value) => {
     if (typeof value !== "string") return null;
     const v = value.trim().replace(/\//g, "\\").replace(/\\+$/, "");
-    if (!/^[a-zA-Z]:\\/.test(v) || /[%!]/.test(v)) return null;
+    // F-23: reject only paired %VAR%/!VAR! expansion, not solitary %/! in a
+    // legitimate root such as "C:\\100%tools" or "C:\\a!b".
+    if (!/^[a-zA-Z]:\\/.test(v) || /%[^%\s]+%|![^!\s]+!/.test(v)) return null;
     const segments = [];
     for (const seg of v.slice(2).split("\\")) {
       if (seg === "" || seg === ".") continue;
@@ -105,23 +122,51 @@ export function isTrustedWindowsPnpmPath(
   if (!normalized) return false;
   const basename = normalized.split("\\").pop();
   if (basename !== "pnpm.cmd" && basename !== "pnpm.exe") return false;
+  const segmentCount = (p) => p.slice(3).split("\\").filter(Boolean).length;
+  const segmentsOf = (p) => p.slice(3).split("\\").filter(Boolean);
+  // Roots are {path, minExtra}: candidate must sit at least minExtra segments
+  // below the root. F-23: a drive-only root (e.g. node.exe at C:\node.exe ->
+  // root "c:") is never trusted. F-24: broad Program Files/Windows trees
+  // require minExtra 2 (file inside a subdirectory, not planted at the tree
+  // root); narrower explicit homes require 1.
   const roots = [];
-  const addRoot = (value) => {
+  const addRoot = (value, minExtra = 1) => {
     const n = normalize(value);
-    if (n) roots.push(n);
+    if (!n || segmentCount(n) < 1) return;
+    roots.push({ path: n, minExtra });
   };
   addRoot(env.PNPM_HOME);
   addRoot(env.npm_config_prefix);
   if (env.LOCALAPPDATA) addRoot(`${env.LOCALAPPDATA}\\pnpm`);
   if (env.APPDATA) addRoot(`${env.APPDATA}\\npm`);
   if (env.VOLTA_HOME) addRoot(`${env.VOLTA_HOME}\\bin`);
-  addRoot(env.ProgramFiles);
-  addRoot(env["ProgramFiles(x86)"]);
-  addRoot(env.ProgramW6432);
-  if (env.SystemDrive) addRoot(`${env.SystemDrive}\\Windows`);
+  addRoot(env.ProgramFiles, 2);
+  addRoot(env["ProgramFiles(x86)"], 2);
+  addRoot(env.ProgramW6432, 2);
+  if (env.SystemDrive) addRoot(`${env.SystemDrive}\\Windows`, 2);
   const nodePath = normalize(execPath);
-  if (nodePath) roots.push(nodePath.slice(0, nodePath.lastIndexOf("\\")));
-  return roots.some((root) => normalized.startsWith(`${root}\\`));
+  if (nodePath && segmentCount(nodePath) >= 2) {
+    // Directory of node.exe only when it has a real segment (not drive root).
+    roots.push({ path: nodePath.slice(0, nodePath.lastIndexOf("\\")), minExtra: 1 });
+  }
+  const resolveOne = (p) => {
+    if (!resolveRealPath) return p;
+    try {
+      const r = resolveRealPath(p);
+      return typeof r === "string" ? normalize(r) : null;
+    } catch {
+      return null;
+    }
+  };
+  const resolvedCandidate = resolveOne(normalized);
+  if (!resolvedCandidate) return false;
+  if (resolveRealPath && segmentsOf(resolvedCandidate).pop() !== basename) return false;
+  return roots.some(({ path, minExtra }) => {
+    const root = resolveOne(path);
+    if (!root || segmentCount(root) < 1) return false;
+    if (!resolvedCandidate.startsWith(`${root}\\`)) return false;
+    return segmentCount(resolvedCandidate) - segmentCount(root) >= minExtra;
+  });
 }
 
 // spawnSync 被信号终止时 status 为 null；映射为显式失败码 1（由调用方记录 signal），

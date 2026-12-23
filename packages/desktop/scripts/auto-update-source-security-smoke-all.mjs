@@ -5,6 +5,7 @@
 // with shell:false fails (Node cannot CreateProcess a .cmd shim), so launch
 // the resolved pnpm.cmd/pnpm.exe full path through cmd.exe with quoted args.
 import { spawnSync } from "node:child_process";
+import { realpathSync } from "node:fs";
 import {
   isTrustedWindowsPnpmPath,
   quoteArgsForWindowsShell,
@@ -35,7 +36,8 @@ const resolveWindowsPnpmPath = () => {
       // F-11 (round-2): provenance, not just shape — reject UNC/device paths
       // and any candidate outside a trusted local installation root (a
       // pnpm shim planted in a writable PATH directory must not execute).
-      if (!isTrustedWindowsPnpmPath(candidate)) continue;
+      // F-24: resolve junctions/symlinks before trust; unresolved candidate fails closed.
+      if (!isTrustedWindowsPnpmPath(candidate, process.env, process.execPath, (p) => realpathSync(p))) continue;
       // F-17: metacharacters (incl. the parentheses in "Program Files (x86)" and
       // whitespace preceding them) are safe inside the double quotes applied by
       // quoteWindowsShellCommand below, which still rejects embedded quotes,
@@ -60,8 +62,24 @@ if (process.platform === "win32" && !windowsPnpmPath) {
   console.error("auto-update-source-security-smoke: no trusted pnpm.cmd/pnpm.exe found via `where` on win32; refusing bare-pnpm shell fallback");
   process.exit(1);
 }
-// F-20: ComSpec must be cmd.exe (or unset=default cmd.exe); a hijacked ComSpec alters parsing.
-if (process.platform === "win32" && process.env.ComSpec && !/(^|[\\/])cmd\.exe$/i.test(process.env.ComSpec.trim())) { console.error("auto-update-source-security-smoke: ComSpec is not cmd.exe; refusing shell spawn"); process.exit(1); }
+// F-25: ComSpec basename is not provenance — pin the shell to the real system
+// cmd.exe (%SystemRoot%\System32\cmd.exe or SysWOW64\cmd.exe, realpath-equal when
+// resolvable). A set ComSpec anywhere else (UNC, user-writable dir, bare name)
+// fails closed; an unset ComSpec is pinned explicitly below instead of letting
+// Node/libuv search by name.
+const trustedComSpec = (() => {
+  if (process.platform !== "win32") return undefined;
+  const systemRoot = (process.env.SystemRoot || process.env.windir || (process.env.SystemDrive ? process.env.SystemDrive + "\\Windows" : "")).trim().replace(/\//g, "\\").replace(/\\+$/, "");
+  const expected = systemRoot ? ["System32", "SysWOW64"].map((d) => `${systemRoot}\\${d}\\cmd.exe`.toLowerCase()) : [];
+  const normalizeWin = (v) => String(v).trim().replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+  const realWin = (v) => { try { return normalizeWin(realpathSync(v)); } catch { return null; } };
+  if (process.env.ComSpec) {
+    const given = normalizeWin(process.env.ComSpec);
+    const resolved = realWin(process.env.ComSpec);
+    if (!expected.includes(given) && !(resolved && expected.map((e) => realWin(e)).includes(resolved))) { console.error("auto-update-source-security-smoke: ComSpec is not the system cmd.exe; refusing shell spawn"); process.exit(1); }
+  }
+  return expected[0] ? expected[0].replace(/^[a-z]/, (c) => c.toUpperCase()) : undefined;
+})();
 if (process.platform === "win32" && /^"|^[a-zA-Z]:/.test(windowsPnpmPath ? quoteWindowsShellCommand(windowsPnpmPath) : "") === false) { console.error("auto-update-source-security-smoke: win32 pnpm command must be quoted absolute path"); process.exit(1); }
 let pnpmCommand;
 try {
@@ -84,7 +102,7 @@ for (const step of steps) {
     // F-4: shell 分支整条多词命令字符串必须经 cmd.exe，故 shell 强制 true——
     // runtimeOptions.shell 为 false（或未来定制）时不得保留 false，否则 Node 会
     // 试图直接 CreateProcess 整个多词字符串。
-    ? spawnSync(`${pnpmCommand} ${quoteArgsForWindowsShell(args).join(" ")}`, [], { stdio: "inherit", ...runtimeOptions, shell: true })
+    ? spawnSync(`${pnpmCommand} ${quoteArgsForWindowsShell(args).join(" ")}`, [], { stdio: "inherit", ...runtimeOptions, shell: trustedComSpec ?? true })
     : spawnSync(pnpmCommand, args, { stdio: "inherit", ...runtimeOptions });
   // F-13: r.error（spawn/timeout/maxBuffer）由 spawnFailureExitCode 一律映射失败 1，
   // 不得以 status:0 洗成成功继续下一步；此处先大声记录 error/signal 再失败关闭。

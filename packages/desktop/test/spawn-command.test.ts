@@ -53,7 +53,9 @@ describe("Windows shell command quoting", () => {
     expect(quoteArgsForWindowsShell(["a!b", "100%", "https://x/%20y", "C:\\My Dir%\\x"])).toEqual(["a!b", "100%", "https://x/%20y", '"C:\\My Dir%\\x"']);
     expect(() => quoteWindowsShellCommand("C:\\Tools%PATH%\\pnpm.cmd")).toThrow();
     expect(() => quoteWindowsShellCommand("C:\\Tools!PATH!\\pnpm.cmd")).toThrow();
-    expect(quoteWindowsShellCommand("C:\\Tools%PATH%\\pnpm.cmd", { allowEnvExpansionChars: true })).toBe("C:\\Tools%PATH%\\pnpm.cmd");
+    // F-30: allowEnvExpansionChars opts into expansion but still forces quotes
+    // so the expanded command remains a single token (never bare/unquoted).
+    expect(quoteWindowsShellCommand("C:\\Tools%PATH%\\pnpm.cmd", { allowEnvExpansionChars: true })).toBe('"C:\\Tools%PATH%\\pnpm.cmd"');
   });
 
   it("参数含双引号或换行时必须拒绝，含空格参数应加引号且结尾反斜杠拒绝而非翻倍", () => {
@@ -81,6 +83,23 @@ describe("trusted Windows pnpm path (F-11)", () => {
     expect(isTrustedWindowsPnpmPath("C:\\Program Files\\nodejs\\pnpm.cmd", env, nodeExe)).toBe(true);
     expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\pnpm-home\\pnpm.exe", env, nodeExe)).toBe(true);
     expect(isTrustedWindowsPnpmPath("c:/program files/nodejs/pnpm.cmd", env, nodeExe)).toBe(true);
+  });
+
+  it("F-23: solitary %/! roots pass, drive-root node.exe and drive-root files under broad trees do not", () => {
+    const pctEnv = { ...env, PNPM_HOME: "C:\\100%tools\\a!b" };
+    expect(isTrustedWindowsPnpmPath("C:\\100%tools\\a!b\\pnpm.cmd", pctEnv, nodeExe)).toBe(true);
+    expect(isTrustedWindowsPnpmPath("C:\\Tools%PATH%\\pnpm.cmd", { ...env, PNPM_HOME: "C:\\Tools%PATH%" }, nodeExe)).toBe(false);
+    // node.exe at drive root must not degenerate to trusting all of C:\
+    expect(isTrustedWindowsPnpmPath("C:\\Temp\\evil\\pnpm.cmd", env, "C:\\node.exe")).toBe(false);
+    expect(isTrustedWindowsPnpmPath("C:\\pnpm.cmd", env, "C:\\node.exe")).toBe(false);
+    // broad Program Files tree: file planted directly at tree root rejected
+    expect(isTrustedWindowsPnpmPath("C:\\Program Files\\pnpm.cmd", env, nodeExe)).toBe(false);
+  });
+
+  it("F-24: injected realpath resolution rejects junctions escaping a trusted root", () => {
+    const fakeRealpath = (p) => (p.toLowerCase().startsWith("c:\\users\\dev\\appdata\\local\\pnpm\\link") ? "C:\\Temp\\evil\\pnpm.cmd" : p);
+    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\AppData\\Local\\pnpm\\link\\pnpm.cmd", env, nodeExe, fakeRealpath)).toBe(false);
+    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\AppData\\Local\\pnpm\\pnpm.cmd", env, nodeExe, fakeRealpath)).toBe(true);
   });
 
   it("rejects UNC, device, relative, traversal and writable-PATH candidates", () => {

@@ -166,7 +166,13 @@ describe("process provider registry runtime", () => {
         try {
           await vi.waitFor(() => assertObservedExact(initialRevision + attempts), { timeout: 1_500, interval: 100 });
           observed = true;
-        } catch {
+        } catch (loopError) {
+          // F-31: shape regressions (unparseable revision / account mismatch)
+          // fail immediately instead of being retried blindly; only a parseable
+          // but stale revision is treated as not-yet-caught-up and retried.
+          const snap = runtime.runtime.registryService.getSnapshot();
+          const mm = snap ? /^kanbanos-builtin:(\d+):/.exec(snap.config.kanbanosBuiltinRevision) : null;
+          if (!mm || snap!.account.basedOnKanbanOSBuiltinRevision !== snap!.config.kanbanosBuiltinRevision) throw loopError;
           // 未观察到本轮写入：下一轮递增 revision 重写；末轮失败由下方收尾追平窗再等 1s。
         }
       }
@@ -181,8 +187,17 @@ describe("process provider registry runtime", () => {
       // report it in the failure diagnostic — a single pre-read value would pin a
       // stale revision while the waitFor failed against the fresh disk value.
       let lastObservedDiskRevision: number | undefined;
+      let lastDiskReadError: string | undefined;
       const assertObservedMatchesDisk = async () => {
-        const diskRevision = (JSON.parse(await readFile(filePath, "utf8")) as { revision: number }).revision;
+        // F-31: record transient read failures (e.g. ENOENT in a rename window
+        // on Windows) instead of surfacing a bare "undefined" diagnostic.
+        let diskRevision: number;
+        try {
+          diskRevision = (JSON.parse(await readFile(filePath, "utf8")) as { revision: number }).revision;
+        } catch (readError) {
+          lastDiskReadError = readError instanceof Error ? `${readError.name}: ${readError.message}` : String(readError);
+          throw readError;
+        }
         lastObservedDiskRevision = diskRevision;
         const next = runtime.runtime.registryService.getSnapshot()!;
         const m = /^kanbanos-builtin:(\d+):/.exec(next.config.kanbanosBuiltinRevision);
@@ -195,7 +210,7 @@ describe("process provider registry runtime", () => {
       } catch (error) {
         const snapshotRevision = runtime.runtime.registryService.getSnapshot()?.config.kanbanosBuiltinRevision;
         throw new Error(
-          `builtin revision ${String(lastObservedDiskRevision)} snapshot did not catch up after ${attempts} attempts (latest on disk=${String(lastObservedDiskRevision)}, snapshot=${String(snapshotRevision)})`,
+          `builtin revision ${String(lastObservedDiskRevision ?? builtin.revision)} snapshot did not catch up after ${attempts} attempts (latest on disk=${String(lastObservedDiskRevision ?? builtin.revision)}${lastDiskReadError ? `, last disk read error=${lastDiskReadError}` : ""}, snapshot=${String(snapshotRevision)})`,
           { cause: error ?? undefined },
         );
       }

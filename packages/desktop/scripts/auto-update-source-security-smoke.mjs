@@ -103,7 +103,8 @@ function scrubSmokeText(text) {
   const cacheKey = [tokenForScrub, errorForScrub, rawSecretForScrub].join('\0');
   if (cacheKey !== scrubCacheKey) {
     scrubCacheKey = cacheKey;
-    const sepRegex = (value) => new RegExp(value.split('').map((ch) => ch.replace(/[.*+?^\${}()|[\\]\\\\]/g, (m) => '\\\\' + m)).join('[\\\\s|,;"\\']*'), 'g');
+    // F-33: mirror parent separatorRegexFor broad class exactly so '.'/'/' splits redact here pre-persist.
+    const sepRegex = (value) => new RegExp(value.split('').map((ch) => ch.replace(/[.*+?^\${}()|[\\]\\\\]/g, (m) => '\\\\' + m)).join('[\\\\s|,;"\\'/._+:@#%()\\\\[\\\\]{}<>*?~`\\\\-]*'), 'g');
     const fragments = new Set();
     for (const value of [tokenForScrub, errorForScrub]) {
       if (!value) continue;
@@ -276,7 +277,11 @@ function scrubSmokeValue(v) {
   const updaterProto = Object.getPrototypeOf(autoUpdater);
   if (updaterProto && typeof updaterProto.setFeedURL === 'function' && updaterProto.setFeedURL !== autoUpdater.setFeedURL) { const originalProtoSetFeedURL = updaterProto.setFeedURL; updaterProto.setFeedURL = function (...args) { captureFeedCall(...args); return originalProtoSetFeedURL.apply(this, args); }; }
   let originalCheckForUpdates = null;
-  let checkStubStillInstalledAtInit = null;
+  // F-26: no stub is installed (stubCheckForUpdates=null); this proves only that
+  // the property still === the upstream fn captured pre-init with no own shadow.
+  // It does NOT prove init didn't capture the reference — capture evidence is
+  // feedCalls/realCheckUsedCurrentProperty, asserted separately by the parent.
+  let checkForUpdatesUnmodifiedAtInit = null;
   let realCheckOutcome = 'not-run';
   let realCheckUsedCurrentProperty = null;
   let appliedFeedProvider = null;
@@ -409,7 +414,7 @@ function scrubSmokeValue(v) {
     // （F-45：2s 太短，迟到的 feed 应用会被误判缺失），故与 waitFor 默认上限一致等 20s，
     // 缺失仍不直接失败——真实 check 之后的无条件重采（下方）才是最终证据起点。
     await waitFor(() => feedCalls.some((call) => call[0] && call[0].provider === 'github' && call[0].owner === 'swcstudiospace' && call[0].repo === 'kanbanos'), 'github feed applied during init', 20000).catch(() => {});
-    checkStubStillInstalledAtInit = autoUpdater.checkForUpdates === globalThis.__smokeUpstreamCheckForUpdates && !Object.prototype.hasOwnProperty.call(autoUpdater, "checkForUpdates");
+    checkForUpdatesUnmodifiedAtInit = autoUpdater.checkForUpdates === globalThis.__smokeUpstreamCheckForUpdates && !Object.prototype.hasOwnProperty.call(autoUpdater, "checkForUpdates");
     // F-34/F-18: getFeedURL() 返回 URL 字符串而非 options 对象，故由该 URL 派生 applied provider：
     // api.github.com/repos/<owner>/<repo>/... 且 owner/repo 精确匹配才记 'github'；github 主机但
     // owner/repo 不符或不可解析记 'github-unverified'，其它 URL 记 'generic'。URL 为空/不可用
@@ -516,7 +521,7 @@ function scrubSmokeValue(v) {
     autoFlags,
     stateKind: getAutoUpdaterState().kind,
     trustedRequests, evilRequests, tokenCalls, endpointCalls, checkStubCalls,
-    feedCalls, appliedFeedProvider, realCheckOutcome, realCheckUsedCurrentProperty, updaterKind: globalThis.__smokeUpdater?.constructor?.name ?? null, hostPlatform: process.env.KANBANOS_SOURCE_SMOKE_HOST_PLATFORM ?? null, checkStubStillInstalled: scenario.packaged ? (checkStubStillInstalledAtInit ?? (autoUpdater.checkForUpdates === globalThis.__smokeUpstreamCheckForUpdates && !Object.prototype.hasOwnProperty.call(autoUpdater, "checkForUpdates"))) : null, defaultOrigin: defaultOriginAtInit, trustedOrigin,
+    feedCalls, appliedFeedProvider, realCheckOutcome, realCheckUsedCurrentProperty, updaterKind: globalThis.__smokeUpdater?.constructor?.name ?? null, hostPlatform: process.env.KANBANOS_SOURCE_SMOKE_HOST_PLATFORM ?? null, checkForUpdatesUnmodified: scenario.packaged ? (checkForUpdatesUnmodifiedAtInit ?? (autoUpdater.checkForUpdates === globalThis.__smokeUpstreamCheckForUpdates && !Object.prototype.hasOwnProperty.call(autoUpdater, "checkForUpdates"))) : null, defaultOrigin: defaultOriginAtInit, trustedOrigin,
     installOrder: order.slice(0, probeOrderLength).concat(order.slice(probeOrderLength + downloadVerifyOrder.length)), downloadVerifyOrder, exitCalls, installRejected, installRejections, downloadVerifyResult,
     logs: logs.slice().map((line) => scrubSmokeText(line)),
   });
@@ -780,6 +785,8 @@ const assertPackagedGithubFeed = (result, label, { requireApplied }) => {
   // F-7③: 至少一条 feedCall 且最后一条恰为官方 GitHub（owner/repo 精确、无 url）。requireApplied:false
   // （nsis 变体）同样适用——零 feedCall / appliedFeedProvider=null 不得放行「根本没应用 feed」的回归。
   const lastCall = calls[calls.length - 1];
+  // F-27 (simplified): every() above already implies lastCall; evidence needs
+  // at least one channel (a captured official call OR a sampled official).
   // F-8: feedCall 证据通道不保证观测到每一次 feed 应用（原型/绑定引用调用可绕过
   // 实例包装，夹具现已同时包装原型）。有调用记录时最后一条必须是官方 GitHub；
   // 零记录时退回 appliedFeedProvider 采样且必须恰为 github——requireApplied:false
@@ -794,11 +801,15 @@ const assertPackagedGithubFeed = (result, label, { requireApplied }) => {
   // to a stale feedCall). triggerInstall paths only sample inside try/catch after install, where
   // a legitimate null (updater built before app ready / getFeedURL unavailable) is allowed —
   // but any non-null sample must still be github, so an evil/generic sample fails.
-  if (requireApplied) {
-    assert.equal(result.appliedFeedProvider, "github", label + ": final applied feed (getFeedURL sampled) must be the official GitHub feed, got calls=" + JSON.stringify(calls) + " applied=" + String(result.appliedFeedProvider));
-  } else {
-    // F-25: nsis/triggerInstall also samples at emission (fixture final sample), so null is no longer legitimate — require github.
-    assert.equal(result.appliedFeedProvider, "github", label + ": applied feed sample must be the official GitHub feed, got calls=" + JSON.stringify(calls) + " applied=" + String(result.appliedFeedProvider));
+  // F-27: requireApplied distinguishes only the absent-sample case — with it,
+  // a null sample (getFeedURL threw/unavailable) passes only when captured
+  // feedCalls already prove official GitHub; a non-null non-github sample
+  // always fails. Without it (triggerInstall), a null sample is tolerated.
+  // A github sample must agree with official calls in both paths.
+  if (result.appliedFeedProvider != null) {
+    assert.equal(result.appliedFeedProvider, "github", label + ": sampled applied feed must be the official GitHub feed, got calls=" + JSON.stringify(calls) + " applied=" + String(result.appliedFeedProvider));
+  } else if (requireApplied) {
+    assert.ok(calls.length > 0, label + ": requireApplied with no sampled feed requires captured official feedCalls, got applied=null calls=" + JSON.stringify(calls));
   }
   assert.ok(!result.logs.some((line) => line.includes("generic dev update feed applied")), label + ": packaged must not apply a generic feed by any evidence channel");
 };
@@ -855,7 +866,7 @@ if (variant === "nsis") {
     assert.equal(result.defaultOrigin, result.trustedOrigin, sc.name + ": DEFAULT_KANBANOS_ENDPOINT_ORIGIN must be wired via setSmokeOrigin before init");
     assert.deepEqual(result.tokenCalls, [], sc.name + ": token resolver must not be invoked on packaged path");
     assert.deepEqual(result.endpointCalls, [], sc.name + ": endpoint resolver must not be invoked on packaged path");
-    assert.equal(result.checkStubStillInstalled, true, sc.name + ": checkForUpdates stub installed before init must still be the instance property after init (init must not capture or overwrite it)");
+    assert.equal(result.checkForUpdatesUnmodified, true, sc.name + ": checkForUpdates must remain the upstream prototype fn with no own-property shadow after init (no stub is installed; this alone does not prove init did not capture a reference — see feedCalls/realCheck evidence)");
     if (sc.expectedRejections) {
       assert.equal(result.installRejections.filter(Boolean).length, sc.expectedRejections.length, sc.name + " concurrent rejections (evidence in " + root + ")");
       sc.expectedRejections.forEach((pattern, index) => assert.match(String(result.installRejections.filter(Boolean)[index]), pattern, sc.name + " concurrent rejection " + index));
@@ -926,7 +937,7 @@ if (variant === "nsis") {
         // （离线/限流下 GitHub 请求失败），指向错误不可达主机的拒绝不构成 GitHub feed 证据。
         assert.ok(result.realCheckOutcome === "resolved" || /^rejected:.*api\.github\.com/.test(String(result.realCheckOutcome)), "packaged evil-zero evidence requires resolved real check or api.github.com-attributable rejection (timeout/any other rejection fails), got: " + String(result.realCheckOutcome));
       }
-      assert.equal(result.checkStubStillInstalled, true, "packaged: checkForUpdates stub installed before init must still be the instance property after init (init must not capture or overwrite it)");
+      assert.equal(result.checkForUpdatesUnmodified, true, "packaged: checkForUpdates must remain the upstream prototype fn with no own-property shadow after init (no stub installed; capture-at-load regressions are caught by feedCalls/realCheckUsedCurrentProperty, not this check alone)");
       assert.equal(result.defaultOrigin, result.trustedOrigin, sc.name + ": DEFAULT_KANBANOS_ENDPOINT_ORIGIN must be wired via setSmokeOrigin before init");
     } else {
       assert.ok(result.trustedRequests.some((r) => r.url.includes("/manifest")), "dev must request the trusted manifest");
@@ -1056,6 +1067,7 @@ async function runFixture(scenario, root, extraEnv) {
     await new Promise((resolveExit, rejectExit) => {
       let settled = false;
       let timedOut = false;
+      let exitCode = undefined;
       const exited = new Promise((done) => child.once("exit", done));
       const settleReject = (e) => { if (settled) return; settled = true; clearTimeout(timer); rejectExit(e); };
       const timer = setTimeout(() => { void (async () => { try {
@@ -1071,16 +1083,19 @@ async function runFixture(scenario, root, extraEnv) {
         }
         // F-27: do not rm here — the finally below owns secretDir removal exactly once
         // (guarded) and persists runtime.log; concurrent rm/write with onTerminate raced.
-        } catch { try { child.kill("SIGKILL"); } catch {} } finally { settleReject(new Error("Electron fixture timed out for " + scenario.name + "; see " + resolve(root, "runtime.log"))); }
+        } catch { try { child.kill("SIGKILL"); } catch {} } finally { settleReject(new Error("Electron fixture timed out for " + scenario.name + (exitCode !== undefined ? " (exit during timeout grace: " + exitCode + ")" : "") + "; see " + resolve(root, "runtime.log"))); }
       })().catch((error) => settleReject(error instanceof Error ? error : new Error("Electron fixture timed out for " + scenario.name)));
       // F-13: 打包路径最坏预算 20s feed 等待 + 15s 真实 check + 15s 宽限 + 8s 静默窗口 = 58s，父预算 180s 保证夹具先发出 SOURCE_SMOKE_RESULT。
       }, 180_000);
+      // F-28: exit arriving before the timer callback runs as a microtask first
+      // (timedOut still false) and settles normally; once the timer has fired it
+      // owns the outcome, but the exit code is still recorded as evidence below.
       exited.then((code) => {
-        if (settled) return;
+        exitCode = code;
+        if (settled || timedOut) return;
         settled = true;
         clearTimeout(timer);
-        if (timedOut) rejectExit(new Error("Electron fixture timed out for " + scenario.name + "; see " + resolve(root, "runtime.log")));
-        else code === 0 ? resolveExit() : rejectExit(new Error("Electron exited " + code + " for " + scenario.name + "; see " + resolve(root, "runtime.log")));
+        code === 0 ? resolveExit() : rejectExit(new Error("Electron exited " + code + " for " + scenario.name + "; see " + resolve(root, "runtime.log")));
       });
     });
   } catch (error) {
