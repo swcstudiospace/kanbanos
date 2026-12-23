@@ -534,7 +534,7 @@ export function createOllamaChatFetch(
     }
     const isLoopbackHost = isOllamaLoopbackHost(parsed.hostname);
     const isCloudOrigin =
-      parsed.protocol === "https:" && parsed.hostname === "ollama.com" && (expectedOrigin === undefined || parsed.origin === expectedOrigin);
+      parsed.protocol === "https:" && parsed.port === "" && parsed.hostname === "ollama.com" && (expectedOrigin === undefined || parsed.origin === expectedOrigin);
     // Keyless loopback must also match the configured origin when one is known:
     // an imported config pinned to https://ollama.com must not silently send
     // the prompt to a rogue http://localhost server (e.g. via a rewritten URL).

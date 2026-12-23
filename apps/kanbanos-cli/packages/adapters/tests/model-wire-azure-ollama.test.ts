@@ -264,6 +264,15 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     expect(await seenRequest?.text()).toBe('{"prompt":"hi"}');
   });
 
+  it("ollama cloud: credentialed requests to a non-default port are refused", async () => {
+    const underlying = vi.fn<typeof fetch>(async () => Response.json({}));
+    const pinned = createOllamaChatFetch(underlying, { apiKey: "real-cloud-key", expectedBaseUrl: "https://ollama.com:8443/v1" });
+    await expect(pinned("https://ollama.com:8443/v1/chat/completions", { method: "POST", body: "{}" })).rejects.toThrow(/ollama\.com/);
+    const unpinned = createOllamaChatFetch(underlying, { apiKey: "real-cloud-key" });
+    await expect(unpinned("https://ollama.com:8443/v1/chat/completions", { method: "POST", body: "{}" })).rejects.toThrow(/ollama\.com/);
+    expect(underlying).not.toHaveBeenCalled();
+  });
+
   it("ollama keyless loopback must match the configured origin; cloud-pinned config refuses localhost", async () => {
     const underlying = vi.fn<typeof fetch>(async () => Response.json({}));
     const cloudPinned = createOllamaChatFetch(underlying, { expectedBaseUrl: "https://ollama.com/v1" });
