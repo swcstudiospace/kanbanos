@@ -87,22 +87,27 @@ describe("linearMoveTrust", () => {
       done: "Shipped",
     });
   });
-  it("F-17: external change preserves in-session trust, never adopts persisted map; scope change drops trust", () => {
+  it("F-17/F-3: clean external change adopts persisted map (draft reseeded from it); dirty draft preserves in-session trust; scope change drops trust", () => {
+    // Clean draft: trusted adopts the external persisted map the inputs are
+    // reseeded from, so a no-edit Save retains it instead of persisting only
+    // the old trusted base and discarding the shown mapping (F-3).
     expect(
       trustedOverridesAfterExternalChange({ scopeChanged: false, dirty: false, persisted: { done: "Duplicate" }, currentTrusted: {} }),
-    ).toEqual({});
+    ).toEqual({ done: "Duplicate" });
     expect(
       trustedOverridesAfterExternalChange({ scopeChanged: false, dirty: false, persisted: { done: "Other" }, currentTrusted: { done: "Shipped" } }),
-    ).toEqual({ done: "Shipped" });
+    ).toEqual({ done: "Other" });
+    const adopted = trustedOverridesAfterExternalChange({ scopeChanged: false, dirty: false, persisted: { done: "Duplicate" }, currentTrusted: {} });
+    expect(persistedOverridesAfterSave({ done: "Duplicate" }, new Set(), adopted)).toEqual({ done: "Duplicate" });
     expect(
       trustedOverridesAfterExternalChange({ scopeChanged: false, dirty: true, persisted: { done: "Other" }, currentTrusted: { done: "Shipped" } }),
     ).toEqual({ done: "Shipped" });
     expect(
       trustedOverridesAfterExternalChange({ scopeChanged: true, dirty: true, persisted: { done: "Other" }, currentTrusted: { done: "Shipped" } }),
     ).toEqual({ done: "Other" });
-    // Preserved trust is the next save's base: an external change must not
-    // silently drop in-session-saved columns the user did not edit (F-17).
-    const preserved = trustedOverridesAfterExternalChange({ scopeChanged: false, dirty: false, persisted: { done: "Other" }, currentTrusted: { done: "Shipped", running: "Shipping" } });
+    // Preserved trust is the next save's base while dirty: an external change
+    // must not silently drop in-session-saved columns the user did not edit (F-17).
+    const preserved = trustedOverridesAfterExternalChange({ scopeChanged: false, dirty: true, persisted: { done: "Other" }, currentTrusted: { done: "Shipped", running: "Shipping" } });
     expect(persistedOverridesAfterSave({ done: "Other", running: "Edited" }, new Set(["running"]), preserved)).toEqual({
       done: "Shipped",
       running: "Edited",
@@ -174,6 +179,20 @@ describe("linearMoveTrust", () => {
       localStorage: { getItem: () => null, setItem: () => { throw new Error("quota"); } },
     });
     expect(writeSafeLocalStorage("k", "v")).toBe(false);
+    // Blocked/denied storage: merely accessing window.localStorage throws,
+    // so getSafeLocalStorage() is null in a browser env — that is failure,
+    // not the SSR/no-window legacy no-op success (F-2).
+    vi.stubGlobal(
+      "window",
+      Object.defineProperty({}, "localStorage", {
+        get() {
+          throw new Error("denied");
+        },
+      }),
+    );
+    expect(writeSafeLocalStorage("k", "v")).toBe(false);
+    vi.unstubAllGlobals();
+    expect(writeSafeLocalStorage("k", "v")).toBe(true);
   });
   it("Enter saves mapping, other keys do not; IME composing Enter does not (F-7)", () => {
     expect(shouldSaveMappingOnKey("Enter")).toBe(true);
@@ -230,6 +249,17 @@ describe("linearColumnStatePreference (F-9)", () => {
     vi.stubGlobal("window", {
       localStorage: { getItem: () => null, setItem: () => { throw new Error("quota"); } },
     });
+    expect(writeLinearColumnStateOverrides("/a", undefined, { done: "Shipped" })).toBe(false);
+    // Blocked access (window.localStorage getter throws) must also report
+    // failure up the chain, not a fake "saved" (F-2).
+    vi.stubGlobal(
+      "window",
+      Object.defineProperty({}, "localStorage", {
+        get() {
+          throw new Error("denied");
+        },
+      }),
+    );
     expect(writeLinearColumnStateOverrides("/a", undefined, { done: "Shipped" })).toBe(false);
   });
 });

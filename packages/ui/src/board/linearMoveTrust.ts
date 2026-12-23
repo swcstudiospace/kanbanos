@@ -35,14 +35,22 @@ export function initialTrustedOverrides(
   return normalizeLinearColumnStateOverrides(persisted ?? {});
 }
 
-/** External prop change keeps in-session trust; scope change adopts the new scope's persisted map (F-17/F-27). */
+/**
+ * External prop change: a clean draft is reseeded from the persisted prop,
+ * so trust must adopt it too — otherwise a no-edit Save persists only the
+ * old trusted base and silently discards the mapping shown in the inputs
+ * (F-3). A dirty draft keeps in-session trust (the external unedited
+ * columns are not adopted under the user's edits); scope change always
+ * adopts the new scope's persisted map (F-17/F-27).
+ */
 export function trustedOverridesAfterExternalChange(params: {
   scopeChanged: boolean;
   dirty: boolean;
   persisted: LinearColumnStateOverrides | undefined;
   currentTrusted: LinearColumnStateOverrides;
 }): LinearColumnStateOverrides {
-  if (params.scopeChanged) return normalizeLinearColumnStateOverrides(params.persisted ?? {});
+  if (params.scopeChanged || !params.dirty)
+    return normalizeLinearColumnStateOverrides(params.persisted ?? {});
   return normalizeLinearColumnStateOverrides(params.currentTrusted);
 }
 

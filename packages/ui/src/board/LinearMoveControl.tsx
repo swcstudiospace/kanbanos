@@ -68,7 +68,8 @@ export function LinearMoveControl({
   );
   // 本会话 saveMapping 落盘值的序列化：父组件回声与之相同即自家保存（信任
   // 已由 saveMapping 确立，无需再采纳）；不同则为真正的外部变化（或父组件
-  // 规范化出不同值），保留本会话 trusted 并对齐草稿种子（F-9/F-17）。
+  // 规范化出不同值）：草稿干净时 trusted 与草稿种子一并采纳外部值（否则无编辑
+  // 保存会丢弃输入框里显示的外部映射，F-3），草稿 dirty 时保留本会话 trusted（F-9/F-17）。
   const [ownSavedSerialized, setOwnSavedSerialized] = useState<string | null>(null);
   const [prevScopeKey, setPrevScopeKey] = useState(scopeKey);
   const [prevSerializedProp, setPrevSerializedProp] = useState(serializedProp);

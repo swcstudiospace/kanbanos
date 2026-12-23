@@ -240,6 +240,36 @@ describe("LinearMoveControl wiring (F-8)", () => {
     expect(mutations).toEqual(["s-shipped"]);
   });
 
+  it("F-3: clean external prop change is adopted — no-edit Save retains the externally persisted mapping shown in the inputs", async () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const onSave = vi.fn(() => true);
+    const onMoved = vi.fn();
+    const render = (overrides: { done?: string }) =>
+      act(() => {
+        root?.render(
+          <KanbanOSIntlProvider initialLocale="en-US">
+            <ServiceProvider services={{ credentialService: { load: async () => "tok" } } as never}>
+              <LinearMoveControl
+                task={task("t1")}
+                onMoved={onMoved}
+                columnStateOverrides={overrides}
+                onSaveColumnStateOverrides={onSave}
+              />
+            </ServiceProvider>
+          </KanbanOSIntlProvider>,
+        );
+      });
+    await render({});
+    await render({ done: "Shipped" });
+    expect(container.querySelector<HTMLInputElement>('[data-testid="board-linear-mapping-done"]')?.value).toBe("Shipped");
+    expect(container.querySelector('[data-testid="board-linear-move-target"]')?.textContent).toContain("Shipped");
+    const saveButton = container.querySelector<HTMLButtonElement>('[data-testid="board-linear-mapping-save"]');
+    await act(async () => saveButton?.click());
+    expect(onSave).toHaveBeenCalledWith({ done: "Shipped" });
+  });
+
   it("F-6: BoardPage drag/keyboard path ignores persisted overrides and uses the column default", async () => {
     window.localStorage.clear();
     expect(writeLinearColumnStateOverrides("/repo", "ws-1", { done: "Shipped" })).toBe(true);
