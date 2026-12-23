@@ -43,6 +43,7 @@ import {
   deriveNodeId,
   deriveRunNodeId,
   driveEvent,
+  flushPendingMirrors,
   initContinuumAdapter,
   isEnabled,
   nodeState,
@@ -119,6 +120,7 @@ function createRun(steps: Step[], runId: string): void {
     status: "pending",
   };
   store.createRun(record);
+  flushPendingMirrors();
   steps.push({
     node_id: deriveRunNodeId(runId),
     via: "store.createRun",
@@ -131,6 +133,7 @@ function createRun(steps: Step[], runId: string): void {
 
 function updateRun(steps: Step[], runId: string, status: "running" | "completed"): void {
   store.updateRunStatus(runId, status, status === "completed" ? { result: { done: true } } : undefined);
+  flushPendingMirrors();
   steps.push({
     node_id: deriveRunNodeId(runId),
     via: "store.updateRunStatus",
@@ -153,6 +156,7 @@ function putNode(steps: Step[], runId: string, siteId: string, kind: NodeKind, s
     ...(status === "failed" ? { error: { code: "DriverError", message: `node ${siteId} failed in scenario` } } : {}),
   };
   store.putNode(record);
+  flushPendingMirrors();
   steps.push({
     node_id: deriveNodeId(runId, siteId, 0),
     via: "store.putNode",

@@ -28,7 +28,7 @@ export const phaseStateMachine = setup({
           to: "gated",
           event: event.type,
           at: event.type === "GATE" ? event.at : "",
-          ...event.type === "GATE" ? { note: event.question } : {}
+          ...(event.type === "GATE" ? { note: event.question } : {})
         }
       ]
     })),
@@ -41,7 +41,7 @@ export const phaseStateMachine = setup({
           to: "active",
           event: event.type,
           at: event.type === "GATE_APPROVE" ? event.at : "",
-          ...event.type === "GATE_APPROVE" && event.note ? { note: event.note } : {}
+          ...((event.type === "GATE_APPROVE" && event.note) ? { note: event.note } : {})
         }
       ]
     })),
@@ -57,7 +57,7 @@ export const phaseStateMachine = setup({
           event: event.type,
           at: event.type === "GATE_REJECT" ? event.at : "",
           origin: "gated",
-          ...event.type === "GATE_REJECT" ? { note: event.reason } : {}
+          ...(event.type === "GATE_REJECT" ? { note: event.reason } : {})
         }
       ]
     })),
@@ -70,7 +70,7 @@ export const phaseStateMachine = setup({
           to: "landed",
           event: event.type,
           at: event.type === "LAND" ? event.at : "",
-          ...event.type === "LAND" ? { note: event.evidenceRef } : {}
+          ...(event.type === "LAND" ? { note: event.evidenceRef } : {})
         }
       ]
     })),
@@ -85,7 +85,7 @@ export const phaseStateMachine = setup({
           event: event.type,
           at: event.type === "HOLD" || event.type === "BLOCK" ? event.at : "",
           origin: "active",
-          ...event.type === "HOLD" || event.type === "BLOCK" ? { note: event.reason } : {}
+          ...((event.type === "HOLD" || event.type === "BLOCK") ? { note: event.reason } : {})
         }
       ]
     })),
@@ -100,7 +100,7 @@ export const phaseStateMachine = setup({
           event: event.type,
           at: event.type === "HOLD" || event.type === "BLOCK" ? event.at : "",
           origin: "gated",
-          ...event.type === "HOLD" || event.type === "BLOCK" ? { note: event.reason } : {}
+          ...((event.type === "HOLD" || event.type === "BLOCK") ? { note: event.reason } : {})
         }
       ]
     })),
@@ -131,7 +131,7 @@ export const phaseStateMachine = setup({
           to: "proposed",
           event: event.type,
           at: event.type === "REPROPOSE" ? event.at : "",
-          ...event.type === "REPROPOSE" && event.note ? { note: event.note } : {}
+          ...((event.type === "REPROPOSE" && event.note) ? { note: event.note } : {})
         }
       ]
     }))

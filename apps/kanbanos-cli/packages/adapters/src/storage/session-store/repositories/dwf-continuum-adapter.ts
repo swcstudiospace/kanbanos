@@ -59,7 +59,8 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHmac, randomBytes } from "node:crypto";
+import { accessSync, appendFileSync, chmodSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -260,9 +261,20 @@ export const MAPPING_TABLE: readonly MappingEntry[] = Object.freeze([
   { surface: "session-input", from: "(any)", to: "promoted", kernelState: "active", events: "state map only — not wired this wave", wired: false },
 ]);
 
-/** Sanitise one node-identity segment: no dots or whitespace. */
+/**
+ * Sanitise one node-identity segment injectively: alphanumerics pass through,
+ * every other UTF-8 byte becomes `_XX` (fixed-width hex). The output alphabet
+ * is `[A-Za-z0-9_]`, so `/`, `-` and `_` in the source can never be confused
+ * with the `/` and `-` separators in derived ids — distinct (runId, siteId)
+ * pairs cannot collide.
+ */
 export function sanitiseSegment(segment: string): string {
-  return segment.replace(/[.\s]+/g, "-");
+  let out = "";
+  for (const byte of Buffer.from(segment, "utf8")) {
+    const ch = String.fromCharCode(byte);
+    out += /[A-Za-z0-9]/.test(ch) ? ch : `_${byte.toString(16).toUpperCase().padStart(2, "0")}`;
+  }
+  return out;
 }
 
 /** Full kernel node id for a dwf node: `<run_id>/<site_id>-<ordinal>`. */
@@ -286,7 +298,14 @@ export function nodeReceiptId(runId: string, siteId: string, ordinal: number): s
 }
 
 const now = (): string => new Date().toISOString();
-const esc = (value: string): string => value.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+// SQL-standard quote doubling (safe whether or not the engine treats
+// backslash as an escape: backslashes are doubled first, then quotes are
+// doubled, so no input sequence can terminate the literal). NUL is dropped.
+const esc = (value: string): string =>
+  value.replace(/\0/g, "").replace(/\\/g, "\\\\").replace(/'/g, "''");
+
+/** Replace tabs/newlines so free-text notes survive TSV ledger round-trips. */
+const stripTabsNewlines = (value: string): string => value.replace(/[\t\r\n]+/g, " ");
 
 /** Whether the adapter is switched on by env (strangler seam): exactly "1". */
 export function isEnabled(env: Record<string, string | undefined> = process.env): boolean {
@@ -502,15 +521,41 @@ function siblingFile(name: string): string {
   return existsSync(fromSource) ? fromSource : direct;
 }
 
+/**
+ * Resolve a privileged subprocess binary without trusting PATH: an explicit
+ * env override must be an absolute path; defaults are searched only in
+ * trusted system/user locations, never a bare PATH name (a planted earlier
+ * PATH entry would otherwise receive the Databend password DSN).
+ */
+function resolveExecutable(value: string | undefined, trustedDirs: string[], label: string): string {
+  if (value !== undefined) {
+    if (!value.startsWith("/")) {
+      throw new Error(`${label} override must be an absolute path: ${value}`);
+    }
+    return value;
+  }
+  for (const dir of trustedDirs) {
+    const candidate = join(dir, label);
+    try {
+      accessSync(candidate, constants.X_OK);
+      return candidate;
+    } catch {
+      // Try the next trusted location.
+    }
+  }
+  throw new Error(`${label} not found in trusted locations; set an absolute-path override`);
+}
+
 function defaultConfig(): AdapterConfig {
   const env = process.env;
   const home = homedir();
+  const trustedDirs = ["/usr/local/bin", "/usr/bin", "/bin", join(home, ".local", "bin")];
   return {
     // Under the user's own directory: a fixed name in the shared temp directory could be pre-planted by another user.
     outboxPath: env.CONTINUUM_OUTBOX ?? join(home, ".continuum", "kanbanos-continuum-outbox.jsonl"),
-    bendsql: env.CONTINUUM_BENDSQL ?? "bendsql",
+    bendsql: resolveExecutable(env.CONTINUUM_BENDSQL, trustedDirs, "bendsql"),
     passFile: env.CONTINUUM_PASS_FILE ?? join(home, ".continuum/databend-omega.pass"),
-    python: env.CONTINUUM_PYTHON ?? "python3",
+    python: resolveExecutable(env.CONTINUUM_PYTHON, trustedDirs, "python3"),
     natsUrl: env.CONTINUUM_NATS_URL ?? "nats://127.0.0.1:4422",
     publishScript: siblingFile("dwf-continuum-publish.py"),
     schemaFile: siblingFile("dwf-continuum-schema.sql"),
@@ -526,12 +571,52 @@ export function initContinuumAdapter(): boolean {
   if (!isEnabled()) return false;
   config = defaultConfig();
   guarded("ensureSchema", {}, () => ensureSchema(config as AdapterConfig));
-  return true;
+  // Ready only once the schema is actually applied; a failed ensureSchema
+  // is queued and retried by the next init attempt instead of pretending
+  // the tables exist.
+  return continuumReady();
 }
 
-/** Whether init has run with the adapter enabled. */
+/** Whether init has run with the adapter enabled and the schema applied. */
 export function continuumReady(): boolean {
-  return config !== undefined && isEnabled();
+  return config !== undefined && isEnabled() && schemaApplied;
+}
+
+// ---------------------------------------------------------------------------
+// Deferred mirror queue (hot-path decoupling): journal hooks enqueue work
+// here instead of synchronously spawning bendsql/python on every write;
+// the queue drains on setImmediate (or synchronously via flushPendingMirrors).
+// ---------------------------------------------------------------------------
+
+const pendingMirrors: Array<() => void> = [];
+let mirroringScheduled = false;
+
+/** Enqueue one mirror thunk for deferred execution (never throws). */
+export function enqueueMirror(run: () => unknown): void {
+  pendingMirrors.push(() => {
+    try {
+      run();
+    } catch {
+      // Mirror failures never throw into the journal store.
+    }
+  });
+  if (!mirroringScheduled) {
+    mirroringScheduled = true;
+    setImmediate(() => {
+      flushPendingMirrors();
+    });
+  }
+}
+
+/** Drain queued mirrors synchronously. Returns how many ran. */
+export function flushPendingMirrors(): number {
+  mirroringScheduled = false;
+  let ran = 0;
+  while (pendingMirrors.length) {
+    (pendingMirrors.shift() as () => void)();
+    ran++;
+  }
+  return ran;
 }
 
 function loadKernel(): KernelModule {
@@ -560,14 +645,27 @@ function dsn(cfg: AdapterConfig): string {
   return `databend://omega_prime:${pass}@127.0.0.1:18000/default?sslmode=disable`;
 }
 
-// The DSN carries the password, so it goes in the environment: an argv is readable by every local user.
-// A failed bendsql call can echo connection details on stderr, so rethrow a
-// fixed message: raw child-process error text never reaches logs or the outbox.
+// The DSN carries the password, so it goes in the (owner-only) environment,
+// and the query itself goes on stdin: argv is world-readable via /proc, so
+// neither the password nor query text (error messages, hold reasons,
+// snapshot JSON) may appear there. The child gets a minimal env, not the
+// parent's full environment. A failed call can echo connection details on
+// stderr, so rethrow a fixed message: raw error text never reaches logs.
+function childEnv(extra: Record<string, string>): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const key of ["PATH", "HOME", "USER", "LANG", "LC_ALL"] as const) {
+    const value = process.env[key];
+    if (value !== undefined) env[key] = value;
+  }
+  return { ...env, ...extra };
+}
+
 function sql(cfg: AdapterConfig, query: string): string {
   try {
-    return execFileSync(cfg.bendsql, [`--query=SET ROLE omega_plane; USE kanbanos_bridge; ${query}`], {
+    return execFileSync(cfg.bendsql, [], {
       encoding: "utf8",
-      env: { ...process.env, BENDSQL_DSN: dsn(cfg) },
+      input: `SET ROLE omega_plane; USE kanbanos_bridge; ${query}`,
+      env: childEnv({ BENDSQL_DSN: dsn(cfg) }),
     });
   } catch {
     throw new Error("bendsql query failed");
@@ -588,11 +686,17 @@ function publish(cfg: AdapterConfig, subject: string, payload: unknown): string 
   const dir = mkdtempSync(join(tmpdir(), "continuum-kanbanos-pub-"));
   try {
     const file = join(dir, "payload.json");
-    writeFileSync(file, JSON.stringify(payload));
+    writeFileSync(file, JSON.stringify(payload), { mode: 0o600 });
     try {
       return execFileSync(cfg.python, [cfg.publishScript, subject, file], {
         encoding: "utf8",
-        env: { ...process.env, CONTINUUM_NATS_URL: cfg.natsUrl },
+        env: childEnv({
+          CONTINUUM_NATS_URL: cfg.natsUrl,
+          ...(process.env.CONTINUUM_NATS_CONF ? { CONTINUUM_NATS_CONF: process.env.CONTINUUM_NATS_CONF } : {}),
+          ...(process.env.CONTINUUM_NATS_TOKEN_FILE
+            ? { CONTINUUM_NATS_TOKEN_FILE: process.env.CONTINUUM_NATS_TOKEN_FILE }
+            : {}),
+        }),
       }).trim();
     } catch {
       throw new Error("continuum publish failed");
@@ -602,15 +706,50 @@ function publish(cfg: AdapterConfig, subject: string, payload: unknown): string 
   }
 }
 
+/** HMAC key for outbox entries, stored owner-only beside the outbox. */
+function outboxKey(cfg: AdapterConfig): string {
+  const keyPath = `${cfg.outboxPath}.key`;
+  try {
+    const existing = readFileSync(keyPath, "utf8").trim();
+    if (existing) return existing;
+  } catch {
+    // Create below.
+  }
+  try {
+    mkdirSync(dirname(cfg.outboxPath), { recursive: true, mode: 0o700 });
+    const key = randomBytes(32).toString("hex");
+    writeFileSync(keyPath, key, { mode: 0o600 });
+    return key;
+  } catch {
+    return "";
+  }
+}
+
+function signOutboxEntry(cfg: AdapterConfig, entry: Record<string, unknown>): string {
+  const key = outboxKey(cfg);
+  if (!key) return "";
+  return createHmac("sha256", key).update(JSON.stringify(entry)).digest("hex");
+}
+
+function verifyOutboxEntry(cfg: AdapterConfig, entry: Record<string, unknown>, sig: unknown): boolean {
+  if (typeof sig !== "string" || !sig) return false;
+  const { sig: _ignored, ...unsigned } = entry;
+  return signOutboxEntry(cfg, unsigned) === sig;
+}
+
 function toOutbox(cfg: AdapterConfig, op: string, args: unknown, error: unknown): void {
   // Never persist raw child-process error text: it can embed credentials or
-  // connection details. Only the error class is recorded.
-  const line = JSON.stringify({
+  // connection details. Only the error class is recorded. Entries are HMAC
+  // signed so flushOutbox never executes unsigned/forged JSONL: anyone who
+  // can merely write the outbox cannot inject privileged replay ops.
+  const entry = {
     at: now(),
     op,
     args,
     error: error instanceof Error ? error.name || "Error" : "Error",
-  });
+  };
+  const sig = signOutboxEntry(cfg, entry);
+  const line = JSON.stringify({ ...entry, ...(sig ? { sig } : {}) });
   try {
     mkdirSync(dirname(cfg.outboxPath), { recursive: true, mode: 0o700 });
     // mkdir's mode applies only on creation, and appendFileSync's mode only
@@ -714,9 +853,21 @@ function ledgerEvent(row: string[], fallbackAt: string): ContinuumEvent {
  * replaying the ledger rows into a fresh actor so state/seq resume from
  * the already-inserted transitions instead of resetting to proposed.
  */
+const MAX_CACHED_ACTORS = 512;
+
 function restoreOrCreateActor(cfg: AdapterConfig, nodeId: string, title?: string, owner?: string): RestoredActor {
   const cached = actors.get(nodeId);
-  if (cached) return { actor: cached, restored: false };
+  if (cached) {
+    // Verify the cached actor against the ledger before trusting it: an
+    // actor advanced past the ledger (failed INSERT) or behind it (another
+    // process landed transitions) must be rebuilt from the ledger instead
+    // of computing seq from diverged in-memory history.
+    const ledgerLen = ledgerRows(cfg, nodeId).length;
+    if (cached.getSnapshot().context.history.length === ledgerLen) {
+      return { actor: cached, restored: false };
+    }
+    actors.delete(nodeId);
+  }
   const k = loadKernel();
   const fresh = (): ActorLike =>
     k
@@ -727,21 +878,35 @@ function restoreOrCreateActor(cfg: AdapterConfig, nodeId: string, title?: string
   let actor: ActorLike | undefined;
   let restored = false;
   if (rows.length) {
-    const raw = unquoteField(ledger.length ? (rows[0] as string[]).join("\t") : (rows[0] as string[]).join("\t"));
-    const snapActor = k.createActor(k.phaseStateMachine, { snapshot: JSON.parse(raw) }).start();
-    if (ledger.length > snapActor.getSnapshot().context.history.length) {
-      actor = fresh();
-      for (const row of ledger) actor.send(ledgerEvent(row, now()));
-    } else {
-      actor = snapActor;
+    try {
+      const raw = unquoteField((rows[0] as string[]).join("\t"));
+      const parsed: unknown = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object") throw new Error("malformed snapshot");
+      const snapActor = k.createActor(k.phaseStateMachine, { snapshot: parsed }).start();
+      if (ledger.length > snapActor.getSnapshot().context.history.length) {
+        actor = fresh();
+        for (const row of ledger) actor.send(ledgerEvent(row, now()));
+      } else {
+        actor = snapActor;
+      }
+      restored = true;
+    } catch {
+      // Corrupt/unparseable snapshot: fall back to a ledger replay below
+      // (or a fresh actor when the ledger is empty) instead of crashing.
+      actor = undefined;
+      restored = false;
     }
-    restored = true;
-  } else if (ledger.length) {
+  }
+  if (!actor && ledger.length) {
     actor = fresh();
     for (const row of ledger) actor.send(ledgerEvent(row, now()));
     restored = true;
-  } else {
+  } else if (!actor) {
     actor = fresh();
+  }
+  if (actors.size >= MAX_CACHED_ACTORS) {
+    const oldest = actors.keys().next().value as string | undefined;
+    if (oldest !== undefined) actors.delete(oldest);
   }
   actors.set(nodeId, actor);
   return { actor, restored };
@@ -763,23 +928,76 @@ function persistSnapshot(cfg: AdapterConfig, actor: ActorLike, nodeId: string): 
   sql(cfg, snapshotStatements(cfg, actor, nodeId));
 }
 
-/** Guard §4.1: a LAND ref resolves only against a real continuum_receipts row. */
-function resolveEvidence(cfg: AdapterConfig, ref: string | undefined): boolean {
+/** Expected provenance for a LAND evidence receipt (checked field-by-field). */
+export interface EvidenceExpectation {
+  outcome: string;
+  correlationId: string;
+  detail: string;
+  tool?: string;
+}
+
+const RECEIPT_CALLER = "kanbanos-continuum-adapter";
+
+function cleanField(v: string | undefined): string {
+  return !v || v === "\\N" ? "" : v;
+}
+
+/**
+ * Guard §4.1: a LAND ref resolves only against a real continuum_receipts row
+ * whose provenance matches — caller, outcome and (when an expectation is
+ * supplied, as drivePlan does) correlation/detail/tool must all match.
+ * Row existence alone never suffices. Without an expectation (generic
+ * driveEvent), require the adapter caller, a `completed` outcome and a
+ * non-empty detail.
+ */
+function resolveEvidence(cfg: AdapterConfig, ref: string | undefined, expected?: EvidenceExpectation): boolean {
   if (!ref) return false;
   const match = /^ledger:\/\/receipts\/(.+)$/.exec(ref);
   if (!match) return false;
-  const rows = sqlRows(cfg, `SELECT receipt_id FROM continuum_receipts WHERE receipt_id = '${esc(match[1] as string)}'`);
-  return rows.length > 0;
+  const rows = sqlRows(
+    cfg,
+    `SELECT receipt_id, correlation_id, caller, tool, outcome, detail FROM continuum_receipts WHERE receipt_id = '${esc(match[1] as string)}'`,
+  );
+  if (!rows.length) return false;
+  const [, correlation, caller, tool, outcome, detail] = (rows[0] as string[]).map(cleanField);
+  if (caller !== RECEIPT_CALLER || !detail) return false;
+  if (expected) {
+    return (
+      outcome === expected.outcome &&
+      correlation === expected.correlationId &&
+      detail === expected.detail &&
+      (expected.tool === undefined || tool === expected.tool)
+    );
+  }
+  return outcome === "completed";
 }
 
-/** Seed (replace) one evidence receipt row. Exported for scenario/proof drivers. Returns false when the seed failed (queued to outbox) so callers such as flushOutbox do not count it as applied. */
+/**
+ * Seed one immutable evidence receipt row: INSERT only, never DELETE+replace.
+ * If a row with this id already exists it must carry identical provenance,
+ * otherwise seeding fails (evidence is not mutable after use). Exported for
+ * scenario/proof drivers. Returns false when the seed failed (queued to
+ * outbox) so callers such as flushOutbox do not count it as applied.
+ */
 export function seedReceipt(id: string, tool: string, outcome: string, detail: string, correlationId = ""): boolean {
   if (!continuumReady()) return false;
   const cfg = config as AdapterConfig;
-  const result = guarded("seedReceipt", { id, tool, outcome, detail }, () => {
+  const safeDetail = stripTabsNewlines(detail);
+  const result = guarded("seedReceipt", { id, tool, outcome, detail: safeDetail, correlationId }, () => {
+    const existing = sqlRows(
+      cfg,
+      `SELECT receipt_id, correlation_id, caller, tool, outcome, detail FROM continuum_receipts WHERE receipt_id = '${esc(id)}'`,
+    );
+    if (existing.length) {
+      const [, corr, caller, etool, eoutcome, edetail] = (existing[0] as string[]).map(cleanField);
+      if (caller === RECEIPT_CALLER && etool === tool && eoutcome === outcome && edetail === safeDetail && corr === correlationId) {
+        return true;
+      }
+      throw new Error("receipt already exists with different evidence");
+    }
     sql(
       cfg,
-      `DELETE FROM continuum_receipts WHERE receipt_id = '${esc(id)}'; INSERT INTO continuum_receipts (receipt_id, ts, correlation_id, caller, tool, outcome, detail) VALUES ('${esc(id)}', '${now()}', '${esc(correlationId)}', 'kanbanos-continuum-adapter', '${esc(tool)}', '${esc(outcome)}', '${esc(detail)}')`,
+      `INSERT INTO continuum_receipts (receipt_id, ts, correlation_id, caller, tool, outcome, detail) VALUES ('${esc(id)}', '${now()}', '${esc(correlationId)}', '${RECEIPT_CALLER}', '${esc(tool)}', '${esc(outcome)}', '${esc(safeDetail)}')`,
     );
     return true;
   });
@@ -792,14 +1010,44 @@ export function seedReceipt(id: string, tool: string, outcome: string, detail: s
  * mirrors nothing; an infrastructure failure is queued to the outbox and
  * reported as a refusal with the error as its reason.
  */
-export function mirrorEvent(nodeId: string, event: ContinuumEvent, title?: string, owner?: string): MirrorResult {
+export function mirrorEvent(
+  nodeId: string,
+  event: ContinuumEvent,
+  title?: string,
+  owner?: string,
+  expectedEvidence?: EvidenceExpectation,
+): MirrorResult {
   const base: MirrorResult = { nodeId, event: event.type, refused: true };
+  if (!continuumReady() && isEnabled()) initContinuumAdapter();
   if (!continuumReady()) return { ...base, why: "kanbanos continuum adapter disabled or not initialised" };
   const cfg = config as AdapterConfig;
-  const result = guarded("mirrorEvent", { nodeId, event }, (): MirrorResult => {
+  // Free-text fields must not contain tabs/newlines or they corrupt TSV
+  // ledger rows and replay history; sanitise once, before actor or SQL.
+  const safeEvent: ContinuumEvent = (() => {
+    switch (event.type) {
+      case "GATE":
+        return { ...event, question: stripTabsNewlines(event.question) };
+      case "GATE_REJECT":
+      case "HOLD":
+      case "BLOCK":
+        return { ...event, reason: stripTabsNewlines(event.reason) };
+      case "GATE_APPROVE":
+      case "REPROPOSE":
+        return event.note ? { ...event, note: stripTabsNewlines(event.note) } : event;
+      case "LAND":
+        return { ...event, evidenceRef: stripTabsNewlines(event.evidenceRef) };
+      default:
+        return event;
+    }
+  })();
+  const result = guarded(
+    "mirrorEvent",
+    { nodeId, event: safeEvent, ...(expectedEvidence ? { expectedEvidence } : {}) },
+    (): MirrorResult => {
+    const event = safeEvent;
     ensureGraph(cfg, nodeId.split("/")[0] as string, title, owner);
     // LAND evidence resolves BEFORE the actor is touched (guard §4.1).
-    if (event.type === "LAND" && !resolveEvidence(cfg, event.evidenceRef)) {
+    if (event.type === "LAND" && !resolveEvidence(cfg, event.evidenceRef, expectedEvidence)) {
       return { ...base, why: `evidence ref does not resolve: ${event.evidenceRef || "(empty)"}` };
     }
     const { actor, restored } = restoreOrCreateActor(cfg, nodeId, title, owner);
@@ -818,8 +1066,13 @@ export function mirrorEvent(nodeId: string, event: ContinuumEvent, title?: strin
       lastApplied.at === event.at &&
       (event.type !== "LAND" || !event.evidenceRef || lastApplied.note === event.evidenceRef)
     ) {
-      publish(cfg, `continuum.machine.${nodeId}`, { node_id: nodeId, seq: beforeHistory.length, ...lastApplied });
-      persistSnapshot(cfg, actor, nodeId);
+      try {
+        publish(cfg, `continuum.machine.${nodeId}`, { node_id: nodeId, seq: beforeHistory.length, ...lastApplied });
+        persistSnapshot(cfg, actor, nodeId);
+      } catch (error) {
+        actors.delete(nodeId);
+        throw error;
+      }
       return { nodeId, event: event.type, refused: false, seq: beforeHistory.length, toState: lastApplied.to };
     }
     const before = beforeHistory.length;
@@ -839,11 +1092,19 @@ export function mirrorEvent(nodeId: string, event: ContinuumEvent, title?: strin
     // the other. Mirroring stays synchronous (the journal port is sync)
     // but now costs a single SQL spawn per transition; publish is last so
     // a crash before it is resumed idempotently by the shortcut above.
-    sql(
-      cfg,
-      `INSERT INTO continuum_transitions (node_id, graph_id, seq, from_state, to_state, event, origin_state, evidence_ref, at, note) VALUES ('${esc(nodeId)}', '${esc(nodeId.split("/")[0] as string)}', ${history.length}, '${esc(rec.from)}', '${esc(rec.to)}', '${esc(rec.event)}', ${origin ? `'${esc(origin)}'` : "NULL"}, ${evidenceRef ? `'${esc(evidenceRef)}'` : "NULL"}, '${esc(rec.at)}', '${esc(rec.note ?? "")}'); ${snapshotStatements(cfg, actor, nodeId)}`,
-    );
-    publish(cfg, `continuum.machine.${nodeId}`, { node_id: nodeId, seq: history.length, ...rec });
+    try {
+      sql(
+        cfg,
+        `INSERT INTO continuum_transitions (node_id, graph_id, seq, from_state, to_state, event, origin_state, evidence_ref, at, note) VALUES ('${esc(nodeId)}', '${esc(nodeId.split("/")[0] as string)}', ${history.length}, '${esc(rec.from)}', '${esc(rec.to)}', '${esc(rec.event)}', ${origin ? `'${esc(origin)}'` : "NULL"}, ${evidenceRef ? `'${esc(evidenceRef)}'` : "NULL"}, '${esc(rec.at)}', '${esc(rec.note ?? "")}'); ${snapshotStatements(cfg, actor, nodeId)}`,
+      );
+      publish(cfg, `continuum.machine.${nodeId}`, { node_id: nodeId, seq: history.length, ...rec });
+    } catch (error) {
+      // The ledger did not land this transition: evict the advanced actor
+      // so the next event rebuilds from the ledger instead of computing
+      // seq from diverged in-memory history.
+      actors.delete(nodeId);
+      throw error;
+    }
     return { nodeId, event: event.type, refused: false, seq: history.length, toState: rec.to };
   });
   return result ?? { ...base, why: "mirror failed; queued to outbox" };
@@ -883,11 +1144,27 @@ function drivePlan(
   for (const kernelEvent of plan.events) {
     if (kernelEvent.type === "LAND" && land) {
       // Guard §4.1: seed the receipt citing the local evidence BEFORE the
-      // LAND, then land behind it.
-      seedReceipt(land.receiptId, land.tool, land.outcome, land.detail, land.correlationId);
-      results.push(
-        mirrorEvent(nodeId, { ...kernelEvent, evidenceRef: `ledger://receipts/${land.receiptId}` }, title, owner),
-      );
+      // LAND, then land behind it. If seeding failed, queue the LAND itself
+      // (a mirrorEvent refusal is returned, not queued, so without this the
+      // completion could never be replayed after the seed lands).
+      const expectedEvidence: EvidenceExpectation = {
+        outcome: land.outcome,
+        correlationId: land.correlationId,
+        detail: stripTabsNewlines(land.detail),
+        tool: land.tool,
+      };
+      const landEvent: ContinuumEvent = { ...kernelEvent, evidenceRef: `ledger://receipts/${land.receiptId}` };
+      if (!seedReceipt(land.receiptId, land.tool, land.outcome, land.detail, land.correlationId)) {
+        toOutbox(
+          config ?? defaultConfig(),
+          "mirrorEvent",
+          { nodeId, event: landEvent, expectedEvidence },
+          new Error("seedReceipt failed"),
+        );
+        results.push({ nodeId, event: "LAND", refused: true, why: "evidence seed failed; LAND queued to outbox" });
+        continue;
+      }
+      results.push(mirrorEvent(nodeId, landEvent, title, owner, expectedEvidence));
     } else {
       results.push(mirrorEvent(nodeId, kernelEvent, title, owner));
     }
@@ -1071,18 +1348,55 @@ export function flushOutbox(): { flushed: number; remaining: number } {
     try {
       const entry = JSON.parse(line) as {
         op: string;
-        args: { nodeId?: string; event?: ContinuumEvent; id?: string; tool?: string; outcome?: string; detail?: string };
+        sig?: string;
+        args: {
+          nodeId?: string;
+          event?: ContinuumEvent;
+          expectedEvidence?: EvidenceExpectation;
+          prefix?: string;
+          id?: string;
+          tool?: string;
+          outcome?: string;
+          detail?: string;
+          correlationId?: string;
+        };
       };
-      if (entry.op === "mirrorEvent" && entry.args.nodeId && entry.args.event) {
+      // Never execute unsigned/forged JSONL: only HMAC-signed entries this
+      // process (or a sibling with the owner-only key) wrote may replay.
+      if (!verifyOutboxEntry(cfg, entry as unknown as Record<string, unknown>, entry.sig)) {
+        remaining.push(line);
+      } else if (entry.op === "mirrorEvent" && entry.args.nodeId && entry.args.event) {
         // Only a confirmed success drops the entry: a refusal (infra
         // failure queued again, receipt still missing, machine refusal)
         // keeps it instead of silently losing the transition.
-        const res = mirrorEvent(entry.args.nodeId, entry.args.event);
+        const res = mirrorEvent(entry.args.nodeId, entry.args.event, undefined, undefined, entry.args.expectedEvidence);
         if (!res.refused) flushed++;
         else remaining.push(line);
       } else if (entry.op === "seedReceipt" && entry.args.id) {
-        if (seedReceipt(entry.args.id, entry.args.tool ?? "", entry.args.outcome ?? "", entry.args.detail ?? "")) flushed++;
+        if (
+          seedReceipt(
+            entry.args.id,
+            entry.args.tool ?? "",
+            entry.args.outcome ?? "",
+            entry.args.detail ?? "",
+            entry.args.correlationId ?? "",
+          )
+        )
+          flushed++;
         else remaining.push(line);
+      } else if (entry.op === "ensureSchema") {
+        try {
+          ensureSchema(cfg);
+          flushed++;
+        } catch {
+          remaining.push(line);
+        }
+      } else if (entry.op === "board") {
+        board(entry.args.prefix ?? "");
+        flushed++;
+      } else if (entry.op === "nodeState" && entry.args.nodeId) {
+        nodeState(entry.args.nodeId);
+        flushed++;
       } else {
         remaining.push(line);
       }

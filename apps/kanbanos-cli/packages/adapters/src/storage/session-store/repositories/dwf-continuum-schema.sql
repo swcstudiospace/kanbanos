@@ -69,5 +69,6 @@ CREATE TABLE IF NOT EXISTS continuum_receipts (
     caller         VARCHAR,             -- host/seat/programme that produced it
     tool           VARCHAR,             -- tool or check that produced the evidence
     outcome        VARCHAR,             -- 'ok' | 'pass' | 'fail' | free verdict word
-    detail         VARCHAR              -- artefact citation: path + sha256, verdict text, digest…
+    detail         VARCHAR,             -- artefact citation: path + sha256, verdict text, digest…
+    PRIMARY KEY (receipt_id)            -- immutable evidence: one row per receipt id, never replaced
 );

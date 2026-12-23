@@ -60,6 +60,7 @@ import {
   type DwfRunSessionListItem,
 } from "./dwf-journal-codecs.js";
 import {
+  enqueueMirror,
   isEnabled,
   mirrorNodeTransition,
   mirrorRunCreate,
@@ -145,7 +146,8 @@ class SqliteDwfJournalStore implements JournalStorePort, DwfRunIntrospectionQuer
     // adapter): the run node is created in kernel `proposed`. Mirror
     // failures never throw into the journal store.
     try {
-      mirrorRunCreate(record);
+      // Deferred off the journal hot path (setImmediate drain in the adapter).
+      if (isEnabled()) enqueueMirror(() => mirrorRunCreate(record));
     } catch {
       // The adapter never throws by contract; this guard keeps the hook
       // fail-soft even if that contract is ever broken.
@@ -232,12 +234,15 @@ class SqliteDwfJournalStore implements JournalStorePort, DwfRunIntrospectionQuer
     settlement?: RunSettlementRecord,
   ): void {
     try {
-      mirrorRunStatus(runId, previousRun?.status, status, {
+      if (!isEnabled()) return;
+      enqueueMirror(() =>
+        mirrorRunStatus(runId, previousRun?.status, status, {
         scriptHash: previousRun?.scriptHash,
         ...(settlement?.failure?.message === undefined
           ? {}
           : { reason: `dwf run failed: ${settlement.failure.message}` }),
-      });
+        }),
+      );
     } catch {
       // Mirror failures never throw into the journal store.
     }
@@ -460,7 +465,7 @@ class SqliteDwfJournalStore implements JournalStorePort, DwfRunIntrospectionQuer
     // Wave 6 continuum mirror (additive, fail-soft, env-gated inside the
     // adapter): mirror failures never throw into the journal store.
     try {
-      mirrorNodeTransition(record, previousNode);
+      if (isEnabled()) enqueueMirror(() => mirrorNodeTransition(record, previousNode));
     } catch {
       // The adapter never throws by contract; fail-soft regardless.
     }

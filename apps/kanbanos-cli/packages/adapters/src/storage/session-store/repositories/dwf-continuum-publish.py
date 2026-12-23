@@ -16,7 +16,25 @@ import sys
 from pathlib import Path
 
 NATS_URL = os.environ.get("CONTINUUM_NATS_URL", "nats://127.0.0.1:4422")
-CONF = Path(os.environ.get("CONTINUUM_NATS_CONF", "/etc/omega-plane-nats/nats-server.conf"))
+
+
+def _validated_path(raw: str, label: str) -> Path:
+    path = Path(raw)
+    if not path.is_absolute():
+        raise RuntimeError(f"{label} path must be absolute: {raw!r}")
+    path = path.resolve()
+    if not path.is_file():
+        raise RuntimeError(f"{label} path is not a regular file: {path}")
+    if path.stat().st_size > 65536:
+        raise RuntimeError(f"{label} file too large: {path}")
+    return path
+
+
+def _conf_path() -> Path:
+    return _validated_path(
+        os.environ.get("CONTINUUM_NATS_CONF", "/etc/omega-plane-nats/nats-server.conf"),
+        "CONTINUUM_NATS_CONF",
+    )
 
 
 def _authorization_block(text: str) -> str:
@@ -50,20 +68,29 @@ def _authorization_block(text: str) -> str:
 def extract_token() -> str:
     token_file = os.environ.get("CONTINUUM_NATS_TOKEN_FILE")
     if token_file:
-        return Path(token_file).read_text().strip()
-    block = _authorization_block(CONF.read_text())
-    m = re.search(r'token\s*:\s*"([^"]+)"', block)
+        return _validated_path(token_file, "CONTINUUM_NATS_TOKEN_FILE").read_text().strip()
+    block = _authorization_block(_conf_path().read_text())
+    # Quoted token first: it may itself contain commas/braces/quotes escapes.
+    m = re.search(r'token\s*:\s*"((?:\\.|[^"\\])+)"', block)
     if m:
-        return m.group(1)
-    m = re.search(r"token\s*:\s*([^\s,}]+)", block)
+        return m.group(1).replace('\\"', '"').replace("\\\\", "\\")
+    # Unquoted fallback: strip quoted strings first so a `token:` appearing
+    # inside some other string value cannot win, then read up to a delimiter.
+    scrubbed = re.sub(r'"(?:\\.|[^"\\])*"', '""', block)
+    m = re.search(r"token\s*:\s*([^\s,;}{]+)", scrubbed)
     if not m:
         raise RuntimeError("no token found in nats-server.conf authorization block")
     return m.group(1).rstrip(".,;")
 
 
 async def main() -> None:
-    subject, path = sys.argv[1], sys.argv[2]
-    data = Path(path).read_bytes()
+    subject, raw_path = sys.argv[1], sys.argv[2]
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", subject):
+        raise RuntimeError(f"invalid subject: {subject!r}")
+    path = _validated_path(raw_path, "payload")
+    data = path.read_bytes()
+    if len(data) > 1048576:
+        raise RuntimeError("payload too large")
     import nats
 
     connect_opts = {"max_reconnect_attempts": 2, "connect_timeout": 10}

@@ -254,18 +254,21 @@ describe("documented mapping table for the unwired surfaces", () => {
 
 describe("node identity + receipts", () => {
   it("node ids derive from (runId, siteId, ordinal); the run node from (runId, 'run')", () => {
-    expect(deriveNodeId("run-1", "ask#1", 2)).toBe("run-1/ask#1-2");
-    expect(deriveRunNodeId("run-1")).toBe("run-1/run");
+    expect(deriveNodeId("run-1", "ask#1", 2)).toBe("run_2D1/ask_231-2");
+    expect(deriveRunNodeId("run-1")).toBe("run_2D1/run");
   });
 
-  it("segments are sanitised (no dots or whitespace)", () => {
-    expect(sanitiseSegment("a.b c\td")).toBe("a-b-c-d");
-    expect(deriveNodeId("r.1 x", "s.2", 0)).toBe("r-1-x/s-2-0");
+  it("segments are sanitised injectively (no dots, whitespace, slashes or separator collisions)", () => {
+    expect(sanitiseSegment("a.b c\td")).toBe("a_2Eb_20c_09d");
+    expect(deriveNodeId("r.1 x", "s.2", 0)).toBe("r_2E1_20x/s_2E2-0");
+    expect(deriveNodeId("a", "b/c", 0)).not.toBe(deriveNodeId("a/b", "c", 0));
+    expect(nodeReceiptId("r-x", "y", 0)).not.toBe(nodeReceiptId("r", "x-y", 0));
+    expect(runReceiptId("a/b")).not.toBe(runReceiptId("a-b"));
   });
 
   it("receipt ids follow the adapter formulas", () => {
-    expect(runReceiptId("run-1")).toBe("rcpt-kanbanos-run-1-run");
-    expect(nodeReceiptId("run-1", "ask#1", 2)).toBe("rcpt-kanbanos-run-1-ask#1-2");
+    expect(runReceiptId("run-1")).toBe("rcpt-kanbanos-run_2D1-run");
+    expect(nodeReceiptId("run-1", "ask#1", 2)).toBe("rcpt-kanbanos-run_2D1-ask_231-2");
   });
 });
 
@@ -303,7 +306,7 @@ describe("strangler seam", () => {
         status: "running",
       });
       expect(node[0]?.refused).toBe(true);
-      expect(node[0]?.nodeId).toBe("r-disabled/ask#1-0");
+      expect(node[0]?.nodeId).toBe("r_2Ddisabled/ask_231-0");
     } finally {
       if (saved === undefined) {
         delete process.env.KANBANOS_CONTINUUM_ADAPTER;
@@ -327,7 +330,7 @@ describe("enabled mirror (vendored kernel, stand-in plane)", () => {
     writeFileSync(join(dir, "pass"), "pw-only-in-env");
     const env: Record<string, string> = {
       KANBANOS_CONTINUUM_ADAPTER: "1",
-      CONTINUUM_BENDSQL: script("bendsql", `printf '%s\\n' "$*" >> '${log}'`),
+      CONTINUUM_BENDSQL: script("bendsql", `q=$(cat); printf '%s\\n' "$q" >> '${log}'`),
       CONTINUUM_PYTHON: script("python", "echo seq=1"),
       CONTINUUM_PASS_FILE: join(dir, "pass"),
       CONTINUUM_OUTBOX: join(dir, "outbox.jsonl"),
@@ -392,8 +395,8 @@ describe("review regressions: atomic snapshot, ledger rebuild, outbox, LIKE, tok
   it("rebuilds from the ledger when the snapshot row is absent and resumes an already-inserted transition without re-inserting", () => {
     const plane = fakePlane(
       [
-        `printf '%s\\n' "$*" >> '__LOG__'`,
-        `case "$*" in *"SELECT seq, event, at"*) printf '1\\tACTIVATE\\t2026-12-23T00:00:00.000Z\\t\\\\N\\t\\\\N\\t\\tactive\\tproposed\\n' ;; esac`,
+        `q=$(cat); printf '%s\\n' "$q" >> '__LOG__'`,
+        `case "$q" in *"SELECT seq, event, at"*) printf '1\\tACTIVATE\\t2026-12-23T00:00:00.000Z\\t\\\\N\\t\\\\N\\t\\tactive\\tproposed\\n' ;; esac`,
       ].join("\n"),
     );
     try {
@@ -418,8 +421,8 @@ describe("review regressions: atomic snapshot, ledger rebuild, outbox, LIKE, tok
   it("flushOutbox drops entries only on confirmed success, preserves entries queued during the flush, sanitizes errors, and tightens outbox to 0o600", () => {
     const plane = fakePlane(
       [
-        `case "$*" in *continuum_receipts*) echo 'SECRET-DETAIL databend://x:pw' >&2; exit 1 ;; esac`,
-        `printf '%s\\n' "$*" >> '__LOG__'`,
+        `q=$(cat); case "$q" in *continuum_receipts*) echo 'SECRET-DETAIL databend://x:pw' >&2; exit 1 ;; esac`,
+        `printf '%s\\n' "$q" >> '__LOG__'`,
       ].join("\n"),
     );
     try {
