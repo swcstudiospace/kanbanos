@@ -537,6 +537,12 @@ function parseEventStreamFrame(frame: Uint8Array): BedrockFrame | undefined {
   }
 }
 
+/** Bound/sanitize server-controlled detail like translateBedrockErrorResponse:
+ * only printable ASCII/whitespace, capped at 500 chars; anything else drops. */
+function boundedPrintableServerDetail(value: string | undefined): string | undefined {
+  return value !== undefined && value.length > 0 && /^[\x20-\x7e\s]+$/.test(value) ? value.slice(0, 500) : undefined;
+}
+
 function throwIfBedrockExceptionFrame(frame: BedrockFrame): void {
   const type = frame.eventType.toLowerCase();
   if (!(type === "exception" || type === "error" || type.includes("exception"))) return;
@@ -554,7 +560,14 @@ function throwIfBedrockExceptionFrame(frame: BedrockFrame): void {
       if (typeof value === "string" && value.length > 0) { detail = value; break; }
     }
   }
-  throw new Error(`Amazon Bedrock event stream error (${frame.eventType}): ${detail ?? JSON.stringify(payload)}`);
+  let payloadDetail: string | undefined;
+  if (detail === undefined) {
+    try { payloadDetail = JSON.stringify(payload); } catch { payloadDetail = undefined; }
+  }
+  const safeDetail =
+    boundedPrintableServerDetail(detail) ?? boundedPrintableServerDetail(payloadDetail) ?? "(no detail)";
+  const safeEventType = boundedPrintableServerDetail(frame.eventType) ?? "(unknown)";
+  throw new Error(`Amazon Bedrock event stream error (${safeEventType}): ${safeDetail}`);
 }
 
 function errorDetailFromPayload(payload: Record<string, unknown>): { message?: string; code?: string } {
@@ -641,7 +654,8 @@ async function translateBedrockErrorResponse(response: Response): Promise<Respon
     } catch { /* fall through to raw text */ }
   }
   const headerCode = response.headers.get("x-amzn-errortype") ?? response.headers.get("x-amz-error-type");
-  const code = detail.code ?? headerCode?.split("#").pop();
+  const code =
+    boundedPrintableServerDetail(detail.code) ?? boundedPrintableServerDetail(headerCode?.split("#").pop());
   const printable = text.length > 0 && /^[\x20-\x7e\s]+$/.test(text) ? text.slice(0, 500) : undefined;
   const boundedDetailMessage =
     detail.message !== undefined && /^[\x20-\x7e\s]+$/.test(detail.message) ? detail.message.slice(0, 500) : undefined;

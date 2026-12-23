@@ -890,6 +890,37 @@ describe("google-vertex / kiro-api wire mapping", () => {
     const controlBody = (await controlRes.json()) as { error: { message: string } };
     expect(controlBody.error.message).not.toContain("\u0000");
     expect(controlBody.error.message.length).toBeLessThan(600);
+    const codeShim = createKiroFetch(vi.fn<typeof fetch>(async () => Response.json({ message: "m", __type: `x#${"C".repeat(2000)}` }, { status: 400 })), { apiKey: "ksk_test-token" });
+    const codeBody = (await (await codeShim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) })).json()) as { error: { code: string } };
+    expect(codeBody.error.code).toBe("C".repeat(500));
+    const headerCodeShim = createKiroFetch(vi.fn<typeof fetch>(async () => new Response("oops", { status: 400, headers: { "x-amzn-errortype": "H".repeat(2000) } })), { apiKey: "ksk_test-token" });
+    const headerCodeBody = (await (await headerCodeShim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) })).json()) as { error: { code: string } };
+    expect(headerCodeBody.error.code).toBe("H".repeat(500));
+    const controlCodeShim = createKiroFetch(vi.fn<typeof fetch>(async () => Response.json({ message: "m", code: "Bad\u0001Code" }, { status: 400 })), { apiKey: "ksk_test-token" });
+    const controlCodeBody = (await (await controlCodeShim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) })).json()) as { error: { code: string | null } };
+    expect(controlCodeBody.error.code).toBeNull();
+  });
+
+  it("kiro exception-frame detail and eventType are bounded/sanitized like error-response detail", async () => {
+    const init = { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) };
+    const capture = async (frame: Uint8Array): Promise<string> => {
+      const shim = createKiroFetch(vi.fn<typeof fetch>(async () => new Response(frame)), { apiKey: "ksk_test-token" });
+      return await shim("https://runtime.us-east-1.kiro.dev/", init).then(() => "", (e: unknown) => (e instanceof Error ? e.message : String(e)));
+    };
+    const oversized = await capture(encodeKiroFrame("exception", { message: "A".repeat(5000) }));
+    expect(oversized).toBe(`Kiro event stream error (exception): ${"A".repeat(500)}`);
+    const control = await capture(encodeKiroFrame("exception", { message: "bad\u0001\u001b[31mRED" }));
+    expect(control).not.toContain("\u0001");
+    expect(control).not.toContain("\u001b");
+    expect(control).toContain("(no detail)");
+    const fallback = await capture(encodeKiroFrame("exception", { unknown: "B".repeat(5000) }));
+    expect(fallback.length).toBeLessThan(600);
+    const longType = await capture(encodeKiroFrame(`exception${"E".repeat(5000)}`, { message: "boom" }));
+    expect(longType.length).toBeLessThan(600);
+    expect(longType).toContain("E".repeat(490));
+    const controlType = await capture(encodeKiroFrame("exception\u0001evil", { message: "boom" }));
+    expect(controlType).not.toContain("\u0001");
+    expect(controlType).toContain("((unknown))");
   });
 
   it("kiro oversized error body is capped (stream cancelled) and still becomes an OpenAI-shaped error", async () => {

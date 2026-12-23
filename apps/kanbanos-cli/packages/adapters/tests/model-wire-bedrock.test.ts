@@ -615,6 +615,39 @@ describe("bedrock-converse-stream wire mapping", () => {
     const controlBody = (await controlRes.json()) as { error: { message: string } };
     expect(controlBody.error.message).not.toContain("\u0000");
     expect(controlBody.error.message.length).toBeLessThan(600);
+    // Error code (payload __type and x-amzn-errortype header) is bounded like the message.
+    const codeShim = createBedrockConverseFetch(vi.fn<typeof fetch>(async () => Response.json({ message: "m", __type: `x#${"C".repeat(2000)}` }, { status: 400 })), { apiKey: TEST_CREDENTIALS });
+    const codeBody = (await (await codeShim(url, { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) })).json()) as { error: { code: string } };
+    expect(codeBody.error.code).toBe("C".repeat(500));
+    const headerCodeShim = createBedrockConverseFetch(vi.fn<typeof fetch>(async () => new Response("oops", { status: 400, headers: { "x-amzn-errortype": "H".repeat(2000) } })), { apiKey: TEST_CREDENTIALS });
+    const headerCodeBody = (await (await headerCodeShim(url, { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) })).json()) as { error: { code: string } };
+    expect(headerCodeBody.error.code).toBe("H".repeat(500));
+    const controlCodeShim = createBedrockConverseFetch(vi.fn<typeof fetch>(async () => Response.json({ message: "m", code: "Bad\u0001Code" }, { status: 400 })), { apiKey: TEST_CREDENTIALS });
+    const controlCodeBody = (await (await controlCodeShim(url, { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) })).json()) as { error: { code: string | null } };
+    expect(controlCodeBody.error.code).toBeNull();
+  });
+
+  it("exception-frame detail and eventType are bounded/sanitized like error-response detail", async () => {
+    const url = "https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions";
+    const init = { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) };
+    const capture = async (frame: Uint8Array): Promise<string> => {
+      const shim = createBedrockConverseFetch(vi.fn<typeof fetch>(async () => new Response(frame)), { apiKey: TEST_CREDENTIALS });
+      return await shim(url, init).then(() => "", (e: unknown) => (e instanceof Error ? e.message : String(e)));
+    };
+    const oversized = await capture(encodeBedrockFrame("exception", { message: "A".repeat(5000) }));
+    expect(oversized).toBe(`Amazon Bedrock event stream error (exception): ${"A".repeat(500)}`);
+    const control = await capture(encodeBedrockFrame("exception", { message: "bad\u0001\u001b[31mRED" }));
+    expect(control).not.toContain("\u0001");
+    expect(control).not.toContain("\u001b");
+    expect(control).toContain("(no detail)");
+    const fallback = await capture(encodeBedrockFrame("exception", { unknown: "B".repeat(5000) }));
+    expect(fallback.length).toBeLessThan(600);
+    const longType = await capture(encodeBedrockFrame(`exception${"E".repeat(5000)}`, { message: "boom" }));
+    expect(longType.length).toBeLessThan(600);
+    expect(longType).toContain("E".repeat(490));
+    const controlType = await capture(encodeBedrockFrame("exception\u0001evil", { message: "boom" }));
+    expect(controlType).not.toContain("\u0001");
+    expect(controlType).toContain("((unknown))");
   });
 
   it("toolUse block with no input delta defaults arguments to {} in both paths (stream concatenates to valid JSON)", async () => {
