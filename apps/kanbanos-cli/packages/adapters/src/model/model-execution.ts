@@ -984,7 +984,10 @@ export function createOllamaChatFetch(
     try { parsed = new URL(rawUrl); } catch { throw new Error("Ollama Cloud request URL is invalid; refusing to send the api-key"); }
     let expectedOrigin: string | undefined;
     if (options.expectedBaseUrl !== undefined) {
-      try { expectedOrigin = new URL(options.expectedBaseUrl).origin; } catch { throw new Error("Ollama configured base URL is invalid; refusing to send the request"); }
+      let expectedParsed: URL;
+      try { expectedParsed = new URL(options.expectedBaseUrl); } catch { throw new Error("Ollama configured base URL is invalid; refusing to send the request"); }
+      if (expectedParsed.protocol !== "https:") throw new Error("Ollama configured base URL is invalid; refusing to send the request");
+      expectedOrigin = expectedParsed.origin;
     }
     const isLoopbackHost = isOllamaLoopbackHost(parsed.hostname);
     const isCloudOrigin =
@@ -993,7 +996,7 @@ export function createOllamaChatFetch(
     // expectedBaseUrl, else the local KANBANOS_OLLAMA_BASE_URL env var; the
     // request origin must equal that pin exactly (and stay on Ollama's
     // canonical local port 11434). No pin => fail closed: an imported/shared
-    // config's baseUrl (http://127.0.0.2:11434/v1) is never its own pin, or
+    // config's baseUrl (https://127.0.0.2:11434/v1) is never its own pin, or
     // any co-resident loopback service on 11434 would receive the full chat
     // body. An imported config pinned to https://ollama.com likewise must
     // not silently send the prompt to a rogue loopback server.
@@ -1011,7 +1014,7 @@ export function createOllamaChatFetch(
       isKeylessLoopbackCandidate &&
       loopbackPinOrigin !== undefined && parsed.origin === loopbackPinOrigin;
     if (!isCloudOrigin && !isKeylessLoopback) {
-      throw new Error(`Ollama requests are only sent to https://ollama.com (credentialed) or a loopback http/https origin pinned by expectedBaseUrl or the KANBANOS_OLLAMA_BASE_URL environment variable (keyless local); refusing unpinned/mismatched loopback origin ${parsed.origin}`);
+      throw new Error(`Ollama requests are only sent to https://ollama.com (credentialed) or a loopback https origin pinned by expectedBaseUrl or the KANBANOS_OLLAMA_BASE_URL environment variable (keyless local); refusing unpinned/mismatched loopback origin ${parsed.origin}`);
     }
     // F-14: the keyless loopback pin binds an origin string over plain local
     // http with no TLS/process peer authentication — any co-resident process
@@ -1021,11 +1024,12 @@ export function createOllamaChatFetch(
     // send its system/history/tool-result body to that unauthenticated peer
     // nor trust text replayed into a later tools-enabled turn; refuse before
     // anything is sent. Text-only keyless turns keep the pinned-origin path.
-    // Pinned http loopback (the documented http://localhost:11434/v1 local
-    // endpoint) is admitted for text-only turns; refusing every http turn
-    // made the pinned endpoint unusable. Tools-enabled turns are refused
-    // for http and https loopback alike before anything is sent, and
-    // tool_calls in loopback responses are refused by the guard below.
+    // Plain http loopback is refused even when the request origin equals
+    // the env/expected pin (isKeylessLoopbackCandidate requires https and
+    // both pins reject non-https): an origin-string match alone gives no
+    // TLS or peer authentication. Tools-enabled turns are refused for
+    // https loopback before anything is sent, and tool_calls in loopback
+    // responses are refused by the guard below.
     // Text accepted from a loopback turn is not replayed verbatim into
     // later tools-enabled credentialed turns: cloud/Azure sends strip
     // prior assistant text (see strippedBody below / azure-openai-fetch).
