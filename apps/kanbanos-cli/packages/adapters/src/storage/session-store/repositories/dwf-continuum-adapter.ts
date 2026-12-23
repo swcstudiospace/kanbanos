@@ -997,7 +997,23 @@ function outboxKey(cfg: AdapterConfig): string {
   // rather than ever overwriting an existing (even empty/partial) file.
   for (let attempt = 0; attempt < 30; attempt++) {
     try {
-      writeFileSync(keyPath, key, { mode: 0o600, flag: "wx" });
+      const kfd = openSync(keyPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
+      try {
+        writeSync(kfd, key);
+        fsyncSync(kfd);
+      } finally {
+        closeSync(kfd);
+      }
+      try {
+        const dfd = openSync(dirname(keyPath), constants.O_RDONLY);
+        try {
+          fsyncSync(dfd);
+        } finally {
+          closeSync(dfd);
+        }
+      } catch {
+        // Directory fsync is best-effort on platforms that reject it.
+      }
       return key;
     } catch {
       const now = readValidOutboxKey(keyPath);
@@ -1494,7 +1510,7 @@ function mirrorEventImpl(
       toOutbox(
         outboxConfig(),
         "mirrorEvent",
-        { nodeId, event: safeEvent, ...(expectedEvidence ? { expectedEvidence } : {}) },
+        { nodeId, event: safeEvent, ...(replayEventId ? { eventId: replayEventId } : {}), ...(expectedEvidence ? { expectedEvidence } : {}) },
         new Error("continuum adapter not initialised"),
       );
       return { ...base, why: "kanbanos continuum adapter not initialised; queued to outbox", queued: true };
@@ -1574,8 +1590,28 @@ function mirrorEventImpl(
         }
         return { nodeId, event: event.type, refused: false, seq: appliedSeq, toState: appliedRec.to };
       }
-      // No event-id row: this queued event has not landed, even if an
-      // identical (type, at, note) record exists from a distinct event.
+      if (!appliedSeq) {
+        // No event-id row, but an exact-payload record is in the ledger:
+        // a prior attempt applied the transition/snapshot and died
+        // before the event-id row landed. Backfill the id, publish and
+        // persist instead of re-driving into a permanent refusal.
+        const replayIdx = beforeHistory.findIndex(
+          (rec) => rec.event === event.type && rec.at === event.at && (rec.note ?? "") === expectedNote,
+        );
+        if (replayIdx >= 0) {
+          const rec = beforeHistory[replayIdx] as HistoryRecord;
+          try {
+            sql(cfg, `INSERT INTO continuum_event_ids (event_id, node_id, seq) VALUES ('${esc(replayEventId)}', '${esc(nodeId)}', ${replayIdx + 1})`);
+            publish(cfg, `continuum.machine.${nodeId}`, { node_id: nodeId, seq: replayIdx + 1, ...rec });
+            persistSnapshot(cfg, actor, nodeId);
+          } catch (error) {
+            actors.delete(nodeId);
+            throw error;
+          }
+          return { nodeId, event: event.type, refused: false, seq: replayIdx + 1, toState: rec.to };
+        }
+      }
+      // No event-id row and no exact record: this queued event has not landed.
     }
     if (
       (!replay || legacyReplay) &&
@@ -1658,7 +1694,7 @@ function mirrorEventImpl(
     try {
       sql(
         cfg,
-        `INSERT INTO continuum_transitions (node_id, graph_id, seq, from_state, to_state, event, origin_state, evidence_ref, at, note) VALUES ('${esc(nodeId)}', '${esc(nodeId.split("/")[0] as string)}', ${history.length}, '${esc(rec.from)}', '${esc(rec.to)}', '${esc(rec.event)}', ${origin ? `'${esc(origin)}'` : "NULL"}, ${evidenceRef ? `'${esc(evidenceRef)}'` : "NULL"}, '${esc(rec.at)}', '${esc(rec.note ?? "")}'); ${snapshotStatements(cfg, actor, nodeId)}${callEventId ? `; INSERT INTO continuum_event_ids (event_id, node_id, seq) VALUES ('${esc(callEventId)}', '${esc(nodeId)}', ${history.length})` : ""}`,
+        `BEGIN TRANSACTION; INSERT INTO continuum_transitions (node_id, graph_id, seq, from_state, to_state, event, origin_state, evidence_ref, at, note) VALUES ('${esc(nodeId)}', '${esc(nodeId.split("/")[0] as string)}', ${history.length}, '${esc(rec.from)}', '${esc(rec.to)}', '${esc(rec.event)}', ${origin ? `'${esc(origin)}'` : "NULL"}, ${evidenceRef ? `'${esc(evidenceRef)}'` : "NULL"}, '${esc(rec.at)}', '${esc(rec.note ?? "")}'); ${snapshotStatements(cfg, actor, nodeId)}${callEventId ? `; INSERT INTO continuum_event_ids (event_id, node_id, seq) VALUES ('${esc(callEventId)}', '${esc(nodeId)}', ${history.length})` : ""}; COMMIT`,
       );
       publish(cfg, `continuum.machine.${nodeId}`, { node_id: nodeId, seq: history.length, ...rec });
     } catch (error) {
@@ -1789,7 +1825,7 @@ function drivePlan(
           { nodeId, event: landEvent, expectedEvidence },
           new Error("seedReceipt failed"),
         );
-        results.push({ nodeId, event: "LAND", refused: true, why: "evidence seed failed; LAND queued to outbox" });
+        results.push({ nodeId, event: "LAND", refused: true, queued: true, why: "evidence seed failed; LAND queued to outbox" });
         results.push(...queueRemaining(index + 1));
         break;
       }
@@ -2035,7 +2071,10 @@ function flushOutboxImpl(): { flushed: number; remaining: number } {
   } catch {
     return { flushed: 0, remaining: 0 };
   }
-  if (!config) return { flushed: 0, remaining: lines.length };
+  // Not ready (config resolved but schema not applied, or disabled):
+  // replaying would requeue mirrorEvents under fresh ids and duplicate
+  // every pending entry on each flush. Leave the outbox untouched.
+  if (!continuumReady()) return { flushed: 0, remaining: lines.length };
   const remaining: string[] = [];
   const failedNodes = new Set<string>();
   let flushed = 0;
