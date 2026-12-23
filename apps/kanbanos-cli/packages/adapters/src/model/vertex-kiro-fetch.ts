@@ -10,8 +10,8 @@
 // packages/ai/src/providers/kiro/stream.ts）：Kiro runtime 是 bearer 鉴权，不是 AWS SigV4——
 // `authorization: Bearer <token>`，ksk_ key 额外带 `tokentype: API_KEY`。本切片只接 bearer 路径；
 // 请求体最小 text 形状（agentMode/conversationState/userInputMessage）同 omp kiro/transform.ts，
-// 工具只做规格与历史 toolUses/toolResults 的结构映射，响应翻译 assistantResponseEvent text、
-// toolUseEvent 工具调用（stream 与非 stream；stream 下参数缓冲至流尾一次性发出）与 metadataEvent usage，reasoning 事件丢弃（见返回合成说明）。
+// 工具只做规格与历史 toolUses/toolResults 的结构映射，响应翻译 assistantResponseEvent text
+// 与 metadataEvent usage；toolUseEvent 一律拒绝（CRC 无密钥），不产出工具调用，reasoning 事件丢弃（见返回合成说明）。
 
 import { createHash, createSign } from "node:crypto";
 import { readFile, realpath, stat } from "node:fs/promises";
@@ -582,23 +582,6 @@ function parseToolArguments(raw: string | undefined): Record<string, unknown> {
   return parsed as Record<string, unknown>;
 }
 
-/** Emission-side mirror of parseToolArguments (same discipline as Bedrock's
- * validateBedrockToolCallArguments): accumulated fragments must be complete
- * JSON and a JSON object — truncated/corrupt strings and non-object complete
- * inputs (array/scalar from extractKiroToolUse) fail closed, never emitted. */
-function validateKiroToolCallArguments(state: KiroToolCallState): void {
-  if (state.arguments.length === 0) return;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(state.arguments) as unknown;
-  } catch {
-    throw new Error("Kiro tool call arguments are incomplete or malformed JSON; refusing to emit them as a tool call");
-  }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    throw new Error("Kiro tool call arguments must be a JSON object; refusing to emit non-object input as a tool call");
-  }
-}
-
 function toKiroTurns(messages: KiroOpenAiMessage[]): KiroTurn[] {
   const turns: KiroTurn[] = [];
   let system = "";
@@ -1028,155 +1011,6 @@ async function translateKiroErrorResponse(response: Response): Promise<Response>
   );
 }
 
-interface KiroToolCallState {
-  index: number;
-  id: string;
-  name: string;
-  arguments: string;
-  emitted: boolean;
-  bufferedComplete: boolean;
-  emittedArguments: string;
-}
-
-function extractKiroToolUse(payload: Record<string, unknown>): {
-  id?: string;
-  name?: string;
-  inputText: string;
-  inputIsCompleteObject: boolean;
-} | undefined {
-  const nested =
-    typeof payload["toolUse"] === "object" && payload["toolUse"] !== null
-      ? (payload["toolUse"] as Record<string, unknown>)
-      : payload;
-  const pickString = (...keys: string[]): string | undefined => {
-    for (const key of keys) {
-      const value = nested[key] ?? payload[key];
-      if (typeof value === "string" && value.length > 0) return value;
-    }
-    return undefined;
-  };
-  const fn =
-    typeof nested["function"] === "object" && nested["function"] !== null
-      ? (nested["function"] as Record<string, unknown>)
-      : undefined;
-  const id = pickString("toolUseId", "toolUseID", "toolCallId", "id");
-  const name = pickString("name", "toolName") ?? (typeof fn?.["name"] === "string" ? fn["name"] : undefined);
-  const rawInput = nested["input"] ?? nested["arguments"] ?? nested["args"] ?? fn?.["arguments"] ?? payload["input"];
-  if (id === undefined && name === undefined && rawInput === undefined) return undefined;
-  if (typeof rawInput === "string") return { id, name, inputText: rawInput, inputIsCompleteObject: false };
-  if (rawInput !== undefined) return { id, name, inputText: JSON.stringify(rawInput), inputIsCompleteObject: true };
-  return { id, name, inputText: "", inputIsCompleteObject: false };
-}
-
-function applyKiroToolUse(
-  states: Map<string, KiroToolCallState>,
-  payload: Record<string, unknown>,
-  nextToolIndex: { value: number },
-): { state: KiroToolCallState; delta: string; bufferedComplete: boolean } | undefined {
-  const extracted = extractKiroToolUse(payload);
-  if (extracted === undefined) return undefined;
-  // Alias-aware lookup: an event may carry only id, only name, or both, while
-  // earlier events for the same tool may have carried the other identifier.
-  // Match on stored id/name (not just the map key) so a name-only start
-  // followed by an id-bearing delta (or vice versa) merges into one state.
-  const entries = [...states.entries()];
-  const byId =
-    extracted.id !== undefined
-      ? entries.find(([k, s]) => k === extracted.id || s.id === extracted.id)?.[1]
-      : undefined;
-  let byName =
-    extracted.name !== undefined && extracted.name.length > 0
-      ? [...entries].reverse().find(([k, s]) => k === `name:${extracted.name}` || s.name === extracted.name)?.[1]
-      : undefined;
-  if (
-    byName !== undefined &&
-    extracted.id !== undefined &&
-    byId === undefined &&
-    byName.id !== extracted.id &&
-    byName.id !== `tool_${byName.index}`
-  ) {
-    // A new distinct id starts a parallel call to the same tool: never fold
-    // it into an existing real-id state by name (that would merge arguments
-    // and overwrite the first call's id). A synthetic-id state (name-only
-    // start) is adoptable; a real distinct id is not.
-    byName = undefined;
-  }
-  let state: KiroToolCallState | undefined;
-  if (byId !== undefined && byName !== undefined && byId !== byName) {
-    // Bridging event: two states were created for one tool; fold the later
-    // one into the earlier so only a single tool call is emitted.
-    const survivor = byId.index <= byName.index ? byId : byName;
-    const other = survivor === byId ? byName : byId;
-    if (other.bufferedComplete && !survivor.bufferedComplete) {
-      survivor.arguments = other.arguments;
-      survivor.bufferedComplete = true;
-    } else if (!other.bufferedComplete && !survivor.bufferedComplete) {
-      survivor.arguments += other.arguments;
-    }
-    survivor.emitted = survivor.emitted || other.emitted;
-    if (other.emittedArguments.length > 0 && survivor.emittedArguments.length === 0) survivor.emittedArguments = other.emittedArguments;
-    for (const [k, s] of [...states.entries()]) if (s === other) states.delete(k);
-    state = survivor;
-  } else {
-    state = byId ?? byName;
-  }
-  if (state === undefined && extracted.id === undefined && extracted.name === undefined && entries.length > 0) {
-    state = entries.find(([k]) => k.startsWith("index:"))?.[1] ?? entries[0]?.[1];
-  }
-  if (state === undefined && states.size === 1 && (extracted.id !== undefined) !== (extracted.name !== undefined)) {
-    // Disjoint identifiers for a lone tool: adopt the sole state missing the
-    // supplied identifier rather than emitting a duplicate empty call.
-    const sole = states.values().next().value as KiroToolCallState;
-    const soleIsSyntheticId = sole.id === `tool_${sole.index}`;
-    if (extracted.name !== undefined && sole.name.length === 0) state = sole;
-    else if (extracted.id !== undefined && soleIsSyntheticId) state = sole;
-  }
-  if (state === undefined) {
-    // Monotonic counter, not states.size: the bridging merge above deletes
-    // the folded state, so size can equal a surviving state's index and the
-    // next distinct call would reuse it (duplicate streamed tool_calls index).
-    const index = nextToolIndex.value;
-    nextToolIndex.value += 1;
-    const key =
-      extracted.id ??
-      (extracted.name !== undefined
-        ? `name:${extracted.name}`
-        : `index:${index}`);
-    state = {
-      index,
-      id: extracted.id ?? `tool_${index}`,
-      name: extracted.name ?? "",
-      arguments: "",
-      emitted: false,
-      bufferedComplete: false,
-      emittedArguments: "",
-    };
-    states.set(key, state);
-  } else if (extracted.id !== undefined) {
-    // Migrate the map key to the real id so later id-only events hit it.
-    let canonical = false;
-    for (const [k, s] of [...states.entries()]) {
-      if (s === state) { if (k === extracted.id) canonical = true; else states.delete(k); }
-    }
-    if (!canonical) states.set(extracted.id, state);
-  }
-  if (extracted.name !== undefined && extracted.name.length > 0) state.name = extracted.name;
-  if (extracted.id !== undefined && extracted.id.length > 0) state.id = extracted.id;
-  let delta = "";
-  if (extracted.inputIsCompleteObject) {
-    // Complete-object input replaces (not appends to) prior input; buffer it
-    // until end-of-stream instead of emitting each full object as a fragment.
-    state.arguments = extracted.inputText;
-    state.bufferedComplete = true;
-  } else if (extracted.inputText.length > 0 && !state.bufferedComplete) {
-    // bufferedComplete 后到达的字符串片段必须忽略（不 append、不发 delta）：
-    // append 会把已完整的 JSON 对象腐蚀成非法 tool arguments。
-    state.arguments += extracted.inputText;
-    delta = extracted.inputText;
-  }
-  return { state, delta, bufferedComplete: state.bufferedComplete };
-}
-
 const MAX_EVENT_STREAM_FRAME_BYTES = 16 * 1024 * 1024;
 
 async function* iterateKiroFrames(body: ReadableStream<Uint8Array>): AsyncGenerator<KiroFrame> {
@@ -1239,9 +1073,9 @@ function openAiChunk(model: string, delta: Record<string, unknown>, finishReason
 
 /**
  * 包裹 OpenAI-compatible fetch：chat completions 请求翻译为 Kiro GenerateAssistantResponse
- * （bearer，非 SigV4，见文件头证据），event-stream 的 assistantResponseEvent 文本与
- * toolUseEvent 工具调用翻译回 chat.completion JSON（stream:false）或 SSE chunk
- *（stream:true）；reasoning 事件丢弃，exception/error 帧显式报错不掩盖为成功空完成。
+ * （bearer，非 SigV4，见文件头证据），event-stream 的 assistantResponseEvent 文本翻译回
+ * chat.completion JSON（stream:false）或 SSE chunk（stream:true）；toolUseEvent 一律拒绝
+ * 不产出工具调用；reasoning 事件丢弃，exception/error 帧显式报错不掩盖为成功空完成。
  */
 async function readFetchRequestText(
   input: RequestInfo | URL,
@@ -1373,8 +1207,6 @@ export function createKiroFetch(
             controller.enqueue(encoder.encode(openAiChunk(model, { role: "assistant", content: "" }, null)));
             let usage: Record<string, number> | undefined;
             let seenMetadataEvent = false;
-            const toolStates = new Map<string, KiroToolCallState>();
-            const toolIndexCounter = { value: 0 };
             for await (const frame of frames) {
               throwIfKiroExceptionFrame(frame);
               if (frame.eventType === "assistantResponseEvent") {
@@ -1384,29 +1216,13 @@ export function createKiroFetch(
                 }
               } else if (frame.eventType === "toolUseEvent" && !toolsDisabled) {
                 throw new Error("Kiro toolUseEvent frames are unauthenticated (event-stream CRC32 is unkeyed) and are refused; refusing to translate them into locally executed tool_calls");
-                // Buffer all tool arguments until end-of-stream: a later
-                // complete-object input replaces earlier string fragments,
-                // which cannot be retracted once emitted in SSE.
-                applyKiroToolUse(toolStates, frame.payload, toolIndexCounter);
               } else if (frame.eventType === "metadataEvent") {
                 seenMetadataEvent = true;
                 usage = kiroUsage(frame.payload) ?? usage;
               }
             }
             if (!seenMetadataEvent) throw new Error("Truncated Kiro event stream: missing metadataEvent");
-            for (const state of toolStates.values()) validateKiroToolCallArguments(state);
-            for (const state of toolStates.values()) {
-              const args = state.arguments.length > 0 ? state.arguments : "{}";
-              // OpenAI streaming sequence: announcement chunk (id/name, empty
-              // arguments) first, then a separate arguments delta chunk.
-              controller.enqueue(encoder.encode(openAiChunk(model, { tool_calls: [{ index: state.index, id: state.id, type: "function", function: { name: state.name, arguments: "" } }] }, null)));
-              controller.enqueue(encoder.encode(openAiChunk(model, { tool_calls: [{ index: state.index, function: { arguments: args } }] }, null)));
-              state.emitted = true;
-              state.emittedArguments = args;
-            }
-            controller.enqueue(
-              encoder.encode(openAiChunk(model, {}, toolStates.size > 0 ? "tool_calls" : "stop", usage)),
-            );
+            controller.enqueue(encoder.encode(openAiChunk(model, {}, "stop", usage)));
             controller.enqueue(encoder.encode("data: [DONE]\n\n"));
             controller.close();
           } catch (error) {
@@ -1422,8 +1238,6 @@ export function createKiroFetch(
     let text = "";
     let usage: Record<string, number> | undefined;
     let seenMetadataEvent = false;
-    const toolStates = new Map<string, KiroToolCallState>();
-    const toolIndexCounter = { value: 0 };
     for await (const frame of iterateKiroFrames(response.body)) {
       throwIfKiroExceptionFrame(frame);
       if (frame.eventType === "assistantResponseEvent") {
@@ -1431,28 +1245,20 @@ export function createKiroFetch(
         if (typeof content === "string") text += content;
       } else if (frame.eventType === "toolUseEvent" && !toolsDisabled) {
         throw new Error("Kiro toolUseEvent frames are unauthenticated (event-stream CRC32 is unkeyed) and are refused; refusing to translate them into locally executed tool_calls");
-        applyKiroToolUse(toolStates, frame.payload, toolIndexCounter);
       } else if (frame.eventType === "metadataEvent") {
         seenMetadataEvent = true;
         usage = kiroUsage(frame.payload) ?? usage;
       }
     }
     if (!seenMetadataEvent) throw new Error("Truncated Kiro event stream: missing metadataEvent");
-    for (const state of toolStates.values()) validateKiroToolCallArguments(state);
-    const toolCalls = [...toolStates.values()].map((state) => ({
-      id: state.id,
-      type: "function",
-      function: { name: state.name, arguments: state.arguments.length > 0 ? state.arguments : "{}" },
-    }));
     const message: Record<string, unknown> = { role: "assistant", content: text };
-    if (toolCalls.length > 0) message["tool_calls"] = toolCalls;
     return Response.json({
       id: "chatcmpl-kiro",
       object: "chat.completion",
       created: Math.floor(Date.now() / 1000),
       model,
       choices: [
-        { index: 0, message, finish_reason: toolCalls.length > 0 ? "tool_calls" : "stop" },
+        { index: 0, message, finish_reason: "stop" },
       ],
       ...(usage !== undefined ? { usage } : {}),
     });

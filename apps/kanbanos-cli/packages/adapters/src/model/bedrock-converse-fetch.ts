@@ -327,15 +327,6 @@ function parseBedrockToolArguments(raw: string | undefined): unknown {
   }
 }
 
-function validateBedrockToolCallArguments(state: BedrockToolCallState): void {
-  if (state.arguments.length === 0) return;
-  try {
-    JSON.parse(state.arguments) as unknown;
-  } catch {
-    throw new Error("Amazon Bedrock tool call arguments are incomplete or malformed JSON; refusing to emit them as a tool call");
-  }
-}
-
 function buildConverseRequest(body: {
   model?: string;
   messages?: BedrockOpenAiMessage[];
@@ -711,7 +702,9 @@ function bedrockUsage(payload: Record<string, unknown>): Record<string, number> 
 function mapFinishReason(stopReason: string | undefined): string {
   switch (stopReason) {
     case "tool_use":
-      return "tool_calls";
+      // Unreachable with tool calls: toolUse frames are refused above, so no
+      // tool_calls are ever emitted; never report a tool_calls finish.
+      return "stop";
     case "malformed_tool_use":
       // Unreachable: both paths throw on malformed_tool_use before emitting.
       // Never present it as a well-formed tool_calls finish.
@@ -758,17 +751,12 @@ function openAiChunk(
   return `data: ${JSON.stringify(chunk)}\n\n`;
 }
 
-interface BedrockToolCallState {
-  index: number;
-  id: string;
-  name: string;
-  arguments: string;
-}
-
 /**
  * 包裹 OpenAI-compatible fetch：chat completions 请求翻译为 ConverseStream（SigV4），
- * eventstream 的 text/toolUse delta 翻译回 chat.completion JSON（stream:false）或
- * SSE chunk（stream:true）。reasoningContent delta 不翻译（同 Kiro 切片口径，历史轮
+ * eventstream 的 text delta 翻译回 chat.completion JSON（stream:false）或
+ * SSE chunk（stream:true）。toolUse 帧不翻译：event-stream CRC32 无密钥，
+ * 伪造帧可冒充工具调用在本地执行，故一律拒绝（tool_choice:"none" 时抑制）。
+ * reasoningContent delta 不翻译（同 Kiro 切片口径，历史轮
  * reasoning 也不回放）。区域：凭据 region > baseUrl host 中的 bedrock-runtime.{region} > us-east-1；
  * AWS 区域 host 按区域重指向（同 omp resolveBedrockBaseUrl），网关 baseUrl 的 origin/路径前缀保留。
  */
@@ -931,7 +919,6 @@ export function createBedrockConverseFetch(
             let stopReason: string | undefined;
             let seenMessageStop = false;
             let usage: Record<string, number> | undefined;
-            const toolByBlock = new Map<number, BedrockToolCallState>();
             for await (const frame of frames) {
               throwIfBedrockExceptionFrame(frame);
               if (frame.eventType === "contentBlockStart") {
@@ -942,38 +929,16 @@ export function createBedrockConverseFetch(
                     : undefined;
                 if (typeof toolUse === "object" && toolUse !== null && !toolsDisabled) {
                   throw new Error("Amazon Bedrock toolUse frames are unauthenticated (event-stream CRC32 is unkeyed) and are refused; refusing to translate them into locally executed tool_calls");
-                  const record = toolUse as Record<string, unknown>;
-                  const blockIndex = typeof frame.payload["contentBlockIndex"] === "number" ? frame.payload["contentBlockIndex"] : toolByBlock.size;
-                  const state: BedrockToolCallState = {
-                    index: toolByBlock.size,
-                    id: typeof record["toolUseId"] === "string" ? record["toolUseId"] : `tool_${toolByBlock.size}`,
-                    name: typeof record["name"] === "string" ? record["name"] : "",
-                    arguments: "",
-                  };
-                  toolByBlock.set(blockIndex, state);
-                  // Buffer the announcement (id/name) until the accumulated
-                  // arguments validate at end-of-stream (same discipline as
-                  // the Kiro path): emitting it here would announce a tool
-                  // call downstream before truncated/corrupt arguments fail.
                 }
               } else if (frame.eventType === "contentBlockDelta") {
                 const delta = frame.payload["delta"];
                 if (typeof delta !== "object" || delta === null) continue;
                 const record = delta as Record<string, unknown>;
+                if (typeof record["toolUse"] === "object" && record["toolUse"] !== null && !toolsDisabled) {
+                  throw new Error("Amazon Bedrock toolUse frames are unauthenticated (event-stream CRC32 is unkeyed) and are refused; refusing to translate them into locally executed tool_calls");
+                }
                 if (typeof record["text"] === "string" && record["text"].length > 0) {
                   controller.enqueue(encoder.encode(openAiChunk(model, { content: record["text"] }, null)));
-                }
-                const toolUseDelta = record["toolUse"];
-                if (typeof toolUseDelta === "object" && toolUseDelta !== null) {
-                  const input = (toolUseDelta as Record<string, unknown>)["input"];
-                  const blockIndex = typeof frame.payload["contentBlockIndex"] === "number" ? frame.payload["contentBlockIndex"] : -1;
-                  const state = toolByBlock.get(blockIndex);
-                  // Buffer fragments until end-of-stream: a truncated/corrupt
-                  // accumulated string must fail closed below, never reach
-                  // downstream as emitted argument deltas.
-                  if (typeof input === "string" && input.length > 0 && state !== undefined) {
-                    state.arguments += input;
-                  }
                 }
               } else if (frame.eventType === "messageStop") {
                 seenMessageStop = true;
@@ -984,24 +949,6 @@ export function createBedrockConverseFetch(
             }
             if (!seenMessageStop) throw new Error("Truncated Amazon Bedrock event stream: missing messageStop");
             if (stopReason === "malformed_tool_use") throw new Error("Amazon Bedrock stopReason malformed_tool_use: tool block is invalid; refusing to emit it as a tool call");
-            for (const state of toolByBlock.values()) validateBedrockToolCallArguments(state);
-            for (const state of toolByBlock.values()) {
-              // Announcement withheld until validation above has passed.
-              controller.enqueue(
-                encoder.encode(
-                  openAiChunk(model, {
-                    tool_calls: [
-                      { index: state.index, id: state.id, type: "function", function: { name: state.name, arguments: "" } },
-                    ],
-                  }, null),
-                ),
-              );
-              controller.enqueue(
-                encoder.encode(
-                  openAiChunk(model, { tool_calls: [{ index: state.index, function: { arguments: state.arguments.length > 0 ? state.arguments : "{}" } }] }, null),
-                ),
-              );
-            }
             controller.enqueue(encoder.encode(openAiChunk(model, {}, toolsDisabled ? "stop" : mapFinishReason(stopReason), usage)));
             controller.enqueue(encoder.encode("data: [DONE]\n\n"));
             controller.close();
@@ -1017,7 +964,6 @@ export function createBedrockConverseFetch(
     let stopReason: string | undefined;
     let seenMessageStop = false;
     let usage: Record<string, number> | undefined;
-    const toolByBlock = new Map<number, BedrockToolCallState>();
     for await (const frame of frames) {
       throwIfBedrockExceptionFrame(frame);
       if (frame.eventType === "contentBlockStart") {
@@ -1026,27 +972,15 @@ export function createBedrockConverseFetch(
           typeof start === "object" && start !== null ? (start as Record<string, unknown>)["toolUse"] : undefined;
         if (typeof toolUse === "object" && toolUse !== null && !toolsDisabled) {
           throw new Error("Amazon Bedrock toolUse frames are unauthenticated (event-stream CRC32 is unkeyed) and are refused; refusing to translate them into locally executed tool_calls");
-          const record = toolUse as Record<string, unknown>;
-          const blockIndex = typeof frame.payload["contentBlockIndex"] === "number" ? frame.payload["contentBlockIndex"] : toolByBlock.size;
-          toolByBlock.set(blockIndex, {
-            index: toolByBlock.size,
-            id: typeof record["toolUseId"] === "string" ? record["toolUseId"] : `tool_${toolByBlock.size}`,
-            name: typeof record["name"] === "string" ? record["name"] : "",
-            arguments: "",
-          });
         }
       } else if (frame.eventType === "contentBlockDelta") {
         const delta = frame.payload["delta"];
         if (typeof delta !== "object" || delta === null) continue;
         const record = delta as Record<string, unknown>;
-        if (typeof record["text"] === "string") text += record["text"];
-        const toolUseDelta = record["toolUse"];
-        if (typeof toolUseDelta === "object" && toolUseDelta !== null) {
-          const input = (toolUseDelta as Record<string, unknown>)["input"];
-          const blockIndex = typeof frame.payload["contentBlockIndex"] === "number" ? frame.payload["contentBlockIndex"] : -1;
-          const state = toolByBlock.get(blockIndex);
-          if (typeof input === "string" && state !== undefined) state.arguments += input;
+        if (typeof record["toolUse"] === "object" && record["toolUse"] !== null && !toolsDisabled) {
+          throw new Error("Amazon Bedrock toolUse frames are unauthenticated (event-stream CRC32 is unkeyed) and are refused; refusing to translate them into locally executed tool_calls");
         }
+        if (typeof record["text"] === "string") text += record["text"];
       } else if (frame.eventType === "messageStop") {
         seenMessageStop = true;
         stopReason = typeof frame.payload["stopReason"] === "string" ? frame.payload["stopReason"] : stopReason;
@@ -1056,15 +990,8 @@ export function createBedrockConverseFetch(
     }
     if (!seenMessageStop) throw new Error("Truncated Amazon Bedrock event stream: missing messageStop");
     if (stopReason === "malformed_tool_use") throw new Error("Amazon Bedrock stopReason malformed_tool_use: tool block is invalid; refusing to emit it as a tool call");
-    for (const state of toolByBlock.values()) validateBedrockToolCallArguments(state);
     const finishReason = toolsDisabled ? "stop" : mapFinishReason(stopReason);
-    const toolCalls = [...toolByBlock.values()].map((state) => ({
-      id: state.id,
-      type: "function",
-      function: { name: state.name, arguments: state.arguments.length > 0 ? state.arguments : "{}" },
-    }));
     const message: Record<string, unknown> = { role: "assistant", content: text };
-    if (toolCalls.length > 0) message["tool_calls"] = toolCalls;
     return Response.json({
       id: "chatcmpl-bedrock",
       object: "chat.completion",
