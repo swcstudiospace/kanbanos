@@ -67,13 +67,13 @@ describe("src subpath exports resolve through package resolution (non-alias)", (
 
       it("native Node resolution lands on the exports-map target (vitest aliases bypassed)", () => {
         const declared = realpathSync(resolve(packageRoot, exportsTarget(packageRoot, subpath)));
-        const resolved = realpathSync(nodeRequire.resolve(`${packageName}${subpath}`));
+        const resolved = realpathSync(nodeRequire.resolve(`${packageName}${subpath.slice(1)}`));
         expect(resolved).toBe(declared);
       });
 
       it(`imports and calls runtime export ${runtimeExport} from the resolved file`, async () => {
         const declared = resolve(packageRoot, exportsTarget(packageRoot, subpath));
-        const resolved = nodeRequire.resolve(`${packageName}${subpath}`);
+        const resolved = nodeRequire.resolve(`${packageName}${subpath.slice(1)}`);
         const mod = (await import(pathToFileURL(resolved).href)) as Record<string, unknown>;
         const fn = mod[runtimeExport];
         expect(typeof fn, `${runtimeExport} from ${resolved}`).toBe("function");
