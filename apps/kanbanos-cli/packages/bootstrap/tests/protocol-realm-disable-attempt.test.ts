@@ -6,12 +6,16 @@ import {
   resolveUltrathinkHostEnv,
 } from "../src/connectors-boot/index.js";
 import {
+  bindPerSessionRealmPluginToAppClose,
+  buildPerSessionRealmEnv,
+  disposePerSessionRealmPlugin,
   needsPerSessionRealmPlugin,
   narrowSessionEnvToRealmEnv,
   recordProtocolRealmDisableAttempts,
   recordProtocolRealmDisableAttemptsOnFailure,
   withPerSessionRealmPlugin,
 } from "../src/kanbanos-protocol-entrypoint.js";
+import { resolveRealmEnvOverlay } from "@kanbanos/realm-client";
 
 describe("recordProtocolRealmDisableAttempts (entrypoint sink selection)", () => {
   const attempts = [
@@ -383,6 +387,39 @@ describe("per-session Realm plugin env/options binding (F-4/F-5)", () => {
       expect(narrowed.KANBANOS_REALM).toBe("read_only");
       expect("kanbanos_realm" in narrowed).toBe(false);
     }
+  });
+
+  it("round-2 F-4: buildPerSessionRealmEnv keeps claimed on/unset (routed plan), honoured-off read_only, and only a missing plan forces read_only", () => {
+    const onPlan = resolveRealmEnvOverlay({ KANBANOS_REALM: "on" });
+    expect(buildPerSessionRealmEnv({ sessionEnv: { KANBANOS_REALM: "on" }, startupEnv: {}, plan: onPlan }).KANBANOS_REALM).toBe("on");
+    const unsetPlan = resolveRealmEnvOverlay({});
+    const unsetEnv = buildPerSessionRealmEnv({ sessionEnv: {}, startupEnv: {}, plan: unsetPlan });
+    expect("KANBANOS_REALM" in unsetEnv).toBe(false);
+    const devOffPlan = resolveRealmEnvOverlay({ KANBANOS_REALM: "off", KANBANOS_RUNTIME_ENV: "development" });
+    expect(buildPerSessionRealmEnv({ sessionEnv: { KANBANOS_REALM: "read_only" }, startupEnv: {}, plan: devOffPlan }).KANBANOS_REALM).toBe("read_only");
+    expect(buildPerSessionRealmEnv({ sessionEnv: { KANBANOS_REALM: "on" }, startupEnv: {}, plan: undefined }).KANBANOS_REALM).toBe("read_only");
+    // narrow mirrors an unset plugin env as unset, never relabelled read_only
+    expect("KANBANOS_REALM" in narrowSessionEnvToRealmEnv({ KANBANOS_REALM: "on" }, {})).toBe(false);
+    expect(narrowSessionEnvToRealmEnv({ KANBANOS_REALM: "read_only" }, { KANBANOS_REALM: "on" }).KANBANOS_REALM).toBe("on");
+  });
+
+  it("round-2 F-3: app close disposes its per-session plugin once and removes it; creation-failure disposal also removes it", async () => {
+    let closes = 0;
+    const plugin = { close: async () => { closes++; } };
+    const plugins: { close(): Promise<void> }[] = [plugin];
+    let appCloses = 0;
+    const app: { close?: () => Promise<void> } = { close: async () => { appCloses++; } };
+    bindPerSessionRealmPluginToAppClose({ app, sessionRealmPlugins: plugins, plugin });
+    await app.close?.();
+    await app.close?.();
+    expect(appCloses).toBe(1);
+    expect(closes).toBe(1);
+    expect(plugins).toEqual([]);
+    const plugin2 = { close: async () => { closes++; } };
+    const plugins2: { close(): Promise<void> }[] = [plugin2];
+    await disposePerSessionRealmPlugin(plugins2, plugin2);
+    expect(plugins2).toEqual([]);
+    expect(closes).toBe(2);
   });
 
   it("F-5: withPerSessionRealmPlugin never mutates the caller's options, so a reused object gains no stale plugin", () => {

@@ -320,18 +320,114 @@ export function needsPerSessionRealmPlugin(input: {
   return !input.offHonoured;
 }
 
-/** F-4: copies `sessionEnv` with the effective mode from the env the per-session plugin was built from, so plugin and session env cannot disagree (`on`/unset vs provisioned `read_only`). */
+/**
+ * F-4: the mode a session env claims (case-insensitive), or `undefined` when
+ * unset/unknown. This claim — not a forced `read_only` — seeds the per-session
+ * plugin env, so an `on`/unset claim on the routing/plugin-creation-failure
+ * path keeps its intended semantics instead of being silently downgraded.
+ */
+export function perSessionRealmClaim(
+  sessionEnv: Readonly<Record<string, string | undefined>>,
+): string | undefined {
+  for (const key of Object.keys(sessionEnv)) {
+    if (key.toLowerCase() !== REALM_ENV_KEY.toLowerCase()) continue;
+    const mode = parseRealmModeEnv(sessionEnv[key]);
+    if (mode !== undefined) return realmModeEnvValue(mode);
+  }
+  return undefined;
+}
+
+/**
+ * F-4: builds the env a per-session plugin is provisioned from. The session's
+ * claimed mode (when present) is layered over the raw startup env and both
+ * pass through the startup plan overlay: a honoured-off `read_only` narrowing
+ * stays `read_only`, a routed `on` stays `on` (downstream still fail-closes
+ * without a proven-active provision), and unset stays unset (provision-derived).
+ * Only a missing plan (routing itself threw) forces `read_only` fail-closed,
+ * which callers must log as a downgrade, never as a honoured-off narrowing.
+ */
+export function buildPerSessionRealmEnv(input: {
+  readonly sessionEnv: Readonly<Record<string, string | undefined>>;
+  readonly startupEnv: Readonly<Record<string, string | undefined>>;
+  readonly plan: RealmEnvOverlayResolution | undefined;
+}): Record<string, string | undefined> {
+  const claimed = perSessionRealmClaim(input.sessionEnv);
+  return applyRealmEnvOverlay(
+    {
+      ...input.startupEnv,
+      ...(claimed === undefined ? {} : { [REALM_ENV_KEY]: claimed }),
+    },
+    input.plan,
+  );
+}
+
+/** F-4: copies `sessionEnv` with the effective mode from the env the per-session plugin was built from, so plugin and session env cannot disagree. An unset plugin env stays unset (provision-derived), never relabelled `read_only`. */
 export function narrowSessionEnvToRealmEnv(
   sessionEnv: Readonly<Record<string, string | undefined>>,
   narrowedRealmEnv: Readonly<Record<string, string | undefined>>,
 ): Record<string, string | undefined> {
-  const effective = parseRealmModeEnv(narrowedRealmEnv[REALM_ENV_KEY]) ?? "read_only";
+  const effective = parseRealmModeEnv(narrowedRealmEnv[REALM_ENV_KEY]);
   const result: Record<string, string | undefined> = { ...sessionEnv };
   for (const key of Object.keys(result)) {
     if (key.toLowerCase() === REALM_ENV_KEY.toLowerCase()) delete result[key];
   }
-  result[REALM_ENV_KEY] = realmModeEnvValue(effective);
+  if (effective !== undefined) result[REALM_ENV_KEY] = realmModeEnvValue(effective);
   return result;
+}
+
+/**
+ * F-3: closes one per-session plugin and removes it from the startup registry
+ * immediately (not only at process shutdown), so long-running startups cannot
+ * accumulate plugin/provision resources across sessions. Removal happens
+ * first, so a throwing `close()` neither resurrects the entry nor blocks the
+ * sweep of the remaining plugins in the startup `finally`; the error is
+ * reported via `onError` and swallowed (best-effort cleanup).
+ */
+export async function disposePerSessionRealmPlugin(
+  sessionRealmPlugins: readonly { close(): Promise<void> }[],
+  plugin: { close(): Promise<void> },
+  onError?: (error: unknown) => void,
+): Promise<void> {
+  const index = sessionRealmPlugins.indexOf(plugin);
+  if (index >= 0) (sessionRealmPlugins as { close(): Promise<void> }[]).splice(index, 1);
+  try {
+    await plugin.close();
+  } catch (error) {
+    try {
+      onError?.(error);
+    } catch {
+      // Reporting shares the logger; cleanup must never escape.
+    }
+  }
+}
+
+/**
+ * F-3: binds a per-session plugin's disposal to the owning app's own `close`,
+ * so it is released when that individual `createKanbanOSApp` session ends.
+ * Idempotent: a repeated `close()` never re-closes the plugin, and the plugin
+ * is disposed even when the app's original `close` throws.
+ */
+export function bindPerSessionRealmPluginToAppClose(input: {
+  readonly app: { close?: () => Promise<void> };
+  readonly sessionRealmPlugins: readonly { close(): Promise<void> }[];
+  readonly plugin: { close(): Promise<void> };
+  readonly onError?: (error: unknown) => void;
+}): void {
+  const originalClose = input.app.close;
+  let disposed = false;
+  input.app.close = async () => {
+    if (disposed) return;
+    disposed = true;
+    try {
+      await originalClose?.call(input.app);
+    } finally {
+      await disposePerSessionRealmPlugin(
+        input.sessionRealmPlugins,
+        input.plugin,
+        input.onError,
+      );
+    }
+  };
 }
 
 /** F-5: returns a new options object carrying `plugin` (or a copy with no added plugin); never mutates the caller's object, so a reused object cannot leak an earlier session's plugin into a later no-plugin session. */
@@ -866,6 +962,7 @@ export async function runKanbanOSProtocolAgent(
         // layer that does not exist; a creation failure throws and fails
         // session creation closed instead of degrading to plugin-less.
         let appOptionsWithPerSessionRealmPlugin = appOptions;
+        let perSessionRealmPlugin: ReturnType<typeof createRealmPlugin> | undefined;
         if (
           needsPerSessionRealmPlugin({
             sessionEnv,
@@ -873,18 +970,24 @@ export async function runKanbanOSProtocolAgent(
             hasStartupRealmPlugin: realmPlugin !== undefined,
           })
         ) {
-          const narrowedRealmEnv = applyRealmEnvOverlay(
-            { ...(options.env ?? process.env), [REALM_ENV_KEY]: "read_only" },
-            appRealmEnvPlan,
-          );
-          const perSessionRealmPlugin = createRealmPlugin({
+          // F-4: provision from the session's claimed mode (not a forced
+          // `read_only` from the raw startup env), so an `on`/unset claim on
+          // the routing/plugin-creation-failure path keeps its semantics.
+          const claimedRealmMode = perSessionRealmClaim(sessionEnv);
+          const narrowedRealmEnv = buildPerSessionRealmEnv({
+            sessionEnv,
+            startupEnv: options.env ?? process.env,
+            plan: appRealmEnvPlan,
+          });
+          const effectiveRealmMode = perSessionRealmClaim(narrowedRealmEnv);
+          perSessionRealmPlugin = createRealmPlugin({
             workspaceRoot: options.cwd ?? process.cwd(),
             env: narrowedRealmEnv,
             logger,
           });
           sessionRealmPlugins.push(perSessionRealmPlugin);
           // F-4: write the plugin's effective mode into the session env so
-          // it cannot advertise `on`/unset while backed by a `read_only`
+          // it cannot advertise `on`/unset while backed by a different-mode
           // plugin. F-5: do not mutate `appOptions`; the plugin is passed
           // through the new options object below instead.
           sessionEnv = narrowSessionEnvToRealmEnv(sessionEnv, narrowedRealmEnv);
@@ -892,15 +995,45 @@ export async function runKanbanOSProtocolAgent(
             appOptionsWithPerSessionRealmPlugin,
             perSessionRealmPlugin,
           );
-          logger.warn(
-            "Provisioned a per-session Realm plugin for a read_only-narrowed session in a honoured-off startup",
-            {
-              event: "kanbanos_protocol.realm_env.narrowed_session_plugin_provisioned",
-              module: "bootstrap.kanbanos_protocol",
-            },
-          );
+          const downgraded =
+            claimedRealmMode !== undefined && claimedRealmMode !== effectiveRealmMode;
+          if (downgraded) {
+            // Distinct failure signal: never claim a honoured-off narrowing
+            // for a claim the overlay had to downgrade (e.g. missing plan).
+            logger.warn(
+              "Per-session Realm plugin provisioned with a downgraded mode (fail-closed); session claim was not honoured as claimed",
+              {
+                event: "kanbanos_protocol.realm_env.per_session_plugin_downgraded",
+                module: "bootstrap.kanbanos_protocol",
+                claimedRealmMode,
+                effectiveRealmMode: effectiveRealmMode ?? "unset",
+              },
+            );
+          } else if (appRealmEnvPlan?.offHonoured) {
+            logger.warn(
+              "Provisioned a per-session Realm plugin for a read_only-narrowed session in a honoured-off startup",
+              {
+                event: "kanbanos_protocol.realm_env.narrowed_session_plugin_provisioned",
+                module: "bootstrap.kanbanos_protocol",
+                claimedRealmMode: claimedRealmMode ?? "unset",
+                effectiveRealmMode: effectiveRealmMode ?? "unset",
+              },
+            );
+          } else {
+            logger.warn(
+              "Provisioned a per-session Realm plugin on the Realm routing/plugin-creation failure path, retaining the claimed mode",
+              {
+                event: "kanbanos_protocol.realm_env.per_session_plugin_provisioned_failure_path",
+                module: "bootstrap.kanbanos_protocol",
+                claimedRealmMode: claimedRealmMode ?? "unset",
+                effectiveRealmMode: effectiveRealmMode ?? "unset",
+              },
+            );
+          }
         }
-        return createKanbanOSApp({
+        let createdApp: Awaited<ReturnType<typeof createKanbanOSApp>>;
+        try {
+          createdApp = await createKanbanOSApp({
           ...applyProtocolProviderRegistry(
             applyProtocolPresentationSurface(appOptionsWithPerSessionRealmPlugin, presentationSurface),
             activeProviderRegistryRuntime.runtime.registryService,
@@ -942,7 +1075,39 @@ export async function runKanbanOSProtocolAgent(
           sourceTitle: "electron",
           onToolExecResource: (params) =>
             connection.send({ method: kanbanosProtocolNotifications.toolExecResource, params }),
-        });
+          });
+        } catch (error) {
+          // F-3: session creation failed — release its per-session plugin now
+          // instead of leaking it until process shutdown.
+          if (perSessionRealmPlugin !== undefined) {
+            await disposePerSessionRealmPlugin(sessionRealmPlugins, perSessionRealmPlugin, (failure) => {
+              logger.warn("Per-session Realm plugin close after failed session creation failed", {
+                event: "kanbanos_protocol.realm_env.per_session_plugin_close_failed",
+                module: "bootstrap.kanbanos_protocol",
+                errorType: failure instanceof Error ? failure.name : typeof failure,
+              });
+            });
+          }
+          throw error;
+        }
+        // F-3: release the per-session plugin when this session ends, not only
+        // in the startup `finally` (which remains the backstop for sessions
+        // closed by process shutdown without an app close).
+        if (perSessionRealmPlugin !== undefined) {
+          bindPerSessionRealmPluginToAppClose({
+            app: createdApp,
+            sessionRealmPlugins,
+            plugin: perSessionRealmPlugin,
+            onError: (failure) => {
+              logger.warn("Per-session Realm plugin close failed", {
+                event: "kanbanos_protocol.realm_env.per_session_plugin_close_failed",
+                module: "bootstrap.kanbanos_protocol",
+                errorType: failure instanceof Error ? failure.name : typeof failure,
+              });
+            },
+          });
+        }
+        return createdApp;
       },
       pluginPreparation,
       pluginDiscovery,
