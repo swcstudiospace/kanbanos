@@ -513,6 +513,62 @@ function encodeRfc3986PathSegment(segment: string): string {
  * 改写为 Vertex publisher 路径，剥 x-goog-api-key 与 x-kanbanos-vertex-* 配置头，
  * Authorization 换 ADC bearer token。host 由配置 baseUrl 给出（区域 host 或全球 aiplatform）。
  */
+async function readVertexRequestText(input: RequestInfo | URL, init?: RequestInit): Promise<string | undefined> {
+  try {
+    const body = init?.body;
+    if (body !== undefined && body !== null) {
+      if (typeof body === "string") return body;
+      if (body instanceof URLSearchParams) return body.toString();
+      if (body instanceof ArrayBuffer) return new TextDecoder().decode(body);
+      if (ArrayBuffer.isView(body)) return new TextDecoder().decode(body as Uint8Array);
+      if (typeof Blob !== "undefined" && body instanceof Blob) return await body.text();
+      return undefined;
+    }
+    if (input instanceof Request) return await input.clone().text();
+  } catch { return undefined; }
+  return undefined;
+}
+
+/** Provenance stripping for credentialed Vertex (same discipline as the Azure/Bedrock/Kiro/Ollama strippers):
+ * prior model-role text may have originated from an unauthenticated keyless loopback turn, so on a
+ * tools-enabled generateContent turn (functionDeclarations advertised unless toolConfig mode is NONE, or a
+ * functionResponse part present) model text is blanked before replay — functionCall/functionResponse parts
+ * (locally produced) are kept. The blanked part's thoughtSignature is dropped with its text: the signature
+ * attests to the original part content, so carrying it over blanked text would misrepresent it. */
+function stripVertexAssistantTextForToolsEnabled(raw: string): string | undefined {
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw) as unknown; } catch { return undefined; }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
+  const record = parsed as Record<string, unknown>;
+  const toolConfig = typeof record["toolConfig"] === "object" && record["toolConfig"] !== null && !Array.isArray(record["toolConfig"])
+    ? record["toolConfig"] as Record<string, unknown> : undefined;
+  const fnConfig = typeof toolConfig?.["functionCallingConfig"] === "object" && toolConfig["functionCallingConfig"] !== null && !Array.isArray(toolConfig["functionCallingConfig"])
+    ? toolConfig["functionCallingConfig"] as Record<string, unknown> : undefined;
+  const choiceNone = fnConfig?.["mode"] === "NONE";
+  const contents = Array.isArray(record["contents"]) ? record["contents"] : [];
+  const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+  const hasFunctionDeclarations = Array.isArray(record["tools"]) && record["tools"].some((tool) =>
+    isRecord(tool) && Array.isArray(tool["functionDeclarations"]) && tool["functionDeclarations"].length > 0);
+  const hasFunctionResponse = contents.some((content) => isRecord(content) && Array.isArray(content["parts"]) &&
+    content["parts"].some((part) => isRecord(part) && isRecord(part["functionResponse"])));
+  if (choiceNone || (!hasFunctionDeclarations && !hasFunctionResponse)) return undefined;
+  let changed = false;
+  for (const content of contents) {
+    if (!isRecord(content) || content["role"] !== "model" || !Array.isArray(content["parts"])) continue;
+    const parts = content["parts"] as unknown[];
+    for (let i = 0; i < parts.length; i += 1) {
+      const part = parts[i];
+      if (typeof part === "string" && part !== "") { parts[i] = ""; changed = true; }
+      else if (isRecord(part) && typeof part["text"] === "string" && part["text"] !== "") {
+        part["text"] = "";
+        delete part["thoughtSignature"];
+        changed = true;
+      }
+    }
+  }
+  return changed ? JSON.stringify(record) : undefined;
+}
+
 export function createGoogleVertexFetch(
   underlying: typeof fetch,
   options: {
@@ -600,6 +656,8 @@ export function createGoogleVertexFetch(
       throw new Error("Google Vertex ADC token exchange requires a dedicated tokenFetch transport; refusing to send the token form through the model-request transport");
     }
     const { project, location } = resolveVertexProjectLocation(adcCredential);
+    const rawBodyText = await readVertexRequestText(input, init);
+    const strippedBody = rawBodyText !== undefined ? stripVertexAssistantTextForToolsEnabled(rawBodyText) : undefined;
     const accessToken = await accessTokenForAdc(options.tokenFetch, adcCredential);
     const headers = new Headers(input instanceof Request ? input.headers : undefined);
     if (init?.headers !== undefined) {
@@ -634,6 +692,7 @@ export function createGoogleVertexFetch(
         if (record?.[key] !== undefined) (overrides as Record<string, unknown>)[key] = record[key];
       }
       overrides.redirect = "error";
+      if (strippedBody !== undefined) overrides.body = strippedBody;
       const request = new Request(cloned, overrides as RequestInit);
       request.headers.delete("x-goog-api-key");
       request.headers.delete(VERTEX_PROJECT_HEADER);
@@ -641,7 +700,7 @@ export function createGoogleVertexFetch(
       request.headers.delete(VERTEX_ADC_PATH_HEADER);
       return underlying(request);
     }
-    return underlying(url, { ...init, headers, redirect: "error" });
+    return underlying(url, { ...init, ...(strippedBody !== undefined ? { body: strippedBody } : {}), headers, redirect: "error" });
   };
 }
 

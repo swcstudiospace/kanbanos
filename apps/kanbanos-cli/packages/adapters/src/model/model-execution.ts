@@ -554,13 +554,33 @@ const OLLAMA_LOOPBACK_TOOL_CALL_ERROR =
 function ollamaBodyHasToolCalls(body: unknown): boolean {
   const choices = asRecord(body)?.["choices"];
   if (!Array.isArray(choices)) return false;
-  return choices.some((choice) => {
-    const msg = asRecord(asRecord(choice)?.["message"]) ?? asRecord(asRecord(choice)?.["delta"]);
+  // Check message and delta independently: a streaming chunk may carry an
+  // (even empty) message object alongside delta.tool_calls, and the SDK
+  // streaming parser consumes the delta — ?? precedence would judge such a
+  // chunk clean while the forged call still surfaces downstream.
+  const recordHasCalls = (value: unknown): boolean => {
+    const msg = asRecord(value);
     if (!msg) return false;
     const calls = msg["tool_calls"];
     if (Array.isArray(calls) && calls.some((c) => asRecord(c) !== undefined)) return true;
     return asRecord(msg["function_call"]) !== undefined;
+  };
+  return choices.some((choice) => {
+    const entry = asRecord(choice);
+    if (!entry) return false;
+    return recordHasCalls(entry["message"]) || recordHasCalls(entry["delta"]);
   });
+}
+
+/** Raw-text marker scan for the parse-failure fallback: decode \uXXXX escapes
+ * first so an escaped key (e.g. tool\u005fcalls) that JSON.parse would decode
+ * cannot slip past the literal "tool_calls" regex. Fail-closed: a decoded
+ * marker in unstructured text rejects, same as the literal marker did. */
+function ollamaRawTextHasToolCallMarker(text: string): boolean {
+  const decoded = text.replace(/\\u([0-9a-fA-F]{4})/g, (_match, hex: string) =>
+    String.fromCharCode(Number.parseInt(hex, 16)),
+  );
+  return /"tool_calls"|"function_call"/.test(decoded);
 }
 
 async function assertOllamaLoopbackJsonHasNoToolCalls(response: Response): Promise<void> {
@@ -588,7 +608,7 @@ async function assertOllamaLoopbackJsonHasNoToolCalls(response: Response): Promi
     // return an SSE/JSON tool_calls payload that fails whole-body JSON parse
     // (e.g. text/plain SSE framing) yet still surfaces forged tool_calls in
     // the SDK parser. Scan SSE data payloads and the raw tool_calls marker.
-    if (/"tool_calls"\s*:|"function_call"\s*:/.test(text)) throw new Error(OLLAMA_LOOPBACK_TOOL_CALL_ERROR);
+    if (ollamaRawTextHasToolCallMarker(text)) throw new Error(OLLAMA_LOOPBACK_TOOL_CALL_ERROR);
     for (const line of text.split(/\r?\n/)) {
       if (!line.startsWith("data:")) continue;
       const payload = safeParseRecord(line.slice(5).trim());
@@ -742,11 +762,11 @@ function wrapOllamaLoopbackSse(response: Response): Response {
       // not pass unchecked just because it carries no data: prefix.
       const parsedFrame = safeParseRecord(frame.trim());
       if (parsedFrame) return !ollamaBodyHasToolCalls(parsedFrame);
-      return !/"tool_calls"|"function_call"/.test(frame);
+      return !ollamaRawTextHasToolCallMarker(frame);
     }
     const parsed = safeParseRecord(data);
     if (parsed && ollamaBodyHasToolCalls(parsed)) return false;
-    if (!parsed && (/"tool_calls"|"function_call"/.test(data) || ollamaBodyHasToolCalls(safeParseRecord(data)))) return false;
+    if (!parsed && (ollamaRawTextHasToolCallMarker(data) || ollamaBodyHasToolCalls(safeParseRecord(data)))) return false;
     return true;
   };
   const stream = body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({

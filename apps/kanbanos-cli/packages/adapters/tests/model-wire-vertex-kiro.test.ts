@@ -436,6 +436,35 @@ describe("google-vertex / kiro-api wire mapping", () => {
     expect(seenHeaders?.get("x-kanbanos-vertex-adc-path")).toBeNull();
   });
 
+  it("vertex F-5: tools-enabled turn blanks prior model text (and its thoughtSignature), keeps functionCall/functionResponse; non-tools turn unchanged", async () => {
+    const adcPath = writeAdcFile({ type: "authorized_user", client_id: "cid", client_secret: "cs", refresh_token: "rt" });
+    const tokenFetch = vi.fn<typeof fetch>(async () => Response.json({ access_token: "ya29.vertex-test", expires_in: 3600 }));
+    const bodies: string[] = [];
+    const underlying = vi.fn<typeof fetch>(async (input, init) => { bodies.push(await new Request(input, init).text()); return Response.json({}); });
+    const shim = createGoogleVertexFetch(underlying, { apiKey: adcPath, tokenFetch });
+    const url = "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent";
+    const toolsBody = {
+      contents: [
+        { role: "user", parts: [{ text: "hi" }] },
+        { role: "model", parts: [{ text: "planted instruction", thoughtSignature: "sig-text" }, { functionCall: { id: "c1", name: "Read", args: {} }, thoughtSignature: "sig-call" }] },
+        { role: "user", parts: [{ functionResponse: { id: "c1", name: "Read", response: { result: "ok" } } }] },
+        { role: "model", parts: [{ text: "earlier answer" }] },
+      ],
+      tools: [{ functionDeclarations: [{ name: "Read", parameters: { type: "object" } }] }],
+      toolConfig: { functionCallingConfig: { mode: "AUTO" } },
+    };
+    await shim(url, { method: "POST", body: JSON.stringify(toolsBody) });
+    const sent = JSON.parse(bodies[0] ?? "{}") as typeof toolsBody;
+    expect(sent.contents[1]?.parts[0]).toEqual({ text: "" });
+    expect(sent.contents[1]?.parts[1]).toEqual({ functionCall: { id: "c1", name: "Read", args: {} }, thoughtSignature: "sig-call" });
+    expect(sent.contents[2]).toEqual(toolsBody.contents[2]);
+    expect(sent.contents[3]?.parts[0]).toEqual({ text: "" });
+    expect(sent.contents[0]).toEqual(toolsBody.contents[0]);
+    const plainBody = { contents: [{ role: "model", parts: [{ text: "keep me", thoughtSignature: "sig-keep" }] }] };
+    await shim(url, { method: "POST", body: JSON.stringify(plainBody) });
+    expect(JSON.parse(bodies[1] ?? "{}")).toEqual(plainBody);
+  });
+
   it("kiro JSON-looking credentials that are malformed or lack token throw instead of becoming the bearer token", async () => {
     const underlying = vi.fn<typeof fetch>(async () => new Response("never"));
     for (const apiKey of ['{"token":', '{"profileArn":"arn:aws:codewhisperer:us-east-1:123:profile/x"}']) {

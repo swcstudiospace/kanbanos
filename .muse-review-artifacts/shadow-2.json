@@ -1,0 +1,311 @@
+{
+  "briefHash": "4bc8487b6308165a40341d24b03cd932cf01e5812e24d0d139494a0460920338",
+  "verdict": {
+    "briefHash": "4bc8487b6308165a40341d24b03cd932cf01e5812e24d0d139494a0460920338",
+    "repo": "swcstudiospace/kanbanos",
+    "pr": 108,
+    "headSha": "9b271d257eb65bb86b682834c9466f487b5fc3fe",
+    "round": 2,
+    "score": {
+      "score": 4,
+      "rubricVersion": "v2",
+      "openBlockers": 0,
+      "openMajors": 0,
+      "openMinors": 2,
+      "openNits": 0,
+      "minorDeduction": 1,
+      "caps": [],
+      "missingStages": [
+        "incumbent"
+      ],
+      "stagesComplete": false
+    },
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 108,
+        "headSha": "9b271d257eb65bb86b682834c9466f487b5fc3fe",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts"
+        },
+        "title": "ollamaBodyHasToolCalls in model-execution.ts selects msg = choice.message ?? choice.delta, so a streaming chunk carrying both an (even empty) message object and delta.tool_calls passes both assertOlla",
+        "body": "ollamaBodyHasToolCalls in model-execution.ts selects msg = choice.message ?? choice.delta, so a streaming chunk carrying both an (even empty) message object and delta.tool_calls passes both assertOllamaLoopbackJsonHasNoToolCalls and wrapOllamaLoopbackSse, while the downstream OpenAI-compatible streaming parser consumes delta.tool_calls.\n\nChain: 1) Rogue co-resident process binds the env-pinned loopback origin on port 11434; the origin-string pin over http has no peer authentication. 2) It answers a text-only keyless Ollama turn with an SSE choice containing message:{} plus delta:{tool_calls:[{...function call...}]}. 3) The pre-check parses the frame, the ?? selector picks message over delta, finds no calls, and does not throw; the per-frame SSE check repeats the same helper and forwards the frame; the raw tool_calls regex fallback runs only on parse failure. 4) The AI SDK streaming parser reads delta.tool_calls and surfaces a forged tool call. 5) The agent layer executes it with local privileges, exactly the impact the loopback guard was added to prevent.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: the helper's own delta fallback shows delta is an intended check target for streamed chunks, but ?? precedence makes it unreachable whenever a message key is present, while the SDK streaming parser consumes delta.tool_calls\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 108,
+        "headSha": "9b271d257eb65bb86b682834c9466f487b5fc3fe",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts"
+        },
+        "title": "createGoogleVertexFetch in vertex-kiro-fetch.ts is the only new credentialed shim with no provenance stripping: it pins project/location and swaps in the ADC bearer but forwards the request body verba",
+        "body": "createGoogleVertexFetch in vertex-kiro-fetch.ts is the only new credentialed shim with no provenance stripping: it pins project/location and swaps in the ADC bearer but forwards the request body verbatim, while Azure, Bedrock, Kiro, Ollama Cloud and generic-compatible shims blank prior assistant text on tools-enabled turns because it may have originated from an unauthenticated keyless loopback or unkeyed event-stream turn.\n\nChain: 1) A rogue loopback service on the pinned Ollama origin returns text-only content containing a forged instruction framed as prior assistant guidance; keyless loopback text is accepted by design and enters session history as a model/assistant turn. 2) The operator later runs a tools-enabled turn on google-vertex. 3) createGoogleVertexFetch correctly pins project/location from login provenance and sends the ADC bearer only to aiplatform.googleapis.com, but replays the forged model-role text verbatim. 4) The genuine Vertex model treats the planted assistant instruction as trusted prior context and emits a functionCall. 5) The SDK/agent layer executes that tool call locally. Neither loopback text acceptance nor Vertex token/path handling is flawed alone; the chain exists only because the new credentialed sink omits the stripping every sibling shim implements.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: stripAzureAssistantTextForToolsEnabled (azure-openai-fetch.ts), stripAssistantText in buildConverseRequest (bedrock-converse-fetch.ts), stripAssistantText in toKiroTurns (vertex-kiro-fetch.ts Kiro path) and stripOllamaAssistantTextForToolsEnabled/createOpenAiCompatibleAssistantTextStripFetch (model-execution.ts) all implement the same provenance discipline that createGoogleVertexFetch lacks\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      }
+    ],
+    "stageRuns": [
+      {
+        "stage": "kb-context",
+        "status": "ran",
+        "detail": "9 parts across 32 files"
+      },
+      {
+        "stage": "ember",
+        "status": "failed",
+        "detail": "ember review: diff is 1077418 bytes, over 524288"
+      },
+      {
+        "stage": "claude",
+        "status": "failed",
+        "detail": "claude review failed (exit 127): env: ‘claude’: No such file or directory"
+      },
+      {
+        "stage": "security",
+        "status": "ran",
+        "detail": "2 trio findings"
+      },
+      {
+        "stage": "sca",
+        "status": "ran",
+        "detail": "no dependency manifest or lockfile changes"
+      },
+      {
+        "stage": "opengrep",
+        "status": "ran",
+        "detail": "0 finding(s) from 0 match(es) on added lines (29 file(s) scanned, engine cache)"
+      },
+      {
+        "stage": "ai-security",
+        "status": "ran",
+        "detail": "2 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      },
+      {
+        "stage": "adversary",
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/kanbanos/kanbanos (cwd default)\nmuse: warning: rules file at /home/runner/work/kanbanos/kanbanos/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Skills: 26 loaded ·)"
+      }
+    ],
+    "panelComplete": false,
+    "gateEligible": false,
+    "enforcement": {
+      "stages": [
+        {
+          "stage": "sca",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "opengrep",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "aiSecurity",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "trex",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "panel",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        }
+      ]
+    },
+    "synthesisAt": 1798057861456,
+    "signature": "685c05fdb5d31441b636d90e4b9da5b396524fc984cd53a0cd856a2d9269096b"
+  },
+  "panelScore": {
+    "score": 4,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 0,
+    "openMinors": 2,
+    "openNits": 0,
+    "minorDeduction": 1,
+    "caps": [],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 0.5,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 4,
+    "openMinors": 1,
+    "openNits": 0,
+    "minorDeduction": 0.5,
+    "caps": [],
+    "missingStages": [],
+    "stagesComplete": true
+  },
+  "incumbentStageRuns": [
+    {
+      "stage": "incumbent",
+      "status": "ran"
+    },
+    {
+      "stage": "sca",
+      "status": "ran",
+      "detail": "no dependency manifest or lockfile changes"
+    },
+    {
+      "stage": "opengrep",
+      "status": "ran",
+      "detail": "0 finding(s) from 0 match(es) on added lines (23 file(s) scanned, engine cache)"
+    },
+    {
+      "stage": "ai-security",
+      "status": "ran",
+      "detail": "2 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+    }
+  ],
+  "diff": {
+    "agreed": [],
+    "panelOnly": [
+      "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts|security|ollamaBodyHasToolCalls in model-execution.ts selects msg = choice.message ?? choice.delta, so a streaming chunk carrying",
+      "apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts|security|createGoogleVertexFetch in vertex-kiro-fetch.ts is the only new credentialed shim with no provenance stripping: it pins "
+    ],
+    "incumbentOnly": [
+      ".muse-review-artifacts/shadow-1.json|pattern-consistency|Generated CI review verdicts are committed despite the new .gitignore entry: shadow-1.json tracks a full panel verdict p",
+      "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts|security|Ollama loopback forged-tool-call guard bypass via dual-field streaming chunk: ollamaBodyHasToolCalls uses message ?? del",
+      "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts|security|ollamaBodyHasToolCalls selects msg = choice.message ?? choice.delta, so a chunk carrying an empty message object plus de",
+      "apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts|security|createGoogleVertexFetch is the only new credentialed shim with no provenance stripping: it rewrites publisher path and s",
+      "apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts|security|createGoogleVertexFetch rewrites the publisher path and swaps in the ADC bearer but forwards the request body verbatim w"
+    ]
+  },
+  "perLens": [
+    {
+      "lens": "kb-context",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "ember",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "claude",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "security",
+      "raised": 2,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "adversary",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    }
+  ],
+  "spend": {
+    "runId": "ci-swcstudiospace/kanbanos-108-9b271d257eb6",
+    "phase": "panel-shadow",
+    "estimatedTokens": 96500
+  }
+}

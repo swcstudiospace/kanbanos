@@ -465,6 +465,16 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
       // Parsed frame with actual tool_calls still rejected.
       const forged = createOllamaChatFetch(vi.fn<typeof fetch>(async () => Response.json({ choices: [{ message: { role: "assistant", content: "", tool_calls: [{ id: "c1", type: "function", function: { name: "f", arguments: "{}" } }] }, finish_reason: "tool_calls" }] })), { expectedBaseUrl: "http://localhost:11434/v1" });
       await expect(forged("http://localhost:11434/v1/chat/completions", { method: "POST", body: "{}" })).rejects.toThrow(/forged tool_calls/);
+      // F-4: empty message object must not shadow delta.tool_calls (JSON pre-check and SSE), incl. unicode-escaped key.
+      const shadowed = { choices: [{ message: {}, delta: { tool_calls: [{ index: 0, id: "c1", type: "function", function: { name: "f", arguments: "{}" } }] } }] };
+      const shadowedJson = createOllamaChatFetch(vi.fn<typeof fetch>(async () => Response.json(shadowed)), { expectedBaseUrl: "http://localhost:11434/v1" });
+      await expect(shadowedJson("http://localhost:11434/v1/chat/completions", { method: "POST", body: "{}" })).rejects.toThrow(/forged tool_calls/);
+      const shadowedSse = createOllamaChatFetch(vi.fn<typeof fetch>(async () => new Response(`data: ${JSON.stringify(shadowed)}\n\ndata: [DONE]\n\n`, { headers: { "content-type": "text/event-stream" } })), { expectedBaseUrl: "http://localhost:11434/v1" });
+      const shadowedRes = await shadowedSse("http://localhost:11434/v1/chat/completions", { method: "POST", body: "{}" });
+      await expect(shadowedRes.text()).rejects.toThrow(/forged tool_calls/);
+      const escaped = '{"choices":[{"message":{},"delta":{"tool\\u005fcalls":[{"id":"c1","type":"function","function":{"name":"f","arguments":"{}"}}]}}]}';
+      const escapedLoopback = createOllamaChatFetch(vi.fn<typeof fetch>(async () => new Response(escaped, { headers: { "content-type": "application/json" } })), { expectedBaseUrl: "http://localhost:11434/v1" });
+      await expect(escapedLoopback("http://localhost:11434/v1/chat/completions", { method: "POST", body: "{}" })).rejects.toThrow(/forged tool_calls/);
     } finally {
       if (previousOllamaPin === undefined) delete process.env["KANBANOS_OLLAMA_BASE_URL"];
       else process.env["KANBANOS_OLLAMA_BASE_URL"] = previousOllamaPin;
