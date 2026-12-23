@@ -62,8 +62,10 @@ export function trustedOverridesAfterExternalChange(params: {
  * 保存无关列也不会静默丢弃其他已持久化列（F-6）。先前可信基底中已有值且
  * 与本次草稿种子冲突的未编辑列以可信基底为准（外部变化保留的本会话已保存
  * 值优先，F-17）。
- * 未提供编辑列集合时无从证明任何列在本窗口被编辑过，只保留先前可信基底，
- * 不采纳整份草稿。
+ * 未提供编辑列集合、或编辑集合为空时无从证明任何列在本窗口被编辑过，只保留
+ * 先前可信基底，不采纳整份草稿（空集合不得把陈旧/外部变更过的草稿种子整份
+ * 重新采信落盘，F-9）。组件挂载时可信基底已由已持久化映射播种，故无编辑保存
+ * 仍保留已存映射。
  */
 export function trustedOverridesAfterSave(
   saved: LinearColumnStateOverrides,
@@ -78,6 +80,9 @@ export function trustedOverridesAfterSave(
     return normalizeLinearColumnStateOverrides(currentTrusted);
   }
   const edited = new Set(editedColumns);
+  if (edited.size === 0) {
+    return normalizeLinearColumnStateOverrides(currentTrusted);
+  }
   for (const column of MOVABLE_LINEAR_COLUMNS) {
     if (edited.has(column)) {
       const value = normalizedSaved[column];

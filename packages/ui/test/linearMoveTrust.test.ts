@@ -74,11 +74,13 @@ describe("linearMoveTrust", () => {
       backlog: "Todo+",
     });
     expect(persistedOverridesAfterSave({ running: " " }, new Set(["running"]), { running: "Shipping" })).toEqual({});
-    // No-edit save retains the persisted seed instead of deleting the workspace key (F-6).
+    // No-edit save retains the trusted base (seeded from persisted on mount) instead of deleting the workspace key (F-6).
     expect(persistedOverridesAfterSave({ done: "Shipped" }, new Set(), { done: "Shipped" })).toEqual({ done: "Shipped" });
-    expect(trustedOverridesAfterSave({ done: "Duplicate" }, new Set())).toEqual({ done: "Duplicate" });
-    expect(trustedOverridesAfterSave({ done: "Duplicate" }, new Set(), { running: "Shipping" })).toEqual({ done: "Duplicate", running: "Shipping" });
-    expect(persistedOverridesAfterSave({ done: "Shipped" }, new Set())).toEqual({ done: "Shipped" });
+    // Empty edited set fails closed to the trusted base like the undefined-set
+    // path: a stale/externally-changed draft seed is never re-trusted wholesale (F-9).
+    expect(trustedOverridesAfterSave({ done: "Duplicate" }, new Set())).toEqual({});
+    expect(trustedOverridesAfterSave({ done: "Duplicate" }, new Set(), { running: "Shipping" })).toEqual({ running: "Shipping" });
+    expect(persistedOverridesAfterSave({ done: "Shipped" }, new Set())).toEqual({});
     // No edited-columns set: fail closed to the (empty) trusted base, not the whole draft (F-2).
     expect(persistedOverridesAfterSave(draft)).toEqual({});
     expect(persistedOverridesAfterSave(draft, undefined, { done: "Shipped" })).toEqual({
@@ -144,7 +146,7 @@ describe("linearMoveTrust", () => {
     });
     const reconfirmed = persistedOverridesAfterSave({ done: "Shipped" }, new Set(), initialTrustedOverrides(saved));
     expect(reconfirmed).toEqual({ done: "Shipped" });
-    expect(planLinearColumnMove("done", linear, trustedOverridesAfterSave(reconfirmed, new Set(), {}))).toMatchObject({
+    expect(planLinearColumnMove("done", linear, trustedOverridesAfterSave(reconfirmed, new Set(), initialTrustedOverrides(saved)))).toMatchObject({
       targetState: "Shipped",
     });
     const afterSwitch = trustedOverridesAfterExternalChange({

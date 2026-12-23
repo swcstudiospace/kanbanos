@@ -83,6 +83,8 @@ export function LinearMoveControl({
     setMappingSaved(false);
     setMappingSaveFailed(false);
     setFeedback(null);
+    setColumn("done");
+    setBusy(false);
   } else if (prevSerializedProp !== serializedProp) {
     setPrevSerializedProp(serializedProp);
     if (serializedProp !== ownSavedSerialized) {
@@ -102,6 +104,7 @@ export function LinearMoveControl({
         setMappingSaveFailed(false);
       } else {
         setMappingSaved(false);
+        setMappingSaveFailed(false);
       }
     }
   }
