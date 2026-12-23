@@ -13,6 +13,7 @@ import asyncio
 import ipaddress
 import os
 import re
+import stat
 import sys
 from pathlib import Path
 from urllib.parse import urlparse
@@ -39,23 +40,31 @@ def _validated_nats_url(url: str) -> str:
     return url
 
 
-def _validated_path(raw: str, label: str, max_bytes: int = 65536) -> Path:
-    path = Path(raw)
-    if not path.is_absolute():
+def _validated_bytes(raw: str, label: str, max_bytes: int = 65536) -> bytes:
+    # Open once with O_NOFOLLOW and validate/read from the fd: no
+    # check-then-reopen TOCTOU window for token/conf/payload files.
+    if not Path(raw).is_absolute():
         raise RuntimeError(f"{label} path must be absolute: {raw!r}")
-    path = path.resolve()
-    if not path.is_file():
-        raise RuntimeError(f"{label} path is not a regular file: {path}")
-    if path.stat().st_size > max_bytes:
-        raise RuntimeError(f"{label} file too large: {path}")
-    return path
-
-
-def _conf_path() -> Path:
-    return _validated_path(
-        os.environ.get("CONTINUUM_NATS_CONF", "/etc/omega-plane-nats/nats-server.conf"),
-        "CONTINUUM_NATS_CONF",
-    )
+    fd = os.open(raw, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise RuntimeError(f"{label} path is not a regular file: {raw!r}")
+        if st.st_size > max_bytes:
+            raise RuntimeError(f"{label} file too large: {raw!r}")
+        chunks = []
+        total = 0
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise RuntimeError(f"{label} file too large: {raw!r}")
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
 
 
 def _authorization_block(text: str) -> str:
@@ -89,8 +98,9 @@ def _authorization_block(text: str) -> str:
 def extract_token() -> str:
     token_file = os.environ.get("CONTINUUM_NATS_TOKEN_FILE")
     if token_file:
-        return _validated_path(token_file, "CONTINUUM_NATS_TOKEN_FILE").read_text().strip()
-    block = _authorization_block(_conf_path().read_text())
+        return _validated_bytes(token_file, "CONTINUUM_NATS_TOKEN_FILE").decode().strip()
+    conf_raw = os.environ.get("CONTINUUM_NATS_CONF", "/etc/omega-plane-nats/nats-server.conf")
+    block = _authorization_block(_validated_bytes(conf_raw, "CONTINUUM_NATS_CONF").decode())
     # Quoted token first: it may itself contain commas/braces/quotes escapes.
     m = re.search(r'token\s*:\s*"((?:\\.|[^"\\])+)"', block)
     if m:
@@ -108,12 +118,10 @@ async def main() -> None:
     subject, raw_path = sys.argv[1], sys.argv[2]
     # Subjects are continuum.machine.<graph>/<node>: the node id's slash
     # separator is part of the subject, so it must be accepted here.
-    if not re.fullmatch(r"[A-Za-z0-9._/-]+", subject):
+    _token = r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*"
+    if not re.fullmatch(rf"continuum\.machine\.{_token}/{_token}", subject):
         raise RuntimeError(f"invalid subject: {subject!r}")
-    path = _validated_path(raw_path, "payload", 1048576)
-    data = path.read_bytes()
-    if len(data) > 1048576:
-        raise RuntimeError("payload too large")
+    data = _validated_bytes(raw_path, "payload", 1048576)
     import nats
 
     connect_opts = {"max_reconnect_attempts": 2, "connect_timeout": 10}

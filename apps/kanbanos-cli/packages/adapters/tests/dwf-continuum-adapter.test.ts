@@ -481,6 +481,8 @@ describe("real publisher contract (dwf-continuum-publish.py)", () => {
       expect(run(subject, "x".repeat(70000))).toContain(`published ${subject} seq=7`);
       expect(readFileSync(pub.pubLog, "utf8")).toContain(`${subject}\t70000`);
       expect(() => run("bad subject!", "{}")).toThrow();
+      for (const bad of ["continuum.machine..//x", "continuum.machine./x", "continuum.machine.a..b/x", "continuum.machine.a//b", "continuum.machine.a/"])
+        expect(() => run(bad, "{}"), bad).toThrow();
       expect(() => run(subject, "x".repeat(1048577))).toThrow();
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -544,9 +546,9 @@ describe("review regressions: atomic snapshot, ledger rebuild, outbox, LIKE, tok
       const lines = readFileSync(plane.log, "utf8").split("\n");
       expect(lines.some((l) => l.includes("INSERT INTO continuum_transitions") && l.includes("INSERT INTO continuum_snapshots"))).toBe(true);
       expect(board("%")).toEqual([]);
-      const boardLine = readFileSync(plane.log, "utf8").split("\n").find((l) => l.includes("LIKE")) ?? "";
-      expect(boardLine).toContain("ESCAPE");
-      expect(boardLine).toContain("\\\\%");
+      const boardLine = readFileSync(plane.log, "utf8").split("\n").find((l) => l.includes("starts_with")) ?? "";
+      expect(boardLine).toContain("starts_with(node_id, '%')");
+      expect(boardLine).not.toContain("LIKE");
     } finally {
       plane.restore();
     }

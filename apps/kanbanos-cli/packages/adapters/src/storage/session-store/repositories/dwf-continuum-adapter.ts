@@ -59,7 +59,7 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { createHmac, randomBytes } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { accessSync, chmodSync, closeSync, constants, existsSync, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -976,7 +976,9 @@ function signOutboxEntry(cfg: AdapterConfig, entry: Record<string, unknown>): st
 function verifyOutboxEntry(cfg: AdapterConfig, entry: Record<string, unknown>, sig: unknown): boolean {
   if (typeof sig !== "string" || !sig) return false;
   const { sig: _ignored, ...unsigned } = entry;
-  return signOutboxEntry(cfg, unsigned) === sig;
+  const expected = signOutboxEntry(cfg, unsigned);
+  if (!expected || expected.length !== sig.length) return false;
+  return timingSafeEqual(Buffer.from(expected, "utf8"), Buffer.from(sig, "utf8"));
 }
 
 function toOutbox(cfg: AdapterConfig, op: string, args: unknown, error: unknown, quiet = false): void {
@@ -990,8 +992,14 @@ function toOutbox(cfg: AdapterConfig, op: string, args: unknown, error: unknown,
     args,
     error: error instanceof Error ? error.name || "Error" : "Error",
   };
-  const sig = signOutboxEntry(cfg, entry);
-  const line = JSON.stringify({ ...entry, ...(sig ? { sig } : {}) });
+  let line: string;
+  try {
+    const sig = signOutboxEntry(cfg, entry);
+    line = JSON.stringify({ ...entry, ...(sig ? { sig } : {}) });
+  } catch {
+    if (!quiet) console.warn(`[dwf-continuum-adapter] ${op} failed, queued to outbox`);
+    return;
+  }
   try {
     const outboxDir = dirname(cfg.outboxPath);
     let dirStat;
@@ -1169,9 +1177,13 @@ function restoreOrCreateActor(cfg: AdapterConfig, nodeId: string, title?: string
       const parsed: unknown = JSON.parse(raw);
       if (!parsed || typeof parsed !== "object") throw new Error("malformed snapshot");
       const snapActor = k.createActor(k.phaseStateMachine, { snapshot: parsed }).start();
-      if (ledger.length !== snapActor.getSnapshot().context.history.length) {
+      if (ledger.length) {
+        // Length equality alone can hide diverged snapshot content (torn
+        // DELETE+INSERT / manual edit); the ledger is the source of truth.
         actor = fresh();
         for (const row of ledger) actor.send(ledgerEvent(row, now()));
+      } else if (ledger.length !== snapActor.getSnapshot().context.history.length) {
+        actor = fresh();
       } else {
         actor = snapActor;
       }
@@ -1495,6 +1507,25 @@ function mirrorEventImpl(
       }
       return { nodeId, event: event.type, refused: false, seq: beforeHistory.length, toState: lastApplied.to };
     }
+    if (replay) {
+      // Exact-payload check BEFORE send: a queued event whose transition
+      // already landed at an earlier seq (publish failed, later events
+      // advanced the node) must not be re-driven from the current state.
+      const replayIdx = beforeHistory.findIndex(
+        (rec) => rec.event === event.type && rec.at === event.at && (rec.note ?? "") === expectedNote,
+      );
+      if (replayIdx >= 0) {
+        const rec = beforeHistory[replayIdx] as HistoryRecord;
+        try {
+          publish(cfg, `continuum.machine.${nodeId}`, { node_id: nodeId, seq: replayIdx + 1, ...rec });
+          persistSnapshot(cfg, actor, nodeId);
+        } catch (error) {
+          actors.delete(nodeId);
+          throw error;
+        }
+        return { nodeId, event: event.type, refused: false, seq: replayIdx + 1, toState: rec.to };
+      }
+    }
     const before = beforeHistory.length;
     actor.send(event);
     const history = actor.getSnapshot().context.history;
@@ -1521,25 +1552,10 @@ function mirrorEventImpl(
         }
         return { nodeId, event: event.type, refused: false, seq: replayIdx + 1, toState: rec.to };
       }
-      // Replay-only: a queued entry whose exact payload was superseded
-      // by a live drive of the same event type (different timestamp)
-      // has already been applied at an earlier seq. Drop it as flushed
-      // (publishing the historical record) instead of retaining it
-      // forever as a poison refusal that blocks the outbox drain.
-      if (replay) {
-        const typeIdx = history.findIndex((rec) => rec.event === event.type);
-        if (typeIdx >= 0) {
-          const rec = history[typeIdx] as HistoryRecord;
-          try {
-            publish(cfg, `continuum.machine.${nodeId}`, { node_id: nodeId, seq: typeIdx + 1, ...rec });
-            persistSnapshot(cfg, actor, nodeId);
-          } catch (error) {
-            actors.delete(nodeId);
-            throw error;
-          }
-          return { nodeId, event: event.type, refused: false, seq: typeIdx + 1, toState: rec.to };
-        }
-      }
+      // No type-only fallback: only an exact-payload ledger record (the
+      // pre-send replay check above, or replayIdx here) proves this entry
+      // was already applied. A same-type record from another transition
+      // must never supersede (or be re-published for) this entry.
       return {
         ...base,
         why: `machine refused ${event.type} in state ${String(actor.getSnapshot().value)}`,
@@ -1888,11 +1904,12 @@ export function board(prefix: string): Array<Record<string, string>> {
   if (!continuumReady()) return [];
   const cfg = config as AdapterConfig;
   const result = guarded("board", { prefix }, (): Array<Record<string, string>> => {
-    // Escape LIKE metacharacters so %/_ in the prefix match literally.
-    const likePrefix = prefix.replace(/\\/g, "\\\\").replace(/%/g, "\\%").replace(/_/g, "\\_");
+    // starts_with avoids LIKE escape semantics (backslash handling differs
+    // by engine/string-literal mode); only quote the literal.
+    const prefixLiteral = prefix.replace(/\0/g, "").replace(/'/g, "''");
     const rows = sqlRows(
       cfg,
-      `SELECT node_id, state, gate_question, hold_reason, hold_origin FROM continuum_snapshots WHERE node_id LIKE '${esc(likePrefix)}%' ESCAPE '\\\\' AND state IN ('held', 'gated') ORDER BY node_id`,
+      `SELECT node_id, state, gate_question, hold_reason, hold_origin FROM continuum_snapshots WHERE starts_with(node_id, '${prefixLiteral}') AND state IN ('held', 'gated') ORDER BY node_id`,
     );
     return rows.map(([node_id, state, gate_question, hold_reason, hold_origin]) => ({
       node_id: node_id as string,
@@ -1982,20 +1999,45 @@ function flushOutboxImpl(): { flushed: number; remaining: number } {
             remaining.push(line);
           }
         }
-      } else if (entry.op === "mirrorRunCreate" && entry.args.record) {
-        // Durable journal intent: sub-event failures are queued durably
-        // by drivePlan/mirrorEvent, so the intent itself is consumed.
-        mirrorRunCreate(entry.args.record as RunRecord);
-        flushed++;
-      } else if (entry.op === "mirrorRunStatus" && entry.args.runId && entry.args.to) {
-        mirrorRunStatus(entry.args.runId, entry.args.from, entry.args.to, {
-          scriptHash: entry.args.scriptHash,
-          reason: entry.args.reason,
-        });
-        flushed++;
-      } else if (entry.op === "mirrorNodeTransition" && entry.args.record) {
-        mirrorNodeTransition(entry.args.record as NodeRecord, entry.args.previous);
-        flushed++;
+      } else if (
+        (entry.op === "mirrorRunCreate" && entry.args.record) ||
+        (entry.op === "mirrorRunStatus" && entry.args.runId && entry.args.to) ||
+        (entry.op === "mirrorNodeTransition" && entry.args.record)
+      ) {
+        const intentNodeId =
+          entry.op === "mirrorNodeTransition"
+            ? deriveNodeId(
+                (entry.args.record as NodeRecord).runId ?? "",
+                (entry.args.record as NodeRecord).siteId ?? "",
+                (entry.args.record as NodeRecord).ordinal ?? 0,
+              )
+            : deriveRunNodeId(
+                entry.op === "mirrorRunCreate"
+                  ? (entry.args.record as RunRecord).runId
+                  : (entry.args.runId as string),
+              );
+        if (failedNodes.has(intentNodeId)) {
+          remaining.push(line);
+        } else {
+          const results =
+            entry.op === "mirrorRunCreate"
+              ? mirrorRunCreate(entry.args.record as RunRecord)
+              : entry.op === "mirrorRunStatus"
+                ? mirrorRunStatus(entry.args.runId as string, entry.args.from, entry.args.to as string, {
+                    scriptHash: entry.args.scriptHash,
+                    reason: entry.args.reason,
+                  })
+                : mirrorNodeTransition(entry.args.record as NodeRecord, entry.args.previous);
+          // Consumed only when every sub-result landed or was durably
+          // queued; a refused-not-queued sub-result would be lost and
+          // must keep the intent (and block later entries for the node).
+          if (results.some((r) => r.refused && !r.queued)) {
+            failedNodes.add(intentNodeId);
+            remaining.push(line);
+          } else {
+            flushed++;
+          }
+        }
       } else if (entry.op === "seedReceipt" && entry.args.id) {
         // HMAC-verified above: only drivePlan's trusted journal-derived
         // seeding is queued under this op, so replay stamps the trusted caller.
