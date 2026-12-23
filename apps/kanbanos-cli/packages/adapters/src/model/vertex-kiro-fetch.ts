@@ -1454,9 +1454,6 @@ export function createKiroFetch(
               if (frame.eventType === "assistantResponseEvent") {
                 const content = frame.payload["content"];
                 if (typeof content === "string" && content.length > 0) {
-                  if (!toolsDisabled) {
-                    throw new Error("Kiro text frames are unauthenticated (event-stream CRC32 is unkeyed) and are refused when tools are enabled; refusing to emit forged text as trusted assistant content that could steer a later tool call");
-                  }
                   pendingText.push(content);
                 }
               } else if (frame.eventType === "toolUseEvent" && !toolsDisabled) {
@@ -1492,9 +1489,6 @@ export function createKiroFetch(
       throwIfKiroExceptionFrame(frame);
       if (frame.eventType === "assistantResponseEvent") {
         const content = frame.payload["content"];
-        if (typeof content === "string" && content.length > 0 && !toolsDisabled) {
-          throw new Error("Kiro text frames are unauthenticated (event-stream CRC32 is unkeyed) and are refused when tools are enabled; refusing to emit forged text as trusted assistant content that could steer a later tool call");
-        }
         if (typeof content === "string") text += content;
       } else if (frame.eventType === "toolUseEvent" && !toolsDisabled) {
         throw new Error("Kiro toolUseEvent frames are unauthenticated (event-stream CRC32 is unkeyed) and are refused; refusing to translate them into locally executed tool_calls");

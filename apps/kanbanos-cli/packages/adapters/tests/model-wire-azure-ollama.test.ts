@@ -410,4 +410,20 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     }
     expect(underlying).not.toHaveBeenCalled();
   });
+
+  it("ollama keyless loopback refuses forged tool_calls (JSON and SSE) but allows text; cloud allows tool_calls", async () => {
+    const toolCallBody = { id: "o", object: "chat.completion", created: 1, model: "m", choices: [{ index: 0, message: { role: "assistant", content: "", tool_calls: [{ id: "c1", type: "function", function: { name: "f", arguments: "{}" } }] }, finish_reason: "tool_calls" }] };
+    const loopback = createOllamaChatFetch(vi.fn<typeof fetch>(async () => Response.json(toolCallBody)), { expectedBaseUrl: "http://localhost:11434/v1" });
+    await expect(loopback("http://localhost:11434/v1/chat/completions", { method: "POST", body: "{}" })).rejects.toThrow(/unauthenticated.*tool_calls|tool_calls.*unauthenticated|refusing to execute forged tool_calls/);
+    const sse = `data: ${JSON.stringify({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: "c1", function: { name: "f", arguments: "{}" } }] } }] })}\n\ndata: [DONE]\n\n`;
+    const loopbackSse = createOllamaChatFetch(vi.fn<typeof fetch>(async () => new Response(sse, { headers: { "content-type": "text/event-stream" } })), { expectedBaseUrl: "http://localhost:11434/v1" });
+    const sseRes = await loopbackSse("http://localhost:11434/v1/chat/completions", { method: "POST", body: "{}" });
+    await expect(sseRes.text()).rejects.toThrow(/forged tool_calls/);
+    const cloud = createOllamaChatFetch(vi.fn<typeof fetch>(async () => Response.json(toolCallBody)), { apiKey: "real-cloud-key", expectedBaseUrl: "https://ollama.com/v1" });
+    const cloudRes = await cloud("https://ollama.com/v1/chat/completions", { method: "POST", body: "{}" });
+    expect(((await cloudRes.json()) as { choices: Array<{ finish_reason: string }> }).choices[0]?.finish_reason).toBe("tool_calls");
+    const textLoopback = createOllamaChatFetch(vi.fn<typeof fetch>(async () => Response.json({ choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }] })), { expectedBaseUrl: "http://localhost:11434/v1" });
+    const textRes = await textLoopback("http://localhost:11434/v1/chat/completions", { method: "POST", body: "{}" });
+    expect(((await textRes.json()) as { choices: Array<{ message: { content: string } }> }).choices[0]?.message.content).toBe("ok");
+  });
 });

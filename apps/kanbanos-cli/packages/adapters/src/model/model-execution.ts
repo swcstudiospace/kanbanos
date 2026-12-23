@@ -548,6 +548,86 @@ function envOllamaBaseUrlPinOrigin(): string | undefined {
   return parsed.origin;
 }
 
+const OLLAMA_LOOPBACK_TOOL_CALL_ERROR =
+  "Ollama loopback response is unauthenticated (no TLS/process authentication on the pinned loopback origin) and returned tool calls; refusing to execute forged tool_calls from a possibly rogue loopback service";
+
+function ollamaBodyHasToolCalls(body: unknown): boolean {
+  const choices = asRecord(body)?.["choices"];
+  if (!Array.isArray(choices)) return false;
+  return choices.some((choice) => {
+    const msg = asRecord(asRecord(choice)?.["message"]) ?? asRecord(asRecord(choice)?.["delta"]);
+    if (!msg) return false;
+    const calls = msg["tool_calls"];
+    if (Array.isArray(calls) && calls.some((c) => asRecord(c) !== undefined)) return true;
+    return asRecord(msg["function_call"]) !== undefined;
+  });
+}
+
+async function assertOllamaLoopbackJsonHasNoToolCalls(response: Response): Promise<void> {
+  if (!response.ok || !response.body) return;
+  const reader = response.clone().body!.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.length;
+      if (total > 8 * 1024 * 1024) throw new Error(OLLAMA_LOOPBACK_TOOL_CALL_ERROR);
+      chunks.push(value);
+    }
+  } finally { reader.releaseLock(); }
+  const bytes = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) { bytes.set(c, off); off += c.length; }
+  const text = new TextDecoder().decode(bytes).trim();
+  if (!text) return;
+  let parsed: unknown;
+  try { parsed = JSON.parse(text); } catch { return; }
+  if (ollamaBodyHasToolCalls(parsed)) throw new Error(OLLAMA_LOOPBACK_TOOL_CALL_ERROR);
+}
+
+function wrapOllamaLoopbackSse(response: Response): Response {
+  const body = response.body!;
+  const headers = new Headers(response.headers);
+  headers.delete("content-length");
+  const decoder = new TextDecoder();
+  const encoder = new TextEncoder();
+  let pending = "";
+  let failed = false;
+  const check = (frame: string): boolean => {
+    const data = readSseFrame(frame).data?.trim();
+    if (!data || data === "[DONE]") return true;
+    const parsed = safeParseRecord(data);
+    if (parsed && ollamaBodyHasToolCalls(parsed)) return false;
+    return true;
+  };
+  const stream = body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      if (failed) return;
+      pending += decoder.decode(chunk, { stream: true });
+      for (;;) {
+        const m = SSE_FRAME_SEPARATOR_PATTERN.exec(pending);
+        if (!m) break;
+        const frame = pending.slice(0, m.index);
+        const sep = m[0] ?? "";
+        pending = pending.slice(m.index + sep.length);
+        if (!check(frame)) { failed = true; controller.error(new Error(OLLAMA_LOOPBACK_TOOL_CALL_ERROR)); return; }
+        controller.enqueue(encoder.encode(`${frame}${sep}`));
+      }
+    },
+    flush(controller) {
+      if (failed) return;
+      pending += decoder.decode();
+      if (pending.length > 0) {
+        if (!check(pending)) { controller.error(new Error(OLLAMA_LOOPBACK_TOOL_CALL_ERROR)); return; }
+        controller.enqueue(encoder.encode(pending));
+      }
+    },
+  }));
+  return new Response(stream, { headers, status: response.status, statusText: response.statusText });
+}
+
 /** Ollama destination guard (installed for credentialed and keyless alike):
  * a real (non-dummy) key is only sent to https://ollama.com (the configured
  * origin, which must itself be ollama.com); keyless requests (apiKey
@@ -606,9 +686,17 @@ export function createOllamaChatFetch(
         if (record?.[key] !== undefined) (overrides as Record<string, unknown>)[key] = record[key];
       }
       overrides.redirect = "error";
-      return underlying(new Request(request, overrides as RequestInit));
+      const reqResponse = await underlying(new Request(request, overrides as RequestInit));
+      if (!isKeylessLoopback || !reqResponse.ok || !reqResponse.body) return reqResponse;
+      if ((reqResponse.headers.get("content-type") ?? "").toLowerCase().includes("event-stream")) return wrapOllamaLoopbackSse(reqResponse);
+      await assertOllamaLoopbackJsonHasNoToolCalls(reqResponse);
+      return reqResponse;
     }
-    return underlying(input, { ...init, redirect: "error" });
+    const response = await underlying(input, { ...init, redirect: "error" });
+    if (!isKeylessLoopback || !response.ok || !response.body) return response;
+    if ((response.headers.get("content-type") ?? "").toLowerCase().includes("event-stream")) return wrapOllamaLoopbackSse(response);
+    await assertOllamaLoopbackJsonHasNoToolCalls(response);
+    return response;
   };
 }
 
