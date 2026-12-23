@@ -194,17 +194,6 @@ describe("linearColumnStatePreference (F-9)", () => {
     expect(readLinearColumnStateOverrides("/repo")).toEqual({ backlog: "Todo+" });
     expect(readLinearColumnStateOverrides("/repo", "")).toEqual({ backlog: "Todo+" });
   });
-  it("F-7: drag-path wiring — BoardPage passes persisted overrides to the move", () => {
-    installStorage();
-    writeLinearColumnStateOverrides("/repo", "ws-1", { done: "Shipped" });
-    const linear = [{ source: "linear" as const, id: "SPE-1", identifier: "SPE-1" }];
-    // BoardPage's drag/keyboard path reads persisted overrides per workspace
-    // and passes them to attemptLinearColumnMove, so a drag to Done targets
-    // the saved 'Shipped' state, matching the task-window move (F-7).
-    expect(readLinearColumnStateOverrides("/repo", "ws-1")).toEqual({ done: "Shipped" });
-    expect(planLinearColumnMove("done", linear, readLinearColumnStateOverrides("/repo", "ws-1"))).toMatchObject({ targetState: "Shipped" });
-    expect(readLinearColumnStateOverrides("/other", "ws-2")).toEqual({});
-  });
   it("empty overrides delete the workspace key; other workspaces untouched", () => {
     const { store } = installStorage();
     writeLinearColumnStateOverrides("/a", undefined, { done: "Shipped" });

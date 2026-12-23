@@ -6,6 +6,13 @@ import type { KanbanOSTaskMeta } from "@kanbanos/shared";
 import { KanbanOSIntlProvider } from "@/i18n/IntlProvider.js";
 import { ServiceProvider } from "@/hooks/useServices.js";
 import { LinearMoveControl } from "@/board/LinearMoveControl.js";
+import { BoardPage } from "@/board/BoardPage.js";
+import { writeLinearColumnStateOverrides } from "@/board/linearColumnStatePreference.js";
+
+const boardTasks = vi.hoisted(() => ({ tasks: [] as KanbanOSTaskMeta[] }));
+vi.mock("@/board/useBoardTasks.js", () => ({
+  useBoardTasks: () => boardTasks.tasks,
+}));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -231,5 +238,32 @@ describe("LinearMoveControl wiring (F-8)", () => {
     expect(container.querySelector<HTMLInputElement>('[data-testid="board-linear-mapping-done"]')?.value).toBe("Shipped");
     await act(async () => moveButton?.click());
     expect(mutations).toEqual(["s-shipped"]);
+  });
+
+  it("F-7: BoardPage drag/keyboard path passes persisted overrides to the move", async () => {
+    window.localStorage.clear();
+    expect(writeLinearColumnStateOverrides("/repo", "ws-1", { done: "Shipped" })).toBe(true);
+    boardTasks.tasks = [{ ...task("t-board"), status: "running" } as KanbanOSTaskMeta];
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => {
+      root?.render(
+        <KanbanOSIntlProvider initialLocale="en-US">
+          <ServiceProvider services={{ credentialService: { load: async () => "tok" } } as never}>
+            <BoardPage workspacePath="/repo" workspaceIdentity="ws-1" activeTaskId={null} onOpenTask={() => {}} />
+          </ServiceProvider>
+        </KanbanOSIntlProvider>,
+      );
+    });
+    const card = container.querySelector<HTMLButtonElement>('[data-testid="board-card"]');
+    expect(card).toBeTruthy();
+    await act(async () => {
+      card!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", altKey: true, bubbles: true, cancelable: true }));
+    });
+    // Running -> Done via Alt+ArrowRight must use the persisted Shipped override
+    // BoardPage reads per task workspace; without it this would be s-done.
+    expect(mutations).toEqual(["s-shipped"]);
+    boardTasks.tasks = [];
   });
 });
