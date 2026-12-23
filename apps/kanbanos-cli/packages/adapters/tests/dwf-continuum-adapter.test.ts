@@ -623,7 +623,11 @@ describe("review regressions: atomic snapshot, ledger rebuild, outbox, LIKE, tok
       expect(replay).toMatchObject({ refused: true });
       const argv1 = readFileSync(plane.log, "utf8");
       expect(argv1).not.toContain("INSERT INTO continuum_transitions");
+      // HOLD is privileged on the exported surface (F-2): the scenario
+      // driver authorises it explicitly for this replay-shaped call.
+      process.env.KANBANOS_CONTINUUM_SCENARIO = "1";
       const hold = mirrorEvent(node, { type: "HOLD", at: "2026-12-23T00:01:00.000Z", reason: "held" });
+      delete process.env.KANBANOS_CONTINUUM_SCENARIO;
       expect(hold).toMatchObject({ refused: false, seq: 2, toState: "held" });
       const lines = readFileSync(plane.log, "utf8").split("\n");
       expect(lines.some((l) => l.includes("INSERT INTO continuum_transitions") && l.includes("INSERT INTO continuum_snapshots"))).toBe(true);
@@ -822,6 +826,129 @@ describe("review regressions: atomic snapshot, ledger rebuild, outbox, LIKE, tok
         }),
       ).toThrow();
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("publisher refuses plaintext nats:// even on loopback (F-4)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "kanbanos-publish-plain-"));
+    try {
+      const pub = stubbedPublisher(dir);
+      const token = join(dir, "nats-token");
+      writeFileSync(token, "tok123\n");
+      const py = fileURLToPath(
+        new URL("../src/storage/session-store/repositories/dwf-continuum-publish.py", import.meta.url),
+      );
+      const file = join(dir, "payload.json");
+      writeFileSync(file, "{}");
+      const run = (url: string): string =>
+        execFileSync("python3", [py, "continuum.machine.r/n1-0", file], {
+          encoding: "utf8",
+          env: { ...process.env, PYTHONPATH: pub.stubDir, NATS_STUB_LOG: pub.pubLog, CONTINUUM_NATS_TOKEN_FILE: token, CONTINUUM_NATS_URL: url },
+        });
+      expect(() => run("nats://127.0.0.1:4422")).toThrow();
+      expect(run("tls://127.0.0.1:4422")).toContain("published continuum.machine.r/n1-0 seq=7");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("extract_token accepts a system-owned (non-euid) token file that is not group/world-writable (F-5)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "kanbanos-publish-owner-"));
+    try {
+      const token = join(dir, "nats-token");
+      writeFileSync(token, "svc-token\n", { mode: 0o640 });
+      const py = new URL("../src/storage/session-store/repositories/dwf-continuum-publish.py", import.meta.url);
+      const code = "import importlib.util,sys,os; os.geteuid=lambda: 999999; s=importlib.util.spec_from_file_location('pub', sys.argv[1]); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); print(m.extract_token())";
+      const out = execFileSync("python3", ["-c", code, fileURLToPath(py)], {
+        encoding: "utf8",
+        env: { ...process.env, CONTINUUM_NATS_TOKEN_FILE: token },
+      }).trim();
+      expect(out).toBe("svc-token");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("review round-1 regressions: SQL escape, privileged mirrorEvent, NATS env forwarding, outbox durability", () => {
+  it("esc() doubles backslashes before quotes; exported mirrorEvent refuses privileged events without scenario authorisation; relative CONTINUUM_NATS_TOKEN_FILE fails loudly; unpersistable enqueue warns memory-only", () => {
+    const dir = mkdtempSync(join(tmpdir(), "kanbanos-continuum-r1-"));
+    const log = join(dir, "argv.log");
+    const bendsql = join(dir, "bendsql");
+    writeFileSync(bendsql, `#!/bin/sh\nq=$(cat); printf '%s\\n' "$q" >> '${log}'\n`);
+    chmodSync(bendsql, 0o755);
+    writeFileSync(join(dir, "pass"), "pw-only-in-env", { mode: 0o600 });
+    writeFileSync(join(dir, "nats-token"), "tok123\n");
+    const pub = stubbedPublisher(dir);
+    const env: Record<string, string> = {
+      KANBANOS_CONTINUUM_ADAPTER: "1",
+      CONTINUUM_BENDSQL: bendsql,
+      CONTINUUM_PYTHON: pub.python,
+      CONTINUUM_PASS_FILE: join(dir, "pass"),
+      CONTINUUM_NATS_TOKEN_FILE: join(dir, "nats-token"),
+      CONTINUUM_OUTBOX: join(dir, "outbox.jsonl"),
+    };
+    const before = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
+    const savedScenario = process.env.KANBANOS_CONTINUUM_SCENARIO;
+    delete process.env.KANBANOS_CONTINUUM_SCENARIO;
+    const savedWarn = console.warn;
+    const warns: string[] = [];
+    console.warn = (...args: unknown[]) => { warns.push(args.map(String).join(" ")); };
+    Object.assign(process.env, env);
+    try {
+      expect(initContinuumAdapter()).toBe(true);
+      const node = `r1-${process.pid}/n1`;
+      // F-2: exported mirrorEvent is not a driveEvent bypass.
+      expect(mirrorEvent(node, { type: "GATE_APPROVE", at: AT }).why).toContain("scenario authorisation");
+      expect(mirrorEvent(node, { type: "HOLD", at: AT, reason: "x" }).why).toContain("scenario authorisation");
+      expect(mirrorEvent(node, { type: "LAND", at: AT, evidenceRef: "ledger://receipts/x" }).refused).toBe(true);
+      // F-1: a backslash-quote in a literal must reach SQL doubled.
+      board("a\\'b");
+      const sqlLog = readFileSync(log, "utf8");
+      expect(sqlLog).toContain("a\\\\''b");
+      // F-5 (TS): a relative token file is a loud publish failure, not a
+      // silent fall back to the default conf/token file.
+      process.env.CONTINUUM_NATS_TOKEN_FILE = "relative/token";
+      const rel = mirrorEvent(node, { type: "ACTIVATE", at: AT });
+      expect(rel.refused).toBe(true);
+      expect(rel.queued).toBe(true);
+      delete process.env.CONTINUUM_NATS_TOKEN_FILE;
+      // F-7: with an invalid signing key the intent cannot persist; the
+      // fallback must warn that it is memory-only, then dispatch live.
+      writeFileSync(`${env.CONTINUUM_OUTBOX}.key`, "short", { mode: 0o600 });
+      enqueueMirror({
+        op: "mirrorNodeTransition",
+        args: { record: { runId: `r1mem${process.pid}`, siteId: "n1", ordinal: 0, kind: "ask", inputHash: "h1", status: "running" } },
+      });
+      flushPendingMirrors();
+      expect(warns.some((w) => w.includes("retained in memory only"))).toBe(true);
+      expect(readFileSync(log, "utf8")).toContain("INSERT INTO continuum_transitions");
+    } finally {
+      console.warn = savedWarn;
+      for (const [k, v] of Object.entries(before)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      if (savedScenario === undefined) delete process.env.KANBANOS_CONTINUUM_SCENARIO;
+      else process.env.KANBANOS_CONTINUUM_SCENARIO = savedScenario;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects a group-writable CONTINUUM_BENDSQL override (F-3)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "kanbanos-continuum-f3-"));
+    const bendsql = join(dir, "bendsql");
+    writeFileSync(bendsql, "#!/bin/sh\nexit 0\n", { mode: 0o775 });
+    const before = process.env.CONTINUUM_BENDSQL;
+    process.env.KANBANOS_CONTINUUM_ADAPTER = "1";
+    process.env.CONTINUUM_BENDSQL = bendsql;
+    try {
+      expect(initContinuumAdapter()).toBe(false);
+      expect(continuumReady()).toBe(false);
+    } finally {
+      if (before === undefined) delete process.env.CONTINUUM_BENDSQL;
+      else process.env.CONTINUUM_BENDSQL = before;
       rmSync(dir, { recursive: true, force: true });
     }
   });

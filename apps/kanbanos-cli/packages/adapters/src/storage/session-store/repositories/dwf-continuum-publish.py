@@ -4,7 +4,7 @@
 Usage: dwf-continuum-publish.py <subject> <json-file>
 
 Connects to the Texas plane JetStream (CONTINUUM_NATS_URL, default
-nats://127.0.0.1:4422). The auth token is extracted at runtime from the
+tls://127.0.0.1:4422). The auth token is extracted at runtime from the
 nats-server config's authorization block (/etc/omega-plane-nats/nats-server.conf)
 or from the file named by CONTINUUM_NATS_TOKEN_FILE; it is never printed.
 Prints the publish ack.
@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 from urllib.parse import urlparse
 
-NATS_URL = os.environ.get("CONTINUUM_NATS_URL", "nats://127.0.0.1:4422")
+NATS_URL = os.environ.get("CONTINUUM_NATS_URL", "tls://127.0.0.1:4422")
 
 
 def _validated_nats_url(url: str) -> str:
@@ -26,8 +26,11 @@ def _validated_nats_url(url: str) -> str:
     # host before any credential is read, so an env-influenced URL cannot
     # harvest the token at an attacker-controlled server.
     parsed = urlparse(url)
-    if parsed.scheme not in ("nats", "tls"):
-        raise RuntimeError(f"CONTINUUM_NATS_URL scheme must be nats/tls: {url!r}")
+    if parsed.scheme != "tls":
+        # Plaintext nats:// presents the token in CONNECT to whatever
+        # local process binds the loopback port while the real server is
+        # down; loopback alone is no server authentication. TLS only.
+        raise RuntimeError(f"CONTINUUM_NATS_URL scheme must be tls: {url!r}")
     host = (parsed.hostname or "").lower()
     if host == "localhost":
         return url
@@ -40,7 +43,7 @@ def _validated_nats_url(url: str) -> str:
     return url
 
 
-def _validated_bytes(raw: str, label: str, max_bytes: int = 65536, allow_root_owner: bool = False) -> bytes:
+def _validated_bytes(raw: str, label: str, max_bytes: int = 65536, allow_system_owner: bool = False) -> bytes:
     # Open once with O_NOFOLLOW and validate/read from the fd: no
     # check-then-reopen TOCTOU window for token/conf/payload files.
     if not Path(raw).is_absolute():
@@ -50,12 +53,13 @@ def _validated_bytes(raw: str, label: str, max_bytes: int = 65536, allow_root_ow
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise RuntimeError(f"{label} path is not a regular file: {raw!r}")
-        # Token/conf (and payload) must be owned by the euid with no
-        # group/other write bits, mirroring the TS pass-file checks: a
-        # group-writable file could be replaced to harvest/redirect
-        # the presented token.
-        trusted_system_owner = allow_root_owner and st.st_uid == 0
-        if hasattr(os, "geteuid") and st.st_uid != os.geteuid() and not trusted_system_owner:
+        # Payloads must be owned by the euid. System token/conf files
+        # (allow_system_owner) are commonly owned by a dedicated service
+        # user or root (e.g. /etc/omega-plane-nats/), not the publisher's
+        # euid, so ownership is not required there — but no
+        # group/world-writable file is ever accepted: a writable file
+        # could be replaced to harvest/redirect the presented token.
+        if hasattr(os, "geteuid") and st.st_uid != os.geteuid() and not allow_system_owner:
             raise RuntimeError(f"{label} file is not owned by the current user: {raw!r}")
         if stat.S_IMODE(st.st_mode) & 0o022:
             raise RuntimeError(f"{label} file is group/world writable: {raw!r}")
@@ -107,9 +111,9 @@ def _authorization_block(text: str) -> str:
 def extract_token() -> str:
     token_file = os.environ.get("CONTINUUM_NATS_TOKEN_FILE")
     if token_file:
-        return _validated_bytes(token_file, "CONTINUUM_NATS_TOKEN_FILE").decode().strip()
+        return _validated_bytes(token_file, "CONTINUUM_NATS_TOKEN_FILE", allow_system_owner=True).decode().strip()
     conf_raw = os.environ.get("CONTINUUM_NATS_CONF", "/etc/omega-plane-nats/nats-server.conf")
-    block = _authorization_block(_validated_bytes(conf_raw, "CONTINUUM_NATS_CONF", allow_root_owner=True).decode())
+    block = _authorization_block(_validated_bytes(conf_raw, "CONTINUUM_NATS_CONF", allow_system_owner=True).decode())
     # Quoted token first: it may itself contain commas/braces/quotes escapes.
     m = re.search(r'token\s*:\s*"((?:\\.|[^"\\])+)"', block)
     if m:

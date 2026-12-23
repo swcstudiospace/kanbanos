@@ -300,11 +300,14 @@ export function nodeReceiptId(runId: string, siteId: string, ordinal: number): s
 }
 
 const now = (): string => new Date().toISOString();
-// SQL-standard quote doubling only: quotes are doubled so no input
-// sequence can terminate the literal. Backslashes are NOT doubled —
-// the engine stores them literally, so doubling would alter values
-// (hold reasons, hashes, error text) on read-back. NUL is dropped.
-const esc = (value: string): string => value.replace(/\0/g, "").replace(/'/g, "''");
+// Escape for Databend/ClickHouse-derived string literals: backslashes
+// MUST be doubled first, because `\'` is an escaped quote there — a value
+// containing `\'` would otherwise terminate the literal early and let the
+// remainder execute as SQL (multi-statement bendsql batches). Doubling
+// `\` before `'` (then doubling quotes) makes both sequences inert while
+// preserving the stored value. NUL is dropped.
+const esc = (value: string): string =>
+  value.replace(/\0/g, "").replace(/\\/g, "\\\\").replace(/'/g, "''");
 
 /** Replace tabs/newlines so free-text notes survive TSV ledger round-trips. */
 const stripTabsNewlines = (value: string): string => value.replace(/[\t\r\n]+/g, " ");
@@ -564,56 +567,59 @@ function siblingFile(name: string): string {
  * PATH entry would otherwise receive the Databend password DSN).
  */
 function resolveExecutable(value: string | undefined, trustedDirs: string[], label: string): string {
+  // The resolved binary receives the bendsql DSN password / NATS token
+  // env, so every path — trusted-dir override, user override, or default
+  // search hit — must pass the same file checks: regular file, not
+  // group/world-writable (group members cannot replace it to harvest
+  // credentials), owned by root or this user in system dirs, by this
+  // user elsewhere. lstatSync never follows a symlink for overrides.
+  const checkExecutable = (path: string, followSymlink: boolean, trusted: boolean): boolean => {
+    let st;
+    try {
+      st = followSymlink ? statSync(path) : lstatSync(path);
+    } catch {
+      return false;
+    }
+    if (!followSymlink && st.isSymbolicLink()) return false;
+    if (!st.isFile()) return false;
+    if ((st.mode & 0o022) !== 0) return false;
+    const uid = currentUid();
+    if (uid !== undefined && st.uid !== uid && !(trusted && st.uid === 0)) return false;
+    try {
+      accessSync(path, constants.X_OK);
+    } catch {
+      return false;
+    }
+    return true;
+  };
   if (value !== undefined) {
     if (!value.startsWith("/")) {
       throw new Error(`${label} override must be an absolute path: ${value}`);
     }
-    // An absolute path alone is not a trust boundary: the override
-    // receives the bendsql DSN password / NATS token env, so require a
-    // non-world-writable executable that is either in a trusted dir
-    // (root-owned system binaries) or a regular non-symlink file owned
-    // by this user (like the pass-file reader), executable by owner.
     const inTrustedDir = trustedDirs.includes(dirname(value));
-    let st;
-    try {
-      st = inTrustedDir ? statSync(value) : lstatSync(value);
-    } catch {
-      throw new Error(`${label} override is not a regular file: ${value}`);
-    }
-    if (!st.isFile()) throw new Error(`${label} override is not a regular file: ${value}`);
-    if ((st.mode & 0o002) !== 0) throw new Error(`${label} override is world-writable: ${value}`);
-    if (!inTrustedDir && (st.mode & 0o022) !== 0) throw new Error(`${label} override is group/world-writable: ${value}`);
-    if (!inTrustedDir) {
-      if (st.isSymbolicLink()) throw new Error(`${label} override must not be a symlink: ${value}`);
-      const uid = currentUid();
-      if (uid !== undefined && st.uid !== uid) {
-        throw new Error(`${label} override is not owned by the current user: ${value}`);
-      }
-    }
-    try {
-      accessSync(value, constants.X_OK);
-    } catch {
-      throw new Error(`${label} override is not executable: ${value}`);
+    if (!checkExecutable(value, false, inTrustedDir)) {
+      throw new Error(`${label} override is not a trusted executable file: ${value}`);
     }
     return value;
   }
   for (const dir of trustedDirs) {
     const candidate = join(dir, label);
-    try {
-      accessSync(candidate, constants.X_OK);
-      return candidate;
-    } catch {
-      // Try the next trusted location.
-    }
+    // Default hits may be symlinks (e.g. /usr/bin/python3 -> python3.11):
+    // follow them, but only accept when the target passes the same
+    // owner/writability checks (never a group-writable target).
+    if (checkExecutable(candidate, true, true)) return candidate;
   }
   throw new Error(`${label} not found in trusted locations; set an absolute-path override`);
 }
 
 /**
- * The plane token extracted by the publisher must never be presented to a
- * non-loopback host: CONTINUUM_NATS_URL is env/config-influenceable, so
- * only loopback NATS URLs are accepted (the bendsql DSN hardcodes
- * 127.0.0.1 for the same reason). Anything else fails closed at config
+ * The plane token extracted by the publisher must never be presented over
+ * plaintext or to a non-loopback host: CONTINUUM_NATS_URL is
+ * env/config-influenceable, and a plaintext `nats://` CONNECT leaks the
+ * token to whatever local process binds the port while the real server
+ * is down — loopback host alone is no server authentication. Only
+ * `tls://` loopback URLs are accepted (TLS authenticates the server and
+ * encrypts the CONNECT); anything else fails closed at config
  * resolution, before any credential is read or sent.
  */
 function assertLoopbackNatsUrl(raw: string): string {
@@ -623,8 +629,8 @@ function assertLoopbackNatsUrl(raw: string): string {
   } catch {
     throw new Error(`CONTINUUM_NATS_URL is not a valid URL: ${raw}`);
   }
-  if (url.protocol !== "nats:" && url.protocol !== "tls:") {
-    throw new Error(`CONTINUUM_NATS_URL scheme must be nats/tls: ${raw}`);
+  if (url.protocol !== "tls:") {
+    throw new Error(`CONTINUUM_NATS_URL scheme must be tls (plaintext nats:// would expose the plane token): ${raw}`);
   }
   const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
   const isLoopback =
@@ -647,7 +653,7 @@ function defaultConfig(): AdapterConfig {
     bendsql: resolveExecutable(env.CONTINUUM_BENDSQL, trustedDirs, "bendsql"),
     passFile: env.CONTINUUM_PASS_FILE ?? join(home, ".continuum/databend-omega.pass"),
     python: resolveExecutable(env.CONTINUUM_PYTHON, trustedDirs, "python3"),
-    natsUrl: assertLoopbackNatsUrl(env.CONTINUUM_NATS_URL ?? "nats://127.0.0.1:4422"),
+    natsUrl: assertLoopbackNatsUrl(env.CONTINUUM_NATS_URL ?? "tls://127.0.0.1:4422"),
     publishScript: siblingFile("dwf-continuum-publish.py"),
     schemaFile: siblingFile("dwf-continuum-schema.sql"),
   };
@@ -756,15 +762,29 @@ export function enqueueMirror(intent: MirrorIntent | (() => unknown)): void {
       // beforeExit) instead of losing it on a crash after the journal
       // commit; the fallback retries the durable write first, then
       // dispatches the intent live.
-      const persisted = toOutbox(outboxConfig(), intent.op, intent.args, new Error("mirror enqueued"), false, true);
+      // mutePersisted: success is the normal journal path, so it must
+      // not log a failure-style "queued to outbox" warning per write;
+      // only a non-persisted intent warns (inside toOutbox).
+      const persisted = toOutbox(outboxConfig(), intent.op, intent.args, new Error("mirror enqueued"), {
+        mutePersisted: true,
+      });
       if (!persisted) {
         const fallback = intent;
         pendingMirrors.push(() => {
+          let retryPersisted = false;
           try {
-            if (toOutbox(outboxConfig(), fallback.op, fallback.args, new Error("mirror enqueued"), true)) return;
+            retryPersisted = toOutbox(outboxConfig(), fallback.op, fallback.args, new Error("mirror enqueued"), {
+              quiet: true,
+            });
           } catch {
             // Fall through to the live dispatch below.
           }
+          if (retryPersisted) return;
+          // Durability is lost if the process exits now: say so loudly
+          // instead of letting the in-memory fallback look durable.
+          console.warn(
+            `[dwf-continuum-adapter] ${fallback.op} retained in memory only (NOT persisted to durable outbox; lost on crash)`,
+          );
           try {
             applyMirrorIntent(fallback);
           } catch {
@@ -982,6 +1002,16 @@ function unquoteField(raw: string): string {
 
 function publish(cfg: AdapterConfig, subject: string, payload: unknown): string {
   assertLoopbackNatsUrl(cfg.natsUrl);
+  // A set-but-relative CONTINUUM_NATS_CONF / CONTINUUM_NATS_TOKEN_FILE is
+  // a misconfiguration, not an absence: fail loudly (the caller queues
+  // the transition) instead of silently falling back to the publisher's
+  // default conf/token file, which would mask the broken deployment.
+  for (const key of ["CONTINUUM_NATS_CONF", "CONTINUUM_NATS_TOKEN_FILE"] as const) {
+    const value = process.env[key];
+    if (value !== undefined && !value.startsWith("/")) {
+      throw new Error(`${key} must be an absolute path: ${value}`);
+    }
+  }
   const dir = mkdtempSync(join(tmpdir(), "continuum-kanbanos-pub-"));
   try {
     const file = join(dir, "payload.json");
@@ -992,10 +1022,10 @@ function publish(cfg: AdapterConfig, subject: string, payload: unknown): string 
         timeout: SUBPROCESS_TIMEOUT_MS,
         env: childEnv({
           CONTINUUM_NATS_URL: cfg.natsUrl,
-          ...(process.env.CONTINUUM_NATS_CONF?.startsWith("/")
+          ...(process.env.CONTINUUM_NATS_CONF !== undefined
             ? { CONTINUUM_NATS_CONF: process.env.CONTINUUM_NATS_CONF }
             : {}),
-          ...(process.env.CONTINUUM_NATS_TOKEN_FILE?.startsWith("/")
+          ...(process.env.CONTINUUM_NATS_TOKEN_FILE !== undefined
             ? { CONTINUUM_NATS_TOKEN_FILE: process.env.CONTINUUM_NATS_TOKEN_FILE }
             : {}),
         }),
@@ -1185,7 +1215,18 @@ function releaseOutboxLock(outboxPath: string): void {
   try { rmSync(`${outboxPath}.lock`, { force: true }); } catch { /* best-effort */ }
 }
 
-function toOutbox(cfg: AdapterConfig, op: string, args: unknown, error: unknown, quiet = false, quietOnPersisted = false): boolean {
+function toOutbox(
+  cfg: AdapterConfig,
+  op: string,
+  args: unknown,
+  error: unknown,
+  opts: { quiet?: boolean; mutePersisted?: boolean } = {},
+): boolean {
+  // quiet: never warn. mutePersisted: a proactive durable enqueue whose
+  // success is the normal path (not a failure) — warn only when the
+  // entry was NOT persisted. Default failure-path callers warn on both.
+  const quiet = opts.quiet ?? false;
+  const quietOnPersisted = opts.mutePersisted ?? false;
   // Never persist raw child-process error text: it can embed credentials or
   // connection details. Only the error class is recorded. Entries are HMAC
   // signed so flushOutbox never executes unsigned/forged JSONL: anyone who
@@ -1615,6 +1656,18 @@ export function seedReceipt(id: string, tool: string, outcome: string, detail: s
  * mirrors nothing; an infrastructure failure is queued to the outbox and
  * reported as a refusal with the error as its reason.
  */
+/** Events only the journal planner (drivePlan, trusted) or an explicitly authorised scenario driver may mint via the exported surface. */
+const PRIVILEGED_EVENT_TYPES: ReadonlySet<ContinuumEvent["type"]> = new Set([
+  "GATE",
+  "GATE_APPROVE",
+  "GATE_REJECT",
+  "BLOCK",
+  "HOLD",
+  "RESUME",
+  "REPROPOSE",
+  "LAND",
+]);
+
 export function mirrorEvent(
   nodeId: string,
   event: ContinuumEvent,
@@ -1622,6 +1675,24 @@ export function mirrorEvent(
   owner?: string,
   expectedEvidence?: EvidenceExpectation,
 ): MirrorResult {
+  // The exported surface must not be a bypass of driveEvent's scenario
+  // gate: in-process callers get no privileged shapes (GATE_APPROVE a
+  // gated node, BLOCK/HOLD/RESUME/REPROPOSE any node, LAND behind
+  // caller-supplied expected evidence) unless the scenario driver has
+  // explicitly authorised this process. drivePlan/flushOutbox call
+  // mirrorEventImpl directly (not exported), so journal-derived plans
+  // and HMAC-verified replays are unaffected.
+  if (
+    PRIVILEGED_EVENT_TYPES.has(event.type) &&
+    process.env.KANBANOS_CONTINUUM_SCENARIO !== "1"
+  ) {
+    return {
+      nodeId,
+      event: event.type,
+      refused: true,
+      why: `mirrorEvent ${event.type} requires scenario authorisation (KANBANOS_CONTINUUM_SCENARIO=1)`,
+    };
+  }
   return mirrorEventImpl(nodeId, event, title, owner, expectedEvidence, false);
 }
 
@@ -1958,14 +2029,14 @@ function drivePlan(
         results.push(...queueRemaining(index + 1));
         break;
       }
-      const landResult = mirrorEvent(nodeId, landEvent, title, owner, expectedEvidence);
+      const landResult = mirrorEventImpl(nodeId, landEvent, title, owner, expectedEvidence, false);
       results.push(landResult);
       if (landResult.queued) {
         results.push(...queueRemaining(index + 1));
         break;
       }
     } else {
-      const result = mirrorEvent(nodeId, kernelEvent, title, owner);
+      const result = mirrorEventImpl(nodeId, kernelEvent, title, owner, undefined, false);
       results.push(result);
       // Infrastructure failure of this event was queued by guarded():
       // driving the next planned event against the still-unadvanced
