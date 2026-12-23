@@ -55,6 +55,16 @@ describe("collectConnectorDisableAttempts (F-8 case variants)", () => {
       }).filter((attempt) => attempt.id === "realm"),
     ).toHaveLength(3);
   });
+
+  it("F-3: `_`/`-`-edge bulk tokens judge as their stripped id, matching the realm-client stripper", () => {
+    const ids = (bulk: string) =>
+      collectConnectorDisableAttempts({ env: { KANBANOS_DISABLE_CONNECTORS: bulk } }).map((a) => a.id);
+    expect(ids("_realm_")).toEqual(["realm"]);
+    expect(ids("-realm-")).toEqual(["realm"]);
+    expect(ids("realm_")).toEqual(["realm"]);
+    expect(ids("_swarm_")).toEqual(["swarm"]);
+    expect(ids("(swarm);(realm)")).toEqual(["swarm", "realm"]);
+  });
 });
 
 describe("recordProtocolRealmDisableAttempts (entrypoint sink selection)", () => {
@@ -459,6 +469,23 @@ describe("recordProtocolRealmDisableAttemptsOnFailure (F-3 catch path)", () => {
     expect(plugins).toEqual([]);
     expect(await disposePerSessionRealmPlugin(plugins, plugin)).toBe(true);
     expect(closes).toBe(1);
+  });
+
+  it("round-8 F-5: a concurrent unbounded dispose sharing a timed-out owner's attempt awaits the pending close", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let closes = 0;
+    const plugin = { close: async () => { closes++; await gate; } };
+    const plugins: { close(): Promise<void> }[] = [plugin];
+    const first = disposePerSessionRealmPlugin(plugins, plugin, undefined, { closeTimeoutMs: 20 });
+    const second = disposePerSessionRealmPlugin(plugins, plugin);
+    expect(await first).toBe(false);
+    expect(closes).toBe(1);
+    expect(plugins).toEqual([plugin]);
+    release();
+    expect(await second).toBe(true);
+    expect(closes).toBe(1);
+    expect(plugins).toEqual([]);
   });
 
   it("round-4 F-4: bind tolerates a non-writable close (configurable installs fallback, non-configurable does not throw)", async () => {

@@ -466,7 +466,21 @@ export async function disposePerSessionRealmPlugin(
     try {
       await awaitBounded(inFlight);
     } catch {
-      // The owning disposal already reported the failure via onError.
+      // The owning disposal already reported the failure via onError —
+      // unless its bounded attempt merely timed out while the underlying
+      // close is still running: then no settlement has run yet and the
+      // WeakSet answer would be a premature `false` for a close that may
+      // still succeed. Fall through to that same pending close (bounded
+      // by this caller's own timeout) instead of a second `close()`,
+      // mirroring a caller that arrives after the timeout.
+      const pendingClose = pendingPerSessionCloses.get(plugin);
+      if (pendingClose !== undefined) {
+        try {
+          await awaitBounded(pendingClose);
+        } catch (error) {
+          report(error);
+        }
+      }
     }
     return successfullyDisposedPerSessionPlugins.has(plugin);
   }

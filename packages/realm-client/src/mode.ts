@@ -72,8 +72,16 @@ export function stripRealmDisableEnvKeys(result: Record<string, string | undefin
     } else if (lower === REALM_DISABLE_CONNECTORS_ENV_KEY.toLowerCase()) {
       sawBulkDisableList = true;
       const parts = (result[key] ?? "").split(/([,\s]+)/);
-      let rebuilt = "";
-      for (let index = 0; index < parts.length; index += 2) {
+      // Collect kept tokens first and join them afterwards: emitting a
+      // token's trailing separator eagerly leaves dangling `;`/`,` clusters
+      // when the following sub-token is dropped (`swarm;realm,core` rebuilt
+      // as `swarm;,core`, `(swarm);(realm)` as `swarm;`). The separator
+      // between two kept tokens is the one that followed the earlier kept
+      // token: its `;` cluster separator when the next kept token is in the
+      // same `;` cluster, otherwise the primary separator after that
+      // token's whole cluster.
+      const kept: { text: string; cluster: number; intraSeparator: string; clusterSeparator: string }[] = [];
+      for (let index = 0, cluster = 0; index < parts.length; index += 2, cluster++) {
         const token = parts[index] ?? "";
         const separator = parts[index + 1] ?? "";
         if (token.length === 0) continue;
@@ -84,12 +92,15 @@ export function stripRealmDisableEnvKeys(result: Record<string, string | undefin
         const subParts = token.split(/(;+)/);
         for (let subIndex = 0; subIndex < subParts.length; subIndex += 2) {
           const subToken = subParts[subIndex] ?? "";
-          const subSeparator = subParts[subIndex + 1] ?? separator;
+          const intraSeparator = subParts[subIndex + 1] ?? "";
           // Emit the punctuation-stripped token (same leading/trailing strip
-          // downstream parsers apply), not the verbatim token: `(swarm)` must
-          // be emitted as `swarm`, or a child stripping punctuation would see
-          // a token the dedup here did not account for.
-          const strippedToken = subToken.replace(/^[^a-z0-9_-]+/i, "").replace(/[^a-z0-9_-]+$/, "");
+          // downstream parsers apply: `[^a-z0-9]` at both edges, exactly as
+          // `isRealmLikeBulkToken` and `collectConnectorDisableAttempts`
+          // judge the token, so `_realm_`/`-realm-` are dropped here and
+          // recorded as `realm` downstream), not the verbatim token:
+          // `(swarm)` must be emitted as `swarm`, or a child stripping
+          // punctuation would see a token the dedup here did not account for.
+          const strippedToken = subToken.replace(/^[^a-z0-9]+/i, "").replace(/[^a-z0-9]+$/, "");
           const canonicalToken = strippedToken.toLowerCase();
           if (
             strippedToken.length === 0 ||
@@ -99,8 +110,20 @@ export function stripRealmDisableEnvKeys(result: Record<string, string | undefin
             continue;
           }
           seenBulkTokens.add(canonicalToken);
-          rebuilt += strippedToken + subSeparator;
+          kept.push({ text: strippedToken, cluster, intraSeparator, clusterSeparator: separator });
         }
+      }
+      let rebuilt = "";
+      for (let keptIndex = 0; keptIndex < kept.length; keptIndex++) {
+        const entry = kept[keptIndex]!;
+        if (keptIndex > 0) {
+          const previous = kept[keptIndex - 1]!;
+          rebuilt +=
+            previous.cluster === entry.cluster
+              ? previous.intraSeparator || previous.clusterSeparator || ","
+              : previous.clusterSeparator || previous.intraSeparator || ",";
+        }
+        rebuilt += entry.text;
       }
       bulkValue = bulkValue.length > 0 && rebuilt.length > 0 ? `${bulkValue.replace(/[,\s;]+$/, "")},${rebuilt}` : bulkValue + rebuilt;
       delete result[key];

@@ -270,8 +270,12 @@ export function collectConnectorDisableAttempts(input: {
     for (const rawId of bulk.split(/[,\s;]+/).filter((part) => part.length > 0)) {
       // Lower-case so case variants (`REALM`, `"Realm"`) match the exact
       // `realm` id check downstream recording applies (audit must not be
-      // bypassable by casing the bulk token the overlay strips).
-      const id = rawId.replace(/^[^a-z0-9_-]+/i, "").replace(/[^a-z0-9_-]+$/, "").toLowerCase();
+      // bypassable by casing the bulk token the overlay strips). The edge
+      // strip is `[^a-z0-9]` at both ends — exactly the stripper's
+      // (`isRealmLikeBulkToken`/`stripRealmDisableEnvKeys` in
+      // `@kanbanos/realm-client`), so `_realm_`/`-realm-`/`realm_` judge as
+      // `realm` here and are dropped there, never surviving one path only.
+      const id = rawId.replace(/^[^a-z0-9]+/i, "").replace(/[^a-z0-9]+$/, "").toLowerCase();
       if (id.length > 0) attempts.push({ id, source: "env:KANBANOS_DISABLE_CONNECTORS" });
     }
   }
