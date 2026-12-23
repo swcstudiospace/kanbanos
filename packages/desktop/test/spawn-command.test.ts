@@ -40,14 +40,15 @@ describe("Windows shell command quoting", () => {
     }
   });
 
-  it("含 tab 的合法参数/路径应加引号而非硬失败，字面 %/! 不得被共享 helper 拒绝", () => {
+  it("含 tab 的合法参数/路径应加引号而非硬失败，% 与 ! 必须拒绝（cmd 展开防注入，F-14）", () => {
     expect(quoteArgsForWindowsShell(["a\tb"])).toEqual(['"a\tb"']);
     expect(quoteWindowsShellCommand("C:\\My Dir\tTools\\pnpm.cmd")).toBe('"C:\\My Dir\tTools\\pnpm.cmd"');
-    // 既有路径可含 %（如 %TEMP% 式或目录名带 %）：无空白原样返回，含空白加引号。
-    expect(quoteArgsForWindowsShell(["C:\\Tools%PATH%\\x"])).toEqual(["C:\\Tools%PATH%\\x"]);
-    expect(quoteArgsForWindowsShell(["C:\\My Dir%\\x"])).toEqual(['"C:\\My Dir%\\x"']);
-    expect(quoteArgsForWindowsShell(["a!b"])).toEqual(["a!b"]);
-    expect(quoteWindowsShellCommand("C:\\Tools%PATH%\\pnpm.cmd")).toBe("C:\\Tools%PATH%\\pnpm.cmd");
+    // cmd.exe 在引号内仍展开 %VAR%（延迟展开时 !VAR!），字面 %/! 经 shell:true 不得放行。
+    for (const bad of ["C:\\Tools%PATH%\\x", "C:\\My Dir%\\x", "a!b", "%TEMP%\\x", "!PATH!\\x"]) {
+      expect(() => quoteArgsForWindowsShell([bad])).toThrow();
+    }
+    expect(() => quoteWindowsShellCommand("C:\\Tools%PATH%\\pnpm.cmd")).toThrow();
+    expect(() => quoteWindowsShellCommand("C:\\Tools!PATH!\\pnpm.cmd")).toThrow();
   });
 
   it("参数含双引号或换行时必须拒绝，含空格参数应加引号且结尾反斜杠拒绝而非翻倍", () => {
@@ -67,8 +68,10 @@ describe("spawn failure exit code", () => {
     expect(spawnFailureExitCode({ status: null, signal: "SIGTERM", error: undefined })).toBe(1);
     expect(spawnFailureExitCode({ status: null, signal: null, error: new Error("spawn failed") })).toBe(1);
     expect(spawnFailureExitCode({ status: null, signal: null, error: undefined })).toBe(1);
-    // error 与显式 status 共存（如 timeout/maxBuffer kill）时真实退出码原样传播，不得折叠成 1。
-    expect(spawnFailureExitCode({ status: 0, signal: null, error: new Error("maxBuffer exceeded") })).toBe(0);
-    expect(spawnFailureExitCode({ status: 2, signal: null, error: new Error("timeout") })).toBe(2);
+    // F-13: error 与 status 共存（如 timeout/maxBuffer kill）一律失败关闭为 1——
+    // status:0+error 不得洗成成功（shim 会继续下一步并退出 0），非零 status 亦然。
+    expect(spawnFailureExitCode({ status: 0, signal: null, error: new Error("maxBuffer exceeded") })).toBe(1);
+    expect(spawnFailureExitCode({ status: 2, signal: null, error: new Error("timeout") })).toBe(1);
+    expect(spawnFailureExitCode({ status: 0, signal: "SIGTERM", error: undefined })).toBe(1);
   });
 });

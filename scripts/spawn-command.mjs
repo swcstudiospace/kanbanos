@@ -30,10 +30,10 @@ export function resolveSpawnRuntimeOptions(command, platform = process.platform)
 // CRT argv 规则，对 .cmd shim 的 cmd.exe 解析会改写路径，故不做翻倍。
 // 制表符 (\u0009) 例外：它是合法空白（见下方 \s needs-quote 检查），含 tab 的
 // 路径/参数应被加引号而非硬失败，故从控制字符范围中排除 \t。
-// % 与 ! 不在此拒绝：字面 %/!（含 %TEMP% 式既有路径）是通用调用方的合法输入，
-// 此前经引号放行；在共享 helper 里一律拒绝会破坏无关调用方。需要严格校验的
-// 调用方（如 smoke-all 从 `where` 解析出的 pnpm 路径）须在本地另行拒绝 %/!。
-const windowsShellUnsafePattern = /[\u0000-\u0008\u000a-\u001f"&|<>^]/;
+// F-14: % 与 ! 同样拒绝——cmd.exe 即使在双引号内也会展开 %VAR%，延迟展开开启时
+// 还会展开 !VAR!，字面量经 shell:true 到达 cmd 后可能改道执行或篡改路径，
+// 共享 helper 无法可靠转义，故与元字符一并失败关闭。
+const windowsShellUnsafePattern = /[\u0000-\u0008\u000a-\u001f"&|<>^%!]/;
 const windowsShellNeedsQuotePattern = /\s/;
 export function quoteArgsForWindowsShell(args) {
   return args.map((arg) => {
@@ -65,11 +65,11 @@ export function quoteWindowsShellCommand(command) {
 // spawnSync 被信号终止时 status 为 null；映射为显式失败码 1（由调用方记录 signal），
 // 不能用 `status ?? 1` 静默吞掉信号语义。0 表示成功。
 export function spawnFailureExitCode(result) {
-  // 显式 status 优先原样传播（哪怕 error 同时被填充，如 timeout/maxBuffer kill）：
-  // 子进程真实退出码（如 :nsis 的 2）不得被折叠成 1；仅无 status 时才由
-  // signal/error 映射为 1。
-  if (typeof result.status === "number") return result.status;
+  // F-13: result.error（spawn 失败/timeout/maxBuffer kill 等）一律显式失败 1——
+  // Node 在 buffering 失败时可能同时给出 status:0，系统一传播 status 会把子进程失败
+  // 洗成成功（shim 继续下一步并最终退出 0）；error 与非零 status 共存也同样失败关闭。
   if (result.error || result.signal) return 1;
+  if (typeof result.status === "number") return result.status;
   return 1;
 }
 

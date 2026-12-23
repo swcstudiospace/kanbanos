@@ -73,8 +73,9 @@ for (const step of steps) {
     // 试图直接 CreateProcess 整个多词字符串。
     ? spawnSync(`${pnpmCommand} ${quoteArgsForWindowsShell(args).join(" ")}`, [], { stdio: "inherit", ...runtimeOptions, shell: true })
     : spawnSync(pnpmCommand, args, { stdio: "inherit", ...runtimeOptions });
-  // F-5: 不在此先按 r.error 退出 1——error 与显式 status 共存时由
-  // spawnFailureExitCode 原样传播真实退出码（如 :nsis 的 2）。
+  // F-13: r.error（spawn/timeout/maxBuffer）由 spawnFailureExitCode 一律映射失败 1，
+  // 不得以 status:0 洗成成功继续下一步；此处先大声记录 error/signal 再失败关闭。
+  if (r.error) console.error(`auto-update-source-security-smoke: pnpm run ${step} spawn error: ${r.error.message || r.error}`);
   if (r.signal) console.error(`auto-update-source-security-smoke: pnpm run ${step} terminated by signal ${r.signal}`);
   const exitCode = spawnFailureExitCode(r);
   if (exitCode !== 0) process.exit(exitCode);

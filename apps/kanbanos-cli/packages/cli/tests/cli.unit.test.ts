@@ -1209,6 +1209,41 @@ test("command center localizes the Coding Plan setup picker", async () => {
   assert.equal(result.selection?.items[2]?.input?.placeholder, "粘贴 API key");
 });
 
+// F-16: complete pre-login dummy — explicit core surface plus a Proxy trap returning a
+// harmless stub for any other CommandCenterApp member, so a regression touching a
+// missing method before login surfaces via the appCreated/resumeCalls counters below
+// instead of a TypeError masking them. "then"/symbols stay undefined to avoid thenable traps.
+function createPreLoginDummyApp(locale: string) {
+  const dummyTarget = {
+    getLocale: () => locale,
+    getModel: () => "openai/gpt-test",
+    getTheme: () => undefined,
+    getThoughtLevel: () => "medium",
+    listModels: () => [],
+    listThoughtLevels: () => [],
+    runtime: {} as never,
+    sessionId: "should-not-be-created",
+    submitPrompt: async () => {
+      throw new Error("submitPrompt should not be called before login");
+    },
+    traceId: "should-not-be-created",
+    resume: async () => ({
+      appliedMessageCount: 0,
+      directory: "",
+      interruptedToolCount: 0,
+      messageCount: 0,
+      partCount: 0,
+    }),
+  };
+  return new Proxy(dummyTarget, {
+    get(target, prop) {
+      if (prop in target) return Reflect.get(target, prop);
+      if (typeof prop === "symbol" || prop === "then") return undefined;
+      return () => undefined;
+    },
+  }) as never;
+}
+
 test("command center keeps local commands usable before login", async () => {
   let appCreated = false;
   let resumeCalls = 0;
@@ -1218,20 +1253,7 @@ test("command center keeps local commands usable before login", async () => {
     // an unexpected call is detected purely by the counter assertion.
     getApp: async () => {
       appCreated = true;
-      return {
-        getLocale: () => "en-US",
-        getModel: () => "openai/gpt-test",
-        // 与 ok-path mock 对齐补 getTheme：回归若在登录前路径误调 getApp，
-        // metadata 的非可选触达面不会先抛 TypeError 掩盖计数器断言信号。
-        getTheme: () => undefined,
-        getThoughtLevel: () => "medium",
-        runtime: {} as never,
-        sessionId: "should-not-be-created",
-        submitPrompt: async () => {
-          throw new Error("submitPrompt should not be called before login");
-        },
-        traceId: "should-not-be-created",
-      } as never;
+      return createPreLoginDummyApp("en-US");
     },
     getLocale: () => "en-US",
     // 登录判定改为“是否存在可选模型”，由注入的检查器回答，命令中心自身不创建 App。
@@ -1275,18 +1297,7 @@ test("command center localizes the pre-login prompt in zh-CN", async () => {
   const zhCommandCenter = createCommandCenter({
     getApp: async () => {
       zhAppCreated = true;
-      return {
-        getLocale: () => "zh-CN",
-        getModel: () => "openai/gpt-test",
-        getTheme: () => undefined,
-        getThoughtLevel: () => "medium",
-        runtime: {} as never,
-        sessionId: "should-not-be-created",
-        submitPrompt: async () => {
-          throw new Error("submitPrompt should not be called before login");
-        },
-        traceId: "should-not-be-created",
-      } as never;
+      return createPreLoginDummyApp("zh-CN");
     },
     getLocale: () => "zh-CN",
     hasSelectableModels: async () => false,

@@ -110,13 +110,15 @@ function scrubSmokeText(text) {
       // 全值枚举所有长度 >=8 的子串（不按值长设上限）：>64 字符的真实形状令牌截断/拆分泄漏同样须脱敏；
       // 枚举结果经 cacheKey 只构建一次，日志热路径不重算。
       fragments.add(value);
-      // F-47: only the full value plus fixed 8-char windows (not every length 8..16 substring).
-      for (let i = 0; i + 8 <= value.length; i++) fragments.add(value.slice(i, i + 8));
+      // F-15: full value plus every window of length 8..16 — any >=8-char truncated/
+      // separator-split leak contains a substring of one of those lengths, so it is
+      // scrubbed here (before persist), not only found by the parent assertion.
+      for (let len = 8; len <= 16; len++) for (let i = 0; i + len <= value.length; i++) fragments.add(value.slice(i, i + len));
     }
     const values = [...new Set([tokenForScrub, errorForScrub, rawSecretForScrub].filter(Boolean))];
     const literalVariants = new Set();
     for (const value of values) {
-      for (const variant of [value, encodeURIComponent(value), encodeURI(value), Buffer.from(value).toString('base64'), Buffer.from(value).toString('base64url'), Buffer.from(value).toString('hex'), Buffer.from(value).toString('hex').toUpperCase(), Buffer.from(value, 'utf16le').toString('base64'), Buffer.from(value, 'utf16le').toString('hex')]) if (variant) { literalVariants.add(variant); for (let i = 0; i + 8 <= variant.length; i++) literalVariants.add(variant.slice(i, i + 8)); }
+      for (const variant of [value, encodeURIComponent(value), encodeURI(value), Buffer.from(value).toString('base64'), Buffer.from(value).toString('base64url'), Buffer.from(value).toString('hex'), Buffer.from(value).toString('hex').toUpperCase(), Buffer.from(value, 'utf16le').toString('base64'), Buffer.from(value, 'utf16le').toString('hex')]) if (variant) { literalVariants.add(variant); for (let len = 8; len <= 16; len++) for (let i = 0; i + len <= variant.length; i++) literalVariants.add(variant.slice(i, i + len)); }
     }
     for (const frag of fragments) literalVariants.add(frag);
     // F-15: separator-tolerant regexes cover not only full token/error values but also
@@ -129,7 +131,7 @@ function scrubSmokeText(text) {
       for (const enc of [value, encodeURIComponent(value), encodeURI(value), Buffer.from(value).toString('base64'), Buffer.from(value).toString('base64url'), Buffer.from(value).toString('hex'), Buffer.from(value).toString('hex').toUpperCase(), Buffer.from(value, 'utf16le').toString('base64'), Buffer.from(value, 'utf16le').toString('hex')]) {
         if (!enc) continue;
         sepLiterals.add(enc);
-        for (let i = 0; i + 8 <= enc.length; i++) sepLiterals.add(enc.slice(i, i + 8));
+        for (let len = 8; len <= 16; len++) for (let i = 0; i + len <= enc.length; i++) sepLiterals.add(enc.slice(i, i + len));
       }
     }
     for (const lit of sepLiterals) literalVariants.add(lit);
@@ -495,6 +497,16 @@ function scrubSmokeValue(v) {
     }
   }
   assertNoExitCalled();
+  // F-17: final applied-feed sample at emission (after quiet window/install attempts) for every
+  // packaged path incl. triggerInstall — an evil feed applied via a captured original/bound
+  // setFeedURL after the last captured github feedCall is sampled here, so the parent's
+  // last-call check is never the sole proof of the final applied feed.
+  if (scenario.packaged) {
+    try {
+      const feedAtEmission = typeof autoUpdater.getFeedURL === 'function' ? autoUpdater.getFeedURL() : null;
+      appliedFeedProvider = feedProviderOf(feedAtEmission);
+    } catch { appliedFeedProvider = null; }
+  }
   const result = scrubSmokeValue({
     scenario, deepLinks, startup,
     autoFlags,
@@ -970,13 +982,13 @@ async function runFixture(scenario, root, extraEnv) {
   // 覆盖被截断/拆分的片段泄漏（长度 >=8 的原文子串）：完整值之外只命中同样敏感的片段。
   // F-26: fragment lengths bounded to 8..16 plus the full value (longer leaked substrings
   // still contain an 8..16 fragment for assertions); never enumerate all lengths 8..n.
-  const fragmentsOf = (value) => { const out = [value]; for (let i = 0; i + 8 <= value.length; i++) out.push(value.slice(i, i + 8)); return out; };
+  const fragmentsOf = (value) => { const out = [value]; for (let len = 8; len <= 16; len++) for (let i = 0; i + len <= value.length; i++) out.push(value.slice(i, i + len)); return out; };
   // F-11: fragments 与分隔符正则只依赖常量 secret，每 runFixture 预计算一次；
   // scrub/assertNoSensitiveLeak 复用缓存，不再每调用重算片段或重编译数百条 RegExp。
   const secretFragments = [...new Set([...fragmentsOf(SENSITIVE_TOKEN), ...fragmentsOf(SENSITIVE_ERROR)])];
   // F-36/F-6: 编码片段（base64/hex 等的滑动 8 字符窗口，i+=1 与断言同款）也入 scrub 集——落盘 runtime.log 先脱敏后断言，
   // 截断编码泄漏须在写盘前被替换，而非只在 assert 集里事后大声失败却把片段留在 CI 产物中。
-  const encodedFragments = [...new Set([SENSITIVE_TOKEN, SENSITIVE_ERROR].flatMap((raw) => encodingsOf(raw).flatMap((enc) => { const out = []; for (let i = 0; i + 8 <= enc.length; i++) out.push(enc.slice(i, i + 8)); return out; })))];
+  const encodedFragments = [...new Set([SENSITIVE_TOKEN, SENSITIVE_ERROR].flatMap((raw) => encodingsOf(raw).flatMap((enc) => { const out = []; for (let len = 8; len <= 16; len++) for (let i = 0; i + len <= enc.length; i++) out.push(enc.slice(i, i + len)); return out; })))];
   const scrubVariants = [...new Set([...encodingsOf(SENSITIVE_TOKEN), ...encodingsOf(SENSITIVE_ERROR), ...secretFragments, ...encodedFragments].filter(Boolean))].sort((a, b) => b.length - a.length);
   // F-32: 与 fixture scrubSmokeText 同款——字符间可插 [\s|,;"'] 的分隔符版本一并脱敏；
   // 断言对整文剥除该分隔符集合后查完整值与 >=8 片段，覆盖 'sensitive-|fixture-token' 式拆分。
@@ -994,7 +1006,7 @@ async function runFixture(scenario, root, extraEnv) {
     const joined = String(text).replace(/[\s|,;"']+/g, "");
     for (const raw of [SENSITIVE_TOKEN, SENSITIVE_ERROR]) assert.ok(!joined.includes(raw), "sensitive fixture value must not persist (separator-stripped) in " + label);
     for (const frag of secretFragments) assert.ok(!joined.includes(frag), "sensitive fixture fragment must not persist (separator-stripped) in " + label);
-    for (const raw of [SENSITIVE_TOKEN, SENSITIVE_ERROR]) for (const enc of encodingsOf(raw)) { assert.ok(!joined.includes(enc), "sensitive fixture encoding must not persist in " + label); for (let i = 0; i + 8 <= enc.length; i++) assert.ok(!joined.includes(enc.slice(i, i + 8)), "sensitive fixture encoded fragment must not persist in " + label); }
+    for (const raw of [SENSITIVE_TOKEN, SENSITIVE_ERROR]) for (const enc of encodingsOf(raw)) { assert.ok(!joined.includes(enc), "sensitive fixture encoding must not persist in " + label); for (let len = 8; len <= 16; len++) for (let i = 0; i + len <= enc.length; i++) assert.ok(!joined.includes(enc.slice(i, i + len)), "sensitive fixture encoded fragment must not persist in " + label); }
   };
   // 最小 env 白名单：不 spreading process.env，避免外层凭据被无谓地继承给夹具子进程。
   const envAllowlist = ["PATH", "HOME", "USERPROFILE", "SystemRoot", "windir", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL", "TZ", "DISPLAY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"];
