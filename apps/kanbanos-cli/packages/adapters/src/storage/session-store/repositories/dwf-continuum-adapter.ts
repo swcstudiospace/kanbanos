@@ -60,7 +60,7 @@
 
 import { execFileSync } from "node:child_process";
 import { createHmac, randomBytes } from "node:crypto";
-import { accessSync, appendFileSync, chmodSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, closeSync, constants, existsSync, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -548,6 +548,34 @@ function resolveExecutable(value: string | undefined, trustedDirs: string[], lab
   throw new Error(`${label} not found in trusted locations; set an absolute-path override`);
 }
 
+/**
+ * The plane token extracted by the publisher must never be presented to a
+ * non-loopback host: CONTINUUM_NATS_URL is env/config-influenceable, so
+ * only loopback NATS URLs are accepted (the bendsql DSN hardcodes
+ * 127.0.0.1 for the same reason). Anything else fails closed at config
+ * resolution, before any credential is read or sent.
+ */
+function assertLoopbackNatsUrl(raw: string): string {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error(`CONTINUUM_NATS_URL is not a valid URL: ${raw}`);
+  }
+  if (url.protocol !== "nats:" && url.protocol !== "tls:") {
+    throw new Error(`CONTINUUM_NATS_URL scheme must be nats/tls: ${raw}`);
+  }
+  const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  const isLoopback =
+    host === "localhost" ||
+    host === "::1" ||
+    /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
+  if (!isLoopback) {
+    throw new Error(`CONTINUUM_NATS_URL must name a loopback host: ${raw}`);
+  }
+  return raw;
+}
+
 function defaultConfig(): AdapterConfig {
   const env = process.env;
   const home = homedir();
@@ -558,7 +586,7 @@ function defaultConfig(): AdapterConfig {
     bendsql: resolveExecutable(env.CONTINUUM_BENDSQL, trustedDirs, "bendsql"),
     passFile: env.CONTINUUM_PASS_FILE ?? join(home, ".continuum/databend-omega.pass"),
     python: resolveExecutable(env.CONTINUUM_PYTHON, trustedDirs, "python3"),
-    natsUrl: env.CONTINUUM_NATS_URL ?? "nats://127.0.0.1:4422",
+    natsUrl: assertLoopbackNatsUrl(env.CONTINUUM_NATS_URL ?? "nats://127.0.0.1:4422"),
     publishScript: siblingFile("dwf-continuum-publish.py"),
     schemaFile: siblingFile("dwf-continuum-schema.sql"),
   };
@@ -583,6 +611,14 @@ export function initContinuumAdapter(): boolean {
   // Ready only once the schema is actually applied; a failed ensureSchema
   // is queued and retried by the next init attempt instead of pretending
   // the tables exist.
+  // Replay durable mirror intents left by a crashed/exited prior process.
+  if (continuumReady()) {
+    try {
+      flushOutbox();
+    } catch {
+      // Entries stay queued for the next flush.
+    }
+  }
   return continuumReady();
 }
 
@@ -599,16 +635,47 @@ export function continuumReady(): boolean {
 
 const pendingMirrors: Array<() => void> = [];
 let mirroringScheduled = false;
+let shutdownHookRegistered = false;
+let flushingOutbox = false;
 
-/** Enqueue one mirror thunk for deferred execution (never throws). */
-export function enqueueMirror(run: () => unknown): void {
-  pendingMirrors.push(() => {
-    try {
-      run();
-    } catch {
-      // Mirror failures never throw into the journal store.
+/** Serializable mirror intent, appended durably (signed outbox + fsync) at journal-commit time so a crash before drain cannot lose it. */
+export type MirrorIntent =
+  | { op: "mirrorRunCreate"; args: { record: RunRecord } }
+  | { op: "mirrorRunStatus"; args: { runId: string; from?: string; to: string; scriptHash?: string; reason?: string } }
+  | { op: "mirrorNodeTransition"; args: { record: NodeRecord; previous?: NodeRecord } };
+
+/** Enqueue one mirror for deferred execution (never throws). Intent form is durable before returning; the deferred drain (setImmediate, beforeExit, next init/flushOutbox) replays it in order. */
+export function enqueueMirror(intent: MirrorIntent | (() => unknown)): void {
+  try {
+    if (typeof intent === "function") {
+      const run = intent;
+      pendingMirrors.push(() => {
+        try {
+          run();
+        } catch {
+          // Mirror failures never throw into the journal store.
+        }
+      });
+    } else {
+      toOutbox(outboxConfig(), intent.op, intent.args, new Error("mirror enqueued"), true);
     }
-  });
+  } catch {
+    return;
+  }
+  if (!shutdownHookRegistered) {
+    shutdownHookRegistered = true;
+    try {
+      process.once("beforeExit", () => {
+        try {
+          flushPendingMirrors();
+        } catch {
+          // Durable intents survive exit regardless; next init replays them.
+        }
+      });
+    } catch {
+      // Best-effort drain-on-shutdown registration.
+    }
+  }
   if (!mirroringScheduled) {
     mirroringScheduled = true;
     setImmediate(() => {
@@ -617,13 +684,18 @@ export function enqueueMirror(run: () => unknown): void {
   }
 }
 
-/** Drain queued mirrors synchronously. Returns how many ran. */
+/** Drain queued mirrors synchronously (legacy thunks, then durable outbox intents). Returns how many ran/flushed. */
 export function flushPendingMirrors(): number {
   mirroringScheduled = false;
   let ran = 0;
   while (pendingMirrors.length) {
     (pendingMirrors.shift() as () => void)();
     ran++;
+  }
+  try {
+    ran += flushOutbox().flushed;
+  } catch {
+    // Durable intents remain in the outbox for the next flush/init.
   }
   return ran;
 }
@@ -753,6 +825,7 @@ function unquoteField(raw: string): string {
 }
 
 function publish(cfg: AdapterConfig, subject: string, payload: unknown): string {
+  assertLoopbackNatsUrl(cfg.natsUrl);
   const dir = mkdtempSync(join(tmpdir(), "continuum-kanbanos-pub-"));
   try {
     const file = join(dir, "payload.json");
@@ -763,8 +836,10 @@ function publish(cfg: AdapterConfig, subject: string, payload: unknown): string 
         timeout: SUBPROCESS_TIMEOUT_MS,
         env: childEnv({
           CONTINUUM_NATS_URL: cfg.natsUrl,
-          ...(process.env.CONTINUUM_NATS_CONF ? { CONTINUUM_NATS_CONF: process.env.CONTINUUM_NATS_CONF } : {}),
-          ...(process.env.CONTINUUM_NATS_TOKEN_FILE
+          ...(process.env.CONTINUUM_NATS_CONF?.startsWith("/")
+            ? { CONTINUUM_NATS_CONF: process.env.CONTINUUM_NATS_CONF }
+            : {}),
+          ...(process.env.CONTINUUM_NATS_TOKEN_FILE?.startsWith("/")
             ? { CONTINUUM_NATS_TOKEN_FILE: process.env.CONTINUUM_NATS_TOKEN_FILE }
             : {}),
         }),
@@ -788,14 +863,37 @@ const OUTBOX_KEY_MIN_LENGTH = 32;
  * must never be trusted — and never silently overwritten either (that
  * would orphan entries signed with the winner's key under a race).
  */
+function currentUid(): number | undefined {
+  try {
+    return typeof process.getuid === "function" ? process.getuid() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The outbox directory must be a real, user-owned, non-group/world-writable directory (never a symlink): a pre-planted known key in a shared directory is not trusted. */
+function trustedOutboxDir(dir: string): boolean {
+  let st;
+  try {
+    st = lstatSync(dir);
+  } catch {
+    return false;
+  }
+  if (st.isSymbolicLink() || !st.isDirectory()) return false;
+  const uid = currentUid();
+  if (uid !== undefined && st.uid !== uid) return false;
+  return (st.mode & 0o022) === 0;
+}
+
 function readValidOutboxKey(keyPath: string): { status: "valid"; key: string } | { status: "invalid" } | { status: "missing" } {
   let stat;
   try {
-    stat = statSync(keyPath);
+    stat = lstatSync(keyPath);
   } catch {
     return { status: "missing" };
   }
-  if (!stat.isFile()) return { status: "invalid" };
+  if (stat.isSymbolicLink() || !stat.isFile()) return { status: "invalid" };
+  if (!trustedOutboxDir(dirname(keyPath))) return { status: "invalid" };
   try {
     const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
     if (uid !== undefined && stat.uid !== uid) return { status: "invalid" };
@@ -827,8 +925,27 @@ function outboxKey(cfg: AdapterConfig): string {
   const existing = readValidOutboxKey(keyPath);
   if (existing.status === "valid") return existing.key;
   if (existing.status === "invalid") return "";
+  const outboxDir = dirname(cfg.outboxPath);
   try {
-    mkdirSync(dirname(cfg.outboxPath), { recursive: true, mode: 0o700 });
+    let existingDir;
+    try {
+      existingDir = lstatSync(outboxDir);
+    } catch {
+      existingDir = undefined;
+    }
+    if (existingDir) {
+      if (existingDir.isSymbolicLink() || !existingDir.isDirectory()) return "";
+      const uid = currentUid();
+      if ((uid !== undefined && existingDir.uid !== uid) || (existingDir.mode & 0o022) !== 0) return "";
+    } else {
+      mkdirSync(outboxDir, { recursive: true, mode: 0o700 });
+      try {
+        chmodSync(outboxDir, 0o700);
+      } catch {
+        // Best-effort: mkdir's creation mode already applied.
+      }
+      if (!trustedOutboxDir(outboxDir)) return "";
+    }
   } catch {
     return "";
   }
@@ -862,7 +979,7 @@ function verifyOutboxEntry(cfg: AdapterConfig, entry: Record<string, unknown>, s
   return signOutboxEntry(cfg, unsigned) === sig;
 }
 
-function toOutbox(cfg: AdapterConfig, op: string, args: unknown, error: unknown): void {
+function toOutbox(cfg: AdapterConfig, op: string, args: unknown, error: unknown, quiet = false): void {
   // Never persist raw child-process error text: it can embed credentials or
   // connection details. Only the error class is recorded. Entries are HMAC
   // signed so flushOutbox never executes unsigned/forged JSONL: anyone who
@@ -877,28 +994,47 @@ function toOutbox(cfg: AdapterConfig, op: string, args: unknown, error: unknown)
   const line = JSON.stringify({ ...entry, ...(sig ? { sig } : {}) });
   try {
     const outboxDir = dirname(cfg.outboxPath);
-    const dirExisted = existsSync(outboxDir);
-    mkdirSync(outboxDir, { recursive: true, mode: 0o700 });
-    // Only tighten a directory this call created. A pre-existing/shared
-    // directory (e.g. CONTINUUM_OUTBOX under /tmp) keeps its permissions;
-    // the outbox file itself is still tightened below.
-    if (!dirExisted) {
+    let dirStat;
+    try {
+      dirStat = lstatSync(outboxDir);
+    } catch {
+      dirStat = undefined;
+    }
+    if (dirStat) {
+      if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) throw new Error("untrusted outbox directory");
+      const uid0 = currentUid();
+      if ((uid0 !== undefined && dirStat.uid !== uid0) || (dirStat.mode & 0o022) !== 0) throw new Error("untrusted outbox directory");
+    } else {
+      mkdirSync(outboxDir, { recursive: true, mode: 0o700 });
       try {
         chmodSync(outboxDir, 0o700);
       } catch {
         // Best-effort: mkdir's creation mode already applied.
       }
+      if (!trustedOutboxDir(outboxDir)) throw new Error("untrusted outbox directory");
     }
-    appendFileSync(cfg.outboxPath, `${line}\n`, { mode: 0o600 });
+    let existing;
     try {
-      chmodSync(cfg.outboxPath, 0o600);
+      existing = lstatSync(cfg.outboxPath);
     } catch {
-      // Best-effort tightening of a pre-existing file.
+      existing = undefined;
+    }
+    if (existing && (existing.isSymbolicLink() || !existing.isFile())) throw new Error("untrusted outbox file");
+    const fd = openSync(cfg.outboxPath, constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW, 0o600);
+    try {
+      const fst = fstatSync(fd);
+      const uid1 = currentUid();
+      if (!fst.isFile() || (uid1 !== undefined && fst.uid !== uid1)) throw new Error("untrusted outbox file");
+      fchmodSync(fd, 0o600);
+      writeSync(fd, `${line}\n`);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
     }
   } catch {
     // The outbox itself is best-effort; the warning below still fires.
   }
-  console.warn(`[dwf-continuum-adapter] ${op} failed, queued to outbox`);
+  if (!quiet) console.warn(`[dwf-continuum-adapter] ${op} failed, queued to outbox`);
 }
 
 /**
@@ -1209,6 +1345,51 @@ export function mirrorEvent(
   owner?: string,
   expectedEvidence?: EvidenceExpectation,
 ): MirrorResult {
+  return mirrorEventImpl(nodeId, event, title, owner, expectedEvidence, false);
+}
+
+function hasPendingOutboxForNode(cfg: AdapterConfig, nodeId: string): boolean {
+  try {
+    const lines = readFileSync(cfg.outboxPath, "utf8").split("\n").filter((l) => l.trim());
+    for (const line of lines) {
+      try {
+        const e = JSON.parse(line) as {
+          op?: string;
+          args?: {
+            nodeId?: string;
+            runId?: string;
+            record?: { runId?: string; siteId?: string; ordinal?: number };
+          };
+        };
+        const a = e.args;
+        if (!a) continue;
+        if (e.op === "mirrorEvent" && a.nodeId === nodeId) return true;
+        if (e.op === "mirrorRunCreate" && a.record?.runId && deriveRunNodeId(a.record.runId) === nodeId) return true;
+        if (e.op === "mirrorRunStatus" && a.runId && deriveRunNodeId(a.runId) === nodeId) return true;
+        if (
+          e.op === "mirrorNodeTransition" &&
+          a.record &&
+          deriveNodeId(a.record.runId ?? "", a.record.siteId ?? "", a.record.ordinal ?? 0) === nodeId
+        )
+          return true;
+      } catch {
+        // Unparseable lines are retained by flushOutbox; they never gate ordering.
+      }
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function mirrorEventImpl(
+  nodeId: string,
+  event: ContinuumEvent,
+  title?: string,
+  owner?: string,
+  expectedEvidence?: EvidenceExpectation,
+  replay: boolean,
+): MirrorResult {
   const base: MirrorResult = { nodeId, event: event.type, refused: true };
   if (!continuumReady() && isEnabled()) initContinuumAdapter();
   // Free-text fields must not contain tabs/newlines or they corrupt TSV
@@ -1246,6 +1427,19 @@ export function mirrorEvent(
     return { ...base, why: "kanbanos continuum adapter disabled or not initialised" };
   }
   const cfg = config as AdapterConfig;
+  // Ordering: never drive live past a not-yet-replayed outbox entry for
+  // this node (a queued ACTIVATE would make a live LAND machine-refuse
+  // and be dropped). Queue behind it instead; flushOutbox replays in
+  // file order, so the queued entries land in sequence.
+  if (!replay && !flushingOutbox && hasPendingOutboxForNode(cfg, nodeId)) {
+    toOutbox(
+      cfg,
+      "mirrorEvent",
+      { nodeId, event: safeEvent, ...(expectedEvidence ? { expectedEvidence } : {}) },
+      new Error("queued behind pending outbox entries for ordering"),
+    );
+    return { ...base, queued: true, why: "queued behind pending outbox entries to preserve ordering" };
+  }
   const result = guarded(
     "mirrorEvent",
     { nodeId, event: safeEvent, ...(expectedEvidence ? { expectedEvidence } : {}) },
@@ -1326,6 +1520,25 @@ export function mirrorEvent(
           throw error;
         }
         return { nodeId, event: event.type, refused: false, seq: replayIdx + 1, toState: rec.to };
+      }
+      // Replay-only: a queued entry whose exact payload was superseded
+      // by a live drive of the same event type (different timestamp)
+      // has already been applied at an earlier seq. Drop it as flushed
+      // (publishing the historical record) instead of retaining it
+      // forever as a poison refusal that blocks the outbox drain.
+      if (replay) {
+        const typeIdx = history.findIndex((rec) => rec.event === event.type);
+        if (typeIdx >= 0) {
+          const rec = history[typeIdx] as HistoryRecord;
+          try {
+            publish(cfg, `continuum.machine.${nodeId}`, { node_id: nodeId, seq: typeIdx + 1, ...rec });
+            persistSnapshot(cfg, actor, nodeId);
+          } catch (error) {
+            actors.delete(nodeId);
+            throw error;
+          }
+          return { nodeId, event: event.type, refused: false, seq: typeIdx + 1, toState: rec.to };
+        }
       }
       return {
         ...base,
@@ -1419,8 +1632,42 @@ function drivePlan(
     }
     return queuedResults;
   }
+  // Queue every remaining planned event (in plan order, seeding any
+  // LAND receipt first) instead of driving it live against the
+  // still-unadvanced actor: a live drive would machine-refuse and be
+  // dropped, permanently losing the terminal LAND/HOLD. flushOutbox
+  // replays the queued sequence in order once the plane recovers.
+  const queueRemaining = (fromIndex: number): MirrorResult[] => {
+    const cfg = config ?? outboxConfig();
+    const queuedResults: MirrorResult[] = [];
+    for (let i = fromIndex; i < plan.events.length; i++) {
+      const kernelEvent = plan.events[i] as ContinuumEvent;
+      if (kernelEvent.type === "LAND" && land) {
+        const expectedEvidence: EvidenceExpectation = {
+          outcome: land.outcome,
+          correlationId: land.correlationId,
+          detail: stripTabsNewlines(land.detail),
+          tool: land.tool,
+        };
+        const landEvent: ContinuumEvent = { ...kernelEvent, evidenceRef: `ledger://receipts/${land.receiptId}` };
+        toOutbox(
+          cfg,
+          "seedReceipt",
+          { id: land.receiptId, tool: land.tool, outcome: land.outcome, detail: stripTabsNewlines(land.detail), correlationId: land.correlationId },
+          new Error("queued behind earlier planned event"),
+        );
+        toOutbox(cfg, "mirrorEvent", { nodeId, event: landEvent, expectedEvidence }, new Error("queued behind earlier planned event"));
+        queuedResults.push({ nodeId, event: "LAND", refused: true, queued: true, why: "queued behind earlier planned event; queued to outbox" });
+      } else {
+        toOutbox(cfg, "mirrorEvent", { nodeId, event: kernelEvent }, new Error("queued behind earlier planned event"));
+        queuedResults.push({ nodeId, event: kernelEvent.type, refused: true, queued: true, why: "queued behind earlier planned event; queued to outbox" });
+      }
+    }
+    return queuedResults;
+  };
   const results: MirrorResult[] = [];
-  for (const kernelEvent of plan.events) {
+  for (let index = 0; index < plan.events.length; index++) {
+    const kernelEvent = plan.events[index] as ContinuumEvent;
     if (kernelEvent.type === "LAND" && land) {
       // Guard §4.1: seed the receipt citing the local evidence BEFORE the
       // LAND, then land behind it. If seeding failed, queue the LAND itself
@@ -1441,19 +1688,27 @@ function drivePlan(
           new Error("seedReceipt failed"),
         );
         results.push({ nodeId, event: "LAND", refused: true, why: "evidence seed failed; LAND queued to outbox" });
+        results.push(...queueRemaining(index + 1));
         break;
       }
       const landResult = mirrorEvent(nodeId, landEvent, title, owner, expectedEvidence);
       results.push(landResult);
-      if (landResult.queued) break;
+      if (landResult.queued) {
+        results.push(...queueRemaining(index + 1));
+        break;
+      }
     } else {
       const result = mirrorEvent(nodeId, kernelEvent, title, owner);
       results.push(result);
       // Infrastructure failure of this event was queued by guarded():
       // driving the next planned event against the still-unadvanced
       // actor would lose it to a machine refusal (and, for LAND, leave
-      // an orphan seeded receipt), so stop the plan here.
-      if (result.queued) break;
+      // an orphan seeded receipt), so queue the rest of the plan
+      // behind it instead of dropping the terminal event.
+      if (result.queued) {
+        results.push(...queueRemaining(index + 1));
+        break;
+      }
     }
   }
   return results;
@@ -1656,6 +1911,16 @@ export function board(prefix: string): Array<Record<string, string>> {
  * the outbox. Returns how many flushed and how many remain.
  */
 export function flushOutbox(): { flushed: number; remaining: number } {
+  if (flushingOutbox) return { flushed: 0, remaining: 0 };
+  flushingOutbox = true;
+  try {
+    return flushOutboxImpl();
+  } finally {
+    flushingOutbox = false;
+  }
+}
+
+function flushOutboxImpl(): { flushed: number; remaining: number } {
   // Resolve config when unset (fresh process, or init failed earlier):
   // try init once, then fall back to the outbox-only config so queued
   // entries are at least counted instead of reported as already gone.
@@ -1669,6 +1934,7 @@ export function flushOutbox(): { flushed: number; remaining: number } {
   }
   if (!config) return { flushed: 0, remaining: lines.length };
   const remaining: string[] = [];
+  const failedNodes = new Set<string>();
   let flushed = 0;
   for (const line of lines) {
     try {
@@ -1685,6 +1951,13 @@ export function flushOutbox(): { flushed: number; remaining: number } {
           outcome?: string;
           detail?: string;
           correlationId?: string;
+          record?: RunRecord | NodeRecord;
+          previous?: NodeRecord;
+          runId?: string;
+          from?: string;
+          to?: string;
+          scriptHash?: string;
+          reason?: string;
           title?: string;
           owner?: string;
         };
@@ -1694,12 +1967,35 @@ export function flushOutbox(): { flushed: number; remaining: number } {
       if (!verifyOutboxEntry(cfg, entry as unknown as Record<string, unknown>, entry.sig)) {
         remaining.push(line);
       } else if (entry.op === "mirrorEvent" && entry.args.nodeId && entry.args.event) {
-        // Only a confirmed success drops the entry: a refusal (infra
-        // failure queued again, receipt still missing, machine refusal)
-        // keeps it instead of silently losing the transition.
-        const res = mirrorEvent(entry.args.nodeId, entry.args.event, undefined, undefined, entry.args.expectedEvidence);
-        if (!res.refused) flushed++;
-        else remaining.push(line);
+        if (failedNodes.has(entry.args.nodeId)) {
+          // Ordering: an earlier entry for this node failed this flush;
+          // do not drive later events out of order against it.
+          remaining.push(line);
+        } else {
+          // Only a confirmed success drops the entry: a refusal (infra
+          // failure queued again, receipt still missing, machine refusal)
+          // keeps it instead of silently losing the transition.
+          const res = mirrorEventImpl(entry.args.nodeId, entry.args.event, undefined, undefined, entry.args.expectedEvidence, true);
+          if (!res.refused && !res.queued) flushed++;
+          else {
+            failedNodes.add(entry.args.nodeId);
+            remaining.push(line);
+          }
+        }
+      } else if (entry.op === "mirrorRunCreate" && entry.args.record) {
+        // Durable journal intent: sub-event failures are queued durably
+        // by drivePlan/mirrorEvent, so the intent itself is consumed.
+        mirrorRunCreate(entry.args.record as RunRecord);
+        flushed++;
+      } else if (entry.op === "mirrorRunStatus" && entry.args.runId && entry.args.to) {
+        mirrorRunStatus(entry.args.runId, entry.args.from, entry.args.to, {
+          scriptHash: entry.args.scriptHash,
+          reason: entry.args.reason,
+        });
+        flushed++;
+      } else if (entry.op === "mirrorNodeTransition" && entry.args.record) {
+        mirrorNodeTransition(entry.args.record as NodeRecord, entry.args.previous);
+        flushed++;
       } else if (entry.op === "seedReceipt" && entry.args.id) {
         // HMAC-verified above: only drivePlan's trusted journal-derived
         // seeding is queued under this op, so replay stamps the trusted caller.

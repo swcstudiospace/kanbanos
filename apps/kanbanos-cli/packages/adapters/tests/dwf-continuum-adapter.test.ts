@@ -10,7 +10,7 @@
 
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -38,7 +38,9 @@ import {
   planRunEvents,
   runReceiptId,
   board,
+  enqueueMirror,
   flushOutbox,
+  flushPendingMirrors,
   seedReceipt,
   sanitiseSegment,
   type MappingPlan,
@@ -641,6 +643,98 @@ describe("review regressions: atomic snapshot, ledger rebuild, outbox, LIKE, tok
         env: { ...process.env, CONTINUUM_NATS_CONF: conf },
       }).trim();
       expect(out).toBe("nested-token-123");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("drivePlan queues the remaining LAND behind a transiently failed ACTIVATE (ready path)", () => {
+    const plane = fakePlane(
+      `q=$(cat); case "$q" in *"CREATE TABLE"*) exit 0 ;; *) exit 1 ;; esac`,
+    );
+    try {
+      const results = mirrorNodeTransition({
+        runId: `queue${process.pid}`,
+        siteId: "n1",
+        ordinal: 0,
+        kind: "ask",
+        inputHash: "h1",
+        status: "completed",
+      });
+      expect(results).toHaveLength(2);
+      expect(results[0]).toMatchObject({ event: "ACTIVATE", queued: true });
+      expect(results[1]).toMatchObject({ event: "LAND", queued: true });
+      const outbox = readFileSync(plane.env.CONTINUUM_OUTBOX as string, "utf8");
+      expect(outbox).toContain('"type":"ACTIVATE"');
+      expect(outbox).toContain("seedReceipt");
+      expect(outbox).toContain('"type":"LAND"');
+    } finally {
+      plane.restore();
+    }
+  });
+
+  it("enqueueMirror durably appends the intent before any drain, then flushPendingMirrors replays it", () => {
+    const plane = fakePlane(`q=$(cat); printf '%s\\n' "$q" >> '__LOG__'`);
+    try {
+      enqueueMirror({
+        op: "mirrorNodeTransition",
+        args: {
+          record: {
+            runId: `durable${process.pid}`,
+            siteId: "n1",
+            ordinal: 0,
+            kind: "ask",
+            inputHash: "h1",
+            status: "running",
+          },
+        },
+      });
+      const queued = readFileSync(plane.env.CONTINUUM_OUTBOX as string, "utf8");
+      expect(queued).toContain("mirrorNodeTransition");
+      flushPendingMirrors();
+      const log = readFileSync(plane.log, "utf8");
+      expect(log).toContain("INSERT INTO continuum_transitions");
+    } finally {
+      plane.restore();
+    }
+  });
+
+  it("toOutbox never appends through a symlinked outbox path", () => {
+    const plane = fakePlane(`exit 1`);
+    try {
+      const victim = join(plane.dir, "victim.txt");
+      writeFileSync(victim, "keep\n");
+      symlinkSync(victim, plane.env.CONTINUUM_OUTBOX as string);
+      mirrorEvent(`symlink${process.pid}/n1`, { type: "ACTIVATE", at: AT });
+      expect(readFileSync(victim, "utf8")).toBe("keep\n");
+    } finally {
+      plane.restore();
+    }
+  });
+
+  it("publisher refuses a non-loopback CONTINUUM_NATS_URL before presenting the token", () => {
+    const dir = mkdtempSync(join(tmpdir(), "kanbanos-publish-loopback-"));
+    try {
+      const pub = stubbedPublisher(dir);
+      const token = join(dir, "nats-token");
+      writeFileSync(token, "tok123\n");
+      const py = fileURLToPath(
+        new URL("../src/storage/session-store/repositories/dwf-continuum-publish.py", import.meta.url),
+      );
+      const file = join(dir, "payload.json");
+      writeFileSync(file, "{}");
+      expect(() =>
+        execFileSync("python3", [py, "continuum.machine.r/n1-0", file], {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            PYTHONPATH: pub.stubDir,
+            NATS_STUB_LOG: pub.pubLog,
+            CONTINUUM_NATS_TOKEN_FILE: token,
+            CONTINUUM_NATS_URL: "nats://example.com:4222",
+          },
+        }),
+      ).toThrow();
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

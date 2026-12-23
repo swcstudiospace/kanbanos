@@ -59,13 +59,7 @@ import {
   type DwfRunRow,
   type DwfRunSessionListItem,
 } from "./dwf-journal-codecs.js";
-import {
-  enqueueMirror,
-  isEnabled,
-  mirrorNodeTransition,
-  mirrorRunCreate,
-  mirrorRunStatus,
-} from "./dwf-continuum-adapter.js";
+import { enqueueMirror, isEnabled } from "./dwf-continuum-adapter.js";
 import {
   countNodesByStatus,
   getRunRow,
@@ -151,7 +145,7 @@ class SqliteDwfJournalStore implements JournalStorePort, DwfRunIntrospectionQuer
         // Snapshot synchronously: the deferred drain must plan from the
         // values actually written, not a caller-mutated record.
         const recordSnapshot: RunRecord = { ...record, caps: record.caps ? { ...record.caps } : record.caps };
-        enqueueMirror(() => mirrorRunCreate(recordSnapshot));
+        enqueueMirror({ op: "mirrorRunCreate", args: { record: recordSnapshot } });
       }
     } catch {
       // The adapter never throws by contract; this guard keeps the hook
@@ -244,12 +238,16 @@ class SqliteDwfJournalStore implements JournalStorePort, DwfRunIntrospectionQuer
       const fromStatus = previousRun?.status;
       const scriptHash = previousRun?.scriptHash;
       const failureMessage = settlement?.failure?.message;
-      enqueueMirror(() =>
-        mirrorRunStatus(runId, fromStatus, status, {
+      enqueueMirror({
+        op: "mirrorRunStatus",
+        args: {
+          runId,
+          from: fromStatus,
+          to: status,
           scriptHash,
-          ...(failureMessage === undefined ? {} : { reason: `dwf run failed: ${failureMessage}` }),
-        }),
-      );
+          reason: failureMessage === undefined ? undefined : `dwf run failed: ${failureMessage}`,
+        },
+      });
     } catch {
       // Mirror failures never throw into the journal store.
     }
@@ -480,7 +478,7 @@ class SqliteDwfJournalStore implements JournalStorePort, DwfRunIntrospectionQuer
           ...(record.error ? { error: { ...record.error } } : {}),
         };
         const previousSnapshot: NodeRecord | undefined = previousNode ? { ...previousNode } : previousNode;
-        enqueueMirror(() => mirrorNodeTransition(recordSnapshot, previousSnapshot));
+        enqueueMirror({ op: "mirrorNodeTransition", args: { record: recordSnapshot, previous: previousSnapshot } });
       }
     } catch {
       // The adapter never throws by contract; fail-soft regardless.

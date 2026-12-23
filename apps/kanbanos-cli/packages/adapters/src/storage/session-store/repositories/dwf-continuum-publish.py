@@ -10,12 +10,33 @@ or from the file named by CONTINUUM_NATS_TOKEN_FILE; it is never printed.
 Prints the publish ack.
 """
 import asyncio
+import ipaddress
 import os
 import re
 import sys
 from pathlib import Path
+from urllib.parse import urlparse
 
 NATS_URL = os.environ.get("CONTINUUM_NATS_URL", "nats://127.0.0.1:4422")
+
+
+def _validated_nats_url(url: str) -> str:
+    # The plane token is presented to this URL: refuse every non-loopback
+    # host before any credential is read, so an env-influenced URL cannot
+    # harvest the token at an attacker-controlled server.
+    parsed = urlparse(url)
+    if parsed.scheme not in ("nats", "tls"):
+        raise RuntimeError(f"CONTINUUM_NATS_URL scheme must be nats/tls: {url!r}")
+    host = (parsed.hostname or "").lower()
+    if host == "localhost":
+        return url
+    try:
+        loopback = ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        loopback = False
+    if not loopback:
+        raise RuntimeError(f"CONTINUUM_NATS_URL must name a loopback host: {url!r}")
+    return url
 
 
 def _validated_path(raw: str, label: str, max_bytes: int = 65536) -> Path:
@@ -96,6 +117,7 @@ async def main() -> None:
     import nats
 
     connect_opts = {"max_reconnect_attempts": 2, "connect_timeout": 10}
+    _validated_nats_url(NATS_URL)
     connect_opts["token"] = extract_token()
     nc = await nats.connect(NATS_URL, **connect_opts)
     js = nc.jetstream()
