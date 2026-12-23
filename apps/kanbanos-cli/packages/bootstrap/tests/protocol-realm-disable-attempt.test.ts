@@ -65,6 +65,12 @@ describe("collectConnectorDisableAttempts (F-8 case variants)", () => {
     expect(ids("_swarm_")).toEqual(["swarm"]);
     expect(ids("(swarm);(realm)")).toEqual(["swarm", "realm"]);
   });
+
+  it("F-8: per-connector env attempts carry the canonical lower-case realm id", () => {
+    for (const env of [{ KANBANOS_DISABLE_REALM: "1" }, { KANBANOS_CONNECTOR_REALM_DISABLED: "true" }]) {
+      expect(collectConnectorDisableAttempts({ env }).filter((a) => a.id === "realm")).toHaveLength(1);
+    }
+  });
 });
 
 describe("recordProtocolRealmDisableAttempts (entrypoint sink selection)", () => {
@@ -488,6 +494,23 @@ describe("recordProtocolRealmDisableAttemptsOnFailure (F-3 catch path)", () => {
     expect(plugins).toEqual([]);
   });
 
+  it("F-5: a bounded caller sharing an unbounded owner's close times out at its own bound", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let closes = 0;
+    const plugin = { close: async () => { closes++; await gate; } };
+    const plugins: { close(): Promise<void> }[] = [plugin];
+    const first = disposePerSessionRealmPlugin(plugins, plugin);
+    const second = disposePerSessionRealmPlugin(plugins, plugin, undefined, { closeTimeoutMs: 20 });
+    expect(await second).toBe(false);
+    expect(closes).toBe(1);
+    expect(plugins).toEqual([plugin]);
+    release();
+    expect(await first).toBe(true);
+    expect(closes).toBe(1);
+    expect(plugins).toEqual([]);
+  });
+
   it("round-4 F-4: bind tolerates a non-writable close (configurable installs fallback, non-configurable does not throw)", async () => {
     let closes = 0;
     const plugin = { close: async () => { closes++; } };
@@ -502,6 +525,8 @@ describe("recordProtocolRealmDisableAttemptsOnFailure (F-3 catch path)", () => {
     expect(() =>
       bindPerSessionRealmPluginToAppClose({ app, sessionRealmPlugins: plugins, plugin }),
     ).not.toThrow();
+    // F-6: the defineProperty fallback preserves the original writable:false.
+    expect(Object.getOwnPropertyDescriptor(app, "close")?.writable).toBe(false);
     await app.close?.();
     expect(appCloses).toBe(1);
     expect(closes).toBe(1);
@@ -703,6 +728,17 @@ describe("resolveUltrathinkHostEnv (F-3)", () => {
     );
     expect("kanbanos_disable_connectors" in variantBulk).toBe(false);
     expect(variantBulk.KANBANOS_DISABLE_CONNECTORS).toBe("");
+
+    // F-4: prototype-mutator keys are deleted fail-closed, never passed through.
+    const hostile = JSON.parse(
+      '{"__proto__":{"polluted":true},"constructor":"x","prototype":"y","__defineGetter__":"z","OTHER":"kept"}',
+    );
+    const sanitised = resolveUltrathinkHostEnv(hostile, false);
+    for (const key of ["__proto__", "constructor", "prototype", "__defineGetter__"]) {
+      expect(key in sanitised).toBe(false);
+    }
+    expect(sanitised.OTHER).toBe("kept");
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
   });
 });
 

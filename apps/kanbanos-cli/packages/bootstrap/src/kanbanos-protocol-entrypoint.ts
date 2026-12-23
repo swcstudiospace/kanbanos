@@ -463,24 +463,26 @@ export async function disposePerSessionRealmPlugin(
   // still closing.
   const inFlight = inFlightPerSessionDisposals.get(plugin);
   if (inFlight !== undefined) {
+    // Resolve through the pending close with THIS caller's bound, never
+    // the owner's bounded attempt: an unbounded caller sharing a timed-out
+    // owner must wait for the close itself, and a bounded caller sharing
+    // an unbounded owner must time out at its own bound instead of hanging.
+    const sharedPendingClose = pendingPerSessionCloses.get(plugin);
+    if (sharedPendingClose !== undefined) {
+      try {
+        await awaitBounded(sharedPendingClose);
+      } catch (error) {
+        report(error);
+        return false;
+      }
+      return successfullyDisposedPerSessionPlugins.has(plugin);
+    }
+    // No pending close (settlement already ran): observe the owner's
+    // attempt under this caller's bound; the owner reports any failure.
     try {
       await awaitBounded(inFlight);
     } catch {
-      // The owning disposal already reported the failure via onError —
-      // unless its bounded attempt merely timed out while the underlying
-      // close is still running: then no settlement has run yet and the
-      // WeakSet answer would be a premature `false` for a close that may
-      // still succeed. Fall through to that same pending close (bounded
-      // by this caller's own timeout) instead of a second `close()`,
-      // mirroring a caller that arrives after the timeout.
-      const pendingClose = pendingPerSessionCloses.get(plugin);
-      if (pendingClose !== undefined) {
-        try {
-          await awaitBounded(pendingClose);
-        } catch (error) {
-          report(error);
-        }
-      }
+      // Owner already reported via its own onError.
     }
     return successfullyDisposedPerSessionPlugins.has(plugin);
   }
@@ -765,7 +767,7 @@ export function bindPerSessionRealmPluginToAppClose(input: {
   try {
     Object.defineProperty(input.app, "close", {
       value: boundClose,
-      writable: true,
+      writable: originalDescriptor?.writable ?? inheritedDescriptor?.writable ?? true,
       configurable: originalDescriptor?.configurable ?? true,
       enumerable: originalDescriptor?.enumerable ?? inheritedDescriptor?.enumerable ?? true,
     });
@@ -1386,7 +1388,7 @@ export async function runKanbanOSProtocolAgent(
           perSessionDisableAttempts = collectConnectorDisableAttempts({
             env: appOptions.env as NodeJS.ProcessEnv | undefined,
           });
-          if (perSessionDisableAttempts.some((attempt) => attempt.id === "realm")) {
+          if (perSessionDisableAttempts.some((attempt) => attempt.id.toLowerCase() === "realm")) {
             recordProtocolRealmDisableAttempts({
               attempts: perSessionDisableAttempts,
               realmPlugin,

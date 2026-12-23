@@ -1,28 +1,107 @@
 {
-  "briefHash": "bd0e2ed8200a24772b2868abd71fef4b14154febff23e29850964a4b0c729f7c",
+  "briefHash": "7c623b0c1488b4c9a5e3ed74ee5e845e33ae566ee6275e6896edd5e80036b73b",
   "verdict": {
-    "briefHash": "bd0e2ed8200a24772b2868abd71fef4b14154febff23e29850964a4b0c729f7c",
+    "briefHash": "7c623b0c1488b4c9a5e3ed74ee5e845e33ae566ee6275e6896edd5e80036b73b",
     "repo": "swcstudiospace/kanbanos",
     "pr": 104,
-    "headSha": "0c39d42b49d2d42e7d6a15fdca26f51d2b931afa",
+    "headSha": "bd072c9867c7aedbbe121efe27abf3a6edcee8fb",
     "round": 2,
     "score": {
-      "score": 4,
+      "score": 2,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 0,
-      "openMinors": 0,
+      "openMajors": 2,
+      "openMinors": 2,
       "openNits": 0,
-      "minorDeduction": 0,
-      "caps": [
-        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-      ],
+      "minorDeduction": 1,
+      "caps": [],
       "missingStages": [
         "incumbent"
       ],
       "stagesComplete": false
     },
-    "findings": [],
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 104,
+        "headSha": "bd072c9867c7aedbbe121efe27abf3a6edcee8fb",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "collectConnectorDisableAttempts in apps/kanbanos-cli/packages/bootstrap/src/connectors-boot/index.ts and stripRealmDisableEnvKeys in packages/realm-client/src/mode.ts use a trailing edge-strip regex /",
+        "body": "collectConnectorDisableAttempts in apps/kanbanos-cli/packages/bootstrap/src/connectors-boot/index.ts and stripRealmDisableEnvKeys in packages/realm-client/src/mode.ts use a trailing edge-strip regex /[^a-z0-9]+$/ without the /i flag used on the leading strip: all-uppercase tokens such as REALM and SWARM strip to empty, and tokens ending in uppercase are truncated, so uppercase REALM bulk disable attempts are not collected/audited and non-Realm uppercase disable tokens are dropped or mangled in child envs (the new test expecting REALM to count as realm would fail).",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 104,
+        "headSha": "bd072c9867c7aedbbe121efe27abf3a6edcee8fb",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "Tracked generated artifact .muse-review-artifacts/shadow-2.json contains a stale verdict for headSha 0c39d42b49d2d42e7d6a15fdca26f51d2b931afa rather than the reviewed head, and remains tracked despite",
+        "body": "Tracked generated artifact .muse-review-artifacts/shadow-2.json contains a stale verdict for headSha 0c39d42b49d2d42e7d6a15fdca26f51d2b931afa rather than the reviewed head, and remains tracked despite the new /.muse-review-artifacts/ .gitignore entry.",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-3",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 104,
+        "headSha": "bd072c9867c7aedbbe121efe27abf3a6edcee8fb",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "apps/kanbanos-cli/packages/bootstrap/src/connectors-boot/index.ts",
+          "lineStart": 297,
+          "side": "RIGHT"
+        },
+        "title": "Flag-form Realm disable attempts escape audit recording: collectConnectorDisableAttempts edge-strips [^a-z0-9] from bulk KANBANOS_DISABLE_CONNECTORS tokens (so _realm_, \"realm\", (realm) judge as realm",
+        "body": "Flag-form Realm disable attempts escape audit recording: collectConnectorDisableAttempts edge-strips [^a-z0-9] from bulk KANBANOS_DISABLE_CONNECTORS tokens (so _realm_, \"realm\", (realm) judge as realm), but the --disable-connector= and --disable-connector <id> flag paths only trim().toLowerCase(), yielding ids like _realm_ that fail the exact realm check in recordRealmDisableAttempts.\n\nChain: 1) Attacker who can influence a spawned KanbanOS CLI invocation passes --disable-connector=_realm_ (or \"realm\"/(realm)). 2) The flag disable seam applies the same punctuation-edge normalization documented for connector ids, so the realm connector is disabled. 3) collectConnectorDisableAttempts records id _realm_, not realm. 4) recordRealmDisableAttempts/recordProtocolRealmDisableAttempts filter attempt.id === realm, so no plugin lifecycle event or warn audit entry is written. 5) Realm isolation is removed with no audit trail, defeating the unconditional disable-attempt recording this PR adds.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent in-diff signal: the bulk-token path in the same function edge-strips [^a-z0-9] and is tested with _realm_/-realm-/realm_ judging as realm, while both flag paths in the same diff only trim and lowercase.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-4",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 104,
+        "headSha": "bd072c9867c7aedbbe121efe27abf3a6edcee8fb",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": ".muse-review-artifacts/shadow-2.json",
+          "lineStart": 1,
+          "side": "RIGHT"
+        },
+        "title": "The PR adds /.muse-review-artifacts/ to .gitignore but simultaneously commits .muse-review-artifacts/shadow-2.json; gitignore does not untrack an already-tracked file, so the internal review verdict (",
+        "body": "The PR adds /.muse-review-artifacts/ to .gitignore but simultaneously commits .muse-review-artifacts/shadow-2.json; gitignore does not untrack an already-tracked file, so the internal review verdict (briefHash, signature, runner paths, stage failure details, and advisory enforcement reasons) is published in repo history.\n\nChain: 1) Artifact is tracked despite the new ignore rule. 2) Anyone with repo access reads that sca/opengrep/aiSecurity/trex/panel enforcement is advisory-only (certificate-missing/ledger-missing/pilot-missing), the incumbent stage did not run, and panelComplete/gateEligible are false. 3) Attacker learns the merge gate currently blocks on none of these stages and which reviewers/tooling are absent or failing. 4) Attacker crafts subsequent PRs expecting no deterministic blocking enforcement, using the disclosed briefHash/signature format to mimic the artifact shape.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent in-diff signal: the same diff adds /.muse-review-artifacts/ to .gitignore while adding the tracked shadow-2.json file, confirming tracked-file exposure rather than a local-only artifact.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      }
+    ],
     "stageRuns": [
       {
         "stage": "kb-context",
@@ -31,8 +110,8 @@
       },
       {
         "stage": "ember",
-        "status": "failed",
-        "detail": "ember review transport failed: muse completion failed (muse: workspace root: /home/runner/work/kanbanos/kanbanos (cwd default)\nmuse: warning: rules file at /home/runner/work/kanbanos/kanbanos/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Skills: 26 loaded ·)"
+        "status": "ran",
+        "detail": "score 2 confidence 0.85"
       },
       {
         "stage": "claude",
@@ -42,7 +121,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "0 trio findings"
+        "detail": "2 trio findings"
       },
       {
         "stage": "sca",
@@ -57,12 +136,12 @@
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+        "detail": "2 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
       },
       {
         "stage": "adversary",
-        "status": "ran",
-        "detail": "0 refutation runs"
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/kanbanos/kanbanos (cwd default)\nmuse: warning: rules file at /home/runner/work/kanbanos/kanbanos/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Skills: 26 loaded ·)"
       }
     ],
     "panelComplete": false,
@@ -161,33 +240,31 @@
         }
       ]
     },
-    "synthesisAt": 1798057494733,
-    "signature": "7c891305819030930429d547454041f1c711824b40fdfc7e989742630247dac5"
+    "synthesisAt": 1798058093969,
+    "signature": "be9c4ea8c5431cb29460e34dc97fb3203a44f0cf1dbc5ba5b5a5ac593aa31387"
   },
   "panelScore": {
-    "score": 4,
+    "score": 2,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 0,
-    "openMinors": 0,
+    "openMajors": 2,
+    "openMinors": 2,
     "openNits": 0,
-    "minorDeduction": 0,
-    "caps": [
-      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-    ],
+    "minorDeduction": 1,
+    "caps": [],
     "missingStages": [
       "incumbent"
     ],
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 4,
+    "score": 2,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 0,
-    "openMinors": 2,
-    "openNits": 1,
-    "minorDeduction": 1,
+    "openMajors": 1,
+    "openMinors": 5,
+    "openNits": 0,
+    "minorDeduction": 2,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -205,7 +282,7 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (7 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (8 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
@@ -215,11 +292,19 @@
   ],
   "diff": {
     "agreed": [],
-    "panelOnly": [],
+    "panelOnly": [
+      ".muse-review-artifacts/shadow-2.json|security|The PR adds /.muse-review-artifacts/ to .gitignore but simultaneously commits .muse-review-artifacts/shadow-2.json; giti",
+      "apps/kanbanos-cli/packages/bootstrap/src/connectors-boot/index.ts|security|Flag-form Realm disable attempts escape audit recording: collectConnectorDisableAttempts edge-strips [^a-z0-9] from bulk",
+      "|correctness|Tracked generated artifact .muse-review-artifacts/shadow-2.json contains a stale verdict for headSha 0c39d42b49d2d42e7d6",
+      "|correctness|collectConnectorDisableAttempts in apps/kanbanos-cli/packages/bootstrap/src/connectors-boot/index.ts and stripRealmDisab"
+    ],
     "incumbentOnly": [
-      "apps/kanbanos-cli/packages/bootstrap/src/connectors-boot/index.ts|correctness|Correctness/regression: resolveUltrathinkHostEnv deletes case variants of ULTRATHINK_HOST but only strips realm-disable ",
-      "apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol-entrypoint.ts|runtime|Concrete bug: in disposePerSessionRealmPlugin, the in-flight sharing path `if (inFlight !== undefined) { try { await awa",
-      "packages/realm-client/src/mode.ts|correctness|Security: stripRealmDisableEnvKeys splits bulk tokens only on comma/whitespace, then sub-splits on ';', but emits subSep"
+      ".muse-review-artifacts/shadow-2.json|correctness|Committed generated review artifact under a path the same PR adds to .gitignore (`/.muse-review-artifacts/`); gitignore ",
+      "apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol-entrypoint.ts|correctness|`bindPerSessionRealmPluginToAppClose`: when `app.close` is a data property, replacing it via assignment loses the origin",
+      "apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol-entrypoint.ts|correctness|`collectConnectorDisableAttempts` now lower-cases and edge-strips bulk tokens, but the per-connector env loop (`KANBANOS",
+      "apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol-entrypoint.ts|runtime|`disposePerSessionRealmPlugin` shares an in-flight close via `awaitBounded(inFlight)`, but a concurrent caller with a di",
+      "packages/realm-client/src/mode.ts|security|Securely-wrapped but unsafe identity: `__proto__` env key (and other prototype-mutator keys) survives the spread copies ",
+      "packages/realm-client/src/mode.ts|security|`stripRealmDisableEnvKeys` emits kept tokens with `strippedToken` (edge-punctuation stripped) but dedups/rejects via `is"
     ]
   },
   "perLens": [
@@ -232,9 +317,9 @@
     },
     {
       "lens": "ember",
-      "raised": 0,
+      "raised": 2,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -246,9 +331,9 @@
     },
     {
       "lens": "security",
-      "raised": 0,
+      "raised": 2,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -260,7 +345,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/kanbanos-104-0c39d42b49d2",
+    "runId": "ci-swcstudiospace/kanbanos-104-bd072c9867c7",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

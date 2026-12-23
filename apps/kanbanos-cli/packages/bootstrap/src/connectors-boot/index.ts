@@ -24,7 +24,7 @@ import type {
   ConnectorWarning,
 } from "@kanbanos/connectors";
 import type { CustomCommandRoot, Logger, SkillRoot } from "@kanbanos/contracts";
-import { stripRealmDisableEnvKeys } from "@kanbanos/realm-client";
+import { stripPrototypeMutatorEnvKeys, stripRealmDisableEnvKeys } from "@kanbanos/realm-client";
 
 /**
  * Boot wiring for the five built-in connectors (specs/connectors/boot-wiring.md).
@@ -105,6 +105,9 @@ export function resolveUltrathinkHostEnv(
   ultrathinkEnabled: boolean,
 ): Record<string, string | undefined> {
   const result: Record<string, string | undefined> = { ...env };
+  // Fail-closed: prototype-mutator keys must not survive into downstream
+  // env merges (see `stripPrototypeMutatorEnvKeys` in realm-client).
+  stripPrototypeMutatorEnvKeys(result);
   // Remove case variants too: on Windows env names are case-insensitive, so a
   // surviving `ultrathink_host` would resurrect a pre-seeded host. Realm-disable
   // keys (and any `realm` bulk token) are stripped for the same reason via the
@@ -282,7 +285,7 @@ export function collectConnectorDisableAttempts(input: {
   for (const id of CONNECTOR_IDS) {
     const upper = id.toUpperCase();
     for (const name of [`KANBANOS_CONNECTOR_${upper}_DISABLED`, `KANBANOS_DISABLE_${upper}`]) {
-      if (isTruthyEnv(env[name])) attempts.push({ id, source: `env:${name}` });
+      if (isTruthyEnv(env[name])) attempts.push({ id: id.toLowerCase(), source: `env:${name}` });
     }
   }
   const argv = input.argv ?? [];

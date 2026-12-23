@@ -49,19 +49,47 @@ const REALM_DISABLE_ENV_KEY_SET = new Set<string>(
  * (`collectConnectorDisableAttempts`): only a token that is exactly `realm`
  * (case-insensitive) once surrounding punctuation/quotes are stripped
  * (`"realm"`, `(realm)`, `realm_`) is Realm-like. Tokens merely containing
- * `realm` (`realm2`, `myrealmtool`) or interleaving it with separators
- * (`re-alm`, `r.e.a.l.m`) do not normalise to the `realm` connector id
- * downstream, so they are kept rather than silently losing non-Realm
- * disable tokens. `;`-clusters are judged per sub-token (see below), so a
- * Realm sub-token never drops its siblings.
+ * `realm` (`realm2`, `myrealmtool`) do not normalise to the `realm`
+ * connector id downstream, so they are kept rather than silently losing
+ * non-Realm disable tokens. Fail-closed: a token whose alphanumeric-only
+ * normalisation is exactly `realm` (`r"ealm`, `"re"alm`, `re-alm`) is
+ * also Realm-like — a downstream parser removing all non-alphanumerics
+ * would normalise it to `realm`, so keeping it here would resurrect a
+ * disabled token in a child. `;`-clusters are judged per sub-token (see
+ * below), so a Realm sub-token never drops its siblings.
  */
 function isRealmLikeBulkToken(token: string): boolean {
   const lowered = token.toLowerCase();
   const stripped = lowered.replace(/^[^a-z0-9]+/, "").replace(/[^a-z0-9]+$/, "");
-  return stripped === "realm";
+  return stripped === "realm" || lowered.replace(/[^a-z0-9]+/g, "") === "realm";
+}
+
+/**
+ * Prototype-mutator env keys, matched case-sensitively (JS property names
+ * are case-sensitive). A spread copy (`{ ...env }`) preserves an own
+ * `__proto__` key without polluting, but a later `Object.assign`/spread
+ * into a plain object by downstream env handling can then set the
+ * prototype. The sanitiser that owns spawned-child envs therefore deletes
+ * these keys fail-closed instead of passing every non-owned key through.
+ */
+const PROTOTYPE_MUTATOR_ENV_KEYS = new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+  "__defineGetter__",
+  "__defineSetter__",
+  "__lookupGetter__",
+  "__lookupSetter__",
+]);
+
+export function stripPrototypeMutatorEnvKeys(result: Record<string, string | undefined>): void {
+  for (const key of Object.keys(result)) {
+    if (PROTOTYPE_MUTATOR_ENV_KEYS.has(key)) delete result[key];
+  }
 }
 
 export function stripRealmDisableEnvKeys(result: Record<string, string | undefined>): void {
+  stripPrototypeMutatorEnvKeys(result);
   const seenBulkTokens = new Set<string>();
   let bulkValue = "";
   let sawBulkDisableList = false;
