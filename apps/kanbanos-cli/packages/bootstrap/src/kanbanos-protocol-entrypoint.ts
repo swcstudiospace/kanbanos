@@ -360,13 +360,21 @@ export function buildPerSessionRealmEnv(input: {
   readonly plan: RealmEnvOverlayResolution | undefined;
 }): Record<string, string | undefined> {
   const claimed = perSessionRealmClaim(input.sessionEnv);
-  return applyRealmEnvOverlay(
+  const result = applyRealmEnvOverlay(
     {
       ...input.startupEnv,
       ...(claimed === undefined ? {} : { [REALM_ENV_KEY]: claimed }),
     },
     input.plan,
   );
+  // F-6: an unset result (present plan, routing/plugin-creation failure
+  // path) must not leave the per-session plugin/session env relying on
+  // downstream provision-derived `on`; pin `read_only` fail-closed so
+  // the session env itself carries the explicit pin.
+  if (parseRealmModeEnv(result[REALM_ENV_KEY]) === undefined) {
+    result[REALM_ENV_KEY] = realmModeEnvValue("read_only");
+  }
+  return result;
 }
 
 /** F-4: copies `sessionEnv` with the effective mode from the env the per-session plugin was built from, so plugin and session env cannot disagree. An unset plugin env stays unset (provision-derived), never relabelled `read_only`. */
@@ -379,7 +387,10 @@ export function narrowSessionEnvToRealmEnv(
   for (const key of Object.keys(result)) {
     if (key.toLowerCase() === REALM_ENV_KEY.toLowerCase()) delete result[key];
   }
-  if (effective !== undefined) result[REALM_ENV_KEY] = realmModeEnvValue(effective);
+  // F-6: an unset plugin env is pinned to `read_only` fail-closed rather
+  // than stripped to unset (which downstream could resolve to `on` for a
+  // proven-active provision with no explicit pin in the session env).
+  result[REALM_ENV_KEY] = realmModeEnvValue(effective ?? "read_only");
   return result;
 }
 
@@ -392,12 +403,14 @@ export function narrowSessionEnvToRealmEnv(
  * reported via `onError` and swallowed (best-effort cleanup).
  */
 const inFlightPerSessionDisposals = new WeakMap<object, Promise<void>>();
+const successfullyDisposedPerSessionPlugins = new WeakSet<object>();
 
 export async function disposePerSessionRealmPlugin(
   sessionRealmPlugins: readonly { close(): Promise<void> }[],
   plugin: { close(): Promise<void> },
   onError?: (error: unknown) => void,
-): Promise<void> {
+  options?: { readonly closeTimeoutMs?: number },
+): Promise<boolean> {
   const report = (error: unknown): void => {
     try {
       onError?.(error);
@@ -408,14 +421,15 @@ export async function disposePerSessionRealmPlugin(
   // F-5: a concurrent disposal shares the in-flight close instead of seeing
   // the plugin already removed from the registry and returning while it is
   // still closing.
+  if (successfullyDisposedPerSessionPlugins.has(plugin)) return true;
   const inFlight = inFlightPerSessionDisposals.get(plugin);
   if (inFlight !== undefined) {
     try {
       await inFlight;
-    } catch (error) {
-      report(error);
+    } catch {
+      // The owning disposal already reported the failure via onError.
     }
-    return;
+    return successfullyDisposedPerSessionPlugins.has(plugin);
   }
   // Registry mutation is best-effort (F-6): a registry that rejects splice
   // (e.g. frozen) must not skip or mask `plugin.close()` below. Presence in
@@ -431,17 +445,49 @@ export async function disposePerSessionRealmPlugin(
     registryFailed = true;
     report(error);
   }
-  if (!present && !registryFailed) return;
+  // Not present in the registry is not proof of disposal: a plugin whose
+  // earlier close failed was already spliced out, and a later retry must
+  // still be able to close it. Only `successfullyDisposed...` (checked
+  // above) prevents a second close. `present`/`registryFailed` are
+  // retained for the splice attempt above.
+  void present;
+  void registryFailed;
   const closing = (async () => {
     await plugin.close();
   })();
-  inFlightPerSessionDisposals.set(plugin, closing);
+  closing.catch(() => undefined);
+  const attempt = (async () => {
+    const timeoutMs = options?.closeTimeoutMs;
+    if (timeoutMs === undefined) {
+      await closing;
+      return;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        closing,
+        new Promise<never>((_resolvePromise, reject) => {
+          timer = setTimeout(
+            () => reject(new Error(`Realm plugin close timed out after ${timeoutMs}ms`)),
+            timeoutMs,
+          );
+          timer.unref();
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  })();
+  inFlightPerSessionDisposals.set(plugin, attempt);
   try {
-    await closing;
+    await attempt;
+    successfullyDisposedPerSessionPlugins.add(plugin);
+    return true;
   } catch (error) {
     report(error);
+    return false;
   } finally {
-    if (inFlightPerSessionDisposals.get(plugin) === closing) {
+    if (inFlightPerSessionDisposals.get(plugin) === attempt) {
       inFlightPerSessionDisposals.delete(plugin);
     }
   }
@@ -476,6 +522,7 @@ export function bindPerSessionRealmPluginToAppClose(input: {
   let disposed = false;
   let inFlight: Promise<void> | undefined;
   let pluginDisposed = false;
+  let originalClosed = false;
   const boundClose = () => {
     if (disposed) return Promise.resolve();
     // F-4: concurrent callers share the in-flight close instead of returning
@@ -485,15 +532,27 @@ export function bindPerSessionRealmPluginToAppClose(input: {
     if (inFlight !== undefined) return inFlight;
     inFlight = (async () => {
       try {
-        await originalClose?.call(input.app);
+        if (!originalClosed) {
+          await originalClose?.call(input.app);
+          originalClosed = true;
+        }
         if (!pluginDisposed) {
-          pluginDisposed = true;
-          await disposePerSessionRealmPlugin(
+          // F-8: mark disposed only on a successful plugin close. On
+          // failure leave both flags unset (originalClosed stays true, so
+          // a retry does not re-run the app close) and return without
+          // marking `disposed`, so a later app.close() retries the plugin.
+          const pluginDisposedOk = await disposePerSessionRealmPlugin(
             input.sessionRealmPlugins,
             input.plugin,
             input.onError,
           );
+          if (!pluginDisposedOk) {
+            inFlight = undefined;
+            return;
+          }
+          pluginDisposed = true;
         }
+        inFlight = undefined;
         disposed = true;
       } catch (error) {
         // F-7: a rejecting disposal must neither mask the original error
@@ -501,12 +560,12 @@ export function bindPerSessionRealmPluginToAppClose(input: {
         // would make retry impossible); always clear it in `finally`.
         try {
           if (!pluginDisposed) {
-            pluginDisposed = true;
-            await disposePerSessionRealmPlugin(
+            const pluginDisposedOk = await disposePerSessionRealmPlugin(
               input.sessionRealmPlugins,
               input.plugin,
               input.onError,
             );
+            if (pluginDisposedOk) pluginDisposed = true;
           }
         } catch {
           // Disposal failure is reported via `onError` inside dispose;
@@ -777,11 +836,28 @@ export async function runKanbanOSProtocolAgent(
       // not leaked for the process lifetime (or re-provisioned per-session
       // alongside it). Best-effort: a close failure never escapes this catch.
       if (clearedRealmPlugin !== undefined) {
-        try {
-          await clearedRealmPlugin.close();
-        } catch {
-          // Best-effort cleanup; the warn-sink retry below still runs.
-        }
+        // F-7: route through the registry disposal helper (registered
+        // first, so the startup sweep owns it if this returns failure)
+        // with a bounded close, so a hanging close cannot block the
+        // warn-sink retry below; `realmPlugin` was already cleared above
+        // so the startup `finally` does not also close it.
+        sessionRealmPlugins.push(clearedRealmPlugin);
+        await disposePerSessionRealmPlugin(
+          sessionRealmPlugins,
+          clearedRealmPlugin,
+          (failure) => {
+            try {
+              logger.warn("Cleared Realm plugin close on routing failure path failed", {
+                event: "kanbanos_protocol.realm_plugin.cleared_close_failed",
+                module: "bootstrap.kanbanos_protocol",
+                errorType: failure instanceof Error ? failure.name : typeof failure,
+              });
+            } catch {
+              // Best-effort reporting; startup continues.
+            }
+          },
+          { closeTimeoutMs: 1000 },
+        );
       }
       // F-5: keep an already-computed plan (a later failure in this try must
       // not silently strip downstream env); stays undefined — fail-closed —
