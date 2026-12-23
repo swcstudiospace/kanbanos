@@ -107,12 +107,16 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
     }
   });
 
-  it("F-6: default read_only resolution keeps the legacy fall-through to the provision-derived mode", () => {
-    expect(resolveRealmMode({ KANBANOS_REALM: "read_only" }, active).mode).toBe("on");
+  it("F-3: default read_only resolution pins read_only even with an active Realm; only honourExplicitReadOnly:false keeps the legacy fall-through", () => {
+    expect(resolveRealmMode({ KANBANOS_REALM: "read_only" }, active).mode).toBe("read_only");
     expect(resolveRealmMode({ KANBANOS_REALM: "read_only" }, failed).mode).toBe("read_only");
     expect(resolveRealmMode({ KANBANOS_REALM: "read_only" }, active).notes.join(" ")).toMatch(
-      /honourExplicitReadOnly/,
+      /read-only session/,
     );
+    expect(
+      resolveRealmMode({ KANBANOS_REALM: "read_only" }, active, { honourExplicitReadOnly: false })
+        .mode,
+    ).toBe("on");
   });
 
   it("never lets an explicit on request widen past an unproven provision", () => {
@@ -204,8 +208,8 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
       expect(resolveRealmMode(merged, active, { honourExplicitReadOnly: true }).mode).toBe(
         "read_only",
       );
-      // F-6: without the trusted opt-in the same env keeps legacy fall-through.
-      expect(resolveRealmMode(merged, active).mode).toBe("on");
+      // F-3: without any opt-in the same env pins read_only downstream.
+      expect(resolveRealmMode(merged, active).mode).toBe("read_only");
     }
     for (const callerValue of ["on", "off"]) {
       const merged = applyRealmEnvOverlay({ KANBANOS_REALM: callerValue }, unsetPlan);

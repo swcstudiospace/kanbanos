@@ -61,16 +61,15 @@ export function normalizeRuntimeEnv(value: string | undefined): RuntimeEnvName {
 }
 
 /**
- * Compatibility contract (F-6): by default an explicit
- * `KANBANOS_REALM=read_only` keeps its legacy fall-through — it resolves to
- * the provision-derived mode (`on` for a proven-active provision,
- * fail-closed `read_only` otherwise). Generic env templates and downstream
- * child processes that inherited a canonicalised `read_only` therefore keep
- * the behaviour they had before any narrowing change, instead of being
- * silently pinned read-only. Trusted in-process narrowing (the overlay
- * paths on `applyRealmEnvOverlay`) opts in explicitly with
- * `options.honourExplicitReadOnly`, which honours `read_only` in every
- * runtime — narrowing only, never widening. `on` always still requires a
+ * Explicit `read_only` pinning (F-3): an explicit `KANBANOS_REALM=read_only`
+ * is honoured by default in every runtime — narrowing only, never widening —
+ * including a proven-active provision. `applyRealmEnvOverlay` emits exactly
+ * that value for preserved caller narrowing and fail-closed missing-plan
+ * routing, and no production downstream caller can be relied on to pass an
+ * opt-in, so the pin must be the default or it is silently widened back to
+ * provision-derived `on`. `options.honourExplicitReadOnly: false` retains
+ * the legacy fall-through (provision-derived mode) as a deliberate opt-out
+ * for callers that explicitly ask for it. `on` always still requires a
  * proven-active provision.
  */
 export function resolveRealmMode(
@@ -98,17 +97,19 @@ export function resolveRealmMode(
     );
   }
 
-  // Explicit `read_only` only ever narrows, and only on the trusted opt-in:
-  // honoured in every runtime, whatever provisioning produced, and never
-  // wider than the fail-closed outcome below. By default it falls through
-  // to the provision-derived mode (legacy compatibility, F-6).
-  if (requested === "read_only" && options?.honourExplicitReadOnly === true) {
+  // Explicit `read_only` only ever narrows: honoured by default in every
+  // runtime, whatever provisioning produced, and never wider than the
+  // fail-closed outcome below (F-3: overlay narrowing / fail-closed
+  // read_only must pin downstream without requiring an opt-in no
+  // production caller passes). Only an explicit opt-out retains the
+  // legacy fall-through to the provision-derived mode.
+  if (requested === "read_only" && options?.honourExplicitReadOnly !== false) {
     notes.push("read-only session: KANBANOS_REALM=read_only requested");
     return { mode: "read_only", offHonoured: false, notes };
   }
   if (requested === "read_only") {
     notes.push(
-      "KANBANOS_REALM=read_only not pinned by default (legacy fall-through to provision-derived mode); pass honourExplicitReadOnly to narrow",
+      "KANBANOS_REALM=read_only legacy fall-through (honourExplicitReadOnly=false): provision-derived mode",
     );
   }
 
@@ -211,9 +212,8 @@ export function resolveRealmEnvOverlay(
  * A caller-supplied canonical `read_only` is preserved (narrowing only):
  * a trusted in-process caller that explicitly narrows must not be widened
  * back to provision-derived `on` by this overlay. Downstream
- * `resolveRealmMode` applies that pin only with its
- * `honourExplicitReadOnly` opt-in; its default legacy fall-through (F-6)
- * resolves a bare inherited `read_only` from the provision instead.
+ * `resolveRealmMode` honours that pin by default (F-3); only an explicit
+ * `honourExplicitReadOnly: false` opt-out restores the legacy fall-through.
  * Caller `on`/`off`/unknown values are
  * never preserved. With no honoured startup value the key is deleted, so
  * downstream mode is re-derived from its own provision.
