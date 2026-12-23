@@ -36,9 +36,9 @@ pnpm --filter @kanbanos/desktop test:auto-update-source-security-smoke:appimage
 pnpm --filter @kanbanos/desktop test:auto-update-source-security-smoke:nsis   # 仅真实 win32 宿主，非 win32 退出 2
 ```
 
-旧合并名 `test:auto-update-source-security-smoke` 是兼容 shim（`scripts/auto-update-source-security-smoke-all.mjs`，win32 经 `where` 解析 `pnpm.cmd`/`pnpm.exe` 的完整路径并以引号路径经 cmd.exe 启动，兼容 `.cmd` shim 与独立 `pnpm.exe`；`where` 找不到时退出 1 并拒绝裸 `pnpm` 回退）：依次跑 `:default`、`:appimage`，仅 win32 追加 `:nsis`，退出码原样传播。
+旧合并名 `test:auto-update-source-security-smoke` 是兼容 shim（`scripts/auto-update-source-security-smoke-all.mjs`，win32 经 `where` 解析 basename 确为 `pnpm.cmd`/`pnpm.exe` 的绝对路径并以引号路径经 cmd.exe 启动，兼容 `.cmd` shim 与独立 `pnpm.exe`；`where` 找不到时退出 1 并拒绝裸 `pnpm` 回退）：无条件依次跑 `:default`、`:appimage`、`:nsis`，退出码原样传播。
 
-破坏性变更：旧合并链在非 win32 上也无条件跑 `:nsis`（退出 2 使整体失败）；shim 现默认跳过，非 win32 不再因 NSIS 步骤失败——外部流水线若依赖旧无条件行为（或期望非 win32 失败而非假绿），须设置 `KANBANOS_SOURCE_SMOKE_FORCE_NSIS=1` 恢复无条件 `:nsis` 步骤。win32 上仍无条件跑 `:nsis`。
+兼容性：与旧合并链一致，`:nsis` 在所有宿主上无条件运行——非 win32 上它退出 2 使整体显式失败（而非静默跳过），因为 `:nsis` 是 NsisUpdater 验签→PowerShell→prepare→install 链的唯一覆盖；在非 win32 流水线应改用拆分名 `:default`/`:appimage`，不得依赖合并名假绿。
 
 - 默认离线确定性：打包场景默认不做真实 GitHub 请求（`skipRealCheck`），证据为 feed 捕获/`getFeedURL()` 派生 applied provider（owner/repo 严格核对）+ evil 零请求；stub 期零请求只是附带证据。
 - 真实 GitHub check 仅显式 opt-in：`KANBANOS_SOURCE_SMOKE_REAL_GITHUB=1` 时打包场景在 15s deadline 内真实调用，`timeout:` 一律失败关闭，`rejected:` 仅当错误可归因 `api.github.com` 时接受。离线/沙箱环境不要开启 opt-in，以免网络依赖使烟测 flaky。

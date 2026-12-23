@@ -1,5 +1,7 @@
 // Legacy combined-name shim: run split variants in order, propagate exit codes.
-// :nsis only on win32 (it exits 2 elsewhere). On win32, spawnSync of pnpm.cmd
+// :nsis runs unconditionally (as the old combined chain did): on non-win32 it
+// exits 2 loudly rather than silently losing the only NsisUpdater
+// verify->PowerShell->prepare->install coverage. On win32, spawnSync of pnpm.cmd
 // with shell:false fails (Node cannot CreateProcess a .cmd shim), so launch
 // the resolved pnpm.cmd/pnpm.exe full path through cmd.exe with quoted args.
 import { spawnSync } from "node:child_process";
@@ -13,7 +15,7 @@ import {
 const steps = [
   "test:auto-update-source-security-smoke:default",
   "test:auto-update-source-security-smoke:appimage",
-  ...(process.platform === "win32" || process.env.KANBANOS_SOURCE_SMOKE_FORCE_NSIS === "1" ? ["test:auto-update-source-security-smoke:nsis"] : []),
+  "test:auto-update-source-security-smoke:nsis",
 ];
 const runtimeOptions = resolveSpawnRuntimeOptions("pnpm");
 // F-55: on win32 resolve the full pnpm.cmd/pnpm.exe path (which may contain spaces) and
@@ -24,6 +26,12 @@ const resolveWindowsPnpmPath = () => {
     if (r.error) continue;
     const candidates = (r.stdout || "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
     for (const candidate of candidates) {
+      // F-16: only an absolute path whose basename is exactly the requested
+      // pnpm.cmd/pnpm.exe may be executed via cmd.exe; a PATH/cwd entry
+      // returning any other (even safe-looking) executable is skipped.
+      const basename = candidate.split(/[\\/]/).pop() || "";
+      if (basename.toLowerCase() !== name) continue;
+      if (!/^[a-zA-Z]:[\\/]/.test(candidate) && !candidate.startsWith("\\\\")) continue;
       try {
         quoteWindowsShellCommand(candidate);
         return candidate;

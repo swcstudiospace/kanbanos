@@ -35,8 +35,8 @@ import { _electron } from "playwright-core";
 // F-35: 只识别唯一的已知变体旗标；任意位置的同名值/未知参数不得静默切变体。
 const smokeArgs = process.argv.slice(2);
 // 旧合并脚本名 test:auto-update-source-security-smoke 已在 package.json 恢复为兼容 shim
-// （依次调用 default/appimage 拆分名，并在 win32 上条件追加 :nsis——非 win32 不运行 nsis
-// 以免退出 2 使整体失败，win32 则保留旧名 NSIS 覆盖且失败大声传播）；--all-legacy 仍落入未知参数校验退出 2。
+// （依次无条件调用 default/appimage/nsis 拆分名——非 win32 上 :nsis 退出 2 使整体大声失败，
+// 不静默跳过 NSIS 覆盖）；--all-legacy 仍落入未知参数校验退出 2。
 const knownVariantFlags = ["--nsis", "--appimage"];
 if (smokeArgs.length > 1 || (smokeArgs.length === 1 && !knownVariantFlags.includes(smokeArgs[0]))) {
   console.error("auto-update-source-security-smoke: unknown or conflicting arguments: " + smokeArgs.join(" ") + " (expected no args, --nsis, or --appimage)");
@@ -110,14 +110,23 @@ function scrubSmokeText(text) {
     const values = [...new Set([tokenForScrub, errorForScrub, rawSecretForScrub].filter(Boolean))];
     const literalVariants = new Set();
     for (const value of values) {
-      for (const variant of [value, encodeURIComponent(value), encodeURI(value), Buffer.from(value).toString('base64'), Buffer.from(value).toString('base64url'), Buffer.from(value).toString('hex'), Buffer.from(value, 'utf16le').toString('base64')]) if (variant) { literalVariants.add(variant); for (let i = 0; value.length <= 64 && i + 8 <= variant.length; i++) literalVariants.add(variant.slice(i, i + 8)); }
+      for (const variant of [value, encodeURIComponent(value), encodeURI(value), Buffer.from(value).toString('base64'), Buffer.from(value).toString('base64url'), Buffer.from(value).toString('hex'), Buffer.from(value).toString('hex').toUpperCase(), Buffer.from(value, 'utf16le').toString('base64'), Buffer.from(value, 'utf16le').toString('hex')]) if (variant) { literalVariants.add(variant); for (let i = 0; value.length <= 64 && i + 8 <= variant.length; i++) literalVariants.add(variant.slice(i, i + 8)); }
     }
     for (const frag of fragments) literalVariants.add(frag);
-    // F-19: 分隔符容忍正则仅用于 token/error 全值与短片段（<=16）：全文 rawSecret JSON 与编码变体
-    // 只做字面替换，避免每行日志都跑长串「逐字符可选分隔符」正则而回溯/超时。
-    // F-26: separator regexes only for full values (2 compiles), not every fragment;
-    // fragment leaks are covered by literal split/join above and parent assertion.
-    const sepLiterals = new Set([tokenForScrub, errorForScrub].filter(Boolean));
+    // F-15: separator-tolerant regexes cover not only full token/error values but also
+    // every full encoding of them and every 8-char window of those encodings, so a
+    // separator-split encoded fragment is redacted here (before persist), not merely
+    // found afterwards by the parent's separator-stripped assertion. Compiled once per
+    // distinct secret set (cacheKey above); rawSecretForScrub full text stays literal-only.
+    const sepLiterals = new Set();
+    for (const value of [tokenForScrub, errorForScrub].filter(Boolean)) {
+      for (const enc of [value, encodeURIComponent(value), encodeURI(value), Buffer.from(value).toString('base64'), Buffer.from(value).toString('base64url'), Buffer.from(value).toString('hex'), Buffer.from(value).toString('hex').toUpperCase(), Buffer.from(value, 'utf16le').toString('base64'), Buffer.from(value, 'utf16le').toString('hex')]) {
+        if (!enc) continue;
+        sepLiterals.add(enc);
+        for (let i = 0; i + 8 <= enc.length; i++) sepLiterals.add(enc.slice(i, i + 8));
+      }
+    }
+    for (const lit of sepLiterals) literalVariants.add(lit);
     scrubEntries = [...literalVariants].sort((a, b) => b.length - a.length).filter((lit) => lit.length >= 8 || sepLiterals.has(lit)).map((lit) => [lit, sepLiterals.has(lit) ? sepRegex(lit) : null]);
   }
   for (const [lit, litRegex] of scrubEntries) {
@@ -938,12 +947,13 @@ async function runFixture(scenario, root, extraEnv) {
   // F-32: 与 fixture scrubSmokeText 同款——字符间可插 [\s|,;"'] 的分隔符版本一并脱敏；
   // 断言对整文剥除该分隔符集合后查完整值与 >=8 片段，覆盖 'sensitive-|fixture-token' 式拆分。
   const separatorRegexFor = (value) => new RegExp(value.split("").map((ch) => ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("[\\s|,;\"']*"), "g");
-  // F-6: separator regexes cover full values and every 8-char fragment, so a
-  // separator-split fragment is scrubbed before persist like the assertion's
+  // F-6/F-15: separator regexes cover full values, every 8-char raw fragment,
+  // every full encoding, and every 8-char encoded window, so a separator-split
+  // encoded fragment is scrubbed before persist like the assertion's
   // separator-stripped sliding-window check below finds it — not only reported
   // after write. Parent scrub runs on persisted output a few times (not the
   // fixture's per-log hot path), so fragment compiles here stay bounded.
-  const separatorRegexes = [...new Set(secretFragments)].map((raw) => separatorRegexFor(raw));
+  const separatorRegexes = [...new Set([...secretFragments, ...encodedFragments, ...[SENSITIVE_TOKEN, SENSITIVE_ERROR].flatMap((raw) => encodingsOf(raw))])].map((raw) => separatorRegexFor(raw));
   const scrub = (text) => { let out = String(text); for (const variant of scrubVariants) out = out.split(variant).join("[redacted]"); for (const re of separatorRegexes) out = out.replace(re, "[redacted]"); return out; };
   const assertNoSensitiveLeak = (text, label) => {
     for (const variant of scrubVariants) assert.ok(!String(text).includes(variant), "sensitive fixture value must not persist in " + label);
