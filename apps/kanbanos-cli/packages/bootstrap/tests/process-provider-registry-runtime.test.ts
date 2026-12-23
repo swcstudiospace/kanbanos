@@ -189,36 +189,40 @@ describe("process provider registry runtime", () => {
       let lastObservedDiskRevision: number | undefined;
       let lastDiskReadError: string | undefined;
       const assertObservedMatchesDisk = async () => {
-        // F-31: record transient read failures (e.g. ENOENT in a rename window
-        // on Windows) instead of surfacing a bare "undefined" diagnostic.
+        // F-31/F-7: record transient read failures (e.g. ENOENT in the Windows
+        // rename window) and clear any stale disk revision, so the diagnostic
+        // never falls back to a revision the disk may not currently hold.
         let diskRevision: number;
         try {
           diskRevision = (JSON.parse(await readFile(filePath, "utf8")) as { revision: number }).revision;
         } catch (readError) {
+          lastObservedDiskRevision = undefined;
           lastDiskReadError = readError instanceof Error ? `${readError.name}: ${readError.message}` : String(readError);
           throw readError;
         }
+        lastDiskReadError = undefined;
         lastObservedDiskRevision = diskRevision;
         const next = runtime.runtime.registryService.getSnapshot()!;
         const m = /^kanbanos-builtin:(\d+):/.exec(next.config.kanbanosBuiltinRevision);
         expect(m).toBeTruthy();
         expect(Number(m![1])).toBe(diskRevision);
         expect(next.account.basedOnKanbanOSBuiltinRevision).toBe(next.config.kanbanosBuiltinRevision);
+        // F-7: provider state is asserted against this same snapshot inside
+        // the poll, so a snapshot that briefly matched an intermediate disk
+        // revision cannot pass while the final on-disk builtin differs.
+        expect(
+          runtime.runtime.registryService.getProvider("account:bigmodel-individual-coding-plan"),
+        ).toBeUndefined();
       };
       try {
         await vi.waitFor(assertObservedMatchesDisk, { timeout: 1_000, interval: 50 });
       } catch (error) {
         const snapshotRevision = runtime.runtime.registryService.getSnapshot()?.config.kanbanosBuiltinRevision;
         throw new Error(
-          `builtin revision ${String(lastObservedDiskRevision ?? builtin.revision)} snapshot did not catch up after ${attempts} attempts (latest on disk=${String(lastObservedDiskRevision ?? builtin.revision)}${lastDiskReadError ? `, last disk read error=${lastDiskReadError}` : ""}, snapshot=${String(snapshotRevision)})`,
+          `builtin snapshot did not catch up after ${attempts} attempts (latest on disk=${String(lastObservedDiskRevision ?? "unknown")}${lastDiskReadError ? `, last disk read error=${lastDiskReadError}` : ""}, snapshot=${String(snapshotRevision)})`,
           { cause: error ?? undefined },
         );
       }
-      // 不再在 waitFor 之后同步重断言：watcher 可能在该间隙发布更新的 revision
-      // 造成假阴性；上方 waitFor 内的断言已是精确 revision 契约本身。
-      expect(
-        runtime.runtime.registryService.getProvider("account:bigmodel-individual-coding-plan"),
-      ).toBeUndefined();
     } finally {
       runtime.dispose();
     }

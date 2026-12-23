@@ -54,9 +54,7 @@ GET /api/v1/releases/electron/manifest
 | `channel`    | `X-Release-Channel` | 标准通道 `1`；抢先体验/preview 通道 `3`                                          |
 | `device_mid` | `X-Device-Mid`      | 桌面端 telemetry 复用的 uuidv4 风格设备 ID                                       |
 
-回归入口已退役（2026-12-22，SPE-52290）：源安全 smoke 夹具已删除，
-其断言的登录态 Bearer 合同随 `applyGitHubUpdateProvider` 一并删除，
-剩余行为以 `autoUpdater.ts` 源码与工程测试为准。
+回归入口为运行时 Electron 夹具 `node packages/desktop/scripts/auto-update-source-security-smoke.mjs`（含 `--appimage`/`--nsis` 运行，见 `test:auto-update-source-security-smoke`）：真实执行打包态 feed-overrides 忽略、GitHub provider、无 Authorization 与 `--nsis` 验签顺序断言，不以源码字符串匹配替代运行行为。
 
 
 响应体保持 electron-builder 生成的 `latest*.yml` 格式，例如：

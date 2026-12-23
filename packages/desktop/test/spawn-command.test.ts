@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  isTrustedWindowsPnpmPath,
+  isTrustedWindowsPnpmPath as isTrustedWindowsPnpmPathRaw,
   quoteArgsForWindowsShell,
   quoteWindowsShellCommand,
   resolveSpawnRuntimeOptions,
@@ -8,6 +8,16 @@ import {
   trustedWindowsComSpecPath,
   trustedWindowsWhereExePath,
 } from "../../../scripts/spawn-command.mjs";
+
+// F-4: trust now requires a realpath resolver; the identity resolver stands
+// in for fs.realpathSync (proves existence, follows no junction) in tests
+// that do not pass one explicitly. Passing null exercises fail-closed.
+const isTrustedWindowsPnpmPath = (
+  candidate: string,
+  env: Record<string, string>,
+  execPath: string,
+  resolveRealPath: ((p: string) => string) | null = (p: string) => p,
+) => isTrustedWindowsPnpmPathRaw(candidate, env, execPath, resolveRealPath);
 
 describe("spawn command runtime options", () => {
   it("Windows 下执行 pnpm 别名时也应显式走 shell，让 cmd 自己解析 shim", () => {
@@ -48,11 +58,11 @@ describe("Windows shell command quoting", () => {
   it("含 tab 的合法参数/路径应加引号而非硬失败，% 与 ! 必须拒绝（cmd 展开防注入，F-14）", () => {
     expect(quoteArgsForWindowsShell(["a\tb"])).toEqual(['"a\tb"']);
     expect(quoteWindowsShellCommand("C:\\My Dir\tTools\\pnpm.cmd")).toBe('"C:\\My Dir\tTools\\pnpm.cmd"');
-    // F-19: 仅成对的 %VAR%/!VAR! 展开形态默认拒绝；孤立 %/!（100%、%20 编码、合法 ! 段）须放行。
-    for (const bad of ["C:\\Tools%PATH%\\x", "%TEMP%\\x", "!PATH!\\x"]) {
+    // F-3: ANY %/! fails closed for shell quoting (solitary %, %VAR:~n,m%
+    // substring and tab-split forms included); backtick likewise.
+    for (const bad of ["C:\\Tools%PATH%\\x", "%TEMP%\\x", "!PATH!\\x", "100%", "a!b", "https://x/%20y", "%VAR:~0,1%\\x", "a`b", "C:\\dir\\"]) {
       expect(() => quoteArgsForWindowsShell([bad])).toThrow();
     }
-    expect(quoteArgsForWindowsShell(["a!b", "100%", "https://x/%20y", "C:\\My Dir%\\x"])).toEqual(["a!b", "100%", "https://x/%20y", '"C:\\My Dir%\\x"']);
     expect(() => quoteWindowsShellCommand("C:\\Tools%PATH%\\pnpm.cmd")).toThrow();
     expect(() => quoteWindowsShellCommand("C:\\Tools!PATH!\\pnpm.cmd")).toThrow();
     // F-51: no allowEnvExpansionChars opt-in remains — paired expansion is
@@ -62,7 +72,7 @@ describe("Windows shell command quoting", () => {
     expect(() => quoteArgsForWindowsShell(["%PATH%"], { allowEnvExpansionChars: true })).toThrow();
     expect(() => quoteArgsForWindowsShell(["C:\\Tools%PATH%\\x"], { allowEnvExpansionChars: true })).toThrow();
     expect(() => quoteArgsForWindowsShell(["!PATH!\\x"], { allowEnvExpansionChars: true })).toThrow();
-    expect(quoteArgsForWindowsShell(["100%", "a!b"], { allowEnvExpansionChars: true })).toEqual(["100%", "a!b"]);
+    expect(() => quoteArgsForWindowsShell(["100%", "a!b"], { allowEnvExpansionChars: true })).toThrow();
   });
 
   it("参数含双引号或换行时必须拒绝，含空格参数应加引号且结尾反斜杠拒绝而非翻倍", () => {
@@ -132,8 +142,17 @@ describe("trusted Windows pnpm path (F-11)", () => {
   });
 
   it("F-39/F-42: ProgramData fallbacks only trusted when resolver proves installed dir exists", () => {
-    expect(isTrustedWindowsPnpmPath("C:\\ProgramData\\chocolatey\\bin\\pnpm.cmd", env, nodeExe)).toBe(false);
-    expect(isTrustedWindowsPnpmPath("C:\\ProgramData\\chocolatey\\lib\\pnpm\\tools\\pnpm.cmd", env, nodeExe)).toBe(false);
+    expect(isTrustedWindowsPnpmPath("C:\\ProgramData\\chocolatey\\bin\\pnpm.cmd", env, nodeExe, null)).toBe(false);
+    expect(isTrustedWindowsPnpmPath("C:\\ProgramData\\chocolatey\\lib\\pnpm\\tools\\pnpm.cmd", env, nodeExe, null)).toBe(false);
+    // F-4: no resolver at all is never trusted, even in profile roots.
+    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\.local\\bin\\pnpm.cmd", env, nodeExe, null)).toBe(false);
+    expect(isTrustedWindowsPnpmPath("C:\\Program Files\\evil\\pnpm.cmd", env, nodeExe)).toBe(false);
+    // F-9: ADS / 8.3 / reserved-name / trailing-dot spellings never trusted as-is;
+    // trailing dots canonicalize to the Win32 form before root matching.
+    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\.local\\bin\\pnpm.cmd:evil", env, nodeExe)).toBe(false);
+    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\.local\\bin\\PNPM~1.CMD", env, nodeExe)).toBe(false);
+    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\.local\\bin\\con\\pnpm.cmd", env, nodeExe)).toBe(false);
+    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\scoop...\\shims\\pnpm.cmd", env, nodeExe)).toBe(false);
     expect(isTrustedWindowsPnpmPath("C:\\ProgramData\\chocolatey\\bin\\pnpm.cmd", env, nodeExe, (p) => p)).toBe(true);
     expect(isTrustedWindowsPnpmPath("C:\\ProgramData\\chocolatey\\lib\\pnpm\\tools\\pnpm.cmd", env, nodeExe, (p) => p)).toBe(true);
     expect(isTrustedWindowsPnpmPath("C:\\ProgramData\\chocolatey\\bin\\pnpm.cmd", env, nodeExe, () => { throw new Error("not installed"); })).toBe(false);

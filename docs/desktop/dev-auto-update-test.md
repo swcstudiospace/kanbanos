@@ -28,8 +28,5 @@ pnpm dev:desktop:test
 
 ## 本地手动烟测（不是 CI 门禁）
 
-> 已退役（2026-12-22，SPE-52290）：`auto-update-source-security-smoke` 夹具已删除。
-> 其断言的 ManifestUpdateProvider 登录态 Bearer 合同已随 `applyGitHubUpdateProvider` 删除
-> （打包态恒走 GitHub 且不发送 Authorization 头，见 `autoUpdater.ts`）；剩余不变量
-> 「打包忽略 feed 覆盖」为结构性保证，NSIS 发布者校验由 `electronBuilderSecurity.test.ts` 部分覆盖。
-> 后端恢复 manifest 路径须另建夹具，不得复用已删除夹具名。
+> 运行时夹具 `auto-update-source-security-smoke`（`pnpm --filter @kanbanos/desktop test:auto-update-source-security-smoke`，含 `--appimage`/`--nsis` 运行）：
+> 在真实 Electron 进程中执行 `resolveUpdateFeedSourceFromStartupConfig`/`initAutoUpdater`，断言打包态忽略 argv/env/direct/`--` 后 feed 覆盖、恒走 GitHub provider 且不发送 Authorization、`autoDownload`/`autoInstallOnAppQuit` 为 false；`--nsis` 以 win32 平台定义验证原生验签失败后 PowerShell 后备在安装准备之前完成。仅为源码 Electron 夹具验收，不冒充完整签名包验收。

@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { realpathSync } from "node:fs";
 
 const windowsShellCommandPattern = /\.(cmd|bat)$/i;
 const windowsShellCommandNames = new Set(["npm", "pnpm"]);
@@ -37,23 +38,27 @@ export function resolveSpawnRuntimeOptions(command, platform = process.platform)
 // URL 的 %20、含 ! 的合法路径段）不是展开序列，一律硬拒会破坏此前可用的调用方。
 // F-51: 不再提供 allowEnvExpansionChars 逃生口——cmd.exe 在引号内也会展开成对
 // %VAR%/!VAR!，展开值可把字面路径替换为另一可执行文件，故成对形态一律拒绝。
-const windowsShellUnsafePattern = /[\u0000-\u0008\u000a-\u001f"]/;
-const windowsShellEnvExpansionPattern = /%[^%\s]+%|![^!\s]+!/;
+// F-3: fail closed on ANY of % ! ` " or control chars (except tab, quoted
+// below). cmd.exe expands %VAR%, %VAR:~n,m% substring forms and (delayed) !VAR!
+// even inside quotes, and a solitary % splits differently than paired forms
+// suggest (%TEMP%\evil\pnpm.cmd); quoting cannot neutralize expansion, and a
+// trailing backslash before a closing quote is unsafe whether or not the arg
+// otherwise needs quoting, so trailing-backslash args are rejected outright.
+const windowsShellUnsafePattern = /[\u0000-\u0008\u000a-\u001f"%!`]/;
 // Quote (don't reject) anything cmd.exe could tokenize or interpret bare:
 // whitespace, metacharacters & | < > ^ ( ) ; , and a leading '-' (option-like).
 const windowsShellNeedsQuotePattern = /[\s&|<>^();,]|^-/;
-const hasUnsafeWindowsShellChars = (value) =>
-  windowsShellUnsafePattern.test(value) || windowsShellEnvExpansionPattern.test(value);
+const hasUnsafeWindowsShellChars = (value) => windowsShellUnsafePattern.test(value);
 export function quoteArgsForWindowsShell(args) {
   return args.map((arg) => {
     if (hasUnsafeWindowsShellChars(arg)) {
-      throw new Error(`refusing to quote argument containing a double quote, control character (other than tab), cmd metacharacter, or paired %VAR%/!VAR! env expansion for cmd.exe: ${JSON.stringify(arg)}`);
+      throw new Error(`refusing to quote argument containing a double quote, backtick, control character (other than tab), or any %/! cmd expansion for cmd.exe: ${JSON.stringify(arg)}`);
+    }
+    if (/\\$/.test(arg)) {
+      throw new Error(`refusing argument ending with a backslash for cmd.exe: ${JSON.stringify(arg)}`);
     }
     if (arg === "") return '""';
     if (windowsShellNeedsQuotePattern.test(arg)) {
-      if (/\\$/.test(arg)) {
-        throw new Error(`refusing to quote argument ending with a backslash for cmd.exe: ${JSON.stringify(arg)}`);
-      }
       return `"${arg}"`;
     }
     return arg;
@@ -80,16 +85,27 @@ export function quoteWindowsShellCommand(command) {
 // (null) when no SystemRoot can be derived, the path carries paired
 // %VAR%/!VAR! expansion, or an injected realpath resolver cannot resolve it
 // to the expected System32/SysWOW64 location.
+const windowsReservedDeviceNames = new Set([
+  "con", "prn", "aux", "nul",
+  ...Array.from({ length: 9 }, (_, i) => `com${i + 1}`),
+  ...Array.from({ length: 9 }, (_, i) => `lpt${i + 1}`),
+]);
 function normalizeWindowsAbsolutePath(value) {
   if (typeof value !== "string") return null;
   const v = value.trim().replace(/\//g, "\\").replace(/\\+$/, "");
-  if (!/^[a-zA-Z]:\\/.test(v) || /%[^%\s]+%|![^!\s]+!/.test(v)) return null;
+  if (!/^[a-zA-Z]:\\/.test(v) || /[%!]/.test(v)) return null;
   const segments = [];
-  for (const seg of v.slice(2).split("\\")) {
-    if (seg === "" || seg === ".") continue;
-    // Win32 strips trailing dots/spaces per segment, so ".. ", ".. .", "..."
-    // resolve as parent/current components despite not spelling exactly "..".
-    if (/^[. ]+$/.test(seg) || seg.replace(/[. ]+$/, "") === "..") return null;
+  for (const rawSeg of v.slice(2).split("\\")) {
+    if (rawSeg === "" || rawSeg === ".") continue;
+    // F-9: reject NTFS alternate data streams (segment:stream), 8.3 short
+    // names (NAME~1), and reserved device names; canonicalize the way Win32
+    // does by stripping trailing dots/spaces per segment so root/depth
+    // matching sees the resolved form (e.g. "pnpm..." -> "pnpm", ".. " parent).
+    if (rawSeg.includes(":")) return null;
+    if (/^[^\\]{1,8}~\d/i.test(rawSeg)) return null;
+    const seg = rawSeg.replace(/[. ]+$/, "");
+    if (seg === "" || seg === "." || seg === "..") return null;
+    if (windowsReservedDeviceNames.has(seg.toLowerCase().split(".")[0])) return null;
     segments.push(seg.toLowerCase());
   }
   if (segments.length < 1) return null;
@@ -187,22 +203,9 @@ export function isTrustedWindowsPnpmPath(
   resolveRealPath = null,
 ) {
   if (typeof candidate !== "string") return false;
-  const normalize = (value) => {
-    if (typeof value !== "string") return null;
-    const v = value.trim().replace(/\//g, "\\").replace(/\\+$/, "");
-    // F-23: reject only paired %VAR%/!VAR! expansion, not solitary %/! in a
-    // legitimate root such as "C:\\100%tools" or "C:\\a!b".
-    if (!/^[a-zA-Z]:\\/.test(v) || /%[^%\s]+%|![^!\s]+!/.test(v)) return null;
-    const segments = [];
-    for (const seg of v.slice(2).split("\\")) {
-      if (seg === "" || seg === ".") continue;
-      // Win32 strips trailing dots/spaces per segment, so ".. ", ".. .", "..."
-      // resolve as parent/current components despite not spelling exactly "..".
-      if (/^[. ]+$/.test(seg) || seg.replace(/[. ]+$/, "") === "..") return null;
-      segments.push(seg.toLowerCase());
-    }
-    return `${v.slice(0, 2).toLowerCase()}\\${segments.join("\\")}`;
-  };
+  // F-9: single canonicalizer shared with the System32 helpers (ADS, 8.3,
+  // reserved names, trailing-dot/space stripping, any %/! expansion).
+  const normalize = normalizeWindowsAbsolutePath;
   const normalized = normalize(candidate);
   if (!normalized) return false;
   const basename = normalized.split("\\").pop();
@@ -335,8 +338,11 @@ export function isTrustedWindowsPnpmPath(
       roots.some(({ path }) => { const rs = segmentsOf(path); return rs.length < nodeSegs.length && rs.every((s, i) => nodeSegs[i] === s); });
     if (isCanonicalNodeDir) roots.push({ path: nodeDir, minExtra: 1, maxExtra: 1 });
   }
+  // F-4: without a realpath resolver containment is lexical only (junctions
+  // under a trusted root escape unseen), so fail closed. Production callers
+  // (runCommand) always inject fs.realpathSync.
+  if (!resolveRealPath) return false;
   const resolveOne = (p) => {
-    if (!resolveRealPath) return p;
     try {
       const r = resolveRealPath(p);
       return typeof r === "string" ? normalize(r) : null;
@@ -355,7 +361,15 @@ export function isTrustedWindowsPnpmPath(
     // expected depth below its root (direct child for narrow roots, one
     // package level for broad trees), never an arbitrary nested path.
     const depth = segmentCount(resolvedCandidate) - segmentCount(root);
-    return depth >= minExtra && depth <= maxExtra;
+    if (depth < minExtra || depth > maxExtra) return false;
+    // F-4: broad Program Files trees must not trust an arbitrary planted
+    // subdir (Program Files\evil\pnpm.cmd); only known package child dirs.
+    const rootSegs = segmentsOf(root);
+    if (rootSegs.length === 1 && (rootSegs[0] === "program files" || rootSegs[0] === "program files (x86)")) {
+      const child = segmentsOf(resolvedCandidate)[1];
+      if (!["nodejs", "pnpm"].includes(child)) return false;
+    }
+    return true;
   });
 }
 
@@ -373,21 +387,59 @@ export function spawnFailureExitCode(result) {
   return 1;
 }
 
+// F-2: wire the trusted helpers into the production spawn path. Windows
+// shell spawns run only through a ComSpec pinned under System32 (realpath-
+// verified); the command itself is quoted via quoteWindowsShellCommand, an
+// absolute pnpm path must pass isTrustedWindowsPnpmPath, and a bare pnpm is
+// resolved through the trusted where.exe and likewise trust-checked.
+function resolveWindowsShellSpawn(command, options = {}) {
+  const env = options.env ?? process.env;
+  const resolveReal = (p) => realpathSync(p);
+  const shell = trustedWindowsComSpecPath(env, resolveReal);
+  if (!shell) {
+    throw new Error(`refusing Windows shell spawn without a trusted ComSpec cmd.exe for: ${command}`);
+  }
+  let effective = command;
+  if (/^pnpm(\.cmd)?$/i.test(command)) {
+    const whereExe = trustedWindowsWhereExePath(env, resolveReal);
+    if (!whereExe) throw new Error(`refusing bare pnpm spawn without a trusted where.exe: ${command}`);
+    const found = spawnSync(whereExe, [command], { encoding: "utf8", env });
+    const candidates = String(found.stdout ?? "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    const trusted = candidates.find((c) => isTrustedWindowsPnpmPath(c, env, process.execPath, resolveReal));
+    if (!trusted) throw new Error(`refusing untrusted Windows pnpm resolution for ${command}: ${candidates.join(", ")}`);
+    effective = trusted;
+  } else if (/pnpm\.(cmd|exe)$/i.test(command) && /[\\/]/.test(command)) {
+    if (!isTrustedWindowsPnpmPath(command, env, process.execPath, resolveReal)) {
+      throw new Error(`refusing untrusted Windows pnpm path: ${command}`);
+    }
+  }
+  return { shell, command: quoteWindowsShellCommand(effective) };
+}
+
 export function runCommand(command, args, options = {}) {
   const runtimeOptions = resolveSpawnRuntimeOptions(command);
   const spawnArgs = runtimeOptions.shell ? quoteArgsForWindowsShell(args) : args;
-  const result = spawnSync(command, spawnArgs, {
+  let spawnCommand = command;
+  let shellOptions = runtimeOptions;
+  if (runtimeOptions.shell && process.platform === "win32") {
+    const resolved = resolveWindowsShellSpawn(command, options);
+    spawnCommand = resolved.command;
+    shellOptions = { shell: resolved.shell };
+  } else if (runtimeOptions.shell) {
+    spawnCommand = quoteWindowsShellCommand(command);
+  }
+  const result = spawnSync(spawnCommand, spawnArgs, {
     stdio: "inherit",
     ...options,
-    ...runtimeOptions,
+    ...shellOptions,
   });
 
   if (result.error) {
     throw result.error;
   }
-
-  if (typeof result.status === "number" && result.status !== 0) {
-    throw new Error(`${command} ${args.join(" ")} failed with code ${result.status}`);
+  const code = spawnFailureExitCode(result);
+  if (code !== 0) {
+    throw new Error(`${command} ${args.join(" ")} failed with code ${code}${result.signal ? ` signal ${result.signal}` : ""}`);
   }
 
   return result;
@@ -396,18 +448,27 @@ export function runCommand(command, args, options = {}) {
 export function runCommandAndReadStdout(command, args, options = {}) {
   const runtimeOptions = resolveSpawnRuntimeOptions(command);
   const spawnArgs = runtimeOptions.shell ? quoteArgsForWindowsShell(args) : args;
-  const result = spawnSync(command, spawnArgs, {
+  let spawnCommand = command;
+  let shellOptions = runtimeOptions;
+  if (runtimeOptions.shell && process.platform === "win32") {
+    const resolved = resolveWindowsShellSpawn(command, options);
+    spawnCommand = resolved.command;
+    shellOptions = { shell: resolved.shell };
+  } else if (runtimeOptions.shell) {
+    spawnCommand = quoteWindowsShellCommand(command);
+  }
+  const result = spawnSync(spawnCommand, spawnArgs, {
     encoding: "utf8",
     ...options,
-    ...runtimeOptions,
+    ...shellOptions,
   });
 
   if (result.error) {
     throw result.error;
   }
-
-  if (typeof result.status === "number" && result.status !== 0) {
-    throw new Error(`${command} ${args.join(" ")} failed with code ${result.status}`);
+  const code = spawnFailureExitCode(result);
+  if (code !== 0) {
+    throw new Error(`${command} ${args.join(" ")} failed with code ${code}${result.signal ? ` signal ${result.signal}` : ""}`);
   }
 
   return result.stdout;

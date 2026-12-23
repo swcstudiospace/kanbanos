@@ -1246,7 +1246,9 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
   // one) is a type error here, not a spurious runtime failure/missed access.
   // Members implemented on dummyTarget above are the _ProvidedKeys exclusion.
   type _OptionalKeys = { [K in keyof CommandCenterApp]: {} extends Pick<CommandCenterApp, K> ? K : never }[keyof CommandCenterApp];
-  type _ProvidedKeys = "getLocale" | "getModel" | "getTheme" | "getThoughtLevel" | "listModels" | "listThoughtLevels";
+  // F-8: derive provided keys from the dummy target itself instead of a
+  // hand-maintained list that silently lags members becoming optional.
+  type _ProvidedKeys = keyof typeof dummyTarget;
   type _ExpectedOptional = Exclude<_OptionalKeys, _ProvidedKeys>;
   const optionalMemberList = [
     "getMode", "getCurrentModelOption", "loadSessionTranscript", "readSubagents",
@@ -1262,11 +1264,17 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
   const _optionalMembersExhaustive: [_ListKeys] extends [_ExpectedOptional] ? ([_ExpectedOptional] extends [_ListKeys] ? true : never) : never = true;
   void _optionalMembersExhaustive;
   const optionalMembers = new Set<string>(optionalMemberList);
+  void optionalMembers;
   return new Proxy(dummyTarget, {
     get(target, prop) {
       if (prop in target) return Reflect.get(target, prop);
       if (typeof prop === "symbol" || prop === "then") return undefined;
-      if (!optionalMembers.has(String(prop))) unexpectedAccesses.push(String(prop));
+      // F-8: record EVERY non-target access, optional members included, so a
+      // pre-login call to app.getMode()/setTarget()/listPlugins() etc. fails
+      // the deepEqual(unexpected, []) assertions instead of reading as an
+      // absent capability. The list above stays only as the compile-time
+      // exhaustiveness oracle for _ExpectedOptional.
+      unexpectedAccesses.push(String(prop));
       return undefined;
     },
   }) as never;
