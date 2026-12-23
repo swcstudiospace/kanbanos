@@ -623,9 +623,10 @@ async function guardOllamaLoopbackResponse(response: Response): Promise<Response
     await reader.cancel().catch(() => undefined);
     reader.releaseLock();
   } catch { /* fall through to the always-on streaming wrap */ }
-  if (prefix.trimStart().startsWith("{") || prefix.trimStart().startsWith("[")) {
-    await assertOllamaLoopbackJsonHasNoToolCalls(response);
-  }
+  // F-45: always fully pre-check (regardless of sniffed prefix/length);
+  // whitespace padding or a non-{ prefix must not route around the guard.
+  void prefix;
+  await assertOllamaLoopbackJsonHasNoToolCalls(response);
   return wrapOllamaLoopbackSse(response);
 }
 
@@ -681,11 +682,13 @@ function wrapOllamaLoopbackSse(response: Response): Response {
     if (!data || data === "[DONE]") {
       // No SSE data frame: a whitespace-padded non-streaming JSON body must
       // not pass unchecked just because it carries no data: prefix.
-      return !/"tool_calls"\s*:|"function_call"\s*:/.test(frame);
+      const parsedFrame = safeParseRecord(frame.trim());
+      if (parsedFrame && ollamaBodyHasToolCalls(parsedFrame)) return false;
+      return !/"tool_calls"|"function_call"/.test(frame);
     }
     const parsed = safeParseRecord(data);
     if (parsed && ollamaBodyHasToolCalls(parsed)) return false;
-    if (!parsed && /"tool_calls"\s*:|"function_call"\s*:/.test(data)) return false;
+    if (!parsed && (/"tool_calls"|"function_call"/.test(data) || ollamaBodyHasToolCalls(safeParseRecord(data)))) return false;
     return true;
   };
   const stream = body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
@@ -755,7 +758,7 @@ export function createOllamaChatFetch(
     // only for tools-disabled turns; the origin-string pin over http has no
     // TLS/process peer authentication, so tools-enabled bodies stay refused.
     const isKeylessLoopback =
-      !options.apiKey && isLoopbackHost && parsed.port === "11434" && parsed.protocol === "https:" &&
+      !options.apiKey && isLoopbackHost && parsed.port === "11434" && (parsed.protocol === "http:" || parsed.protocol === "https:") &&
       loopbackPinOrigin !== undefined && parsed.origin === loopbackPinOrigin;
     if (!isCloudOrigin && !isKeylessLoopback) {
       throw new Error(`Ollama requests are only sent to https://ollama.com (credentialed) or a loopback http(s) origin pinned by expectedBaseUrl or the KANBANOS_OLLAMA_BASE_URL environment variable (keyless local); refusing ${parsed.origin}`);
@@ -768,8 +771,12 @@ export function createOllamaChatFetch(
     // send its system/history/tool-result body to that unauthenticated peer
     // nor trust text replayed into a later tools-enabled turn; refuse before
     // anything is sent. Text-only keyless turns keep the pinned-origin path.
-    if (isKeylessLoopback && (await ollamaRequestIsToolsEnabled(input, init))) {
-      throw new Error("Ollama keyless loopback origin is unauthenticated (local http, origin-string pin only, no TLS/process peer authentication); refusing to send a tools-enabled prompt/history/tool results to it or trust its assistant text — use credentialed https://ollama.com or a tools-disabled turn");
+    // F-44: plain-http loopback is refused for ALL turns before sending —
+    // a text-only turn would still exfiltrate the body to a rogue co-resident
+    // process and plant forged assistant text replayed by other providers.
+    // Https loopback (TLS-verified) keeps only the tools-enabled refusal.
+    if (isKeylessLoopback && (parsed.protocol === "http:" || (await ollamaRequestIsToolsEnabled(input, init)))) {
+      throw new Error("Ollama keyless loopback origin is unauthenticated (local http, origin-string pin only, no TLS/process peer authentication); refusing to send any prompt/history/tool results to it or trust its assistant text — use credentialed https://ollama.com or TLS https loopback");
     }
     // redirect:"error" 同 Azure/Bedrock/Kiro/Vertex shim：host 校验挡不住可信端点
     // 返回 307/308（或该路径上的 MITM/代理）时 underlying 跟随重定向并把
