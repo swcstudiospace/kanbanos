@@ -145,6 +145,8 @@ describe("fetchProviderUrl streaming redirect replay", () => {
       "https://[64:ff9b:1:a9fe:a9fe::]/v1",
       "https://[::ffff:0:a9fe:a9fe]/v1",
       "https://[2002:a9fe:a9fe::]/v1",
+      "https://[2002:a9fe:a9fe:0:0:5efe:808:808]/v1",
+      "https://[2002:808:808:0:0:5efe:a9fe:a9fe]/v1",
       "https://[2001:db8::5efe:7f00:1]/v1",
     ]) {
       await expect(fetchProviderUrl(undefined, url, { method: "GET" })).rejects.toThrow();
@@ -219,5 +221,41 @@ describe("fetchProviderUrl streaming redirect replay", () => {
       { method: "GET" },
     );
     expect(response.status).toBe(200);
+  });
+
+  it("pins a root/empty configured base to the initial first segment on redirects", async () => {
+    globalThis.fetch = (async () =>
+      new Response(null, { status: 307, headers: { location: "/api/admin" } })) as typeof fetch;
+    await expect(
+      fetchLocalProviderUrl(
+        "http://127.0.0.1:11434/v1/chat/completions",
+        { method: "POST", headers: { Authorization: "Bearer [REDACTED]" }, body: "payload" },
+        { configuredBasePath: "" },
+      ),
+    ).rejects.toThrow();
+    await expect(
+      fetchLocalProviderUrl(
+        "http://127.0.0.1:11434/",
+        { method: "POST", body: "payload" },
+        { configuredBasePath: "/" },
+      ),
+    ).rejects.toThrow();
+  });
+
+  it("allows legitimate encoded model names (%2e/%2f/%5c in-segment) but rejects decoded traversal", async () => {
+    globalThis.fetch = (async () => new Response("ok", { status: 200 })) as typeof fetch;
+    for (const path of ["/v1/model%2ename", "/v1/model%2fname", "/v1/model%5cname", "/v1/model%20name"]) {
+      const response = await fetchLocalProviderUrl(`http://127.0.0.1:11434${path}`, {
+        method: "GET",
+      });
+      expect(response.status).toBe(200);
+    }
+    globalThis.fetch = vi.fn() as typeof fetch;
+    for (const path of ["/v1/%2e%2e%2fadmin", "/v1/%252e%252e%252fadmin", "/v1/..;/admin"]) {
+      await expect(
+        fetchLocalProviderUrl(`http://127.0.0.1:11434${path}`, { method: "GET" }),
+      ).rejects.toThrow();
+    }
+    expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 });

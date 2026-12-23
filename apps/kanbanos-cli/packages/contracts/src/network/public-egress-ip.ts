@@ -131,25 +131,34 @@ function getEmbeddedIpv4BlockReason(value: string): string | undefined {
   const [g0, g1, g2, g3, g4, g5, g6, g7] = groups as [
     number, number, number, number, number, number, number, number,
   ];
-  let octets: readonly number[] | undefined;
+  // Collect every applicable embedding instead of else-if: forms can overlap
+  // (e.g. 6to4 2002:a9fe:a9fe:0:0:5efe:808:808 carries both a blocked 6to4
+  // relay in g1,g2 and a public ISATAP tail in g6,g7), so a blocked embedded
+  // IPv4 in any form must block the address.
+  const candidates: readonly (readonly number[])[] = [];
   if (g0 === 0x0064 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) {
-    octets = [g6 >> 8, g6 & 255, g7 >> 8, g7 & 255];
-  } else if (g0 === 0x0064 && g1 === 0xff9b && g2 === 0x0001) {
-    octets = [g3 >> 8, g3 & 255, g4 >> 8, g4 & 255];
-  } else if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0xffff && g5 === 0) {
-    // IPv4-translated ::ffff:0:0/96 (SIIT) embeds IPv4 in the low 32 bits.
-    octets = [g6 >> 8, g6 & 255, g7 >> 8, g7 & 255];
-  } else if (g4 === 0 && g5 === 0x5efe) {
-    // ISATAP interface identifier ::0:5efe:a.b.c.d embeds IPv4 in the low 32 bits.
-    octets = [g6 >> 8, g6 & 255, g7 >> 8, g7 & 255];
-  } else if (g0 === 0x2002) {
-    octets = [g1 >> 8, g1 & 255, g2 >> 8, g2 & 255];
+    candidates.push([g6 >> 8, g6 & 255, g7 >> 8, g7 & 255]);
   }
-  if (!octets) return undefined;
-  const ipv4 = octets.join(".");
-  for (const range of BLOCKED_PUBLIC_EGRESS_RANGES) {
-    if (range.family === "ipv4" && range.blockList.check(ipv4, "ipv4")) {
-      return range.reason;
+  if (g0 === 0x0064 && g1 === 0xff9b && g2 === 0x0001) {
+    candidates.push([g3 >> 8, g3 & 255, g4 >> 8, g4 & 255]);
+  }
+  if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0xffff && g5 === 0) {
+    // IPv4-translated ::ffff:0:0/96 (SIIT) embeds IPv4 in the low 32 bits.
+    candidates.push([g6 >> 8, g6 & 255, g7 >> 8, g7 & 255]);
+  }
+  if (g4 === 0 && g5 === 0x5efe) {
+    // ISATAP interface identifier ::0:5efe:a.b.c.d embeds IPv4 in the low 32 bits.
+    candidates.push([g6 >> 8, g6 & 255, g7 >> 8, g7 & 255]);
+  }
+  if (g0 === 0x2002) {
+    candidates.push([g1 >> 8, g1 & 255, g2 >> 8, g2 & 255]);
+  }
+  for (const octets of candidates) {
+    const ipv4 = octets.join(".");
+    for (const range of BLOCKED_PUBLIC_EGRESS_RANGES) {
+      if (range.family === "ipv4" && range.blockList.check(ipv4, "ipv4")) {
+        return range.reason;
+      }
     }
   }
   return undefined;

@@ -367,6 +367,14 @@ export class AiSdkModelExecution {
           // implicit compare equal here.
           configuredOrigin = configured.origin;
           configuredBasePathValue = configured.pathname.replace(/\/+$/, "");
+          if (configuredBasePathValue === "") {
+            // Root base: pin to the SDK request's first path segment so a
+            // same-origin redirect cannot hop families (e.g. /v1 -> /api/admin).
+            const firstSegment = parsed.pathname
+              .split("/")
+              .find((segment) => segment !== "" && segment !== "." && segment !== "..");
+            configuredBasePathValue = firstSegment ? `/${firstSegment}` : "/";
+          }
         } catch {
           // An unparseable baseURL fails closed here. A parseable
           // non-local baseURL falls through to fetchProviderUrl, which

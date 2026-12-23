@@ -168,25 +168,35 @@ function classifyIpv6Groups(groups: readonly number[]): "blocked" | "local" | "o
   if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0xffff && g5 === 0) {
     return classifyIpv4Octets([g6 >> 8, g6 & 255, g7 >> 8, g7 & 255]);
   }
+  // Transitional embeddings can overlap (e.g. 6to4 2002:a9fe:a9fe:0:0:5efe:808:808
+  // embeds a blocked relay in g1,g2 and a public ISATAP tail in g6,g7), so
+  // classify every applicable embedding and take the strictest result
+  // (blocked > local > other) instead of returning on the first branch.
+  const embeddedClassifications: ReturnType<typeof classifyIpv4Octets>[] = [];
   // ISATAP identifier ::0:5efe:a.b.c.d under any prefix.
   if (g4 === 0 && g5 === 0x5efe) {
-    return classifyIpv4Octets([g6 >> 8, g6 & 255, g7 >> 8, g7 & 255]);
+    embeddedClassifications.push(classifyIpv4Octets([g6 >> 8, g6 & 255, g7 >> 8, g7 & 255]));
   }
   // NAT64 well-known 64:ff9b::/96 embeds the IPv4 target in the low 32 bits;
   // on a translation network the dispatcher dials that embedded address, so
   // e.g. 64:ff9b::a9fe:a9fe must classify like 169.254.169.254, not "other".
   if (g0 === 0x0064 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) {
-    return classifyIpv4Octets([g6 >> 8, g6 & 255, g7 >> 8, g7 & 255]);
+    embeddedClassifications.push(classifyIpv4Octets([g6 >> 8, g6 & 255, g7 >> 8, g7 & 255]));
   }
   // NAT64 local-use 64:ff9b:1::/48 embeds the IPv4 target at bits 48-79
   // (RFC 6052 /48 layout: g3 is its high 16 bits, g4 its low 16 bits).
   if (g0 === 0x0064 && g1 === 0xff9b && g2 === 0x0001) {
-    return classifyIpv4Octets([g3 >> 8, g3 & 255, g4 >> 8, g4 & 255]);
+    embeddedClassifications.push(classifyIpv4Octets([g3 >> 8, g3 & 255, g4 >> 8, g4 & 255]));
   }
   // 6to4 2002::/16 embeds the IPv4 relay in g1,g2; a relay that is a blocked
   // or local IPv4 must not classify as a public "other" IPv6 address.
   if (g0 === 0x2002) {
-    return classifyIpv4Octets([g1 >> 8, g1 & 255, g2 >> 8, g2 & 255]);
+    embeddedClassifications.push(classifyIpv4Octets([g1 >> 8, g1 & 255, g2 >> 8, g2 & 255]));
+  }
+  if (embeddedClassifications.length > 0) {
+    if (embeddedClassifications.includes("blocked")) return "blocked";
+    if (embeddedClassifications.includes("local")) return "local";
+    return "other";
   }
   if ((g0 & 0xffc0) === 0xfe80) return "blocked";
   // Multicast ff00::/8 and discard-only 0100::/8 are prefix ranges, not single groups.
@@ -250,18 +260,21 @@ function decodePathFully(pathname: string): string | null {
 
 function hasEncodedPathTraversal(pathname: string): boolean {
   if (pathname.includes("\\")) return true;
-  // Legitimate percent-encoding (e.g. %20 in a model name) is allowed; only
-  // encoded separators/dots (incl. double-encoded) are rejected fail-closed
-  // below, and the allowlist is matched against the fully decoded path so
-  // the validated path cannot diverge from the wire path via traversal.
-  const lower = pathname.toLowerCase();
-  if (/%(?:2f|5c|2e|252e|252f|255c)/.test(lower)) return true;
+  // Match the allowlist against the fully decoded path (see
+  // assertValidLocalHost), so only encodings that become a "." / ".."
+  // segment after (repeated) decoding — including via encoded separators,
+  // backslashes, or ";params" — are traversal. Encoded dots/separators
+  // inside a segment (e.g. a model name with %2e, %2f, %5c, %20, ;) stay
+  // legitimate because the decoded path is what is allowlist-checked.
   const decoded = decodePathFully(pathname);
-  if (decoded === null || /[\\\u0000-\u001f\u007f;]/.test(decoded)) return true;
-  if (/%(?:2f|5c|2e)/i.test(decoded)) return true;
+  if (decoded === null || /[\u0000-\u001f\u007f]/.test(decoded)) return true;
   return decoded
+    .replace(/\\/g, "/")
     .split("/")
-    .some((segment) => segment === "." || segment === ".." || /^\.{1,2}$/.test(segment));
+    .some((segment) => {
+      const bare = segment.split(";")[0] ?? segment;
+      return bare === "." || bare === "..";
+    });
 }
 
 function assertValidLocalHost(value: string, options: { allowAnyPath?: boolean } = {}): URL {
@@ -424,8 +437,10 @@ export interface ProviderFetchOptions {
    * Local redirects — and the initial local request when set — must stay
    * under this path, not merely under any allowlisted inference prefix or a
    * broad /api/* path, so a local endpoint cannot 307 credentials/body to a
-   * different same-origin admin path. "" or "/" (root base) allows any
-   * allowlisted inference path. Undefined preserves legacy callers.
+   * different same-origin admin path. "" or "/" (root base) pins to the
+   * first segment of the initial request path (or "/" itself for a root
+   * initial request), never to any allowlisted inference prefix.
+   * Undefined preserves legacy callers.
    */
   readonly configuredBasePath?: string;
   /**
@@ -812,6 +827,31 @@ function initAfterRedirectWithReplay(
   return { init: next, reusableBody };
 }
 
+/** A root/empty configured base must not nullify the pin: pin to the first
+ * segment of the reference (initial/current) request path, or "/" for a
+ * root reference, so a same-origin 307 cannot hop to another inference
+ * family (e.g. /v1 -> /api/admin) with credentials/body replayed. */
+function resolveConfiguredBasePathPin(
+  configuredBasePath: string,
+  referencePathname: string,
+): string {
+  const base = (decodePathFully(configuredBasePath) ?? configuredBasePath).replace(/\/+$/, "");
+  if (base !== "") return base;
+  const reference = (decodePathFully(referencePathname) ?? referencePathname)
+    .replace(/\\/g, "/")
+    .split("/")
+    .find((segment) => segment !== "" && segment !== "." && segment !== "..");
+  return reference ? `/${reference}` : "/";
+}
+
+function isPathUnderConfiguredBasePin(targetPathname: string, pin: string): boolean {
+  const target = (decodePathFully(targetPathname) ?? targetPathname)
+    .replace(/\\/g, "/")
+    .replace(/\/+$/, "");
+  if (pin === "/") return target === "";
+  return target === pin || target.startsWith(`${pin}/`);
+}
+
 export function assertValidLocalRedirectTarget(currentUrl: string, location: string, configuredBasePath?: string): string {
   const resolved = new URL(location, currentUrl);
   if (resolved.username || resolved.password) {
@@ -831,12 +871,9 @@ export function assertValidLocalRedirectTarget(currentUrl: string, location: str
   // (with Authorization/body replayed, crossOrigin=false) to a different
   // same-origin admin path such as /api/<admin-action> outside the base.
   if (configuredBasePath !== undefined) {
-    const base = (decodePathFully(configuredBasePath) ?? configuredBasePath).replace(/\/+$/, "");
-    if (base !== "") {
-      const target = (decodePathFully(resolved.pathname) ?? resolved.pathname).replace(/\/+$/, "");
-      if (target !== base && !target.startsWith(`${base}/`)) {
-        throw new Error(`本地供应商重定向无效: ${resolved.toString()}`);
-      }
+    const pin = resolveConfiguredBasePathPin(configuredBasePath, current.pathname);
+    if (!isPathUnderConfiguredBasePin(resolved.pathname, pin)) {
+      throw new Error(`本地供应商重定向无效: ${resolved.toString()}`);
     }
   }
   return resolved.toString();
@@ -854,9 +891,8 @@ export async function fetchLocalProviderUrl(
   }
   assertValidLocalHost(parsed.origin + parsed.pathname);
   if (options.configuredBasePath !== undefined) {
-    const base = options.configuredBasePath.replace(/\/+$/, "");
-    const targetPath = parsed.pathname.replace(/\/+$/, "");
-    if (base !== "" && targetPath !== base && !targetPath.startsWith(`${base}/`)) {
+    const pin = resolveConfiguredBasePathPin(options.configuredBasePath, parsed.pathname);
+    if (!isPathUnderConfiguredBasePin(parsed.pathname, pin)) {
       throw new Error(`本地供应商 baseUrl 无效: ${url}`);
     }
   }
