@@ -1029,7 +1029,8 @@ export async function runKanbanOSProtocolAgent(
       // `onRecorded` above (populated even when recording threw mid-loop),
       // so the retry records only the attempts that never landed.
       recordProtocolRealmDisableAttemptsOnFailure({
-        attempts: collectedRealmDisableAttempts ?? collectRealmDisableAttempts(),
+        attempts: collectedRealmDisableAttempts,
+        collectAttempts: collectRealmDisableAttempts,
         alreadyRecorded: recordedRealmDisableAttempts,
         offHonoured: realmEnvPlan?.offHonoured ?? false,
         warn: warnRealmDisableAttempt,

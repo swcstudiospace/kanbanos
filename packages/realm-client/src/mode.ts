@@ -35,11 +35,12 @@ const REALM_DISABLE_ENV_KEY_SET = new Set<string>(
  * from `result` in place. Remaining bulk tokens keep their original
  * separators and first spelling (minus surrounding punctuation, which is
  * stripped exactly as downstream parsers strip it); dedup is
- * case-insensitive over that stripped form. Tokens are split on the same
- * separators downstream parsers use (comma, whitespace, `;`), so a kept
- * token is emitted as the single token a child will parse — never verbatim
- * with punctuation a child could strip to resurrect a deduped/disabled
- * token, and never `;`-joined to a token the sanitiser saw as one unit. A
+ * case-insensitive over that stripped form. Tokens are split on comma and
+ * whitespace; a `;`-joined cluster is one token checked whole (dropped
+ * whole when realm-like, per the fail-closed rule below) before its
+ * sub-tokens are emitted with their `;` separators, so a kept token is
+ * emitted as a token a child will parse — never verbatim with punctuation
+ * a child could strip to resurrect a deduped/disabled token. A
  * bulk key that held only `realm` tokens stays present with an empty value
  * (presence is not mutated away).
  */
@@ -72,26 +73,42 @@ export function stripRealmDisableEnvKeys(result: Record<string, string | undefin
       delete result[key];
     } else if (lower === REALM_DISABLE_CONNECTORS_ENV_KEY.toLowerCase()) {
       sawBulkDisableList = true;
-      const parts = (result[key] ?? "").split(/([,\s;]+)/);
+      const parts = (result[key] ?? "").split(/([,\s]+)/);
       let rebuilt = "";
       for (let index = 0; index < parts.length; index += 2) {
         const token = parts[index] ?? "";
         const separator = parts[index + 1] ?? "";
-        // Emit the punctuation-stripped token (same leading/trailing strip
-        // downstream parsers apply), not the verbatim token: `(swarm)` must
-        // be emitted as `swarm`, or a child stripping punctuation would see
-        // a token the dedup here did not account for.
-        const strippedToken = token.replace(/^[^a-z0-9_-]+/i, "").replace(/[^a-z0-9_-]+$/, "");
-        const canonicalToken = strippedToken.toLowerCase();
+        if (token.length === 0) continue;
+        // `;` is not a primary separator: a `;`-joined cluster is a single
+        // bulk token, so a realm-like cluster (`realm;other`, `other;realm`)
+        // is dropped whole before sub-tokenising on `;` (downstream splits
+        // on `;`, so a non-realm cluster keeps each sub-token and separator).
+        const subParts = token.split(/(;+)/);
         if (
-          strippedToken.length === 0 ||
           isRealmLikeBulkToken(token) ||
-          seenBulkTokens.has(canonicalToken)
+          subParts.some((part, partIndex) => partIndex % 2 === 0 && isRealmLikeBulkToken(part))
         ) {
           continue;
         }
-        seenBulkTokens.add(canonicalToken);
-        rebuilt += strippedToken + separator;
+        for (let subIndex = 0; subIndex < subParts.length; subIndex += 2) {
+          const subToken = subParts[subIndex] ?? "";
+          const subSeparator = subParts[subIndex + 1] ?? separator;
+          // Emit the punctuation-stripped token (same leading/trailing strip
+          // downstream parsers apply), not the verbatim token: `(swarm)` must
+          // be emitted as `swarm`, or a child stripping punctuation would see
+          // a token the dedup here did not account for.
+          const strippedToken = subToken.replace(/^[^a-z0-9_-]+/i, "").replace(/[^a-z0-9_-]+$/, "");
+          const canonicalToken = strippedToken.toLowerCase();
+          if (
+            strippedToken.length === 0 ||
+            isRealmLikeBulkToken(subToken) ||
+            seenBulkTokens.has(canonicalToken)
+          ) {
+            continue;
+          }
+          seenBulkTokens.add(canonicalToken);
+          rebuilt += strippedToken + subSeparator;
+        }
       }
       bulkValue = bulkValue.length > 0 && rebuilt.length > 0 ? `${bulkValue.replace(/[,\s;]+$/, "")},${rebuilt}` : bulkValue + rebuilt;
       delete result[key];
