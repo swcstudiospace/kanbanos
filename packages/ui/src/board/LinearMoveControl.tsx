@@ -60,7 +60,7 @@ export function LinearMoveControl({
   const serializedProp = serializeLinearColumnStateOverrides(columnStateOverrides);
   // 单一渲染期 adjustment 同时处理换 scope 与外部 prop 变化（F-9）：不再有
   // useEffect+ref 双通道同步，saveMapping 也不预写 ref 压制父组件回声。
-  // 落盘值挂载不信任（F-7）、只作草稿种子；move() 只读本会话保存确立的 trusted。
+  // 落盘值挂载即采信为 trusted（F-6）：重开窗口目标展示与 move() 一致用已保存映射。
   const [dirty, setDirty] = useState(false);
   const [editedColumns, setEditedColumns] = useState<ReadonlySet<string>>(new Set());
   const [trustedOverrides, setTrustedOverrides] = useState<LinearColumnStateOverrides>(() =>
@@ -68,7 +68,7 @@ export function LinearMoveControl({
   );
   // 本会话 saveMapping 落盘值的序列化：父组件回声与之相同即自家保存（信任
   // 已由 saveMapping 确立，无需再采纳）；不同则为真正的外部变化（或父组件
-  // 规范化出不同值），fail-closed 清信任、只更新种子草稿，绝不采纳（F-7/F-9）。
+  // 规范化出不同值），保留本会话 trusted 并对齐草稿种子（F-9/F-17）。
   const [ownSavedSerialized, setOwnSavedSerialized] = useState<string | null>(null);
   const [prevScopeKey, setPrevScopeKey] = useState(scopeKey);
   const [prevSerializedProp, setPrevSerializedProp] = useState(serializedProp);
@@ -108,9 +108,9 @@ export function LinearMoveControl({
 
   const saveMapping = () => {
     if (!onSaveColumnStateOverrides) return;
-    // 有编辑时落盘写「编辑列合并先前可信基底」（未编辑的持久化种子不借本次
-    // 保存重新确认，F-1）；无编辑保存即显式确认并保留草稿种子（持久化映射），
-    // 不再误删 workspace 键（F-6/F-16）。
+    // 落盘写「编辑列取草稿值、未编辑列保留已持久化种子/先前可信基底」：
+    // 无编辑保存原样保留已存映射、不再误删 workspace 键，保存无关列也不
+    // 丢弃其他已持久化列（F-6）。
     const next = persistedOverridesAfterSave(mappingDraft, editedColumns, trustedOverrides);
     if (!onSaveColumnStateOverrides(next)) {
       setMappingSaved(false);
@@ -126,7 +126,7 @@ export function LinearMoveControl({
     // adjustment 忽略；父组件规范化不同则在那里 fail-closed 清信任对齐。
     setOwnSavedSerialized(serializeLinearColumnStateOverrides(persisted));
     setEditedColumns(new Set());
-    // 本次保存值即本会话唯一可信值；草稿同步收敛到它，未编辑种子条目不再残留（F-7）。
+    // 本次保存值即本会话唯一可信值；草稿同步收敛到它（未编辑种子已含在内，F-6）。
     setTrustedOverrides(persisted);
     setMappingDraft({ ...persisted });
     setMappingSaveFailed(false);
@@ -139,7 +139,7 @@ export function LinearMoveControl({
     try {
       // 移动只用已保存的映射：未保存的草稿必须先按 Enter 或点「保存映射」确认，
       // 避免半截输入或误触 Enter 就带着未确认的本地覆盖发出真实移动。
-      // 用 trustedOverrides state（挂载不信任落盘值、本会话保存后即新落盘值），
+      // 用 trustedOverrides state（挂载即已保存映射、本会话保存后即新落盘值），
       // 不用可能还没回流的 prop，这样「刚点保存就移动」也会应用刚存下的映射（F-6/F-8）。
       const result = await attemptLinearColumnMove({
         task,

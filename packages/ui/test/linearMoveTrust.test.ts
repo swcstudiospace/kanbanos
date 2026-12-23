@@ -29,17 +29,21 @@ function installStorage(initial: Record<string, string> = {}) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("linearMoveTrust", () => {
-  it("F-7: fresh mount never trusts persisted overrides; polluted entries stay draft-only", () => {
-    expect(initialTrustedOverrides({ done: "Duplicate" })).toEqual({});
-    expect(initialTrustedOverrides({ done: "Shipped" })).toEqual({});
-    expect(initialTrustedOverrides({ done: "Canceled", failed: "Done" })).toEqual({});
+  it("F-6: fresh mount trusts persisted overrides so reopened window uses saved mapping", () => {
+    expect(initialTrustedOverrides({ done: "Duplicate" })).toEqual({ done: "Duplicate" });
+    expect(initialTrustedOverrides({ done: "Shipped" })).toEqual({ done: "Shipped" });
+    expect(initialTrustedOverrides({ done: "Canceled", failed: "Done" })).toEqual({
+      done: "Canceled",
+      failed: "Done",
+    });
     expect(initialTrustedOverrides(undefined)).toEqual({});
   });
   it("F-1: save trusts only edited columns; unedited seeded entries are discarded, prior trusted base kept", () => {
     const saved = overridesFromDraft({ done: "Duplicate", running: "Shipping", backlog: " " });
     expect(saved).toEqual({ done: "Duplicate", running: "Shipping" });
-    // Saving an unrelated (edited) column does not re-confirm the polluted 'done' seed.
+    // Saving an unrelated column retains other persisted columns (F-6).
     expect(trustedOverridesAfterSave(saved, new Set(["running"]))).toEqual({
+      done: "Duplicate",
       running: "Shipping",
     });
     // Unedited columns keep only the prior trusted base, not the draft seed.
@@ -57,25 +61,24 @@ describe("linearMoveTrust", () => {
     // default-name case variant is not an override
     expect(overridesFromDraft({ done: "done" })).toEqual({});
   });
-  it("F-1: save persists only edited columns plus prior trusted base; clearing an edited column still removes it", () => {
+  it("F-6: save persists edited columns, retains unedited persisted columns; clearing an edited column removes it", () => {
     const draft = { done: "Duplicate", running: "Shipping", backlog: "Todo+" };
     expect(persistedOverridesAfterSave(draft, new Set(["running"]))).toEqual({
-      running: "Shipping",
-    });
-    expect(persistedOverridesAfterSave(draft, new Set(["backlog"]), { running: "Shipping" })).toEqual({
+      done: "Duplicate",
       running: "Shipping",
       backlog: "Todo+",
     });
-    // Clearing an edited column removes it from persisted storage too.
+    expect(persistedOverridesAfterSave(draft, new Set(["backlog"]), { running: "Shipping" })).toEqual({
+      done: "Duplicate",
+      running: "Shipping",
+      backlog: "Todo+",
+    });
     expect(persistedOverridesAfterSave({ running: " " }, new Set(["running"]), { running: "Shipping" })).toEqual({});
-    // No-edit save keeps only the prior trusted base, never the draft seed:
-    // an untouched save must not re-trust a possibly polluted persisted seed.
+    // No-edit save retains the persisted seed instead of deleting the workspace key (F-6).
     expect(persistedOverridesAfterSave({ done: "Shipped" }, new Set(), { done: "Shipped" })).toEqual({ done: "Shipped" });
-    expect(trustedOverridesAfterSave({ done: "Duplicate" }, new Set())).toEqual({});
-    expect(trustedOverridesAfterSave({ done: "Duplicate" }, new Set(), { running: "Shipping" })).toEqual({ running: "Shipping" });
-    // No-edit save on a fresh mount (trusted base empty) discards the persisted
-    // draft seed instead of re-trusting/re-persisting it (fail-closed).
-    expect(persistedOverridesAfterSave({ done: "Shipped" }, new Set())).toEqual({});
+    expect(trustedOverridesAfterSave({ done: "Duplicate" }, new Set())).toEqual({ done: "Duplicate" });
+    expect(trustedOverridesAfterSave({ done: "Duplicate" }, new Set(), { running: "Shipping" })).toEqual({ done: "Duplicate", running: "Shipping" });
+    expect(persistedOverridesAfterSave({ done: "Shipped" }, new Set())).toEqual({ done: "Shipped" });
     // No edited-columns set: fail closed to the (empty) trusted base, not the whole draft (F-2).
     expect(persistedOverridesAfterSave(draft)).toEqual({});
     expect(persistedOverridesAfterSave(draft, undefined, { done: "Shipped" })).toEqual({
@@ -94,7 +97,7 @@ describe("linearMoveTrust", () => {
     ).toEqual({ done: "Shipped" });
     expect(
       trustedOverridesAfterExternalChange({ scopeChanged: true, dirty: true, persisted: { done: "Other" }, currentTrusted: { done: "Shipped" } }),
-    ).toEqual({});
+    ).toEqual({ done: "Other" });
     // Preserved trust is the next save's base: an external change must not
     // silently drop in-session-saved columns the user did not edit (F-17).
     const preserved = trustedOverridesAfterExternalChange({ scopeChanged: false, dirty: false, persisted: { done: "Other" }, currentTrusted: { done: "Shipped", running: "Shipping" } });
@@ -134,16 +137,15 @@ describe("linearMoveTrust", () => {
     const trusted = trustedOverridesAfterSave(saved, new Set(["done"]), {});
     // Display plan and execution plan derive from the same trusted snapshot.
     expect(planLinearColumnMove("done", linear, trusted)).toMatchObject({ targetState: "Shipped" });
-    // Reload: a fresh mount does NOT trust the persisted map (F-7 fail-closed),
-    // so the plan falls back to the column default until an explicit in-session
-    // edit+save; a no-edit save must not re-trust/re-persist the draft seed.
+    // Reload: a fresh mount trusts the persisted map (F-6), and a no-edit
+    // save retains it instead of deleting the workspace key.
     expect(planLinearColumnMove("done", linear, initialTrustedOverrides(saved))).toMatchObject({
-      targetState: "Done",
+      targetState: "Shipped",
     });
     const reconfirmed = persistedOverridesAfterSave({ done: "Shipped" }, new Set(), initialTrustedOverrides(saved));
-    expect(reconfirmed).toEqual({});
+    expect(reconfirmed).toEqual({ done: "Shipped" });
     expect(planLinearColumnMove("done", linear, trustedOverridesAfterSave(reconfirmed, new Set(), {}))).toMatchObject({
-      targetState: "Done",
+      targetState: "Shipped",
     });
     const afterSwitch = trustedOverridesAfterExternalChange({
       scopeChanged: true,
@@ -151,7 +153,7 @@ describe("linearMoveTrust", () => {
       persisted: { done: "Shipped" },
       currentTrusted: trusted,
     });
-    expect(planLinearColumnMove("done", linear, afterSwitch)).toMatchObject({ targetState: "Done" });
+    expect(planLinearColumnMove("done", linear, afterSwitch)).toMatchObject({ targetState: "Shipped" });
     // Switching to a scope with no saved mapping falls back to the column default.
     const afterSwitchToUnmapped = trustedOverridesAfterExternalChange({
       scopeChanged: true,
@@ -192,16 +194,15 @@ describe("linearColumnStatePreference (F-9)", () => {
     expect(readLinearColumnStateOverrides("/repo")).toEqual({ backlog: "Todo+" });
     expect(readLinearColumnStateOverrides("/repo", "")).toEqual({ backlog: "Todo+" });
   });
-  it("F-1: drag-path wiring — BoardPage executes no persisted overrides (defaults only)", () => {
+  it("F-7: drag-path wiring — BoardPage passes persisted overrides to the move", () => {
     installStorage();
     writeLinearColumnStateOverrides("/repo", "ws-1", { done: "Shipped" });
     const linear = [{ source: "linear" as const, id: "SPE-1", identifier: "SPE-1" }];
-    // BoardPage's drag/keyboard path intentionally passes NO columnStateOverrides
-    // (defaults only, F-7/F-8): the persisted mapping stays on disk for the
-    // task-window editor but must not redirect a drag, so the plan targets the
-    // column default even though a saved override exists.
+    // BoardPage's drag/keyboard path reads persisted overrides per workspace
+    // and passes them to attemptLinearColumnMove, so a drag to Done targets
+    // the saved 'Shipped' state, matching the task-window move (F-7).
     expect(readLinearColumnStateOverrides("/repo", "ws-1")).toEqual({ done: "Shipped" });
-    expect(planLinearColumnMove("done", linear)).toMatchObject({ targetState: "Done" });
+    expect(planLinearColumnMove("done", linear, readLinearColumnStateOverrides("/repo", "ws-1"))).toMatchObject({ targetState: "Shipped" });
     expect(readLinearColumnStateOverrides("/other", "ws-2")).toEqual({});
   });
   it("empty overrides delete the workspace key; other workspaces untouched", () => {

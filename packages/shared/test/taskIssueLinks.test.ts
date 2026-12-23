@@ -333,6 +333,17 @@ describe("planLinearColumnMove / pickLinearStateId / groupTaskIssuesByState", ()
       ok: false,
       reason: "state-conflict",
     });
+    // F-8: a column remapped away frees its default name: {failed:'Closed',
+    // done:'Canceled'} has distinct effective names, so moving to done (or
+    // failed) is allowed instead of a false state-conflict.
+    expect(planLinearColumnMove("done", [linear], { failed: "Closed", done: "Canceled" })).toMatchObject({
+      ok: true,
+      targetState: "Canceled",
+    });
+    expect(planLinearColumnMove("failed", [linear], { failed: "Closed", done: "Canceled" })).toMatchObject({
+      ok: true,
+      targetState: "Closed",
+    });
     // 本列默认名的大小写变体等同于未覆盖，走本列默认（F-5）。
     expect(planLinearColumnMove("done", [linear], { done: "DONE" })).toMatchObject({
       ok: true,

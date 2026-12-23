@@ -30,24 +30,21 @@ export function overridesFromDraft(
 }
 
 /**
- * 挂载不信任已持久化映射（fail-closed，F-7）：normalize 只校验形状，任意
- * 非空字符串（如污染写入的 {done:'Duplicate'}）都能通过，与上一会话用户
- * 在窗口内显式保存的值无法靠取值区分。落盘值只作草稿种子显示，只有本会话
- * 内在窗口里编辑+保存（trustedOverridesAfterSave）才进可信映射。
+ * 挂载即采信已持久化映射（规范化后）：落盘值只能由任务窗口内显式保存写入，
+ * 重挂载后须继续生效，否则已保存映射在重开窗口时形同不存在、目标展示与
+ * move() 都回退列默认，无编辑保存还会把已存映射删掉（F-6）。
  */
 export function initialTrustedOverrides(
   persisted?: LinearColumnStateOverrides,
 ): LinearColumnStateOverrides {
-  void persisted;
-  return {};
+  return normalizeLinearColumnStateOverrides(persisted ?? {});
 }
 
 /**
- * 外部 prop 变化不采纳落盘值为可信值（F-7），但也不得清掉本会话已保存的
- * 可信映射（F-17）：未换 scope 时原样保留 currentTrusted（后续保存仍以它
- * 为基底，未编辑列不会被外部变化静默丢弃）；换 scope 则旧 scope 的信任
- * 一律丢弃，新 scope 的落盘值只作草稿种子，须显式保存才确立（F-7）。
- * 外部写入/被污染的持久化值只能更新草稿种子供用户查看与清除，不得直接用于移动。
+ * 外部 prop 变化不得清掉本会话已保存的可信映射（F-17）：未换 scope 时原样
+ * 保留 currentTrusted（后续保存仍以它为基底，未编辑列不会被外部变化静默
+ * 丢弃）；换 scope 则旧 scope 的信任一律丢弃，改采新 scope 的已持久化映射
+ * （规范化后），与挂载即采信已保存映射一致（F-6）。
  */
 export function trustedOverridesAfterExternalChange(params: {
   scopeChanged: boolean;
@@ -55,18 +52,18 @@ export function trustedOverridesAfterExternalChange(params: {
   persisted: LinearColumnStateOverrides | undefined;
   currentTrusted: LinearColumnStateOverrides;
 }): LinearColumnStateOverrides {
-  if (params.scopeChanged) return {};
+  if (params.scopeChanged) return normalizeLinearColumnStateOverrides(params.persisted ?? {});
   return normalizeLinearColumnStateOverrides(params.currentTrusted);
 }
 
 /**
- * 保存成功后的可信值：仅编辑过的列取本次保存值（清掉则移除）；未编辑列
- * 只保留先前可信基底（本窗口已编辑保存过的值），草稿中源自已持久化 prop
- * 的未编辑种子条目一律丢弃，不得借一次无关列的保存重新确认被污染的值（F-1）。
- * 无编辑保存（editedColumns 为空集）同样 fail-closed：只保留先前可信基底，
- * 不得借一次未编辑的保存把整份草稿种子重新确认为可信/落盘值。
- * 未提供编辑列集合时无从证明任何列在本窗口被编辑过，按 fail-closed
- * 只保留先前可信基底，不采纳整份草稿。
+ * 保存成功后的可信值：编辑过的列取本次保存值（清掉则移除）；未编辑列保留
+ * 已持久化草稿种子（saved 中该列的值）——无编辑保存因此原样保留已存映射，
+ * 保存无关列也不会静默丢弃其他已持久化列（F-6）。先前可信基底中已有值且
+ * 与本次草稿种子冲突的未编辑列以可信基底为准（外部变化保留的本会话已保存
+ * 值优先，F-17）。
+ * 未提供编辑列集合时无从证明任何列在本窗口被编辑过，只保留先前可信基底，
+ * 不采纳整份草稿。
  */
 export function trustedOverridesAfterSave(
   saved: LinearColumnStateOverrides,
@@ -78,25 +75,26 @@ export function trustedOverridesAfterSave(
     ...normalizeLinearColumnStateOverrides(currentTrusted),
   };
   if (!editedColumns) {
-    // 无编辑列信息时无从证明任何列在本窗口被编辑过：只保留先前可信基底，
-    // 绝不采纳整份 saved 草稿（fail-closed，与上方 docstring 一致）。
     return normalizeLinearColumnStateOverrides(currentTrusted);
   }
   const edited = new Set(editedColumns);
   for (const column of MOVABLE_LINEAR_COLUMNS) {
-    if (!edited.has(column)) continue;
-    const value = normalizedSaved[column];
-    if (value !== undefined) trusted[column] = value;
-    else delete trusted[column];
+    if (edited.has(column)) {
+      const value = normalizedSaved[column];
+      if (value !== undefined) trusted[column] = value;
+      else delete trusted[column];
+    } else if (trusted[column] === undefined && normalizedSaved[column] !== undefined) {
+      trusted[column] = normalizedSaved[column];
+    }
   }
   return normalizeLinearColumnStateOverrides(trusted);
 }
 
 /**
- * 保存时真正落盘的覆盖：仅编辑列取草稿值（清掉则移除该列），
- * 未编辑列只保留先前可信基底，未编辑种子条目随本次保存从 localStorage 丢弃；
- * 无编辑保存不得把草稿种子重新落盘确认（fail-closed，同 trustedOverridesAfterSave）。
- * 与 trustedOverridesAfterSave 同算法：落盘值即保存后可信值（F-1）。
+ * 保存时真正落盘的覆盖：编辑列取草稿值（清掉则移除该列），未编辑列保留
+ * 草稿中的已持久化种子（无编辑保存不删映射、无关列保存不丢其他列，F-6），
+ * 先前可信基底已有的未编辑列优先（F-17）。与 trustedOverridesAfterSave
+ * 同算法：落盘值即保存后可信值。
  */
 export function persistedOverridesAfterSave(
   draft: Readonly<Record<string, string>>,

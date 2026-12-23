@@ -188,7 +188,7 @@ describe("LinearMoveControl wiring (F-8)", () => {
     expect(onMoved).not.toHaveBeenCalled();
   });
 
-  it("F-7: persisted mapping is not trusted on mount and unedited seed is discarded on unrelated save", async () => {
+  it("F-6: persisted mapping is trusted on mount and retained on unrelated save", async () => {
     const container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -210,17 +210,15 @@ describe("LinearMoveControl wiring (F-8)", () => {
         </KanbanOSIntlProvider>,
       );
     });
-    // F-7: persisted seed shows in the draft only; mount does not trust it, so
-    // the displayed/executed target is the column default until an explicit
-    // in-session edit+save. A polluted {done:'Duplicate'} would behave likewise.
+    // F-6: persisted mapping is trusted on mount, so target display and the
+    // executed move both use the saved 'Shipped' state after reopening.
     expect(container.querySelector<HTMLInputElement>('[data-testid="board-linear-mapping-done"]')?.value).toBe("Shipped");
-    expect(container.querySelector('[data-testid="board-linear-move-target"]')?.textContent).toContain("Done");
+    expect(container.querySelector('[data-testid="board-linear-move-target"]')?.textContent).toContain("Shipped");
     const moveButton = container.querySelector<HTMLButtonElement>('[data-testid="board-linear-move"] button[type="submit"]');
     await act(async () => moveButton?.click());
-    expect(mutations).toEqual(["s-done"]);
+    expect(mutations).toEqual(["s-shipped"]);
 
-    // Editing+saving an unrelated column discards the unedited persisted seed
-    // (reset surface, F-8): only the edited column is persisted/trusted.
+    // Editing+saving an unrelated column retains other persisted columns (F-6).
     mutations.length = 0;
     const runningInput = container.querySelector<HTMLInputElement>(
       '[data-testid="board-linear-mapping-running"]',
@@ -229,9 +227,9 @@ describe("LinearMoveControl wiring (F-8)", () => {
     await act(async () => setInputValue(runningInput!, "Shipping"));
     const saveButton = container.querySelector<HTMLButtonElement>('[data-testid="board-linear-mapping-save"]');
     await act(async () => saveButton?.click());
-    expect(onSave).toHaveBeenCalledWith({ running: "Shipping" });
-    expect(container.querySelector<HTMLInputElement>('[data-testid="board-linear-mapping-done"]')?.value).toBe("");
+    expect(onSave).toHaveBeenCalledWith({ done: "Shipped", running: "Shipping" });
+    expect(container.querySelector<HTMLInputElement>('[data-testid="board-linear-mapping-done"]')?.value).toBe("Shipped");
     await act(async () => moveButton?.click());
-    expect(mutations).toEqual(["s-done"]);
+    expect(mutations).toEqual(["s-shipped"]);
   });
 });

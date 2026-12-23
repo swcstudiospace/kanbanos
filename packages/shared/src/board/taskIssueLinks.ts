@@ -327,15 +327,14 @@ export function planLinearColumnMove(
   // 大小写）——无论哪个是默认名、哪个是自定义覆盖（如 done 映射到 Canceled，
   // 或 running 映射到 Done 时向 done 移动）——视为冲突并拒绝移动
   // （state-conflict），绝不静默回退本列默认冒充已保存映射（F-2/F-4）。
-  // 还须比对其他列的默认名（与是否被覆盖无关）：pair-swapped 映射
-  // （如 {done:'Canceled',failed:'Done'}）下其他列生效名已变，被覆盖列的
-  // 默认名不再出现在 effective 比较里，只比生效名会放行错移（F-7）。
+  // 只比其他列的生效名（覆盖或默认）：某列已被覆盖改名（如 failed→'Closed'）
+  // 就让出了其默认名 'Canceled'，done→'Canceled' 不再与任何列生效名相撞，
+  // 不得仅因撞上已让出的默认名误判冲突（F-8）。
   const targetLower = targetState.toLowerCase();
   const namesOtherColumnState = MOVABLE_LINEAR_COLUMNS.some(
     (other) =>
       other !== column &&
-      ((normalized[other] ?? LINEAR_COLUMN_STATE[other]).toLowerCase() === targetLower ||
-        LINEAR_COLUMN_STATE[other].toLowerCase() === targetLower),
+      (normalized[other] ?? LINEAR_COLUMN_STATE[other]).toLowerCase() === targetLower,
   );
   if (namesOtherColumnState) return { ok: false, reason: "state-conflict" };
   return {

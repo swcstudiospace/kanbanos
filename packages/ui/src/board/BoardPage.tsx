@@ -5,6 +5,7 @@ import { createCompositeTaskIssueSource } from "@/board/compositeIssueSource.js"
 import { attemptLinearColumnMove } from "@/board/linearIssueMove.js";
 import { createLinearTaskIssueSource } from "@/board/linearIssueSource.js";
 import { createNotionTaskIssueSource } from "@/board/notionIssueSource.js";
+import { readLinearColumnStateOverrides } from "@/board/linearColumnStatePreference.js";
 import { useBoardTasks } from "@/board/useBoardTasks.js";
 import { TaskIssueSourceContext } from "@/board/taskIssueSource.js";
 import { TRACKER_CREDENTIALS } from "@/board/trackers.js";
@@ -40,15 +41,18 @@ export function BoardPage({
       ]),
     [credentialService],
   );
-  // 拖放/键盘路径无目标状态展示/确认面：不执行任何持久化覆盖（F-7/F-8）。
-  // 落盘映射仅在任务窗口经显式编辑+保存于本会话确立；拖拽一律走列默认，
-  // 故被污染的落盘条目（单条或 pair-swapped）既不能改道拖拽、也不能让无关
-  // 列移动永久 state-conflict，清除入口在任务窗口映射编辑器。
+  // 拖放/键盘路径与任务窗口移动共用同一已保存映射（F-7）：按任务 workspace
+  // 读取持久化覆盖传入，否则拖拽会静默用列默认改道、与任务窗口对同一列
+  // 的移动结果不一致。
   const moveTask = useCallback(
     (task: KanbanOSTaskMeta, column: BoardColumnId) =>
       attemptLinearColumnMove({
         task,
         column,
+        columnStateOverrides: readLinearColumnStateOverrides(
+          task.workspacePath,
+          task.workspaceIdentity,
+        ),
         getToken: () => credentialService.load(TRACKER_CREDENTIALS.linear),
       }),
     [credentialService],

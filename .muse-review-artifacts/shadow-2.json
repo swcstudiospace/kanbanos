@@ -1,0 +1,338 @@
+{
+  "briefHash": "6b414f3dc98a62bfbb3b6098ccc9d68ee89c31c522effe3517ebbdf6ca7410f6",
+  "verdict": {
+    "briefHash": "6b414f3dc98a62bfbb3b6098ccc9d68ee89c31c522effe3517ebbdf6ca7410f6",
+    "repo": "swcstudiospace/kanbanos",
+    "pr": 97,
+    "headSha": "39ea7bd3553d7b00926fbb8e1868cd0bcf3926a1",
+    "round": 2,
+    "score": {
+      "score": 1,
+      "rubricVersion": "v2",
+      "openBlockers": 0,
+      "openMajors": 4,
+      "openMinors": 0,
+      "openNits": 0,
+      "minorDeduction": 0,
+      "caps": [],
+      "missingStages": [
+        "incumbent"
+      ],
+      "stagesComplete": false
+    },
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 97,
+        "headSha": "39ea7bd3553d7b00926fbb8e1868cd0bcf3926a1",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "Committed review artifacts violate the new .gitignore rule: .muse-review-artifacts/ is declared never-ship, yet the PR adds shadow-1.json (stale internal review data for head 717c45224e5c3c8d216cffa56",
+        "body": "Committed review artifacts violate the new .gitignore rule: .muse-review-artifacts/ is declared never-ship, yet the PR adds shadow-1.json (stale internal review data for head 717c45224e5c3c8d216cffa5601597ca4ac6d380, not the reviewed head) and zero-byte shadow-2.json/shadow-3.json, which are invalid JSON; .gitignore does not untrack already-added files.",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 97,
+        "headSha": "39ea7bd3553d7b00926fbb8e1868cd0bcf3926a1",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "LinearMoveControl.saveMapping comment claims a no-edit save preserves the draft seed and no longer deletes the workspace key, but persistedOverridesAfterSave with an empty editedColumns set returns on",
+        "body": "LinearMoveControl.saveMapping comment claims a no-edit save preserves the draft seed and no longer deletes the workspace key, but persistedOverridesAfterSave with an empty editedColumns set returns only the prior trusted base ({} on fresh mount), so writeLinearColumnStateOverrides deletes the workspace entry. The always-enabled Save button / Enter with no changes therefore erases a previously saved mapping while the UI reports Mapping saved.",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-3",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 97,
+        "headSha": "39ea7bd3553d7b00926fbb8e1868cd0bcf3926a1",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "Persisted mappings are never applied after remount: initialTrustedOverrides always returns {} and the BoardPage drag path passes no overrides, so reopening a task window shows the saved value in the m",
+        "body": "Persisted mappings are never applied after remount: initialTrustedOverrides always returns {} and the BoardPage drag path passes no overrides, so reopening a task window shows the saved value in the mapping inputs while the target label and move() use the column default (the F-7 test expects s-done despite a Shipped seed). A saved mapping only takes effect if the same column is re-edited and re-saved within the same mount, and the displayed draft diverges from the executed Linear state.",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-4",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 97,
+        "headSha": "39ea7bd3553d7b00926fbb8e1868cd0bcf3926a1",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "planLinearColumnMove also compares the target against other columns default names even when those columns are overridden, so a bijective saved swap such as {done:Canceled, failed:Done} rejects moves t",
+        "body": "planLinearColumnMove also compares the target against other columns default names even when those columns are overridden, so a bijective saved swap such as {done:Canceled, failed:Done} rejects moves to both columns as state-conflict, and done->Canceled also blocks unchanged failed moves in the task window while the defaults-only drag path still moves.",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      }
+    ],
+    "stageRuns": [
+      {
+        "stage": "kb-context",
+        "status": "ran",
+        "detail": "5 parts across 19 files"
+      },
+      {
+        "stage": "ember",
+        "status": "ran",
+        "detail": "score 3 confidence 0.75"
+      },
+      {
+        "stage": "claude",
+        "status": "failed",
+        "detail": "claude review failed (exit 127): env: ‘claude’: No such file or directory"
+      },
+      {
+        "stage": "security",
+        "status": "ran",
+        "detail": "0 trio findings"
+      },
+      {
+        "stage": "sca",
+        "status": "ran",
+        "detail": "no dependency manifest or lockfile changes"
+      },
+      {
+        "stage": "opengrep",
+        "status": "ran",
+        "detail": "0 finding(s) from 0 match(es) on added lines (18 file(s) scanned, engine cache)"
+      },
+      {
+        "stage": "ai-security",
+        "status": "ran",
+        "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      },
+      {
+        "stage": "adversary",
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/kanbanos/kanbanos (cwd default)\nmuse: warning: rules file at /home/runner/work/kanbanos/kanbanos/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Skills: 26 loaded ·)"
+      }
+    ],
+    "panelComplete": false,
+    "gateEligible": false,
+    "enforcement": {
+      "stages": [
+        {
+          "stage": "sca",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "opengrep",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "aiSecurity",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "trex",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "panel",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        }
+      ]
+    },
+    "synthesisAt": 1798043038103,
+    "signature": "44c55cdfbefd0c8ad72765d6d0e279c4933517a786b25c9814b04783c1a08ec3"
+  },
+  "panelScore": {
+    "score": 1,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 4,
+    "openMinors": 0,
+    "openNits": 0,
+    "minorDeduction": 0,
+    "caps": [],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 2,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 2,
+    "openMinors": 2,
+    "openNits": 0,
+    "minorDeduction": 1,
+    "caps": [],
+    "missingStages": [],
+    "stagesComplete": true
+  },
+  "incumbentStageRuns": [
+    {
+      "stage": "incumbent",
+      "status": "ran"
+    },
+    {
+      "stage": "sca",
+      "status": "ran",
+      "detail": "no dependency manifest or lockfile changes"
+    },
+    {
+      "stage": "opengrep",
+      "status": "ran",
+      "detail": "0 finding(s) from 0 match(es) on added lines (16 file(s) scanned, engine cache)"
+    },
+    {
+      "stage": "ai-security",
+      "status": "ran",
+      "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+    }
+  ],
+  "diff": {
+    "agreed": [],
+    "panelOnly": [
+      "|correctness|Committed review artifacts violate the new .gitignore rule: .muse-review-artifacts/ is declared never-ship, yet the PR a",
+      "|correctness|LinearMoveControl.saveMapping comment claims a no-edit save preserves the draft seed and no longer deletes the workspace",
+      "|correctness|Persisted mappings are never applied after remount: initialTrustedOverrides always returns {} and the BoardPage drag pat",
+      "|correctness|planLinearColumnMove also compares the target against other columns default names even when those columns are overridden"
+    ],
+    "incumbentOnly": [
+      ".muse-review-artifacts/shadow-1.json|correctness|Generated review artifacts are tracked (.muse-review-artifacts/shadow-1.json with 268 lines and empty shadow-2.json/shad",
+      "packages/shared/src/board/taskissuelinks.ts|correctness|planLinearColumnMove falsely conflicts legitimate remappings that free a default name: the check also compares the targe",
+      "packages/ui/src/board/boardpage.tsx|correctness|Drag/keyboard moves silently ignore the saved custom mapping: BoardPage moveTask calls attemptLinearColumnMove without c",
+      "packages/ui/src/board/linearmovetrust.ts|correctness|Persisted mappings are unusable after remount and a no-edit Save deletes them: initialTrustedOverrides always returns {}"
+    ]
+  },
+  "perLens": [
+    {
+      "lens": "kb-context",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "ember",
+      "raised": 4,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "claude",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "security",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "adversary",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    }
+  ],
+  "spend": {
+    "runId": "ci-swcstudiospace/kanbanos-97-39ea7bd3553d",
+    "phase": "panel-shadow",
+    "estimatedTokens": 96500
+  }
+}
