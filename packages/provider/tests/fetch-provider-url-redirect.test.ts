@@ -200,7 +200,7 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     expect(response.status).toBe(200);
   });
 
-  it("rejects a local initial URL outside configuredBasePath and any percent-encoded path", async () => {
+  it("rejects a local initial URL outside configuredBasePath and encoded traversal, allows legitimate encoding", async () => {
     globalThis.fetch = vi.fn() as typeof fetch;
     await expect(
       fetchLocalProviderUrl(
@@ -210,8 +210,14 @@ describe("fetchProviderUrl streaming redirect replay", () => {
       ),
     ).rejects.toThrow();
     await expect(
-      fetchLocalProviderUrl("http://127.0.0.1:11434/%76%31/models", { method: "GET" }),
+      fetchLocalProviderUrl("http://127.0.0.1:11434/v1/%2e%2e%2fadmin", { method: "GET" }),
     ).rejects.toThrow();
     expect(globalThis.fetch).not.toHaveBeenCalled();
+    globalThis.fetch = (async () => new Response("ok", { status: 200 })) as typeof fetch;
+    const response = await fetchLocalProviderUrl(
+      "http://127.0.0.1:11434/v1/model%20name",
+      { method: "GET" },
+    );
+    expect(response.status).toBe(200);
   });
 });

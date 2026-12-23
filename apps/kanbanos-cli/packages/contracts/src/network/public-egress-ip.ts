@@ -58,7 +58,16 @@ export function getIpAddressVersion(value: string): IpAddressVersion {
 }
 
 export function getPublicEgressIpBlockReason(value: string): PublicEgressIpBlockReason | undefined {
-  const normalized = normalizeIpAddressLiteral(value);
+  let normalized = normalizeIpAddressLiteral(value);
+  if (normalized.includes(":")) {
+    // IPv6 zone ids (fe80::1%eth0 from DNS) classify by the bare address;
+    // any IPv6-looking literal that still fails to parse fails closed here,
+    // mirroring classifyIpv6Groups callers instead of falling through public.
+    normalized = normalized.split("%")[0] ?? "";
+    if (!parseIpv6Groups(normalized)) {
+      return { reason: "unparseable IPv6 address", version: 6 };
+    }
+  }
   const version = isIP(normalized) as IpAddressVersion;
   if (version === 0) {
     return { reason: "not an IP address", version };

@@ -376,15 +376,25 @@ export class AiSdkModelExecution {
           // looking base that failed the local allowlist still fails
           // closed downstream (literal local/blocked classification or
           // blocked-hostname check in the public path).
-          try {
-            new URL(trimmedBaseUrl);
-          } catch {
-            throw new Error(`供应商 baseURL 无效: ${trimmedBaseUrl}`);
-          }
+          configuredOrigin = new URL(trimmedBaseUrl).origin;
+        } catch {
+          throw new Error(`供应商 baseURL 无效: ${trimmedBaseUrl}`);
         }
       }
       if (isLocal && parsed.origin !== configuredOrigin) {
         throw new Error(`本地供应商请求 origin 与配置不一致: ${parsed.origin}`);
+      }
+      // Non-local: the SDK-built request URL must stay on the configured
+      // origin; locality from baseURL alone must not let a rewritten URL
+      // reach an attacker-chosen public host. Sole exception: the GitLab
+      // Duo wrapper rewrites gitlab.com requests to cloud.gitlab.com.
+      const isGitLabDuoRewrite =
+        providerConfig.providerOptions?.apiFormat === "gitlab-duo-agent" &&
+        parsed.origin === "https://cloud.gitlab.com" &&
+        configuredOrigin !== undefined &&
+        new URL(configuredOrigin).hostname === "gitlab.com";
+      if (!isLocal && configuredOrigin && parsed.origin !== configuredOrigin && !isGitLabDuoRewrite) {
+        throw new Error(`供应商请求 origin 与配置不一致: ${parsed.origin}`);
       }
       const assertDestination = isLocal
         ? async (target: URL) => {

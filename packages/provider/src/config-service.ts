@@ -250,12 +250,10 @@ function decodePathFully(pathname: string): string | null {
 
 function hasEncodedPathTraversal(pathname: string): boolean {
   if (pathname.includes("\\")) return true;
-  // Reject any percent-encoding outright so the validated (decoded) path
-  // can never diverge from the raw path actually sent on the wire.
-  if (pathname.includes("%")) return true;
-  // Local inference paths never need percent-encoding: any remaining
-  // encoded separator/dot (incl. double-encoded) is rejected fail-closed,
-  // and the allowlist below is matched against the fully decoded path.
+  // Legitimate percent-encoding (e.g. %20 in a model name) is allowed; only
+  // encoded separators/dots (incl. double-encoded) are rejected fail-closed
+  // below, and the allowlist is matched against the fully decoded path so
+  // the validated path cannot diverge from the wire path via traversal.
   const lower = pathname.toLowerCase();
   if (/%(?:2f|5c|2e|252e|252f|255c)/.test(lower)) return true;
   const decoded = decodePathFully(pathname);
@@ -631,14 +629,19 @@ async function pinFetchTarget(
     // F-1: literal IPs are already pinned, but a non-local fetch must still
     // refuse a literal loopback/private/blocked address here (defense in
     // depth beyond assertNotBlockedBaseUrl on the URL string).
-    if (pinOptions.requirePublicAddresses || pinOptions.requireLocalAddresses) {
+    {
       const isV6 = hostname.includes(":");
-      const probe = isV6 ? parseIpv6Groups(hostname) : parseIpv4Groups(hostname);
+      const probe = isV6 ? parseIpv6Groups(hostname.split("%")[0] ?? hostname) : parseIpv4Groups(hostname);
       const classification = probe
         ? isV6
           ? classifyIpv6Groups(probe)
           : classifyIpv4Octets(probe)
         : "blocked";
+      // Defense in depth (unconditional): a blocked/unparseable literal is
+      // refused even when no require* flag is set by the caller.
+      if (classification === "blocked" && hostname !== "localhost") {
+        throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
+      }
       if (pinOptions.requirePublicAddresses && (hostname === "localhost" || classification !== "other")) {
         throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
       }
