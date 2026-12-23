@@ -116,6 +116,33 @@ function encodeKiroFrame(eventType: string, payload: Record<string, unknown>): U
   return frame;
 }
 
+function encodeKiroRawFrame(eventType: string, rawPayload: string): Uint8Array {
+  const payloadBytes = new TextEncoder().encode(rawPayload);
+  const nameBytes = new TextEncoder().encode(":event-type");
+  const valueBytes = new TextEncoder().encode(eventType);
+  const headersLen = 1 + nameBytes.length + 1 + 2 + valueBytes.length;
+  const totalLen = 12 + headersLen + payloadBytes.length + 4;
+  const frame = new Uint8Array(totalLen);
+  const view = new DataView(frame.buffer);
+  view.setUint32(0, totalLen);
+  view.setUint32(4, headersLen);
+  let offset = 12;
+  frame[offset] = nameBytes.length;
+  offset += 1;
+  frame.set(nameBytes, offset);
+  offset += nameBytes.length;
+  frame[offset] = 7;
+  offset += 1;
+  view.setUint16(offset, valueBytes.length);
+  offset += 2;
+  frame.set(valueBytes, offset);
+  offset += valueBytes.length;
+  frame.set(payloadBytes, offset);
+  view.setUint32(8, crc32(frame.subarray(0, 8)));
+  view.setUint32(totalLen - 4, crc32(frame.subarray(0, totalLen - 4)));
+  return frame;
+}
+
 function encodeKiroFrameWithUnknownHeaderType(eventType: string, payload: Record<string, unknown>): Uint8Array {
   const payloadBytes = new TextEncoder().encode(JSON.stringify(payload));
   const unknownName = new TextEncoder().encode("x-unknown");
@@ -433,6 +460,19 @@ describe("google-vertex / kiro-api wire mapping", () => {
     ).rejects.toThrow(/event-stream frame length: 0/);
   });
 
+  it("kiro usage: non-finite 1e999 counts clamp to finite integers, never null", async () => {
+    const frames = [
+      encodeKiroFrame("assistantResponseEvent", { content: "ok" }),
+      encodeKiroRawFrame("metadataEvent", '{"stopReason":"END_TURN","tokenUsage":{"uncachedInputTokens":1e999,"cacheReadInputTokens":4,"outputTokens":1e999}}'),
+    ];
+    const bytes = new Uint8Array(frames.reduce((sum, f) => sum + f.length, 0));
+    let offset = 0;
+    for (const frame of frames) { bytes.set(frame, offset); offset += frame.length; }
+    const shim = createKiroFetch(vi.fn<typeof fetch>(async () => new Response(bytes.slice(), { headers: { "content-type": "application/vnd.amazon.eventstream" } })), { apiKey: "ksk_test-token" });
+    const res = await shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) });
+    const body = await res.json() as { usage?: Record<string, unknown> };
+    expect(body.usage).toEqual({ prompt_tokens: 4, completion_tokens: 0, total_tokens: 4 });
+  });
   it("kiro preserves caller/provider headers and baseUrl path prefix, streamed chunk uses finish_reason", async () => {
     let seenUrl = "";
     let seenHeaders: Headers | undefined;

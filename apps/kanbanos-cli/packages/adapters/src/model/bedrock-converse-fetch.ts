@@ -770,7 +770,10 @@ function bedrockUsage(payload: Record<string, unknown>): Record<string, number> 
   const usage = payload["usage"];
   if (typeof usage !== "object" || usage === null) return undefined;
   const record = usage as Record<string, unknown>;
-  const count = (value: unknown): number => (typeof value === "number" && value >= 0 ? value : 0);
+  const count = (value: unknown): number =>
+    typeof value === "number" && Number.isFinite(value) && value >= 0
+      ? Math.min(Math.floor(value), Number.MAX_SAFE_INTEGER)
+      : 0;
   const prompt = count(record["inputTokens"]);
   const completion = count(record["outputTokens"]);
   const totalValue = count(record["totalTokens"]);

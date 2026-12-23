@@ -1199,7 +1199,10 @@ function kiroUsage(payload: Record<string, unknown>): Record<string, number> | u
   const usage = payload["tokenUsage"];
   if (typeof usage !== "object" || usage === null) return undefined;
   const record = usage as Record<string, unknown>;
-  const count = (value: unknown): number => (typeof value === "number" && value >= 0 ? value : 0);
+  const count = (value: unknown): number =>
+    typeof value === "number" && Number.isFinite(value) && value >= 0
+      ? Math.min(Math.floor(value), Number.MAX_SAFE_INTEGER)
+      : 0;
   const prompt = count(record["uncachedInputTokens"]) + count(record["cacheReadInputTokens"]);
   const completion = count(record["outputTokens"]);
   return { prompt_tokens: prompt, completion_tokens: completion, total_tokens: prompt + completion };
