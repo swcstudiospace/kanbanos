@@ -909,9 +909,15 @@ if (variant === "nsis") {
       workspace: "kanbanos://workspace/open?path=/tmp/ws",
       share: "kanbanos://share/import?code=abc123",
     }, sc.name + ": deep links after -- must survive via extractDeepLinkUrlFromArgs");
-    assert.equal(result.startup.devArgvAfterDashDash, undefined, sc.name + ": feed switch after -- must be ignored in dev");
-    assert.ok(result.startup.devArgvBeforeDashDash?.url?.includes("127.0.0.1"), sc.name + ": dev argv feed before -- must be accepted");
-    assert.ok(result.startup.devEnv?.url?.includes("127.0.0.1"), sc.name + ": dev env feed must be accepted");
+    // F-55: dev argv/env startup assertions only hold in a dev process — the
+    // fixture sets app.isPackaged=true process-wide for packaged scenarios and
+    // the resolver returns undefined for every argv/env feed there, so scoping
+    // them to dev scenarios (packaged branch below asserts undefined instead).
+    if (!sc.packaged) {
+      assert.equal(result.startup.devArgvAfterDashDash, undefined, sc.name + ": feed switch after -- must be ignored in dev");
+      assert.ok(result.startup.devArgvBeforeDashDash?.url?.includes("127.0.0.1"), sc.name + ": dev argv feed before -- must be accepted");
+      assert.ok(result.startup.devEnv?.url?.includes("127.0.0.1"), sc.name + ": dev env feed must be accepted");
+    }
     // 直连/打包路径必须零调用 Token/endpoint resolver（旧厂商 manifest 的 Bearer 路径已删除）；
     // 显式钉死使 dev-token-error 不再真空通过：resolver 若被调用即失败，其错误正文也无从泄漏。
     assert.deepEqual(result.tokenCalls, [], sc.name + ": token resolver must not be invoked on direct/packaged path");
@@ -922,6 +928,8 @@ if (variant === "nsis") {
     assert.ok(allRequests.every((r) => r.authorization !== "Bearer " + SENSITIVE_TOKEN), sc.name + ": login token must never be sent as Bearer");
     if (sc.packaged) {
       assert.equal(result.startup.packagedArgvEnv, undefined, "packaged must ignore argv+env feed overrides inside resolveUpdateFeedSourceFromStartupConfig");
+      assert.equal(result.startup.devArgvBeforeDashDash, undefined, "packaged process: argv feed must also resolve undefined (same packaged-aware resolver, F-55)");
+      assert.equal(result.startup.devEnv, undefined, "packaged process: env feed must also resolve undefined (same packaged-aware resolver, F-55)");
       assert.equal(result.evilRequests.length, 0, "packaged must never request the direct/backend evil feed");
       // F-7: 不再用「任一历史 github 调用 OR appliedFeedProvider」的存在性证据——
       // 随后 url-only evil setFeedURL 会保留早期 github 调用却把最终 feed 改成 evil。

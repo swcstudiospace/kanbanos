@@ -114,6 +114,23 @@ describe("trusted Windows pnpm path (F-11)", () => {
     expect(isTrustedWindowsPnpmPath("C:\\Program Files\\pnpm.cmd", env, nodeExe)).toBe(false);
   });
 
+  it("F-57/F-58: ProgramW6432 root trusted on non-C drive; node dir only at canonical locations", () => {
+    // F-57: ProgramW6432 value is '<drive>:\Program Files' — first segment 'program files'.
+    const w6432Env = { ...env, ProgramFiles: "C:\\Program Files", ProgramW6432: "D:\\Program Files" };
+    expect(isTrustedWindowsPnpmPath("D:\\Program Files\\nodejs\\pnpm.cmd", w6432Env, nodeExe)).toBe(true);
+    expect(isTrustedWindowsPnpmPath("D:\\Program Files\\pnpm.cmd", w6432Env, nodeExe)).toBe(false);
+    expect(isTrustedWindowsPnpmPath("D:\\Temp\\pnpm.cmd", { ...w6432Env, ProgramW6432: "D:\\Temp" }, nodeExe)).toBe(false);
+    // F-58: node.exe in a writable dir must not trust that dir.
+    expect(isTrustedWindowsPnpmPath("C:\\Temp\\pnpm.cmd", env, "C:\\Temp\\node.exe")).toBe(false);
+    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\Downloads\\pnpm.cmd", env, "C:\\Users\\dev\\Downloads\\node.exe")).toBe(false);
+    // Canonical version-manager node dir (Volta) still trusted via node-dir root.
+    const voltaNode = "C:\\Users\\dev\\AppData\\Local\\Volta\\tools\\image\\node\\20\\node.exe";
+    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\AppData\\Local\\Volta\\tools\\image\\node\\20\\pnpm.cmd", env, voltaNode)).toBe(true);
+    // Canonical hostedtoolcache node dir still trusted.
+    const hostedNode = "C:\\hostedtoolcache\\windows\\node\\20\\x64\\node.exe";
+    expect(isTrustedWindowsPnpmPath("C:\\hostedtoolcache\\windows\\node\\20\\x64\\pnpm.cmd", env, hostedNode)).toBe(true);
+  });
+
   it("F-39/F-42: ProgramData fallbacks only trusted when resolver proves installed dir exists", () => {
     expect(isTrustedWindowsPnpmPath("C:\\ProgramData\\chocolatey\\bin\\pnpm.cmd", env, nodeExe)).toBe(false);
     expect(isTrustedWindowsPnpmPath("C:\\ProgramData\\chocolatey\\lib\\pnpm\\tools\\pnpm.cmd", env, nodeExe)).toBe(false);

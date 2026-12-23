@@ -244,7 +244,9 @@ export function isTrustedWindowsPnpmPath(
   }
   addRoot("C:\\Program Files", 2);
   addRoot("C:\\Program Files (x86)", 2);
-  for (const [name, base] of [["program files", env.ProgramFiles], ["program files (x86)", env["ProgramFiles(x86)"]], ["programw6432", env.ProgramW6432]]) {
+  // F-57: env.ProgramW6432 is '<drive>:\Program Files' (64-bit PF for a 32-bit
+  // process), so its first segment is 'program files', never 'programw6432'.
+  for (const [name, base] of [["program files", env.ProgramFiles], ["program files (x86)", env["ProgramFiles(x86)"]], ["program files", env.ProgramW6432]]) {
     const n = normalize(base);
     if (n && segmentsOf(n).length === 1 && segmentsOf(n)[0] === name) addRoot(n, 2);
   }
@@ -310,8 +312,23 @@ export function isTrustedWindowsPnpmPath(
   }
   const nodePath = normalize(execPath);
   if (nodePath && segmentCount(nodePath) >= 2) {
-    // Directory of node.exe only when it has a real segment (not drive root).
-    roots.push({ path: nodePath.slice(0, nodePath.lastIndexOf("\\")), minExtra: 1 });
+    // F-58: the node.exe directory is trusted only at a canonical Node
+    // installation location — never merely because execPath has >=2 segments
+    // (C:\Temp\node.exe must not make C:\Temp\pnpm.cmd trusted). Canonical:
+    // a Program Files tree, hostedtoolcache, ProgramData chocolatey nodejs,
+    // a known version-manager dir under the canonical profile (Volta/fnm/
+    // nvm/mise), or any dir already under a trusted root above.
+    const nodeDir = nodePath.slice(0, nodePath.lastIndexOf("\\"));
+    const nodeSegs = segmentsOf(nodeDir);
+    const profileSegs = canonicalProfile ? segmentsOf(canonicalProfile) : null;
+    const rest = profileSegs && profileSegs.every((s, i) => nodeSegs[i] === s) ? nodeSegs.slice(profileSegs.length) : null;
+    const isCanonicalNodeDir =
+      (nodeSegs[0] === "program files" || nodeSegs[0] === "program files (x86)") && nodeSegs.length >= 2 ||
+      (nodeSegs[0] === "hostedtoolcache" && nodeSegs.includes("node")) ||
+      (nodeSegs[0] === "programdata" && nodeSegs.includes("chocolatey") && (nodeSegs.includes("nodejs") || nodeSegs.includes("node"))) ||
+      (rest !== null && rest.some((s) => ["volta", ".volta", "fnm_multishells", "fnm", "nvm", ".nvm", "mise", ".mise"].includes(s))) ||
+      roots.some(({ path }) => { const rs = segmentsOf(path); return rs.length < nodeSegs.length && rs.every((s, i) => nodeSegs[i] === s); });
+    if (isCanonicalNodeDir) roots.push({ path: nodeDir, minExtra: 1 });
   }
   const resolveOne = (p) => {
     if (!resolveRealPath) return p;
