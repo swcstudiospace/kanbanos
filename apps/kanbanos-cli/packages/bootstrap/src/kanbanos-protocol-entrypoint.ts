@@ -1566,13 +1566,17 @@ export async function runKanbanOSProtocolAgent(
           // F-3: session creation failed — release its per-session plugin now
           // instead of leaking it until process shutdown.
           if (perSessionRealmPlugin !== undefined) {
+            // Bounded close (like the cleared-plugin and shutdown-sweep
+            // paths): a close that never settles must not hang session
+            // creation or mask the original error; on timeout the pending
+            // close stays registered for the startup `finally` sweep.
             await disposePerSessionRealmPlugin(sessionRealmPlugins, perSessionRealmPlugin, (failure) => {
               logger.warn("Per-session Realm plugin close after failed session creation failed", {
                 event: "kanbanos_protocol.realm_env.per_session_plugin_close_failed",
                 module: "bootstrap.kanbanos_protocol",
                 errorType: failure instanceof Error ? failure.name : typeof failure,
               });
-            });
+            }, { closeTimeoutMs: 1000 });
           }
           throw error;
         }
@@ -1687,7 +1691,18 @@ export async function runKanbanOSProtocolAgent(
     throw error;
   } finally {
     connectorBoot?.close();
-    await realmPlugin?.close().catch(() => undefined);
+    // Bounded disposal, like the per-session sweep below: a startup-plugin
+    // close that never settles (or throws synchronously) must not block
+    // the sweep, credential disposal, or lifecycle shutdown.
+    if (realmPlugin !== undefined) {
+      await disposePerSessionRealmPlugin(sessionRealmPlugins, realmPlugin, (failure) => {
+        logger.warn("Startup Realm plugin close during shutdown failed", {
+          event: "kanbanos_protocol.realm_env.startup_plugin_close_failed",
+          module: "bootstrap.kanbanos_protocol",
+          errorType: failure instanceof Error ? failure.name : typeof failure,
+        });
+      }, { closeTimeoutMs: 1000 });
+    }
     // F-5: dispose through the registry helper (snapshot first, since
     // disposal splices) so plugins are removed from `sessionRealmPlugins`
     // and a late/concurrent app `close()` cannot close them a second time.

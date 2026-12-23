@@ -181,6 +181,59 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
     ).toBeUndefined();
   });
 
+  it("F-3: resolveRealmEnvOverlay reads all case variants via the shared safest-mode claim, agreeing with applyRealmEnvOverlay", () => {
+    const variantReadOnly = resolveRealmEnvOverlay({ kanbanos_realm: "read_only" });
+    expect(variantReadOnly.envOverlay[REALM_ENV_KEY]).toBe("read_only");
+    expect(variantReadOnly.offHonoured).toBe(false);
+    expect(applyRealmEnvOverlay({}, variantReadOnly)[REALM_ENV_KEY]).toBe("read_only");
+
+    const variantDevOff = resolveRealmEnvOverlay({
+      kanbanos_realm: "off",
+      kanbanos_runtime_env: "development",
+    });
+    expect(variantDevOff.offHonoured).toBe(true);
+    expect(variantDevOff.banner).toBe(REALM_OFF_BANNER);
+    expect(variantDevOff.envOverlay[REALM_ENV_KEY]).toBe("off");
+    expect(variantDevOff.runtimeEnv).toBe("development");
+
+    const variantProdOff = resolveRealmEnvOverlay({
+      kanbanos_realm: "off",
+      KANBANOS_RUNTIME_ENV: "production",
+    });
+    expect(variantProdOff.offHonoured).toBe(false);
+    expect(variantProdOff.envOverlay[REALM_ENV_KEY]).toBeUndefined();
+    expect(variantProdOff.notes.join(" ")).toMatch(/ignored/);
+
+    // Safest-mode precedence over variants (read_only > off > on).
+    expect(
+      resolveRealmEnvOverlay({ KANBANOS_REALM: "on", kanbanos_realm: "read_only" })
+        .envOverlay[REALM_ENV_KEY],
+    ).toBe("read_only");
+    const variantOffOn = resolveRealmEnvOverlay({
+      KANBANOS_REALM: "on",
+      kanbanos_realm: "off",
+      KANBANOS_RUNTIME_ENV: "development",
+    });
+    expect(variantOffOn.offHonoured).toBe(true);
+    expect(variantOffOn.envOverlay[REALM_ENV_KEY]).toBe("off");
+
+    // Runtime variants: a non-development claim wins (safest), so a
+    // production variant beside a development one keeps `off` unhonoured.
+    const mixedRuntime = resolveRealmEnvOverlay({
+      kanbanos_realm: "off",
+      KANBANOS_RUNTIME_ENV: "development",
+      kanbanos_runtime_env: "production",
+    });
+    expect(mixedRuntime.runtimeEnv).toBe("production");
+    expect(mixedRuntime.offHonoured).toBe(false);
+    expect(mixedRuntime.envOverlay[REALM_ENV_KEY]).toBeUndefined();
+
+    // Unknown variant values are still unset, and still reported.
+    const unknownVariant = resolveRealmEnvOverlay({ kanbanos_realm: "bogus" });
+    expect(unknownVariant.envOverlay[REALM_ENV_KEY]).toBeUndefined();
+    expect(unknownVariant.notes.join(" ")).toMatch(/KANBANOS_REALM=bogus ignored/);
+  });
+
   // Uses the shared `applyRealmEnvOverlay` the protocol entrypoint applies to
   // every per-session app env: the startup plan owns both Realm keys, so a
   // per-session `KANBANOS_REALM=off` + spoofed `KANBANOS_RUNTIME_ENV=development`

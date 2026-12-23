@@ -188,6 +188,30 @@ export function normalizeRuntimeEnv(value: string | undefined): RuntimeEnvName {
 }
 
 /**
+ * Runtime claimed by an env over ALL `KANBANOS_RUNTIME_ENV` key variants,
+ * safest first (`production > test > development`): only `development`
+ * unlocks the dev-only `off`, so any non-development variant claim wins.
+ * Empty/unknown variants are ignored (as in `realmModeClaimFromEnv`);
+ * with no recognised claim the runtime falls back to `production`.
+ */
+function runtimeEnvClaimFromEnv(
+  env: Readonly<Record<string, string | undefined>>,
+): RuntimeEnvName {
+  const claimed = new Set<RuntimeEnvName>();
+  for (const key of Object.keys(env)) {
+    if (key.toLowerCase() !== RUNTIME_ENV_KEY.toLowerCase()) continue;
+    const normalized = env[key]?.trim().toLowerCase();
+    if (normalized === "development" || normalized === "production" || normalized === "test") {
+      claimed.add(normalized);
+    }
+  }
+  if (claimed.has("production")) return "production";
+  if (claimed.has("test")) return "test";
+  if (claimed.has("development")) return "development";
+  return "production";
+}
+
+/**
  * Explicit `read_only` is honoured over a proven-active provision by
  * default, so `applyRealmEnvOverlay` pins (routed, caller-narrowing,
  * missing-plan fail-closed) hold for pre-existing no-option callers.
@@ -272,15 +296,31 @@ export interface RealmEnvOverlayResolution {
  * value, if any, may reach a child process env. The dev-only `off` survives
  * only in development; elsewhere it is stripped and reported ignored, so no
  * caller can widen policy by forwarding the raw operator value. Pure: reads
- * only the env record it is given and writes nothing.
+ * only the env record it is given and writes nothing. Both owned keys are
+ * read case-insensitively over ALL variants, via the shared
+ * `realmModeClaimFromEnv` safest-mode derivation (`read_only > off > on`)
+ * and the analogous runtime claim, so this plan cannot disagree with
+ * `applyRealmEnvOverlay` on a case-variant startup env.
  */
 export function resolveRealmEnvOverlay(
   env: Readonly<Record<string, string | undefined>>,
 ): RealmEnvOverlayResolution {
   const notes: string[] = [];
-  const rawRequested = env[REALM_ENV_KEY];
-  const requested = parseRealmModeEnv(rawRequested);
-  const runtime = normalizeRuntimeEnv(env[RUNTIME_ENV_KEY]);
+  const requested = realmModeClaimFromEnv(env);
+  // Preserve the unknown-value note: the first non-empty variant value
+  // that no recognised mode claimed.
+  let rawRequested: string | undefined;
+  if (requested === undefined) {
+    for (const key of Object.keys(env)) {
+      if (key.toLowerCase() !== REALM_ENV_KEY.toLowerCase()) continue;
+      const raw = env[key];
+      if (raw !== undefined && raw.trim().length > 0) {
+        rawRequested = raw;
+        break;
+      }
+    }
+  }
+  const runtime = runtimeEnvClaimFromEnv(env);
 
   if (requested === "off" && runtime === "development") {
     return {
