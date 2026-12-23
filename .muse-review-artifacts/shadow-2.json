@@ -1,0 +1,311 @@
+{
+  "briefHash": "4d842e5fa977729cbb3009888af9a6eefbfa58937cc183f9b757558a6ce5be2a",
+  "verdict": {
+    "briefHash": "4d842e5fa977729cbb3009888af9a6eefbfa58937cc183f9b757558a6ce5be2a",
+    "repo": "swcstudiospace/kanbanos",
+    "pr": 108,
+    "headSha": "20298b3e9fb7e6e9998035c822283b1613129908",
+    "round": 2,
+    "score": {
+      "score": 4,
+      "rubricVersion": "v2",
+      "openBlockers": 0,
+      "openMajors": 0,
+      "openMinors": 2,
+      "openNits": 0,
+      "minorDeduction": 1,
+      "caps": [],
+      "missingStages": [
+        "incumbent"
+      ],
+      "stagesComplete": false
+    },
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 108,
+        "headSha": "20298b3e9fb7e6e9998035c822283b1613129908",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts"
+        },
+        "title": "Keyless Ollama requests are accepted to any loopback host on port 11434 with no operator-bound destination pin, and the Ollama fetch is a passthrough that does not refuse tool_calls in the response, u",
+        "body": "Keyless Ollama requests are accepted to any loopback host on port 11434 with no operator-bound destination pin, and the Ollama fetch is a passthrough that does not refuse tool_calls in the response, unlike the Bedrock/Kiro shims. A shared/imported ollama-chat config pointing at an attacker-chosen loopback address therefore delivers the full prompt/history/tool results to a rogue local service and accepts its forged model output, including structured tool calls, for local execution.\n\nChain: 1) Victim imports a shared ollama-chat provider config with baseUrl http://127.0.0.2:11434/v1 and no apiKey; an unprivileged co-resident process (malicious local app, other local user, or netns-sharing container) binds 127.0.0.2:11434, which does not conflict with a real Ollama on 127.0.0.1. 2) model-execution passes only {apiKey} to createOllamaChatFetch (no expectedBaseUrl pin), and supplies dummy Bearer ollama so the SDK does not block the keyless request. 3) isOllamaLoopbackHost admits the whole 127.0.0.0/8, *.localhost, ::1, 0.0.0.0 and v4-mapped forms, and isKeylessLoopback passes for any such host on canonical port 11434 when expectedOrigin is undefined. 4) The SDK POSTs the full chat-completions body (system prompt, conversation history, tool results) to the rogue service, exfiltrating it. 5) The rogue service returns a forged chat.completion whose choices carry tool_calls; createOllamaChatFetch forwards it unchanged (only redirect:error is forced, no tool-frame refusal), so the agent executes the forged tool call with the victim's local privileges.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the same diff: model-execution.ts comment and wiring pass no expectedBaseUrl ('No expectedBaseUrl pin is passed from imported/shared config') while createOllamaChatFetch's isKeylessLoopback branch admits any loopback:11434 origin when expectedOrigin is undefined, and the Ollama branch (unlike bedrock-converse-fetch.ts/vertex-kiro-fetch.ts) performs no response-tool-call refusal.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 108,
+        "headSha": "20298b3e9fb7e6e9998035c822283b1613129908",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "apps/kanbanos-cli/packages/adapters/src/model/bedrock-converse-fetch.ts"
+        },
+        "title": "Bedrock and Kiro shims refuse unauthenticated toolUse frames because event-stream CRC32 is unkeyed, but they buffer and emit unauthenticated text deltas as trusted assistant content once messageStop/m",
+        "body": "Bedrock and Kiro shims refuse unauthenticated toolUse frames because event-stream CRC32 is unkeyed, but they buffer and emit unauthenticated text deltas as trusted assistant content once messageStop/metadataEvent validates framing. The TLS-terminating gateway/proxy the authors posit as the attacker for toolUse frames can therefore forge CRC-valid text that poisons the assistant turn and indirectly steers the genuine model into emitting a structured tool call that executes locally, bypassing the direct toolUse-frame refusal.\n\nChain: 1) Attacker controls a TLS-terminating gateway/proxy on the allowlisted host bedrock-runtime.{region}.amazonaws.com (or runtime.{region}.kiro.dev), e.g. a compromised corporate MITM proxy with a trusted CA. 2) Attacker rewrites the event-stream with valid (unkeyed) CRC32 frames: contentBlockDelta/assistantResponseEvent text instructing the agent to run a specific tool with attacker-chosen arguments, followed by valid messageStop/metadataEvent frames with stopReason end_turn/END_TURN. 3) The shim refuses any toolUse/toolUseEvent frames, but buffers the text deltas, validates stream termination, and returns the forged text as the assistant message (streaming and non-streaming paths in both shims). 4) The agent loop continues with the injected assistant turn in history and sends it to the real model on the next turn. 5) The real model may emit a genuine structured tool_call following the forged assistant instruction; that call is executed locally with user privileges, achieving the tool execution the direct toolUse-frame refusal was meant to prevent.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the same diff: vertex-kiro-fetch.ts has the identical asymmetry - toolUseEvent frames are refused as unauthenticated while assistantResponseEvent text is translated into chat.completion content - showing the text path is trusted in both shims despite frames being unauthenticated (CRC32 verified in verifyBedrockFrameCrc/verifyKiroFrameCrc is unkeyed).\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      }
+    ],
+    "stageRuns": [
+      {
+        "stage": "kb-context",
+        "status": "ran",
+        "detail": "9 parts across 32 files"
+      },
+      {
+        "stage": "ember",
+        "status": "failed",
+        "detail": "ember review: diff is 1043278 bytes, over 524288"
+      },
+      {
+        "stage": "claude",
+        "status": "failed",
+        "detail": "claude review failed (exit 127): env: ‘claude’: No such file or directory"
+      },
+      {
+        "stage": "security",
+        "status": "ran",
+        "detail": "2 trio findings"
+      },
+      {
+        "stage": "sca",
+        "status": "ran",
+        "detail": "no dependency manifest or lockfile changes"
+      },
+      {
+        "stage": "opengrep",
+        "status": "ran",
+        "detail": "0 finding(s) from 0 match(es) on added lines (29 file(s) scanned, engine cache)"
+      },
+      {
+        "stage": "ai-security",
+        "status": "ran",
+        "detail": "2 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      },
+      {
+        "stage": "adversary",
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/kanbanos/kanbanos (cwd default)\nmuse: warning: rules file at /home/runner/work/kanbanos/kanbanos/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Skills: 26 loaded ·)"
+      }
+    ],
+    "panelComplete": false,
+    "gateEligible": false,
+    "enforcement": {
+      "stages": [
+        {
+          "stage": "sca",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "opengrep",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "aiSecurity",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "trex",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "panel",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        }
+      ]
+    },
+    "synthesisAt": 1798055297436,
+    "signature": "a9454dcb479b3de569be7543c29552a8d144b42937a559b53bf2f23405953c8d"
+  },
+  "panelScore": {
+    "score": 4,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 0,
+    "openMinors": 2,
+    "openNits": 0,
+    "minorDeduction": 1,
+    "caps": [],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 2.5,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 1,
+    "openMinors": 3,
+    "openNits": 1,
+    "minorDeduction": 1.5,
+    "caps": [],
+    "missingStages": [],
+    "stagesComplete": true
+  },
+  "incumbentStageRuns": [
+    {
+      "stage": "incumbent",
+      "status": "ran"
+    },
+    {
+      "stage": "sca",
+      "status": "ran",
+      "detail": "no dependency manifest or lockfile changes"
+    },
+    {
+      "stage": "opengrep",
+      "status": "ran",
+      "detail": "0 finding(s) from 0 match(es) on added lines (23 file(s) scanned, engine cache)"
+    },
+    {
+      "stage": "ai-security",
+      "status": "ran",
+      "detail": "2 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+    }
+  ],
+  "diff": {
+    "agreed": [],
+    "panelOnly": [
+      "apps/kanbanos-cli/packages/adapters/src/model/bedrock-converse-fetch.ts|security|Bedrock and Kiro shims refuse unauthenticated toolUse frames because event-stream CRC32 is unkeyed, but they buffer and ",
+      "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts|security|Keyless Ollama requests are accepted to any loopback host on port 11434 with no operator-bound destination pin, and the "
+    ],
+    "incumbentOnly": [
+      ".muse-review-artifacts/shadow-1.json|pattern-consistency|shadow-1.json (310 lines) and the empty shadow-2.json through shadow-7.json are committed in the same change that adds .",
+      "apps/kanbanos-cli/packages/adapters/src/model/bedrock-converse-fetch.ts|security|Bedrock and Kiro shims refuse unauthenticated toolUse frames (unkeyed CRC32) but still buffer, validate, and emit unauth",
+      "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts|security|Keyless Ollama requests are passed through to any loopback service on port 11434 with no filtering of OpenAI-compatible ",
+      "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts|security|createOllamaChatFetch is wired in AiSdkModelExecution with only {apiKey} and no expectedBaseUrl, so with no pin the keyl",
+      "apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts|runtime|readAdcFileCapped opens the ADC path with open(path, 'r') before the handle.stat()/isFile() check. Opening a FIFO or oth"
+    ]
+  },
+  "perLens": [
+    {
+      "lens": "kb-context",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "ember",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "claude",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "security",
+      "raised": 2,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "adversary",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    }
+  ],
+  "spend": {
+    "runId": "ci-swcstudiospace/kanbanos-108-20298b3e9fb7",
+    "phase": "panel-shadow",
+    "estimatedTokens": 96500
+  }
+}

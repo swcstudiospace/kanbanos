@@ -410,9 +410,9 @@ export class AiSdkModelExecution {
               // origin-equality pin would hold by construction and hand the
               // prompt/credential to a rogue loopback:11434 service. The shim
               // pins credentialed requests to https://ollama.com and keyless
-              // requests to a loopback host on the canonical port 11434 (see
-              // createOllamaChatFetch); direct trusted callers may still pass
-              // an explicit expectedBaseUrl pin.
+              // requests to the exact loopback origin pinned by the local
+              // KANBANOS_OLLAMA_BASE_URL env var (see createOllamaChatFetch);
+              // unpinned keyless configs fail closed.
               ? createOllamaChatFetch(optionFetch, { apiKey })
               : providerConfig.providerOptions?.apiFormat === "kiro-api"
               ? createKiroFetch(optionFetch, {
@@ -521,12 +521,44 @@ function isOllamaLoopbackHost(hostname: string): boolean {
   return false;
 }
 
+/** Local-operator env pin for keyless Ollama (same provenance discipline as
+ * Azure's KANBANOS_AZURE_TENANT_HOST): a keyless local endpoint has no login
+ * credential to bind the destination, so the pin comes only from this
+ * machine-local env var or a trusted caller's explicit expectedBaseUrl —
+ * never from an imported/shared provider config's baseUrl. Set-but-invalid
+ * fails closed (throws) instead of silently dropping to unpinned. */
+function envOllamaBaseUrlPinOrigin(): string | undefined {
+  const raw = process.env["KANBANOS_OLLAMA_BASE_URL"]?.trim();
+  if (!raw) return undefined;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error("Ollama pinned base URL (KANBANOS_OLLAMA_BASE_URL) is invalid; refusing to send the request");
+  }
+  if (
+    (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+    parsed.username !== "" ||
+    parsed.password !== "" ||
+    parsed.search !== "" ||
+    parsed.hash !== ""
+  ) {
+    throw new Error("Ollama pinned base URL (KANBANOS_OLLAMA_BASE_URL) is invalid; refusing to send the request");
+  }
+  return parsed.origin;
+}
+
 /** Ollama destination guard (installed for credentialed and keyless alike):
  * a real (non-dummy) key is only sent to https://ollama.com (the configured
  * origin, which must itself be ollama.com); keyless requests (apiKey
- * undefined, dummy "ollama" only) may only go to a loopback http(s) origin
- * or https://ollama.com. Any other http/https baseUrl from an imported or
- * shared config is refused before the chat body is sent. */
+ * undefined, dummy "ollama" only) may only go to https://ollama.com or to
+ * the exact loopback origin pinned by a trusted caller's expectedBaseUrl or
+ * the local KANBANOS_OLLAMA_BASE_URL env var. With no pin the keyless
+ * loopback branch fails closed: the configured baseUrl alone is never the
+ * pin (the SDK builds the request URL from it, so it would hold by
+ * construction for any co-resident loopback service on port 11434).
+ * Any other http/https baseUrl from an imported or shared config is refused
+ * before the chat body is sent. */
 export function createOllamaChatFetch(
   underlying: typeof fetch,
   options: { apiKey?: string; expectedBaseUrl?: string },
@@ -542,21 +574,20 @@ export function createOllamaChatFetch(
     const isLoopbackHost = isOllamaLoopbackHost(parsed.hostname);
     const isCloudOrigin =
       parsed.protocol === "https:" && parsed.port === "" && parsed.hostname === "ollama.com" && (expectedOrigin === undefined || parsed.origin === expectedOrigin);
-    // Keyless loopback must also match the configured origin when one is known:
-    // an imported config pinned to https://ollama.com must not silently send
-    // the prompt to a rogue http://localhost server (e.g. via a rewritten URL).
-    // With no expectedBaseUrl there is no configured destination to contradict.
-    // Keyless loopback is pinned to Ollama's canonical local port (11434),
-    // not to expectedBaseUrl: when expectedBaseUrl comes from imported/shared
-    // provider config (model-execution no longer passes it), origin
-    // self-match would hold by construction for a rogue local server on an
-    // arbitrary loopback port. Direct callers may still pass an explicit
-    // trusted pin, which must additionally match.
+    // Keyless loopback requires a provenance pin: a trusted caller's explicit
+    // expectedBaseUrl, else the local KANBANOS_OLLAMA_BASE_URL env var; the
+    // request origin must equal that pin exactly (and stay on Ollama's
+    // canonical local port 11434). No pin => fail closed: an imported/shared
+    // config's baseUrl (http://127.0.0.2:11434/v1) is never its own pin, or
+    // any co-resident loopback service on 11434 would receive the full chat
+    // body. An imported config pinned to https://ollama.com likewise must
+    // not silently send the prompt to a rogue loopback server.
+    const loopbackPinOrigin = expectedOrigin ?? envOllamaBaseUrlPinOrigin();
     const isKeylessLoopback =
       !options.apiKey && isLoopbackHost && parsed.port === "11434" && (parsed.protocol === "http:" || parsed.protocol === "https:") &&
-      (expectedOrigin === undefined || parsed.origin === expectedOrigin);
+      loopbackPinOrigin !== undefined && parsed.origin === loopbackPinOrigin;
     if (!isCloudOrigin && !isKeylessLoopback) {
-      throw new Error(`Ollama requests are only sent to https://ollama.com (credentialed) or a loopback http(s) origin (keyless local); refusing ${parsed.origin}`);
+      throw new Error(`Ollama requests are only sent to https://ollama.com (credentialed) or a loopback http(s) origin pinned by expectedBaseUrl or the KANBANOS_OLLAMA_BASE_URL environment variable (keyless local); refusing ${parsed.origin}`);
     }
     // redirect:"error" 同 Azure/Bedrock/Kiro/Vertex shim：host 校验挡不住可信端点
     // 返回 307/308（或该路径上的 MITM/代理）时 underlying 跟随重定向并把

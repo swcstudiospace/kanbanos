@@ -1,4 +1,5 @@
 import { createHash, generateKeyPairSync } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -235,6 +236,26 @@ describe("google-vertex / kiro-api wire mapping", () => {
     await expect(
       shim("https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent", { method: "POST", body: "{}" }),
     ).rejects.toThrow(/1MiB/);
+    expect(underlying).not.toHaveBeenCalled();
+  });
+
+  it.runIf(process.platform !== "win32")("vertex ADC FIFO path fails closed instead of hanging on open", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "kanbanos-vertex-fifo-"));
+    const fifoPath = join(dir, "adc.fifo");
+    execFileSync("mkfifo", [fifoPath]);
+    const credential = JSON.stringify({
+      adcPath: fifoPath,
+      adcSha256: createHash("sha256").update("").digest("hex"),
+      project: "kanbanos-proj",
+      location: "us-central1",
+    });
+    const underlying = vi.fn<typeof fetch>(async () => Response.json({}));
+    const tokenFetch = vi.fn<typeof fetch>(async () => Response.json({ access_token: "ya29.x", expires_in: 3600 }));
+    const shim = createGoogleVertexFetch(underlying, { apiKey: credential, tokenFetch });
+    await expect(
+      shim("https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent", { method: "POST", body: "{}" }),
+    ).rejects.toThrow(/1MiB/);
+    expect(tokenFetch).not.toHaveBeenCalled();
     expect(underlying).not.toHaveBeenCalled();
   });
 

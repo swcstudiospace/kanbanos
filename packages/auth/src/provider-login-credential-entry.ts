@@ -3,7 +3,8 @@
 // 首次 poll 即完成：credential.accessToken 为序列化 JSON（凭据库口径）,poll.apiKey 为原始 token
 // （materialize 用）,credential.endpoint 为 {accountId, gatewayId} JSON（端点 token 替换用）。
 import { createHash } from "node:crypto";
-import { open, realpath } from "node:fs/promises";
+import { constants } from "node:fs";
+import { open, realpath, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { OAuthCredential } from "#auth/credential";
@@ -114,7 +115,13 @@ async function validateGoogleVertexAdcPath(
     if (!roots.some((root) => isUnderRoot(real, root))) invalidAdc();
     // Bounded read: enforce 1MiB during the read itself, not only via stat,
     // so a file grown/swapped after stat is never loaded unbounded.
-    const handle = await open(real, "r");
+    // Stat before opening: open(real, "r") on a FIFO blocks until a writer
+    // appears, so the isFile guard would never run. O_NONBLOCK on the open
+    // closes the stat->open swap race the same way (no effect on regular
+    // files); the post-open handle.stat() re-check below is retained.
+    const preStat = await stat(real);
+    if (!preStat.isFile() || preStat.size > 1024 * 1024) invalidAdc();
+    const handle = await open(real, constants.O_RDONLY | constants.O_NONBLOCK);
     try {
       const fileStat = await handle.stat();
       if (!fileStat.isFile() || fileStat.size > 1024 * 1024) invalidAdc();

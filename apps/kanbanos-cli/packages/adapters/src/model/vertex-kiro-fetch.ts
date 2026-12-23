@@ -14,7 +14,8 @@
 // 与 metadataEvent usage；toolUseEvent 一律拒绝（CRC 无密钥），不产出工具调用，reasoning 事件丢弃（见返回合成说明）。
 
 import { createHash, createSign } from "node:crypto";
-import { open, realpath } from "node:fs/promises";
+import { constants } from "node:fs";
+import { open, realpath, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
@@ -333,7 +334,16 @@ const ADC_MAX_BYTES = 1024 * 1024;
 /** Bounded read: enforce the 1MiB cap during the read itself (not only via a
  * prior stat), so a file swapped/grown after stat is never loaded unbounded. */
 async function readAdcFileCapped(path: string): Promise<string> {
-  const handle = await open(path, "r");
+  // Stat before opening: open(path, "r") on a FIFO blocks until a writer
+  // appears, so the isFile guard would never run and the request would hang
+  // instead of failing closed. O_NONBLOCK on the open closes the
+  // stat->open swap race the same way (no effect on regular files); the
+  // post-open handle.stat() re-check below is retained.
+  const preStat = await stat(path);
+  if (!preStat.isFile() || preStat.size > ADC_MAX_BYTES) {
+    throw new Error("Google Vertex ADC credentials file exceeds the 1MiB sign-in size limit; sign in again");
+  }
+  const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     const fileStat = await handle.stat();
     if (!fileStat.isFile() || fileStat.size > ADC_MAX_BYTES) {

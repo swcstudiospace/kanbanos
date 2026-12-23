@@ -84,6 +84,8 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
   });
 
   it("ollama: openai-compatible chat completions，无 key 时 dummy key 容忍 keyless 本地端点", async () => {
+    const previousOllamaPin = process.env["KANBANOS_OLLAMA_BASE_URL"];
+    process.env["KANBANOS_OLLAMA_BASE_URL"] = "http://localhost:11434/v1";
     const seen: { url: URL; authorization: string | null } = {
       url: new URL("https://placeholder.invalid/"),
       authorization: null,
@@ -120,9 +122,13 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     expect((await generateText({ model: resolved.model, prompt: "hello" })).text).toBe("ollama-ok");
     expect(seen.url.pathname).toBe("/v1/chat/completions");
     expect(seen.authorization).toBe("Bearer ollama");
+    if (previousOllamaPin === undefined) delete process.env["KANBANOS_OLLAMA_BASE_URL"];
+    else process.env["KANBANOS_OLLAMA_BASE_URL"] = previousOllamaPin;
   });
 
   it("ollama: empty-string apiKey is treated as keyless and gets the dummy key", async () => {
+    const previousOllamaPin = process.env["KANBANOS_OLLAMA_BASE_URL"];
+    process.env["KANBANOS_OLLAMA_BASE_URL"] = "http://localhost:11434/v1";
     let authorization: string | null = null;
     const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
       authorization = new Request(input, init).headers.get("authorization");
@@ -144,6 +150,8 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     const resolved = bound.resolveRequest({ options: { reasoningLevel: "disabled", maxOutputTokens: 32 } });
     expect((await generateText({ model: resolved.model, prompt: "hello" })).text).toBe("ok");
     expect(authorization).toBe("Bearer ollama");
+    if (previousOllamaPin === undefined) delete process.env["KANBANOS_OLLAMA_BASE_URL"];
+    else process.env["KANBANOS_OLLAMA_BASE_URL"] = previousOllamaPin;
   });
 
   it("azure credentialed calls use redirect:error (string and Request branches)", async () => {
@@ -198,6 +206,8 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
   });
 
   it("ollama cloud: real key only to https ollama.com; http/attacker/localhost refused, keyless local ok", async () => {
+    const previousOllamaPin = process.env["KANBANOS_OLLAMA_BASE_URL"];
+    process.env["KANBANOS_OLLAMA_BASE_URL"] = "http://localhost:11434/v1";
     let calls = 0;
     const fetchFn = vi.fn<typeof fetch>(async () => { calls += 1; return Response.json({ id: "o", object: "chat.completion", created: 1, model: "llama3.1", choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } }); });
     const execution = createExecution(fetchFn);
@@ -213,6 +223,8 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     await expect(generateText({ model: bind("https://evil.example.com/v1").model, prompt: "hi" })).rejects.toThrow(/ollama\.com/);
     await expect(generateText({ model: bind("http://evil.example.com/v1").model, prompt: "hi" })).rejects.toThrow(/ollama\.com/);
     expect(calls).toBe(before + 1);
+    if (previousOllamaPin === undefined) delete process.env["KANBANOS_OLLAMA_BASE_URL"];
+    else process.env["KANBANOS_OLLAMA_BASE_URL"] = previousOllamaPin;
   });
 
   it("azure without materialized apiKey fails closed even with an env tenant pin (no credential-less body)", async () => {
@@ -324,32 +336,58 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     expect(underlying).toHaveBeenCalledTimes(1);
   });
 
-  it("ollama keyless loopback covers 127/8, IPv6 ::1, v4-mapped, 0.0.0.0 and *.localhost; lookalikes refused", async () => {
+  it("ollama keyless loopback: unpinned refused; pinned exact origin covers 127/8, IPv6 ::1, v4-mapped, 0.0.0.0 and *.localhost; lookalikes refused", async () => {
     const underlying = vi.fn<typeof fetch>(async () => Response.json({}));
-    const keyless = createOllamaChatFetch(underlying, {});
-    for (const url of [
-      "http://127.0.0.2:11434/v1/chat/completions",
-      "http://[::1]:11434/v1/chat/completions",
-      "http://[0:0:0:0:0:0:0:1]:11434/v1/chat/completions",
-      "http://[::ffff:127.0.0.1]:11434/v1/chat/completions",
-      "http://0.0.0.0:11434/v1/chat/completions",
-      "http://foo.localhost:11434/v1/chat/completions",
-      "http://localhost.:11434/v1/chat/completions",
-    ]) {
-      await keyless(url, { method: "POST", body: "{}" });
+    const previousOllamaPin = process.env["KANBANOS_OLLAMA_BASE_URL"];
+    delete process.env["KANBANOS_OLLAMA_BASE_URL"];
+    try {
+      // No option/env provenance pin: an imported config's baseUrl is never
+      // its own pin, so any loopback host on 11434 is refused unpinned.
+      const unpinned = createOllamaChatFetch(underlying, {});
+      for (const url of [
+        "http://127.0.0.2:11434/v1/chat/completions",
+        "http://localhost:11434/v1/chat/completions",
+      ]) {
+        await expect(unpinned(url, { method: "POST", body: "{}" })).rejects.toThrow(/loopback/);
+      }
+      expect(underlying).not.toHaveBeenCalled();
+      const loopbackUrls = [
+        "http://127.0.0.2:11434/v1/chat/completions",
+        "http://[::1]:11434/v1/chat/completions",
+        "http://[0:0:0:0:0:0:0:1]:11434/v1/chat/completions",
+        "http://[::ffff:127.0.0.1]:11434/v1/chat/completions",
+        "http://0.0.0.0:11434/v1/chat/completions",
+        "http://foo.localhost:11434/v1/chat/completions",
+        "http://localhost.:11434/v1/chat/completions",
+      ];
+      for (const url of loopbackUrls) {
+        const pinned = createOllamaChatFetch(underlying, { expectedBaseUrl: new URL(url).origin });
+        await pinned(url, { method: "POST", body: "{}" });
+      }
+      expect(underlying).toHaveBeenCalledTimes(loopbackUrls.length);
+      for (const url of [
+        "http://128.0.0.1:11434/v1/chat/completions",
+        "http://localhost.evil.com/v1/chat/completions",
+        "http://evil-localhost.com/v1/chat/completions",
+        "http://127.0.0.1.evil.com/v1/chat/completions",
+      ]) {
+        const pinned = createOllamaChatFetch(underlying, { expectedBaseUrl: new URL(url).origin });
+        await expect(pinned(url, { method: "POST", body: "{}" })).rejects.toThrow(/loopback/);
+      }
+      expect(underlying).toHaveBeenCalledTimes(loopbackUrls.length);
+      const cloudPinned = createOllamaChatFetch(underlying, { expectedBaseUrl: "https://ollama.com/v1" });
+      await expect(cloudPinned("http://foo.localhost:11434/v1/chat/completions", { method: "POST", body: "{}" })).rejects.toThrow(/loopback/);
+      // Env pin (local-operator provenance) binds the exact origin only.
+      process.env["KANBANOS_OLLAMA_BASE_URL"] = "http://127.0.0.2:11434/v1";
+      const envPinned = createOllamaChatFetch(underlying, {});
+      await envPinned("http://127.0.0.2:11434/v1/chat/completions", { method: "POST", body: "{}" });
+      await expect(envPinned("http://127.0.0.1:11434/v1/chat/completions", { method: "POST", body: "{}" })).rejects.toThrow(/loopback/);
+      process.env["KANBANOS_OLLAMA_BASE_URL"] = "not a url";
+      await expect(envPinned("http://127.0.0.2:11434/v1/chat/completions", { method: "POST", body: "{}" })).rejects.toThrow(/KANBANOS_OLLAMA_BASE_URL/);
+    } finally {
+      if (previousOllamaPin === undefined) delete process.env["KANBANOS_OLLAMA_BASE_URL"];
+      else process.env["KANBANOS_OLLAMA_BASE_URL"] = previousOllamaPin;
     }
-    expect(underlying).toHaveBeenCalledTimes(7);
-    for (const url of [
-      "http://128.0.0.1:11434/v1/chat/completions",
-      "http://localhost.evil.com/v1/chat/completions",
-      "http://evil-localhost.com/v1/chat/completions",
-      "http://127.0.0.1.evil.com/v1/chat/completions",
-    ]) {
-      await expect(keyless(url, { method: "POST", body: "{}" })).rejects.toThrow(/loopback/);
-    }
-    expect(underlying).toHaveBeenCalledTimes(7);
-    const cloudPinned = createOllamaChatFetch(underlying, { expectedBaseUrl: "https://ollama.com/v1" });
-    await expect(cloudPinned("http://foo.localhost:11434/v1/chat/completions", { method: "POST", body: "{}" })).rejects.toThrow(/loopback/);
   });
 
   it("azure login credential always wins over a caller-supplied api-key header", async () => {

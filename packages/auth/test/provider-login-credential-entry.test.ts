@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -90,6 +91,14 @@ describe("credentialEntryResult — google-vertex ADC validation", () => {
     await expect(credentialEntryResult(vertexFlow({ adcPath }), NOW_MS)).rejects.toThrow(
       /ADC credentials file is invalid/,
     );
+  });
+
+  it.runIf(process.platform !== "win32")("rejects a FIFO ADC path instead of hanging on open", async () => {
+    const fifoPath = join(roots.tmp, "adc.fifo");
+    execFileSync("mkfifo", [fifoPath]);
+    await expect(credentialEntryResult(vertexFlow({ adcPath: fifoPath }), NOW_MS)).rejects.toMatchObject({
+      code: "invalid_credential",
+    });
   });
 
   it("rejects oversized, malformed-JSON and wrong-type ADC files", async () => {
