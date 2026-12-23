@@ -216,6 +216,22 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
     expect(
       applyRealmEnvOverlay({ KANBANOS_REALM: "read_only" }, onPlan)[REALM_ENV_KEY],
     ).toBe("read_only");
+    // Caller `read_only` narrowing wins over a honoured-off plan (never widened to `off`).
+    const devOffPlan = resolveRealmEnvOverlay({
+      KANBANOS_REALM: "off",
+      KANBANOS_RUNTIME_ENV: "development",
+    });
+    expect(devOffPlan.offHonoured).toBe(true);
+    expect(
+      applyRealmEnvOverlay({ KANBANOS_REALM: "read_only" }, devOffPlan)[REALM_ENV_KEY],
+    ).toBe("read_only");
+    // A `read_only` case variant is honoured even when another variant comes first.
+    expect(
+      applyRealmEnvOverlay(
+        { KANBANOS_REALM: "on", kanbanos_realm: "read_only" },
+        unsetPlan,
+      )[REALM_ENV_KEY],
+    ).toBe("read_only");
 
     // Routing threw before a plan existed: force read_only and pin
     // production fail-closed — the caller runtime was never proven at

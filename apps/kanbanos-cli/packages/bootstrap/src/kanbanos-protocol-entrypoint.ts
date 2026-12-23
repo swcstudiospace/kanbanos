@@ -233,7 +233,12 @@ export function recordProtocolRealmDisableAttemptsOnFailure(input: {
       },
     });
   } catch (error) {
-    input.onFailure(error);
+    try {
+      input.onFailure(error);
+    } catch {
+      // `onFailure` shares the (possibly failed) warn logger; swallow so this
+      // helper can never escape the caller's catch block.
+    }
     return partialRecorded;
   }
 }

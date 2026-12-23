@@ -79,6 +79,39 @@ describe("recordProtocolRealmDisableAttemptsOnFailure (F-3 catch path)", () => {
     expect(failures).toEqual([boom]);
   });
 
+  it("swallows a throwing onFailure instead of escaping the catch block", () => {
+    const throwingWarn = () => {
+      throw new Error("logger failed");
+    };
+    expect(
+      recordProtocolRealmDisableAttemptsOnFailure({
+        collectAttempts: () => {
+          throw new Error("collect failed");
+        },
+        offHonoured: false,
+        warn: throwingWarn,
+        onFailure: throwingWarn,
+      }),
+    ).toEqual([]);
+    // Mid-loop sink throw: partial progress is returned even when onFailure throws.
+    expect(
+      recordProtocolRealmDisableAttemptsOnFailure({
+        collectAttempts: () => [
+          { id: "realm", source: "env:KANBANOS_DISABLE_REALM" },
+          { id: "realm", source: "flag:--disable-connector" },
+        ],
+        realmPlugin: {
+          recordDisableAttempt: (source) => {
+            if (source === "flag:--disable-connector") throw new Error("sink failed");
+          },
+        },
+        offHonoured: false,
+        warn: () => undefined,
+        onFailure: throwingWarn,
+      }),
+    ).toEqual(["env:KANBANOS_DISABLE_REALM"]);
+  });
+
   it("records remaining attempts through the plugin seam and skips already-recorded sources", () => {
     const pluginRecorded: string[] = [];
     const warned: string[] = [];

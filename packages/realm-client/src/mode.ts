@@ -218,12 +218,11 @@ export function applyRealmEnvOverlay(
   plan: RealmEnvOverlayResolution | undefined,
 ): Record<string, string | undefined> {
   const result: Record<string, string | undefined> = { ...env };
-  const findKey = (key: string) =>
-    Object.keys(env).find((candidate) => candidate.toLowerCase() === key.toLowerCase());
-  const callerRealmKey = findKey(REALM_ENV_KEY);
-  const callerReadOnly =
-    callerRealmKey !== undefined &&
-    parseRealmModeEnv(env[callerRealmKey]) === "read_only";
+  const callerReadOnly = Object.keys(env).some(
+    (key) =>
+      key.toLowerCase() === REALM_ENV_KEY.toLowerCase() &&
+      parseRealmModeEnv(env[key]) === "read_only",
+  );
   for (const key of Object.keys(result)) {
     const lower = key.toLowerCase();
     if (lower === REALM_ENV_KEY.toLowerCase() || lower === RUNTIME_ENV_KEY.toLowerCase()) {
@@ -242,8 +241,8 @@ export function applyRealmEnvOverlay(
   result[RUNTIME_ENV_KEY] = plan.runtimeEnv;
   const routed = parseRealmModeEnv(plan.envOverlay[REALM_ENV_KEY]);
   let effective: RealmMode | undefined;
-  if (plan.offHonoured || routed === "off") effective = "off";
-  else if (routed === "read_only" || callerReadOnly) effective = "read_only";
+  if (routed === "read_only" || callerReadOnly) effective = "read_only";
+  else if (plan.offHonoured || routed === "off") effective = "off";
   else if (routed === "on") effective = "on";
   if (effective === undefined) delete result[REALM_ENV_KEY];
   else result[REALM_ENV_KEY] = realmModeEnvValue(effective);
