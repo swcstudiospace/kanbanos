@@ -440,7 +440,7 @@ export class AiSdkModelExecution {
         const provider = createGoogleGenerativeAI({
           // Vertex 纯 ADC（无 apiKey 配置）时 SDK 会因缺 key 在发请求前拒绝；dummy 只过 SDK 门，shim 剥掉 x-goog-api-key 换 bearer。
           apiKey:
-            apiKey ?? (providerConfig.providerOptions?.apiFormat === "google-vertex" ? "vertex-adc" : undefined),
+            apiKey || (providerConfig.providerOptions?.apiFormat === "google-vertex" ? "vertex-adc" : undefined),
           baseURL: providerConfig.baseURL,
           fetch:
             providerConfig.providerOptions?.apiFormat === "google-vertex"

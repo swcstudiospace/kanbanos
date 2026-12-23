@@ -203,6 +203,29 @@ describe("google-vertex / kiro-api wire mapping", () => {
     expect(seen.vertexProjectHeader).toBeNull();
   });
 
+  it("vertex: empty-string apiKey gets the vertex-adc dummy and reaches the shim missing-ADC fail-closed error", async () => {
+    const seen = {
+      tokenBody: "",
+      url: new URL("https://placeholder.invalid/"),
+      authorization: null as string | null,
+      googApiKey: null as string | null,
+      vertexProjectHeader: null as string | null,
+    };
+    const execution = createExecution(vertexFetchHarness(seen));
+    const resolved = execution.bindModel({
+      providerId: "google-vertex",
+      modelId: "gemini-2.5-flash",
+      supportsJsonSchemaOutput: false,
+      optionSpecs: { reasoningLevel: { map: "{}" }, maxOutputTokens: { map: "{}" } },
+      providerConfig: {
+        api: { type: "google-vertex", baseUrl: "https://aiplatform.googleapis.com" },
+        access: { type: "api-key", apiKey: "" },
+      },
+    }).resolveRequest({ options: { reasoningLevel: "disabled", maxOutputTokens: 32 } });
+    await expect(generateText({ model: resolved.model, prompt: "hello" })).rejects.toThrow(/ambient ADC files are not used/);
+    expect(seen.tokenBody).toBe("");
+  });
+
   it("vertex token exchange: oversized success body is rejected past the 1MiB cap", async () => {
     const adcPath = writeAdcFile({ type: "authorized_user", client_id: "cid", client_secret: "cs", refresh_token: "rt" });
     const big = JSON.stringify({ access_token: "ya29.big", expires_in: 3600, pad: "x".repeat(1024 * 1024) });
