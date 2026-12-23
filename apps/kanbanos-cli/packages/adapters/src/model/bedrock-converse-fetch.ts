@@ -931,6 +931,15 @@ export function createBedrockConverseFetch(
               }
             }
             if (!seenMessageStop) throw new Error("Truncated Amazon Bedrock event stream: missing messageStop");
+            for (const state of toolByBlock.values()) {
+              if (state.arguments.length === 0) {
+                controller.enqueue(
+                  encoder.encode(
+                    openAiChunk(model, { tool_calls: [{ index: state.index, function: { arguments: "{}" } }] }, null),
+                  ),
+                );
+              }
+            }
             controller.enqueue(encoder.encode(openAiChunk(model, {}, mapFinishReason(stopReason), usage)));
             controller.enqueue(encoder.encode("data: [DONE]\n\n"));
             controller.close();
@@ -990,7 +999,7 @@ export function createBedrockConverseFetch(
     const toolCalls = [...toolByBlock.values()].map((state) => ({
       id: state.id,
       type: "function",
-      function: { name: state.name, arguments: state.arguments },
+      function: { name: state.name, arguments: state.arguments.length > 0 ? state.arguments : "{}" },
     }));
     const message: Record<string, unknown> = { role: "assistant", content: text };
     if (toolCalls.length > 0) message["tool_calls"] = toolCalls;
