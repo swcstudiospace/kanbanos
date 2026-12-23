@@ -36,7 +36,7 @@ pnpm --filter @kanbanos/desktop test:auto-update-source-security-smoke:appimage
 pnpm --filter @kanbanos/desktop test:auto-update-source-security-smoke:nsis   # 仅真实 win32 宿主，非 win32 退出 2
 ```
 
-旧合并名 `test:auto-update-source-security-smoke` 是兼容 shim（`scripts/auto-update-source-security-smoke-all.mjs`，无 shell 引号）：依次跑 `:default`、`:appimage`，仅 win32 追加 `:nsis`，退出码原样传播。
+旧合并名 `test:auto-update-source-security-smoke` 是兼容 shim（`scripts/auto-update-source-security-smoke-all.mjs`，win32 经 cmd.exe 以引号参数启动裸 `pnpm`，兼容 `.cmd` shim 与独立 `pnpm.exe`）：依次跑 `:default`、`:appimage`，仅 win32 追加 `:nsis`，退出码原样传播。
 
 - 默认离线确定性：打包场景默认不做真实 GitHub 请求（`skipRealCheck`），证据为 feed 捕获/`getFeedURL()` 派生 applied provider（owner/repo 严格核对）+ evil 零请求；stub 期零请求只是附带证据。
 - 真实 GitHub check 仅显式 opt-in：`KANBANOS_SOURCE_SMOKE_REAL_GITHUB=1` 时打包场景在 15s deadline 内真实调用，`timeout:` 一律失败关闭，`rejected:` 仅当错误可归因 `api.github.com` 时接受。离线/沙箱环境不要开启 opt-in，以免网络依赖使烟测 flaky。
