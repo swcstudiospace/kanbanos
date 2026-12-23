@@ -871,9 +871,13 @@ export function createDestinationPinnedFetch(
       envPinPath = pin.pathname.replace(/\/+$/u, "");
     }
     // Configured baseUrl (pass-through from bindModel's providerConfig):
-    // binds the request to the operator-configured endpoint origin+path
-    // prefix — this is what restores self-hosted/LiteLLM/enterprise
-    // endpoints (F-15) without admitting arbitrary origins.
+    // it may only RESTRICT a canonical origin to its configured path
+    // prefix. F-20: it never ADMITS a destination — the SDK builds the
+    // request URL from that same baseURL, so origin-equality with it
+    // holds by construction for an imported/shared config (a config
+    // pointing a logged-in provider at https://attacker.example/v1
+    // would otherwise pass, http loopback included). Non-canonical
+    // (self-hosted/gateway) destinations require the local env pin.
     let expectedOrigin: string | undefined;
     let expectedPath = "";
     if (options.expectedBaseUrl !== undefined) {
@@ -882,37 +886,59 @@ export function createDestinationPinnedFetch(
       expectedOrigin = expected.origin;
       expectedPath = expected.pathname.replace(/\/+$/u, "");
     }
+    // F-21: canonicalize paths segment-wise before any prefix comparison:
+    // percent-decode each segment once, reject decoded dot segments,
+    // encoded separators (/ or \) and controls, then re-encode. Raw
+    // string prefix checks let encoded/normalized variants and
+    // sibling-prefix tricks slip the pin's tenant-segment binding.
+    const canonicalPath = (pathname: string): string | undefined => {
+      const segments: string[] = [];
+      for (const segment of pathname.split("/")) {
+        if (segment === "") continue;
+        let decoded: string;
+        try { decoded = decodeURIComponent(segment); } catch { return undefined; }
+        if (decoded === "." || decoded === ".." || /[\u0000-\u001f\u007f/\\]/.test(decoded)) return undefined;
+        segments.push(encodeURIComponent(decoded));
+      }
+      return segments.length === 0 ? "" : `/${segments.join("/")}`;
+    };
+    const canonicalRequestPath = canonicalPath(parsed.pathname);
+    const canonicalEnvPinPath = canonicalPath(envPinPath);
+    if (rawPin && canonicalEnvPinPath === undefined) {
+      throw new Error(`${options.label} pinned base URL (${options.envPinName}) is invalid; refusing to send the request`);
+    }
+    const canonicalExpectedPath = canonicalPath(expectedPath);
     const underPrefix = (prefix: string): boolean =>
-      prefix === "" || parsed.pathname === prefix || parsed.pathname.startsWith(`${prefix}/`);
+      canonicalRequestPath !== undefined &&
+      (prefix === "" || canonicalRequestPath === prefix || canonicalRequestPath.startsWith(`${prefix}/`));
     const multiTenant = MULTI_TENANT_GATEWAY_ORIGINS.has(parsed.origin);
     const pathTenanted = PATH_TENANTED_GATEWAY_ORIGINS.has(parsed.origin);
-    // Plain http is refused except a configured loopback endpoint (local
-    // LiteLLM/Ollama-style proxies predating this pin worked over http
-    // loopback; remote plaintext would expose the credential/body).
-    const schemeOk =
-      parsed.protocol === "https:" ||
-      (parsed.protocol === "http:" && expectedOrigin !== undefined && parsed.origin === expectedOrigin && isOllamaLoopbackHost(parsed.hostname));
+    // Plain http is refused outright (no TLS peer authentication); a
+    // configured http loopback endpoint no longer admits by construction
+    // (F-20) — operators pin such endpoints via the https env pin.
+    const schemeOk = parsed.protocol === "https:";
     // F-14: when an env pin is set it is EXCLUSIVE — canonical membership
     // no longer admits a different origin beside the pin — and the
-    // request must stay under the pin's path prefix. Path-tenanted
-    // multi-tenant gateways (Cloudflare, Vercel) additionally require a
-    // non-empty tenant path in the pin itself: a bare-origin pin admits
-    // no tenant path at all. With no env pin, canonical non-multi-tenant
-    // origins pass (tenant is credential-selected there), multi-tenant
-    // origins fail closed, and non-canonical origins pass only at the
-    // exact configured endpoint (F-15 self-hosted restoration).
+    // request must stay under the pin's canonical path prefix.
+    // Path-tenanted multi-tenant gateways (Cloudflare, Vercel)
+    // additionally require a non-empty tenant path in the pin itself: a
+    // bare-origin pin admits no tenant path at all. With no env pin,
+    // canonical non-multi-tenant origins pass (tenant is
+    // credential-selected there), multi-tenant origins fail closed, and
+    // non-canonical origins always fail closed (F-20).
     const destinationOk =
       schemeOk &&
       parsed.username === "" &&
       parsed.password === "" &&
+      canonicalRequestPath !== undefined &&
       !pathnameHasEncodedDotSegment(parsed.pathname) &&
       (multiTenant || pathTenanted
-        ? envPinOrigin !== undefined && parsed.origin === envPinOrigin && envPinPath !== "" && underPrefix(envPinPath)
+        ? envPinOrigin !== undefined && parsed.origin === envPinOrigin && canonicalEnvPinPath !== undefined && canonicalEnvPinPath !== "" && underPrefix(canonicalEnvPinPath)
         : envPinOrigin !== undefined
-          ? parsed.origin === envPinOrigin && underPrefix(envPinPath)
+          ? parsed.origin === envPinOrigin && canonicalEnvPinPath !== undefined && underPrefix(canonicalEnvPinPath)
           : canonical.has(parsed.origin)
-            ? expectedOrigin === undefined || (parsed.origin === expectedOrigin && underPrefix(expectedPath))
-            : expectedOrigin !== undefined && parsed.origin === expectedOrigin && underPrefix(expectedPath));
+            ? expectedOrigin === undefined || (parsed.origin === expectedOrigin && canonicalExpectedPath !== undefined && underPrefix(canonicalExpectedPath))
+            : false);
     if (!destinationOk) {
       throw new Error(`${options.label} credential and request body are only sent to a canonical origin for this provider type or the exact origin pinned by the local ${options.envPinName} environment variable; refusing unpinned origin ${parsed.origin}`);
     }

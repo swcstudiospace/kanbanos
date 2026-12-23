@@ -291,17 +291,22 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     }
   });
 
-  it("azure F-10: JSON login credential tenantHost is the login-provenance pin; env pin mismatch still fails closed", async () => {
+  it("azure F-19: JSON login credential tenantHost is NOT a pin source; only env/options pin counts, mismatch still fails closed", async () => {
     const underlying = vi.fn<typeof fetch>(async () => Response.json({}));
     const previousPin = process.env["KANBANOS_AZURE_TENANT_HOST"];
     delete process.env["KANBANOS_AZURE_TENANT_HOST"];
     try {
-      // Legitimate credential-entry login: {apiKey,tenantHost} works with
-      // no env var (the login flow never prompts for KANBANOS_AZURE_TENANT_HOST).
+      // F-19: a same-bundle {apiKey,tenantHost} credential must fail
+      // closed with no env/options pin even when tenantHost matches the
+      // request host by construction; the local env pin admits it.
       const loginKey = JSON.stringify({ apiKey: "login-key", tenantHost: "example.openai.azure.com" });
       const shim = createAzureOpenAIResponsesFetch(underlying, loginKey);
+      await expect(shim("https://example.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/pinned tenant/);
+      expect(underlying).not.toHaveBeenCalled();
+      process.env["KANBANOS_AZURE_TENANT_HOST"] = "example.openai.azure.com";
       await shim("https://example.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" });
       expect(underlying).toHaveBeenCalledTimes(1);
+      delete process.env["KANBANOS_AZURE_TENANT_HOST"];
       // A request to a different tenant than the login pin is refused.
       await expect(shim("https://attacker.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/login-pinned tenant host|only sent to/);
       expect(underlying).toHaveBeenCalledTimes(1);

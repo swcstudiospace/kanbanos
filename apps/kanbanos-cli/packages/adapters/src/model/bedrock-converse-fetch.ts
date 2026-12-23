@@ -922,11 +922,16 @@ export function createBedrockConverseFetch(
     // with attacker keys + attacker region would sign the full
     // prompt/system/history body to the attacker's AWS account by
     // construction. Bind the region independently: the local-operator
-    // KANBANOS_BEDROCK_REGION (or AWS_REGION/AWS_DEFAULT_REGION) env pin —
-    // or a trusted in-code caller's expectedRegion — must be present and
-    // exactly match the credential region, else fail closed before signing.
+    // KANBANOS_BEDROCK_REGION env pin — or a trusted in-code caller's
+    // expectedRegion — must be present and exactly match the credential
+    // region, else fail closed before signing. F-24: ambient
+    // AWS_REGION/AWS_DEFAULT_REGION are NOT accepted: CI/shared
+    // environments and imported launch configs commonly set them, so an
+    // attacker bundle using keys in the ambient region would pass by
+    // construction; only the kanbanos-specific opt-in var (or a trusted
+    // in-code caller) has local-operator provenance.
     const envRegionPin =
-      (process.env["KANBANOS_BEDROCK_REGION"] ?? process.env["AWS_REGION"] ?? process.env["AWS_DEFAULT_REGION"])?.trim() || undefined;
+      process.env["KANBANOS_BEDROCK_REGION"]?.trim() || undefined;
     const regionPin = envRegionPin ?? (options.expectedRegion?.trim() || undefined);
     if (regionPin === undefined || !KNOWN_AWS_REGIONS.has(regionPin) || regionPin !== credentials.region) {
       throw new Error("Amazon Bedrock region must be pinned by the local KANBANOS_BEDROCK_REGION environment variable matching the signed-in credential region; the region inside the same provider-config bundle as the access keys is not trusted for the destination host; refusing to sign the request");

@@ -160,7 +160,7 @@ function isUnderRoot(filePath: string, root: string): boolean {
 }
 
 /** Runtime containment re-check (same roots as credential-entry login): expand ~/, realpath,
- * and require the result under home/cwd/tmp. Never echoes the path. */
+ * and require the result under home/temp. Never echoes the path. */
 async function containedAdcRealPath(adcPath: string): Promise<string> {
   const expanded =
     adcPath === "~"
@@ -194,7 +194,7 @@ async function containedAdcRealPath(adcPath: string): Promise<string> {
   );
   if (!roots.some((root) => isUnderRoot(real, root))) {
     throw new Error(
-      "Google Vertex credential is not an ADC credentials path under home, current, or temp directory; sign in again",
+      "Google Vertex credential is not an ADC credentials path under home or temp directory; sign in again",
     );
   }
   return real;
@@ -480,17 +480,29 @@ function resolveVertexProjectLocation(
     );
   }
   const project = envProject;
+  // F-22: location is env-pinned exactly like project. The credential's
+  // location travels in the same materialized apiKey JSON inside the
+  // providerConfig bundle as baseURL, so falling back to it (or to
+  // "global") lets an imported bundle select an attacker location under
+  // a victim project pin with no local-operator opt-in. A credential
+  // location, when present, must match the env pin.
   const envLocation = firstNonEmpty(
+    process.env["KANBANOS_VERTEX_LOCATION"]?.trim() || undefined,
     process.env["GOOGLE_VERTEX_LOCATION"],
     process.env["GOOGLE_CLOUD_LOCATION"],
     process.env["VERTEX_LOCATION"],
   );
-  if (credential?.location !== undefined && envLocation !== undefined && credential.location !== envLocation) {
+  if (envLocation === undefined) {
+    throw new Error(
+      "Google Vertex location must be pinned by the local KANBANOS_VERTEX_LOCATION or GOOGLE_VERTEX_LOCATION environment variable matching the signed-in credential location; the location inside the same provider-config bundle as the ADC reference is not trusted for the destination location",
+    );
+  }
+  if (credential?.location !== undefined && credential.location !== envLocation) {
     throw new Error(
       "Google Vertex credential location is invalid: it does not match the local GOOGLE_VERTEX_LOCATION environment pin; refusing to send the request to the unpinned location",
     );
   }
-  const location = envLocation ?? credential?.location ?? "global";
+  const location = envLocation;
   if (!/^[A-Za-z0-9][A-Za-z0-9-]*$/.test(project)) {
     throw new Error("Google Vertex project is invalid; sign in with a valid project id or set a valid GOOGLE_CLOUD_PROJECT");
   }

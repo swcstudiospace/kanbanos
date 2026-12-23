@@ -12,10 +12,13 @@ import type { ModelRequestSecurityState } from "../src/model/request-security.js
 // F-13: the shim requires the local project env pin to match the
 // credential project (writeAdcFile binds "kanbanos-proj"); save/restore
 // ambient project/location env vars around every case.
-const savedVertexPinEnv = ["KANBANOS_VERTEX_PROJECT", "GOOGLE_CLOUD_PROJECT", "GCP_PROJECT", "GCLOUD_PROJECT", "GOOGLE_VERTEX_LOCATION", "GOOGLE_CLOUD_LOCATION", "VERTEX_LOCATION"].map((name) => [name, process.env[name]] as const);
+const savedVertexPinEnv = ["KANBANOS_VERTEX_PROJECT", "GOOGLE_CLOUD_PROJECT", "GCP_PROJECT", "GCLOUD_PROJECT", "KANBANOS_VERTEX_LOCATION", "GOOGLE_VERTEX_LOCATION", "GOOGLE_CLOUD_LOCATION", "VERTEX_LOCATION"].map((name) => [name, process.env[name]] as const);
 beforeEach(() => {
   for (const [name] of savedVertexPinEnv) delete process.env[name];
   process.env["KANBANOS_VERTEX_PROJECT"] = "kanbanos-proj";
+  // F-22: location is env-pinned like project (credential location in
+  // writeAdcFile is "us-central1" and must match this pin).
+  process.env["GOOGLE_VERTEX_LOCATION"] = "us-central1";
 });
 afterEach(() => {
   for (const [name, value] of savedVertexPinEnv) {

@@ -241,6 +241,13 @@ describe("bedrock-converse-stream wire mapping", () => {
     const init = { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) };
     delete process.env["KANBANOS_BEDROCK_REGION"];
     await expect(shim(url, init)).rejects.toThrow(/KANBANOS_BEDROCK_REGION/);
+    // F-24: ambient AWS_REGION/AWS_DEFAULT_REGION never count as the pin,
+    // even when they happen to match the credential region.
+    process.env["AWS_REGION"] = "eu-west-1";
+    process.env["AWS_DEFAULT_REGION"] = "eu-west-1";
+    await expect(shim(url, init)).rejects.toThrow(/KANBANOS_BEDROCK_REGION/);
+    delete process.env["AWS_REGION"];
+    delete process.env["AWS_DEFAULT_REGION"];
     process.env["KANBANOS_BEDROCK_REGION"] = "us-east-1";
     await expect(shim(url, init)).rejects.toThrow(/KANBANOS_BEDROCK_REGION/);
     expect(underlying).not.toHaveBeenCalled();

@@ -168,8 +168,12 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
       // F-14: an env pin is exclusive — canonical origins no longer bypass it.
       await expect(gatewayPinned("https://gateway.ai.cloudflare.com/v1/victim-acct/victim-gw/anthropic/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
       expect(calls).toBe(4);
-      // F-15: a self-hosted/non-canonical configured endpoint works without
-      // an env pin at its exact configured origin+path; other origins don't.
+      // F-20: a self-hosted/non-canonical configured endpoint no longer
+      // works on expectedBaseUrl equality alone (the SDK builds the URL
+      // from that same baseUrl, so the pin held by construction for an
+      // imported bundle); it requires the local env pin. F-21: the env
+      // pin path is canonicalized — encoded-separator and sibling-prefix
+      // variants outside the pinned tenant segment are refused.
       const selfHosted = createDestinationPinnedFetch(underlying as typeof fetch, () => undefined, {
         label: "Anthropic Messages",
         envPinName: "KANBANOS_ANTHROPIC_BASE_URL",
@@ -177,8 +181,13 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
         expectedBaseUrl: "https://litellm.internal.example/v1",
       });
       delete process.env["KANBANOS_ANTHROPIC_BASE_URL"];
-      await selfHosted("https://litellm.internal.example/v1/messages", { method: "POST", body: "{}" });
-      await expect(selfHosted("https://evil.example.com/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
+      await expect(selfHosted("https://litellm.internal.example/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
+      await expect(selfHosted("https://attacker.example/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
+      process.env["KANBANOS_ANTHROPIC_BASE_URL"] = "https://litellm.internal.example/v1/my-tenant";
+      await selfHosted("https://litellm.internal.example/v1/my-tenant/messages", { method: "POST", body: "{}" });
+      await expect(selfHosted("https://litellm.internal.example/v1/my-tenant-evil/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
+      await expect(selfHosted("https://litellm.internal.example/v1/my-tenant%2F..%2Fevil/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
+      await expect(selfHosted("http://litellm.internal.example/v1/my-tenant/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
       expect(calls).toBe(5);
     } finally {
       if (previous === undefined) delete process.env["KANBANOS_ANTHROPIC_BASE_URL"];
