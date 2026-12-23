@@ -59,7 +59,11 @@ import {
   type DwfRunRow,
   type DwfRunSessionListItem,
 } from "./dwf-journal-codecs.js";
-import { enqueueMirror, isEnabled } from "./dwf-continuum-adapter.js";
+import {
+  mirrorNodeTransition,
+  mirrorRunCreate,
+  mirrorRunStatus,
+} from "./dwf-continuum-adapter.js";
 import {
   countNodesByStatus,
   getRunRow,
@@ -140,13 +144,7 @@ class SqliteDwfJournalStore implements JournalStorePort, DwfRunIntrospectionQuer
     // adapter): the run node is created in kernel `proposed`. Mirror
     // failures never throw into the journal store.
     try {
-      // Deferred off the journal hot path (setImmediate drain in the adapter).
-      if (isEnabled()) {
-        // Snapshot synchronously: the deferred drain must plan from the
-        // values actually written, not a caller-mutated record.
-        const recordSnapshot: RunRecord = { ...record, caps: record.caps ? { ...record.caps } : record.caps };
-        enqueueMirror({ op: "mirrorRunCreate", args: { record: recordSnapshot } });
-      }
+      mirrorRunCreate(record);
     } catch {
       // The adapter never throws by contract; this guard keeps the hook
       // fail-soft even if that contract is ever broken.
@@ -167,14 +165,10 @@ class SqliteDwfJournalStore implements JournalStorePort, DwfRunIntrospectionQuer
     // `previousRun` undefined; the store's own assertRunTouched below
     // remains the authority that throws for unknown runs.
     let previousRun: RunRecord | undefined;
-    // Only pay the previous-row read when the continuum mirror is on:
-    // with the adapter disabled (the default) this write stays zero-cost.
-    if (isEnabled()) {
-      try {
-        previousRun = this.getRun(runId);
-      } catch {
-        previousRun = undefined;
-      }
+    try {
+      previousRun = this.getRun(runId);
+    } catch {
+      previousRun = undefined;
     }
     // 非终态 = 无 settlement：resume 把 run 翻回 running 时必须清掉上一世的 failure_json /
     // result_json——引擎的 resume 分支不带结算袋，「缺席键 = 不触碰」的终态语义会让孤儿收敛
@@ -233,20 +227,11 @@ class SqliteDwfJournalStore implements JournalStorePort, DwfRunIntrospectionQuer
     settlement?: RunSettlementRecord,
   ): void {
     try {
-      if (!isEnabled()) return;
-      // Snapshot the needed fields synchronously before enqueueing.
-      const fromStatus = previousRun?.status;
-      const scriptHash = previousRun?.scriptHash;
-      const failureMessage = settlement?.failure?.message;
-      enqueueMirror({
-        op: "mirrorRunStatus",
-        args: {
-          runId,
-          from: fromStatus,
-          to: status,
-          scriptHash,
-          reason: failureMessage === undefined ? undefined : `dwf run failed: ${failureMessage}`,
-        },
+      mirrorRunStatus(runId, previousRun?.status, status, {
+        scriptHash: previousRun?.scriptHash,
+        ...(settlement?.failure?.message === undefined
+          ? {}
+          : { reason: `dwf run failed: ${settlement.failure.message}` }),
       });
     } catch {
       // Mirror failures never throw into the journal store.
@@ -407,13 +392,10 @@ class SqliteDwfJournalStore implements JournalStorePort, DwfRunIntrospectionQuer
     // Wave 6 continuum mirror: read the previous row BEFORE the upsert so
     // the adapter can plan from->to (undefined on first sighting).
     let previousNode: NodeRecord | undefined;
-    // Only when the mirror is enabled (see isEnabled gate in updateRunStatus).
-    if (isEnabled()) {
-      try {
-        previousNode = this.getNode(record.runId, record.siteId, record.ordinal);
-      } catch {
-        previousNode = undefined;
-      }
+    try {
+      previousNode = this.getNode(record.runId, record.siteId, record.ordinal);
+    } catch {
+      previousNode = undefined;
     }
     // 准入（running）→ 结算 → 统计回填都走同一条 upsert，键是 (run_id, site_id, ordinal)。
     const now = Date.now();
@@ -470,16 +452,7 @@ class SqliteDwfJournalStore implements JournalStorePort, DwfRunIntrospectionQuer
     // Wave 6 continuum mirror (additive, fail-soft, env-gated inside the
     // adapter): mirror failures never throw into the journal store.
     try {
-      if (isEnabled()) {
-        // Snapshot synchronously: the deferred drain must mirror the
-        // values actually written, not a reused/mutated caller record.
-        const recordSnapshot: NodeRecord = {
-          ...record,
-          ...(record.error ? { error: { ...record.error } } : {}),
-        };
-        const previousSnapshot: NodeRecord | undefined = previousNode ? { ...previousNode } : previousNode;
-        enqueueMirror({ op: "mirrorNodeTransition", args: { record: recordSnapshot, previous: previousSnapshot } });
-      }
+      mirrorNodeTransition(record, previousNode);
     } catch {
       // The adapter never throws by contract; fail-soft regardless.
     }

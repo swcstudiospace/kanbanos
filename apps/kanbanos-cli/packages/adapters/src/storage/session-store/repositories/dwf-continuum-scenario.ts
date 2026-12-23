@@ -43,7 +43,6 @@ import {
   deriveNodeId,
   deriveRunNodeId,
   driveEvent,
-  flushPendingMirrors,
   initContinuumAdapter,
   isEnabled,
   nodeState,
@@ -120,7 +119,6 @@ function createRun(steps: Step[], runId: string): void {
     status: "pending",
   };
   store.createRun(record);
-  flushPendingMirrors();
   steps.push({
     node_id: deriveRunNodeId(runId),
     via: "store.createRun",
@@ -133,7 +131,6 @@ function createRun(steps: Step[], runId: string): void {
 
 function updateRun(steps: Step[], runId: string, status: "running" | "completed"): void {
   store.updateRunStatus(runId, status, status === "completed" ? { result: { done: true } } : undefined);
-  flushPendingMirrors();
   steps.push({
     node_id: deriveRunNodeId(runId),
     via: "store.updateRunStatus",
@@ -156,7 +153,6 @@ function putNode(steps: Step[], runId: string, siteId: string, kind: NodeKind, s
     ...(status === "failed" ? { error: { code: "DriverError", message: `node ${siteId} failed in scenario` } } : {}),
   };
   store.putNode(record);
-  flushPendingMirrors();
   steps.push({
     node_id: deriveNodeId(runId, siteId, 0),
     via: "store.putNode",
@@ -282,9 +278,6 @@ function runProof(): NodeLog[] {
 
 function main(): void {
   if (!isEnabled()) throw new Error("KANBANOS_CONTINUUM_ADAPTER must be '1' to run the scenario");
-  // Authorise driveEvent's privileged shapes (GATE_APPROVE) for this
-  // proof driver only; LAND via driveEvent still never resolves.
-  process.env.KANBANOS_CONTINUUM_SCENARIO = "1";
   initContinuumAdapter();
   const [drivePath, rolesPath, proofPath] = process.argv.slice(2);
   if (!drivePath || !rolesPath || !proofPath) {

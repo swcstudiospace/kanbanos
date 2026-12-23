@@ -8,9 +8,7 @@
  * KANBANOS_CONTINUUM_ADAPTER unset the mirrors are inert and never throw.
  */
 
-import { execFileSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -22,9 +20,7 @@ import {
   SESSION_STATE_MAP,
   TARGET_STATE_MAP,
   deriveNodeId,
-  continuumReady,
   deriveRunNodeId,
-  driveEvent,
   initContinuumAdapter,
   isEnabled,
   kernelStateForNode,
@@ -38,11 +34,6 @@ import {
   planNodeEvents,
   planRunEvents,
   runReceiptId,
-  board,
-  enqueueMirror,
-  flushOutbox,
-  flushPendingMirrors,
-  seedReceipt,
   sanitiseSegment,
   type MappingPlan,
 } from "../src/storage/session-store/repositories/dwf-continuum-adapter.js";
@@ -51,45 +42,6 @@ const AT = "2026-12-23T00:00:00.000Z";
 
 function eventTypes(plan: MappingPlan): string[] {
   return plan.kind === "events" ? plan.events.map((e) => e.type) : [];
-}
-
-/**
- * A CONTINUUM_PYTHON stand-in that executes the REAL
- * dwf-continuum-publish.py against a stub `nats` module (on PYTHONPATH via
- * the wrapper shell script), so subject validation, the payload size cap
- * and the publish call itself are exercised, not echoed away. The stub
- * records `subject<TAB>payloadBytes` per publish to pubLog.
- */
-function stubbedPublisher(dir: string): { python: string; stubDir: string; pubLog: string } {
-  const stubDir = join(dir, "stubnats");
-  mkdirSync(join(stubDir, "nats"), { recursive: true });
-  writeFileSync(
-    join(stubDir, "nats", "__init__.py"),
-    [
-      "import os",
-      "class _Ack:",
-      "    seq = 7",
-      "    stream = 'CONTINUUM_MACHINES'",
-      "class _JS:",
-      "    async def publish(self, subject, data):",
-      "        with open(os.environ['NATS_STUB_LOG'], 'a', encoding='utf8') as fh:",
-      "            fh.write(subject + '\\t' + str(len(data)) + '\\n')",
-      "        return _Ack()",
-      "class _NC:",
-      "    def jetstream(self):",
-      "        return _JS()",
-      "    async def close(self):",
-      "        return None",
-      "async def connect(url, **kwargs):",
-      "    return _NC()",
-      "",
-    ].join("\n"),
-  );
-  const pubLog = join(dir, "publish.log");
-  const python = join(dir, "python");
-  writeFileSync(python, `#!/bin/sh\nPYTHONPATH='${stubDir}' NATS_STUB_LOG='${pubLog}' exec python3 "$@"\n`);
-  chmodSync(python, 0o755);
-  return { python, stubDir, pubLog };
 }
 
 describe("dwf run planner (kernel/adapters/kanbanos.md)", () => {
@@ -107,41 +59,6 @@ describe("dwf run planner (kernel/adapters/kanbanos.md)", () => {
 
   it("pending -> running is ACTIVATE", () => {
     expect(eventTypes(planRunEvents({ from: "pending", to: "running" }, AT))).toEqual(["ACTIVATE"]);
-  });
-
-  it("pending -> terminal preserves caller reason and pending provenance (F-10)", () => {
-    const withReason = planRunEvents({ from: "pending", to: "errored", reason: "boom from pending" }, AT);
-    expect(withReason.kind).toBe("events");
-    if (withReason.kind === "events") {
-      const hold = withReason.events[1];
-      if (hold?.type === "HOLD") {
-        expect(hold.reason).toContain("boom from pending");
-        expect(hold.reason).toContain("kind=failure");
-      }
-    }
-    const defaulted = planRunEvents({ from: "pending", to: "stopped" }, AT);
-    if (defaulted.kind === "events") {
-      const hold = defaulted.events[1];
-      if (hold?.type === "HOLD") expect(hold.reason).toContain("dwf run pending->stopped");
-    }
-    // Physical spellings survive pending->terminal (no normalised rebuild).
-    const physical = planRunEvents({ from: "pending", to: "failed" }, AT);
-    if (physical.kind === "events") {
-      const hold = physical.events[1];
-      if (hold?.type === "HOLD") expect(hold.reason).toContain("dwf run pending->failed");
-    }
-    const refused = planRunEvents({ from: "pending", to: "bogus" }, AT);
-    expect(refused.kind).toBe("refused");
-    if (refused.kind === "refused") expect(refused.why).toContain("dwf run pending (proposed) -> bogus");
-  });
-
-  it("build script copies the phase-state machine explicitly (F-3)", () => {
-    const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
-      scripts: Record<string, string>;
-    };
-    expect(pkg.scripts.build).toContain(
-      "cp src/storage/session-store/repositories/continuum/phase-state.machine.mjs dist/storage/session-store/repositories/continuum/phase-state.machine.mjs",
-    );
   });
 
   it("running -> completed is LAND with an empty placeholder ref", () => {
@@ -332,21 +249,18 @@ describe("documented mapping table for the unwired surfaces", () => {
 
 describe("node identity + receipts", () => {
   it("node ids derive from (runId, siteId, ordinal); the run node from (runId, 'run')", () => {
-    expect(deriveNodeId("run-1", "ask#1", 2)).toBe("run_2D1/ask_231-2");
-    expect(deriveRunNodeId("run-1")).toBe("run_2D1/run");
+    expect(deriveNodeId("run-1", "ask#1", 2)).toBe("run-1/ask#1-2");
+    expect(deriveRunNodeId("run-1")).toBe("run-1/run");
   });
 
-  it("segments are sanitised injectively (no dots, whitespace, slashes or separator collisions)", () => {
-    expect(sanitiseSegment("a.b c\td")).toBe("a_2Eb_20c_09d");
-    expect(deriveNodeId("r.1 x", "s.2", 0)).toBe("r_2E1_20x/s_2E2-0");
-    expect(deriveNodeId("a", "b/c", 0)).not.toBe(deriveNodeId("a/b", "c", 0));
-    expect(nodeReceiptId("r-x", "y", 0)).not.toBe(nodeReceiptId("r", "x-y", 0));
-    expect(runReceiptId("a/b")).not.toBe(runReceiptId("a-b"));
+  it("segments are sanitised (no dots or whitespace)", () => {
+    expect(sanitiseSegment("a.b c\td")).toBe("a-b-c-d");
+    expect(deriveNodeId("r.1 x", "s.2", 0)).toBe("r-1-x/s-2-0");
   });
 
   it("receipt ids follow the adapter formulas", () => {
-    expect(runReceiptId("run-1")).toBe("rcpt-kanbanos-run_2D1-run");
-    expect(nodeReceiptId("run-1", "ask#1", 2)).toBe("rcpt-kanbanos-run_2D1-ask_231-2");
+    expect(runReceiptId("run-1")).toBe("rcpt-kanbanos-run-1-run");
+    expect(nodeReceiptId("run-1", "ask#1", 2)).toBe("rcpt-kanbanos-run-1-ask#1-2");
   });
 });
 
@@ -384,59 +298,13 @@ describe("strangler seam", () => {
         status: "running",
       });
       expect(node[0]?.refused).toBe(true);
-      expect(node[0]?.nodeId).toBe("r_2Ddisabled/ask_231-0");
+      expect(node[0]?.nodeId).toBe("r-disabled/ask#1-0");
     } finally {
       if (saved === undefined) {
         delete process.env.KANBANOS_CONTINUUM_ADAPTER;
       } else {
         process.env.KANBANOS_CONTINUUM_ADAPTER = saved;
       }
-    }
-  });
-});
-
-describe("schema recovery after a transient outage (F-1)", () => {
-  it("flushOutbox retries ensureSchema when config was resolved but the schema failed, without queueing duplicates", () => {
-    const dir = mkdtempSync(join(tmpdir(), "kanbanos-continuum-f1-"));
-    const flag = join(dir, "plane-down");
-    writeFileSync(flag, "down");
-    writeFileSync(join(dir, "pass"), "pw-only-in-env", { mode: 0o600 });
-    const bendsql = join(dir, "bendsql");
-    writeFileSync(bendsql, `#!/bin/sh\ncat >/dev/null\nif [ -f '${flag}' ]; then exit 1; fi\n`);
-    chmodSync(bendsql, 0o755);
-    const pub = stubbedPublisher(dir);
-    const env: Record<string, string> = {
-      KANBANOS_CONTINUUM_ADAPTER: "1",
-      CONTINUUM_BENDSQL: bendsql,
-      CONTINUUM_PYTHON: pub.python,
-      CONTINUUM_PASS_FILE: join(dir, "pass"),
-      CONTINUUM_OUTBOX: join(dir, "outbox.jsonl"),
-    };
-    const before = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
-    Object.assign(process.env, env);
-    const outboxText = (): string => {
-      try {
-        return readFileSync(join(dir, "outbox.jsonl"), "utf8");
-      } catch {
-        return "";
-      }
-    };
-    try {
-      expect(initContinuumAdapter()).toBe(false);
-      expect(continuumReady()).toBe(false);
-      rmSync(flag, { force: true });
-      const res = flushOutbox();
-      expect(continuumReady()).toBe(true);
-      expect(res.remaining).toBe(0);
-      expect(outboxText()).not.toContain("ensureSchema");
-      expect(initContinuumAdapter()).toBe(true);
-      expect(outboxText()).not.toContain("ensureSchema");
-    } finally {
-      for (const [key, value] of Object.entries(before)) {
-        if (value === undefined) delete process.env[key];
-        else process.env[key] = value;
-      }
-      rmSync(dir, { recursive: true, force: true });
     }
   });
 });
@@ -451,33 +319,12 @@ describe("enabled mirror (vendored kernel, stand-in plane)", () => {
       chmodSync(path, 0o755);
       return path;
     };
-    writeFileSync(join(dir, "pass"), "pw-only-in-env", { mode: 0o600 });
-    writeFileSync(join(dir, "nats-token"), "tok123\n");
-    const pub = stubbedPublisher(dir);
-    const landRun = `rland${process.pid}`;
-    const landDetail = `kanbanos dwf node completion runId ${landRun} siteId n1 ordinal 0 kind ask input_hash h1`;
-    const bendsqlBody =
-      "q=$(cat); printf '%s\\n' \"$q\" >> '" +
-      log +
-      "'; case \"$q\" in *\"receipt_id = 'none'\"*) : ;; *\"receipt_id = 'rcpt-untrusted'\"*) printf 'rcpt-untrusted\\tcorr-1\\tkanbanos-continuum-adapter-unverified\\ttool1\\tcompleted\\tdetail-1\\n';; *\"receipt_id = 'rcpt-kanbanos-" +
-      landRun +
-      "-n1-0'\"*) printf 'rcpt-kanbanos-" +
-      landRun +
-      "-n1-0\\t" +
-      landRun +
-      "\\tkanbanos-continuum-adapter\\tkanbanos-dwf-journal\\tcompleted\\t" +
-      landDetail +
-      "\\n';; *\"SELECT receipt_id\"*) printf 'rcpt-ok\\tcorr-1\\tkanbanos-continuum-adapter\\ttool1\\tcompleted\\tdetail-1\\n';; *\"SELECT seq, event, at\"*) if grep -q 'INSERT INTO continuum_transitions.*'" +
-      landRun +
-      "' '" +
-      log +
-      "'; then printf '1\\tACTIVATE\\t2026-12-23T00:00:00.000Z\\t\\\\N\\t\\\\N\\t\\tactive\\tproposed\\n'; fi;; esac";
+    writeFileSync(join(dir, "pass"), "pw-only-in-env");
     const env: Record<string, string> = {
       KANBANOS_CONTINUUM_ADAPTER: "1",
-      CONTINUUM_BENDSQL: script("bendsql", bendsqlBody),
-      CONTINUUM_PYTHON: pub.python,
+      CONTINUUM_BENDSQL: script("bendsql", `printf '%s\\n' "$*" >> '${log}'`),
+      CONTINUUM_PYTHON: script("python", "echo seq=1"),
       CONTINUUM_PASS_FILE: join(dir, "pass"),
-      CONTINUUM_NATS_TOKEN_FILE: join(dir, "nats-token"),
       CONTINUUM_OUTBOX: join(dir, "outbox.jsonl"),
     };
     const before = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
@@ -489,493 +336,14 @@ describe("enabled mirror (vendored kernel, stand-in plane)", () => {
       expect(mirrorEvent(node, { type: "GATE_APPROVE", at })).toMatchObject({ refused: true });
       expect(mirrorEvent(node, { type: "ACTIVATE", at })).toMatchObject({ refused: false, toState: "active" });
       expect(mirrorEvent(node, { type: "LAND", at, evidenceRef: "ledger://receipts/none" }).why).toContain("does not resolve");
-      // Exported seedReceipt stamps the unverified caller: it can never
-      // resolve as LAND evidence, even with an exact expectation match.
-      expect(seedReceipt("rcpt-untrusted", "tool1", "completed", "detail-1", "corr-1")).toBe(true);
-      expect(
-        mirrorEvent(node, { type: "LAND", at, evidenceRef: "ledger://receipts/rcpt-untrusted" }, undefined, undefined, {
-          outcome: "completed",
-          correlationId: "corr-1",
-          detail: "detail-1",
-          tool: "tool1",
-        }),
-      ).toMatchObject({ refused: true });
-      // Generic LAND without expected provenance never resolves.
-      expect(mirrorEvent(node, { type: "LAND", at, evidenceRef: "ledger://receipts/rcpt-ok" })).toMatchObject({ refused: true });
-      // driveEvent privileged shapes need scenario authorisation.
-      expect(driveEvent(node, "t", "o", { type: "GATE_APPROVE", at }).why).toContain("scenario authorisation");
-      expect(driveEvent(node, "t", "o", { type: "LAND", at, evidenceRef: "ledger://receipts/rcpt-ok" }).why).toContain(
-        "scenario authorisation",
-      );
-      // A real journal completion LANDs behind internally seeded evidence.
-      const landed = mirrorNodeTransition({
-        runId: landRun,
-        siteId: "n1",
-        ordinal: 0,
-        kind: "ask",
-        inputHash: "h1",
-        status: "completed",
-      });
-      expect(landed).toHaveLength(2);
-      expect(landed[1]).toMatchObject({ refused: false, toState: "landed" });
       const argv = readFileSync(log, "utf8");
-      expect(argv.match(/INSERT INTO continuum_transitions/g)).toHaveLength(3);
+      expect(argv.match(/INSERT INTO continuum_transitions/g)).toHaveLength(1);
       expect(argv).not.toContain("pw-only-in-env");
-      const published = readFileSync(join(dir, "publish.log"), "utf8").trim().split("\n");
-      expect(published).toHaveLength(3);
-      expect(published[0]?.startsWith(`continuum.machine.${node}\t`)).toBe(true);
-      for (const line of published.slice(1))
-        expect(line.startsWith(`continuum.machine.${landRun}/n1-0\t`)).toBe(true);
     } finally {
       for (const [key, value] of Object.entries(before)) {
         if (value === undefined) delete process.env[key];
         else process.env[key] = value;
       }
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-});
-
-describe("real publisher contract (dwf-continuum-publish.py)", () => {
-  it("accepts slash subjects and >64KiB payloads, rejects bad subjects and >1MiB payloads", () => {
-    const dir = mkdtempSync(join(tmpdir(), "kanbanos-publish-contract-"));
-    try {
-      const pub = stubbedPublisher(dir);
-      const token = join(dir, "nats-token");
-      writeFileSync(token, "tok123\n");
-      const py = fileURLToPath(
-        new URL("../src/storage/session-store/repositories/dwf-continuum-publish.py", import.meta.url),
-      );
-      const run = (subject: string, payload: string): string => {
-        const file = join(dir, "payload.json");
-        writeFileSync(file, payload);
-        return execFileSync("python3", [py, subject, file], {
-          encoding: "utf8",
-          env: {
-            ...process.env,
-            PYTHONPATH: pub.stubDir,
-            NATS_STUB_LOG: pub.pubLog,
-            CONTINUUM_NATS_TOKEN_FILE: token,
-          },
-        });
-      };
-      const subject = "continuum.machine.run_2D1/n1-0";
-      expect(run(subject, "x".repeat(70000))).toContain(`published ${subject} seq=7`);
-      expect(readFileSync(pub.pubLog, "utf8")).toContain(`${subject}\t70000`);
-      expect(() => run("bad subject!", "{}")).toThrow();
-      for (const bad of ["continuum.machine..//x", "continuum.machine./x", "continuum.machine.a..b/x", "continuum.machine.a//b", "continuum.machine.a/"])
-        expect(() => run(bad, "{}"), bad).toThrow();
-      expect(() => run(subject, "x".repeat(1048577))).toThrow();
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-});
-
-describe("review regressions: atomic snapshot, ledger rebuild, outbox, LIKE, token parse", () => {
-  function fakePlane(body: string): { dir: string; log: string; env: Record<string, string>; restore: () => void } {
-    const dir = mkdtempSync(join(tmpdir(), "kanbanos-continuum-review-"));
-    const log = join(dir, "argv.log");
-    const script = (name: string, b: string): string => {
-      const p = join(dir, name);
-      writeFileSync(p, `#!/bin/sh\n${b}\n`);
-      chmodSync(p, 0o755);
-      return p;
-    };
-    writeFileSync(join(dir, "pass"), "pw-only-in-env", { mode: 0o600 });
-    writeFileSync(join(dir, "nats-token"), "tok123\n");
-    const pub = stubbedPublisher(dir);
-    const env: Record<string, string> = {
-      KANBANOS_CONTINUUM_ADAPTER: "1",
-      CONTINUUM_BENDSQL: script("bendsql", body.replaceAll("__LOG__", log)),
-      CONTINUUM_PYTHON: pub.python,
-      CONTINUUM_PASS_FILE: join(dir, "pass"),
-      CONTINUUM_NATS_TOKEN_FILE: join(dir, "nats-token"),
-      CONTINUUM_OUTBOX: join(dir, "outbox.jsonl"),
-    };
-    const before = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
-    Object.assign(process.env, env);
-    initContinuumAdapter();
-    return {
-      dir,
-      log,
-      env,
-      restore: () => {
-        for (const [k, v] of Object.entries(before)) {
-          if (v === undefined) delete process.env[k];
-          else process.env[k] = v;
-        }
-        rmSync(dir, { recursive: true, force: true });
-      },
-    };
-  }
-
-  it("rebuilds from the ledger when the snapshot row is absent; a duplicate live ACTIVATE is refused on its merits (no payload shortcut)", () => {
-    const plane = fakePlane(
-      [
-        `q=$(cat); printf '%s\\n' "$q" >> '__LOG__'`,
-        `case "$q" in *"SELECT seq, event, at"*) printf '1\\tACTIVATE\\t2026-12-23T00:00:00.000Z\\t\\\\N\\t\\\\N\\t\\tactive\\tproposed\\n' ;; esac`,
-      ].join("\n"),
-    );
-    try {
-      const node = `rebuild-${process.pid}/n1`;
-      const replay = mirrorEvent(node, { type: "ACTIVATE", at: "2026-12-23T00:00:00.000Z" });
-      expect(replay).toMatchObject({ refused: true });
-      const argv1 = readFileSync(plane.log, "utf8");
-      expect(argv1).not.toContain("INSERT INTO continuum_transitions");
-      // HOLD is privileged on the exported surface (F-2): the scenario
-      // driver authorises it explicitly for this replay-shaped call.
-      process.env.KANBANOS_CONTINUUM_SCENARIO = "1";
-      const hold = mirrorEvent(node, { type: "HOLD", at: "2026-12-23T00:01:00.000Z", reason: "held" });
-      delete process.env.KANBANOS_CONTINUUM_SCENARIO;
-      expect(hold).toMatchObject({ refused: false, seq: 2, toState: "held" });
-      const lines = readFileSync(plane.log, "utf8").split("\n");
-      expect(lines.some((l) => l.includes("INSERT INTO continuum_transitions") && l.includes("INSERT INTO continuum_snapshots"))).toBe(true);
-      expect(board("%")).toEqual([]);
-      const boardLine = readFileSync(plane.log, "utf8").split("\n").find((l) => l.includes("starts_with")) ?? "";
-      expect(boardLine).toContain("starts_with(node_id, '%')");
-      expect(boardLine).not.toContain("LIKE");
-    } finally {
-      plane.restore();
-    }
-  });
-
-  it("flushOutbox replays signed seedReceipt/mirrorEvent entries, retains failures and unsigned entries, preserves entries queued during a signed replay, and tightens outbox to 0o600", async () => {
-    const KEY = "test-outbox-hmac-key-0123456789abcdef";
-    const { createHmac } = await import("node:crypto");
-    const signed = (entry: Record<string, unknown>): string =>
-      JSON.stringify({ ...entry, sig: createHmac("sha256", KEY).update(JSON.stringify(entry)).digest("hex") });
-    const duringLine = signed({
-      at: AT,
-      op: "seedReceipt",
-      args: { id: "rcpt-during-flush", tool: "t", outcome: "ok", detail: "d", correlationId: "" },
-      error: "Error",
-    });
-    const plane = fakePlane(
-      [
-        `q=$(cat); printf '%s\\n' "$q" >> '__LOG__'`,
-        `case "$q" in *"INSERT INTO continuum_transitions"*) printf '%s\\n' '${duringLine}' >> "$(dirname '__LOG__')/outbox.jsonl" ;; esac`,
-        `case "$q" in *"receipt_id = 'rcpt-ok'"*) printf 'rcpt-ok\\tcorr-1\\tkanbanos-continuum-adapter\\ttool1\\tcompleted\\tdetail-1\\n' ;; esac`,
-      ].join("\n"),
-    );
-    try {
-      const outbox = plane.env.CONTINUUM_OUTBOX as string;
-      writeFileSync(`${outbox}.key`, KEY, { mode: 0o600 });
-      const node = `flush-${process.pid}/n1`;
-      const lines = [
-        // Unsigned: verification must retain it without executing it.
-        JSON.stringify({ at: AT, op: "seedReceipt", args: { id: "rcpt-unsigned", tool: "t", outcome: "ok", detail: "d" }, error: "Error" }),
-        // Signed seedReceipt replay: existing row matches -> flushed.
-        signed({ at: AT, op: "seedReceipt", args: { id: "rcpt-ok", tool: "tool1", outcome: "completed", detail: "detail-1", correlationId: "corr-1" }, error: "Error" }),
-        // Signed mirrorEvent replay: ACTIVATE lands -> flushed; its INSERT
-        // appends the during-flush entry (preserved by the rewrite).
-        signed({ at: AT, op: "mirrorEvent", args: { nodeId: node, event: { type: "ACTIVATE", at: AT } }, error: "Error" }),
-        // Signed mirrorEvent replay that refuses (missing evidence) -> retained.
-        signed({ at: AT, op: "mirrorEvent", args: { nodeId: node, event: { type: "LAND", at: AT, evidenceRef: "ledger://receipts/missing" } }, error: "Error" }),
-      ];
-      writeFileSync(outbox, `${lines.join("\n")}\n`, { mode: 0o644 });
-      const res = flushOutbox();
-      expect(res.flushed).toBe(2);
-      // Unsigned + during-flush entries remain; the LAND with no expected
-      // provenance can never resolve and is dead-lettered, not retained.
-      expect(res.remaining).toBe(2);
-      const content = readFileSync(outbox, "utf8");
-      expect(content).toContain("rcpt-unsigned");
-      expect(content).toContain("rcpt-during-flush");
-      expect(content).not.toContain("ledger://receipts/missing");
-      expect(content).not.toContain("rcpt-ok");
-      expect(statSync(outbox).mode & 0o777).toBe(0o600);
-    } finally {
-      plane.restore();
-    }
-  });
-
-  it("mirrorRunCreate pending registers the graph and a proposed snapshot with no transition", () => {
-    const plane = fakePlane(`q=$(cat); printf '%s\\n' "$q" >> '__LOG__'`);
-    try {
-      const res = mirrorRunCreate({
-        runId: `pending${process.pid}`,
-        caps: { maxConcurrency: 1 },
-        spentTokens: 0,
-        status: "pending",
-      });
-      expect(res[0]).toMatchObject({ refused: false, noop: true, toState: "proposed" });
-      const log = readFileSync(plane.log, "utf8");
-      expect(log).toContain("INSERT INTO continuum_graphs");
-      expect(log).toContain("INSERT INTO continuum_snapshots");
-      expect(log).not.toContain("INSERT INTO continuum_transitions");
-    } finally {
-      plane.restore();
-    }
-  });
-
-  it("toOutbox does not chmod a pre-existing outbox directory", () => {
-    const plane = fakePlane(`exit 1`);
-    try {
-      chmodSync(plane.dir, 0o755);
-      mirrorEvent(`outboxdir${process.pid}/n1`, { type: "ACTIVATE", at: AT });
-      expect(statSync(plane.dir).mode & 0o777).toBe(0o755);
-      expect(statSync(plane.env.CONTINUUM_OUTBOX as string).mode & 0o777).toBe(0o600);
-    } finally {
-      plane.restore();
-    }
-  });
-
-  it("Databend DSN requires verified TLS (never sslmode=disable)", () => {
-    const plane = fakePlane(`printf '%s\\n' "$BENDSQL_DSN" >> '__LOG__'`);
-    try {
-      mirrorEvent(`dsn${process.pid}/n1`, { type: "ACTIVATE", at: AT });
-      const log = readFileSync(plane.log, "utf8");
-      expect(log).toContain("sslmode=verify-full");
-      expect(log).not.toContain("sslmode=disable");
-    } finally {
-      plane.restore();
-    }
-  });
-
-  it("reclaims an aged torn (empty) outbox key so signing recovers", () => {
-    const plane = fakePlane(`exit 1`);
-    try {
-      const keyPath = `${plane.env.CONTINUUM_OUTBOX}.key`;
-      writeFileSync(keyPath, "", { mode: 0o600 });
-      const old = new Date(Date.now() - 60_000);
-      utimesSync(keyPath, old, old);
-      mirrorEvent(`tornkey${process.pid}/n1`, { type: "ACTIVATE", at: AT });
-      expect(readFileSync(keyPath, "utf8").trim().length).toBeGreaterThanOrEqual(32);
-      expect(readFileSync(plane.env.CONTINUUM_OUTBOX as string, "utf8")).toContain("mirrorEvent");
-    } finally {
-      plane.restore();
-    }
-  });
-
-  it("extract_token brace-counts nested authorization blocks and strips trailing punctuation", () => {
-    const dir = mkdtempSync(join(tmpdir(), "kanbanos-token-test-"));
-    try {
-      const conf = join(dir, "nats.conf");
-      writeFileSync(conf, "authorization {\n  users {\n    u { token: nested-token-123, }\n  }\n}\ntoken: outer-should-not-win\n");
-      const py = new URL("../src/storage/session-store/repositories/dwf-continuum-publish.py", import.meta.url);
-      const code = "import importlib.util,sys; s=importlib.util.spec_from_file_location('pub', sys.argv[1]); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); print(m.extract_token())";
-      const out = execFileSync("python3", ["-c", code, fileURLToPath(py)], {
-        encoding: "utf8",
-        env: { ...process.env, CONTINUUM_NATS_CONF: conf },
-      }).trim();
-      expect(out).toBe("nested-token-123");
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it("drivePlan queues the remaining LAND behind a transiently failed ACTIVATE (ready path)", () => {
-    const plane = fakePlane(
-      `q=$(cat); case "$q" in *"CREATE TABLE"*) exit 0 ;; *) exit 1 ;; esac`,
-    );
-    try {
-      const results = mirrorNodeTransition({
-        runId: `queue${process.pid}`,
-        siteId: "n1",
-        ordinal: 0,
-        kind: "ask",
-        inputHash: "h1",
-        status: "completed",
-      });
-      expect(results).toHaveLength(2);
-      expect(results[0]).toMatchObject({ event: "ACTIVATE", queued: true });
-      expect(results[1]).toMatchObject({ event: "LAND", queued: true });
-      const outbox = readFileSync(plane.env.CONTINUUM_OUTBOX as string, "utf8");
-      expect(outbox).toContain('"type":"ACTIVATE"');
-      expect(outbox).toContain("seedReceipt");
-      expect(outbox).toContain('"type":"LAND"');
-    } finally {
-      plane.restore();
-    }
-  });
-
-  it("enqueueMirror durably appends the intent before any drain, then flushPendingMirrors replays it", () => {
-    const plane = fakePlane(`q=$(cat); printf '%s\\n' "$q" >> '__LOG__'`);
-    try {
-      enqueueMirror({
-        op: "mirrorNodeTransition",
-        args: {
-          record: {
-            runId: `durable${process.pid}`,
-            siteId: "n1",
-            ordinal: 0,
-            kind: "ask",
-            inputHash: "h1",
-            status: "running",
-          },
-        },
-      });
-      const queued = readFileSync(plane.env.CONTINUUM_OUTBOX as string, "utf8");
-      expect(queued).toContain("mirrorNodeTransition");
-      flushPendingMirrors();
-      const log = readFileSync(plane.log, "utf8");
-      expect(log).toContain("INSERT INTO continuum_transitions");
-    } finally {
-      plane.restore();
-    }
-  });
-
-  it("toOutbox never appends through a symlinked outbox path", () => {
-    const plane = fakePlane(`exit 1`);
-    try {
-      const victim = join(plane.dir, "victim.txt");
-      writeFileSync(victim, "keep\n");
-      symlinkSync(victim, plane.env.CONTINUUM_OUTBOX as string);
-      mirrorEvent(`symlink${process.pid}/n1`, { type: "ACTIVATE", at: AT });
-      expect(readFileSync(victim, "utf8")).toBe("keep\n");
-    } finally {
-      plane.restore();
-    }
-  });
-
-  it("publisher refuses a non-loopback CONTINUUM_NATS_URL before presenting the token", () => {
-    const dir = mkdtempSync(join(tmpdir(), "kanbanos-publish-loopback-"));
-    try {
-      const pub = stubbedPublisher(dir);
-      const token = join(dir, "nats-token");
-      writeFileSync(token, "tok123\n");
-      const py = fileURLToPath(
-        new URL("../src/storage/session-store/repositories/dwf-continuum-publish.py", import.meta.url),
-      );
-      const file = join(dir, "payload.json");
-      writeFileSync(file, "{}");
-      expect(() =>
-        execFileSync("python3", [py, "continuum.machine.r/n1-0", file], {
-          encoding: "utf8",
-          env: {
-            ...process.env,
-            PYTHONPATH: pub.stubDir,
-            NATS_STUB_LOG: pub.pubLog,
-            CONTINUUM_NATS_TOKEN_FILE: token,
-            CONTINUUM_NATS_URL: "nats://example.com:4222",
-          },
-        }),
-      ).toThrow();
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it("publisher refuses plaintext nats:// even on loopback (F-4)", () => {
-    const dir = mkdtempSync(join(tmpdir(), "kanbanos-publish-plain-"));
-    try {
-      const pub = stubbedPublisher(dir);
-      const token = join(dir, "nats-token");
-      writeFileSync(token, "tok123\n");
-      const py = fileURLToPath(
-        new URL("../src/storage/session-store/repositories/dwf-continuum-publish.py", import.meta.url),
-      );
-      const file = join(dir, "payload.json");
-      writeFileSync(file, "{}");
-      const run = (url: string): string =>
-        execFileSync("python3", [py, "continuum.machine.r/n1-0", file], {
-          encoding: "utf8",
-          env: { ...process.env, PYTHONPATH: pub.stubDir, NATS_STUB_LOG: pub.pubLog, CONTINUUM_NATS_TOKEN_FILE: token, CONTINUUM_NATS_URL: url },
-        });
-      expect(() => run("nats://127.0.0.1:4422")).toThrow();
-      expect(run("tls://127.0.0.1:4422")).toContain("published continuum.machine.r/n1-0 seq=7");
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it("extract_token accepts a system-owned (non-euid) token file that is not group/world-writable (F-5)", () => {
-    const dir = mkdtempSync(join(tmpdir(), "kanbanos-publish-owner-"));
-    try {
-      const token = join(dir, "nats-token");
-      writeFileSync(token, "svc-token\n", { mode: 0o640 });
-      const py = new URL("../src/storage/session-store/repositories/dwf-continuum-publish.py", import.meta.url);
-      const code = "import importlib.util,sys,os; os.geteuid=lambda: 999999; s=importlib.util.spec_from_file_location('pub', sys.argv[1]); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); print(m.extract_token())";
-      const out = execFileSync("python3", ["-c", code, fileURLToPath(py)], {
-        encoding: "utf8",
-        env: { ...process.env, CONTINUUM_NATS_TOKEN_FILE: token },
-      }).trim();
-      expect(out).toBe("svc-token");
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-});
-
-describe("review round-1 regressions: SQL escape, privileged mirrorEvent, NATS env forwarding, outbox durability", () => {
-  it("esc() doubles backslashes before quotes; exported mirrorEvent refuses privileged events without scenario authorisation; relative CONTINUUM_NATS_TOKEN_FILE fails loudly; unpersistable enqueue warns memory-only", () => {
-    const dir = mkdtempSync(join(tmpdir(), "kanbanos-continuum-r1-"));
-    const log = join(dir, "argv.log");
-    const bendsql = join(dir, "bendsql");
-    writeFileSync(bendsql, `#!/bin/sh\nq=$(cat); printf '%s\\n' "$q" >> '${log}'\n`);
-    chmodSync(bendsql, 0o755);
-    writeFileSync(join(dir, "pass"), "pw-only-in-env", { mode: 0o600 });
-    writeFileSync(join(dir, "nats-token"), "tok123\n");
-    const pub = stubbedPublisher(dir);
-    const env: Record<string, string> = {
-      KANBANOS_CONTINUUM_ADAPTER: "1",
-      CONTINUUM_BENDSQL: bendsql,
-      CONTINUUM_PYTHON: pub.python,
-      CONTINUUM_PASS_FILE: join(dir, "pass"),
-      CONTINUUM_NATS_TOKEN_FILE: join(dir, "nats-token"),
-      CONTINUUM_OUTBOX: join(dir, "outbox.jsonl"),
-    };
-    const before = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
-    const savedScenario = process.env.KANBANOS_CONTINUUM_SCENARIO;
-    delete process.env.KANBANOS_CONTINUUM_SCENARIO;
-    const savedWarn = console.warn;
-    const warns: string[] = [];
-    console.warn = (...args: unknown[]) => { warns.push(args.map(String).join(" ")); };
-    Object.assign(process.env, env);
-    try {
-      expect(initContinuumAdapter()).toBe(true);
-      const node = `r1-${process.pid}/n1`;
-      // F-2: exported mirrorEvent is not a driveEvent bypass.
-      expect(mirrorEvent(node, { type: "GATE_APPROVE", at: AT }).why).toContain("scenario authorisation");
-      expect(mirrorEvent(node, { type: "HOLD", at: AT, reason: "x" }).why).toContain("scenario authorisation");
-      expect(mirrorEvent(node, { type: "LAND", at: AT, evidenceRef: "ledger://receipts/x" }).refused).toBe(true);
-      // F-1: a backslash-quote in a literal must reach SQL doubled.
-      board("a\\'b");
-      const sqlLog = readFileSync(log, "utf8");
-      expect(sqlLog).toContain("a\\\\''b");
-      // F-5 (TS): a relative token file is a loud publish failure, not a
-      // silent fall back to the default conf/token file.
-      process.env.CONTINUUM_NATS_TOKEN_FILE = "relative/token";
-      const rel = mirrorEvent(node, { type: "ACTIVATE", at: AT });
-      expect(rel.refused).toBe(true);
-      expect(rel.queued).toBe(true);
-      delete process.env.CONTINUUM_NATS_TOKEN_FILE;
-      // F-7: with an invalid signing key the intent cannot persist; the
-      // fallback must warn that it is memory-only, then dispatch live.
-      writeFileSync(`${env.CONTINUUM_OUTBOX}.key`, "short", { mode: 0o600 });
-      enqueueMirror({
-        op: "mirrorNodeTransition",
-        args: { record: { runId: `r1mem${process.pid}`, siteId: "n1", ordinal: 0, kind: "ask", inputHash: "h1", status: "running" } },
-      });
-      flushPendingMirrors();
-      expect(warns.some((w) => w.includes("retained in memory only"))).toBe(true);
-      expect(readFileSync(log, "utf8")).toContain("INSERT INTO continuum_transitions");
-    } finally {
-      console.warn = savedWarn;
-      for (const [k, v] of Object.entries(before)) {
-        if (v === undefined) delete process.env[k];
-        else process.env[k] = v;
-      }
-      if (savedScenario === undefined) delete process.env.KANBANOS_CONTINUUM_SCENARIO;
-      else process.env.KANBANOS_CONTINUUM_SCENARIO = savedScenario;
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it("rejects a group-writable CONTINUUM_BENDSQL override (F-3)", () => {
-    const dir = mkdtempSync(join(tmpdir(), "kanbanos-continuum-f3-"));
-    const bendsql = join(dir, "bendsql");
-    writeFileSync(bendsql, "#!/bin/sh\nexit 0\n", { mode: 0o775 });
-    const before = process.env.CONTINUUM_BENDSQL;
-    process.env.KANBANOS_CONTINUUM_ADAPTER = "1";
-    process.env.CONTINUUM_BENDSQL = bendsql;
-    try {
-      expect(initContinuumAdapter()).toBe(false);
-      expect(continuumReady()).toBe(false);
-    } finally {
-      if (before === undefined) delete process.env.CONTINUUM_BENDSQL;
-      else process.env.CONTINUUM_BENDSQL = before;
       rmSync(dir, { recursive: true, force: true });
     }
   });

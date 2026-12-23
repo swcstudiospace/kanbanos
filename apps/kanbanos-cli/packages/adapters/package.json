@@ -100,7 +100,7 @@
     }
   },
   "scripts": {
-    "build": "tsc && cp src/storage/session-store/repositories/dwf-continuum-publish.py src/storage/session-store/repositories/dwf-continuum-schema.sql dist/storage/session-store/repositories/ && cp -r src/storage/session-store/repositories/continuum dist/storage/session-store/repositories/ && cp src/storage/session-store/repositories/continuum/phase-state.machine.mjs dist/storage/session-store/repositories/continuum/phase-state.machine.mjs",
+    "build": "tsc",
     "clean": "node ../../scripts/clean-dist.mjs",
     "test": "vitest tests",
     "coverage": "vitest run tests --coverage",

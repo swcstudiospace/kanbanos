@@ -21,8 +21,7 @@ CREATE TABLE IF NOT EXISTS continuum_graphs (
     owner           VARCHAR,            -- owning programme/lane label
     kernel_version  VARCHAR,            -- @continuum/kernel package version
     machine_version VARCHAR,            -- phase machine version at creation
-    created_at      VARCHAR             -- ISO-8601, host-supplied,
-    PRIMARY KEY (graph_id)            -- one row per graph: concurrent registration cannot duplicate
+    created_at      VARCHAR             -- ISO-8601, host-supplied
 );
 
 -- THE LEDGER. One row per transition, append-only, never updated, never
@@ -39,17 +38,7 @@ CREATE TABLE IF NOT EXISTS continuum_transitions (
     origin_state  VARCHAR,              -- state held FROM, on HOLD/BLOCK/GATE_REJECT
     evidence_ref  VARCHAR,              -- ledger://receipts/<id>, on LAND
     at            VARCHAR NOT NULL,     -- ISO-8601, host-supplied (the machine's clock)
-    note          VARCHAR,              -- gate question / hold reason / land ref detail
-    PRIMARY KEY (node_id, seq)          -- one ledger row per (node, seq): replay cannot duplicate
-);
-
--- Unique id per queued/live mirror event, mapped to the ledger seq it
--- landed at: replay identity is this id, not (event, at, note) alone.
-CREATE TABLE IF NOT EXISTS continuum_event_ids (
-    event_id        VARCHAR NOT NULL,
-    node_id         VARCHAR NOT NULL,
-    seq             BIGINT NOT NULL,
-    PRIMARY KEY (event_id)
+    note          VARCHAR               -- gate question / hold reason / land ref detail
 );
 
 -- One row per node: the node's current machine snapshot. A CACHE, never
@@ -65,8 +54,7 @@ CREATE TABLE IF NOT EXISTS continuum_snapshots (
     hold_origin   VARCHAR,              -- origin state while held (guard contract §4.2)
     snapshot      VARCHAR NOT NULL,     -- XState persisted snapshot (JSON)
     kernel_version VARCHAR,
-    saved_at      VARCHAR               -- ISO-8601,
-    PRIMARY KEY (node_id)             -- one row per node: concurrent DELETE+INSERT cannot duplicate
+    saved_at      VARCHAR               -- ISO-8601
 );
 
 -- THE EVIDENCE STORE. A LAND transition's evidenceRef resolves here and
@@ -80,6 +68,5 @@ CREATE TABLE IF NOT EXISTS continuum_receipts (
     caller         VARCHAR,             -- host/seat/programme that produced it
     tool           VARCHAR,             -- tool or check that produced the evidence
     outcome        VARCHAR,             -- 'ok' | 'pass' | 'fail' | free verdict word
-    detail         VARCHAR,             -- artefact citation: path + sha256, verdict text, digest…
-    PRIMARY KEY (receipt_id)            -- immutable evidence: one row per receipt id, never replaced
+    detail         VARCHAR              -- artefact citation: path + sha256, verdict text, digest…
 );
