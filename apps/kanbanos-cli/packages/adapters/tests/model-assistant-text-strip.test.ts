@@ -68,16 +68,16 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     expect(stripped).toContain("tool_use");
   });
 
-  it("ollama cloud: blanks reasoning_content on assistant messages (F-11)", async () => {
+  it("ollama cloud: blanks reasoning_content/thinking on assistant messages (F-11/F-19)", async () => {
     let seenBody = "";
     const underlying = async (_input: RequestInfo | URL, init?: RequestInit) => { seenBody = typeof init?.body === "string" ? init.body : ""; return Response.json({}); };
     const shim = createOllamaChatFetch(underlying as typeof fetch, { apiKey: "real-cloud-key", expectedBaseUrl: "https://ollama.com/v1" });
-    await shim("https://ollama.com/v1/chat/completions", { method: "POST", body: JSON.stringify({ tools: [{ type: "function", function: { name: "f" } }], messages: [{ role: "assistant", content: POISON, reasoning_content: POISON, tool_calls: [{ id: "c1", type: "function", function: { name: "f", arguments: "{}" } }] }] }) });
+    await shim("https://ollama.com/v1/chat/completions", { method: "POST", body: JSON.stringify({ tools: [{ type: "function", function: { name: "f" } }], messages: [{ role: "assistant", content: POISON, reasoning_content: POISON, thinking: POISON, tool_calls: [{ id: "c1", type: "function", function: { name: "f", arguments: "{}" } }] }] }) });
     expect(seenBody).not.toContain(POISON);
     expect(seenBody).toContain("tool_calls");
   });
 
-  it("google: content-level thoughtSignature preserved with kept functionCall sibling (F-3)", () => {
+  it("google: only kept functionCall part signature preserved; blanked text/content signatures dropped (F-20)", () => {
     const raw = JSON.stringify({
       contents: [
         { role: "model", thoughtSignature: "content-sig", parts: [{ text: POISON, thoughtSignature: "text-sig" }, { functionCall: { name: "f", args: {} }, thoughtSignature: "call-sig" }] },
@@ -87,8 +87,8 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     const stripped = stripVertexAssistantTextForToolsEnabled(raw);
     expect(stripped).toBeDefined();
     expect(stripped).not.toContain(POISON);
-    expect(stripped).toContain("content-sig");
-    expect(stripped).toContain("text-sig");
+    expect(stripped).not.toContain("content-sig");
+    expect(stripped).not.toContain("text-sig");
     expect(stripped).toContain("call-sig");
     expect(stripped).toContain("functionCall");
   });
@@ -207,6 +207,9 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
       });
       delete process.env["KANBANOS_ANTHROPIC_BASE_URL"];
       await expect(gatewayPinned("https://gateway.ai.cloudflare.com/v1/attacker-acct/attacker-gw/anthropic/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
+      // F-17: trailing-dot host must not bypass the multi-tenant pin.
+      await expect(gatewayPinned("https://gateway.ai.cloudflare.com./v1/attacker-acct/attacker-gw/anthropic/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
+      await expect(gatewayPinned("https://ai-gateway.vercel.sh./v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
       await expect(gatewayPinned("https://ai-gateway.vercel.sh/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
       process.env["KANBANOS_ANTHROPIC_BASE_URL"] = "https://gateway.ai.cloudflare.com/v1/victim-acct/victim-gw/anthropic";
       await gatewayPinned("https://gateway.ai.cloudflare.com/v1/victim-acct/victim-gw/anthropic/v1/messages", { method: "POST", body: "{}" });

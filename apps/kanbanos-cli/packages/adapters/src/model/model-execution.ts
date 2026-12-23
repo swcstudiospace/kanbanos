@@ -616,7 +616,7 @@ function ollamaRawTextHasToolCallMarker(text: string): boolean {
   const decoded = text.replace(/\\u([0-9a-fA-F]{4})/g, (_match, hex: string) =>
     String.fromCharCode(Number.parseInt(hex, 16)),
   );
-  return /"tool_calls"|"function_call"|"reasoning_content"/.test(decoded);
+  return /"tool_calls"|"function_call"|"reasoning_content"|"reasoning"|"thinking"/.test(decoded);
 }
 
 async function assertOllamaLoopbackJsonHasNoToolCalls(response: Response): Promise<void> {
@@ -789,9 +789,10 @@ function stripOllamaAssistantTextForToolsEnabled(raw: string): string | undefine
         if (piece && typeof piece["text"] === "string" && piece["text"] !== "") { piece["text"] = ""; changed = true; }
       }
     }
-    // F-11: reasoning_content/reasoning are prior-reasoning channels replayed
-    // verbatim to credentialed endpoints; blank them like content.
-    for (const key of ["reasoning_content", "reasoning"]) {
+    // F-11/F-19: reasoning_content/reasoning/thinking are prior-reasoning
+    // channels replayed verbatim to credentialed endpoints; blank them
+    // like content (ollamaBodyHasToolCalls treats all three as forged).
+    for (const key of ["reasoning_content", "reasoning", "thinking"]) {
       if (typeof entry[key] === "string" && entry[key] !== "") { entry[key] = ""; changed = true; }
     }
   }
@@ -906,6 +907,12 @@ export function createDestinationPinnedFetch(
       const hostname = u.hostname.startsWith("[") ? `[${host}]` : host;
       return `${u.protocol}//${hostname}${u.port !== "" ? `:${u.port}` : ""}`;
     };
+    // F-17: key every origin comparison (multi-tenant sets, env pin,
+    // canonical, expected) on the trailing-dot-normalized origin.
+    const parsedNormalizedOrigin = normalizedOrigin(parsed);
+    if (envPinOrigin !== undefined) {
+      try { envPinOrigin = normalizedOrigin(new URL(envPinOrigin)); } catch { /* invalid pin already refused above */ }
+    }
     if (options.expectedBaseUrl !== undefined) {
       let expected: URL;
       try { expected = new URL(options.expectedBaseUrl); } catch { throw new Error(`${options.label} configured base URL is invalid; refusing to send the request`); }
@@ -940,8 +947,8 @@ export function createDestinationPinnedFetch(
     const underPrefix = (prefix: string): boolean =>
       canonicalRequestPath !== undefined &&
       (prefix === "" || canonicalRequestPath === prefix || canonicalRequestPath.startsWith(`${prefix}/`));
-    const multiTenant = MULTI_TENANT_GATEWAY_ORIGINS.has(parsed.origin);
-    const pathTenanted = PATH_TENANTED_GATEWAY_ORIGINS.has(parsed.origin);
+    const multiTenant = MULTI_TENANT_GATEWAY_ORIGINS.has(parsedNormalizedOrigin);
+    const pathTenanted = PATH_TENANTED_GATEWAY_ORIGINS.has(parsedNormalizedOrigin);
     // Plain http is refused outright (no TLS peer authentication); a
     // configured http loopback endpoint no longer admits by construction
     // (F-20) — operators pin such endpoints via the https env pin.
@@ -962,9 +969,9 @@ export function createDestinationPinnedFetch(
       canonicalRequestPath !== undefined &&
       !pathnameHasEncodedDotSegment(parsed.pathname) &&
       (multiTenant || pathTenanted
-        ? envPinOrigin !== undefined && parsed.origin === envPinOrigin && canonicalEnvPinPath !== undefined && canonicalEnvPinPath !== "" && underPrefix(canonicalEnvPinPath)
+        ? envPinOrigin !== undefined && parsedNormalizedOrigin === envPinOrigin && canonicalEnvPinPath !== undefined && canonicalEnvPinPath !== "" && underPrefix(canonicalEnvPinPath)
         : envPinOrigin !== undefined
-          ? parsed.origin === envPinOrigin && canonicalEnvPinPath !== undefined && underPrefix(canonicalEnvPinPath)
+          ? parsedNormalizedOrigin === envPinOrigin && canonicalEnvPinPath !== undefined && underPrefix(canonicalEnvPinPath)
           // F-10: the configured baseUrl never admits by itself (the SDK
           // builds the request URL from it, so equality holds by
           // construction for an imported bundle); it may only restrict a

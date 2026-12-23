@@ -641,17 +641,18 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
   };
   for (const content of contents) {
     if (!isRecord(content) || (content["role"] !== "model" && content["role"] !== "assistant")) continue;
-    // F-3: decide signature preservation at the content level BEFORE
-    // blanking: when this content carries a kept functionCall/tool part,
-    // every signature in the content (content-level and sibling parts)
-    // attests to the kept call Gemini requires back, so none is dropped
-    // merely because a sibling text part was blanked.
+    // F-20: preserve signatures only on the kept functionCall/tool part
+    // itself (blankTextIn already keeps those via hasKeptPayload / tool-type
+    // early return). Never propagate preservation to sibling text parts or
+    // the content-level node: their signatures attest to blanked text.
     const parts = Array.isArray(content["parts"]) ? content["parts"] : [];
-    const hasKeptToolPart = parts.some((part) => isRecord(part) &&
-      (TOOL_ITEM_TYPES.has(typeOf(part)) || [...KEEP_PAYLOAD_KEYS].some((key) => key in part)));
     const changedBeforeContent = changed;
-    blankTextIn(content["parts"] ?? content, hasKeptToolPart);
-    if (changed !== changedBeforeContent && !hasKeptToolPart) dropSignatures(content);
+    if (Array.isArray(content["parts"])) {
+      for (const part of parts) blankTextIn(part);
+    } else {
+      blankTextIn(content);
+    }
+    if (changed !== changedBeforeContent) dropSignatures(content);
   }
   const MODEL_ITEM_TYPES = new Set(["model_output", "thought"]);
   for (const item of input) {

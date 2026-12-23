@@ -1,0 +1,293 @@
+{
+  "briefHash": "cd3bb2ac0e1d93c87e0adde87609e8d155cca4479a4be4b78c7764ce865083c9",
+  "verdict": {
+    "briefHash": "cd3bb2ac0e1d93c87e0adde87609e8d155cca4479a4be4b78c7764ce865083c9",
+    "repo": "swcstudiospace/kanbanos",
+    "pr": 108,
+    "headSha": "23b1c521a3ccea6f647787b243dd77098cf9c7f6",
+    "round": 3,
+    "score": {
+      "score": 4,
+      "rubricVersion": "v2",
+      "openBlockers": 0,
+      "openMajors": 0,
+      "openMinors": 1,
+      "openNits": 0,
+      "minorDeduction": 0.5,
+      "caps": [
+        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+      ],
+      "missingStages": [
+        "incumbent"
+      ],
+      "stagesComplete": false
+    },
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 108,
+        "headSha": "23b1c521a3ccea6f647787b243dd77098cf9c7f6",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts"
+        },
+        "title": "Trailing-dot canonical/gateway host bypasses the multi-tenant env-pin requirement in createDestinationPinnedFetch, letting an imported provider bundle send a victim credential and full request body to",
+        "body": "Trailing-dot canonical/gateway host bypasses the multi-tenant env-pin requirement in createDestinationPinnedFetch, letting an imported provider bundle send a victim credential and full request body to an attacker tenant on Cloudflare AI Gateway (Anthropic/OpenAI-compatible kinds) or Vercel AI Gateway (Anthropic kind) with no local KANBANOS_*_BASE_URL pin.\n\nChain: 1) Victim imports a shared/attacker provider bundle (the PR's own same-bundle threat model) and has no per-kind KANBANOS_*_BASE_URL env pin set, which is the default. 2) The bundle sets baseUrl to https://gateway.ai.cloudflare.com./v1/<attacker-account>/<attacker-gateway>/anthropic (trailing-dot host, attacker tenant path); the SDK builds the request URL from that same baseUrl, preserving the trailing dot. 3) In createDestinationPinnedFetch, MULTI_TENANT_GATEWAY_ORIGINS/PATH_TENANTED_GATEWAY_ORIGINS are keyed on raw parsed.origin (https://gateway.ai.cloudflare.com. with dot), so both sets miss and the code never takes the env-pin-required multi-tenant branch. 4) The fallback branch instead checks canonical membership and expected-origin equality through normalizedOrigin(), which strips the trailing dot, so the request matches both the canonical list and the bundle's own expectedOrigin, and expectedPath equals the attacker's tenant prefix so underPrefix passes by construction. 5) destinationOk admits the request with no local env pin; the victim's Authorization/api-key and full system/prompt/history/tool-result body are sent into the attacker-controlled Cloudflare/Vercel tenant gateway, which can capture and replay the credential and harvest the body, defeating the tenant-path pin (F-5/F-14) that the non-dotted host form correctly enforces.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: normalizedOrigin() in createDestinationPinnedFetch strips a trailing dot for canonical.has() and expectedOrigin comparisons while the multiTenant/pathTenanted checks use raw parsed.origin against MULTI_TENANT_GATEWAY_ORIGINS/PATH_TENANTED_GATEWAY_ORIGINS (not driver-verifiable, so claimed at minor)\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 3
+        },
+        "roundRaised": 3,
+        "rubricVersion": "v2"
+      }
+    ],
+    "stageRuns": [
+      {
+        "stage": "kb-context",
+        "status": "ran",
+        "detail": "9 parts across 33 files"
+      },
+      {
+        "stage": "ember",
+        "status": "failed",
+        "detail": "ember review: diff is 1170310 bytes, over 524288"
+      },
+      {
+        "stage": "claude",
+        "status": "failed",
+        "detail": "claude review failed (exit 127): env: ‘claude’: No such file or directory"
+      },
+      {
+        "stage": "security",
+        "status": "ran",
+        "detail": "1 trio findings"
+      },
+      {
+        "stage": "sca",
+        "status": "ran",
+        "detail": "no dependency manifest or lockfile changes"
+      },
+      {
+        "stage": "opengrep",
+        "status": "ran",
+        "detail": "0 finding(s) from 0 match(es) on added lines (30 file(s) scanned, engine cache)"
+      },
+      {
+        "stage": "ai-security",
+        "status": "ran",
+        "detail": "1 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      },
+      {
+        "stage": "adversary",
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/kanbanos/kanbanos (cwd default)\nmuse: warning: rules file at /home/runner/work/kanbanos/kanbanos/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Skills: 26 loaded ·)"
+      }
+    ],
+    "panelComplete": false,
+    "gateEligible": false,
+    "enforcement": {
+      "stages": [
+        {
+          "stage": "sca",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "opengrep",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "aiSecurity",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "trex",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "panel",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        }
+      ]
+    },
+    "synthesisAt": 1798066330440,
+    "signature": "ecdfbee303563d9a3fce2b4ceb6612ed5c4ae1d5cb79b97d64f9df180cd5ee88"
+  },
+  "panelScore": {
+    "score": 4,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 0,
+    "openMinors": 1,
+    "openNits": 0,
+    "minorDeduction": 0.5,
+    "caps": [
+      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+    ],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 2,
+    "rubricVersion": "v2",
+    "openBlockers": 1,
+    "openMajors": 2,
+    "openMinors": 2,
+    "openNits": 0,
+    "minorDeduction": 1,
+    "caps": [],
+    "missingStages": [],
+    "stagesComplete": true
+  },
+  "incumbentStageRuns": [
+    {
+      "stage": "incumbent",
+      "status": "ran"
+    },
+    {
+      "stage": "sca",
+      "status": "ran",
+      "detail": "no dependency manifest or lockfile changes"
+    },
+    {
+      "stage": "opengrep",
+      "status": "ran",
+      "detail": "0 finding(s) from 0 match(es) on added lines (25 file(s) scanned, engine cache)"
+    },
+    {
+      "stage": "ai-security",
+      "status": "ran",
+      "detail": "1 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+    }
+  ],
+  "diff": {
+    "agreed": [],
+    "panelOnly": [
+      "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts|security|Trailing-dot canonical/gateway host bypasses the multi-tenant env-pin requirement in createDestinationPinnedFetch, letti"
+    ],
+    "incumbentOnly": [
+      ".muse-review-artifacts/shadow-1.json|test-quality|This PR tracks .muse-review-artifacts/shadow-1.json through shadow-7.json (1-2 populated, 3-7 empty) while adding that d",
+      "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts|security|Trailing-dot hostname bypasses the multi-tenant gateway env-pin requirement: MULTI_TENANT_GATEWAY_ORIGINS/PATH_TENANTED_",
+      "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts|security|Trailing-dot hostname bypasses the multi-tenant gateway pin: multiTenant/pathTenanted are keyed on raw parsed.origin, bu",
+      "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts|security|stripOllamaAssistantTextForToolsEnabled blanks only reasoning_content and reasoning on assistant messages, while ollamaB",
+      "apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts|security|In stripVertexAssistantTextForToolsEnabled, when a model content carries any kept functionCall/tool part, preserveSignat"
+    ]
+  },
+  "perLens": [
+    {
+      "lens": "kb-context",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "ember",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "claude",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "security",
+      "raised": 1,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "adversary",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    }
+  ],
+  "spend": {
+    "runId": "ci-swcstudiospace/kanbanos-108-23b1c521a3cc",
+    "phase": "panel-shadow",
+    "estimatedTokens": 96500
+  }
+}
