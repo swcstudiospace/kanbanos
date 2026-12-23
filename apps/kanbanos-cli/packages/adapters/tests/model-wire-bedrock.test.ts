@@ -604,6 +604,19 @@ describe("bedrock-converse-stream wire mapping", () => {
     expect((await res.json()) as { error: { message: string } }).toMatchObject({ error: { message: "Amazon Bedrock (429): throttled" } });
   });
 
+  it("oversized and non-printable detail.message in error responses is bounded like raw text", async () => {
+    const url = "https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions";
+    const oversizedShim = createBedrockConverseFetch(vi.fn<typeof fetch>(async () => Response.json({ message: "x".repeat(100_000) }, { status: 400 })), { apiKey: TEST_CREDENTIALS });
+    const oversizedRes = await oversizedShim(url, { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) });
+    const oversizedBody = (await oversizedRes.json()) as { error: { message: string } };
+    expect(oversizedBody.error.message).toBe(`Amazon Bedrock (400): ${"x".repeat(500)}`);
+    const controlShim = createBedrockConverseFetch(vi.fn<typeof fetch>(async () => Response.json({ message: "bad\u0000msg" }, { status: 400 })), { apiKey: TEST_CREDENTIALS });
+    const controlRes = await controlShim(url, { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) });
+    const controlBody = (await controlRes.json()) as { error: { message: string } };
+    expect(controlBody.error.message).not.toContain("\u0000");
+    expect(controlBody.error.message.length).toBeLessThan(600);
+  });
+
   it("toolUse block with no input delta defaults arguments to {} in both paths (stream concatenates to valid JSON)", async () => {
     const frames = [
       encodeBedrockFrame("messageStart", { role: "assistant" }),

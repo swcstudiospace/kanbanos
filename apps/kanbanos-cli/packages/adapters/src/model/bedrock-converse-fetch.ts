@@ -643,7 +643,9 @@ async function translateBedrockErrorResponse(response: Response): Promise<Respon
   const headerCode = response.headers.get("x-amzn-errortype") ?? response.headers.get("x-amz-error-type");
   const code = detail.code ?? headerCode?.split("#").pop();
   const printable = text.length > 0 && /^[\x20-\x7e\s]+$/.test(text) ? text.slice(0, 500) : undefined;
-  const message = detail.message ?? printable ?? `Amazon Bedrock request failed (${response.status})`;
+  const boundedDetailMessage =
+    detail.message !== undefined && /^[\x20-\x7e\s]+$/.test(detail.message) ? detail.message.slice(0, 500) : undefined;
+  const message = boundedDetailMessage ?? printable ?? `Amazon Bedrock request failed (${response.status})`;
   const headers: Record<string, string> = {};
   for (const name of ["x-request-id", "x-amzn-requestid", "request-id"]) {
     const value = response.headers.get(name);

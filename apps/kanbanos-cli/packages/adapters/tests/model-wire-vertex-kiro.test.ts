@@ -880,6 +880,18 @@ describe("google-vertex / kiro-api wire mapping", () => {
     expect((await res.json()) as { error: { message: string } }).toMatchObject({ error: { message: "Kiro (429): quota exceeded" } });
   });
 
+  it("kiro oversized and non-printable detail.message in error responses is bounded like raw text", async () => {
+    const oversizedShim = createKiroFetch(vi.fn<typeof fetch>(async () => Response.json({ message: "x".repeat(100_000) }, { status: 400 })), { apiKey: "ksk_test-token" });
+    const oversizedRes = await oversizedShim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) });
+    const oversizedBody = (await oversizedRes.json()) as { error: { message: string } };
+    expect(oversizedBody.error.message).toBe(`Kiro (400): ${"x".repeat(500)}`);
+    const controlShim = createKiroFetch(vi.fn<typeof fetch>(async () => Response.json({ message: "bad\u0000msg" }, { status: 400 })), { apiKey: "ksk_test-token" });
+    const controlRes = await controlShim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) });
+    const controlBody = (await controlRes.json()) as { error: { message: string } };
+    expect(controlBody.error.message).not.toContain("\u0000");
+    expect(controlBody.error.message.length).toBeLessThan(600);
+  });
+
   it("kiro oversized error body is capped (stream cancelled) and still becomes an OpenAI-shaped error", async () => {
     let cancelled = false;
     const chunk = new TextEncoder().encode("x".repeat(64 * 1024));
