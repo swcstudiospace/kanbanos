@@ -254,8 +254,14 @@ export async function credentialEntryResult(
         throw new AuthError("invalid_credential", `${name} is invalid`);
       }
     }
-    const bedrockSessionToken = (flow.fields["sessionToken"] ?? "").trim();
-    if (bedrockSessionToken.length > 0 && embeddedWhitespaceOrControl.test(bedrockSessionToken)) {
+    // Same canonicalization as access keys above and the runtime decoder:
+    // reject raw leading/trailing whitespace instead of trimming it away.
+    const rawBedrockSessionToken = flow.fields["sessionToken"] ?? "";
+    const bedrockSessionToken = rawBedrockSessionToken.trim();
+    if (
+      bedrockSessionToken.length > 0 &&
+      (rawBedrockSessionToken !== bedrockSessionToken || embeddedWhitespaceOrControl.test(bedrockSessionToken))
+    ) {
       throw new AuthError("invalid_credential", "sessionToken is invalid");
     }
     // SigV4 凭据素材只进凭据库：序列化 {accessKeyId, secretAccessKey, sessionToken?} 为 accessToken，
@@ -296,8 +302,14 @@ export async function credentialEntryResult(
     const tenantHost = tenantUrl.hostname;
     if (
       tenantUrl.protocol !== "https:" ||
+      tenantUrl.port !== "" ||
       tenantUrl.username !== "" ||
       tenantUrl.password !== "" ||
+      // Same strictness as runtime normalizeAzureTenantPin: reject (never
+      // silently strip) any path/query/fragment or non-default port.
+      (tenantUrl.pathname !== "/" && tenantUrl.pathname !== "") ||
+      tenantUrl.search !== "" ||
+      tenantUrl.hash !== "" ||
       // Same first-label shape bootstrap materialization requires (alphanumeric
       // start, then alphanumerics/hyphens): a looser login shape would be stored
       // then fail materialization with "Login endpoint metadata is invalid".

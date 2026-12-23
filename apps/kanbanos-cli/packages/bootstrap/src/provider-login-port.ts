@@ -319,8 +319,10 @@ function credentialEntryFlow(
   // 可选字段透传仅限声明它的 provider（amazon-bedrock sessionToken）；其余 provider 即使
   // 调用方带了 stray sessionToken 也不得进入 values（auth 层按各 provider spec 拒绝/忽略）。
   if (providerId === "amazon-bedrock") {
-    const sessionToken = fields?.["sessionToken"]?.trim() ?? "";
-    if (sessionToken.length > 0) values["sessionToken"] = sessionToken;
+    // Preserve raw sessionToken (like access keys above): auth layer rejects
+    // leading/trailing whitespace instead of this layer trimming it away.
+    const rawSessionToken = fields?.["sessionToken"] ?? "";
+    if (rawSessionToken.trim().length > 0) values["sessionToken"] = rawSessionToken;
   }
   // google-vertex 可选目的地绑定：project/location 透传到 auth 层写入 materialized 凭据。
   if (providerId === "google-vertex") {

@@ -61,7 +61,12 @@ export function decodeBedrockCredentials(apiKey: string | undefined): BedrockCre
     const value = record[name];
     return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
   };
-  const sessionToken = optional("sessionToken");
+  // sessionToken is key material like accessKeyId/secretAccessKey: check the
+  // RAW value (before any trim) below so leading/trailing whitespace is
+  // rejected consistently everywhere, not silently accepted trimmed.
+  const rawSessionToken = record["sessionToken"];
+  const sessionToken =
+    typeof rawSessionToken === "string" && rawSessionToken.trim().length > 0 ? rawSessionToken : undefined;
   const region = optional("region");
   // Embedded whitespace/control in key material would reach the Authorization
   // header construction / SigV4 scope; reject instead of only trimming ends.
@@ -790,9 +795,10 @@ function mapFinishReason(stopReason: string | undefined): string {
       // (tool_choice:"none" suppression deliberately maps to "stop").
       throw new Error("Amazon Bedrock stopReason tool_use: no tool calls are emitted; refusing to present it as a successful completion");
     case "malformed_tool_use":
-      // Unreachable: both paths throw on malformed_tool_use before emitting.
-      // Never present it as a well-formed tool_calls finish.
-      return "stop";
+      // Explicit ordering: callers pre-check this under tool_choice "none"
+      // too (before their toolsDisabled bypass); throw here as defense in
+      // depth rather than ever presenting it as a successful completion.
+      throw new Error("Amazon Bedrock stopReason malformed_tool_use: tool block is invalid; refusing to emit it as a tool call");
     case "max_tokens":
       return "length";
     case "guardrail_intervened":
@@ -1021,7 +1027,10 @@ export function createBedrockConverseFetch(
       const stream = new ReadableStream<Uint8Array>({
         async start(controller) {
           try {
-            controller.enqueue(encoder.encode(openAiChunk(model, { role: "assistant", content: "" }, null)));
+            // Buffer everything until the stream validates (messageStop +
+            // malformed check): no role/text chunk is emitted before then,
+            // so a later toolUse/exception error cannot leak partial content.
+            const pendingText: string[] = [];
             let stopReason: string | undefined;
             let seenMessageStop = false;
             let usage: Record<string, number> | undefined;
@@ -1044,7 +1053,7 @@ export function createBedrockConverseFetch(
                   throw new Error("Amazon Bedrock toolUse frames are unauthenticated (event-stream CRC32 is unkeyed) and are refused; refusing to translate them into locally executed tool_calls");
                 }
                 if (typeof record["text"] === "string" && record["text"].length > 0) {
-                  controller.enqueue(encoder.encode(openAiChunk(model, { content: record["text"] }, null)));
+                  pendingText.push(record["text"]);
                 }
               } else if (frame.eventType === "messageStop") {
                 seenMessageStop = true;
@@ -1055,7 +1064,10 @@ export function createBedrockConverseFetch(
             }
             if (!seenMessageStop) throw new Error("Truncated Amazon Bedrock event stream: missing messageStop");
             if (stopReason === "malformed_tool_use") throw new Error("Amazon Bedrock stopReason malformed_tool_use: tool block is invalid; refusing to emit it as a tool call");
-            controller.enqueue(encoder.encode(openAiChunk(model, {}, toolsDisabled ? "stop" : mapFinishReason(stopReason), usage)));
+            const finishReason = toolsDisabled ? "stop" : mapFinishReason(stopReason);
+            controller.enqueue(encoder.encode(openAiChunk(model, { role: "assistant", content: "" }, null)));
+            for (const text of pendingText) controller.enqueue(encoder.encode(openAiChunk(model, { content: text }, null)));
+            controller.enqueue(encoder.encode(openAiChunk(model, {}, finishReason, usage)));
             controller.enqueue(encoder.encode("data: [DONE]\n\n"));
             controller.close();
           } catch (error) {

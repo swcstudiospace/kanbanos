@@ -58,6 +58,11 @@ function normalizeAzureTenantPin(raw: string): string | undefined {
     parsed.port !== "" ||
     parsed.username !== "" ||
     parsed.password !== "" ||
+    // Reject path/query/fragment instead of silently stripping them to the
+    // origin: a pin carrying attacker path/query must not normalize clean.
+    (parsed.pathname !== "/" && parsed.pathname !== "") ||
+    parsed.search !== "" ||
+    parsed.hash !== "" ||
     AZURE_PLACEHOLDER_HOSTS.has(parsed.hostname) ||
     parsed.hostname.startsWith("your-resource.") ||
     !AZURE_ALLOWED_HOST.test(parsed.hostname)

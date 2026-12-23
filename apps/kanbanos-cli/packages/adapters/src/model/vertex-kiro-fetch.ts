@@ -91,6 +91,18 @@ interface CachedToken {
   fingerprint: string;
 }
 const tokenCache = new Map<string, CachedToken>();
+const tokenInFlight = new Map<string, Promise<string>>();
+const MAX_TOKEN_CACHE_ENTRIES = 8;
+function pruneTokenCache(nowMs: number): void {
+  for (const [key, entry] of tokenCache) {
+    if (entry.expiresAtMs - TOKEN_REFRESH_SKEW_MS <= nowMs) tokenCache.delete(key);
+  }
+  while (tokenCache.size > MAX_TOKEN_CACHE_ENTRIES) {
+    const oldest = tokenCache.keys().next().value;
+    if (oldest === undefined) break;
+    tokenCache.delete(oldest);
+  }
+}
 
 function isAdcCredentials(value: unknown): value is AdcCredentials {
   if (typeof value !== "object" || value === null) return false;
@@ -368,14 +380,19 @@ async function accessTokenForAdc(
       "Google Vertex ADC credentials file does not match the sign-in fingerprint (ADC file changed since login); sign in again",
     );
   }
-  const cached = tokenCache.get(adcPath);
-  if (
-    cached !== undefined &&
-    cached.fingerprint === fingerprint &&
-    cached.expiresAtMs - TOKEN_REFRESH_SKEW_MS > Date.now()
-  ) {
+  // Cache key includes the content fingerprint; prune expired entries on
+  // every lookup and cap size so bearer tokens neither accumulate unbounded
+  // across distinct ADC paths nor linger past expiry in memory.
+  const cacheKey = `${adcPath}\0${fingerprint}`;
+  pruneTokenCache(Date.now());
+  const cached = tokenCache.get(cacheKey);
+  if (cached !== undefined && cached.expiresAtMs - TOKEN_REFRESH_SKEW_MS > Date.now()) {
     return cached.token;
   }
+  // In-flight dedup: concurrent callers for the same ADC+fingerprint share
+  // one token exchange instead of racing duplicate requests.
+  const inFlight = tokenInFlight.get(cacheKey);
+  if (inFlight !== undefined) return inFlight;
   let parsed: unknown;
   try {
     parsed = JSON.parse(text) as unknown;
@@ -387,13 +404,22 @@ async function accessTokenForAdc(
       "Google Vertex ADC credentials must be authorized_user or service_account",
     );
   }
-  const token = await exchangeAdcToken(underlying, parsed);
-  tokenCache.set(adcPath, {
-    token: token.access_token,
-    expiresAtMs: Date.now() + normalizeExpiresInSec(token.expires_in) * 1000,
-    fingerprint,
-  });
-  return token.access_token;
+  const exchange = (async (): Promise<string> => {
+    const token = await exchangeAdcToken(underlying, parsed as AdcCredentials);
+    tokenCache.set(cacheKey, {
+      token: token.access_token,
+      expiresAtMs: Date.now() + normalizeExpiresInSec(token.expires_in) * 1000,
+      fingerprint,
+    });
+    pruneTokenCache(Date.now());
+    return token.access_token;
+  })();
+  tokenInFlight.set(cacheKey, exchange);
+  try {
+    return await exchange;
+  } finally {
+    tokenInFlight.delete(cacheKey);
+  }
 }
 
 /** project/location 解析：登录凭据绑定（materialized 凭据的 project/location，登录
@@ -523,6 +549,11 @@ export function createGoogleVertexFetch(
     // 先解析登录凭据（含其绑定的 project/location），再于令牌交换前解析目的地：
     // 未登录绑定的配置错误不应触发 token exchange。tokenFetch 缺失检查先于目的地
     // 解析，保证无专用 transport 时的错误口径不变。
+    // Allowlist the action segment before minting/sending the ADC bearer:
+    // only the two generate actions may carry it to aiplatform.
+    if (match[2] !== undefined && match[2] !== "generateContent" && match[2] !== "streamGenerateContent") {
+      throw new Error(`Google Vertex action :${match[2]} is not allowed; only generateContent/streamGenerateContent are sent with the ADC bearer`);
+    }
     const adcCredential = resolveAdcCredential(options.apiKey);
     if (options.tokenFetch === undefined) {
       throw new Error("Google Vertex ADC token exchange requires a dedicated tokenFetch transport; refusing to send the token form through the model-request transport");
@@ -1186,11 +1217,17 @@ function mapKiroFinishReason(stopReason: unknown, toolsDisabled: boolean): strin
   if (normalized === "" || normalized === "end_turn" || normalized === "end-turn" || normalized === "stop" || normalized === "stop_sequence") return "stop";
   if (normalized === "max_tokens" || normalized === "max_output_tokens" || normalized === "length") return "length";
   if (normalized === "content_filtered" || normalized === "guardrail_intervened" || normalized === "content_filter") return "content_filter";
-  if (normalized.includes("malformed") || normalized.includes("error") || normalized.includes("fail") || normalized.includes("invalid") || normalized.includes("abort") || normalized.includes("cancel")) {
+  // Explicit ordering: malformed/error-class reasons are checked BEFORE the
+  // tool branch, so malformed_tool_use fails as malformed (not by substring
+  // accident through the tool branch) even under tool_choice "none".
+  if (normalized === "malformed_tool_use" || normalized.includes("malformed") || normalized.includes("error") || normalized.includes("fail") || normalized.includes("invalid") || normalized.includes("abort") || normalized.includes("cancel")) {
     throw new Error("Kiro metadata stopReason indicates a failed generation; refusing to present it as a successful completion");
   }
   if (normalized.includes("tool")) {
-    if (toolsDisabled) return "stop";
+    // No toolsDisabled exemption: a tool_use stopReason means the server
+    // attempted a tool call; mapping it to "stop" would silently present a
+    // suppressed, unvalidated tool attempt as a successful text completion.
+    void toolsDisabled;
     throw new Error("Kiro metadata stopReason indicates tool use, but no tool calls are emitted; refusing to present it as a successful completion");
   }
   return "stop";
@@ -1354,7 +1391,10 @@ export function createKiroFetch(
       const stream = new ReadableStream<Uint8Array>({
         async start(controller) {
           try {
-            controller.enqueue(encoder.encode(openAiChunk(model, { role: "assistant", content: "" }, null)));
+            // Buffer until metadata validates: emit nothing (not even the
+            // role chunk) before then, so a toolUse/exception error cannot
+            // leak partial content to downstream consumers first.
+            const pendingText: string[] = [];
             let usage: Record<string, number> | undefined;
             let stopReason: unknown;
             let seenMetadataEvent = false;
@@ -1363,7 +1403,7 @@ export function createKiroFetch(
               if (frame.eventType === "assistantResponseEvent") {
                 const content = frame.payload["content"];
                 if (typeof content === "string" && content.length > 0) {
-                  controller.enqueue(encoder.encode(openAiChunk(model, { content }, null)));
+                  pendingText.push(content);
                 }
               } else if (frame.eventType === "toolUseEvent" && !toolsDisabled) {
                 throw new Error("Kiro toolUseEvent frames are unauthenticated (event-stream CRC32 is unkeyed) and are refused; refusing to translate them into locally executed tool_calls");
@@ -1374,7 +1414,10 @@ export function createKiroFetch(
               }
             }
             if (!seenMetadataEvent) throw new Error("Truncated Kiro event stream: missing metadataEvent");
-            controller.enqueue(encoder.encode(openAiChunk(model, {}, mapKiroFinishReason(stopReason, toolsDisabled), usage)));
+            const finishReason = mapKiroFinishReason(stopReason, toolsDisabled);
+            controller.enqueue(encoder.encode(openAiChunk(model, { role: "assistant", content: "" }, null)));
+            for (const text of pendingText) controller.enqueue(encoder.encode(openAiChunk(model, { content: text }, null)));
+            controller.enqueue(encoder.encode(openAiChunk(model, {}, finishReason, usage)));
             controller.enqueue(encoder.encode("data: [DONE]\n\n"));
             controller.close();
           } catch (error) {

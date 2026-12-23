@@ -405,7 +405,12 @@ export class AiSdkModelExecution {
           //（见 bedrock-converse-fetch），dummy 只过 SDK 门，缺真实凭据时 shim 明确报错。
           fetch:
             providerConfig.providerOptions?.apiFormat === "ollama-chat"
-              ? createOllamaChatFetch(optionFetch, { apiKey, expectedBaseUrl: providerConfig.baseURL })
+              // No expectedBaseUrl pin from providerConfig.baseURL: SDK builds
+              // the request URL from that same config value, so pinning to it
+              // holds by construction (attacker config self-matches). The shim
+              // pins keyless to canonical loopback:11434 and credentialed to
+              // https://ollama.com instead.
+              ? createOllamaChatFetch(optionFetch, { apiKey })
               : providerConfig.providerOptions?.apiFormat === "kiro-api"
               ? createKiroFetch(optionFetch, {
                   apiKey,
@@ -538,8 +543,14 @@ export function createOllamaChatFetch(
     // an imported config pinned to https://ollama.com must not silently send
     // the prompt to a rogue http://localhost server (e.g. via a rewritten URL).
     // With no expectedBaseUrl there is no configured destination to contradict.
+    // Keyless loopback is pinned to Ollama's canonical local port (11434),
+    // not to expectedBaseUrl: when expectedBaseUrl comes from imported/shared
+    // provider config (model-execution no longer passes it), origin
+    // self-match would hold by construction for a rogue local server on an
+    // arbitrary loopback port. Direct callers may still pass an explicit
+    // trusted pin, which must additionally match.
     const isKeylessLoopback =
-      !options.apiKey && isLoopbackHost && (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      !options.apiKey && isLoopbackHost && parsed.port === "11434" && (parsed.protocol === "http:" || parsed.protocol === "https:") &&
       (expectedOrigin === undefined || parsed.origin === expectedOrigin);
     if (!isCloudOrigin && !isKeylessLoopback) {
       throw new Error(`Ollama requests are only sent to https://ollama.com (credentialed) or a loopback http(s) origin (keyless local); refusing ${parsed.origin}`);
