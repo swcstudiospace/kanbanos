@@ -845,13 +845,18 @@ function toOutbox(cfg: AdapterConfig, op: string, args: unknown, error: unknown)
   const sig = signOutboxEntry(cfg, entry);
   const line = JSON.stringify({ ...entry, ...(sig ? { sig } : {}) });
   try {
-    mkdirSync(dirname(cfg.outboxPath), { recursive: true, mode: 0o700 });
-    // mkdir's mode applies only on creation, and appendFileSync's mode only
-    // on first open: explicitly tighten a pre-existing dir/file to owner-only.
-    try {
-      chmodSync(dirname(cfg.outboxPath), 0o700);
-    } catch {
-      // Best-effort: the file mode below still applies.
+    const outboxDir = dirname(cfg.outboxPath);
+    const dirExisted = existsSync(outboxDir);
+    mkdirSync(outboxDir, { recursive: true, mode: 0o700 });
+    // Only tighten a directory this call created. A pre-existing/shared
+    // directory (e.g. CONTINUUM_OUTBOX under /tmp) keeps its permissions;
+    // the outbox file itself is still tightened below.
+    if (!dirExisted) {
+      try {
+        chmodSync(outboxDir, 0o700);
+      } catch {
+        // Best-effort: mkdir's creation mode already applied.
+      }
     }
     appendFileSync(cfg.outboxPath, `${line}\n`, { mode: 0o600 });
     try {
@@ -1042,6 +1047,20 @@ function persistSnapshot(cfg: AdapterConfig, actor: ActorLike, nodeId: string): 
   sql(cfg, snapshotStatements(cfg, actor, nodeId));
 }
 
+/**
+ * Create the graph row and a `proposed` snapshot for a freshly created
+ * run pending node (no transition): registers the graph and persists the
+ * fresh actor's snapshot so `nodeState()` reports the node as existing in
+ * `proposed` before its first transition. A node that already has ledger
+ * history is left untouched.
+ */
+function ensureProposedSnapshot(cfg: AdapterConfig, nodeId: string, title?: string, owner?: string): void {
+  ensureGraph(cfg, nodeId.split("/")[0] as string, title, owner);
+  const { actor } = restoreOrCreateActor(cfg, nodeId, title, owner);
+  if (actor.getSnapshot().context.history.length) return;
+  persistSnapshot(cfg, actor, nodeId);
+}
+
 /** Expected provenance for a LAND evidence receipt (checked field-by-field). */
 export interface EvidenceExpectation {
   outcome: string;
@@ -1058,14 +1077,14 @@ function cleanField(v: string | undefined): string {
 
 /**
  * Guard §4.1: a LAND ref resolves only against a real continuum_receipts row
- * whose provenance matches — caller, outcome and (when an expectation is
- * supplied, as drivePlan does) correlation/detail/tool must all match.
- * Row existence alone never suffices. Without an expectation (generic
- * driveEvent), require the adapter caller, a `completed` outcome and a
- * non-empty detail.
+ * whose provenance matches an explicit expectation — caller, outcome,
+ * correlation/detail/tool must all match (drivePlan supplies the expectation
+ * from the journal record). Row existence alone never suffices, and without
+ * an expectation a LAND never resolves: generic callers (driveEvent) cannot
+ * forge a landed transition from any completed-looking receipt row.
  */
 function resolveEvidence(cfg: AdapterConfig, ref: string | undefined, expected?: EvidenceExpectation): boolean {
-  if (!ref) return false;
+  if (!ref || !expected) return false;
   const match = /^ledger:\/\/receipts\/(.+)$/.exec(ref);
   if (!match) return false;
   const rows = sqlRows(
@@ -1075,15 +1094,12 @@ function resolveEvidence(cfg: AdapterConfig, ref: string | undefined, expected?:
   if (!rows.length) return false;
   const [, correlation, caller, tool, outcome, detail] = (rows[0] as string[]).map(cleanField);
   if (caller !== RECEIPT_CALLER || !detail) return false;
-  if (expected) {
-    return (
-      outcome === expected.outcome &&
-      correlation === expected.correlationId &&
-      detail === expected.detail &&
-      (expected.tool === undefined || tool === expected.tool)
-    );
-  }
-  return outcome === "completed";
+  return (
+    outcome === expected.outcome &&
+    correlation === expected.correlationId &&
+    detail === expected.detail &&
+    (expected.tool === undefined || tool === expected.tool)
+  );
 }
 
 /**
@@ -1093,29 +1109,60 @@ function resolveEvidence(cfg: AdapterConfig, ref: string | undefined, expected?:
  * scenario/proof drivers. Returns false when the seed failed (queued to
  * outbox) so callers such as flushOutbox do not count it as applied.
  */
-export function seedReceipt(id: string, tool: string, outcome: string, detail: string, correlationId = ""): boolean {
+/** Caller stamp for the exported seedReceipt: explicitly untrusted, never resolves for LAND. */
+const RECEIPT_CALLER_UNVERIFIED = "kanbanos-continuum-adapter-unverified";
+
+function seedReceiptWithCaller(
+  id: string,
+  tool: string,
+  outcome: string,
+  detail: string,
+  correlationId: string,
+  stamp: string,
+  op: string,
+): boolean {
   if (!continuumReady()) return false;
   const cfg = config as AdapterConfig;
   const safeDetail = stripTabsNewlines(detail);
-  const result = guarded("seedReceipt", { id, tool, outcome, detail: safeDetail, correlationId }, () => {
+  const result = guarded(op, { id, tool, outcome, detail: safeDetail, correlationId }, () => {
     const existing = sqlRows(
       cfg,
       `SELECT receipt_id, correlation_id, caller, tool, outcome, detail FROM continuum_receipts WHERE receipt_id = '${esc(id)}'`,
     );
     if (existing.length) {
       const [, corr, caller, etool, eoutcome, edetail] = (existing[0] as string[]).map(cleanField);
-      if (caller === RECEIPT_CALLER && etool === tool && eoutcome === outcome && edetail === safeDetail && corr === correlationId) {
+      if (caller === stamp && etool === tool && eoutcome === outcome && edetail === safeDetail && corr === correlationId) {
         return true;
       }
       throw new Error("receipt already exists with different evidence");
     }
     sql(
       cfg,
-      `INSERT INTO continuum_receipts (receipt_id, ts, correlation_id, caller, tool, outcome, detail) VALUES ('${esc(id)}', '${now()}', '${esc(correlationId)}', '${RECEIPT_CALLER}', '${esc(tool)}', '${esc(outcome)}', '${esc(safeDetail)}')`,
+      `INSERT INTO continuum_receipts (receipt_id, ts, correlation_id, caller, tool, outcome, detail) VALUES ('${esc(id)}', '${now()}', '${esc(correlationId)}', '${esc(stamp)}', '${esc(tool)}', '${esc(outcome)}', '${esc(safeDetail)}')`,
     );
     return true;
   });
   return result === true;
+}
+
+/**
+ * Trusted seeding used only by drivePlan (journal-derived provenance:
+ * fixed tool, `completed` outcome, correlation/detail built from the
+ * journal record) and by HMAC-verified outbox replay of those entries.
+ * Not exported: in-process callers cannot stamp the trusted caller.
+ */
+function seedTrustedReceipt(id: string, tool: string, outcome: string, detail: string, correlationId = ""): boolean {
+  return seedReceiptWithCaller(id, tool, outcome, detail, correlationId, RECEIPT_CALLER, "seedReceipt");
+}
+
+/**
+ * Exported seeding for scenario/proof drivers. Stamps the unverified
+ * caller, never the trusted adapter caller, so receipts seeded through
+ * this surface can never resolve as LAND evidence on caller-supplied
+ * tool/outcome/detail. Returns false when seeding failed (queued).
+ */
+export function seedReceipt(id: string, tool: string, outcome: string, detail: string, correlationId = ""): boolean {
+  return seedReceiptWithCaller(id, tool, outcome, detail, correlationId, RECEIPT_CALLER_UNVERIFIED, "seedReceiptUntrusted");
 }
 
 /**
@@ -1333,7 +1380,7 @@ function drivePlan(
         tool: land.tool,
       };
       const landEvent: ContinuumEvent = { ...kernelEvent, evidenceRef: `ledger://receipts/${land.receiptId}` };
-      if (!seedReceipt(land.receiptId, land.tool, land.outcome, land.detail, land.correlationId)) {
+      if (!seedTrustedReceipt(land.receiptId, land.tool, land.outcome, land.detail, land.correlationId)) {
         toOutbox(
           config ?? defaultConfig(),
           "mirrorEvent",
@@ -1366,6 +1413,26 @@ export function mirrorRunCreate(record: RunRecord): MirrorResult[] {
   if (gate) return gate;
   try {
     const plan = planRunEvents({ from: null, to: record.status });
+    const title = `kanbanos dwf run ${record.runId}`;
+    const owner = "kanbanos";
+    if (plan.kind === "noop") {
+      // Pending create: no transition, but the node must exist in
+      // `proposed` — register the graph and persist its snapshot (queued
+      // as ensureProposed when the plane is down).
+      if (!continuumReady()) {
+        toOutbox(outboxConfig(), "ensureProposed", { nodeId, title, owner }, new Error("continuum adapter not initialised"));
+        return [{ nodeId, event: "CREATE", refused: true, noop: true, queued: true, why: "kanbanos continuum adapter not initialised; proposed creation queued to outbox" }];
+      }
+      const cfg = config as AdapterConfig;
+      const created = guarded("ensureProposed", { nodeId, title, owner }, () => {
+        ensureProposedSnapshot(cfg, nodeId, title, owner);
+        return true;
+      });
+      if (created) {
+        return [{ nodeId, event: "CREATE", refused: false, noop: true, seq: 0, toState: "proposed", why: plan.why }];
+      }
+      return [{ nodeId, event: "CREATE", refused: true, noop: true, queued: true, why: "proposed creation failed; queued to outbox" }];
+    }
     return drivePlan(
       nodeId,
       plan,
@@ -1473,6 +1540,21 @@ export function mirrorNodeTransition(record: NodeRecord, previous?: NodeRecord):
  * result/refusal.
  */
 export function driveEvent(nodeId: string, title: string, owner: string, event: ContinuumEvent): MirrorResult {
+  // Privileged shapes are scenario-only: GATE_APPROVE needs explicit
+  // scenario authorisation, and LAND through driveEvent never resolves
+  // (no expected evidence provenance is supplied here — landed
+  // transitions go through the journal mirror's drivePlan).
+  if (
+    (event.type === "GATE_APPROVE" || event.type === "LAND") &&
+    process.env.KANBANOS_CONTINUUM_SCENARIO !== "1"
+  ) {
+    return {
+      nodeId,
+      event: event.type,
+      refused: true,
+      why: `driveEvent ${event.type} requires scenario authorisation (KANBANOS_CONTINUUM_SCENARIO=1)`,
+    };
+  }
   return mirrorEvent(nodeId, event, title, owner);
 }
 
@@ -1546,6 +1628,8 @@ export function flushOutbox(): { flushed: number; remaining: number } {
           outcome?: string;
           detail?: string;
           correlationId?: string;
+          title?: string;
+          owner?: string;
         };
       };
       // Never execute unsigned/forged JSONL: only HMAC-signed entries this
@@ -1560,6 +1644,20 @@ export function flushOutbox(): { flushed: number; remaining: number } {
         if (!res.refused) flushed++;
         else remaining.push(line);
       } else if (entry.op === "seedReceipt" && entry.args.id) {
+        // HMAC-verified above: only drivePlan's trusted journal-derived
+        // seeding is queued under this op, so replay stamps the trusted caller.
+        if (
+          seedTrustedReceipt(
+            entry.args.id,
+            entry.args.tool ?? "",
+            entry.args.outcome ?? "",
+            entry.args.detail ?? "",
+            entry.args.correlationId ?? "",
+          )
+        )
+          flushed++;
+        else remaining.push(line);
+      } else if (entry.op === "seedReceiptUntrusted" && entry.args.id) {
         if (
           seedReceipt(
             entry.args.id,
@@ -1571,6 +1669,9 @@ export function flushOutbox(): { flushed: number; remaining: number } {
         )
           flushed++;
         else remaining.push(line);
+      } else if (entry.op === "ensureProposed" && entry.args.nodeId) {
+        ensureProposedSnapshot(cfg, entry.args.nodeId, entry.args.title, entry.args.owner);
+        flushed++;
       } else if (entry.op === "ensureSchema") {
         try {
           ensureSchema(cfg);

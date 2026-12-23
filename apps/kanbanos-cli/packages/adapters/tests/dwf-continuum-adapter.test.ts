@@ -23,6 +23,7 @@ import {
   TARGET_STATE_MAP,
   deriveNodeId,
   deriveRunNodeId,
+  driveEvent,
   initContinuumAdapter,
   isEnabled,
   kernelStateForNode,
@@ -369,10 +370,22 @@ describe("enabled mirror (vendored kernel, stand-in plane)", () => {
     writeFileSync(join(dir, "pass"), "pw-only-in-env");
     writeFileSync(join(dir, "nats-token"), "tok123\n");
     const pub = stubbedPublisher(dir);
+    const landRun = `rland${process.pid}`;
+    const landDetail = `kanbanos dwf node completion runId ${landRun} siteId n1 ordinal 0 kind ask input_hash h1`;
     const bendsqlBody =
       "q=$(cat); printf '%s\\n' \"$q\" >> '" +
       log +
-      "'; case \"$q\" in *\"receipt_id = 'none'\"*) : ;; *\"SELECT receipt_id\"*) printf 'rcpt-ok\\tcorr-1\\tkanbanos-continuum-adapter\\ttool1\\tcompleted\\tdetail-1\\n';; *\"SELECT seq, event, at\"*) if grep -q 'INSERT INTO continuum_transitions' '" +
+      "'; case \"$q\" in *\"receipt_id = 'none'\"*) : ;; *\"receipt_id = 'rcpt-untrusted'\"*) printf 'rcpt-untrusted\\tcorr-1\\tkanbanos-continuum-adapter-unverified\\ttool1\\tcompleted\\tdetail-1\\n';; *\"receipt_id = 'rcpt-kanbanos-" +
+      landRun +
+      "-n1-0'\"*) printf 'rcpt-kanbanos-" +
+      landRun +
+      "-n1-0\\t" +
+      landRun +
+      "\\tkanbanos-continuum-adapter\\tkanbanos-dwf-journal\\tcompleted\\t" +
+      landDetail +
+      "\\n';; *\"SELECT receipt_id\"*) printf 'rcpt-ok\\tcorr-1\\tkanbanos-continuum-adapter\\ttool1\\tcompleted\\tdetail-1\\n';; *\"SELECT seq, event, at\"*) if grep -q 'INSERT INTO continuum_transitions.*'" +
+      landRun +
+      "' '" +
       log +
       "'; then printf '1\\tACTIVATE\\t2026-12-23T00:00:00.000Z\\t\\\\N\\t\\\\N\\t\\tactive\\tproposed\\n'; fi;; esac";
     const env: Record<string, string> = {
@@ -392,21 +405,43 @@ describe("enabled mirror (vendored kernel, stand-in plane)", () => {
       expect(mirrorEvent(node, { type: "GATE_APPROVE", at })).toMatchObject({ refused: true });
       expect(mirrorEvent(node, { type: "ACTIVATE", at })).toMatchObject({ refused: false, toState: "active" });
       expect(mirrorEvent(node, { type: "LAND", at, evidenceRef: "ledger://receipts/none" }).why).toContain("does not resolve");
-      expect(seedReceipt("rcpt-ok", "tool1", "completed", "detail-1", "corr-1")).toBe(true);
+      // Exported seedReceipt stamps the unverified caller: it can never
+      // resolve as LAND evidence, even with an exact expectation match.
+      expect(seedReceipt("rcpt-untrusted", "tool1", "completed", "detail-1", "corr-1")).toBe(true);
       expect(
-        mirrorEvent(node, { type: "LAND", at, evidenceRef: "ledger://receipts/rcpt-ok" }, undefined, undefined, {
+        mirrorEvent(node, { type: "LAND", at, evidenceRef: "ledger://receipts/rcpt-untrusted" }, undefined, undefined, {
           outcome: "completed",
           correlationId: "corr-1",
           detail: "detail-1",
           tool: "tool1",
         }),
-      ).toMatchObject({ refused: false, toState: "landed" });
+      ).toMatchObject({ refused: true });
+      // Generic LAND without expected provenance never resolves.
+      expect(mirrorEvent(node, { type: "LAND", at, evidenceRef: "ledger://receipts/rcpt-ok" })).toMatchObject({ refused: true });
+      // driveEvent privileged shapes need scenario authorisation.
+      expect(driveEvent(node, "t", "o", { type: "GATE_APPROVE", at }).why).toContain("scenario authorisation");
+      expect(driveEvent(node, "t", "o", { type: "LAND", at, evidenceRef: "ledger://receipts/rcpt-ok" }).why).toContain(
+        "scenario authorisation",
+      );
+      // A real journal completion LANDs behind internally seeded evidence.
+      const landed = mirrorNodeTransition({
+        runId: landRun,
+        siteId: "n1",
+        ordinal: 0,
+        kind: "ask",
+        inputHash: "h1",
+        status: "completed",
+      });
+      expect(landed).toHaveLength(2);
+      expect(landed[1]).toMatchObject({ refused: false, toState: "landed" });
       const argv = readFileSync(log, "utf8");
-      expect(argv.match(/INSERT INTO continuum_transitions/g)).toHaveLength(2);
+      expect(argv.match(/INSERT INTO continuum_transitions/g)).toHaveLength(3);
       expect(argv).not.toContain("pw-only-in-env");
       const published = readFileSync(join(dir, "publish.log"), "utf8").trim().split("\n");
-      expect(published).toHaveLength(2);
-      for (const line of published) expect(line.startsWith(`continuum.machine.${node}\t`)).toBe(true);
+      expect(published).toHaveLength(3);
+      expect(published[0]?.startsWith(`continuum.machine.${node}\t`)).toBe(true);
+      for (const line of published.slice(1))
+        expect(line.startsWith(`continuum.machine.${landRun}/n1-0\t`)).toBe(true);
     } finally {
       for (const [key, value] of Object.entries(before)) {
         if (value === undefined) delete process.env[key];
@@ -558,6 +593,37 @@ describe("review regressions: atomic snapshot, ledger rebuild, outbox, LIKE, tok
       expect(content).toContain("ledger://receipts/missing");
       expect(content).not.toContain("rcpt-ok");
       expect(statSync(outbox).mode & 0o777).toBe(0o600);
+    } finally {
+      plane.restore();
+    }
+  });
+
+  it("mirrorRunCreate pending registers the graph and a proposed snapshot with no transition", () => {
+    const plane = fakePlane(`q=$(cat); printf '%s\\n' "$q" >> '__LOG__'`);
+    try {
+      const res = mirrorRunCreate({
+        runId: `pending${process.pid}`,
+        caps: { maxConcurrency: 1 },
+        spentTokens: 0,
+        status: "pending",
+      });
+      expect(res[0]).toMatchObject({ refused: false, noop: true, toState: "proposed" });
+      const log = readFileSync(plane.log, "utf8");
+      expect(log).toContain("INSERT INTO continuum_graphs");
+      expect(log).toContain("INSERT INTO continuum_snapshots");
+      expect(log).not.toContain("INSERT INTO continuum_transitions");
+    } finally {
+      plane.restore();
+    }
+  });
+
+  it("toOutbox does not chmod a pre-existing outbox directory", () => {
+    const plane = fakePlane(`exit 1`);
+    try {
+      chmodSync(plane.dir, 0o755);
+      mirrorEvent(`outboxdir${process.pid}/n1`, { type: "ACTIVATE", at: AT });
+      expect(statSync(plane.dir).mode & 0o777).toBe(0o755);
+      expect(statSync(plane.env.CONTINUUM_OUTBOX as string).mode & 0o777).toBe(0o600);
     } finally {
       plane.restore();
     }

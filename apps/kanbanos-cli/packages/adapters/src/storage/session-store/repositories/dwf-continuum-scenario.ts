@@ -282,6 +282,9 @@ function runProof(): NodeLog[] {
 
 function main(): void {
   if (!isEnabled()) throw new Error("KANBANOS_CONTINUUM_ADAPTER must be '1' to run the scenario");
+  // Authorise driveEvent's privileged shapes (GATE_APPROVE) for this
+  // proof driver only; LAND via driveEvent still never resolves.
+  process.env.KANBANOS_CONTINUUM_SCENARIO = "1";
   initContinuumAdapter();
   const [drivePath, rolesPath, proofPath] = process.argv.slice(2);
   if (!drivePath || !rolesPath || !proofPath) {
