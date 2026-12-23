@@ -51,7 +51,12 @@ export function quoteArgsForWindowsShell(args, options = {}) {
       throw new Error(`refusing to quote argument containing a double quote, control character (other than tab), cmd metacharacter, or paired %VAR%/!VAR! env expansion for cmd.exe: ${JSON.stringify(arg)}`);
     }
     if (arg === "") return '""';
-    if (windowsShellNeedsQuotePattern.test(arg)) {
+    // F-38: with allowEnvExpansionChars a paired %VAR%/!VAR! is expanded by
+    // cmd.exe even inside quotes, but unquoted the expanded value could split
+    // or inject metacharacters — force-quote it like quoteWindowsShellCommand
+    // (F-30) so the expansion stays a single token.
+    const hasPairedExpansion = windowsShellEnvExpansionPattern.test(arg);
+    if (windowsShellNeedsQuotePattern.test(arg) || (options.allowEnvExpansionChars && hasPairedExpansion)) {
       if (/\\$/.test(arg)) {
         throw new Error(`refusing to quote argument ending with a backslash for cmd.exe: ${JSON.stringify(arg)}`);
       }
@@ -144,6 +149,50 @@ export function isTrustedWindowsPnpmPath(
   addRoot(env["ProgramFiles(x86)"], 2);
   addRoot(env.ProgramW6432, 2);
   if (env.SystemDrive) addRoot(`${env.SystemDrive}\\Windows`, 2);
+  // F-39: standard package-manager installs resolved by `where` must not be
+  // rejected outright (legacy smoke-all exited 1 on win32 for these layouts
+  // while the split scripts worked). Chocolatey: %ChocolateyInstall%\bin
+  // shims (default %SystemDrive%\ProgramData\chocolatey\bin) plus the pnpm
+  // package's own tools dir a shim may resolve to. Scoop: %SCOOP% /
+  // %SCOOP_GLOBAL% / %USERPROFILE%\scoop shims and the pnpm app dir they
+  // resolve to. WinGet: %LOCALAPPDATA%\Microsoft\WinGet\Links symlinks and
+  // the Packages tree they resolve to (machine-scope under ProgramData too).
+  // Explicit env roots win; SystemDrive/ProgramData/USERPROFILE fallbacks
+  // cover installs where those vars are unset in the CI shell.
+  const addChocolateyRoots = (base) => {
+    if (!base) return;
+    addRoot(`${base}\\bin`);
+    addRoot(`${base}\\lib\\pnpm\\tools`);
+  };
+  const addScoopRoots = (base) => {
+    if (!base) return;
+    addRoot(`${base}\\shims`);
+    addRoot(`${base}\\apps\\pnpm`);
+    addRoot(`${base}\\apps`, 2);
+  };
+  addChocolateyRoots(env.ChocolateyInstall);
+  if (env.ProgramData) {
+    addRoot(`${env.ProgramData}\\chocolatey\\bin`);
+    addRoot(`${env.ProgramData}\\chocolatey\\lib\\pnpm\\tools`);
+    addRoot(`${env.ProgramData}\\scoop\\shims`);
+    addRoot(`${env.ProgramData}\\scoop\\apps\\pnpm`);
+    addRoot(`${env.ProgramData}\\Microsoft\\WinGet\\Links`);
+    addRoot(`${env.ProgramData}\\Microsoft\\WinGet\\Packages`, 2);
+  }
+  if (env.SystemDrive) {
+    addRoot(`${env.SystemDrive}\\ProgramData\\chocolatey\\bin`);
+    addRoot(`${env.SystemDrive}\\ProgramData\\scoop\\shims`);
+    addRoot(`${env.SystemDrive}\\ProgramData\\scoop\\apps\\pnpm`);
+    addRoot(`${env.SystemDrive}\\ProgramData\\Microsoft\\WinGet\\Links`);
+    addRoot(`${env.SystemDrive}\\ProgramData\\Microsoft\\WinGet\\Packages`, 2);
+  }
+  addScoopRoots(env.SCOOP);
+  addScoopRoots(env.SCOOP_GLOBAL);
+  if (env.USERPROFILE) addScoopRoots(`${env.USERPROFILE}\\scoop`);
+  if (env.LOCALAPPDATA) {
+    addRoot(`${env.LOCALAPPDATA}\\Microsoft\\WinGet\\Links`);
+    addRoot(`${env.LOCALAPPDATA}\\Microsoft\\WinGet\\Packages`, 2);
+  }
   const nodePath = normalize(execPath);
   if (nodePath && segmentCount(nodePath) >= 2) {
     // Directory of node.exe only when it has a real segment (not drive root).

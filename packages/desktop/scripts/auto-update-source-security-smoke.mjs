@@ -1109,11 +1109,20 @@ async function runFixture(scenario, root, extraEnv) {
     // F-15: 落盘日志用单独脱敏副本；output 原样保留供下方 SOURCE_SMOKE_RESULT 解析，
     // 不再对整行（含已解析证据字段）做父进程片段替换而改写值。
     const persistedOutput = scrub(output);
-    // 先落盘脱敏日志再断言泄漏：断言失败不得吞掉日志或原始 Electron 错误诊断。
-    try { if (!runtimeLogPersisted) { runtimeLogPersisted = true; await writeFile(resolve(root, "runtime.log"), persistedOutput); } } catch (error) { cleanupError ??= error; }
+    // F-40: assert on the persisted text BEFORE writing it (as result.json
+    // below already does): if scrub misses a fragment the assertion catches,
+    // the leaking log must never reach disk. A copy already persisted by the
+    // terminate handler is deleted on that failure.
+    let persistedLeaks = false;
+    try { assertNoSensitiveLeak(persistedOutput, "runtime.log for " + scenario.name); } catch (error) { persistedLeaks = true; cleanupError ??= error; }
+    if (!persistedLeaks) {
+      try { if (!runtimeLogPersisted) { runtimeLogPersisted = true; await writeFile(resolve(root, "runtime.log"), persistedOutput); } } catch (error) { cleanupError ??= error; }
+    } else if (runtimeLogPersisted) {
+      runtimeLogPersisted = false;
+      try { await rm(resolve(root, "runtime.log"), { force: true }); } catch (error) { cleanupError ??= new Error("failed to delete leaking runtime.log: " + (error && error.message ? error.message : error)); }
+    }
     // F-24: assert on raw (pre-scrub) output too, so a fixture scrub miss fails loudly instead of being tautologically hidden by parent scrub.
     try { assertNoSensitiveLeak(output, "raw output for " + scenario.name); } catch (error) { cleanupError ??= error; }
-    try { assertNoSensitiveLeak(persistedOutput, "runtime.log for " + scenario.name); } catch (error) { cleanupError ??= error; }
     await electronApp?.close().catch(() => {});
   }
   if (thrownError) throw thrownError;

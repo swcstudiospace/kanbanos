@@ -56,6 +56,12 @@ describe("Windows shell command quoting", () => {
     // F-30: allowEnvExpansionChars opts into expansion but still forces quotes
     // so the expanded command remains a single token (never bare/unquoted).
     expect(quoteWindowsShellCommand("C:\\Tools%PATH%\\pnpm.cmd", { allowEnvExpansionChars: true })).toBe('"C:\\Tools%PATH%\\pnpm.cmd"');
+    // F-38: paired expansion args must also be force-quoted under the opt-in,
+    // never returned bare where the expanded value could split/inject.
+    expect(quoteArgsForWindowsShell(["%PATH%"], { allowEnvExpansionChars: true })).toEqual(['"%PATH%"']);
+    expect(quoteArgsForWindowsShell(["C:\\Tools%PATH%\\x"], { allowEnvExpansionChars: true })).toEqual(['"C:\\Tools%PATH%\\x"']);
+    expect(quoteArgsForWindowsShell(["!PATH!\\x"], { allowEnvExpansionChars: true })).toEqual(['"!PATH!\\x"']);
+    expect(quoteArgsForWindowsShell(["100%", "a!b"], { allowEnvExpansionChars: true })).toEqual(["100%", "a!b"]);
   });
 
   it("参数含双引号或换行时必须拒绝，含空格参数应加引号且结尾反斜杠拒绝而非翻倍", () => {
@@ -94,6 +100,19 @@ describe("trusted Windows pnpm path (F-11)", () => {
     expect(isTrustedWindowsPnpmPath("C:\\pnpm.cmd", env, "C:\\node.exe")).toBe(false);
     // broad Program Files tree: file planted directly at tree root rejected
     expect(isTrustedWindowsPnpmPath("C:\\Program Files\\pnpm.cmd", env, nodeExe)).toBe(false);
+  });
+
+  it("F-39: accepts Chocolatey, Scoop and WinGet standard installs", () => {
+    expect(isTrustedWindowsPnpmPath("C:\\ProgramData\\chocolatey\\bin\\pnpm.cmd", env, nodeExe)).toBe(true);
+    expect(isTrustedWindowsPnpmPath("C:\\ProgramData\\chocolatey\\lib\\pnpm\\tools\\pnpm.cmd", env, nodeExe)).toBe(true);
+    const scoopEnv = { ...env, USERPROFILE: "C:\\Users\\dev", SCOOP: "C:\\Users\\dev\\scoop" };
+    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\scoop\\shims\\pnpm.cmd", scoopEnv, nodeExe)).toBe(true);
+    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\scoop\\apps\\pnpm\\current\\pnpm.cmd", scoopEnv, nodeExe)).toBe(true);
+    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\AppData\\Local\\Microsoft\\WinGet\\Links\\pnpm.cmd", env, nodeExe)).toBe(true);
+    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\AppData\\Local\\Microsoft\\WinGet\\Packages\\pnpm.pnpm_9\\pnpm.cmd", env, nodeExe)).toBe(true);
+    // planted directly at a broad tree root / outside the manager dirs stays rejected
+    expect(isTrustedWindowsPnpmPath("C:\\ProgramData\\chocolatey\\pnpm.cmd", env, nodeExe)).toBe(false);
+    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\AppData\\Local\\Microsoft\\WinGet\\Packages\\pnpm.cmd", env, nodeExe)).toBe(false);
   });
 
   it("F-24: injected realpath resolution rejects junctions escaping a trusted root", () => {
