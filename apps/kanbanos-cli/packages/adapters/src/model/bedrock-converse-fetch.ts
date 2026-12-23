@@ -547,6 +547,64 @@ function throwIfBedrockExceptionFrame(frame: BedrockFrame): void {
   throw new Error(`Amazon Bedrock event stream error (${frame.eventType}): ${detail ?? JSON.stringify(payload)}`);
 }
 
+function errorDetailFromPayload(payload: Record<string, unknown>): { message?: string; code?: string } {
+  let message: string | undefined;
+  const errorValue = payload["error"];
+  if (typeof errorValue === "string" && errorValue.length > 0) message = errorValue;
+  else if (typeof errorValue === "object" && errorValue !== null) {
+    const nested = (errorValue as Record<string, unknown>)["message"];
+    if (typeof nested === "string" && nested.length > 0) message = nested;
+  }
+  if (message === undefined) {
+    for (const key of ["message", "Message", "__type", "code"]) {
+      const value = payload[key];
+      if (typeof value === "string" && value.length > 0) { message = value; break; }
+    }
+  }
+  let code: string | undefined;
+  for (const key of ["__type", "code"]) {
+    const value = payload[key];
+    if (typeof value === "string" && value.length > 0) { code = value.split("#").pop(); break; }
+  }
+  return { message, code };
+}
+
+/** !ok 时把 AWS JSON / event-stream 错误译成 OpenAI 形 JSON 错误（保状态码）：
+ * 否则 SDK 按 OpenAI 错误形解析会得不到可读消息，stream:true 时原生
+ * event-stream 4xx 体还会直通 SSE 解析器。 */
+async function translateBedrockErrorResponse(response: Response): Promise<Response> {
+  const bytes = await response.arrayBuffer().catch(() => new ArrayBuffer(0));
+  const text = new TextDecoder().decode(bytes).trim();
+  let detail: { message?: string; code?: string } = {};
+  if (text.startsWith("{")) {
+    try {
+      const parsed: unknown = JSON.parse(text);
+      if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) detail = errorDetailFromPayload(parsed as Record<string, unknown>);
+    } catch { /* fall through to event-stream / raw text */ }
+  }
+  if (detail.message === undefined) {
+    try {
+      const body = new Response(bytes.slice(0)).body;
+      if (body !== null) {
+        for await (const frame of iterateBedrockFrames(body)) { detail = errorDetailFromPayload(frame.payload); break; }
+      }
+    } catch { /* fall through to raw text */ }
+  }
+  const headerCode = response.headers.get("x-amzn-errortype") ?? response.headers.get("x-amz-error-type");
+  const code = detail.code ?? headerCode?.split("#").pop();
+  const printable = text.length > 0 && /^[\x20-\x7e\s]+$/.test(text) ? text.slice(0, 500) : undefined;
+  const message = detail.message ?? printable ?? `Amazon Bedrock request failed (${response.status})`;
+  const headers: Record<string, string> = {};
+  for (const name of ["x-request-id", "x-amzn-requestid", "request-id"]) {
+    const value = response.headers.get(name);
+    if (value !== null) headers[name] = value;
+  }
+  return Response.json(
+    { error: { message: `Amazon Bedrock (${response.status}): ${message}`, type: "api_error", param: null, code: code ?? null } },
+    { status: response.status, headers },
+  );
+}
+
 const MAX_EVENT_STREAM_FRAME_BYTES = 16 * 1024 * 1024;
 
 async function* iterateBedrockFrames(body: ReadableStream<Uint8Array>): AsyncGenerator<BedrockFrame> {
@@ -796,7 +854,8 @@ export function createBedrockConverseFetch(
         ...(signal !== undefined ? { signal } : {}),
       });
     }
-    if (!response.ok || response.body === null) return response;
+    if (!response.ok) return translateBedrockErrorResponse(response);
+    if (response.body === null) return response;
 
     const isStream = openAiBody.stream === true;
     const frames = iterateBedrockFrames(response.body);

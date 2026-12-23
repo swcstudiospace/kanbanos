@@ -441,4 +441,20 @@ describe("bedrock-converse-stream wire mapping", () => {
     }
     expect(underlying).not.toHaveBeenCalled();
   });
+
+  it("non-ok AWS JSON and event-stream errors become OpenAI-shaped JSON errors (stream and non-stream)", async () => {
+    const url = "https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions";
+    const jsonShim = createBedrockConverseFetch(vi.fn<typeof fetch>(async () => Response.json({ message: "model not found", __type: "com.example#ResourceNotFoundException" }, { status: 400 })), { apiKey: TEST_CREDENTIALS });
+    for (const stream of [false, true]) {
+      const res = await jsonShim(url, { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }], stream }) });
+      expect(res.status).toBe(400);
+      expect(res.headers.get("content-type")).toContain("application/json");
+      expect(await res.json()).toEqual({ error: { message: "Amazon Bedrock (400): model not found", type: "api_error", param: null, code: "ResourceNotFoundException" } });
+    }
+    const frameShim = createBedrockConverseFetch(vi.fn<typeof fetch>(async () => new Response(encodeBedrockFrame("exception", { message: "throttled" }), { status: 429, headers: { "content-type": "application/vnd.amazon.eventstream" } })), { apiKey: TEST_CREDENTIALS });
+    const res = await frameShim(url, { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }], stream: true }) });
+    expect(res.status).toBe(429);
+    expect(res.headers.get("content-type")).toContain("application/json");
+    expect((await res.json()) as { error: { message: string } }).toMatchObject({ error: { message: "Amazon Bedrock (429): throttled" } });
+  });
 });

@@ -254,4 +254,14 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     expect(seenRequest?.headers.get("authorization")).toBe("Bearer [REDACTED]");
     expect(await seenRequest?.text()).toBe('{"prompt":"hi"}');
   });
+
+  it("ollama keyless loopback must match the configured origin; cloud-pinned config refuses localhost", async () => {
+    const underlying = vi.fn<typeof fetch>(async () => Response.json({}));
+    const cloudPinned = createOllamaChatFetch(underlying, { expectedBaseUrl: "https://ollama.com/v1" });
+    await expect(cloudPinned("http://localhost:11434/v1/chat/completions", { method: "POST", body: "{}" })).rejects.toThrow(/ollama\.com.*loopback|loopback.*ollama\.com/);
+    expect(underlying).not.toHaveBeenCalled();
+    const loopbackPinned = createOllamaChatFetch(underlying, { expectedBaseUrl: "http://localhost:11434/v1" });
+    await loopbackPinned("http://localhost:11434/v1/chat/completions", { method: "POST", body: "{}" });
+    expect(underlying).toHaveBeenCalledTimes(1);
+  });
 });

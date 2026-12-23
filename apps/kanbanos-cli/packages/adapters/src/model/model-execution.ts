@@ -512,8 +512,13 @@ export function createOllamaChatFetch(
       parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1" || parsed.hostname === "::1" || parsed.hostname === "[::1]";
     const isCloudOrigin =
       parsed.protocol === "https:" && parsed.hostname === "ollama.com" && (expectedOrigin === undefined || parsed.origin === expectedOrigin);
+    // Keyless loopback must also match the configured origin when one is known:
+    // an imported config pinned to https://ollama.com must not silently send
+    // the prompt to a rogue http://localhost server (e.g. via a rewritten URL).
+    // With no expectedBaseUrl there is no configured destination to contradict.
     const isKeylessLoopback =
-      !options.apiKey && isLoopbackHost && (parsed.protocol === "http:" || parsed.protocol === "https:");
+      !options.apiKey && isLoopbackHost && (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      (expectedOrigin === undefined || parsed.origin === expectedOrigin);
     if (!isCloudOrigin && !isKeylessLoopback) {
       throw new Error(`Ollama requests are only sent to https://ollama.com (credentialed) or a loopback http(s) origin (keyless local); refusing ${parsed.origin}`);
     }

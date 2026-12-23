@@ -715,4 +715,19 @@ describe("google-vertex / kiro-api wire mapping", () => {
     }
     expect(underlying).not.toHaveBeenCalled();
   });
+
+  it("kiro non-ok JSON and event-stream errors become OpenAI-shaped JSON errors (stream and non-stream)", async () => {
+    const jsonShim = createKiroFetch(vi.fn<typeof fetch>(async () => Response.json({ message: "token expired" }, { status: 403 })), { apiKey: "ksk_test-token" });
+    for (const stream of [false, true]) {
+      const res = await jsonShim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }], stream }) });
+      expect(res.status).toBe(403);
+      expect(res.headers.get("content-type")).toContain("application/json");
+      expect(await res.json()).toEqual({ error: { message: "Kiro (403): token expired", type: "api_error", param: null, code: null } });
+    }
+    const frameShim = createKiroFetch(vi.fn<typeof fetch>(async () => new Response(encodeKiroFrame("exception", { message: "quota exceeded" }), { status: 429, headers: { "content-type": "application/vnd.amazon.eventstream" } })), { apiKey: "ksk_test-token" });
+    const res = await frameShim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }], stream: true }) });
+    expect(res.status).toBe(429);
+    expect(res.headers.get("content-type")).toContain("application/json");
+    expect((await res.json()) as { error: { message: string } }).toMatchObject({ error: { message: "Kiro (429): quota exceeded" } });
+  });
 });
