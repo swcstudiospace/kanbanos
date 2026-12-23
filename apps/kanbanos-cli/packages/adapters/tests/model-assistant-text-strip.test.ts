@@ -106,7 +106,7 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     expect(stripped).not.toContain(POISON);
   });
 
-  it("google-generative-ai: functionCall-only history triggers stripping and drops signature on non-text parts", () => {
+  it("google-generative-ai: functionCall-only history triggers stripping and preserves signature on the kept functionCall part", () => {
     const raw = JSON.stringify({
       contents: [
         { role: "model", parts: [{ text: POISON }, { functionCall: { name: "f", args: {} }, thoughtSignature: "sig" }] },
@@ -116,9 +116,10 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     const stripped = stripVertexAssistantTextForToolsEnabled(raw);
     expect(stripped).toBeDefined();
     expect(stripped).not.toContain(POISON);
-    expect(stripped).not.toContain("thoughtSignature");
-    expect(stripped).not.toContain("sig");
     expect(stripped).toContain("functionCall");
     expect(stripped).toContain("USER-TEXT");
+    const parsed = JSON.parse(stripped ?? "{}") as { contents: Array<{ parts: Array<Record<string, unknown>> }> };
+    expect(parsed.contents[0]?.parts[0]).toEqual({ text: "" });
+    expect(parsed.contents[0]?.parts[1]).toEqual({ functionCall: { name: "f", args: {} }, thoughtSignature: "sig" });
   });
 });

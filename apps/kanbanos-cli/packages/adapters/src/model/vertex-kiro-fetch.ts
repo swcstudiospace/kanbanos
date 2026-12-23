@@ -537,9 +537,10 @@ async function readVertexRequestText(input: RequestInfo | URL, init?: RequestIni
  * Interactions (`input[]` model_output/thought items, flat `tools[]` function entries,
  * function_call/function_result history). The trigger is any advertised tool (not only
  * functionDeclarations), a present function-calling config / tool_choice, or tool history.
- * thoughtSignature/signature is dropped from every part/item of a stripped model turn (not only
- * text parts): a signature attests to the original part content, so carrying it over blanked or
- * non-text parts would misrepresent it. */
+ * thoughtSignature/signature is dropped only from a part/item whose text was blanked (a signature
+ * attests to the original text, so carrying it over blanked text would misrepresent it). It is
+ * preserved on kept-verbatim functionCall/functionResponse and tool-call parts, whose payload is
+ * unchanged — Gemini requires the thoughtSignature to be passed back with a kept functionCall. */
 export function stripVertexAssistantTextForToolsEnabled(raw: string): string | undefined {
   let parsed: unknown;
   try { parsed = JSON.parse(raw) as unknown; } catch { return undefined; }
@@ -592,8 +593,8 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
       return;
     }
     if (!isRecord(node)) return;
-    dropSignatures(node);
-    if (TOOL_ITEM_TYPES.has(typeOf(node))) return; // locally produced tool call/result: keep payload (signatures already dropped)
+    if (TOOL_ITEM_TYPES.has(typeOf(node))) return; // locally produced tool call/result: keep payload and its signature verbatim
+    const changedBefore = changed;
     for (const key of ["text", "summary", "content"]) {
       if (typeof node[key] === "string" && node[key] !== "") { node[key] = ""; changed = true; }
     }
@@ -601,11 +602,15 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
       if (KEEP_PAYLOAD_KEYS.has(key)) continue;
       blankTextIn(value);
     }
+    // Drop the signature only when this node's own (non-kept-payload) text was blanked; a kept
+    // functionCall/tool part is unchanged, so its signature still attests to its payload.
+    if (changed !== changedBefore) dropSignatures(node);
   };
   for (const content of contents) {
     if (!isRecord(content) || (content["role"] !== "model" && content["role"] !== "assistant")) continue;
+    const changedBeforeContent = changed;
     blankTextIn(content["parts"] ?? content);
-    dropSignatures(content);
+    if (changed !== changedBeforeContent) dropSignatures(content);
   }
   const MODEL_ITEM_TYPES = new Set(["model_output", "thought"]);
   for (const item of input) {

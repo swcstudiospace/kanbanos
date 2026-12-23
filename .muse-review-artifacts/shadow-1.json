@@ -1,0 +1,307 @@
+{
+  "briefHash": "7110be3e87090b4e2c7cb563514666d024999c1d862b311db1bfda61c256ef68",
+  "verdict": {
+    "briefHash": "7110be3e87090b4e2c7cb563514666d024999c1d862b311db1bfda61c256ef68",
+    "repo": "swcstudiospace/kanbanos",
+    "pr": 108,
+    "headSha": "7a483a5efbf42fe0c459fc5fb22ff135d1ce7ec1",
+    "round": 1,
+    "score": {
+      "score": 4,
+      "rubricVersion": "v2",
+      "openBlockers": 0,
+      "openMajors": 0,
+      "openMinors": 2,
+      "openNits": 0,
+      "minorDeduction": 1,
+      "caps": [],
+      "missingStages": [
+        "incumbent"
+      ],
+      "stagesComplete": false
+    },
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 108,
+        "headSha": "7a483a5efbf42fe0c459fc5fb22ff135d1ce7ec1",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts"
+        },
+        "title": "Keyless Ollama loopback is admitted on an origin-string pin only, so any co-resident process that answers on the pinned port 11434 receives the full text-only prompt/history and can seed assistant tex",
+        "body": "Keyless Ollama loopback is admitted on an origin-string pin only, so any co-resident process that answers on the pinned port 11434 receives the full text-only prompt/history and can seed assistant text that persists in session history.\n\nChain: 1) Operator sets KANBANOS_OLLAMA_BASE_URL=http://localhost:11434/v1 (the documented local endpoint) or a trusted caller pins that origin. 2) A rogue/unprivileged local process binds 11434 before the real Ollama (pin is an origin string over plain http with no TLS or process peer authentication). 3) On a text-only turn createOllamaChatFetch admits the request (tools-enabled turns are refused, text-only turns are not), so the rogue service harvests the full prompt/system/history sent to the loopback origin. 4) It returns crafted assistant text (tool_calls are refused, text is accepted), which enters history as assistant content. 5) That poisoned text is replayed on later turns; provenance strippers blank it only on tools-enabled credentialed turns, so it steers later text-only credentialed/local turns and is disclosed wherever history is sent.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"In-diff F-14 comment in createOllamaChatFetch admitting the origin-string pin over plain local http has no TLS/process peer authentication, any co-resident process on that origin receives the full prompt and controls assistant text, and text-only keyless turns keep the pinned-origin path\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 108,
+        "headSha": "7a483a5efbf42fe0c459fc5fb22ff135d1ce7ec1",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts"
+        },
+        "title": "Credentialed Anthropic/OpenAI-Responses/Google/generic OpenAI-compatible paths gain only an assistant-text strip fetch in this diff; that wrapper forwards the request unchanged when nothing is strippe",
+        "body": "Credentialed Anthropic/OpenAI-Responses/Google/generic OpenAI-compatible paths gain only an assistant-text strip fetch in this diff; that wrapper forwards the request unchanged when nothing is stripped, with no redirect:error override, unlike every new credentialed shim in the same diff.\n\nChain: 1) A credentialed request goes through createAssistantTextStripFetch (anthropic strippedFetch, non-Azure/non-Codex Responses, non-Vertex Google, generic openai-compatible) which passes (input, init) to the underlying transport without setting redirect. 2) The configured/trusted endpoint (or a TLS-terminating proxy/gateway on that path) returns 307/308 to an attacker-chosen target. 3) Fetch follows the redirect by default; same-origin Authorization stripping does not protect the POST body. 4) The full prompt/history body (assistant-poison-stripped, but still sensitive user/system/tool-result context) is resent to the redirect target, which the endpoint operator or redirector thereby receives without it being the configured destination.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the same diff: the Azure, Bedrock, Kiro, Vertex and Ollama shims explicitly force redirect:error with comments that a trusted endpoint returning 307/308 would otherwise resend the POST body to the redirect target, while createAssistantTextStripFetch in model-execution.ts adds no such override on the strip-wrapped credentialed paths\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      }
+    ],
+    "stageRuns": [
+      {
+        "stage": "kb-context",
+        "status": "ran",
+        "detail": "9 parts across 33 files"
+      },
+      {
+        "stage": "ember",
+        "status": "failed",
+        "detail": "ember review: diff is 1088567 bytes, over 524288"
+      },
+      {
+        "stage": "claude",
+        "status": "failed",
+        "detail": "claude review failed (exit 127): env: ‘claude’: No such file or directory"
+      },
+      {
+        "stage": "security",
+        "status": "ran",
+        "detail": "2 trio findings"
+      },
+      {
+        "stage": "sca",
+        "status": "ran",
+        "detail": "no dependency manifest or lockfile changes"
+      },
+      {
+        "stage": "opengrep",
+        "status": "ran",
+        "detail": "0 finding(s) from 0 match(es) on added lines (30 file(s) scanned, engine cache)"
+      },
+      {
+        "stage": "ai-security",
+        "status": "ran",
+        "detail": "2 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      },
+      {
+        "stage": "adversary",
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/kanbanos/kanbanos (cwd default)\nmuse: warning: rules file at /home/runner/work/kanbanos/kanbanos/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Skills: 26 loaded ·)"
+      }
+    ],
+    "panelComplete": false,
+    "gateEligible": false,
+    "enforcement": {
+      "stages": [
+        {
+          "stage": "sca",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "opengrep",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "aiSecurity",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "trex",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "panel",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        }
+      ]
+    },
+    "synthesisAt": 1798062882707,
+    "signature": "a023b5463d50ba993f38f5d28d6545eb3e4bca9dfb0b3925ead5fb0a3f520f84"
+  },
+  "panelScore": {
+    "score": 4,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 0,
+    "openMinors": 2,
+    "openNits": 0,
+    "minorDeduction": 1,
+    "caps": [],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 4,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 1,
+    "openMinors": 0,
+    "openNits": 0,
+    "minorDeduction": 0,
+    "caps": [],
+    "missingStages": [],
+    "stagesComplete": true
+  },
+  "incumbentStageRuns": [
+    {
+      "stage": "incumbent",
+      "status": "ran"
+    },
+    {
+      "stage": "sca",
+      "status": "ran",
+      "detail": "no dependency manifest or lockfile changes"
+    },
+    {
+      "stage": "opengrep",
+      "status": "ran",
+      "detail": "0 finding(s) from 0 match(es) on added lines (23 file(s) scanned, engine pinned-download)"
+    },
+    {
+      "stage": "ai-security",
+      "status": "ran",
+      "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+    }
+  ],
+  "diff": {
+    "agreed": [],
+    "panelOnly": [
+      "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts|security|Credentialed Anthropic/OpenAI-Responses/Google/generic OpenAI-compatible paths gain only an assistant-text strip fetch i",
+      "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts|security|Keyless Ollama loopback is admitted on an origin-string pin only, so any co-resident process that answers on the pinned "
+    ],
+    "incumbentOnly": [
+      "apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts|correctness|stripVertexAssistantTextForToolsEnabled unconditionally deletes thoughtSignature from every model part, including functi"
+    ]
+  },
+  "perLens": [
+    {
+      "lens": "kb-context",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "ember",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "claude",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "security",
+      "raised": 2,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "adversary",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    }
+  ],
+  "spend": {
+    "runId": "ci-swcstudiospace/kanbanos-108-7a483a5efbf4",
+    "phase": "panel-shadow",
+    "estimatedTokens": 96500
+  }
+}
