@@ -108,6 +108,32 @@ describe("dwf run planner (kernel/adapters/kanbanos.md)", () => {
     expect(eventTypes(planRunEvents({ from: "pending", to: "running" }, AT))).toEqual(["ACTIVATE"]);
   });
 
+  it("pending -> terminal preserves caller reason and pending provenance (F-10)", () => {
+    const withReason = planRunEvents({ from: "pending", to: "errored", reason: "boom from pending" }, AT);
+    expect(withReason.kind).toBe("events");
+    if (withReason.kind === "events") {
+      const hold = withReason.events[1];
+      if (hold?.type === "HOLD") {
+        expect(hold.reason).toContain("boom from pending");
+        expect(hold.reason).toContain("kind=failure");
+      }
+    }
+    const defaulted = planRunEvents({ from: "pending", to: "stopped" }, AT);
+    if (defaulted.kind === "events") {
+      const hold = defaulted.events[1];
+      if (hold?.type === "HOLD") expect(hold.reason).toContain("dwf run pending->stopped");
+    }
+  });
+
+  it("build script copies the phase-state machine explicitly (F-3)", () => {
+    const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
+      scripts: Record<string, string>;
+    };
+    expect(pkg.scripts.build).toContain(
+      "cp src/storage/session-store/repositories/continuum/phase-state.machine.mjs dist/storage/session-store/repositories/continuum/phase-state.machine.mjs",
+    );
+  });
+
   it("running -> completed is LAND with an empty placeholder ref", () => {
     const plan = planRunEvents({ from: "running", to: "completed" }, AT);
     expect(plan.kind).toBe("events");

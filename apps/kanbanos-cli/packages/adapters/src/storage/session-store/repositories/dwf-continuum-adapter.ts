@@ -300,11 +300,11 @@ export function nodeReceiptId(runId: string, siteId: string, ordinal: number): s
 }
 
 const now = (): string => new Date().toISOString();
-// SQL-standard quote doubling (safe whether or not the engine treats
-// backslash as an escape: backslashes are doubled first, then quotes are
-// doubled, so no input sequence can terminate the literal). NUL is dropped.
-const esc = (value: string): string =>
-  value.replace(/\0/g, "").replace(/\\/g, "\\\\").replace(/'/g, "''");
+// SQL-standard quote doubling only: quotes are doubled so no input
+// sequence can terminate the literal. Backslashes are NOT doubled —
+// the engine stores them literally, so doubling would alter values
+// (hold reasons, hashes, error text) on read-back. NUL is dropped.
+const esc = (value: string): string => value.replace(/\0/g, "").replace(/'/g, "''");
 
 /** Replace tabs/newlines so free-text notes survive TSV ledger round-trips. */
 const stripTabsNewlines = (value: string): string => value.replace(/[\t\r\n]+/g, " ");
@@ -388,7 +388,10 @@ export function planRunEvents(
   if (from === "pending") {
     // A run settled straight out of pending still passed through active at
     // kernel granularity: activate, then apply the terminal mapping.
-    const inner = planRunEvents({ from: "running", to, reason: input.reason }, at);
+    const inner = planRunEvents(
+      { from: "running", to, reason: input.reason ?? `dwf run pending->${to}` },
+      at,
+    );
     if (inner.kind === "events") {
       return { kind: "events", events: [{ type: "ACTIVATE", at }, ...inner.events] };
     }
@@ -534,6 +537,32 @@ function resolveExecutable(value: string | undefined, trustedDirs: string[], lab
     if (!value.startsWith("/")) {
       throw new Error(`${label} override must be an absolute path: ${value}`);
     }
+    // An absolute path alone is not a trust boundary: the override
+    // receives the bendsql DSN password / NATS token env, so require a
+    // non-world-writable executable that is either in a trusted dir
+    // (root-owned system binaries) or a regular non-symlink file owned
+    // by this user (like the pass-file reader), executable by owner.
+    const inTrustedDir = trustedDirs.includes(dirname(value));
+    let st;
+    try {
+      st = inTrustedDir ? statSync(value) : lstatSync(value);
+    } catch {
+      throw new Error(`${label} override is not a regular file: ${value}`);
+    }
+    if (!st.isFile()) throw new Error(`${label} override is not a regular file: ${value}`);
+    if ((st.mode & 0o002) !== 0) throw new Error(`${label} override is world-writable: ${value}`);
+    if (!inTrustedDir) {
+      if (st.isSymbolicLink()) throw new Error(`${label} override must not be a symlink: ${value}`);
+      const uid = currentUid();
+      if (uid !== undefined && st.uid !== uid) {
+        throw new Error(`${label} override is not owned by the current user: ${value}`);
+      }
+    }
+    try {
+      accessSync(value, constants.X_OK);
+    } catch {
+      throw new Error(`${label} override is not executable: ${value}`);
+    }
     return value;
   }
   for (const dir of trustedDirs) {
@@ -657,7 +686,10 @@ export function enqueueMirror(intent: MirrorIntent | (() => unknown)): void {
         }
       });
     } else {
-      toOutbox(outboxConfig(), intent.op, intent.args, new Error("mirror enqueued"), true);
+      // Not quiet: if the outbox HMAC key is invalid/uncreatable the
+      // entry cannot be signed/persisted and must warn observably
+      // rather than dropping the durable intent silently.
+      toOutbox(outboxConfig(), intent.op, intent.args, new Error("mirror enqueued"));
     }
   } catch {
     return;
@@ -724,7 +756,7 @@ function loadKernel(): KernelModule {
 /** Upper bound for the Databend password file: a larger target is untrusted (symlink/FIFO/huge file must never be read unbounded). */
 const PASS_FILE_MAX_BYTES = 8192;
 
-/** Read the password file only if it is a regular, owner-only (0600), non-symlink file owned by this user and within a sane size bound (mirrors readValidOutboxKey). Opened with O_NOFOLLOW and re-checked via fstat so a swapped-in symlink/FIFO cannot be trusted. */
+/** Read the password file only if it is a regular, owner-only (no group/other bits: 0600, 0400, …), non-symlink file owned by this user and within a sane size bound (mirrors readValidOutboxKey). Opened with O_NOFOLLOW and re-checked via fstat so a swapped-in symlink/FIFO cannot be trusted. */
 function readValidPassFile(passFile: string): string {
   let stat;
   try {
@@ -735,7 +767,7 @@ function readValidPassFile(passFile: string): string {
   if (stat.isSymbolicLink() || !stat.isFile()) throw new Error("untrusted continuum pass file");
   const uid = currentUid();
   if (uid !== undefined && stat.uid !== uid) throw new Error("untrusted continuum pass file");
-  if ((stat.mode & 0o777) !== 0o600) throw new Error("untrusted continuum pass file");
+  if ((stat.mode & 0o077) !== 0) throw new Error("untrusted continuum pass file");
   if (stat.size === 0 || stat.size > PASS_FILE_MAX_BYTES) throw new Error("untrusted continuum pass file");
   let fd: number;
   try {
@@ -745,7 +777,7 @@ function readValidPassFile(passFile: string): string {
   }
   try {
     const fst = fstatSync(fd);
-    if (!fst.isFile() || (uid !== undefined && fst.uid !== uid) || (fst.mode & 0o777) !== 0o600) {
+    if (!fst.isFile() || (uid !== undefined && fst.uid !== uid) || (fst.mode & 0o077) !== 0) {
       throw new Error("untrusted continuum pass file");
     }
     if (fst.size === 0 || fst.size > PASS_FILE_MAX_BYTES) throw new Error("untrusted continuum pass file");
@@ -1257,12 +1289,18 @@ function restoreOrCreateActor(cfg: AdapterConfig, nodeId: string, title?: string
         // DELETE+INSERT / manual edit); the ledger is the source of truth.
         actor = fresh();
         for (const row of ledger) actor.send(ledgerEvent(row, now()));
-      } else if (ledger.length !== snapActor.getSnapshot().context.history.length) {
+        restored = true;
+      } else if (snapActor.getSnapshot().context.history.length !== 0) {
+        // Empty ledger: a snapshot claiming history has no ledger
+        // evidence for it (forged/torn row) — discard it and start fresh.
+        // Only a snapshot whose history length equals the ledger length
+        // (0, e.g. a legitimately persisted proposed node) is trusted.
         actor = fresh();
+        restored = false;
       } else {
         actor = snapActor;
+        restored = true;
       }
-      restored = true;
     } catch {
       // Corrupt/unparseable snapshot: fall back to a ledger replay below
       // (or a fresh actor when the ledger is empty) instead of crashing.
@@ -1613,8 +1651,10 @@ function mirrorEventImpl(
       }
       // No event-id row and no exact record: this queued event has not landed.
     }
+    // Replay-only: a live call must drive the machine (and be refused
+    // on its merits), never short-circuit on a coincidental last record.
     if (
-      (!replay || legacyReplay) &&
+      legacyReplay &&
       lastApplied &&
       lastApplied.event === event.type &&
       lastApplied.at === event.at &&
@@ -2027,7 +2067,7 @@ export function board(prefix: string): Array<Record<string, string>> {
   const cfg = config as AdapterConfig;
   const result = guarded("board", { prefix }, (): Array<Record<string, string>> => {
     // starts_with avoids LIKE escape semantics; use esc() (NUL-strip +
-    // backslash-doubling + quote-doubling) like every other literal here.
+    // quote-doubling) like every other literal here.
     const prefixLiteral = esc(prefix);
     const rows = sqlRows(
       cfg,
@@ -2235,14 +2275,11 @@ function flushOutboxImpl(): { flushed: number; remaining: number } {
     appended = [];
   }
   const retainedKeys = new Map<string, number>();
-  const keyOf = (l: string): string => {
-    try {
-      const e = JSON.parse(l) as { op?: string; args?: unknown };
-      return `${e.op}:${JSON.stringify(e.args ?? null)}`;
-    } catch {
-      return l;
-    }
-  };
+  // Deduplicate on the full signed line (including at/sig/eventId in
+  // args), not op+args: distinct intents with identical op+args (e.g.
+  // repeated same-status backfills) each carry their own signed line
+  // and must not collapse into one another.
+  const keyOf = (l: string): string => l;
   for (const l of remaining) retainedKeys.set(keyOf(l), (retainedKeys.get(keyOf(l)) ?? 0) + 1);
   const freshAppended = appended.filter((l) => {
     const k = keyOf(l);

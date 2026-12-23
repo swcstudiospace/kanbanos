@@ -50,6 +50,14 @@ def _validated_bytes(raw: str, label: str, max_bytes: int = 65536) -> bytes:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise RuntimeError(f"{label} path is not a regular file: {raw!r}")
+        # Token/conf (and payload) must be owned by the euid with no
+        # group/other write bits, mirroring the TS pass-file checks: a
+        # group-writable file could be replaced to harvest/redirect
+        # the presented token.
+        if hasattr(os, "geteuid") and st.st_uid != os.geteuid():
+            raise RuntimeError(f"{label} file is not owned by the current user: {raw!r}")
+        if stat.S_IMODE(st.st_mode) & 0o022:
+            raise RuntimeError(f"{label} file is group/world writable: {raw!r}")
         if st.st_size > max_bytes:
             raise RuntimeError(f"{label} file too large: {raw!r}")
         chunks = []
