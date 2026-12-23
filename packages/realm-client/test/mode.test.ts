@@ -112,7 +112,7 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
     // Default callers must not widen an emitted read_only pin (routed,
     // caller-narrowing, missing-plan fail-closed) back to `on` when the
     // provision is active.
-    expect(resolveRealmMode({ KANBANOS_REALM: "read_only" }, active).mode).toBe("on");
+    expect(resolveRealmMode({ KANBANOS_REALM: "read_only" }, active).mode).toBe("read_only");
     expect(resolveRealmMode({ KANBANOS_REALM: "read_only" }, active).notes.join(" ")).toMatch(
       /fall-through/,
     );
@@ -315,7 +315,7 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
       expect(fallback[RUNTIME_ENV_KEY]).toBe("production");
       // F-3: the missing-plan pin holds downstream by default; only an
       // explicit honour:false falls through to the provision-derived mode.
-      expect(resolveRealmMode(fallback, active).mode).toBe("on");
+      expect(resolveRealmMode(fallback, active).mode).toBe("read_only");
       expect(resolveRealmMode(fallback, active, { honourExplicitReadOnly: false }).mode).toBe("on");
       expect(resolveRealmMode(fallback, active, { honourExplicitReadOnly: true }).mode).toBe(
         "read_only",

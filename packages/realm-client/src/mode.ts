@@ -33,9 +33,15 @@ const REALM_DISABLE_ENV_KEY_SET = new Set<string>(
 /**
  * Removes Realm-disable keys (and any `realm` token of the bulk disable list)
  * from `result` in place. Remaining bulk tokens keep their original
- * separators and first spelling; dedup is case-insensitive. A bulk key that
- * held only `realm` tokens stays present with an empty value (presence is
- * not mutated away).
+ * separators and first spelling (minus surrounding punctuation, which is
+ * stripped exactly as downstream parsers strip it); dedup is
+ * case-insensitive over that stripped form. Tokens are split on the same
+ * separators downstream parsers use (comma, whitespace, `;`), so a kept
+ * token is emitted as the single token a child will parse — never verbatim
+ * with punctuation a child could strip to resurrect a deduped/disabled
+ * token, and never `;`-joined to a token the sanitiser saw as one unit. A
+ * bulk key that held only `realm` tokens stays present with an empty value
+ * (presence is not mutated away).
  */
 /**
  * Fail-closed Realm-token test for one bulk token: true when the token
@@ -62,24 +68,33 @@ export function stripRealmDisableEnvKeys(result: Record<string, string | undefin
       delete result[key];
     } else if (lower === REALM_DISABLE_CONNECTORS_ENV_KEY.toLowerCase()) {
       sawBulkDisableList = true;
-      const parts = (result[key] ?? "").split(/([,\s]+)/);
+      const parts = (result[key] ?? "").split(/([,\s;]+)/);
       let rebuilt = "";
       for (let index = 0; index < parts.length; index += 2) {
         const token = parts[index] ?? "";
         const separator = parts[index + 1] ?? "";
-        const canonicalToken = token.toLowerCase().replace(/^[^a-z0-9]+/, "").replace(/[^a-z0-9]+$/, "");
-        if (token.length === 0 || isRealmLikeBulkToken(token) || seenBulkTokens.has(canonicalToken)) {
+        // Emit the punctuation-stripped token (same leading/trailing strip
+        // downstream parsers apply), not the verbatim token: `(swarm)` must
+        // be emitted as `swarm`, or a child stripping punctuation would see
+        // a token the dedup here did not account for.
+        const strippedToken = token.replace(/^[^a-z0-9_-]+/i, "").replace(/[^a-z0-9_-]+$/, "");
+        const canonicalToken = strippedToken.toLowerCase();
+        if (
+          strippedToken.length === 0 ||
+          isRealmLikeBulkToken(token) ||
+          seenBulkTokens.has(canonicalToken)
+        ) {
           continue;
         }
         seenBulkTokens.add(canonicalToken);
-        rebuilt += token + separator;
+        rebuilt += strippedToken + separator;
       }
-      bulkValue = bulkValue.length > 0 && rebuilt.length > 0 ? `${bulkValue.replace(/[,\s]+$/, "")},${rebuilt}` : bulkValue + rebuilt;
+      bulkValue = bulkValue.length > 0 && rebuilt.length > 0 ? `${bulkValue.replace(/[,\s;]+$/, "")},${rebuilt}` : bulkValue + rebuilt;
       delete result[key];
     }
   }
   if (sawBulkDisableList) {
-    result[REALM_DISABLE_CONNECTORS_ENV_KEY] = bulkValue.replace(/[,\s]+$/, "");
+    result[REALM_DISABLE_CONNECTORS_ENV_KEY] = bulkValue.replace(/[,\s;]+$/, "");
   }
 }
 
@@ -152,10 +167,11 @@ export function normalizeRuntimeEnv(value: string | undefined): RuntimeEnvName {
 }
 
 /**
- * Explicit `read_only` is honoured over a proven-active provision only
- * when the caller passes `honourExplicitReadOnly: true` — the overlay-pin
- * path. The default (no option / `false`) preserves the provision-derived
- * contract for pre-existing callers: `on` when active. `on` always still
+ * Explicit `read_only` is honoured over a proven-active provision by
+ * default, so `applyRealmEnvOverlay` pins (routed, caller-narrowing,
+ * missing-plan fail-closed) hold for pre-existing no-option callers.
+ * Only an explicit `honourExplicitReadOnly: false` opts out to the
+ * provision-derived mode (`on` when active). `on` always still
  * requires a proven-active provision.
  */
 export function resolveRealmMode(
@@ -188,13 +204,13 @@ export function resolveRealmMode(
   // missing-plan fail-closed) cannot be silently widened back to `on` by a
   // downstream caller that passes no option. Only an explicit
   // `honourExplicitReadOnly: false` opts out to the provision-derived mode.
-  if (requested === "read_only" && options?.honourExplicitReadOnly === true) {
+  if (requested === "read_only" && options?.honourExplicitReadOnly !== false) {
     notes.push("read-only session: KANBANOS_REALM=read_only requested");
     return { mode: "read_only", offHonoured: false, notes };
   }
   if (requested === "read_only") {
     notes.push(
-      "KANBANOS_REALM=read_only fall-through (honourExplicitReadOnly not true): provision-derived mode",
+      "KANBANOS_REALM=read_only fall-through (honourExplicitReadOnly:false): provision-derived mode",
     );
   }
 

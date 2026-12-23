@@ -439,6 +439,13 @@ export async function disposePerSessionRealmPlugin(
       return false;
     }
   };
+  // WeakMap/WeakSet keys must be objects: a primitive/null plugin would
+  // throw TypeError on the tracking calls below. Fail closed (report,
+  // stay registered, never mark disposed) instead of escaping.
+  if (plugin === null || (typeof plugin !== "object" && typeof plugin !== "function")) {
+    report(new TypeError("Realm plugin disposal requires an object plugin"));
+    return false;
+  }
   if (successfullyDisposedPerSessionPlugins.has(plugin)) {
     if (removeFromRegistry()) return true;
     return false;
@@ -489,8 +496,16 @@ export async function disposePerSessionRealmPlugin(
   let closeFn: unknown;
   try {
     closeFn = (plugin as { close?: unknown } | null | undefined)?.close;
-  } catch {
-    closeFn = undefined;
+  } catch (error) {
+    // A throwing close getter is a broken plugin, not a plugin with
+    // nothing to close: report and fail without marking disposed or
+    // removing it, so its resources are not silently leaked as cleaned up.
+    report(error);
+    return false;
+  }
+  if (closeFn !== undefined && typeof closeFn !== "function") {
+    report(new TypeError("Realm plugin close is not a function"));
+    return false;
   }
   if (typeof closeFn !== "function") {
     if (plugin !== null && (typeof plugin === "object" || typeof plugin === "function")) {
@@ -624,7 +639,27 @@ export function bindPerSessionRealmPluginToAppClose(input: {
     inFlight = (async () => {
       try {
         if (!originalClosed) {
-          await originalClose?.call(input.app);
+          // Inherited close (no own descriptor at bind time): resolve it
+          // through the prototype chain on each call, so a later prototype
+          // replacement is honoured instead of the stale captured value.
+          // originalDescriptor is initialised before app.close can be
+          // invoked through the bound property.
+          let resolvedClose = originalClose;
+          if (originalDescriptor === undefined) {
+            let proto: object | null = Object.getPrototypeOf(input.app);
+            while (proto !== null) {
+              const descriptor = Object.getOwnPropertyDescriptor(proto, "close");
+              if (descriptor !== undefined) {
+                resolvedClose =
+                  typeof descriptor.value === "function"
+                    ? descriptor.value
+                    : descriptor.get?.call(input.app);
+                break;
+              }
+              proto = Object.getPrototypeOf(proto);
+            }
+          }
+          await resolvedClose?.call(input.app);
           originalClosed = true;
         }
         if (!pluginDisposed) {
@@ -680,10 +715,16 @@ export function bindPerSessionRealmPluginToAppClose(input: {
   } catch {
     originalDescriptor = undefined;
   }
-  try {
-    input.app.close = boundClose;
-  } catch {
-    // Fall through to the defineProperty fallback below.
+  // With no own descriptor, assignment would create an own property with
+  // default enumerability (true), shadowing a possibly non-enumerable
+  // inherited close. Skip assignment in that case and let defineProperty
+  // below install the own property with inherited enumerability.
+  if (originalDescriptor !== undefined) {
+    try {
+      input.app.close = boundClose;
+    } catch {
+      // Fall through to the defineProperty fallback below.
+    }
   }
   let installed = false;
   try {
@@ -693,12 +734,23 @@ export function bindPerSessionRealmPluginToAppClose(input: {
     return;
   }
   if (installed) return;
+  // Enumerability/configurability: own descriptor if present, else the
+  // inherited descriptor found on the prototype chain, else defaults.
+  let inheritedDescriptor: PropertyDescriptor | undefined;
+  if (originalDescriptor === undefined) {
+    let proto: object | null = Object.getPrototypeOf(input.app);
+    while (proto !== null) {
+      const descriptor = Object.getOwnPropertyDescriptor(proto, "close");
+      if (descriptor !== undefined) { inheritedDescriptor = descriptor; break; }
+      proto = Object.getPrototypeOf(proto);
+    }
+  }
   try {
     Object.defineProperty(input.app, "close", {
       value: boundClose,
       writable: true,
       configurable: originalDescriptor?.configurable ?? true,
-      enumerable: originalDescriptor?.enumerable ?? true,
+      enumerable: originalDescriptor?.enumerable ?? inheritedDescriptor?.enumerable ?? true,
     });
     installed = input.app.close === boundClose;
   } catch (error) {
@@ -1301,8 +1353,12 @@ export async function runKanbanOSProtocolAgent(
           });
         };
         const recordedPerSessionRealmDisableAttempts: string[] = [];
+        // Hoisted outside the try (as for collectedRealmDisableAttempts at
+        // startup) so the catch retry can reference it even when
+        // collectConnectorDisableAttempts itself throws (then undefined).
+        let perSessionDisableAttempts: ReturnType<typeof collectConnectorDisableAttempts> | undefined;
         try {
-          const perSessionDisableAttempts = collectConnectorDisableAttempts({
+          perSessionDisableAttempts = collectConnectorDisableAttempts({
             env: appOptions.env as NodeJS.ProcessEnv | undefined,
           });
           if (perSessionDisableAttempts.some((attempt) => attempt.id === "realm")) {
