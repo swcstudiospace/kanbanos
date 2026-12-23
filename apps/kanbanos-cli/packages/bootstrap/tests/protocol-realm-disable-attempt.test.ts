@@ -556,7 +556,8 @@ describe("per-session Realm plugin env/options binding (F-4/F-5)", () => {
     const unsetEnv = buildPerSessionRealmEnv({ sessionEnv: {}, startupEnv: {}, plan: unsetPlan });
     expect("KANBANOS_REALM" in unsetEnv).toBe(false);
     const devOffPlan = resolveRealmEnvOverlay({ KANBANOS_REALM: "off", KANBANOS_RUNTIME_ENV: "development" });
-    expect(buildPerSessionRealmEnv({ sessionEnv: { KANBANOS_REALM: "read_only" }, startupEnv: {}, plan: devOffPlan }).KANBANOS_REALM).toBe("read_only");
+    // F-5: a caller read_only claim does not override a honoured-off plan.
+    expect(buildPerSessionRealmEnv({ sessionEnv: { KANBANOS_REALM: "read_only" }, startupEnv: {}, plan: devOffPlan }).KANBANOS_REALM).toBe("off");
     expect(buildPerSessionRealmEnv({ sessionEnv: { KANBANOS_REALM: "on" }, startupEnv: {}, plan: undefined }).KANBANOS_REALM).toBe("read_only");
     // narrow mirrors an unset plugin env as unset, never relabelled read_only
     expect("KANBANOS_REALM" in narrowSessionEnvToRealmEnv({ KANBANOS_REALM: "on" }, {})).toBe(false);

@@ -61,14 +61,15 @@ export function normalizeRuntimeEnv(value: string | undefined): RuntimeEnvName {
 }
 
 /**
- * Explicit `read_only` pinning: an explicit `KANBANOS_REALM=read_only` is
- * honoured by default (no option, or `honourExplicitReadOnly: true`) in
- * every runtime, including a proven-active provision, so pins emitted via
- * `applyRealmEnvOverlay` hold downstream for every caller — no production
- * caller needs to opt in. Only an explicit
- * `honourExplicitReadOnly: false` opts back into the fall-through to the
- * provision-derived mode. `on` always still requires a proven-active
- * provision.
+ * Explicit `read_only` pinning: by default (no option, or
+ * `honourExplicitReadOnly: false`) an explicit `KANBANOS_REALM=read_only`
+ * falls through to the provision-derived mode, preserving the prior public
+ * contract — an inherited/stale env value must not silently narrow a
+ * proven-active provision. Only an explicit
+ * `honourExplicitReadOnly: true` honours the pin; callers consuming envs
+ * produced by `applyRealmEnvOverlay` (its routed/missing-plan pins) must
+ * migrate to pass it explicitly. `on` always still requires a
+ * proven-active provision.
  */
 export function resolveRealmMode(
   env: Readonly<Record<string, string | undefined>>,
@@ -95,19 +96,18 @@ export function resolveRealmMode(
     );
   }
 
-  // Explicit `read_only` is honoured by default, in every runtime and
-  // even with a proven-active provision, so pins emitted by
-  // `applyRealmEnvOverlay` (caller narrowing, per-session narrowing, and
-  // the missing-plan fail-closed pin) hold downstream for every caller.
-  // Only an explicit `honourExplicitReadOnly: false` falls through to
-  // the provision-derived mode below.
-  if (requested === "read_only" && options?.honourExplicitReadOnly !== false) {
+  // Explicit `read_only` is honoured only on an explicit opt-in, in every
+  // runtime and even with a proven-active provision. By default it falls
+  // through to the provision-derived mode below, so an inherited env value
+  // cannot silently narrow a session. Callers consuming pins emitted by
+  // `applyRealmEnvOverlay` must pass `honourExplicitReadOnly: true`.
+  if (requested === "read_only" && options?.honourExplicitReadOnly === true) {
     notes.push("read-only session: KANBANOS_REALM=read_only requested");
     return { mode: "read_only", offHonoured: false, notes };
   }
   if (requested === "read_only") {
     notes.push(
-      "KANBANOS_REALM=read_only fall-through (honourExplicitReadOnly:false): provision-derived mode",
+      "KANBANOS_REALM=read_only fall-through (honourExplicitReadOnly not true): provision-derived mode",
     );
   }
 
@@ -207,18 +207,16 @@ export function resolveRealmEnvOverlay(
  * `KANBANOS_RUNTIME_ENV` is rewritten to the startup runtime (never left
  * verbatim, so a per-session `development` cannot make a downstream `off`
  * honourable), and `KANBANOS_REALM` is rewritten to the honoured value.
- * A caller-supplied canonical `read_only` is preserved (narrowing only):
- * a trusted in-process caller that explicitly narrows must not be widened
- * back to provision-derived `on` by this overlay. Narrowing is monotonic:
- * `read_only` is strictly safer than `off`, so the caller pin also wins
- * over a honoured dev-only `off` startup plan (otherwise a trusted caller
- * narrowing an untrusted session to `read_only` would silently get no
- * Realm isolation). Downstream `resolveRealmMode` honours that pin
- * by default; only an explicit `honourExplicitReadOnly: false` falls
- * through to the provision-derived mode.
- * Caller `on`/`off`/unknown values are
- * never preserved. With no honoured startup value the key is deleted, so
- * downstream mode is re-derived from its own provision.
+ * No caller-supplied value is ever preserved — not `on`/`off`/unknown,
+ * and not `read_only` either: a per-session env carrying a stale/inherited
+ * `read_only` must not permanently narrow the session (the overlay cannot
+ * distinguish a deliberate trusted narrowing from a leftover value), in
+ * particular not over a honoured dev-only `off` plan or a routed `on`
+ * plan. The effective value comes solely from the plan. With no honoured
+ * startup value the key is deleted, so downstream mode is re-derived from
+ * its own provision. Downstream consumers of the pins this overlay emits
+ * (routed `read_only`, missing-plan `read_only`) must pass
+ * `honourExplicitReadOnly: true` explicitly to `resolveRealmMode`.
  * A missing plan (routing threw before computing one) forces `read_only`
  * and pins `KANBANOS_RUNTIME_ENV` to `production` fail-closed: the runtime
  * was never proven at startup, so the per-session/caller value must not be
@@ -232,11 +230,6 @@ export function applyRealmEnvOverlay(
   plan: RealmEnvOverlayResolution | undefined,
 ): Record<string, string | undefined> {
   const result: Record<string, string | undefined> = { ...env };
-  const callerReadOnly = Object.keys(env).some(
-    (key) =>
-      key.toLowerCase() === REALM_ENV_KEY.toLowerCase() &&
-      parseRealmModeEnv(env[key]) === "read_only",
-  );
   for (const key of Object.keys(result)) {
     const lower = key.toLowerCase();
     if (lower === REALM_ENV_KEY.toLowerCase() || lower === RUNTIME_ENV_KEY.toLowerCase()) {
@@ -255,7 +248,7 @@ export function applyRealmEnvOverlay(
   result[RUNTIME_ENV_KEY] = plan.runtimeEnv;
   const routed = parseRealmModeEnv(plan.envOverlay[REALM_ENV_KEY]);
   let effective: RealmMode | undefined;
-  if (callerReadOnly || routed === "read_only") effective = "read_only";
+  if (routed === "read_only") effective = "read_only";
   else if (plan.offHonoured || routed === "off") effective = "off";
   else if (routed === "on") effective = "on";
   if (effective === undefined) delete result[REALM_ENV_KEY];

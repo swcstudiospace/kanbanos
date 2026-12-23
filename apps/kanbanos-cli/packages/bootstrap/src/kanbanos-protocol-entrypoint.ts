@@ -329,11 +329,19 @@ export function needsPerSessionRealmPlugin(input: {
 export function perSessionRealmClaim(
   sessionEnv: Readonly<Record<string, string | undefined>>,
 ): string | undefined {
+  // Deterministic safest-mode precedence over ALL case-variant keys, never
+  // first-in-Object.keys-order: read_only > off > on. Duplicate variants
+  // holding different modes must claim the same result regardless of
+  // insertion order.
+  const claimed = new Set<string>();
   for (const key of Object.keys(sessionEnv)) {
     if (key.toLowerCase() !== REALM_ENV_KEY.toLowerCase()) continue;
     const mode = parseRealmModeEnv(sessionEnv[key]);
-    if (mode !== undefined) return realmModeEnvValue(mode);
+    if (mode !== undefined) claimed.add(realmModeEnvValue(mode));
   }
+  if (claimed.has("read_only")) return "read_only";
+  if (claimed.has("off")) return "off";
+  if (claimed.has("on")) return "on";
   return undefined;
 }
 
@@ -488,15 +496,24 @@ export function bindPerSessionRealmPluginToAppClose(input: {
         }
         disposed = true;
       } catch (error) {
-        if (!pluginDisposed) {
-          pluginDisposed = true;
-          await disposePerSessionRealmPlugin(
-            input.sessionRealmPlugins,
-            input.plugin,
-            input.onError,
-          );
+        // F-7: a rejecting disposal must neither mask the original error
+        // nor leave `inFlight` referencing the rejected promise (which
+        // would make retry impossible); always clear it in `finally`.
+        try {
+          if (!pluginDisposed) {
+            pluginDisposed = true;
+            await disposePerSessionRealmPlugin(
+              input.sessionRealmPlugins,
+              input.plugin,
+              input.onError,
+            );
+          }
+        } catch {
+          // Disposal failure is reported via `onError` inside dispose;
+          // the original close error below is the one that propagates.
+        } finally {
+          inFlight = undefined;
         }
-        inFlight = undefined;
         throw error;
       }
     })();
@@ -1098,7 +1115,9 @@ export async function runKanbanOSProtocolAgent(
         // narrowed child env) so the session env never claims an isolation
         // layer that does not exist; a creation failure throws and fails
         // session creation closed instead of degrading to plugin-less.
-        let appOptionsWithPerSessionRealmPlugin = appOptions;
+        // F-8: always strip any stale `realmPlugin` from a reused options
+        // object; a per-session plugin is layered on below only when needed.
+        let appOptionsWithPerSessionRealmPlugin = withPerSessionRealmPlugin(appOptions, undefined);
         let perSessionRealmPlugin: ReturnType<typeof createRealmPlugin> | undefined;
         if (
           needsPerSessionRealmPlugin({
