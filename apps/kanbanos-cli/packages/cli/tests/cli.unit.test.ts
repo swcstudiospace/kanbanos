@@ -1213,7 +1213,7 @@ test("command center localizes the Coding Plan setup picker", async () => {
 // harmless stub for any other CommandCenterApp member, so a regression touching a
 // missing method before login surfaces via the appCreated/resumeCalls counters below
 // instead of a TypeError masking them. "then"/symbols stay undefined to avoid thenable traps.
-function createPreLoginDummyApp(locale: string) {
+function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = []) {
   const dummyTarget = {
     getLocale: () => locale,
     getModel: () => "openai/gpt-test",
@@ -1239,7 +1239,9 @@ function createPreLoginDummyApp(locale: string) {
     get(target, prop) {
       if (prop in target) return Reflect.get(target, prop);
       if (typeof prop === "symbol" || prop === "then") return undefined;
-      return () => undefined;
+      // F-23: record + throw on any missing member instead of silently returning undefined fn.
+      unexpectedAccesses.push(String(prop));
+      return () => { unexpectedAccesses.push(String(prop)); throw new Error(`pre-login dummy: unexpected CommandCenterApp.${String(prop)} access`); };
     },
   }) as never;
 }
@@ -1247,13 +1249,14 @@ function createPreLoginDummyApp(locale: string) {
 test("command center keeps local commands usable before login", async () => {
   let appCreated = false;
   let resumeCalls = 0;
+  const preLoginUnexpected: string[] = [];
   const commandCenter = createCommandCenter({
     // F-24: count calls instead of throwing — a throw conflates "getApp was called"
     // with "getApp threw (and may be caught as not-logged-in)". Return a dummy app so
     // an unexpected call is detected purely by the counter assertion.
     getApp: async () => {
       appCreated = true;
-      return createPreLoginDummyApp("en-US");
+      return createPreLoginDummyApp("en-US", preLoginUnexpected);
     },
     getLocale: () => "en-US",
     // 登录判定改为“是否存在可选模型”，由注入的检查器回答，命令中心自身不创建 App。
@@ -1274,6 +1277,7 @@ test("command center keeps local commands usable before login", async () => {
   assert.match(promptResult.response, /No available models/);
   // F-24: assert per call, not one shared counter at test end, so a resume/getApp
   // regression on the prompt call is not masked by or misattributed to the locale call.
+  assert.deepEqual(preLoginUnexpected, [], "prompt before login must not access missing CommandCenterApp members");
   assert.equal(appCreated, false, "prompt before login must not call getApp");
   assert.equal(resumeCalls, 0, "prompt before login must not call resumeApp");
   const resumeAfterPrompt = resumeCalls;
@@ -1294,10 +1298,11 @@ test("command center localizes the pre-login prompt in zh-CN", async () => {
   // "getApp threw and the command center caught it as not-logged-in".
   let zhAppCreated = false;
   let zhResumeCalls = 0;
+  const zhPreLoginUnexpected: string[] = [];
   const zhCommandCenter = createCommandCenter({
     getApp: async () => {
       zhAppCreated = true;
-      return createPreLoginDummyApp("zh-CN");
+      return createPreLoginDummyApp("zh-CN", zhPreLoginUnexpected);
     },
     getLocale: () => "zh-CN",
     hasSelectableModels: async () => false,
@@ -1310,6 +1315,7 @@ test("command center localizes the pre-login prompt in zh-CN", async () => {
 
   assert.equal(zhPromptResult.loginRequired, true);
   assert.match(zhPromptResult.response, /没有可用模型/);
+  assert.deepEqual(zhPreLoginUnexpected, [], "zh prompt before login must not access missing CommandCenterApp members");
   assert.equal(zhAppCreated, false);
   assert.equal(zhResumeCalls, 0);
 });

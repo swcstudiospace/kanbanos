@@ -34,7 +34,9 @@ const resolveWindowsPnpmPath = () => {
       if (!/^[a-zA-Z]:[\\/]/.test(candidate) && !candidate.startsWith("\\\\")) continue;
       // F-3: 严格校验只适用于此处从 `where` 解析出的 pnpm 路径（共享 quote helper
       // 不再拒绝字面 %/!）：含 %/! 的候选可能借 cmd 变量展开改道，跳过而非插值进命令行。
-      if (/[%!]/.test(candidate)) continue;
+      if (/[%!&|<>^"();]/.test(candidate)) continue;
+      // F-20: 拒绝「空白后跟元字符」与以 '-' 开头的候选（避免被当选项/命令分隔），含空格路径靠引号覆盖。
+      if (/^\s*-/.test(candidate) || /\s[&|<>^();]/.test(candidate)) continue;
       try {
         quoteWindowsShellCommand(candidate);
         return candidate;
@@ -54,6 +56,9 @@ if (process.platform === "win32" && !windowsPnpmPath) {
   console.error("auto-update-source-security-smoke: pnpm.cmd/pnpm.exe not found via `where` on win32; refusing bare-pnpm shell fallback");
   process.exit(1);
 }
+// F-20: ComSpec must be cmd.exe (or unset=default cmd.exe); a hijacked ComSpec alters parsing.
+if (process.platform === "win32" && process.env.ComSpec && !/(^|[\\/])cmd\.exe$/i.test(process.env.ComSpec.trim())) { console.error("auto-update-source-security-smoke: ComSpec is not cmd.exe; refusing shell spawn"); process.exit(1); }
+if (process.platform === "win32" && /^"|^[a-zA-Z]:/.test(windowsPnpmPath ? quoteWindowsShellCommand(windowsPnpmPath) : "") === false) { console.error("auto-update-source-security-smoke: win32 pnpm command must be quoted absolute path"); process.exit(1); }
 let pnpmCommand;
 try {
   pnpmCommand = quoteWindowsShellCommand(windowsPnpmPath ?? "pnpm");

@@ -30,15 +30,21 @@ export function resolveSpawnRuntimeOptions(command, platform = process.platform)
 // CRT argv 规则，对 .cmd shim 的 cmd.exe 解析会改写路径，故不做翻倍。
 // 制表符 (\u0009) 例外：它是合法空白（见下方 \s needs-quote 检查），含 tab 的
 // 路径/参数应被加引号而非硬失败，故从控制字符范围中排除 \t。
-// F-14: % 与 ! 同样拒绝——cmd.exe 即使在双引号内也会展开 %VAR%，延迟展开开启时
-// 还会展开 !VAR!，字面量经 shell:true 到达 cmd 后可能改道执行或篡改路径，
-// 共享 helper 无法可靠转义，故与元字符一并失败关闭。
-const windowsShellUnsafePattern = /[\u0000-\u0008\u000a-\u001f"&|<>^%!]/;
+// F-14/F-19: cmd.exe 即使在双引号内也会展开成对的 %VAR%（延迟展开时 !VAR!），
+// 故默认拒绝「成对」的环境变量展开形态；但孤立的 % / !（如 "100%"、百分号编码
+// URL 的 %20、含 ! 的合法路径段）不是展开序列，一律硬拒会破坏此前可用的调用方。
+// 真正需要成对形态的字面量可显式传 { allowEnvExpansionChars: true } 承担展开语义，
+// 共享 helper 不再无条件失败关闭合法输入。
+const windowsShellUnsafePattern = /[\u0000-\u0008\u000a-\u001f"&|<>^]/;
+const windowsShellEnvExpansionPattern = /%[^%\s]+%|![^!\s]+!/;
 const windowsShellNeedsQuotePattern = /\s/;
-export function quoteArgsForWindowsShell(args) {
+const hasUnsafeWindowsShellChars = (value, { allowEnvExpansionChars = false } = {}) =>
+  windowsShellUnsafePattern.test(value) ||
+  (!allowEnvExpansionChars && windowsShellEnvExpansionPattern.test(value));
+export function quoteArgsForWindowsShell(args, options = {}) {
   return args.map((arg) => {
-    if (windowsShellUnsafePattern.test(arg)) {
-      throw new Error(`refusing to quote argument containing a double quote, control character (other than tab), or cmd metacharacter for cmd.exe: ${JSON.stringify(arg)}`);
+    if (hasUnsafeWindowsShellChars(arg, options)) {
+      throw new Error(`refusing to quote argument containing a double quote, control character (other than tab), cmd metacharacter, or paired %VAR%/!VAR! env expansion for cmd.exe: ${JSON.stringify(arg)}`);
     }
     if (arg === "") return '""';
     if (windowsShellNeedsQuotePattern.test(arg)) {
@@ -54,8 +60,8 @@ export function quoteArgsForWindowsShell(args) {
 // 与参数同一规则处理命令本身：shell:true 的整条命令行字符串里，命令也必须先引用
 // （完整路径含空格时）。路径含双引号/换行或以反斜杠结尾（引用后收尾引号会被转义、
 // 或可借此注入）时拒绝执行，而不是拼出可被路径内容操纵的 cmd 行。
-export function quoteWindowsShellCommand(command) {
-  if (!command || windowsShellUnsafePattern.test(command) || /\\$/.test(command)) {
+export function quoteWindowsShellCommand(command, options = {}) {
+  if (!command || hasUnsafeWindowsShellChars(command, options) || /\\$/.test(command)) {
     throw new Error(`refusing to run unsafe Windows shell command path: ${JSON.stringify(command)}`);
   }
   // F-16: 元字符在命令路径中一律拒绝（见上），引号仅用于含空白的完整路径。
@@ -68,6 +74,9 @@ export function spawnFailureExitCode(result) {
   // F-13: result.error（spawn 失败/timeout/maxBuffer kill 等）一律显式失败 1——
   // Node 在 buffering 失败时可能同时给出 status:0，系统一传播 status 会把子进程失败
   // 洗成成功（shim 继续下一步并最终退出 0）；error 与非零 status 共存也同样失败关闭。
+  // F-21: 保留显式非零 status（2=platform-not-win32 等）以维持退出码契约/诊断；
+  // 仅 status:0/null 与 error/signal 共存时映射 1，不得洗成成功，也不得塌缩为 1。
+  if (typeof result.status === "number" && result.status !== 0) return result.status;
   if (result.error || result.signal) return 1;
   if (typeof result.status === "number") return result.status;
   return 1;

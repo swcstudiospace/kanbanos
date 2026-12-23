@@ -118,7 +118,7 @@ function scrubSmokeText(text) {
     const values = [...new Set([tokenForScrub, errorForScrub, rawSecretForScrub].filter(Boolean))];
     const literalVariants = new Set();
     for (const value of values) {
-      for (const variant of [value, encodeURIComponent(value), encodeURI(value), Buffer.from(value).toString('base64'), Buffer.from(value).toString('base64url'), Buffer.from(value).toString('hex'), Buffer.from(value).toString('hex').toUpperCase(), Buffer.from(value, 'utf16le').toString('base64'), Buffer.from(value, 'utf16le').toString('hex')]) if (variant) { literalVariants.add(variant); for (let len = 8; len <= 16; len++) for (let i = 0; i + len <= variant.length; i++) literalVariants.add(variant.slice(i, i + len)); }
+      for (const variant of [value, encodeURIComponent(value), encodeURI(value), JSON.stringify(value).slice(1, -1), Buffer.from(value).toString('base64'), Buffer.from(value).toString('base64url'), Buffer.from(value).toString('hex'), Buffer.from(value).toString('hex').toUpperCase(), Buffer.from(value, 'utf16le').toString('base64'), Buffer.from(value, 'utf16le').toString('hex')]) if (variant) { literalVariants.add(variant); for (let len = 8; len <= 16; len++) for (let i = 0; i + len <= variant.length; i++) literalVariants.add(variant.slice(i, i + len)); }
     }
     for (const frag of fragments) literalVariants.add(frag);
     // F-15: separator-tolerant regexes cover not only full token/error values but also
@@ -128,7 +128,7 @@ function scrubSmokeText(text) {
     // distinct secret set (cacheKey above); rawSecretForScrub full text stays literal-only.
     const sepLiterals = new Set();
     for (const value of [tokenForScrub, errorForScrub].filter(Boolean)) {
-      for (const enc of [value, encodeURIComponent(value), encodeURI(value), Buffer.from(value).toString('base64'), Buffer.from(value).toString('base64url'), Buffer.from(value).toString('hex'), Buffer.from(value).toString('hex').toUpperCase(), Buffer.from(value, 'utf16le').toString('base64'), Buffer.from(value, 'utf16le').toString('hex')]) {
+      for (const enc of [value, encodeURIComponent(value), encodeURI(value), JSON.stringify(value).slice(1, -1), Buffer.from(value).toString('base64'), Buffer.from(value).toString('base64url'), Buffer.from(value).toString('hex'), Buffer.from(value).toString('hex').toUpperCase(), Buffer.from(value, 'utf16le').toString('base64'), Buffer.from(value, 'utf16le').toString('hex')]) {
         if (!enc) continue;
         sepLiterals.add(enc);
         for (let len = 8; len <= 16; len++) for (let i = 0; i + len <= enc.length; i++) sepLiterals.add(enc.slice(i, i + len));
@@ -294,6 +294,8 @@ function scrubSmokeValue(v) {
     // （electron-updater 无 AbortSignal，超时 race 不能取消底层请求、迟到命中可能晚于取证）——
     // 故超时记 distinct 'timeout:' 并由外层判为证据失败（失败关闭），不依赖 120s 外层总超时丢弃证据；
     // rejected 仅当错误可归因于 api.github.com 时才被外层接受，任意拒绝不算通过。
+    // F-26: capture unbound upstream fn identity before stubbing; bound copy cannot prove genuineness.
+    globalThis.__smokeUpstreamCheckForUpdates = autoUpdater.checkForUpdates;
     originalCheckForUpdates = autoUpdater.checkForUpdates.bind(autoUpdater);
     stubCheckForUpdates = () => { checkStubCalls++; return Promise.resolve(null); };
     autoUpdater.checkForUpdates = stubCheckForUpdates;
@@ -428,7 +430,7 @@ function scrubSmokeValue(v) {
       let realCheckFn;
       if (autoUpdater.checkForUpdates !== stubCheckForUpdates) { realCheckFn = autoUpdater.checkForUpdates; }
       else { try { delete autoUpdater.checkForUpdates; } catch {} realCheckFn = autoUpdater.checkForUpdates; }
-      realCheckUsedCurrentProperty = typeof realCheckFn === 'function' && realCheckFn !== stubCheckForUpdates;
+      realCheckUsedCurrentProperty = typeof realCheckFn === 'function' && realCheckFn !== stubCheckForUpdates && realCheckFn === globalThis.__smokeUpstreamCheckForUpdates;
       const realPromise = (async () => realCheckFn.call(autoUpdater))();
       const deadline = new Promise((resolveDeadline, rejectDeadline) => { realCheckTimer = setTimeout(() => { realCheckTimedOut = true; rejectDeadline(new Error('real GitHub check deadline exceeded')); }, 15000); });
       try {
@@ -790,7 +792,8 @@ const assertPackagedGithubFeed = (result, label, { requireApplied }) => {
   if (requireApplied) {
     assert.equal(result.appliedFeedProvider, "github", label + ": final applied feed (getFeedURL sampled) must be the official GitHub feed, got calls=" + JSON.stringify(calls) + " applied=" + String(result.appliedFeedProvider));
   } else {
-    assert.ok(result.appliedFeedProvider === null || result.appliedFeedProvider === "github", label + ": applied feed sample, when present, must be the official GitHub feed, got calls=" + JSON.stringify(calls) + " applied=" + String(result.appliedFeedProvider));
+    // F-25: nsis/triggerInstall also samples at emission (fixture final sample), so null is no longer legitimate — require github.
+    assert.equal(result.appliedFeedProvider, "github", label + ": applied feed sample must be the official GitHub feed, got calls=" + JSON.stringify(calls) + " applied=" + String(result.appliedFeedProvider));
   }
   assert.ok(!result.logs.some((line) => line.includes("generic dev update feed applied")), label + ": packaged must not apply a generic feed by any evidence channel");
 };
@@ -913,6 +916,7 @@ if (variant === "nsis") {
       if (sc.skipRealCheck) assert.equal(result.realCheckOutcome, "not-run", "appimage subset must skip the live GitHub check (evidence: feed capture/applied provider + evil zero)");
       else {
         assert.notEqual(result.realCheckOutcome, "not-run", "packaged evil-zero evidence must follow a real checkForUpdates invocation, not only the stubbed-check window");
+        assert.equal(result.realCheckUsedCurrentProperty, true, "real check must be the upstream fn captured before stubbing (identity-checked), got " + String(result.realCheckUsedCurrentProperty));
         // F-33/F-37: timeout 一律不通过；rejected 仅接受可归因 api.github.com 的错误
         // （离线/限流下 GitHub 请求失败），指向错误不可达主机的拒绝不构成 GitHub feed 证据。
         assert.ok(result.realCheckOutcome === "resolved" || /^rejected:.*api\.github\.com/.test(String(result.realCheckOutcome)), "packaged evil-zero evidence requires resolved real check or api.github.com-attributable rejection (timeout/any other rejection fails), got: " + String(result.realCheckOutcome));
@@ -1085,6 +1089,8 @@ async function runFixture(scenario, root, extraEnv) {
     const persistedOutput = scrub(output);
     // 先落盘脱敏日志再断言泄漏：断言失败不得吞掉日志或原始 Electron 错误诊断。
     try { if (!runtimeLogPersisted) { runtimeLogPersisted = true; await writeFile(resolve(root, "runtime.log"), persistedOutput); } } catch (error) { cleanupError ??= error; }
+    // F-24: assert on raw (pre-scrub) output too, so a fixture scrub miss fails loudly instead of being tautologically hidden by parent scrub.
+    try { assertNoSensitiveLeak(output, "raw output for " + scenario.name); } catch (error) { cleanupError ??= error; }
     try { assertNoSensitiveLeak(persistedOutput, "runtime.log for " + scenario.name); } catch (error) { cleanupError ??= error; }
     await electronApp?.close().catch(() => {});
   }
