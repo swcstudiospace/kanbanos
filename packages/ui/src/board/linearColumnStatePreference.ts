@@ -28,16 +28,21 @@ function readAll(): Record<string, LinearColumnStateOverrides> {
 }
 
 /**
- * Scope key (F-29/F-30): a non-blank trimmed identity wins over path (same
- * identity shared across paths); blank/missing identity falls back to the
- * path-only key.
+ * Scope key (F-7): BOTH the trimmed identity and the path, JSON-encoded as a
+ * pair. Identity alone (the previous key) let distinct paths sharing a
+ * copied/colliding identity — or a blank identity whose path text equals
+ * another workspace's identity — share one override map, so one workspace's
+ * saved Linear state name could be executed for another's tasks. The pair
+ * also namespaces the two fields, so no identity/path text can collide
+ * across the boundary. (Maps saved under the old identity-only/path-only
+ * keys are simply no longer read; the user re-saves under the paired key.)
  */
 function workspaceKey(workspacePath: string, workspaceIdentity?: string): string {
   const identity = workspaceIdentity?.trim() ?? "";
-  return identity === "" ? workspacePath : identity;
+  return JSON.stringify([identity, workspacePath]);
 }
 
-/** 作用域键与 storage key 同源（trim 后 identity 或 path），避免 ' ws-1 ' 与 'ws-1' 误判为不同 scope。 */
+/** 作用域键与 storage key 同源（trim 后 identity 与 path 的配对），避免 ' ws-1 ' 与 'ws-1' 误判为不同 scope。 */
 export function linearColumnStateScopeKey(workspacePath: string, workspaceIdentity?: string): string {
   return workspaceKey(workspacePath, workspaceIdentity);
 }

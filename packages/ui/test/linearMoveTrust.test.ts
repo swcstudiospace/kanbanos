@@ -133,10 +133,17 @@ describe("linearMoveTrust", () => {
     expect(serializeLinearColumnStateOverrides({ done: "Shipped", running: "Shipping" })).toBe(
       serializeLinearColumnStateOverrides({ running: "Shipping", done: "Shipped" }),
     );
+    // F-7: same trimmed identity on a different path is a different scope.
     expect(linearColumnStateScopeKey("/repo", " ws-1 ")).toBe(
+      linearColumnStateScopeKey("/repo", "ws-1"),
+    );
+    expect(linearColumnStateScopeKey("/repo", " ws-1 ")).not.toBe(
       linearColumnStateScopeKey("/other", "ws-1"),
     );
-    expect(linearColumnStateScopeKey("/repo", "  ")).toBe("/repo");
+    expect(linearColumnStateScopeKey("/repo", "  ")).toBe(linearColumnStateScopeKey("/repo", ""));
+    expect(linearColumnStateScopeKey("/repo", "  ")).not.toBe(linearColumnStateScopeKey("/repo", "ws-1"));
+    // Namespaced pair: a blank-identity path never collides with an identity text.
+    expect(linearColumnStateScopeKey("/repo", " /repo ")).not.toBe(linearColumnStateScopeKey("/repo", "  "));
   });
   it("F-1 wiring sequence: only in-window edit+save is trusted; reload/scope change never adopts persisted map", () => {
     const linear = [{ source: "linear" as const, id: "SPE-1", identifier: "SPE-1" }];
@@ -192,7 +199,9 @@ describe("linearMoveTrust", () => {
     );
     expect(writeSafeLocalStorage("k", "v")).toBe(false);
     vi.unstubAllGlobals();
-    expect(writeSafeLocalStorage("k", "v")).toBe(true);
+    // F-6: no window/storage at all (SSR) — nothing persisted, so false.
+    expect(writeSafeLocalStorage("k", "v")).toBe(false);
+    expect(writeLinearColumnStateOverrides("/a", undefined, { done: "Shipped" })).toBe(false);
   });
   it("Enter saves mapping, other keys do not; IME composing Enter does not (F-7)", () => {
     expect(shouldSaveMappingOnKey("Enter")).toBe(true);
@@ -206,10 +215,11 @@ describe("linearMoveTrust", () => {
 
 describe("linearColumnStatePreference (F-9)", () => {
   const KEY = "kanbanos-board-linear-column-states";
-  it("round-trips per workspace; identity (trimmed) wins over path, blank identity falls back to path", () => {
+  it("round-trips per workspace; scope is the (trimmed identity, path) pair (F-7)", () => {
     installStorage();
     expect(writeLinearColumnStateOverrides("/repo", " ws-1 ", { done: "Shipped" })).toBe(true);
-    expect(readLinearColumnStateOverrides("/other", "ws-1")).toEqual({ done: "Shipped" });
+    // Same identity on a different path must NOT inherit the override (F-7).
+    expect(readLinearColumnStateOverrides("/other", "ws-1")).toEqual({});
     expect(readLinearColumnStateOverrides("/repo", "ws-1")).toEqual({ done: "Shipped" });
     expect(writeLinearColumnStateOverrides("/repo", "  ", { backlog: "Todo+" })).toBe(true);
     expect(readLinearColumnStateOverrides("/repo")).toEqual({ backlog: "Todo+" });
@@ -222,16 +232,18 @@ describe("linearColumnStatePreference (F-9)", () => {
     expect(writeLinearColumnStateOverrides("/a", undefined, {})).toBe(true);
     expect(readLinearColumnStateOverrides("/a")).toEqual({});
     expect(readLinearColumnStateOverrides("/b")).toEqual({ done: "Closed" });
-    expect(JSON.parse(store.get(KEY) ?? "{}")).toEqual({ "/b": { done: "Closed" } });
+    expect(JSON.parse(store.get(KEY) ?? "{}")).toEqual({
+      [linearColumnStateScopeKey("/b")]: { done: "Closed" },
+    });
   });
   it("normalizes on write and tolerates polluted/corrupt stored payloads on read", () => {
-    installStorage({ [KEY]: JSON.stringify({ "/a": { done: " Done ", bogus: "X", running: 42 } }) });
+    installStorage({ [KEY]: JSON.stringify({ [linearColumnStateScopeKey("/a")]: { done: " Done ", bogus: "X", running: 42 } }) });
     expect(readLinearColumnStateOverrides("/a")).toEqual({});
     installStorage({ [KEY]: "not-json{" });
     expect(readLinearColumnStateOverrides("/a")).toEqual({});
     installStorage({ [KEY]: JSON.stringify(["x"]) });
     expect(readLinearColumnStateOverrides("/a")).toEqual({});
-    installStorage({ [KEY]: JSON.stringify({ "/a": { done: "  Shipped " } }) });
+    installStorage({ [KEY]: JSON.stringify({ [linearColumnStateScopeKey("/a")]: { done: "  Shipped " } }) });
     expect(readLinearColumnStateOverrides("/a")).toEqual({ done: "Shipped" });
   });
   it("__proto__ workspace key round-trips as own property (null-prototype record)", () => {
@@ -239,10 +251,11 @@ describe("linearColumnStatePreference (F-9)", () => {
     expect(writeLinearColumnStateOverrides("/repo", "__proto__", { done: "Shipped" })).toBe(true);
     expect(readLinearColumnStateOverrides("/repo", "__proto__")).toEqual({ done: "Shipped" });
     const stored = JSON.parse(store.get(KEY) ?? "{}") as Record<string, unknown>;
-    expect(Object.prototype.hasOwnProperty.call(stored, "__proto__")).toBe(true);
-    // Polluted stored JSON with a __proto__ key is read back as an own property.
+    expect(Object.prototype.hasOwnProperty.call(stored, linearColumnStateScopeKey("/repo", "__proto__"))).toBe(true);
+    // A bare "__proto__" top-level key no longer matches any (identity,path)
+    // pair scope (F-7), and must not pollute prototypes either.
     installStorage({ [KEY]: '{"__proto__":{"done":"Shipped"}}' });
-    expect(readLinearColumnStateOverrides("/any", "__proto__")).toEqual({ done: "Shipped" });
+    expect(readLinearColumnStateOverrides("/any", "__proto__")).toEqual({});
     expect(({} as Record<string, unknown>).done).toBeUndefined();
   });
   it("save failure: throwing/unavailable storage returns false (no fake saved state)", () => {

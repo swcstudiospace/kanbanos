@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   LINEAR_COLUMN_STATE,
   normalizeLinearColumnStateOverrides,
@@ -73,7 +73,15 @@ export function LinearMoveControl({
   const [ownSavedSerialized, setOwnSavedSerialized] = useState<string | null>(null);
   const [prevScopeKey, setPrevScopeKey] = useState(scopeKey);
   const [prevSerializedProp, setPrevSerializedProp] = useState(serializedProp);
+  // Generation guard for move() (F-5): each started move and each scope
+  // change/unmount bumps this; a move settling with a stale generation must
+  // not touch feedback/busy or fire onMoved on the reused instance.
+  const moveGenerationRef = useRef(0);
+  useEffect(() => () => {
+    moveGenerationRef.current += 1;
+  }, []);
   if (prevScopeKey !== scopeKey) {
+    moveGenerationRef.current += 1;
     setPrevScopeKey(scopeKey);
     setPrevSerializedProp(serializedProp);
     setOwnSavedSerialized(null);
@@ -138,6 +146,7 @@ export function LinearMoveControl({
   };
 
   const move = async () => {
+    const generation = ++moveGenerationRef.current;
     setBusy(true);
     setFeedback(null);
     try {
@@ -152,10 +161,14 @@ export function LinearMoveControl({
         allowColumnStateOverrides: true,
         getToken: () => load(TRACKER_CREDENTIALS.linear),
       });
+      // Stale move (scope changed, a newer move started, or unmounted while
+      // in flight): apply nothing — no feedback, no onMoved, and the finally
+      // below must not clear the new scope's busy state (F-5).
+      if (generation !== moveGenerationRef.current) return;
       setFeedback(result);
       if (result.ok) onMoved();
     } finally {
-      setBusy(false);
+      if (generation === moveGenerationRef.current) setBusy(false);
     }
   };
 
@@ -191,11 +204,23 @@ export function LinearMoveControl({
         const plan = planLinearColumnMove(column, task.linkedIssues ?? [], trustedOverrides, {
           allowColumnStateOverrides: true,
         });
-        return plan.ok ? (
+        if (!plan.ok) return null;
+        // Provenance (F-7): a saved-mapping target must say so (and name the
+        // column default it replaces), not just show the state name.
+        const savedState =
+          column in LINEAR_COLUMN_STATE ? trustedOverrides[column as keyof typeof LINEAR_COLUMN_STATE] : undefined;
+        return savedState !== undefined ? (
+          <span className="text-xs text-muted-foreground" data-testid="board-linear-move-target">
+            {intl.formatMessage(
+              { id: "board.move.targetStateSaved" },
+              { state: plan.targetState, defaultState: LINEAR_COLUMN_STATE[column as keyof typeof LINEAR_COLUMN_STATE] },
+            )}
+          </span>
+        ) : (
           <span className="text-xs text-muted-foreground" data-testid="board-linear-move-target">
             {intl.formatMessage({ id: "board.move.targetState" }, { state: plan.targetState })}
           </span>
-        ) : null;
+        );
       })()}
       {feedback ? (
         <p

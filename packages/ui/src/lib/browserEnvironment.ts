@@ -67,12 +67,11 @@ export function readSafeLocalStorage(key: string): string | null {
 export function writeSafeLocalStorage(key: string, value: string): boolean {
   try {
     const storage = getSafeLocalStorage();
-    // No storage (SSR/no window): legacy no-op success, not a save failure (F-20).
-    // In a browser environment, a missing/unusable storage means access was
-    // blocked or denied and nothing was persisted — report failure instead
-    // of a fake success (F-2). The typeof checks short-circuit/throw into
-    // the catch below when the accessors themselves throw.
-    if (!storage) return typeof window === "undefined" && typeof localStorage === "undefined";
+    // No usable storage — blocked/denied in a browser, or absent entirely
+    // (SSR/no window): nothing was persisted either way, so report failure.
+    // Caller-facing "saved" feedback must never claim a write that did not
+    // happen (F-6); fire-and-forget callers ignore the result.
+    if (!storage) return false;
     storage.setItem(key, value);
     return true;
   } catch {
