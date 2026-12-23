@@ -842,13 +842,22 @@ export function createBedrockConverseFetch(
         `Amazon Bedrock credentials are only sent to https://bedrock-runtime.{region}.amazonaws.com hosts; refusing ${base.origin}`,
       );
     }
-    const hostRegion = /^bedrock-runtime\.([a-z0-9-]+)\.amazonaws\.com(?:\.cn)?$/.exec(base.host)?.[1];
+    // Match/rewrite by hostname, not host: host includes any non-default
+    // port, which would defeat the pattern and leave the request on the
+    // template region while SigV4 signs for the credential region.
+    const hostRegion = /^bedrock-runtime\.([a-z0-9-]+)\.amazonaws\.com(?:\.cn)?$/.exec(base.hostname)?.[1];
     const region = credentials.region;
     if (!KNOWN_AWS_REGIONS.has(region)) {
       throw new Error("Amazon Bedrock region is not a known AWS region; refusing to sign a request for it");
     }
     const partitionSuffix = region.startsWith("cn-") ? "amazonaws.com.cn" : "amazonaws.com";
-    if (hostRegion !== undefined) base.host = `bedrock-runtime.${region}.${partitionSuffix}`;
+    if (hostRegion !== undefined) base.hostname = `bedrock-runtime.${region}.${partitionSuffix}`;
+    // "." / ".." survive encodeURIComponent but URL parsing normalizes them
+    // away on the wire, so the signed path would differ from the request
+    // path. No legitimate Bedrock model id is a dot segment; fail closed.
+    if (model === "." || model === "..") {
+      throw new Error(`Amazon Bedrock model id is invalid: refusing dot-segment model id ${JSON.stringify(model)}`);
+    }
     const prefix = base.pathname.replace(/\/chat\/completions$/, "").replace(/\/+$/, "");
     const urlPath = `${prefix}/model/${encodeURIComponent(model)}/converse-stream`;
     const url = `${base.origin}${urlPath}`;

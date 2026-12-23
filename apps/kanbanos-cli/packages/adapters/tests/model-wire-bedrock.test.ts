@@ -175,6 +175,37 @@ describe("bedrock-converse-stream wire mapping", () => {
     }
   });
 
+  it("non-default port: region re-pointing rewrites by hostname and preserves the port", async () => {
+    const init = { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) };
+    let seenHost = "";
+    let seenAuthorization: string | null = null;
+    const underlying = vi.fn<typeof fetch>(async (input, init) => {
+      seenHost = new URL(input instanceof Request ? input.url : String(input)).host;
+      seenAuthorization = new Headers(init?.headers).get("authorization");
+      return new Response(bedrockFrames(), { headers: { "content-type": "application/vnd.amazon.eventstream" } });
+    });
+    await createBedrockConverseFetch(underlying, { apiKey: TEST_CREDENTIALS })(
+      "https://bedrock-runtime.us-east-1.amazonaws.com:8443/chat/completions",
+      init,
+    );
+    expect(seenHost).toBe("bedrock-runtime.eu-west-1.amazonaws.com:8443");
+    expect(seenAuthorization).toContain("/eu-west-1/bedrock/aws4_request");
+  });
+
+  it("model '.' or '..' fails closed instead of signing a path URL parsing normalizes away", async () => {
+    const underlying = vi.fn<typeof fetch>(async () => new Response("never"));
+    const shim = createBedrockConverseFetch(underlying, { apiKey: TEST_CREDENTIALS });
+    for (const model of [".", ".."]) {
+      await expect(
+        shim("https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions", {
+          method: "POST",
+          body: JSON.stringify({ model, messages: [{ role: "user", content: "hi" }] }),
+        }),
+      ).rejects.toThrow(/dot-segment model id/);
+    }
+    expect(underlying).not.toHaveBeenCalled();
+  });
+
   it("stream:true 时 eventstream delta 译回 SSE chunk 文本", async () => {
     const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
       const request = new Request(input, init);
