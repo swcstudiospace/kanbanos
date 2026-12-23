@@ -92,7 +92,13 @@ function scrubSmokeText(text) {
       const parsed = JSON.parse(rawSecretForScrub);
       if (!tokenForScrub && typeof parsed.token === 'string') tokenForScrub = parsed.token;
       if (!errorForScrub && typeof parsed.error === 'string') errorForScrub = parsed.error;
-    } catch {}
+    } catch {
+      // 部分/损坏的原始文本仍可正则提取 token/error 值作脱敏种子（失败关闭不依赖完整 JSON）。
+      const tokenMatch = rawSecretForScrub.match(/"token"\\s*:\\s*"([^"]*)"/);
+      const errorMatch = rawSecretForScrub.match(/"error"\\s*:\\s*"([^"]*)"/);
+      if (!tokenForScrub && tokenMatch) tokenForScrub = tokenMatch[1];
+      if (!errorForScrub && errorMatch) errorForScrub = errorMatch[1];
+    }
   }
   const cacheKey = [tokenForScrub, errorForScrub, rawSecretForScrub].join('\0');
   if (cacheKey !== scrubCacheKey) {
@@ -110,7 +116,7 @@ function scrubSmokeText(text) {
     const values = [...new Set([tokenForScrub, errorForScrub, rawSecretForScrub].filter(Boolean))];
     const literalVariants = new Set();
     for (const value of values) {
-      for (const variant of [value, encodeURIComponent(value), encodeURI(value), Buffer.from(value).toString('base64'), Buffer.from(value).toString('base64url'), Buffer.from(value).toString('hex'), Buffer.from(value).toString('hex').toUpperCase(), Buffer.from(value, 'utf16le').toString('base64'), Buffer.from(value, 'utf16le').toString('hex')]) if (variant) { literalVariants.add(variant); for (let i = 0; value.length <= 64 && i + 8 <= variant.length; i++) literalVariants.add(variant.slice(i, i + 8)); }
+      for (const variant of [value, encodeURIComponent(value), encodeURI(value), Buffer.from(value).toString('base64'), Buffer.from(value).toString('base64url'), Buffer.from(value).toString('hex'), Buffer.from(value).toString('hex').toUpperCase(), Buffer.from(value, 'utf16le').toString('base64'), Buffer.from(value, 'utf16le').toString('hex')]) if (variant) { literalVariants.add(variant); for (let i = 0; i + 8 <= variant.length; i++) literalVariants.add(variant.slice(i, i + 8)); }
     }
     for (const frag of fragments) literalVariants.add(frag);
     // F-15: separator-tolerant regexes cover not only full token/error values but also
@@ -157,7 +163,10 @@ try {
   smokeError = parsedSecret.error || '';
   if (!smokeToken || !smokeError) throw new Error('smoke secret file missing token/error');
 } catch (error) {
-  console.error('smoke secret delivery failed: ' + scrubSmokeText(error && error.message ? error.message : error));
+  // F-7: 尚无任何密钥材料落入 rawSecretForScrub/smokeToken/smokeError 时，错误消息
+  // 可能回显文件内容且无从脱敏——失败关闭地只发泛化消息，绝不输出原始 error.message。
+  const hasScrubMaterial = Boolean(rawSecretForScrub || smokeToken || smokeError);
+  console.error(hasScrubMaterial ? 'smoke secret delivery failed: ' + scrubSmokeText(error && error.message ? error.message : error) : 'smoke secret delivery failed');
   process.exit(1);
 }
 // 夹具内先脱敏再输出（隔离 logger 也走 console.log）：父进程事后脱敏无法回收已写入管道的子进程输出。
@@ -256,10 +265,18 @@ function scrubSmokeValue(v) {
   // F-34: 只捕获显式 options 字段；非对象/无 provider 时记 null，绝不以构造器名/String(f) 冒充 provider。
   // F-21: record the string-overload argument as url (previously discarded as url:null,
   // so assertPackagedGithubFeed's url/generic checks missed setFeedURL(evilUrlString)).
-  autoUpdater.setFeedURL = (...args) => { const f = args[0]; const isOptions = f && typeof f === "object" && (typeof f.provider === "string" || f.owner !== undefined || f.repo !== undefined || f.url !== undefined); const capture = isOptions ? { provider: typeof f.provider === "string" ? f.provider : null, owner: f.owner ?? null, repo: f.repo ?? null, url: f.url ?? null } : { provider: null, owner: null, repo: null, url: typeof f === "string" ? f : null, argType: f === null ? "null" : typeof f }; feedCalls.push([capture]); return originalSetFeedURL(...args); };
+  const captureFeedCall = (...args) => { const f = args[0]; const isOptions = f && typeof f === "object" && (typeof f.provider === "string" || f.owner !== undefined || f.repo !== undefined || f.url !== undefined); const capture = isOptions ? { provider: typeof f.provider === "string" ? f.provider : null, owner: f.owner ?? null, repo: f.repo ?? null, url: f.url ?? null } : { provider: null, owner: null, repo: null, url: typeof f === "string" ? f : null, argType: f === null ? "null" : typeof f }; feedCalls.push([capture]); };
+  autoUpdater.setFeedURL = (...args) => { captureFeedCall(...args); return originalSetFeedURL(...args); };
+  // F-8: 实例包装之外再包装原型上的 setFeedURL——electron-updater 内部经
+  // AppUpdater.prototype 直接调用（或捕获原型引用）时同样被捕获，不再只剩
+  // getFeedURL 采样一条证据通道。实例调用走上面的实例包装并直调绑定时的原始
+  // 函数，不会经原型包装二次计数。
+  const updaterProto = Object.getPrototypeOf(autoUpdater);
+  if (updaterProto && typeof updaterProto.setFeedURL === 'function' && updaterProto.setFeedURL !== autoUpdater.setFeedURL) { const originalProtoSetFeedURL = updaterProto.setFeedURL; updaterProto.setFeedURL = function (...args) { captureFeedCall(...args); return originalProtoSetFeedURL.apply(this, args); }; }
   let originalCheckForUpdates = null;
   let checkStubStillInstalledAtInit = null;
   let realCheckOutcome = 'not-run';
+  let realCheckUsedCurrentProperty = null;
   let appliedFeedProvider = null;
   if (scenario.packaged) {
     // 打包态只观察本地决策：init 期间实际应用的 feed 由 feedCalls 在 init 时捕获（外层断言
@@ -402,7 +419,15 @@ function scrubSmokeValue(v) {
       // api.github.com/code/url 归因时才被外层接受；错 feed 指向不可达主机的拒绝不算通过。
       let realCheckTimedOut = false;
       let realCheckTimer = null;
-      const realPromise = (async () => originalCheckForUpdates())();
+      // F-9: 真实 check 必须调用调用时刻实例/原型上现存的方法，而非 stub 安装时
+      // 绑定的旧引用——init 若捕获或替换了该属性，旧绑定可能查的是过期状态或
+      // 另一个 updater 实例。stub 仍在实例上则删去实例影子属性、取原型现存方法；
+      // 已被替换成非 stub 函数则直接调用现存属性，并记录证据供外层断言。
+      let realCheckFn;
+      if (autoUpdater.checkForUpdates !== stubCheckForUpdates) { realCheckFn = autoUpdater.checkForUpdates; }
+      else { try { delete autoUpdater.checkForUpdates; } catch {} realCheckFn = autoUpdater.checkForUpdates; }
+      realCheckUsedCurrentProperty = typeof realCheckFn === 'function' && realCheckFn !== stubCheckForUpdates;
+      const realPromise = (async () => realCheckFn.call(autoUpdater))();
       const deadline = new Promise((resolveDeadline, rejectDeadline) => { realCheckTimer = setTimeout(() => { realCheckTimedOut = true; rejectDeadline(new Error('real GitHub check deadline exceeded')); }, 15000); });
       try {
         await Promise.race([realPromise, deadline]);
@@ -475,7 +500,7 @@ function scrubSmokeValue(v) {
     autoFlags,
     stateKind: getAutoUpdaterState().kind,
     trustedRequests, evilRequests, tokenCalls, endpointCalls, checkStubCalls,
-    feedCalls, appliedFeedProvider, realCheckOutcome, updaterKind: globalThis.__smokeUpdater?.constructor?.name ?? null, hostPlatform: process.env.KANBANOS_SOURCE_SMOKE_HOST_PLATFORM ?? null, checkStubStillInstalled: scenario.packaged ? (checkStubStillInstalledAtInit ?? autoUpdater.checkForUpdates === stubCheckForUpdates) : null, defaultOrigin: defaultOriginAtInit, trustedOrigin,
+    feedCalls, appliedFeedProvider, realCheckOutcome, realCheckUsedCurrentProperty, updaterKind: globalThis.__smokeUpdater?.constructor?.name ?? null, hostPlatform: process.env.KANBANOS_SOURCE_SMOKE_HOST_PLATFORM ?? null, checkStubStillInstalled: scenario.packaged ? (checkStubStillInstalledAtInit ?? autoUpdater.checkForUpdates === stubCheckForUpdates) : null, defaultOrigin: defaultOriginAtInit, trustedOrigin,
     installOrder: order.slice(0, probeOrderLength).concat(order.slice(probeOrderLength + downloadVerifyOrder.length)), downloadVerifyOrder, exitCalls, installRejected, installRejections, downloadVerifyResult,
     logs: logs.slice().map((line) => scrubSmokeText(line)),
   });
@@ -736,7 +761,16 @@ const assertPackagedGithubFeed = (result, label, { requireApplied }) => {
   // F-7③: 至少一条 feedCall 且最后一条恰为官方 GitHub（owner/repo 精确、无 url）。requireApplied:false
   // （nsis 变体）同样适用——零 feedCall / appliedFeedProvider=null 不得放行「根本没应用 feed」的回归。
   const lastCall = calls[calls.length - 1];
-  assert.ok(lastCall && lastCall.provider === "github" && lastCall.owner === "swcstudiospace" && lastCall.repo === "kanbanos" && !(typeof lastCall.url === "string" && lastCall.url.length > 0), label + ": last feedCall must be exactly the official GitHub feed (at least one feedCall required), got last=" + JSON.stringify(lastCall ?? null) + " calls=" + JSON.stringify(calls));
+  // F-8: feedCall 证据通道不保证观测到每一次 feed 应用（原型/绑定引用调用可绕过
+  // 实例包装，夹具现已同时包装原型）。有调用记录时最后一条必须是官方 GitHub；
+  // 零记录时退回 appliedFeedProvider 采样且必须恰为 github——requireApplied:false
+  // 路径在零记录+采样为 github 时不再假阴性，零记录+采样缺失/evil 仍失败关闭，
+  // 绕过捕获的 evil 应用会被采样抓获（采样不可用则不放行）。
+  if (calls.length > 0) {
+    assert.ok(lastCall.provider === "github" && lastCall.owner === "swcstudiospace" && lastCall.repo === "kanbanos" && !(typeof lastCall.url === "string" && lastCall.url.length > 0), label + ": last feedCall must be exactly the official GitHub feed, got last=" + JSON.stringify(lastCall ?? null) + " calls=" + JSON.stringify(calls));
+  } else {
+    assert.equal(result.appliedFeedProvider, "github", label + ": no feedCall captured, so sampled applied feed must be the official GitHub feed, got applied=" + String(result.appliedFeedProvider));
+  }
   // F-45/F-7④: when requireApplied, sampled getFeedURL must be official GitHub (no OR fallback
   // to a stale feedCall). triggerInstall paths only sample inside try/catch after install, where
   // a legitimate null (updater built before app ready / getFeedURL unavailable) is allowed —

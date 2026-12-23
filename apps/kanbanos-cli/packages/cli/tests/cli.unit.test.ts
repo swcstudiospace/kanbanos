@@ -1221,6 +1221,9 @@ test("command center keeps local commands usable before login", async () => {
       return {
         getLocale: () => "en-US",
         getModel: () => "openai/gpt-test",
+        // 与 ok-path mock 对齐补 getTheme：回归若在登录前路径误调 getApp，
+        // metadata 的非可选触达面不会先抛 TypeError 掩盖计数器断言信号。
+        getTheme: () => undefined,
         getThoughtLevel: () => "medium",
         runtime: {} as never,
         sessionId: "should-not-be-created",
@@ -1275,6 +1278,7 @@ test("command center localizes the pre-login prompt in zh-CN", async () => {
       return {
         getLocale: () => "zh-CN",
         getModel: () => "openai/gpt-test",
+        getTheme: () => undefined,
         getThoughtLevel: () => "medium",
         runtime: {} as never,
         sessionId: "should-not-be-created",

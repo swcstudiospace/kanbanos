@@ -187,7 +187,8 @@ describe("process provider registry runtime", () => {
           { cause: error ?? undefined },
         );
       }
-      assertObservedExact(onDiskRevision);
+      // 不再在 waitFor 之后同步重断言：watcher 可能在该间隙发布更新的 revision
+      // 造成假阴性；上方 waitFor 内的断言已是精确 revision 契约本身。
       expect(
         runtime.runtime.registryService.getProvider("account:bigmodel-individual-coding-plan"),
       ).toBeUndefined();

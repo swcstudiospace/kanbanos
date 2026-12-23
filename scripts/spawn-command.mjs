@@ -24,17 +24,21 @@ export function resolveSpawnRuntimeOptions(command, platform = process.platform)
 // Windows 上仓库路径含空格时（如 E:\KanbanOS\...），pnpm --dir 的路径会被 cmd 按空格
 // 截断成 E:\Z 并报 ENOENT: lstat。这里按 cmd.exe 规则给含空格的参数补双引号；
 // 无空格参数保持原样，不影响现有无空格路径与 CI 行为。
-// F-5/F-16: cmd 元字符（& | < > ^）与双引号/控制字符/%/! 在 cmd.exe 的某些
-// 解析上下文中即使加引号仍会被解释（%VAR%/!VAR! 在引号内展开、引号终止引用、
-// 换行分隔命令），无法可靠转义，必须失败关闭而非拼入命令行。结尾反斜杠在
-// 引号前同样拒绝：翻倍依赖目标进程的 CRT argv 规则，对 .cmd shim 的 cmd.exe
-// 解析会改写路径，故不做翻倍。
-const windowsShellUnsafePattern = /[\u0000-\u001f"%!&|<>^]/;
+// F-5/F-16: cmd 元字符（& | < > ^）、双引号与控制字符在 cmd.exe 的某些解析
+// 上下文中即使加引号仍会被解释（引号终止引用、换行分隔命令），无法可靠转义，
+// 必须失败关闭而非拼入命令行。结尾反斜杠在引号前同样拒绝：翻倍依赖目标进程的
+// CRT argv 规则，对 .cmd shim 的 cmd.exe 解析会改写路径，故不做翻倍。
+// 制表符 (\u0009) 例外：它是合法空白（见下方 \s needs-quote 检查），含 tab 的
+// 路径/参数应被加引号而非硬失败，故从控制字符范围中排除 \t。
+// % 与 ! 不在此拒绝：字面 %/!（含 %TEMP% 式既有路径）是通用调用方的合法输入，
+// 此前经引号放行；在共享 helper 里一律拒绝会破坏无关调用方。需要严格校验的
+// 调用方（如 smoke-all 从 `where` 解析出的 pnpm 路径）须在本地另行拒绝 %/!。
+const windowsShellUnsafePattern = /[\u0000-\u0008\u000a-\u001f"&|<>^]/;
 const windowsShellNeedsQuotePattern = /\s/;
 export function quoteArgsForWindowsShell(args) {
   return args.map((arg) => {
     if (windowsShellUnsafePattern.test(arg)) {
-      throw new Error(`refusing to quote argument containing a double quote, control character, %, !, or cmd metacharacter for cmd.exe: ${JSON.stringify(arg)}`);
+      throw new Error(`refusing to quote argument containing a double quote, control character (other than tab), or cmd metacharacter for cmd.exe: ${JSON.stringify(arg)}`);
     }
     if (arg === "") return '""';
     if (windowsShellNeedsQuotePattern.test(arg)) {
@@ -61,8 +65,11 @@ export function quoteWindowsShellCommand(command) {
 // spawnSync 被信号终止时 status 为 null；映射为显式失败码 1（由调用方记录 signal），
 // 不能用 `status ?? 1` 静默吞掉信号语义。0 表示成功。
 export function spawnFailureExitCode(result) {
+  // 显式 status 优先原样传播（哪怕 error 同时被填充，如 timeout/maxBuffer kill）：
+  // 子进程真实退出码（如 :nsis 的 2）不得被折叠成 1；仅无 status 时才由
+  // signal/error 映射为 1。
+  if (typeof result.status === "number") return result.status;
   if (result.error || result.signal) return 1;
-  if (typeof result.status === "number") return result.status === 0 ? 0 : result.status;
   return 1;
 }
 

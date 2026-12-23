@@ -32,6 +32,9 @@ const resolveWindowsPnpmPath = () => {
       const basename = candidate.split(/[\\/]/).pop() || "";
       if (basename.toLowerCase() !== name) continue;
       if (!/^[a-zA-Z]:[\\/]/.test(candidate) && !candidate.startsWith("\\\\")) continue;
+      // F-3: 严格校验只适用于此处从 `where` 解析出的 pnpm 路径（共享 quote helper
+      // 不再拒绝字面 %/!）：含 %/! 的候选可能借 cmd 变量展开改道，跳过而非插值进命令行。
+      if (/[%!]/.test(candidate)) continue;
       try {
         quoteWindowsShellCommand(candidate);
         return candidate;
@@ -65,9 +68,13 @@ for (const step of steps) {
   // 并入 shell 命令字符串本身（第二个参数传空数组），cmd.exe 解析整条命令行；
   // 命令本身同样经 quoteWindowsShellCommand 引用。runtimeOptions 不得被丢弃。
   const r = useShell
-    ? spawnSync(`${pnpmCommand} ${quoteArgsForWindowsShell(args).join(" ")}`, [], { stdio: "inherit", ...runtimeOptions, shell: runtimeOptions.shell ?? true })
+    // F-4: shell 分支整条多词命令字符串必须经 cmd.exe，故 shell 强制 true——
+    // runtimeOptions.shell 为 false（或未来定制）时不得保留 false，否则 Node 会
+    // 试图直接 CreateProcess 整个多词字符串。
+    ? spawnSync(`${pnpmCommand} ${quoteArgsForWindowsShell(args).join(" ")}`, [], { stdio: "inherit", ...runtimeOptions, shell: true })
     : spawnSync(pnpmCommand, args, { stdio: "inherit", ...runtimeOptions });
-  if (r.error) { console.error(r.error); process.exit(1); }
+  // F-5: 不在此先按 r.error 退出 1——error 与显式 status 共存时由
+  // spawnFailureExitCode 原样传播真实退出码（如 :nsis 的 2）。
   if (r.signal) console.error(`auto-update-source-security-smoke: pnpm run ${step} terminated by signal ${r.signal}`);
   const exitCode = spawnFailureExitCode(r);
   if (exitCode !== 0) process.exit(exitCode);
