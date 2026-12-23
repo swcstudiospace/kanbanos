@@ -406,6 +406,7 @@ export function createGoogleVertexFetch(
     }
     const isVertexHost =
       parsed !== undefined &&
+      parsed.port === "" &&
       (parsed.hostname === "aiplatform.googleapis.com" ||
         /^[a-z0-9][a-z0-9-]*-aiplatform\.googleapis\.com$/.test(parsed.hostname));
     // 非 Vertex publisher 形状（含相对 URL）：不解析 ADC/project，但仍剥离配置/密钥头后再透传，
@@ -884,9 +885,10 @@ function isEventStreamExceptionFrame(frame: KiroFrame): boolean {
 }
 
 /** Bound/sanitize server-controlled detail like translateKiroErrorResponse:
- * only printable ASCII/whitespace, capped at 500 chars; anything else drops. */
+ * only printable ASCII plus space/tab (never CR/LF: log forging), capped at
+ * 500 chars; anything else drops. */
 function boundedPrintableServerDetail(value: string | undefined): string | undefined {
-  return value !== undefined && value.length > 0 && /^[\x20-\x7e\s]+$/.test(value) ? value.slice(0, 500) : undefined;
+  return value !== undefined && value.length > 0 && /^[\x20-\x7e\t]+$/.test(value) ? value.slice(0, 500) : undefined;
 }
 
 function throwIfKiroExceptionFrame(frame: KiroFrame): void {
@@ -1004,9 +1006,9 @@ async function translateKiroErrorResponse(response: Response): Promise<Response>
   const headerCode = response.headers.get("x-amzn-errortype") ?? response.headers.get("x-amz-error-type");
   const code =
     boundedPrintableServerDetail(detail.code) ?? boundedPrintableServerDetail(headerCode?.split("#").pop());
-  const printable = text.length > 0 && /^[\x20-\x7e\s]+$/.test(text) ? text.slice(0, 500) : undefined;
+  const printable = text.length > 0 && /^[\x20-\x7e\t]+$/.test(text) ? text.slice(0, 500) : undefined;
   const boundedDetailMessage =
-    detail.message !== undefined && /^[\x20-\x7e\s]+$/.test(detail.message) ? detail.message.slice(0, 500) : undefined;
+    detail.message !== undefined && /^[\x20-\x7e\t]+$/.test(detail.message) ? detail.message.slice(0, 500) : undefined;
   const message = boundedDetailMessage ?? printable ?? `Kiro request failed (${response.status})`;
   const headers: Record<string, string> = {};
   for (const name of ["x-request-id", "x-amzn-requestid", "request-id"]) {
@@ -1165,7 +1167,7 @@ export function createKiroFetch(
     // never arbitrary/http gateway origins.
     // A path prefix on that trusted host is still preserved below. (No opt-in:
     // toolUseEvent frames are refused unconditionally.)
-    if (parsedUrl.protocol !== "https:" || !/^runtime\.[a-z0-9-]+\.kiro\.dev$/.test(parsedUrl.hostname)) {
+    if (parsedUrl.protocol !== "https:" || parsedUrl.port !== "" || !/^runtime\.[a-z0-9-]+\.kiro\.dev$/.test(parsedUrl.hostname)) {
       throw new Error(
         `Kiro bearer token is only sent to https://runtime.{region}.kiro.dev hosts; refusing ${parsedUrl.origin}`,
       );

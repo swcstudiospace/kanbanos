@@ -538,9 +538,10 @@ function parseEventStreamFrame(frame: Uint8Array): BedrockFrame | undefined {
 }
 
 /** Bound/sanitize server-controlled detail like translateBedrockErrorResponse:
- * only printable ASCII/whitespace, capped at 500 chars; anything else drops. */
+ * only printable ASCII plus space/tab (never CR/LF: log forging), capped at
+ * 500 chars; anything else drops. */
 function boundedPrintableServerDetail(value: string | undefined): string | undefined {
-  return value !== undefined && value.length > 0 && /^[\x20-\x7e\s]+$/.test(value) ? value.slice(0, 500) : undefined;
+  return value !== undefined && value.length > 0 && /^[\x20-\x7e\t]+$/.test(value) ? value.slice(0, 500) : undefined;
 }
 
 function throwIfBedrockExceptionFrame(frame: BedrockFrame): void {
@@ -656,9 +657,9 @@ async function translateBedrockErrorResponse(response: Response): Promise<Respon
   const headerCode = response.headers.get("x-amzn-errortype") ?? response.headers.get("x-amz-error-type");
   const code =
     boundedPrintableServerDetail(detail.code) ?? boundedPrintableServerDetail(headerCode?.split("#").pop());
-  const printable = text.length > 0 && /^[\x20-\x7e\s]+$/.test(text) ? text.slice(0, 500) : undefined;
+  const printable = text.length > 0 && /^[\x20-\x7e\t]+$/.test(text) ? text.slice(0, 500) : undefined;
   const boundedDetailMessage =
-    detail.message !== undefined && /^[\x20-\x7e\s]+$/.test(detail.message) ? detail.message.slice(0, 500) : undefined;
+    detail.message !== undefined && /^[\x20-\x7e\t]+$/.test(detail.message) ? detail.message.slice(0, 500) : undefined;
   const message = boundedDetailMessage ?? printable ?? `Amazon Bedrock request failed (${response.status})`;
   const headers: Record<string, string> = {};
   for (const name of ["x-request-id", "x-amzn-requestid", "request-id"]) {
@@ -853,7 +854,7 @@ export function createBedrockConverseFetch(
     // SigV4 credentials therefore go only to
     // https://bedrock-runtime.{region}.amazonaws.com[.cn] (cn-* regions use the
     // .amazonaws.com.cn China-partition suffix), never arbitrary/http origins.
-    if (base.protocol !== "https:" || !/^bedrock-runtime\.[a-z0-9-]+\.amazonaws\.com(?:\.cn)?$/.test(base.hostname)) {
+    if (base.protocol !== "https:" || base.port !== "" || !/^bedrock-runtime\.[a-z0-9-]+\.amazonaws\.com(?:\.cn)?$/.test(base.hostname)) {
       throw new Error(
         `Amazon Bedrock credentials are only sent to https://bedrock-runtime.{region}.amazonaws.com hosts; refusing ${base.origin}`,
       );
@@ -870,8 +871,21 @@ export function createBedrockConverseFetch(
     if (hostRegion !== undefined) base.hostname = `bedrock-runtime.${region}.${partitionSuffix}`;
     // "." / ".." survive encodeURIComponent but URL parsing normalizes them
     // away on the wire, so the signed path would differ from the request
-    // path. No legitimate Bedrock model id is a dot segment; fail closed.
-    if (model === "." || model === "..") {
+    // path. Reject any path separator or dot segment — raw or after
+    // percent-decoding (e.g. "/..", "a/../../b", "..%2F..%2Fb") — so the
+    // model id stays a single path segment in the signed URL; no legitimate
+    // Bedrock model id contains a separator or dot segment. Fail closed.
+    let decodedModel = model;
+    try {
+      decodedModel = decodeURIComponent(model);
+    } catch {
+      decodedModel = model;
+    }
+    if (
+      decodedModel.includes("/") ||
+      decodedModel.includes("\\") ||
+      decodedModel.split(/[\\/]/).some((seg) => seg === "." || seg === "..")
+    ) {
       throw new Error(`Amazon Bedrock model id is invalid: refusing dot-segment model id ${JSON.stringify(model)}`);
     }
     const prefix = base.pathname.replace(/\/chat\/completions$/, "").replace(/\/+$/, "");

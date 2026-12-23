@@ -913,6 +913,9 @@ describe("google-vertex / kiro-api wire mapping", () => {
     expect(control).not.toContain("\u0001");
     expect(control).not.toContain("\u001b");
     expect(control).toContain("(no detail)");
+    const crlf = await capture(encodeKiroFrame("exception", { message: "ok\r\nForged log line" }));
+    expect(crlf).toContain("(no detail)");
+    expect(crlf).not.toContain("Forged");
     const fallback = await capture(encodeKiroFrame("exception", { unknown: "B".repeat(5000) }));
     expect(fallback.length).toBeLessThan(600);
     const longType = await capture(encodeKiroFrame(`exception${"E".repeat(5000)}`, { message: "boom" }));

@@ -175,27 +175,22 @@ describe("bedrock-converse-stream wire mapping", () => {
     }
   });
 
-  it("non-default port: region re-pointing rewrites by hostname and preserves the port", async () => {
+  it("non-default port: signed credentials are refused instead of being sent to an arbitrary port", async () => {
     const init = { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) };
-    let seenHost = "";
-    let seenAuthorization: string | null = null;
-    const underlying = vi.fn<typeof fetch>(async (input, init) => {
-      seenHost = new URL(input instanceof Request ? input.url : String(input)).host;
-      seenAuthorization = new Headers(init?.headers).get("authorization");
-      return new Response(bedrockFrames(), { headers: { "content-type": "application/vnd.amazon.eventstream" } });
-    });
-    await createBedrockConverseFetch(underlying, { apiKey: TEST_CREDENTIALS })(
-      "https://bedrock-runtime.us-east-1.amazonaws.com:8443/chat/completions",
-      init,
-    );
-    expect(seenHost).toBe("bedrock-runtime.eu-west-1.amazonaws.com:8443");
-    expect(seenAuthorization).toContain("/eu-west-1/bedrock/aws4_request");
+    const underlying = vi.fn<typeof fetch>(async () => new Response(bedrockFrames(), { headers: { "content-type": "application/vnd.amazon.eventstream" } }));
+    await expect(
+      createBedrockConverseFetch(underlying, { apiKey: TEST_CREDENTIALS })(
+        "https://bedrock-runtime.us-east-1.amazonaws.com:8443/chat/completions",
+        init,
+      ),
+    ).rejects.toThrow(/only sent to https:\/\/bedrock-runtime/);
+    expect(underlying).not.toHaveBeenCalled();
   });
 
   it("model '.' or '..' fails closed instead of signing a path URL parsing normalizes away", async () => {
     const underlying = vi.fn<typeof fetch>(async () => new Response("never"));
     const shim = createBedrockConverseFetch(underlying, { apiKey: TEST_CREDENTIALS });
-    for (const model of [".", ".."]) {
+    for (const model of [".", "..", "/..", "a/../../b", "..%2F..%2Fb", "%2e%2e", "a\\b", "a\\..\\b"]) {
       await expect(
         shim("https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions", {
           method: "POST",
@@ -640,6 +635,9 @@ describe("bedrock-converse-stream wire mapping", () => {
     expect(control).not.toContain("\u0001");
     expect(control).not.toContain("\u001b");
     expect(control).toContain("(no detail)");
+    const crlf = await capture(encodeBedrockFrame("exception", { message: "ok\r\nForged log line" }));
+    expect(crlf).toContain("(no detail)");
+    expect(crlf).not.toContain("Forged");
     const fallback = await capture(encodeBedrockFrame("exception", { unknown: "B".repeat(5000) }));
     expect(fallback.length).toBeLessThan(600);
     const longType = await capture(encodeBedrockFrame(`exception${"E".repeat(5000)}`, { message: "boom" }));

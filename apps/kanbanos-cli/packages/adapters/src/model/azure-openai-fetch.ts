@@ -123,7 +123,7 @@ export function createAzureOpenAIResponsesFetch(
         "Azure OpenAI placeholder tenant host your-resource is not a real resource; replace it with your own resource name before sending the api-key",
       );
     }
-    if (parsed.protocol !== "https:" || !AZURE_ALLOWED_HOST.test(parsed.hostname)) {
+    if (parsed.protocol !== "https:" || parsed.port !== "" || !AZURE_ALLOWED_HOST.test(parsed.hostname)) {
       throw new Error(
         `Azure OpenAI api-key is only sent to https://*.openai.azure.com hosts; refusing ${parsed.origin}`,
       );
@@ -140,6 +140,7 @@ export function createAzureOpenAIResponsesFetch(
       }
       if (
         expected.protocol !== "https:" ||
+        expected.port !== "" ||
         AZURE_PLACEHOLDER_HOSTS.has(expected.hostname) ||
         !AZURE_ALLOWED_HOST.test(expected.hostname) ||
         parsed.hostname !== expected.hostname
