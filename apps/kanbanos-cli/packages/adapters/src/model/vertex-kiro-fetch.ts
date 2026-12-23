@@ -449,34 +449,28 @@ async function accessTokenForAdc(
 function resolveVertexProjectLocation(
   credential?: { project?: string; location?: string },
 ): { project: string; location: string } {
-  const firstNonEmpty = (...values: Array<string | undefined>): string | undefined => {
-    for (const value of values) {
-      if (value !== undefined && value.length > 0) return value;
-    }
-    return undefined;
-  };
+  // F-12: only the kanbanos-specific pin counts; ambient
+  // GOOGLE_CLOUD_PROJECT/GCP_PROJECT/GCLOUD_PROJECT and
+  // GOOGLE_VERTEX_LOCATION/GOOGLE_CLOUD_LOCATION/VERTEX_LOCATION are
+  // commonly set by CI/shared/imported launch configs (same rationale
+  // as Bedrock rejecting ambient AWS_REGION, F-24), so a credential with
+  // no project/location must never silently adopt an ambient one.
   // F-13: the credential's project/location travel in the same
   // providerConfig bundle as the ADC reference, so trusting them alone is
   // a same-bundle tautology (attacker ADC + attacker project under cwd
   // would receive the full generateContent body). The local-operator env
-  // project pin (KANBANOS_VERTEX_PROJECT / GOOGLE_CLOUD_PROJECT / …) is
-  // therefore REQUIRED and, when the credential also carries a project,
-  // must exactly match it; likewise a credential location must match an
-  // env location pin when one is set.
-  const envProject = firstNonEmpty(
-    process.env["KANBANOS_VERTEX_PROJECT"]?.trim() || undefined,
-    process.env["GOOGLE_CLOUD_PROJECT"],
-    process.env["GCP_PROJECT"],
-    process.env["GCLOUD_PROJECT"],
-  );
+  // project pin (KANBANOS_VERTEX_PROJECT only, F-12) is therefore REQUIRED
+  // and, when the credential also carries a project, must exactly match
+  // it; likewise a credential location must match an env location pin.
+  const envProject = process.env["KANBANOS_VERTEX_PROJECT"]?.trim() || undefined;
   if (envProject === undefined) {
     throw new Error(
-      "Google Vertex project must be pinned by the local KANBANOS_VERTEX_PROJECT or GOOGLE_CLOUD_PROJECT environment variable matching the signed-in credential project; the project inside the same provider-config bundle as the ADC reference is not trusted for the destination project",
+      "Google Vertex project must be pinned by the local KANBANOS_VERTEX_PROJECT environment variable matching the signed-in credential project; the project inside the same provider-config bundle as the ADC reference is not trusted for the destination project",
     );
   }
   if (credential?.project !== undefined && credential.project !== envProject) {
     throw new Error(
-      "Google Vertex credential project is invalid: it does not match the local KANBANOS_VERTEX_PROJECT/GOOGLE_CLOUD_PROJECT environment pin; refusing to send the request to the unpinned project",
+      "Google Vertex credential project is invalid: it does not match the local KANBANOS_VERTEX_PROJECT environment pin; refusing to send the request to the unpinned project",
     );
   }
   const project = envProject;
@@ -486,28 +480,23 @@ function resolveVertexProjectLocation(
   // "global") lets an imported bundle select an attacker location under
   // a victim project pin with no local-operator opt-in. A credential
   // location, when present, must match the env pin.
-  const envLocation = firstNonEmpty(
-    process.env["KANBANOS_VERTEX_LOCATION"]?.trim() || undefined,
-    process.env["GOOGLE_VERTEX_LOCATION"],
-    process.env["GOOGLE_CLOUD_LOCATION"],
-    process.env["VERTEX_LOCATION"],
-  );
+  const envLocation = process.env["KANBANOS_VERTEX_LOCATION"]?.trim() || undefined;
   if (envLocation === undefined) {
     throw new Error(
-      "Google Vertex location must be pinned by the local KANBANOS_VERTEX_LOCATION or GOOGLE_VERTEX_LOCATION environment variable matching the signed-in credential location; the location inside the same provider-config bundle as the ADC reference is not trusted for the destination location",
+      "Google Vertex location must be pinned by the local KANBANOS_VERTEX_LOCATION environment variable matching the signed-in credential location; the location inside the same provider-config bundle as the ADC reference is not trusted for the destination location",
     );
   }
   if (credential?.location !== undefined && credential.location !== envLocation) {
     throw new Error(
-      "Google Vertex credential location is invalid: it does not match the local GOOGLE_VERTEX_LOCATION environment pin; refusing to send the request to the unpinned location",
+      "Google Vertex credential location is invalid: it does not match the local KANBANOS_VERTEX_LOCATION environment pin; refusing to send the request to the unpinned location",
     );
   }
   const location = envLocation;
   if (!/^[A-Za-z0-9][A-Za-z0-9-]*$/.test(project)) {
-    throw new Error("Google Vertex project is invalid; sign in with a valid project id or set a valid GOOGLE_CLOUD_PROJECT");
+    throw new Error("Google Vertex project is invalid; sign in with a valid project id or set a valid KANBANOS_VERTEX_PROJECT");
   }
   if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(location)) {
-    throw new Error("Google Vertex location is invalid; sign in with a valid location or set a valid GOOGLE_VERTEX_LOCATION");
+    throw new Error("Google Vertex location is invalid; sign in with a valid location or set a valid KANBANOS_VERTEX_LOCATION");
   }
   return { project, location };
 }
@@ -623,13 +612,13 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
       if (key in node) { delete node[key]; changed = true; }
     }
   };
-  const blankTextIn = (node: unknown): void => {
+  const blankTextIn = (node: unknown, preserveSignatures = false): void => {
     if (typeof node === "string") return; // bare strings are blanked by their parent container below
     if (Array.isArray(node)) {
       for (let i = 0; i < node.length; i += 1) {
         const value = node[i];
         if (typeof value === "string" && value !== "") { node[i] = ""; changed = true; }
-        else blankTextIn(value);
+        else blankTextIn(value, preserveSignatures);
       }
       return;
     }
@@ -641,25 +630,27 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
     }
     for (const [key, value] of Object.entries(node)) {
       if (KEEP_PAYLOAD_KEYS.has(key)) continue;
-      blankTextIn(value);
+      blankTextIn(value, preserveSignatures);
     }
     // Drop the signature only when this node's own (non-kept-payload) text was blanked; a kept
     // functionCall/tool part is unchanged, so its signature still attests to its payload.
     // A node carrying a kept tool payload keeps its signature even when other
     // text on the same node was blanked: Gemini requires that signature back.
     const hasKeptPayload = [...KEEP_PAYLOAD_KEYS].some((key) => key in node);
-    if (changed !== changedBefore && !hasKeptPayload) dropSignatures(node);
+    if (changed !== changedBefore && !hasKeptPayload && !preserveSignatures) dropSignatures(node);
   };
   for (const content of contents) {
     if (!isRecord(content) || (content["role"] !== "model" && content["role"] !== "assistant")) continue;
-    const changedBeforeContent = changed;
-    blankTextIn(content["parts"] ?? content);
-    // Never drop the content-level signature when this content carries a kept
-    // functionCall/functionResponse/tool part: blanking a sibling text part
-    // must not strip the signature Gemini requires on the kept part's replay.
+    // F-3: decide signature preservation at the content level BEFORE
+    // blanking: when this content carries a kept functionCall/tool part,
+    // every signature in the content (content-level and sibling parts)
+    // attests to the kept call Gemini requires back, so none is dropped
+    // merely because a sibling text part was blanked.
     const parts = Array.isArray(content["parts"]) ? content["parts"] : [];
     const hasKeptToolPart = parts.some((part) => isRecord(part) &&
       (TOOL_ITEM_TYPES.has(typeOf(part)) || [...KEEP_PAYLOAD_KEYS].some((key) => key in part)));
+    const changedBeforeContent = changed;
+    blankTextIn(content["parts"] ?? content, hasKeptToolPart);
     if (changed !== changedBeforeContent && !hasKeptToolPart) dropSignatures(content);
   }
   const MODEL_ITEM_TYPES = new Set(["model_output", "thought"]);

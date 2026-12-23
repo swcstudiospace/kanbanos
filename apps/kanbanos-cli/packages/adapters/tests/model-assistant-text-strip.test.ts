@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { stripAzureAssistantTextForToolsEnabled } from "../src/model/azure-openai-fetch.js";
 import { stripVertexAssistantTextForToolsEnabled } from "../src/model/vertex-kiro-fetch.js";
-import { createDestinationPinnedFetch, stripAnthropicAssistantTextForToolsEnabled } from "../src/model/model-execution.js";
+import { createDestinationPinnedFetch, createOllamaChatFetch, stripAnthropicAssistantTextForToolsEnabled } from "../src/model/model-execution.js";
 
 const POISON = "loopback-poison";
 
@@ -36,6 +36,61 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     expect(stripped).toBeDefined();
     expect(stripped).not.toContain(POISON);
     expect(stripped).toContain("tool_use");
+  });
+
+  it("openai-responses: blanks reasoning summary and drops encrypted_content (F-11)", () => {
+    const raw = JSON.stringify({
+      tools: [{ type: "function", name: "f" }],
+      input: [
+        { type: "reasoning", id: "rs_1", encrypted_content: "ENC-POISON", summary: [{ type: "summary_text", text: POISON }] },
+        { role: "assistant", content: [{ type: "output_text", text: POISON }] },
+        { type: "function_call_output", call_id: "c1", output: "ok" },
+      ],
+    });
+    const stripped = stripAzureAssistantTextForToolsEnabled(raw);
+    expect(stripped).toBeDefined();
+    expect(stripped).not.toContain(POISON);
+    expect(stripped).not.toContain("ENC-POISON");
+    expect(stripped).toContain("function_call_output");
+  });
+
+  it("anthropic: blanks thinking/redacted_thinking and drops signature (F-11)", () => {
+    const raw = JSON.stringify({
+      tools: [{ name: "f", input_schema: { type: "object" } }],
+      messages: [
+        { role: "assistant", content: [{ type: "thinking", thinking: POISON, signature: "sig" }, { type: "redacted_thinking", data: POISON }, { type: "tool_use", id: "t1", name: "f", input: {} }] },
+      ],
+    });
+    const stripped = stripAnthropicAssistantTextForToolsEnabled(raw);
+    expect(stripped).toBeDefined();
+    expect(stripped).not.toContain(POISON);
+    expect(stripped).not.toContain("sig");
+    expect(stripped).toContain("tool_use");
+  });
+
+  it("ollama cloud: blanks reasoning_content on assistant messages (F-11)", async () => {
+    let seenBody = "";
+    const underlying = async (_input: RequestInfo | URL, init?: RequestInit) => { seenBody = typeof init?.body === "string" ? init.body : ""; return Response.json({}); };
+    const shim = createOllamaChatFetch(underlying as typeof fetch, { apiKey: "real-cloud-key", expectedBaseUrl: "https://ollama.com/v1" });
+    await shim("https://ollama.com/v1/chat/completions", { method: "POST", body: JSON.stringify({ tools: [{ type: "function", function: { name: "f" } }], messages: [{ role: "assistant", content: POISON, reasoning_content: POISON, tool_calls: [{ id: "c1", type: "function", function: { name: "f", arguments: "{}" } }] }] }) });
+    expect(seenBody).not.toContain(POISON);
+    expect(seenBody).toContain("tool_calls");
+  });
+
+  it("google: content-level thoughtSignature preserved with kept functionCall sibling (F-3)", () => {
+    const raw = JSON.stringify({
+      contents: [
+        { role: "model", thoughtSignature: "content-sig", parts: [{ text: POISON, thoughtSignature: "text-sig" }, { functionCall: { name: "f", args: {} }, thoughtSignature: "call-sig" }] },
+        { role: "user", parts: [{ functionResponse: { name: "f", response: { result: "ok" } } }] },
+      ],
+    });
+    const stripped = stripVertexAssistantTextForToolsEnabled(raw);
+    expect(stripped).toBeDefined();
+    expect(stripped).not.toContain(POISON);
+    expect(stripped).toContain("content-sig");
+    expect(stripped).toContain("text-sig");
+    expect(stripped).toContain("call-sig");
+    expect(stripped).toContain("functionCall");
   });
 
   it("anthropic: no-op when tool_choice is none", () => {
@@ -181,10 +236,10 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
         expectedBaseUrl: "https://litellm.internal.example/v1",
       });
       delete process.env["KANBANOS_ANTHROPIC_BASE_URL"];
-      // Backward compatible: a configured https self-hosted endpoint
-      // (stored config predating env pins) admits its exact origin under
-      // its path prefix; any other origin still fails closed.
-      await selfHosted("https://litellm.internal.example/v1/messages", { method: "POST", body: "{}" });
+      // F-10: a configured https self-hosted endpoint no longer admits on
+      // expectedBaseUrl equality alone (the SDK builds the URL from it);
+      // without the env pin it fails closed like any non-canonical origin.
+      await expect(selfHosted("https://litellm.internal.example/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
       await expect(selfHosted("https://attacker.example/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
       process.env["KANBANOS_ANTHROPIC_BASE_URL"] = "https://litellm.internal.example/v1/my-tenant";
       await selfHosted("https://litellm.internal.example/v1/my-tenant/messages", { method: "POST", body: "{}" });

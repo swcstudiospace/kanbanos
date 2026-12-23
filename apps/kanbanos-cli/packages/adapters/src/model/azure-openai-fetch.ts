@@ -208,6 +208,22 @@ export function stripAzureAssistantTextForToolsEnabled(raw: string): string | un
   for (const item of inputItems) {
     if (typeof item !== "object" || item === null || Array.isArray(item)) continue;
     const entry = item as Record<string, unknown>;
+    // F-11: reasoning items are a prior-reasoning channel; blank summary/
+    // content text and drop encrypted_content attesting to the original.
+    if (entry["type"] === "reasoning") {
+      for (const key of ["summary", "content"]) {
+        const parts = entry[key];
+        if (Array.isArray(parts)) {
+          for (const part of parts) {
+            if (typeof part !== "object" || part === null || Array.isArray(part)) continue;
+            const piece = part as Record<string, unknown>;
+            if (typeof piece["text"] === "string" && piece["text"] !== "") { piece["text"] = ""; changed = true; }
+          }
+        } else if (typeof parts === "string" && parts !== "") { entry[key] = ""; changed = true; }
+      }
+      if ("encrypted_content" in entry) { delete entry["encrypted_content"]; changed = true; }
+      continue;
+    }
     if (entry["role"] !== "assistant") continue;
     if (typeof entry["content"] === "string" && entry["content"] !== "") { entry["content"] = ""; changed = true; }
     else if (Array.isArray(entry["content"])) {

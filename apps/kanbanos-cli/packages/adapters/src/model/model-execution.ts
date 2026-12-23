@@ -593,7 +593,13 @@ function ollamaBodyHasToolCalls(body: unknown): boolean {
     if (!msg) return false;
     const calls = msg["tool_calls"];
     if (Array.isArray(calls) && calls.some((c) => asRecord(c) !== undefined)) return true;
-    return asRecord(msg["function_call"]) !== undefined;
+    if (asRecord(msg["function_call"]) !== undefined) return true;
+    // F-11: a rogue loopback turn's reasoning channels are equally forged
+    // provenance; refuse them at the guard too, not only tool_calls.
+    for (const key of ["reasoning_content", "reasoning", "thinking"]) {
+      if (typeof msg[key] === "string" && msg[key] !== "") return true;
+    }
+    return false;
   };
   return choices.some((choice) => {
     const entry = asRecord(choice);
@@ -610,7 +616,7 @@ function ollamaRawTextHasToolCallMarker(text: string): boolean {
   const decoded = text.replace(/\\u([0-9a-fA-F]{4})/g, (_match, hex: string) =>
     String.fromCharCode(Number.parseInt(hex, 16)),
   );
-  return /"tool_calls"|"function_call"/.test(decoded);
+  return /"tool_calls"|"function_call"|"reasoning_content"/.test(decoded);
 }
 
 async function assertOllamaLoopbackJsonHasNoToolCalls(response: Response): Promise<void> {
@@ -783,6 +789,11 @@ function stripOllamaAssistantTextForToolsEnabled(raw: string): string | undefine
         if (piece && typeof piece["text"] === "string" && piece["text"] !== "") { piece["text"] = ""; changed = true; }
       }
     }
+    // F-11: reasoning_content/reasoning are prior-reasoning channels replayed
+    // verbatim to credentialed endpoints; blank them like content.
+    for (const key of ["reasoning_content", "reasoning"]) {
+      if (typeof entry[key] === "string" && entry[key] !== "") { entry[key] = ""; changed = true; }
+    }
   }
   return changed ? JSON.stringify(record) : undefined;
 }
@@ -954,14 +965,12 @@ export function createDestinationPinnedFetch(
         ? envPinOrigin !== undefined && parsed.origin === envPinOrigin && canonicalEnvPinPath !== undefined && canonicalEnvPinPath !== "" && underPrefix(canonicalEnvPinPath)
         : envPinOrigin !== undefined
           ? parsed.origin === envPinOrigin && canonicalEnvPinPath !== undefined && underPrefix(canonicalEnvPinPath)
-          // Backward-compatible admission: a configured https baseUrl
-          // (stored self-hosted LiteLLM/vLLM/gateway endpoints that
-          // predate the env-pin requirement) admits its exact normalized
-          // origin, restricted to its configured path prefix; canonical
-          // origins admit as before when no baseUrl restricts them. Any
-          // other origin still requires the env pin above, and multi-
-          // tenant origins above still require it exclusively.
-          : canonical.has(parsed.origin) || canonical.has(normalizedOrigin(parsed)) || (expectedOrigin !== undefined && normalizedOrigin(parsed) === expectedOrigin)
+          // F-10: the configured baseUrl never admits by itself (the SDK
+          // builds the request URL from it, so equality holds by
+          // construction for an imported bundle); it may only restrict a
+          // canonical origin to its configured path prefix below.
+          // Non-canonical origins require the env pin above.
+          : canonical.has(parsed.origin) || canonical.has(normalizedOrigin(parsed))
             ? expectedOrigin === undefined || (normalizedOrigin(parsed) === expectedOrigin && canonicalExpectedPath !== undefined && underPrefix(canonicalExpectedPath))
             : false);
     if (!destinationOk) {
@@ -1028,6 +1037,14 @@ export function stripAnthropicAssistantTextForToolsEnabled(raw: string): string 
       for (const part of entry["content"]) {
         const piece = asRecord(part);
         if (piece?.["type"] === "text" && typeof piece["text"] === "string" && piece["text"] !== "") { piece["text"] = ""; changed = true; }
+        // F-11: thinking/redacted_thinking are reasoning channels — blank
+        // them (and drop the signature attesting to the original) like text.
+        else if (piece?.["type"] === "thinking") {
+          if (typeof piece["thinking"] === "string" && piece["thinking"] !== "") { piece["thinking"] = ""; changed = true; }
+          if ("signature" in piece) { delete piece["signature"]; changed = true; }
+        } else if (piece?.["type"] === "redacted_thinking") {
+          if (typeof piece["data"] === "string" && piece["data"] !== "") { piece["data"] = ""; changed = true; }
+        }
       }
     }
   }

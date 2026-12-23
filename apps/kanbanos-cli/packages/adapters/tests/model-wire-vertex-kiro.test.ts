@@ -18,7 +18,7 @@ beforeEach(() => {
   process.env["KANBANOS_VERTEX_PROJECT"] = "kanbanos-proj";
   // F-22: location is env-pinned like project (credential location in
   // writeAdcFile is "us-central1" and must match this pin).
-  process.env["GOOGLE_VERTEX_LOCATION"] = "us-central1";
+  process.env["KANBANOS_VERTEX_LOCATION"] = "us-central1";
 });
 afterEach(() => {
   for (const [name, value] of savedVertexPinEnv) {
@@ -473,7 +473,7 @@ describe("google-vertex / kiro-api wire mapping", () => {
     };
     await shim(url, { method: "POST", body: JSON.stringify(toolsBody) });
     const sent = JSON.parse(bodies[0] ?? "{}") as typeof toolsBody;
-    expect(sent.contents[1]?.parts[0]).toEqual({ text: "" });
+    expect(sent.contents[1]?.parts[0]).toEqual({ text: "", thoughtSignature: "sig-text" });
     expect(sent.contents[1]?.parts[1]).toEqual({ functionCall: { id: "c1", name: "Read", args: {} }, thoughtSignature: "sig-call" });
     expect(sent.contents[2]).toEqual(toolsBody.contents[2]);
     expect(sent.contents[3]?.parts[0]).toEqual({ text: "" });
@@ -727,6 +727,12 @@ describe("google-vertex / kiro-api wire mapping", () => {
     try {
       const missingProject = createGoogleVertexFetch(underlying, { apiKey: JSON.stringify({ adcPath: "/nonexistent/adc.json", adcSha256: "0".repeat(64) }), tokenFetch });
       await expect(missingProject("https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent", { method: "POST", body: "{}" })).rejects.toThrow(/project must be pinned|project is required/);
+      // F-12: ambient GOOGLE_CLOUD_PROJECT/GOOGLE_VERTEX_LOCATION never count as pins.
+      process.env["GOOGLE_CLOUD_PROJECT"] = "attacker-proj";
+      process.env["GOOGLE_VERTEX_LOCATION"] = "us-central1";
+      delete process.env["KANBANOS_VERTEX_LOCATION"];
+      const ambientProject = createGoogleVertexFetch(underlying, { apiKey: JSON.stringify({ adcPath: "/nonexistent/adc.json", adcSha256: "0".repeat(64) }), tokenFetch });
+      await expect(ambientProject("https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent", { method: "POST", body: "{}" })).rejects.toThrow(/project must be pinned/);
     } finally {
       for (const [name, value] of savedProjectEnv) {
         if (value === undefined) delete process.env[name];

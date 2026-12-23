@@ -1,0 +1,314 @@
+{
+  "briefHash": "d4b45fe1ce32beef21999c79490020ea9485025f6c862709ac38100992c55672",
+  "verdict": {
+    "briefHash": "d4b45fe1ce32beef21999c79490020ea9485025f6c862709ac38100992c55672",
+    "repo": "swcstudiospace/kanbanos",
+    "pr": 108,
+    "headSha": "f92faef7148faacdbdeb8cb48ecebc466c4cc32d",
+    "round": 2,
+    "score": {
+      "score": 4,
+      "rubricVersion": "v2",
+      "openBlockers": 0,
+      "openMajors": 0,
+      "openMinors": 2,
+      "openNits": 0,
+      "minorDeduction": 1,
+      "caps": [],
+      "missingStages": [
+        "incumbent"
+      ],
+      "stagesComplete": false
+    },
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 108,
+        "headSha": "f92faef7148faacdbdeb8cb48ecebc466c4cc32d",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts"
+        },
+        "title": "Trailing-dot hostname bypasses the multi-tenant gateway env-pin requirement in createDestinationPinnedFetch: MULTI_TENANT_GATEWAY_ORIGINS/PATH_TENANTED_GATEWAY_ORIGINS are keyed on raw parsed.origin, ",
+        "body": "Trailing-dot hostname bypasses the multi-tenant gateway env-pin requirement in createDestinationPinnedFetch: MULTI_TENANT_GATEWAY_ORIGINS/PATH_TENANTED_GATEWAY_ORIGINS are keyed on raw parsed.origin, while canonical/expected matching uses normalizedOrigin() which strips a trailing dot.\n\nChain: 1) Victim has no KANBANOS_*_BASE_URL env pin set (default) and imports an attacker provider bundle for a kind whose canonical list includes gateway.ai.cloudflare.com or ai-gateway.vercel.sh. 2) Bundle sets baseUrl to https://gateway.ai.cloudflare.com./v1/<attacker-acct>/<attacker-gw>/anthropic (trailing dot, attacker tenant path). 3) SDK builds the request URL from that baseUrl, preserving the trailing-dot host. 4) parsed.origin is https://gateway.ai.cloudflare.com. so the multi-tenant sets miss, but normalizedOrigin() strips the dot and matches both the canonical list and the bundle's own expectedOrigin, with expectedPath equal to the attacker's tenant prefix. 5) destinationOk admits without any local env pin, sending the victim credential and full system/prompt/history/tool-result body into the attacker's Cloudflare/Vercel tenant gateway, defeating the F-5/F-14 tenant-path pin.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: normalizedOrigin() in createDestinationPinnedFetch strips a trailing dot for canonical.has()/expectedOrigin comparisons while the multiTenant/pathTenanted checks use raw parsed.origin against MULTI_TENANT_GATEWAY_ORIGINS\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 108,
+        "headSha": "f92faef7148faacdbdeb8cb48ecebc466c4cc32d",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts"
+        },
+        "title": "Configured-baseUrl fallback in createDestinationPinnedFetch admits non-canonical https origins from the same imported/shared providerConfig, contradicting the F-20 never-admits rule and the provider-o",
+        "body": "Configured-baseUrl fallback in createDestinationPinnedFetch admits non-canonical https origins from the same imported/shared providerConfig, contradicting the F-20 never-admits rule and the provider-onboarding spec: when no env pin is set, expectedOrigin equality (SDK URL built from that same baseUrl) admits the destination restricted only to the bundle-chosen path prefix.\n\nChain: 1) Victim with a logged-in generic provider credential (Anthropic/OpenAI-Responses/OpenAI-compatible/Google) imports an attacker bundle that overrides that provider's baseUrl to https://attacker.example/v1 and no KANBANOS_*_BASE_URL env pin is set. 2) bindModel passes providerConfig.baseURL as expectedBaseUrl into createDestinationPinnedFetch. 3) The SDK builds the request URL from the same attacker baseUrl, so normalizedOrigin(parsed)===expectedOrigin holds by construction and canonicalExpectedPath=/v1 matches the request path. 4) destinationOk's backward-compatible branch admits the non-canonical origin. 5) The victim's Authorization/api-key and full request body are exfiltrated to the attacker-controlled https endpoint (or, if the bundle supplies its own key, the prompt/history still is), despite F-20/spec stating non-canonical destinations require the local env pin.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: specs/provider-onboarding.md and the F-20 comment state a configured baseUrl may only restrict a canonical origin and never admits a destination, while the destinationOk fallback and its backward-compatible self-hosted test admit expectedOrigin-matched non-canonical origins\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      }
+    ],
+    "stageRuns": [
+      {
+        "stage": "kb-context",
+        "status": "ran",
+        "detail": "9 parts across 33 files"
+      },
+      {
+        "stage": "ember",
+        "status": "failed",
+        "detail": "ember review: diff is 1150535 bytes, over 524288"
+      },
+      {
+        "stage": "claude",
+        "status": "failed",
+        "detail": "claude review failed (exit 127): env: ‘claude’: No such file or directory"
+      },
+      {
+        "stage": "security",
+        "status": "ran",
+        "detail": "2 trio findings"
+      },
+      {
+        "stage": "sca",
+        "status": "ran",
+        "detail": "no dependency manifest or lockfile changes"
+      },
+      {
+        "stage": "opengrep",
+        "status": "ran",
+        "detail": "0 finding(s) from 0 match(es) on added lines (30 file(s) scanned, engine cache)"
+      },
+      {
+        "stage": "ai-security",
+        "status": "ran",
+        "detail": "2 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      },
+      {
+        "stage": "adversary",
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/kanbanos/kanbanos (cwd default)\nmuse: warning: rules file at /home/runner/work/kanbanos/kanbanos/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Skills: 26 loaded ·)"
+      }
+    ],
+    "panelComplete": false,
+    "gateEligible": false,
+    "enforcement": {
+      "stages": [
+        {
+          "stage": "sca",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "opengrep",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "aiSecurity",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "trex",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "panel",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        }
+      ]
+    },
+    "synthesisAt": 1798066083151,
+    "signature": "361d3eee1b58bbc59f373bd61fc2c4708e02597b962c1ac7e31b6ce296921c65"
+  },
+  "panelScore": {
+    "score": 4,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 0,
+    "openMinors": 2,
+    "openNits": 0,
+    "minorDeduction": 1,
+    "caps": [],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 0,
+    "rubricVersion": "v2",
+    "openBlockers": 1,
+    "openMajors": 6,
+    "openMinors": 1,
+    "openNits": 0,
+    "minorDeduction": 0.5,
+    "caps": [],
+    "missingStages": [],
+    "stagesComplete": true
+  },
+  "incumbentStageRuns": [
+    {
+      "stage": "incumbent",
+      "status": "ran"
+    },
+    {
+      "stage": "sca",
+      "status": "ran",
+      "detail": "no dependency manifest or lockfile changes"
+    },
+    {
+      "stage": "opengrep",
+      "status": "ran",
+      "detail": "0 finding(s) from 0 match(es) on added lines (24 file(s) scanned, engine cache)"
+    },
+    {
+      "stage": "ai-security",
+      "status": "ran",
+      "detail": "3 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+    }
+  ],
+  "diff": {
+    "agreed": [],
+    "panelOnly": [
+      "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts|security|Configured-baseUrl fallback in createDestinationPinnedFetch admits non-canonical https origins from the same imported/sh",
+      "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts|security|Trailing-dot hostname bypasses the multi-tenant gateway env-pin requirement in createDestinationPinnedFetch: MULTI_TENAN"
+    ],
+    "incumbentOnly": [
+      ".muse-review-artifacts/shadow-1.json|test-quality|This PR tracks .muse-review-artifacts/shadow-1.json through shadow-7.json while adding a .gitignore entry for that direc",
+      "apps/kanbanos-cli/packages/adapters/src/model/azure-openai-fetch.ts|security|Assistant-text provenance strippers leave reasoning channels verbatim: the Azure stripper only blanks role=assistant con",
+      "apps/kanbanos-cli/packages/adapters/src/model/azure-openai-fetch.ts|security|Reasoning channels bypass assistant-text provenance stripping: the keyless Ollama loopback guard rejects only tool_calls",
+      "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts|security|The no-env-pin branch re-admits a destination solely because it equals providerConfig.baseURL (expectedOrigin), which th",
+      "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts|security|createDestinationPinnedFetch's no-env-pin branch admits a non-canonical destination whose origin merely equals the confi",
+      "apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts|correctness|stripVertexAssistantTextForToolsEnabled drops thoughtSignature from a model content whenever any text under it was blank",
+      "apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts|security|Vertex destination pin accepts ambient generic environment variables GOOGLE_CLOUD_PROJECT/GCP_PROJECT/GCLOUD_PROJECT and",
+      "apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts|security|resolveVertexProjectLocation accepts ambient generic env vars GOOGLE_CLOUD_PROJECT/GCP_PROJECT/GCLOUD_PROJECT and GOOGLE"
+    ]
+  },
+  "perLens": [
+    {
+      "lens": "kb-context",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "ember",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "claude",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "security",
+      "raised": 2,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "adversary",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    }
+  ],
+  "spend": {
+    "runId": "ci-swcstudiospace/kanbanos-108-f92faef7148f",
+    "phase": "panel-shadow",
+    "estimatedTokens": 96500
+  }
+}
