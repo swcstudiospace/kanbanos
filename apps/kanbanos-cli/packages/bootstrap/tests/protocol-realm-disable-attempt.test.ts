@@ -536,6 +536,42 @@ describe("recordProtocolRealmDisableAttemptsOnFailure (F-3 catch path)", () => {
     expect(sinkRecorded).toEqual(["env:KANBANOS_DISABLE_REALM"]);
     expect(failures).toHaveLength(1);
   });
+
+  it("round-7 F-4: per-session plugin throw retries throwing+remaining attempts via warn sink, skipping landed sources", () => {
+    const attempts = [
+      { id: "realm", source: "env:KANBANOS_CONNECTOR_REALM_DISABLED" },
+      { id: "realm", source: "env:KANBANOS_DISABLE_REALM" },
+      { id: "realm", source: "flag:--disable-connector" },
+    ];
+    const recordedPerSession: string[] = [];
+    const warned: string[] = [];
+    const failures: unknown[] = [];
+    let calls = 0;
+    expect(() =>
+      recordProtocolRealmDisableAttempts({
+        attempts,
+        realmPlugin: {
+          recordDisableAttempt: (source) => {
+            calls++;
+            if (calls === 2) throw new Error("mid-loop plugin failure");
+            recordedPerSession.push(source);
+          },
+        },
+        offHonoured: false,
+        warn: (source) => warned.push(source),
+        onRecorded: (source) => recordedPerSession.push(source),
+      }),
+    ).toThrow("mid-loop plugin failure");
+    recordProtocolRealmDisableAttemptsOnFailure({
+      collectAttempts: () => attempts,
+      alreadyRecorded: recordedPerSession,
+      offHonoured: false,
+      warn: (source) => warned.push(source),
+      onFailure: (error) => failures.push(error),
+    });
+    expect(warned).toEqual(["env:KANBANOS_DISABLE_REALM", "flag:--disable-connector"]);
+    expect(failures).toEqual([]);
+  });
 });
 
 describe("resolveUltrathinkHostEnv (F-3)", () => {

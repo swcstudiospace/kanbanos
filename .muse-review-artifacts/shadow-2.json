@@ -1,19 +1,19 @@
 {
-  "briefHash": "6dc6212480d4ded949c9d52d570c991cd4a5081d0bda740921834d6a8b2e0bd1",
+  "briefHash": "f98cc73eb77a1fe8de0cd8d2808e0cede4a6579bd3352134771473a6d3137cb0",
   "verdict": {
-    "briefHash": "6dc6212480d4ded949c9d52d570c991cd4a5081d0bda740921834d6a8b2e0bd1",
+    "briefHash": "f98cc73eb77a1fe8de0cd8d2808e0cede4a6579bd3352134771473a6d3137cb0",
     "repo": "swcstudiospace/kanbanos",
     "pr": 104,
-    "headSha": "de98623a60ef2b8390e1316445bbf0eb194b593f",
+    "headSha": "fcc1e13cc749b469de12cbeb7fe70b74751a137b",
     "round": 2,
     "score": {
-      "score": 3,
+      "score": 4,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 2,
-      "openMinors": 0,
+      "openMajors": 0,
+      "openMinors": 2,
       "openNits": 0,
-      "minorDeduction": 0,
+      "minorDeduction": 1,
       "caps": [],
       "missingStages": [
         "incumbent"
@@ -25,12 +25,18 @@
         "id": "F-1",
         "repo": "swcstudiospace/kanbanos",
         "pr": 104,
-        "headSha": "de98623a60ef2b8390e1316445bbf0eb194b593f",
-        "kind": "correctness",
-        "severity": "major",
-        "provenance": "panel:ember",
-        "title": "Per-session Realm plugin provisioning logs via unwrapped logger.warn branches after sessionRealmPlugins.push(perSessionRealmPlugin) but before the try/catch around createKanbanOSApp; if the warn logge",
-        "body": "Per-session Realm plugin provisioning logs via unwrapped logger.warn branches after sessionRealmPlugins.push(perSessionRealmPlugin) but before the try/catch around createKanbanOSApp; if the warn logger throws, session creation aborts and the pushed plugin is not disposed until the startup finally sweep, bypassing the immediate disposal the createKanbanOSApp failure catch implements.",
+        "headSha": "fcc1e13cc749b469de12cbeb7fe70b74751a137b",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": ".muse-review-artifacts/shadow-2.json",
+          "lineStart": 1,
+          "side": "RIGHT"
+        },
+        "title": "Tracked shadow review artifact publishes the pre-patch weakness map alongside the hardening.",
+        "body": "Tracked shadow review artifact publishes the pre-patch weakness map alongside the hardening.\n\nChain: 1) PR adds '/.muse-review-artifacts/' to .gitignore, giving the appearance the directory is unpublished. 2) The same PR nevertheless adds .muse-review-artifacts/shadow-2.json as a tracked file (gitignore does not untrack an added file), so the artifact ships in the repo. 3) The artifact discloses internal review state attackers would otherwise need to rediscover: open F-1 (unwrapped logger.warn after sessionRealmPlugins.push bypasses immediate per-session plugin disposal) and F-2 (per-session disable-attempt recording loses the throwing and remaining attempts from the audit trail with only a generic record_failed log), the incumbent-only security hint that per-session connectors rely on applyRealmEnvOverlay/stripRealmDisableEnvKeys and resolveUltrathinkHostEnv sanitisation, plus head SHA, scores, stage failures and enforcement gaps. 4) An attacker with repo read access uses F-1 to target the provisioned-plugin leak (repeated session creation while the warn logger fails leaves plugins undisposed until the startup finally sweep, exhausting provisioning resources) and F-2 to suppress Realm-disable audit evidence for the attempts after a mid-loop recordDisableAttempt throw, while the stripped session env is the only thing preventing actual Realm disablement. No single deterministic finding in this round shows the combined disclosure-plus-known-weakness exploitation path.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Inbound diff itself adds both the gitignore entry and the tracked shadow-2.json containing F-1/F-2 bodies and incumbentOnly security hint; independent of any deterministic D-ref (none this round), so capped at minor.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 2
@@ -42,12 +48,18 @@
         "id": "F-2",
         "repo": "swcstudiospace/kanbanos",
         "pr": 104,
-        "headSha": "de98623a60ef2b8390e1316445bbf0eb194b593f",
-        "kind": "correctness",
-        "severity": "major",
-        "provenance": "panel:ember",
-        "title": "Per-session Realm disable-attempt recording has no warn-sink retry when the startup plugin's recordDisableAttempt throws mid-loop (unlike the startup recordProtocolRealmDisableAttemptsOnFailure path):",
-        "body": "Per-session Realm disable-attempt recording has no warn-sink retry when the startup plugin's recordDisableAttempt throws mid-loop (unlike the startup recordProtocolRealmDisableAttemptsOnFailure path): the catch only logs a generic record_failed event without the source, so the throwing attempt and all remaining attempts are lost from the audit trail despite the comment stating the trail must land through the plugin seam or warn sink.",
+        "headSha": "fcc1e13cc749b469de12cbeb7fe70b74751a137b",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "packages/realm-client/src/mode.ts",
+          "lineStart": 115,
+          "side": "RIGHT"
+        },
+        "title": "read_only pins emitted by applyRealmEnvOverlay are inert for downstream resolveRealmMode callers that do not pass honourExplicitReadOnly:true, and the default fall-through returns on when provision is",
+        "body": "read_only pins emitted by applyRealmEnvOverlay are inert for downstream resolveRealmMode callers that do not pass honourExplicitReadOnly:true, and the default fall-through returns on when provision is active.\n\nChain: 1) Per-session caller supplies KANBANOS_REALM=read_only (any case variant) in appOptions.env; applyRealmEnvOverlay deliberately preserves this narrowing over every plan (including honoured-off and missing-plan fail-closed pins read_only+production) and needsPerSessionRealmPlugin provisions a per-session plugin for it. 2) buildPerSessionRealmEnv/narrowSessionEnvToRealmEnv write read_only into plugin and session env. 3) Downstream mode resolution via resolveRealmMode(env, provision) without honourExplicitReadOnly:true explicitly falls through for read_only to the provision-derived mode, returning on when provision.kind==='active' (comment and tests in this diff confirm the default). 4) A spawned child/tooling consumer that does not opt in therefore re-derives writable on instead of the intended read_only narrowing, defeating the write restriction the entrypoint layer believed it enforced, while still appearing isolated. This requires a downstream consumer omitting the opt-in; the diff adds the option and the pins but no in-diff downstream opt-in is shown.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"mode.ts resolveRealmMode fall-through branch and its tests in this diff (default and honourExplicitReadOnly:false return on with active provision); no deterministic D-ref this round, capped at minor.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 2
@@ -64,8 +76,8 @@
       },
       {
         "stage": "ember",
-        "status": "ran",
-        "detail": "score 4 confidence 0.65"
+        "status": "failed",
+        "detail": "ember review transport failed: muse completion failed (muse: workspace root: /home/runner/work/kanbanos/kanbanos (cwd default)\nmuse: warning: rules file at /home/runner/work/kanbanos/kanbanos/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Skills: 26 loaded ·)"
       },
       {
         "stage": "claude",
@@ -75,7 +87,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "0 trio findings"
+        "detail": "2 trio findings"
       },
       {
         "stage": "sca",
@@ -90,7 +102,7 @@
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+        "detail": "2 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
       },
       {
         "stage": "adversary",
@@ -194,17 +206,17 @@
         }
       ]
     },
-    "synthesisAt": 1798052645553,
-    "signature": "6f93f6367dcc523236752b178f6fb1ade7947af2439045cc65230ef14d6a54af"
+    "synthesisAt": 1798053029447,
+    "signature": "f5dba408e8900bd961b7669819c7a20815e5015e302cc8b37109544a77e91679"
   },
   "panelScore": {
-    "score": 3,
+    "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 2,
-    "openMinors": 0,
+    "openMajors": 0,
+    "openMinors": 2,
     "openNits": 0,
-    "minorDeduction": 0,
+    "minorDeduction": 1,
     "caps": [],
     "missingStages": [
       "incumbent"
@@ -212,13 +224,13 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 0,
+    "score": 1.5,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 4,
-    "openMinors": 4,
+    "openMajors": 3,
+    "openMinors": 1,
     "openNits": 0,
-    "minorDeduction": 2,
+    "minorDeduction": 0.5,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -236,29 +248,25 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (7 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (8 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "1 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      "detail": "2 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
     }
   ],
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "|correctness|Per-session Realm disable-attempt recording has no warn-sink retry when the startup plugin's recordDisableAttempt throws",
-      "|correctness|Per-session Realm plugin provisioning logs via unwrapped logger.warn branches after sessionRealmPlugins.push(perSessionR"
+      ".muse-review-artifacts/shadow-2.json|security|Tracked shadow review artifact publishes the pre-patch weakness map alongside the hardening. Chain: 1) PR adds '/.muse-r",
+      "packages/realm-client/src/mode.ts|security|read_only pins emitted by applyRealmEnvOverlay are inert for downstream resolveRealmMode callers that do not pass honour"
     ],
     "incumbentOnly": [
-      ".muse-review-artifacts/shadow-2.json|pattern-consistency|.muse-review-artifacts/shadow-2.json is added as an empty file despite /.muse-review-artifacts/ being gitignored in same",
-      "apps/kanbanos-cli/packages/bootstrap/src/connectors-boot/index.ts|correctness|resolveUltrathinkHostEnv strips KANBANOS_DISABLE_CONNECTORS realm token but joins remaining tokens with ',' losing origi",
-      "apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol-entrypoint.ts|correctness|perSessionRealmClaim uses safest-mode precedence read_only > off > on, but needsPerSessionRealmPlugin uses different log",
-      "apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol-entrypoint.ts|runtime|In disposePerSessionRealmPlugin, a timed-out close retains pendingPerSessionCloses, but the settlement handler on failur",
-      "apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol-entrypoint.ts|runtime|In runKanbanOSProtocolAgent catch path, sessionRealmPlugins.push(clearedRealmPlugin) then disposePerSessionRealmPlugin w",
-      "packages/realm-client/src/mode.ts|correctness|applyRealmEnvOverlay callerNarrowedToReadOnly logic: when canonical key present it is sole consulted, but when canonical",
-      "packages/realm-client/src/mode.ts|correctness|resolveRealmMode now honours explicit read_only by default even with active provision. This is a behaviour change for ex",
-      "packages/realm-client/src/mode.ts|security|Per-session connectos are sanitised by applyRealmEnvOverlay/stripRealmDisableEnvKeys and by resolveUltrathinkHostEnv, bu"
+      "apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol-entrypoint.ts|correctness|Per-session Realm disable-attempt recording has no warn-sink retry when the startup plugin's recordDisableAttempt throws",
+      "apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol-entrypoint.ts|correctness|Per-session Realm plugin provisioning logs via unwrapped logger.warn branches after sessionRealmPlugins.push(perSessionR",
+      "apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol-entrypoint.ts|security|Per-session Realm disable-attempt recording has no warn-sink retry when the startup plugin recordDisableAttempt throws m",
+      "packages/realm-client/src/mode.ts|security|Fail-closed read_only pins emitted by applyRealmEnvOverlay (missing-plan and caller-narrowing paths) are honoured by res"
     ]
   },
   "perLens": [
@@ -271,9 +279,9 @@
     },
     {
       "lens": "ember",
-      "raised": 2,
+      "raised": 0,
       "matched": 0,
-      "precision": 0,
+      "precision": 1,
       "recall": 0
     },
     {
@@ -285,9 +293,9 @@
     },
     {
       "lens": "security",
-      "raised": 0,
+      "raised": 2,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -299,7 +307,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/kanbanos-104-de98623a60ef",
+    "runId": "ci-swcstudiospace/kanbanos-104-fcc1e13cc749",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

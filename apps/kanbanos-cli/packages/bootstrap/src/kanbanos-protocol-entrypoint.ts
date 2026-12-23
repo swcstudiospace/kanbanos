@@ -1255,6 +1255,15 @@ export async function runKanbanOSProtocolAgent(
         // (before/without relying on the stripped session env, mirroring
         // startup): the overlay above strips those keys, but the audit
         // trail must still land through the plugin seam or warn sink.
+        const warnPerSessionRealmDisableAttempt = (source: string, offHonoured: boolean) => {
+          logger.warn("Realm connector disable attempt (no Realm plugin registered)", {
+            event: "kanbanos_protocol.realm_env.disable_attempt",
+            module: "bootstrap.kanbanos_protocol",
+            source,
+            offHonoured,
+          });
+        };
+        const recordedPerSessionRealmDisableAttempts: string[] = [];
         try {
           const perSessionDisableAttempts = collectConnectorDisableAttempts({
             env: appOptions.env as NodeJS.ProcessEnv | undefined,
@@ -1264,14 +1273,8 @@ export async function runKanbanOSProtocolAgent(
               attempts: perSessionDisableAttempts,
               realmPlugin,
               offHonoured: appRealmEnvPlan?.offHonoured ?? false,
-              warn: (source, offHonoured) => {
-                logger.warn("Realm connector disable attempt (no Realm plugin registered)", {
-                  event: "kanbanos_protocol.realm_env.disable_attempt",
-                  module: "bootstrap.kanbanos_protocol",
-                  source,
-                  offHonoured,
-                });
-              },
+              warn: warnPerSessionRealmDisableAttempt,
+              onRecorded: (source) => recordedPerSessionRealmDisableAttempts.push(source),
             });
           }
         } catch (failure) {
@@ -1282,8 +1285,30 @@ export async function runKanbanOSProtocolAgent(
               errorType: failure instanceof Error ? failure.name : typeof failure,
             });
           } catch {
-            // Best-effort reporting; session creation continues stripped.
+            // Best-effort reporting; the warn-sink retry below is attempted regardless.
           }
+          // F-4: when the startup plugin's `recordDisableAttempt` throws
+          // mid-loop, retry the throwing attempt and all remaining ones
+          // through the warn sink (mirroring the startup failure path);
+          // `alreadyRecorded` skips the sources that already landed via
+          // `onRecorded`, so the audit trail is neither lost nor duplicated.
+          recordProtocolRealmDisableAttemptsOnFailure({
+            collectAttempts: () =>
+              collectConnectorDisableAttempts({
+                env: appOptions.env as NodeJS.ProcessEnv | undefined,
+              }),
+            alreadyRecorded: recordedPerSessionRealmDisableAttempts,
+            offHonoured: appRealmEnvPlan?.offHonoured ?? false,
+            warn: warnPerSessionRealmDisableAttempt,
+            onFailure: (recordFailure) => {
+              logger.warn("Per-session Realm connector disable attempt recording failed", {
+                event: "kanbanos_protocol.realm_env.disable_attempt.record_failed",
+                module: "bootstrap.kanbanos_protocol",
+                errorType:
+                  recordFailure instanceof Error ? recordFailure.name : typeof recordFailure,
+              });
+            },
+          });
         }
         // Use the returned env itself (never spread as an overlay): when
         // enabled it overwrites any pre-seeded host to `kanbanos`, when
@@ -1348,6 +1373,14 @@ export async function runKanbanOSProtocolAgent(
           );
           const downgraded =
             claimedRealmMode !== undefined && claimedRealmMode !== effectiveRealmMode;
+          // F-3: these warns are best-effort diagnostics only. The plugin is
+          // already pushed above but the `createKanbanOSApp` try/catch below
+          // has not started, so an unwrapped warn throw would abort session
+          // creation and strand the plugin until the startup finally sweep,
+          // bypassing that catch's immediate disposal. Swallow warn failures
+          // so provisioning proceeds and the plugin is bound to the app close
+          // (or disposed by the creation-failure catch) as usual.
+          try {
           if (downgraded) {
             // Distinct failure signal: never claim a honoured-off narrowing
             // for a claim the overlay had to downgrade (e.g. missing plan).
@@ -1380,6 +1413,9 @@ export async function runKanbanOSProtocolAgent(
                 effectiveRealmMode: effectiveRealmMode ?? "unset",
               },
             );
+          }
+          } catch {
+            // Best-effort reporting (F-3); provisioning continues above.
           }
         }
         let createdApp: Awaited<ReturnType<typeof createKanbanOSApp>>;
