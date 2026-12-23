@@ -1,4 +1,31 @@
-import { describe, expect, it } from "vitest";
+import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PassThrough, Writable } from "node:stream";
+import { describe, expect, it, vi } from "vitest";
+
+// F-8: controllable fake Realm plugin so the real entrypoint wiring below
+// can fail recording mid-loop and abort deterministically from `close()`.
+const realmPluginMock = vi.hoisted(() => ({
+  recorded: [] as string[],
+  calls: 0,
+  closes: 0,
+  controller: null as AbortController | null,
+}));
+
+vi.mock("@kanbanos/realm-client/plugin", () => ({
+  createRealmPlugin: () => ({
+    recordDisableAttempt: (source: string) => {
+      realmPluginMock.calls++;
+      if (realmPluginMock.calls === 2) throw new Error("second record failed");
+      realmPluginMock.recorded.push(source);
+    },
+    close: async () => {
+      realmPluginMock.closes++;
+      realmPluginMock.controller?.abort();
+    },
+  }),
+}));
 
 import {
   ULTRATHINK_HOST_ENV_KEY,
@@ -13,6 +40,7 @@ import {
   narrowSessionEnvToRealmEnv,
   recordProtocolRealmDisableAttempts,
   recordProtocolRealmDisableAttemptsOnFailure,
+  runKanbanOSProtocolAgent,
   withPerSessionRealmPlugin,
 } from "../src/kanbanos-protocol-entrypoint.js";
 import { resolveRealmEnvOverlay } from "@kanbanos/realm-client";
@@ -197,53 +225,138 @@ describe("recordProtocolRealmDisableAttemptsOnFailure (F-3 catch path)", () => {
     expect(failures).toEqual([]);
   });
 
-  it("F-4: partial progress plumbed via onRecorded survives a mid-loop sink throw, so the catch-path retry does not duplicate earlier attempts", () => {
-    const twoRealmAttempts = [
-      { id: "realm", source: "env:KANBANOS_DISABLE_REALM" },
-      { id: "realm", source: "flag:--disable-connector" },
-    ];
-    const sinkRecorded: string[] = [];
-    let failSecondOnce = true;
-    const flakyPlugin = {
-      recordDisableAttempt: (source: string) => {
-        if (source === "flag:--disable-connector" && failSecondOnce) {
-          failSecondOnce = false;
-          throw new Error("sink failed mid-loop");
-        }
-        sinkRecorded.push(source);
+  it("F-8/F-3: runKanbanOSProtocolAgent catch wiring closes the cleared plugin and retries only unrecorded attempts through the warn sink", async () => {
+    realmPluginMock.recorded.length = 0;
+    realmPluginMock.calls = 0;
+    realmPluginMock.closes = 0;
+    const controller = new AbortController();
+    realmPluginMock.controller = controller;
+    const readLogs = async (dir: string): Promise<string> => {
+      let entries;
+      try {
+        entries = await readdir(dir, { withFileTypes: true });
+      } catch {
+        return "";
+      }
+      let out = "";
+      for (const entry of entries) {
+        const path = join(dir, entry.name);
+        out += entry.isDirectory()
+          ? await readLogs(path)
+          : await readFile(path, "utf8").catch(() => "");
+      }
+      return out;
+    };
+    const root = await mkdtemp(join(tmpdir(), "kanbanos-realm-wiring-"));
+    try {
+      const input = new PassThrough();
+      input.end();
+      // The fake plugin throws on its second record; its close() (F-3,
+      // from the real catch block) aborts startup before provider boot.
+      await expect(
+        runKanbanOSProtocolAgent({
+          cwd: root,
+          env: {
+            KANBANOS_CONNECTOR_REALM_DISABLED: "1",
+            KANBANOS_CONNECTORS_ROOT: join(root, "no-connectors"),
+            KANBANOS_DISABLE_REALM: "1",
+            KANBANOS_LOG_DIR: join(root, "log"),
+            KANBANOS_SESSION_DB_PATH: join(root, "session.sqlite"),
+            KANBANOS_STORAGE_DIR: root,
+          },
+          input,
+          lifecycle: { requestShutdown: () => undefined, signal: controller.signal },
+          output: new Writable({
+            write(_chunk, _encoding, callback) {
+              callback();
+            },
+          }),
+        } as never),
+      ).rejects.toThrow();
+      expect(realmPluginMock.recorded).toEqual(["env:KANBANOS_CONNECTOR_REALM_DISABLED"]);
+      expect(realmPluginMock.closes).toBe(1);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      const logText = await readLogs(join(root, "log"));
+      expect(logText).toContain("env:KANBANOS_DISABLE_REALM");
+      expect(logText).not.toContain("env:KANBANOS_CONNECTOR_REALM_DISABLED");
+    } finally {
+      realmPluginMock.controller = null;
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+
+  it("round-3 F-4: concurrent close shares the in-flight close; retry after failure re-runs original but closes plugin once", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let appCloses = 0;
+    const app: { close?: () => Promise<void> } = {
+      close: async () => {
+        appCloses++;
+        await gate;
       },
     };
-    // Mirror the real entrypoint call site: collect partials via onRecorded
-    // into the same array the catch block later passes as alreadyRecorded.
-    const recordedRealmDisableAttempts: string[] = [];
-    let retryRecorded: string[] = [];
-    const failures: unknown[] = [];
-    try {
-      recordProtocolRealmDisableAttempts({
-        attempts: twoRealmAttempts,
-        realmPlugin: flakyPlugin,
-        offHonoured: false,
-        warn: () => undefined,
-        onRecorded: (source) => recordedRealmDisableAttempts.push(source),
-      });
-    } catch {
-      // Production clears the plugin here (its seam just threw), so the
-      // retry lands through the warn sink, not the plugin seam.
-      retryRecorded = recordProtocolRealmDisableAttemptsOnFailure({
-        collectAttempts: () => twoRealmAttempts,
-        alreadyRecorded: recordedRealmDisableAttempts,
-        offHonoured: false,
-        warn: (source) => sinkRecorded.push(source),
-        onFailure: (error) => failures.push(error),
-      });
-    }
-    expect(recordedRealmDisableAttempts).toEqual(["env:KANBANOS_DISABLE_REALM"]);
-    expect(retryRecorded).toEqual(["flag:--disable-connector"]);
-    expect(sinkRecorded).toEqual([
-      "env:KANBANOS_DISABLE_REALM",
-      "flag:--disable-connector",
-    ]);
-    expect(failures).toEqual([]);
+    let pluginCloses = 0;
+    const plugin = {
+      close: async () => {
+        pluginCloses++;
+      },
+    };
+    const plugins: { close(): Promise<void> }[] = [plugin];
+    bindPerSessionRealmPluginToAppClose({ app, sessionRealmPlugins: plugins, plugin });
+    const first = app.close!();
+    const second = app.close!();
+    let secondSettled = false;
+    void second.then(() => {
+      secondSettled = true;
+    });
+    await Promise.resolve();
+    expect(secondSettled).toBe(false);
+    expect(appCloses).toBe(1);
+    release();
+    await Promise.all([first, second]);
+    expect(pluginCloses).toBe(1);
+    expect(plugins).toEqual([]);
+    let attempts = 0;
+    const app2: { close?: () => Promise<void> } = {
+      close: async () => {
+        attempts++;
+        if (attempts === 1) throw new Error("close failed");
+      },
+    };
+    let plugin2Closes = 0;
+    const plugin2 = {
+      close: async () => {
+        plugin2Closes++;
+      },
+    };
+    const plugins2: { close(): Promise<void> }[] = [plugin2];
+    bindPerSessionRealmPluginToAppClose({ app: app2, sessionRealmPlugins: plugins2, plugin: plugin2 });
+    await expect(app2.close!()).rejects.toThrow("close failed");
+    expect(plugin2Closes).toBe(1);
+    await app2.close!();
+    expect(attempts).toBe(2);
+    expect(plugin2Closes).toBe(1);
+  });
+
+  it("round-3 F-5/F-6: dispose does not re-close a removed plugin, and closes even when registry mutation throws", async () => {
+    let closes = 0;
+    const plugin = {
+      close: async () => {
+        closes++;
+      },
+    };
+    const plugins: { close(): Promise<void> }[] = [plugin];
+    await disposePerSessionRealmPlugin(plugins, plugin);
+    await disposePerSessionRealmPlugin(plugins, plugin);
+    expect(closes).toBe(1);
+    expect(plugins).toEqual([]);
+    const frozen = Object.freeze([plugin]);
+    const errors: unknown[] = [];
+    await disposePerSessionRealmPlugin(frozen, plugin, (error) => errors.push(error));
+    expect(closes).toBe(2);
+    expect(errors).toHaveLength(1);
   });
 
   it("F-3: a throwing caller onRecorded neither loses the sink-recorded source nor drops remaining attempts", () => {
@@ -430,5 +543,10 @@ describe("per-session Realm plugin env/options binding (F-4/F-5)", () => {
     expect("realmPlugin" in reused).toBe(false);
     const second = withPerSessionRealmPlugin(reused, undefined);
     expect("realmPlugin" in second).toBe(false);
+    // F-7: even an options object already carrying a plugin yields a
+    // no-plugin copy when passed `undefined`.
+    const stripped = withPerSessionRealmPlugin(first, undefined);
+    expect("realmPlugin" in stripped).toBe(false);
+    expect(first.realmPlugin).toBe(plugin);
   });
 });

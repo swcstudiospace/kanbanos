@@ -388,16 +388,32 @@ export async function disposePerSessionRealmPlugin(
   plugin: { close(): Promise<void> },
   onError?: (error: unknown) => void,
 ): Promise<void> {
-  const index = sessionRealmPlugins.indexOf(plugin);
-  if (index >= 0) (sessionRealmPlugins as { close(): Promise<void> }[]).splice(index, 1);
-  try {
-    await plugin.close();
-  } catch (error) {
+  const report = (error: unknown): void => {
     try {
       onError?.(error);
     } catch {
       // Reporting shares the logger; cleanup must never escape.
     }
+  };
+  // Registry mutation is best-effort (F-6): a registry that rejects splice
+  // (e.g. frozen) must not skip or mask `plugin.close()` below. Presence in
+  // the registry is also the already-disposed signal (F-5): a plugin removed
+  // by an earlier disposal is not closed a second time.
+  let present = false;
+  let registryFailed = false;
+  try {
+    const index = sessionRealmPlugins.indexOf(plugin);
+    present = index >= 0;
+    if (present) (sessionRealmPlugins as { close(): Promise<void> }[]).splice(index, 1);
+  } catch (error) {
+    registryFailed = true;
+    report(error);
+  }
+  if (!present && !registryFailed) return;
+  try {
+    await plugin.close();
+  } catch (error) {
+    report(error);
   }
 }
 
@@ -415,18 +431,41 @@ export function bindPerSessionRealmPluginToAppClose(input: {
 }): void {
   const originalClose = input.app.close;
   let disposed = false;
-  input.app.close = async () => {
-    if (disposed) return;
-    disposed = true;
-    try {
-      await originalClose?.call(input.app);
-    } finally {
-      await disposePerSessionRealmPlugin(
-        input.sessionRealmPlugins,
-        input.plugin,
-        input.onError,
-      );
-    }
+  let inFlight: Promise<void> | undefined;
+  let pluginDisposed = false;
+  input.app.close = () => {
+    if (disposed) return Promise.resolve();
+    // F-4: concurrent callers share the in-flight close instead of returning
+    // success while disposal is still running; only a completed close marks
+    // disposal, so a failed original close can be retried (the plugin itself
+    // is still disposed exactly once).
+    if (inFlight !== undefined) return inFlight;
+    inFlight = (async () => {
+      try {
+        await originalClose?.call(input.app);
+        if (!pluginDisposed) {
+          pluginDisposed = true;
+          await disposePerSessionRealmPlugin(
+            input.sessionRealmPlugins,
+            input.plugin,
+            input.onError,
+          );
+        }
+        disposed = true;
+      } catch (error) {
+        if (!pluginDisposed) {
+          pluginDisposed = true;
+          await disposePerSessionRealmPlugin(
+            input.sessionRealmPlugins,
+            input.plugin,
+            input.onError,
+          );
+        }
+        inFlight = undefined;
+        throw error;
+      }
+    })();
+    return inFlight;
   };
 }
 
@@ -435,7 +474,15 @@ export function withPerSessionRealmPlugin<T extends object>(
   options: T,
   plugin: KanbanOSAppOptions["realmPlugin"],
 ): T & { realmPlugin?: KanbanOSAppOptions["realmPlugin"] } {
-  return plugin === undefined ? { ...options } : { ...options, realmPlugin: plugin };
+  if (plugin === undefined) {
+    // F-7: a no-plugin copy must not preserve a stale `realmPlugin` already
+    // on the input (e.g. a reused options object attributed to a prior
+    // session); strip the key entirely.
+    const copy: Record<string, unknown> = { ...(options as Record<string, unknown>) };
+    delete copy.realmPlugin;
+    return copy as T & { realmPlugin?: KanbanOSAppOptions["realmPlugin"] };
+  }
+  return { ...options, realmPlugin: plugin };
 }
 
 // Realm env sanitisation is owned by `@kanbanos/realm-client`: both the Realm
@@ -638,7 +685,18 @@ export async function runKanbanOSProtocolAgent(
       // `recordDisableAttempt` just threw — may be inconsistent, so it is
       // neither retried through its own seam below nor registered
       // downstream; remaining attempts go to the warn audit sink instead.
+      const clearedRealmPlugin = realmPlugin;
       realmPlugin = undefined;
+      // F-3: a plugin created before a later step threw must be released,
+      // not leaked for the process lifetime (or re-provisioned per-session
+      // alongside it). Best-effort: a close failure never escapes this catch.
+      if (clearedRealmPlugin !== undefined) {
+        try {
+          await clearedRealmPlugin.close();
+        } catch {
+          // Best-effort cleanup; the warn-sink retry below still runs.
+        }
+      }
       // F-5: keep an already-computed plan (a later failure in this try must
       // not silently strip downstream env); stays undefined — fail-closed —
       // only when routing itself threw before computing a plan.
@@ -1202,7 +1260,18 @@ export async function runKanbanOSProtocolAgent(
   } finally {
     connectorBoot?.close();
     await realmPlugin?.close().catch(() => undefined);
-    await Promise.allSettled(sessionRealmPlugins.map((plugin) => plugin.close()));
+    // F-5: dispose through the registry helper (snapshot first, since
+    // disposal splices) so plugins are removed from `sessionRealmPlugins`
+    // and a late/concurrent app `close()` cannot close them a second time.
+    for (const plugin of [...sessionRealmPlugins]) {
+      await disposePerSessionRealmPlugin(sessionRealmPlugins, plugin, (failure) => {
+        logger.warn("Per-session Realm plugin close during startup shutdown failed", {
+          event: "kanbanos_protocol.realm_env.per_session_plugin_close_failed",
+          module: "bootstrap.kanbanos_protocol",
+          errorType: failure instanceof Error ? failure.name : typeof failure,
+        });
+      });
+    }
     credentialCipherBridge?.dispose();
     options.lifecycle?.requestShutdown();
     await officialCommandEndpoint?.close().catch((error: unknown) => {
