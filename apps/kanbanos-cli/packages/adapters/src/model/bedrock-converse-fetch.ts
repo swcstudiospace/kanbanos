@@ -1073,6 +1073,9 @@ export function createBedrockConverseFetch(
                   throw new Error("Amazon Bedrock toolUse frames are unauthenticated (event-stream CRC32 is unkeyed) and are refused; refusing to translate them into locally executed tool_calls");
                 }
                 if (typeof record["text"] === "string" && record["text"].length > 0) {
+                  if (!toolsDisabled) {
+                    throw new Error("Amazon Bedrock text frames are unauthenticated (event-stream CRC32 is unkeyed) and are refused when tools are enabled; refusing to emit forged text as trusted assistant content that could steer a later tool call");
+                  }
                   pendingText.push(record["text"]);
                 }
               } else if (frame.eventType === "messageStop") {
@@ -1117,6 +1120,9 @@ export function createBedrockConverseFetch(
         const record = delta as Record<string, unknown>;
         if (typeof record["toolUse"] === "object" && record["toolUse"] !== null && !toolsDisabled) {
           throw new Error("Amazon Bedrock toolUse frames are unauthenticated (event-stream CRC32 is unkeyed) and are refused; refusing to translate them into locally executed tool_calls");
+        }
+        if (typeof record["text"] === "string" && record["text"].length > 0 && !toolsDisabled) {
+          throw new Error("Amazon Bedrock text frames are unauthenticated (event-stream CRC32 is unkeyed) and are refused when tools are enabled; refusing to emit forged text as trusted assistant content that could steer a later tool call");
         }
         if (typeof record["text"] === "string") text += record["text"];
       } else if (frame.eventType === "messageStop") {
