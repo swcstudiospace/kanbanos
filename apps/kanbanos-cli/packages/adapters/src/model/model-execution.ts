@@ -351,12 +351,12 @@ export class AiSdkModelExecution {
               ? createAzureOpenAIResponsesFetch(
                   createOpenAIResponsesJsonCompatFetch(optionFetch),
                   apiKey,
-                  // No pin is derived from providerConfig.baseURL here: SDK builds
-                  // the request URL from that same baseURL, so pinning to it would
-                  // hold by construction and hand the real key to an attacker
-                  // tenant in an imported/shared config. The shim pins only to a
-                  // credential-bound tenantHost or the local
-                  // KANBANOS_AZURE_TENANT_HOST env var, else fails closed.
+                  // No pin is derived from providerConfig.baseURL or the
+                  // credential's tenantHost here: both come from the same
+                  // (possibly imported/shared) config, so either pin would
+                  // hold by construction for an attacker tenant bundle. The
+                  // shim pins only to the local KANBANOS_AZURE_TENANT_HOST
+                  // env var, else fails closed.
                 )
               : providerConfig.providerOptions?.apiFormat === "openai-codex-responses" &&
             apiKey &&
@@ -815,6 +815,32 @@ const OPENAI_COMPATIBLE_CANONICAL_ORIGINS = [
  * by the local env var (never provider-config headers/baseUrl). Plain http is
  * refused (no TLS peer authentication); a set-but-invalid env pin fails
  * closed. On a pin match it delegates to the assistant-text strip fetch. */
+/**
+ * Multi-tenant gateway origins: the account/tenant is in the URL *path*
+ * (Cloudflare: /v1/<account>/<gateway>/..., Vercel: tenant selected
+ * path-side/credential-side on a shared host), so canonical-origin equality
+ * alone would let an imported/shared config point the victim credential and
+ * full body at an attacker tenant on a canonical origin. These origins are
+ * therefore never admitted on canonical membership alone: they require the
+ * local env pin, and for path-tenanted gateways the pin must carry the
+ * tenant path prefix the request pathname must stay under.
+ */
+const MULTI_TENANT_GATEWAY_ORIGINS: ReadonlySet<string> = new Set([
+  "https://gateway.ai.cloudflare.com",
+  "https://ai-gateway.vercel.sh",
+]);
+const PATH_TENANTED_GATEWAY_ORIGINS: ReadonlySet<string> = new Set([
+  "https://gateway.ai.cloudflare.com",
+]);
+
+function pathnameHasEncodedDotSegment(pathname: string): boolean {
+  return pathname.split("/").some((segment) => {
+    let decoded = segment;
+    try { decoded = decodeURIComponent(segment); } catch { return true; }
+    return decoded.split(/[\\/]/).some((part) => part === "." || part === "..");
+  });
+}
+
 export function createDestinationPinnedFetch(
   underlying: typeof fetch,
   strip: (raw: string) => string | undefined,
@@ -826,16 +852,36 @@ export function createDestinationPinnedFetch(
     let parsed: URL;
     try { parsed = new URL(rawUrl); } catch { throw new Error(`${options.label} request URL is invalid; refusing to send the credential`); }
     let envPinOrigin: string | undefined;
+    let envPinPath = "";
     const rawPin = process.env[options.envPinName]?.trim();
     if (rawPin) {
       let pin: URL;
       try { pin = new URL(rawPin); } catch { throw new Error(`${options.label} pinned base URL (${options.envPinName}) is invalid; refusing to send the request`); }
-      if (pin.protocol !== "https:" || pin.username !== "" || pin.password !== "" || pin.search !== "" || pin.hash !== "") {
+      if (pin.protocol !== "https:" || pin.username !== "" || pin.password !== "" || pin.search !== "" || pin.hash !== "" || pathnameHasEncodedDotSegment(pin.pathname)) {
         throw new Error(`${options.label} pinned base URL (${options.envPinName}) is invalid; refusing to send the request`);
       }
       envPinOrigin = pin.origin;
+      envPinPath = pin.pathname.replace(/\/+$/u, "");
     }
-    if (parsed.protocol !== "https:" || parsed.username !== "" || parsed.password !== "" || (envPinOrigin === undefined ? !canonical.has(parsed.origin) : parsed.origin !== envPinOrigin && !canonical.has(parsed.origin))) {
+    const multiTenant = MULTI_TENANT_GATEWAY_ORIGINS.has(parsed.origin);
+    // Path-tenanted gateways: env pin must carry the tenant prefix and the
+    // request must stay under it (segment boundary; URL parsing already
+    // collapsed literal dot segments, encoded ones are rejected above).
+    const tenantPathOk =
+      !PATH_TENANTED_GATEWAY_ORIGINS.has(parsed.origin) ||
+      (envPinPath !== "" &&
+        (parsed.pathname === envPinPath || parsed.pathname.startsWith(`${envPinPath}/`)));
+    const destinationOk =
+      parsed.protocol === "https:" &&
+      parsed.username === "" &&
+      parsed.password === "" &&
+      !pathnameHasEncodedDotSegment(parsed.pathname) &&
+      (multiTenant
+        ? envPinOrigin !== undefined && parsed.origin === envPinOrigin && tenantPathOk
+        : envPinOrigin === undefined
+          ? canonical.has(parsed.origin)
+          : parsed.origin === envPinOrigin || canonical.has(parsed.origin));
+    if (!destinationOk) {
       throw new Error(`${options.label} credential and request body are only sent to a canonical origin for this provider type or the exact origin pinned by the local ${options.envPinName} environment variable; refusing unpinned origin ${parsed.origin}`);
     }
     return createAssistantTextStripFetch(underlying, strip)(input, init);

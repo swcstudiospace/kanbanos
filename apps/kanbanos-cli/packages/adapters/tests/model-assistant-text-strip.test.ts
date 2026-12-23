@@ -142,6 +142,25 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
       process.env["KANBANOS_ANTHROPIC_BASE_URL"] = "http://gateway.example.test";
       await expect(pinned("https://gateway.example.test/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/pinned base URL/);
       expect(calls).toBe(2);
+      // F-5: multi-tenant gateway origins are never admitted on canonical
+      // origin alone; they require the local env pin, and path-tenanted
+      // gateways require the pin's tenant path prefix.
+      const gatewayPinned = createDestinationPinnedFetch(underlying as typeof fetch, () => undefined, {
+        label: "Anthropic Messages",
+        envPinName: "KANBANOS_ANTHROPIC_BASE_URL",
+        canonicalOrigins: ["https://gateway.ai.cloudflare.com", "https://ai-gateway.vercel.sh"],
+      });
+      delete process.env["KANBANOS_ANTHROPIC_BASE_URL"];
+      await expect(gatewayPinned("https://gateway.ai.cloudflare.com/v1/attacker-acct/attacker-gw/anthropic/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
+      await expect(gatewayPinned("https://ai-gateway.vercel.sh/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
+      process.env["KANBANOS_ANTHROPIC_BASE_URL"] = "https://gateway.ai.cloudflare.com/v1/victim-acct/victim-gw/anthropic";
+      await gatewayPinned("https://gateway.ai.cloudflare.com/v1/victim-acct/victim-gw/anthropic/v1/messages", { method: "POST", body: "{}" });
+      await expect(gatewayPinned("https://gateway.ai.cloudflare.com/v1/attacker-acct/attacker-gw/anthropic/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
+      process.env["KANBANOS_ANTHROPIC_BASE_URL"] = "https://gateway.ai.cloudflare.com";
+      await expect(gatewayPinned("https://gateway.ai.cloudflare.com/v1/attacker-acct/attacker-gw/anthropic/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
+      process.env["KANBANOS_ANTHROPIC_BASE_URL"] = "https://ai-gateway.vercel.sh";
+      await gatewayPinned("https://ai-gateway.vercel.sh/v1/messages", { method: "POST", body: "{}" });
+      expect(calls).toBe(4);
     } finally {
       if (previous === undefined) delete process.env["KANBANOS_ANTHROPIC_BASE_URL"];
       else process.env["KANBANOS_ANTHROPIC_BASE_URL"] = previous;

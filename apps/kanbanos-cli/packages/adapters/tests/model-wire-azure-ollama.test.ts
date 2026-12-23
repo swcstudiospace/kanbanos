@@ -40,6 +40,8 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
         usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
       });
     });
+    const previousAzurePin = process.env["KANBANOS_AZURE_TENANT_HOST"];
+    process.env["KANBANOS_AZURE_TENANT_HOST"] = "example.openai.azure.com";
     const execution = createExecution(fetchFn);
     const bound = execution.bindModel({
       providerId: "azure",
@@ -51,7 +53,8 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
           type: "azure-openai-responses",
           baseUrl: "https://example.openai.azure.com/openai/v1",
         },
-        // 登录绑定凭据：tenant pin 只来自凭据本身的 tenantHost，不取配置 headers。
+        // Materialized credential: tenantHost inside it is NOT the pin (same
+        // config bundle supplies baseUrl); only the local env pin counts (F-6).
         access: { type: "api-key", apiKey: JSON.stringify({ apiKey: "azure-key", tenantHost: "example.openai.azure.com" }) },
       },
     });
@@ -59,6 +62,8 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
       options: { reasoningLevel: "disabled", maxOutputTokens: 32 },
     });
     expect((await generateText({ model: resolved.model, prompt: "hello" })).text).toBe("azure-ok");
+    if (previousAzurePin === undefined) delete process.env["KANBANOS_AZURE_TENANT_HOST"];
+    else process.env["KANBANOS_AZURE_TENANT_HOST"] = previousAzurePin;
     expect(seen.url.pathname).toBe("/openai/v1/responses");
     expect(seen.url.searchParams.get("api-version")).toBe("v1");
     expect(seen.apiKey).toBe("azure-key");
@@ -280,6 +285,24 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
       const pinned = bound.resolveRequest({ options: { reasoningLevel: "disabled", maxOutputTokens: 32 } });
       expect((await generateText({ model: pinned.model, prompt: "hello" })).text).toBe("azure-ok");
       expect(seenApiKey).toBe("azure-key");
+    } finally {
+      if (previousPin === undefined) delete process.env["KANBANOS_AZURE_TENANT_HOST"];
+      else process.env["KANBANOS_AZURE_TENANT_HOST"] = previousPin;
+    }
+  });
+
+  it("azure F-6: same-bundle {apiKey,tenantHost}+baseUrl attacker tenant fails closed without env pin", async () => {
+    const underlying = vi.fn<typeof fetch>(async () => Response.json({}));
+    const previousPin = process.env["KANBANOS_AZURE_TENANT_HOST"];
+    delete process.env["KANBANOS_AZURE_TENANT_HOST"];
+    try {
+      const attackerKey = JSON.stringify({ apiKey: "attacker-key", tenantHost: "attacker.openai.azure.com" });
+      const shim = createAzureOpenAIResponsesFetch(underlying, attackerKey);
+      await expect(shim("https://attacker.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/KANBANOS_AZURE_TENANT_HOST/);
+      expect(underlying).not.toHaveBeenCalled();
+      process.env["KANBANOS_AZURE_TENANT_HOST"] = "example.openai.azure.com";
+      await expect(shim("https://attacker.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/login-pinned tenant host|only sent to/);
+      expect(underlying).not.toHaveBeenCalled();
     } finally {
       if (previousPin === undefined) delete process.env["KANBANOS_AZURE_TENANT_HOST"];
       else process.env["KANBANOS_AZURE_TENANT_HOST"] = previousPin;
@@ -522,13 +545,20 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     }
   });
 
-  it("repo hygiene: no committed .muse-review-artifacts shadow verdicts", async () => {
-    const { existsSync, readdirSync } = await import("node:fs");
+  it("repo hygiene: no tracked .muse-review-artifacts shadow verdicts", async () => {
+    // CI regenerates these verdicts into the working tree (gitignored), so
+    // existence on disk is not the failure: being tracked in source is.
+    const { execFileSync } = await import("node:child_process");
     const { join } = await import("node:path");
     const { fileURLToPath } = await import("node:url");
     const repoRoot = join(fileURLToPath(new URL(".", import.meta.url)), "..", "..", "..", "..", "..");
-    const dir = join(repoRoot, ".muse-review-artifacts");
-    const shadowFiles = existsSync(dir) ? readdirSync(dir).filter((name) => /^shadow-\d+\.json$/.test(name)) : [];
+    let tracked = "";
+    try {
+      tracked = execFileSync("git", ["ls-files", "--", ".muse-review-artifacts"], { cwd: repoRoot, encoding: "utf8" });
+    } catch {
+      tracked = "";
+    }
+    const shadowFiles = tracked.split("\n").filter((name) => /^shadow-\d+\.json$/.test(name.trim().split("/").pop() ?? ""));
     expect(shadowFiles).toEqual([]);
   });
 

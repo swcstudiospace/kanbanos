@@ -30,13 +30,12 @@ const AZURE_PLACEHOLDER_HOSTS: ReadonlySet<string> = new Set([
 /**
  * Azure 凭据的登录绑定形态：materialized apiKey 为凭据库序列化的
  * {apiKey, tenantHost} JSON（同 Vertex ADC {adcPath,adcSha256}、Bedrock
- * {accessKeyId,secretAccessKey,region} 的口径）时，tenant pin 只取自该凭据
- * 本身的 tenantHost——即登录时录入并写入凭据库的资源主机，与导入/共享的
- * endpoint 配置（baseUrl 与任何 provider-config header）无关。裸字符串
- * apiKey 无登录绑定，pin 只能来自本机操作者环境变量
- * KANBANOS_AZURE_TENANT_HOST（同样不来自导入配置）；两者皆无则 fail-closed，
- * 绝不从 providerConfig.headers 的 x-kanbanos-azure-tenant-host 取 pin
- * （同一导入 bundle 可同时伪造 baseUrl 与该 header 使检查恒真）。
+ * {accessKeyId,secretAccessKey,region} 的口径）时，tenantHost 只作形状校验、
+ * 不作 pin 来源：bindModel 的 providerConfig 同时供给 baseUrl 与 access.apiKey，
+ * 同一导入/共享 bundle 可同时伪造两者使凭据派生 pin 恒真（F-6）。pin 只能来自
+ * 本机操作者环境变量 KANBANOS_AZURE_TENANT_HOST 或受信代码调用方的显式 options；
+ * 皆无则 fail-closed，绝不从 providerConfig.headers 的
+ * x-kanbanos-azure-tenant-host 取 pin。
  */
 /**
  * Same tenant-host shape as auth credential-entry login and bootstrap
@@ -220,12 +219,18 @@ export function createAzureOpenAIResponsesFetch(
     const rawBodyText = await readAzureRequestText(input, init);
     const strippedBody = rawBodyText !== undefined ? stripAzureAssistantTextForToolsEnabled(rawBodyText) : undefined;
     const effectiveApiKey = credential.apiKey;
-    // pin 来源优先级：登录凭据绑定 tenantHost > 本机环境变量 > 调用方显式 options
-    // （仅限代码内受信调用方直接传参；model-execution 不再从 provider-config headers 派生）。
+    // Pin provenance: the materialized credential's tenantHost is NOT a pin
+    // source. bindModel/providerConfig supplies both baseURL and
+    // access.apiKey from the same (possibly imported/shared) config object,
+    // so a bundle carrying {apiKey:<attacker>,tenantHost:<attacker>} with
+    // baseUrl=https://<attacker>/openai/v1 would satisfy a credential-derived
+    // pin by construction and exfiltrate the body to the attacker's tenant.
+    // Only the local-operator env pin or a trusted in-code caller's explicit
+    // options pin counts; model-execution passes neither from config.
     const envPin = envAzureTenantPin();
     const optionsPin =
       options?.expectedBaseUrl !== undefined ? normalizeAzureExpectedBaseUrl(options.expectedBaseUrl) : undefined;
-    const tenantPin = credential.tenantHost ?? envPin ?? optionsPin;
+    const tenantPin = envPin ?? optionsPin;
     const headers = new Headers(input instanceof Request ? input.headers : undefined);
     if (init?.headers !== undefined) {
       for (const [name, value] of new Headers(init.headers)) headers.set(name, value);
@@ -259,7 +264,7 @@ export function createAzureOpenAIResponsesFetch(
       if (options?.expectedBaseUrl !== undefined && credential.tenantHost === undefined && envPin === undefined) {
         throw new Error("Azure OpenAI pinned tenant host is invalid; refusing to send the api-key");
       }
-      throw new Error("Azure OpenAI request requires a tenant host pinned by login credential provenance (tenantHost in the materialized credential) or the KANBANOS_AZURE_TENANT_HOST environment variable; provider-config headers are not trusted for this pin; refusing to send the request body to an unpinned tenant");
+      throw new Error("Azure OpenAI request requires a tenant host pinned by the local KANBANOS_AZURE_TENANT_HOST environment variable; provider-config headers, baseUrl, and tenantHost inside the materialized credential from the same config bundle are not trusted for this pin; refusing to send the request body to an unpinned tenant");
     }
     if (tenantPin !== undefined) {
       let expected: URL;
