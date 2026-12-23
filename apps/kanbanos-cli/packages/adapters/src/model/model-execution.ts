@@ -423,7 +423,7 @@ export class AiSdkModelExecution {
                 ? createBedrockConverseFetch(optionFetch, {
                     apiKey,
                   })
-                : optionFetch,
+                : createOpenAiCompatibleAssistantTextStripFetch(optionFetch),
           headers,
           // OpenAI Compatible 流式 usage 需要显式请求，Usage 是执行结果的一部分。
           includeUsage: true,
@@ -669,6 +669,64 @@ async function ollamaRequestIsToolsEnabled(input: RequestInfo | URL, init?: Requ
   } catch { return true; }
 }
 
+async function readOllamaRequestText(input: RequestInfo | URL, init?: RequestInit): Promise<string | undefined> {
+  try {
+    const body = init?.body;
+    if (body !== undefined && body !== null) {
+      if (typeof body === "string") return body;
+      if (body instanceof URLSearchParams) return body.toString();
+      if (body instanceof ArrayBuffer) return new TextDecoder().decode(body);
+      if (ArrayBuffer.isView(body)) return new TextDecoder().decode(body as Uint8Array);
+      if (typeof Blob !== "undefined" && body instanceof Blob) return await body.text();
+      return undefined;
+    }
+    if (input instanceof Request) return await input.clone().text();
+  } catch { return undefined; }
+  return undefined;
+}
+
+/** Provenance stripping for credentialed Ollama Cloud: prior assistant text
+ * may have originated from an unauthenticated keyless loopback turn, so on
+ * a tools-enabled turn it is blanked before replay (tool_calls/tool
+ * results, locally produced, are kept) — same discipline as the
+ * Bedrock/Kiro build-request strippers. No-op when nothing changes. */
+function stripOllamaAssistantTextForToolsEnabled(raw: string): string | undefined {
+  if (!ollamaBodyIsToolsEnabled(raw)) return undefined;
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw) as unknown; } catch { return undefined; }
+  const record = asRecord(parsed);
+  if (!record || !Array.isArray(record["messages"])) return undefined;
+  let changed = false;
+  for (const message of record["messages"]) {
+    const entry = asRecord(message);
+    if (!entry || entry["role"] !== "assistant") continue;
+    if (typeof entry["content"] === "string" && entry["content"] !== "") { entry["content"] = ""; changed = true; }
+    else if (Array.isArray(entry["content"])) {
+      for (const part of entry["content"]) {
+        const piece = asRecord(part);
+        if (piece && typeof piece["text"] === "string" && piece["text"] !== "") { piece["text"] = ""; changed = true; }
+      }
+    }
+  }
+  return changed ? JSON.stringify(record) : undefined;
+}
+
+/** Generic OpenAI-compatible provenance stripping: prior assistant text may
+ * have originated from an unauthenticated keyless loopback (or unkeyed
+ * event-stream) turn, so on tools-enabled turns it is blanked before
+ * replay to a credentialed compatible endpoint (tool_calls/tool results,
+ * locally produced, are kept). No-op passthrough when nothing changes. */
+function createOpenAiCompatibleAssistantTextStripFetch(underlying: typeof fetch): typeof fetch {
+  return async (input, init) => {
+    const rawBody = await readOllamaRequestText(input, init);
+    const strippedBody = rawBody !== undefined ? stripOllamaAssistantTextForToolsEnabled(rawBody) : undefined;
+    if (strippedBody === undefined) return underlying(input, init);
+    if (init?.body !== undefined && init.body !== null) return underlying(input, { ...init, body: strippedBody });
+    if (input instanceof Request) return underlying(new Request(input, { body: strippedBody }), init);
+    return underlying(input, { ...init, body: strippedBody });
+  };
+}
+
 function wrapOllamaLoopbackSse(response: Response): Response {
   const body = response.body!;
   const headers = new Headers(response.headers);
@@ -771,12 +829,21 @@ export function createOllamaChatFetch(
     // send its system/history/tool-result body to that unauthenticated peer
     // nor trust text replayed into a later tools-enabled turn; refuse before
     // anything is sent. Text-only keyless turns keep the pinned-origin path.
-    // F-44: plain-http loopback is refused for ALL turns before sending —
-    // a text-only turn would still exfiltrate the body to a rogue co-resident
-    // process and plant forged assistant text replayed by other providers.
-    // Https loopback (TLS-verified) keeps only the tools-enabled refusal.
-    if (isKeylessLoopback && (parsed.protocol === "http:" || (await ollamaRequestIsToolsEnabled(input, init)))) {
-      throw new Error("Ollama keyless loopback origin is unauthenticated (local http, origin-string pin only, no TLS/process peer authentication); refusing to send any prompt/history/tool results to it or trust its assistant text — use credentialed https://ollama.com or TLS https loopback");
+    // Pinned http loopback (the documented http://localhost:11434/v1 local
+    // endpoint) is admitted for text-only turns; refusing every http turn
+    // made the pinned endpoint unusable. Tools-enabled turns are refused
+    // for http and https loopback alike before anything is sent, and
+    // tool_calls in loopback responses are refused by the guard below.
+    // Text accepted from a loopback turn is not replayed verbatim into
+    // later tools-enabled credentialed turns: cloud/Azure sends strip
+    // prior assistant text (see strippedBody below / azure-openai-fetch).
+    if (isKeylessLoopback && (await ollamaRequestIsToolsEnabled(input, init))) {
+      throw new Error("Ollama keyless loopback origin is unauthenticated (origin-string pin only, no TLS/process peer authentication); refusing to send a tools-enabled request to it — use credentialed https://ollama.com for tool turns");
+    }
+    let strippedBody: string | undefined;
+    if (isCloudOrigin) {
+      const rawBody = await readOllamaRequestText(input, init);
+      if (rawBody !== undefined) strippedBody = stripOllamaAssistantTextForToolsEnabled(rawBody);
     }
     // redirect:"error" 同 Azure/Bedrock/Kiro/Vertex shim：host 校验挡不住可信端点
     // 返回 307/308（或该路径上的 MITM/代理）时 underlying 跟随重定向并把
@@ -795,11 +862,12 @@ export function createOllamaChatFetch(
         if (record?.[key] !== undefined) (overrides as Record<string, unknown>)[key] = record[key];
       }
       overrides.redirect = "error";
+      if (strippedBody !== undefined) overrides.body = strippedBody;
       const reqResponse = await underlying(new Request(request, overrides as RequestInit));
       if (!isKeylessLoopback || !reqResponse.ok || !reqResponse.body) return reqResponse;
       return guardOllamaLoopbackResponse(reqResponse);
     }
-    const response = await underlying(input, { ...init, redirect: "error" });
+    const response = await underlying(input, { ...init, ...(strippedBody !== undefined ? { body: strippedBody } : {}), redirect: "error" });
     if (!isKeylessLoopback || !response.ok || !response.body) return response;
     return guardOllamaLoopbackResponse(response);
   };

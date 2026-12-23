@@ -161,6 +161,55 @@ function envAzureTenantPin(): string | undefined {
  * 包裹 Responses fetch：剥离 SDK 的 Authorization: Bearer 头，注入 api-key（登录凭据恒优先，
  * 覆盖调用方同名头），并在 URL 缺失时补 api-version=v1 查询参数（已有参数不覆盖）。
  */
+async function readAzureRequestText(input: RequestInfo | URL, init?: RequestInit): Promise<string | undefined> {
+  try {
+    const body = init?.body;
+    if (body !== undefined && body !== null) {
+      if (typeof body === "string") return body;
+      if (body instanceof URLSearchParams) return body.toString();
+      if (body instanceof ArrayBuffer) return new TextDecoder().decode(body);
+      if (ArrayBuffer.isView(body)) return new TextDecoder().decode(body as Uint8Array);
+      if (typeof Blob !== "undefined" && body instanceof Blob) return await body.text();
+      return undefined;
+    }
+    if (input instanceof Request) return await input.clone().text();
+  } catch { return undefined; }
+  return undefined;
+}
+
+/** Provenance stripping for credentialed Azure: prior assistant text may
+ * have originated from an unauthenticated keyless loopback turn, so on a
+ * tools-enabled Responses turn (tools advertised, or function_call_output
+ * present in input) assistant message text is blanked before replay —
+ * same discipline as the Bedrock/Kiro/Ollama-Cloud strippers. No-op when
+ * nothing changes. */
+function stripAzureAssistantTextForToolsEnabled(raw: string): string | undefined {
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw) as unknown; } catch { return undefined; }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
+  const record = parsed as Record<string, unknown>;
+  const toolChoice = record["tool_choice"];
+  const choiceNone = toolChoice === "none" || (typeof toolChoice === "object" && toolChoice !== null && !Array.isArray(toolChoice) && (toolChoice as Record<string, unknown>)["type"] === "none");
+  const inputItems = Array.isArray(record["input"]) ? record["input"] : [];
+  const toolsEnabled = !choiceNone && ((Array.isArray(record["tools"]) && record["tools"].length > 0) || inputItems.some((item) => typeof item === "object" && item !== null && (item as Record<string, unknown>)["type"] === "function_call_output"));
+  if (!toolsEnabled) return undefined;
+  let changed = false;
+  for (const item of inputItems) {
+    if (typeof item !== "object" || item === null || Array.isArray(item)) continue;
+    const entry = item as Record<string, unknown>;
+    if (entry["role"] !== "assistant") continue;
+    if (typeof entry["content"] === "string" && entry["content"] !== "") { entry["content"] = ""; changed = true; }
+    else if (Array.isArray(entry["content"])) {
+      for (const part of entry["content"]) {
+        if (typeof part !== "object" || part === null || Array.isArray(part)) continue;
+        const piece = part as Record<string, unknown>;
+        if (typeof piece["text"] === "string" && piece["text"] !== "") { piece["text"] = ""; changed = true; }
+      }
+    }
+  }
+  return changed ? JSON.stringify(record) : undefined;
+}
+
 export function createAzureOpenAIResponsesFetch(
   underlying: typeof fetch,
   apiKey: string | undefined,
@@ -168,6 +217,8 @@ export function createAzureOpenAIResponsesFetch(
 ): typeof fetch {
   return async (input, init) => {
     const credential = resolveAzureCredential(apiKey);
+    const rawBodyText = await readAzureRequestText(input, init);
+    const strippedBody = rawBodyText !== undefined ? stripAzureAssistantTextForToolsEnabled(rawBodyText) : undefined;
     const effectiveApiKey = credential.apiKey;
     // pin 来源优先级：登录凭据绑定 tenantHost > 本机环境变量 > 调用方显式 options
     // （仅限代码内受信调用方直接传参；model-execution 不再从 provider-config headers 派生）。
@@ -243,10 +294,11 @@ export function createAzureOpenAIResponsesFetch(
         if (record?.[key] !== undefined) (overrides as Record<string, unknown>)[key] = record[key];
       }
       overrides.redirect = "error";
+      if (strippedBody !== undefined) overrides.body = strippedBody;
       const overridden = new Request(request, overrides as RequestInit);
       overridden.headers.delete("authorization");
       return underlying(overridden);
     }
-    return underlying(url, { ...init, headers, redirect: "error" });
+    return underlying(url, { ...init, ...(strippedBody !== undefined ? { body: strippedBody } : {}), headers, redirect: "error" });
   };
 }

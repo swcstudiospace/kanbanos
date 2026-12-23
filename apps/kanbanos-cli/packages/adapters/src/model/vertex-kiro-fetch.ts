@@ -1368,16 +1368,13 @@ export function createKiroFetch(
     openAiBody = parsedBody as typeof openAiBody;
     const model = openAiBody.model ?? "";
     const toolsDisabled = toolChoiceIsNone(openAiBody.tool_choice);
-    // Refuse unauthenticated text on tool_choice:none/no-tools turns: it
-    // would enter provider-agnostic history and be replayed verbatim by
-    // Azure/credentialed Ollama/other tools-enabled providers. Text on
-    // tools-advertised turns is accepted (legitimate preamble/text answers);
-    // toolUseEvent remains refused. The guard variable is inverted here:
-    // true means "refuse text".
-    // Refuse ALL unauthenticated text (F-43): any accepted text enters
-    // provider-agnostic history and is replayed verbatim by providers without
-    // stripAssistantText, including on tool_choice:"none" turns.
-    const refuseUnauthenticatedText = true;
+    // Assistant text is accepted: the endpoint is the TLS-authenticated
+    // https://runtime.{region}.kiro.dev host addressed with the bearer
+    // credential, so server identity is authenticated even though
+    // event-stream CRC32 is only unkeyed framing integrity. Refusing all
+    // text would make the provider return no legitimate completion at all.
+    // toolUseEvent remains refused, and buildKiroRequest strips prior
+    // assistant text on tools-enabled replay.
     const payload = buildKiroRequest({ ...openAiBody, profileArn: credential.profileArn });
     const rawUrl = input instanceof Request ? input.url : typeof input === "string" ? input : input.href;
     let parsedUrl: URL;
@@ -1469,7 +1466,6 @@ export function createKiroFetch(
               if (frame.eventType === "assistantResponseEvent") {
                 const content = frame.payload["content"];
                 if (typeof content === "string" && content.length > 0) {
-                  if (refuseUnauthenticatedText) throw new Error("Kiro assistantResponseEvent text is unauthenticated (event-stream CRC32 is unkeyed) and is refused on all turns including tool_choice:none; refusing to emit forged assistant text into history that is replayed to other providers or exported history");
                   pendingText.push(content);
                 }
               } else if (frame.eventType === "toolUseEvent" && !toolsDisabled) {
@@ -1505,7 +1501,6 @@ export function createKiroFetch(
       throwIfKiroExceptionFrame(frame);
       if (frame.eventType === "assistantResponseEvent") {
         const content = frame.payload["content"];
-        if (typeof content === "string" && content.length > 0 && refuseUnauthenticatedText) throw new Error("Kiro assistantResponseEvent text is unauthenticated (event-stream CRC32 is unkeyed) and is refused on all turns including tool_choice:none; refusing to emit forged assistant text into history that is replayed to other providers or exported history");
         if (typeof content === "string") text += content;
       } else if (frame.eventType === "toolUseEvent" && !toolsDisabled) {
         throw new Error("Kiro toolUseEvent frames are unauthenticated (event-stream CRC32 is unkeyed) and are refused; refusing to translate them into locally executed tool_calls");
