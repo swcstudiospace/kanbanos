@@ -36,11 +36,11 @@ const resolveWindowsPnpmPath = () => {
       // and any candidate outside a trusted local installation root (a
       // pnpm shim planted in a writable PATH directory must not execute).
       if (!isTrustedWindowsPnpmPath(candidate)) continue;
-      // F-3: 严格校验只适用于此处从 `where` 解析出的 pnpm 路径（共享 quote helper
-      // 不再拒绝字面 %/!）：含 %/! 的候选可能借 cmd 变量展开改道，跳过而非插值进命令行。
-      if (/[%!&|<>^"();]/.test(candidate)) continue;
-      // F-20: 拒绝「空白后跟元字符」与以 '-' 开头的候选（避免被当选项/命令分隔），含空格路径靠引号覆盖。
-      if (/^\s*-/.test(candidate) || /\s[&|<>^();]/.test(candidate)) continue;
+      // F-17: metacharacters (incl. the parentheses in "Program Files (x86)" and
+      // whitespace preceding them) are safe inside the double quotes applied by
+      // quoteWindowsShellCommand below, which still rejects embedded quotes,
+      // control chars, paired %VAR%/!VAR! expansion and trailing backslash;
+      // blanket-rejecting them here discarded every legitimate (x86) shim.
       try {
         quoteWindowsShellCommand(candidate);
         return candidate;

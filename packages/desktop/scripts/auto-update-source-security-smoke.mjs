@@ -339,7 +339,7 @@ function scrubSmokeValue(v) {
       try {
         const url = new URL(feed);
         if (url.hostname === 'api.github.com') {
-          const repoMatch = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)(?:\/|$)/);
+          const repoMatch = url.pathname.match(/^\\/repos\\/([^/]+)\\/([^/]+)(?:\\/|$)/);
           return repoMatch && repoMatch[1] === 'swcstudiospace' && repoMatch[2] === 'kanbanos' ? 'github' : 'github-unverified';
         }
         if (url.hostname === 'github.com') return 'github-unverified';
