@@ -1105,7 +1105,16 @@ function fragmentOrderOf(fragment) {
  * --check non-reproducible depending on checkout state.
  */
 function loadPreviousFragmentOrder(baseRelease) {
-  return fragmentOrderOf(baseRelease ?? {});
+  const config =
+    isRecord(baseRelease) && isRecord(baseRelease.config) ? baseRelease.config : {};
+  const providerConfigRules = isRecord(config.providerConfigRules)
+    ? config.providerConfigRules
+    : {};
+  const modelConfigRules = isRecord(config.modelConfigRules) ? config.modelConfigRules : {};
+  return fragmentOrderOf({
+    templateRules: providerConfigRules.templateRules,
+    templateModelRules: modelConfigRules.templateModelRules,
+  });
 }
 
 function generate(source, baseRelease, previousOrder = null) {
