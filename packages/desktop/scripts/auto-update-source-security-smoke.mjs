@@ -323,12 +323,16 @@ function scrubSmokeValue(v) {
   const autoFlags = { autoDownload: autoUpdater.autoDownload, autoInstallOnAppQuit: autoUpdater.autoInstallOnAppQuit };
   let downloadVerifyResult = 'not-probed';
   let downloadVerifyOrder = [];
+  let probeOrderLength = 0;
   if (!scenario.packaged || scenario.triggerInstall) {
     if (process.platform === 'win32' && scenario.packaged && typeof autoUpdater.verifyUpdateCodeSignature === 'function') {
       // F-46: record probe entries separately by slicing a copy — never truncate/splice the
       // shared order array (truncation could hide a real verify). installOrder in the result
-      // is order.slice(downloadVerifyOrder.length), i.e. a projection, not a mutation.
-      const probeOrderLength = order.length;
+      // excises the probe slice [probeOrderLength, probeOrderLength+downloadVerifyOrder.length)
+      // via that captured length (hoisted, F-8), retaining pre-probe entries — a projection,
+      // not a mutation; slicing by downloadVerifyOrder.length alone would misalign whenever
+      // order was non-empty before the probe.
+      probeOrderLength = order.length;
       // F-40: upstream NsisUpdater signature is verifyUpdateCodeSignature(publishers, filePath);
       // a single string would be treated as the publishers argument.
       try { downloadVerifyResult = await autoUpdater.verifyUpdateCodeSignature(['CN=KanbanOS'], installerPath); } catch (error) { downloadVerifyResult = 'threw:' + String(error && error.message ? error.message : error); }
@@ -463,7 +467,7 @@ function scrubSmokeValue(v) {
     stateKind: getAutoUpdaterState().kind,
     trustedRequests, evilRequests, tokenCalls, endpointCalls, checkStubCalls,
     feedCalls, appliedFeedProvider, realCheckOutcome, updaterKind: globalThis.__smokeUpdater?.constructor?.name ?? null, hostPlatform: process.env.KANBANOS_SOURCE_SMOKE_HOST_PLATFORM ?? null, checkStubStillInstalled: scenario.packaged ? (checkStubStillInstalledAtInit ?? autoUpdater.checkForUpdates === stubCheckForUpdates) : null, defaultOrigin: defaultOriginAtInit, trustedOrigin,
-    installOrder: order.slice(downloadVerifyOrder.length), downloadVerifyOrder, exitCalls, installRejected, installRejections, downloadVerifyResult,
+    installOrder: order.slice(0, probeOrderLength).concat(order.slice(probeOrderLength + downloadVerifyOrder.length)), downloadVerifyOrder, exitCalls, installRejected, installRejections, downloadVerifyResult,
     logs: logs.slice().map((line) => scrubSmokeText(line)),
   });
   console.log('SOURCE_SMOKE_RESULT=' + JSON.stringify(result));

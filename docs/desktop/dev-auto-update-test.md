@@ -36,7 +36,7 @@ pnpm --filter @kanbanos/desktop test:auto-update-source-security-smoke:appimage
 pnpm --filter @kanbanos/desktop test:auto-update-source-security-smoke:nsis   # 仅真实 win32 宿主，非 win32 退出 2
 ```
 
-旧合并名 `test:auto-update-source-security-smoke` 是兼容 shim（`scripts/auto-update-source-security-smoke-all.mjs`，win32 经 cmd.exe 以引号参数启动裸 `pnpm`，兼容 `.cmd` shim 与独立 `pnpm.exe`）：依次跑 `:default`、`:appimage`，仅 win32 追加 `:nsis`，退出码原样传播。
+旧合并名 `test:auto-update-source-security-smoke` 是兼容 shim（`scripts/auto-update-source-security-smoke-all.mjs`，win32 经 `where` 解析 `pnpm.cmd`/`pnpm.exe` 的完整路径并以引号路径经 cmd.exe 启动，兼容 `.cmd` shim 与独立 `pnpm.exe`；`where` 找不到时退出 1 并拒绝裸 `pnpm` 回退）：依次跑 `:default`、`:appimage`，仅 win32 追加 `:nsis`，退出码原样传播。
 
 破坏性变更：旧合并链在非 win32 上也无条件跑 `:nsis`（退出 2 使整体失败）；shim 现默认跳过，非 win32 不再因 NSIS 步骤失败——外部流水线若依赖旧无条件行为（或期望非 win32 失败而非假绿），须设置 `KANBANOS_SOURCE_SMOKE_FORCE_NSIS=1` 恢复无条件 `:nsis` 步骤。win32 上仍无条件跑 `:nsis`。
 
