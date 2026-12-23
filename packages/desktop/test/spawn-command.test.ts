@@ -5,6 +5,8 @@ import {
   quoteWindowsShellCommand,
   resolveSpawnRuntimeOptions,
   spawnFailureExitCode,
+  trustedWindowsComSpecPath,
+  trustedWindowsWhereExePath,
 } from "../../../scripts/spawn-command.mjs";
 
 describe("spawn command runtime options", () => {
@@ -102,9 +104,12 @@ describe("trusted Windows pnpm path (F-11)", () => {
     expect(isTrustedWindowsPnpmPath("C:\\Program Files\\pnpm.cmd", env, nodeExe)).toBe(false);
   });
 
-  it("F-39: accepts Chocolatey, Scoop and WinGet standard installs", () => {
-    expect(isTrustedWindowsPnpmPath("C:\\ProgramData\\chocolatey\\bin\\pnpm.cmd", env, nodeExe)).toBe(true);
-    expect(isTrustedWindowsPnpmPath("C:\\ProgramData\\chocolatey\\lib\\pnpm\\tools\\pnpm.cmd", env, nodeExe)).toBe(true);
+  it("F-39/F-42: ProgramData fallbacks only trusted when resolver proves installed dir exists", () => {
+    expect(isTrustedWindowsPnpmPath("C:\\ProgramData\\chocolatey\\bin\\pnpm.cmd", env, nodeExe)).toBe(false);
+    expect(isTrustedWindowsPnpmPath("C:\\ProgramData\\chocolatey\\lib\\pnpm\\tools\\pnpm.cmd", env, nodeExe)).toBe(false);
+    expect(isTrustedWindowsPnpmPath("C:\\ProgramData\\chocolatey\\bin\\pnpm.cmd", env, nodeExe, (p) => p)).toBe(true);
+    expect(isTrustedWindowsPnpmPath("C:\\ProgramData\\chocolatey\\lib\\pnpm\\tools\\pnpm.cmd", env, nodeExe, (p) => p)).toBe(true);
+    expect(isTrustedWindowsPnpmPath("C:\\ProgramData\\chocolatey\\bin\\pnpm.cmd", env, nodeExe, () => { throw new Error("not installed"); })).toBe(false);
     const scoopEnv = { ...env, USERPROFILE: "C:\\Users\\dev", SCOOP: "C:\\Users\\dev\\scoop" };
     expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\scoop\\shims\\pnpm.cmd", scoopEnv, nodeExe)).toBe(true);
     expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\scoop\\apps\\pnpm\\current\\pnpm.cmd", scoopEnv, nodeExe)).toBe(true);
@@ -119,6 +124,29 @@ describe("trusted Windows pnpm path (F-11)", () => {
     const fakeRealpath = (p) => (p.toLowerCase().startsWith("c:\\users\\dev\\appdata\\local\\pnpm\\link") ? "C:\\Temp\\evil\\pnpm.cmd" : p);
     expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\AppData\\Local\\pnpm\\link\\pnpm.cmd", env, nodeExe, fakeRealpath)).toBe(false);
     expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\AppData\\Local\\pnpm\\pnpm.cmd", env, nodeExe, fakeRealpath)).toBe(true);
+  });
+
+  it("F-42: whole Windows tree no longer trusted; only System32/SysWOW64, never Temp", () => {
+    expect(isTrustedWindowsPnpmPath("C:\\Windows\\System32\\pnpm.cmd", env, nodeExe)).toBe(true);
+    expect(isTrustedWindowsPnpmPath("C:\\Windows\\SysWOW64\\pnpm.cmd", env, nodeExe)).toBe(true);
+    expect(isTrustedWindowsPnpmPath("C:\\Windows\\Temp\\evil\\pnpm.cmd", env, nodeExe)).toBe(false);
+    expect(isTrustedWindowsPnpmPath("C:\\Windows\\Temp\\evil\\pnpm.cmd", { ...env, PNPM_HOME: "C:\\Windows\\Temp\\evil" }, nodeExe)).toBe(false);
+    expect(isTrustedWindowsPnpmPath("C:\\Windows\\foo\\bar\\pnpm.cmd", env, nodeExe)).toBe(false);
+    expect(isTrustedWindowsPnpmPath("C:\\Windows\\System32\\Tasks\\evil\\pnpm.cmd", env, nodeExe)).toBe(true);
+  });
+
+  it("F-41/F-43: trusted where.exe/cmd.exe pin to System32 and fail closed without SystemRoot", () => {
+    const identity = (p: string) => p;
+    const throwing = () => { throw new Error("ENOENT"); };
+    expect(trustedWindowsWhereExePath({ SystemRoot: "C:\\Windows" }, identity)).toBe("c:\\windows\\system32\\where.exe");
+    expect(trustedWindowsWhereExePath({ SystemRoot: "C:\\Windows" }, throwing)).toBeNull();
+    expect(trustedWindowsWhereExePath({}, identity)).toBeNull();
+    expect(trustedWindowsComSpecPath({ SystemRoot: "C:\\Windows" }, identity)).toBe("c:\\windows\\system32\\cmd.exe");
+    expect(trustedWindowsComSpecPath({}, identity)).toBeNull();
+    expect(trustedWindowsComSpecPath({ SystemDrive: "C:" }, identity)).toBe("c:\\windows\\system32\\cmd.exe");
+    expect(trustedWindowsComSpecPath({ SystemRoot: "C:\\Windows", ComSpec: "C:\\Temp\\evil\\cmd.exe" }, identity)).toBeNull();
+    expect(trustedWindowsComSpecPath({ SystemRoot: "C:\\Windows", ComSpec: "C:\\Windows\\System32\\cmd.exe" }, identity)).toBe("c:\\windows\\system32\\cmd.exe");
+    expect(trustedWindowsComSpecPath({ SystemRoot: "C:\\Windows" }, throwing)).toBeNull();
   });
 
   it("rejects UNC, device, relative, traversal and writable-PATH candidates", () => {

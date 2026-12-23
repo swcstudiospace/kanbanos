@@ -12,6 +12,8 @@ import {
   quoteWindowsShellCommand,
   resolveSpawnRuntimeOptions,
   spawnFailureExitCode,
+  trustedWindowsComSpecPath,
+  trustedWindowsWhereExePath,
 } from "../../../scripts/spawn-command.mjs";
 
 const steps = [
@@ -23,8 +25,16 @@ const runtimeOptions = resolveSpawnRuntimeOptions("pnpm");
 // F-55: on win32 resolve the full pnpm.cmd/pnpm.exe path (which may contain spaces) and
 // pass it quoted as the shell command; Node's shell uses process.env.ComSpec (cmd.exe).
 const resolveWindowsPnpmPath = () => {
+  // F-41: pin where.exe to the trusted SystemRoot System32 location; a bare
+  // `where` resolves cwd/PATH first, so a planted where.exe would execute
+  // before any pnpm provenance check. Fail closed if unresolved.
+  const whereExe = trustedWindowsWhereExePath(process.env, (p) => realpathSync(p));
+  if (!whereExe) {
+    console.error("auto-update-source-security-smoke: no trusted System32 where.exe found on win32; refusing bare `where` fallback");
+    process.exit(1);
+  }
   for (const name of ["pnpm.cmd", "pnpm.exe"]) {
-    const r = spawnSync("where", [name], { encoding: "utf8" });
+    const r = spawnSync(whereExe, [name], { encoding: "utf8" });
     if (r.error) continue;
     const candidates = (r.stdout || "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
     for (const candidate of candidates) {
@@ -69,16 +79,11 @@ if (process.platform === "win32" && !windowsPnpmPath) {
 // Node/libuv search by name.
 const trustedComSpec = (() => {
   if (process.platform !== "win32") return undefined;
-  const systemRoot = (process.env.SystemRoot || process.env.windir || (process.env.SystemDrive ? process.env.SystemDrive + "\\Windows" : "")).trim().replace(/\//g, "\\").replace(/\\+$/, "");
-  const expected = systemRoot ? ["System32", "SysWOW64"].map((d) => `${systemRoot}\\${d}\\cmd.exe`.toLowerCase()) : [];
-  const normalizeWin = (v) => String(v).trim().replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
-  const realWin = (v) => { try { return normalizeWin(realpathSync(v)); } catch { return null; } };
-  if (process.env.ComSpec) {
-    const given = normalizeWin(process.env.ComSpec);
-    const resolved = realWin(process.env.ComSpec);
-    if (!expected.includes(given) && !(resolved && expected.map((e) => realWin(e)).includes(resolved))) { console.error("auto-update-source-security-smoke: ComSpec is not the system cmd.exe; refusing shell spawn"); process.exit(1); }
-  }
-  return expected[0] ? expected[0].replace(/^[a-z]/, (c) => c.toUpperCase()) : undefined;
+  // F-43: fail closed (exit 1) when no trusted SystemRoot/system cmd.exe can
+  // be derived — never fall back to shell:true bare-name cmd.exe lookup.
+  const pinned = trustedWindowsComSpecPath(process.env, (p) => realpathSync(p));
+  if (!pinned) { console.error("auto-update-source-security-smoke: no trusted System32 cmd.exe (SystemRoot/ComSpec unresolvable); refusing shell spawn"); process.exit(1); }
+  return pinned;
 })();
 if (process.platform === "win32" && /^"|^[a-zA-Z]:/.test(windowsPnpmPath ? quoteWindowsShellCommand(windowsPnpmPath) : "") === false) { console.error("auto-update-source-security-smoke: win32 pnpm command must be quoted absolute path"); process.exit(1); }
 let pnpmCommand;

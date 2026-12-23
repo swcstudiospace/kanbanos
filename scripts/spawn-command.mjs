@@ -86,6 +86,86 @@ export function quoteWindowsShellCommand(command, options = {}) {
     : command;
 }
 
+// F-41/F-43: trusted System32 tools (where.exe, cmd.exe) must be pinned by
+// absolute path under a derivable SystemRoot, never resolved by bare name
+// (cwd/PATH search would run a planted where.exe/cmd.exe first). Fail closed
+// (null) when no SystemRoot can be derived, the path carries paired
+// %VAR%/!VAR! expansion, or an injected realpath resolver cannot resolve it
+// to the expected System32/SysWOW64 location.
+function normalizeWindowsAbsolutePath(value) {
+  if (typeof value !== "string") return null;
+  const v = value.trim().replace(/\//g, "\\").replace(/\\+$/, "");
+  if (!/^[a-zA-Z]:\\/.test(v) || /%[^%\s]+%|![^!\s]+!/.test(v)) return null;
+  const segments = [];
+  for (const seg of v.slice(2).split("\\")) {
+    if (seg === "" || seg === ".") continue;
+    if (seg === "..") return null;
+    segments.push(seg.toLowerCase());
+  }
+  if (segments.length < 1) return null;
+  return `${v.slice(0, 2).toLowerCase()}\\${segments.join("\\")}`;
+}
+
+export function resolveTrustedWindowsSystemRoot(env = process.env) {
+  const raw =
+    env.SystemRoot ||
+    env.windir ||
+    (env.SystemDrive ? `${env.SystemDrive}\\Windows` : "");
+  if (!raw) return null;
+  return normalizeWindowsAbsolutePath(raw);
+}
+
+function resolveTrustedWindowsSystemTool(env, fileName, resolveRealPath, dirs = ["System32", "SysWOW64"]) {
+  const root = resolveTrustedWindowsSystemRoot(env);
+  if (!root) return null;
+  const expected = dirs.map((d) => normalizeWindowsAbsolutePath(`${root}\\${d}\\${fileName}`)).filter(Boolean);
+  if (!expected.length) return null;
+  if (!resolveRealPath) return expected[0];
+  const tryReal = (p) => {
+    try {
+      const r = resolveRealPath(p);
+      return typeof r === "string" ? normalizeWindowsAbsolutePath(r) : null;
+    } catch {
+      return null;
+    }
+  };
+  const expectedReal = expected.map(tryReal).filter(Boolean);
+  for (const candidate of expected) {
+    const resolved = tryReal(candidate);
+    if (resolved && expectedReal.includes(resolved)) return candidate;
+  }
+  return null;
+}
+
+export function trustedWindowsWhereExePath(env = process.env, resolveRealPath = null) {
+  return resolveTrustedWindowsSystemTool(env, "where.exe", resolveRealPath, ["System32", "SysWOW64"]);
+}
+
+export function trustedWindowsComSpecPath(env = process.env, resolveRealPath = null) {
+  const root = resolveTrustedWindowsSystemRoot(env);
+  if (!root) return null;
+  const expected = ["System32", "SysWOW64"]
+    .map((d) => normalizeWindowsAbsolutePath(`${root}\\${d}\\cmd.exe`))
+    .filter(Boolean);
+  if (env.ComSpec) {
+    const given = normalizeWindowsAbsolutePath(env.ComSpec);
+    if (!given) return null;
+    if (!resolveRealPath) return expected.includes(given) ? given : null;
+    const tryReal = (p) => {
+      try {
+        const r = resolveRealPath(p);
+        return typeof r === "string" ? normalizeWindowsAbsolutePath(r) : null;
+      } catch {
+        return null;
+      }
+    };
+    const resolved = tryReal(given);
+    const expectedReal = expected.map(tryReal).filter(Boolean);
+    return resolved && expectedReal.includes(resolved) ? resolved : null;
+  }
+  return resolveTrustedWindowsSystemTool(env, "cmd.exe", resolveRealPath);
+}
+
 // F-11 (round-2): a where-resolved pnpm.cmd/pnpm.exe must prove provenance, not
 // just shape. UNC/device/drive-relative candidates and any path under a merely
 // PATH-writable directory are rejected outright; only a drive-absolute local
@@ -148,7 +228,25 @@ export function isTrustedWindowsPnpmPath(
   addRoot(env.ProgramFiles, 2);
   addRoot(env["ProgramFiles(x86)"], 2);
   addRoot(env.ProgramW6432, 2);
-  if (env.SystemDrive) addRoot(`${env.SystemDrive}\\Windows`, 2);
+  // F-42: never trust the whole %SystemRoot%\Windows tree — Temp/Tasks etc.
+  // are user-writable, so C:\Windows\Temp\<any>\pnpm.cmd must not pass.
+  // Only the admin-writable System32/SysWOW64 dirs are trusted.
+  const windowsRoot = resolveTrustedWindowsSystemRoot(env);
+  if (windowsRoot) {
+    addRoot(`${windowsRoot}\\System32`);
+    addRoot(`${windowsRoot}\\SysWOW64`);
+    // Explicit fail-closed guard for user-writable subtrees under Windows.
+    const winSegs = segmentsOf(windowsRoot);
+    const candSegs = segmentsOf(normalized);
+    if (
+      winSegs.length > 0 &&
+      candSegs.length > winSegs.length &&
+      winSegs.every((s, i) => candSegs[i] === s) &&
+      (candSegs[winSegs.length] === "temp" || candSegs[winSegs.length] === "tasks")
+    ) {
+      return false;
+    }
+  }
   // F-39: standard package-manager installs resolved by `where` must not be
   // rejected outright (legacy smoke-all exited 1 on win32 for these layouts
   // while the split scripts worked). Chocolatey: %ChocolateyInstall%\bin
@@ -171,20 +269,36 @@ export function isTrustedWindowsPnpmPath(
     addRoot(`${base}\\apps`, 2);
   };
   addChocolateyRoots(env.ChocolateyInstall);
+  // F-42: ProgramData is shared/user-writable when a manager is not actually
+  // installed, so SystemDrive/ProgramData-derived fallbacks are only trusted
+  // when a realpath resolver demonstrably resolves the installed dir;
+  // without a resolver they fail closed (explicit env roots above remain).
+  const addProgramDataRoot = (value, minExtra = 1) => {
+    if (!resolveRealPath) return;
+    const n = normalize(value);
+    if (!n) return;
+    try {
+      const r = resolveRealPath(value);
+      if (typeof r !== "string" || !normalize(r)) return;
+    } catch {
+      return;
+    }
+    roots.push({ path: n, minExtra });
+  };
   if (env.ProgramData) {
-    addRoot(`${env.ProgramData}\\chocolatey\\bin`);
-    addRoot(`${env.ProgramData}\\chocolatey\\lib\\pnpm\\tools`);
-    addRoot(`${env.ProgramData}\\scoop\\shims`);
-    addRoot(`${env.ProgramData}\\scoop\\apps\\pnpm`);
-    addRoot(`${env.ProgramData}\\Microsoft\\WinGet\\Links`);
-    addRoot(`${env.ProgramData}\\Microsoft\\WinGet\\Packages`, 2);
+    addProgramDataRoot(`${env.ProgramData}\\chocolatey\\bin`);
+    addProgramDataRoot(`${env.ProgramData}\\chocolatey\\lib\\pnpm\\tools`);
+    addProgramDataRoot(`${env.ProgramData}\\scoop\\shims`);
+    addProgramDataRoot(`${env.ProgramData}\\scoop\\apps\\pnpm`);
+    addProgramDataRoot(`${env.ProgramData}\\Microsoft\\WinGet\\Links`);
+    addProgramDataRoot(`${env.ProgramData}\\Microsoft\\WinGet\\Packages`, 2);
   }
   if (env.SystemDrive) {
-    addRoot(`${env.SystemDrive}\\ProgramData\\chocolatey\\bin`);
-    addRoot(`${env.SystemDrive}\\ProgramData\\scoop\\shims`);
-    addRoot(`${env.SystemDrive}\\ProgramData\\scoop\\apps\\pnpm`);
-    addRoot(`${env.SystemDrive}\\ProgramData\\Microsoft\\WinGet\\Links`);
-    addRoot(`${env.SystemDrive}\\ProgramData\\Microsoft\\WinGet\\Packages`, 2);
+    addProgramDataRoot(`${env.SystemDrive}\\ProgramData\\chocolatey\\bin`);
+    addProgramDataRoot(`${env.SystemDrive}\\ProgramData\\scoop\\shims`);
+    addProgramDataRoot(`${env.SystemDrive}\\ProgramData\\scoop\\apps\\pnpm`);
+    addProgramDataRoot(`${env.SystemDrive}\\ProgramData\\Microsoft\\WinGet\\Links`);
+    addProgramDataRoot(`${env.SystemDrive}\\ProgramData\\Microsoft\\WinGet\\Packages`, 2);
   }
   addScoopRoots(env.SCOOP);
   addScoopRoots(env.SCOOP_GLOBAL);
