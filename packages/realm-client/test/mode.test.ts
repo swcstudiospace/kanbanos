@@ -245,21 +245,27 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
     expect(
       applyRealmEnvOverlay({ KANBANOS_REALM: "read_only" }, onPlan)[REALM_ENV_KEY],
     ).toBe("read_only");
-    // F-4: a honoured dev-only `off` plan wins over caller `read_only`
-    // (relative to `off`, `read_only` would widen isolation back on).
+    // F-3: narrowing is monotonic — a caller `read_only` pin wins over a
+    // honoured dev-only `off` plan (`read_only` is strictly safer than `off`).
     const devOffPlan = resolveRealmEnvOverlay({
       KANBANOS_REALM: "off",
       KANBANOS_RUNTIME_ENV: "development",
     });
     expect(devOffPlan.offHonoured).toBe(true);
+    for (const callerEnv of [
+      { KANBANOS_REALM: "read_only" },
+      { KANBANOS_REALM: " READ_ONLY " },
+      { kanbanos_realm: "read_only" },
+    ]) {
+      const mergedOff = applyRealmEnvOverlay(callerEnv, devOffPlan);
+      expect(mergedOff[REALM_ENV_KEY]).toBe("read_only");
+      expect(resolveRealmMode(mergedOff, active).mode).toBe("read_only");
+      expect(resolveRealmMode(mergedOff, active).offHonoured).toBe(false);
+    }
+    // Without the caller pin, the honoured dev-only `off` still applies.
+    expect(applyRealmEnvOverlay({}, devOffPlan)[REALM_ENV_KEY]).toBe("off");
     expect(
-      applyRealmEnvOverlay({ KANBANOS_REALM: "read_only" }, devOffPlan)[REALM_ENV_KEY],
-    ).toBe("off");
-    expect(
-      resolveRealmMode(
-        applyRealmEnvOverlay({ KANBANOS_REALM: "read_only" }, devOffPlan),
-        active,
-      ).mode,
+      resolveRealmMode(applyRealmEnvOverlay({}, devOffPlan), active).mode,
     ).toBe("off");
     // A `read_only` case variant is honoured even when another variant comes first.
     expect(

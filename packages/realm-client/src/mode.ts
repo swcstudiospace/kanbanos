@@ -210,10 +210,11 @@ export function resolveRealmEnvOverlay(
  * honourable), and `KANBANOS_REALM` is rewritten to the honoured value.
  * A caller-supplied canonical `read_only` is preserved (narrowing only):
  * a trusted in-process caller that explicitly narrows must not be widened
- * back to provision-derived `on` by this overlay — except when the startup
- * plan is a honoured dev-only `off`, which takes precedence: relative to
- * `off`, `read_only` would widen a honoured-off session back to enforced
- * (read-only) isolation. Downstream `resolveRealmMode` honours that pin
+ * back to provision-derived `on` by this overlay. Narrowing is monotonic:
+ * `read_only` is strictly safer than `off`, so the caller pin also wins
+ * over a honoured dev-only `off` startup plan (otherwise a trusted caller
+ * narrowing an untrusted session to `read_only` would silently get no
+ * Realm isolation). Downstream `resolveRealmMode` honours that pin
  * by default, so it holds for callers that pass no option; only an
  * explicit `honourExplicitReadOnly: false` falls through to the
  * provision-derived mode.
@@ -256,8 +257,8 @@ export function applyRealmEnvOverlay(
   result[RUNTIME_ENV_KEY] = plan.runtimeEnv;
   const routed = parseRealmModeEnv(plan.envOverlay[REALM_ENV_KEY]);
   let effective: RealmMode | undefined;
-  if (plan.offHonoured || routed === "off") effective = "off";
-  else if (routed === "read_only" || callerReadOnly) effective = "read_only";
+  if (callerReadOnly || routed === "read_only") effective = "read_only";
+  else if (plan.offHonoured || routed === "off") effective = "off";
   else if (routed === "on") effective = "on";
   if (effective === undefined) delete result[REALM_ENV_KEY];
   else result[REALM_ENV_KEY] = realmModeEnvValue(effective);
