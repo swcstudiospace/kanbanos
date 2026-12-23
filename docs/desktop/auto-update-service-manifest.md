@@ -54,7 +54,16 @@ GET /api/v1/releases/electron/manifest
 | `channel`    | `X-Release-Channel` | 标准通道 `1`；抢先体验/preview 通道 `3`                                          |
 | `device_mid` | `X-Device-Mid`      | 桌面端 telemetry 复用的 uuidv4 风格设备 ID                                       |
 
-回归入口为运行时 Electron 夹具 `node packages/desktop/scripts/auto-update-source-security-smoke.mjs`（含 `--appimage`/`--nsis` 运行，见 `test:auto-update-source-security-smoke`）：真实执行打包态 feed-overrides 忽略、GitHub provider、无 Authorization 与 `--nsis` 验签顺序断言，不以源码字符串匹配替代运行行为。
+回归入口为运行时 Electron 夹具 `node packages/desktop/scripts/auto-update-source-security-smoke.mjs`（含 `--appimage`/`--nsis` 运行，见 `test:auto-update-source-security-smoke`）：在打包态 Electron 进程中执行真实 `initAutoUpdater`，逐场景断言 feed overrides 忽略、GitHub provider（owner/repo 由 `electron-builder.config.js` 的 publish 配置派生）、检查与下载请求均不携带 Authorization、凭据读取失败不进日志；`--nsis` 以受控的原生 helper/PowerShell 边界结果驱动真实验签分支，覆盖无效、不可用/已吊销回退、重试后恢复以及「验签先于 prepare、prepare 先于 quitAndInstall」顺序，不以源码字符串匹配替代运行行为，也不冒充完整签名包验收。
+
+## Authorization 与凭据契约
+
+更新走公开 GitHub Releases（`swcstudiospace/kanbanos` 的 `github` provider，见 `electron-builder.config.js` 的 `publish`），不向任何更新端点发送 KanbanOS JWT 或其他 Authorization 头：
+
+- 检查请求与安装包/blockmap 下载请求都不携带 `Authorization`/`Bearer`，token 不进入 URL、全局请求头或 updater 的 `requestHeaders`；下载仅受清单文件哈希约束，与验签是两道独立关口（见「兼容与迁移」）。
+- 打包态忽略 `KANBANOS_UPDATE_FEED_URL`、`--kanbanos-update-feed-url`、内部传入的自定义 feed URL，以及后端 endpoint origin / deep-link 风格的启动参数覆盖；`--` 后的参数不作为更新器开关解析。未打包开发态才可通过 `updateFeedSource` 使用 generic feed（见「本地调试启动」）。
+- 凭据解析失败（读取异常、非法字符、账号切换、登出返回空）不得影响 feed 选择，更不得把凭据或异常原文写入日志、URL 或请求头；夹具以 present/switch/logout/illegal/throw 五种凭据场景逐一断言检查与下载请求、feed 与日志均不含凭据。
+- 若未来重新引入需要凭据的更新源，必须恢复逐请求新鲜读取、可见 ASCII 校验、仅 manifest 请求携带、下载不携带、失败仅记脱敏 warn 的契约，并同步更新本节与夹具场景；在此之前不得把 JWT 接入 GitHub provider 路径。
 
 
 响应体保持 electron-builder 生成的 `latest*.yml` 格式，例如：

@@ -46,21 +46,28 @@ describe("Windows shell command quoting", () => {
     expect(() => quoteWindowsShellCommand("")).toThrow();
   });
 
-  it("cmd 元字符应加引号放行而非硬拒（F-2 回归：合法含 & 等路径此前可用），双引号/控制字符仍拒绝", () => {
-    for (const meta of ["&", "|", "<", ">", "^", "(", ")", ";", ","]) {
+  it("cmd 元字符应加引号放行而非硬拒，只有真正可注入的 & | < > ^ 需要引号（F-6）", () => {
+    for (const meta of ["&", "|", "<", ">", "^"]) {
       expect(quoteWindowsShellCommand(`C:\\Tools${meta}Utils\\pnpm.cmd`)).toBe(`"C:\\Tools${meta}Utils\\pnpm.cmd"`);
       expect(quoteArgsForWindowsShell([`a${meta}b`])).toEqual([`"a${meta}b"`]);
     }
-    expect(quoteArgsForWindowsShell(["-rf"])).toEqual(['"-rf"']);
+    // F-6: ';' ',' '(' ')' and leading '-' pass through unquoted as before.
+    for (const plain of ["a;b", "a,b", "a(b)", "-rf", "--filter"]) {
+      expect(quoteArgsForWindowsShell([plain])).toEqual([plain]);
+    }
     expect(() => quoteArgsForWindowsShell(['a"b'])).toThrow();
   });
 
-  it("含 tab 的合法参数/路径应加引号而非硬失败，% 与 ! 必须拒绝（cmd 展开防注入，F-14）", () => {
+  it("含 tab 的合法参数/路径应加引号而非硬失败，成对 %VAR%/!VAR! 拒绝、孤立 %/! 放行（F-6）", () => {
     expect(quoteArgsForWindowsShell(["a\tb"])).toEqual(['"a\tb"']);
     expect(quoteWindowsShellCommand("C:\\My Dir\tTools\\pnpm.cmd")).toBe('"C:\\My Dir\tTools\\pnpm.cmd"');
-    // F-3: ANY %/! fails closed for shell quoting (solitary %, %VAR:~n,m%
-    // substring and tab-split forms included); backtick likewise.
-    for (const bad of ["C:\\Tools%PATH%\\x", "%TEMP%\\x", "!PATH!\\x", "100%", "a!b", "https://x/%20y", "%VAR:~0,1%\\x", "a`b", "C:\\dir\\"]) {
+    // F-6: only paired expansion fails closed; solitary %, %20 encoding and
+    // literal ! previously worked and are not expansion sequences.
+    for (const ok of ["100%", "a!b", "https://x/%20y", "C:\\dir!tools\\x"]) {
+      expect(quoteArgsForWindowsShell([ok])).toEqual([ok]);
+    }
+    expect(quoteArgsForWindowsShell(["C:\\dir\\"])).toEqual(["C:\\dir\\"]);
+    for (const bad of ["C:\\Tools%PATH%\\x", "%TEMP%\\x", "!PATH!\\x", "%VAR:~0,1%\\x", "a`b"]) {
       expect(() => quoteArgsForWindowsShell([bad])).toThrow();
     }
     expect(() => quoteWindowsShellCommand("C:\\Tools%PATH%\\pnpm.cmd")).toThrow();
@@ -136,6 +143,12 @@ describe("trusted Windows pnpm path (F-11)", () => {
     // Canonical version-manager node dir (Volta) still trusted via node-dir root.
     const voltaNode = "C:\\Users\\dev\\AppData\\Local\\Volta\\tools\\image\\node\\20\\node.exe";
     expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\AppData\\Local\\Volta\\tools\\image\\node\\20\\pnpm.cmd", env, voltaNode)).toBe(true);
+    // F-8: a node.exe merely containing a volta segment, or under an evil
+    // Program Files child, must not bless its directory as a trusted root.
+    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\foo\\volta\\pnpm.cmd", env, "C:\\Users\\dev\\foo\\volta\\node.exe")).toBe(false);
+    expect(isTrustedWindowsPnpmPath("C:\\Program Files\\evil\\pnpm.cmd", env, "C:\\Program Files\\evil\\node.exe")).toBe(false);
+    // F-8: Program Files on the actual (non-C) system drive is trusted.
+    expect(isTrustedWindowsPnpmPath("D:\\Program Files\\nodejs\\pnpm.cmd", { ...env, SystemDrive: "D:", ProgramFiles: "D:\\Program Files" }, "C:\\Program Files\\nodejs\\node.exe")).toBe(true);
     // Canonical hostedtoolcache node dir still trusted.
     const hostedNode = "C:\\hostedtoolcache\\windows\\node\\20\\x64\\node.exe";
     expect(isTrustedWindowsPnpmPath("C:\\hostedtoolcache\\windows\\node\\20\\x64\\pnpm.cmd", env, hostedNode)).toBe(true);
@@ -188,6 +201,10 @@ describe("trusted Windows pnpm path (F-11)", () => {
     const identity = (p: string) => p;
     const throwing = () => { throw new Error("ENOENT"); };
     expect(trustedWindowsWhereExePath({ SystemRoot: "C:\\Windows" }, identity)).toBe("c:\\windows\\system32\\where.exe");
+    // F-7: no resolver -> unverified lexical path -> fail closed (null).
+    expect(trustedWindowsWhereExePath({ SystemRoot: "C:\\Windows" })).toBeNull();
+    expect(trustedWindowsComSpecPath({ SystemRoot: "C:\\Windows" })).toBeNull();
+    expect(trustedWindowsComSpecPath({ SystemRoot: "C:\\Windows", ComSpec: "C:\\Windows\\System32\\cmd.exe" })).toBeNull();
     expect(trustedWindowsWhereExePath({ SystemRoot: "C:\\Windows" }, throwing)).toBeNull();
     expect(trustedWindowsWhereExePath({}, identity)).toBeNull();
     expect(trustedWindowsComSpecPath({ SystemRoot: "C:\\Windows" }, identity)).toBe("c:\\windows\\system32\\cmd.exe");

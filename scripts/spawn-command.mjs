@@ -38,27 +38,32 @@ export function resolveSpawnRuntimeOptions(command, platform = process.platform)
 // URL 的 %20、含 ! 的合法路径段）不是展开序列，一律硬拒会破坏此前可用的调用方。
 // F-51: 不再提供 allowEnvExpansionChars 逃生口——cmd.exe 在引号内也会展开成对
 // %VAR%/!VAR!，展开值可把字面路径替换为另一可执行文件，故成对形态一律拒绝。
-// F-3: fail closed on ANY of % ! ` " or control chars (except tab, quoted
-// below). cmd.exe expands %VAR%, %VAR:~n,m% substring forms and (delayed) !VAR!
-// even inside quotes, and a solitary % splits differently than paired forms
-// suggest (%TEMP%\evil\pnpm.cmd); quoting cannot neutralize expansion, and a
-// trailing backslash before a closing quote is unsafe whether or not the arg
-// otherwise needs quoting, so trailing-backslash args are rejected outright.
-const windowsShellUnsafePattern = /[\u0000-\u0008\u000a-\u001f"%!`]/;
-// Quote (don't reject) anything cmd.exe could tokenize or interpret bare:
-// whitespace, metacharacters & | < > ^ ( ) ; , and a leading '-' (option-like).
-const windowsShellNeedsQuotePattern = /[\s&|<>^();,]|^-/;
-const hasUnsafeWindowsShellChars = (value) => windowsShellUnsafePattern.test(value);
+// F-6 (round-2): fail closed only on paired %VAR% / !VAR! expansion (cmd.exe
+// expands those even inside quotes, including %VAR:~n,m% substring forms).
+// A solitary % or ! (100%, %20 URL encoding, literal ! in a path) is not an
+// expansion sequence and previously worked; rejecting it was over-broad.
+// Also fail closed on " ` and control chars (except tab, quoted below).
+// A trailing backslash is unsafe only when the arg will be quoted (it would
+// escape the closing quote); unquoted trailing-backslash paths pass through.
+const windowsShellUnsafePattern = /[\u0000-\u0008\u000a-\u001f"`]/;
+const windowsShellExpansionPattern = /%[^%\s][^%]*%|![^!\s][^!]*!/;
+const hasWindowsShellExpansion = (value) => windowsShellExpansionPattern.test(value);
+// Quote (don't reject) only what cmd.exe tokenizes/interprets bare:
+// whitespace and & | < > ^. ';' ',' '(' ')' and a leading '-' need no quoting
+// for injection safety and quoting them broke argv seen by .cmd shims (F-6).
+const windowsShellNeedsQuotePattern = /[\s&|<>^]/;
+const hasUnsafeWindowsShellChars = (value) =>
+  windowsShellUnsafePattern.test(value) || hasWindowsShellExpansion(value);
 export function quoteArgsForWindowsShell(args) {
   return args.map((arg) => {
     if (hasUnsafeWindowsShellChars(arg)) {
-      throw new Error(`refusing to quote argument containing a double quote, backtick, control character (other than tab), or any %/! cmd expansion for cmd.exe: ${JSON.stringify(arg)}`);
-    }
-    if (/\\$/.test(arg)) {
-      throw new Error(`refusing argument ending with a backslash for cmd.exe: ${JSON.stringify(arg)}`);
+      throw new Error(`refusing to quote argument containing a double quote, backtick, control character (other than tab), or paired %VAR%/!VAR! cmd expansion for cmd.exe: ${JSON.stringify(arg)}`);
     }
     if (arg === "") return '""';
     if (windowsShellNeedsQuotePattern.test(arg)) {
+      if (/\\$/.test(arg)) {
+        throw new Error(`refusing quoted argument ending with a backslash for cmd.exe: ${JSON.stringify(arg)}`);
+      }
       return `"${arg}"`;
     }
     return arg;
@@ -69,14 +74,20 @@ export function quoteArgsForWindowsShell(args) {
 // （完整路径含空格时）。路径含双引号/换行或以反斜杠结尾（引用后收尾引号会被转义、
 // 或可借此注入）时拒绝执行，而不是拼出可被路径内容操纵的 cmd 行。
 export function quoteWindowsShellCommand(command) {
-  if (!command || hasUnsafeWindowsShellChars(command) || /\\$/.test(command)) {
+  if (!command || hasUnsafeWindowsShellChars(command)) {
     throw new Error(`refusing to run unsafe Windows shell command path: ${JSON.stringify(command)}`);
   }
-  // F-29: metacharacters in a command path are quoted, not rejected (same rule as
-  // args above): only embedded quotes, control chars, paired %VAR%/!VAR!
-  // expansion and a trailing backslash reject. F-51: no opt-in re-enables
-  // expansion — quoting cannot neutralize %VAR% expansion inside quotes.
-  return windowsShellNeedsQuotePattern.test(command) ? `"${command}"` : command;
+  // F-29/F-6: metacharacters in a command path are quoted, not rejected (same
+  // rule as args above): only embedded quotes, control chars and paired
+  // %VAR%/!VAR! expansion reject; a trailing backslash rejects only when the
+  // path will be quoted. No opt-in re-enables expansion.
+  if (windowsShellNeedsQuotePattern.test(command)) {
+    if (/\\$/.test(command)) {
+      throw new Error(`refusing to run Windows shell command path ending with a backslash: ${JSON.stringify(command)}`);
+    }
+    return `"${command}"`;
+  }
+  return command;
 }
 
 // F-41/F-43: trusted System32 tools (where.exe, cmd.exe) must be pinned by
@@ -93,7 +104,10 @@ const windowsReservedDeviceNames = new Set([
 function normalizeWindowsAbsolutePath(value) {
   if (typeof value !== "string") return null;
   const v = value.trim().replace(/\//g, "\\").replace(/\\+$/, "");
-  if (!/^[a-zA-Z]:\\/.test(v) || /[%!]/.test(v)) return null;
+  // F-9 (round-2): reject only paired %VAR%/!VAR! expansion here too, so
+  // legitimate installs under a profile/dir with a solitary % or ! can be
+  // trusted and quoted instead of being unusable with no fallback.
+  if (!/^[a-zA-Z]:\\/.test(v) || /%[^%\s][^%]*%|![^!\s][^!]*!/.test(v)) return null;
   const segments = [];
   for (const rawSeg of v.slice(2).split("\\")) {
     if (rawSeg === "" || rawSeg === ".") continue;
@@ -136,7 +150,10 @@ function resolveTrustedWindowsSystemTool(env, fileName, resolveRealPath, dirs = 
   if (!root) return null;
   const expected = dirs.map((d) => normalizeWindowsAbsolutePath(`${root}\\${d}\\${fileName}`)).filter(Boolean);
   if (!expected.length) return null;
-  if (!resolveRealPath) return expected[0];
+  // F-7 (round-2): without a realpath resolver the lexical candidate is
+  // unverified (no existence/junction check), so fail closed (null) instead
+  // of returning expected[0] to a future caller using the documented default.
+  if (!resolveRealPath) return null;
   const tryReal = (p) => {
     try {
       const r = resolveRealPath(p);
@@ -165,7 +182,7 @@ export function trustedWindowsComSpecPath(env = process.env, resolveRealPath = n
   if (env.ComSpec) {
     const given = normalizeWindowsAbsolutePath(env.ComSpec);
     if (!given) return null;
-    if (!resolveRealPath) return expected.includes(given) ? given : null;
+    if (!resolveRealPath) return null;
     const tryReal = (p) => {
       try {
         const r = resolveRealPath(p);
@@ -250,8 +267,18 @@ export function isTrustedWindowsPnpmPath(
     addRoot(`${canonicalProfile}\\appdata\\local\\microsoft\\winget\\links`);
     addRoot(`${canonicalProfile}\\appdata\\local\\microsoft\\winget\\packages`, 2);
   }
-  addRoot("C:\\Program Files", 2);
-  addRoot("C:\\Program Files (x86)", 2);
+  // F-8 (round-2): Program Files roots derive from the actual system drive
+  // (trusted Windows root / SystemDrive), never a hardcoded C: drive.
+  const systemDriveLetter = (() => {
+    const wr = resolveTrustedWindowsSystemRoot(env);
+    if (wr) return wr.slice(0, 2);
+    const sd = typeof env.SystemDrive === "string" ? env.SystemDrive.trim() : "";
+    return /^[a-zA-Z]:$/.test(sd) ? sd : null;
+  })();
+  if (systemDriveLetter) {
+    addRoot(`${systemDriveLetter}\\Program Files`, 2);
+    addRoot(`${systemDriveLetter}\\Program Files (x86)`, 2);
+  }
   // F-57: env.ProgramW6432 is '<drive>:\Program Files' (64-bit PF for a 32-bit
   // process), so its first segment is 'program files', never 'programw6432'.
   for (const [name, base] of [["program files", env.ProgramFiles], ["program files (x86)", env["ProgramFiles(x86)"]], ["program files", env.ProgramW6432]]) {
@@ -330,12 +357,25 @@ export function isTrustedWindowsPnpmPath(
     const nodeSegs = segmentsOf(nodeDir);
     const profileSegs = canonicalProfile ? segmentsOf(canonicalProfile) : null;
     const rest = profileSegs && profileSegs.every((s, i) => nodeSegs[i] === s) ? nodeSegs.slice(profileSegs.length) : null;
+    // F-8 (round-2): no "any already-trusted root" prefix trust and no bare
+    // segment-name trust (a planted <profile>/foo/volta/node.exe must not
+    // bless that dir). Version-manager dirs must match a canonical prefix
+    // shape directly under the profile; Program Files node dirs must be the
+    // nodejs child. A pnpm.cmd beside a node.exe in an already-trusted root
+    // is still trusted via that root's own depth/child rules.
+    const vmPrefixes = [
+      ["appdata", "local", "volta"], [".volta"],
+      ["appdata", "roaming", "nvm"], [".nvm"],
+      ["appdata", "local", "fnm_multishells"], [".fnm"],
+      ["appdata", "local", "mise"], [".local", "share", "mise"], [".mise"],
+    ];
+    const isVersionManagerNodeDir =
+      rest !== null && vmPrefixes.some((p) => p.every((s, i) => rest[i] === s));
     const isCanonicalNodeDir =
-      (nodeSegs[0] === "program files" || nodeSegs[0] === "program files (x86)") && nodeSegs.length >= 2 ||
+      ((nodeSegs[0] === "program files" || nodeSegs[0] === "program files (x86)") && nodeSegs[1] === "nodejs") ||
       (nodeSegs[0] === "hostedtoolcache" && nodeSegs.includes("node")) ||
-      (nodeSegs[0] === "programdata" && nodeSegs.includes("chocolatey") && (nodeSegs.includes("nodejs") || nodeSegs.includes("node"))) ||
-      (rest !== null && rest.some((s) => ["volta", ".volta", "fnm_multishells", "fnm", "nvm", ".nvm", "mise", ".mise"].includes(s))) ||
-      roots.some(({ path }) => { const rs = segmentsOf(path); return rs.length < nodeSegs.length && rs.every((s, i) => nodeSegs[i] === s); });
+      (nodeSegs[0] === "programdata" && nodeSegs[1] === "chocolatey" && nodeSegs.includes("nodejs")) ||
+      isVersionManagerNodeDir;
     if (isCanonicalNodeDir) roots.push({ path: nodeDir, minExtra: 1, maxExtra: 1 });
   }
   // F-4: without a realpath resolver containment is lexical only (junctions
@@ -418,15 +458,17 @@ function resolveWindowsShellSpawn(command, options = {}) {
 
 export function runCommand(command, args, options = {}) {
   const runtimeOptions = resolveSpawnRuntimeOptions(command);
-  const spawnArgs = runtimeOptions.shell ? quoteArgsForWindowsShell(args) : args;
+  // F-5 (round-2): Windows quoting rules (cmd.exe %/! expansion, trailing
+  // backslash) must never apply on POSIX, where a shell is not in play and
+  // legitimate %20 URLs / paths with ! previously worked.
+  const windowsShell = runtimeOptions.shell && process.platform === "win32";
+  const spawnArgs = windowsShell ? quoteArgsForWindowsShell(args) : args;
   let spawnCommand = command;
   let shellOptions = runtimeOptions;
-  if (runtimeOptions.shell && process.platform === "win32") {
+  if (windowsShell) {
     const resolved = resolveWindowsShellSpawn(command, options);
     spawnCommand = resolved.command;
     shellOptions = { shell: resolved.shell };
-  } else if (runtimeOptions.shell) {
-    spawnCommand = quoteWindowsShellCommand(command);
   }
   const result = spawnSync(spawnCommand, spawnArgs, {
     stdio: "inherit",
@@ -447,15 +489,14 @@ export function runCommand(command, args, options = {}) {
 
 export function runCommandAndReadStdout(command, args, options = {}) {
   const runtimeOptions = resolveSpawnRuntimeOptions(command);
-  const spawnArgs = runtimeOptions.shell ? quoteArgsForWindowsShell(args) : args;
+  const windowsShell = runtimeOptions.shell && process.platform === "win32";
+  const spawnArgs = windowsShell ? quoteArgsForWindowsShell(args) : args;
   let spawnCommand = command;
   let shellOptions = runtimeOptions;
-  if (runtimeOptions.shell && process.platform === "win32") {
+  if (windowsShell) {
     const resolved = resolveWindowsShellSpawn(command, options);
     spawnCommand = resolved.command;
     shellOptions = { shell: resolved.shell };
-  } else if (runtimeOptions.shell) {
-    spawnCommand = quoteWindowsShellCommand(command);
   }
   const result = spawnSync(spawnCommand, spawnArgs, {
     encoding: "utf8",

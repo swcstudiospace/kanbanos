@@ -152,6 +152,10 @@ describe("process provider registry runtime", () => {
       const initialRevision = builtin.revision as number;
       let observed = false;
       let attempts = 0;
+      // F-11: last stale-snapshot diagnostics recorded inside the retry loop so
+      // a fatal throw reports attempts + last disk/snapshot revision, not nothing.
+      let lastStaleSnapshotRevision: string | undefined;
+      let lastStaleDiskRevision: number | undefined;
       const assertObservedExact = (expectedRevision: number) => {
         const next = runtime.runtime.registryService.getSnapshot()!;
         const m = /^kanbanos-builtin:(\d+):/.exec(next.config.kanbanosBuiltinRevision);
@@ -167,12 +171,27 @@ describe("process provider registry runtime", () => {
           await vi.waitFor(() => assertObservedExact(initialRevision + attempts), { timeout: 1_500, interval: 100 });
           observed = true;
         } catch (loopError) {
-          // F-31: shape regressions (unparseable revision / account mismatch)
-          // fail immediately instead of being retried blindly; only a parseable
-          // but stale revision is treated as not-yet-caught-up and retried.
+          // F-31/F-11: fatal only when (a) the snapshot revision is unparseable
+          // (shape regression), or (b) the snapshot has caught up to this
+          // attempt's revision but the account still mismatches. A parseable
+          // but stale revision (snapRev < expected) is not-yet-caught-up and
+          // retried even if that stale snapshot is internally mismatched.
+          // Record attempts/last disk revision before any fatal throw.
           const snap = runtime.runtime.registryService.getSnapshot();
           const mm = snap ? /^kanbanos-builtin:(\d+):/.exec(snap.config.kanbanosBuiltinRevision) : null;
-          if (!mm || snap!.account.basedOnKanbanOSBuiltinRevision !== snap!.config.kanbanosBuiltinRevision) throw loopError;
+          lastStaleSnapshotRevision = snap?.config.kanbanosBuiltinRevision;
+          try {
+            lastStaleDiskRevision = (JSON.parse(await readFile(filePath, "utf8")) as { revision: number }).revision;
+          } catch { /* diagnostic only; the loop error below carries the cause */ }
+          const snapRev = mm ? Number(mm[1]) : null;
+          const expectedRev = initialRevision + attempts;
+          const accountMismatch = !!snap && snap.account.basedOnKanbanOSBuiltinRevision !== snap.config.kanbanosBuiltinRevision;
+          if (!mm || (snapRev === expectedRev && accountMismatch)) {
+            throw new Error(
+              `builtin snapshot shape regression after ${attempts} attempts (latest on disk=${String(lastStaleDiskRevision ?? "unknown")}, snapshot=${String(lastStaleSnapshotRevision ?? "none")})`,
+              { cause: loopError instanceof Error ? loopError : undefined },
+            );
+          }
           // 未观察到本轮写入：下一轮递增 revision 重写；末轮失败由下方收尾追平窗再等 1s。
         }
       }
@@ -188,6 +207,9 @@ describe("process provider registry runtime", () => {
       // stale revision while the waitFor failed against the fresh disk value.
       let lastObservedDiskRevision: number | undefined;
       let lastDiskReadError: string | undefined;
+      // F-11: snapshot revision last seen inside the poll; the diagnostic must
+      // not re-read getSnapshot() once outside the poll (it may have moved).
+      let lastPolledSnapshotRevision: string | undefined;
       const assertObservedMatchesDisk = async () => {
         // F-31/F-7: record transient read failures (e.g. ENOENT in the Windows
         // rename window) and clear any stale disk revision, so the diagnostic
@@ -203,6 +225,7 @@ describe("process provider registry runtime", () => {
         lastDiskReadError = undefined;
         lastObservedDiskRevision = diskRevision;
         const next = runtime.runtime.registryService.getSnapshot()!;
+        lastPolledSnapshotRevision = next.config.kanbanosBuiltinRevision;
         const m = /^kanbanos-builtin:(\d+):/.exec(next.config.kanbanosBuiltinRevision);
         expect(m).toBeTruthy();
         expect(Number(m![1])).toBe(diskRevision);
@@ -217,9 +240,8 @@ describe("process provider registry runtime", () => {
       try {
         await vi.waitFor(assertObservedMatchesDisk, { timeout: 1_000, interval: 50 });
       } catch (error) {
-        const snapshotRevision = runtime.runtime.registryService.getSnapshot()?.config.kanbanosBuiltinRevision;
         throw new Error(
-          `builtin snapshot did not catch up after ${attempts} attempts (latest on disk=${String(lastObservedDiskRevision ?? "unknown")}${lastDiskReadError ? `, last disk read error=${lastDiskReadError}` : ""}, snapshot=${String(snapshotRevision)})`,
+          `builtin snapshot did not catch up after ${attempts} attempts (latest on disk=${String(lastObservedDiskRevision ?? lastStaleDiskRevision ?? "unknown")}${lastDiskReadError ? `, last disk read error=${lastDiskReadError}` : ""}, snapshot=${String(lastPolledSnapshotRevision ?? lastStaleSnapshotRevision ?? "none")})`,
           { cause: error ?? undefined },
         );
       }

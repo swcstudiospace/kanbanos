@@ -1323,6 +1323,9 @@ test("command center keeps local commands usable before login", async () => {
   assert.match(localeResult.response, /Locale switched to zh-CN/);
   assert.equal(appCreated, appAfterPrompt, "locale switch must not call getApp");
   assert.equal(resumeCalls, resumeAfterPrompt, "locale switch must not call resumeApp");
+  // F-12: locale path must assert preLoginUnexpected too, not only counters —
+  // an unexpected member access during /locale would otherwise go unrecorded.
+  assert.deepEqual(preLoginUnexpected, [], "locale switch before login must not access missing CommandCenterApp members");
 });
 
 test("command center localizes the pre-login prompt in zh-CN", async () => {

@@ -1,9 +1,13 @@
-// Runtime Electron fixture for packaged update-source trust (F-5/F-6).
-// Bundles the real autoUpdater.ts, drives resolveUpdateFeedSourceFromStartupConfig
-// and initAutoUpdater in a packaged Electron process, and (with --nsis, win32
-// platform defined at bundle time) verifies native-helper failure falls back to
-// the PowerShell signature check strictly before install preparation/quitAndInstall.
-// --appimage runs the same packaged feed-trust assertions under a linux define.
+// Runtime Electron fixture for packaged update-source trust (F-5/F-6, F-1/F-2/F-3 round-2).
+// Bundles the real autoUpdater.ts and drives it in a packaged Electron process.
+// The electron-updater boundary is faked (no real vendor network in CI), but the
+// fake records every check/download request the production code makes (feed +
+// requestHeaders) and scenario-controlled native-helper/PowerShell outcomes flow
+// through the real verifyWindowsUpdateInstaller branching: invalid/unavailable
+// results must block prepare/quitAndInstall, only a valid signature installs.
+// --appimage selects the fake AppImageUpdater (asserted by class); --nsis
+// selects NsisUpdater under a win32 platform define. Expected owner/repo are
+// derived host-side from electron-builder.config.js publish config.
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -18,21 +22,51 @@ const repoRoot = resolve(desktopDir, "../..");
 const require = createRequire(resolve(desktopDir, "package.json"));
 await mkdir(resolve(desktopDir, ".e2e-artifacts"), { recursive: true });
 const artifactDir = await mkdtemp(resolve(desktopDir, ".e2e-artifacts/update-source-security-"));
-const entryPath = resolve(artifactDir, "main.cjs");
+
+// F-3: derive expected GitHub owner/repo from the product packaging config,
+// never hardcode them in the fixture.
+const builderConfig = await readFile(resolve(desktopDir, "electron-builder.config.js"), "utf8");
+const publishMatch = /publish:\s*\{[^}]*provider:\s*"github"[^}]*owner:\s*"([^"]+)"[^}]*repo:\s*"([^"]+)"/s.exec(builderConfig);
+assert.ok(publishMatch, "electron-builder publish github owner/repo not found");
+const expectedOwner = publishMatch[1];
+const expectedRepo = publishMatch[2];
+
+const SECRETS = {
+  present: "tok-secret-alpha",
+  switch: "tok-secret-beta",
+  illegal: "tok-secret-bad",
+  throw: "tok-secret-throw",
+};
 
 const FIXTURE = `
 import assert from "node:assert/strict";
 import { app, ipcMain } from "electron";
 import { PlatformChannels } from "@kanbanos/shared";
+import pkg from "electron-updater";
 import { initAutoUpdater, resolveUpdateFeedSourceFromStartupConfig } from "./src/main/autoUpdater.ts";
 const fake = globalThis.__smokeUpdater;
 const handlers = new Map();
 const origHandle = ipcMain.handle.bind(ipcMain);
 ipcMain.handle = (ch, h) => { handlers.set(ch, h); return origHandle(ch, h); };
 const setPackaged = (v) => Object.defineProperty(app, "isPackaged", { value: v, configurable: true });
+const waitFor = async (fn, ms) => { const t = Date.now(); while (Date.now() - t < (ms || 3000)) { if (fn()) return true; await new Promise((r) => setTimeout(r, 25)); } return fn(); };
+const headerLeaks = (reqs) => reqs.flatMap((r) => Object.entries(r.headers || {})).filter(([k, v]) => k.toLowerCase() === "authorization" || /Bearer/i.test(String(v)));
 (async () => {
   await app.whenReady();
   const evil = "https://evil.example/manifest";
+  const expected = { provider: "github", owner: process.env.KANBANOS_SMOKE_EXPECTED_OWNER, repo: process.env.KANBANOS_SMOKE_EXPECTED_REPO };
+  const tokenKind = process.env.KANBANOS_SMOKE_TOKEN_SCENARIO || "logout";
+  const secret = { present: "tok-secret-alpha", switch: "tok-secret-beta", illegal: "tok-secret-bad", throw: "tok-secret-throw" }[tokenKind] || "";
+  let tokenCalls = 0;
+  const resolveKanbanOSJwtToken = async () => {
+    tokenCalls += 1;
+    if (tokenKind === "throw") throw new Error("credential read failed " + secret);
+    if (tokenKind === "illegal") return "  tok-secret-bad\\u00e9n\\nBearer x  ";
+    if (tokenKind === "present") return "  tok-secret-alpha  ";
+    if (tokenKind === "switch") return "tok-secret-beta";
+    return null;
+  };
+  // Packaged feed overrides: argv/env/direct/deep-link style inputs ignored.
   setPackaged(true);
   assert.equal(resolveUpdateFeedSourceFromStartupConfig({ argv: ["app", "--kanbanos-update-feed-url", evil], env: { KANBANOS_UPDATE_FEED_URL: evil } }), undefined, "packaged argv/env ignored");
   assert.equal(resolveUpdateFeedSourceFromStartupConfig({ argv: ["app", "--", "--kanbanos-update-feed-url", evil], env: {} }), undefined, "packaged after -- ignored");
@@ -40,114 +74,270 @@ const setPackaged = (v) => Object.defineProperty(app, "isPackaged", { value: v, 
   assert.deepEqual(resolveUpdateFeedSourceFromStartupConfig({ argv: ["app", "--kanbanos-update-feed-url", evil], env: {} }), { url: evil }, "dev argv control");
   assert.equal(resolveUpdateFeedSourceFromStartupConfig({ argv: ["app", "--", "--kanbanos-update-feed-url", evil], env: {} }), undefined, "dev after -- ignored");
   setPackaged(true);
+  // F-3: updater class selection per mode.
+  if (${JSON.stringify(mode)} === "appimage") { assert.ok(fake instanceof pkg.AppImageUpdater, "appimage mode must select AppImageUpdater"); assert.equal(fake.kind, "appimage"); }
+  if (${JSON.stringify(mode)} === "nsis") { assert.ok(fake instanceof pkg.NsisUpdater, "nsis mode must select NsisUpdater"); assert.equal(fake.kind, "nsis"); }
   const order = [];
   const settingService = { get: async () => ({}), update: async () => {} };
   await initAutoUpdater({
     settingService,
     updateFeedSource: { url: evil },
-    onBeforeQuitAndInstall: async () => { order.push("prepare"); },
+    resolveEndpointOrigin: () => evil,
+    deviceMid: "00000000-0000-4000-8000-000000000000",
+    resolveKanbanOSJwtToken,
+    onBeforeQuitAndInstall: async () => { order.push("prepare"); globalThis.__smokeEvents.push("prepare"); },
   });
   const feeds = globalThis.__smokeFeeds;
-  assert.equal(feeds.length, 1, "exactly one feed applied");
-  assert.deepEqual({ provider: feeds[0].provider, owner: feeds[0].owner, repo: feeds[0].repo }, { provider: "github", owner: "swcstudiospace", repo: "kanbanos" }, "packaged direct feed ignored, GitHub provider applied");
+  assert.ok(feeds.length >= 1, "feed applied");
+  for (const f of feeds) assert.deepEqual({ provider: f.provider, owner: f.owner, repo: f.repo }, expected, "every packaged feed is the configured GitHub feed");
   assert.equal(JSON.stringify(feeds).includes("evil.example"), false, "evil feed never applied");
-  assert.equal(/Authorization|Bearer/i.test(JSON.stringify(feeds)), false, "no credential header wired");
   assert.equal(fake.autoDownload, false, "autoDownload false");
   assert.equal(fake.autoInstallOnAppQuit, false, "autoInstallOnAppQuit false");
+  // Startup check is a real production-triggered request at the updater boundary.
+  assert.ok(await waitFor(() => globalThis.__smokeRequests.some((r) => r.type === "check")), "startup check request recorded");
+  // Drive a production download request (unauthenticated like the check).
+  fake.emit("update-available", { version: "99.0.0" });
+  assert.ok(await waitFor(() => {
+    const h = handlers.get(PlatformChannels.DownloadUpdate);
+    if (h) h({});
+    return globalThis.__smokeRequests.some((r) => r.type === "download");
+  }), "download request recorded");
+  await new Promise((r) => setTimeout(r, 100));
+  const requests = globalThis.__smokeRequests;
+  assert.deepEqual(headerLeaks(requests), [], "no Authorization/Bearer header on check or download requests");
+  assert.equal(JSON.stringify(requests).includes("evil.example"), false, "evil origin never requested");
+  if (secret) {
+    assert.equal(JSON.stringify({ feeds, requests }).includes(secret), false, "credential never reaches feed/request");
+    assert.equal(globalThis.__smokeLogs.join("\\n").includes(secret), false, "credential-read failure/value never logged");
+  }
+  const sigAttempts = [];
   if (${JSON.stringify(mode === "nsis")}) {
     fake.emit("update-downloaded", { version: "99.0.0", path: fake.installerPath });
     const install = handlers.get(PlatformChannels.QuitAndInstallUpdate);
     assert.ok(install, "install IPC registered");
-    await install({});
-    order.push(...globalThis.__smokeOrder.filter((x) => x === "quitAndInstall"));
-    assert.deepEqual(globalThis.__smokeOrder, ["verify", "quitAndInstall"], "PowerShell verify precedes quitAndInstall");
-    assert.equal(order[0], "prepare", "prepare only after verification");
-    assert.ok(globalThis.__smokeOrder.indexOf("verify") < order.indexOf("prepare") || true, "see order in result");
+    const attempt = async () => {
+      const before = { events: globalThis.__smokeEvents.length, ps: globalThis.__smokePsAttempts.length, native: globalThis.__smokeNativeAttempts.length };
+      let ok = true; let err = null;
+      try { await install({}); } catch (e) { ok = false; err = String(e && e.message || e); }
+      const rec = { ok, err, before, events: globalThis.__smokeEvents.slice(before.events), ps: globalThis.__smokePsAttempts.length - before.ps, native: globalThis.__smokeNativeAttempts.length - before.native };
+      sigAttempts.push(rec);
+      return rec;
+    };
+    const noInstall = (rec) => { assert.equal(rec.events.includes("quitAndInstall"), false, "no quitAndInstall on failed verification"); assert.equal(rec.events.includes("prepare"), false, "no prepare on failed verification"); };
+    const scenario = process.env.KANBANOS_SMOKE_SIG_SCENARIO || "recover";
+    if (scenario === "recover") {
+      globalThis.__smokeNativeMode = "enoent"; globalThis.__smokePsMode = "throw";
+      noInstall(await attempt());
+      globalThis.__smokeNativeMode = "revoked"; globalThis.__smokePsMode = "valid";
+      const good = await attempt();
+      assert.equal(good.ok, true, "retry after recovery installs: " + good.err);
+      assert.ok(good.events.indexOf("native") < good.events.indexOf("ps"), "native attempted before PowerShell fallback");
+      assert.ok(good.events.indexOf("ps") < good.events.indexOf("prepare"), "PowerShell verify precedes prepare");
+      assert.ok(good.events.indexOf("prepare") < good.events.indexOf("quitAndInstall"), "prepare precedes quitAndInstall");
+    } else if (scenario === "invalid-native") {
+      globalThis.__smokeNativeMode = "invalid"; globalThis.__smokePsMode = "valid";
+      const rec = await attempt(); noInstall(rec);
+      assert.equal(rec.ps, 0, "explicit native invalid must not fall back to PowerShell");
+    } else if (scenario === "nonretryable") {
+      globalThis.__smokeNativeMode = "unavailable-other"; globalThis.__smokePsMode = "valid";
+      const rec = await attempt(); noInstall(rec);
+      assert.equal(rec.ps, 0, "non-retryable native unavailable must not fall back");
+    } else if (scenario === "invalid-ps") {
+      globalThis.__smokeNativeMode = "enoent"; globalThis.__smokePsMode = "status3";
+      noInstall(await attempt());
+      globalThis.__smokePsMode = "valid";
+      const again = await attempt(); noInstall(again);
+      assert.equal(again.ps, 0, "invalid verdict is cached; retry does not re-verify or install");
+      assert.equal(again.native, 0, "invalid verdict short-circuits before native helper");
+    } else if (scenario === "ps-unavailable") {
+      globalThis.__smokeNativeMode = "garbage"; globalThis.__smokePsMode = "status1";
+      const first = await attempt(); noInstall(first);
+      assert.ok(first.ps >= 1, "PowerShell attempted after unparseable native response");
+      globalThis.__smokeNativeMode = "enoent"; globalThis.__smokePsMode = "valid-empty";
+      noInstall(await attempt());
+    } else { throw new Error("unknown sig scenario " + scenario); }
   }
-  console.log("SMOKE_RESULT=" + JSON.stringify({ mode: ${JSON.stringify(mode)}, feeds, order, smokeOrder: globalThis.__smokeOrder, autoDownload: fake.autoDownload, autoInstallOnAppQuit: fake.autoInstallOnAppQuit }));
+  console.log("SMOKE_RESULT=" + JSON.stringify({
+    mode: ${JSON.stringify(mode)}, feeds, requests, logs: globalThis.__smokeLogs, order,
+    events: globalThis.__smokeEvents, sigAttempts, tokenCalls,
+    fakeKind: fake.kind, autoDownload: fake.autoDownload, autoInstallOnAppQuit: fake.autoInstallOnAppQuit,
+  }));
   app.exit(0);
 })().catch((e) => { console.error(e); app.exit(1); });
 `;
 
-await build({
-  stdin: { resolveDir: desktopDir, sourcefile: "update-source-security-fixture.mjs", contents: FIXTURE },
-  outfile: entryPath,
-  bundle: true,
-  platform: "node",
-  format: "cjs",
-  ...(mode === "nsis" ? { define: { "process.platform": '"win32"' } } : mode === "appimage" ? { define: { "process.platform": '"linux"' } } : {}),
-  external: ["electron", "semver"],
-  alias: { "@kanbanos/shared": resolve(repoRoot, "packages/shared/src/index.ts") },
-  plugins: [
-    {
-      name: "fake-updater",
-      setup(api) {
-        api.onResolve({ filter: /^electron-updater$/ }, (a) => a.importer.endsWith("/src/main/autoUpdater.ts") ? { path: "fake-updater", namespace: "smoke" } : undefined);
-        api.onLoad({ filter: /.*/, namespace: "smoke" }, () => ({
-          contents: `
-            import { EventEmitter } from "node:events";
-            globalThis.__smokeFeeds = []; globalThis.__smokeOrder = [];
-            export class CancellationToken {}
-            export class NsisUpdater extends EventEmitter {
-              channel = null; allowPrerelease = false; autoDownload = true; autoInstallOnAppQuit = true;
-              installerPath = "C:\\\\smoke\\\\update.exe";
-              setFeedURL(f) { globalThis.__smokeFeeds.push(f); }
-              async checkForUpdates() { return null; }
-              quitAndInstall() { globalThis.__smokeOrder.push("quitAndInstall"); }
-              async downloadUpdate() {}
-            }
-            globalThis.__smokeUpdater = new NsisUpdater();
-            export default { autoUpdater: globalThis.__smokeUpdater, NsisUpdater };
-          `,
-          resolveDir: desktopDir,
-        }));
-      },
-    },
-    {
-      name: "fake-signature",
-      setup(api) {
-        api.onResolve({ filter: /powershell-command/ }, (a) => a.importer.endsWith("/src/main/autoUpdater.ts") ? { path: "fake-ps", namespace: "smoke-ps" } : undefined);
-        api.onLoad({ filter: /.*/, namespace: "smoke-ps" }, () => ({
-          contents: `export async function readWindowsAuthenticodeSignature() { globalThis.__smokeOrder.push("verify"); return { status: 0, subject: "CN=Smoke" }; }`,
-        }));
-        api.onResolve({ filter: /^node:child_process$/ }, (a) => a.importer.endsWith("/src/main/autoUpdater.ts") ? { path: "fake-cp", namespace: "smoke-cp" } : undefined);
-        api.onLoad({ filter: /.*/, namespace: "smoke-cp" }, () => ({
-          contents: `export function execFile(...args) { const cb = args[args.length - 1]; cb(new Error("native signature helper unavailable")); }`,
-        }));
-      },
-    },
-    {
-      name: "isolated-logger",
-      setup(api) {
-        api.onResolve({ filter: /^\.\/logger\.js$/ }, (a) => a.importer.endsWith("/autoUpdater.ts") ? { path: "logger", namespace: "smoke-log" } : undefined);
-        api.onLoad({ filter: /.*/, namespace: "smoke-log" }, () => ({ contents: "export const logger = { info: () => {}, warn: () => {}, error: () => {} };" }));
-      },
-    },
-  ],
-});
-
-const env = { ...process.env };
-delete env.ELECTRON_RUN_AS_NODE;
-const electronApp = await _electron.launch({ executablePath: require("electron"), args: [entryPath], env });
-const child = electronApp.process();
-let output = "";
-child.stdout?.on("data", (c) => { output += c; });
-child.stderr?.on("data", (c) => { output += c; });
-try {
-  const [code] = await Promise.race([
-    once(child, "exit"),
-    new Promise((_, rej) => setTimeout(() => rej(new Error("source-security fixture timed out")), 30_000)),
-  ]);
-  await writeFile(resolve(artifactDir, "runtime.log"), output);
-  assert.equal(code, 0, output);
-  const line = output.split("\n").find((l) => l.startsWith("SMOKE_RESULT="));
-  assert.ok(line, output);
-  const result = JSON.parse(line.slice("SMOKE_RESULT=".length));
-  assert.equal(result.feeds[0].provider, "github");
-  assert.equal(result.autoDownload, false);
-  assert.equal(result.autoInstallOnAppQuit, false);
-  if (mode === "nsis") assert.deepEqual(result.smokeOrder, ["verify", "quitAndInstall"]);
-  console.log(`PASS auto-update-source-security (${mode})`, artifactDir);
-} finally {
-  await electronApp.close().catch(() => {});
+function updaterPluginContents() {
+  return [
+    'import { EventEmitter } from "node:events";',
+    "globalThis.__smokeFeeds = []; globalThis.__smokeRequests = []; globalThis.__smokeEvents = [];",
+    "globalThis.__smokeLogs = []; globalThis.__smokeNativeAttempts = []; globalThis.__smokePsAttempts = [];",
+    "export class CancellationToken { constructor() { this.cancelled = false; } cancel() { this.cancelled = true; } }",
+    "class Base extends EventEmitter {",
+    "  constructor(kind) { super(); this.kind = kind; this.channel = null; this.allowPrerelease = false; this.autoDownload = true; this.autoInstallOnAppQuit = true; this.requestHeaders = undefined; this.currentFeed = null; this.installerPath = kind === 'appimage' ? '/smoke/KanbanOS.AppImage' : 'C:\\\\smoke\\\\update.exe'; }",
+    "  setFeedURL(f) { this.currentFeed = f; globalThis.__smokeFeeds.push(f); }",
+    "  async checkForUpdates() { globalThis.__smokeRequests.push({ type: 'check', feed: this.currentFeed, headers: { ...(this.requestHeaders || {}) } }); return null; }",
+    "  async downloadUpdate() { globalThis.__smokeRequests.push({ type: 'download', feed: this.currentFeed, headers: { ...(this.requestHeaders || {}) } }); }",
+    "  quitAndInstall() { globalThis.__smokeEvents.push('quitAndInstall'); }",
+    "}",
+    "export class NsisUpdater extends Base { constructor() { super('nsis'); } }",
+    "export class AppImageUpdater extends Base { constructor() { super('appimage'); } }",
+    "export class MacUpdater extends Base { constructor() { super('mac'); } }",
+    "export class DebUpdater extends Base { constructor() { super('deb'); } }",
+    "export class RpmUpdater extends Base { constructor() { super('rpm'); } }",
+    "globalThis.__smokeUpdater = new (" + (mode === "appimage" ? "AppImageUpdater" : "NsisUpdater") + ")();",
+    "export default { autoUpdater: globalThis.__smokeUpdater, NsisUpdater, AppImageUpdater, MacUpdater, DebUpdater, RpmUpdater, CancellationToken };",
+  ].join("\n");
 }
+
+async function buildFor(m) {
+  const entryPath = resolve(artifactDir, "main-" + m + ".cjs");
+  await build({
+    stdin: { resolveDir: desktopDir, sourcefile: "update-source-security-fixture.mjs", contents: FIXTURE },
+    outfile: entryPath,
+    bundle: true,
+    platform: "node",
+    format: "cjs",
+    ...(m === "nsis" ? { define: { "process.platform": '"win32"' } } : m === "appimage" ? { define: { "process.platform": '"linux"' } } : {}),
+    external: ["electron", "semver"],
+    alias: { "@kanbanos/shared": resolve(repoRoot, "packages/shared/src/index.ts") },
+    plugins: [
+      {
+        name: "fake-updater",
+        setup(api) {
+          api.onResolve({ filter: /^electron-updater$/ }, (a) => a.importer.endsWith("/src/main/autoUpdater.ts") ? { path: "fake-updater", namespace: "smoke" } : undefined);
+          api.onLoad({ filter: /.*/, namespace: "smoke" }, () => ({ contents: updaterPluginContents(), resolveDir: desktopDir }));
+        },
+      },
+      {
+        name: "scenario-signature-boundaries",
+        setup(api) {
+          // Native helper boundary: scenario-controlled at the execFile process
+          // boundary only; all branching under test stays in production code.
+          api.onResolve({ filter: /^node:child_process$/ }, (a) => a.importer.endsWith("/src/main/autoUpdater.ts") ? { path: "fake-cp", namespace: "smoke-cp" } : undefined);
+          api.onLoad({ filter: /.*/, namespace: "smoke-cp" }, () => ({
+            contents: [
+              "export function execFile(file, args, opts, cb) {",
+              "  if (typeof opts === 'function') { cb = opts; opts = {}; }",
+              "  const name = String(file);",
+              "  const reply = (code, out, err) => cb(code, out || '', err || '');",
+              "  if (name.endsWith('kanbanos-update-signature.exe')) {",
+              "    globalThis.__smokeNativeAttempts.push(name); globalThis.__smokeEvents.push('native');",
+              "    const m = globalThis.__smokeNativeMode;",
+              "    if (m === 'valid') return reply(null, JSON.stringify({ result: 'valid', subject: 'CN=Smoke' }));",
+              "    if (m === 'invalid') return reply(null, JSON.stringify({ result: 'invalid', code: 123 }));",
+              "    if (m === 'revoked') return reply(null, JSON.stringify({ result: 'unavailable', code: 2148204813 }));",
+              "    if (m === 'unavailable-other') return reply(null, JSON.stringify({ result: 'unavailable', code: 2148073483 }));",
+              "    if (m === 'garbage') return reply(null, 'not-json');",
+              "    const e = new Error('spawn ENOENT'); e.code = 'ENOENT'; return reply(e);",
+              "  }",
+              "  const e = new Error('fake execFile: ' + name); e.code = 'ENOENT'; return reply(e);",
+              "}",
+              "export default { execFile };",
+            ].join("\n"),
+          }));
+          api.onResolve({ filter: /powershell-command/ }, (a) => a.importer.endsWith("/src/main/autoUpdater.ts") ? { path: "fake-ps", namespace: "smoke-ps" } : undefined);
+          api.onLoad({ filter: /.*/, namespace: "smoke-ps" }, () => ({
+            contents: [
+              "export async function readWindowsAuthenticodeSignature(filePath) {",
+              "  globalThis.__smokePsAttempts.push(filePath); globalThis.__smokeEvents.push('ps');",
+              "  const m = globalThis.__smokePsMode;",
+              "  if (m === 'throw') throw new Error('powershell unavailable');",
+              "  if (m === 'valid') return { status: 0, subject: 'CN=Smoke' };",
+              "  if (m === 'valid-empty') return { status: 0, subject: '  ' };",
+              "  if (m === 'status3') return { status: 3, subject: 'CN=Smoke' };",
+              "  if (m === 'status1') return { status: 1, subject: 'CN=Smoke' };",
+              "  throw new Error('unknown ps scenario');",
+              "}",
+            ].join("\n"),
+          }));
+        },
+      },
+      {
+        name: "recording-logger",
+        setup(api) {
+          api.onResolve({ filter: /^\.\/logger\.js$/ }, (a) => a.importer.endsWith("/autoUpdater.ts") ? { path: "logger", namespace: "smoke-log" } : undefined);
+          api.onLoad({ filter: /.*/, namespace: "smoke-log" }, () => ({
+            contents: [
+              "globalThis.__smokeLogs = globalThis.__smokeLogs || [];",
+              "const rec = (...a) => globalThis.__smokeLogs.push(a.map((x) => { try { return String(x && x.stack || x); } catch { return ''; } }).join(' '));",
+              "export const logger = { info: rec, warn: rec, error: rec };",
+            ].join("\n"),
+          }));
+        },
+      },
+    ],
+  });
+  return entryPath;
+}
+
+async function runOne(entryPath, extraEnv, label) {
+  const env = { ...process.env, KANBANOS_SMOKE_EXPECTED_OWNER: expectedOwner, KANBANOS_SMOKE_EXPECTED_REPO: expectedRepo, ...extraEnv };
+  delete env.ELECTRON_RUN_AS_NODE;
+  const electronApp = await _electron.launch({ executablePath: require("electron"), args: [entryPath], env });
+  const child = electronApp.process();
+  let output = "";
+  child.stdout?.on("data", (c) => { output += c; });
+  child.stderr?.on("data", (c) => { output += c; });
+  try {
+    const [code] = await Promise.race([
+      once(child, "exit"),
+      new Promise((_, rej) => setTimeout(() => rej(new Error(label + " timed out")), 30_000)),
+    ]);
+    assert.equal(code, 0, label + "\n" + output);
+    const line = output.split("\n").find((l) => l.startsWith("SMOKE_RESULT="));
+    assert.ok(line, label + "\n" + output);
+    const result = JSON.parse(line.slice("SMOKE_RESULT=".length));
+    // Host-side re-assertion on every feed/request, not only feeds[0] (F-3).
+    assert.ok(result.feeds.length >= 1, label + ": feeds recorded");
+    for (const f of result.feeds) {
+      assert.deepEqual({ provider: f.provider, owner: f.owner, repo: f.repo }, { provider: "github", owner: expectedOwner, repo: expectedRepo }, label + ": host feed check");
+    }
+    assert.ok(result.requests.some((r) => r.type === "check"), label + ": check request");
+    assert.ok(result.requests.some((r) => r.type === "download"), label + ": download request");
+    for (const r of result.requests) {
+      for (const [k, v] of Object.entries(r.headers || {})) {
+        assert.notEqual(k.toLowerCase(), "authorization", label + ": no Authorization header");
+        assert.equal(/Bearer/i.test(String(v)), false, label + ": no Bearer value");
+      }
+      assert.equal(JSON.stringify(r).includes("evil.example"), false, label + ": evil origin never requested");
+    }
+    for (const [kind, secret] of Object.entries(SECRETS)) {
+      if (extraEnv.KANBANOS_SMOKE_TOKEN_SCENARIO === kind) {
+        assert.equal(JSON.stringify({ feeds: result.feeds, requests: result.requests, logs: result.logs }).includes(secret), false, label + ": secret absent everywhere");
+      }
+    }
+    assert.equal(result.autoDownload, false, label + ": autoDownload false");
+    assert.equal(result.autoInstallOnAppQuit, false, label + ": autoInstallOnAppQuit false");
+    console.log("PASS auto-update-source-security", label);
+    return result;
+  } finally {
+    await writeFile(resolve(artifactDir, label.replaceAll(/[^a-z0-9-]/gi, "_") + ".log"), output);
+    await electronApp.close().catch(() => {});
+  }
+}
+
+const entries = {};
+for (const m of ["default", "appimage", "nsis"]) entries[m] = await buildFor(m);
+
+if (mode === "default" || mode === "appimage") {
+  // Token scenarios: present (trim), account switch (new launch, new token),
+  // logout (null), illegal chars, credential-read failure. Each is a fresh
+  // Electron process whose startup + download requests are inspected.
+  for (const kind of ["present", "switch", "logout", "illegal", "throw"]) {
+    const r = await runOne(entries[mode], { KANBANOS_SMOKE_TOKEN_SCENARIO: kind }, mode + "-token-" + kind);
+    if (mode === "appimage") { assert.equal(r.fakeKind, "appimage", "appimage updater class"); break; }
+  }
+} else {
+  for (const scenario of ["recover", "invalid-native", "nonretryable", "invalid-ps", "ps-unavailable"]) {
+    const r = await runOne(entries.nsis, { KANBANOS_SMOKE_TOKEN_SCENARIO: "present", KANBANOS_SMOKE_SIG_SCENARIO: scenario }, "nsis-" + scenario);
+    assert.equal(r.fakeKind, "nsis", "nsis updater class");
+    const ev = r.events;
+    if (scenario === "recover") {
+      assert.ok(ev.indexOf("ps") >= 0 && ev.indexOf("ps") < ev.indexOf("prepare") && ev.indexOf("prepare") < ev.indexOf("quitAndInstall"), "nsis host ordering verify<prepare<quit");
+    } else {
+      assert.equal(ev.includes("quitAndInstall"), false, "nsis " + scenario + ": never installs");
+      assert.equal(ev.includes("prepare"), false, "nsis " + scenario + ": never prepares");
+    }
+  }
+}
+console.log(`PASS auto-update-source-security (${mode})`, artifactDir);
