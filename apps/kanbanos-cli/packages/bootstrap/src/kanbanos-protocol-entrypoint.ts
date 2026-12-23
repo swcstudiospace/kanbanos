@@ -441,9 +441,10 @@ export async function runKanbanOSProtocolAgent(
       // only when routing itself threw before computing a plan.
       appRealmEnvPlan = realmEnvPlan;
       // F-3: plugin creation, attempt collection, or recording may have thrown
-      // above before any attempt was recorded. Re-run recording through the
-      // warn sink (no plugin on this path) so the unconditional audit trail
-      // survives the failure; the helper swallows/reports its own failure.
+      // above before any attempt was recorded. Re-run recording so the
+      // unconditional audit trail survives the failure: through the plugin
+      // seam when `realmPlugin` was kept (see above), otherwise the warn
+      // sink; the helper swallows/reports its own failure.
       // F-4: `alreadyRecorded` here is the partial list plumbed in via
       // `onRecorded` above (populated even when recording threw mid-loop),
       // so the retry records only the attempts that never landed.
