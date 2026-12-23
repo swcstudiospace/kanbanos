@@ -8,7 +8,9 @@
  * KANBANOS_CONTINUUM_ADAPTER unset the mirrors are inert and never throw.
  */
 
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -34,6 +36,9 @@ import {
   planNodeEvents,
   planRunEvents,
   runReceiptId,
+  board,
+  flushOutbox,
+  seedReceipt,
   sanitiseSegment,
   type MappingPlan,
 } from "../src/storage/session-store/repositories/dwf-continuum-adapter.js";
@@ -344,6 +349,109 @@ describe("enabled mirror (vendored kernel, stand-in plane)", () => {
         if (value === undefined) delete process.env[key];
         else process.env[key] = value;
       }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("review regressions: atomic snapshot, ledger rebuild, outbox, LIKE, token parse", () => {
+  function fakePlane(body: string): { dir: string; log: string; env: Record<string, string>; restore: () => void } {
+    const dir = mkdtempSync(join(tmpdir(), "kanbanos-continuum-review-"));
+    const log = join(dir, "argv.log");
+    const script = (name: string, b: string): string => {
+      const p = join(dir, name);
+      writeFileSync(p, `#!/bin/sh\n${b}\n`);
+      chmodSync(p, 0o755);
+      return p;
+    };
+    writeFileSync(join(dir, "pass"), "pw-only-in-env");
+    const env: Record<string, string> = {
+      KANBANOS_CONTINUUM_ADAPTER: "1",
+      CONTINUUM_BENDSQL: script("bendsql", body.replaceAll("__LOG__", log)),
+      CONTINUUM_PYTHON: script("python", "echo seq=1"),
+      CONTINUUM_PASS_FILE: join(dir, "pass"),
+      CONTINUUM_OUTBOX: join(dir, "outbox.jsonl"),
+    };
+    const before = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
+    Object.assign(process.env, env);
+    initContinuumAdapter();
+    return {
+      dir,
+      log,
+      env,
+      restore: () => {
+        for (const [k, v] of Object.entries(before)) {
+          if (v === undefined) delete process.env[k];
+          else process.env[k] = v;
+        }
+        rmSync(dir, { recursive: true, force: true });
+      },
+    };
+  }
+
+  it("rebuilds from the ledger when the snapshot row is absent and resumes an already-inserted transition without re-inserting", () => {
+    const plane = fakePlane(
+      [
+        `printf '%s\\n' "$*" >> '__LOG__'`,
+        `case "$*" in *"SELECT seq, event, at"*) printf '1\\tACTIVATE\\t2026-12-23T00:00:00.000Z\\t\\\\N\\t\\\\N\\t\\tactive\\tproposed\\n' ;; esac`,
+      ].join("\n"),
+    );
+    try {
+      const node = `rebuild-${process.pid}/n1`;
+      const replay = mirrorEvent(node, { type: "ACTIVATE", at: "2026-12-23T00:00:00.000Z" });
+      expect(replay).toMatchObject({ refused: false, seq: 1, toState: "active" });
+      const argv1 = readFileSync(plane.log, "utf8");
+      expect(argv1).not.toContain("INSERT INTO continuum_transitions");
+      const hold = mirrorEvent(node, { type: "HOLD", at: "2026-12-23T00:01:00.000Z", reason: "held" });
+      expect(hold).toMatchObject({ refused: false, seq: 2, toState: "held" });
+      const lines = readFileSync(plane.log, "utf8").split("\n");
+      expect(lines.some((l) => l.includes("INSERT INTO continuum_transitions") && l.includes("INSERT INTO continuum_snapshots"))).toBe(true);
+      expect(board("%")).toEqual([]);
+      const boardLine = readFileSync(plane.log, "utf8").split("\n").find((l) => l.includes("LIKE")) ?? "";
+      expect(boardLine).toContain("ESCAPE");
+      expect(boardLine).toContain("\\\\%");
+    } finally {
+      plane.restore();
+    }
+  });
+
+  it("flushOutbox drops entries only on confirmed success, preserves entries queued during the flush, sanitizes errors, and tightens outbox to 0o600", () => {
+    const plane = fakePlane(
+      [
+        `case "$*" in *continuum_receipts*) echo 'SECRET-DETAIL databend://x:pw' >&2; exit 1 ;; esac`,
+        `printf '%s\\n' "$*" >> '__LOG__'`,
+      ].join("\n"),
+    );
+    try {
+      const outbox = plane.env.CONTINUUM_OUTBOX as string;
+      const seedLine = JSON.stringify({ at: AT, op: "seedReceipt", args: { id: "rcpt-x", tool: "t", outcome: "ok", detail: "d" }, error: "Error" });
+      writeFileSync(outbox, `${seedLine}\n`, { mode: 0o644 });
+      const res = flushOutbox();
+      expect(res.flushed).toBe(0);
+      expect(res.remaining).toBeGreaterThanOrEqual(1);
+      const content = readFileSync(outbox, "utf8");
+      expect(content).toContain("rcpt-x");
+      expect(content).not.toContain("SECRET-DETAIL");
+      expect(statSync(outbox).mode & 0o777).toBe(0o600);
+      expect(seedReceipt("rcpt-y", "t", "ok", "d")).toBe(false);
+    } finally {
+      plane.restore();
+    }
+  });
+
+  it("extract_token brace-counts nested authorization blocks and strips trailing punctuation", () => {
+    const dir = mkdtempSync(join(tmpdir(), "kanbanos-token-test-"));
+    try {
+      const conf = join(dir, "nats.conf");
+      writeFileSync(conf, "authorization {\n  users {\n    u { token: nested-token-123, }\n  }\n}\ntoken: outer-should-not-win\n");
+      const py = new URL("../src/storage/session-store/repositories/dwf-continuum-publish.py", import.meta.url);
+      const code = "import importlib.util,sys; s=importlib.util.spec_from_file_location('pub', sys.argv[1]); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); print(m.extract_token())";
+      const out = execFileSync("python3", ["-c", code, fileURLToPath(py)], {
+        encoding: "utf8",
+        env: { ...process.env, CONTINUUM_NATS_CONF: conf },
+      }).trim();
+      expect(out).toBe("nested-token-123");
+    } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });

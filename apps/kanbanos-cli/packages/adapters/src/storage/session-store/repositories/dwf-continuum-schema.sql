@@ -38,7 +38,8 @@ CREATE TABLE IF NOT EXISTS continuum_transitions (
     origin_state  VARCHAR,              -- state held FROM, on HOLD/BLOCK/GATE_REJECT
     evidence_ref  VARCHAR,              -- ledger://receipts/<id>, on LAND
     at            VARCHAR NOT NULL,     -- ISO-8601, host-supplied (the machine's clock)
-    note          VARCHAR               -- gate question / hold reason / land ref detail
+    note          VARCHAR,              -- gate question / hold reason / land ref detail
+    PRIMARY KEY (node_id, seq)          -- one ledger row per (node, seq): replay cannot duplicate
 );
 
 -- One row per node: the node's current machine snapshot. A CACHE, never

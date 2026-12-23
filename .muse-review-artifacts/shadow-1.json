@@ -1,4 +1,470 @@
 {
-  "superseded": true,
-  "note": "Stale shadow review artifact removed: the previous contents carried a headSha that did not match the PR head, an unverifiable verdict signature/synthesisAt, and truncated incumbentOnly strings with no findings array. This file is not an authoritative verdict; delete it from the PR and re-run the review instead of committing generated review data."
+  "briefHash": "ebdec223652af9e04c246529c4dc000594ac87d68ff82cce04521fd6f42f76d7",
+  "verdict": {
+    "briefHash": "ebdec223652af9e04c246529c4dc000594ac87d68ff82cce04521fd6f42f76d7",
+    "repo": "swcstudiospace/kanbanos",
+    "pr": 113,
+    "headSha": "7522c0c0be420c993baf869498009acbead4e70a",
+    "round": 1,
+    "score": {
+      "score": 0,
+      "rubricVersion": "v2",
+      "openBlockers": 0,
+      "openMajors": 6,
+      "openMinors": 4,
+      "openNits": 0,
+      "minorDeduction": 2,
+      "caps": [],
+      "missingStages": [
+        "incumbent"
+      ],
+      "stagesComplete": false
+    },
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 113,
+        "headSha": "7522c0c0be420c993baf869498009acbead4e70a",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "mirrorEvent in dwf-continuum-adapter.ts is not atomic or idempotent: it send()s to the cached XState actor, then INSERTs the transition, publishes to JetStream, and persists the snapshot in separate b",
+        "body": "mirrorEvent in dwf-continuum-adapter.ts is not atomic or idempotent: it send()s to the cached XState actor, then INSERTs the transition, publishes to JetStream, and persists the snapshot in separate bendsql calls, with no uniqueness guard on continuum_transitions(node_id, seq). If the INSERT fails after send(), the cached actor has advanced beyond the ledger, so the next mirrored event in the same process writes a seq with a gap and persists a snapshot containing a transition missing from the ledger. If the INSERT/publish succeeds but persistSnapshot fails and the process restarts, outbox replay re-sends the event to the actor restored from the stale snapshot and inserts a duplicate seq row and republishes. persistSnapshot's separate DELETE and INSERT also leaves a window with no snapshot row, after which restoreOrCreateActor creates a fresh proposed actor despite existing ledger history.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 113,
+        "headSha": "7522c0c0be420c993baf869498009acbead4e70a",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "flushOutbox loses seedReceipt failures and can never drain some queued ops: seedReceipt swallows errors via guarded(), so flushOutbox unconditionally counts it as flushed; the new outbox line appended",
+        "body": "flushOutbox loses seedReceipt failures and can never drain some queued ops: seedReceipt swallows errors via guarded(), so flushOutbox unconditionally counts it as flushed; the new outbox line appended by guarded() during the flush is then overwritten by flushOutbox's final writeFileSync of the remaining original lines, and the stored seed args omit correlationId. Ops queued by guarded() for ensureSchema, board and nodeState fall into flushOutbox's else branch and are kept forever; in particular a failed ensureSchema is never retried in-process because config is set before it runs, making continuumReady() true while the tables may not exist.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-3",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 113,
+        "headSha": "7522c0c0be420c993baf869498009acbead4e70a",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "A completion can be permanently lost when seeding its receipt fails: drivePlan calls seedReceipt(), which never throws, then mirrorEvent() returns a refused result rather than queueing when resolveEvi",
+        "body": "A completion can be permanently lost when seeding its receipt fails: drivePlan calls seedReceipt(), which never throws, then mirrorEvent() returns a refused result rather than queueing when resolveEvidence() finds no row, so only the seed op reaches the outbox and replaying it never replays the LAND. The dwf-journal hooks discard all MirrorResults, and the machine-refusal and unresolved-evidence paths in mirrorEvent return why without logging, so this and other kernel-versus-journal divergences are silent.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-4",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 113,
+        "headSha": "7522c0c0be420c993baf869498009acbead4e70a",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "restoreOrCreateActor trusts the in-memory actors cache before the persisted snapshot and never refreshes or evicts it (the Map also grows unbounded for the life of the process). Combined with the sile",
+        "body": "restoreOrCreateActor trusts the in-memory actors cache before the persisted snapshot and never refreshes or evicts it (the Map also grows unbounded for the life of the process). Combined with the silent refusals above, a stale or externally updated snapshot leaves the cached actor in the wrong state and every subsequent planner event for that node is refused without any warning, permanently diverging the continuum ledger from the journal.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-5",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 113,
+        "headSha": "7522c0c0be420c993baf869498009acbead4e70a",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "dwf-journal.ts unconditionally reads the previous run/node row before every updateRunStatus/putNode even when KANBANOS_CONTINUUM_ADAPTER is unset and the mirror will immediately no-op, adding a read t",
+        "body": "dwf-journal.ts unconditionally reads the previous run/node row before every updateRunStatus/putNode even when KANBANOS_CONTINUUM_ADAPTER is unset and the mirror will immediately no-op, adding a read to the driver's hot putNode upsert path in the default configuration; gate those pre-reads on the adapter being enabled.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-6",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 113,
+        "headSha": "7522c0c0be420c993baf869498009acbead4e70a",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "sql() passes the entire query, including error messages, hold reasons, gate questions and snapshot JSON, to bendsql as the --query argv element, readable by other local users through /proc cmdline whi",
+        "body": "sql() passes the entire query, including error messages, hold reasons, gate questions and snapshot JSON, to bendsql as the --query argv element, readable by other local users through /proc cmdline while the child runs (only the password was moved to the environment). board() also places its prefix into a LIKE pattern without escaping % or _, so wildcard prefixes match nodes outside the intended prefix.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-7",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 113,
+        "headSha": "7522c0c0be420c993baf869498009acbead4e70a",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "apps/kanbanos-cli/packages/adapters/src/storage/session-store/repositories/dwf-continuum-adapter.ts"
+        },
+        "title": "SQL is built by interpolating attacker-influenced values with esc(), which only doubles backslashes and prefixes single quotes with a backslash. Run IDs, site IDs, script/input hashes, gate questions,",
+        "body": "SQL is built by interpolating attacker-influenced values with esc(), which only doubles backslashes and prefixes single quotes with a backslash. Run IDs, site IDs, script/input hashes, gate questions, notes and especially node/run failure reasons flow into queries executed by bendsql as the omega_plane role in a semicolon-separated batch. If Databend does not treat backslash as the quote escape, a quote in those values terminates the string literal and yields arbitrary additional SQL in the same privileged batch.\n\nChain: 1) An untrusted dwf failure or completion supplies a crafted error message, reason, hash or identifier containing a quote breakout payload. 2) mirrorEvent, seedReceipt or persistSnapshot interpolates esc(value) into a bendsql --query that already contains SET ROLE omega_plane; USE kanbanos_bridge; statements, proving multi-statement execution. 3) The appended statement inserts a forged continuum_receipts row or replaces a continuum_snapshots row. 4) resolveEvidence then passes for the forged receipt, or restoreOrCreateActor JSON-parses the forged snapshot and resumes the actor from attacker-chosen state/history, enabling a forged LAND or replayed lifecycle and publication of accepted-looking transitions.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: sql() itself submits a multi-statement bendsql batch, while restoreOrCreateActor trusts snapshot JSON loaded from continuum_snapshots and resolveEvidence trusts only receipt existence.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-8",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 113,
+        "headSha": "7522c0c0be420c993baf869498009acbead4e70a",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "apps/kanbanos-cli/packages/adapters/src/storage/session-store/repositories/dwf-continuum-adapter.ts"
+        },
+        "title": "sanitiseSegment replaces only dots and whitespace, leaving slash intact, and the derived node and receipt IDs are ambiguous dash-joined strings. Different (runId, siteId) pairs therefore collide exact",
+        "body": "sanitiseSegment replaces only dots and whitespace, leaving slash intact, and the derived node and receipt IDs are ambiguous dash-joined strings. Different (runId, siteId) pairs therefore collide exactly, and actors, snapshots and receipts are keyed solely by those derived strings with DELETE+INSERT replacement and no ownership check.\n\nChain: 1) Attacker chooses runId a and siteId b/c, producing node a/b/c-0; a victim with runId a/b and siteId c produces the identical node ID. Separately, run r-x/site y and run r/site x-y produce the identical receipt ID. 2) The attacker creates a dwf run/node that mirrors into the colliding kernel node. 3) drivePlan seeds and overwrites the shared receipt, the in-process actors map reuses the colliding actor, and persistSnapshot deletes and replaces the shared snapshot. 4) The attacker node can therefore LAND, HOLD or otherwise transition the victim identity, overwrite victim evidence, and publish on continuum.machine.<victim-node-id>, polluting the ledger and board with forged victim lifecycle events at possibly colliding seq values.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: deriveNodeId, deriveRunNodeId, runReceiptId and nodeReceiptId all depend only on the same lossy sanitiseSegment, while seedReceipt and persistSnapshot replace rows keyed by those IDs.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-9",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 113,
+        "headSha": "7522c0c0be420c993baf869498009acbead4e70a",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "apps/kanbanos-cli/packages/adapters/src/storage/session-store/repositories/dwf-continuum-adapter.ts"
+        },
+        "title": "The LAND evidence guard is self-fulfilling: drivePlan seeds the very receipt that mirrorEvent then requires, using a predetermined outcome of completed and a detail string built from caller-supplied s",
+        "body": "The LAND evidence guard is self-fulfilling: drivePlan seeds the very receipt that mirrorEvent then requires, using a predetermined outcome of completed and a detail string built from caller-supplied scriptHash or inputHash. resolveEvidence checks only that a receipt row exists, not its outcome, caller, detail, correlation or independent provenance. seedReceipt also DELETEs and replaces any existing row with the same deterministic ID, so evidence is mutable after use.\n\nChain: 1) An untrusted or compromised dwf writer marks a node or run completed in the journal, or otherwise reaches the planner LAND shape. 2) drivePlan calls seedReceipt with tool kanbanos-dwf-journal, outcome completed and detail citing the supplied hash, without verifying that any real proof was produced. 3) mirrorEvent resolves ledger://receipts/<deterministic-id> successfully because the adapter just inserted it. 4) The machine records LAND, the adapter writes the transition and publishes it to JetStream, so downstream consumers see a landed node backed by apparently resolved ledger evidence. 5) Re-seeding the same deterministic receipt ID later can replace the evidence detail/outcome while the earlier LAND evidence_ref still resolves.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: the exported seedReceipt and driveEvent surface exposes the same seeding and raw-event primitives outside the journal hooks, and receipt IDs are deterministic formulas rather than unguessable content addresses.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-10",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 113,
+        "headSha": "7522c0c0be420c993baf869498009acbead4e70a",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "apps/kanbanos-cli/packages/adapters/src/storage/session-store/repositories/dwf-continuum-adapter.ts"
+        },
+        "title": "Privileged subprocesses are resolved by bare command names from PATH by default and can be overridden through CONTINUUM_BENDSQL or CONTINUUM_PYTHON. sql() places a DSN containing the omega_prime passw",
+        "body": "Privileged subprocesses are resolved by bare command names from PATH by default and can be overridden through CONTINUUM_BENDSQL or CONTINUUM_PYTHON. sql() places a DSN containing the omega_prime password read from the configured pass file into the bendsql child environment, and the adapter trusts bendsql output for evidence resolution, graph registration and snapshot restoration.\n\nChain: 1) Code able to plant an executable earlier in PATH (or influence the inherited CONTINUUM_BENDSQL/CONTINUUM_PYTHON environment) waits for the next enabled mirror operation. 2) The adapter executes the planted bendsql shim with BENDSQL_DSN in its environment, disclosing the Databend password to the shim. 3) The shim can return fabricated SELECT output: rows proving arbitrary receipts exist for resolveEvidence, or a crafted snapshot JSON for restoreOrCreateActor. 4) The adapter then records and publishes transitions as ledger-verified, while the stolen password also permits direct Databend access as omega_prime to forge or alter continuum tables.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: publish() similarly spawns python3 by bare name, and the Python publisher extracts the NATS token at runtime, so both plane credentials and plane responses depend on PATH/env-resolved executables.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      }
+    ],
+    "stageRuns": [
+      {
+        "stage": "kb-context",
+        "status": "ran",
+        "detail": "2 parts across 9 files"
+      },
+      {
+        "stage": "ember",
+        "status": "ran",
+        "detail": "score 3 confidence 0.72"
+      },
+      {
+        "stage": "claude",
+        "status": "failed",
+        "detail": "claude review failed (exit 127): env: ‘claude’: No such file or directory"
+      },
+      {
+        "stage": "security",
+        "status": "ran",
+        "detail": "4 trio findings"
+      },
+      {
+        "stage": "sca",
+        "status": "ran",
+        "detail": "dependency files changed but no supported lockfile (bun.lock / package-lock.json) in the changed directories"
+      },
+      {
+        "stage": "opengrep",
+        "status": "ran",
+        "detail": "0 finding(s) from 0 match(es) on added lines (8 file(s) scanned, engine cache)"
+      },
+      {
+        "stage": "ai-security",
+        "status": "ran",
+        "detail": "4 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      },
+      {
+        "stage": "adversary",
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/kanbanos/kanbanos (cwd default)\nmuse: warning: rules file at /home/runner/work/kanbanos/kanbanos/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Skills: 26 loaded ·)"
+      }
+    ],
+    "panelComplete": false,
+    "gateEligible": false,
+    "enforcement": {
+      "stages": [
+        {
+          "stage": "sca",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "opengrep",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "aiSecurity",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "trex",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "panel",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        }
+      ]
+    },
+    "synthesisAt": 1798042219392,
+    "signature": "48dfcc77f1557e44ffea8759568d9aa0e4d1461de785b32a0461be2cf024a65e"
+  },
+  "panelScore": {
+    "score": 0,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 6,
+    "openMinors": 4,
+    "openNits": 0,
+    "minorDeduction": 2,
+    "caps": [],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 0,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 3,
+    "openMinors": 9,
+    "openNits": 0,
+    "minorDeduction": 2,
+    "caps": [],
+    "missingStages": [],
+    "stagesComplete": true
+  },
+  "incumbentStageRuns": [
+    {
+      "stage": "incumbent",
+      "status": "ran"
+    },
+    {
+      "stage": "sca",
+      "status": "ran",
+      "detail": "dependency files changed but no supported lockfile (bun.lock / package-lock.json) in the changed directories"
+    },
+    {
+      "stage": "opengrep",
+      "status": "ran",
+      "detail": "0 finding(s) from 0 match(es) on added lines (8 file(s) scanned, engine pinned-download)"
+    },
+    {
+      "stage": "ai-security",
+      "status": "ran",
+      "detail": "4 AI finding(s) after ceiling enforcement (0 capped to major, 4 demoted to minor by the ceiling) via muse-ember muse-ember-1.1"
+    }
+  ],
+  "diff": {
+    "agreed": [],
+    "panelOnly": [
+      "apps/kanbanos-cli/packages/adapters/src/storage/session-store/repositories/dwf-continuum-adapter.ts|security|Privileged subprocesses are resolved by bare command names from PATH by default and can be overridden through CONTINUUM_",
+      "apps/kanbanos-cli/packages/adapters/src/storage/session-store/repositories/dwf-continuum-adapter.ts|security|SQL is built by interpolating attacker-influenced values with esc(), which only doubles backslashes and prefixes single ",
+      "apps/kanbanos-cli/packages/adapters/src/storage/session-store/repositories/dwf-continuum-adapter.ts|security|The LAND evidence guard is self-fulfilling: drivePlan seeds the very receipt that mirrorEvent then requires, using a pre",
+      "apps/kanbanos-cli/packages/adapters/src/storage/session-store/repositories/dwf-continuum-adapter.ts|security|sanitiseSegment replaces only dots and whitespace, leaving slash intact, and the derived node and receipt IDs are ambigu",
+      "|correctness|A completion can be permanently lost when seeding its receipt fails: drivePlan calls seedReceipt(), which never throws, ",
+      "|correctness|dwf-journal.ts unconditionally reads the previous run/node row before every updateRunStatus/putNode even when KANBANOS_C",
+      "|correctness|flushOutbox loses seedReceipt failures and can never drain some queued ops: seedReceipt swallows errors via guarded(), s",
+      "|correctness|mirrorEvent in dwf-continuum-adapter.ts is not atomic or idempotent: it send()s to the cached XState actor, then INSERTs",
+      "|correctness|restoreOrCreateActor trusts the in-memory actors cache before the persisted snapshot and never refreshes or evicts it (t",
+      "|correctness|sql() passes the entire query, including error messages, hold reasons, gate questions and snapshot JSON, to bendsql as t"
+    ],
+    "incumbentOnly": [
+      "apps/kanbanos-cli/packages/adapters/src/storage/session-store/repositories/dwf-continuum-adapter.ts|correctness|board() interpolates the caller-supplied prefix into a LIKE pattern escaping only backslash and quote: percent and under",
+      "apps/kanbanos-cli/packages/adapters/src/storage/session-store/repositories/dwf-continuum-adapter.ts|correctness|flushOutbox() counts entries as flushed even when the retry did not apply them: seedReceipt() swallows its own failures ",
+      "apps/kanbanos-cli/packages/adapters/src/storage/session-store/repositories/dwf-continuum-adapter.ts|correctness|mirrorEvent() inserts the continuum_transitions row, then publishes, then persists the snapshot, with no idempotency gua",
+      "apps/kanbanos-cli/packages/adapters/src/storage/session-store/repositories/dwf-continuum-adapter.ts|correctness|persistSnapshot() deletes the snapshot row and inserts its replacement in two separate bendsql calls, so a crash or exec",
+      "apps/kanbanos-cli/packages/adapters/src/storage/session-store/repositories/dwf-continuum-adapter.ts|runtime|When enabled, every mirrored transition synchronously spawns several external processes on the journal write path: multi",
+      "apps/kanbanos-cli/packages/adapters/src/storage/session-store/repositories/dwf-continuum-adapter.ts|security|All Databend access is built by string interpolation into a single --query argument ('SET ROLE omega_plane; USE kanbanos",
+      "apps/kanbanos-cli/packages/adapters/src/storage/session-store/repositories/dwf-continuum-adapter.ts|security|Kernel identity derivation is ambiguous and under-sanitized: sanitiseSegment replaces only dots and whitespace, leaving ",
+      "apps/kanbanos-cli/packages/adapters/src/storage/session-store/repositories/dwf-continuum-adapter.ts|security|LAND evidence is self-seeded and verified only for row existence: drivePlan seeds a predictable receipt (outcome hardcod",
+      "apps/kanbanos-cli/packages/adapters/src/storage/session-store/repositories/dwf-continuum-adapter.ts|security|Sensitive error text and connection details from failed bendsql calls can surface in child-process error messages, and t",
+      "apps/kanbanos-cli/packages/adapters/src/storage/session-store/repositories/dwf-continuum-adapter.ts|security|flushOutbox() replays unauthenticated JSONL from the outbox file (env CONTINUUM_OUTBOX or the predictable ~/.continuum/k",
+      "apps/kanbanos-cli/packages/adapters/src/storage/session-store/repositories/dwf-continuum-publish.py|correctness|extract_token() truncates the authorization block at the first line beginning with a closing brace, so a nested block in",
+      "apps/kanbanos-cli/packages/adapters/src/storage/session-store/repositories/dwf-journal.ts|optimisation|updateRunStatus() now reads and decodes the previous run row on every call before the write, unconditionally (putNode() "
+    ]
+  },
+  "perLens": [
+    {
+      "lens": "kb-context",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "ember",
+      "raised": 6,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "claude",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "security",
+      "raised": 4,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "adversary",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    }
+  ],
+  "spend": {
+    "runId": "ci-swcstudiospace/kanbanos-113-7522c0c0be42",
+    "phase": "panel-shadow",
+    "estimatedTokens": 96500
+  }
 }

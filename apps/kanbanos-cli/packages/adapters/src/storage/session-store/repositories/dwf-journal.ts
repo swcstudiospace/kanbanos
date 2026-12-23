@@ -60,6 +60,7 @@ import {
   type DwfRunSessionListItem,
 } from "./dwf-journal-codecs.js";
 import {
+  isEnabled,
   mirrorNodeTransition,
   mirrorRunCreate,
   mirrorRunStatus,
@@ -165,10 +166,14 @@ class SqliteDwfJournalStore implements JournalStorePort, DwfRunIntrospectionQuer
     // `previousRun` undefined; the store's own assertRunTouched below
     // remains the authority that throws for unknown runs.
     let previousRun: RunRecord | undefined;
-    try {
-      previousRun = this.getRun(runId);
-    } catch {
-      previousRun = undefined;
+    // Only pay the previous-row read when the continuum mirror is on:
+    // with the adapter disabled (the default) this write stays zero-cost.
+    if (isEnabled()) {
+      try {
+        previousRun = this.getRun(runId);
+      } catch {
+        previousRun = undefined;
+      }
     }
     // 非终态 = 无 settlement：resume 把 run 翻回 running 时必须清掉上一世的 failure_json /
     // result_json——引擎的 resume 分支不带结算袋，「缺席键 = 不触碰」的终态语义会让孤儿收敛
@@ -392,10 +397,13 @@ class SqliteDwfJournalStore implements JournalStorePort, DwfRunIntrospectionQuer
     // Wave 6 continuum mirror: read the previous row BEFORE the upsert so
     // the adapter can plan from->to (undefined on first sighting).
     let previousNode: NodeRecord | undefined;
-    try {
-      previousNode = this.getNode(record.runId, record.siteId, record.ordinal);
-    } catch {
-      previousNode = undefined;
+    // Only when the mirror is enabled (see isEnabled gate in updateRunStatus).
+    if (isEnabled()) {
+      try {
+        previousNode = this.getNode(record.runId, record.siteId, record.ordinal);
+      } catch {
+        previousNode = undefined;
+      }
     }
     // 准入（running）→ 结算 → 统计回填都走同一条 upsert，键是 (run_id, site_id, ordinal)。
     const now = Date.now();

@@ -59,7 +59,7 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -561,11 +561,17 @@ function dsn(cfg: AdapterConfig): string {
 }
 
 // The DSN carries the password, so it goes in the environment: an argv is readable by every local user.
+// A failed bendsql call can echo connection details on stderr, so rethrow a
+// fixed message: raw child-process error text never reaches logs or the outbox.
 function sql(cfg: AdapterConfig, query: string): string {
-  return execFileSync(cfg.bendsql, [`--query=SET ROLE omega_plane; USE kanbanos_bridge; ${query}`], {
-    encoding: "utf8",
-    env: { ...process.env, BENDSQL_DSN: dsn(cfg) },
-  });
+  try {
+    return execFileSync(cfg.bendsql, [`--query=SET ROLE omega_plane; USE kanbanos_bridge; ${query}`], {
+      encoding: "utf8",
+      env: { ...process.env, BENDSQL_DSN: dsn(cfg) },
+    });
+  } catch {
+    throw new Error("bendsql query failed");
+  }
 }
 
 function sqlRows(cfg: AdapterConfig, query: string): string[][] {
@@ -583,29 +589,47 @@ function publish(cfg: AdapterConfig, subject: string, payload: unknown): string 
   try {
     const file = join(dir, "payload.json");
     writeFileSync(file, JSON.stringify(payload));
-    return execFileSync(cfg.python, [cfg.publishScript, subject, file], {
-      encoding: "utf8",
-      env: { ...process.env, CONTINUUM_NATS_URL: cfg.natsUrl },
-    }).trim();
+    try {
+      return execFileSync(cfg.python, [cfg.publishScript, subject, file], {
+        encoding: "utf8",
+        env: { ...process.env, CONTINUUM_NATS_URL: cfg.natsUrl },
+      }).trim();
+    } catch {
+      throw new Error("continuum publish failed");
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }
 
 function toOutbox(cfg: AdapterConfig, op: string, args: unknown, error: unknown): void {
+  // Never persist raw child-process error text: it can embed credentials or
+  // connection details. Only the error class is recorded.
   const line = JSON.stringify({
     at: now(),
     op,
     args,
-    error: error instanceof Error ? error.message : String(error),
+    error: error instanceof Error ? error.name || "Error" : "Error",
   });
   try {
     mkdirSync(dirname(cfg.outboxPath), { recursive: true, mode: 0o700 });
-    appendFileSync(cfg.outboxPath, `${line}\n`);
+    // mkdir's mode applies only on creation, and appendFileSync's mode only
+    // on first open: explicitly tighten a pre-existing dir/file to owner-only.
+    try {
+      chmodSync(dirname(cfg.outboxPath), 0o700);
+    } catch {
+      // Best-effort: the file mode below still applies.
+    }
+    appendFileSync(cfg.outboxPath, `${line}\n`, { mode: 0o600 });
+    try {
+      chmodSync(cfg.outboxPath, 0o600);
+    } catch {
+      // Best-effort tightening of a pre-existing file.
+    }
   } catch {
     // The outbox itself is best-effort; the warning below still fires.
   }
-  console.warn(`[dwf-continuum-adapter] ${op} failed, queued to outbox: ${line}`);
+  console.warn(`[dwf-continuum-adapter] ${op} failed, queued to outbox`);
 }
 
 /** Run one mirror op; on failure queue it in the outbox instead of throwing. */
@@ -630,7 +654,8 @@ export function ensureSchema(cfg: AdapterConfig = config ?? defaultConfig()): vo
     .split(/;\s*\n/)
     .map((s) => s.trim())
     .filter((s) => s.startsWith("CREATE TABLE"));
-  for (const stmt of stmts) sql(cfg, stmt);
+  // One batched bendsql invocation for the whole schema (F7: fewer spawns).
+  if (stmts.length) sql(cfg, stmts.join(";\n"));
   schemaApplied = true;
 }
 
@@ -647,35 +672,95 @@ function ensureGraph(cfg: AdapterConfig, graphId: string, title?: string, owner?
   registeredGraphs.add(graphId);
 }
 
-function restoreOrCreateActor(cfg: AdapterConfig, nodeId: string, title?: string, owner?: string): ActorLike {
-  const cached = actors.get(nodeId);
-  if (cached) return cached;
-  const k = loadKernel();
-  const rows = sqlRows(cfg, `SELECT snapshot FROM continuum_snapshots WHERE node_id = '${esc(nodeId)}'`);
-  let actor: ActorLike;
-  if (rows.length) {
-    const raw = unquoteField((rows[0] as string[]).join("\t"));
-    actor = k.createActor(k.phaseStateMachine, { snapshot: JSON.parse(raw) }).start();
-  } else {
-    actor = k
-      .createActor(k.phaseStateMachine, {
-        input: { nodeId, title: title ?? nodeId, owner: owner ?? "kanbanos" },
-      })
-      .start();
-  }
-  actors.set(nodeId, actor);
-  return actor;
+interface RestoredActor {
+  actor: ActorLike;
+  /** True when the actor came from persisted state (snapshot and/or ledger), not a fresh in-process creation. */
+  restored: boolean;
 }
 
-function persistSnapshot(cfg: AdapterConfig, actor: ActorLike, nodeId: string): void {
+function ledgerRows(cfg: AdapterConfig, nodeId: string): string[][] {
+  return sqlRows(
+    cfg,
+    `SELECT seq, event, at, origin_state, evidence_ref, note, to_state, from_state FROM continuum_transitions WHERE node_id = '${esc(nodeId)}' ORDER BY seq`,
+  );
+}
+
+function ledgerEvent(row: string[], fallbackAt: string): ContinuumEvent {
+  const clean = (v: string | undefined): string => (!v || v === "\\N" ? "" : v);
+  const [, type, at, , evidenceRef, note] = row.map(clean) as string[];
+  const when = at || fallbackAt;
+  switch (type) {
+    case "LAND":
+      return { type, at: when, evidenceRef: clean(evidenceRef) || clean(note) };
+    case "GATE":
+      return { type, at: when, question: clean(note) };
+    case "GATE_REJECT":
+    case "HOLD":
+    case "BLOCK":
+      return { type, at: when, reason: clean(note) };
+    case "GATE_APPROVE":
+      return { type, at: when, ...(clean(note) ? { note: clean(note) } : {}) };
+    case "REPROPOSE":
+      return { type, at: when, ...(clean(note) ? { note: clean(note) } : {}) };
+    default:
+      return { type: type as ContinuumEvent["type"], at: when } as ContinuumEvent;
+  }
+}
+
+/**
+ * Restore from the snapshot cache, but never behind the ledger: when the
+ * snapshot row is absent — or its history lags `continuum_transitions`
+ * (crash between transition insert and snapshot persist) — rebuild by
+ * replaying the ledger rows into a fresh actor so state/seq resume from
+ * the already-inserted transitions instead of resetting to proposed.
+ */
+function restoreOrCreateActor(cfg: AdapterConfig, nodeId: string, title?: string, owner?: string): RestoredActor {
+  const cached = actors.get(nodeId);
+  if (cached) return { actor: cached, restored: false };
+  const k = loadKernel();
+  const fresh = (): ActorLike =>
+    k
+      .createActor(k.phaseStateMachine, { input: { nodeId, title: title ?? nodeId, owner: owner ?? "kanbanos" } })
+      .start();
+  const rows = sqlRows(cfg, `SELECT snapshot FROM continuum_snapshots WHERE node_id = '${esc(nodeId)}'`);
+  const ledger = ledgerRows(cfg, nodeId);
+  let actor: ActorLike | undefined;
+  let restored = false;
+  if (rows.length) {
+    const raw = unquoteField(ledger.length ? (rows[0] as string[]).join("\t") : (rows[0] as string[]).join("\t"));
+    const snapActor = k.createActor(k.phaseStateMachine, { snapshot: JSON.parse(raw) }).start();
+    if (ledger.length > snapActor.getSnapshot().context.history.length) {
+      actor = fresh();
+      for (const row of ledger) actor.send(ledgerEvent(row, now()));
+    } else {
+      actor = snapActor;
+    }
+    restored = true;
+  } else if (ledger.length) {
+    actor = fresh();
+    for (const row of ledger) actor.send(ledgerEvent(row, now()));
+    restored = true;
+  } else {
+    actor = fresh();
+  }
+  actors.set(nodeId, actor);
+  return { actor, restored };
+}
+
+function snapshotStatements(cfg: AdapterConfig, actor: ActorLike, nodeId: string): string {
+  void cfg;
   const k = loadKernel();
   const snap = actor.getSnapshot();
   const ctx = snap.context;
-  sql(cfg, `DELETE FROM continuum_snapshots WHERE node_id = '${esc(nodeId)}'`);
-  sql(
-    cfg,
-    `INSERT INTO continuum_snapshots (node_id, graph_id, state, gate_question, hold_reason, hold_origin, snapshot, kernel_version, saved_at) VALUES ('${esc(nodeId)}', '${esc(nodeId.split("/")[0] as string)}', '${esc(String(snap.value))}', '${esc(ctx.gateQuestion ?? "")}', '${esc(ctx.holdReason ?? "")}', '${esc(ctx.holdOrigin ?? "")}', '${esc(JSON.stringify(actor.getPersistedSnapshot()))}', '${esc(`${k.KERNEL_VERSION}/${k.PHASE_MACHINE_VERSION}`)}', '${now()}')`,
-  );
+  const del = `DELETE FROM continuum_snapshots WHERE node_id = '${esc(nodeId)}'`;
+  const ins = `INSERT INTO continuum_snapshots (node_id, graph_id, state, gate_question, hold_reason, hold_origin, snapshot, kernel_version, saved_at) VALUES ('${esc(nodeId)}', '${esc(nodeId.split("/")[0] as string)}', '${esc(String(snap.value))}', '${esc(ctx.gateQuestion ?? "")}', '${esc(ctx.holdReason ?? "")}', '${esc(ctx.holdOrigin ?? "")}', '${esc(JSON.stringify(actor.getPersistedSnapshot()))}', '${esc(`${k.KERNEL_VERSION}/${k.PHASE_MACHINE_VERSION}`)}', '${now()}')`;
+  return `${del}; ${ins}`;
+}
+
+function persistSnapshot(cfg: AdapterConfig, actor: ActorLike, nodeId: string): void {
+  // DELETE + INSERT in ONE bendsql call: a crash between two calls would
+  // otherwise leave no snapshot row at all.
+  sql(cfg, snapshotStatements(cfg, actor, nodeId));
 }
 
 /** Guard §4.1: a LAND ref resolves only against a real continuum_receipts row. */
@@ -687,17 +772,18 @@ function resolveEvidence(cfg: AdapterConfig, ref: string | undefined): boolean {
   return rows.length > 0;
 }
 
-/** Seed (replace) one evidence receipt row. Exported for scenario/proof drivers. */
-export function seedReceipt(id: string, tool: string, outcome: string, detail: string, correlationId = ""): void {
-  if (!continuumReady()) return;
+/** Seed (replace) one evidence receipt row. Exported for scenario/proof drivers. Returns false when the seed failed (queued to outbox) so callers such as flushOutbox do not count it as applied. */
+export function seedReceipt(id: string, tool: string, outcome: string, detail: string, correlationId = ""): boolean {
+  if (!continuumReady()) return false;
   const cfg = config as AdapterConfig;
-  guarded("seedReceipt", { id, tool, outcome, detail }, () => {
-    sql(cfg, `DELETE FROM continuum_receipts WHERE receipt_id = '${esc(id)}'`);
+  const result = guarded("seedReceipt", { id, tool, outcome, detail }, () => {
     sql(
       cfg,
-      `INSERT INTO continuum_receipts (receipt_id, ts, correlation_id, caller, tool, outcome, detail) VALUES ('${esc(id)}', '${now()}', '${esc(correlationId)}', 'kanbanos-continuum-adapter', '${esc(tool)}', '${esc(outcome)}', '${esc(detail)}')`,
+      `DELETE FROM continuum_receipts WHERE receipt_id = '${esc(id)}'; INSERT INTO continuum_receipts (receipt_id, ts, correlation_id, caller, tool, outcome, detail) VALUES ('${esc(id)}', '${now()}', '${esc(correlationId)}', 'kanbanos-continuum-adapter', '${esc(tool)}', '${esc(outcome)}', '${esc(detail)}')`,
     );
+    return true;
   });
+  return result === true;
 }
 
 /**
@@ -716,8 +802,27 @@ export function mirrorEvent(nodeId: string, event: ContinuumEvent, title?: strin
     if (event.type === "LAND" && !resolveEvidence(cfg, event.evidenceRef)) {
       return { ...base, why: `evidence ref does not resolve: ${event.evidenceRef || "(empty)"}` };
     }
-    const actor = restoreOrCreateActor(cfg, nodeId, title, owner);
-    const before = actor.getSnapshot().context.history.length;
+    const { actor, restored } = restoreOrCreateActor(cfg, nodeId, title, owner);
+    const beforeHistory = actor.getSnapshot().context.history;
+    const lastApplied = beforeHistory[beforeHistory.length - 1];
+    // Idempotent replay: an actor restored from the ledger whose last
+    // record is exactly this event means a prior attempt already inserted
+    // the transition (seq = history length, UNIQUE(node_id, seq)) but
+    // failed before publish/persist finished. Resume from that seq:
+    // publish once, persist the snapshot, and do not re-drive, re-insert,
+    // or re-publish a duplicate transition.
+    if (
+      restored &&
+      lastApplied &&
+      lastApplied.event === event.type &&
+      lastApplied.at === event.at &&
+      (event.type !== "LAND" || !event.evidenceRef || lastApplied.note === event.evidenceRef)
+    ) {
+      publish(cfg, `continuum.machine.${nodeId}`, { node_id: nodeId, seq: beforeHistory.length, ...lastApplied });
+      persistSnapshot(cfg, actor, nodeId);
+      return { nodeId, event: event.type, refused: false, seq: beforeHistory.length, toState: lastApplied.to };
+    }
+    const before = beforeHistory.length;
     actor.send(event);
     const history = actor.getSnapshot().context.history;
     if (history.length === before) {
@@ -729,12 +834,16 @@ export function mirrorEvent(nodeId: string, event: ContinuumEvent, title?: strin
     const rec = history[history.length - 1] as HistoryRecord;
     const origin = rec.origin ?? "";
     const evidenceRef = rec.event === "LAND" && event.type === "LAND" ? event.evidenceRef : "";
+    // One batched bendsql call for transition INSERT + snapshot replace:
+    // the ledger row and its snapshot land together, never one without
+    // the other. Mirroring stays synchronous (the journal port is sync)
+    // but now costs a single SQL spawn per transition; publish is last so
+    // a crash before it is resumed idempotently by the shortcut above.
     sql(
       cfg,
-      `INSERT INTO continuum_transitions (node_id, graph_id, seq, from_state, to_state, event, origin_state, evidence_ref, at, note) VALUES ('${esc(nodeId)}', '${esc(nodeId.split("/")[0] as string)}', ${history.length}, '${esc(rec.from)}', '${esc(rec.to)}', '${esc(rec.event)}', ${origin ? `'${esc(origin)}'` : "NULL"}, ${evidenceRef ? `'${esc(evidenceRef)}'` : "NULL"}, '${esc(rec.at)}', '${esc(rec.note ?? "")}')`,
+      `INSERT INTO continuum_transitions (node_id, graph_id, seq, from_state, to_state, event, origin_state, evidence_ref, at, note) VALUES ('${esc(nodeId)}', '${esc(nodeId.split("/")[0] as string)}', ${history.length}, '${esc(rec.from)}', '${esc(rec.to)}', '${esc(rec.event)}', ${origin ? `'${esc(origin)}'` : "NULL"}, ${evidenceRef ? `'${esc(evidenceRef)}'` : "NULL"}, '${esc(rec.at)}', '${esc(rec.note ?? "")}'); ${snapshotStatements(cfg, actor, nodeId)}`,
     );
     publish(cfg, `continuum.machine.${nodeId}`, { node_id: nodeId, seq: history.length, ...rec });
-    persistSnapshot(cfg, actor, nodeId);
     return { nodeId, event: event.type, refused: false, seq: history.length, toState: rec.to };
   });
   return result ?? { ...base, why: "mirror failed; queued to outbox" };
@@ -808,7 +917,7 @@ export function mirrorRunCreate(record: RunRecord): MirrorResult[] {
     );
   } catch (error) {
     console.warn(
-      `[dwf-continuum-adapter] mirrorRunCreate failed for ${nodeId}: ${error instanceof Error ? error.message : String(error)}`,
+      `[dwf-continuum-adapter] mirrorRunCreate failed for ${nodeId}`,
     );
     return [{ nodeId, event: "MIRROR", refused: true, why: "mirror failed; see console warning" }];
   }
@@ -849,7 +958,7 @@ export function mirrorRunStatus(
     );
   } catch (error) {
     console.warn(
-      `[dwf-continuum-adapter] mirrorRunStatus failed for ${nodeId}: ${error instanceof Error ? error.message : String(error)}`,
+      `[dwf-continuum-adapter] mirrorRunStatus failed for ${nodeId}`,
     );
     return [{ nodeId, event: "MIRROR", refused: true, why: "mirror failed; see console warning" }];
   }
@@ -887,7 +996,7 @@ export function mirrorNodeTransition(record: NodeRecord, previous?: NodeRecord):
     );
   } catch (error) {
     console.warn(
-      `[dwf-continuum-adapter] mirrorNodeTransition failed for ${nodeId}: ${error instanceof Error ? error.message : String(error)}`,
+      `[dwf-continuum-adapter] mirrorNodeTransition failed for ${nodeId}`,
     );
     return [{ nodeId, event: "MIRROR", refused: true, why: "mirror failed; see console warning" }];
   }
@@ -925,9 +1034,11 @@ export function board(prefix: string): Array<Record<string, string>> {
   if (!continuumReady()) return [];
   const cfg = config as AdapterConfig;
   const result = guarded("board", { prefix }, (): Array<Record<string, string>> => {
+    // Escape LIKE metacharacters so %/_ in the prefix match literally.
+    const likePrefix = prefix.replace(/\\/g, "\\\\").replace(/%/g, "\\%").replace(/_/g, "\\_");
     const rows = sqlRows(
       cfg,
-      `SELECT node_id, state, gate_question, hold_reason, hold_origin FROM continuum_snapshots WHERE node_id LIKE '${esc(prefix)}%' AND state IN ('held', 'gated') ORDER BY node_id`,
+      `SELECT node_id, state, gate_question, hold_reason, hold_origin FROM continuum_snapshots WHERE node_id LIKE '${esc(likePrefix)}%' ESCAPE '\\\\' AND state IN ('held', 'gated') ORDER BY node_id`,
     );
     return rows.map(([node_id, state, gate_question, hold_reason, hold_origin]) => ({
       node_id: node_id as string,
@@ -963,12 +1074,15 @@ export function flushOutbox(): { flushed: number; remaining: number } {
         args: { nodeId?: string; event?: ContinuumEvent; id?: string; tool?: string; outcome?: string; detail?: string };
       };
       if (entry.op === "mirrorEvent" && entry.args.nodeId && entry.args.event) {
+        // Only a confirmed success drops the entry: a refusal (infra
+        // failure queued again, receipt still missing, machine refusal)
+        // keeps it instead of silently losing the transition.
         const res = mirrorEvent(entry.args.nodeId, entry.args.event);
-        if (res.refused && res.why?.includes("outbox")) throw new Error(res.why);
-        flushed++;
+        if (!res.refused) flushed++;
+        else remaining.push(line);
       } else if (entry.op === "seedReceipt" && entry.args.id) {
-        seedReceipt(entry.args.id, entry.args.tool ?? "", entry.args.outcome ?? "", entry.args.detail ?? "");
-        flushed++;
+        if (seedReceipt(entry.args.id, entry.args.tool ?? "", entry.args.outcome ?? "", entry.args.detail ?? "")) flushed++;
+        else remaining.push(line);
       } else {
         remaining.push(line);
       }
@@ -976,6 +1090,48 @@ export function flushOutbox(): { flushed: number; remaining: number } {
       remaining.push(line);
     }
   }
-  writeFileSync(cfg.outboxPath, remaining.length ? `${remaining.join("\n")}\n` : "");
-  return { flushed, remaining: remaining.length };
+  // Retries above may have appended fresh entries (guarded/toOutbox).
+  // Preserve those queued during the flush instead of truncating the
+  // file to only the pre-flush remainder; appended re-queues of entries
+  // already retained are dropped to avoid duplicates.
+  let appended: string[] = [];
+  try {
+    const current = readFileSync(cfg.outboxPath, "utf8").split("\n").filter((l) => l.trim());
+    const initialCounts = new Map<string, number>();
+    for (const l of lines) initialCounts.set(l, (initialCounts.get(l) ?? 0) + 1);
+    for (const l of current) {
+      const n = initialCounts.get(l) ?? 0;
+      if (n > 0) initialCounts.set(l, n - 1);
+      else appended.push(l);
+    }
+  } catch {
+    appended = [];
+  }
+  const retainedKeys = new Map<string, number>();
+  const keyOf = (l: string): string => {
+    try {
+      const e = JSON.parse(l) as { op?: string; args?: unknown };
+      return `${e.op}:${JSON.stringify(e.args ?? null)}`;
+    } catch {
+      return l;
+    }
+  };
+  for (const l of remaining) retainedKeys.set(keyOf(l), (retainedKeys.get(keyOf(l)) ?? 0) + 1);
+  const freshAppended = appended.filter((l) => {
+    const k = keyOf(l);
+    const n = retainedKeys.get(k) ?? 0;
+    if (n > 0) {
+      retainedKeys.set(k, n - 1);
+      return false;
+    }
+    return true;
+  });
+  const finalLines = [...remaining, ...freshAppended];
+  writeFileSync(cfg.outboxPath, finalLines.length ? `${finalLines.join("\n")}\n` : "", { mode: 0o600 });
+  try {
+    chmodSync(cfg.outboxPath, 0o600);
+  } catch {
+    // Best-effort tightening of a pre-existing file.
+  }
+  return { flushed, remaining: finalLines.length };
 }
