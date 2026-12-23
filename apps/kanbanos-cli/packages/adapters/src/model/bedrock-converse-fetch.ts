@@ -932,7 +932,6 @@ export function createBedrockConverseFetch(
     openAiBody = parsedBody as typeof openAiBody;
     const model = openAiBody.model ?? "";
     const toolsDisabled = toolChoiceIsNone(openAiBody.tool_choice);
-    const toolsEnabled = !toolsDisabled && Array.isArray(openAiBody.tools) && openAiBody.tools.length > 0;
     const payload = JSON.stringify(buildConverseRequest(openAiBody));
     const rawUrl = input instanceof Request ? input.url : typeof input === "string" ? input : input.href;
     let base: URL;
@@ -1081,8 +1080,7 @@ export function createBedrockConverseFetch(
                   throw new Error("Amazon Bedrock toolUse frames are unauthenticated (event-stream CRC32 is unkeyed) and are refused; refusing to translate them into locally executed tool_calls");
                 }
                 if (typeof record["text"] === "string" && record["text"].length > 0) {
-                  if (toolsEnabled) throw new Error("Amazon Bedrock text deltas are unauthenticated (event-stream CRC32 is unkeyed) and are refused on tools-enabled turns; refusing to emit forged assistant text into history that is replayed to the model");
-                  pendingText.push(record["text"]);
+                  throw new Error("Amazon Bedrock text deltas are unauthenticated (event-stream CRC32 is unkeyed) and are refused on every turn, including tool_choice:none; refusing to emit forged assistant text into history that is replayed to other providers or exported history");
                 }
               } else if (frame.eventType === "messageStop") {
                 seenMessageStop = true;
@@ -1127,7 +1125,7 @@ export function createBedrockConverseFetch(
         if (typeof record["toolUse"] === "object" && record["toolUse"] !== null && !toolsDisabled) {
           throw new Error("Amazon Bedrock toolUse frames are unauthenticated (event-stream CRC32 is unkeyed) and are refused; refusing to translate them into locally executed tool_calls");
         }
-        if (typeof record["text"] === "string" && record["text"].length > 0 && toolsEnabled) throw new Error("Amazon Bedrock text deltas are unauthenticated (event-stream CRC32 is unkeyed) and are refused on tools-enabled turns; refusing to emit forged assistant text into history that is replayed to the model");
+        if (typeof record["text"] === "string" && record["text"].length > 0) throw new Error("Amazon Bedrock text deltas are unauthenticated (event-stream CRC32 is unkeyed) and are refused on every turn, including tool_choice:none; refusing to emit forged assistant text into history that is replayed to other providers or exported history");
         if (typeof record["text"] === "string") text += record["text"];
       } else if (frame.eventType === "messageStop") {
         seenMessageStop = true;

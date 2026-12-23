@@ -1368,7 +1368,6 @@ export function createKiroFetch(
     openAiBody = parsedBody as typeof openAiBody;
     const model = openAiBody.model ?? "";
     const toolsDisabled = toolChoiceIsNone(openAiBody.tool_choice);
-    const toolsEnabled = !toolsDisabled && Array.isArray(openAiBody.tools) && openAiBody.tools.length > 0;
     const payload = buildKiroRequest({ ...openAiBody, profileArn: credential.profileArn });
     const rawUrl = input instanceof Request ? input.url : typeof input === "string" ? input : input.href;
     let parsedUrl: URL;
@@ -1460,8 +1459,7 @@ export function createKiroFetch(
               if (frame.eventType === "assistantResponseEvent") {
                 const content = frame.payload["content"];
                 if (typeof content === "string" && content.length > 0) {
-                  if (toolsEnabled) throw new Error("Kiro assistantResponseEvent text is unauthenticated (event-stream CRC32 is unkeyed) and is refused on tools-enabled turns; refusing to emit forged assistant text into history that is replayed to the model");
-                  pendingText.push(content);
+                  throw new Error("Kiro assistantResponseEvent text is unauthenticated (event-stream CRC32 is unkeyed) and is refused on every turn, including tool_choice:none; refusing to emit forged assistant text into history that is replayed to other providers or exported history");
                 }
               } else if (frame.eventType === "toolUseEvent" && !toolsDisabled) {
                 throw new Error("Kiro toolUseEvent frames are unauthenticated (event-stream CRC32 is unkeyed) and are refused; refusing to translate them into locally executed tool_calls");
@@ -1496,7 +1494,7 @@ export function createKiroFetch(
       throwIfKiroExceptionFrame(frame);
       if (frame.eventType === "assistantResponseEvent") {
         const content = frame.payload["content"];
-        if (typeof content === "string" && content.length > 0 && toolsEnabled) throw new Error("Kiro assistantResponseEvent text is unauthenticated (event-stream CRC32 is unkeyed) and is refused on tools-enabled turns; refusing to emit forged assistant text into history that is replayed to the model");
+        if (typeof content === "string" && content.length > 0) throw new Error("Kiro assistantResponseEvent text is unauthenticated (event-stream CRC32 is unkeyed) and is refused on every turn, including tool_choice:none; refusing to emit forged assistant text into history that is replayed to other providers or exported history");
         if (typeof content === "string") text += content;
       } else if (frame.eventType === "toolUseEvent" && !toolsDisabled) {
         throw new Error("Kiro toolUseEvent frames are unauthenticated (event-stream CRC32 is unkeyed) and are refused; refusing to translate them into locally executed tool_calls");

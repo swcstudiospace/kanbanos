@@ -628,9 +628,9 @@ async function guardOllamaLoopbackResponse(response: Response): Promise<Response
 
 function ollamaBodyIsToolsEnabled(text: string): boolean {
   let parsed: unknown;
-  try { parsed = JSON.parse(text) as unknown; } catch { return false; }
+  try { parsed = JSON.parse(text) as unknown; } catch { return text.trim().length > 0; }
   const record = asRecord(parsed);
-  if (!record) return false;
+  if (!record) return text.trim().length > 0;
   const toolChoice = record["tool_choice"];
   const choiceNone = toolChoice === "none" || asRecord(toolChoice)?.["type"] === "none";
   if (!choiceNone && Array.isArray(record["tools"]) && record["tools"].length > 0) return true;
@@ -646,14 +646,23 @@ function ollamaBodyIsToolsEnabled(text: string): boolean {
 }
 
 async function ollamaRequestIsToolsEnabled(input: RequestInfo | URL, init?: RequestInit): Promise<boolean> {
+  // Fail closed (like the Bedrock/Kiro readFetchRequestText helpers): an
+  // unreadable or unsupported body shape (FormData, ReadableStream, any read
+  // error) is treated as tools-enabled so the caller refuses to send it to
+  // the unauthenticated loopback origin, never silently allowed through.
   try {
     const body = init?.body;
-    if (typeof body === "string") return ollamaBodyIsToolsEnabled(body);
-    if (body instanceof ArrayBuffer) return ollamaBodyIsToolsEnabled(new TextDecoder().decode(body));
-    if (ArrayBuffer.isView(body)) return ollamaBodyIsToolsEnabled(new TextDecoder().decode(body as Uint8Array));
+    if (body !== undefined && body !== null) {
+      if (typeof body === "string") return ollamaBodyIsToolsEnabled(body);
+      if (body instanceof URLSearchParams) return ollamaBodyIsToolsEnabled(body.toString());
+      if (body instanceof ArrayBuffer) return ollamaBodyIsToolsEnabled(new TextDecoder().decode(body));
+      if (ArrayBuffer.isView(body)) return ollamaBodyIsToolsEnabled(new TextDecoder().decode(body as Uint8Array));
+      if (typeof Blob !== "undefined" && body instanceof Blob) return ollamaBodyIsToolsEnabled(await body.text());
+      return true;
+    }
     if (input instanceof Request) return ollamaBodyIsToolsEnabled(await input.clone().text());
-  } catch { return false; }
-  return false;
+    return false;
+  } catch { return true; }
 }
 
 function wrapOllamaLoopbackSse(response: Response): Response {
@@ -676,6 +685,7 @@ function wrapOllamaLoopbackSse(response: Response): Response {
     transform(chunk, controller) {
       if (failed) return;
       pending += decoder.decode(chunk, { stream: true });
+      if (pending.length > 8 * 1024 * 1024) { failed = true; controller.error(new Error("Ollama loopback SSE frame exceeds the 8MiB size limit; refusing to buffer an unbounded frame from the unauthenticated loopback origin")); return; }
       for (;;) {
         const m = SSE_FRAME_SEPARATOR_PATTERN.exec(pending);
         if (!m) break;
@@ -733,8 +743,13 @@ export function createOllamaChatFetch(
     // body. An imported config pinned to https://ollama.com likewise must
     // not silently send the prompt to a rogue loopback server.
     const loopbackPinOrigin = expectedOrigin ?? envOllamaBaseUrlPinOrigin();
+    // Plain-http loopback is refused outright: an origin-string pin over http
+    // has no TLS/process peer authentication, so any co-resident process on
+    // the pinned port receives the full prompt/history and controls the
+    // assistant text persisted in history. Only https loopback (TLS peer
+    // authentication by fetch) may use the keyless path.
     const isKeylessLoopback =
-      !options.apiKey && isLoopbackHost && parsed.port === "11434" && (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      !options.apiKey && isLoopbackHost && parsed.port === "11434" && parsed.protocol === "https:" &&
       loopbackPinOrigin !== undefined && parsed.origin === loopbackPinOrigin;
     if (!isCloudOrigin && !isKeylessLoopback) {
       throw new Error(`Ollama requests are only sent to https://ollama.com (credentialed) or a loopback http(s) origin pinned by expectedBaseUrl or the KANBANOS_OLLAMA_BASE_URL environment variable (keyless local); refusing ${parsed.origin}`);
