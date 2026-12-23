@@ -22,6 +22,7 @@ import {
   SESSION_STATE_MAP,
   TARGET_STATE_MAP,
   deriveNodeId,
+  continuumReady,
   deriveRunNodeId,
   driveEvent,
   initContinuumAdapter,
@@ -123,6 +124,15 @@ describe("dwf run planner (kernel/adapters/kanbanos.md)", () => {
       const hold = defaulted.events[1];
       if (hold?.type === "HOLD") expect(hold.reason).toContain("dwf run pending->stopped");
     }
+    // Physical spellings survive pending->terminal (no normalised rebuild).
+    const physical = planRunEvents({ from: "pending", to: "failed" }, AT);
+    if (physical.kind === "events") {
+      const hold = physical.events[1];
+      if (hold?.type === "HOLD") expect(hold.reason).toContain("dwf run pending->failed");
+    }
+    const refused = planRunEvents({ from: "pending", to: "bogus" }, AT);
+    expect(refused.kind).toBe("refused");
+    if (refused.kind === "refused") expect(refused.why).toContain("dwf run pending (proposed) -> bogus");
   });
 
   it("build script copies the phase-state machine explicitly (F-3)", () => {
@@ -385,6 +395,52 @@ describe("strangler seam", () => {
   });
 });
 
+describe("schema recovery after a transient outage (F-1)", () => {
+  it("flushOutbox retries ensureSchema when config was resolved but the schema failed, without queueing duplicates", () => {
+    const dir = mkdtempSync(join(tmpdir(), "kanbanos-continuum-f1-"));
+    const flag = join(dir, "plane-down");
+    writeFileSync(flag, "down");
+    writeFileSync(join(dir, "pass"), "pw-only-in-env", { mode: 0o600 });
+    const bendsql = join(dir, "bendsql");
+    writeFileSync(bendsql, `#!/bin/sh\ncat >/dev/null\nif [ -f '${flag}' ]; then exit 1; fi\n`);
+    chmodSync(bendsql, 0o755);
+    const pub = stubbedPublisher(dir);
+    const env: Record<string, string> = {
+      KANBANOS_CONTINUUM_ADAPTER: "1",
+      CONTINUUM_BENDSQL: bendsql,
+      CONTINUUM_PYTHON: pub.python,
+      CONTINUUM_PASS_FILE: join(dir, "pass"),
+      CONTINUUM_OUTBOX: join(dir, "outbox.jsonl"),
+    };
+    const before = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+    Object.assign(process.env, env);
+    const outboxText = (): string => {
+      try {
+        return readFileSync(join(dir, "outbox.jsonl"), "utf8");
+      } catch {
+        return "";
+      }
+    };
+    try {
+      expect(initContinuumAdapter()).toBe(false);
+      expect(continuumReady()).toBe(false);
+      rmSync(flag, { force: true });
+      const res = flushOutbox();
+      expect(continuumReady()).toBe(true);
+      expect(res.remaining).toBe(0);
+      expect(outboxText()).not.toContain("ensureSchema");
+      expect(initContinuumAdapter()).toBe(true);
+      expect(outboxText()).not.toContain("ensureSchema");
+    } finally {
+      for (const [key, value] of Object.entries(before)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("enabled mirror (vendored kernel, stand-in plane)", () => {
   it("records only legal transitions with resolved evidence, and never puts the password on argv", () => {
     const dir = mkdtempSync(join(tmpdir(), "kanbanos-continuum-test-"));
@@ -554,7 +610,7 @@ describe("review regressions: atomic snapshot, ledger rebuild, outbox, LIKE, tok
     };
   }
 
-  it("rebuilds from the ledger when the snapshot row is absent and resumes an already-inserted transition without re-inserting", () => {
+  it("rebuilds from the ledger when the snapshot row is absent; a duplicate live ACTIVATE is refused on its merits (no payload shortcut)", () => {
     const plane = fakePlane(
       [
         `q=$(cat); printf '%s\\n' "$q" >> '__LOG__'`,
@@ -564,7 +620,7 @@ describe("review regressions: atomic snapshot, ledger rebuild, outbox, LIKE, tok
     try {
       const node = `rebuild-${process.pid}/n1`;
       const replay = mirrorEvent(node, { type: "ACTIVATE", at: "2026-12-23T00:00:00.000Z" });
-      expect(replay).toMatchObject({ refused: false, seq: 1, toState: "active" });
+      expect(replay).toMatchObject({ refused: true });
       const argv1 = readFileSync(plane.log, "utf8");
       expect(argv1).not.toContain("INSERT INTO continuum_transitions");
       const hold = mirrorEvent(node, { type: "HOLD", at: "2026-12-23T00:01:00.000Z", reason: "held" });
@@ -616,11 +672,13 @@ describe("review regressions: atomic snapshot, ledger rebuild, outbox, LIKE, tok
       writeFileSync(outbox, `${lines.join("\n")}\n`, { mode: 0o644 });
       const res = flushOutbox();
       expect(res.flushed).toBe(2);
-      expect(res.remaining).toBe(3);
+      // Unsigned + during-flush entries remain; the LAND with no expected
+      // provenance can never resolve and is dead-lettered, not retained.
+      expect(res.remaining).toBe(2);
       const content = readFileSync(outbox, "utf8");
       expect(content).toContain("rcpt-unsigned");
       expect(content).toContain("rcpt-during-flush");
-      expect(content).toContain("ledger://receipts/missing");
+      expect(content).not.toContain("ledger://receipts/missing");
       expect(content).not.toContain("rcpt-ok");
       expect(statSync(outbox).mode & 0o777).toBe(0o600);
     } finally {

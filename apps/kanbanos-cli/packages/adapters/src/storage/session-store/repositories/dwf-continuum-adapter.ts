@@ -336,7 +336,10 @@ export function planRunEvents(
   at: string = now(),
 ): MappingPlan {
   const to = normaliseRunStatus(input.to);
-  const reason = input.reason ?? `dwf run ${input.from ?? "(create)"}->${to}`;
+  // Provenance keeps the caller's original spellings (physical `failed` /
+  // `cancelled`, raw `from`) instead of the normalised pair, so a terminal
+  // HOLD reason/note recorded in the ledger attributes its true origin.
+  const reason = input.reason ?? `dwf run ${input.from ?? "(create)"}->${input.to}`;
 
   // First sighting (createRun).
   if (input.from === null) {
@@ -388,14 +391,42 @@ export function planRunEvents(
   if (from === "pending") {
     // A run settled straight out of pending still passed through active at
     // kernel granularity: activate, then apply the terminal mapping.
-    const inner = planRunEvents(
-      { from: "running", to, reason: input.reason ?? `dwf run pending->${to}` },
-      at,
-    );
-    if (inner.kind === "events") {
-      return { kind: "events", events: [{ type: "ACTIVATE", at }, ...inner.events] };
+    // Inlined (no recursion via `running`) so the terminal HOLD carries the
+    // original pending-origin reason above, and an unmapped target is
+    // refused with the caller's pending->to provenance (physical spelling
+    // included) instead of a rebuilt running-origin verdict.
+    switch (to) {
+      case "completed":
+        return {
+          kind: "events",
+          events: [
+            { type: "ACTIVATE", at },
+            { type: "LAND", at, evidenceRef: "" },
+          ],
+        };
+      case "errored":
+        return {
+          kind: "events",
+          events: [
+            { type: "ACTIVATE", at },
+            { type: "HOLD", at, reason: `${reason}; kind=failure` },
+          ],
+        };
+      case "stopped":
+        return {
+          kind: "events",
+          events: [
+            { type: "ACTIVATE", at },
+            { type: "HOLD", at, reason: `${reason}; kind=cancelled` },
+          ],
+        };
+      default:
+        return {
+          kind: "refused",
+          event: "UNKNOWN",
+          why: `no kernel mapping for dwf run ${input.from} (${RUN_STATE_MAP[from]}) -> ${input.to} (${RUN_STATE_MAP[to]}) in kernel/adapters/kanbanos.md`,
+        };
     }
-    return inner;
   }
   if (from === "running" && to === "completed") {
     return { kind: "events", events: [{ type: "LAND", at, evidenceRef: "" }] };
@@ -636,7 +667,19 @@ export function initContinuumAdapter(): boolean {
     config = undefined;
     return false;
   }
-  guarded("ensureSchema", {}, () => ensureSchema(config as AdapterConfig));
+  // Apply directly, never via guarded(): queueing each failed attempt as
+  // an ensureSchema outbox entry duplicates entries on every init retry,
+  // and flushOutbox cannot replay them until the schema they exist to
+  // apply has landed (the liveness deadlock). The next init/flush simply
+  // retries ensureSchema itself.
+  if (config !== undefined && !schemaApplied) {
+    try {
+      ensureSchema(config);
+    } catch {
+      // Transient plane failure: schemaApplied stays false; the next
+      // initContinuumAdapter/flushOutbox attempt retries.
+    }
+  }
   // Ready only once the schema is actually applied; a failed ensureSchema
   // is queued and retried by the next init attempt instead of pretending
   // the tables exist.
@@ -673,6 +716,24 @@ export type MirrorIntent =
   | { op: "mirrorRunStatus"; args: { runId: string; from?: string; to: string; scriptHash?: string; reason?: string } }
   | { op: "mirrorNodeTransition"; args: { record: NodeRecord; previous?: NodeRecord } };
 
+/** Execute one durable mirror intent directly (in-memory fallback dispatch). */
+function applyMirrorIntent(intent: MirrorIntent): void {
+  switch (intent.op) {
+    case "mirrorRunCreate":
+      mirrorRunCreate(intent.args.record);
+      return;
+    case "mirrorRunStatus":
+      mirrorRunStatus(intent.args.runId, intent.args.from, intent.args.to, {
+        scriptHash: intent.args.scriptHash,
+        reason: intent.args.reason,
+      });
+      return;
+    case "mirrorNodeTransition":
+      mirrorNodeTransition(intent.args.record, intent.args.previous);
+      return;
+  }
+}
+
 /** Enqueue one mirror for deferred execution (never throws). Intent form is durable before returning; the deferred drain (setImmediate, beforeExit, next init/flushOutbox) replays it in order. */
 export function enqueueMirror(intent: MirrorIntent | (() => unknown)): void {
   try {
@@ -688,8 +749,28 @@ export function enqueueMirror(intent: MirrorIntent | (() => unknown)): void {
     } else {
       // Not quiet: if the outbox HMAC key is invalid/uncreatable the
       // entry cannot be signed/persisted and must warn observably
-      // rather than dropping the durable intent silently.
-      toOutbox(outboxConfig(), intent.op, intent.args, new Error("mirror enqueued"));
+      // rather than dropping the durable intent silently. When the
+      // signed write does not land, retain the intent in memory as a
+      // pendingMirrors fallback (drained by flushPendingMirrors /
+      // beforeExit) instead of losing it on a crash after the journal
+      // commit; the fallback retries the durable write first, then
+      // dispatches the intent live.
+      const persisted = toOutbox(outboxConfig(), intent.op, intent.args, new Error("mirror enqueued"));
+      if (!persisted) {
+        const fallback = intent;
+        pendingMirrors.push(() => {
+          try {
+            if (toOutbox(outboxConfig(), fallback.op, fallback.args, new Error("mirror enqueued"), true)) return;
+          } catch {
+            // Fall through to the live dispatch below.
+          }
+          try {
+            applyMirrorIntent(fallback);
+          } catch {
+            // Mirror failures never throw into the journal store.
+          }
+        });
+      }
     }
   } catch {
     return;
@@ -1071,7 +1152,7 @@ function verifyOutboxEntry(cfg: AdapterConfig, entry: Record<string, unknown>, s
   return timingSafeEqual(Buffer.from(expected, "utf8"), Buffer.from(sig, "utf8"));
 }
 
-function toOutbox(cfg: AdapterConfig, op: string, args: unknown, error: unknown, quiet = false): void {
+function toOutbox(cfg: AdapterConfig, op: string, args: unknown, error: unknown, quiet = false): boolean {
   // Never persist raw child-process error text: it can embed credentials or
   // connection details. Only the error class is recorded. Entries are HMAC
   // signed so flushOutbox never executes unsigned/forged JSONL: anyone who
@@ -1099,14 +1180,15 @@ function toOutbox(cfg: AdapterConfig, op: string, args: unknown, error: unknown,
     // no signature and such entries can never verify in flushOutbox while
     // wedging the node; drop with a warning instead of wedging forever.
     if (!sig) {
-      if (!quiet) console.warn(`[dwf-continuum-adapter] ${op} failed, queued to outbox`);
-      return;
+      if (!quiet) console.warn(`[dwf-continuum-adapter] ${op} failed, NOT persisted to outbox (signing unavailable)`);
+      return false;
     }
     line = JSON.stringify({ ...signedEntry, sig });
   } catch {
-    if (!quiet) console.warn(`[dwf-continuum-adapter] ${op} failed, queued to outbox`);
-    return;
+    if (!quiet) console.warn(`[dwf-continuum-adapter] ${op} failed, NOT persisted to outbox (signing failed)`);
+    return false;
   }
+  let persisted = false;
   try {
     const outboxDir = dirname(cfg.outboxPath);
     let dirStat;
@@ -1143,13 +1225,21 @@ function toOutbox(cfg: AdapterConfig, op: string, args: unknown, error: unknown,
       fchmodSync(fd, 0o600);
       writeSync(fd, `${line}\n`);
       fsyncSync(fd);
+      persisted = true;
     } finally {
       closeSync(fd);
     }
   } catch {
     // The outbox itself is best-effort; the warning below still fires.
   }
-  if (!quiet) console.warn(`[dwf-continuum-adapter] ${op} failed, queued to outbox`);
+  if (!quiet) {
+    console.warn(
+      persisted
+        ? `[dwf-continuum-adapter] ${op} failed, queued to outbox`
+        : `[dwf-continuum-adapter] ${op} failed, NOT persisted to outbox (write failed)`,
+    );
+  }
+  return persisted;
 }
 
 /**
@@ -1274,46 +1364,49 @@ function restoreOrCreateActor(cfg: AdapterConfig, nodeId: string, title?: string
     k
       .createActor(k.phaseStateMachine, { input: { nodeId, title: title ?? nodeId, owner: owner ?? "kanbanos" } })
       .start();
-  const rows = sqlRows(cfg, `SELECT snapshot FROM continuum_snapshots WHERE node_id = '${esc(nodeId)}'`);
   const ledger = ledgerRows(cfg, nodeId);
-  let actor: ActorLike | undefined;
+  let actor: ActorLike;
   let restored = false;
-  if (rows.length) {
+  if (ledger.length) {
+    // The ledger is the source of truth whenever it is non-empty: the
+    // snapshot cache is discarded (length equality alone can hide torn
+    // DELETE+INSERT content) and history is rebuilt by replaying it.
+    // Every replayed event must grow history by exactly one; a refusal
+    // means torn/diverged ledger rows, so fail loudly (callers queue to
+    // the outbox) instead of caching a silently diverged actor whose
+    // history length will not match the ledger on the next restore.
+    actor = fresh();
+    for (const row of ledger) {
+      const beforeLen = actor.getSnapshot().context.history.length;
+      actor.send(ledgerEvent(row, now()));
+      if (actor.getSnapshot().context.history.length !== beforeLen + 1) {
+        throw new Error(`continuum ledger replay diverged for ${nodeId}`);
+      }
+    }
+    if (actor.getSnapshot().context.history.length !== ledger.length) {
+      throw new Error(`continuum ledger replay diverged for ${nodeId}`);
+    }
+    restored = true;
+  } else {
+    // Empty ledger: trust the snapshot only when it claims no history
+    // (length equals the ledger length 0, e.g. a legitimately persisted
+    // proposed node). A snapshot claiming history with no ledger
+    // evidence (forged/torn row), or an unparseable one, is discarded.
+    let snapActor: ActorLike | undefined;
     try {
-      const raw = unquoteField((rows[0] as string[]).join("\t"));
-      const parsed: unknown = JSON.parse(raw);
-      if (!parsed || typeof parsed !== "object") throw new Error("malformed snapshot");
-      const snapActor = k.createActor(k.phaseStateMachine, { snapshot: parsed }).start();
-      if (ledger.length) {
-        // Length equality alone can hide diverged snapshot content (torn
-        // DELETE+INSERT / manual edit); the ledger is the source of truth.
-        actor = fresh();
-        for (const row of ledger) actor.send(ledgerEvent(row, now()));
-        restored = true;
-      } else if (snapActor.getSnapshot().context.history.length !== 0) {
-        // Empty ledger: a snapshot claiming history has no ledger
-        // evidence for it (forged/torn row) — discard it and start fresh.
-        // Only a snapshot whose history length equals the ledger length
-        // (0, e.g. a legitimately persisted proposed node) is trusted.
-        actor = fresh();
-        restored = false;
-      } else {
-        actor = snapActor;
-        restored = true;
+      const rows = sqlRows(cfg, `SELECT snapshot FROM continuum_snapshots WHERE node_id = '${esc(nodeId)}'`);
+      if (rows.length) {
+        const raw = unquoteField((rows[0] as string[]).join("\t"));
+        const parsed: unknown = JSON.parse(raw);
+        if (!parsed || typeof parsed !== "object") throw new Error("malformed snapshot");
+        const candidate = k.createActor(k.phaseStateMachine, { snapshot: parsed }).start();
+        if (candidate.getSnapshot().context.history.length === 0) snapActor = candidate;
       }
     } catch {
-      // Corrupt/unparseable snapshot: fall back to a ledger replay below
-      // (or a fresh actor when the ledger is empty) instead of crashing.
-      actor = undefined;
-      restored = false;
+      snapActor = undefined;
     }
-  }
-  if (!actor && ledger.length) {
-    actor = fresh();
-    for (const row of ledger) actor.send(ledgerEvent(row, now()));
-    restored = true;
-  } else if (!actor) {
-    actor = fresh();
+    actor = snapActor ?? fresh();
+    restored = snapActor !== undefined;
   }
   if (actors.size >= MAX_CACHED_ACTORS) {
     const oldest = actors.keys().next().value as string | undefined;
@@ -1416,6 +1509,27 @@ function seedReceiptWithCaller(
   if (!continuumReady()) return false;
   const cfg = config as AdapterConfig;
   const safeDetail = stripTabsNewlines(detail);
+  // A pre-existing row with different provenance is a permanent
+  // (terminal) collision: receipts are immutable by primary key, so
+  // queueing a retry could never succeed. Fail without queueing so the
+  // caller dead-letters instead of retaining a poison entry forever.
+  try {
+    const pre = sqlRows(
+      cfg,
+      `SELECT receipt_id, correlation_id, caller, tool, outcome, detail FROM continuum_receipts WHERE receipt_id = '${esc(id)}'`,
+    );
+    if (pre.length) {
+      const [, corr, caller, etool, eoutcome, edetail] = (pre[0] as string[]).map(cleanField);
+      if (caller === stamp && etool === tool && eoutcome === outcome && edetail === safeDetail && corr === correlationId) {
+        return true;
+      }
+      console.warn(`[dwf-continuum-adapter] ${op} refused: receipt already exists with different evidence (dead-lettered)`);
+      return false;
+    }
+  } catch {
+    // Infrastructure failure on the pre-check: the guarded path below
+    // queues the retry as before.
+  }
   const result = guarded(op, { id, tool, outcome, detail: safeDetail, correlationId }, () => {
     const existing = sqlRows(
       cfg,
@@ -1628,66 +1742,17 @@ function mirrorEventImpl(
         }
         return { nodeId, event: event.type, refused: false, seq: appliedSeq, toState: appliedRec.to };
       }
-      if (!appliedSeq) {
-        // No event-id row, but an exact-payload record is in the ledger:
-        // a prior attempt applied the transition/snapshot and died
-        // before the event-id row landed. Backfill the id, publish and
-        // persist instead of re-driving into a permanent refusal.
-        const replayIdx = beforeHistory.findIndex(
-          (rec) => rec.event === event.type && rec.at === event.at && (rec.note ?? "") === expectedNote,
-        );
-        if (replayIdx >= 0) {
-          const rec = beforeHistory[replayIdx] as HistoryRecord;
-          try {
-            sql(cfg, `INSERT INTO continuum_event_ids (event_id, node_id, seq) VALUES ('${esc(replayEventId)}', '${esc(nodeId)}', ${replayIdx + 1})`);
-            publish(cfg, `continuum.machine.${nodeId}`, { node_id: nodeId, seq: replayIdx + 1, ...rec });
-            persistSnapshot(cfg, actor, nodeId);
-          } catch (error) {
-            actors.delete(nodeId);
-            throw error;
-          }
-          return { nodeId, event: event.type, refused: false, seq: replayIdx + 1, toState: rec.to };
-        }
-      }
-      // No event-id row and no exact record: this queued event has not landed.
+      // No event-id row: identity is unproven. A payload-only match
+      // against an earlier record must NOT backfill this eventId to that
+      // seq (a distinct queued event can coincide on event/at/note);
+      // fall through and drive the machine on its merits.
     }
-    // Replay-only: a live call must drive the machine (and be refused
-    // on its merits), never short-circuit on a coincidental last record.
-    if (
-      legacyReplay &&
-      lastApplied &&
-      lastApplied.event === event.type &&
-      lastApplied.at === event.at &&
-      (lastApplied.note ?? "") === expectedNote
-    ) {
-      try {
-        publish(cfg, `continuum.machine.${nodeId}`, { node_id: nodeId, seq: beforeHistory.length, ...lastApplied });
-        persistSnapshot(cfg, actor, nodeId);
-      } catch (error) {
-        actors.delete(nodeId);
-        throw error;
-      }
-      return { nodeId, event: event.type, refused: false, seq: beforeHistory.length, toState: lastApplied.to };
-    }
-    if (legacyReplay) {
-      // Exact-payload check BEFORE send: a queued event whose transition
-      // already landed at an earlier seq (publish failed, later events
-      // advanced the node) must not be re-driven from the current state.
-      const replayIdx = beforeHistory.findIndex(
-        (rec) => rec.event === event.type && rec.at === event.at && (rec.note ?? "") === expectedNote,
-      );
-      if (replayIdx >= 0) {
-        const rec = beforeHistory[replayIdx] as HistoryRecord;
-        try {
-          publish(cfg, `continuum.machine.${nodeId}`, { node_id: nodeId, seq: replayIdx + 1, ...rec });
-          persistSnapshot(cfg, actor, nodeId);
-        } catch (error) {
-          actors.delete(nodeId);
-          throw error;
-        }
-        return { nodeId, event: event.type, refused: false, seq: replayIdx + 1, toState: rec.to };
-      }
-    }
+    // Legacy replay (no eventId) and live calls never short-circuit on
+    // payload coincidence: without a continuum_event_ids row, an exact
+    // (event, at, note) match cannot distinguish this entry from an
+    // earlier distinct transition, so the machine decides on its merits.
+    void legacyReplay;
+    void lastApplied;
     const before = beforeHistory.length;
     actor.send(event);
     const history = actor.getSnapshot().context.history;
@@ -1700,24 +1765,10 @@ function mirrorEventImpl(
       // instead of retaining the entry forever as a poison refusal. A
       // genuinely new identical event is unaffected — the send above
       // would have grown history and taken the normal path.
-      const replayIdx = history.findIndex(
-        (rec) => rec.event === event.type && rec.at === event.at && (rec.note ?? "") === expectedNote,
-      );
-      if (legacyReplay && replayIdx >= 0) {
-        const rec = history[replayIdx] as HistoryRecord;
-        try {
-          publish(cfg, `continuum.machine.${nodeId}`, { node_id: nodeId, seq: replayIdx + 1, ...rec });
-          persistSnapshot(cfg, actor, nodeId);
-        } catch (error) {
-          actors.delete(nodeId);
-          throw error;
-        }
-        return { nodeId, event: event.type, refused: false, seq: replayIdx + 1, toState: rec.to };
-      }
-      // No type-only fallback: only an exact-payload ledger record (the
-      // pre-send replay check above, or replayIdx here) proves this entry
-      // was already applied. A same-type record from another transition
-      // must never supersede (or be re-published for) this entry.
+      // No payload fallback (pre-send or post-refusal): only a
+      // continuum_event_ids row proves this entry was already applied.
+      // A same-payload record from another transition must never be
+      // re-published for, or supersede, this entry.
       return {
         ...base,
         why: `machine refused ${event.type} in state ${String(actor.getSnapshot().value)}`,
@@ -2099,11 +2150,41 @@ export function flushOutbox(): { flushed: number; remaining: number } {
   }
 }
 
+function receiptExists(cfg: AdapterConfig, id: string): boolean {
+  try {
+    return sqlRows(cfg, `SELECT receipt_id FROM continuum_receipts WHERE receipt_id = '${esc(id)}'`).length > 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * True when a refused LAND can never resolve on retry: no expected
+ * provenance was supplied (generic LANDs never resolve), or the receipt
+ * row exists but does not match the expectation (immutable id reuse).
+ * A simply-missing receipt with an expectation is transient (its seed
+ * entry may land on a later flush) and stays queued.
+ */
+function evidenceRefusalIsTerminal(
+  cfg: AdapterConfig,
+  event: ContinuumEvent,
+  expected?: EvidenceExpectation,
+): boolean {
+  if (event.type !== "LAND") return false;
+  if (!expected) return true;
+  if (resolveEvidence(cfg, event.evidenceRef, expected)) return false;
+  const match = /^ledger:\/\/receipts\/(.+)$/.exec(event.evidenceRef);
+  return match !== null && receiptExists(cfg, match[1] as string);
+}
+
 function flushOutboxImpl(): { flushed: number; remaining: number } {
   // Resolve config when unset (fresh process, or init failed earlier):
   // try init once, then fall back to the outbox-only config so queued
   // entries are at least counted instead of reported as already gone.
-  if (!config) initContinuumAdapter();
+  // Config may be resolved while the schema never applied (transient
+  // Databend outage at startup): retry init (hence ensureSchema) even
+  // when config is set, instead of returning early forever below.
+  if (!continuumReady() && isEnabled()) initContinuumAdapter();
   const cfg = config ?? outboxConfig();
   let lines: string[] = [];
   try {
@@ -2160,7 +2241,19 @@ function flushOutboxImpl(): { flushed: number; remaining: number } {
           // keeps it instead of silently losing the transition.
           const res = mirrorEventImpl(entry.args.nodeId, entry.args.event, undefined, undefined, entry.args.expectedEvidence, true, entry.args.eventId);
           if (!res.refused && !res.queued) flushed++;
-          else {
+          else if (res.queued) {
+            failedNodes.add(entry.args.nodeId);
+            remaining.push(line);
+          } else if (
+            res.why?.startsWith("machine refused") ||
+            (res.why?.startsWith("evidence ref does not resolve") &&
+              evidenceRefusalIsTerminal(cfg, entry.args.event, entry.args.expectedEvidence))
+          ) {
+            // Dead-letter: a terminal refusal in-order can never succeed
+            // on retry. Drop the entry (do not block the node) instead
+            // of wedging all later live events behind it forever.
+            console.warn(`[dwf-continuum-adapter] dead-lettered ${entry.op} for ${entry.args.nodeId}: ${res.why}`);
+          } else {
             failedNodes.add(entry.args.nodeId);
             remaining.push(line);
           }
@@ -2198,8 +2291,11 @@ function flushOutboxImpl(): { flushed: number; remaining: number } {
           // queued; a refused-not-queued sub-result would be lost and
           // must keep the intent (and block later entries for the node).
           if (results.some((r) => r.refused && !r.queued)) {
-            failedNodes.add(intentNodeId);
-            remaining.push(line);
+            // Dead-letter terminal refusals (machine refusal / plan
+            // refusal / unresolvable evidence): retaining them would
+            // block every later entry for this node forever. Queued
+            // sub-results are infra-transient and handled below.
+            console.warn(`[dwf-continuum-adapter] dead-lettered ${entry.op} for ${intentNodeId}`);
           } else {
             // F-2: sub-results queued during this flush (freshAppended)
             // precede later entries for this node; block them here and
@@ -2221,7 +2317,9 @@ function flushOutboxImpl(): { flushed: number; remaining: number } {
           )
         )
           flushed++;
-        else remaining.push(line);
+        else if (receiptExists(cfg, entry.args.id)) {
+          console.warn(`[dwf-continuum-adapter] dead-lettered seedReceipt for ${entry.args.id}: receipt exists with different evidence`);
+        } else remaining.push(line);
       } else if (entry.op === "seedReceiptUntrusted" && entry.args.id) {
         if (
           seedReceipt(
@@ -2233,7 +2331,9 @@ function flushOutboxImpl(): { flushed: number; remaining: number } {
           )
         )
           flushed++;
-        else remaining.push(line);
+        else if (receiptExists(cfg, entry.args.id)) {
+          console.warn(`[dwf-continuum-adapter] dead-lettered seedReceiptUntrusted for ${entry.args.id}: receipt exists with different evidence`);
+        } else remaining.push(line);
       } else if (entry.op === "ensureProposed" && entry.args.nodeId) {
         ensureProposedSnapshot(cfg, entry.args.nodeId, entry.args.title, entry.args.owner);
         flushed++;
@@ -2279,7 +2379,17 @@ function flushOutboxImpl(): { flushed: number; remaining: number } {
   // args), not op+args: distinct intents with identical op+args (e.g.
   // repeated same-status backfills) each carry their own signed line
   // and must not collapse into one another.
-  const keyOf = (l: string): string => l;
+  // Collapse a during-flush re-queue of a retained entry (fresh at/sig,
+  // same op+args identity — mirrorEvent args carry the eventId) instead
+  // of growing the outbox by one signed copy per flush.
+  const keyOf = (l: string): string => {
+    try {
+      const parsed = JSON.parse(l) as { op?: string; args?: unknown };
+      return `${parsed.op ?? ""}|${JSON.stringify(parsed.args ?? null)}`;
+    } catch {
+      return l;
+    }
+  };
   for (const l of remaining) retainedKeys.set(keyOf(l), (retainedKeys.get(keyOf(l)) ?? 0) + 1);
   const freshAppended = appended.filter((l) => {
     const k = keyOf(l);
