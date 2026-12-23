@@ -383,6 +383,8 @@ export function narrowSessionEnvToRealmEnv(
  * sweep of the remaining plugins in the startup `finally`; the error is
  * reported via `onError` and swallowed (best-effort cleanup).
  */
+const inFlightPerSessionDisposals = new WeakMap<object, Promise<void>>();
+
 export async function disposePerSessionRealmPlugin(
   sessionRealmPlugins: readonly { close(): Promise<void> }[],
   plugin: { close(): Promise<void> },
@@ -395,6 +397,18 @@ export async function disposePerSessionRealmPlugin(
       // Reporting shares the logger; cleanup must never escape.
     }
   };
+  // F-5: a concurrent disposal shares the in-flight close instead of seeing
+  // the plugin already removed from the registry and returning while it is
+  // still closing.
+  const inFlight = inFlightPerSessionDisposals.get(plugin);
+  if (inFlight !== undefined) {
+    try {
+      await inFlight;
+    } catch (error) {
+      report(error);
+    }
+    return;
+  }
   // Registry mutation is best-effort (F-6): a registry that rejects splice
   // (e.g. frozen) must not skip or mask `plugin.close()` below. Presence in
   // the registry is also the already-disposed signal (F-5): a plugin removed
@@ -410,10 +424,18 @@ export async function disposePerSessionRealmPlugin(
     report(error);
   }
   if (!present && !registryFailed) return;
-  try {
+  const closing = (async () => {
     await plugin.close();
+  })();
+  inFlightPerSessionDisposals.set(plugin, closing);
+  try {
+    await closing;
   } catch (error) {
     report(error);
+  } finally {
+    if (inFlightPerSessionDisposals.get(plugin) === closing) {
+      inFlightPerSessionDisposals.delete(plugin);
+    }
   }
 }
 
@@ -429,11 +451,24 @@ export function bindPerSessionRealmPluginToAppClose(input: {
   readonly plugin: { close(): Promise<void> };
   readonly onError?: (error: unknown) => void;
 }): void {
-  const originalClose = input.app.close;
+  const reportBindFailure = (error: unknown): void => {
+    try {
+      input.onError?.(error);
+    } catch {
+      // Reporting shares the logger; binding must never escape.
+    }
+  };
+  let originalClose: (() => Promise<void>) | undefined;
+  try {
+    originalClose = input.app.close;
+  } catch (error) {
+    reportBindFailure(error);
+    return;
+  }
   let disposed = false;
   let inFlight: Promise<void> | undefined;
   let pluginDisposed = false;
-  input.app.close = () => {
+  const boundClose = () => {
     if (disposed) return Promise.resolve();
     // F-4: concurrent callers share the in-flight close instead of returning
     // success while disposal is still running; only a completed close marks
@@ -467,6 +502,40 @@ export function bindPerSessionRealmPluginToAppClose(input: {
     })();
     return inFlight;
   };
+  // A non-writable/getter-only or frozen `close` must not fail session
+  // creation after it succeeded: fall back to `defineProperty` when the
+  // property is configurable, otherwise leave disposal to the startup
+  // registry sweep (the plugin stays registered) and report best-effort.
+  try {
+    input.app.close = boundClose;
+  } catch {
+    // Fall through to the defineProperty fallback below.
+  }
+  let installed = false;
+  try {
+    installed = input.app.close === boundClose;
+  } catch (error) {
+    reportBindFailure(error);
+    return;
+  }
+  if (installed) return;
+  try {
+    Object.defineProperty(input.app, "close", {
+      value: boundClose,
+      writable: true,
+      configurable: true,
+      enumerable: true,
+    });
+    installed = input.app.close === boundClose;
+  } catch (error) {
+    reportBindFailure(error);
+    return;
+  }
+  if (!installed) {
+    reportBindFailure(
+      new Error("Per-session Realm plugin close binding could not be installed on app.close"),
+    );
+  }
 }
 
 /** F-5: returns a new options object carrying `plugin` (or a copy with no added plugin); never mutates the caller's object, so a reused object cannot leak an earlier session's plugin into a later no-plugin session. */
@@ -722,20 +791,30 @@ export async function runKanbanOSProtocolAgent(
           });
         },
       });
-      logger.warn(
-        realmEnvPlan === undefined
-          ? "Realm env routing failed; per-session KANBANOS_REALM will be forced to read_only fail-closed and KANBANOS_RUNTIME_ENV pinned to production"
-          : "Realm env routing failed after a valid plan was computed; per-session env will keep the computed plan",
-        {
-          event: "kanbanos_protocol.realm_env.routing_failed",
-          module: "bootstrap.kanbanos_protocol",
+      // Best-effort: the warn logger may itself be what failed above, so
+      // neither warn may escape this catch and abort startup.
+      try {
+        logger.warn(
+          realmEnvPlan === undefined
+            ? "Realm env routing failed; per-session KANBANOS_REALM will be forced to read_only fail-closed and KANBANOS_RUNTIME_ENV pinned to production"
+            : "Realm env routing failed after a valid plan was computed; per-session env will keep the computed plan",
+          {
+            event: "kanbanos_protocol.realm_env.routing_failed",
+            module: "bootstrap.kanbanos_protocol",
+            errorType: error instanceof Error ? error.name : typeof error,
+          },
+        );
+      } catch {
+        // Best-effort reporting; startup continues without a Realm plugin.
+      }
+      try {
+        logger.warn("Realm plugin registration failed; continuing without it", {
+          event: "kanbanos_protocol.realm_plugin.register_failed",
           errorType: error instanceof Error ? error.name : typeof error,
-        },
-      );
-      logger.warn("Realm plugin registration failed; continuing without it", {
-        event: "kanbanos_protocol.realm_plugin.register_failed",
-        errorType: error instanceof Error ? error.name : typeof error,
-      });
+        });
+      } catch {
+        // Best-effort reporting; startup continues without a Realm plugin.
+      }
     }
     const runtimeEnv = options.env ?? process.env;
     options.lifecycle?.signal.throwIfAborted();

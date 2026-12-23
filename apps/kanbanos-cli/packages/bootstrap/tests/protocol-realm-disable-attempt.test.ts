@@ -359,6 +359,53 @@ describe("recordProtocolRealmDisableAttemptsOnFailure (F-3 catch path)", () => {
     expect(errors).toHaveLength(1);
   });
 
+  it("round-4 F-4: bind tolerates a non-writable close (configurable installs fallback, non-configurable does not throw)", async () => {
+    let closes = 0;
+    const plugin = { close: async () => { closes++; } };
+    const plugins: { close(): Promise<void> }[] = [plugin];
+    let appCloses = 0;
+    const app: { close?: () => Promise<void> } = {};
+    Object.defineProperty(app, "close", {
+      value: async () => { appCloses++; },
+      writable: false,
+      configurable: true,
+    });
+    expect(() =>
+      bindPerSessionRealmPluginToAppClose({ app, sessionRealmPlugins: plugins, plugin }),
+    ).not.toThrow();
+    await app.close?.();
+    expect(appCloses).toBe(1);
+    expect(closes).toBe(1);
+    expect(plugins).toEqual([]);
+    const locked: { close?: () => Promise<void> } = {};
+    Object.defineProperty(locked, "close", {
+      value: async () => { appCloses++; },
+      writable: false,
+      configurable: false,
+    });
+    expect(() =>
+      bindPerSessionRealmPluginToAppClose({ app: locked, sessionRealmPlugins: plugins, plugin }),
+    ).not.toThrow();
+  });
+
+  it("round-4 F-5: concurrent dispose shares the in-flight close instead of returning early", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let closes = 0;
+    const plugin = { close: async () => { closes++; await gate; } };
+    const plugins: { close(): Promise<void> }[] = [plugin];
+    const first = disposePerSessionRealmPlugin(plugins, plugin);
+    const second = disposePerSessionRealmPlugin(plugins, plugin);
+    let secondSettled = false;
+    void second.then(() => { secondSettled = true; });
+    await Promise.resolve();
+    expect(secondSettled).toBe(false);
+    release();
+    await Promise.all([first, second]);
+    expect(closes).toBe(1);
+    expect(plugins).toEqual([]);
+  });
+
   it("F-3: a throwing caller onRecorded neither loses the sink-recorded source nor drops remaining attempts", () => {
     const twoRealmAttempts = [
       { id: "realm", source: "env:KANBANOS_DISABLE_REALM" },
