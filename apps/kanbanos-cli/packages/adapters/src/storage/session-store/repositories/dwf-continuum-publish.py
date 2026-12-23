@@ -40,7 +40,7 @@ def _validated_nats_url(url: str) -> str:
     return url
 
 
-def _validated_bytes(raw: str, label: str, max_bytes: int = 65536) -> bytes:
+def _validated_bytes(raw: str, label: str, max_bytes: int = 65536, allow_root_owner: bool = False) -> bytes:
     # Open once with O_NOFOLLOW and validate/read from the fd: no
     # check-then-reopen TOCTOU window for token/conf/payload files.
     if not Path(raw).is_absolute():
@@ -54,7 +54,8 @@ def _validated_bytes(raw: str, label: str, max_bytes: int = 65536) -> bytes:
         # group/other write bits, mirroring the TS pass-file checks: a
         # group-writable file could be replaced to harvest/redirect
         # the presented token.
-        if hasattr(os, "geteuid") and st.st_uid != os.geteuid():
+        trusted_system_owner = allow_root_owner and st.st_uid == 0
+        if hasattr(os, "geteuid") and st.st_uid != os.geteuid() and not trusted_system_owner:
             raise RuntimeError(f"{label} file is not owned by the current user: {raw!r}")
         if stat.S_IMODE(st.st_mode) & 0o022:
             raise RuntimeError(f"{label} file is group/world writable: {raw!r}")
@@ -108,7 +109,7 @@ def extract_token() -> str:
     if token_file:
         return _validated_bytes(token_file, "CONTINUUM_NATS_TOKEN_FILE").decode().strip()
     conf_raw = os.environ.get("CONTINUUM_NATS_CONF", "/etc/omega-plane-nats/nats-server.conf")
-    block = _authorization_block(_validated_bytes(conf_raw, "CONTINUUM_NATS_CONF").decode())
+    block = _authorization_block(_validated_bytes(conf_raw, "CONTINUUM_NATS_CONF", allow_root_owner=True).decode())
     # Quoted token first: it may itself contain commas/braces/quotes escapes.
     m = re.search(r'token\s*:\s*"((?:\\.|[^"\\])+)"', block)
     if m:

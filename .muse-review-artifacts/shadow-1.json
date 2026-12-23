@@ -1,1 +1,334 @@
-{}
+{
+  "briefHash": "69a7e933d76c4fd50a2208381a53942157174dbb43a533d16e5f63e33c353625",
+  "verdict": {
+    "briefHash": "69a7e933d76c4fd50a2208381a53942157174dbb43a533d16e5f63e33c353625",
+    "repo": "swcstudiospace/kanbanos",
+    "pr": 113,
+    "headSha": "9724f0c32579d5f0e3f3efbcaea6b21e74361541",
+    "round": 1,
+    "score": {
+      "score": 3.5,
+      "rubricVersion": "v2",
+      "openBlockers": 0,
+      "openMajors": 0,
+      "openMinors": 3,
+      "openNits": 0,
+      "minorDeduction": 1.5,
+      "caps": [],
+      "missingStages": [
+        "incumbent"
+      ],
+      "stagesComplete": false
+    },
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 113,
+        "headSha": "9724f0c32579d5f0e3f3efbcaea6b21e74361541",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "apps/kanbanos-cli/packages/adapters/src/storage/session-store/repositories/dwf-continuum-adapter.ts"
+        },
+        "title": "SQL injection into the Databend plane via esc(): it strips NUL and doubles single quotes but deliberately does not escape backslashes, on the stated assumption the engine stores them literally. Free-t",
+        "body": "SQL injection into the Databend plane via esc(): it strips NUL and doubles single quotes but deliberately does not escape backslashes, on the stated assumption the engine stores them literally. Free-text, attacker/workflow-influenced values reach esc() in INSERT/SELECT literals: dwf node error messages (HOLD reasons via mirrorNodeTransition), input_hash/script_hash (receipt detail via seedTrustedReceipt), run titles, gate questions, and caller nodeIds. If Databend (ClickHouse-derived string literal rules) treats \\' as an escaped quote, a value containing \\' closes the literal early; the following \\' in the doubled output terminates the string and the remainder executes as SQL. bendsql is fed multi-statement batches on stdin (SET ROLE omega_plane; USE ...; <query>, and BEGIN;INSERT...;COMMIT in mirrorEventImpl), so a breakout in a non-transactional statement (seedReceipt/ensureGraph/snapshot inserts) can run arbitrary statements as omega_plane, e.g. inserting a continuum_receipts row stamped caller=kanbanos-continuum-adapter that later satisfies resolveEvidence, or forging continuum_transitions/continuum_snapshots rows directly.\n\nChain: 1) Untrusted dwf node fails/completes with crafted error.message or inputHash containing a backslash-quote sequence. 2) Journal hook snapshots the record and enqueueMirror/mirrorNodeTransition builds a HOLD reason or receipt detail from it. 3) drivePlan calls seedTrustedReceipt or mirrorEvent, which interpolate esc(value) into a bendsql stdin batch executed as role omega_plane. 4) Backslash-quote breaks out of the literal; appended CHAR()-built SQL (no literal quotes needed, evading quote-doubling) inserts a forged trusted receipt or ledger row; trailing original SQL is commented out. 5) A subsequent LAND resolves against the forged receipt (or the ledger itself shows landed), and a transition is published to JetStream, so downstream board/verifier consumers trust a landed state no legitimate tool attested.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second signal in-file: sql() and mirrorEventImpl rely on multi-statement bendsql stdin (SET ROLE; USE; BEGIN;INSERT;DELETE/INSERT;COMMIT), while esc()'s own comment confirms backslashes are passed through unescaped.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 113,
+        "headSha": "9724f0c32579d5f0e3f3efbcaea6b21e74361541",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "apps/kanbanos-cli/packages/adapters/src/storage/session-store/repositories/dwf-continuum-adapter.ts"
+        },
+        "title": "driveEvent gates GATE_APPROVE and LAND behind KANBANOS_CONTINUUM_SCENARIO=1 with a comment calling them privileged/scenario-only, but the underlying mirrorEvent/mirrorEventImpl are exported from the s",
+        "body": "driveEvent gates GATE_APPROVE and LAND behind KANBANOS_CONTINUUM_SCENARIO=1 with a comment calling them privileged/scenario-only, but the underlying mirrorEvent/mirrorEventImpl are exported from the same module with no such authorisation and no caller/node ownership check, and nodeId is an arbitrary caller-supplied string. Any in-process code that can import the adapter (e.g. dynamically loaded dwf workflow/plugin code running in the host process, the same trust domain the journal hooks run in) can call mirrorEvent directly to GATE_APPROVE its own gated ask node, or HOLD/RESUME/REPROPOSE/block arbitrary other runs' nodes, completely bypassing the driveEvent scenario gate. LAND still needs matching evidence, but gate approval plus a normal journal completion (which self-seeds its receipt in drivePlan) yields a fully landed, gate-approved node.\n\nChain: 1) An ask node is legitimately gated at kernel level (GATE recorded, awaiting human/scenario approval). 2) Untrusted in-process workflow code imports mirrorEvent from dwf-continuum-adapter.js and sends {type:GATE_APPROVE} for its node (or RESUME/HOLD for any nodeId); mirrorEventImpl checks only continuumReady, evidence (LAND only), and machine legality - never KANBANOS_CONTINUUM_SCENARIO or ownership. 3) The machine records gated->active and the transition is ledgered and published. 4) The node then completes via the journal hook, drivePlan seeds the trusted receipt from the record itself, and the node LANDs. 5) Downstream continuum consumers see a gate-approved landed node although no authorised approver ever approved the gate.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second signal in-file: driveEvent()'s scenario-authorisation branch exists solely in that wrapper, while mirrorEvent() is exported unconditionally and dispatches to the same mirrorEventImpl without re-checking it.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-3",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 113,
+        "headSha": "9724f0c32579d5f0e3f3efbcaea6b21e74361541",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "apps/kanbanos-cli/packages/adapters/src/storage/session-store/repositories/dwf-continuum-publish.py"
+        },
+        "title": "The NATS plane token extracted from /etc/omega-plane-nats/nats-server.conf or CONTINUUM_NATS_TOKEN_FILE is presented over plaintext nats:// to CONTINUUM_NATS_URL, which both the TS adapter and dwf-con",
+        "body": "The NATS plane token extracted from /etc/omega-plane-nats/nats-server.conf or CONTINUUM_NATS_TOKEN_FILE is presented over plaintext nats:// to CONTINUUM_NATS_URL, which both the TS adapter and dwf-continuum-publish.py restrict only to loopback hosts (localhost / 127.0.0.0/8 / ::1). Loopback restricts the destination network-wise but does not authenticate the listener: any local process that can bind the configured loopback port (default 4422) while the real nats-server is down or not yet started receives the token in the CONNECT handshake. This matters if sandboxed/untrusted dwf node code shares the host network namespace and can influence the publisher environment or trigger a publish, but cannot itself read the owner-only token/conf files that _validated_bytes protects - the host-side publisher then voluntarily hands the credential to the rogue listener.\n\nChain: 1) Sandboxed node code binds 127.0.0.1:4422 (real JetStream down/restarting) and/or influences CONTINUUM_NATS_URL to that loopback endpoint, which passes assertLoopbackNatsUrl/_validated_nats_url. 2) A journal transition triggers publish(); the TS side spawns python3 dwf-continuum-publish.py with the loopback URL. 3) The publisher extracts the plane token (extract_token) and presents it to the rogue server via nats.connect over plaintext nats:// with no server authentication. 4) The rogue server harvests the token and connects to the real plane JetStream as an authorised publisher. 5) It publishes forged continuum.machine.<graph>/<node> transition messages that downstream board/verifier consumers accept as legitimate continuum state.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second signal in-file: _validated_bytes goes to lengths to keep token/conf files owner-only and non-group/world-writable, but the credential is then sent unauthenticated to whatever loopback listener answers, with loopback-only (not server-identity) validation in both TS assertLoopbackNatsUrl and Python _validated_nats_url.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      }
+    ],
+    "stageRuns": [
+      {
+        "stage": "kb-context",
+        "status": "ran",
+        "detail": "3 parts across 10 files"
+      },
+      {
+        "stage": "ember",
+        "status": "failed",
+        "detail": "ember review transport failed: muse completion failed (muse: workspace root: /home/runner/work/kanbanos/kanbanos (cwd default)\nmuse: warning: rules file at /home/runner/work/kanbanos/kanbanos/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Skills: 26 loaded ·)"
+      },
+      {
+        "stage": "claude",
+        "status": "failed",
+        "detail": "claude review failed (exit 127): env: ‘claude’: No such file or directory"
+      },
+      {
+        "stage": "security",
+        "status": "ran",
+        "detail": "3 trio findings"
+      },
+      {
+        "stage": "sca",
+        "status": "ran",
+        "detail": "dependency files changed but no supported lockfile (bun.lock / package-lock.json) in the changed directories"
+      },
+      {
+        "stage": "opengrep",
+        "status": "ran",
+        "detail": "0 finding(s) from 0 match(es) on added lines (9 file(s) scanned, engine cache)"
+      },
+      {
+        "stage": "ai-security",
+        "status": "ran",
+        "detail": "3 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      },
+      {
+        "stage": "adversary",
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/kanbanos/kanbanos (cwd default)\nmuse: warning: rules file at /home/runner/work/kanbanos/kanbanos/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Skills: 26 loaded ·)"
+      }
+    ],
+    "panelComplete": false,
+    "gateEligible": false,
+    "enforcement": {
+      "stages": [
+        {
+          "stage": "sca",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "opengrep",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "aiSecurity",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "trex",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "panel",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        }
+      ]
+    },
+    "synthesisAt": 1798050549447,
+    "signature": "f807c60b3451cf2536a660b11b83ebe9cb6e1577fed01a1c4b0789dfc1bc4c77"
+  },
+  "panelScore": {
+    "score": 3.5,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 0,
+    "openMinors": 3,
+    "openNits": 0,
+    "minorDeduction": 1.5,
+    "caps": [],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 1,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 2,
+    "openMinors": 4,
+    "openNits": 0,
+    "minorDeduction": 2,
+    "caps": [],
+    "missingStages": [],
+    "stagesComplete": true
+  },
+  "incumbentStageRuns": [
+    {
+      "stage": "incumbent",
+      "status": "ran"
+    },
+    {
+      "stage": "sca",
+      "status": "ran",
+      "detail": "dependency files changed but no supported lockfile (bun.lock / package-lock.json) in the changed directories"
+    },
+    {
+      "stage": "opengrep",
+      "status": "ran",
+      "detail": "0 finding(s) from 0 match(es) on added lines (9 file(s) scanned, engine pinned-download)"
+    },
+    {
+      "stage": "ai-security",
+      "status": "ran",
+      "detail": "2 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+    }
+  ],
+  "diff": {
+    "agreed": [],
+    "panelOnly": [
+      "apps/kanbanos-cli/packages/adapters/src/storage/session-store/repositories/dwf-continuum-adapter.ts|security|SQL injection into the Databend plane via esc(): it strips NUL and doubles single quotes but deliberately does not escap",
+      "apps/kanbanos-cli/packages/adapters/src/storage/session-store/repositories/dwf-continuum-adapter.ts|security|driveEvent gates GATE_APPROVE and LAND behind KANBANOS_CONTINUUM_SCENARIO=1 with a comment calling them privileged/scena",
+      "apps/kanbanos-cli/packages/adapters/src/storage/session-store/repositories/dwf-continuum-publish.py|security|The NATS plane token extracted from /etc/omega-plane-nats/nats-server.conf or CONTINUUM_NATS_TOKEN_FILE is presented ove"
+    ],
+    "incumbentOnly": [
+      "apps/kanbanos-cli/packages/adapters/src/storage/session-store/repositories/dwf-continuum-adapter.ts|correctness|enqueueMirror's normal durable path calls toOutbox with quiet=false even when the append succeeds, and toOutbox uncondit",
+      "apps/kanbanos-cli/packages/adapters/src/storage/session-store/repositories/dwf-continuum-adapter.ts|correctness|flushOutboxImpl re-reads the outbox to check for appends and then unconditionally renameSync(tmpPath, outboxPath) replac",
+      "apps/kanbanos-cli/packages/adapters/src/storage/session-store/repositories/dwf-continuum-adapter.ts|security|SQL literals are built with esc(), which strips NUL and doubles single quotes but deliberately leaves backslashes undoub",
+      "apps/kanbanos-cli/packages/adapters/src/storage/session-store/repositories/dwf-continuum-adapter.ts|security|resolveExecutable only rejects world-writable (0o002) overrides. A group-writable bendsql/python binary owned by the cur",
+      "apps/kanbanos-cli/packages/adapters/src/storage/session-store/repositories/dwf-continuum-adapter.ts|security|resolveExecutable() enforces lstat/non-symlink/owner/not-world-writable checks only for non-trusted-dir overrides. For t",
+      "apps/kanbanos-cli/packages/adapters/src/storage/session-store/repositories/dwf-continuum-publish.py|correctness|_validated_bytes requires st_uid == euid for every input, including CONTINUUM_NATS_CONF whose default is the system path"
+    ]
+  },
+  "perLens": [
+    {
+      "lens": "kb-context",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "ember",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "claude",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "security",
+      "raised": 3,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "adversary",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    }
+  ],
+  "spend": {
+    "runId": "ci-swcstudiospace/kanbanos-113-9724f0c32579",
+    "phase": "panel-shadow",
+    "estimatedTokens": 96500
+  }
+}

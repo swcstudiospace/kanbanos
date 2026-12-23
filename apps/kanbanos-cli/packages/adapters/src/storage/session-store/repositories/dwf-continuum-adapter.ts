@@ -582,6 +582,7 @@ function resolveExecutable(value: string | undefined, trustedDirs: string[], lab
     }
     if (!st.isFile()) throw new Error(`${label} override is not a regular file: ${value}`);
     if ((st.mode & 0o002) !== 0) throw new Error(`${label} override is world-writable: ${value}`);
+    if (!inTrustedDir && (st.mode & 0o022) !== 0) throw new Error(`${label} override is group/world-writable: ${value}`);
     if (!inTrustedDir) {
       if (st.isSymbolicLink()) throw new Error(`${label} override must not be a symlink: ${value}`);
       const uid = currentUid();
@@ -755,7 +756,7 @@ export function enqueueMirror(intent: MirrorIntent | (() => unknown)): void {
       // beforeExit) instead of losing it on a crash after the journal
       // commit; the fallback retries the durable write first, then
       // dispatches the intent live.
-      const persisted = toOutbox(outboxConfig(), intent.op, intent.args, new Error("mirror enqueued"));
+      const persisted = toOutbox(outboxConfig(), intent.op, intent.args, new Error("mirror enqueued"), false, true);
       if (!persisted) {
         const fallback = intent;
         pendingMirrors.push(() => {
@@ -1152,7 +1153,39 @@ function verifyOutboxEntry(cfg: AdapterConfig, entry: Record<string, unknown>, s
   return timingSafeEqual(Buffer.from(expected, "utf8"), Buffer.from(sig, "utf8"));
 }
 
-function toOutbox(cfg: AdapterConfig, op: string, args: unknown, error: unknown, quiet = false): boolean {
+const outboxLockHolders = new Map<string, { fd: number; count: number }>();
+function acquireOutboxLock(outboxPath: string): boolean {
+  const held = outboxLockHolders.get(outboxPath);
+  if (held) { held.count++; return true; }
+  const lockPath = `${outboxPath}.lock`;
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    try {
+      const fd = openSync(lockPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
+      try { writeSync(fd, String(process.pid)); fsyncSync(fd); } catch { /* owner marker is best-effort */ }
+      outboxLockHolders.set(outboxPath, { fd, count: 1 });
+      return true;
+    } catch {
+      try {
+        const st = statSync(lockPath);
+        if (Date.now() - st.mtimeMs > 30000) { rmSync(lockPath, { force: true }); continue; }
+      } catch { /* lock vanished; retry */ }
+      sleepSyncMs(10);
+    }
+  }
+  return false;
+}
+function releaseOutboxLock(outboxPath: string): void {
+  const held = outboxLockHolders.get(outboxPath);
+  if (!held) return;
+  held.count--;
+  if (held.count > 0) return;
+  outboxLockHolders.delete(outboxPath);
+  try { closeSync(held.fd); } catch { /* already closed */ }
+  try { rmSync(`${outboxPath}.lock`, { force: true }); } catch { /* best-effort */ }
+}
+
+function toOutbox(cfg: AdapterConfig, op: string, args: unknown, error: unknown, quiet = false, quietOnPersisted = false): boolean {
   // Never persist raw child-process error text: it can embed credentials or
   // connection details. Only the error class is recorded. Entries are HMAC
   // signed so flushOutbox never executes unsigned/forged JSONL: anyone who
@@ -1210,34 +1243,39 @@ function toOutbox(cfg: AdapterConfig, op: string, args: unknown, error: unknown,
       }
       if (!trustedOutboxDir(outboxDir)) throw new Error("untrusted outbox directory");
     }
-    let existing;
+    if (!acquireOutboxLock(cfg.outboxPath)) throw new Error("outbox lock unavailable");
     try {
-      existing = lstatSync(cfg.outboxPath);
-    } catch {
-      existing = undefined;
-    }
-    if (existing && (existing.isSymbolicLink() || !existing.isFile())) throw new Error("untrusted outbox file");
-    const fd = openSync(cfg.outboxPath, constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW, 0o600);
-    try {
-      const fst = fstatSync(fd);
-      const uid1 = currentUid();
-      if (!fst.isFile() || (uid1 !== undefined && fst.uid !== uid1)) throw new Error("untrusted outbox file");
-      fchmodSync(fd, 0o600);
-      writeSync(fd, `${line}\n`);
-      fsyncSync(fd);
-      persisted = true;
+      let existing;
+      try {
+        existing = lstatSync(cfg.outboxPath);
+      } catch {
+        existing = undefined;
+      }
+      if (existing && (existing.isSymbolicLink() || !existing.isFile())) throw new Error("untrusted outbox file");
+      const fd = openSync(cfg.outboxPath, constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW, 0o600);
+      try {
+        const fst = fstatSync(fd);
+        const uid1 = currentUid();
+        if (!fst.isFile() || (uid1 !== undefined && fst.uid !== uid1)) throw new Error("untrusted outbox file");
+        fchmodSync(fd, 0o600);
+        writeSync(fd, `${line}\n`);
+        fsyncSync(fd);
+        persisted = true;
+      } finally {
+        closeSync(fd);
+      }
     } finally {
-      closeSync(fd);
+      releaseOutboxLock(cfg.outboxPath);
     }
   } catch {
     // The outbox itself is best-effort; the warning below still fires.
   }
   if (!quiet) {
-    console.warn(
-      persisted
-        ? `[dwf-continuum-adapter] ${op} failed, queued to outbox`
-        : `[dwf-continuum-adapter] ${op} failed, NOT persisted to outbox (write failed)`,
-    );
+    if (persisted) {
+      if (!quietOnPersisted) console.warn(`[dwf-continuum-adapter] ${op} failed, queued to outbox`);
+    } else {
+      console.warn(`[dwf-continuum-adapter] ${op} failed, NOT persisted to outbox (write failed)`);
+    }
   }
   return persisted;
 }
@@ -2409,7 +2447,9 @@ function flushOutboxImpl(): { flushed: number; remaining: number } {
   // above are merged in before the rename instead of being clobbered.
   const tmpPath = `${cfg.outboxPath}.flush-tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
   let rewriteFailed = false;
+  const rewriteLocked = acquireOutboxLock(cfg.outboxPath);
   try {
+    if (!rewriteLocked) throw new Error("outbox lock unavailable");
     let needsRewrite = true;
     for (let attempt = 0; attempt < 3 && needsRewrite; attempt++) {
       {
@@ -2470,6 +2510,8 @@ function flushOutboxImpl(): { flushed: number; remaining: number } {
     } catch {
       // Best-effort cleanup; the original outbox is left intact.
     }
+  } finally {
+    if (rewriteLocked) releaseOutboxLock(cfg.outboxPath);
   }
   if (!rewriteFailed) {
     try {
