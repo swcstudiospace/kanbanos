@@ -855,7 +855,7 @@ export function createBedrockConverseFetch(
       });
     }
     if (!response.ok) return translateBedrockErrorResponse(response);
-    if (response.body === null) return response;
+    if (response.body === null) throw new Error("Truncated Amazon Bedrock event stream: missing messageStop");
 
     const isStream = openAiBody.stream === true;
     const frames = iterateBedrockFrames(response.body);

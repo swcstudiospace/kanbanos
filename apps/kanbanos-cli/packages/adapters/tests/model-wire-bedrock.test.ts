@@ -457,4 +457,13 @@ describe("bedrock-converse-stream wire mapping", () => {
     expect(res.headers.get("content-type")).toContain("application/json");
     expect((await res.json()) as { error: { message: string } }).toMatchObject({ error: { message: "Amazon Bedrock (429): throttled" } });
   });
+
+  it("ok response with null body is a truncation error, not a successful empty completion (stream and non-stream)", async () => {
+    const shim = createBedrockConverseFetch(vi.fn<typeof fetch>(async () => new Response(null, { status: 200 })), { apiKey: TEST_CREDENTIALS });
+    for (const stream of [false, true]) {
+      await expect(
+        shim("https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }], stream }) }),
+      ).rejects.toThrow(/Truncated Amazon Bedrock event stream: missing messageStop/);
+    }
+  });
 });

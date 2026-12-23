@@ -730,4 +730,23 @@ describe("google-vertex / kiro-api wire mapping", () => {
     expect(res.headers.get("content-type")).toContain("application/json");
     expect((await res.json()) as { error: { message: string } }).toMatchObject({ error: { message: "Kiro (429): quota exceeded" } });
   });
+
+  it("kiro ok response with null body is a truncation error, not a successful empty completion (stream and non-stream)", async () => {
+    const shim = createKiroFetch(vi.fn<typeof fetch>(async () => new Response(null, { status: 200 })), { apiKey: "ksk_test-token" });
+    for (const stream of [false, true]) {
+      await expect(
+        shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }], stream }) }),
+      ).rejects.toThrow(/Truncated Kiro event stream: missing metadataEvent/);
+    }
+  });
+
+  it("vertex rewritten model segment is RFC3986-encoded as a single publisher path segment", async () => {
+    const adcPath = writeAdcFile({ type: "authorized_user", client_id: "cid", client_secret: "cs", refresh_token: "rt" });
+    const tokenFetch = vi.fn<typeof fetch>(async () => Response.json({ access_token: "ya29.x", expires_in: 3600 }));
+    let seenUrl = "";
+    const underlying = vi.fn<typeof fetch>(async (input, init) => { seenUrl = new Request(input, init).url; return Response.json({}); });
+    const shim = createGoogleVertexFetch(underlying, { apiKey: adcPath, tokenFetch });
+    await shim("https://aiplatform.googleapis.com/v1/models/foo%2Fbar'baz:generateContent", { method: "POST", body: "{}" });
+    expect(new URL(seenUrl).pathname).toBe("/v1beta1/projects/kanbanos-proj/locations/us-central1/publishers/google/models/foo%2Fbar%27baz:generateContent");
+  });
 });

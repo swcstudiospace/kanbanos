@@ -371,6 +371,20 @@ function resolveVertexProjectLocation(
   return { project, location };
 }
 
+/** RFC3986 path-segment encoding for the rewritten model segment (same discipline as the
+ * Bedrock shim): decode the percent-encoded pathname segment first so an already-encoded
+ * `%2F` stays a single segment, then encode once — a decoded `/` or `..` can never inject
+ * extra publisher path segments before the bearer-authorized request is sent. */
+function encodeRfc3986PathSegment(segment: string): string {
+  let decoded = segment;
+  try {
+    decoded = decodeURIComponent(segment);
+  } catch {
+    decoded = segment;
+  }
+  return encodeURIComponent(decoded).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+}
+
 /**
  * 包裹 Google Generative AI fetch：SDK 的 /models/{id}:generateContent|:streamGenerateContent
  * 改写为 Vertex publisher 路径，剥 x-goog-api-key 与 x-kanbanos-vertex-* 配置头，
@@ -485,7 +499,7 @@ export function createGoogleVertexFetch(
     }
     parsed.pathname =
       `${prefix}/${VERTEX_API_VERSION}/projects/${encodeURIComponent(project)}/locations/${encodeURIComponent(location)}` +
-      `/publishers/google/models/${modelId}:${action}`;
+      `/publishers/google/models/${encodeRfc3986PathSegment(modelId)}:${action}`;
     parsed.searchParams.delete("key");
     url = parsed.toString();
     if (input instanceof Request) {
@@ -1260,7 +1274,7 @@ export function createKiroFetch(
       ...(signal !== undefined ? { signal } : {}),
     });
     if (!response.ok) return translateKiroErrorResponse(response);
-    if (response.body === null) return response;
+    if (response.body === null) throw new Error("Truncated Kiro event stream: missing metadataEvent");
     if (openAiBody.stream === true) {
       const encoder = new TextEncoder();
       const frames = iterateKiroFrames(response.body);
