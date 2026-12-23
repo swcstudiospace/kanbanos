@@ -240,7 +240,7 @@ describe("LinearMoveControl wiring (F-8)", () => {
     expect(mutations).toEqual(["s-shipped"]);
   });
 
-  it("F-7: BoardPage drag/keyboard path passes persisted overrides to the move", async () => {
+  it("F-6: BoardPage drag/keyboard path ignores persisted overrides and uses the column default", async () => {
     window.localStorage.clear();
     expect(writeLinearColumnStateOverrides("/repo", "ws-1", { done: "Shipped" })).toBe(true);
     boardTasks.tasks = [{ ...task("t-board"), status: "running" } as KanbanOSTaskMeta];
@@ -261,9 +261,11 @@ describe("LinearMoveControl wiring (F-8)", () => {
     await act(async () => {
       card!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", altKey: true, bubbles: true, cancelable: true }));
     });
-    // Running -> Done via Alt+ArrowRight must use the persisted Shipped override
-    // BoardPage reads per task workspace; without it this would be s-done.
-    expect(mutations).toEqual(["s-shipped"]);
+    // Running -> Done via Alt+ArrowRight must use the column default (s-done),
+    // not the persisted Shipped override: the drag path has no target-state
+    // label/confirmation, so a shared-entry override must never be applied
+    // silently with the user's token (F-6).
+    expect(mutations).toEqual(["s-done"]);
     boardTasks.tasks = [];
   });
 });
