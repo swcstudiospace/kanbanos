@@ -412,9 +412,17 @@ function buildConverseRequest(body: {
   else if (body.tool_choice === "auto") toolChoice = { auto: {} };
   else if (body.tool_choice !== undefined) {
     if (typeof body.tool_choice === "object" && body.tool_choice !== null && !Array.isArray(body.tool_choice)) {
-      const fn = (body.tool_choice as Record<string, unknown>)["function"];
-      const name = typeof fn === "object" && fn !== null ? (fn as Record<string, unknown>)["name"] : undefined;
-      if (typeof name === "string" && name.length > 0) toolChoice = { tool: { name } };
+      const record = body.tool_choice as Record<string, unknown>;
+      // Object forms {type:"none"|"auto"|"required"} (accepted by Kiro's
+      // assertKiroToolChoiceSupported) map like their string equivalents.
+      if (record["type"] === "none") toolChoice = { none: {} };
+      else if (record["type"] === "auto") toolChoice = { auto: {} };
+      else if (record["type"] === "required") toolChoice = { any: {} };
+      else {
+        const fn = record["function"];
+        const name = typeof fn === "object" && fn !== null ? (fn as Record<string, unknown>)["name"] : undefined;
+        if (typeof name === "string" && name.length > 0) toolChoice = { tool: { name } };
+      }
     }
     if (toolChoice === undefined) {
       throw new Error(`Unsupported tool_choice value for Amazon Bedrock: ${JSON.stringify(body.tool_choice)}`);

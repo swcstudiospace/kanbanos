@@ -238,6 +238,8 @@ describe("credentialEntryResult — azure validation", () => {
       "my-apim.azure-api.net",
       "http://my-resource.openai.azure.com",
       "openai.azure.com",
+      "my_resource.openai.azure.com",
+      "-my-resource.openai.azure.com",
     ]) {
       await expect(
         credentialEntryResult(azureFlow({ ...validFields, tenantHost }), NOW_MS),

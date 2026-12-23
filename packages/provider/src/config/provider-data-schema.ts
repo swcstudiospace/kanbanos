@@ -13,7 +13,7 @@ export const providerApiTypeDataSchema = z.enum([
   // SPE-53329 U2e-1: Azure Responses（api-key 头 + api-version，见 specs/provider-onboarding.md）与 Ollama OpenAI 兼容面。
   "azure-openai-responses",
   "ollama-chat",
-  // SPE-53329 slice 2: Vertex 走 google-generative-ai transport + ADC bearer（config headers 带 project/location/ADC 路径引用），
+  // SPE-53329 slice 2: Vertex 走 google-generative-ai transport + ADC bearer（project/location/ADC 路径只取登录绑定的 materialized 凭据或本机环境变量，config headers 的 x-kanbanos-vertex-* 一律剥离、不作目的地/ADC 路径依据，见 vertex-kiro-fetch.ts），
   // Kiro 走 bearer + event-stream 翻译（见 vertex-kiro-fetch.ts）。
   "google-vertex",
   "kiro-api",

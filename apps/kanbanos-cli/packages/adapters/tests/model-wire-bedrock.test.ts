@@ -419,6 +419,9 @@ describe("bedrock-converse-stream wire mapping", () => {
       ["none", { tools: [], toolChoice: { none: {} } }],
       ["required", { tools: [], toolChoice: { any: {} } }],
       [{ type: "function", function: { name: "f" } }, { tools: [], toolChoice: { tool: { name: "f" } } }],
+      [{ type: "none" }, { tools: [], toolChoice: { none: {} } }],
+      [{ type: "auto" }, { tools: [], toolChoice: { auto: {} } }],
+      [{ type: "required" }, { tools: [], toolChoice: { any: {} } }],
     ];
     for (const [toolChoice] of cases) {
       await shim(url, { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }], tool_choice: toolChoice }) });

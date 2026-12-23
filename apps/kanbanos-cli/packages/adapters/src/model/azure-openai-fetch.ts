@@ -15,7 +15,8 @@ const EMBEDDED_WHITESPACE_OR_CONTROL = /[^!-~]/;
 // 若凭据被导入配置指向攻击者 tenant，真实 api-key 会被外传并可重放。
 // APIM 网关名 (*.azure-api.net/.cn) 为客户可注册名，不在此列。
 // 其余 origin（http、非配置 host、相对/非法 URL）一律 fail-closed。
-const AZURE_ALLOWED_HOST = /^[^.]+\.(?:openai|cognitiveservices)\.azure\.(?:com|cn)$/;
+// Same first-label shape as credential-entry login / bootstrap materialization.
+const AZURE_ALLOWED_HOST = /^[a-z0-9][a-z0-9-]*\.(?:openai|cognitiveservices)\.azure\.(?:com|cn)$/;
 // Shipped template placeholder tenant: never send a real key there (whoever
 // registers/owns `your-resource` would receive & be able to replay it).
 // The operator must replace it with their own resource name first.

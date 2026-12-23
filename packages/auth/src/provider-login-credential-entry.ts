@@ -298,7 +298,10 @@ export async function credentialEntryResult(
       tenantUrl.protocol !== "https:" ||
       tenantUrl.username !== "" ||
       tenantUrl.password !== "" ||
-      !/^[^.]+\.(?:openai|cognitiveservices)\.azure\.(?:com|cn)$/.test(tenantHost) ||
+      // Same first-label shape bootstrap materialization requires (alphanumeric
+      // start, then alphanumerics/hyphens): a looser login shape would be stored
+      // then fail materialization with "Login endpoint metadata is invalid".
+      !/^[a-z0-9][a-z0-9-]*\.(?:openai|cognitiveservices)\.azure\.(?:com|cn)$/.test(tenantHost) ||
       tenantHost.startsWith("your-resource.")
     ) {
       throw new AuthError("invalid_credential", "tenantHost must be a *.openai.azure.com resource host and not the your-resource placeholder");
