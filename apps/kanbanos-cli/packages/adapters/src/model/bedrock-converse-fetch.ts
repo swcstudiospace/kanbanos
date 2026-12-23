@@ -504,7 +504,11 @@ function parseEventStreamFrame(frame: Uint8Array): BedrockFrame | undefined {
       else if (name === ":message-type") messageType = value;
       else if (name === ":exception-type") exceptionType = value;
     } else {
-      offset += fixedSizes[valueType] ?? 0;
+      const fixedSize = fixedSizes[valueType];
+      if (fixedSize === undefined) {
+        throw new Error(`Malformed Amazon Bedrock event-stream frame: unknown header value type ${valueType}`);
+      }
+      offset += fixedSize;
     }
   }
   const isException = messageType === "exception" || messageType === "error" || exceptionType.length > 0;

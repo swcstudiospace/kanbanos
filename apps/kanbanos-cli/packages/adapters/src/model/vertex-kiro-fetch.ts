@@ -864,7 +864,11 @@ function parseEventStreamFrame(frame: Uint8Array): KiroFrame | undefined {
       const valueLen = frame[offset]! * 256 + frame[offset + 1]!;
       offset += 2 + valueLen;
     } else {
-      offset += fixedSizes[valueType] ?? 0;
+      const fixedSize = fixedSizes[valueType];
+      if (fixedSize === undefined) {
+        throw new Error(`Malformed Kiro event-stream frame: unknown header value type ${valueType}`);
+      }
+      offset += fixedSize;
     }
   }
   const isException =
@@ -1289,13 +1293,37 @@ export function createKiroFetch(
     headers.set("accept", "*/*");
     if (credential.token.startsWith("ksk_")) headers.set("tokentype", "API_KEY");
     const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
-    const response = await underlying(runtimeUrl, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(payload),
-      redirect: "error",
-      ...(signal !== undefined ? { signal } : {}),
-    });
+    // fetch(Request, init) contract (same as Bedrock/Vertex/Azure shims):
+    // preserve the Request's (and any defined init overrides of)
+    // mode/credentials/cache/referrer/etc.; only method, translated body,
+    // managed headers and redirect are replaced.
+    const preserved: RequestInit & { duplex?: string } = {};
+    const initRecord = init as Record<string, unknown> | undefined;
+    for (const key of ["mode", "credentials", "cache", "referrer", "referrerPolicy", "integrity", "keepalive", "duplex"] as const) {
+      if (initRecord?.[key] !== undefined) (preserved as Record<string, unknown>)[key] = initRecord[key];
+    }
+    let response: Response;
+    if (input instanceof Request) {
+      const baseRequest = new Request(runtimeUrl, input);
+      const request = new Request(baseRequest, {
+        ...preserved,
+        method: "POST",
+        headers,
+        body: JSON.stringify(payload),
+        redirect: "error",
+        ...(signal !== undefined ? { signal } : {}),
+      } as RequestInit);
+      response = await underlying(request);
+    } else {
+      response = await underlying(runtimeUrl, {
+        ...preserved,
+        method: "POST",
+        headers,
+        body: JSON.stringify(payload),
+        redirect: "error",
+        ...(signal !== undefined ? { signal } : {}),
+      });
+    }
     if (!response.ok) return translateKiroErrorResponse(response);
     if (response.body === null) throw new Error("Truncated Kiro event stream: missing metadataEvent");
     if (openAiBody.stream === true) {

@@ -53,6 +53,33 @@ function encodeBedrockFrame(eventType: string, payload: Record<string, unknown>)
   return frame;
 }
 
+function encodeBedrockFrameWithUnknownHeaderType(eventType: string, payload: Record<string, unknown>): Uint8Array {
+  const payloadBytes = new TextEncoder().encode(JSON.stringify(payload));
+  const unknownName = new TextEncoder().encode("x-unknown");
+  const nameBytes = new TextEncoder().encode(":event-type");
+  const valueBytes = new TextEncoder().encode(eventType);
+  const headersLen = 1 + unknownName.length + 1 + 1 + nameBytes.length + 1 + 2 + valueBytes.length;
+  const totalLen = 12 + headersLen + payloadBytes.length + 4;
+  const frame = new Uint8Array(totalLen);
+  const view = new DataView(frame.buffer);
+  view.setUint32(0, totalLen);
+  view.setUint32(4, headersLen);
+  let offset = 12;
+  frame[offset] = unknownName.length; offset += 1;
+  frame.set(unknownName, offset); offset += unknownName.length;
+  frame[offset] = 99; offset += 1;
+  frame[offset] = 0x41; offset += 1;
+  frame[offset] = nameBytes.length; offset += 1;
+  frame.set(nameBytes, offset); offset += nameBytes.length;
+  frame[offset] = 7; offset += 1;
+  view.setUint16(offset, valueBytes.length); offset += 2;
+  frame.set(valueBytes, offset); offset += valueBytes.length;
+  frame.set(payloadBytes, offset);
+  view.setUint32(8, crc32(frame.subarray(0, 8)));
+  view.setUint32(totalLen - 4, crc32(frame.subarray(0, totalLen - 4)));
+  return frame;
+}
+
 const TEST_ACCESS_KEY_ID = `${"AKIA"}${"TESTKEY000000001"}`;
 const TEST_SECRET_ACCESS_KEY = "test-secret-access-key-for-sigv4-fixture";
 const TEST_CREDENTIALS = JSON.stringify({
@@ -93,6 +120,13 @@ function bindBedrock(execution: AiSdkModelExecution) {
 }
 
 describe("bedrock-converse-stream wire mapping", () => {
+  it("rejects a CRC-valid frame with an unknown header value type instead of misparsing", async () => {
+    const frame = encodeBedrockFrameWithUnknownHeaderType("messageStart", { role: "assistant" });
+    const shim = createBedrockConverseFetch(vi.fn<typeof fetch>(async () => new Response(frame)), { apiKey: TEST_CREDENTIALS });
+    await expect(
+      shim("https://bedrock-runtime.eu-west-1.amazonaws.com/chat/completions", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) }),
+    ).rejects.toThrow(/Malformed Amazon Bedrock event-stream frame: unknown header value type 99/);
+  });
   it("SigV4 签名头、converse-stream 路径、区域 host 重指向，eventstream 文本译回 completion", async () => {
     const seen: {
       url: URL;

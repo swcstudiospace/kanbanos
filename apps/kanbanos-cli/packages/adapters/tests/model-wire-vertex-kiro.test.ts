@@ -116,6 +116,33 @@ function encodeKiroFrame(eventType: string, payload: Record<string, unknown>): U
   return frame;
 }
 
+function encodeKiroFrameWithUnknownHeaderType(eventType: string, payload: Record<string, unknown>): Uint8Array {
+  const payloadBytes = new TextEncoder().encode(JSON.stringify(payload));
+  const unknownName = new TextEncoder().encode("x-unknown");
+  const nameBytes = new TextEncoder().encode(":event-type");
+  const valueBytes = new TextEncoder().encode(eventType);
+  const headersLen = 1 + unknownName.length + 1 + 1 + nameBytes.length + 1 + 2 + valueBytes.length;
+  const totalLen = 12 + headersLen + payloadBytes.length + 4;
+  const frame = new Uint8Array(totalLen);
+  const view = new DataView(frame.buffer);
+  view.setUint32(0, totalLen);
+  view.setUint32(4, headersLen);
+  let offset = 12;
+  frame[offset] = unknownName.length; offset += 1;
+  frame.set(unknownName, offset); offset += unknownName.length;
+  frame[offset] = 99; offset += 1;
+  frame[offset] = 0x41; offset += 1;
+  frame[offset] = nameBytes.length; offset += 1;
+  frame.set(nameBytes, offset); offset += nameBytes.length;
+  frame[offset] = 7; offset += 1;
+  view.setUint16(offset, valueBytes.length); offset += 2;
+  frame.set(valueBytes, offset); offset += valueBytes.length;
+  frame.set(payloadBytes, offset);
+  view.setUint32(8, crc32(frame.subarray(0, 8)));
+  view.setUint32(totalLen - 4, crc32(frame.subarray(0, totalLen - 4)));
+  return frame;
+}
+
 describe("google-vertex / kiro-api wire mapping", () => {
   it("vertex authorized_user: refresh_token 换 bearer，publisher 路径改写，x-goog-api-key 不发出", async () => {
     const adcPath = writeAdcFile({
@@ -654,6 +681,42 @@ describe("google-vertex / kiro-api wire mapping", () => {
     const shim = createKiroFetch(vi.fn<typeof fetch>(async (_input, init) => { seenRedirect = init?.redirect; return new Response(bytes); }), { apiKey: "ksk_test" });
     await expect(shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) })).rejects.toThrow(/CRC/);
     expect(seenRedirect).toBe("error");
+  });
+
+  it("kiro rejects a CRC-valid frame with an unknown header value type instead of misparsing", async () => {
+    const frame = encodeKiroFrameWithUnknownHeaderType("assistantResponseEvent", { content: "injected" });
+    const shim = createKiroFetch(vi.fn<typeof fetch>(async () => new Response(frame)), { apiKey: "ksk_test" });
+    await expect(
+      shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) }),
+    ).rejects.toThrow(/Malformed Kiro event-stream frame: unknown header value type 99/);
+  });
+
+  it("kiro Request input: mode/credentials/cache preserved, init overrides win, redirect forced to error", async () => {
+    const frames = [encodeKiroFrame("assistantResponseEvent", { content: "ok" }), encodeKiroFrame("metadataEvent", { tokenUsage: { uncachedInputTokens: 1, outputTokens: 1 } })];
+    const bytes = new Uint8Array(frames.reduce((s, f) => s + f.length, 0));
+    let o = 0; for (const f of frames) { bytes.set(f, o); o += f.length; }
+    let seen: Request | undefined;
+    const underlying = vi.fn<typeof fetch>(async (input, init) => { seen = new Request(input, init); return new Response(new Uint8Array(bytes), { headers: { "content-type": "application/vnd.amazon.eventstream" } }); });
+    const shim = createKiroFetch(underlying, { apiKey: "ksk_test" });
+    const request = new Request("https://runtime.us-east-1.kiro.dev/chat/completions", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }),
+      mode: "cors",
+      credentials: "include",
+      cache: "no-store",
+      redirect: "manual",
+    });
+    const controller = new AbortController();
+    const res = await shim(request, { credentials: "omit", signal: controller.signal });
+    await res.json();
+    expect(seen?.mode).toBe("cors");
+    expect(seen?.credentials).toBe("omit");
+    expect(seen?.cache).toBe("no-store");
+    expect(seen?.redirect).toBe("error");
+    expect(seen?.signal.aborted).toBe(false);
+    expect(seen?.headers.get("authorization")).toBe("Bearer [REDACTED]");
+    expect(await seen?.text()).toContain("GenerateAssistantResponse".length ? "userInputMessage" : "");
   });
 
   it("vertex rejects project/location with path separators or traversal before minting", async () => {
