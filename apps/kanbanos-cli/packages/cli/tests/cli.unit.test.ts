@@ -1303,7 +1303,6 @@ test("command center submits prompt via getApp when models are selectable (no re
   // 模型检查成功（存在可选模型）时普通 prompt 必须走 getApp().submitPrompt，
   // 不得落到 resumeApp 兜底——上文只覆盖“无模型”早退路径，本段覆盖成功路径的 resume 误调回归。
   let okResumeCalls = 0;
-  let okAppResumeCalls = 0;
   let okSubmitted: unknown;
   const okCommandCenter = createCommandCenter({
     getApp: async () =>
@@ -1317,10 +1316,7 @@ test("command center submits prompt via getApp when models are selectable (no re
         getModel: () => "openai/gpt-test",
         getTheme: () => undefined,
         getThoughtLevel: () => "medium",
-        resume: async () => {
-          okAppResumeCalls += 1;
-          throw new Error("resume should not be called after successful model check");
-        },
+        runtime: {} as never,
         submitPrompt: async (prompt: unknown) => {
           okSubmitted = prompt;
           return {
@@ -1345,8 +1341,7 @@ test("command center submits prompt via getApp when models are selectable (no re
   // than pinning undefined vs false.
   assert.notEqual(okPromptResult.loginRequired, true);
   assert.equal(okSubmitted, "hello model");
-  assert.equal(okResumeCalls, 0);
-  assert.equal(okAppResumeCalls, 0, "app.resume must not be called on the successful model-check path");
+  assert.equal(okResumeCalls, 0, "injected resumeApp must not be called on the successful model-check path");
 });
 
 const reviewCustomCommand = {

@@ -29,7 +29,8 @@ const windowsPnpmPath = process.platform === "win32" ? resolveWindowsPnpmPath() 
 const pnpmCommand = windowsPnpmPath ? `"${windowsPnpmPath}"` : "pnpm";
 for (const step of steps) {
   const args = ["run", step];
-  const useShell = Boolean(windowsPnpmPath) || runtimeOptions.shell;
+  // win32: always via ComSpec (shell:true) so bare `pnpm` resolves a .cmd/.ps1/corepack shim even when `where` found no pnpm.cmd/pnpm.exe.
+  const useShell = process.platform === "win32" || Boolean(windowsPnpmPath) || runtimeOptions.shell;
   const r = spawnSync(pnpmCommand, useShell ? quoteArgsForWindowsShell(args) : args, {
     stdio: "inherit",
     ...(useShell ? { shell: true } : runtimeOptions),
