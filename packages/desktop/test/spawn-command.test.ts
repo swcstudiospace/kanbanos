@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  isTrustedWindowsPnpmPath,
   quoteArgsForWindowsShell,
   quoteWindowsShellCommand,
   resolveSpawnRuntimeOptions,
@@ -62,6 +63,40 @@ describe("Windows shell command quoting", () => {
     expect(quoteArgsForWindowsShell(["E:\\My Dir\\file"])).toEqual(['"E:\\My Dir\\file"']);
     expect(() => quoteArgsForWindowsShell(["E:\\My Dir\\"])).toThrow();
     expect(quoteArgsForWindowsShell([""])).toEqual(['""']);
+  });
+});
+
+describe("trusted Windows pnpm path (F-11)", () => {
+  const env = {
+    LOCALAPPDATA: "C:\\Users\\dev\\AppData\\Local",
+    APPDATA: "C:\\Users\\dev\\AppData\\Roaming",
+    ProgramFiles: "C:\\Program Files",
+    SystemDrive: "C:",
+    PNPM_HOME: "C:\\Users\\dev\\pnpm-home",
+  };
+  const nodeExe = "C:\\Program Files\\nodejs\\node.exe";
+
+  it("accepts pnpm under trusted local installation roots", () => {
+    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\AppData\\Local\\pnpm\\pnpm.cmd", env, nodeExe)).toBe(true);
+    expect(isTrustedWindowsPnpmPath("C:\\Program Files\\nodejs\\pnpm.cmd", env, nodeExe)).toBe(true);
+    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\pnpm-home\\pnpm.exe", env, nodeExe)).toBe(true);
+    expect(isTrustedWindowsPnpmPath("c:/program files/nodejs/pnpm.cmd", env, nodeExe)).toBe(true);
+  });
+
+  it("rejects UNC, device, relative, traversal and writable-PATH candidates", () => {
+    for (const bad of [
+      "\\\\server\\share\\pnpm.cmd",
+      "\\\\?\\C:\\Program Files\\nodejs\\pnpm.cmd",
+      "C:\\Temp\\evil\\pnpm.cmd",
+      "C:\\Users\\dev\\Downloads\\pnpm.exe",
+      "pnpm.cmd",
+      "C:pnpm.cmd",
+      "C:\\Program Files\\..\\Temp\\pnpm.cmd",
+      "C:\\Program Files\\nodejs\\evil.cmd",
+      "C:\\Program Files\\nodejs\\pnpm.cmd\\extra",
+    ]) {
+      expect(isTrustedWindowsPnpmPath(bad, env, nodeExe)).toBe(false);
+    }
   });
 });
 

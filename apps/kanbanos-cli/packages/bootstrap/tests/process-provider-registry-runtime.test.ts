@@ -170,35 +170,32 @@ describe("process provider registry runtime", () => {
           // 未观察到本轮写入：下一轮递增 revision 重写；末轮失败由下方收尾追平窗再等 1s。
         }
       }
-      // F-23: no writes happen after the loop, so read the on-disk revision once and
-      // require the snapshot to catch up to exactly that revision — never assume
-      // initial+attempts, and never assert getProvider against a possibly-stale snapshot.
-      const onDiskRevision = (JSON.parse(await readFile(filePath, "utf8")) as { revision: number }).revision;
       // 收尾追平窗对两种结局都执行：已观察时立即通过，未观察时给最后一次写入额外 1s
       // 窗（合计 1.5s+1s）才判定失败——不得在此先抛 !observed，否则该窗永不可达。
-      // F-39: 不再二次 readFile（外部写入者可令其与之前捕获的 onDiskRevision 不一致而 flake）；
-      // onDiskRevision 只读一次，追平窗计入上方 4s 总预算（2×1.5s + 1s）。
-      // F-3 (round-1): the final assertion must enforce the same exact contract as the
-      // loop, not >= on a snapshot read once. Re-read the file on every poll and require
-      // snapshot revision == on-disk revision at that moment; if the watcher coalesced
-      // past a loop revision the disk target simply moves with the newest write, and a
-      // snapshot newer than the file (external writer raced the single pre-read) fails
-      // this poll and is retried against the fresh disk value instead of passing blind.
+      // F-3 (round-1) + F-12 (round-2): the final assertion must enforce the same
+      // exact contract as the loop, not >= on a snapshot read once. Re-read the
+      // file on every poll and require snapshot revision == on-disk revision at
+      // that moment; if the watcher coalesced past a loop revision (or an external
+      // writer moves the file) the disk target moves with the newest write.
+      // F-12: retain the last disk revision observed by the polling assertion and
+      // report it in the failure diagnostic — a single pre-read value would pin a
+      // stale revision while the waitFor failed against the fresh disk value.
+      let lastObservedDiskRevision: number | undefined;
       const assertObservedMatchesDisk = async () => {
         const diskRevision = (JSON.parse(await readFile(filePath, "utf8")) as { revision: number }).revision;
+        lastObservedDiskRevision = diskRevision;
         const next = runtime.runtime.registryService.getSnapshot()!;
         const m = /^kanbanos-builtin:(\d+):/.exec(next.config.kanbanosBuiltinRevision);
         expect(m).toBeTruthy();
         expect(Number(m![1])).toBe(diskRevision);
         expect(next.account.basedOnKanbanOSBuiltinRevision).toBe(next.config.kanbanosBuiltinRevision);
       };
-      void onDiskRevision;
       try {
         await vi.waitFor(assertObservedMatchesDisk, { timeout: 1_000, interval: 50 });
       } catch (error) {
         const snapshotRevision = runtime.runtime.registryService.getSnapshot()?.config.kanbanosBuiltinRevision;
         throw new Error(
-          `builtin revision ${onDiskRevision} snapshot did not catch up after ${attempts} attempts (latest on disk=${onDiskRevision}, snapshot=${String(snapshotRevision)})`,
+          `builtin revision ${String(lastObservedDiskRevision)} snapshot did not catch up after ${attempts} attempts (latest on disk=${String(lastObservedDiskRevision)}, snapshot=${String(snapshotRevision)})`,
           { cause: error ?? undefined },
         );
       }

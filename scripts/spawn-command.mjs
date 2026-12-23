@@ -72,6 +72,58 @@ export function quoteWindowsShellCommand(command, options = {}) {
   return windowsShellNeedsQuotePattern.test(command) ? `"${command}"` : command;
 }
 
+// F-11 (round-2): a where-resolved pnpm.cmd/pnpm.exe must prove provenance, not
+// just shape. UNC/device/drive-relative candidates and any path under a merely
+// PATH-writable directory are rejected outright; only a drive-absolute local
+// path under a trusted installation root is accepted for shell execution:
+// explicit toolchain homes (PNPM_HOME / Volta / npm prefix), the standard
+// per-user pnpm (%LOCALAPPDATA%\pnpm) and npm (%APPDATA%\npm) locations,
+// admin-writable Program Files / Windows, or the directory of the running
+// node.exe (where Node ships its corepack/npm pnpm shims). The unsigned .cmd
+// shim cannot carry a signature check, so the trusted root is the anchor;
+// env roots carrying %VAR%/!VAR! expansion are ignored (fail closed), and
+// ".." segments never normalize past a root.
+export function isTrustedWindowsPnpmPath(
+  candidate,
+  env = process.env,
+  execPath = process.execPath,
+) {
+  if (typeof candidate !== "string") return false;
+  const normalize = (value) => {
+    if (typeof value !== "string") return null;
+    const v = value.trim().replace(/\//g, "\\").replace(/\\+$/, "");
+    if (!/^[a-zA-Z]:\\/.test(v) || /[%!]/.test(v)) return null;
+    const segments = [];
+    for (const seg of v.slice(2).split("\\")) {
+      if (seg === "" || seg === ".") continue;
+      if (seg === "..") return null;
+      segments.push(seg.toLowerCase());
+    }
+    return `${v.slice(0, 2).toLowerCase()}\\${segments.join("\\")}`;
+  };
+  const normalized = normalize(candidate);
+  if (!normalized) return false;
+  const basename = normalized.split("\\").pop();
+  if (basename !== "pnpm.cmd" && basename !== "pnpm.exe") return false;
+  const roots = [];
+  const addRoot = (value) => {
+    const n = normalize(value);
+    if (n) roots.push(n);
+  };
+  addRoot(env.PNPM_HOME);
+  addRoot(env.npm_config_prefix);
+  if (env.LOCALAPPDATA) addRoot(`${env.LOCALAPPDATA}\\pnpm`);
+  if (env.APPDATA) addRoot(`${env.APPDATA}\\npm`);
+  if (env.VOLTA_HOME) addRoot(`${env.VOLTA_HOME}\\bin`);
+  addRoot(env.ProgramFiles);
+  addRoot(env["ProgramFiles(x86)"]);
+  addRoot(env.ProgramW6432);
+  if (env.SystemDrive) addRoot(`${env.SystemDrive}\\Windows`);
+  const nodePath = normalize(execPath);
+  if (nodePath) roots.push(nodePath.slice(0, nodePath.lastIndexOf("\\")));
+  return roots.some((root) => normalized.startsWith(`${root}\\`));
+}
+
 // spawnSync 被信号终止时 status 为 null；映射为显式失败码 1（由调用方记录 signal），
 // 不能用 `status ?? 1` 静默吞掉信号语义。0 表示成功。
 export function spawnFailureExitCode(result) {

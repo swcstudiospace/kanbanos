@@ -6,6 +6,7 @@
 // the resolved pnpm.cmd/pnpm.exe full path through cmd.exe with quoted args.
 import { spawnSync } from "node:child_process";
 import {
+  isTrustedWindowsPnpmPath,
   quoteArgsForWindowsShell,
   quoteWindowsShellCommand,
   resolveSpawnRuntimeOptions,
@@ -31,7 +32,10 @@ const resolveWindowsPnpmPath = () => {
       // returning any other (even safe-looking) executable is skipped.
       const basename = candidate.split(/[\\/]/).pop() || "";
       if (basename.toLowerCase() !== name) continue;
-      if (!/^[a-zA-Z]:[\\/]/.test(candidate) && !candidate.startsWith("\\\\")) continue;
+      // F-11 (round-2): provenance, not just shape — reject UNC/device paths
+      // and any candidate outside a trusted local installation root (a
+      // pnpm shim planted in a writable PATH directory must not execute).
+      if (!isTrustedWindowsPnpmPath(candidate)) continue;
       // F-3: 严格校验只适用于此处从 `where` 解析出的 pnpm 路径（共享 quote helper
       // 不再拒绝字面 %/!）：含 %/! 的候选可能借 cmd 变量展开改道，跳过而非插值进命令行。
       if (/[%!&|<>^"();]/.test(candidate)) continue;
@@ -53,7 +57,7 @@ if (process.platform === "win32" && !windowsPnpmPath) {
   // Fail closed: silently falling back to bare `pnpm` via cmd.exe can resolve a
   // different shim (.ps1/corepack) than `where` intended, and a missing pnpm then
   // surfaces only as an opaque downstream step failure.
-  console.error("auto-update-source-security-smoke: pnpm.cmd/pnpm.exe not found via `where` on win32; refusing bare-pnpm shell fallback");
+  console.error("auto-update-source-security-smoke: no trusted pnpm.cmd/pnpm.exe found via `where` on win32; refusing bare-pnpm shell fallback");
   process.exit(1);
 }
 // F-20: ComSpec must be cmd.exe (or unset=default cmd.exe); a hijacked ComSpec alters parsing.
