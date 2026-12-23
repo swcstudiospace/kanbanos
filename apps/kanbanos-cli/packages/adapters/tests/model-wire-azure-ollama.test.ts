@@ -496,14 +496,19 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     await expect(brokenLoopback(url, { method: "POST", body: "{}" })).rejects.toThrow(/forged tool_calls/);
   });
 
-  it("ollama keyless loopback: plain http refused on pinned origin, pinned https admitted", async () => {
+  it("ollama keyless loopback: pinned http admitted for text-only, pinned https admitted, mismatched pin refused", async () => {
     const underlying = vi.fn<typeof fetch>(async () => Response.json({ choices: [{ message: { role: "assistant", content: "ok" }, finish_reason: "stop" }] }));
     const httpPinned = createOllamaChatFetch(underlying, { expectedBaseUrl: "http://localhost:11434/v1" });
-    await expect(httpPinned("http://localhost:11434/v1/chat/completions", { method: "POST", body: '{"messages":[{"role":"user","content":"secret"}]}' })).rejects.toThrow(/plain-http loopback is unauthenticated/);
-    expect(underlying).not.toHaveBeenCalled();
+    await httpPinned("http://localhost:11434/v1/chat/completions", { method: "POST", body: '{"messages":[{"role":"user","content":"hi"}]}' });
+    expect(underlying).toHaveBeenCalledTimes(1);
     const httpsPinned = createOllamaChatFetch(underlying, { expectedBaseUrl: "https://localhost:11434/v1" });
     await httpsPinned("https://localhost:11434/v1/chat/completions", { method: "POST", body: "{}" });
-    expect(underlying).toHaveBeenCalledTimes(1);
+    expect(underlying).toHaveBeenCalledTimes(2);
+    // A request origin that does not equal the pin exactly is refused
+    // before anything is sent, over http and https alike.
+    await expect(httpPinned("http://127.0.0.1:11434/v1/chat/completions", { method: "POST", body: "{}" })).rejects.toThrow(/loopback/);
+    await expect(httpsPinned("http://localhost:11434/v1/chat/completions", { method: "POST", body: "{}" })).rejects.toThrow(/loopback/);
+    expect(underlying).toHaveBeenCalledTimes(2);
   });
 
   it("assistant-text strip fetch: redirect:error forced on no-op and stripped branches (string and Request)", async () => {
