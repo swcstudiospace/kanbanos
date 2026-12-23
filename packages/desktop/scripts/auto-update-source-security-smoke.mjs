@@ -35,8 +35,8 @@ import { _electron } from "playwright-core";
 // F-35: 只识别唯一的已知变体旗标；任意位置的同名值/未知参数不得静默切变体。
 const smokeArgs = process.argv.slice(2);
 // 旧合并脚本名 test:auto-update-source-security-smoke 已在 package.json 恢复为兼容 shim
-// （依次调用 default/appimage 两拆分名；nsis 仅 win32、经 :nsis 单独运行，不进 shim 以免
-// 非 win32 宿主在变体通过后仍因退出 2 整体失败）；--all-legacy 仍落入下方未知参数校验退出 2。
+// （依次调用 default/appimage 拆分名，并在 win32 上条件追加 :nsis——非 win32 不运行 nsis
+// 以免退出 2 使整体失败，win32 则保留旧名 NSIS 覆盖且失败大声传播）；--all-legacy 仍落入未知参数校验退出 2。
 const knownVariantFlags = ["--nsis", "--appimage"];
 if (smokeArgs.length > 1 || (smokeArgs.length === 1 && !knownVariantFlags.includes(smokeArgs[0]))) {
   console.error("auto-update-source-security-smoke: unknown or conflicting arguments: " + smokeArgs.join(" ") + " (expected no args, --nsis, or --appimage)");
@@ -97,7 +97,7 @@ function scrubSmokeText(text) {
   const cacheKey = [tokenForScrub, errorForScrub, rawSecretForScrub].join('\0');
   if (cacheKey !== scrubCacheKey) {
     scrubCacheKey = cacheKey;
-    const sepRegex = (value) => new RegExp(value.split('').map((ch) => ch.replace(/[.*+?^\${}()|[\\]\\\\]/g, (m) => '\\\\' + m)).join('[\\s|,;"\\']*'), 'g');
+    const sepRegex = (value) => new RegExp(value.split('').map((ch) => ch.replace(/[.*+?^\${}()|[\\]\\\\]/g, (m) => '\\\\' + m)).join('[\\\\s|,;"\\']*'), 'g');
     const fragments = new Set();
     for (const value of [tokenForScrub, errorForScrub]) {
       if (!value) continue;
@@ -264,8 +264,8 @@ function scrubSmokeValue(v) {
   autoUpdater.quitAndInstall = () => { order.push('install'); };
   app.relaunch = () => { order.push('relaunch'); };
   const exitCalls = [];
-  const originalAppExit = app.exit.bind(app);
-  app.exit = (code) => { exitCalls.push(code ?? null); originalAppExit(code); };
+  // 只记录、不调用原始 app.exit：真实退出会杀死进程使 SOURCE_SMOKE_RESULT 永不发出，外层断言永远观察不到违规。
+  app.exit = (code) => { exitCalls.push(code ?? null); };
   await initAutoUpdater({
     settingService,
     onBeforeQuitAndInstall: async () => { order.push('prepare'); },
@@ -543,10 +543,10 @@ await build({
           function unquotePowerShellLiteral(literal) { return literal.replace(/''/g, "'").replace(/[‘’‚‛]/g, (q) => q + q).replace(/([‘’‚‛])\\1/g, "$1"); }
           function extractPowerShellLiteral(command, name) {
             const esc = name.replace(/[.*+?^\${}()|[\\]\\\\]/g, (hit) => '\\\\' + hit);
-            const match = command.match(new RegExp(esc + "\\s*=\\s*'((?:[^']|'')*)'\\s*;"));
+            const match = command.match(new RegExp(esc + "\\\\s*=\\\\s*'((?:[^']|'')*)'\\\\s*;"));
             if (match) return unquotePowerShellLiteral(match[1]);
             // 兜底排版引号定界（escapePowerShellLiteral 双写 ‘ ’ ‚ ‛，回退时成对还原）。
-            const smart = command.match(new RegExp(esc + "\\s*=\\s*[‘’‚‛](.*?)['‘’‚‛]\\s*;", "s"));
+            const smart = command.match(new RegExp(esc + "\\\\s*=\\\\s*[‘’‚‛](.*?)['‘’‚‛]\\\\s*;", "s"));
             return smart ? unquotePowerShellLiteral(smart[1]) : null;
           }
           export function execFile(file, args, options, callback) {
@@ -948,8 +948,9 @@ async function runFixture(scenario, root, extraEnv) {
     thrownError = error;
     if (error && typeof error.message === "string") error.message = scrub(error.message);
   } finally {
-    if (activeTerminateHandler === onTerminate) activeTerminateHandler = null;
+    // 先删密钥目录再注销处理器：先清空会在 await rm 窗口内让信号命中空处理器直接退出 143、留密钥未删。
     try { if (secretDir) await rm(secretDir, { recursive: true, force: true }); } catch (error) { cleanupError ??= error; }
+    if (activeTerminateHandler === onTerminate) activeTerminateHandler = null;
     // F-15: 落盘日志用单独脱敏副本；output 原样保留供下方 SOURCE_SMOKE_RESULT 解析，
     // 不再对整行（含已解析证据字段）做父进程片段替换而改写值。
     const persistedOutput = scrub(output);
