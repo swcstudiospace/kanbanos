@@ -638,4 +638,37 @@ describe("bedrock-converse-stream wire mapping", () => {
       ).rejects.toThrow(/Truncated Amazon Bedrock event stream: missing messageStop/);
     }
   });
+
+  it("consecutive same-role messages merge into one alternating Bedrock message", async () => {
+    let seenBody: { messages?: Array<{ role?: string; content?: unknown }> } = {};
+    const underlying = vi.fn<typeof fetch>(async (input, init) => { seenBody = (await new Request(input, init).json()) as typeof seenBody; return new Response(bedrockFrames(), { headers: { "content-type": "application/vnd.amazon.eventstream" } }); });
+    const shim = createBedrockConverseFetch(underlying, { apiKey: TEST_CREDENTIALS });
+    await shim("https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions", {
+      method: "POST",
+      body: JSON.stringify({
+        model: "m",
+        messages: [
+          { role: "user", content: "a" },
+          { role: "user", content: "b" },
+          { role: "assistant", content: "c" },
+          { role: "assistant", content: "d", tool_calls: [{ id: "t1", function: { name: "f", arguments: "{}" } }] },
+          { role: "tool", tool_call_id: "t1", content: "result" },
+          { role: "user", content: "after-tool" },
+          { role: "tool", tool_call_id: "t2", content: "result-2" },
+        ],
+      }),
+    });
+    expect(seenBody.messages).toEqual([
+      { role: "user", content: [{ text: "a" }, { text: "b" }] },
+      { role: "assistant", content: [{ text: "c" }, { text: "d" }, { toolUse: { toolUseId: "t1", name: "f", input: {} } }] },
+      {
+        role: "user",
+        content: [
+          { toolResult: { toolUseId: "t1", content: [{ text: "result" }] } },
+          { text: "after-tool" },
+          { toolResult: { toolUseId: "t2", content: [{ text: "result-2" }] } },
+        ],
+      },
+    ]);
+  });
 });

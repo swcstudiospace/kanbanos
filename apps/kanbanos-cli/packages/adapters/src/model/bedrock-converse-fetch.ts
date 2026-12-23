@@ -342,6 +342,19 @@ function buildConverseRequest(body: {
 }): Record<string, unknown> {
   const system: Array<{ text: string }> = [];
   const messages: Array<Record<string, unknown>> = [];
+  // Bedrock Converse requires alternating user/assistant roles; OpenAI
+  // histories may repeat a role consecutively (or follow tool results with
+  // a user turn), so append blocks to the trailing same-role message
+  // instead of pushing a new one (mirrors the Kiro translator's userTurn).
+  const pushMessage = (role: string, content: Array<Record<string, unknown>>): void => {
+    const last = messages.at(-1);
+    const lastContent = last?.role === role ? last["content"] : undefined;
+    if (Array.isArray(lastContent)) {
+      (lastContent as Array<Record<string, unknown>>).push(...content);
+    } else {
+      messages.push({ role, content });
+    }
+  };
   for (const message of body.messages ?? []) {
     if (message.role === "system" || message.role === "developer") {
       const text = openAiText(message.content);
@@ -356,27 +369,16 @@ function buildConverseRequest(body: {
           toolUse: { toolUseId: call.id ?? `tool_${index}`, name: call.function?.name ?? "", input },
         });
       }
-      messages.push({ role: "assistant", content: content.length > 0 ? content : [{ text: "" }] });
+      pushMessage("assistant", content.length > 0 ? content : [{ text: "" }]);
     } else if (message.role === "tool") {
       const blocks = openAiBlocks(message.content);
       const toolBlock = {
         toolResult: { toolUseId: message.tool_call_id ?? "", content: blocks.length > 0 ? blocks : [{ text: "" }] },
       };
-      const last = messages.at(-1);
-      const lastContent = last?.["content"];
-      if (
-        last?.role === "user" &&
-        Array.isArray(lastContent) &&
-        lastContent.length > 0 &&
-        lastContent.every((b) => typeof b === "object" && b !== null && "toolResult" in b)
-      ) {
-        (lastContent as Array<Record<string, unknown>>).push(toolBlock);
-      } else {
-        messages.push({ role: "user", content: [toolBlock] });
-      }
+      pushMessage("user", [toolBlock]);
     } else {
       const blocks = openAiBlocks(message.content);
-      messages.push({ role: "user", content: blocks.length > 0 ? blocks : [{ text: "" }] });
+      pushMessage("user", blocks.length > 0 ? blocks : [{ text: "" }]);
     }
   }
   const tools = Array.isArray(body.tools)
