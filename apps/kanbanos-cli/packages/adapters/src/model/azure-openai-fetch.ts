@@ -183,7 +183,7 @@ async function readAzureRequestText(input: RequestInfo | URL, init?: RequestInit
  * present in input) assistant message text is blanked before replay —
  * same discipline as the Bedrock/Kiro/Ollama-Cloud strippers. No-op when
  * nothing changes. */
-function stripAzureAssistantTextForToolsEnabled(raw: string): string | undefined {
+export function stripAzureAssistantTextForToolsEnabled(raw: string): string | undefined {
   let parsed: unknown;
   try { parsed = JSON.parse(raw) as unknown; } catch { return undefined; }
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;

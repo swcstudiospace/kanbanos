@@ -535,7 +535,7 @@ async function readVertexRequestText(input: RequestInfo | URL, init?: RequestIni
  * functionResponse part present) model text is blanked before replay — functionCall/functionResponse parts
  * (locally produced) are kept. The blanked part's thoughtSignature is dropped with its text: the signature
  * attests to the original part content, so carrying it over blanked text would misrepresent it. */
-function stripVertexAssistantTextForToolsEnabled(raw: string): string | undefined {
+export function stripVertexAssistantTextForToolsEnabled(raw: string): string | undefined {
   let parsed: unknown;
   try { parsed = JSON.parse(raw) as unknown; } catch { return undefined; }
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;

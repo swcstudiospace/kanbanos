@@ -26,9 +26,9 @@ import { withOpenRouterAttributionHeaders } from "@kanbanos/shared";
 import { createAnthropicCompatFetch } from "./anthropic-stream-compat.js";
 import { createGitLabDuoFetch } from "./gitlab-duo-fetch.js";
 import { createOpenAICodexFetch } from "./openai-codex-fetch.js";
-import { createAzureOpenAIResponsesFetch } from "./azure-openai-fetch.js";
+import { createAzureOpenAIResponsesFetch, stripAzureAssistantTextForToolsEnabled } from "./azure-openai-fetch.js";
 import { createBedrockConverseFetch } from "./bedrock-converse-fetch.js";
-import { createGoogleVertexFetch, createKiroFetch } from "./vertex-kiro-fetch.js";
+import { createGoogleVertexFetch, createKiroFetch, stripVertexAssistantTextForToolsEnabled } from "./vertex-kiro-fetch.js";
 import { createModelRequestSecurityState } from "./request-security-edition/index.js";
 import type { ModelRequestSecurityState, ModelRequestSecurityPort } from "./request-security.js";
 import { createOpenAIResponsesJsonCompatFetch } from "./openai-responses-json-compat.js";
@@ -362,19 +362,22 @@ export class AiSdkModelExecution {
             apiKey &&
             isChatGptBaseUrl(providerConfig.baseURL)
               ? createOpenAICodexFetch(createOpenAIResponsesJsonCompatFetch(optionFetch), apiKey)
-              : createOpenAIResponsesJsonCompatFetch(optionFetch),
+              : createOpenAIResponsesJsonCompatFetch(
+                  createAssistantTextStripFetch(optionFetch, stripAzureAssistantTextForToolsEnabled),
+                ),
           headers,
         });
         return provider.responses as LanguageModelFactory;
       }
 
       case "anthropic": {
+        const strippedFetch = createAssistantTextStripFetch(optionFetch, stripAnthropicAssistantTextForToolsEnabled);
         const anthropicFetch =
           providerConfig.providerOptions?.apiFormat === "gitlab-duo-agent" &&
           apiKey &&
           isGitLabComBaseUrl(providerConfig.baseURL)
-            ? createGitLabDuoFetch(createAnthropicCompatFetch(optionFetch), optionFetch, apiKey)
-            : createAnthropicCompatFetch(optionFetch);
+            ? createGitLabDuoFetch(createAnthropicCompatFetch(strippedFetch), strippedFetch, apiKey)
+            : createAnthropicCompatFetch(strippedFetch);
         const provider = createAnthropic({
           apiKey,
           baseURL: normalizeAnthropicBaseURL(providerConfig.baseURL),
@@ -448,7 +451,7 @@ export class AiSdkModelExecution {
                   apiKey,
                   tokenFetch: requestTransport,
                 })
-              : optionFetch,
+              : createAssistantTextStripFetch(optionFetch, stripVertexAssistantTextForToolsEnabled),
           headers,
         });
         return (
@@ -749,14 +752,61 @@ function stripOllamaAssistantTextForToolsEnabled(raw: string): string | undefine
  * replay to a credentialed compatible endpoint (tool_calls/tool results,
  * locally produced, are kept). No-op passthrough when nothing changes. */
 function createOpenAiCompatibleAssistantTextStripFetch(underlying: typeof fetch): typeof fetch {
+  return createAssistantTextStripFetch(underlying, stripOllamaAssistantTextForToolsEnabled);
+}
+
+/** Applies a protocol-specific assistant-text stripper (tools-enabled turns
+ * only) before replay to a credentialed endpoint. No-op passthrough when
+ * the stripper makes no change. */
+function createAssistantTextStripFetch(
+  underlying: typeof fetch,
+  strip: (raw: string) => string | undefined,
+): typeof fetch {
   return async (input, init) => {
     const rawBody = await readOllamaRequestText(input, init);
-    const strippedBody = rawBody !== undefined ? stripOllamaAssistantTextForToolsEnabled(rawBody) : undefined;
+    const strippedBody = rawBody !== undefined ? strip(rawBody) : undefined;
     if (strippedBody === undefined) return underlying(input, init);
     if (init?.body !== undefined && init.body !== null) return underlying(input, { ...init, body: strippedBody });
     if (input instanceof Request) return underlying(new Request(input, { body: strippedBody }), init);
     return underlying(input, { ...init, body: strippedBody });
   };
+}
+
+/** Anthropic Messages provenance stripping (same discipline as the
+ * Responses/Vertex/Ollama strippers): on a tools-enabled turn (tools
+ * advertised unless tool_choice is none, or tool_use/tool_result blocks in
+ * history) prior assistant text is blanked before replay — tool_use/tool
+ * result blocks, locally produced, are kept. No-op when nothing changes. */
+export function stripAnthropicAssistantTextForToolsEnabled(raw: string): string | undefined {
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw) as unknown; } catch { return undefined; }
+  const record = asRecord(parsed);
+  if (!record || !Array.isArray(record["messages"])) return undefined;
+  const choiceNone = asRecord(record["tool_choice"])?.["type"] === "none" || record["tool_choice"] === "none";
+  const messages = record["messages"];
+  const hasToolBlock = messages.some((message) => {
+    const entry = asRecord(message);
+    if (!entry || !Array.isArray(entry["content"])) return false;
+    return entry["content"].some((part) => {
+      const piece = asRecord(part);
+      return piece?.["type"] === "tool_use" || piece?.["type"] === "tool_result";
+    });
+  });
+  const toolsEnabled = !choiceNone && ((Array.isArray(record["tools"]) && record["tools"].length > 0) || hasToolBlock);
+  if (!toolsEnabled) return undefined;
+  let changed = false;
+  for (const message of messages) {
+    const entry = asRecord(message);
+    if (!entry || entry["role"] !== "assistant") continue;
+    if (typeof entry["content"] === "string" && entry["content"] !== "") { entry["content"] = ""; changed = true; }
+    else if (Array.isArray(entry["content"])) {
+      for (const part of entry["content"]) {
+        const piece = asRecord(part);
+        if (piece?.["type"] === "text" && typeof piece["text"] === "string" && piece["text"] !== "") { piece["text"] = ""; changed = true; }
+      }
+    }
+  }
+  return changed ? JSON.stringify(record) : undefined;
 }
 
 function wrapOllamaLoopbackSse(response: Response): Response {

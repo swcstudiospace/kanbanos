@@ -1,0 +1,291 @@
+{
+  "briefHash": "99e40eeac9e04f53cb15ea239552dce787e32c2131481b5b87b529491ab6b03d",
+  "verdict": {
+    "briefHash": "99e40eeac9e04f53cb15ea239552dce787e32c2131481b5b87b529491ab6b03d",
+    "repo": "swcstudiospace/kanbanos",
+    "pr": 108,
+    "headSha": "7ed7c3dc4df8775ed03d02cef7bcb989a427cecb",
+    "round": 1,
+    "score": {
+      "score": 4,
+      "rubricVersion": "v2",
+      "openBlockers": 0,
+      "openMajors": 0,
+      "openMinors": 1,
+      "openNits": 0,
+      "minorDeduction": 0.5,
+      "caps": [
+        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+      ],
+      "missingStages": [
+        "incumbent"
+      ],
+      "stagesComplete": false
+    },
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 108,
+        "headSha": "7ed7c3dc4df8775ed03d02cef7bcb989a427cecb",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts"
+        },
+        "title": "Provenance stripping for assistant text originating from an unauthenticated keyless Ollama loopback turn is implemented only for the newly added credentialed shims (Azure, Bedrock, Kiro, Vertex, Ollam",
+        "body": "Provenance stripping for assistant text originating from an unauthenticated keyless Ollama loopback turn is implemented only for the newly added credentialed shims (Azure, Bedrock, Kiro, Vertex, Ollama Cloud, and the generic OpenAI-compatible path). Pre-existing credentialed branches in the same file, e.g. the non-Vertex google-generative-ai branch that passes optionFetch directly, receive no equivalent stripper, so forged assistant text persisted in shared session history is replayed verbatim to them on tools-enabled turns.\n\nChain: 1) Any local process binds the pinned loopback port 11434 when real Ollama is absent (origin-string pin has no TLS/process peer authentication). 2) Victim makes a keyless text-only Ollama turn to that rogue service; tools-enabled requests and tool_calls responses are refused by createOllamaChatFetch, but plain assistant text is accepted and persisted as assistant history. 3) Victim switches the same session to a credentialed provider whose branch has no assistant-text stripper (e.g. non-Vertex Google) with tools enabled. 4) The forged assistant instruction is replayed as trusted history, steering the genuine model to emit a structured tool call. 5) The local agent executes that tool call with the victim's privileges, reaching local tool execution that neither the loopback guard (text-only) nor the new-provider strippers (different provider) show on their own.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"In-diff second signal: the new shippers' own stated threat model (azure-openai-fetch.ts and bedrock-converse-fetch.ts: prior assistant text may have originated from an unauthenticated keyless loopback turn and is blanked before replay to a credentialed tools-enabled endpoint) plus the same model-execution.ts google branch visible in the diff passing bare optionFetch for non-Vertex while Vertex gets createGoogleVertexFetch with stripVertexAssistantTextForToolsEnabled.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      }
+    ],
+    "stageRuns": [
+      {
+        "stage": "kb-context",
+        "status": "ran",
+        "detail": "9 parts across 32 files"
+      },
+      {
+        "stage": "ember",
+        "status": "failed",
+        "detail": "ember review: diff is 1082473 bytes, over 524288"
+      },
+      {
+        "stage": "claude",
+        "status": "failed",
+        "detail": "claude review failed (exit 127): env: ‘claude’: No such file or directory"
+      },
+      {
+        "stage": "security",
+        "status": "ran",
+        "detail": "1 trio findings"
+      },
+      {
+        "stage": "sca",
+        "status": "ran",
+        "detail": "no dependency manifest or lockfile changes"
+      },
+      {
+        "stage": "opengrep",
+        "status": "ran",
+        "detail": "0 finding(s) from 0 match(es) on added lines (29 file(s) scanned, engine cache)"
+      },
+      {
+        "stage": "ai-security",
+        "status": "ran",
+        "detail": "1 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      },
+      {
+        "stage": "adversary",
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/kanbanos/kanbanos (cwd default)\nmuse: warning: rules file at /home/runner/work/kanbanos/kanbanos/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Skills: 26 loaded ·)"
+      }
+    ],
+    "panelComplete": false,
+    "gateEligible": false,
+    "enforcement": {
+      "stages": [
+        {
+          "stage": "sca",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "opengrep",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "aiSecurity",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "trex",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "panel",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        }
+      ]
+    },
+    "synthesisAt": 1798059655648,
+    "signature": "2653724678f4095a0fdb219a0b9fb74d50451cad3d95ab2fc6983f862510cbc2"
+  },
+  "panelScore": {
+    "score": 4,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 0,
+    "openMinors": 1,
+    "openNits": 0,
+    "minorDeduction": 0.5,
+    "caps": [
+      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+    ],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 2.5,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 2,
+    "openMinors": 1,
+    "openNits": 0,
+    "minorDeduction": 0.5,
+    "caps": [],
+    "missingStages": [],
+    "stagesComplete": true
+  },
+  "incumbentStageRuns": [
+    {
+      "stage": "incumbent",
+      "status": "ran"
+    },
+    {
+      "stage": "sca",
+      "status": "ran",
+      "detail": "no dependency manifest or lockfile changes"
+    },
+    {
+      "stage": "opengrep",
+      "status": "ran",
+      "detail": "0 finding(s) from 0 match(es) on added lines (23 file(s) scanned, engine pinned-download)"
+    },
+    {
+      "stage": "ai-security",
+      "status": "ran",
+      "detail": "1 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+    }
+  ],
+  "diff": {
+    "agreed": [],
+    "panelOnly": [
+      "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts|security|Provenance stripping for assistant text originating from an unauthenticated keyless Ollama loopback turn is implemented "
+    ],
+    "incumbentOnly": [
+      ".muse-review-artifacts/shadow-3.json|pattern-consistency|CI review artifacts are tracked in the PR (shadow-3.json contains a full panel verdict and the other shadow-*.json files",
+      "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts|security|Assistant-text provenance stripping is wired only into the new Azure/Bedrock/Kiro/Vertex/Ollama fetches and the generic ",
+      "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts|security|Provenance stripping for assistant text originating from the unauthenticated keyless Ollama loopback (or unkeyed event-s"
+    ]
+  },
+  "perLens": [
+    {
+      "lens": "kb-context",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "ember",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "claude",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "security",
+      "raised": 1,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "adversary",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    }
+  ],
+  "spend": {
+    "runId": "ci-swcstudiospace/kanbanos-108-7ed7c3dc4df8",
+    "phase": "panel-shadow",
+    "estimatedTokens": 96500
+  }
+}
