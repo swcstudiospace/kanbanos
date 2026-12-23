@@ -314,11 +314,8 @@ function scrubSmokeValue(v) {
         return 'generic';
       } catch { return null; }
     }
-    const lastCall = feedCalls.at(-1)?.[0];
-    if (lastCall && typeof lastCall.provider === 'string') {
-      if (lastCall.provider === 'github') return lastCall.owner === 'swcstudiospace' && lastCall.repo === 'kanbanos' ? 'github' : 'github-unverified';
-      return lastCall.provider;
-    }
+    // F-38: getFeedURL() 已采样但为空/不可解析时不得回退最后一条 feedCall——陈旧 lastCall
+    // 会掩盖其后绕过捕获包装的内部 feed 替换；requireApplied 场景严格要求采样值为 github。
     if (!feed || typeof feed !== 'object') return null;
     if (feed.provider === 'github') return feed.owner === 'swcstudiospace' && feed.repo === 'kanbanos' ? 'github' : 'github-unverified';
     return typeof feed.provider === 'string' ? feed.provider : null;
@@ -327,7 +324,11 @@ function scrubSmokeValue(v) {
   let downloadVerifyResult = 'not-probed';
   if (!scenario.packaged || scenario.triggerInstall) {
     if (process.platform === 'win32' && scenario.packaged && typeof autoUpdater.verifyUpdateCodeSignature === 'function') {
+      // F-34: probe 的 verify/unexpected 记录与 quitAndInstall 顺序无关，探针前后截断 order，
+      // 否则真实 win32 上探针多出的前导 verify 会污染 verify->prepare->install 断言。
+      const probeOrderLength = order.length;
       try { downloadVerifyResult = await autoUpdater.verifyUpdateCodeSignature(installerPath); } catch (error) { downloadVerifyResult = 'threw:' + String(error && error.message ? error.message : error); }
+      order.length = probeOrderLength;
     }
     if (!scenario.packaged) {
       try { await waitFor(() => getAutoUpdaterState().kind === 'update-downloaded', 'update-downloaded state'); }
@@ -371,8 +372,8 @@ function scrubSmokeValue(v) {
     checkStubStillInstalledAtInit = autoUpdater.checkForUpdates === stubCheckForUpdates;
     // F-34/F-18: getFeedURL() 返回 URL 字符串而非 options 对象，故由该 URL 派生 applied provider：
     // api.github.com/repos/<owner>/<repo>/... 且 owner/repo 精确匹配才记 'github'；github 主机但
-    // owner/repo 不符或不可解析记 'github-unverified'，其它 URL 记 'generic'。仅当 URL 为空/不可用
-    // 时回退到最后一条捕获的 feedCall 显式字段，绝不凭构造器名冒充。
+    // owner/repo 不符或不可解析记 'github-unverified'，其它 URL 记 'generic'。URL 为空/不可用
+    // 时记 null（F-38：绝不回退陈旧 feedCall），绝不凭构造器名冒充。
     // feedProviderOf: see hoisted definition above (shared with triggerInstall branch).
     try {
       const feed = typeof autoUpdater.getFeedURL === 'function' ? autoUpdater.getFeedURL() : null;
@@ -411,7 +412,9 @@ function scrubSmokeValue(v) {
           if (!settledOutcome) settledOutcome = { settled: false };
           // F-13: 超时不因宽限内 settle 被洗成 resolved/rejected：保持 timeout: 前缀由外层失败关闭；
           // 宽限内未 settle 也不再 throw 丢弃证据，记 timeout outcome 后照常发出并由 settle 后重采/静默窗口取证。
-          if (!settledOutcome.settled) { realCheckOutcome = 'timeout:did-not-settle-within-grace'; } else if (settledOutcome.ok) {
+          // F-35: 宽限后重采 evil 计数写入 outcome；未 settle 者保持 timeout: 前缀由父进程失败关闭，
+          // 不以采样时 evil=0 洗白可能在宽限后（进程退出前）迟到的 evil 命中。
+          if (!settledOutcome.settled) { realCheckOutcome = 'timeout:did-not-settle-within-grace:evil=' + evilRequests.length; } else if (settledOutcome.ok) {
             realCheckOutcome = 'timeout:late-settled-resolved';
           } else {
             const lateMessage = String(settledOutcome.error && settledOutcome.error.message ? settledOutcome.error.message : settledOutcome.error);
@@ -437,10 +440,13 @@ function scrubSmokeValue(v) {
   // F-13: 打包非安装路径在出证前等 evil/trusted 请求数静默 2s（上限 8s）：迟到重试落在窗口内被重采，
   // 不再在采样后命中 evil 服务；超时 outcome 已由上方保持 timeout: 前缀、不洗白。
   if (scenario.packaged && !scenario.triggerInstall) {
+    // F-35: skipRealCheck 变体无真实 check，静默窗口是唯一迟到 evil 命中防线，故要求更长静默（5s 而非 2s）；
+    // 窗口后紧随的取证/退出间不再插入长等待，命中在进程退出后不可能（同进程 evil 服务随退出消亡）。
+    const requiredQuietMs = scenario.skipRealCheck ? 5000 : 2000;
     let lastCount = trustedRequests.length + evilRequests.length;
     let quietSince = Date.now();
-    const quietDeadline = Date.now() + 8000;
-    while (Date.now() - quietSince < 2000 && Date.now() < quietDeadline) {
+    const quietDeadline = Date.now() + requiredQuietMs + 8000;
+    while (Date.now() - quietSince < requiredQuietMs && Date.now() < quietDeadline) {
       await new Promise((done) => setTimeout(done, 250));
       const c = trustedRequests.length + evilRequests.length;
       if (c !== lastCount) { lastCount = c; quietSince = Date.now(); }
@@ -513,8 +519,8 @@ await build({
       setup(api) {
         api.onResolve({ filter: /^node:child_process$/ }, () => ({ path: "child", namespace: "smoke-child" }));
         api.onLoad({ filter: /.*/, namespace: "smoke-child" }, () => ({
-          contents: `const { writeFileSync } = require('node:fs');
-          const { resolve: resolvePath } = require('node:path');
+          contents: `const { writeFileSync, realpathSync } = require('node:fs');
+          const { resolve: resolvePath, dirname, basename, sep } = require('node:path');
           // F-39: 只接受 banner 在改写模块对象之前保存的原始实现；缺失或误抓到已改写包装（与当前
           // 模块对象上的函数同一引用）即大声失败，绝不回退到被 banner 改写的 require('child_process')
           // 透传——那会与 banner 层二次记录 unexpected-* 或递归。banner 恒为 bundle 首行先执行，
@@ -545,6 +551,9 @@ await build({
           // banner 委托回插件已注册的 __smokeHelperHandler 走同一替身逻辑、只记一次，
           // 无处理器时 banner 才记 unexpected 后 fake。
           const isHelperTarget = (target) => { const s = String(target || ''); return s.includes('kanbanos-update-signature.exe') || s.includes('powershell.exe'); };
+          // F-37: realpath containment——解析 smoke root 与输出父目录的真实路径（穿透 symlink/junction
+          // 组件）后才允许落盘，词法 startsWith 不足以证明 containment；父目录不存在即失败关闭。
+          const realContainedOutputPath = (raw) => { try { const rootReal = realpathSync(resolvePath(process.env.KANBANOS_SOURCE_SMOKE_ROOT || '')); const real = resolvePath(realpathSync(dirname(resolvePath(raw))), basename(resolvePath(raw))); return (real === rootReal || real.startsWith(rootReal + sep)) ? real : null; } catch { return null; } };
           // F-39: 单计由结构保证（本层直调已校验的原始实现、不经 banner 包装），此处无条件记一次，
           // 不再依赖相邻重复去重（非相邻的二次记录本就无法靠它修复）。
           const noteUnexpected = (name, target) => { (globalThis.__smokeOrder ??= []).push('unexpected-' + name + ':' + target); };
@@ -611,9 +620,8 @@ await build({
                   callback(new Error('powershell target mismatch: ' + subjectPath + ' !== ' + expectedInstaller), '', '');
                   return;
                 }
-                const smokeRootDir = resolvePath(process.env.KANBANOS_SOURCE_SMOKE_ROOT || '');
-                const resolvedOutputPath = resolvePath(outputPath);
-                if (!smokeRootDir || !(resolvedOutputPath === smokeRootDir || resolvedOutputPath.startsWith(smokeRootDir + '/') || resolvedOutputPath.startsWith(smokeRootDir + '\\'))) { (globalThis.__smokeOrder ??= []).push('powershell-mismatch:output-outside-root'); callback(new Error('powershell output path outside smoke root: ' + resolvedOutputPath), '', ''); return; }
+                const resolvedOutputPath = realContainedOutputPath(outputPath);
+                if (!resolvedOutputPath) { (globalThis.__smokeOrder ??= []).push('powershell-mismatch:output-outside-root'); callback(new Error('powershell output path outside smoke root (realpath): ' + outputPath), '', ''); return; }
                 writeFileSync(resolvedOutputPath, JSON.stringify(s.powershellResult), 'utf8');
                 callback(null, '', '');
               } catch (error) { callback(error, '', ''); }
@@ -659,9 +667,8 @@ await build({
                 (globalThis.__smokeOrder ??= []).push('powershell-mismatch:' + subjectPath);
                 throw new Error('powershell target mismatch: ' + subjectPath + ' !== ' + expectedInstaller);
               }
-              const smokeRootDirSync = resolvePath(process.env.KANBANOS_SOURCE_SMOKE_ROOT || '');
-              const resolvedOutputPathSync = resolvePath(outputPath);
-              if (!smokeRootDirSync || !(resolvedOutputPathSync === smokeRootDirSync || resolvedOutputPathSync.startsWith(smokeRootDirSync + '/') || resolvedOutputPathSync.startsWith(smokeRootDirSync + '\\'))) { (globalThis.__smokeOrder ??= []).push('powershell-mismatch:output-outside-root'); throw new Error('powershell output path outside smoke root: ' + resolvedOutputPathSync); }
+              const resolvedOutputPathSync = realContainedOutputPath(outputPath);
+              if (!resolvedOutputPathSync) { (globalThis.__smokeOrder ??= []).push('powershell-mismatch:output-outside-root'); throw new Error('powershell output path outside smoke root (realpath): ' + outputPath); }
               writeFileSync(resolvedOutputPathSync, JSON.stringify(s.powershellResult), 'utf8');
               return asBuffer('');
             }
@@ -757,6 +764,7 @@ if (variant === "nsis") {
     const result = await runFixture({ name: sc.name, packaged: true, triggerInstall: true, tokenMode: "value", feedMode: sc.feedMode || "direct", installAttempts: sc.installAttempts || 1, concurrentInstall: !!sc.concurrentInstall, retryEnvPatch: sc.retryEnvPatch || null }, root, { KANBANOS_NSIS_SCENARIO: JSON.stringify(sc) });
     const installer = installerPathFor(root);
     const expectedOrder = sc.expected.map((step) => (step === "install" || step === "prepare" ? step : step + ":" + installer));
+    assert.equal(result.downloadVerifyResult, null, sc.name + ": download-path verifyUpdateCodeSignature must be a no-op (install-time verification is the only gate)");
     assert.deepEqual(result.installOrder, expectedOrder, sc.name + " executed order (evidence in " + root + ")");
     assert.deepEqual(result.exitCalls, [], sc.name + ": app.exit must not be called (stub records calls instead of silently swallowing termination)");
     assert.ok(!result.installOrder.some((entry) => entry.startsWith("unexpected-")), sc.name + ": banner/plugin must record zero unexpected child_process spawns, got " + result.installOrder.join(","));
@@ -766,7 +774,6 @@ if (variant === "nsis") {
     console.log("NOTE nsis/" + sc.name + " hostPlatform=" + result.hostPlatform + " (bundle-time win32 define on a non-Windows host; not a faithful Windows run)");
     assert.equal(result.evilRequests.length, 0, sc.name + ": packaged evil feed must receive no requests");
     assert.equal(result.defaultOrigin, result.trustedOrigin, sc.name + ": DEFAULT_KANBANOS_ENDPOINT_ORIGIN must be wired via setSmokeOrigin before init");
-    assert.equal(result.downloadVerifyResult, null, sc.name + ": download-path verifyUpdateCodeSignature must be a no-op (install-time verification is the only gate)");
     assert.deepEqual(result.tokenCalls, [], sc.name + ": token resolver must not be invoked on packaged path");
     assert.deepEqual(result.endpointCalls, [], sc.name + ": endpoint resolver must not be invoked on packaged path");
     assert.equal(result.checkStubStillInstalled, true, sc.name + ": checkForUpdates stub installed before init must still be the instance property after init (init must not capture or overwrite it)");
@@ -907,7 +914,10 @@ async function runFixture(scenario, root, extraEnv) {
   // F-11: fragments 与分隔符正则只依赖常量 secret，每 runFixture 预计算一次；
   // scrub/assertNoSensitiveLeak 复用缓存，不再每调用重算片段或重编译数百条 RegExp。
   const secretFragments = [...new Set([...fragmentsOf(SENSITIVE_TOKEN), ...fragmentsOf(SENSITIVE_ERROR)])];
-  const scrubVariants = [...new Set([...encodingsOf(SENSITIVE_TOKEN), ...encodingsOf(SENSITIVE_ERROR), ...secretFragments].filter(Boolean))].sort((a, b) => b.length - a.length);
+  // F-36: 编码片段（base64/hex 等的 8..16 字符切片）也入 scrub 集——落盘 runtime.log 先脱敏后断言，
+  // 截断编码泄漏须在写盘前被替换，而非只在 assert 集里事后大声失败却把片段留在 CI 产物中。
+  const encodedFragments = [...new Set([SENSITIVE_TOKEN, SENSITIVE_ERROR].flatMap((raw) => encodingsOf(raw).flatMap((enc) => { const out = []; for (let len = 8; len <= Math.min(enc.length, 16); len++) for (let i = 0; i + len <= enc.length; i++) out.push(enc.slice(i, i + len)); return out; })))];
+  const scrubVariants = [...new Set([...encodingsOf(SENSITIVE_TOKEN), ...encodingsOf(SENSITIVE_ERROR), ...secretFragments, ...encodedFragments].filter(Boolean))].sort((a, b) => b.length - a.length);
   // F-32: 与 fixture scrubSmokeText 同款——字符间可插 [\s|,;"'] 的分隔符版本一并脱敏；
   // 断言对整文剥除该分隔符集合后查完整值与 >=8 片段，覆盖 'sensitive-|fixture-token' 式拆分。
   const separatorRegexFor = (value) => new RegExp(value.split("").map((ch) => ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("[\\s|,;\"']*"), "g");

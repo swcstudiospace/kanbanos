@@ -142,7 +142,7 @@ describe("process provider registry runtime", () => {
       // 写入不与计时器 race（race 的失败者不会被取消，会与下一轮写同一 tmpPath 竞争），
       // 全部写入均已 await 后才进入 finally 的 dispose，不留任何在途 rename 竞争，
       // 失败时抛出最后一次等待的错误。递增 revision 保证每次重试都是新内容而非同内容重写。
-      // 重试预算截断到 3s，并给本 it 显式 10s 超时，为 finally 的 dispose 与 afterEach 清理留余量，
+      // 重试预算 2×1.5s 观察窗 + 收尾 1s 追平窗共 4s，并给本 it 显式 10s 超时，为 finally 的 dispose 与 afterEach 清理留余量，
       // 避免诊断错误被 Vitest 默认 5s 超时吞掉。
       // 最多两次写入、每次固定 1.5s 等待窗：先写一次递增 revision 并等快照发布，
       // 仅当该写未被观察到才写第二次，避免 watcher 迟滞时每轮无条件递增+重写。
@@ -183,8 +183,9 @@ describe("process provider registry runtime", () => {
           { cause: lastError ?? undefined },
         );
       }
+      // F-39: 不再二次 readFile（外部写入者可令其与之前捕获的 onDiskRevision 不一致而 flake）；
+      // onDiskRevision 只读一次，追平窗计入上方 4s 总预算（2×1.5s + 1s）。
       await vi.waitFor(() => assertObservedExact(onDiskRevision), { timeout: 1_000, interval: 50 });
-      expect((JSON.parse(await readFile(filePath, "utf8")) as { revision: number }).revision).toBe(onDiskRevision);
       assertObservedExact(onDiskRevision);
       expect(
         runtime.runtime.registryService.getProvider("account:bigmodel-individual-coding-plan"),
