@@ -8,6 +8,9 @@
  * KANBANOS_CONTINUUM_ADAPTER unset the mirrors are inert and never throw.
  */
 
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   MAPPING_TABLE,
@@ -18,9 +21,11 @@ import {
   TARGET_STATE_MAP,
   deriveNodeId,
   deriveRunNodeId,
+  initContinuumAdapter,
   isEnabled,
   kernelStateForNode,
   kernelStateForRun,
+  mirrorEvent,
   mirrorNodeTransition,
   mirrorRunCreate,
   mirrorRunStatus,
@@ -300,6 +305,46 @@ describe("strangler seam", () => {
       } else {
         process.env.KANBANOS_CONTINUUM_ADAPTER = saved;
       }
+    }
+  });
+});
+
+describe("enabled mirror (vendored kernel, stand-in plane)", () => {
+  it("records only legal transitions with resolved evidence, and never puts the password on argv", () => {
+    const dir = mkdtempSync(join(tmpdir(), "kanbanos-continuum-test-"));
+    const log = join(dir, "argv.log");
+    const script = (name: string, body: string): string => {
+      const path = join(dir, name);
+      writeFileSync(path, `#!/bin/sh\n${body}\n`);
+      chmodSync(path, 0o755);
+      return path;
+    };
+    writeFileSync(join(dir, "pass"), "pw-only-in-env");
+    const env: Record<string, string> = {
+      KANBANOS_CONTINUUM_ADAPTER: "1",
+      CONTINUUM_BENDSQL: script("bendsql", `printf '%s\\n' "$*" >> '${log}'`),
+      CONTINUUM_PYTHON: script("python", "echo seq=1"),
+      CONTINUUM_PASS_FILE: join(dir, "pass"),
+      CONTINUUM_OUTBOX: join(dir, "outbox.jsonl"),
+    };
+    const before = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+    Object.assign(process.env, env);
+    try {
+      expect(initContinuumAdapter()).toBe(true);
+      const node = `test-${process.pid}/n1`;
+      const at = "2026-12-23T00:00:00.000Z";
+      expect(mirrorEvent(node, { type: "GATE_APPROVE", at })).toMatchObject({ refused: true });
+      expect(mirrorEvent(node, { type: "ACTIVATE", at })).toMatchObject({ refused: false, toState: "active" });
+      expect(mirrorEvent(node, { type: "LAND", at, evidenceRef: "ledger://receipts/none" }).why).toContain("does not resolve");
+      const argv = readFileSync(log, "utf8");
+      expect(argv.match(/INSERT INTO continuum_transitions/g)).toHaveLength(1);
+      expect(argv).not.toContain("pw-only-in-env");
+    } finally {
+      for (const [key, value] of Object.entries(before)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });
