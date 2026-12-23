@@ -13,6 +13,7 @@ export {
   normalizeRuntimeEnv,
   parseRealmModeEnv,
   realmModeEnvValue,
+  realmModeClaimFromEnv,
   recordRealmDisableAttempts,
   resolveRealmEnvOverlay,
   resolveRealmMode,

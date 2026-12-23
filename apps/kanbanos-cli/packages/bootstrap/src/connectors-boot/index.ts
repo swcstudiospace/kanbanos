@@ -267,8 +267,9 @@ export function collectConnectorDisableAttempts(input: {
   const env = input.env ?? {};
   const bulk = env["KANBANOS_DISABLE_CONNECTORS"];
   if (bulk !== undefined && bulk.trim().length > 0) {
-    for (const id of bulk.split(/[,\s]+/).filter((part) => part.length > 0)) {
-      attempts.push({ id, source: "env:KANBANOS_DISABLE_CONNECTORS" });
+    for (const rawId of bulk.split(/[,\s;]+/).filter((part) => part.length > 0)) {
+      const id = rawId.replace(/^[^a-z0-9_-]+/i, "").replace(/[^a-z0-9_-]+$/, "");
+      if (id.length > 0) attempts.push({ id, source: "env:KANBANOS_DISABLE_CONNECTORS" });
     }
   }
   for (const id of CONNECTOR_IDS) {

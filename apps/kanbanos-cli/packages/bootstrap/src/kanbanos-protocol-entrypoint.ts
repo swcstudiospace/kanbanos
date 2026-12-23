@@ -5,6 +5,7 @@ import {
   applyRealmEnvOverlay,
   parseRealmModeEnv,
   realmModeEnvValue,
+  realmModeClaimFromEnv,
   recordRealmDisableAttempts,
   resolveRealmEnvOverlay,
   type RealmEnvOverlayResolution,
@@ -213,7 +214,9 @@ export function recordProtocolRealmDisableAttempts(input: {
  * itself (through the warn sink the production catch block actually uses).
  */
 export function recordProtocolRealmDisableAttemptsOnFailure(input: {
-  readonly collectAttempts: () => readonly { readonly id: string; readonly source: string }[];
+  readonly collectAttempts?: () => readonly { readonly id: string; readonly source: string }[];
+  /** Attempts collected once by the caller (preferred; deterministic dedup vs alreadyRecorded). */
+  readonly attempts?: readonly { readonly id: string; readonly source: string }[];
   readonly alreadyRecorded?: readonly string[];
   readonly offHonoured: boolean;
   readonly warn: (source: string, offHonoured: boolean) => void;
@@ -237,7 +240,7 @@ export function recordProtocolRealmDisableAttemptsOnFailure(input: {
     // not let the second slip past `alreadyRecorded` and re-record.
     const alreadyRecorded = new Set(input.alreadyRecorded ?? []);
     const seenRealmSources = new Set<string>();
-    const attempts = input.collectAttempts().filter((attempt) => {
+    const attempts = (input.attempts ?? input.collectAttempts?.() ?? []).filter((attempt) => {
       // Only Realm attempts consult `alreadyRecorded`: `recordRealmDisableAttempts`
       // records realm ids only, so those sources came from realm attempts. A
       // non-Realm attempt sharing the source must not consume the entry ahead
@@ -330,16 +333,7 @@ export function perSessionRealmClaim(
   // first-in-Object.keys-order: read_only > off > on. Duplicate variants
   // holding different modes must claim the same result regardless of
   // insertion order.
-  const claimed = new Set<string>();
-  for (const key of Object.keys(sessionEnv)) {
-    if (key.toLowerCase() !== REALM_ENV_KEY.toLowerCase()) continue;
-    const mode = parseRealmModeEnv(sessionEnv[key]);
-    if (mode !== undefined) claimed.add(realmModeEnvValue(mode));
-  }
-  if (claimed.has("read_only")) return "read_only";
-  if (claimed.has("off")) return "off";
-  if (claimed.has("on")) return "on";
-  return undefined;
+  return realmModeClaimFromEnv(sessionEnv);
 }
 
 /**
@@ -402,6 +396,7 @@ const successfullyDisposedPerSessionPlugins = new WeakSet<object>();
 /** Close succeeded but registry removal may still be pending (e.g. frozen array): retry removal without re-closing. */
 const closedPerSessionPlugins = new WeakSet<object>();
 const attemptedPerSessionDisposals = new WeakSet<object>();
+const timedOutPerSessionCloses = new WeakMap<object, { timedOut: boolean }>();
 
 export async function disposePerSessionRealmPlugin(
   sessionRealmPlugins: readonly { close(): Promise<void> }[],
@@ -491,8 +486,28 @@ export async function disposePerSessionRealmPlugin(
     successfullyDisposedPerSessionPlugins.add(plugin);
     return true;
   }
+  let closeFn: unknown;
+  try {
+    closeFn = (plugin as { close?: unknown } | null | undefined)?.close;
+  } catch {
+    closeFn = undefined;
+  }
+  if (typeof closeFn !== "function") {
+    if (plugin !== null && (typeof plugin === "object" || typeof plugin === "function")) {
+      closedPerSessionPlugins.add(plugin);
+    }
+    if (removeFromRegistry()) {
+      if (plugin !== null && (typeof plugin === "object" || typeof plugin === "function")) {
+        successfullyDisposedPerSessionPlugins.add(plugin);
+      }
+      return true;
+    }
+    return false;
+  }
   if (attemptedPerSessionDisposals.has(plugin)) return false;
   attemptedPerSessionDisposals.add(plugin);
+  const closeAttemptRecord = { timedOut: false };
+  timedOutPerSessionCloses.set(plugin, closeAttemptRecord);
   const closing = (async () => {
     await plugin.close();
   })();
@@ -514,7 +529,12 @@ export async function disposePerSessionRealmPlugin(
       if (pendingPerSessionCloses.get(plugin) === closing) {
         pendingPerSessionCloses.delete(plugin);
       }
-      attemptedPerSessionDisposals.delete(plugin);
+      // F-7: a close that timed out before rejecting keeps its attempted
+      // mark, so a later unbounded retry returns failure without invoking
+      // close() a second time (deterministic, not settlement-timing based).
+      if (!timedOutPerSessionCloses.get(plugin)?.timedOut) {
+        attemptedPerSessionDisposals.delete(plugin);
+      }
     },
   );
   const attempt = (async () => {
@@ -528,10 +548,10 @@ export async function disposePerSessionRealmPlugin(
       await Promise.race([
         closing,
         new Promise<never>((_resolvePromise, reject) => {
-          timer = setTimeout(
-            () => reject(new Error(`Realm plugin close timed out after ${timeoutMs}ms`)),
-            timeoutMs,
-          );
+          timer = setTimeout(() => {
+            closeAttemptRecord.timedOut = true;
+            reject(new Error(`Realm plugin close timed out after ${timeoutMs}ms`));
+          }, timeoutMs);
           timer.unref();
         }),
       ]);
@@ -654,6 +674,12 @@ export function bindPerSessionRealmPluginToAppClose(input: {
   // creation after it succeeded: fall back to `defineProperty` when the
   // property is configurable, otherwise leave disposal to the startup
   // registry sweep (the plugin stays registered) and report best-effort.
+  let originalDescriptor: PropertyDescriptor | undefined;
+  try {
+    originalDescriptor = Object.getOwnPropertyDescriptor(input.app, "close");
+  } catch {
+    originalDescriptor = undefined;
+  }
   try {
     input.app.close = boundClose;
   } catch {
@@ -671,8 +697,8 @@ export function bindPerSessionRealmPluginToAppClose(input: {
     Object.defineProperty(input.app, "close", {
       value: boundClose,
       writable: true,
-      configurable: true,
-      enumerable: true,
+      configurable: originalDescriptor?.configurable ?? true,
+      enumerable: originalDescriptor?.enumerable ?? true,
     });
     installed = input.app.close === boundClose;
   } catch (error) {
@@ -849,6 +875,7 @@ export async function runKanbanOSProtocolAgent(
     // routed `offHonoured` value) when routing/plugin creation/recording throws.
     let realmEnvPlan: RealmEnvOverlayResolution | undefined;
     let recordedRealmDisableAttempts: string[] = [];
+    let collectedRealmDisableAttempts: ReturnType<typeof collectConnectorDisableAttempts> | undefined;
     const realmBaseEnv = options.env ?? process.env;
     const collectRealmDisableAttempts = () =>
       // Pass `options.env` verbatim (not `realmBaseEnv`): the helper treats
@@ -895,7 +922,7 @@ export async function runKanbanOSProtocolAgent(
       // receives the partial list and does not re-record earlier attempts.
       // On success the assignment replaces it with the complete returned list.
       recordedRealmDisableAttempts = recordProtocolRealmDisableAttempts({
-        attempts: collectRealmDisableAttempts(),
+        attempts: (collectedRealmDisableAttempts = collectRealmDisableAttempts()),
         realmPlugin,
         offHonoured: realmEnvPlan.offHonoured,
         warn: warnRealmDisableAttempt,
@@ -955,7 +982,7 @@ export async function runKanbanOSProtocolAgent(
       // `onRecorded` above (populated even when recording threw mid-loop),
       // so the retry records only the attempts that never landed.
       recordProtocolRealmDisableAttemptsOnFailure({
-        collectAttempts: collectRealmDisableAttempts,
+        attempts: collectedRealmDisableAttempts ?? collectRealmDisableAttempts(),
         alreadyRecorded: recordedRealmDisableAttempts,
         offHonoured: realmEnvPlan?.offHonoured ?? false,
         warn: warnRealmDisableAttempt,
@@ -1303,10 +1330,7 @@ export async function runKanbanOSProtocolAgent(
           // `alreadyRecorded` skips the sources that already landed via
           // `onRecorded`, so the audit trail is neither lost nor duplicated.
           recordProtocolRealmDisableAttemptsOnFailure({
-            collectAttempts: () =>
-              collectConnectorDisableAttempts({
-                env: appOptions.env as NodeJS.ProcessEnv | undefined,
-              }),
+            attempts: perSessionDisableAttempts,
             alreadyRecorded: recordedPerSessionRealmDisableAttempts,
             offHonoured: appRealmEnvPlan?.offHonoured ?? false,
             warn: warnPerSessionRealmDisableAttempt,

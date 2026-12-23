@@ -290,6 +290,32 @@ describe("recordProtocolRealmDisableAttemptsOnFailure (F-3 catch path)", () => {
     }
   });
 
+  it("F-11: timeout-then-reject does not double-close; missing close treated disposed; descriptor preserved", async () => {
+    let rejectGate!: (error: Error) => void;
+    const gate = new Promise<void>((_resolve, reject) => { rejectGate = reject; });
+    let closes = 0;
+    const plugin = { close: async () => { closes++; await gate; } };
+    const plugins: { close(): Promise<void> }[] = [plugin];
+    expect(await disposePerSessionRealmPlugin(plugins, plugin, undefined, { closeTimeoutMs: 20 })).toBe(false);
+    rejectGate(new Error("close rejected after timeout"));
+    for (let i = 0; i < 50; i++) await new Promise((r) => setTimeout(r, 5));
+    expect(await disposePerSessionRealmPlugin(plugins, plugin)).toBe(false);
+    expect(closes).toBe(1);
+    const noClose = {} as never;
+    const reg2: { close(): Promise<void> }[] = [noClose];
+    expect(await disposePerSessionRealmPlugin(reg2, noClose)).toBe(true);
+    expect(reg2).toEqual([]);
+    let closes2 = 0;
+    const plugin2 = { close: async () => { closes2++; } };
+    const plugins2: { close(): Promise<void> }[] = [plugin2];
+    const app: { close?: () => Promise<void> } = {};
+    Object.defineProperty(app, "close", { value: async () => undefined, writable: false, configurable: true, enumerable: false });
+    bindPerSessionRealmPluginToAppClose({ app, sessionRealmPlugins: plugins2, plugin: plugin2 });
+    expect(Object.getOwnPropertyDescriptor(app, "close")?.enumerable).toBe(false);
+    await app.close?.();
+    expect(closes2).toBe(1);
+  });
+
   it("round-3 F-4: concurrent close shares the in-flight close; retry after failure re-runs original but closes plugin once", async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
@@ -714,6 +740,17 @@ describe("per-session Realm plugin env/options binding (F-4/F-5)", () => {
     // F-6 round: narrow keeps an unset plugin env unset (provision-derived).
     expect(narrowSessionEnvToRealmEnv({ KANBANOS_REALM: "on" }, {}).KANBANOS_REALM).toBeUndefined();
     expect(narrowSessionEnvToRealmEnv({ KANBANOS_REALM: "read_only" }, { KANBANOS_REALM: "on" }).KANBANOS_REALM).toBe("on");
+  });
+
+  it("F-11: off+on cross-variant through needs->build->overlay never widens to on", () => {
+    const onPlan = resolveRealmEnvOverlay({ KANBANOS_REALM: "on" });
+    const mixed = { KANBANOS_REALM: "on", kanbanos_realm: "off" };
+    expect(needsPerSessionRealmPlugin({ sessionEnv: mixed, offHonoured: false, hasStartupRealmPlugin: false })).toBe(false);
+    expect(buildPerSessionRealmEnv({ sessionEnv: mixed, startupEnv: {}, plan: onPlan }).KANBANOS_REALM).toBe("read_only");
+    const narrowed = { KANBANOS_REALM: "read_only", kanbanos_realm: "off" };
+    expect(needsPerSessionRealmPlugin({ sessionEnv: narrowed, offHonoured: false, hasStartupRealmPlugin: false })).toBe(true);
+    expect(buildPerSessionRealmEnv({ sessionEnv: narrowed, startupEnv: {}, plan: onPlan }).KANBANOS_REALM).toBe("read_only");
+    expect(buildPerSessionRealmEnv({ sessionEnv: { KANBANOS_REALM: "on" }, startupEnv: {}, plan: onPlan }).KANBANOS_REALM).toBe("on");
   });
 
   it("round-2 F-3: app close disposes its per-session plugin once and removes it; creation-failure disposal also removes it", async () => {

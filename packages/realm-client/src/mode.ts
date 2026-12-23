@@ -37,6 +37,21 @@ const REALM_DISABLE_ENV_KEY_SET = new Set<string>(
  * held only `realm` tokens stays present with an empty value (presence is
  * not mutated away).
  */
+/**
+ * Fail-closed Realm-token test for one bulk token: true when the token
+ * could plausibly normalise to `realm` downstream — exact (case-insensitive),
+ * with surrounding punctuation/quotes (`"realm"`, `realm;`, `(realm)`), or
+ * containing `realm` as a component split by additional separators
+ * (`realm;other`, `x:realm`). Any token mentioning `realm` is dropped whole
+ * rather than preserved verbatim for a child parser to reinterpret.
+ */
+function isRealmLikeBulkToken(token: string): boolean {
+  const lowered = token.toLowerCase();
+  if (lowered.includes("realm")) return true;
+  const stripped = lowered.replace(/^[^a-z0-9]+/, "").replace(/[^a-z0-9]+$/, "");
+  return stripped === "realm";
+}
+
 export function stripRealmDisableEnvKeys(result: Record<string, string | undefined>): void {
   const seenBulkTokens = new Set<string>();
   let bulkValue = "";
@@ -52,11 +67,11 @@ export function stripRealmDisableEnvKeys(result: Record<string, string | undefin
       for (let index = 0; index < parts.length; index += 2) {
         const token = parts[index] ?? "";
         const separator = parts[index + 1] ?? "";
-        const loweredToken = token.toLowerCase();
-        if (token.length === 0 || loweredToken === "realm" || seenBulkTokens.has(loweredToken)) {
+        const canonicalToken = token.toLowerCase().replace(/^[^a-z0-9]+/, "").replace(/[^a-z0-9]+$/, "");
+        if (token.length === 0 || isRealmLikeBulkToken(token) || seenBulkTokens.has(canonicalToken)) {
           continue;
         }
-        seenBulkTokens.add(loweredToken);
+        seenBulkTokens.add(canonicalToken);
         rebuilt += token + separator;
       }
       bulkValue = bulkValue.length > 0 && rebuilt.length > 0 ? `${bulkValue.replace(/[,\s]+$/, "")},${rebuilt}` : bulkValue + rebuilt;
@@ -78,6 +93,27 @@ export function parseRealmModeEnv(value: string | undefined): RealmMode | undefi
   if (normalized === "on" || normalized === "read_only" || normalized === "off") {
     return normalized;
   }
+  return undefined;
+}
+
+/**
+ * The mode an env claims (case-insensitive over ALL `KANBANOS_REALM` key
+ * variants), safest-mode precedence `read_only > off > on`, or `undefined`
+ * when unset/unknown. Single shared derivation: `applyRealmEnvOverlay`
+ * and the entrypoint's per-session claim/needs checks must not diverge.
+ */
+export function realmModeClaimFromEnv(
+  env: Readonly<Record<string, string | undefined>>,
+): RealmMode | undefined {
+  const claimed = new Set<RealmMode>();
+  for (const key of Object.keys(env)) {
+    if (key.toLowerCase() !== REALM_ENV_KEY.toLowerCase()) continue;
+    const mode = parseRealmModeEnv(env[key]);
+    if (mode !== undefined) claimed.add(mode);
+  }
+  if (claimed.has("read_only")) return "read_only";
+  if (claimed.has("off")) return "off";
+  if (claimed.has("on")) return "on";
   return undefined;
 }
 
@@ -116,12 +152,11 @@ export function normalizeRuntimeEnv(value: string | undefined): RuntimeEnvName {
 }
 
 /**
- * Explicit `read_only` pinning is honoured by default over a proven-active
- * provision, so the `read_only` pins `applyRealmEnvOverlay` emits (routed,
- * caller-narrowing, missing-plan fail-closed) hold for downstream callers
- * that pass no option. Only an explicit `honourExplicitReadOnly: false`
- * opts out and falls through to the provision-derived mode (`on` when
- * active). `on` always still requires a proven-active provision.
+ * Explicit `read_only` is honoured over a proven-active provision only
+ * when the caller passes `honourExplicitReadOnly: true` — the overlay-pin
+ * path. The default (no option / `false`) preserves the provision-derived
+ * contract for pre-existing callers: `on` when active. `on` always still
+ * requires a proven-active provision.
  */
 export function resolveRealmMode(
   env: Readonly<Record<string, string | undefined>>,
@@ -153,13 +188,13 @@ export function resolveRealmMode(
   // missing-plan fail-closed) cannot be silently widened back to `on` by a
   // downstream caller that passes no option. Only an explicit
   // `honourExplicitReadOnly: false` opts out to the provision-derived mode.
-  if (requested === "read_only" && options?.honourExplicitReadOnly !== false) {
+  if (requested === "read_only" && options?.honourExplicitReadOnly === true) {
     notes.push("read-only session: KANBANOS_REALM=read_only requested");
     return { mode: "read_only", offHonoured: false, notes };
   }
   if (requested === "read_only") {
     notes.push(
-      "KANBANOS_REALM=read_only fall-through (honourExplicitReadOnly:false): provision-derived mode",
+      "KANBANOS_REALM=read_only fall-through (honourExplicitReadOnly not true): provision-derived mode",
     );
   }
 
@@ -301,11 +336,8 @@ export function applyRealmEnvOverlay(
   // variants (`read_only > off > on`, as in `perSessionRealmClaim`):
   // any variant parsing to `read_only` narrows; empty/unknown variants
   // parse to `undefined` and neither narrow nor block narrowing.
-  const callerNarrowedToReadOnly = Object.keys(env).some(
-    (key) =>
-      key.toLowerCase() === REALM_ENV_KEY.toLowerCase() &&
-      parseRealmModeEnv(env[key]) === "read_only",
-  );
+  const callerClaim = realmModeClaimFromEnv(env);
+  const callerNarrowedToReadOnly = callerClaim === "read_only";
   for (const key of Object.keys(result)) {
     const lower = key.toLowerCase();
     if (lower === REALM_ENV_KEY.toLowerCase() || lower === RUNTIME_ENV_KEY.toLowerCase()) {
@@ -332,7 +364,7 @@ export function applyRealmEnvOverlay(
   let effective: RealmMode | undefined;
   if (routed === "read_only") effective = "read_only";
   else if (plan.offHonoured || routed === "off") effective = "off";
-  else if (routed === "on") effective = "on";
+  else if (routed === "on") effective = callerClaim === "off" ? "read_only" : "on";
   if (effective === undefined) delete result[REALM_ENV_KEY];
   else result[REALM_ENV_KEY] = realmModeEnvValue(effective);
   return result;
