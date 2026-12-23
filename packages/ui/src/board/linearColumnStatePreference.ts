@@ -27,9 +27,13 @@ function readAll(): Record<string, LinearColumnStateOverrides> {
   }
 }
 
-/** workspace 身份键与全仓一致：identity?.trim() || path（远程链路不得只按路径匹配）。 */
+/**
+ * Compound key identity+path (F-16): trim(identity)||path let distinct workspaces
+ * sharing an identity (or path) collide on one entry. Both parts always included;
+ * blank identity stays blank rather than falling back to path-only matching.
+ */
 function workspaceKey(workspacePath: string, workspaceIdentity?: string): string {
-  return workspaceIdentity?.trim() || workspacePath;
+  return `${workspaceIdentity?.trim() ?? ""}\0${workspacePath}`;
 }
 
 /** 作用域键与 storage key 同源（trim 后 identity 或 path），避免 ' ws-1 ' 与 'ws-1' 误判为不同 scope。 */

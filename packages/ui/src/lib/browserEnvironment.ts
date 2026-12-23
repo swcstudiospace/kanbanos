@@ -67,7 +67,8 @@ export function readSafeLocalStorage(key: string): string | null {
 export function writeSafeLocalStorage(key: string, value: string): boolean {
   try {
     const storage = getSafeLocalStorage();
-    if (!storage) return false;
+    // No storage (SSR/no window): legacy no-op success, not a save failure (F-20).
+    if (!storage) return true;
     storage.setItem(key, value);
     return true;
   } catch {

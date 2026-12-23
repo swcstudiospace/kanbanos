@@ -48,30 +48,28 @@ function parseIssueStates(json: unknown): { id: string; states: LinearWorkflowSt
   return { id: issue.id, states };
 }
 
-/**
- * 把任务关联的 Linear Issue 移到看板列对应的状态（owner 裁定：全映射）。
- * 两阶段：先解析并校验每个目标的 workflow state id，任一不可用就判非法移动、什么都不写；
- * 全部通过后才发 issueUpdate。没有 Linear 关联或列不可映射同理，不发起任何请求。
- * token 只进 Authorization 头，不进日志或错误信息。
- */
 export async function moveLinkedLinearIssues(
   params: {
     readonly column: BoardColumnId;
     readonly linkedIssues?: readonly KanbanOSTaskLinkedIssue[];
     readonly columnStateOverrides?: LinearColumnStateOverrides;
+    /** Only the TaskWindow path (target displayed, saved in-window) may set this (F-15). */
+    readonly allowColumnStateOverrides?: boolean;
   } & TrackerSourceDeps,
 ): Promise<LinearMoveResult> {
   const plan = planLinearColumnMove(
     params.column,
     params.linkedIssues,
-    params.columnStateOverrides,
+    params.allowColumnStateOverrides ? params.columnStateOverrides : undefined,
+    {
+      allowColumnStateOverrides: params.allowColumnStateOverrides ?? false,
+    },
   );
   if (!plan.ok) return { status: "illegal", reason: plan.reason };
   const token = (await params.getToken())?.trim();
   if (!token) throw new TrackerNotConfiguredError("linear");
   const fetchImpl = params.fetchImpl ?? fetch;
   const headers = { "Content-Type": "application/json", Authorization: token };
-
   const targets: { id: string; stateId: string }[] = [];
   for (const ref of plan.issueRefs) {
     const response = await fetchImpl(LINEAR_API_URL, {
@@ -86,7 +84,6 @@ export async function moveLinkedLinearIssues(
     if (!stateId) return { status: "illegal", reason: "state-not-available" };
     targets.push({ id: parsed.id, stateId });
   }
-
   for (const target of targets) {
     const response = await fetchImpl(LINEAR_API_URL, {
       method: "POST",
@@ -109,15 +106,14 @@ export async function moveLinkedLinearIssues(
 
 export interface LinearMoveFeedback {
   readonly ok: boolean;
-  /** 结果 / 拒绝 / 失败对应的 i18n id（board.move.*）。 */
   readonly messageId: string;
 }
 
-/** 看板与任务窗口共用的「移动并给出提示」：非法移动或失败都不抛错，返回可显示的 messageId。 */
 export async function attemptLinearColumnMove(params: {
   readonly task: { readonly linkedIssues?: readonly KanbanOSTaskLinkedIssue[] };
   readonly column: BoardColumnId;
   readonly columnStateOverrides?: LinearColumnStateOverrides;
+  readonly allowColumnStateOverrides?: boolean;
   readonly getToken: () => Promise<string | null>;
   readonly fetchImpl?: typeof fetch;
 }): Promise<LinearMoveFeedback> {

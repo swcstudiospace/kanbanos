@@ -148,6 +148,7 @@ export function LinearMoveControl({
         task,
         column,
         columnStateOverrides: trustedOverrides,
+        allowColumnStateOverrides: true,
         getToken: () => load(TRACKER_CREDENTIALS.linear),
       });
       setFeedback(result);
