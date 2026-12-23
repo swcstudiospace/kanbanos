@@ -72,6 +72,41 @@ function normalizeAzureTenantPin(raw: string): string | undefined {
   return `https://${parsed.hostname}`;
 }
 
+/**
+ * options.expectedBaseUrl is a baseUrl shape, not a bare tenant pin: accept the
+ * same shapes normalizeAzureTenantPin accepts (bare hostname or https origin)
+ * plus the canonical Azure base path `/openai/v1`, and return the normalized
+ * `https://<tenant-host>` origin. Query/fragment/port/userinfo, non-https,
+ * non-Azure hosts, and any other path are rejected (undefined) instead of
+ * being parsed leniently down to their origin — same fail-closed shape as
+ * the credential/env pins, without rejecting the legitimate baseUrl path.
+ */
+function normalizeAzureExpectedBaseUrl(raw: string): string | undefined {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || /[\s\u0000-\u001f\u007f]/.test(trimmed)) return undefined;
+  const originPin = normalizeAzureTenantPin(trimmed);
+  if (originPin !== undefined) return originPin;
+  let parsed: URL;
+  try {
+    parsed = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`);
+  } catch {
+    return undefined;
+  }
+  if (
+    parsed.protocol !== "https:" ||
+    parsed.port !== "" ||
+    parsed.username !== "" ||
+    parsed.password !== "" ||
+    parsed.search !== "" ||
+    parsed.hash !== "" ||
+    !AZURE_ALLOWED_HOST.test(parsed.hostname) ||
+    (parsed.pathname !== "/openai/v1" && parsed.pathname !== "/openai/v1/")
+  ) {
+    return undefined;
+  }
+  return `https://${parsed.hostname}`;
+}
+
 function resolveAzureCredential(apiKey: string | undefined): { apiKey: string; tenantHost?: string } {
   const trimmed = apiKey?.trim();
   if (!trimmed) {
@@ -136,7 +171,10 @@ export function createAzureOpenAIResponsesFetch(
     const effectiveApiKey = credential.apiKey;
     // pin 来源优先级：登录凭据绑定 tenantHost > 本机环境变量 > 调用方显式 options
     // （仅限代码内受信调用方直接传参；model-execution 不再从 provider-config headers 派生）。
-    const tenantPin = credential.tenantHost ?? envAzureTenantPin() ?? options?.expectedBaseUrl;
+    const envPin = envAzureTenantPin();
+    const optionsPin =
+      options?.expectedBaseUrl !== undefined ? normalizeAzureExpectedBaseUrl(options.expectedBaseUrl) : undefined;
+    const tenantPin = credential.tenantHost ?? envPin ?? optionsPin;
     const headers = new Headers(input instanceof Request ? input.headers : undefined);
     if (init?.headers !== undefined) {
       for (const [name, value] of new Headers(init.headers)) headers.set(name, value);
@@ -167,6 +205,9 @@ export function createAzureOpenAIResponsesFetch(
       );
     }
     if (tenantPin === undefined) {
+      if (options?.expectedBaseUrl !== undefined && credential.tenantHost === undefined && envPin === undefined) {
+        throw new Error("Azure OpenAI pinned tenant host is invalid; refusing to send the api-key");
+      }
       throw new Error("Azure OpenAI request requires a tenant host pinned by login credential provenance (tenantHost in the materialized credential) or the KANBANOS_AZURE_TENANT_HOST environment variable; provider-config headers are not trusted for this pin; refusing to send the request body to an unpinned tenant");
     }
     if (tenantPin !== undefined) {

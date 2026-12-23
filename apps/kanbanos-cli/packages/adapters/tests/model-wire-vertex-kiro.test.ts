@@ -364,6 +364,20 @@ describe("google-vertex / kiro-api wire mapping", () => {
     expect(seen.body.conversationState?.currentMessage?.userInputMessage?.origin).toBe("KIRO_CLI");
   });
 
+  it("vertex rejects dot-segment model ids (percent-decoded) before token exchange or send", async () => {
+    const adcPath = writeAdcFile({ type: "authorized_user", client_id: "cid", client_secret: "cs", refresh_token: "rt" });
+    const tokenFetch = vi.fn<typeof fetch>(async () => Response.json({ access_token: "ya29.vertex-test", expires_in: 3600 }));
+    const underlying = vi.fn<typeof fetch>(async () => Response.json({}));
+    const shim = createGoogleVertexFetch(underlying, { apiKey: adcPath, tokenFetch });
+    for (const model of ["%2e%2e", "..%2F..%2Fevil", ".%2F..%2Fevil", "%2e"]) {
+      await expect(
+        shim(`https://aiplatform.googleapis.com/v1/publishers/google/models/${model}:generateContent`, { method: "POST", body: "{}" }),
+      ).rejects.toThrow(/dot-segment/);
+    }
+    expect(tokenFetch).not.toHaveBeenCalled();
+    expect(underlying).not.toHaveBeenCalled();
+  });
+
   it("vertex Request branch strips x-kanbanos-vertex-* headers from the cloned request", async () => {
     const adcPath = writeAdcFile({
       type: "authorized_user",

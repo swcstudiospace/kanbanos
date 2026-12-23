@@ -470,9 +470,25 @@ function resolveVertexProjectLocation(
 
 /** RFC3986 path-segment encoding for the rewritten model segment (same discipline as the
  * Bedrock shim): decode the percent-encoded pathname segment first so an already-encoded
- * `%2F` stays a single segment, then encode once — a decoded `/` or `..` can never inject
- * extra publisher path segments before the bearer-authorized request is sent. */
+ * `%2F` stays a single segment, then encode once — a decoded `/` can never inject extra
+ * publisher path segments before the bearer-authorized request is sent. Dot segments are
+ * rejected outright (same as Bedrock): encodeURIComponent leaves `.` unescaped, so a
+ * segment decoding to `.`/`..` (alone or around a decoded `/`, e.g. `..%2F..%2Fb`) would
+ * stay dot-like on the wire and could be collapsed by URL normalization/server routing. */
+function assertNoVertexDotSegment(segment: string): void {
+  let decoded = segment;
+  try {
+    decoded = decodeURIComponent(segment);
+  } catch {
+    decoded = segment;
+  }
+  if (decoded.split(/[\\/]/).some((seg) => seg === "." || seg === "..")) {
+    throw new Error("Google Vertex model id is invalid: refusing dot-segment model id");
+  }
+}
+
 function encodeRfc3986PathSegment(segment: string): string {
+  assertNoVertexDotSegment(segment);
   let decoded = segment;
   try {
     decoded = decodeURIComponent(segment);
@@ -568,6 +584,7 @@ export function createGoogleVertexFetch(
     if (match[2] !== undefined && match[2] !== "generateContent" && match[2] !== "streamGenerateContent") {
       throw new Error(`Google Vertex action :${match[2]} is not allowed; only generateContent/streamGenerateContent are sent with the ADC bearer`);
     }
+    assertNoVertexDotSegment(match[1]!);
     const adcCredential = resolveAdcCredential(options.apiKey);
     if (options.tokenFetch === undefined) {
       throw new Error("Google Vertex ADC token exchange requires a dedicated tokenFetch transport; refusing to send the token form through the model-request transport");

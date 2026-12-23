@@ -75,25 +75,31 @@ export function decodeBedrockCredentials(apiKey: string | undefined): BedrockCre
   const region = optional("region");
   // Embedded whitespace/control in key material would reach the Authorization
   // header construction / SigV4 scope; reject instead of only trimming ends.
+  // The raw-vs-trimmed equality check is independent of the regex below, so
+  // leading/trailing whitespace is rejected (and the returned values are the
+  // raw values, untrimmed) even if the regex is ever narrowed.
   for (const [name, value] of [
     ["accessKeyId", accessKeyId],
     ["secretAccessKey", secretAccessKey],
     ...(sessionToken !== undefined ? [["sessionToken", sessionToken] as const] : []),
   ] as const) {
-    if (EMBEDDED_WHITESPACE_OR_CONTROL.test(value)) {
+    if (value !== value.trim() || EMBEDDED_WHITESPACE_OR_CONTROL.test(value)) {
       throw new Error(`Amazon Bedrock credential ${name} is invalid; sign in again`);
     }
   }
   if (region === undefined) {
     throw new Error("Amazon Bedrock credential requires region; sign in again");
   }
-  if (!KNOWN_AWS_REGIONS.has(region) || (typeof rawRegion === "string" && EMBEDDED_WHITESPACE_OR_CONTROL.test(rawRegion))) {
+  // rawRegion is the untrimmed JSON field (optional() above only derived the
+  // trimmed `region`); reject when it differs from the trimmed value, so a
+  // region like " us-east-1 " fails here directly, not only via the regex.
+  if (!KNOWN_AWS_REGIONS.has(region) || rawRegion !== region) {
     throw new Error("Amazon Bedrock credential region is invalid; sign in again");
   }
   return {
-    accessKeyId: accessKeyId.trim(),
-    secretAccessKey: secretAccessKey.trim(),
-    ...(sessionToken !== undefined ? { sessionToken: sessionToken.trim() } : {}),
+    accessKeyId,
+    secretAccessKey,
+    ...(sessionToken !== undefined ? { sessionToken } : {}),
     region,
   };
 }

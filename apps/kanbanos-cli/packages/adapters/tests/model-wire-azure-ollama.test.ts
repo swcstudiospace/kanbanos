@@ -180,6 +180,23 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     expect(underlying).toHaveBeenCalledTimes(1);
   });
 
+  it("azure options pin: bare hostname accepted, query/arbitrary-path/non-https pins rejected", async () => {
+    const underlying = vi.fn<typeof fetch>(async () => Response.json({}));
+    const bare = createAzureOpenAIResponsesFetch(underlying, "azure-key", { expectedBaseUrl: "example.openai.azure.com" });
+    await bare("https://example.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" });
+    expect(underlying).toHaveBeenCalledTimes(1);
+    for (const pin of [
+      "https://example.openai.azure.com/openai/v1?x=1",
+      "https://example.openai.azure.com/evil",
+      "https://user@example.openai.azure.com/openai/v1",
+      "http://example.openai.azure.com/openai/v1",
+    ]) {
+      const bad = createAzureOpenAIResponsesFetch(underlying, "azure-key", { expectedBaseUrl: pin });
+      await expect(bad("https://example.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/pinned tenant host is invalid/);
+    }
+    expect(underlying).toHaveBeenCalledTimes(1);
+  });
+
   it("ollama cloud: real key only to https ollama.com; http/attacker/localhost refused, keyless local ok", async () => {
     let calls = 0;
     const fetchFn = vi.fn<typeof fetch>(async () => { calls += 1; return Response.json({ id: "o", object: "chat.completion", created: 1, model: "llama3.1", choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } }); });
