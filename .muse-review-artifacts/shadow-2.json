@@ -1,0 +1,306 @@
+{
+  "briefHash": "6dc6212480d4ded949c9d52d570c991cd4a5081d0bda740921834d6a8b2e0bd1",
+  "verdict": {
+    "briefHash": "6dc6212480d4ded949c9d52d570c991cd4a5081d0bda740921834d6a8b2e0bd1",
+    "repo": "swcstudiospace/kanbanos",
+    "pr": 104,
+    "headSha": "de98623a60ef2b8390e1316445bbf0eb194b593f",
+    "round": 2,
+    "score": {
+      "score": 3,
+      "rubricVersion": "v2",
+      "openBlockers": 0,
+      "openMajors": 2,
+      "openMinors": 0,
+      "openNits": 0,
+      "minorDeduction": 0,
+      "caps": [],
+      "missingStages": [
+        "incumbent"
+      ],
+      "stagesComplete": false
+    },
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 104,
+        "headSha": "de98623a60ef2b8390e1316445bbf0eb194b593f",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "Per-session Realm plugin provisioning logs via unwrapped logger.warn branches after sessionRealmPlugins.push(perSessionRealmPlugin) but before the try/catch around createKanbanOSApp; if the warn logge",
+        "body": "Per-session Realm plugin provisioning logs via unwrapped logger.warn branches after sessionRealmPlugins.push(perSessionRealmPlugin) but before the try/catch around createKanbanOSApp; if the warn logger throws, session creation aborts and the pushed plugin is not disposed until the startup finally sweep, bypassing the immediate disposal the createKanbanOSApp failure catch implements.",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 104,
+        "headSha": "de98623a60ef2b8390e1316445bbf0eb194b593f",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "Per-session Realm disable-attempt recording has no warn-sink retry when the startup plugin's recordDisableAttempt throws mid-loop (unlike the startup recordProtocolRealmDisableAttemptsOnFailure path):",
+        "body": "Per-session Realm disable-attempt recording has no warn-sink retry when the startup plugin's recordDisableAttempt throws mid-loop (unlike the startup recordProtocolRealmDisableAttemptsOnFailure path): the catch only logs a generic record_failed event without the source, so the throwing attempt and all remaining attempts are lost from the audit trail despite the comment stating the trail must land through the plugin seam or warn sink.",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      }
+    ],
+    "stageRuns": [
+      {
+        "stage": "kb-context",
+        "status": "ran",
+        "detail": "4 parts across 8 files"
+      },
+      {
+        "stage": "ember",
+        "status": "ran",
+        "detail": "score 4 confidence 0.65"
+      },
+      {
+        "stage": "claude",
+        "status": "failed",
+        "detail": "claude review failed (exit 127): env: ‘claude’: No such file or directory"
+      },
+      {
+        "stage": "security",
+        "status": "ran",
+        "detail": "0 trio findings"
+      },
+      {
+        "stage": "sca",
+        "status": "ran",
+        "detail": "no dependency manifest or lockfile changes"
+      },
+      {
+        "stage": "opengrep",
+        "status": "ran",
+        "detail": "0 finding(s) from 0 match(es) on added lines (8 file(s) scanned, engine cache)"
+      },
+      {
+        "stage": "ai-security",
+        "status": "ran",
+        "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      },
+      {
+        "stage": "adversary",
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/kanbanos/kanbanos (cwd default)\nmuse: warning: rules file at /home/runner/work/kanbanos/kanbanos/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Skills: 26 loaded ·)"
+      }
+    ],
+    "panelComplete": false,
+    "gateEligible": false,
+    "enforcement": {
+      "stages": [
+        {
+          "stage": "sca",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "opengrep",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "aiSecurity",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "trex",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "panel",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        }
+      ]
+    },
+    "synthesisAt": 1798052645553,
+    "signature": "6f93f6367dcc523236752b178f6fb1ade7947af2439045cc65230ef14d6a54af"
+  },
+  "panelScore": {
+    "score": 3,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 2,
+    "openMinors": 0,
+    "openNits": 0,
+    "minorDeduction": 0,
+    "caps": [],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 0,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 4,
+    "openMinors": 4,
+    "openNits": 0,
+    "minorDeduction": 2,
+    "caps": [],
+    "missingStages": [],
+    "stagesComplete": true
+  },
+  "incumbentStageRuns": [
+    {
+      "stage": "incumbent",
+      "status": "ran"
+    },
+    {
+      "stage": "sca",
+      "status": "ran",
+      "detail": "no dependency manifest or lockfile changes"
+    },
+    {
+      "stage": "opengrep",
+      "status": "ran",
+      "detail": "0 finding(s) from 0 match(es) on added lines (7 file(s) scanned, engine pinned-download)"
+    },
+    {
+      "stage": "ai-security",
+      "status": "ran",
+      "detail": "1 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+    }
+  ],
+  "diff": {
+    "agreed": [],
+    "panelOnly": [
+      "|correctness|Per-session Realm disable-attempt recording has no warn-sink retry when the startup plugin's recordDisableAttempt throws",
+      "|correctness|Per-session Realm plugin provisioning logs via unwrapped logger.warn branches after sessionRealmPlugins.push(perSessionR"
+    ],
+    "incumbentOnly": [
+      ".muse-review-artifacts/shadow-2.json|pattern-consistency|.muse-review-artifacts/shadow-2.json is added as an empty file despite /.muse-review-artifacts/ being gitignored in same",
+      "apps/kanbanos-cli/packages/bootstrap/src/connectors-boot/index.ts|correctness|resolveUltrathinkHostEnv strips KANBANOS_DISABLE_CONNECTORS realm token but joins remaining tokens with ',' losing origi",
+      "apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol-entrypoint.ts|correctness|perSessionRealmClaim uses safest-mode precedence read_only > off > on, but needsPerSessionRealmPlugin uses different log",
+      "apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol-entrypoint.ts|runtime|In disposePerSessionRealmPlugin, a timed-out close retains pendingPerSessionCloses, but the settlement handler on failur",
+      "apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol-entrypoint.ts|runtime|In runKanbanOSProtocolAgent catch path, sessionRealmPlugins.push(clearedRealmPlugin) then disposePerSessionRealmPlugin w",
+      "packages/realm-client/src/mode.ts|correctness|applyRealmEnvOverlay callerNarrowedToReadOnly logic: when canonical key present it is sole consulted, but when canonical",
+      "packages/realm-client/src/mode.ts|correctness|resolveRealmMode now honours explicit read_only by default even with active provision. This is a behaviour change for ex",
+      "packages/realm-client/src/mode.ts|security|Per-session connectos are sanitised by applyRealmEnvOverlay/stripRealmDisableEnvKeys and by resolveUltrathinkHostEnv, bu"
+    ]
+  },
+  "perLens": [
+    {
+      "lens": "kb-context",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "ember",
+      "raised": 2,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "claude",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "security",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "adversary",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    }
+  ],
+  "spend": {
+    "runId": "ci-swcstudiospace/kanbanos-104-de98623a60ef",
+    "phase": "panel-shadow",
+    "estimatedTokens": 96500
+  }
+}

@@ -95,7 +95,7 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
     }
   });
 
-  it("honours an explicit read_only request in every runtime, even with an active Realm, by default and on honourExplicitReadOnly:true", () => {
+  it("honours an explicit read_only request in every runtime, even with an active Realm, only on honourExplicitReadOnly:true (opt-in)", () => {
     for (const runtime of ["production", "development", "test"]) {
       const resolution = resolveRealmMode(
         { KANBANOS_REALM: "read_only", KANBANOS_RUNTIME_ENV: runtime },
@@ -107,12 +107,19 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
     }
   });
 
-  it("F-4: explicit read_only is honoured by default (existing downstream callers need no migration); only honourExplicitReadOnly:false falls through", () => {
-    expect(resolveRealmMode({ KANBANOS_REALM: "read_only" }, active).mode).toBe("read_only");
+  it("F-4: explicit read_only is opt-in (honourExplicitReadOnly:true); the default preserves the prior provision-derived contract", () => {
+    // Prior contract: read_only without the opt-in falls through to the
+    // provision-derived mode (on when active), so existing callers are
+    // not silently downgraded.
+    expect(resolveRealmMode({ KANBANOS_REALM: "read_only" }, active).mode).toBe("on");
     expect(resolveRealmMode({ KANBANOS_REALM: "read_only" }, failed).mode).toBe("read_only");
     expect(resolveRealmMode({ KANBANOS_REALM: "read_only" }, active).notes.join(" ")).toMatch(
-      /read-only session/,
+      /fall-through/,
     );
+    expect(
+      resolveRealmMode({ KANBANOS_REALM: "read_only" }, active, { honourExplicitReadOnly: true })
+        .mode,
+    ).toBe("read_only");
     expect(
       resolveRealmMode({ KANBANOS_REALM: "read_only" }, active, { honourExplicitReadOnly: true })
         .notes.join(" "),
@@ -218,7 +225,7 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
       // F-5: a deliberate per-session read_only narrowing survives the overlay.
       const merged = applyRealmEnvOverlay({ KANBANOS_REALM: callerValue }, unsetPlan);
       expect(merged[REALM_ENV_KEY]).toBe("read_only");
-      expect(resolveRealmMode(merged, active).mode).toBe("read_only");
+      expect(resolveRealmMode(merged, active, { honourExplicitReadOnly: true }).mode).toBe("read_only");
     }
     for (const callerValue of ["on", "off"]) {
       const merged = applyRealmEnvOverlay({ KANBANOS_REALM: callerValue }, unsetPlan);
@@ -257,30 +264,44 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
     ]) {
       const mergedOff = applyRealmEnvOverlay(callerEnv, devOffPlan);
       expect(mergedOff[REALM_ENV_KEY]).toBe("read_only");
-      expect(resolveRealmMode(mergedOff, active).mode).toBe("read_only");
-      expect(resolveRealmMode(mergedOff, active).offHonoured).toBe(false);
+      expect(resolveRealmMode(mergedOff, active, { honourExplicitReadOnly: true }).mode).toBe("read_only");
+      expect(resolveRealmMode(mergedOff, active, { honourExplicitReadOnly: true }).offHonoured).toBe(false);
     }
     expect(applyRealmEnvOverlay({}, devOffPlan)[REALM_ENV_KEY]).toBe("off");
     expect(
       resolveRealmMode(applyRealmEnvOverlay({}, devOffPlan), active).mode,
     ).toBe("off");
-    // Caller case variants are never preserved either. Precedence: the
-    // canonical key wins over a stray variant, so a canonical `on` strips
-    // despite a `read_only` variant (and vice versa); with no canonical
-    // key, conflicting variants strip instead of narrowing via ANY.
+    // Caller case variants are never preserved either. Precedence is the
+    // shared safest-mode rule over ALL variants (read_only > off > on,
+    // as in perSessionRealmClaim): any read_only variant narrows, even
+    // beside an `on` canonical/variant; empty variants are ignored and
+    // neither narrow nor block narrowing.
     expect(
-      REALM_ENV_KEY in
-        applyRealmEnvOverlay({ KANBANOS_REALM: "on", kanbanos_realm: "read_only" }, unsetPlan),
-    ).toBe(false);
+      applyRealmEnvOverlay({ KANBANOS_REALM: "on", kanbanos_realm: "read_only" }, unsetPlan)[
+        REALM_ENV_KEY
+      ],
+    ).toBe("read_only");
     expect(
       applyRealmEnvOverlay({ KANBANOS_REALM: "read_only", kanbanos_realm: "on" }, unsetPlan)[
         REALM_ENV_KEY
       ],
     ).toBe("read_only");
     expect(
+      applyRealmEnvOverlay(
+        { kanbanos_realm: "on", Kanbanos_Realm: "read_only" },
+        unsetPlan,
+      )[REALM_ENV_KEY],
+    ).toBe("read_only");
+    expect(
+      applyRealmEnvOverlay(
+        { kanbanos_realm: "read_only", Kanbanos_Realm: "" },
+        unsetPlan,
+      )[REALM_ENV_KEY],
+    ).toBe("read_only");
+    expect(
       REALM_ENV_KEY in
         applyRealmEnvOverlay(
-          { kanbanos_realm: "on", Kanbanos_Realm: "read_only" },
+          { kanbanos_realm: "on", Kanbanos_Realm: "" },
           unsetPlan,
         ),
     ).toBe(false);
@@ -295,9 +316,10 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
       );
       expect(fallback[REALM_ENV_KEY]).toBe("read_only");
       expect(fallback[RUNTIME_ENV_KEY]).toBe("production");
-      // F-4: the missing-plan pin holds downstream by default (and on
-      // explicit honour:true); only honourExplicitReadOnly:false falls through.
-      expect(resolveRealmMode(fallback, active).mode).toBe("read_only");
+      // F-4: the missing-plan pin holds downstream only on explicit
+      // honour:true; the default (and honour:false) falls through to the
+      // provision-derived mode, preserving the prior contract.
+      expect(resolveRealmMode(fallback, active).mode).toBe("on");
       expect(resolveRealmMode(fallback, active, { honourExplicitReadOnly: false }).mode).toBe("on");
       expect(resolveRealmMode(fallback, active, { honourExplicitReadOnly: true }).mode).toBe(
         "read_only",

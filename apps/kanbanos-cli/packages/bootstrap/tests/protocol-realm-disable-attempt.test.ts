@@ -360,9 +360,18 @@ describe("recordProtocolRealmDisableAttemptsOnFailure (F-3 catch path)", () => {
     const frozenPlugin = { close: async () => { closes++; } };
     const frozen = Object.freeze([frozenPlugin]);
     const errors: unknown[] = [];
-    await disposePerSessionRealmPlugin(frozen, frozenPlugin, (error) => errors.push(error));
+    // F-3: a frozen registry cannot be spliced, so disposal must NOT
+    // report success (WeakSet must not mask the leak); a retry re-attempts
+    // removal without re-closing.
+    await expect(
+      disposePerSessionRealmPlugin(frozen, frozenPlugin, (error) => errors.push(error)),
+    ).resolves.toBe(false);
     expect(closes).toBe(2);
     expect(errors).toHaveLength(1);
+    await expect(
+      disposePerSessionRealmPlugin(frozen, frozenPlugin, (error) => errors.push(error)),
+    ).resolves.toBe(false);
+    expect(closes).toBe(2);
   });
 
   it("round-5 F-8/F-4: a failed plugin close stays registered and is retried on a later app.close/sweep", async () => {
@@ -588,6 +597,22 @@ describe("needsPerSessionRealmPlugin (F-4)", () => {
         hasStartupRealmPlugin: false,
       }),
     ).toBe(false);
+    // F-9: safest-mode precedence shared with perSessionRealmClaim —
+    // off+on claims off (no plugin), read_only+off claims read_only.
+    expect(
+      needsPerSessionRealmPlugin({
+        sessionEnv: { KANBANOS_REALM: "on", kanbanos_realm: "off" },
+        offHonoured: false,
+        hasStartupRealmPlugin: false,
+      }),
+    ).toBe(false);
+    expect(
+      needsPerSessionRealmPlugin({
+        sessionEnv: { KANBANOS_REALM: "read_only", kanbanos_realm: "off" },
+        offHonoured: false,
+        hasStartupRealmPlugin: false,
+      }),
+    ).toBe(true);
   });
 });
 

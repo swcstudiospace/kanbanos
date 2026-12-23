@@ -30,9 +30,16 @@ const REALM_DISABLE_ENV_KEY_SET = new Set<string>(
   REALM_DISABLE_ENV_KEYS.map((key) => key.toLowerCase()),
 );
 
-/** Removes Realm-disable keys (and any `realm` token of the bulk disable list) from `result` in place. */
+/**
+ * Removes Realm-disable keys (and any `realm` token of the bulk disable list)
+ * from `result` in place. Remaining bulk tokens keep their original
+ * separators and first spelling; dedup is case-insensitive. A bulk key that
+ * held only `realm` tokens stays present with an empty value (presence is
+ * not mutated away).
+ */
 function stripRealmDisableEnvKeys(result: Record<string, string | undefined>): void {
-  const bulkTokens: string[] = [];
+  const seenBulkTokens = new Set<string>();
+  let bulkValue = "";
   let sawBulkDisableList = false;
   for (const key of Object.keys(result)) {
     const lower = key.toLowerCase();
@@ -40,15 +47,24 @@ function stripRealmDisableEnvKeys(result: Record<string, string | undefined>): v
       delete result[key];
     } else if (lower === REALM_DISABLE_CONNECTORS_ENV_KEY.toLowerCase()) {
       sawBulkDisableList = true;
-      for (const token of (result[key] ?? "").split(/[,\s]+/)) {
-        if (token.length === 0 || token.toLowerCase() === "realm") continue;
-        if (!bulkTokens.includes(token)) bulkTokens.push(token);
+      const parts = (result[key] ?? "").split(/([,\s]+)/);
+      let rebuilt = "";
+      for (let index = 0; index < parts.length; index += 2) {
+        const token = parts[index] ?? "";
+        const separator = parts[index + 1] ?? "";
+        const loweredToken = token.toLowerCase();
+        if (token.length === 0 || loweredToken === "realm" || seenBulkTokens.has(loweredToken)) {
+          continue;
+        }
+        seenBulkTokens.add(loweredToken);
+        rebuilt += token + separator;
       }
+      bulkValue = bulkValue.length > 0 && rebuilt.length > 0 ? `${bulkValue.replace(/[,\s]+$/, "")},${rebuilt}` : bulkValue + rebuilt;
       delete result[key];
     }
   }
-  if (sawBulkDisableList && bulkTokens.length > 0) {
-    result[REALM_DISABLE_CONNECTORS_ENV_KEY] = bulkTokens.join(",");
+  if (sawBulkDisableList) {
+    result[REALM_DISABLE_CONNECTORS_ENV_KEY] = bulkValue.replace(/[,\s]+$/, "");
   }
 }
 
@@ -100,15 +116,14 @@ export function normalizeRuntimeEnv(value: string | undefined): RuntimeEnvName {
 }
 
 /**
- * Explicit `read_only` pinning: an explicit `KANBANOS_REALM=read_only` is
- * honoured by default in every runtime, even with a proven-active
- * provision, so pins emitted by `applyRealmEnvOverlay` (routed and
- * missing-plan fail-closed) hold for every downstream caller — including
- * existing callers that pass no option at all and cannot be migrated
- * here. Only an explicit `honourExplicitReadOnly: false` opts out and
- * falls through to the provision-derived mode. `read_only` only ever
- * narrows, never widens, so honouring it by default cannot weaken a
- * session; `on` always still requires a proven-active provision.
+ * Explicit `read_only` pinning is OPT-IN: only an explicit
+ * `honourExplicitReadOnly: true` honours `KANBANOS_REALM=read_only` over a
+ * proven-active provision. The default (option absent/false) preserves the
+ * prior contract — `read_only` fell through to the provision-derived mode
+ * (`on` when active) — so existing callers are not silently downgraded.
+ * Downstream consumers of `applyRealmEnvOverlay` pins (routed /
+ * missing-plan fail-closed) must opt in explicitly. `on` always still
+ * requires a proven-active provision.
  */
 export function resolveRealmMode(
   env: Readonly<Record<string, string | undefined>>,
@@ -135,18 +150,19 @@ export function resolveRealmMode(
     );
   }
 
-  // Explicit `read_only` is honoured by default, in every runtime and
-  // even with a proven-active provision: it only narrows, and downstream
-  // consumers of `applyRealmEnvOverlay` pins (routed / missing-plan
-  // fail-closed `read_only`) may not pass any option at all. Only an
-  // explicit `honourExplicitReadOnly: false` falls through below.
-  if (requested === "read_only" && options?.honourExplicitReadOnly !== false) {
+  // Explicit `read_only` is honoured only on opt-in
+  // (`honourExplicitReadOnly: true`), even with a proven-active provision.
+  // The default preserves the prior contract (fall through to the
+  // provision-derived mode), so existing callers expecting
+  // `on`-when-provisioned are not silently downgraded; consumers of
+  // `applyRealmEnvOverlay` pins must pass the option explicitly.
+  if (requested === "read_only" && options?.honourExplicitReadOnly === true) {
     notes.push("read-only session: KANBANOS_REALM=read_only requested");
     return { mode: "read_only", offHonoured: false, notes };
   }
   if (requested === "read_only") {
     notes.push(
-      "KANBANOS_REALM=read_only fall-through (honourExplicitReadOnly:false): provision-derived mode",
+      "KANBANOS_REALM=read_only fall-through (honourExplicitReadOnly not true): provision-derived mode",
     );
   }
 
@@ -248,8 +264,10 @@ export function resolveRealmEnvOverlay(
  * honourable), and `KANBANOS_REALM` is rewritten to the honoured value.
  * No caller-supplied widening value is ever preserved — not `on`, `off`,
  * or unknown. The single caller value that survives is a deliberate
- * per-session `read_only` narrowing (canonical key wins when present,
- * otherwise every case variant present must agree): `read_only` only
+ * per-session `read_only` narrowing (safest-mode precedence over ALL
+ * case variants — `read_only > off > on`, same as
+ * `perSessionRealmClaim`; empty/unknown variants are ignored):
+ * `read_only` only
  * ever narrows, so it wins over every plan — a honoured dev-only `off`
  * plan, a routed `on` plan, an unset plan, and the missing-plan
  * fail-closed pin alike — keeping the narrowing visible in the plain
@@ -257,8 +275,9 @@ export function resolveRealmEnvOverlay(
  * in a re-derived per-session plugin env. Otherwise the effective value
  * comes solely from the plan; with no honoured startup value the key is
  * deleted, so downstream mode is re-derived from its own provision.
- * Pins this overlay emits are honoured by `resolveRealmMode` by default
- * (see there), so downstream consumers need no migration.
+ * Pins this overlay emits are honoured by `resolveRealmMode` only when
+ * the downstream caller opts in with `honourExplicitReadOnly: true`
+ * (see there); the default preserves the prior provision-derived contract.
  * A missing plan (routing threw before computing one) forces `read_only`
  * and pins `KANBANOS_RUNTIME_ENV` to `production` fail-closed: the runtime
  * was never proven at startup, so the per-session/caller value must not be
@@ -282,17 +301,15 @@ export function applyRealmEnvOverlay(
   const result: Record<string, string | undefined> = { ...env };
   // A caller-supplied `read_only` is a narrowing that must survive every
   // plan (see doc comment); capture it before the owned keys are stripped
-  // below. Precedence: the canonical key, when present, is the only caller
-  // value consulted, so a stray case variant cannot narrow past it; with
-  // no canonical key, every variant present must parse to `read_only`, so
-  // conflicting variants strip to the plan instead of narrowing via ANY.
-  const realmKeys = Object.keys(env).filter(
-    (key) => key.toLowerCase() === REALM_ENV_KEY.toLowerCase(),
+  // below. Precedence is the shared safest-mode rule over ALL case
+  // variants (`read_only > off > on`, as in `perSessionRealmClaim`):
+  // any variant parsing to `read_only` narrows; empty/unknown variants
+  // parse to `undefined` and neither narrow nor block narrowing.
+  const callerNarrowedToReadOnly = Object.keys(env).some(
+    (key) =>
+      key.toLowerCase() === REALM_ENV_KEY.toLowerCase() &&
+      parseRealmModeEnv(env[key]) === "read_only",
   );
-  const callerNarrowedToReadOnly = realmKeys.includes(REALM_ENV_KEY)
-    ? parseRealmModeEnv(env[REALM_ENV_KEY]) === "read_only"
-    : realmKeys.length > 0 &&
-      realmKeys.every((key) => parseRealmModeEnv(env[key]) === "read_only");
   for (const key of Object.keys(result)) {
     const lower = key.toLowerCase();
     if (lower === REALM_ENV_KEY.toLowerCase() || lower === RUNTIME_ENV_KEY.toLowerCase()) {

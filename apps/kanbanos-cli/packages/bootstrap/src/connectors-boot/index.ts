@@ -112,7 +112,8 @@ export function resolveUltrathinkHostEnv(
   // keys (and any `realm` bulk token) are stripped for the same reason: a
   // per-session env must not let a spawned child disable Realm (see F-5).
   const realmDisableKeys = new Set<string>(REALM_DISABLE_ENV_KEYS.map((key) => key.toLowerCase()));
-  const bulkTokens: string[] = [];
+  const seenBulkTokens = new Set<string>();
+  let bulkValue = "";
   let sawBulk = false;
   for (const key of Object.keys(result)) {
     const lower = key.toLowerCase();
@@ -120,14 +121,29 @@ export function resolveUltrathinkHostEnv(
       delete result[key];
     } else if (lower === "kanbanos_disable_connectors") {
       sawBulk = true;
-      for (const token of (result[key] ?? "").split(/[,\s]+/)) {
-        if (token.length === 0 || token.toLowerCase() === "realm") continue;
-        if (!bulkTokens.includes(token)) bulkTokens.push(token);
+      // Preserve original separators/first spelling; dedup case-insensitively.
+      const parts = (result[key] ?? "").split(/([,\s]+)/);
+      let rebuilt = "";
+      for (let index = 0; index < parts.length; index += 2) {
+        const token = parts[index] ?? "";
+        const separator = parts[index + 1] ?? "";
+        const loweredToken = token.toLowerCase();
+        if (token.length === 0 || loweredToken === "realm" || seenBulkTokens.has(loweredToken)) {
+          continue;
+        }
+        seenBulkTokens.add(loweredToken);
+        rebuilt += token + separator;
       }
+      bulkValue =
+        bulkValue.length > 0 && rebuilt.length > 0
+          ? `${bulkValue.replace(/[,\s]+$/, "")},${rebuilt}`
+          : bulkValue + rebuilt;
       delete result[key];
     }
   }
-  if (sawBulk && bulkTokens.length > 0) result["KANBANOS_DISABLE_CONNECTORS"] = bulkTokens.join(",");
+  // Keep the key present (empty when only `realm` was listed) instead of
+  // deleting it, so presence semantics are not mutated away.
+  if (sawBulk) result["KANBANOS_DISABLE_CONNECTORS"] = bulkValue.replace(/[,\s]+$/, "");
   if (ultrathinkEnabled) {
     result[ULTRATHINK_HOST_ENV_KEY] = ULTRATHINK_HOST_ID;
   }
