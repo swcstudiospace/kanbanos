@@ -593,7 +593,7 @@ function toKiroTurns(messages: KiroOpenAiMessage[]): KiroTurn[] {
     return turn;
   };
   for (const message of messages) {
-    if (message.role === "system") {
+    if (message.role === "system" || message.role === "developer") {
       system = system.length > 0 ? `${system}\n${openAiText(message.content)}` : openAiText(message.content);
     } else if (message.role === "assistant") {
       const turn: KiroTurn = {

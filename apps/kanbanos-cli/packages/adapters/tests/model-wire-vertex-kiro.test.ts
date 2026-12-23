@@ -438,6 +438,31 @@ describe("google-vertex / kiro-api wire mapping", () => {
     expect(underlying).not.toHaveBeenCalled();
   });
 
+  it("kiro treats developer messages as system priority, like Bedrock buildConverseRequest", async () => {
+    let seenBody: Record<string, unknown> | undefined;
+    const underlying = vi.fn<typeof fetch>(async (input, init) => {
+      const request = new Request(input, init);
+      seenBody = (await request.json()) as Record<string, unknown>;
+      const frames = [
+        encodeKiroFrame("assistantResponseEvent", { content: "ok" }),
+        encodeKiroFrame("metadataEvent", { tokenUsage: { uncachedInputTokens: 1, outputTokens: 1 } }),
+      ];
+      const bytes = new Uint8Array(frames.reduce((s, f) => s + f.length, 0));
+      let o = 0; for (const f of frames) { bytes.set(f, o); o += f.length; }
+      return new Response(bytes, { headers: { "content-type": "application/vnd.amazon.eventstream" } });
+    });
+    const shim = createKiroFetch(underlying, { apiKey: "ksk_test-token" });
+    await shim("https://runtime.us-east-1.kiro.dev/", {
+      method: "POST",
+      body: JSON.stringify({ model: "m", messages: [{ role: "developer", content: "developer instructions" }, { role: "system", content: "system instructions" }, { role: "user", content: "hello" }] }),
+    });
+    const state = seenBody?.["conversationState"] as Record<string, unknown> | undefined;
+    const current = state?.["currentMessage"] as Record<string, unknown> | undefined;
+    const content = (current?.["userInputMessage"] as Record<string, unknown> | undefined)?.["content"];
+    expect(content).toBe("developer instructions\nsystem instructions\nhello");
+    expect(state?.["history"]).toBeUndefined();
+  });
+
   it("kiro merges name-only start with id-bearing delta into one tool call (and vice versa)", async () => {
     const mk = (frames: Uint8Array[]) => {
       const bytes = new Uint8Array(frames.reduce((s, f) => s + f.length, 0));
