@@ -290,7 +290,7 @@ describe("recordProtocolRealmDisableAttemptsOnFailure (F-3 catch path)", () => {
     }
   });
 
-  it("F-11: timeout-then-reject does not double-close; missing close treated disposed; descriptor preserved", async () => {
+  it("F-11/F-6: timeout-then-reject does not double-close concurrently but allows a retry after settlement; missing close treated disposed; descriptor preserved", async () => {
     let rejectGate!: (error: Error) => void;
     const gate = new Promise<void>((_resolve, reject) => { rejectGate = reject; });
     let closes = 0;
@@ -299,8 +299,12 @@ describe("recordProtocolRealmDisableAttemptsOnFailure (F-3 catch path)", () => {
     expect(await disposePerSessionRealmPlugin(plugins, plugin, undefined, { closeTimeoutMs: 20 })).toBe(false);
     rejectGate(new Error("close rejected after timeout"));
     for (let i = 0; i < 50; i++) await new Promise((r) => setTimeout(r, 5));
+    // The settled (rejected) close cleared its pending/attempted marks, so a
+    // later dispose retries close() instead of leaking the plugin forever.
+    // The gate is already rejected, so the retry fails fast and closes==2.
     expect(await disposePerSessionRealmPlugin(plugins, plugin)).toBe(false);
-    expect(closes).toBe(1);
+    expect(closes).toBe(2);
+    expect(plugins).toEqual([plugin]);
     const noClose = {} as never;
     const reg2: { close(): Promise<void> }[] = [noClose];
     expect(await disposePerSessionRealmPlugin(reg2, noClose)).toBe(true);

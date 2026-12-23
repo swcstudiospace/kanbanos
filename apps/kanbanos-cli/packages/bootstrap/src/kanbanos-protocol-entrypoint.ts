@@ -396,7 +396,6 @@ const successfullyDisposedPerSessionPlugins = new WeakSet<object>();
 /** Close succeeded but registry removal may still be pending (e.g. frozen array): retry removal without re-closing. */
 const closedPerSessionPlugins = new WeakSet<object>();
 const attemptedPerSessionDisposals = new WeakSet<object>();
-const timedOutPerSessionCloses = new WeakMap<object, { timedOut: boolean }>();
 
 export async function disposePerSessionRealmPlugin(
   sessionRealmPlugins: readonly { close(): Promise<void> }[],
@@ -521,8 +520,6 @@ export async function disposePerSessionRealmPlugin(
   }
   if (attemptedPerSessionDisposals.has(plugin)) return false;
   attemptedPerSessionDisposals.add(plugin);
-  const closeAttemptRecord = { timedOut: false };
-  timedOutPerSessionCloses.set(plugin, closeAttemptRecord);
   const closing = (async () => {
     await plugin.close();
   })();
@@ -544,12 +541,11 @@ export async function disposePerSessionRealmPlugin(
       if (pendingPerSessionCloses.get(plugin) === closing) {
         pendingPerSessionCloses.delete(plugin);
       }
-      // F-7: a close that timed out before rejecting keeps its attempted
-      // mark, so a later unbounded retry returns failure without invoking
-      // close() a second time (deterministic, not settlement-timing based).
-      if (!timedOutPerSessionCloses.get(plugin)?.timedOut) {
-        attemptedPerSessionDisposals.delete(plugin);
-      }
+      // Always clear the attempted mark once the close has settled
+      // (rejected), even if it timed out first: the pending close is gone,
+      // so a later retry cannot run concurrently with it and stays safe.
+      // Retaining the mark would make the plugin permanently undisposable.
+      attemptedPerSessionDisposals.delete(plugin);
     },
   );
   const attempt = (async () => {
@@ -564,7 +560,6 @@ export async function disposePerSessionRealmPlugin(
         closing,
         new Promise<never>((_resolvePromise, reject) => {
           timer = setTimeout(() => {
-            closeAttemptRecord.timedOut = true;
             reject(new Error(`Realm plugin close timed out after ${timeoutMs}ms`));
           }, timeoutMs);
           timer.unref();
@@ -1435,15 +1430,17 @@ export async function runKanbanOSProtocolAgent(
           });
           const effectiveRealmMode = perSessionRealmClaim(narrowedRealmEnv);
           // Guard: never provision concurrently with the cleared startup
-          // plugin's close. Awaiting its disposal (then an unbounded
+          // plugin's close. Awaiting its bounded disposal (then a bounded
           // re-dispose that awaits any retained pending close) serializes
-          // the two lifecycle paths.
+          // the two lifecycle paths without reintroducing an indefinite
+          // hang when the retained close never settles.
           if (clearedRealmDisposalPlugin !== undefined) {
             await clearedRealmDisposal;
             await disposePerSessionRealmPlugin(
               sessionRealmPlugins,
               clearedRealmDisposalPlugin,
               clearedRealmDisposalOnError,
+              { closeTimeoutMs: 1000 },
             );
           }
           perSessionRealmPlugin = createRealmPlugin({

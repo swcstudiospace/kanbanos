@@ -48,12 +48,16 @@ const REALM_DISABLE_ENV_KEY_SET = new Set<string>(
  * could plausibly normalise to `realm` downstream — exact (case-insensitive),
  * with surrounding punctuation/quotes (`"realm"`, `realm;`, `(realm)`), or
  * containing `realm` as a component split by additional separators
- * (`realm;other`, `x:realm`). Any token mentioning `realm` is dropped whole
- * rather than preserved verbatim for a child parser to reinterpret.
+ * (`realm;other`, `x:realm`), or interleaved with punctuation that a
+ * downstream normaliser could strip (`re-alm`, `r.e.a.l.m`, `realm_`):
+ * removing every non-alphanumeric character must not yield `realm`.
+ * Any such token is dropped whole rather than preserved verbatim for a
+ * child parser to reinterpret.
  */
 function isRealmLikeBulkToken(token: string): boolean {
   const lowered = token.toLowerCase();
   if (lowered.includes("realm")) return true;
+  if (lowered.replace(/[^a-z0-9]/g, "") === "realm") return true;
   const stripped = lowered.replace(/^[^a-z0-9]+/, "").replace(/[^a-z0-9]+$/, "");
   return stripped === "realm";
 }
