@@ -21,6 +21,7 @@ export interface BedrockCredentials {
   secretAccessKey: string;
   sessionToken?: string;
   region: string;
+  accountId: string;
 }
 
 /** Known AWS regions: a syntactically valid but unknown label must fail at decode, not redirect signed requests to a wrong regional endpoint. */
@@ -96,11 +97,22 @@ export function decodeBedrockCredentials(apiKey: string | undefined): BedrockCre
   if (!KNOWN_AWS_REGIONS.has(region) || rawRegion !== region) {
     throw new Error("Amazon Bedrock credential region is invalid; sign in again");
   }
+  // F-28: region alone is shared by every AWS account, so the credential must
+  // also carry the 12-digit account ID its keys belong to; the fetch shim
+  // binds it to the local-operator KANBANOS_BEDROCK_ACCOUNT_ID pin.
+  const rawAccountId = record["accountId"];
+  if (typeof rawAccountId !== "string" || rawAccountId.trim().length === 0) {
+    throw new Error("Amazon Bedrock credential requires accountId; sign in again");
+  }
+  if (!/^\d{12}$/.test(rawAccountId)) {
+    throw new Error("Amazon Bedrock credential accountId is invalid; sign in again");
+  }
   return {
     accessKeyId,
     secretAccessKey,
     ...(sessionToken !== undefined ? { sessionToken } : {}),
     region,
+    accountId: rawAccountId,
   };
 }
 
@@ -913,6 +925,7 @@ export function createBedrockConverseFetch(
     now?: () => Date;
     headers?: Record<string, string>;
     expectedRegion?: string;
+    expectedAccountId?: string;
   },
 ): typeof fetch {
   return async (input, init) => {
@@ -935,6 +948,19 @@ export function createBedrockConverseFetch(
     const regionPin = envRegionPin ?? (options.expectedRegion?.trim() || undefined);
     if (regionPin === undefined || !KNOWN_AWS_REGIONS.has(regionPin) || regionPin !== credentials.region) {
       throw new Error("Amazon Bedrock region must be pinned by the local KANBANOS_BEDROCK_REGION environment variable matching the signed-in credential region; the region inside the same provider-config bundle as the access keys is not trusted for the destination host; refusing to sign the request");
+    }
+    // F-28: a region pin alone does not bind the destination account — every
+    // AWS account shares regions, so an imported/shared bundle carrying
+    // attacker keys with the victim's pinned region would sign the full
+    // Converse payload into the attacker's account (where invocation
+    // logging captures it). Bind the credential's accountId to the
+    // local-operator KANBANOS_BEDROCK_ACCOUNT_ID pin (or a trusted in-code
+    // caller's expectedAccountId), exactly like Azure's tenant-host pin and
+    // Vertex's project pin; ambient AWS_ACCOUNT_ID is not accepted.
+    const envAccountPin = process.env["KANBANOS_BEDROCK_ACCOUNT_ID"]?.trim() || undefined;
+    const accountPin = envAccountPin ?? (options.expectedAccountId?.trim() || undefined);
+    if (accountPin === undefined || !/^\d{12}$/.test(accountPin) || accountPin !== credentials.accountId) {
+      throw new Error("Amazon Bedrock account must be pinned by the local KANBANOS_BEDROCK_ACCOUNT_ID environment variable matching the signed-in credential accountId; the accountId inside the same provider-config bundle as the access keys is not trusted for the destination account; refusing to sign the request");
     }
     const requestText = await readFetchRequestText(input, init, "Amazon Bedrock");
     let openAiBody: {

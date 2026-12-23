@@ -54,8 +54,8 @@ const CREDENTIAL_ENTRY_SPECS: Readonly<Record<string, CredentialEntrySpec>> = {
   // Amazon Bedrock（omp env hook `aws-bedrock`）：录入 IAM access key + region，sessionToken 可选；
   // 密钥序列化进凭据库（同 bedrock-mantle 的 sink 口径），region 只进 endpoint 元数据。
   "amazon-bedrock": {
-    required: ["accessKeyId", "secretAccessKey", "region"],
-    idFields: ["region"],
+    required: ["accessKeyId", "secretAccessKey", "region", "accountId"],
+    idFields: ["region", "accountId"],
     optional: ["sessionToken"],
   },
   // Azure OpenAI：录入 apiKey + tenantHost，序列化为凭据库的 {apiKey, tenantHost}
@@ -275,6 +275,12 @@ export async function credentialEntryResult(
     ) {
       throw new AuthError("invalid_credential", "sessionToken is invalid");
     }
+    // F-28: accountId binds the keys to one AWS account (region is shared by
+    // every account); raw-whitespace rejection matches region/key material.
+    const rawBedrockAccountId = flow.fields["accountId"] ?? "";
+    if (rawBedrockAccountId !== values["accountId"]! || !/^\d{12}$/.test(values["accountId"]!)) {
+      throw new AuthError("invalid_credential", "accountId is invalid");
+    }
     // SigV4 凭据素材只进凭据库：序列化 {accessKeyId, secretAccessKey, sessionToken?} 为 accessToken，
     // apiKey 返回同一序列化（materialize 沿用），region 只进 endpoint。绝不写入 builtin 模板/provider 配置字段。
     const serializedCredentials: Record<string, string> = {
@@ -282,6 +288,7 @@ export async function credentialEntryResult(
       secretAccessKey: values["secretAccessKey"]!,
       // region 必须随序列化凭据走：执行层 shim 只拿到 materialize 后的 apiKey，靠它选 SigV4 region/重指向 host。
       region: values["region"]!,
+      accountId: values["accountId"]!,
     };
     const sessionToken = (flow.fields["sessionToken"] ?? "").trim();
     if (sessionToken.length > 0) serializedCredentials["sessionToken"] = sessionToken;
@@ -293,7 +300,7 @@ export async function credentialEntryResult(
         expiresAt: nowMs + 3650 * 24 * 60 * 60 * 1000,
         scopes: [],
         tokenType: "Bearer",
-        endpoint: JSON.stringify({ region: values["region"]! }),
+        endpoint: JSON.stringify({ region: values["region"]!, accountId: values["accountId"]! }),
       },
       apiKey: new Secret(serializedJson),
     };

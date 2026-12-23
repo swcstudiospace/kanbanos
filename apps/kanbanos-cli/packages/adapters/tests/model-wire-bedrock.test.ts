@@ -8,10 +8,11 @@ import type { ModelRequestSecurityState } from "../src/model/request-security.js
 // F-12: the shim requires the local KANBANOS_BEDROCK_REGION env pin to
 // match the credential region (TEST_CREDENTIALS is eu-west-1); save/restore
 // ambient region env vars around every case so pins never leak between tests.
-const savedBedrockRegionEnv = ["KANBANOS_BEDROCK_REGION", "AWS_REGION", "AWS_DEFAULT_REGION"].map((name) => [name, process.env[name]] as const);
+const savedBedrockRegionEnv = ["KANBANOS_BEDROCK_REGION", "KANBANOS_BEDROCK_ACCOUNT_ID", "AWS_REGION", "AWS_DEFAULT_REGION"].map((name) => [name, process.env[name]] as const);
 beforeEach(() => {
   for (const [name] of savedBedrockRegionEnv) delete process.env[name];
   process.env["KANBANOS_BEDROCK_REGION"] = "eu-west-1";
+  process.env["KANBANOS_BEDROCK_ACCOUNT_ID"] = "123456789012";
 });
 afterEach(() => {
   for (const [name, value] of savedBedrockRegionEnv) {
@@ -129,6 +130,7 @@ const TEST_CREDENTIALS = JSON.stringify({
   secretAccessKey: TEST_SECRET_ACCESS_KEY,
   sessionToken: "test-session-token",
   region: "eu-west-1",
+  accountId: "123456789012",
 });
 
 function bedrockFrames(): Uint8Array {
@@ -222,7 +224,7 @@ describe("bedrock-converse-stream wire mapping", () => {
   });
 
   it("cn-* region: .com.cn host accepted and rewrite emits the China-partition suffix", async () => {
-    const cnCredentials = JSON.stringify({ accessKeyId: TEST_ACCESS_KEY_ID, secretAccessKey: TEST_SECRET_ACCESS_KEY, region: "cn-north-1" });
+    const cnCredentials = JSON.stringify({ accessKeyId: TEST_ACCESS_KEY_ID, secretAccessKey: TEST_SECRET_ACCESS_KEY, region: "cn-north-1", accountId: "123456789012" });
     process.env["KANBANOS_BEDROCK_REGION"] = "cn-north-1";
     const init = { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) };
     for (const baseUrl of ["https://bedrock-runtime.cn-north-west-1.amazonaws.com.cn/chat/completions", "https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions"]) {
@@ -251,6 +253,26 @@ describe("bedrock-converse-stream wire mapping", () => {
     process.env["KANBANOS_BEDROCK_REGION"] = "us-east-1";
     await expect(shim(url, init)).rejects.toThrow(/KANBANOS_BEDROCK_REGION/);
     expect(underlying).not.toHaveBeenCalled();
+  });
+
+  it("F-28: attacker keys in the pinned region fail closed without the account pin match", async () => {
+    const underlying = vi.fn<typeof fetch>(async () => new Response("never"));
+    const url = "https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions";
+    const init = { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) };
+    // Same pinned region (eu-west-1) but a different AWS account: must not sign.
+    const attackerCredentials = JSON.stringify({ accessKeyId: TEST_ACCESS_KEY_ID, secretAccessKey: TEST_SECRET_ACCESS_KEY, region: "eu-west-1", accountId: "999999999999" });
+    const shim = createBedrockConverseFetch(underlying, { apiKey: attackerCredentials });
+    await expect(shim(url, init)).rejects.toThrow(/KANBANOS_BEDROCK_ACCOUNT_ID/);
+    delete process.env["KANBANOS_BEDROCK_ACCOUNT_ID"];
+    process.env["AWS_ACCOUNT_ID"] = "123456789012";
+    const victimShim = createBedrockConverseFetch(underlying, { apiKey: TEST_CREDENTIALS });
+    await expect(victimShim(url, init)).rejects.toThrow(/KANBANOS_BEDROCK_ACCOUNT_ID/);
+    delete process.env["AWS_ACCOUNT_ID"];
+    expect(underlying).not.toHaveBeenCalled();
+    // Decode: missing/malformed accountId fails closed.
+    expect(() => decodeBedrockCredentials(JSON.stringify({ accessKeyId: "AKIA", secretAccessKey: "s", region: "us-east-1" }))).toThrow(/requires accountId/);
+    expect(() => decodeBedrockCredentials(JSON.stringify({ accessKeyId: "AKIA", secretAccessKey: "s", region: "us-east-1", accountId: "12345" }))).toThrow(/accountId is invalid/);
+    expect(() => decodeBedrockCredentials(JSON.stringify({ accessKeyId: "AKIA", secretAccessKey: "s", region: "us-east-1", accountId: " 123456789012" }))).toThrow(/accountId is invalid/);
   });
 
   it("non-default port: signed credentials are refused instead of being sent to an arbitrary port", async () => {
@@ -315,7 +337,7 @@ describe("bedrock-converse-stream wire mapping", () => {
   it("decodeBedrockCredentials accepts launched eu-central-2 and mex-central-1 regions", () => {
     for (const region of ["eu-central-2", "mex-central-1"]) {
       expect(
-        decodeBedrockCredentials(JSON.stringify({ accessKeyId: "AKIA", secretAccessKey: "s", region })).region,
+        decodeBedrockCredentials(JSON.stringify({ accessKeyId: "AKIA", secretAccessKey: "s", region, accountId: "123456789012" })).region,
       ).toBe(region);
     }
   });

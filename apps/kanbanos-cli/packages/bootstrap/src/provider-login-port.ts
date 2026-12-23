@@ -299,7 +299,7 @@ const CREDENTIAL_ENTRY_FIELDS: Readonly<Record<string, readonly string[]>> = {
   "bedrock-mantle": ["token", "region"],
   "google-vertex": ["adcPath"],
   // amazon-bedrock: sessionToken 可选（auth 层透传），必填三项在此声明；region 走下方 idPattern 校验。
-  "amazon-bedrock": ["accessKeyId", "secretAccessKey", "region"],
+  "amazon-bedrock": ["accessKeyId", "secretAccessKey", "region", "accountId"],
   "azure": ["apiKey", "tenantHost"],
 };
 
@@ -314,7 +314,7 @@ function credentialEntryFlow(
     const rawValue = fields?.[name] ?? "";
     const value = rawValue.trim();
     if (value === "") missing.push(name);
-    else values[name] = providerId === "amazon-bedrock" && (name === "accessKeyId" || name === "secretAccessKey" || name === "region") ? rawValue : value;
+    else values[name] = providerId === "amazon-bedrock" && (name === "accessKeyId" || name === "secretAccessKey" || name === "region" || name === "accountId") ? rawValue : value;
   }
   // 可选字段透传仅限声明它的 provider（amazon-bedrock sessionToken）；其余 provider 即使
   // 调用方带了 stray sessionToken 也不得进入 values（auth 层按各 provider spec 拒绝/忽略）。

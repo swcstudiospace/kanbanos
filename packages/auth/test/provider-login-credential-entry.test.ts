@@ -139,6 +139,7 @@ describe("credentialEntryResult — amazon-bedrock validation", () => {
     accessKeyId: "AKIAEXAMPLE",
     secretAccessKey: "secretExample123",
     region: "us-east-1",
+    accountId: "123456789012",
     sessionToken: "sessionToken123",
   };
 
@@ -148,17 +149,18 @@ describe("credentialEntryResult — amazon-bedrock validation", () => {
       accessKeyId: "AKIAEXAMPLE",
       secretAccessKey: "secretExample123",
       region: "us-east-1",
+      accountId: "123456789012",
       sessionToken: "sessionToken123",
     });
     expect(result.credential.accessToken.reveal()).toBe(result.apiKey.reveal());
-    expect(JSON.parse(result.credential.endpoint)).toEqual({ region: "us-east-1" });
+    expect(JSON.parse(result.credential.endpoint)).toEqual({ region: "us-east-1", accountId: "123456789012" });
   });
 
   it("accepts launched eu-central-2 and mex-central-1 regions", async () => {
     for (const region of ["eu-central-2", "mex-central-1"]) {
       const result = await credentialEntryResult(bedrockFlow({ ...validFields, region }), NOW_MS);
       expect(JSON.parse(result.apiKey.reveal())).toMatchObject({ region });
-      expect(JSON.parse(result.credential.endpoint)).toEqual({ region });
+      expect(JSON.parse(result.credential.endpoint)).toEqual({ region, accountId: "123456789012" });
     }
   });
 
@@ -169,6 +171,14 @@ describe("credentialEntryResult — amazon-bedrock validation", () => {
     await expect(
       credentialEntryResult(bedrockFlow({ ...validFields, region: "xx-moon-1" }), NOW_MS),
     ).rejects.toThrow(/region is invalid/);
+  });
+
+  it("F-28: rejects a malformed AWS accountId", async () => {
+    for (const accountId of ["12345", "12345678901a", " 123456789012", "123456789012 "]) {
+      await expect(
+        credentialEntryResult(bedrockFlow({ ...validFields, accountId }), NOW_MS),
+      ).rejects.toThrow(/accountId is invalid/);
+    }
   });
 
   it("rejects embedded whitespace in key material", async () => {
