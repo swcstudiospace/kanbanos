@@ -739,18 +739,25 @@ async function ollamaRequestIsToolsEnabled(input: RequestInfo | URL, init?: Requ
 }
 
 async function readOllamaRequestText(input: RequestInfo | URL, init?: RequestInit): Promise<string | undefined> {
+  // Fail closed (like Bedrock/Kiro): unsupported shapes (FormData,
+  // ReadableStream, ...) or read errors refuse the send instead of
+  // forwarding the original unstripped body.
   try {
     const body = init?.body;
     if (body !== undefined && body !== null) {
+      if (body instanceof FormData) throw new Error("request body type is unsupported; refusing to send an unstripped request");
       if (typeof body === "string") return body;
       if (body instanceof URLSearchParams) return body.toString();
       if (body instanceof ArrayBuffer) return new TextDecoder().decode(body);
       if (ArrayBuffer.isView(body)) return new TextDecoder().decode(body as Uint8Array);
       if (typeof Blob !== "undefined" && body instanceof Blob) return await body.text();
-      return undefined;
+      throw new Error("request body type is unsupported; refusing to send an unstripped request");
     }
     if (input instanceof Request) return await input.clone().text();
-  } catch { return undefined; }
+  } catch (error) {
+    if (error instanceof Error && /unsupported/.test(error.message)) throw error;
+    throw new Error("request body could not be read; refusing to send an unstripped request");
+  }
   return undefined;
 }
 
@@ -880,10 +887,21 @@ export function createDestinationPinnedFetch(
     // (self-hosted/gateway) destinations require the local env pin.
     let expectedOrigin: string | undefined;
     let expectedPath = "";
+    // Normalize for comparison: URL.origin already drops default ports,
+    // but a trailing-dot hostname (or explicit non-default port spelled
+    // only on the configured side) must still match the request origin.
+    const normalizedOrigin = (u: URL): string => {
+      const host = u.hostname.endsWith(".") ? u.hostname.slice(0, -1) : u.hostname;
+      const hostname = u.hostname.startsWith("[") ? `[${host}]` : host;
+      return `${u.protocol}//${hostname}${u.port !== "" ? `:${u.port}` : ""}`;
+    };
     if (options.expectedBaseUrl !== undefined) {
       let expected: URL;
       try { expected = new URL(options.expectedBaseUrl); } catch { throw new Error(`${options.label} configured base URL is invalid; refusing to send the request`); }
-      expectedOrigin = expected.origin;
+      if (expected.protocol !== "https:" || expected.username !== "" || expected.password !== "" || expected.search !== "" || expected.hash !== "" || pathnameHasEncodedDotSegment(expected.pathname)) {
+        throw new Error(`${options.label} configured base URL is invalid; refusing to send the request`);
+      }
+      expectedOrigin = normalizedOrigin(expected);
       expectedPath = expected.pathname.replace(/\/+$/u, "");
     }
     // F-21: canonicalize paths segment-wise before any prefix comparison:
@@ -936,8 +954,15 @@ export function createDestinationPinnedFetch(
         ? envPinOrigin !== undefined && parsed.origin === envPinOrigin && canonicalEnvPinPath !== undefined && canonicalEnvPinPath !== "" && underPrefix(canonicalEnvPinPath)
         : envPinOrigin !== undefined
           ? parsed.origin === envPinOrigin && canonicalEnvPinPath !== undefined && underPrefix(canonicalEnvPinPath)
-          : canonical.has(parsed.origin)
-            ? expectedOrigin === undefined || (parsed.origin === expectedOrigin && canonicalExpectedPath !== undefined && underPrefix(canonicalExpectedPath))
+          // Backward-compatible admission: a configured https baseUrl
+          // (stored self-hosted LiteLLM/vLLM/gateway endpoints that
+          // predate the env-pin requirement) admits its exact normalized
+          // origin, restricted to its configured path prefix; canonical
+          // origins admit as before when no baseUrl restricts them. Any
+          // other origin still requires the env pin above, and multi-
+          // tenant origins above still require it exclusively.
+          : canonical.has(parsed.origin) || canonical.has(normalizedOrigin(parsed)) || (expectedOrigin !== undefined && normalizedOrigin(parsed) === expectedOrigin)
+            ? expectedOrigin === undefined || (normalizedOrigin(parsed) === expectedOrigin && canonicalExpectedPath !== undefined && underPrefix(canonicalExpectedPath))
             : false);
     if (!destinationOk) {
       throw new Error(`${options.label} credential and request body are only sent to a canonical origin for this provider type or the exact origin pinned by the local ${options.envPinName} environment variable; refusing unpinned origin ${parsed.origin}`);

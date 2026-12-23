@@ -153,7 +153,13 @@ function resolveAzureCredential(apiKey: string | undefined): { apiKey: string; t
 function envAzureTenantPin(): string | undefined {
   const raw = process.env["KANBANOS_AZURE_TENANT_HOST"]?.trim();
   if (!raw) return undefined;
-  return normalizeAzureTenantPin(raw);
+  const pin = normalizeAzureTenantPin(raw);
+  // Set-but-invalid fails closed (like the Ollama/destination-pinned env
+  // pins): never silently fall back to an options pin or unpinned.
+  if (pin === undefined) {
+    throw new Error("Azure OpenAI pinned tenant host (KANBANOS_AZURE_TENANT_HOST) is invalid; refusing to send the api-key");
+  }
+  return pin;
 }
 
 /**
@@ -161,6 +167,9 @@ function envAzureTenantPin(): string | undefined {
  * 覆盖调用方同名头），并在 URL 缺失时补 api-version=v1 查询参数（已有参数不覆盖）。
  */
 async function readAzureRequestText(input: RequestInfo | URL, init?: RequestInit): Promise<string | undefined> {
+  // Fail closed (like Bedrock/Kiro): unsupported shapes (FormData,
+  // ReadableStream, ...) or read errors refuse the send instead of
+  // forwarding the original unstripped body.
   try {
     const body = init?.body;
     if (body !== undefined && body !== null) {
@@ -169,10 +178,13 @@ async function readAzureRequestText(input: RequestInfo | URL, init?: RequestInit
       if (body instanceof ArrayBuffer) return new TextDecoder().decode(body);
       if (ArrayBuffer.isView(body)) return new TextDecoder().decode(body as Uint8Array);
       if (typeof Blob !== "undefined" && body instanceof Blob) return await body.text();
-      return undefined;
+      throw new Error("Azure OpenAI request body type is unsupported; refusing to send an unstripped request");
     }
     if (input instanceof Request) return await input.clone().text();
-  } catch { return undefined; }
+  } catch (error) {
+    if (error instanceof Error && /unsupported/.test(error.message)) throw error;
+    throw new Error("Azure OpenAI request body could not be read; refusing to send an unstripped request");
+  }
   return undefined;
 }
 

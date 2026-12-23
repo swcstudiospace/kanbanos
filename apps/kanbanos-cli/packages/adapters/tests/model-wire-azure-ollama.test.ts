@@ -256,6 +256,23 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     }
   });
 
+  it("azure set-but-invalid env pin fails closed even with an options pin; unsupported body shapes refuse", async () => {
+    const underlying = vi.fn<typeof fetch>(async () => Response.json({}));
+    const previousPin = process.env["KANBANOS_AZURE_TENANT_HOST"];
+    process.env["KANBANOS_AZURE_TENANT_HOST"] = "http://evil.example.com";
+    try {
+      const shim = createAzureOpenAIResponsesFetch(underlying, "azure-key", { expectedBaseUrl: "https://example.openai.azure.com/openai/v1" });
+      await expect(shim("https://example.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/KANBANOS_AZURE_TENANT_HOST\) is invalid/);
+      expect(underlying).not.toHaveBeenCalled();
+    } finally {
+      if (previousPin === undefined) delete process.env["KANBANOS_AZURE_TENANT_HOST"];
+      else process.env["KANBANOS_AZURE_TENANT_HOST"] = previousPin;
+    }
+    const ok = createAzureOpenAIResponsesFetch(underlying, "azure-key", { expectedBaseUrl: "https://example.openai.azure.com/openai/v1" });
+    await expect(ok("https://example.openai.azure.com/openai/v1/responses", { method: "POST", body: new FormData() })).rejects.toThrow(/unsupported/);
+    expect(underlying).not.toHaveBeenCalled();
+  });
+
   it("azure bare-string login: fails closed without env pin, succeeds with KANBANOS_AZURE_TENANT_HOST", async () => {
     let seenApiKey: string | null = null;
     const fetchFn = vi.fn<typeof fetch>(async (input, init) => {

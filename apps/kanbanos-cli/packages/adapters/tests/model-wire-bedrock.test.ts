@@ -379,6 +379,10 @@ describe("bedrock-converse-stream wire mapping", () => {
         decodeBedrockCredentials(JSON.stringify({ accessKeyId: "AKIA", secretAccessKey: "s", sessionToken, region: "us-east-1" })),
       ).toThrow(/sessionToken is invalid/);
     }
+    // Non-string sessionToken fails closed instead of signing without it.
+    expect(() =>
+      decodeBedrockCredentials(JSON.stringify({ accessKeyId: "AKIA", secretAccessKey: "s", sessionToken: 123, region: "us-east-1", accountId: "123456789012" })),
+    ).toThrow(/sessionToken is invalid/);
     // Non-string region cannot be the trimmed known region: fails closed as missing/invalid.
     expect(() =>
       decodeBedrockCredentials(JSON.stringify({ accessKeyId: "AKIA", secretAccessKey: "s", region: 123 })),

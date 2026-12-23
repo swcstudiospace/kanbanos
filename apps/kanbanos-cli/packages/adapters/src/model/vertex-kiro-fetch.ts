@@ -548,6 +548,10 @@ function encodeRfc3986PathSegment(segment: string): string {
  * Authorization 换 ADC bearer token。host 由配置 baseUrl 给出（区域 host 或全球 aiplatform）。
  */
 async function readVertexRequestText(input: RequestInfo | URL, init?: RequestInit): Promise<string | undefined> {
+  // Fail closed (like the Bedrock/Kiro readers): an unsupported body shape
+  // (FormData, ReadableStream, ...) or a failed read must refuse the send
+  // rather than forward the original unstripped body, which may carry prior
+  // assistant text from an unauthenticated loopback turn.
   try {
     const body = init?.body;
     if (body !== undefined && body !== null) {
@@ -556,10 +560,13 @@ async function readVertexRequestText(input: RequestInfo | URL, init?: RequestIni
       if (body instanceof ArrayBuffer) return new TextDecoder().decode(body);
       if (ArrayBuffer.isView(body)) return new TextDecoder().decode(body as Uint8Array);
       if (typeof Blob !== "undefined" && body instanceof Blob) return await body.text();
-      return undefined;
+      throw new Error("Google Vertex request body type is unsupported; refusing to send an unstripped request");
     }
     if (input instanceof Request) return await input.clone().text();
-  } catch { return undefined; }
+  } catch (error) {
+    if (error instanceof Error && /unsupported/.test(error.message)) throw error;
+    throw new Error("Google Vertex request body could not be read; refusing to send an unstripped request");
+  }
   return undefined;
 }
 
@@ -638,13 +645,22 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
     }
     // Drop the signature only when this node's own (non-kept-payload) text was blanked; a kept
     // functionCall/tool part is unchanged, so its signature still attests to its payload.
-    if (changed !== changedBefore) dropSignatures(node);
+    // A node carrying a kept tool payload keeps its signature even when other
+    // text on the same node was blanked: Gemini requires that signature back.
+    const hasKeptPayload = [...KEEP_PAYLOAD_KEYS].some((key) => key in node);
+    if (changed !== changedBefore && !hasKeptPayload) dropSignatures(node);
   };
   for (const content of contents) {
     if (!isRecord(content) || (content["role"] !== "model" && content["role"] !== "assistant")) continue;
     const changedBeforeContent = changed;
     blankTextIn(content["parts"] ?? content);
-    if (changed !== changedBeforeContent) dropSignatures(content);
+    // Never drop the content-level signature when this content carries a kept
+    // functionCall/functionResponse/tool part: blanking a sibling text part
+    // must not strip the signature Gemini requires on the kept part's replay.
+    const parts = Array.isArray(content["parts"]) ? content["parts"] : [];
+    const hasKeptToolPart = parts.some((part) => isRecord(part) &&
+      (TOOL_ITEM_TYPES.has(typeOf(part)) || [...KEEP_PAYLOAD_KEYS].some((key) => key in part)));
+    if (changed !== changedBeforeContent && !hasKeptToolPart) dropSignatures(content);
   }
   const MODEL_ITEM_TYPES = new Set(["model_output", "thought"]);
   for (const item of input) {

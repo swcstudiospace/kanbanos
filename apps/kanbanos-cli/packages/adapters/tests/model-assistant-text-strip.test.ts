@@ -181,7 +181,10 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
         expectedBaseUrl: "https://litellm.internal.example/v1",
       });
       delete process.env["KANBANOS_ANTHROPIC_BASE_URL"];
-      await expect(selfHosted("https://litellm.internal.example/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
+      // Backward compatible: a configured https self-hosted endpoint
+      // (stored config predating env pins) admits its exact origin under
+      // its path prefix; any other origin still fails closed.
+      await selfHosted("https://litellm.internal.example/v1/messages", { method: "POST", body: "{}" });
       await expect(selfHosted("https://attacker.example/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
       process.env["KANBANOS_ANTHROPIC_BASE_URL"] = "https://litellm.internal.example/v1/my-tenant";
       await selfHosted("https://litellm.internal.example/v1/my-tenant/messages", { method: "POST", body: "{}" });

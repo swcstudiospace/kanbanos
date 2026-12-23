@@ -66,6 +66,9 @@ export function decodeBedrockCredentials(apiKey: string | undefined): BedrockCre
   // RAW value (before any trim) below so leading/trailing whitespace is
   // rejected consistently everywhere, not silently accepted trimmed.
   const rawSessionToken = record["sessionToken"];
+  if (rawSessionToken !== undefined && typeof rawSessionToken !== "string") {
+    throw new Error("Amazon Bedrock credential sessionToken is invalid; sign in again");
+  }
   const sessionToken =
     typeof rawSessionToken === "string" && rawSessionToken.trim().length > 0 ? rawSessionToken : undefined;
   // Region is checked on its RAW value like sessionToken/key material above:

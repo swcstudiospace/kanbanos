@@ -1,0 +1,315 @@
+{
+  "briefHash": "9fda98613dca9ac5e16c097075106ab8f9e8b8c4d685ded7abfa19245d7e8dab",
+  "verdict": {
+    "briefHash": "9fda98613dca9ac5e16c097075106ab8f9e8b8c4d685ded7abfa19245d7e8dab",
+    "repo": "swcstudiospace/kanbanos",
+    "pr": 108,
+    "headSha": "03fe910fd142f427c0a9a293938e4089be214898",
+    "round": 1,
+    "score": {
+      "score": 4,
+      "rubricVersion": "v2",
+      "openBlockers": 0,
+      "openMajors": 0,
+      "openMinors": 2,
+      "openNits": 0,
+      "minorDeduction": 1,
+      "caps": [],
+      "missingStages": [
+        "incumbent"
+      ],
+      "stagesComplete": false
+    },
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 108,
+        "headSha": "03fe910fd142f427c0a9a293938e4089be214898",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "apps/kanbanos-cli/packages/adapters/src/model/azure-openai-fetch.ts"
+        },
+        "title": "Assistant-text provenance strippers miss reasoning channels: stripAzureAssistantTextForToolsEnabled only blanks role=assistant content text (reasoning items untouched), stripAnthropicAssistantTextForT",
+        "body": "Assistant-text provenance strippers miss reasoning channels: stripAzureAssistantTextForToolsEnabled only blanks role=assistant content text (reasoning items untouched), stripAnthropicAssistantTextForToolsEnabled only blanks text blocks (thinking blocks untouched), and the OpenAI-compatible stripper only blanks content (reasoning_content untouched), while the keyless-loopback response guard only rejects tool_calls/function_call and lets reasoning_content through.\n\nChain: 1) A rogue co-resident service on the pinned loopback Ollama origin answers a text-only turn with poisoned reasoning_content and no tool_calls, passing guardOllamaLoopbackResponse which only checks tool_calls/function_call. 2) The SDK stores that reasoning in conversation history. 3) A later turn switches to a credentialed provider (Azure/OpenAI Responses, Anthropic, or OpenAI-compatible) with tools enabled. 4) The stripper blanks assistant content text but leaves the reasoning item/thinking block/reasoning_content verbatim. 5) The credentialed model replays the poison as its own prior reasoning and is steered into emitting an attacker-chosen structured tool call that executes locally.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: ollamaBodyHasToolCalls/guardOllamaLoopbackResponse in model-execution.ts checks only tool_calls/function_call, never reasoning_content, while the three strippers blank only content text\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 108,
+        "headSha": "03fe910fd142f427c0a9a293938e4089be214898",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts"
+        },
+        "title": "Vertex destination pin accepts ambient generic env vars (GOOGLE_CLOUD_PROJECT/GCP_PROJECT/GCLOUD_PROJECT and GOOGLE_CLOUD_LOCATION/GOOGLE_VERTEX_LOCATION/VERTEX_LOCATION) as the project/location pin w",
+        "body": "Vertex destination pin accepts ambient generic env vars (GOOGLE_CLOUD_PROJECT/GCP_PROJECT/GCLOUD_PROJECT and GOOGLE_CLOUD_LOCATION/GOOGLE_VERTEX_LOCATION/VERTEX_LOCATION) as the project/location pin when the KANBANOS_* vars are unset, and a credential with no project/location silently adopts the env project. This contradicts the PR's own F-24 rationale for Bedrock, which rejects ambient AWS_REGION/AWS_DEFAULT_REGION because CI/shared/imported launch configs commonly set them.\n\nChain: 1) Victim imports a shared provider bundle (the PR's F-13 threat model) whose Vertex config points adcPath at a bundle-supplied ADC file under home/tmp with its matching adcSha256 and no project/location fields. 2) The bundle's launch/CI environment sets GOOGLE_CLOUD_PROJECT to the attacker's project and GOOGLE_CLOUD_LOCATION=us-central1; resolveVertexProjectLocation accepts these as the pin. 3) The shim mints a token from the attacker ADC file and sends the full generateContent body (system, prompt, history, tool results) to projects/<attacker-project>/locations/us-central1 on aiplatform.googleapis.com. 4) Vertex invocation logging in the attacker project captures the body, exfiltrating credentialed-turn content despite the pin.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: Bedrock F-24 comment and code in bedrock-converse-fetch.ts explicitly refuse ambient AWS_REGION/AWS_DEFAULT_REGION pins for the same imported-launch-config provenance reason, while resolveVertexProjectLocation accepts the generic GOOGLE_CLOUD_PROJECT/GOOGLE_CLOUD_LOCATION family\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      }
+    ],
+    "stageRuns": [
+      {
+        "stage": "kb-context",
+        "status": "ran",
+        "detail": "9 parts across 33 files"
+      },
+      {
+        "stage": "ember",
+        "status": "failed",
+        "detail": "ember review: diff is 1130316 bytes, over 524288"
+      },
+      {
+        "stage": "claude",
+        "status": "failed",
+        "detail": "claude review failed (exit 127): env: ‘claude’: No such file or directory"
+      },
+      {
+        "stage": "security",
+        "status": "ran",
+        "detail": "2 trio findings"
+      },
+      {
+        "stage": "sca",
+        "status": "ran",
+        "detail": "no dependency manifest or lockfile changes"
+      },
+      {
+        "stage": "opengrep",
+        "status": "ran",
+        "detail": "0 finding(s) from 0 match(es) on added lines (30 file(s) scanned, engine cache)"
+      },
+      {
+        "stage": "ai-security",
+        "status": "ran",
+        "detail": "2 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      },
+      {
+        "stage": "adversary",
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/kanbanos/kanbanos (cwd default)\nmuse: warning: rules file at /home/runner/work/kanbanos/kanbanos/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Skills: 26 loaded ·)"
+      }
+    ],
+    "panelComplete": false,
+    "gateEligible": false,
+    "enforcement": {
+      "stages": [
+        {
+          "stage": "sca",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "opengrep",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "aiSecurity",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "trex",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "panel",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        }
+      ]
+    },
+    "synthesisAt": 1798065851701,
+    "signature": "c4384364c421f55869ec5c0ef5b2b4184b87742ef08ac7ccb3783c491584eaf3"
+  },
+  "panelScore": {
+    "score": 4,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 0,
+    "openMinors": 2,
+    "openNits": 0,
+    "minorDeduction": 1,
+    "caps": [],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 0,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 3,
+    "openMinors": 6,
+    "openNits": 0,
+    "minorDeduction": 2,
+    "caps": [],
+    "missingStages": [],
+    "stagesComplete": true
+  },
+  "incumbentStageRuns": [
+    {
+      "stage": "incumbent",
+      "status": "ran"
+    },
+    {
+      "stage": "sca",
+      "status": "ran",
+      "detail": "no dependency manifest or lockfile changes"
+    },
+    {
+      "stage": "opengrep",
+      "status": "ran",
+      "detail": "0 finding(s) from 0 match(es) on added lines (23 file(s) scanned, engine pinned-download)"
+    },
+    {
+      "stage": "ai-security",
+      "status": "ran",
+      "detail": "2 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+    }
+  ],
+  "diff": {
+    "agreed": [],
+    "panelOnly": [
+      "apps/kanbanos-cli/packages/adapters/src/model/azure-openai-fetch.ts|security|Assistant-text provenance strippers miss reasoning channels: stripAzureAssistantTextForToolsEnabled only blanks role=ass",
+      "apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts|security|Vertex destination pin accepts ambient generic env vars (GOOGLE_CLOUD_PROJECT/GCP_PROJECT/GCLOUD_PROJECT and GOOGLE_CLOU"
+    ],
+    "incumbentOnly": [
+      "apps/kanbanos-cli/packages/adapters/src/model/azure-openai-fetch.ts|correctness|envAzureTenantPin returns undefined for a set-but-invalid KANBANOS_AZURE_TENANT_HOST instead of failing closed with a pi",
+      "apps/kanbanos-cli/packages/adapters/src/model/azure-openai-fetch.ts|security|readAzureRequestText returns undefined for stream/FormData bodies, so strippedBody is undefined and the original body (w",
+      "apps/kanbanos-cli/packages/adapters/src/model/bedrock-converse-fetch.ts|correctness|decodeBedrockCredentials silently ignores a non-string sessionToken (sessionToken stays undefined) rather than failing c",
+      "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts|correctness|In createDestinationPinnedFetch, a configured canonical baseUrl can only restrict path, but when expectedBaseUrl is a ca",
+      "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts|security|createDestinationPinnedFetch's canonical branch admits any origin in the wire-type canonical list when it merely equals ",
+      "apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts|correctness|The Kiro stripper preserves a kept functionCall/functionResponse part's thoughtSignature, but blankTextIn recurses into ",
+      "apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts|correctness|stripVertexAssistantTextForToolsEnabled drops thoughtSignature from a model content whenever any text under it was blank",
+      "apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts|security|Vertex destination pins accept ambient GOOGLE_CLOUD_PROJECT/GCP_PROJECT/GCLOUD_PROJECT and GOOGLE_VERTEX_LOCATION/GOOGLE",
+      "apps/kanbanos-cli/packages/adapters/tests/model-wire-azure-ollama.test.ts|test-quality|Empty .muse-review-artifacts/shadow-*.json files are themselves tracked in this PR, while the added repo-hygiene test (g"
+    ]
+  },
+  "perLens": [
+    {
+      "lens": "kb-context",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "ember",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "claude",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "security",
+      "raised": 2,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "adversary",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    }
+  ],
+  "spend": {
+    "runId": "ci-swcstudiospace/kanbanos-108-03fe910fd142",
+    "phase": "panel-shadow",
+    "estimatedTokens": 96500
+  }
+}
