@@ -919,21 +919,18 @@ export function createBedrockConverseFetch(
     if (hostRegion !== undefined) base.hostname = `bedrock-runtime.${region}.${partitionSuffix}`;
     // "." / ".." survive encodeURIComponent but URL parsing normalizes them
     // away on the wire, so the signed path would differ from the request
-    // path. Reject any path separator or dot segment — raw or after
-    // percent-decoding (e.g. "/..", "a/../../b", "..%2F..%2Fb") — so the
-    // model id stays a single path segment in the signed URL; no legitimate
-    // Bedrock model id contains a separator or dot segment. Fail closed.
+    // path. Reject dot segments — raw or after percent-decoding (e.g. "/..",
+    // "a/../../b", "..%2F..%2Fb") — so the model id stays a single path
+    // segment in the signed URL. Separators per se are fine: legitimate
+    // custom-model / provisioned-throughput ARNs contain "/", and
+    // encodeURIComponent(model) below keeps them one %2F segment. Fail closed.
     let decodedModel = model;
     try {
       decodedModel = decodeURIComponent(model);
     } catch {
       decodedModel = model;
     }
-    if (
-      decodedModel.includes("/") ||
-      decodedModel.includes("\\") ||
-      decodedModel.split(/[\\/]/).some((seg) => seg === "." || seg === "..")
-    ) {
+    if (decodedModel.split(/[\\/]/).some((seg) => seg === "." || seg === "..")) {
       throw new Error(`Amazon Bedrock model id is invalid: refusing dot-segment model id ${JSON.stringify(model)}`);
     }
     const prefix = base.pathname.replace(/\/chat\/completions$/, "").replace(/\/+$/, "");

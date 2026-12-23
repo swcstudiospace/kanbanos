@@ -190,7 +190,7 @@ describe("bedrock-converse-stream wire mapping", () => {
   it("model '.' or '..' fails closed instead of signing a path URL parsing normalizes away", async () => {
     const underlying = vi.fn<typeof fetch>(async () => new Response("never"));
     const shim = createBedrockConverseFetch(underlying, { apiKey: TEST_CREDENTIALS });
-    for (const model of [".", "..", "/..", "a/../../b", "..%2F..%2Fb", "%2e%2e", "a\\b", "a\\..\\b"]) {
+    for (const model of [".", "..", "/..", "a/../../b", "..%2F..%2Fb", "%2e%2e", "a\\..\\b", "a/../b", "../b", "a/.."]) {
       await expect(
         shim("https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions", {
           method: "POST",
@@ -199,6 +199,22 @@ describe("bedrock-converse-stream wire mapping", () => {
       ).rejects.toThrow(/dot-segment model id/);
     }
     expect(underlying).not.toHaveBeenCalled();
+  });
+
+  it("custom-model/provisioned ARN model ids containing '/' are accepted as one %2F segment", async () => {
+    const model = "arn:aws:bedrock:eu-west-1:123456789012:custom-model/my-model";
+    let seenPath = "";
+    const underlying = vi.fn<typeof fetch>(async (input) => {
+      seenPath = new URL(input instanceof Request ? input.url : String(input)).pathname;
+      return new Response(bedrockFrames(), { headers: { "content-type": "application/vnd.amazon.eventstream" } });
+    });
+    const shim = createBedrockConverseFetch(underlying, { apiKey: TEST_CREDENTIALS });
+    await shim("https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions", {
+      method: "POST",
+      body: JSON.stringify({ model, messages: [{ role: "user", content: "hi" }] }),
+    });
+    expect(seenPath).toBe(`/model/${encodeURIComponent(model)}/converse-stream`);
+    expect(seenPath).toContain("%2F");
   });
 
   it("stream:true 时 eventstream delta 译回 SSE chunk 文本", async () => {

@@ -176,6 +176,42 @@ describe("google-vertex / kiro-api wire mapping", () => {
     expect(seen.vertexProjectHeader).toBeNull();
   });
 
+  it("vertex token exchange: oversized success body is rejected past the 1MiB cap", async () => {
+    const adcPath = writeAdcFile({ type: "authorized_user", client_id: "cid", client_secret: "cs", refresh_token: "rt" });
+    const big = JSON.stringify({ access_token: "ya29.big", expires_in: 3600, pad: "x".repeat(1024 * 1024) });
+    const tokenFetch = vi.fn<typeof fetch>(async () => new Response(big));
+    const underlying = vi.fn<typeof fetch>(async () => Response.json({}));
+    const shim = createGoogleVertexFetch(underlying, { apiKey: adcPath, headers: { "x-kanbanos-vertex-project": "p", "x-kanbanos-vertex-location": "us-central1" }, tokenFetch });
+    await expect(
+      shim("https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent", { method: "POST", body: "{}" }),
+    ).rejects.toThrow(/1MiB/);
+    expect(underlying).not.toHaveBeenCalled();
+  });
+
+  it("vertex token exchange: huge/non-finite expires_in is clamped so the cached token still expires", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const adcPath = writeAdcFile({ type: "authorized_user", client_id: "cid", client_secret: "cs", refresh_token: "rt" });
+      let tokenCalls = 0;
+      const tokenFetch = vi.fn<typeof fetch>(async () => {
+        tokenCalls += 1;
+        return new Response('{"access_token":"ya29.huge","expires_in":1e999}');
+      });
+      const underlying = vi.fn<typeof fetch>(async () => Response.json({}));
+      const shim = createGoogleVertexFetch(underlying, { apiKey: adcPath, headers: { "x-kanbanos-vertex-project": "p", "x-kanbanos-vertex-location": "us-central1" }, tokenFetch });
+      const url = "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent";
+      await shim(url, { method: "POST", body: "{}" });
+      expect(tokenCalls).toBe(1);
+      // Unclamped 1e999 would cache forever; clamped to 3600s the token at
+      // +2h must be re-exchanged rather than reused.
+      vi.setSystemTime(Date.now() + 2 * 3600_000);
+      await shim(url, { method: "POST", body: "{}" });
+      expect(tokenCalls).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("vertex service_account: RS256 JWT bearer 断言的 iss/scope/aud 与签名头", async () => {
     const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
     const privateKeyPem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();

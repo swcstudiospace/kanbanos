@@ -23,6 +23,51 @@ const VERTEX_API_VERSION = "v1beta1";
 const CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platform";
 const JWT_BEARER_GRANT = "urn:ietf:params:oauth:grant-type:jwt-bearer";
 const TOKEN_REFRESH_SKEW_MS = 60_000;
+/** Google access tokens live 1h; clamp any endpoint-supplied expires_in to
+ * that ceiling (non-finite/non-positive falls back to it) so a compromised
+ * token endpoint cannot pin a cached token forever via e.g. 1e999. */
+const MAX_TOKEN_EXPIRES_IN_SEC = 3600;
+const MAX_TOKEN_RESPONSE_BYTES = 1024 * 1024;
+
+function normalizeExpiresInSec(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+    ? Math.min(value, MAX_TOKEN_EXPIRES_IN_SEC)
+    : MAX_TOKEN_EXPIRES_IN_SEC;
+}
+
+/** Bounded token-response read (same 1MiB cap as the error-body reader):
+ * enforce during the read and reject past the cap, so a compromised/MITM
+ * token endpoint cannot force unbounded allocation via response.json(). */
+async function readTokenResponseText(response: Response): Promise<string> {
+  if (response.body === null) {
+    const buf = await response.arrayBuffer();
+    if (buf.byteLength > MAX_TOKEN_RESPONSE_BYTES) {
+      throw new Error("Google OAuth token exchange response exceeds the 1MiB size limit");
+    }
+    return new TextDecoder().decode(buf);
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.length;
+      if (total > MAX_TOKEN_RESPONSE_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        throw new Error("Google OAuth token exchange response exceeds the 1MiB size limit");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) { out.set(chunk, offset); offset += chunk.length; }
+  return new TextDecoder().decode(out);
+}
 
 export const VERTEX_PROJECT_HEADER = "x-kanbanos-vertex-project";
 export const VERTEX_LOCATION_HEADER = "x-kanbanos-vertex-location";
@@ -208,13 +253,19 @@ async function postForToken(
     // body, landing client_secret/private-key material in logs and errors.
     throw new Error(`Google OAuth token exchange failed (${response.status})`);
   }
-  const parsed = (await response.json()) as { access_token?: unknown; expires_in?: unknown };
-  if (typeof parsed.access_token !== "string" || parsed.access_token.length === 0) {
+  const text = await readTokenResponseText(response);
+  const parsed = JSON.parse(text) as { access_token?: unknown; expires_in?: unknown } | null;
+  if (
+    typeof parsed !== "object" ||
+    parsed === null ||
+    typeof parsed.access_token !== "string" ||
+    parsed.access_token.length === 0
+  ) {
     throw new Error("Google OAuth token exchange returned no access_token");
   }
   return {
     access_token: parsed.access_token,
-    expires_in: typeof parsed.expires_in === "number" ? parsed.expires_in : 3600,
+    expires_in: normalizeExpiresInSec(parsed.expires_in),
   };
 }
 
@@ -341,7 +392,7 @@ async function accessTokenForAdc(
   const token = await exchangeAdcToken(underlying, parsed);
   tokenCache.set(adcPath, {
     token: token.access_token,
-    expiresAtMs: Date.now() + token.expires_in * 1000,
+    expiresAtMs: Date.now() + normalizeExpiresInSec(token.expires_in) * 1000,
     fingerprint,
   });
   return token.access_token;
