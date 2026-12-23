@@ -49,14 +49,6 @@ interface CachedToken {
 }
 const tokenCache = new Map<string, CachedToken>();
 
-function headerValue(headers: Record<string, string> | undefined, name: string): string | undefined {
-  if (headers === undefined) return undefined;
-  for (const [key, value] of Object.entries(headers)) {
-    if (key.toLowerCase() === name) return value;
-  }
-  return undefined;
-}
-
 function isAdcCredentials(value: unknown): value is AdcCredentials {
   if (typeof value !== "object" || value === null) return false;
   const record = value as Record<string, unknown>;
@@ -1045,6 +1037,7 @@ async function* iterateKiroFrames(body: ReadableStream<Uint8Array>): AsyncGenera
       buffer = merged;
     }
   } finally {
+    await reader.cancel().catch(() => undefined);
     reader.releaseLock();
   }
 }

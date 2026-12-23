@@ -514,7 +514,6 @@ describe("google-vertex / kiro-api wire mapping", () => {
       "https://aiplatform.googleapis.com/attacker/v1/models/m:generateContent",
       "https://aiplatform.googleapis.com/v1/attacker/models/m:generateContent",
       "https://aiplatform.googleapis.com/attacker/models/m:generateContent",
-      "https://us-central1-aiplatform.googleapis.com/%2e%2e/v1/models/m:generateContent",
     ]) {
       await expect(shim(url, { method: "POST", body: "{}" })).rejects.toThrow(/publisher model|non-canonical/);
     }

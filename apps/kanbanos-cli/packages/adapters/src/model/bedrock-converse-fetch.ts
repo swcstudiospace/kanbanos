@@ -687,6 +687,7 @@ async function* iterateBedrockFrames(body: ReadableStream<Uint8Array>): AsyncGen
       buffer = merged;
     }
   } finally {
+    await reader.cancel().catch(() => undefined);
     reader.releaseLock();
   }
 }
