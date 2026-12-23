@@ -80,17 +80,14 @@ export function LinearMoveControl({
   useEffect(() => () => {
     moveGenerationRef.current += 1;
   }, []);
-  // F-19: the scope-change generation bump also lives in the render-phase
-  // adjustment below (synchronous with the state reset), so a move promise
-  // settling between the scope-change commit and this passive effect flush
-  // already sees a stale generation. A spurious bump from a discarded
-  // render only fails closed (invalidates an in-flight move). The effect
-  // stays as a belt-and-braces invalidation on commit.
+  // F-19: scope-change invalidation lives only in this passive effect
+  // (committed scope changes). No render-phase ref mutation: React may
+  // discard/replay a render, which would spuriously invalidate a legit
+  // in-flight move or miss a scope change from a discarded render.
   useEffect(() => {
     moveGenerationRef.current += 1;
   }, [scopeKey]);
   if (prevScopeKey !== scopeKey) {
-    moveGenerationRef.current += 1;
     setPrevScopeKey(scopeKey);
     setPrevSerializedProp(serializedProp);
     setOwnSavedSerialized(null);
@@ -158,12 +155,13 @@ export function LinearMoveControl({
     const generation = ++moveGenerationRef.current;
     setBusy(true);
     setFeedback(null);
+    let result: Awaited<ReturnType<typeof attemptLinearColumnMove>> | null = null;
     try {
       // 移动只用已保存的映射：未保存的草稿必须先按 Enter 或点「保存映射」确认，
       // 避免半截输入或误触 Enter 就带着未确认的本地覆盖发出真实移动。
       // 用 trustedOverrides state（挂载即已保存映射、本会话保存后即新落盘值），
       // 不用可能还没回流的 prop，这样「刚点保存就移动」也会应用刚存下的映射（F-6/F-8）。
-      const result = await attemptLinearColumnMove({
+      result = await attemptLinearColumnMove({
         task,
         column,
         columnStateOverrides: trustedOverrides,
@@ -175,7 +173,6 @@ export function LinearMoveControl({
       // below must not clear the new scope's busy state (F-5).
       if (generation !== moveGenerationRef.current) return;
       setFeedback(result);
-      if (result.ok) onMoved();
     } catch (error) {
       // attemptLinearColumnMove normally converts failures (including a
       // missing token) into feedback, but never let an unexpected throw —
@@ -192,6 +189,14 @@ export function LinearMoveControl({
       });
     } finally {
       if (generation === moveGenerationRef.current) setBusy(false);
+    }
+    // F-18: onMoved (TaskWindow retry) runs outside the move try/catch,
+    // guarded separately — its throw/rejection cannot overwrite the
+    // success feedback, since the Linear issue already moved.
+    if (result?.ok && generation === moveGenerationRef.current) {
+      try {
+        void Promise.resolve(onMoved()).catch(() => undefined);
+      } catch { /* success feedback stands */ }
     }
   };
 

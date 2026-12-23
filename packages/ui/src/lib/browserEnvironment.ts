@@ -68,13 +68,11 @@ export function writeSafeLocalStorage(key: string, value: string): boolean {
   try {
     const storage = getSafeLocalStorage();
     if (!storage) {
-      // Absent entirely (SSR/no window, no global localStorage): persistence
-      // was never expected here, so this is a no-op success as before (F-13)
-      // — otherwise SSR renders falsely report "save failed". In a browser
-      // (window present) storage is expected, so an unusable/blocked store
-      // is a real failure and must not claim "saved" (F-6).
-      const inBrowser = typeof window !== "undefined";
-      return !inBrowser;
+      // setItem did not run, so nothing was persisted: report failure in
+      // every context (SSR/no-window and browser alike) — never claim
+      // "saved" for a write that did not happen (F-21/F-6). Fire-and-forget
+      // callers may ignore the boolean.
+      return false;
     }
     storage.setItem(key, value);
     return true;

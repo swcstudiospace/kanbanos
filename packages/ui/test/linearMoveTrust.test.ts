@@ -203,9 +203,10 @@ describe("linearMoveTrust", () => {
     );
     expect(writeSafeLocalStorage("k", "v")).toBe(false);
     vi.unstubAllGlobals();
-    // F-13: no window/storage at all (SSR) — persistence not expected, no-op success.
-    expect(writeSafeLocalStorage("k", "v")).toBe(true);
-    expect(writeLinearColumnStateOverrides("/a", undefined, { done: "Shipped" })).toBe(true);
+    // F-21: no window/storage at all (SSR) — setItem did not run, so the
+    // write did not persist and must not report success.
+    expect(writeSafeLocalStorage("k", "v")).toBe(false);
+    expect(writeLinearColumnStateOverrides("/a", undefined, { done: "Shipped" })).toBe(false);
   });
   it("Enter saves mapping, other keys do not; IME composing Enter does not (F-7)", () => {
     expect(shouldSaveMappingOnKey("Enter")).toBe(true);
