@@ -481,6 +481,11 @@ export async function disposePerSessionRealmPlugin(
       report(error);
       return false;
     }
+    // The closing settlement handler (registered before this await) already
+    // attempted removal and reported any failure exactly once; do not
+    // remove/report a second time for the same disposal.
+    if (successfullyDisposedPerSessionPlugins.has(plugin)) return true;
+    if (closedPerSessionPlugins.has(plugin)) return false;
     closedPerSessionPlugins.add(plugin);
     if (!removeFromRegistry()) return false;
     successfullyDisposedPerSessionPlugins.add(plugin);
@@ -537,6 +542,11 @@ export async function disposePerSessionRealmPlugin(
   inFlightPerSessionDisposals.set(plugin, attempt);
   try {
     await attempt;
+    // The closing settlement handler (registered before `attempt`) already
+    // attempted removal and reported any failure exactly once; do not
+    // remove/report a second time for the same disposal.
+    if (successfullyDisposedPerSessionPlugins.has(plugin)) return true;
+    if (closedPerSessionPlugins.has(plugin)) return false;
     closedPerSessionPlugins.add(plugin);
     if (!removeFromRegistry()) return false;
     successfullyDisposedPerSessionPlugins.add(plugin);

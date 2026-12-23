@@ -95,7 +95,7 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
     }
   });
 
-  it("honours an explicit read_only request in every runtime, even with an active Realm, only on honourExplicitReadOnly:true (opt-in)", () => {
+  it("honours an explicit read_only request in every runtime, even with an active Realm, by default and on honourExplicitReadOnly:true", () => {
     for (const runtime of ["production", "development", "test"]) {
       const resolution = resolveRealmMode(
         { KANBANOS_REALM: "read_only", KANBANOS_RUNTIME_ENV: runtime },
@@ -107,23 +107,19 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
     }
   });
 
-  it("F-4: explicit read_only is opt-in (honourExplicitReadOnly:true); the default preserves the prior provision-derived contract", () => {
-    // Prior contract: read_only without the opt-in falls through to the
-    // provision-derived mode (on when active), so existing callers are
-    // not silently downgraded.
-    expect(resolveRealmMode({ KANBANOS_REALM: "read_only" }, active).mode).toBe("on");
-    expect(resolveRealmMode({ KANBANOS_REALM: "read_only" }, failed).mode).toBe("read_only");
+  it("F-3: explicit read_only is honoured by default so overlay pins hold for default callers; only honourExplicitReadOnly:false falls through", () => {
+    // Default callers must not widen an emitted read_only pin (routed,
+    // caller-narrowing, missing-plan fail-closed) back to `on` when the
+    // provision is active.
+    expect(resolveRealmMode({ KANBANOS_REALM: "read_only" }, active).mode).toBe("read_only");
     expect(resolveRealmMode({ KANBANOS_REALM: "read_only" }, active).notes.join(" ")).toMatch(
-      /fall-through/,
+      /read-only session/,
     );
+    expect(resolveRealmMode({ KANBANOS_REALM: "read_only" }, failed).mode).toBe("read_only");
     expect(
       resolveRealmMode({ KANBANOS_REALM: "read_only" }, active, { honourExplicitReadOnly: true })
         .mode,
     ).toBe("read_only");
-    expect(
-      resolveRealmMode({ KANBANOS_REALM: "read_only" }, active, { honourExplicitReadOnly: true })
-        .notes.join(" "),
-    ).toMatch(/read-only session/);
     expect(
       resolveRealmMode({ KANBANOS_REALM: "read_only" }, active, { honourExplicitReadOnly: false })
         .mode,
@@ -133,9 +129,9 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
         .notes.join(" "),
     ).toMatch(/fall-through/);
     expect(
-      resolveRealmMode({ KANBANOS_REALM: "read_only" }, active, { honourExplicitReadOnly: true })
-        .mode,
-    ).toBe("read_only");
+      resolveRealmMode({ KANBANOS_REALM: "read_only" }, active, { honourExplicitReadOnly: false })
+        .offHonoured,
+    ).toBe(false);
   });
 
   it("never lets an explicit on request widen past an unproven provision", () => {
@@ -316,10 +312,9 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
       );
       expect(fallback[REALM_ENV_KEY]).toBe("read_only");
       expect(fallback[RUNTIME_ENV_KEY]).toBe("production");
-      // F-4: the missing-plan pin holds downstream only on explicit
-      // honour:true; the default (and honour:false) falls through to the
-      // provision-derived mode, preserving the prior contract.
-      expect(resolveRealmMode(fallback, active).mode).toBe("on");
+      // F-3: the missing-plan pin holds downstream by default; only an
+      // explicit honour:false falls through to the provision-derived mode.
+      expect(resolveRealmMode(fallback, active).mode).toBe("read_only");
       expect(resolveRealmMode(fallback, active, { honourExplicitReadOnly: false }).mode).toBe("on");
       expect(resolveRealmMode(fallback, active, { honourExplicitReadOnly: true }).mode).toBe(
         "read_only",

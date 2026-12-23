@@ -116,14 +116,12 @@ export function normalizeRuntimeEnv(value: string | undefined): RuntimeEnvName {
 }
 
 /**
- * Explicit `read_only` pinning is OPT-IN: only an explicit
- * `honourExplicitReadOnly: true` honours `KANBANOS_REALM=read_only` over a
- * proven-active provision. The default (option absent/false) preserves the
- * prior contract — `read_only` fell through to the provision-derived mode
- * (`on` when active) — so existing callers are not silently downgraded.
- * Downstream consumers of `applyRealmEnvOverlay` pins (routed /
- * missing-plan fail-closed) must opt in explicitly. `on` always still
- * requires a proven-active provision.
+ * Explicit `read_only` pinning is honoured by default over a proven-active
+ * provision, so the `read_only` pins `applyRealmEnvOverlay` emits (routed,
+ * caller-narrowing, missing-plan fail-closed) hold for downstream callers
+ * that pass no option. Only an explicit `honourExplicitReadOnly: false`
+ * opts out and falls through to the provision-derived mode (`on` when
+ * active). `on` always still requires a proven-active provision.
  */
 export function resolveRealmMode(
   env: Readonly<Record<string, string | undefined>>,
@@ -150,19 +148,18 @@ export function resolveRealmMode(
     );
   }
 
-  // Explicit `read_only` is honoured only on opt-in
-  // (`honourExplicitReadOnly: true`), even with a proven-active provision.
-  // The default preserves the prior contract (fall through to the
-  // provision-derived mode), so existing callers expecting
-  // `on`-when-provisioned are not silently downgraded; consumers of
-  // `applyRealmEnvOverlay` pins must pass the option explicitly.
-  if (requested === "read_only" && options?.honourExplicitReadOnly === true) {
+  // Explicit `read_only` is honoured by default, even with a proven-active
+  // provision, so `applyRealmEnvOverlay` pins (routed, caller-narrowing,
+  // missing-plan fail-closed) cannot be silently widened back to `on` by a
+  // downstream caller that passes no option. Only an explicit
+  // `honourExplicitReadOnly: false` opts out to the provision-derived mode.
+  if (requested === "read_only" && options?.honourExplicitReadOnly !== false) {
     notes.push("read-only session: KANBANOS_REALM=read_only requested");
     return { mode: "read_only", offHonoured: false, notes };
   }
   if (requested === "read_only") {
     notes.push(
-      "KANBANOS_REALM=read_only fall-through (honourExplicitReadOnly not true): provision-derived mode",
+      "KANBANOS_REALM=read_only fall-through (honourExplicitReadOnly:false): provision-derived mode",
     );
   }
 
@@ -275,9 +272,8 @@ export function resolveRealmEnvOverlay(
  * in a re-derived per-session plugin env. Otherwise the effective value
  * comes solely from the plan; with no honoured startup value the key is
  * deleted, so downstream mode is re-derived from its own provision.
- * Pins this overlay emits are honoured by `resolveRealmMode` only when
- * the downstream caller opts in with `honourExplicitReadOnly: true`
- * (see there); the default preserves the prior provision-derived contract.
+ * Pins this overlay emits are honoured by `resolveRealmMode` by default
+ * (see there); only an explicit `honourExplicitReadOnly: false` opts out.
  * A missing plan (routing threw before computing one) forces `read_only`
  * and pins `KANBANOS_RUNTIME_ENV` to `production` fail-closed: the runtime
  * was never proven at startup, so the per-session/caller value must not be
