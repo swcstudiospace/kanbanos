@@ -33,6 +33,16 @@ describe("Windows shell command quoting", () => {
     expect(() => quoteWindowsShellCommand("")).toThrow();
   });
 
+  it("无空白 cmd 元字符应用引号、% 因引号内仍展开 %VAR% 必须拒绝（F-5）", () => {
+    expect(quoteWindowsShellCommand("C:\\Tools&Utils\\pnpm.cmd")).toBe('"C:\\Tools&Utils\\pnpm.cmd"');
+    for (const meta of ["&", "|", "<", ">", "^"]) {
+      expect(quoteWindowsShellCommand(`C:\\Tools${meta}Utils\\pnpm.cmd`)).toBe(`"C:\\Tools${meta}Utils\\pnpm.cmd"`);
+      expect(quoteArgsForWindowsShell([`a${meta}b`])).toEqual([`"a${meta}b"`]);
+    }
+    expect(() => quoteWindowsShellCommand("C:\\Tools%PATH%\\pnpm.cmd")).toThrow();
+    expect(() => quoteArgsForWindowsShell(["a%b"])).toThrow();
+  });
+
   it("参数含双引号或换行时必须拒绝，含空格参数应加引号且结尾反斜杠翻倍", () => {
     expect(() => quoteArgsForWindowsShell(['a"b'])).toThrow();
     expect(() => quoteArgsForWindowsShell(["a\nb"])).toThrow();

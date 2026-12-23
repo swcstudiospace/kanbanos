@@ -24,15 +24,18 @@ export function resolveSpawnRuntimeOptions(command, platform = process.platform)
 // Windows 上仓库路径含空格时（如 E:\KanbanOS\...），pnpm --dir 的路径会被 cmd 按空格
 // 截断成 E:\Z 并报 ENOENT: lstat。这里按 cmd.exe 规则给含空格的参数补双引号；
 // 无空格参数保持原样，不影响现有无空格路径与 CI 行为。
-// 含双引号/换行的参数无法被 cmd.exe 可靠转义（会截断或注入命令行），必须失败关闭而非拼入。
+// F-5: 无空白的 cmd 元字符（& | < > ^）同样必须加引号，否则 cmd.exe 会在
+// shell:true 的整条命令行里把它们当运算符拆分/解释（如 C:\Tools&Utils\pnpm.cmd）。
+// 含双引号/换行/% 的参数无法被 cmd.exe 可靠转义（引号内 %VAR% 仍会展开），必须失败关闭而非拼入。
+const windowsShellNeedsQuotePattern = /[\s&|<>^]/;
 export function quoteArgsForWindowsShell(args) {
   return args.map((arg) => {
-    if (/["\r\n]/.test(arg)) {
-      throw new Error(`refusing to quote argument containing a double quote or newline for cmd.exe: ${JSON.stringify(arg)}`);
+    if (/["\r\n%]/.test(arg)) {
+      throw new Error(`refusing to quote argument containing a double quote, newline, or % for cmd.exe: ${JSON.stringify(arg)}`);
     }
     if (arg === "") return '""';
-    // 含空白时加引号；结尾反斜杠在引号前翻倍，避免被子进程 argv 解析成转义的收尾引号。
-    return /\s/.test(arg) ? `"${arg.replace(/\\+$/, (m) => m + m)}"` : arg;
+    // 含空白或 cmd 元字符时加引号；结尾反斜杠在引号前翻倍，避免被子进程 argv 解析成转义的收尾引号。
+    return windowsShellNeedsQuotePattern.test(arg) ? `"${arg.replace(/\\+$/, (m) => m + m)}"` : arg;
   });
 }
 
@@ -40,10 +43,11 @@ export function quoteArgsForWindowsShell(args) {
 // （完整路径含空格时）。路径含双引号/换行或以反斜杠结尾（引用后收尾引号会被转义、
 // 或可借此注入）时拒绝执行，而不是拼出可被路径内容操纵的 cmd 行。
 export function quoteWindowsShellCommand(command) {
-  if (!command || /["\r\n]/.test(command) || /\\$/.test(command)) {
+  if (!command || /["\r\n%]/.test(command) || /\\$/.test(command)) {
     throw new Error(`refusing to run unsafe Windows shell command path: ${JSON.stringify(command)}`);
   }
-  return /\s/.test(command) ? `"${command}"` : command;
+  // F-5: 无空白的路径也可能含 cmd 元字符（如 C:\Tools&Utils\pnpm.cmd），须与含空格时一样加引号。
+  return windowsShellNeedsQuotePattern.test(command) ? `"${command}"` : command;
 }
 
 // spawnSync 被信号终止时 status 为 null；映射为显式失败码 1（由调用方记录 signal），

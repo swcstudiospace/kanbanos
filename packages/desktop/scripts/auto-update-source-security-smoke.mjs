@@ -110,7 +110,7 @@ function scrubSmokeText(text) {
     const values = [...new Set([tokenForScrub, errorForScrub, rawSecretForScrub].filter(Boolean))];
     const literalVariants = new Set();
     for (const value of values) {
-      for (const variant of [value, encodeURIComponent(value), encodeURI(value), Buffer.from(value).toString('base64'), Buffer.from(value).toString('base64url'), Buffer.from(value).toString('hex'), Buffer.from(value, 'utf16le').toString('base64')]) if (variant) { literalVariants.add(variant); for (let i = 0; value.length <= 64 && i + 8 <= variant.length; i += 8) literalVariants.add(variant.slice(i, i + 8)); }
+      for (const variant of [value, encodeURIComponent(value), encodeURI(value), Buffer.from(value).toString('base64'), Buffer.from(value).toString('base64url'), Buffer.from(value).toString('hex'), Buffer.from(value, 'utf16le').toString('base64')]) if (variant) { literalVariants.add(variant); for (let i = 0; value.length <= 64 && i + 8 <= variant.length; i++) literalVariants.add(variant.slice(i, i + 8)); }
     }
     for (const frag of fragments) literalVariants.add(frag);
     // F-19: 分隔符容忍正则仅用于 token/error 全值与短片段（<=16）：全文 rawSecret JSON 与编码变体
@@ -927,16 +927,19 @@ async function runFixture(scenario, root, extraEnv) {
   // F-11: fragments 与分隔符正则只依赖常量 secret，每 runFixture 预计算一次；
   // scrub/assertNoSensitiveLeak 复用缓存，不再每调用重算片段或重编译数百条 RegExp。
   const secretFragments = [...new Set([...fragmentsOf(SENSITIVE_TOKEN), ...fragmentsOf(SENSITIVE_ERROR)])];
-  // F-36: 编码片段（base64/hex 等的 8..16 字符切片）也入 scrub 集——落盘 runtime.log 先脱敏后断言，
+  // F-36/F-6: 编码片段（base64/hex 等的滑动 8 字符窗口，i+=1 与断言同款）也入 scrub 集——落盘 runtime.log 先脱敏后断言，
   // 截断编码泄漏须在写盘前被替换，而非只在 assert 集里事后大声失败却把片段留在 CI 产物中。
-  const encodedFragments = [...new Set([SENSITIVE_TOKEN, SENSITIVE_ERROR].flatMap((raw) => encodingsOf(raw).flatMap((enc) => { const out = []; for (let i = 0; i + 8 <= enc.length; i += 8) out.push(enc.slice(i, i + 8)); return out; })))];
+  const encodedFragments = [...new Set([SENSITIVE_TOKEN, SENSITIVE_ERROR].flatMap((raw) => encodingsOf(raw).flatMap((enc) => { const out = []; for (let i = 0; i + 8 <= enc.length; i++) out.push(enc.slice(i, i + 8)); return out; })))];
   const scrubVariants = [...new Set([...encodingsOf(SENSITIVE_TOKEN), ...encodingsOf(SENSITIVE_ERROR), ...secretFragments, ...encodedFragments].filter(Boolean))].sort((a, b) => b.length - a.length);
   // F-32: 与 fixture scrubSmokeText 同款——字符间可插 [\s|,;"'] 的分隔符版本一并脱敏；
   // 断言对整文剥除该分隔符集合后查完整值与 >=8 片段，覆盖 'sensitive-|fixture-token' 式拆分。
   const separatorRegexFor = (value) => new RegExp(value.split("").map((ch) => ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("[\\s|,;\"']*"), "g");
-  // F-26: separator regexes only for the two full values, not every fragment (hundreds of
-  // compiles); separator-stripped fragment assertions below still cover split fragments.
-  const separatorRegexes = [SENSITIVE_TOKEN, SENSITIVE_ERROR].map((raw) => separatorRegexFor(raw));
+  // F-6: separator regexes cover full values and every 8-char fragment, so a
+  // separator-split fragment is scrubbed before persist like the assertion's
+  // separator-stripped sliding-window check below finds it — not only reported
+  // after write. Parent scrub runs on persisted output a few times (not the
+  // fixture's per-log hot path), so fragment compiles here stay bounded.
+  const separatorRegexes = [...new Set(secretFragments)].map((raw) => separatorRegexFor(raw));
   const scrub = (text) => { let out = String(text); for (const variant of scrubVariants) out = out.split(variant).join("[redacted]"); for (const re of separatorRegexes) out = out.replace(re, "[redacted]"); return out; };
   const assertNoSensitiveLeak = (text, label) => {
     for (const variant of scrubVariants) assert.ok(!String(text).includes(variant), "sensitive fixture value must not persist in " + label);
