@@ -188,7 +188,7 @@ describe("LinearMoveControl wiring (F-8)", () => {
     expect(onMoved).not.toHaveBeenCalled();
   });
 
-  it("F-6: persisted mapping is trusted on mount and survives an unrelated save", async () => {
+  it("F-7: persisted mapping is not trusted on mount and unedited seed is discarded on unrelated save", async () => {
     const container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);

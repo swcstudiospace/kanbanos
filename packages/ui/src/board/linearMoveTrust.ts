@@ -63,8 +63,8 @@ export function trustedOverridesAfterExternalChange(params: {
  * 保存成功后的可信值：仅编辑过的列取本次保存值（清掉则移除）；未编辑列
  * 只保留先前可信基底（本窗口已编辑保存过的值），草稿中源自已持久化 prop
  * 的未编辑种子条目一律丢弃，不得借一次无关列的保存重新确认被污染的值（F-1）。
- * 无编辑保存（editedColumns 为空集）是例外：用户在窗口里看到草稿后显式点
- * 保存即确认它，故合并可信基底+草稿种子原样落盘，不删持久化映射（F-16）。
+ * 无编辑保存（editedColumns 为空集）同样 fail-closed：只保留先前可信基底，
+ * 不得借一次未编辑的保存把整份草稿种子重新确认为可信/落盘值。
  * 未提供编辑列集合时无从证明任何列在本窗口被编辑过，按 fail-closed
  * 只保留先前可信基底，不采纳整份草稿。
  */
@@ -83,11 +83,6 @@ export function trustedOverridesAfterSave(
     return normalizeLinearColumnStateOverrides(currentTrusted);
   }
   const edited = new Set(editedColumns);
-  if (edited.size === 0) {
-    // 无编辑保存即显式确认当前草稿：保留持久化种子（合并可信基底），
-    // 不得误删 workspace 映射（F-16）。
-    return normalizeLinearColumnStateOverrides({ ...trusted, ...normalizedSaved });
-  }
   for (const column of MOVABLE_LINEAR_COLUMNS) {
     if (!edited.has(column)) continue;
     const value = normalizedSaved[column];
@@ -98,9 +93,9 @@ export function trustedOverridesAfterSave(
 }
 
 /**
- * 保存时真正落盘的覆盖：有编辑时仅编辑列取草稿值（清掉则移除该列），
+ * 保存时真正落盘的覆盖：仅编辑列取草稿值（清掉则移除该列），
  * 未编辑列只保留先前可信基底，未编辑种子条目随本次保存从 localStorage 丢弃；
- * 无编辑保存则确认并保留草稿种子（即持久化映射），不再误删 workspace 键（F-16）。
+ * 无编辑保存不得把草稿种子重新落盘确认（fail-closed，同 trustedOverridesAfterSave）。
  * 与 trustedOverridesAfterSave 同算法：落盘值即保存后可信值（F-1）。
  */
 export function persistedOverridesAfterSave(

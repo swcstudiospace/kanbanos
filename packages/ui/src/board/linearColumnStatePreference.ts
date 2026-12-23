@@ -8,18 +8,22 @@ import { readSafeLocalStorage, writeSafeLocalStorage } from "@/lib/browserEnviro
 const STORAGE_KEY = "kanbanos-board-linear-column-states";
 
 function readAll(): Record<string, LinearColumnStateOverrides> {
+  // Null-prototype record: a workspace key of "__proto__" (attacker-influenced
+  // remote identity) must be an own property, not trigger the prototype setter.
+  const empty = (): Record<string, LinearColumnStateOverrides> =>
+    Object.create(null) as Record<string, LinearColumnStateOverrides>;
   const raw = readSafeLocalStorage(STORAGE_KEY);
-  if (!raw) return {};
+  if (!raw) return empty();
   try {
     const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {};
-    const result: Record<string, LinearColumnStateOverrides> = {};
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return empty();
+    const result = empty();
     for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
       result[key] = normalizeLinearColumnStateOverrides(value);
     }
     return result;
   } catch {
-    return {};
+    return empty();
   }
 }
 

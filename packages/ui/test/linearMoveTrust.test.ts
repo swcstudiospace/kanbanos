@@ -68,13 +68,14 @@ describe("linearMoveTrust", () => {
     });
     // Clearing an edited column removes it from persisted storage too.
     expect(persistedOverridesAfterSave({ running: " " }, new Set(["running"]), { running: "Shipping" })).toEqual({});
-    // Save without edits keeps the prior trusted (persisted) base: no-edit save
-    // must not destroy the saved mapping (F-6).
+    // No-edit save keeps only the prior trusted base, never the draft seed:
+    // an untouched save must not re-trust a possibly polluted persisted seed.
     expect(persistedOverridesAfterSave({ done: "Shipped" }, new Set(), { done: "Shipped" })).toEqual({ done: "Shipped" });
-    // No-edit save on a fresh mount (trusted base empty) preserves the persisted
-    // draft seed: clicking Save confirms the visible mapping instead of
-    // deleting it from localStorage (F-16).
-    expect(persistedOverridesAfterSave({ done: "Shipped" }, new Set())).toEqual({ done: "Shipped" });
+    expect(trustedOverridesAfterSave({ done: "Duplicate" }, new Set())).toEqual({});
+    expect(trustedOverridesAfterSave({ done: "Duplicate" }, new Set(), { running: "Shipping" })).toEqual({ running: "Shipping" });
+    // No-edit save on a fresh mount (trusted base empty) discards the persisted
+    // draft seed instead of re-trusting/re-persisting it (fail-closed).
+    expect(persistedOverridesAfterSave({ done: "Shipped" }, new Set())).toEqual({});
     // No edited-columns set: fail closed to the (empty) trusted base, not the whole draft (F-2).
     expect(persistedOverridesAfterSave(draft)).toEqual({});
     expect(persistedOverridesAfterSave(draft, undefined, { done: "Shipped" })).toEqual({
@@ -135,14 +136,14 @@ describe("linearMoveTrust", () => {
     expect(planLinearColumnMove("done", linear, trusted)).toMatchObject({ targetState: "Shipped" });
     // Reload: a fresh mount does NOT trust the persisted map (F-7 fail-closed),
     // so the plan falls back to the column default until an explicit in-session
-    // save; a no-edit save re-confirms the draft seed instead of deleting it (F-16).
+    // edit+save; a no-edit save must not re-trust/re-persist the draft seed.
     expect(planLinearColumnMove("done", linear, initialTrustedOverrides(saved))).toMatchObject({
       targetState: "Done",
     });
     const reconfirmed = persistedOverridesAfterSave({ done: "Shipped" }, new Set(), initialTrustedOverrides(saved));
-    expect(reconfirmed).toEqual({ done: "Shipped" });
+    expect(reconfirmed).toEqual({});
     expect(planLinearColumnMove("done", linear, trustedOverridesAfterSave(reconfirmed, new Set(), {}))).toMatchObject({
-      targetState: "Shipped",
+      targetState: "Done",
     });
     const afterSwitch = trustedOverridesAfterExternalChange({
       scopeChanged: true,
@@ -221,6 +222,17 @@ describe("linearColumnStatePreference (F-9)", () => {
     expect(readLinearColumnStateOverrides("/a")).toEqual({});
     installStorage({ [KEY]: JSON.stringify({ "/a": { done: "  Shipped " } }) });
     expect(readLinearColumnStateOverrides("/a")).toEqual({ done: "Shipped" });
+  });
+  it("__proto__ workspace key round-trips as own property (null-prototype record)", () => {
+    const { store } = installStorage();
+    expect(writeLinearColumnStateOverrides("/repo", "__proto__", { done: "Shipped" })).toBe(true);
+    expect(readLinearColumnStateOverrides("/repo", "__proto__")).toEqual({ done: "Shipped" });
+    const stored = JSON.parse(store.get(KEY) ?? "{}") as Record<string, unknown>;
+    expect(Object.prototype.hasOwnProperty.call(stored, "__proto__")).toBe(true);
+    // Polluted stored JSON with a __proto__ key is read back as an own property.
+    installStorage({ [KEY]: '{"__proto__":{"done":"Shipped"}}' });
+    expect(readLinearColumnStateOverrides("/any", "__proto__")).toEqual({ done: "Shipped" });
+    expect(({} as Record<string, unknown>).done).toBeUndefined();
   });
   it("save failure: throwing/unavailable storage returns false (no fake saved state)", () => {
     vi.stubGlobal("window", {
