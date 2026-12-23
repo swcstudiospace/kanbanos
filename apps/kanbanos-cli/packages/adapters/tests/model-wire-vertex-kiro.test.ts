@@ -797,4 +797,48 @@ describe("google-vertex / kiro-api wire mapping", () => {
     expect(toolChunks[0]).toEqual({ index: 0, id: "call_1", type: "function", function: { name: "f", arguments: "" } });
     expect(toolChunks[1]).toEqual({ index: 0, function: { arguments: "{\"x\":1}" } });
   });
+
+  it("kiro tool_choice required/specific/unknown fail closed instead of silently becoming auto", async () => {
+    const underlying = vi.fn<typeof fetch>(async () => new Response("never"));
+    const shim = createKiroFetch(underlying, { apiKey: "ksk_test" });
+    const tools = [{ type: "function", function: { name: "f", parameters: { type: "object" } } }];
+    for (const tool_choice of ["required", { type: "function", function: { name: "f" } }, "bogus", 42]) {
+      await expect(
+        shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }], tools, tool_choice }) }),
+      ).rejects.toThrow(/Unsupported tool_choice/);
+    }
+    expect(underlying).not.toHaveBeenCalled();
+  });
+
+  it("kiro JSON credential token is trimmed and whitespace-only/embedded-whitespace tokens fail closed", async () => {
+    const underlying = vi.fn<typeof fetch>(async () => new Response("never"));
+    for (const apiKey of [JSON.stringify({ token: " " }), JSON.stringify({ token: "a b" })]) {
+      const shim = createKiroFetch(underlying, { apiKey });
+      await expect(
+        shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) }),
+      ).rejects.toThrow(/Kiro credential JSON requires a token/);
+    }
+    expect(underlying).not.toHaveBeenCalled();
+    let seenAuth: string | null = null;
+    const frames = [encodeKiroFrame("metadataEvent", { tokenUsage: { uncachedInputTokens: 1, outputTokens: 1 } })];
+    const bytes = new Uint8Array(frames.reduce((s, f) => s + f.length, 0));
+    bytes.set(frames[0]!);
+    const okShim = createKiroFetch(vi.fn<typeof fetch>(async (input, init) => { seenAuth = new Request(input, init).headers.get("authorization"); return new Response(bytes.slice()); }), { apiKey: JSON.stringify({ token: "  ksk_trimmed  " }) });
+    await okShim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) });
+    expect(seenAuth).toBe("Bearer [REDACTED]");
+  });
+
+  it("vertex token-exchange error never echoes the raw token-endpoint response body", async () => {
+    const adcPath = writeAdcFile({ type: "authorized_user", client_id: "cid", client_secret: "cs", refresh_token: "rt" });
+    const tokenFetch = vi.fn<typeof fetch>(async () => new Response("client_secret=LEAKME private_key=LEAKME2", { status: 400 }));
+    const shim = createGoogleVertexFetch(vi.fn<typeof fetch>(async () => Response.json({})), { apiKey: adcPath, tokenFetch });
+    let message = "";
+    try {
+      await shim("https://aiplatform.googleapis.com/v1/models/m:generateContent", { method: "POST", body: "{}" });
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error);
+    }
+    expect(message).toMatch(/^Google OAuth token exchange failed \(400\)$/);
+    expect(message).not.toContain("LEAKME");
+  });
 });

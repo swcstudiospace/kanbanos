@@ -913,15 +913,10 @@ export function createBedrockConverseFetch(
                     arguments: "",
                   };
                   toolByBlock.set(blockIndex, state);
-                  controller.enqueue(
-                    encoder.encode(
-                      openAiChunk(model, {
-                        tool_calls: [
-                          { index: state.index, id: state.id, type: "function", function: { name: state.name, arguments: "" } },
-                        ],
-                      }, null),
-                    ),
-                  );
+                  // Buffer the announcement (id/name) until the accumulated
+                  // arguments validate at end-of-stream (same discipline as
+                  // the Kiro path): emitting it here would announce a tool
+                  // call downstream before truncated/corrupt arguments fail.
                 }
               } else if (frame.eventType === "contentBlockDelta") {
                 const delta = frame.payload["delta"];
@@ -953,6 +948,16 @@ export function createBedrockConverseFetch(
             if (stopReason === "malformed_tool_use") throw new Error("Amazon Bedrock stopReason malformed_tool_use: tool block is invalid; refusing to emit it as a tool call");
             for (const state of toolByBlock.values()) validateBedrockToolCallArguments(state);
             for (const state of toolByBlock.values()) {
+              // Announcement withheld until validation above has passed.
+              controller.enqueue(
+                encoder.encode(
+                  openAiChunk(model, {
+                    tool_calls: [
+                      { index: state.index, id: state.id, type: "function", function: { name: state.name, arguments: "" } },
+                    ],
+                  }, null),
+                ),
+              );
               controller.enqueue(
                 encoder.encode(
                   openAiChunk(model, { tool_calls: [{ index: state.index, function: { arguments: state.arguments.length > 0 ? state.arguments : "{}" } }] }, null),

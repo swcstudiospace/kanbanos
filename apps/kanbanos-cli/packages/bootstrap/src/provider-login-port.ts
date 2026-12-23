@@ -174,12 +174,14 @@ function substituteEndpointTokens(
     // scheme, '/', '@', '?', '#', or port may be injected into baseUrl.
     const bareTenantHost = tenantHost.trim().toLowerCase();
     if (
-      !/^[^.]+\.(?:openai|cognitiveservices)\.azure\.(?:com|cn)$/.test(bareTenantHost) ||
+      !/^[a-z0-9][a-z0-9-]*\.(?:openai|cognitiveservices)\.azure\.(?:com|cn)$/.test(bareTenantHost) ||
       bareTenantHost.startsWith("your-resource.")
     ) {
       throw new Error("Login endpoint metadata is invalid; sign in again");
     }
-    return templateBaseUrl.replace(/your-resource\.[^/]+/, bareTenantHost);
+    // Replacer function: a string replacement would expand `$` sequences
+    // ($&, $', $$, ...) in a caller-controlled host as substitution patterns.
+    return templateBaseUrl.replace(/your-resource\.[^/]+/, () => bareTenantHost);
   }
   if (presentTokens.length === 0) return undefined;
   let metadata: Record<string, unknown>;

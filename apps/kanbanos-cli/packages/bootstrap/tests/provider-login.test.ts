@@ -414,6 +414,10 @@ describe("provider login port", () => {
       "evil.com",
       "your-resource.openai.azure.com",
       "a.b.openai.azure.com",
+      // '$' sequences would be expanded by String.replace substitution patterns.
+      "$&foo.openai.azure.com",
+      "$$foo.openai.azure.com",
+      "$'foo.openai.azure.com",
     ]) {
       await expect(materializeLoginProvider(configService as never, {
         providerId: "azure", providerName: "Azure OpenAI", accessToken: "az-tok", templateIds: ["omp-azure"],

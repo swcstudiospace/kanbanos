@@ -207,8 +207,10 @@ async function postForToken(
     redirect: "error",
   });
   if (!response.ok) {
-    const detail = await response.text().catch(() => "");
-    throw new Error(`Google OAuth token exchange failed (${response.status}): ${detail}`);
+    // Never echo the raw response body: a token endpoint (or MITM/proxy on
+    // that path) could reflect the submitted form/secret back in its error
+    // body, landing client_secret/private-key material in logs and errors.
+    throw new Error(`Google OAuth token exchange failed (${response.status})`);
   }
   const parsed = (await response.json()) as { access_token?: unknown; expires_in?: unknown };
   if (typeof parsed.access_token !== "string" || parsed.access_token.length === 0) {
@@ -667,12 +669,15 @@ function decodeKiroCredentialParts(apiKey: string | undefined): KiroCredentialPa
     }
     const record = parsed as Record<string, unknown>;
     const token = record["token"];
-    if (typeof token !== "string" || token.length === 0) {
+    // Same fail-closed discipline as the raw-token path and every other
+    // credential decoder: trim, reject whitespace-only, reject embedded
+    // whitespace/control instead of sending it verbatim in Authorization.
+    if (typeof token !== "string" || token.trim().length === 0 || /[\s\u0000-\u001f\u007f]/.test(token.trim())) {
       throw new Error("Kiro credential JSON requires a token; sign in again");
     }
     const profileArn = record["profileArn"];
     return {
-      token,
+      token: token.trim(),
       ...(typeof profileArn === "string" && profileArn.length > 0 ? { profileArn } : {}),
     };
   }
@@ -688,6 +693,22 @@ function toolChoiceIsNone(toolChoice: unknown): boolean {
   );
 }
 
+/** Kiro's GenerateAssistantResponse wire has no tool-choice enforcement field
+ * (unlike Bedrock Converse toolConfig): "none" suppresses tools and "auto"
+ * sends them normally, but "required"/a specific-function choice cannot be
+ * expressed — refuse it (and unknown values) instead of silently downgrading
+ * to auto, where the model may answer with text instead of the required call. */
+function assertKiroToolChoiceSupported(toolChoice: unknown): void {
+  if (toolChoice === undefined || toolChoice === "auto" || toolChoice === "none") return;
+  if (typeof toolChoice === "object" && toolChoice !== null && !Array.isArray(toolChoice)) {
+    const type = (toolChoice as Record<string, unknown>)["type"];
+    if (type === "auto" || type === "none") return;
+  }
+  throw new Error(
+    `Unsupported tool_choice value for Kiro: ${JSON.stringify(toolChoice)}; Kiro cannot enforce required/specific tool calls, refusing to silently ignore it`,
+  );
+}
+
 function buildKiroRequest(body: {
   model?: string;
   messages?: KiroOpenAiMessage[];
@@ -695,6 +716,7 @@ function buildKiroRequest(body: {
   tool_choice?: unknown;
   profileArn?: string;
 }): Record<string, unknown> {
+  assertKiroToolChoiceSupported(body.tool_choice);
   const modelId = body.model ?? "";
   const turns = toKiroTurns(body.messages ?? []);
   const current: KiroTurn =

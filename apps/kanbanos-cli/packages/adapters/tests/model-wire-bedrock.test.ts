@@ -346,6 +346,21 @@ describe("bedrock-converse-stream wire mapping", () => {
     await expect(shim(url, { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) })).rejects.toThrow(/incomplete or malformed JSON/);
     const streamed = await shim(url, { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }], stream: true }) });
     await expect(streamed.text()).rejects.toThrow(/incomplete or malformed JSON/);
+    // The announcement chunk (id/name) must be withheld until validation:
+    // reading the stream chunk-by-chunk, no tool_calls chunk may arrive
+    // before the end-of-stream validation error.
+    const streamed2 = await shim(url, { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }], stream: true }) });
+    const reader = streamed2.body!.getReader();
+    let received = "";
+    const drain = (async () => {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        received += new TextDecoder().decode(value);
+      }
+    })();
+    await expect(drain).rejects.toThrow(/incomplete or malformed JSON/);
+    expect(received).not.toContain("tool_calls");
   });
 
   it("SigV4 signs the single-encoded canonical path (no %25 double-encoding)", async () => {
