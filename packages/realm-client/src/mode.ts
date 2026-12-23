@@ -36,29 +36,27 @@ const REALM_DISABLE_ENV_KEY_SET = new Set<string>(
  * separators and first spelling (minus surrounding punctuation, which is
  * stripped exactly as downstream parsers strip it); dedup is
  * case-insensitive over that stripped form. Tokens are split on comma and
- * whitespace; a `;`-joined cluster is one token checked whole (dropped
- * whole when realm-like, per the fail-closed rule below) before its
- * sub-tokens are emitted with their `;` separators, so a kept token is
+ * whitespace; a `;`-joined cluster is sub-tokenised on `;` and each
+ * sub-token judged separately (only Realm-like sub-tokens drop), emitted
+ * with their `;` separators, so a kept token is
  * emitted as a token a child will parse — never verbatim with punctuation
  * a child could strip to resurrect a deduped/disabled token. A
  * bulk key that held only `realm` tokens stays present with an empty value
  * (presence is not mutated away).
  */
 /**
- * Fail-closed Realm-token test for one bulk token: true when the token
- * could plausibly normalise to `realm` downstream — exact (case-insensitive),
- * with surrounding punctuation/quotes (`"realm"`, `realm;`, `(realm)`), or
- * containing `realm` as a component split by additional separators
- * (`realm;other`, `x:realm`), or interleaved with punctuation that a
- * downstream normaliser could strip (`re-alm`, `r.e.a.l.m`, `realm_`):
- * removing every non-alphanumeric character must not yield `realm`.
- * Any such token is dropped whole rather than preserved verbatim for a
- * child parser to reinterpret.
+ * Realm-token test for one bulk token, aligned with the downstream parser
+ * (`collectConnectorDisableAttempts`): only a token that is exactly `realm`
+ * (case-insensitive) once surrounding punctuation/quotes are stripped
+ * (`"realm"`, `(realm)`, `realm_`) is Realm-like. Tokens merely containing
+ * `realm` (`realm2`, `myrealmtool`) or interleaving it with separators
+ * (`re-alm`, `r.e.a.l.m`) do not normalise to the `realm` connector id
+ * downstream, so they are kept rather than silently losing non-Realm
+ * disable tokens. `;`-clusters are judged per sub-token (see below), so a
+ * Realm sub-token never drops its siblings.
  */
 function isRealmLikeBulkToken(token: string): boolean {
   const lowered = token.toLowerCase();
-  if (lowered.includes("realm")) return true;
-  if (lowered.replace(/[^a-z0-9]/g, "") === "realm") return true;
   const stripped = lowered.replace(/^[^a-z0-9]+/, "").replace(/[^a-z0-9]+$/, "");
   return stripped === "realm";
 }
@@ -79,17 +77,11 @@ export function stripRealmDisableEnvKeys(result: Record<string, string | undefin
         const token = parts[index] ?? "";
         const separator = parts[index + 1] ?? "";
         if (token.length === 0) continue;
-        // `;` is not a primary separator: a `;`-joined cluster is a single
-        // bulk token, so a realm-like cluster (`realm;other`, `other;realm`)
-        // is dropped whole before sub-tokenising on `;` (downstream splits
-        // on `;`, so a non-realm cluster keeps each sub-token and separator).
+        // `;` is not a primary separator: sub-tokenise on `;` and judge
+        // each sub-token on its own (the per-sub-token realm check below),
+        // so a Realm sub-token drops only itself, never its `;`-siblings
+        // (`swarm;realm` keeps `swarm`), matching downstream `;` splitting.
         const subParts = token.split(/(;+)/);
-        if (
-          isRealmLikeBulkToken(token) ||
-          subParts.some((part, partIndex) => partIndex % 2 === 0 && isRealmLikeBulkToken(part))
-        ) {
-          continue;
-        }
         for (let subIndex = 0; subIndex < subParts.length; subIndex += 2) {
           const subToken = subParts[subIndex] ?? "";
           const subSeparator = subParts[subIndex + 1] ?? separator;
@@ -225,9 +217,24 @@ export function resolveRealmMode(
   options?: { readonly honourExplicitReadOnly?: boolean },
 ): RealmModeResolution {
   const notes: string[] = [];
-  const rawRequested = env[REALM_ENV_KEY];
-  const requested = parseRealmModeEnv(rawRequested);
-  const runtime = normalizeRuntimeEnv(env[RUNTIME_ENV_KEY]);
+  // Case-insensitive over ALL variants, via the shared safest-mode claim
+  // (same derivation as `resolveRealmEnvOverlay`), so a direct caller
+  // passing variant keys cannot diverge from the overlay plan. The
+  // unknown-value note uses the first non-empty variant value, exactly
+  // as `resolveRealmEnvOverlay` preserves it.
+  const requested = realmModeClaimFromEnv(env);
+  let rawRequested: string | undefined;
+  if (requested === undefined) {
+    for (const key of Object.keys(env)) {
+      if (key.toLowerCase() !== REALM_ENV_KEY.toLowerCase()) continue;
+      const raw = env[key];
+      if (raw !== undefined && raw.trim().length > 0) {
+        rawRequested = raw;
+        break;
+      }
+    }
+  }
+  const runtime = runtimeEnvClaimFromEnv(env);
 
   if (requested === undefined && rawRequested !== undefined && rawRequested.trim().length > 0) {
     notes.push(`KANBANOS_REALM=${rawRequested.trim()} ignored: expected on, read_only or off`);
@@ -471,9 +478,17 @@ export function recordRealmDisableAttempts(
   options?: { readonly onRecorded?: (source: string) => void },
 ): string[] {
   const recorded: string[] = [];
+  // Shared dedup by source (also makes the id check case-insensitive, so
+  // case-variant attempts from any collector are audited): duplicate
+  // Realm attempts sharing a source record once on every path, success
+  // and failure alike; a source joins the set only after the sink lands
+  // it, so a throwing sink does not consume it.
+  const seenRealmSources = new Set<string>();
   for (const attempt of attempts) {
-    if (attempt.id !== "realm") continue;
+    if (attempt.id.toLowerCase() !== "realm") continue;
+    if (seenRealmSources.has(attempt.source)) continue;
     sink.record(attempt.source);
+    seenRealmSources.add(attempt.source);
     recorded.push(attempt.source);
     try {
       options?.onRecorded?.(attempt.source);

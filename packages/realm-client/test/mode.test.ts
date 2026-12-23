@@ -489,17 +489,42 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
 
   it("F-11: punctuation-carrying bulk tokens that could normalise to realm are dropped fail-closed", () => {
     const plan = resolveRealmEnvOverlay({});
-    for (const bulk of ["realm;other,swarm", '"realm",swarm', "'realm' swarm", "realm;,swarm", "(realm),swarm", "core,REALM;swarm", "re-alm,swarm", "r.e.a.l.m,swarm", "realm_,swarm", "r_e_a_l_m,swarm", "r-e-a-l-m,swarm"]) {
+    for (const bulk of ["realm;other,swarm", '"realm",swarm', "'realm' swarm", "realm;,swarm", "(realm),swarm", "core,REALM;swarm", "realm_,swarm"]) {
       const merged = applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: bulk }, plan);
       expect(merged[REALM_DISABLE_CONNECTORS_ENV_KEY]?.toLowerCase()).not.toContain("realm");
     }
-    expect(applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "realm;other,swarm" }, plan)[REALM_DISABLE_CONNECTORS_ENV_KEY]).toBe("swarm");
+    // Only the Realm sub-token drops; `;`-siblings are kept.
+    expect(applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "realm;other,swarm" }, plan)[REALM_DISABLE_CONNECTORS_ENV_KEY]).toBe("other,swarm");
+    expect(applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "swarm;realm" }, plan)[REALM_DISABLE_CONNECTORS_ENV_KEY]).toBe("swarm");
     expect(applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: '"realm",core' }, plan)[REALM_DISABLE_CONNECTORS_ENV_KEY]).toBe("core");
-    for (const bulk of ["re-alm,swarm", "r.e.a.l.m,swarm", "r_e_a_l_m,core"]) {
-      expect(applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: bulk }, plan)[REALM_DISABLE_CONNECTORS_ENV_KEY]).not.toContain("realm");
-    }
-    expect(applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "re-alm,swarm" }, plan)[REALM_DISABLE_CONNECTORS_ENV_KEY]).toBe("swarm");
-    expect(applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "r.e.a.l.m,swarm" }, plan)[REALM_DISABLE_CONNECTORS_ENV_KEY]).toBe("swarm");
+    // Tokens merely containing/interleaving `realm` do not normalise to
+    // the realm id downstream and must not be silently lost.
+    expect(applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "realm2,myrealmtool,swarm" }, plan)[REALM_DISABLE_CONNECTORS_ENV_KEY]).toBe("realm2,myrealmtool,swarm");
+    expect(applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "re-alm,swarm" }, plan)[REALM_DISABLE_CONNECTORS_ENV_KEY]).toBe("re-alm,swarm");
+  });
+
+  it("F-4/F-8/F-9: shared source dedup + case-insensitive id in recordRealmDisableAttempts; resolveRealmMode reads case variants", () => {
+    const recorded: string[] = [];
+    expect(
+      recordRealmDisableAttempts(
+        [
+          { id: "REALM", source: "flag:--disable-connector" },
+          { id: "Realm", source: "flag:--disable-connector" },
+          { id: "realm", source: "env:KANBANOS_DISABLE_REALM" },
+        ],
+        { record: (source) => recorded.push(source) },
+      ),
+    ).toEqual(["flag:--disable-connector", "env:KANBANOS_DISABLE_REALM"]);
+    expect(recorded).toEqual(["flag:--disable-connector", "env:KANBANOS_DISABLE_REALM"]);
+    expect(
+      resolveRealmMode({ kanbanos_realm: "off", kanbanos_runtime_env: "development" }, failed).mode,
+    ).toBe("off");
+    expect(
+      resolveRealmMode({ KANBANOS_REALM: "on", kanbanos_realm: "read_only" }, active).mode,
+    ).toBe("read_only");
+    expect(resolveRealmMode({ kanbanos_realm: "bogus" }, active).notes.join(" ")).toMatch(
+      /KANBANOS_REALM=bogus ignored/,
+    );
   });
 
   it("refuses to build Realm ports for an off session", () => {

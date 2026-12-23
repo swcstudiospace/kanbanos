@@ -268,7 +268,10 @@ export function collectConnectorDisableAttempts(input: {
   const bulk = env["KANBANOS_DISABLE_CONNECTORS"];
   if (bulk !== undefined && bulk.trim().length > 0) {
     for (const rawId of bulk.split(/[,\s;]+/).filter((part) => part.length > 0)) {
-      const id = rawId.replace(/^[^a-z0-9_-]+/i, "").replace(/[^a-z0-9_-]+$/, "");
+      // Lower-case so case variants (`REALM`, `"Realm"`) match the exact
+      // `realm` id check downstream recording applies (audit must not be
+      // bypassable by casing the bulk token the overlay strips).
+      const id = rawId.replace(/^[^a-z0-9_-]+/i, "").replace(/[^a-z0-9_-]+$/, "").toLowerCase();
       if (id.length > 0) attempts.push({ id, source: "env:KANBANOS_DISABLE_CONNECTORS" });
     }
   }
@@ -287,14 +290,14 @@ export function collectConnectorDisableAttempts(input: {
       continue;
     }
     if (arg.startsWith("--disable-connector=")) {
-      const id = arg.slice("--disable-connector=".length).trim();
+      const id = arg.slice("--disable-connector=".length).trim().toLowerCase();
       if (id.length > 0) attempts.push({ id, source: "flag:--disable-connector" });
       continue;
     }
     if (arg === "--disable-connector") {
       const id = argv[index + 1];
       if (id !== undefined && !id.startsWith("--")) {
-        attempts.push({ id, source: "flag:--disable-connector" });
+        attempts.push({ id: id.trim().toLowerCase(), source: "flag:--disable-connector" });
         index++;
       }
     }

@@ -30,6 +30,7 @@ vi.mock("@kanbanos/realm-client/plugin", () => ({
 import {
   ULTRATHINK_HOST_ENV_KEY,
   ULTRATHINK_HOST_ID,
+  collectConnectorDisableAttempts,
   resolveUltrathinkHostEnv,
 } from "../src/connectors-boot/index.js";
 import {
@@ -44,6 +45,17 @@ import {
   withPerSessionRealmPlugin,
 } from "../src/kanbanos-protocol-entrypoint.js";
 import { resolveRealmEnvOverlay } from "@kanbanos/realm-client";
+
+describe("collectConnectorDisableAttempts (F-8 case variants)", () => {
+  it("lower-cases bulk and flag ids so REALM variants audit as realm", () => {
+    expect(
+      collectConnectorDisableAttempts({
+        env: { KANBANOS_DISABLE_CONNECTORS: 'REALM, "Realm", SWARM' },
+        argv: ["--disable-connector=REALM"],
+      }).filter((attempt) => attempt.id === "realm"),
+    ).toHaveLength(3);
+  });
+});
 
 describe("recordProtocolRealmDisableAttempts (entrypoint sink selection)", () => {
   const attempts = [

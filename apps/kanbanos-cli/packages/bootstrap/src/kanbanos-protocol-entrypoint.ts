@@ -239,18 +239,13 @@ export function recordProtocolRealmDisableAttemptsOnFailure(input: {
     // sharing one source (e.g. env + flag both `--disable-connector`) must
     // not let the second slip past `alreadyRecorded` and re-record.
     const alreadyRecorded = new Set(input.alreadyRecorded ?? []);
-    const seenRealmSources = new Set<string>();
+    // Dedup of duplicates within this call is shared in
+    // `recordRealmDisableAttempts` itself; here only sources already
+    // recorded before the throw are filtered (Realm attempts only, as
+    // before, so a non-Realm attempt sharing a source cannot consume it).
     const attempts = (input.attempts ?? input.collectAttempts?.() ?? []).filter((attempt) => {
-      // Only Realm attempts consult `alreadyRecorded`: `recordRealmDisableAttempts`
-      // records realm ids only, so those sources came from realm attempts. A
-      // non-Realm attempt sharing the source must not consume the entry ahead
-      // of the Realm attempt and cause it to be recorded twice.
-      if (attempt.id !== "realm") return true;
-      if (alreadyRecorded.has(attempt.source) || seenRealmSources.has(attempt.source)) {
-        return false;
-      }
-      seenRealmSources.add(attempt.source);
-      return true;
+      if (attempt.id.toLowerCase() !== "realm") return true;
+      return !alreadyRecorded.has(attempt.source);
     });
     const recorded = recordProtocolRealmDisableAttempts({
       attempts,
@@ -489,15 +484,15 @@ export async function disposePerSessionRealmPlugin(
       report(error);
       return false;
     }
-    // The closing settlement handler (registered before this await) already
-    // attempted removal and reported any failure exactly once; do not
-    // remove/report a second time for the same disposal.
-    if (successfullyDisposedPerSessionPlugins.has(plugin)) return true;
-    if (closedPerSessionPlugins.has(plugin)) return false;
-    closedPerSessionPlugins.add(plugin);
-    if (!removeFromRegistry()) return false;
-    successfullyDisposedPerSessionPlugins.add(plugin);
-    return true;
+    // The closing settlement handler (registered before this await) is the
+    // sole owner of removal/reporting for this close: it already ran
+    // (handlers fire in registration order) and either marked the plugin
+    // disposed (removed) or closed-but-not-removed (failure reported
+    // once). Never remove/report a second time here — a frozen-registry
+    // error would double-report and race the handler. A
+    // closed-but-not-removed plugin returns false; the next call retries
+    // removal via the `closedPerSessionPlugins` branch above.
+    return successfullyDisposedPerSessionPlugins.has(plugin);
   }
   let closeFn: unknown;
   try {
@@ -579,15 +574,9 @@ export async function disposePerSessionRealmPlugin(
   inFlightPerSessionDisposals.set(plugin, attempt);
   try {
     await attempt;
-    // The closing settlement handler (registered before `attempt`) already
-    // attempted removal and reported any failure exactly once; do not
-    // remove/report a second time for the same disposal.
-    if (successfullyDisposedPerSessionPlugins.has(plugin)) return true;
-    if (closedPerSessionPlugins.has(plugin)) return false;
-    closedPerSessionPlugins.add(plugin);
-    if (!removeFromRegistry()) return false;
-    successfullyDisposedPerSessionPlugins.add(plugin);
-    return true;
+    // Settlement handler (registered before `attempt`) solely owns
+    // removal/reporting for this close; do not remove/report again here.
+    return successfullyDisposedPerSessionPlugins.has(plugin);
   } catch (error) {
     // Keep the entry registered (F-4): the settlement handler clears the
     // attempt (or retains the pending close on timeout) so the startup
@@ -704,7 +693,15 @@ export function bindPerSessionRealmPluginToAppClose(input: {
               input.plugin,
               input.onError,
             );
-            if (pluginDisposedOk) pluginDisposed = true;
+            if (pluginDisposedOk) {
+              pluginDisposed = true;
+              // Symmetric with the success path: when the original close
+              // already succeeded on a prior attempt (this attempt's error
+              // came from later in the flow), both halves are now done, so
+              // mark disposed — a retry must not re-run disposal/original
+              // and must see the plugin part as completed.
+              if (originalClosed) disposed = true;
+            }
           }
         } catch {
           // Disposal failure is reported via `onError` inside dispose;
@@ -970,6 +967,11 @@ export async function runKanbanOSProtocolAgent(
           env: realmChildEnv,
           logger,
         });
+        // Register the startup plugin too: the `finally` 3-round sweep
+        // retries timed-out closes from this registry, so a close that
+        // times out in the explicit startup disposal must remain
+        // sweep-visible instead of leaking as a pending weak-keyed close.
+        sessionRealmPlugins.push(realmPlugin);
       }
       // F-2: disable-attempt 收集/记录无条件执行（含 honoured-off 分支）——最危险的
       // 配置恰恰最需要审计痕迹，不能随 else 一起被跳过。有插件 handle 时走既有
@@ -1017,7 +1019,9 @@ export async function runKanbanOSProtocolAgent(
             // Best-effort reporting; startup continues.
           }
         };
-        sessionRealmPlugins.push(clearedRealmPlugin);
+        if (!sessionRealmPlugins.includes(clearedRealmPlugin)) {
+          sessionRealmPlugins.push(clearedRealmPlugin);
+        }
         clearedRealmDisposalPlugin = clearedRealmPlugin;
         clearedRealmDisposalOnError = clearedCloseOnError;
         clearedRealmDisposal = disposePerSessionRealmPlugin(
