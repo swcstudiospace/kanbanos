@@ -1,82 +1,28 @@
 {
-  "briefHash": "a1bb1470d375fc839854783c9c432e734f81ee7400f039fbaf60f0766ac4aec1",
+  "briefHash": "40e8aae9b2708ae6364f103dac3fb81a57c0e6982e12e7487b6954d8def3a18d",
   "verdict": {
-    "briefHash": "a1bb1470d375fc839854783c9c432e734f81ee7400f039fbaf60f0766ac4aec1",
+    "briefHash": "40e8aae9b2708ae6364f103dac3fb81a57c0e6982e12e7487b6954d8def3a18d",
     "repo": "swcstudiospace/kanbanos",
     "pr": 104,
-    "headSha": "8357ae0e502b4aeb0c83328ccc3732312cc01be7",
+    "headSha": "47b79af6caf8225163bae9f36567710461814a8e",
     "round": 2,
     "score": {
-      "score": 2.5,
+      "score": 4,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 2,
-      "openMinors": 1,
+      "openMajors": 0,
+      "openMinors": 0,
       "openNits": 0,
-      "minorDeduction": 0.5,
-      "caps": [],
+      "minorDeduction": 0,
+      "caps": [
+        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+      ],
       "missingStages": [
         "incumbent"
       ],
       "stagesComplete": false
     },
-    "findings": [
-      {
-        "id": "F-1",
-        "repo": "swcstudiospace/kanbanos",
-        "pr": 104,
-        "headSha": "8357ae0e502b4aeb0c83328ccc3732312cc01be7",
-        "kind": "correctness",
-        "severity": "major",
-        "provenance": "panel:ember",
-        "title": "applyRealmEnvOverlay in packages/realm-client/src/mode.ts gives plan.offHonoured/routed off precedence over callerReadOnly, so a per-session KANBANOS_REALM=read_only is widened back to off in a honour",
-        "body": "applyRealmEnvOverlay in packages/realm-client/src/mode.ts gives plan.offHonoured/routed off precedence over callerReadOnly, so a per-session KANBANOS_REALM=read_only is widened back to off in a honoured-off session, contradicting the documented narrowing-only preservation of caller read_only (which is preserved for routed-on and unset plans).",
-        "disposition": {
-          "status": "open",
-          "round": 2
-        },
-        "roundRaised": 2,
-        "rubricVersion": "v2"
-      },
-      {
-        "id": "F-2",
-        "repo": "swcstudiospace/kanbanos",
-        "pr": 104,
-        "headSha": "8357ae0e502b4aeb0c83328ccc3732312cc01be7",
-        "kind": "correctness",
-        "severity": "major",
-        "provenance": "panel:ember",
-        "title": "recordProtocolRealmDisableAttemptsOnFailure in apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol-entrypoint.ts calls input.onFailure(error) unguarded inside its catch block, so a throwing onF",
-        "body": "recordProtocolRealmDisableAttemptsOnFailure in apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol-entrypoint.ts calls input.onFailure(error) unguarded inside its catch block, so a throwing onFailure escapes the entrypoint catch block and can abort startup, contrary to its documented swallowed/never-escape guarantee.",
-        "disposition": {
-          "status": "open",
-          "round": 2
-        },
-        "roundRaised": 2,
-        "rubricVersion": "v2"
-      },
-      {
-        "id": "F-3",
-        "repo": "swcstudiospace/kanbanos",
-        "pr": 104,
-        "headSha": "8357ae0e502b4aeb0c83328ccc3732312cc01be7",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "packages/realm-client/src/mode.ts"
-        },
-        "title": "applyRealmEnvOverlay preserves a caller-supplied read_only narrowing only when the first case-insensitive KANBANOS_REALM key in the env record parses to read_only. On Windows, where env names are case",
-        "body": "applyRealmEnvOverlay preserves a caller-supplied read_only narrowing only when the first case-insensitive KANBANOS_REALM key in the env record parses to read_only. On Windows, where env names are case-insensitive and case-variant keys can coexist in a JS record (the same function deletes all variants for exactly this reason), a non-read_only variant appearing first defeats the narrowing: callerReadOnly is false, all variants are deleted, and with no routed honoured value the key is left unset so downstream resolveRealmMode re-derives on from an active provision, widening a session the caller explicitly narrowed to read_only.\n\nChain: 1. Trusted caller narrows a per-session env with a read_only variant (e.g. kanbanos_realm=read_only) while another variant (KANBANOS_REALM=on) precedes it in key order. 2. findKey returns only the first case-insensitive match, so callerReadOnly=false despite a read_only variant being present. 3. The deletion loop removes every variant and, with routed undefined/offHonoured false, effective stays undefined and the key is deleted from the result. 4. Downstream resolveRealmMode sees no honoured value and, given a proven-active provision, resolves to on instead of the caller's read_only. 5. A session intended read-only therefore runs writable in an active Realm: policy widening from read_only to on.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal in the same diff: applyRealmEnvOverlay deletes case-variant owned keys because they can coexist and resurrect values on Windows, while its callerReadOnly detection via findKey inspects only the first case-insensitive match\" is not driver-verifiable and does not lift the ceiling",
-        "disposition": {
-          "status": "open",
-          "round": 2
-        },
-        "roundRaised": 2,
-        "rubricVersion": "v2"
-      }
-    ],
+    "findings": [],
     "stageRuns": [
       {
         "stage": "kb-context",
@@ -85,8 +31,8 @@
       },
       {
         "stage": "ember",
-        "status": "ran",
-        "detail": "score 4 confidence 0.6"
+        "status": "failed",
+        "detail": "ember review transport failed: muse completion failed (muse: workspace root: /home/runner/work/kanbanos/kanbanos (cwd default)\nmuse: warning: rules file at /home/runner/work/kanbanos/kanbanos/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Skills: 26 loaded ·)"
       },
       {
         "stage": "claude",
@@ -96,7 +42,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "1 trio findings"
+        "detail": "0 trio findings"
       },
       {
         "stage": "sca",
@@ -111,12 +57,12 @@
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "1 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+        "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
       },
       {
         "stage": "adversary",
-        "status": "failed",
-        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/kanbanos/kanbanos (cwd default)\nmuse: warning: rules file at /home/runner/work/kanbanos/kanbanos/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Skills: 26 loaded ·)"
+        "status": "ran",
+        "detail": "0 refutation runs"
       }
     ],
     "panelComplete": false,
@@ -215,31 +161,33 @@
         }
       ]
     },
-    "synthesisAt": 1798042696894,
-    "signature": "9cffe5723cbce6d1410c92e1a6577344b7f7387f56103b09fbfd9ffb51236af3"
+    "synthesisAt": 1798043361542,
+    "signature": "90bfadba41a78324a6e74a5ab36e60030c106ca3fd82f20bdc108e2173715b01"
   },
   "panelScore": {
-    "score": 2.5,
+    "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 2,
-    "openMinors": 1,
+    "openMajors": 0,
+    "openMinors": 0,
     "openNits": 0,
-    "minorDeduction": 0.5,
-    "caps": [],
+    "minorDeduction": 0,
+    "caps": [
+      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+    ],
     "missingStages": [
       "incumbent"
     ],
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 3.5,
+    "score": 4.5,
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 0,
-    "openMinors": 3,
-    "openNits": 1,
-    "minorDeduction": 1.5,
+    "openMinors": 1,
+    "openNits": 0,
+    "minorDeduction": 0.5,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -257,7 +205,7 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (7 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (8 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
@@ -267,16 +215,9 @@
   ],
   "diff": {
     "agreed": [],
-    "panelOnly": [
-      "packages/realm-client/src/mode.ts|security|applyRealmEnvOverlay preserves a caller-supplied read_only narrowing only when the first case-insensitive KANBANOS_REALM",
-      "|correctness|applyRealmEnvOverlay in packages/realm-client/src/mode.ts gives plan.offHonoured/routed off precedence over callerReadOn",
-      "|correctness|recordProtocolRealmDisableAttemptsOnFailure in apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol-entrypoint.ts "
-    ],
+    "panelOnly": [],
     "incumbentOnly": [
-      ".muse-review-artifacts/shadow-2.json|pattern-consistency|Empty generated artifact `.muse-review-artifacts/shadow-2.json` (0-byte, invalid JSON) is committed in the same PR that ",
-      "apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol-entrypoint.ts|runtime|`recordProtocolRealmDisableAttemptsOnFailure` claims its best-effort recording can never escape the caller's catch block",
-      "packages/realm-client/src/mode.ts|correctness|`findKey` in `applyRealmEnvOverlay` returns only the first case-variant `KANBANOS_REALM` key via `Object.keys(env).find(",
-      "packages/realm-client/src/mode.ts|security|`applyRealmEnvOverlay` gives a honoured-off plan precedence over a caller-supplied `read_only`: `if (plan.offHonoured ||"
+      ".muse-review-artifacts/shadow-2.json|pattern-consistency|Generated shadow review artifact for stale head 8357ae0 is committed as a tracked file in the same PR that adds .muse-re"
     ]
   },
   "perLens": [
@@ -289,9 +230,9 @@
     },
     {
       "lens": "ember",
-      "raised": 2,
+      "raised": 0,
       "matched": 0,
-      "precision": 0,
+      "precision": 1,
       "recall": 0
     },
     {
@@ -303,9 +244,9 @@
     },
     {
       "lens": "security",
-      "raised": 1,
+      "raised": 0,
       "matched": 0,
-      "precision": 0,
+      "precision": 1,
       "recall": 0
     },
     {
@@ -317,7 +258,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/kanbanos-104-8357ae0e502b",
+    "runId": "ci-swcstudiospace/kanbanos-104-47b79af6caf8",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }
