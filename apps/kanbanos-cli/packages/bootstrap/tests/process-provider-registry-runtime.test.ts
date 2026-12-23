@@ -185,7 +185,15 @@ describe("process provider registry runtime", () => {
       }
       // F-39: 不再二次 readFile（外部写入者可令其与之前捕获的 onDiskRevision 不一致而 flake）；
       // onDiskRevision 只读一次，追平窗计入上方 4s 总预算（2×1.5s + 1s）。
-      await vi.waitFor(() => assertObservedExact(onDiskRevision), { timeout: 1_000, interval: 50 });
+      try {
+        await vi.waitFor(() => assertObservedExact(onDiskRevision), { timeout: 1_000, interval: 50 });
+      } catch (error) {
+        const snapshotRevision = runtime.runtime.registryService.getSnapshot()?.config.kanbanosBuiltinRevision;
+        throw new Error(
+          `builtin revision ${onDiskRevision} snapshot did not catch up after ${attempts} attempts (latest on disk=${onDiskRevision}, snapshot=${String(snapshotRevision)})`,
+          { cause: error ?? undefined },
+        );
+      }
       assertObservedExact(onDiskRevision);
       expect(
         runtime.runtime.registryService.getProvider("account:bigmodel-individual-coding-plan"),

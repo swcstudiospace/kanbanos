@@ -38,6 +38,8 @@ pnpm --filter @kanbanos/desktop test:auto-update-source-security-smoke:nsis   # 
 
 旧合并名 `test:auto-update-source-security-smoke` 是兼容 shim（`scripts/auto-update-source-security-smoke-all.mjs`，win32 经 cmd.exe 以引号参数启动裸 `pnpm`，兼容 `.cmd` shim 与独立 `pnpm.exe`）：依次跑 `:default`、`:appimage`，仅 win32 追加 `:nsis`，退出码原样传播。
 
+破坏性变更：旧合并链在非 win32 上也无条件跑 `:nsis`（退出 2 使整体失败）；shim 现默认跳过，非 win32 不再因 NSIS 步骤失败——外部流水线若依赖旧无条件行为（或期望非 win32 失败而非假绿），须设置 `KANBANOS_SOURCE_SMOKE_FORCE_NSIS=1` 恢复无条件 `:nsis` 步骤。win32 上仍无条件跑 `:nsis`。
+
 - 默认离线确定性：打包场景默认不做真实 GitHub 请求（`skipRealCheck`），证据为 feed 捕获/`getFeedURL()` 派生 applied provider（owner/repo 严格核对）+ evil 零请求；stub 期零请求只是附带证据。
 - 真实 GitHub check 仅显式 opt-in：`KANBANOS_SOURCE_SMOKE_REAL_GITHUB=1` 时打包场景在 15s deadline 内真实调用，`timeout:` 一律失败关闭，`rejected:` 仅当错误可归因 `api.github.com` 时接受。离线/沙箱环境不要开启 opt-in，以免网络依赖使烟测 flaky。
 - 打包态发往 GitHub 的请求不在本夹具本地网络观测内（令牌经真实打包二进制泄漏到 GitHub 需网络捕获 E2E）；直连/打包路径 Token/endpoint resolver 零调用是当前已删除后端 manifest Bearer 路径的产品行为，后端路径恢复须另建夹具。

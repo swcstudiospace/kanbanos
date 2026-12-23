@@ -12,14 +12,27 @@ import {
 const steps = [
   "test:auto-update-source-security-smoke:default",
   "test:auto-update-source-security-smoke:appimage",
-  ...(process.platform === "win32" ? ["test:auto-update-source-security-smoke:nsis"] : []),
+  ...(process.platform === "win32" || process.env.KANBANOS_SOURCE_SMOKE_FORCE_NSIS === "1" ? ["test:auto-update-source-security-smoke:nsis"] : []),
 ];
 const runtimeOptions = resolveSpawnRuntimeOptions("pnpm");
+// F-55: on win32 resolve the full pnpm.cmd/pnpm.exe path (which may contain spaces) and
+// pass it quoted as the shell command; Node's shell uses process.env.ComSpec (cmd.exe).
+const resolveWindowsPnpmPath = () => {
+  for (const name of ["pnpm.cmd", "pnpm.exe"]) {
+    const r = spawnSync("where", [name], { encoding: "utf8" });
+    const p = (r.stdout || "").split(/\r?\n/).map((s) => s.trim()).find(Boolean);
+    if (p) return p;
+  }
+  return null;
+};
+const windowsPnpmPath = process.platform === "win32" ? resolveWindowsPnpmPath() : null;
+const pnpmCommand = windowsPnpmPath ? `"${windowsPnpmPath}"` : "pnpm";
 for (const step of steps) {
   const args = ["run", step];
-  const r = spawnSync("pnpm", runtimeOptions.shell ? quoteArgsForWindowsShell(args) : args, {
+  const useShell = Boolean(windowsPnpmPath) || runtimeOptions.shell;
+  const r = spawnSync(pnpmCommand, useShell ? quoteArgsForWindowsShell(args) : args, {
     stdio: "inherit",
-    ...runtimeOptions,
+    ...(useShell ? { shell: true } : runtimeOptions),
   });
   if (r.error) { console.error(r.error); process.exit(1); }
   if (r.status !== 0) process.exit(r.status ?? 1);
