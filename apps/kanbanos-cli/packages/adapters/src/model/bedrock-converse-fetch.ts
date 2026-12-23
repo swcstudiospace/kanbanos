@@ -375,9 +375,16 @@ function buildConverseRequest(body: {
   // event-stream channel, so on a tools-enabled turn it is not replayed as
   // trusted assistant content: a forged instruction persisted in history
   // must not steer the genuine model into a structured tool call. Tool
-  // blocks/tool results (locally produced) still replay.
+  // blocks/tool results (locally produced) still replay. Tools-enabled
+  // means tools advertised OR tool_call/tool-result history present even
+  // when no tools array is advertised (same trigger as the
+  // Ollama/Azure/Anthropic/Vertex strippers).
+  const hasToolHistory = (body.messages ?? []).some(
+    (m) => m.role === "tool" || (Array.isArray(m.tool_calls) && m.tool_calls.length > 0),
+  );
   const stripAssistantText =
-    !toolChoiceIsNone(body.tool_choice) && Array.isArray(body.tools) && body.tools.length > 0;
+    !toolChoiceIsNone(body.tool_choice) &&
+    ((Array.isArray(body.tools) && body.tools.length > 0) || hasToolHistory);
   for (const message of body.messages ?? []) {
     if (message.role === "system" || message.role === "developer") {
       const text = openAiText(message.content);

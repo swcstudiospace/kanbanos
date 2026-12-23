@@ -663,10 +663,17 @@ async function guardOllamaLoopbackResponse(response: Response): Promise<Response
     await reader.cancel().catch(() => undefined);
     reader.releaseLock();
   } catch { /* fall through to the always-on streaming wrap */ }
-  // F-45: always fully pre-check (regardless of sniffed prefix/length);
-  // whitespace padding or a non-{ prefix must not route around the guard.
-  void prefix;
-  await assertOllamaLoopbackJsonHasNoToolCalls(response);
+  // JSON-shaped bodies (sniffed prefix after any whitespace padding) are
+  // fully pre-checked so forged tool_calls fail at fetch time. Everything
+  // else (SSE/data: streaming, plain text) is NOT pre-read: it goes through
+  // wrapOllamaLoopbackSse, which frame-checks incrementally as chunks
+  // arrive, so a legitimate streaming completion over 8MiB total is neither
+  // buffered whole nor rejected by the pre-check's total-size cap, and
+  // early frames reach the caller without waiting for the full body.
+  const trimmedPrefix = prefix.trimStart();
+  if (trimmedPrefix.startsWith("{") || trimmedPrefix.startsWith("[")) {
+    await assertOllamaLoopbackJsonHasNoToolCalls(response);
+  }
   return wrapOllamaLoopbackSse(response);
 }
 

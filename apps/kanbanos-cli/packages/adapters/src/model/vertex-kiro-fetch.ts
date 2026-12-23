@@ -906,8 +906,12 @@ function buildKiroRequest(body: {
   // Prior assistant text arrived over the unauthenticated (unkeyed-CRC32)
   // event-stream channel; on a tools-enabled turn do not replay it as
   // trusted assistant content (see createKiroFetch text refusal).
+  const hasToolHistory = (body.messages ?? []).some(
+    (m) => m.role === "tool" || (Array.isArray(m.tool_calls) && m.tool_calls.length > 0),
+  );
   const stripAssistantText =
-    !toolChoiceIsNone(body.tool_choice) && Array.isArray(body.tools) && body.tools.length > 0;
+    !toolChoiceIsNone(body.tool_choice) &&
+    ((Array.isArray(body.tools) && body.tools.length > 0) || hasToolHistory);
   const turns = toKiroTurns(body.messages ?? [], stripAssistantText);
   const current: KiroTurn =
     turns.at(-1)?.role === "user"
