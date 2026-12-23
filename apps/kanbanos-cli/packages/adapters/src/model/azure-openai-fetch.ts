@@ -7,6 +7,7 @@
 // Copyright (c) 2025 Mario Zechner; (c) 2025-2026 Can Bölük; (c) 2026 Stencil Labs, Inc.).
 
 const AZURE_API_VERSION = "v1";
+const EMBEDDED_WHITESPACE_OR_CONTROL = /[^!-~]/;
 
 // api-key 只发往 https 且 host 属于 Azure 资源形状（模板 baseUrl 为
 // *.openai.azure.com），并绑定到配置的 tenant host（expectedBaseUrl）：
@@ -65,8 +66,14 @@ function resolveAzureCredential(apiKey: string | undefined): { apiKey: string; t
     ) {
       throw new Error("Azure OpenAI credential is malformed; sign in again");
     }
+    if (EMBEDDED_WHITESPACE_OR_CONTROL.test(key.trim())) {
+      throw new Error("Azure OpenAI credential is malformed; sign in again");
+    }
     const trimmedHost = tenantHost.trim();
     return { apiKey: key.trim(), tenantHost: /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmedHost) ? trimmedHost : `https://${trimmedHost}` };
+  }
+  if (EMBEDDED_WHITESPACE_OR_CONTROL.test(trimmed)) {
+    throw new Error("Azure OpenAI credential is malformed; sign in again");
   }
   return { apiKey: trimmed };
 }

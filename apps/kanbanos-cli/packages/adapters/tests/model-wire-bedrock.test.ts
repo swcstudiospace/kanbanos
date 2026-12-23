@@ -218,6 +218,19 @@ describe("bedrock-converse-stream wire mapping", () => {
     expect(() =>
       decodeBedrockCredentials(JSON.stringify({ accessKeyId: "AKIA", secretAccessKey: "s\ncret" })),
     ).toThrow(/secretAccessKey is invalid/);
+    // Missing region fails closed instead of falling back to hostRegion/us-east-1 at fetch time.
+    expect(() =>
+      decodeBedrockCredentials(JSON.stringify({ accessKeyId: "AKIA", secretAccessKey: "s" })),
+    ).toThrow(/requires region/);
+  });
+
+  it("bedrock credentials without region fail closed at fetch instead of signing for a fallback region", async () => {
+    const underlying = vi.fn<typeof fetch>(async () => new Response("never"));
+    const shim = createBedrockConverseFetch(underlying, { apiKey: JSON.stringify({ accessKeyId: "AKIA", secretAccessKey: "s" }) });
+    await expect(
+      shim("https://bedrock-runtime.eu-west-1.amazonaws.com/chat/completions", { method: "POST", body: JSON.stringify({ model: "m", messages: [] }) }),
+    ).rejects.toThrow(/requires region/);
+    expect(underlying).not.toHaveBeenCalled();
   });
 
   it("缺凭据时 createBedrockConverseFetch 明确报错而非发请求", async () => {

@@ -242,6 +242,15 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     expect(underlying).not.toHaveBeenCalled();
   });
 
+  it("azure apiKey with embedded whitespace/control fails closed on bare and JSON paths", async () => {
+    const underlying = vi.fn<typeof fetch>(async () => Response.json({}));
+    for (const apiKey of ["azure key", "azure" + String.fromCharCode(10) + "key", JSON.stringify({ apiKey: "azure key", tenantHost: "example.openai.azure.com" })]) {
+      const shim = createAzureOpenAIResponsesFetch(underlying, apiKey, { expectedBaseUrl: "https://example.openai.azure.com/openai/v1" });
+      await expect(shim("https://example.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/credential is malformed/);
+    }
+    expect(underlying).not.toHaveBeenCalled();
+  });
+
   it("ollama cloud: redirect:error forced (string and Request branches), body preserved", async () => {
     let seenRedirect: string | undefined;
     const shim = createOllamaChatFetch(vi.fn<typeof fetch>(async (_input, init) => { seenRedirect = init?.redirect; return Response.json({}); }), { apiKey: "real-cloud-key", expectedBaseUrl: "https://ollama.com/v1" });

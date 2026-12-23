@@ -1049,6 +1049,22 @@ async function* iterateKiroFrames(body: ReadableStream<Uint8Array>): AsyncGenera
   }
 }
 
+function mapKiroFinishReason(stopReason: unknown, toolsDisabled: boolean): string {
+  if (typeof stopReason !== "string") return "stop";
+  const normalized = stopReason.trim().toLowerCase();
+  if (normalized === "" || normalized === "end_turn" || normalized === "end-turn" || normalized === "stop" || normalized === "stop_sequence") return "stop";
+  if (normalized === "max_tokens" || normalized === "max_output_tokens" || normalized === "length") return "length";
+  if (normalized === "content_filtered" || normalized === "guardrail_intervened" || normalized === "content_filter") return "content_filter";
+  if (normalized.includes("tool")) {
+    if (toolsDisabled) return "stop";
+    throw new Error("Kiro metadata stopReason indicates tool use, but no tool calls are emitted; refusing to present it as a successful completion");
+  }
+  if (normalized.includes("malformed") || normalized.includes("error") || normalized.includes("fail") || normalized.includes("invalid") || normalized.includes("abort") || normalized.includes("cancel")) {
+    throw new Error("Kiro metadata stopReason indicates a failed generation; refusing to present it as a successful completion");
+  }
+  return "stop";
+}
+
 function kiroUsage(payload: Record<string, unknown>): Record<string, number> | undefined {
   const usage = payload["tokenUsage"];
   if (typeof usage !== "object" || usage === null) return undefined;
@@ -1206,6 +1222,7 @@ export function createKiroFetch(
           try {
             controller.enqueue(encoder.encode(openAiChunk(model, { role: "assistant", content: "" }, null)));
             let usage: Record<string, number> | undefined;
+            let stopReason: unknown;
             let seenMetadataEvent = false;
             for await (const frame of frames) {
               throwIfKiroExceptionFrame(frame);
@@ -1218,11 +1235,12 @@ export function createKiroFetch(
                 throw new Error("Kiro toolUseEvent frames are unauthenticated (event-stream CRC32 is unkeyed) and are refused; refusing to translate them into locally executed tool_calls");
               } else if (frame.eventType === "metadataEvent") {
                 seenMetadataEvent = true;
+                if (typeof frame.payload["stopReason"] === "string") stopReason = frame.payload["stopReason"];
                 usage = kiroUsage(frame.payload) ?? usage;
               }
             }
             if (!seenMetadataEvent) throw new Error("Truncated Kiro event stream: missing metadataEvent");
-            controller.enqueue(encoder.encode(openAiChunk(model, {}, "stop", usage)));
+            controller.enqueue(encoder.encode(openAiChunk(model, {}, mapKiroFinishReason(stopReason, toolsDisabled), usage)));
             controller.enqueue(encoder.encode("data: [DONE]\n\n"));
             controller.close();
           } catch (error) {
@@ -1237,6 +1255,7 @@ export function createKiroFetch(
     }
     let text = "";
     let usage: Record<string, number> | undefined;
+    let stopReason: unknown;
     let seenMetadataEvent = false;
     for await (const frame of iterateKiroFrames(response.body)) {
       throwIfKiroExceptionFrame(frame);
@@ -1247,10 +1266,12 @@ export function createKiroFetch(
         throw new Error("Kiro toolUseEvent frames are unauthenticated (event-stream CRC32 is unkeyed) and are refused; refusing to translate them into locally executed tool_calls");
       } else if (frame.eventType === "metadataEvent") {
         seenMetadataEvent = true;
+        if (typeof frame.payload["stopReason"] === "string") stopReason = frame.payload["stopReason"];
         usage = kiroUsage(frame.payload) ?? usage;
       }
     }
     if (!seenMetadataEvent) throw new Error("Truncated Kiro event stream: missing metadataEvent");
+    const finishReason = mapKiroFinishReason(stopReason, toolsDisabled);
     const message: Record<string, unknown> = { role: "assistant", content: text };
     return Response.json({
       id: "chatcmpl-kiro",
@@ -1258,7 +1279,7 @@ export function createKiroFetch(
       created: Math.floor(Date.now() / 1000),
       model,
       choices: [
-        { index: 0, message, finish_reason: "stop" },
+        { index: 0, message, finish_reason: finishReason },
       ],
       ...(usage !== undefined ? { usage } : {}),
     });

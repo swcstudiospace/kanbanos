@@ -20,7 +20,7 @@ export interface BedrockCredentials {
   accessKeyId: string;
   secretAccessKey: string;
   sessionToken?: string;
-  region?: string;
+  region: string;
 }
 
 /** Known AWS regions: a syntactically valid but unknown label must fail at decode, not redirect signed requests to a wrong regional endpoint. */
@@ -74,14 +74,17 @@ export function decodeBedrockCredentials(apiKey: string | undefined): BedrockCre
       throw new Error(`Amazon Bedrock credential ${name} is invalid; sign in again`);
     }
   }
-  if (region !== undefined && (!KNOWN_AWS_REGIONS.has(region) || EMBEDDED_WHITESPACE_OR_CONTROL.test(region))) {
+  if (region === undefined) {
+    throw new Error("Amazon Bedrock credential requires region; sign in again");
+  }
+  if (!KNOWN_AWS_REGIONS.has(region) || EMBEDDED_WHITESPACE_OR_CONTROL.test(region)) {
     throw new Error("Amazon Bedrock credential region is invalid; sign in again");
   }
   return {
     accessKeyId: accessKeyId.trim(),
     secretAccessKey: secretAccessKey.trim(),
     ...(sessionToken !== undefined ? { sessionToken } : {}),
-    ...(region !== undefined ? { region } : {}),
+    region,
   };
 }
 
@@ -757,7 +760,7 @@ function openAiChunk(
  * SSE chunk（stream:true）。toolUse 帧不翻译：event-stream CRC32 无密钥，
  * 伪造帧可冒充工具调用在本地执行，故一律拒绝（tool_choice:"none" 时抑制）。
  * reasoningContent delta 不翻译（同 Kiro 切片口径，历史轮
- * reasoning 也不回放）。区域：凭据 region > baseUrl host 中的 bedrock-runtime.{region} > us-east-1；
+ * reasoning 也不回放）。区域：登录凭据绑定的 region（decode 时缺失 fail-closed，不回落 hostRegion/us-east-1）；
  * AWS 区域 host 按区域重指向（同 omp resolveBedrockBaseUrl），网关 baseUrl 的 origin/路径前缀保留。
  */
 async function readFetchRequestText(
@@ -837,7 +840,7 @@ export function createBedrockConverseFetch(
       );
     }
     const hostRegion = /^bedrock-runtime\.([a-z0-9-]+)\.amazonaws\.com(?:\.cn)?$/.exec(base.host)?.[1];
-    const region = credentials.region ?? hostRegion ?? "us-east-1";
+    const region = credentials.region;
     if (!KNOWN_AWS_REGIONS.has(region)) {
       throw new Error("Amazon Bedrock region is not a known AWS region; refusing to sign a request for it");
     }
