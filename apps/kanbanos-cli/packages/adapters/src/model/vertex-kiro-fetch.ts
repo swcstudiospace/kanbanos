@@ -264,7 +264,12 @@ async function postForToken(
     throw new Error(`Google OAuth token exchange failed (${response.status})`);
   }
   const text = await readTokenResponseText(response);
-  const parsed = JSON.parse(text) as { access_token?: unknown; expires_in?: unknown } | null;
+  let parsed: { access_token?: unknown; expires_in?: unknown } | null;
+  try {
+    parsed = JSON.parse(text) as { access_token?: unknown; expires_in?: unknown } | null;
+  } catch {
+    throw new Error("Google OAuth token exchange returned invalid JSON");
+  }
   if (
     typeof parsed !== "object" ||
     parsed === null ||

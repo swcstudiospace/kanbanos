@@ -1129,4 +1129,18 @@ describe("google-vertex / kiro-api wire mapping", () => {
     expect(message).toMatch(/^Google OAuth token exchange failed \(400\)$/);
     expect(message).not.toContain("LEAKME");
   });
+
+  it("vertex token-exchange malformed 200 body throws generic error without echoing body", async () => {
+    const adcPath = writeAdcFile({ type: "authorized_user", client_id: "cid", client_secret: "cs", refresh_token: "rt" });
+    const tokenFetch = vi.fn<typeof fetch>(async () => new Response("not-json LEAKME", { status: 200 }));
+    const shim = createGoogleVertexFetch(vi.fn<typeof fetch>(async () => Response.json({})), { apiKey: adcPath, tokenFetch });
+    let message = "";
+    try {
+      await shim("https://aiplatform.googleapis.com/v1/models/m:generateContent", { method: "POST", body: "{}" });
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error);
+    }
+    expect(message).toBe("Google OAuth token exchange returned invalid JSON");
+    expect(message).not.toContain("LEAKME");
+  });
 });

@@ -122,6 +122,30 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     expect(seen.authorization).toBe("Bearer ollama");
   });
 
+  it("ollama: empty-string apiKey is treated as keyless and gets the dummy key", async () => {
+    let authorization: string | null = null;
+    const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
+      authorization = new Request(input, init).headers.get("authorization");
+      return Response.json({
+        id: "ollama", object: "chat.completion", created: 1, model: "llama3.1",
+        choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }],
+        usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+      });
+    });
+    const execution = createExecution(fetchFn);
+    const bound = execution.bindModel({
+      providerId: "ollama", modelId: "llama3.1", supportsJsonSchemaOutput: false,
+      optionSpecs: { reasoningLevel: { map: "{}" }, maxOutputTokens: { map: "{}" } },
+      providerConfig: {
+        api: { type: "ollama-chat", baseUrl: "http://localhost:11434/v1" },
+        access: { type: "api-key", apiKey: "" },
+      },
+    });
+    const resolved = bound.resolveRequest({ options: { reasoningLevel: "disabled", maxOutputTokens: 32 } });
+    expect((await generateText({ model: resolved.model, prompt: "hello" })).text).toBe("ok");
+    expect(authorization).toBe("Bearer ollama");
+  });
+
   it("azure credentialed calls use redirect:error (string and Request branches)", async () => {
     let seenRedirect: string | undefined;
     const shim = createAzureOpenAIResponsesFetch(vi.fn<typeof fetch>(async (_input, init) => { seenRedirect = init?.redirect; return Response.json({}); }), "azure-key", { expectedBaseUrl: "https://example.openai.azure.com/openai/v1" });

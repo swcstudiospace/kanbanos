@@ -391,7 +391,7 @@ export class AiSdkModelExecution {
           // Ollama 本地端点可无 key（keyless）：无凭据时发 dummy key，避免 SDK 因缺 key 拦截本地请求；
           // 有凭据（如 Ollama Cloud）时原样使用。
           apiKey:
-            apiKey ??
+            apiKey ||
             (providerConfig.providerOptions?.apiFormat === "ollama-chat"
               ? "ollama"
               : providerConfig.providerOptions?.apiFormat === "kiro-api"
