@@ -21,7 +21,8 @@ CREATE TABLE IF NOT EXISTS continuum_graphs (
     owner           VARCHAR,            -- owning programme/lane label
     kernel_version  VARCHAR,            -- @continuum/kernel package version
     machine_version VARCHAR,            -- phase machine version at creation
-    created_at      VARCHAR             -- ISO-8601, host-supplied
+    created_at      VARCHAR             -- ISO-8601, host-supplied,
+    PRIMARY KEY (graph_id)            -- one row per graph: concurrent registration cannot duplicate
 );
 
 -- THE LEDGER. One row per transition, append-only, never updated, never
@@ -55,7 +56,8 @@ CREATE TABLE IF NOT EXISTS continuum_snapshots (
     hold_origin   VARCHAR,              -- origin state while held (guard contract §4.2)
     snapshot      VARCHAR NOT NULL,     -- XState persisted snapshot (JSON)
     kernel_version VARCHAR,
-    saved_at      VARCHAR               -- ISO-8601
+    saved_at      VARCHAR               -- ISO-8601,
+    PRIMARY KEY (node_id)             -- one row per node: concurrent DELETE+INSERT cannot duplicate
 );
 
 -- THE EVIDENCE STORE. A LAND transition's evidenceRef resolves here and

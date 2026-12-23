@@ -60,7 +60,7 @@
 
 import { execFileSync } from "node:child_process";
 import { createHmac, randomBytes } from "node:crypto";
-import { accessSync, appendFileSync, chmodSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, appendFileSync, chmodSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -651,7 +651,9 @@ function loadKernel(): KernelModule {
 
 function dsn(cfg: AdapterConfig): string {
   const pass = readFileSync(cfg.passFile, "utf8").trim();
-  return `databend://omega_prime:${pass}@127.0.0.1:18000/default?sslmode=disable`;
+  // URL-encode the password: reserved characters (@ : / ? # % ...) would
+  // otherwise break authority parsing or change the parsed user/host.
+  return `databend://omega_prime:${encodeURIComponent(pass)}@127.0.0.1:18000/default?sslmode=disable`;
 }
 
 // The DSN carries the password, so it goes in the (owner-only) environment,
@@ -688,8 +690,61 @@ function sql(cfg: AdapterConfig, query: string): string {
 }
 
 function sqlRows(cfg: AdapterConfig, query: string): string[][] {
-  const out = sql(cfg, query).trim();
-  return out ? out.split("\n").map((line) => line.split("\t")) : [];
+  const out = sql(cfg, query);
+  if (!out.trim()) return [];
+  // bendsql TSV output CSV-quotes fields containing special characters
+  // (kernel driver DF-064 shape): a quoted field may contain tabs/newlines
+  // and doubles its internal quotes. Parse character by character and
+  // unquote EVERY field — free-text notes/details otherwise stay in
+  // quoted/doubled form, failing equality checks and corrupting replay.
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = "";
+  let inQuotes = false;
+  let fieldQuoted = false;
+  const endField = (): void => {
+    row.push(field);
+    field = "";
+    fieldQuoted = false;
+  };
+  const endRow = (): void => {
+    endField();
+    rows.push(row);
+    row = [];
+  };
+  for (let i = 0; i < out.length; i++) {
+    const ch = out[i] as string;
+    if (inQuotes) {
+      if (ch === '"') {
+        if (out[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += ch;
+      }
+      continue;
+    }
+    if (ch === '"' && field === "" && !fieldQuoted) {
+      inQuotes = true;
+      fieldQuoted = true;
+      continue;
+    }
+    if (ch === "\t") {
+      endField();
+      continue;
+    }
+    if (ch === "\n") {
+      endRow();
+      continue;
+    }
+    if (ch === "\r") continue;
+    field += ch;
+  }
+  if (field !== "" || row.length || fieldQuoted) endRow();
+  return rows;
 }
 
 /** bendsql CSV-unquoting for a single raw field (kernel driver DF-064 shape). */
@@ -734,7 +789,30 @@ function outboxKey(cfg: AdapterConfig): string {
   try {
     mkdirSync(dirname(cfg.outboxPath), { recursive: true, mode: 0o700 });
     const key = randomBytes(32).toString("hex");
-    writeFileSync(keyPath, key, { mode: 0o600 });
+    try {
+      // Exclusive create: the first writer's key wins. A concurrent
+      // process that loses the race re-reads the winner's key instead of
+      // overwriting it, which would orphan entries signed with it.
+      writeFileSync(keyPath, key, { mode: 0o600, flag: "wx" });
+    } catch {
+      let existingNow = "";
+      for (let attempt = 0; attempt < 50 && !existingNow; attempt++) {
+        try {
+          existingNow = readFileSync(keyPath, "utf8").trim();
+        } catch {
+          existingNow = "";
+        }
+      }
+      if (existingNow) return existingNow;
+      // Pre-existing empty placeholder: no valid key to preserve, so a
+      // plain write is safe; tighten its mode explicitly.
+      writeFileSync(keyPath, key, { mode: 0o600 });
+      try {
+        chmodSync(keyPath, 0o600);
+      } catch {
+        // Best-effort tightening of a pre-existing file.
+      }
+    }
     return key;
   } catch {
     return "";
@@ -785,6 +863,21 @@ function toOutbox(cfg: AdapterConfig, op: string, args: unknown, error: unknown)
     // The outbox itself is best-effort; the warning below still fires.
   }
   console.warn(`[dwf-continuum-adapter] ${op} failed, queued to outbox`);
+}
+
+/**
+ * Config for outbox writes even when init failed before config was
+ * resolved (missing bendsql/python): only the outbox path is needed to
+ * queue, so fall back to the env/default path instead of dropping work.
+ */
+function outboxConfig(): AdapterConfig {
+  try {
+    return config ?? defaultConfig();
+  } catch {
+    return {
+      outboxPath: process.env.CONTINUUM_OUTBOX ?? join(homedir(), ".continuum", "kanbanos-continuum-outbox.jsonl"),
+    } as AdapterConfig;
+  }
 }
 
 /** Run one mirror op; on failure queue it in the outbox instead of throwing. */
@@ -1040,8 +1133,6 @@ export function mirrorEvent(
 ): MirrorResult {
   const base: MirrorResult = { nodeId, event: event.type, refused: true };
   if (!continuumReady() && isEnabled()) initContinuumAdapter();
-  if (!continuumReady()) return { ...base, why: "kanbanos continuum adapter disabled or not initialised" };
-  const cfg = config as AdapterConfig;
   // Free-text fields must not contain tabs/newlines or they corrupt TSV
   // ledger rows and replay history; sanitise once, before actor or SQL.
   const safeEvent: ContinuumEvent = (() => {
@@ -1061,6 +1152,22 @@ export function mirrorEvent(
         return event;
     }
   })();
+  if (!continuumReady()) {
+    if (isEnabled()) {
+      // Enabled but the plane is down at process start: store-and-forward
+      // instead of dropping the transition (the journal hook discards
+      // this result, so queueing must happen here).
+      toOutbox(
+        outboxConfig(),
+        "mirrorEvent",
+        { nodeId, event: safeEvent, ...(expectedEvidence ? { expectedEvidence } : {}) },
+        new Error("continuum adapter not initialised"),
+      );
+      return { ...base, why: "kanbanos continuum adapter not initialised; queued to outbox", queued: true };
+    }
+    return { ...base, why: "kanbanos continuum adapter disabled or not initialised" };
+  }
+  const cfg = config as AdapterConfig;
   const result = guarded(
     "mirrorEvent",
     { nodeId, event: safeEvent, ...(expectedEvidence ? { expectedEvidence } : {}) },
@@ -1080,11 +1187,32 @@ export function mirrorEvent(
     // failed before publish/persist finished. Resume from that seq:
     // publish once, persist the snapshot, and do not re-drive, re-insert,
     // or re-publish a duplicate transition.
+    // The shortcut must key on the full payload, not just type+at: a
+    // distinct HOLD/GATE/GATE_APPROVE with the same timestamp but a
+    // different reason/question/note is a NEW event the machine must
+    // refuse or accept on its merits, not a replay of the last record.
+    const expectedNote = ((): string => {
+      switch (event.type) {
+        case "LAND":
+          return event.evidenceRef;
+        case "GATE":
+          return event.question;
+        case "HOLD":
+        case "BLOCK":
+        case "GATE_REJECT":
+          return event.reason;
+        case "GATE_APPROVE":
+        case "REPROPOSE":
+          return event.note ?? "";
+        default:
+          return "";
+      }
+    })();
     if (
       lastApplied &&
       lastApplied.event === event.type &&
       lastApplied.at === event.at &&
-      (event.type !== "LAND" || !event.evidenceRef || lastApplied.note === event.evidenceRef)
+      (lastApplied.note ?? "") === expectedNote
     ) {
       try {
         publish(cfg, `continuum.machine.${nodeId}`, { node_id: nodeId, seq: beforeHistory.length, ...lastApplied });
@@ -1141,9 +1269,10 @@ function readyOrRefusal(nodeId: string, event: string): MirrorResult[] | undefin
     return [{ nodeId, event, refused: true, why: "kanbanos continuum adapter disabled" }];
   }
   if (!continuumReady()) initContinuumAdapter();
-  if (!continuumReady()) {
-    return [{ nodeId, event, refused: true, why: "kanbanos continuum adapter not initialised" }];
-  }
+  // Enabled but still not ready: do not refuse-and-drop here (the journal
+  // hooks discard results). drivePlan below queues the planned events to
+  // the outbox so transitions attempted while the plane is down at
+  // process start are store-and-forwarded and replayed by flushOutbox.
   return undefined;
 }
 
@@ -1159,6 +1288,36 @@ function drivePlan(
   }
   if (plan.kind === "noop") {
     return [{ nodeId, event: "NOOP", refused: false, noop: true, why: plan.why }];
+  }
+  if (!continuumReady()) {
+    // Plane down at process start: queue every planned event (seeding the
+    // LAND receipt first) instead of dropping the transition, so
+    // flushOutbox can replay the plan in order once the plane recovers.
+    const cfg = outboxConfig();
+    const queuedResults: MirrorResult[] = [];
+    for (const kernelEvent of plan.events) {
+      if (kernelEvent.type === "LAND" && land) {
+        const expectedEvidence: EvidenceExpectation = {
+          outcome: land.outcome,
+          correlationId: land.correlationId,
+          detail: stripTabsNewlines(land.detail),
+          tool: land.tool,
+        };
+        const landEvent: ContinuumEvent = { ...kernelEvent, evidenceRef: `ledger://receipts/${land.receiptId}` };
+        toOutbox(
+          cfg,
+          "seedReceipt",
+          { id: land.receiptId, tool: land.tool, outcome: land.outcome, detail: stripTabsNewlines(land.detail), correlationId: land.correlationId },
+          new Error("continuum adapter not initialised"),
+        );
+        toOutbox(cfg, "mirrorEvent", { nodeId, event: landEvent, expectedEvidence }, new Error("continuum adapter not initialised"));
+        queuedResults.push({ nodeId, event: "LAND", refused: true, queued: true, why: "kanbanos continuum adapter not initialised; queued to outbox" });
+      } else {
+        toOutbox(cfg, "mirrorEvent", { nodeId, event: kernelEvent }, new Error("continuum adapter not initialised"));
+        queuedResults.push({ nodeId, event: kernelEvent.type, refused: true, queued: true, why: "kanbanos continuum adapter not initialised; queued to outbox" });
+      }
+    }
+    return queuedResults;
   }
   const results: MirrorResult[] = [];
   for (const kernelEvent of plan.events) {
@@ -1343,7 +1502,7 @@ export function board(prefix: string): Array<Record<string, string>> {
     const likePrefix = prefix.replace(/\\/g, "\\\\").replace(/%/g, "\\%").replace(/_/g, "\\_");
     const rows = sqlRows(
       cfg,
-      `SELECT node_id, state, gate_question, hold_reason, hold_origin FROM continuum_snapshots WHERE node_id LIKE '${esc(likePrefix)}%' ESCAPE '\\\\\\\\' AND state IN ('held', 'gated') ORDER BY node_id`,
+      `SELECT node_id, state, gate_question, hold_reason, hold_origin FROM continuum_snapshots WHERE node_id LIKE '${esc(likePrefix)}%' ESCAPE '\\' AND state IN ('held', 'gated') ORDER BY node_id`,
     );
     return rows.map(([node_id, state, gate_question, hold_reason, hold_origin]) => ({
       node_id: node_id as string,
@@ -1468,12 +1627,60 @@ export function flushOutbox(): { flushed: number; remaining: number } {
     }
     return true;
   });
-  const finalLines = [...remaining, ...freshAppended];
-  writeFileSync(cfg.outboxPath, finalLines.length ? `${finalLines.join("\n")}\n` : "", { mode: 0o600 });
+  let finalLines = [...remaining, ...freshAppended];
+  // Rewrite atomically (temp file + rename in the same directory) instead
+  // of truncating in place: a crash mid-rewrite must not lose retained
+  // entries, and entries appended by another process since the re-read
+  // above are merged in before the rename instead of being clobbered.
+  const tmpPath = `${cfg.outboxPath}.flush-tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
+  let rewriteFailed = false;
   try {
-    chmodSync(cfg.outboxPath, 0o600);
+    let needsRewrite = true;
+    for (let attempt = 0; attempt < 3 && needsRewrite; attempt++) {
+      writeFileSync(tmpPath, finalLines.length ? `${finalLines.join("\n")}\n` : "", { mode: 0o600 });
+      needsRewrite = false;
+      try {
+        const currentNow = readFileSync(cfg.outboxPath, "utf8").split("\n").filter((l) => l.trim());
+        const accounted = new Map<string, number>();
+        for (const l of finalLines) accounted.set(keyOf(l), (accounted.get(keyOf(l)) ?? 0) + 1);
+        const seenInitial = new Map<string, number>();
+        for (const l of lines) seenInitial.set(l, (seenInitial.get(l) ?? 0) + 1);
+        const extraNow: string[] = [];
+        for (const l of currentNow) {
+          const n = seenInitial.get(l) ?? 0;
+          if (n > 0) {
+            seenInitial.set(l, n - 1);
+            continue;
+          }
+          const k = keyOf(l);
+          const m = accounted.get(k) ?? 0;
+          if (m > 0) accounted.set(k, m - 1);
+          else extraNow.push(l);
+        }
+        if (extraNow.length) {
+          finalLines = [...finalLines, ...extraNow];
+          needsRewrite = true;
+        }
+      } catch {
+        // Original file unreadable: rename the temp copy as-is.
+      }
+    }
+    if (needsRewrite) writeFileSync(tmpPath, finalLines.length ? `${finalLines.join("\n")}\n` : "", { mode: 0o600 });
+    renameSync(tmpPath, cfg.outboxPath);
   } catch {
-    // Best-effort tightening of a pre-existing file.
+    rewriteFailed = true;
+    try {
+      rmSync(tmpPath, { force: true });
+    } catch {
+      // Best-effort cleanup; the original outbox is left intact.
+    }
   }
-  return { flushed, remaining: finalLines.length };
+  if (!rewriteFailed) {
+    try {
+      chmodSync(cfg.outboxPath, 0o600);
+    } catch {
+      // Best-effort tightening of a pre-existing file.
+    }
+  }
+  return { flushed, remaining: rewriteFailed ? lines.length : finalLines.length };
 }

@@ -515,25 +515,49 @@ describe("review regressions: atomic snapshot, ledger rebuild, outbox, LIKE, tok
     }
   });
 
-  it("flushOutbox drops entries only on confirmed success, preserves entries queued during the flush, sanitizes errors, and tightens outbox to 0o600", () => {
+  it("flushOutbox replays signed seedReceipt/mirrorEvent entries, retains failures and unsigned entries, preserves entries queued during a signed replay, and tightens outbox to 0o600", async () => {
+    const KEY = "test-outbox-hmac-key-0123456789abcdef";
+    const { createHmac } = await import("node:crypto");
+    const signed = (entry: Record<string, unknown>): string =>
+      JSON.stringify({ ...entry, sig: createHmac("sha256", KEY).update(JSON.stringify(entry)).digest("hex") });
+    const duringLine = signed({
+      at: AT,
+      op: "seedReceipt",
+      args: { id: "rcpt-during-flush", tool: "t", outcome: "ok", detail: "d", correlationId: "" },
+      error: "Error",
+    });
     const plane = fakePlane(
       [
-        `q=$(cat); case "$q" in *continuum_receipts*) echo 'SECRET-DETAIL databend://x:pw' >&2; exit 1 ;; esac`,
-        `printf '%s\\n' "$q" >> '__LOG__'`,
+        `q=$(cat); printf '%s\\n' "$q" >> '__LOG__'`,
+        `case "$q" in *"INSERT INTO continuum_transitions"*) printf '%s\\n' '${duringLine}' >> "$(dirname '__LOG__')/outbox.jsonl" ;; esac`,
+        `case "$q" in *"receipt_id = 'rcpt-ok'"*) printf 'rcpt-ok\\tcorr-1\\tkanbanos-continuum-adapter\\ttool1\\tcompleted\\tdetail-1\\n' ;; esac`,
       ].join("\n"),
     );
     try {
       const outbox = plane.env.CONTINUUM_OUTBOX as string;
-      const seedLine = JSON.stringify({ at: AT, op: "seedReceipt", args: { id: "rcpt-x", tool: "t", outcome: "ok", detail: "d" }, error: "Error" });
-      writeFileSync(outbox, `${seedLine}\n`, { mode: 0o644 });
+      writeFileSync(`${outbox}.key`, KEY, { mode: 0o600 });
+      const node = `flush-${process.pid}/n1`;
+      const lines = [
+        // Unsigned: verification must retain it without executing it.
+        JSON.stringify({ at: AT, op: "seedReceipt", args: { id: "rcpt-unsigned", tool: "t", outcome: "ok", detail: "d" }, error: "Error" }),
+        // Signed seedReceipt replay: existing row matches -> flushed.
+        signed({ at: AT, op: "seedReceipt", args: { id: "rcpt-ok", tool: "tool1", outcome: "completed", detail: "detail-1", correlationId: "corr-1" }, error: "Error" }),
+        // Signed mirrorEvent replay: ACTIVATE lands -> flushed; its INSERT
+        // appends the during-flush entry (preserved by the rewrite).
+        signed({ at: AT, op: "mirrorEvent", args: { nodeId: node, event: { type: "ACTIVATE", at: AT } }, error: "Error" }),
+        // Signed mirrorEvent replay that refuses (missing evidence) -> retained.
+        signed({ at: AT, op: "mirrorEvent", args: { nodeId: node, event: { type: "LAND", at: AT, evidenceRef: "ledger://receipts/missing" } }, error: "Error" }),
+      ];
+      writeFileSync(outbox, `${lines.join("\n")}\n`, { mode: 0o644 });
       const res = flushOutbox();
-      expect(res.flushed).toBe(0);
-      expect(res.remaining).toBeGreaterThanOrEqual(1);
+      expect(res.flushed).toBe(2);
+      expect(res.remaining).toBe(3);
       const content = readFileSync(outbox, "utf8");
-      expect(content).toContain("rcpt-x");
-      expect(content).not.toContain("SECRET-DETAIL");
+      expect(content).toContain("rcpt-unsigned");
+      expect(content).toContain("rcpt-during-flush");
+      expect(content).toContain("ledger://receipts/missing");
+      expect(content).not.toContain("rcpt-ok");
       expect(statSync(outbox).mode & 0o777).toBe(0o600);
-      expect(seedReceipt("rcpt-y", "t", "ok", "d")).toBe(false);
     } finally {
       plane.restore();
     }
