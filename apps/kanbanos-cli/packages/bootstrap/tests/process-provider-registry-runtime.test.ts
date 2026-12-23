@@ -172,28 +172,20 @@ describe("process provider registry runtime", () => {
           lastError = error;
         }
       }
-      if (!observed) {
-        await vi.waitFor(() => assertObservedExact(initialRevision + attempts), { timeout: 1_000, interval: 50 }).then(
-          () => {
-            observed = true;
-            lastError = null;
-          },
-          () => {},
-        );
-      }
+      // F-23: no writes happen after the loop, so read the on-disk revision once and
+      // require the snapshot to catch up to exactly that revision — never assume
+      // initial+attempts, and never assert getProvider against a possibly-stale snapshot.
+      const onDiskRevision = (JSON.parse(await readFile(filePath, "utf8")) as { revision: number }).revision;
       if (!observed) {
         const snapshotRevision = runtime.runtime.registryService.getSnapshot()?.config.kanbanosBuiltinRevision;
         throw new Error(
-          `builtin revision ${initialRevision + attempts} not observed after ${attempts} attempts (latest on disk=${initialRevision + attempts}, snapshot=${String(snapshotRevision)})`,
+          `builtin revision ${onDiskRevision} not observed after ${attempts} attempts (latest on disk=${onDiskRevision}, snapshot=${String(snapshotRevision)})`,
           { cause: lastError ?? undefined },
         );
       }
-      // 快照须追平盘上最后一次写入的精确 revision 后才断言 getProvider，
-      // 否则 watcher 迟滞时断言的是尚未反映盘上写入的过期快照。
-      await vi.waitFor(() => assertObservedExact(initialRevision + attempts), { timeout: 1_000, interval: 50 });
-      const onDiskRevision = (JSON.parse(await readFile(filePath, "utf8")) as { revision: number }).revision;
-      expect(onDiskRevision).toBe(initialRevision + attempts);
-      assertObservedExact(initialRevision + attempts);
+      await vi.waitFor(() => assertObservedExact(onDiskRevision), { timeout: 1_000, interval: 50 });
+      expect((JSON.parse(await readFile(filePath, "utf8")) as { revision: number }).revision).toBe(onDiskRevision);
+      assertObservedExact(onDiskRevision);
       expect(
         runtime.runtime.registryService.getProvider("account:bigmodel-individual-coding-plan"),
       ).toBeUndefined();

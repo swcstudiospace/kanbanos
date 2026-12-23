@@ -109,13 +109,14 @@ function scrubSmokeText(text) {
     const values = [...new Set([tokenForScrub, errorForScrub, rawSecretForScrub].filter(Boolean))];
     const literalVariants = new Set();
     for (const value of values) {
-      for (const variant of [value, encodeURIComponent(value), encodeURI(value), Buffer.from(value).toString('base64'), Buffer.from(value).toString('base64url'), Buffer.from(value).toString('hex'), Buffer.from(value, 'utf16le').toString('base64')]) if (variant) { literalVariants.add(variant); for (let i = 0; i + 8 <= variant.length; i++) literalVariants.add(variant.slice(i, i + 8)); }
+      for (const variant of [value, encodeURIComponent(value), encodeURI(value), Buffer.from(value).toString('base64'), Buffer.from(value).toString('base64url'), Buffer.from(value).toString('hex'), Buffer.from(value, 'utf16le').toString('base64')]) if (variant) { literalVariants.add(variant); for (let i = 0; value.length <= 64 && i + 8 <= variant.length; i++) literalVariants.add(variant.slice(i, i + 8)); }
     }
     for (const frag of fragments) literalVariants.add(frag);
     // F-19: 分隔符容忍正则仅用于 token/error 全值与短片段（<=16）：全文 rawSecret JSON 与编码变体
     // 只做字面替换，避免每行日志都跑长串「逐字符可选分隔符」正则而回溯/超时。
+    // F-26: separator regexes only for full values (2 compiles), not every fragment;
+    // fragment leaks are covered by literal split/join above and parent assertion.
     const sepLiterals = new Set([tokenForScrub, errorForScrub].filter(Boolean));
-    for (const frag of fragments) if (frag.length <= 16) sepLiterals.add(frag);
     scrubEntries = [...literalVariants].sort((a, b) => b.length - a.length).filter((lit) => lit.length >= 8 || sepLiterals.has(lit)).map((lit) => [lit, sepLiterals.has(lit) ? sepRegex(lit) : null]);
   }
   for (const [lit, litRegex] of scrubEntries) {
@@ -130,12 +131,17 @@ const secretFile = process.env.KANBANOS_SOURCE_SMOKE_SECRET_FILE;
 delete process.env.KANBANOS_SOURCE_SMOKE_SECRET_FILE;
 try {
   if (!secretFile) throw new Error('smoke secret file env missing');
-  // F-12: 先 open 再 unlink、后从 fd 读：路径在读内容前即消失，kill 在 read 与 unlink 之间
-  // 不再留 0600 密钥文件（此前只在 readFileSync 之后 unlink）。
+  // F-22: unlink while the fd is still open (POSIX removes the name immediately; libuv
+  // DeleteFile shares DELETE access on Windows), then read via the fd — never close-then-
+  // unlink, which leaves a kill window with the 0600 file on disk and no atomicity claim.
+  // If the while-open unlink is denied (Windows), fall back to unlink after close+read and
+  // fail loudly if that also fails; the parent finally/terminate handler rm's secretDir.
   const secretFd = openSync(secretFile, 'r');
+  let unlinkPending = false;
+  try { unlinkSync(secretFile); } catch { unlinkPending = true; }
   let rawSecret;
   try { rawSecret = readFileSync(secretFd, 'utf8'); } finally { closeSync(secretFd); }
-  try { unlinkSync(secretFile); } catch { throw new Error('smoke secret unlink failed'); }
+  if (unlinkPending) { try { unlinkSync(secretFile); } catch { throw new Error('smoke secret unlink failed'); } }
   rawSecretForScrub = rawSecret;
   const parsedSecret = JSON.parse(rawSecret);
   smokeToken = parsedSecret.token || '';
@@ -239,7 +245,9 @@ function scrubSmokeValue(v) {
   const feedCalls = [];
   const originalSetFeedURL = autoUpdater.setFeedURL.bind(autoUpdater);
   // F-34: 只捕获显式 options 字段；非对象/无 provider 时记 null，绝不以构造器名/String(f) 冒充 provider。
-  autoUpdater.setFeedURL = (...args) => { const f = args[0]; const isOptions = f && typeof f === "object" && (typeof f.provider === "string" || f.owner !== undefined || f.repo !== undefined || f.url !== undefined); const capture = isOptions ? { provider: typeof f.provider === "string" ? f.provider : null, owner: f.owner ?? null, repo: f.repo ?? null, url: f.url ?? null } : { provider: null, owner: null, repo: null, url: null, argType: f === null ? "null" : typeof f }; feedCalls.push([capture]); return originalSetFeedURL(...args); };
+  // F-21: record the string-overload argument as url (previously discarded as url:null,
+  // so assertPackagedGithubFeed's url/generic checks missed setFeedURL(evilUrlString)).
+  autoUpdater.setFeedURL = (...args) => { const f = args[0]; const isOptions = f && typeof f === "object" && (typeof f.provider === "string" || f.owner !== undefined || f.repo !== undefined || f.url !== undefined); const capture = isOptions ? { provider: typeof f.provider === "string" ? f.provider : null, owner: f.owner ?? null, repo: f.repo ?? null, url: f.url ?? null } : { provider: null, owner: null, repo: null, url: typeof f === "string" ? f : null, argType: f === null ? "null" : typeof f }; feedCalls.push([capture]); return originalSetFeedURL(...args); };
   let originalCheckForUpdates = null;
   let checkStubStillInstalledAtInit = null;
   let realCheckOutcome = 'not-run';
@@ -269,6 +277,9 @@ function scrubSmokeValue(v) {
   const smokeExitSentinel = new Error('__smoke_app_exit_called');
   app.exit = (code) => { exitCalls.push(code ?? null); throw smokeExitSentinel; };
   app.quit = () => { exitCalls.push('quit'); throw smokeExitSentinel; };
+  // F-28: product try/catch can swallow the sentinel, so re-check at fixture checkpoints
+  // (after init, after install attempts, before emitting the result) and abort loudly.
+  const assertNoExitCalled = () => { if (exitCalls.length) throw smokeExitSentinel; };
   await initAutoUpdater({
     settingService,
     onBeforeQuitAndInstall: async () => { order.push('prepare'); },
@@ -289,6 +300,29 @@ function scrubSmokeValue(v) {
     },
     resolveEndpointOrigin: () => { endpointCalls.push('called'); return evilUrl; },
   });
+  assertNoExitCalled();
+  // F-21: hoisted so the triggerInstall (NSIS) branch can also sample getFeedURL().
+  const feedProviderOf = (feed) => {
+    if (typeof feed === 'string' && feed) {
+      try {
+        const url = new URL(feed);
+        if (url.hostname === 'api.github.com') {
+          const repoMatch = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)(?:\/|$)/);
+          return repoMatch && repoMatch[1] === 'swcstudiospace' && repoMatch[2] === 'kanbanos' ? 'github' : 'github-unverified';
+        }
+        if (url.hostname === 'github.com') return 'github-unverified';
+        return 'generic';
+      } catch { return null; }
+    }
+    const lastCall = feedCalls.at(-1)?.[0];
+    if (lastCall && typeof lastCall.provider === 'string') {
+      if (lastCall.provider === 'github') return lastCall.owner === 'swcstudiospace' && lastCall.repo === 'kanbanos' ? 'github' : 'github-unverified';
+      return lastCall.provider;
+    }
+    if (!feed || typeof feed !== 'object') return null;
+    if (feed.provider === 'github') return feed.owner === 'swcstudiospace' && feed.repo === 'kanbanos' ? 'github' : 'github-unverified';
+    return typeof feed.provider === 'string' ? feed.provider : null;
+  };
   const autoFlags = { autoDownload: autoUpdater.autoDownload, autoInstallOnAppQuit: autoUpdater.autoInstallOnAppQuit };
   let downloadVerifyResult = 'not-probed';
   if (!scenario.packaged || scenario.triggerInstall) {
@@ -320,6 +354,14 @@ function scrubSmokeValue(v) {
       }
     }
     await waitFor(() => order.includes('prepare') || installRejected !== null, 'install outcome');
+    assertNoExitCalled();
+    // F-21: NSIS/triggerInstall must also sample the applied feed (was always null here).
+    if (scenario.packaged) {
+      try {
+        const feedNow = typeof autoUpdater.getFeedURL === 'function' ? autoUpdater.getFeedURL() : null;
+        appliedFeedProvider = feedProviderOf(feedNow);
+      } catch { appliedFeedProvider = null; }
+    }
   } else {
     // 不设静默窗口取证：窗口可能错过慢 CI 上迟到的 feed 解析，最终证据一律取自真实
     // checkForUpdates settle 之后重采（下方）。等 init 期 feedCalls 证据须给慢 CI 留足时间
@@ -331,27 +373,7 @@ function scrubSmokeValue(v) {
     // api.github.com/repos/<owner>/<repo>/... 且 owner/repo 精确匹配才记 'github'；github 主机但
     // owner/repo 不符或不可解析记 'github-unverified'，其它 URL 记 'generic'。仅当 URL 为空/不可用
     // 时回退到最后一条捕获的 feedCall 显式字段，绝不凭构造器名冒充。
-    const feedProviderOf = (feed) => {
-      if (typeof feed === 'string' && feed) {
-        try {
-          const url = new URL(feed);
-          if (url.hostname === 'api.github.com') {
-            const repoMatch = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)(?:\/|$)/);
-            return repoMatch && repoMatch[1] === 'swcstudiospace' && repoMatch[2] === 'kanbanos' ? 'github' : 'github-unverified';
-          }
-          if (url.hostname === 'github.com') return 'github-unverified';
-          return 'generic';
-        } catch { return null; }
-      }
-      const lastCall = feedCalls.at(-1)?.[0];
-      if (lastCall && typeof lastCall.provider === 'string') {
-        if (lastCall.provider === 'github') return lastCall.owner === 'swcstudiospace' && lastCall.repo === 'kanbanos' ? 'github' : 'github-unverified';
-        return lastCall.provider;
-      }
-      if (!feed || typeof feed !== 'object') return null;
-      if (feed.provider === 'github') return feed.owner === 'swcstudiospace' && feed.repo === 'kanbanos' ? 'github' : 'github-unverified';
-      return typeof feed.provider === 'string' ? feed.provider : null;
-    };
+    // feedProviderOf: see hoisted definition above (shared with triggerInstall branch).
     try {
       const feed = typeof autoUpdater.getFeedURL === 'function' ? autoUpdater.getFeedURL() : null;
       appliedFeedProvider = feedProviderOf(feed);
@@ -373,11 +395,12 @@ function scrubSmokeValue(v) {
         const joinedAttribution = (message + ' ' + attribution).replace(/\\s+/g, ' ');
         realCheckOutcome = (realCheckTimedOut ? 'timeout:' : 'rejected:') + (/api\\.github\\.com/.test(joinedAttribution) ? 'api.github.com ' : '') + joinedAttribution.slice(0, 300);
         if (realCheckTimedOut) {
-          // F-42/F-10: race 超时不取消底层请求；先等底层 settle（15s 宽限）再由下方重采
+          // F-42/F-10/F-29: race 超时不取消底层请求；只等底层 settle 5s 宽限（60s 会与
+          // 20s feed 等待+8s 静默窗口叠加顶到父进程 180s 超时）再由下方重采
           // evil/feed 证据。不再 throw 丢弃证据：宽限内 settle 与否都记 timeout: outcome
           // 后照常发出 SOURCE_SMOKE_RESULT，由外层失败关闭并在 settle 后重采证据判定。
           let settledOutcome = null;
-          const settleDeadline = Date.now() + 60000;
+          const settleDeadline = Date.now() + 5000;
           while (Date.now() < settleDeadline) {
             settledOutcome = await Promise.race([
               realPromise.then(() => ({ settled: true, ok: true }), (lateError) => ({ settled: true, ok: false, error: lateError })),
@@ -423,6 +446,7 @@ function scrubSmokeValue(v) {
       if (c !== lastCount) { lastCount = c; quietSince = Date.now(); }
     }
   }
+  assertNoExitCalled();
   const result = scrubSmokeValue({
     scenario, deepLinks, startup,
     autoFlags,
@@ -448,7 +472,7 @@ await build({
   platform: "node",
   format: "cjs",
   ...(variant === "nsis" ? { define: { "process.platform": '"win32"' } } : {}),
-  banner: { js: ((__smokeBanner) => { if (__smokeBanner.includes("//")) throw new Error("smoke banner must not contain // in single-line banner (would comment out NSIS guard)"); return __smokeBanner; })("globalThis.__smokeOrder=[];globalThis.__smokeLogs=[];" + (variant === "nsis" ? "{const __cp=require('child_process');const __EE=require('events').EventEmitter;const __orig={spawn:__cp.spawn,fork:__cp.fork,exec:__cp.exec,execFile:__cp.execFile,spawnSync:__cp.spawnSync,execSync:__cp.execSync,execFileSync:__cp.execFileSync};globalThis.__smokeCpOriginals=__orig;globalThis.__smokeCpNote=(n,t)=>{globalThis.__smokeOrder.push('unexpected-'+n+':'+t);};const __isHelper=(t)=>{const s=String(t||'');return s.includes('kanbanos-update-signature.exe')||s.includes('powershell.exe');};const __rec=(n,t)=>{globalThis.__smokeOrder.push('unexpected-'+n+':'+t);return new Error('unexpected '+n+' in smoke: '+t);};const __note=()=>{};/*banner non-helper passthrough silent; plugin layer is sole recorder for bundled calls*/const __fake=(n,t)=>{const e=__rec(n,t);const c=new __EE();c.stdout=new __EE();c.stderr=new __EE();c.stdin=new __EE();c.pid=-1;c.kill=()=>false;c.on('error',()=>{});setImmediate(()=>c.emit('error',e));return c;};const __cb=(n,t,cb)=>{if(typeof cb==='function'){cb(__rec(n,t),'','');return undefined;}return __fake(n,t);};__cp.spawn=(f,...a)=>{if(__isHelper(f)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('spawn',f,a);return __fake('spawn',f);}__note('spawn',f);return __orig.spawn.call(__cp,f,...a);};__cp.fork=(m,...a)=>{if(__isHelper(m)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('fork',m,a);return __fake('fork',m);}__note('fork',m);return __orig.fork.call(__cp,m,...a);};__cp.exec=(cmd,o,cb)=>{if(__isHelper(cmd)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('exec',cmd,[o,cb]);return __cb('exec',cmd,typeof o==='function'?o:cb);}__note('exec',cmd);return __orig.exec.call(__cp,cmd,o,cb);};__cp.execFile=(f,a,o,cb)=>{if(__isHelper(f)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('execFile',f,[a,o,cb]);return __cb('execFile',f,typeof a==='function'?a:typeof o==='function'?o:cb);}__note('execFile',f);return __orig.execFile.call(__cp,f,a,o,cb);};__cp.spawnSync=(f,...a)=>{if(__isHelper(f)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('spawnSync',f,a);throw __rec('spawnSync',f);}__note('spawnSync',f);return __orig.spawnSync.call(__cp,f,...a);};__cp.execSync=(c,...a)=>{if(__isHelper(c)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('execSync',c,a);throw __rec('execSync',c);}__note('execSync',c);return __orig.execSync.call(__cp,c,...a);};__cp.execFileSync=(f,...a)=>{if(__isHelper(f)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('execFileSync',f,a);throw __rec('execFileSync',f);}__note('execFileSync',f);return __orig.execFileSync.call(__cp,f,...a);};}" : "") + "try{globalThis.__smokeUpdater=" + (variant === "nsis" ? 'new (require("electron-updater").NsisUpdater)()' : variant === "appimage" ? 'new (require("electron-updater").AppImageUpdater)()' : 'require("electron-updater").autoUpdater') + "}catch(e){globalThis.__smokeOrder.push('updater-construction-failed:'+String(e&&e.message||e));globalThis.__smokeUpdater=null;}" ) },
+  banner: { js: ((__smokeBanner) => { const __outsideStrings = __smokeBanner.replace(/'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"/g, "''"); if (__outsideStrings.includes("//")) throw new Error("smoke banner must not contain // outside string literals (would comment out NSIS guard)"); return __smokeBanner; })("globalThis.__smokeOrder=[];globalThis.__smokeLogs=[];" + (variant === "nsis" ? "{const __cp=require('child_process');const __EE=require('events').EventEmitter;const __orig={spawn:__cp.spawn,fork:__cp.fork,exec:__cp.exec,execFile:__cp.execFile,spawnSync:__cp.spawnSync,execSync:__cp.execSync,execFileSync:__cp.execFileSync};globalThis.__smokeCpOriginals=__orig;globalThis.__smokeCpNote=(n,t)=>{globalThis.__smokeOrder.push('unexpected-'+n+':'+t);};const __isHelper=(t)=>{const s=String(t||'');return s.includes('kanbanos-update-signature.exe')||s.includes('powershell.exe');};const __rec=(n,t)=>{globalThis.__smokeOrder.push('unexpected-'+n+':'+t);return new Error('unexpected '+n+' in smoke: '+t);};const __note=()=>{};/*banner non-helper passthrough silent; plugin layer is sole recorder for bundled calls*/const __fake=(n,t)=>{const e=__rec(n,t);const c=new __EE();c.stdout=new __EE();c.stderr=new __EE();c.stdin=new __EE();c.pid=-1;c.kill=()=>false;c.on('error',()=>{});setImmediate(()=>c.emit('error',e));return c;};const __cb=(n,t,cb)=>{if(typeof cb==='function'){cb(__rec(n,t),'','');return undefined;}return __fake(n,t);};__cp.spawn=(f,...a)=>{if(__isHelper(f)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('spawn',f,a);return __fake('spawn',f);}__note('spawn',f);return __orig.spawn.call(__cp,f,...a);};__cp.fork=(m,...a)=>{if(__isHelper(m)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('fork',m,a);return __fake('fork',m);}__note('fork',m);return __orig.fork.call(__cp,m,...a);};__cp.exec=(cmd,o,cb)=>{if(__isHelper(cmd)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('exec',cmd,[o,cb]);return __cb('exec',cmd,typeof o==='function'?o:cb);}__note('exec',cmd);return __orig.exec.call(__cp,cmd,o,cb);};__cp.execFile=(f,a,o,cb)=>{if(__isHelper(f)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('execFile',f,[a,o,cb]);return __cb('execFile',f,typeof a==='function'?a:typeof o==='function'?o:cb);}__note('execFile',f);return __orig.execFile.call(__cp,f,a,o,cb);};__cp.spawnSync=(f,...a)=>{if(__isHelper(f)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('spawnSync',f,a);throw __rec('spawnSync',f);}__note('spawnSync',f);return __orig.spawnSync.call(__cp,f,...a);};__cp.execSync=(c,...a)=>{if(__isHelper(c)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('execSync',c,a);throw __rec('execSync',c);}__note('execSync',c);return __orig.execSync.call(__cp,c,...a);};__cp.execFileSync=(f,...a)=>{if(__isHelper(f)){if(globalThis.__smokeHelperHandler)return globalThis.__smokeHelperHandler('execFileSync',f,a);throw __rec('execFileSync',f);}__note('execFileSync',f);return __orig.execFileSync.call(__cp,f,...a);};}" : "") + "try{globalThis.__smokeUpdater=" + (variant === "nsis" ? 'new (require("electron-updater").NsisUpdater)()' : variant === "appimage" ? 'new (require("electron-updater").AppImageUpdater)()' : 'require("electron-updater").autoUpdater') + "}catch(e){globalThis.__smokeOrder.push('updater-construction-failed:'+String(e&&e.message||e));globalThis.__smokeUpdater=null;}" ) },
   external: ["electron", "electron-updater", "semver"],
   alias: { "@kanbanos/shared": resolve(repoRoot, "packages/shared/src/index.ts") },
   plugins: [
@@ -736,7 +760,7 @@ if (variant === "nsis") {
     assert.deepEqual(result.installOrder, expectedOrder, sc.name + " executed order (evidence in " + root + ")");
     assert.deepEqual(result.exitCalls, [], sc.name + ": app.exit must not be called (stub records calls instead of silently swallowing termination)");
     assert.ok(!result.installOrder.some((entry) => entry.startsWith("unexpected-")), sc.name + ": banner/plugin must record zero unexpected child_process spawns, got " + result.installOrder.join(","));
-    assertPackagedGithubFeed(result, sc.name + " packaged feed regardless of feedMode=" + (sc.feedMode || "direct"), { requireApplied: false });
+    assertPackagedGithubFeed(result, sc.name + " packaged feed regardless of feedMode=" + (sc.feedMode || "direct"), { requireApplied: true });
     assert.ok(result.hostPlatform, sc.name + ": host platform must be recorded (bundle-time win32 define on a non-Windows host is not faithful Windows coverage)");
     assert.equal(result.updaterKind, "NsisUpdater", sc.name + ": banner must construct a real NsisUpdater instance");
     console.log("NOTE nsis/" + sc.name + " hostPlatform=" + result.hostPlatform + " (bundle-time win32 define on a non-Windows host; not a faithful Windows run)");
@@ -848,6 +872,8 @@ async function runFixture(scenario, root, extraEnv) {
   let secretPath = null;
   let electronApp = null;
   let terminating = false;
+  let runtimeLogPersisted = false;
+  let secretDirRemoved = false;
   const onTerminate = () => {
     // F-12: 同步先删 secretDir（覆盖 mkdtemp/chmod/writeFile 在途、electronApp 尚未赋值阶段）；
     // 第二信号不静默返回：同步删目录 + SIGKILL 子进程后立即退出（与退出前同一同步段内再删一次）。
@@ -855,7 +881,7 @@ async function runFixture(scenario, root, extraEnv) {
     // F-38: 第一信号同步段内先 SIGKILL 已启动的 Electron 子进程再删密钥/退出，不等异步 close 的 5s 竞速，
     // 避免父进程退出后孤儿持有密钥路径；异步段复查 electronApp 覆盖信号时 launch 尚在途（尚未赋值）的情况。
     try { electronApp?.process()?.kill("SIGKILL"); } catch {}
-    try { writeFileSync(resolve(root, "runtime.log"), scrub(output)); } catch {}
+    try { if (!runtimeLogPersisted) { runtimeLogPersisted = true; writeFileSync(resolve(root, "runtime.log"), scrub(output)); } } catch {}
     try { if (secretDir) rmSync(secretDir, { recursive: true, force: true }); } catch {}
     if (terminating) { process.exit(143); }
     terminating = true;
@@ -875,8 +901,9 @@ async function runFixture(scenario, root, extraEnv) {
   activeTerminateHandler = onTerminate;
   const encodingsOf = (value) => [value, encodeURIComponent(value), encodeURI(value), JSON.stringify(value).slice(1, -1), Buffer.from(value).toString("base64"), Buffer.from(value).toString("base64url"), Buffer.from(value).toString("hex"), Buffer.from(value).toString("hex").toUpperCase(), Buffer.from(value, "utf16le").toString("base64"), Buffer.from(value, "utf16le").toString("hex")];
   // 覆盖被截断/拆分的片段泄漏（长度 >=8 的原文子串）：完整值之外只命中同样敏感的片段。
-  // F-14: 超过 64 字符只保留全值脱敏/断言，不枚举子串（O(n^2)）。
-  const fragmentsOf = (value) => { const out = []; for (let len = 8; len <= value.length; len++) for (let i = 0; i + len <= value.length; i++) out.push(value.slice(i, i + len)); return out; };
+  // F-26: fragment lengths bounded to 8..16 plus the full value (longer leaked substrings
+  // still contain an 8..16 fragment for assertions); never enumerate all lengths 8..n.
+  const fragmentsOf = (value) => { const out = [value]; for (let len = 8; len <= Math.min(value.length, 16); len++) for (let i = 0; i + len <= value.length; i++) out.push(value.slice(i, i + len)); return out; };
   // F-11: fragments 与分隔符正则只依赖常量 secret，每 runFixture 预计算一次；
   // scrub/assertNoSensitiveLeak 复用缓存，不再每调用重算片段或重编译数百条 RegExp。
   const secretFragments = [...new Set([...fragmentsOf(SENSITIVE_TOKEN), ...fragmentsOf(SENSITIVE_ERROR)])];
@@ -884,7 +911,9 @@ async function runFixture(scenario, root, extraEnv) {
   // F-32: 与 fixture scrubSmokeText 同款——字符间可插 [\s|,;"'] 的分隔符版本一并脱敏；
   // 断言对整文剥除该分隔符集合后查完整值与 >=8 片段，覆盖 'sensitive-|fixture-token' 式拆分。
   const separatorRegexFor = (value) => new RegExp(value.split("").map((ch) => ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("[\\s|,;\"']*"), "g");
-  const separatorRegexes = [...new Set([SENSITIVE_TOKEN, SENSITIVE_ERROR, ...secretFragments].filter((raw) => raw.length >= 8))].map((raw) => separatorRegexFor(raw));
+  // F-26: separator regexes only for the two full values, not every fragment (hundreds of
+  // compiles); separator-stripped fragment assertions below still cover split fragments.
+  const separatorRegexes = [SENSITIVE_TOKEN, SENSITIVE_ERROR].map((raw) => separatorRegexFor(raw));
   const scrub = (text) => { let out = String(text); for (const variant of scrubVariants) out = out.split(variant).join("[redacted]"); for (const re of separatorRegexes) out = out.replace(re, "[redacted]"); return out; };
   const assertNoSensitiveLeak = (text, label) => {
     for (const variant of scrubVariants) assert.ok(!String(text).includes(variant), "sensitive fixture value must not persist in " + label);
@@ -942,9 +971,10 @@ async function runFixture(scenario, root, extraEnv) {
           // force-remove secretDir below and reject with the timeout error.
           await Promise.race([exited, new Promise((done) => setTimeout(done, 5_000))]);
         }
-        await rm(secretDir, { recursive: true, force: true }).catch(() => {});
+        // F-27: do not rm here — the finally below owns secretDir removal exactly once
+        // (guarded) and persists runtime.log; concurrent rm/write with onTerminate raced.
         } catch { try { child.kill("SIGKILL"); } catch {} } finally { if (!settled) { settled = true; rejectExit(new Error("Electron fixture timed out for " + scenario.name + "; see " + resolve(root, "runtime.log"))); } }
-      })().catch(() => {});
+      })().catch((error) => { if (!settled) { settled = true; rejectExit(error instanceof Error ? error : new Error("Electron fixture timed out for " + scenario.name)); } });
       // F-13: 打包路径最坏预算 20s feed 等待 + 15s 真实 check + 15s 宽限 + 8s 静默窗口 = 58s，父预算 180s 保证夹具先发出 SOURCE_SMOKE_RESULT。
       }, 180_000);
       exited.then((code) => {
@@ -960,13 +990,13 @@ async function runFixture(scenario, root, extraEnv) {
     if (error && typeof error.message === "string") error.message = scrub(error.message);
   } finally {
     // 先删密钥目录再注销处理器：先清空会在 await rm 窗口内让信号命中空处理器直接退出 143、留密钥未删。
-    try { if (secretDir) await rm(secretDir, { recursive: true, force: true }); } catch (error) { cleanupError ??= error; }
+    try { if (secretDir && !secretDirRemoved) { secretDirRemoved = true; await rm(secretDir, { recursive: true, force: true }); } } catch (error) { cleanupError ??= error; }
     if (activeTerminateHandler === onTerminate) activeTerminateHandler = null;
     // F-15: 落盘日志用单独脱敏副本；output 原样保留供下方 SOURCE_SMOKE_RESULT 解析，
     // 不再对整行（含已解析证据字段）做父进程片段替换而改写值。
     const persistedOutput = scrub(output);
     // 先落盘脱敏日志再断言泄漏：断言失败不得吞掉日志或原始 Electron 错误诊断。
-    try { await writeFile(resolve(root, "runtime.log"), persistedOutput); } catch (error) { cleanupError ??= error; }
+    try { if (!runtimeLogPersisted) { runtimeLogPersisted = true; await writeFile(resolve(root, "runtime.log"), persistedOutput); } } catch (error) { cleanupError ??= error; }
     try { assertNoSensitiveLeak(persistedOutput, "runtime.log for " + scenario.name); } catch (error) { cleanupError ??= error; }
     await electronApp?.close().catch(() => {});
   }

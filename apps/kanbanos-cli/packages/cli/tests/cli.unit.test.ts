@@ -1213,9 +1213,22 @@ test("command center keeps local commands usable before login", async () => {
   let appCreated = false;
   let resumeCalls = 0;
   const commandCenter = createCommandCenter({
+    // F-24: count calls instead of throwing — a throw conflates "getApp was called"
+    // with "getApp threw (and may be caught as not-logged-in)". Return a dummy app so
+    // an unexpected call is detected purely by the counter assertion.
     getApp: async () => {
       appCreated = true;
-      throw new Error("app should not be created before login");
+      return {
+        getLocale: () => "en-US",
+        getModel: () => "openai/gpt-test",
+        getThoughtLevel: () => "medium",
+        runtime: {} as never,
+        sessionId: "should-not-be-created",
+        submitPrompt: async () => {
+          throw new Error("submitPrompt should not be called before login");
+        },
+        traceId: "should-not-be-created",
+      } as never;
     },
     getLocale: () => "en-US",
     // 登录判定改为“是否存在可选模型”，由注入的检查器回答，命令中心自身不创建 App。
@@ -1231,26 +1244,45 @@ test("command center keeps local commands usable before login", async () => {
   });
 
   const promptResult = await commandCenter("hello model", {});
-  const localeResult = await commandCenter("/locale zh-CN", {});
 
   assert.equal(promptResult.loginRequired, true);
   assert.match(promptResult.response, /No available models/);
+  // F-24: assert per call, not one shared counter at test end, so a resume/getApp
+  // regression on the prompt call is not masked by or misattributed to the locale call.
+  assert.equal(appCreated, false, "prompt before login must not call getApp");
+  assert.equal(resumeCalls, 0, "prompt before login must not call resumeApp");
+  const resumeAfterPrompt = resumeCalls;
+  const appAfterPrompt = appCreated;
+
+  const localeResult = await commandCenter("/locale zh-CN", {});
+
   assert.equal(localeResult.locale, "zh-CN");
   assert.match(localeResult.response, /Locale switched to zh-CN/);
-  assert.equal(appCreated, false);
-  assert.equal(resumeCalls, 0);
+  assert.equal(appCreated, appAfterPrompt, "locale switch must not call getApp");
+  assert.equal(resumeCalls, resumeAfterPrompt, "locale switch must not call resumeApp");
 });
 
 test("command center localizes the pre-login prompt in zh-CN", async () => {
   // 第二实例用独立计数器/标志：共享 resumeCalls 无法区分是哪一实例误调 resume。
-  // 第一实例的断言已在上文对其计数器完成；下面只对 zh 实例自己的计数器/标志断言，
-  // zhAppCreated 在 getApp 抛错前置位，故命令中心捕获抛错并当未登录处理也会被检出。
+  // F-24: getApp only counts (returns a dummy app) instead of throwing before the flag,
+  // so zhAppCreated cleanly means "getApp was called" and cannot be conflated with
+  // "getApp threw and the command center caught it as not-logged-in".
   let zhAppCreated = false;
   let zhResumeCalls = 0;
   const zhCommandCenter = createCommandCenter({
     getApp: async () => {
       zhAppCreated = true;
-      throw new Error("app should not be created before login");
+      return {
+        getLocale: () => "zh-CN",
+        getModel: () => "openai/gpt-test",
+        getThoughtLevel: () => "medium",
+        runtime: {} as never,
+        sessionId: "should-not-be-created",
+        submitPrompt: async () => {
+          throw new Error("submitPrompt should not be called before login");
+        },
+        traceId: "should-not-be-created",
+      } as never;
     },
     getLocale: () => "zh-CN",
     hasSelectableModels: async () => false,
