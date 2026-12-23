@@ -237,21 +237,25 @@ describe("recordProtocolRealmDisableAttemptsOnFailure (F-3 catch path)", () => {
     ];
     const sinkRecorded: string[] = [];
     const failures: unknown[] = [];
+    const callbackBoom = new Error("callback failed");
+    const sinkBoom = new Error("sink failed mid-loop");
     const recorded = recordProtocolRealmDisableAttemptsOnFailure({
       collectAttempts: () => twoRealmAttempts,
       offHonoured: false,
       warn: (source) => {
-        if (source === "flag:--disable-connector") throw new Error("sink failed mid-loop");
+        if (source === "flag:--disable-connector") throw sinkBoom;
         sinkRecorded.push(source);
       },
       onFailure: (error) => failures.push(error),
       onRecorded: (source) => {
-        if (source === "env:KANBANOS_DISABLE_REALM") throw new Error("callback failed");
+        if (source === "env:KANBANOS_DISABLE_REALM") throw callbackBoom;
       },
     });
     expect(recorded).toEqual(["env:KANBANOS_DISABLE_REALM"]);
     expect(sinkRecorded).toEqual(["env:KANBANOS_DISABLE_REALM"]);
-    expect(failures).toHaveLength(1);
+    // F-4: the deferred callback error is reported (first) even when the
+    // sink then throws; neither failure is lost.
+    expect(failures).toEqual([callbackBoom, sinkBoom]);
   });
 
   it("F-4: OnFailure returns the partial sources recorded before its own sink throws", () => {

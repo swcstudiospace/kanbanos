@@ -266,12 +266,11 @@ export function recordProtocolRealmDisableAttemptsOnFailure(input: {
     if (hasCallbackError) report(callbackError);
     return recorded;
   } catch (error) {
-    try {
-      input.onFailure(error);
-    } catch {
-      // `onFailure` shares the (possibly failed) warn logger; swallow so this
-      // helper can never escape the caller's catch block.
-    }
+    // The deferred callback error must not be lost when the sink itself
+    // throws mid-loop: report it (in occurrence order) before the sink
+    // error, each through the swallowing `report` helper.
+    if (hasCallbackError) report(callbackError);
+    report(error);
     return partialRecorded;
   }
 }
