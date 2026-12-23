@@ -730,6 +730,16 @@ describe("bedrock-converse-stream wire mapping", () => {
     expect(cancelled).toBe(true);
   });
 
+  it("non-ok null-body error does not read via unbounded arrayBuffer()", async () => {
+    const upstream = new Response(null, { status: 400 });
+    const readSpy = vi.spyOn(upstream, "arrayBuffer");
+    const shim = createBedrockConverseFetch(vi.fn<typeof fetch>(async () => upstream), { apiKey: TEST_CREDENTIALS });
+    const res = await shim("https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) });
+    expect(res.status).toBe(400);
+    expect(readSpy).not.toHaveBeenCalled();
+    expect(await res.json()).toEqual({ error: { message: "Amazon Bedrock (400): Amazon Bedrock request failed (400)", type: "api_error", param: null, code: null } });
+  });
+
   it("ok response with null body is a truncation error, not a successful empty completion (stream and non-stream)", async () => {
     const shim = createBedrockConverseFetch(vi.fn<typeof fetch>(async () => new Response(null, { status: 200 })), { apiKey: TEST_CREDENTIALS });
     for (const stream of [false, true]) {

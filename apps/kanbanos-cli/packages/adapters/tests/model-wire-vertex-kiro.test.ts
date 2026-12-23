@@ -977,6 +977,16 @@ describe("google-vertex / kiro-api wire mapping", () => {
     expect(cancelled).toBe(true);
   });
 
+  it("kiro non-ok null-body error does not read via unbounded arrayBuffer()", async () => {
+    const upstream = new Response(null, { status: 400 });
+    const readSpy = vi.spyOn(upstream, "arrayBuffer");
+    const shim = createKiroFetch(vi.fn<typeof fetch>(async () => upstream), { apiKey: "ksk_test-token" });
+    const res = await shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) });
+    expect(res.status).toBe(400);
+    expect(readSpy).not.toHaveBeenCalled();
+    expect(await res.json()).toEqual({ error: { message: "Kiro (400): Kiro request failed (400)", type: "api_error", param: null, code: null } });
+  });
+
   it("kiro ok response with null body is a truncation error, not a successful empty completion (stream and non-stream)", async () => {
     const shim = createKiroFetch(vi.fn<typeof fetch>(async () => new Response(null, { status: 200 })), { apiKey: "ksk_test-token" });
     for (const stream of [false, true]) {

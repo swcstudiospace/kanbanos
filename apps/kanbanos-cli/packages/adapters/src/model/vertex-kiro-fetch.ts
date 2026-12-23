@@ -1027,8 +1027,9 @@ const MAX_ERROR_RESPONSE_BYTES = 1024 * 1024;
  * host cannot force unbounded allocation on the error path. */
 async function readCappedErrorBytes(response: Response): Promise<Uint8Array> {
   if (response.body === null) {
-    const buf = await response.arrayBuffer().catch(() => new ArrayBuffer(0));
-    return new Uint8Array(buf.slice(0, MAX_ERROR_RESPONSE_BYTES));
+    // No stream to bound during the read: a null body carries no bytes, so
+    // return empty instead of an unbounded arrayBuffer() sized only afterwards.
+    return new Uint8Array(0);
   }
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
