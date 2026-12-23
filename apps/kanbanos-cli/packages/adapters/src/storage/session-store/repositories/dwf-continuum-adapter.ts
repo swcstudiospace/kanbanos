@@ -96,6 +96,8 @@ export interface MirrorResult {
   toState?: string;
   /** True for a documented kernel-granularity no-op (same-status rewrite, create-as-proposed). */
   noop?: boolean;
+  /** True when an infrastructure failure was queued to the outbox (multi-event plans must stop here). */
+  queued?: boolean;
 }
 
 interface HistoryRecord {
@@ -569,7 +571,14 @@ function defaultConfig(): AdapterConfig {
  */
 export function initContinuumAdapter(): boolean {
   if (!isEnabled()) return false;
-  config = defaultConfig();
+  try {
+    config = defaultConfig();
+  } catch {
+    // Missing bendsql/python3 or a relative override must never throw into
+    // direct callers: stay uninitialised so callers return a refusal.
+    config = undefined;
+    return false;
+  }
   guarded("ensureSchema", {}, () => ensureSchema(config as AdapterConfig));
   // Ready only once the schema is actually applied; a failed ensureSchema
   // is queued and retried by the next init attempt instead of pretending
@@ -660,10 +669,16 @@ function childEnv(extra: Record<string, string>): Record<string, string> {
   return { ...env, ...extra };
 }
 
+/** Hard bound on bendsql/publisher subprocesses: expiry throws like any
+ * other subprocess failure, so guarded ops queue it instead of stalling
+ * the event loop forever on a hung child. */
+const SUBPROCESS_TIMEOUT_MS = 30_000;
+
 function sql(cfg: AdapterConfig, query: string): string {
   try {
     return execFileSync(cfg.bendsql, [], {
       encoding: "utf8",
+      timeout: SUBPROCESS_TIMEOUT_MS,
       input: `SET ROLE omega_plane; USE kanbanos_bridge; ${query}`,
       env: childEnv({ BENDSQL_DSN: dsn(cfg) }),
     });
@@ -690,6 +705,7 @@ function publish(cfg: AdapterConfig, subject: string, payload: unknown): string 
     try {
       return execFileSync(cfg.python, [cfg.publishScript, subject, file], {
         encoding: "utf8",
+        timeout: SUBPROCESS_TIMEOUT_MS,
         env: childEnv({
           CONTINUUM_NATS_URL: cfg.natsUrl,
           ...(process.env.CONTINUUM_NATS_CONF ? { CONTINUUM_NATS_CONF: process.env.CONTINUUM_NATS_CONF } : {}),
@@ -773,7 +789,12 @@ function toOutbox(cfg: AdapterConfig, op: string, args: unknown, error: unknown)
 
 /** Run one mirror op; on failure queue it in the outbox instead of throwing. */
 function guarded<T>(op: string, args: unknown, run: () => T): T | undefined {
-  const cfg = config ?? defaultConfig();
+  let cfg: AdapterConfig;
+  try {
+    cfg = config ?? defaultConfig();
+  } catch {
+    return undefined;
+  }
   try {
     return run();
   } catch (error) {
@@ -883,7 +904,7 @@ function restoreOrCreateActor(cfg: AdapterConfig, nodeId: string, title?: string
       const parsed: unknown = JSON.parse(raw);
       if (!parsed || typeof parsed !== "object") throw new Error("malformed snapshot");
       const snapActor = k.createActor(k.phaseStateMachine, { snapshot: parsed }).start();
-      if (ledger.length > snapActor.getSnapshot().context.history.length) {
+      if (ledger.length !== snapActor.getSnapshot().context.history.length) {
         actor = fresh();
         for (const row of ledger) actor.send(ledgerEvent(row, now()));
       } else {
@@ -1050,7 +1071,7 @@ export function mirrorEvent(
     if (event.type === "LAND" && !resolveEvidence(cfg, event.evidenceRef, expectedEvidence)) {
       return { ...base, why: `evidence ref does not resolve: ${event.evidenceRef || "(empty)"}` };
     }
-    const { actor, restored } = restoreOrCreateActor(cfg, nodeId, title, owner);
+    const { actor } = restoreOrCreateActor(cfg, nodeId, title, owner);
     const beforeHistory = actor.getSnapshot().context.history;
     const lastApplied = beforeHistory[beforeHistory.length - 1];
     // Idempotent replay: an actor restored from the ledger whose last
@@ -1060,7 +1081,6 @@ export function mirrorEvent(
     // publish once, persist the snapshot, and do not re-drive, re-insert,
     // or re-publish a duplicate transition.
     if (
-      restored &&
       lastApplied &&
       lastApplied.event === event.type &&
       lastApplied.at === event.at &&
@@ -1107,7 +1127,7 @@ export function mirrorEvent(
     }
     return { nodeId, event: event.type, refused: false, seq: history.length, toState: rec.to };
   });
-  return result ?? { ...base, why: "mirror failed; queued to outbox" };
+  return result ?? { ...base, why: "mirror failed; queued to outbox", queued: true };
 }
 
 // ---------------------------------------------------------------------------
@@ -1162,11 +1182,19 @@ function drivePlan(
           new Error("seedReceipt failed"),
         );
         results.push({ nodeId, event: "LAND", refused: true, why: "evidence seed failed; LAND queued to outbox" });
-        continue;
+        break;
       }
-      results.push(mirrorEvent(nodeId, landEvent, title, owner, expectedEvidence));
+      const landResult = mirrorEvent(nodeId, landEvent, title, owner, expectedEvidence);
+      results.push(landResult);
+      if (landResult.queued) break;
     } else {
-      results.push(mirrorEvent(nodeId, kernelEvent, title, owner));
+      const result = mirrorEvent(nodeId, kernelEvent, title, owner);
+      results.push(result);
+      // Infrastructure failure of this event was queued by guarded():
+      // driving the next planned event against the still-unadvanced
+      // actor would lose it to a machine refusal (and, for LAND, leave
+      // an orphan seeded receipt), so stop the plan here.
+      if (result.queued) break;
     }
   }
   return results;
@@ -1315,7 +1343,7 @@ export function board(prefix: string): Array<Record<string, string>> {
     const likePrefix = prefix.replace(/\\/g, "\\\\").replace(/%/g, "\\%").replace(/_/g, "\\_");
     const rows = sqlRows(
       cfg,
-      `SELECT node_id, state, gate_question, hold_reason, hold_origin FROM continuum_snapshots WHERE node_id LIKE '${esc(likePrefix)}%' ESCAPE '\\\\' AND state IN ('held', 'gated') ORDER BY node_id`,
+      `SELECT node_id, state, gate_question, hold_reason, hold_origin FROM continuum_snapshots WHERE node_id LIKE '${esc(likePrefix)}%' ESCAPE '\\\\\\\\' AND state IN ('held', 'gated') ORDER BY node_id`,
     );
     return rows.map(([node_id, state, gate_question, hold_reason, hold_origin]) => ({
       node_id: node_id as string,

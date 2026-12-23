@@ -10,7 +10,7 @@
 
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -47,6 +47,45 @@ const AT = "2026-12-23T00:00:00.000Z";
 
 function eventTypes(plan: MappingPlan): string[] {
   return plan.kind === "events" ? plan.events.map((e) => e.type) : [];
+}
+
+/**
+ * A CONTINUUM_PYTHON stand-in that executes the REAL
+ * dwf-continuum-publish.py against a stub `nats` module (on PYTHONPATH via
+ * the wrapper shell script), so subject validation, the payload size cap
+ * and the publish call itself are exercised, not echoed away. The stub
+ * records `subject<TAB>payloadBytes` per publish to pubLog.
+ */
+function stubbedPublisher(dir: string): { python: string; stubDir: string; pubLog: string } {
+  const stubDir = join(dir, "stubnats");
+  mkdirSync(join(stubDir, "nats"), { recursive: true });
+  writeFileSync(
+    join(stubDir, "nats", "__init__.py"),
+    [
+      "import os",
+      "class _Ack:",
+      "    seq = 7",
+      "    stream = 'CONTINUUM_MACHINES'",
+      "class _JS:",
+      "    async def publish(self, subject, data):",
+      "        with open(os.environ['NATS_STUB_LOG'], 'a', encoding='utf8') as fh:",
+      "            fh.write(subject + '\\t' + str(len(data)) + '\\n')",
+      "        return _Ack()",
+      "class _NC:",
+      "    def jetstream(self):",
+      "        return _JS()",
+      "    async def close(self):",
+      "        return None",
+      "async def connect(url, **kwargs):",
+      "    return _NC()",
+      "",
+    ].join("\n"),
+  );
+  const pubLog = join(dir, "publish.log");
+  const python = join(dir, "python");
+  writeFileSync(python, `#!/bin/sh\nPYTHONPATH='${stubDir}' NATS_STUB_LOG='${pubLog}' exec python3 "$@"\n`);
+  chmodSync(python, 0o755);
+  return { python, stubDir, pubLog };
 }
 
 describe("dwf run planner (kernel/adapters/kanbanos.md)", () => {
@@ -328,11 +367,20 @@ describe("enabled mirror (vendored kernel, stand-in plane)", () => {
       return path;
     };
     writeFileSync(join(dir, "pass"), "pw-only-in-env");
+    writeFileSync(join(dir, "nats-token"), "tok123\n");
+    const pub = stubbedPublisher(dir);
+    const bendsqlBody =
+      "q=$(cat); printf '%s\\n' \"$q\" >> '" +
+      log +
+      "'; case \"$q\" in *\"receipt_id = 'none'\"*) : ;; *\"SELECT receipt_id\"*) printf 'rcpt-ok\\tcorr-1\\tkanbanos-continuum-adapter\\ttool1\\tcompleted\\tdetail-1\\n';; *\"SELECT seq, event, at\"*) if grep -q 'INSERT INTO continuum_transitions' '" +
+      log +
+      "'; then printf '1\\tACTIVATE\\t2026-12-23T00:00:00.000Z\\t\\\\N\\t\\\\N\\t\\tactive\\tproposed\\n'; fi;; esac";
     const env: Record<string, string> = {
       KANBANOS_CONTINUUM_ADAPTER: "1",
-      CONTINUUM_BENDSQL: script("bendsql", `q=$(cat); printf '%s\\n' "$q" >> '${log}'`),
-      CONTINUUM_PYTHON: script("python", "echo seq=1"),
+      CONTINUUM_BENDSQL: script("bendsql", bendsqlBody),
+      CONTINUUM_PYTHON: pub.python,
       CONTINUUM_PASS_FILE: join(dir, "pass"),
+      CONTINUUM_NATS_TOKEN_FILE: join(dir, "nats-token"),
       CONTINUUM_OUTBOX: join(dir, "outbox.jsonl"),
     };
     const before = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
@@ -344,14 +392,60 @@ describe("enabled mirror (vendored kernel, stand-in plane)", () => {
       expect(mirrorEvent(node, { type: "GATE_APPROVE", at })).toMatchObject({ refused: true });
       expect(mirrorEvent(node, { type: "ACTIVATE", at })).toMatchObject({ refused: false, toState: "active" });
       expect(mirrorEvent(node, { type: "LAND", at, evidenceRef: "ledger://receipts/none" }).why).toContain("does not resolve");
+      expect(seedReceipt("rcpt-ok", "tool1", "completed", "detail-1", "corr-1")).toBe(true);
+      expect(
+        mirrorEvent(node, { type: "LAND", at, evidenceRef: "ledger://receipts/rcpt-ok" }, undefined, undefined, {
+          outcome: "completed",
+          correlationId: "corr-1",
+          detail: "detail-1",
+          tool: "tool1",
+        }),
+      ).toMatchObject({ refused: false, toState: "landed" });
       const argv = readFileSync(log, "utf8");
-      expect(argv.match(/INSERT INTO continuum_transitions/g)).toHaveLength(1);
+      expect(argv.match(/INSERT INTO continuum_transitions/g)).toHaveLength(2);
       expect(argv).not.toContain("pw-only-in-env");
+      const published = readFileSync(join(dir, "publish.log"), "utf8").trim().split("\n");
+      expect(published).toHaveLength(2);
+      for (const line of published) expect(line.startsWith(`continuum.machine.${node}\t`)).toBe(true);
     } finally {
       for (const [key, value] of Object.entries(before)) {
         if (value === undefined) delete process.env[key];
         else process.env[key] = value;
       }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("real publisher contract (dwf-continuum-publish.py)", () => {
+  it("accepts slash subjects and >64KiB payloads, rejects bad subjects and >1MiB payloads", () => {
+    const dir = mkdtempSync(join(tmpdir(), "kanbanos-publish-contract-"));
+    try {
+      const pub = stubbedPublisher(dir);
+      const token = join(dir, "nats-token");
+      writeFileSync(token, "tok123\n");
+      const py = fileURLToPath(
+        new URL("../src/storage/session-store/repositories/dwf-continuum-publish.py", import.meta.url),
+      );
+      const run = (subject: string, payload: string): string => {
+        const file = join(dir, "payload.json");
+        writeFileSync(file, payload);
+        return execFileSync("python3", [py, subject, file], {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            PYTHONPATH: pub.stubDir,
+            NATS_STUB_LOG: pub.pubLog,
+            CONTINUUM_NATS_TOKEN_FILE: token,
+          },
+        });
+      };
+      const subject = "continuum.machine.run_2D1/n1-0";
+      expect(run(subject, "x".repeat(70000))).toContain(`published ${subject} seq=7`);
+      expect(readFileSync(pub.pubLog, "utf8")).toContain(`${subject}\t70000`);
+      expect(() => run("bad subject!", "{}")).toThrow();
+      expect(() => run(subject, "x".repeat(1048577))).toThrow();
+    } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
@@ -368,11 +462,14 @@ describe("review regressions: atomic snapshot, ledger rebuild, outbox, LIKE, tok
       return p;
     };
     writeFileSync(join(dir, "pass"), "pw-only-in-env");
+    writeFileSync(join(dir, "nats-token"), "tok123\n");
+    const pub = stubbedPublisher(dir);
     const env: Record<string, string> = {
       KANBANOS_CONTINUUM_ADAPTER: "1",
       CONTINUUM_BENDSQL: script("bendsql", body.replaceAll("__LOG__", log)),
-      CONTINUUM_PYTHON: script("python", "echo seq=1"),
+      CONTINUUM_PYTHON: pub.python,
       CONTINUUM_PASS_FILE: join(dir, "pass"),
+      CONTINUUM_NATS_TOKEN_FILE: join(dir, "nats-token"),
       CONTINUUM_OUTBOX: join(dir, "outbox.jsonl"),
     };
     const before = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));

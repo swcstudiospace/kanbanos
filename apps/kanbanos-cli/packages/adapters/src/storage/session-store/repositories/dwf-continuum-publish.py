@@ -18,14 +18,14 @@ from pathlib import Path
 NATS_URL = os.environ.get("CONTINUUM_NATS_URL", "nats://127.0.0.1:4422")
 
 
-def _validated_path(raw: str, label: str) -> Path:
+def _validated_path(raw: str, label: str, max_bytes: int = 65536) -> Path:
     path = Path(raw)
     if not path.is_absolute():
         raise RuntimeError(f"{label} path must be absolute: {raw!r}")
     path = path.resolve()
     if not path.is_file():
         raise RuntimeError(f"{label} path is not a regular file: {path}")
-    if path.stat().st_size > 65536:
+    if path.stat().st_size > max_bytes:
         raise RuntimeError(f"{label} file too large: {path}")
     return path
 
@@ -85,9 +85,11 @@ def extract_token() -> str:
 
 async def main() -> None:
     subject, raw_path = sys.argv[1], sys.argv[2]
-    if not re.fullmatch(r"[A-Za-z0-9._-]+", subject):
+    # Subjects are continuum.machine.<graph>/<node>: the node id's slash
+    # separator is part of the subject, so it must be accepted here.
+    if not re.fullmatch(r"[A-Za-z0-9._/-]+", subject):
         raise RuntimeError(f"invalid subject: {subject!r}")
-    path = _validated_path(raw_path, "payload")
+    path = _validated_path(raw_path, "payload", 1048576)
     data = path.read_bytes()
     if len(data) > 1048576:
         raise RuntimeError("payload too large")
