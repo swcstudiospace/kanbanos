@@ -275,8 +275,13 @@ describe("recordProtocolRealmDisableAttemptsOnFailure (F-3 catch path)", () => {
       ).rejects.toThrow();
       expect(realmPluginMock.recorded).toEqual(["env:KANBANOS_CONNECTOR_REALM_DISABLED"]);
       expect(realmPluginMock.closes).toBe(1);
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      const logText = await readLogs(join(root, "log"));
+      let logText = "";
+      const deadline = Date.now() + 5000;
+      while (Date.now() < deadline) {
+        logText = await readLogs(join(root, "log"));
+        if (logText.includes("env:KANBANOS_DISABLE_REALM")) break;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
       expect(logText).toContain("env:KANBANOS_DISABLE_REALM");
       expect(logText).not.toContain("env:KANBANOS_CONNECTOR_REALM_DISABLED");
     } finally {
@@ -384,6 +389,25 @@ describe("recordProtocolRealmDisableAttemptsOnFailure (F-3 catch path)", () => {
     expect(plugins).toEqual([]);
     await app.close?.();
     expect(pluginCloses).toBe(2);
+  });
+
+  it("round-6 F-4/F-5: pending-close retry is timeout-bounded, and a close completing after timeout removes itself from the registry", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let closes = 0;
+    const plugin = { close: async () => { closes++; await gate; } };
+    const plugins: { close(): Promise<void> }[] = [plugin];
+    expect(await disposePerSessionRealmPlugin(plugins, plugin, undefined, { closeTimeoutMs: 20 })).toBe(false);
+    expect(plugins).toEqual([plugin]);
+    // Pending retry must also be bounded, not hang on the gated close.
+    expect(await disposePerSessionRealmPlugin(plugins, plugin, undefined, { closeTimeoutMs: 20 })).toBe(false);
+    expect(closes).toBe(1);
+    release();
+    // F-5: settlement removes the plugin without another dispose call.
+    for (let i = 0; i < 50 && plugins.length > 0; i++) await new Promise((r) => setTimeout(r, 5));
+    expect(plugins).toEqual([]);
+    expect(await disposePerSessionRealmPlugin(plugins, plugin)).toBe(true);
+    expect(closes).toBe(1);
   });
 
   it("round-4 F-4: bind tolerates a non-writable close (configurable installs fallback, non-configurable does not throw)", async () => {
@@ -581,14 +605,15 @@ describe("per-session Realm plugin env/options binding (F-4/F-5)", () => {
     expect(buildPerSessionRealmEnv({ sessionEnv: { KANBANOS_REALM: "on" }, startupEnv: {}, plan: onPlan }).KANBANOS_REALM).toBe("on");
     const unsetPlan = resolveRealmEnvOverlay({});
     const unsetEnv = buildPerSessionRealmEnv({ sessionEnv: {}, startupEnv: {}, plan: unsetPlan });
-    // F-6: an unset result on the failure path is pinned read_only fail-closed.
-    expect(unsetEnv.KANBANOS_REALM).toBe("read_only");
+    // F-6 round: unset stays unset on a present plan (provision-derived).
+    expect(unsetEnv.KANBANOS_REALM).toBeUndefined();
+    expect("KANBANOS_REALM" in unsetEnv).toBe(false);
     const devOffPlan = resolveRealmEnvOverlay({ KANBANOS_REALM: "off", KANBANOS_RUNTIME_ENV: "development" });
     // F-5: a caller read_only claim survives a honoured-off plan.
     expect(buildPerSessionRealmEnv({ sessionEnv: { KANBANOS_REALM: "read_only" }, startupEnv: {}, plan: devOffPlan }).KANBANOS_REALM).toBe("read_only");
     expect(buildPerSessionRealmEnv({ sessionEnv: { KANBANOS_REALM: "on" }, startupEnv: {}, plan: undefined }).KANBANOS_REALM).toBe("read_only");
-    // F-6: narrow pins an unset plugin env to read_only instead of stripping to unset
-    expect(narrowSessionEnvToRealmEnv({ KANBANOS_REALM: "on" }, {}).KANBANOS_REALM).toBe("read_only");
+    // F-6 round: narrow keeps an unset plugin env unset (provision-derived).
+    expect(narrowSessionEnvToRealmEnv({ KANBANOS_REALM: "on" }, {}).KANBANOS_REALM).toBeUndefined();
     expect(narrowSessionEnvToRealmEnv({ KANBANOS_REALM: "read_only" }, { KANBANOS_REALM: "on" }).KANBANOS_REALM).toBe("on");
   });
 

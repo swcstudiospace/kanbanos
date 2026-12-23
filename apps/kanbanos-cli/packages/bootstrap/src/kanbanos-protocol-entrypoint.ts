@@ -360,21 +360,15 @@ export function buildPerSessionRealmEnv(input: {
   readonly plan: RealmEnvOverlayResolution | undefined;
 }): Record<string, string | undefined> {
   const claimed = perSessionRealmClaim(input.sessionEnv);
-  const result = applyRealmEnvOverlay(
+  // Keep unset unset on a present plan (provision-derived, per the doc
+  // above); only a missing plan forces `read_only`, via the overlay.
+  return applyRealmEnvOverlay(
     {
       ...input.startupEnv,
       ...(claimed === undefined ? {} : { [REALM_ENV_KEY]: claimed }),
     },
     input.plan,
   );
-  // F-6: an unset result (present plan, routing/plugin-creation failure
-  // path) must not leave the per-session plugin/session env relying on
-  // downstream provision-derived `on`; pin `read_only` fail-closed so
-  // the session env itself carries the explicit pin.
-  if (parseRealmModeEnv(result[REALM_ENV_KEY]) === undefined) {
-    result[REALM_ENV_KEY] = realmModeEnvValue("read_only");
-  }
-  return result;
 }
 
 /** F-4: copies `sessionEnv` with the effective mode from the env the per-session plugin was built from, so plugin and session env cannot disagree. An unset plugin env stays unset (provision-derived), never relabelled `read_only`. */
@@ -387,10 +381,9 @@ export function narrowSessionEnvToRealmEnv(
   for (const key of Object.keys(result)) {
     if (key.toLowerCase() === REALM_ENV_KEY.toLowerCase()) delete result[key];
   }
-  // F-6: an unset plugin env is pinned to `read_only` fail-closed rather
-  // than stripped to unset (which downstream could resolve to `on` for a
-  // proven-active provision with no explicit pin in the session env).
-  result[REALM_ENV_KEY] = realmModeEnvValue(effective ?? "read_only");
+  // Keep unset unset (provision-derived), matching the doc above; only a
+  // missing plan already pinned `read_only` in the plugin env itself.
+  if (effective !== undefined) result[REALM_ENV_KEY] = realmModeEnvValue(effective);
   return result;
 }
 
@@ -424,6 +417,20 @@ export async function disposePerSessionRealmPlugin(
       // Reporting shares the logger; cleanup must never escape.
     }
   };
+  const awaitBounded = async (promise: Promise<unknown>): Promise<void> => {
+    const timeoutMs = options?.closeTimeoutMs;
+    if (timeoutMs === undefined) { await promise; return; }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        promise,
+        new Promise<never>((_r, reject) => {
+          timer = setTimeout(() => reject(new Error(`Realm plugin close timed out after ${timeoutMs}ms`)), timeoutMs);
+          timer.unref();
+        }),
+      ]);
+    } finally { if (timer !== undefined) clearTimeout(timer); }
+  };
   // F-5: a concurrent disposal shares the in-flight close instead of seeing
   // the plugin already removed from the registry and returning while it is
   // still closing.
@@ -431,7 +438,7 @@ export async function disposePerSessionRealmPlugin(
   const inFlight = inFlightPerSessionDisposals.get(plugin);
   if (inFlight !== undefined) {
     try {
-      await inFlight;
+      await awaitBounded(inFlight);
     } catch {
       // The owning disposal already reported the failure via onError.
     }
@@ -458,7 +465,7 @@ export async function disposePerSessionRealmPlugin(
   const pendingClose = pendingPerSessionCloses.get(plugin);
   if (pendingClose !== undefined) {
     try {
-      await pendingClose;
+      await awaitBounded(pendingClose);
     } catch (error) {
       report(error);
       return false;
@@ -473,9 +480,10 @@ export async function disposePerSessionRealmPlugin(
     await plugin.close();
   })();
   pendingPerSessionCloses.set(plugin, closing);
-  // Settlement handler: on success mark disposed (registry removal is done
-  // by the awaiting caller); on failure clear the attempt so a later sweep
-  // can retry, keeping the entry registered meanwhile.
+  // Settlement handler: on success mark disposed and remove from the
+  // registry here too, so a close completing after a caller's timeout
+  // does not linger until the startup sweep; on failure clear the attempt
+  // so a later sweep can retry, keeping the entry registered meanwhile.
   closing.then(
     () => {
       if (pendingPerSessionCloses.get(plugin) === closing) {
@@ -483,6 +491,7 @@ export async function disposePerSessionRealmPlugin(
       }
       attemptedPerSessionDisposals.delete(plugin);
       successfullyDisposedPerSessionPlugins.add(plugin);
+      removeFromRegistry();
     },
     () => {
       if (pendingPerSessionCloses.get(plugin) === closing) {
@@ -1517,7 +1526,7 @@ export async function runKanbanOSProtocolAgent(
           module: "bootstrap.kanbanos_protocol",
           errorType: failure instanceof Error ? failure.name : typeof failure,
         });
-      });
+      }, { closeTimeoutMs: 1000 });
     }
     credentialCipherBridge?.dispose();
     options.lifecycle?.requestShutdown();
