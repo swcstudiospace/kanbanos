@@ -64,6 +64,9 @@ describe("collectConnectorDisableAttempts (F-8 case variants)", () => {
     expect(ids("realm_")).toEqual(["realm"]);
     expect(ids("_swarm_")).toEqual(["swarm"]);
     expect(ids("(swarm);(realm)")).toEqual(["swarm", "realm"]);
+    // F-5: internal-punctuation tokens judge identically in collector and
+    // stripper (edge-strip only) — `re-alm` is not the realm id either side.
+    expect(ids("re-alm")).toEqual(["re-alm"]);
   });
 
   it("uppercase bulk/flag tokens are not stripped to empty or truncated, and punctuation flag ids judge as realm", () => {
@@ -503,6 +506,31 @@ describe("recordProtocolRealmDisableAttemptsOnFailure (F-3 catch path)", () => {
     release();
     expect(await second).toBe(true);
     expect(closes).toBe(1);
+    expect(plugins).toEqual([]);
+  });
+
+  it("F-4: sync-throwing/non-promise close settles via deferred settlement; re-entrant dispose shares it", async () => {
+    let closes = 0;
+    let reentrant: Promise<boolean> | undefined;
+    const plugins: { close(): Promise<void> }[] = [];
+    const plugin = {
+      close: (() => {
+        closes++;
+        reentrant = disposePerSessionRealmPlugin(plugins, plugin);
+        if (closes === 1) throw new Error("sync close failed");
+        return undefined;
+      }) as unknown as () => Promise<void>,
+    };
+    plugins.push(plugin);
+    const errors: unknown[] = [];
+    expect(await disposePerSessionRealmPlugin(plugins, plugin, (error) => errors.push(error))).toBe(false);
+    expect(errors).toHaveLength(1);
+    expect(plugins).toEqual([plugin]);
+    expect(await reentrant).toBe(false);
+    // Retry: non-promise return is success; re-entrant call shares attempt.
+    expect(await disposePerSessionRealmPlugin(plugins, plugin)).toBe(true);
+    expect(await reentrant).toBe(true);
+    expect(closes).toBe(2);
     expect(plugins).toEqual([]);
   });
 

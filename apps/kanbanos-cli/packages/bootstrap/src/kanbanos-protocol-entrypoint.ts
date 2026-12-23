@@ -361,6 +361,9 @@ export function buildPerSessionRealmEnv(input: {
       ...(claimed === undefined ? {} : { [REALM_ENV_KEY]: claimed }),
     },
     input.plan,
+    // Only reached when no startup plugin exists (`needsPerSessionRealmPlugin`),
+    // so a caller narrowing must survive a honoured-off plan here (F-6).
+    { hasStartupRealmPlugin: false },
   );
 }
 
@@ -538,9 +541,21 @@ export async function disposePerSessionRealmPlugin(
   }
   if (attemptedPerSessionDisposals.has(plugin)) return false;
   attemptedPerSessionDisposals.add(plugin);
-  const closing = (async () => {
-    await plugin.close();
-  })();
+  // Deferred close (F-4): register pending/settlement/in-flight BEFORE
+  // invoking `close()`. An immediately-invoked async close runs `close()`
+  // synchronously before `pendingPerSessionCloses` is retained, so a
+  // synchronous throw (or a non-promise return, or a re-entrant dispose
+  // during the synchronous invocation) diverged the retry bookkeeping
+  // from the single-close contract. Settling the deferred from the
+  // captured `closeFn` result (via `Promise.resolve`, so a non-promise
+  // return is a success) guarantees the settlement handler below is the
+  // sole owner that clears `attemptedPerSessionDisposals`.
+  let resolveClosing!: () => void;
+  let rejectClosing!: (error: unknown) => void;
+  const closing = new Promise<void>((resolve, reject) => {
+    resolveClosing = () => resolve();
+    rejectClosing = reject;
+  });
   pendingPerSessionCloses.set(plugin, closing);
   // Settlement handler: on success mark disposed and remove from the
   // registry here too, so a close completing after a caller's timeout
@@ -588,6 +603,20 @@ export async function disposePerSessionRealmPlugin(
     }
   })();
   inFlightPerSessionDisposals.set(plugin, attempt);
+  // Invoke only now that pending/settlement/in-flight are all retained
+  // (F-4): a synchronous throw or non-promise return settles the deferred
+  // through the same settlement handler, and a re-entrant dispose during
+  // the synchronous invocation shares this attempt instead of returning
+  // false before any pending close existed.
+  try {
+    const closeResult = (closeFn as () => unknown).call(plugin);
+    Promise.resolve(closeResult).then(
+      () => resolveClosing(),
+      (error: unknown) => rejectClosing(error),
+    );
+  } catch (error) {
+    rejectClosing(error);
+  }
   try {
     await attempt;
     // Settlement handler (registered before `attempt`) solely owns
@@ -1366,6 +1395,7 @@ export async function runKanbanOSProtocolAgent(
         const appEnv = applyRealmEnvOverlay(
           { ...telemetryEnv, ...appOptions.env },
           appRealmEnvPlan,
+          { hasStartupRealmPlugin: realmPlugin !== undefined },
         );
         // Record per-session Realm-disable attempts from the raw caller env
         // (before/without relying on the stripped session env, mirroring

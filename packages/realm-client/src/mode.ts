@@ -51,17 +51,18 @@ const REALM_DISABLE_ENV_KEY_SET = new Set<string>(
  * (`"realm"`, `(realm)`, `realm_`) is Realm-like. Tokens merely containing
  * `realm` (`realm2`, `myrealmtool`) do not normalise to the `realm`
  * connector id downstream, so they are kept rather than silently losing
- * non-Realm disable tokens. Fail-closed: a token whose alphanumeric-only
- * normalisation is exactly `realm` (`r"ealm`, `"re"alm`, `re-alm`) is
- * also Realm-like — a downstream parser removing all non-alphanumerics
- * would normalise it to `realm`, so keeping it here would resurrect a
- * disabled token in a child. `;`-clusters are judged per sub-token (see
- * below), so a Realm sub-token never drops its siblings.
+ * non-Realm disable tokens. The judgement is exactly the downstream
+ * edge-strip (`[^a-z0-9]` at both ends, as in
+ * `collectConnectorDisableAttempts`): an alphanumeric-only normalisation
+ * (`re-alm`, `r"ealm`) is NOT Realm-like here, because the downstream
+ * collector does not record it as `realm` — dropping it would silently
+ * lose a non-Realm token with no audit record. `;`-clusters are judged
+ * per sub-token (see below), so a Realm sub-token never drops siblings.
  */
 function isRealmLikeBulkToken(token: string): boolean {
   const lowered = token.toLowerCase();
   const stripped = lowered.replace(/^[^a-z0-9]+/, "").replace(/[^a-z0-9]+$/, "");
-  return stripped === "realm" || lowered.replace(/[^a-z0-9]+/g, "") === "realm";
+  return stripped === "realm";
 }
 
 /**
@@ -463,6 +464,7 @@ export function resolveRealmEnvOverlay(
 export function applyRealmEnvOverlay(
   env: Readonly<Record<string, string | undefined>>,
   plan: RealmEnvOverlayResolution | undefined,
+  options?: { readonly hasStartupRealmPlugin?: boolean },
 ): Record<string, string | undefined> {
   const result: Record<string, string | undefined> = { ...env };
   // A caller-supplied `read_only` is a narrowing that must survive every
@@ -480,7 +482,13 @@ export function applyRealmEnvOverlay(
     }
   }
   stripRealmDisableEnvKeys(result);
-  if (callerNarrowedToReadOnly) {
+  // F-6 coupling: a caller narrowing survives every plan EXCEPT a
+  // honoured-off plan when a startup plugin already exists — then the
+  // session must keep the off routing its startup plugin was built with,
+  // not diverge to a plugin-less `read_only` claim. With no startup
+  // plugin the entrypoint provisions a per-session plugin for the
+  // narrowing, so `read_only` stands.
+  if (callerNarrowedToReadOnly && !(plan?.offHonoured && options?.hasStartupRealmPlugin)) {
     result[REALM_ENV_KEY] = realmModeEnvValue("read_only");
     result[RUNTIME_ENV_KEY] = plan?.runtimeEnv ?? "production";
     return result;

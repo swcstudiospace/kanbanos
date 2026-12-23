@@ -501,9 +501,12 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
     // downstream and must not be silently lost; tokens whose
     // alphanumeric-only normalisation is `realm` drop fail-closed.
     expect(applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "realm2,myrealmtool,swarm" }, plan)[REALM_DISABLE_CONNECTORS_ENV_KEY]).toBe("realm2,myrealmtool,swarm");
-    expect(applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "re-alm,swarm" }, plan)[REALM_DISABLE_CONNECTORS_ENV_KEY]).toBe("swarm");
-    expect(applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: 'r"ealm,swarm' }, plan)[REALM_DISABLE_CONNECTORS_ENV_KEY]).toBe("swarm");
-    expect(applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: '"re"alm,swarm' }, plan)[REALM_DISABLE_CONNECTORS_ENV_KEY]).toBe("swarm");
+    // F-5: alphanumeric-only normalisations are NOT realm downstream
+    // (`collectConnectorDisableAttempts` edge-strips only), so the
+    // stripper keeps them rather than losing a non-Realm token unaudited.
+    expect(applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "re-alm,swarm" }, plan)[REALM_DISABLE_CONNECTORS_ENV_KEY]).toBe("re-alm,swarm");
+    expect(applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: 'r"ealm,swarm' }, plan)[REALM_DISABLE_CONNECTORS_ENV_KEY]).toBe('r"ealm,swarm');
+    expect(applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: '"re"alm,swarm' }, plan)[REALM_DISABLE_CONNECTORS_ENV_KEY]).toBe('re"alm,swarm');
     // F-3: dropped `;` sub-tokens leave no dangling separator clusters, and
     // `_`/`-`-edge realm tokens drop exactly as downstream judges them.
     expect(applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "(swarm);(realm),core" }, plan)[REALM_DISABLE_CONNECTORS_ENV_KEY]).toBe("swarm,core");
@@ -515,6 +518,12 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
       expect(applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: bulk }, plan)[REALM_DISABLE_CONNECTORS_ENV_KEY]).toBe("swarm");
     }
     expect(applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "_swarm_,core" }, plan)[REALM_DISABLE_CONNECTORS_ENV_KEY]).toBe("swarm,core");
+    // F-6: honoured-off + caller read_only keeps `off` only when a startup
+    // plugin exists; without one the narrowing stands (per-session plugin).
+    const devOffPlan2 = resolveRealmEnvOverlay({ KANBANOS_REALM: "off", KANBANOS_RUNTIME_ENV: "development" });
+    expect(applyRealmEnvOverlay({ KANBANOS_REALM: "read_only" }, devOffPlan2, { hasStartupRealmPlugin: true })[REALM_ENV_KEY]).toBe("off");
+    expect(applyRealmEnvOverlay({ KANBANOS_REALM: "read_only" }, devOffPlan2, { hasStartupRealmPlugin: false })[REALM_ENV_KEY]).toBe("read_only");
+    expect(applyRealmEnvOverlay({ KANBANOS_REALM: "read_only" }, devOffPlan2)[REALM_ENV_KEY]).toBe("read_only");
   });
 
   it("uppercase bulk tokens are preserved (not stripped to empty/truncated) while uppercase REALM still drops", () => {
