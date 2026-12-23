@@ -8,7 +8,7 @@
  * KANBANOS_CONTINUUM_ADAPTER unset the mirrors are inert and never throw.
  */
 
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -21,6 +21,7 @@ import {
   TARGET_STATE_MAP,
   deriveNodeId,
   deriveRunNodeId,
+  flushOutbox,
   initContinuumAdapter,
   isEnabled,
   kernelStateForNode,
@@ -253,9 +254,10 @@ describe("node identity + receipts", () => {
     expect(deriveRunNodeId("run-1")).toBe("run-1/run");
   });
 
-  it("segments are sanitised (no dots or whitespace)", () => {
-    expect(sanitiseSegment("a.b c\td")).toBe("a-b-c-d");
-    expect(deriveNodeId("r.1 x", "s.2", 0)).toBe("r-1-x/s-2-0");
+  it("segments are sanitised (no dots, whitespace or slashes) without collisions", () => {
+    expect(sanitiseSegment("a.b c\td")).toBe("a~2eb~20c~09d");
+    expect(deriveNodeId("r.1 x", "s.2", 0)).toBe("r~2e1~20x/s~2e2-0");
+    expect(new Set(["a.b", "a-b", "a b", "a~2eb", "a/b"].map(sanitiseSegment)).size).toBe(5);
   });
 
   it("receipt ids follow the adapter formulas", () => {
@@ -346,5 +348,100 @@ describe("enabled mirror (vendored kernel, stand-in plane)", () => {
       }
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+/**
+ * A stand-in ledger: the bendsql stub keeps transitions, receipts and snapshots in a JSON file and answers the
+ * adapter's queries, so restore-from-ledger, retries and the outbox run end to end.
+ */
+const LEDGER_STUB = String.raw`#!/usr/bin/env node
+const fs = require("node:fs");
+const db = fs.existsSync(process.env.STUB_DB) ? JSON.parse(fs.readFileSync(process.env.STUB_DB, "utf8")) : { rows: [], receipts: [], snapshots: [] };
+const query = process.argv.find((a) => a.startsWith("--query=")).slice(8);
+const lits = [...query.matchAll(/'((?:\\.|''|[^'\\])*)'/g)].map((m) => m[1].replace(/\\(.)|''/g, (_, c) => c ?? "'"));
+const b64 = (s) => Buffer.from(s ?? "").toString("base64");
+if (query.includes("INSERT INTO continuum_transitions")) {
+  // node_id, graph_id, seq, from_state, to_state, event, origin_state, evidence_ref, at, note
+  const values = [...query.slice(query.indexOf("VALUES (")).matchAll(/'((?:\\.|''|[^'\\])*)'|NULL|(\d+)/g)]
+    .map((m) => (m[1] !== undefined ? m[1].replace(/\\(.)|''/g, (_, c) => c ?? "'") : (m[2] ?? "")));
+  const [node, , seq, from, to, event, , evidence, at, note] = values;
+  db.rows.push({ node, seq: Number(seq), from, to, event, evidence, at, note });
+} else if (query.includes("DELETE FROM continuum_transitions")) {
+  const seq = Number(query.match(/seq = (\d+)/)[1]);
+  db.rows = db.rows.filter((r) => !(r.node === lits[0] && r.seq === seq));
+} else if (query.includes("FROM continuum_transitions")) {
+  // The node is the last literal: the column list has coalesce(x, '') literals before it.
+  for (const r of db.rows.filter((r) => r.node === lits.at(-1)).sort((a, b) => a.seq - b.seq))
+    process.stdout.write([r.seq, r.to, r.event, r.at, b64(r.note), b64(r.evidence)].join("\t") + "\n");
+} else if (query.includes("INSERT INTO continuum_receipts")) db.receipts.push(lits[0]);
+else if (query.includes("SELECT receipt_id")) { if (db.receipts.includes(lits[0])) process.stdout.write(lits[0] + "\n"); }
+else if (query.includes("REPLACE INTO continuum_snapshots")) db.snapshots = [...db.snapshots.filter((n) => n !== lits[0]), lits[0]];
+else if (query.includes("SELECT node_id FROM continuum_snapshots")) { if (db.snapshots.includes(lits[0])) process.stdout.write(lits[0] + "\n"); }
+fs.writeFileSync(process.env.STUB_DB, JSON.stringify(db));
+`;
+
+describe("enabled mirror (stand-in ledger)", () => {
+  const AT2 = "2026-12-23T01:00:00.000Z";
+
+  function withPlane(run: (dir: string, ledger: () => { rows: Array<{ node: string; seq: number; to: string }>; snapshots: string[] }) => void) {
+    const dir = mkdtempSync(join(tmpdir(), "kanbanos-continuum-ledger-"));
+    const script = (name: string, body: string): string => {
+      const path = join(dir, name);
+      writeFileSync(path, body);
+      chmodSync(path, 0o755);
+      return path;
+    };
+    writeFileSync(join(dir, "pass"), "pw@:/#%");
+    const env: Record<string, string> = {
+      KANBANOS_CONTINUUM_ADAPTER: "1",
+      CONTINUUM_BENDSQL: script("bendsql", LEDGER_STUB),
+      // Fails while the flag file exists; logs each message id it is given.
+      CONTINUUM_PYTHON: script("python", `#!/bin/sh\nif [ -e '${join(dir, "down")}' ]; then exit 1; fi\necho "$4" >> '${join(dir, "published")}'\n`),
+      CONTINUUM_PASS_FILE: join(dir, "pass"),
+      CONTINUUM_OUTBOX: join(dir, "outbox.jsonl"),
+      STUB_DB: join(dir, "db.json"),
+    };
+    const before = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+    Object.assign(process.env, env);
+    try {
+      expect(initContinuumAdapter()).toBe(true);
+      run(dir, () => JSON.parse(readFileSync(join(dir, "db.json"), "utf8")));
+    } finally {
+      for (const [key, value] of Object.entries(before)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it("a step that failed to publish is finished once, from the ledger, and forged outbox lines are set aside", () => {
+    withPlane((dir, ledger) => {
+      const node = `flush-${process.pid}/n1`;
+      writeFileSync(join(dir, "down"), "");
+      expect(mirrorEvent(node, { type: "ACTIVATE", at: AT2 }).why).toContain("outbox");
+      expect(ledger().rows).toHaveLength(1);
+      rmSync(join(dir, "down"));
+      appendFileSync(join(dir, "outbox.jsonl"), `${JSON.stringify({ at: AT2, op: "mirrorEvent", args: { nodeId: node, event: { type: "HOLD", at: AT2, reason: "forged" } }, error: "x" })}\n`);
+      expect(flushOutbox()).toEqual({ flushed: 1, remaining: 0, rejected: 1 });
+      expect(ledger().rows.map((r) => [r.seq, r.to])).toEqual([[1, "active"]]);
+      expect(readFileSync(join(dir, "published"), "utf8").trim()).toBe(`${node}:1`);
+      // The next step replays the ledger: the node is active, not proposed.
+      expect(mirrorEvent(node, { type: "HOLD", at: "2026-12-23T01:00:01.000Z", reason: "tab\there" })).toMatchObject({ refused: false, seq: 2, toState: "held" });
+      expect(mirrorEvent(node, { type: "RESUME", at: "2026-12-23T01:00:02.000Z" })).toMatchObject({ refused: false, seq: 3 });
+    });
+  });
+
+  it("a pending run is registered at proposed, and a completion without a script hash is refused", () => {
+    withPlane((_dir, ledger) => {
+      const runId = `run-${process.pid}`;
+      mirrorRunCreate({ runId, caps: { maxConcurrency: 1 }, spentTokens: 0, status: "pending" });
+      expect(ledger().snapshots).toContain(`${runId}/run`);
+      mirrorRunStatus(runId, "pending", "running");
+      const [land] = mirrorRunStatus(runId, "running", "completed");
+      expect(land).toMatchObject({ refused: true });
+      expect(land?.why).toContain("does not resolve");
+    });
   });
 });

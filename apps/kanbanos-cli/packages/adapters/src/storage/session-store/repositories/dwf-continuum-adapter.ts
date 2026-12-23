@@ -59,6 +59,7 @@
  */
 
 import { execFileSync } from "node:child_process";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -262,8 +263,12 @@ export const MAPPING_TABLE: readonly MappingEntry[] = Object.freeze([
 
 /** Sanitise one node-identity segment: no dots or whitespace. */
 export function sanitiseSegment(segment: string): string {
-  return segment.replace(/[.\s]+/g, "-");
+  // Node ids carry no dots, whitespace or "/": every other character is written as "~" and its hex, so distinct
+  // segments stay distinct and none can move the graph/node boundary or reach the ledger unescaped.
+  return segment.replace(/[^A-Za-z0-9_#-]/gu, (c) => `~${Buffer.from(c, "utf8").toString("hex")}`);
 }
+
+const NODE_ID = /^[A-Za-z0-9_#~-]+\/[A-Za-z0-9_#~-]+$/;
 
 /** Full kernel node id for a dwf node: `<run_id>/<site_id>-<ordinal>`. */
 export function deriveNodeId(runId: string, siteId: string, ordinal: number): string {
@@ -474,7 +479,6 @@ let config: AdapterConfig | undefined;
 let kernel: KernelModule | undefined;
 let kernelLoadError: string | undefined;
 let schemaApplied = false;
-const actors = new Map<string, ActorLike>();
 const registeredGraphs = new Set<string>();
 
 /**
@@ -556,53 +560,60 @@ function loadKernel(): KernelModule {
   }
 }
 
-function dsn(cfg: AdapterConfig): string {
-  const pass = readFileSync(cfg.passFile, "utf8").trim();
-  return `databend://omega_prime:${pass}@127.0.0.1:18000/default?sslmode=disable`;
+// The password goes in the environment (an argv is readable by every local user), and in its own variable so no
+// character of it has to survive URL parsing. A DSN inherited from the caller would override the flags.
+const CONNECTION = ["--host", "127.0.0.1", "--port", "18000", "--user", "omega_prime", "--database", "default", "--tls", "false"];
+
+function password(cfg: AdapterConfig): string {
+  return readFileSync(cfg.passFile, "utf8").trim();
 }
 
-// The DSN carries the password, so it goes in the environment: an argv is readable by every local user.
 function sql(cfg: AdapterConfig, query: string): string {
-  return execFileSync(cfg.bendsql, [`--query=SET ROLE omega_plane; USE kanbanos_bridge; ${query}`], {
+  const env: NodeJS.ProcessEnv = { ...process.env, BENDSQL_PASSWORD: password(cfg) };
+  delete env.BENDSQL_DSN;
+  return execFileSync(cfg.bendsql, [...CONNECTION, `--query=SET ROLE omega_plane; USE kanbanos_bridge; ${query}`], {
     encoding: "utf8",
-    env: { ...process.env, BENDSQL_DSN: dsn(cfg) },
+    env,
   });
 }
 
+/** Rows as tab-separated columns. Free text is selected as base64, so no value can hold a tab or newline. */
 function sqlRows(cfg: AdapterConfig, query: string): string[][] {
-  const out = sql(cfg, query).trim();
+  const out = sql(cfg, query).replace(/\n$/, "");
   return out ? out.split("\n").map((line) => line.split("\t")) : [];
 }
 
-/** bendsql CSV-unquoting for a single raw field (kernel driver DF-064 shape). */
-function unquoteField(raw: string): string {
-  return raw.startsWith('"') ? raw.slice(1, -1).replaceAll('""', '"') : raw;
-}
+const unbase64 = (value: string | undefined): string => Buffer.from(value ?? "", "base64").toString("utf8");
 
-function publish(cfg: AdapterConfig, subject: string, payload: unknown): string {
+const PUBLISH_ENV = ["PATH", "HOME", "PYTHONPATH", "CONTINUUM_NATS_TOKEN_FILE"];
+
+function publish(cfg: AdapterConfig, subject: string, payload: unknown, msgId: string): string {
   const dir = mkdtempSync(join(tmpdir(), "continuum-kanbanos-pub-"));
   try {
     const file = join(dir, "payload.json");
     writeFileSync(file, JSON.stringify(payload));
-    return execFileSync(cfg.python, [cfg.publishScript, subject, file], {
-      encoding: "utf8",
-      env: { ...process.env, CONTINUUM_NATS_URL: cfg.natsUrl },
-    }).trim();
+    const inherited = PUBLISH_ENV.flatMap((key) => (process.env[key] === undefined ? [] : [[key, process.env[key] as string]]));
+    const env: Record<string, string> = { ...Object.fromEntries(inherited), CONTINUUM_NATS_URL: cfg.natsUrl };
+    return execFileSync(cfg.python, [cfg.publishScript, subject, file, msgId], { encoding: "utf8", env }).trim();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }
 
+// Outbox entries are signed with a key derived from the plane password: only a process that may write the ledger can
+// queue a replay for it.
+function outboxMac(cfg: AdapterConfig, body: string): Buffer {
+  const key = createHmac("sha256", password(cfg)).update("kanbanos-continuum-outbox").digest();
+  return createHmac("sha256", key).update(body).digest();
+}
+
 function toOutbox(cfg: AdapterConfig, op: string, args: unknown, error: unknown): void {
-  const line = JSON.stringify({
-    at: now(),
-    op,
-    args,
-    error: error instanceof Error ? error.message : String(error),
-  });
+  const entry = { at: now(), op, args, error: error instanceof Error ? error.message : String(error) };
+  const line = JSON.stringify(entry);
   try {
+    const signed = JSON.stringify({ ...entry, mac: outboxMac(cfg, line).toString("hex") });
     mkdirSync(dirname(cfg.outboxPath), { recursive: true, mode: 0o700 });
-    appendFileSync(cfg.outboxPath, `${line}\n`);
+    appendFileSync(cfg.outboxPath, `${signed}\n`);
   } catch {
     // The outbox itself is best-effort; the warning below still fires.
   }
@@ -648,34 +659,48 @@ function ensureGraph(cfg: AdapterConfig, graphId: string, title?: string, owner?
   registeredGraphs.add(graphId);
 }
 
-function restoreOrCreateActor(cfg: AdapterConfig, nodeId: string, title?: string, owner?: string): ActorLike {
-  const cached = actors.get(nodeId);
-  if (cached) return cached;
+interface LedgerRow {
+  seq: number;
+  to: string;
+  event: string;
+  at: string;
+  note: string;
+  evidenceRef: string;
+}
+
+/**
+ * The node's actor, rebuilt from the append-only ledger (the truth; the snapshot is only a read cache), with the last
+ * recorded transition so a retried step can be recognised.
+ */
+function restoreActor(cfg: AdapterConfig, nodeId: string, title?: string, owner?: string): { actor: ActorLike; last: LedgerRow | undefined } {
   const k = loadKernel();
-  const rows = sqlRows(cfg, `SELECT snapshot FROM continuum_snapshots WHERE node_id = '${esc(nodeId)}'`);
-  let actor: ActorLike;
-  if (rows.length) {
-    const raw = unquoteField((rows[0] as string[]).join("\t"));
-    actor = k.createActor(k.phaseStateMachine, { snapshot: JSON.parse(raw) }).start();
-  } else {
-    actor = k
-      .createActor(k.phaseStateMachine, {
-        input: { nodeId, title: title ?? nodeId, owner: owner ?? "kanbanos" },
-      })
-      .start();
+  const actor = k
+    .createActor(k.phaseStateMachine, { input: { nodeId, title: title ?? nodeId, owner: owner ?? "kanbanos" } })
+    .start();
+  const rows: LedgerRow[] = sqlRows(
+    cfg,
+    `SELECT seq, to_state, event, at, to_base64(coalesce(note, '')), to_base64(coalesce(evidence_ref, '')) FROM continuum_transitions WHERE node_id = '${esc(nodeId)}' ORDER BY seq`,
+  ).map(([seq, to = "", event = "", at = "", note, ref]) => ({ seq: Number(seq), to, event, at, note: unbase64(note), evidenceRef: unbase64(ref) }));
+  for (const row of rows) {
+    // Each event's note column holds its reason, question or note, so one shape replays every kind.
+    const { event: type, at, note, evidenceRef } = row;
+    actor.send({ type, at, reason: note, question: note, note: note || undefined, evidenceRef } as unknown as ContinuumEvent);
+    const { context, value } = actor.getSnapshot();
+    if (context.history.length !== row.seq || String(value) !== row.to) {
+      throw new Error(`ledger of ${nodeId} does not replay at seq ${row.seq}`);
+    }
   }
-  actors.set(nodeId, actor);
-  return actor;
+  return { actor, last: rows.at(-1) };
 }
 
 function persistSnapshot(cfg: AdapterConfig, actor: ActorLike, nodeId: string): void {
   const k = loadKernel();
   const snap = actor.getSnapshot();
   const ctx = snap.context;
-  sql(cfg, `DELETE FROM continuum_snapshots WHERE node_id = '${esc(nodeId)}'`);
+  // One statement, so a failure can never leave the node without its snapshot.
   sql(
     cfg,
-    `INSERT INTO continuum_snapshots (node_id, graph_id, state, gate_question, hold_reason, hold_origin, snapshot, kernel_version, saved_at) VALUES ('${esc(nodeId)}', '${esc(nodeId.split("/")[0] as string)}', '${esc(String(snap.value))}', '${esc(ctx.gateQuestion ?? "")}', '${esc(ctx.holdReason ?? "")}', '${esc(ctx.holdOrigin ?? "")}', '${esc(JSON.stringify(actor.getPersistedSnapshot()))}', '${esc(`${k.KERNEL_VERSION}/${k.PHASE_MACHINE_VERSION}`)}', '${now()}')`,
+    `REPLACE INTO continuum_snapshots (node_id, graph_id, state, gate_question, hold_reason, hold_origin, snapshot, kernel_version, saved_at) ON (node_id) VALUES ('${esc(nodeId)}', '${esc(nodeId.split("/")[0] as string)}', '${esc(String(snap.value))}', '${esc(ctx.gateQuestion ?? "")}', '${esc(ctx.holdReason ?? "")}', '${esc(ctx.holdOrigin ?? "")}', '${esc(JSON.stringify(actor.getPersistedSnapshot()))}', '${esc(`${k.KERNEL_VERSION}/${k.PHASE_MACHINE_VERSION}`)}', '${now()}')`,
   );
 }
 
@@ -688,17 +713,65 @@ function resolveEvidence(cfg: AdapterConfig, ref: string | undefined): boolean {
   return rows.length > 0;
 }
 
-/** Seed (replace) one evidence receipt row. Exported for scenario/proof drivers. */
-export function seedReceipt(id: string, tool: string, outcome: string, detail: string, correlationId = ""): void {
-  if (!continuumReady()) return;
+function writeReceipt(cfg: AdapterConfig, id: string, tool: string, outcome: string, detail: string, correlationId: string): void {
+  sql(cfg, `DELETE FROM continuum_receipts WHERE receipt_id = '${esc(id)}'`);
+  sql(
+    cfg,
+    `INSERT INTO continuum_receipts (receipt_id, ts, correlation_id, caller, tool, outcome, detail) VALUES ('${esc(id)}', '${now()}', '${esc(correlationId)}', 'kanbanos-continuum-adapter', '${esc(tool)}', '${esc(outcome)}', '${esc(detail)}')`,
+  );
+}
+
+/** Seed (replace) one evidence receipt row; false when it was queued instead. Exported for scenario/proof drivers. */
+export function seedReceipt(id: string, tool: string, outcome: string, detail: string, correlationId = ""): boolean {
+  if (!continuumReady()) return false;
   const cfg = config as AdapterConfig;
-  guarded("seedReceipt", { id, tool, outcome, detail }, () => {
-    sql(cfg, `DELETE FROM continuum_receipts WHERE receipt_id = '${esc(id)}'`);
+  return (
+    guarded("seedReceipt", { id, tool, outcome, detail, correlationId }, () => {
+      writeReceipt(cfg, id, tool, outcome, detail, correlationId);
+      return true;
+    }) ?? false
+  );
+}
+
+/** Register a node at proposed (createRun), so state and board views see it before its first transition. */
+function createNode(cfg: AdapterConfig, nodeId: string, title?: string, owner?: string): void {
+  ensureGraph(cfg, nodeId.split("/")[0] as string, title, owner);
+  if (sqlRows(cfg, `SELECT node_id FROM continuum_snapshots WHERE node_id = '${esc(nodeId)}'`).length) return;
+  persistSnapshot(cfg, restoreActor(cfg, nodeId, title, owner).actor, nodeId);
+}
+
+/** One driver step. Throws on infrastructure failure; a machine refusal or unresolved evidence is a result. */
+function driveNode(cfg: AdapterConfig, nodeId: string, event: ContinuumEvent, title?: string, owner?: string): MirrorResult {
+  const base: MirrorResult = { nodeId, event: event.type, refused: true };
+  ensureGraph(cfg, nodeId.split("/")[0] as string, title, owner);
+  // LAND evidence resolves BEFORE the actor is touched (guard §4.1).
+  if (event.type === "LAND" && !resolveEvidence(cfg, event.evidenceRef)) {
+    return { ...base, why: `evidence ref does not resolve: ${event.evidenceRef || "(empty)"}` };
+  }
+  const { actor, last } = restoreActor(cfg, nodeId, title, owner);
+  // A retried step already in the ledger only has its publish and snapshot left to finish.
+  if (!(last && last.event === event.type && last.at === event.at)) {
+    const before = actor.getSnapshot().context.history.length;
+    actor.send(event);
+    const history = actor.getSnapshot().context.history;
+    if (history.length === before) {
+      return { ...base, why: `machine refused ${event.type} in state ${String(actor.getSnapshot().value)}` };
+    }
+    const added = history[history.length - 1] as HistoryRecord;
+    const origin = added.origin ?? "";
+    const evidenceRef = added.event === "LAND" && event.type === "LAND" ? event.evidenceRef : "";
+    const node = esc(nodeId);
+    sql(cfg, `DELETE FROM continuum_transitions WHERE node_id = '${node}' AND seq = ${history.length}`);
     sql(
       cfg,
-      `INSERT INTO continuum_receipts (receipt_id, ts, correlation_id, caller, tool, outcome, detail) VALUES ('${esc(id)}', '${now()}', '${esc(correlationId)}', 'kanbanos-continuum-adapter', '${esc(tool)}', '${esc(outcome)}', '${esc(detail)}')`,
+      `INSERT INTO continuum_transitions (node_id, graph_id, seq, from_state, to_state, event, origin_state, evidence_ref, at, note) VALUES ('${node}', '${esc(nodeId.split("/")[0] as string)}', ${history.length}, '${esc(added.from)}', '${esc(added.to)}', '${esc(added.event)}', ${origin ? `'${esc(origin)}'` : "NULL"}, ${evidenceRef ? `'${esc(evidenceRef)}'` : "NULL"}, '${esc(added.at)}', '${esc(added.note ?? "")}')`,
     );
-  });
+  }
+  const history = actor.getSnapshot().context.history;
+  const rec = history[history.length - 1] as HistoryRecord;
+  publish(cfg, `continuum.machine.${nodeId}`, { node_id: nodeId, seq: history.length, ...rec }, `${nodeId}:${history.length}`);
+  persistSnapshot(cfg, actor, nodeId);
+  return { nodeId, event: event.type, refused: false, seq: history.length, toState: rec.to };
 }
 
 /**
@@ -710,34 +783,9 @@ export function seedReceipt(id: string, tool: string, outcome: string, detail: s
 export function mirrorEvent(nodeId: string, event: ContinuumEvent, title?: string, owner?: string): MirrorResult {
   const base: MirrorResult = { nodeId, event: event.type, refused: true };
   if (!continuumReady()) return { ...base, why: "kanbanos continuum adapter disabled or not initialised" };
+  if (!NODE_ID.test(nodeId)) return { ...base, why: `invalid node id: ${nodeId}` };
   const cfg = config as AdapterConfig;
-  const result = guarded("mirrorEvent", { nodeId, event }, (): MirrorResult => {
-    ensureGraph(cfg, nodeId.split("/")[0] as string, title, owner);
-    // LAND evidence resolves BEFORE the actor is touched (guard §4.1).
-    if (event.type === "LAND" && !resolveEvidence(cfg, event.evidenceRef)) {
-      return { ...base, why: `evidence ref does not resolve: ${event.evidenceRef || "(empty)"}` };
-    }
-    const actor = restoreOrCreateActor(cfg, nodeId, title, owner);
-    const before = actor.getSnapshot().context.history.length;
-    actor.send(event);
-    const history = actor.getSnapshot().context.history;
-    if (history.length === before) {
-      return {
-        ...base,
-        why: `machine refused ${event.type} in state ${String(actor.getSnapshot().value)}`,
-      };
-    }
-    const rec = history[history.length - 1] as HistoryRecord;
-    const origin = rec.origin ?? "";
-    const evidenceRef = rec.event === "LAND" && event.type === "LAND" ? event.evidenceRef : "";
-    sql(
-      cfg,
-      `INSERT INTO continuum_transitions (node_id, graph_id, seq, from_state, to_state, event, origin_state, evidence_ref, at, note) VALUES ('${esc(nodeId)}', '${esc(nodeId.split("/")[0] as string)}', ${history.length}, '${esc(rec.from)}', '${esc(rec.to)}', '${esc(rec.event)}', ${origin ? `'${esc(origin)}'` : "NULL"}, ${evidenceRef ? `'${esc(evidenceRef)}'` : "NULL"}, '${esc(rec.at)}', '${esc(rec.note ?? "")}')`,
-    );
-    publish(cfg, `continuum.machine.${nodeId}`, { node_id: nodeId, seq: history.length, ...rec });
-    persistSnapshot(cfg, actor, nodeId);
-    return { nodeId, event: event.type, refused: false, seq: history.length, toState: rec.to };
-  });
+  const result = guarded("mirrorEvent", { nodeId, event, title, owner }, () => driveNode(cfg, nodeId, event, title, owner));
   return result ?? { ...base, why: "mirror failed; queued to outbox" };
 }
 
@@ -775,11 +823,14 @@ function drivePlan(
   for (const kernelEvent of plan.events) {
     if (kernelEvent.type === "LAND" && land) {
       // Guard §4.1: seed the receipt citing the local evidence BEFORE the
-      // LAND, then land behind it.
-      seedReceipt(land.receiptId, land.tool, land.outcome, land.detail, land.correlationId);
-      results.push(
-        mirrorEvent(nodeId, { ...kernelEvent, evidenceRef: `ledger://receipts/${land.receiptId}` }, title, owner),
-      );
+      // LAND, then land behind it. A queued receipt queues the LAND after it.
+      const landing = { ...kernelEvent, evidenceRef: `ledger://receipts/${land.receiptId}` };
+      if (!seedReceipt(land.receiptId, land.tool, land.outcome, land.detail, land.correlationId)) {
+        toOutbox(config as AdapterConfig, "mirrorEvent", { nodeId, event: landing, title, owner }, new Error("receipt not written yet"));
+        results.push({ nodeId, event: "LAND", refused: true, why: "receipt and landing queued to outbox" });
+        continue;
+      }
+      results.push(mirrorEvent(nodeId, landing, title, owner));
     } else {
       results.push(mirrorEvent(nodeId, kernelEvent, title, owner));
     }
@@ -794,25 +845,30 @@ export function mirrorRunCreate(record: RunRecord): MirrorResult[] {
   if (gate) return gate;
   try {
     const plan = planRunEvents({ from: null, to: record.status });
-    return drivePlan(
-      nodeId,
-      plan,
-      {
-        receiptId: runReceiptId(record.runId),
-        tool: "kanbanos-dwf-journal",
-        outcome: "completed",
-        detail: `kanbanos dwf run completion runId ${record.runId} script_hash ${record.scriptHash ?? ""}`,
-        correlationId: record.runId,
-      },
-      `kanbanos dwf run ${record.runId}`,
-      "kanbanos",
-    );
+    const title = `kanbanos dwf run ${record.runId}`;
+    if (plan.kind === "noop" && record.status === "pending") {
+      const cfg = config as AdapterConfig;
+      guarded("createNode", { nodeId, title, owner: "kanbanos" }, () => createNode(cfg, nodeId, title, "kanbanos"));
+    }
+    return drivePlan(nodeId, plan, runEvidence(record.runId, record.scriptHash), title, "kanbanos");
   } catch (error) {
     console.warn(
       `[dwf-continuum-adapter] mirrorRunCreate failed for ${nodeId}: ${error instanceof Error ? error.message : String(error)}`,
     );
     return [{ nodeId, event: "MIRROR", refused: true, why: "mirror failed; see console warning" }];
   }
+}
+
+/** Landing evidence for a run: its script hash. Without one there is nothing to cite, so the LAND is refused. */
+function runEvidence(runId: string, scriptHash: string | undefined) {
+  if (!scriptHash) return undefined;
+  return {
+    receiptId: runReceiptId(runId),
+    tool: "kanbanos-dwf-journal",
+    outcome: "completed",
+    detail: `kanbanos dwf run completion runId ${runId} script_hash ${scriptHash}`,
+    correlationId: runId,
+  };
 }
 
 /**
@@ -835,19 +891,7 @@ export function mirrorRunStatus(
       to,
       ...(detail?.reason === undefined ? {} : { reason: detail.reason }),
     });
-    return drivePlan(
-      nodeId,
-      plan,
-      {
-        receiptId: runReceiptId(runId),
-        tool: "kanbanos-dwf-journal",
-        outcome: "completed",
-        detail: `kanbanos dwf run completion runId ${runId} script_hash ${detail?.scriptHash ?? ""}`,
-        correlationId: runId,
-      },
-      `kanbanos dwf run ${runId}`,
-      "kanbanos",
-    );
+    return drivePlan(nodeId, plan, runEvidence(runId, detail?.scriptHash), `kanbanos dwf run ${runId}`, "kanbanos");
   } catch (error) {
     console.warn(
       `[dwf-continuum-adapter] mirrorRunStatus failed for ${nodeId}: ${error instanceof Error ? error.message : String(error)}`,
@@ -873,16 +917,21 @@ export function mirrorNodeTransition(record: NodeRecord, previous?: NodeRecord):
         ? {}
         : { reason: `dwf node failed: ${record.error.message}` }),
     });
+    // The evidence a landing cites: the node's input hash, and its recorded result when it has one.
+    const result =
+      record.result === undefined ? "" : ` result_sha256 ${createHash("sha256").update(JSON.stringify(record.result)).digest("hex")}`;
     return drivePlan(
       nodeId,
       plan,
-      {
-        receiptId: nodeReceiptId(record.runId, record.siteId, record.ordinal),
-        tool: "kanbanos-dwf-journal",
-        outcome: "completed",
-        detail: `kanbanos dwf node completion runId ${record.runId} siteId ${record.siteId} ordinal ${record.ordinal} kind ${record.kind} input_hash ${record.inputHash}`,
-        correlationId: record.runId,
-      },
+      record.inputHash
+        ? {
+            receiptId: nodeReceiptId(record.runId, record.siteId, record.ordinal),
+            tool: "kanbanos-dwf-journal",
+            outcome: "completed",
+            detail: `kanbanos dwf node completion runId ${record.runId} siteId ${record.siteId} ordinal ${record.ordinal} kind ${record.kind} input_hash ${record.inputHash}${result}`,
+            correlationId: record.runId,
+          }
+        : undefined,
       `kanbanos dwf run ${record.runId}`,
       "kanbanos",
     );
@@ -911,10 +960,11 @@ export function nodeState(nodeId: string): Record<string, unknown> {
   const result = guarded("nodeState", { nodeId }, (): Record<string, unknown> => {
     const rows = sqlRows(
       cfg,
-      `SELECT state, gate_question, hold_reason, hold_origin, kernel_version, saved_at FROM continuum_snapshots WHERE node_id = '${esc(nodeId)}'`,
+      `SELECT state, to_base64(coalesce(gate_question, '')), to_base64(coalesce(hold_reason, '')), coalesce(hold_origin, ''), coalesce(kernel_version, ''), coalesce(saved_at, '') FROM continuum_snapshots WHERE node_id = '${esc(nodeId)}'`,
     );
     if (!rows.length) return { exists: false, node_id: nodeId };
-    const [state, gate_question, hold_reason, hold_origin, kernel_version, saved_at] = rows[0] as string[];
+    const [state, question, reason, hold_origin, kernel_version, saved_at] = rows[0] as string[];
+    const [gate_question, hold_reason] = [unbase64(question), unbase64(reason)];
     const count = Number(sqlRows(cfg, `SELECT count() FROM continuum_transitions WHERE node_id = '${esc(nodeId)}'`)[0]?.[0] ?? 0);
     return { exists: true, node_id: nodeId, state, gate_question, hold_reason, hold_origin, kernel_version, saved_at, transitions: count };
   });
@@ -928,13 +978,13 @@ export function board(prefix: string): Array<Record<string, string>> {
   const result = guarded("board", { prefix }, (): Array<Record<string, string>> => {
     const rows = sqlRows(
       cfg,
-      `SELECT node_id, state, gate_question, hold_reason, hold_origin FROM continuum_snapshots WHERE node_id LIKE '${esc(prefix)}%' AND state IN ('held', 'gated') ORDER BY node_id`,
+      `SELECT node_id, state, to_base64(coalesce(gate_question, '')), to_base64(coalesce(hold_reason, '')), coalesce(hold_origin, '') FROM continuum_snapshots WHERE node_id LIKE '${esc(prefix)}%' AND state IN ('held', 'gated') ORDER BY node_id`,
     );
     return rows.map(([node_id, state, gate_question, hold_reason, hold_origin]) => ({
       node_id: node_id as string,
       state: state as string,
-      gate_question: gate_question as string,
-      hold_reason: hold_reason as string,
+      gate_question: unbase64(gate_question),
+      hold_reason: unbase64(hold_reason),
       hold_origin: hold_origin as string,
     }));
   });
@@ -942,41 +992,78 @@ export function board(prefix: string): Array<Record<string, string>> {
 }
 
 /**
- * Retry every queued outbox entry (mirrorEvent ops are replayed through
- * the driver; seedReceipt ops re-seed). Entries that fail again stay in
- * the outbox. Returns how many flushed and how many remain.
+ * Retry every queued outbox entry (driven without re-queueing, so one that fails again stays exactly once). Entries
+ * this adapter did not sign are never replayed; they are set aside in `<outbox>.rejected`.
  */
-export function flushOutbox(): { flushed: number; remaining: number } {
-  if (!config) return { flushed: 0, remaining: 0 };
+export function flushOutbox(): { flushed: number; remaining: number; rejected: number } {
+  if (!config) return { flushed: 0, remaining: 0, rejected: 0 };
   const cfg = config;
   let lines: string[] = [];
   try {
     lines = readFileSync(cfg.outboxPath, "utf8").split("\n").filter((line) => line.trim());
   } catch {
-    return { flushed: 0, remaining: 0 };
+    return { flushed: 0, remaining: 0, rejected: 0 };
+  }
+  try {
+    password(cfg);
+  } catch {
+    return { flushed: 0, remaining: lines.length, rejected: 0 };
   }
   const remaining: string[] = [];
+  const rejected: string[] = [];
   let flushed = 0;
   for (const line of lines) {
+    let entry: OutboxEntry;
     try {
-      const entry = JSON.parse(line) as {
-        op: string;
-        args: { nodeId?: string; event?: ContinuumEvent; id?: string; tool?: string; outcome?: string; detail?: string };
-      };
-      if (entry.op === "mirrorEvent" && entry.args.nodeId && entry.args.event) {
-        const res = mirrorEvent(entry.args.nodeId, entry.args.event);
-        if (res.refused && res.why?.includes("outbox")) throw new Error(res.why);
-        flushed++;
-      } else if (entry.op === "seedReceipt" && entry.args.id) {
-        seedReceipt(entry.args.id, entry.args.tool ?? "", entry.args.outcome ?? "", entry.args.detail ?? "");
-        flushed++;
-      } else {
-        remaining.push(line);
-      }
+      const { mac, ...body } = JSON.parse(line) as OutboxEntry & { mac?: string };
+      const expected = outboxMac(cfg, JSON.stringify(body));
+      const given = Buffer.from(mac ?? "", "hex");
+      if (given.length !== expected.length || !timingSafeEqual(given, expected)) throw new Error("bad signature");
+      entry = body;
+    } catch {
+      rejected.push(line);
+      continue;
+    }
+    try {
+      replay(cfg, entry);
+      flushed++;
     } catch {
       remaining.push(line);
     }
   }
+  if (rejected.length) appendFileSync(`${cfg.outboxPath}.rejected`, `${rejected.join("\n")}\n`);
   writeFileSync(cfg.outboxPath, remaining.length ? `${remaining.join("\n")}\n` : "");
-  return { flushed, remaining: remaining.length };
+  return { flushed, remaining: remaining.length, rejected: rejected.length };
+}
+
+interface OutboxEntry {
+  at: string;
+  op: string;
+  args: {
+    nodeId?: string;
+    event?: ContinuumEvent;
+    title?: string;
+    owner?: string;
+    id?: string;
+    tool?: string;
+    outcome?: string;
+    detail?: string;
+    correlationId?: string;
+  };
+  error: string;
+}
+
+/** Apply one verified entry; throws when it has to stay queued. A machine refusal means it has done its work. */
+function replay(cfg: AdapterConfig, { op, args }: OutboxEntry): void {
+  if (op === "mirrorEvent" && args.nodeId && args.event) {
+    driveNode(cfg, args.nodeId, args.event, args.title, args.owner);
+  } else if (op === "seedReceipt" && args.id) {
+    writeReceipt(cfg, args.id, args.tool ?? "", args.outcome ?? "", args.detail ?? "", args.correlationId ?? "");
+  } else if (op === "createNode" && args.nodeId) {
+    createNode(cfg, args.nodeId, args.title, args.owner);
+  } else if (op === "ensureSchema") {
+    ensureSchema(cfg);
+  } else {
+    throw new Error(`unknown outbox op ${op}`);
+  }
 }
