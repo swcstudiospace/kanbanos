@@ -100,33 +100,62 @@ describe("recordProtocolRealmDisableAttemptsOnFailure (F-3 catch path)", () => {
           { id: "realm", source: "env:KANBANOS_DISABLE_REALM" },
           { id: "realm", source: "flag:--disable-connector" },
         ],
-        realmPlugin: {
-          recordDisableAttempt: (source) => {
-            if (source === "flag:--disable-connector") throw new Error("sink failed");
-          },
-        },
         offHonoured: false,
-        warn: () => undefined,
+        warn: (source) => {
+          if (source === "flag:--disable-connector") throw new Error("sink failed");
+        },
         onFailure: throwingWarn,
       }),
     ).toEqual(["env:KANBANOS_DISABLE_REALM"]);
   });
 
-  it("records remaining attempts through the plugin seam and skips already-recorded sources", () => {
-    const pluginRecorded: string[] = [];
+  it("records remaining attempts through the warn sink and skips already-recorded sources", () => {
     const warned: string[] = [];
     const failures: unknown[] = [];
     const recorded = recordProtocolRealmDisableAttemptsOnFailure({
       collectAttempts: () => attempts,
-      realmPlugin: { recordDisableAttempt: (source) => pluginRecorded.push(source) },
       alreadyRecorded: ["env:KANBANOS_DISABLE_REALM"],
       offHonoured: false,
       warn: (source) => warned.push(source),
       onFailure: (error) => failures.push(error),
     });
     expect(recorded).toEqual([]);
-    expect(pluginRecorded).toEqual([]);
     expect(warned).toEqual([]);
+    expect(failures).toEqual([]);
+  });
+
+  it("F-4: a non-Realm attempt sharing a source does not consume an already-recorded Realm attempt", () => {
+    const shared = [
+      { id: "other", source: "flag:--disable-connector" },
+      { id: "realm", source: "flag:--disable-connector" },
+    ];
+    const warned: string[] = [];
+    const failures: unknown[] = [];
+    // The Realm attempt already landed before the throw; the earlier
+    // non-Realm attempt with the same source must not splice that entry
+    // and leave the Realm attempt to be recorded again.
+    expect(
+      recordProtocolRealmDisableAttemptsOnFailure({
+        collectAttempts: () => shared,
+        alreadyRecorded: ["flag:--disable-connector"],
+        offHonoured: false,
+        warn: (source) => warned.push(source),
+        onFailure: (error) => failures.push(error),
+      }),
+    ).toEqual([]);
+    expect(warned).toEqual([]);
+    expect(failures).toEqual([]);
+    // With nothing recorded yet, the shared-source Realm attempt is still
+    // recorded exactly once (the non-Realm attempt is filtered downstream).
+    expect(
+      recordProtocolRealmDisableAttemptsOnFailure({
+        collectAttempts: () => shared,
+        offHonoured: false,
+        warn: (source) => warned.push(source),
+        onFailure: (error) => failures.push(error),
+      }),
+    ).toEqual(["flag:--disable-connector"]);
+    expect(warned).toEqual(["flag:--disable-connector"]);
     expect(failures).toEqual([]);
   });
 
@@ -160,12 +189,13 @@ describe("recordProtocolRealmDisableAttemptsOnFailure (F-3 catch path)", () => {
         onRecorded: (source) => recordedRealmDisableAttempts.push(source),
       });
     } catch {
+      // Production clears the plugin here (its seam just threw), so the
+      // retry lands through the warn sink, not the plugin seam.
       retryRecorded = recordProtocolRealmDisableAttemptsOnFailure({
         collectAttempts: () => twoRealmAttempts,
-        realmPlugin: flakyPlugin,
         alreadyRecorded: recordedRealmDisableAttempts,
         offHonoured: false,
-        warn: () => undefined,
+        warn: (source) => sinkRecorded.push(source),
         onFailure: (error) => failures.push(error),
       });
     }
@@ -188,9 +218,8 @@ describe("recordProtocolRealmDisableAttemptsOnFailure (F-3 catch path)", () => {
     const boom = new Error("callback failed");
     const recorded = recordProtocolRealmDisableAttemptsOnFailure({
       collectAttempts: () => twoRealmAttempts,
-      realmPlugin: { recordDisableAttempt: (source) => sinkRecorded.push(source) },
       offHonoured: false,
-      warn: () => undefined,
+      warn: (source) => sinkRecorded.push(source),
       onFailure: (error) => failures.push(error),
       onRecorded: (source) => {
         if (source === "env:KANBANOS_DISABLE_REALM") throw boom;
@@ -210,14 +239,11 @@ describe("recordProtocolRealmDisableAttemptsOnFailure (F-3 catch path)", () => {
     const failures: unknown[] = [];
     const recorded = recordProtocolRealmDisableAttemptsOnFailure({
       collectAttempts: () => twoRealmAttempts,
-      realmPlugin: {
-        recordDisableAttempt: (source) => {
-          if (source === "flag:--disable-connector") throw new Error("sink failed mid-loop");
-          sinkRecorded.push(source);
-        },
-      },
       offHonoured: false,
-      warn: () => undefined,
+      warn: (source) => {
+        if (source === "flag:--disable-connector") throw new Error("sink failed mid-loop");
+        sinkRecorded.push(source);
+      },
       onFailure: (error) => failures.push(error),
       onRecorded: (source) => {
         if (source === "env:KANBANOS_DISABLE_REALM") throw new Error("callback failed");
@@ -237,14 +263,11 @@ describe("recordProtocolRealmDisableAttemptsOnFailure (F-3 catch path)", () => {
     const failures: unknown[] = [];
     const recorded = recordProtocolRealmDisableAttemptsOnFailure({
       collectAttempts: () => twoRealmAttempts,
-      realmPlugin: {
-        recordDisableAttempt: (source) => {
-          if (source === "flag:--disable-connector") throw new Error("sink failed mid-loop");
-          sinkRecorded.push(source);
-        },
-      },
       offHonoured: false,
-      warn: () => undefined,
+      warn: (source) => {
+        if (source === "flag:--disable-connector") throw new Error("sink failed mid-loop");
+        sinkRecorded.push(source);
+      },
       onFailure: (error) => failures.push(error),
     });
     expect(recorded).toEqual(["env:KANBANOS_DISABLE_REALM"]);

@@ -193,20 +193,24 @@ export function recordProtocolRealmDisableAttempts(input: {
 
 /**
  * Failure-path counterpart to `recordProtocolRealmDisableAttempts`, invoked
- * from the Realm routing catch block. When a Realm plugin was already created
- * and failed mid-record, remaining attempts are recorded through that same
- * plugin seam (preserving the lifecycle event stream); only with no plugin do
- * they go to the warn sink. Sources in `alreadyRecorded` (recorded before the
- * throw) are skipped, so a partial recording is not duplicated. On a throw
- * mid-recording the sources recorded before it are returned (and forwarded
- * to `onRecorded` as they land) instead of being lost. Best-effort by
- * construction: a collection/recording failure here is reported via
- * `onFailure` and swallowed, so it can never escape the catch block and abort
- * startup. Exported so tests exercise this failure path itself.
+ * from the Realm routing catch block. The caller clears any pre-created
+ * Realm plugin before invoking this helper — a plugin whose creation path
+ * did not complete cleanly, or whose `recordDisableAttempt` just threw, may
+ * be inconsistent, so it is neither retried through its own seam nor
+ * registered downstream. Remaining attempts therefore always go to the warn
+ * sink here; there is no plugin branch on this path. Sources in
+ * `alreadyRecorded` (recorded before the throw) are skipped, so a partial
+ * recording is not duplicated; only Realm attempts may consume them, so a
+ * non-Realm attempt sharing the same source string cannot splice/drop the
+ * Realm attempt. On a throw mid-recording the sources recorded before it
+ * are returned (and forwarded to `onRecorded` as they land) instead of being
+ * lost. Best-effort by construction: a collection/recording failure here is
+ * reported via `onFailure` and swallowed, so it can never escape the catch
+ * block and abort startup. Exported so tests exercise this failure path
+ * itself (through the warn sink the production catch block actually uses).
  */
 export function recordProtocolRealmDisableAttemptsOnFailure(input: {
   readonly collectAttempts: () => readonly { readonly id: string; readonly source: string }[];
-  readonly realmPlugin?: { recordDisableAttempt(source: string): void };
   readonly alreadyRecorded?: readonly string[];
   readonly offHonoured: boolean;
   readonly warn: (source: string, offHonoured: boolean) => void;
@@ -227,6 +231,11 @@ export function recordProtocolRealmDisableAttemptsOnFailure(input: {
   try {
     const remaining = [...(input.alreadyRecorded ?? [])];
     const attempts = input.collectAttempts().filter((attempt) => {
+      // Only Realm attempts consume `alreadyRecorded`: `recordRealmDisableAttempts`
+      // records realm ids only, so those sources came from realm attempts. A
+      // non-Realm attempt sharing the source must not splice the entry ahead
+      // of the Realm attempt and cause it to be recorded twice.
+      if (attempt.id !== "realm") return true;
       const index = remaining.indexOf(attempt.source);
       if (index === -1) return true;
       remaining.splice(index, 1);
@@ -234,7 +243,7 @@ export function recordProtocolRealmDisableAttemptsOnFailure(input: {
     });
     const recorded = recordProtocolRealmDisableAttempts({
       attempts,
-      realmPlugin: input.realmPlugin,
+      realmPlugin: undefined,
       offHonoured: input.offHonoured,
       warn: input.warn,
       onRecorded: (source) => {
@@ -479,7 +488,6 @@ export async function runKanbanOSProtocolAgent(
       // so the retry records only the attempts that never landed.
       recordProtocolRealmDisableAttemptsOnFailure({
         collectAttempts: collectRealmDisableAttempts,
-        realmPlugin: undefined,
         alreadyRecorded: recordedRealmDisableAttempts,
         offHonoured: realmEnvPlan?.offHonoured ?? false,
         warn: warnRealmDisableAttempt,
