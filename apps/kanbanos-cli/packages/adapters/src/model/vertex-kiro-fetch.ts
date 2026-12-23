@@ -681,6 +681,9 @@ function decodeKiroCredentialParts(apiKey: string | undefined): KiroCredentialPa
       ...(typeof profileArn === "string" && profileArn.length > 0 ? { profileArn } : {}),
     };
   }
+  if (/[\s\u0000-\u001f\u007f]/.test(trimmed)) {
+    throw new Error("Kiro credential is invalid: raw token contains whitespace or control characters; sign in again");
+  }
   return { token: trimmed };
 }
 

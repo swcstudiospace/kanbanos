@@ -330,6 +330,20 @@ describe("google-vertex / kiro-api wire mapping", () => {
     expect(underlying).not.toHaveBeenCalled();
   });
 
+  it("kiro raw credentials with embedded whitespace/control fail closed instead of reaching Authorization", async () => {
+    const underlying = vi.fn<typeof fetch>(async () => new Response("never"));
+    for (const apiKey of ["ksk_test token", "ksk_test\ttoken", "ksk_test\ntoken", "ksk_test\u0001token", "ksk_test\u007ftoken"]) {
+      const shim = createKiroFetch(underlying, { apiKey });
+      await expect(
+        shim("https://runtime.us-east-1.kiro.dev/", {
+          method: "POST",
+          body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }),
+        }),
+      ).rejects.toThrow(/Kiro credential is invalid/);
+    }
+    expect(underlying).not.toHaveBeenCalled();
+  });
+
   it("kiro malformed and non-object JSON bodies fail closed instead of fabricating a prompt", async () => {
     const underlying = vi.fn<typeof fetch>(async () => new Response("never"));
     const shim = createKiroFetch(underlying, { apiKey: "ksk_test-token" });
