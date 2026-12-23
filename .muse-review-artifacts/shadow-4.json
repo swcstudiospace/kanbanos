@@ -1,38 +1,130 @@
 {
-  "briefHash": "9f9a60f7a6defb520343874e78d354cf9d037a8f10ac3d559b3dc90c0f097242",
+  "briefHash": "2495c37cb6a7f3c7eed2a3ddac9683b60e70cdc547d4b3a9ef869b23b0600f86",
   "verdict": {
-    "briefHash": "9f9a60f7a6defb520343874e78d354cf9d037a8f10ac3d559b3dc90c0f097242",
+    "briefHash": "2495c37cb6a7f3c7eed2a3ddac9683b60e70cdc547d4b3a9ef869b23b0600f86",
     "repo": "swcstudiospace/kanbanos",
     "pr": 102,
-    "headSha": "e454a479af9f1304627cddcf16c752f5049b3d94",
+    "headSha": "e510003797b95ff3f5380db23407430533f822ef",
     "round": 4,
     "score": {
-      "score": 4,
+      "score": 1,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 0,
-      "openMinors": 0,
+      "openMajors": 3,
+      "openMinors": 2,
       "openNits": 0,
-      "minorDeduction": 0,
-      "caps": [
-        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-      ],
+      "minorDeduction": 1,
+      "caps": [],
       "missingStages": [
         "incumbent"
       ],
       "stagesComplete": false
     },
-    "findings": [],
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 102,
+        "headSha": "e510003797b95ff3f5380db23407430533f822ef",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "Committed generated artifact contradicts the PR's own .gitignore note and is already stale: .muse-review-artifacts/shadow-4.json is a round-4 verdict for head e454a479af9f1304627cddcf16c752f5049b3d94 ",
+        "body": "Committed generated artifact contradicts the PR's own .gitignore note and is already stale: .muse-review-artifacts/shadow-4.json is a round-4 verdict for head e454a479af9f1304627cddcf16c752f5049b3d94 (panelScore 4, gateEligible:false), not reviewed head e510003797b95ff3f5380db23407430533f822ef, while the added .gitignore comment says such artifacts must never be committed because they go stale immediately. Remove the file before merge so a stale machine verdict is not recorded in-tree.",
+        "disposition": {
+          "status": "open",
+          "round": 4
+        },
+        "roundRaised": 4,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 102,
+        "headSha": "e510003797b95ff3f5380db23407430533f822ef",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "specs/phoenix-supervision.md Section 1 gives contradictory roster validity rules: a raw agent is valid iff tools/registered_tools/capabilities when present are string arrays, yet registered_tools entr",
+        "body": "specs/phoenix-supervision.md Section 1 gives contradictory roster validity rules: a raw agent is valid iff tools/registered_tools/capabilities when present are string arrays, yet registered_tools entries may be {name,...} descriptors. Following the iff/quarantine reason ('must be string arrays') would quarantine descriptor entries the next sentence accepts; state registered_tools as (string|{name})[] explicitly. The same paragraph also states slug is lowercase without a validity/quarantine rule for an uppercase slug.",
+        "disposition": {
+          "status": "open",
+          "round": 4
+        },
+        "roundRaised": 4,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-3",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 102,
+        "headSha": "e510003797b95ff3f5380db23407430533f822ef",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "Steering expiry bounds are not fully aligned: Section 6 verifier rule allows expiresAt up to 60s in the past and up to now+6min, but Steering rule 1(a) says neither in past nor more than 5min (<=60s s",
+        "body": "Steering expiry bounds are not fully aligned: Section 6 verifier rule allows expiresAt up to 60s in the past and up to now+6min, but Steering rule 1(a) says neither in past nor more than 5min (<=60s skew) future, and rule 3 says retained ids expire <=6min after verification although retention until expiresAt+60s under the Section 6 bound can be verification+7min. Align rule 1(a)/rule 3 wording to the exact Section 6 verifier bound so implementers do not diverge on skew-window requests.",
+        "disposition": {
+          "status": "open",
+          "round": 4
+        },
+        "roundRaised": 4,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-4",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 102,
+        "headSha": "e510003797b95ff3f5380db23407430533f822ef",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "specs/phoenix-supervision.md"
+        },
+        "title": "Substrate server attestation (§7) proves only that some holder of the pinned key signed the nonce, not that the listener on 127.0.0.1:7410 is genuine: the signed payload is the bare nonce with no bind",
+        "body": "Substrate server attestation (§7) proves only that some holder of the pinned key signed the nonce, not that the listener on 127.0.0.1:7410 is genuine: the signed payload is the bare nonce with no binding to the expected endpoint address or to the transport channel, and the fresh/same-connection requirement is satisfied by a relaying squatter that mediates the whole sequence.\n\nChain: 1. A local attacker process squats 127.0.0.1:7410 while the genuine service is down (or not yet started). 2. Main sends its unauthenticated random nonce to the squatter's challenge endpoint. 3. The squatter relays that nonce to a genuine Substrate instance it runs on an alternate loopback port/address (or another reachable genuine instance) and returns the genuine Ed25519 signature. 4. Main verifies the signature against the pinned fingerprint, which passes because the signed data contains nothing identifying the 7410 endpoint or the connection. 5. Main then sends bearer-bearing probe/registration and proxy-forwarded MCP calls to 7410, i.e. to the squatter, which harvests SUBSTRATE_TOKEN and can impersonate the victim session's Agent in the memory fabric; per-call fresh attestation does not stop this because the squatter relays the challenge inside the same sequence.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: §7 mandates fresh attestation on the same Main-mediated connection immediately before sending the token, but §§5-7 define the attested payload as the nonce alone with no endpoint or channel binding, unlike the Phoenix held-socket/private-pipe binding in step 1-2\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 4
+        },
+        "roundRaised": 4,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-5",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 102,
+        "headSha": "e510003797b95ff3f5380db23407430533f822ef",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "specs/phoenix-supervision.md"
+        },
+        "title": "The per-session Substrate MCP proxy secret is placed in the session's MCP config as an Authorization header (§7) while the same section asserts the model never sees it; MCP config is material the sess",
+        "body": "The per-session Substrate MCP proxy secret is placed in the session's MCP config as an Authorization header (§7) while the same section asserts the model never sees it; MCP config is material the session's own client/tool execution handles, so a prompt-injected or malicious session can recover URL+secret and present them from outside the session, turning Main's proxy into a victim-session impersonation oracle (Main fresh-attests the genuine 7410 and injects SUBSTRATE_TOKEN bound to the victim session).\n\nChain: 1. Victim session is attached and its merged MCP entry contains http://127.0.0.1:<mainMcpProxyPort>/substrate-mcp/<per-session-proxy-id> plus the per-session proxy secret header. 2. Untrusted content steers the victim model (or a malicious locally-running agent/tool in the session) to read the session MCP config / client process configuration it already executes against. 3. Attacker-controlled code outside the model context connects to Main's loopback proxy presenting the stolen secret; the constant-time check passes because possession of the secret is the only caller authentication §7 defines. 4. The proxy fresh-attests genuine 7410 and injects SUBSTRATE_TOKEN for that one call under the victim session binding. 5. Attacker reads/writes the victim Agent's memory-fabric state and poisons entries attributed to the victim session, persistently and without further model involvement, until the secret is revoked on detach/attestation failure.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: §7 states the secret is held in Main memory and in the session's MCP config and that the MCP client presents it, while also asserting the model/renderer never see it; no requirement keeps the config unreadable by the session's own tool execution or binds proxy use to the legitimate client process\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 4
+        },
+        "roundRaised": 4,
+        "rubricVersion": "v2"
+      }
+    ],
     "stageRuns": [
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "2 parts across 3 files"
+        "detail": "3 parts across 4 files"
       },
       {
         "stage": "ember",
         "status": "ran",
-        "detail": "score 5 confidence 0.92"
+        "detail": "score 3 confidence 0.85"
       },
       {
         "stage": "claude",
@@ -42,7 +134,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "0 trio findings"
+        "detail": "2 trio findings"
       },
       {
         "stage": "sca",
@@ -52,17 +144,17 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (3 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (4 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+        "detail": "2 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
       },
       {
         "stage": "adversary",
-        "status": "ran",
-        "detail": "0 refutation runs"
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/kanbanos/kanbanos (cwd default)\nmuse: warning: rules file at /home/runner/work/kanbanos/kanbanos/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Skills: 26 loaded ·)"
       }
     ],
     "panelComplete": false,
@@ -161,33 +253,31 @@
         }
       ]
     },
-    "synthesisAt": 1798067320746,
-    "signature": "46495643acb1a176a22aa69d763a7fd2c94ac95ecab41a70bf2f8d99596c1aea"
+    "synthesisAt": 1798067548634,
+    "signature": "776ec774a1dff3a6880be9e320181de5ec9a16bd488c9ff0a4afbc5cedba25b7"
   },
   "panelScore": {
-    "score": 4,
+    "score": 1,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 0,
-    "openMinors": 0,
+    "openMajors": 3,
+    "openMinors": 2,
     "openNits": 0,
-    "minorDeduction": 0,
-    "caps": [
-      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-    ],
+    "minorDeduction": 1,
+    "caps": [],
     "missingStages": [
       "incumbent"
     ],
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 1,
+    "score": 0,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 2,
-    "openMinors": 5,
-    "openNits": 1,
-    "minorDeduction": 2,
+    "openMajors": 4,
+    "openMinors": 3,
+    "openNits": 0,
+    "minorDeduction": 1.5,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -205,26 +295,31 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (3 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (4 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      "detail": "3 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
     }
   ],
   "diff": {
     "agreed": [],
-    "panelOnly": [],
+    "panelOnly": [
+      "specs/phoenix-supervision.md|security|Substrate server attestation (§7) proves only that some holder of the pinned key signed the nonce, not that the listener",
+      "specs/phoenix-supervision.md|security|The per-session Substrate MCP proxy secret is placed in the session's MCP config as an Authorization header (§7) while t",
+      "|correctness|Committed generated artifact contradicts the PR's own .gitignore note and is already stale: .muse-review-artifacts/shado",
+      "|correctness|Steering expiry bounds are not fully aligned: Section 6 verifier rule allows expiresAt up to 60s in the past and up to n",
+      "|correctness|specs/phoenix-supervision.md Section 1 gives contradictory roster validity rules: a raw agent is valid iff tools/registe"
+    ],
     "incumbentOnly": [
-      ".gitignore|security|.gitignore adds .muse-review-artifacts/ but spec status/acceptance reference stub Phoenix tests and supervisor tests tha",
-      "specs/phoenix-supervision.md|correctness|Port-fallback step 1 requires Main to retain its listening socket copy for the whole episode and hand the SAME socket to",
-      "specs/phoenix-supervision.md|correctness|Steering idempotency bound: at STEERING_MAX_REMEMBERED_IDS=10000 Main drops new steering fail-closed with idempotency-fu",
-      "specs/phoenix-supervision.md|correctness|fd-unsupported detection relies solely on child writing KANBANOS_SWARM_FD_UNSUPPORTED as first private stdout line, but ",
-      "specs/phoenix-supervision.md|correctness|§2 defines reason present iff status is down or stopped, with drained/port-race etc., but step 3/6 requires exhausted ra",
-      "specs/phoenix-supervision.md|correctness|§5 overlay precedence: attestation failed/absent-fingerprint → needs-credentials/server-unverified superseding base offl",
-      "specs/phoenix-supervision.md|correctness|§7 proxy secret revocation is stated as synchronous on leaving attached/attestation failure, but Merged MCP entry and §7",
-      "specs/phoenix-supervision.md|security|§6 signature expiry check is contradictory: 'expiresAt is ≤5 min after signing' and 'more than 5 min after verification "
+      ".muse-review-artifacts/shadow-4.json|pattern-consistency|The PR commits a generated CI artifact (.muse-review-artifacts/shadow-4.json) while the new .gitignore comment in this s",
+      ".muse-review-artifacts/shadow-4.json|security|The .gitignore change deliberately leaves .muse-review-artifacts unignored on the stated basis that generated artifacts ",
+      "specs/phoenix-supervision.md|correctness|Phoenix-side obligations are contradictory: obligation (1) requires the child to bind 127.0.0.1:$KANBANOS_SWARM_PORT, wh",
+      "specs/phoenix-supervision.md|correctness|Rule 1's initial drop-reason enumeration (detached, paused, self, duplicate, unknown-session, unverified-sender, untrust",
+      "specs/phoenix-supervision.md|correctness|Steering expiry bound is stated inconsistently across the normative verifier rule and the consumer. Section 6 allows exp",
+      "specs/phoenix-supervision.md|security|Section 1 defines roster validity only as a non-empty id/slug/name plus string-array checks, lists quarantine reasons wi",
+      "specs/phoenix-supervision.md|security|The amended parent spec presents attestation-gated Substrate bearer sends and a Main-only MCP proxy as item 6 behavior, "
     ]
   },
   "perLens": [
@@ -237,9 +332,9 @@
     },
     {
       "lens": "ember",
-      "raised": 0,
+      "raised": 3,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -251,9 +346,9 @@
     },
     {
       "lens": "security",
-      "raised": 0,
+      "raised": 2,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -265,7 +360,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/kanbanos-102-e454a479af9f",
+    "runId": "ci-swcstudiospace/kanbanos-102-e510003797b9",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

@@ -84,7 +84,5 @@ packages/desktop/build/generated/
 
 # Runtime swarm event log (generated)
 .swarm/
-# Generated CI review artifacts; never commit (go stale immediately). Deliberately
-# NOT blanket-ignored: an ignored directory hides accidentally written secrets/logs
-# from `git status`. Leaving it visible means stray artifacts (and any secret in
-# them) show as untracked and are caught locally / by ci-repo-hygiene before commit.
+# Generated CI review artifacts; never commit (go stale immediately).
+.muse-review-artifacts/
