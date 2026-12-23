@@ -138,10 +138,10 @@ function hmacBytes(key: string | Buffer, data: string): Buffer {
   return createHmac("sha256", key).update(data).digest();
 }
 
-function getSigningKey(secretAccessKey: string, shortDate: string, region: string): Buffer {
+function getSigningKey(secretAccessKey: string, shortDate: string, region: string, service = "bedrock"): Buffer {
   const kDate = hmacBytes(`AWS4${secretAccessKey}`, shortDate);
   const kRegion = hmacBytes(kDate, region);
-  const kService = hmacBytes(kRegion, "bedrock");
+  const kService = hmacBytes(kRegion, service);
   return hmacBytes(kService, KEY_TYPE);
 }
 
@@ -921,6 +921,59 @@ async function readFetchRequestText(
   return "";
 }
 
+// F-28: the accountId inside the credential JSON is only a claim — the same
+// bundle carries the access keys, and 12-digit account IDs are semi-public.
+// Before signing any Converse payload, prove key ownership with STS
+// GetCallerIdentity signed by the credential secret itself: AWS authenticates
+// the secret and returns the account the keys actually belong to, which must
+// equal both the claimed credential accountId and the local pin. Attacker
+// keys claiming the victim's pinned region/account fail here instead of
+// SigV4-signing the full payload into the attacker's own account.
+const bedrockCallerIdentityCache = new Map<string, Promise<boolean>>();
+
+function verifyBedrockCallerIdentity(
+  underlying: typeof fetch,
+  credentials: BedrockCredentials,
+  now: () => Date,
+): Promise<boolean> {
+  const cacheKey = createHash("sha256")
+    .update(`${credentials.accessKeyId}\n${credentials.secretAccessKey}\n${credentials.region}\n${credentials.accountId}`)
+    .digest("hex");
+  const cached = bedrockCallerIdentityCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+  const promise = (async (): Promise<boolean> => {
+    try {
+      const partitionSuffix = credentials.region.startsWith("cn-") ? "amazonaws.com.cn" : "amazonaws.com";
+      const host = `sts.${credentials.region}.${partitionSuffix}`;
+      const body = "Action=GetCallerIdentity&Version=2011-06-15";
+      const { longDate, shortDate } = formatAmzDate(now());
+      const payloadHash = sha256Hex(body);
+      const signedHeadersStr = "content-type;host;x-amz-content-sha256;x-amz-date";
+      const canonicalRequest = ["POST", "/", "", `content-type:application/x-www-form-urlencoded\nhost:${host}\nx-amz-content-sha256:${payloadHash}\nx-amz-date:${longDate}\n`, signedHeadersStr, payloadHash].join("\n");
+      const scope = `${shortDate}/${credentials.region}/sts/${KEY_TYPE}`;
+      const stringToSign = [ALGORITHM, longDate, scope, sha256Hex(canonicalRequest)].join("\n");
+      const signature = hmacHex(getSigningKey(credentials.secretAccessKey, shortDate, credentials.region, "sts"), stringToSign);
+      const headers: Record<string, string> = {
+        "content-type": "application/x-www-form-urlencoded",
+        "x-amz-content-sha256": payloadHash,
+        "x-amz-date": longDate,
+        authorization: `${ALGORITHM} Credential=${credentials.accessKeyId}/${scope}, SignedHeaders=${signedHeadersStr}, Signature=${signature}`,
+      };
+      if (credentials.sessionToken !== undefined) headers["x-amz-security-token"] = credentials.sessionToken;
+      const response = await underlying(`https://${host}/`, { method: "POST", headers, body, redirect: "error" });
+      if (!response.ok) return false;
+      const text = await response.text();
+      const account = /<Account>(\d{12})<\/Account>/.exec(text)?.[1];
+      return account !== undefined && account === credentials.accountId;
+    } catch {
+      return false;
+    }
+  })();
+  bedrockCallerIdentityCache.set(cacheKey, promise);
+  void promise.then((ok) => { if (!ok) bedrockCallerIdentityCache.delete(cacheKey); });
+  return promise;
+}
+
 export function createBedrockConverseFetch(
   underlying: typeof fetch,
   options: {
@@ -964,6 +1017,12 @@ export function createBedrockConverseFetch(
     const accountPin = envAccountPin ?? (options.expectedAccountId?.trim() || undefined);
     if (accountPin === undefined || !/^\d{12}$/.test(accountPin) || accountPin !== credentials.accountId) {
       throw new Error("Amazon Bedrock account must be pinned by the local KANBANOS_BEDROCK_ACCOUNT_ID environment variable matching the signed-in credential accountId; the accountId inside the same provider-config bundle as the access keys is not trusted for the destination account; refusing to sign the request");
+    }
+    // F-28: string-comparing the claimed accountId to the pin does not prove
+    // the keys belong to that account; verify ownership via STS.
+    const identityVerified = await verifyBedrockCallerIdentity(underlying, credentials, options.now ?? (() => new Date()));
+    if (!identityVerified) {
+      throw new Error("Amazon Bedrock credentials could not be verified against STS GetCallerIdentity for the pinned account; the access keys do not prove ownership of the pinned accountId; refusing to sign the request");
     }
     const requestText = await readFetchRequestText(input, init, "Amazon Bedrock");
     let openAiBody: {

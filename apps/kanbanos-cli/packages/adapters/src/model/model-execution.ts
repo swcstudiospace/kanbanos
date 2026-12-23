@@ -872,7 +872,6 @@ export function createDestinationPinnedFetch(
   strip: (raw: string) => string | undefined,
   options: { label: string; envPinName: string; canonicalOrigins: readonly string[]; expectedBaseUrl?: string },
 ): typeof fetch {
-  const canonical = new Set(options.canonicalOrigins);
   return async (input, init) => {
     const rawUrl = input instanceof Request ? input.url : typeof input === "string" ? input : input.href;
     let parsed: URL;
@@ -971,15 +970,25 @@ export function createDestinationPinnedFetch(
       (multiTenant || pathTenanted
         ? envPinOrigin !== undefined && parsedNormalizedOrigin === envPinOrigin && canonicalEnvPinPath !== undefined && canonicalEnvPinPath !== "" && underPrefix(canonicalEnvPinPath)
         : envPinOrigin !== undefined
-          ? parsedNormalizedOrigin === envPinOrigin && canonicalEnvPinPath !== undefined && underPrefix(canonicalEnvPinPath)
+          ? parsedNormalizedOrigin === envPinOrigin && canonicalEnvPinPath !== undefined && underPrefix(canonicalEnvPinPath) && (expectedOrigin === undefined || (parsedNormalizedOrigin === expectedOrigin && canonicalExpectedPath !== undefined && underPrefix(canonicalExpectedPath)))
           // F-10: the configured baseUrl never admits by itself (the SDK
           // builds the request URL from it, so equality holds by
           // construction for an imported bundle); it may only restrict a
           // canonical origin to its configured path prefix below.
           // Non-canonical origins require the env pin above.
-          : canonical.has(parsed.origin) || canonical.has(normalizedOrigin(parsed))
-            ? expectedOrigin === undefined || (normalizedOrigin(parsed) === expectedOrigin && canonicalExpectedPath !== undefined && underPrefix(canonicalExpectedPath))
-            : false);
+          // F-27: canonical (wire-kind) membership never admits on its own,
+          // with or without a bundle-supplied expectedBaseUrl — the lists
+          // aggregate many distinct operators (api.anthropic.com,
+          // openrouter.ai, api.deepseek.com, …) and expectedBaseUrl comes
+          // from the same imported/shared providerConfig as the credential,
+          // so a bundle overriding a logged-in provider's baseUrl to a
+          // different canonical origin would send the victim credential and
+          // full body to that other operator by construction. Credentialed
+          // generic kinds therefore fail closed without the local env pin
+          // (same discipline as Azure/Bedrock/Ollama/Vertex above); the
+          // configured baseUrl may only further restrict an env-pinned
+          // destination to its path prefix.
+          : false);
     if (!destinationOk) {
       throw new Error(`${options.label} credential and request body are only sent to a canonical origin for this provider type or the exact origin pinned by the local ${options.envPinName} environment variable; refusing unpinned origin ${parsed.origin}`);
     }

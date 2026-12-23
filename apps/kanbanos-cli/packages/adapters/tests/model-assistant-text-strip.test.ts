@@ -220,12 +220,22 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     try {
       await expect(pinned("https://evil.example.com/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
       await expect(pinned("http://api.anthropic.com/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
-      await pinned("https://api.anthropic.com/v1/messages", { method: "POST", body: "{}" });
+      // F-27: canonical membership alone no longer admits (the wire-kind
+      // list aggregates many operators and the SDK builds the URL from the
+      // bundle baseUrl); without the env pin it fails closed.
+      await expect(pinned("https://api.anthropic.com/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
+      const bundlePinned = createDestinationPinnedFetch(underlying as typeof fetch, () => undefined, {
+        label: "Anthropic Messages",
+        envPinName: "KANBANOS_ANTHROPIC_BASE_URL",
+        canonicalOrigins: ["https://api.anthropic.com", "https://openrouter.ai"],
+        expectedBaseUrl: "https://openrouter.ai/v1",
+      });
+      await expect(bundlePinned("https://openrouter.ai/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
       process.env["KANBANOS_ANTHROPIC_BASE_URL"] = "https://gateway.example.test";
       await pinned("https://gateway.example.test/v1/messages", { method: "POST", body: "{}" });
       process.env["KANBANOS_ANTHROPIC_BASE_URL"] = "http://gateway.example.test";
       await expect(pinned("https://gateway.example.test/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/pinned base URL/);
-      expect(calls).toBe(2);
+      expect(calls).toBe(1);
       // F-5: multi-tenant gateway origins are never admitted on canonical
       // origin alone; they require the local env pin, and path-tenanted
       // gateways require the pin's tenant path prefix.
@@ -254,7 +264,7 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
       await expect(gatewayPinned("https://ai-gateway.vercel.sh/attacker-team/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
       // F-14: an env pin is exclusive — canonical origins no longer bypass it.
       await expect(gatewayPinned("https://gateway.ai.cloudflare.com/v1/victim-acct/victim-gw/anthropic/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
-      expect(calls).toBe(4);
+      expect(calls).toBe(3);
       // F-20: a self-hosted/non-canonical configured endpoint no longer
       // works on expectedBaseUrl equality alone (the SDK builds the URL
       // from that same baseUrl, so the pin held by construction for an
@@ -278,7 +288,7 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
       await expect(selfHosted("https://litellm.internal.example/v1/my-tenant-evil/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
       await expect(selfHosted("https://litellm.internal.example/v1/my-tenant%2F..%2Fevil/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
       await expect(selfHosted("http://litellm.internal.example/v1/my-tenant/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
-      expect(calls).toBe(5);
+      expect(calls).toBe(4);
     } finally {
       if (previous === undefined) delete process.env["KANBANOS_ANTHROPIC_BASE_URL"];
       else process.env["KANBANOS_ANTHROPIC_BASE_URL"] = previous;
