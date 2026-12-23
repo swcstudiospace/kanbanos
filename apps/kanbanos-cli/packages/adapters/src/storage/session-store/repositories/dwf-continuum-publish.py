@@ -48,7 +48,7 @@ def _validated_bytes(raw: str, label: str, max_bytes: int = 65536, allow_system_
     # check-then-reopen TOCTOU window for token/conf/payload files.
     if not Path(raw).is_absolute():
         raise RuntimeError(f"{label} path must be absolute: {raw!r}")
-    fd = os.open(raw, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    fd = os.open(raw, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):

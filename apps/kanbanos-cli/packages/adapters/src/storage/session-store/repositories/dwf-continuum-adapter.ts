@@ -533,6 +533,7 @@ let kernelLoadError: string | undefined;
 let schemaApplied = false;
 const actors = new Map<string, ActorLike>();
 const registeredGraphs = new Set<string>();
+const MAX_REGISTERED_GRAPHS = 512;
 
 /**
  * Resolve a sibling artefact (publisher script, vendored schema). Under
@@ -1105,12 +1106,35 @@ function sleepSyncMs(ms: number): void {
   }
 }
 
+/**
+ * True when keyPath looks like a concurrently-created key whose writer
+ * has created the owner-only file but not finished writing it yet (all
+ * trust checks pass, only the contents are short). Such a file must be
+ * waited on, not rejected outright; any other invalidity fails closed.
+ */
+function isTransientInvalidOutboxKey(keyPath: string): boolean {
+  let stat;
+  try {
+    stat = lstatSync(keyPath);
+  } catch {
+    return false;
+  }
+  if (stat.isSymbolicLink() || !stat.isFile()) return false;
+  if (!trustedOutboxDir(dirname(keyPath))) return false;
+  const uid = currentUid();
+  if (uid !== undefined && stat.uid !== uid) return false;
+  return (stat.mode & 0o777) === 0o600;
+}
+
 /** HMAC key for outbox entries, stored owner-only beside the outbox. */
 function outboxKey(cfg: AdapterConfig): string {
   const keyPath = `${cfg.outboxPath}.key`;
   const existing = readValidOutboxKey(keyPath);
   if (existing.status === "valid") return existing.key;
-  if (existing.status === "invalid") return "";
+  if (existing.status === "invalid" && !isTransientInvalidOutboxKey(keyPath)) return "";
+  // Invalid-but-transient (a concurrent creator is still writing the
+  // key): fall through to the retry loop, which backs off until the
+  // winner's key validates instead of failing signing outright.
   const outboxDir = dirname(cfg.outboxPath);
   try {
     let existingDir;
@@ -1162,7 +1186,7 @@ function outboxKey(cfg: AdapterConfig): string {
     } catch {
       const now = readValidOutboxKey(keyPath);
       if (now.status === "valid") return now.key;
-      if (now.status === "invalid") return "";
+      if (now.status === "invalid" && !isTransientInvalidOutboxKey(keyPath)) return "";
       sleepSyncMs(Math.min(5 * 2 ** attempt, 100));
     }
   }
@@ -1184,6 +1208,8 @@ function verifyOutboxEntry(cfg: AdapterConfig, entry: Record<string, unknown>, s
 }
 
 const outboxLockHolders = new Map<string, { fd: number; count: number }>();
+/** Lines appended by THIS process while a flush replays (set per flush). */
+let flushAppendLog: { outboxPath: string; lines: string[] } | null = null;
 function acquireOutboxLock(outboxPath: string): boolean {
   const held = outboxLockHolders.get(outboxPath);
   if (held) { held.count++; return true; }
@@ -1302,6 +1328,7 @@ function toOutbox(
         writeSync(fd, `${line}\n`);
         fsyncSync(fd);
         persisted = true;
+        if (flushAppendLog && flushAppendLog.outboxPath === cfg.outboxPath) flushAppendLog.lines.push(line);
       } finally {
         closeSync(fd);
       }
@@ -1379,6 +1406,11 @@ function ensureGraph(cfg: AdapterConfig, graphId: string, title?: string, owner?
     );
   }
   registeredGraphs.add(graphId);
+  while (registeredGraphs.size > MAX_REGISTERED_GRAPHS) {
+    const oldest = registeredGraphs.values().next().value as string | undefined;
+    if (oldest === undefined) break;
+    registeredGraphs.delete(oldest);
+  }
 }
 
 interface RestoredActor {
@@ -1392,6 +1424,10 @@ function ledgerRows(cfg: AdapterConfig, nodeId: string): string[][] {
     cfg,
     `SELECT seq, event, at, origin_state, evidence_ref, note, to_state, from_state FROM continuum_transitions WHERE node_id = '${esc(nodeId)}' ORDER BY seq`,
   );
+}
+
+function ledgerCount(cfg: AdapterConfig, nodeId: string): number {
+  return Number(sqlRows(cfg, `SELECT count() FROM continuum_transitions WHERE node_id = '${esc(nodeId)}'`)[0]?.[0] ?? 0);
 }
 
 function ledgerEvent(row: string[], fallbackAt: string): ContinuumEvent {
@@ -1432,7 +1468,7 @@ function restoreOrCreateActor(cfg: AdapterConfig, nodeId: string, title?: string
     // actor advanced past the ledger (failed INSERT) or behind it (another
     // process landed transitions) must be rebuilt from the ledger instead
     // of computing seq from diverged in-memory history.
-    const ledgerLen = ledgerRows(cfg, nodeId).length;
+    const ledgerLen = ledgerCount(cfg, nodeId);
     if (cached.getSnapshot().context.history.length === ledgerLen) {
       return { actor: cached, restored: false };
     }
@@ -1443,10 +1479,11 @@ function restoreOrCreateActor(cfg: AdapterConfig, nodeId: string, title?: string
     k
       .createActor(k.phaseStateMachine, { input: { nodeId, title: title ?? nodeId, owner: owner ?? "kanbanos" } })
       .start();
-  const ledger = ledgerRows(cfg, nodeId);
+  const ledgerLen = ledgerCount(cfg, nodeId);
   let actor: ActorLike;
   let restored = false;
-  if (ledger.length) {
+  if (ledgerLen > 0) {
+    const ledger = ledgerRows(cfg, nodeId);
     // The ledger is the source of truth whenever it is non-empty: the
     // snapshot cache is discarded (length equality alone can hide torn
     // DELETE+INSERT content) and history is rebuilt by replaying it.
@@ -1479,7 +1516,15 @@ function restoreOrCreateActor(cfg: AdapterConfig, nodeId: string, title?: string
         const parsed: unknown = JSON.parse(raw);
         if (!parsed || typeof parsed !== "object") throw new Error("malformed snapshot");
         const candidate = k.createActor(k.phaseStateMachine, { snapshot: parsed }).start();
-        if (candidate.getSnapshot().context.history.length === 0) snapActor = candidate;
+        const snap = candidate.getSnapshot();
+        if (
+          String(snap.value) === "proposed" &&
+          snap.context.history.length === 0 &&
+          !snap.context.gateQuestion &&
+          !snap.context.holdReason &&
+          !snap.context.holdOrigin
+        )
+          snapActor = candidate;
       }
     } catch {
       snapActor = undefined;
@@ -2308,6 +2353,7 @@ function flushOutboxImpl(): { flushed: number; remaining: number } {
   const remaining: string[] = [];
   const failedNodes = new Set<string>();
   let flushed = 0;
+  flushAppendLog = { outboxPath: cfg.outboxPath, lines: [] };
   for (const line of lines) {
     try {
       const entry = JSON.parse(line) as {
@@ -2470,6 +2516,8 @@ function flushOutboxImpl(): { flushed: number; remaining: number } {
   // Preserve those queued during the flush instead of truncating the
   // file to only the pre-flush remainder; appended re-queues of entries
   // already retained are dropped to avoid duplicates.
+  const selfAppended = flushAppendLog?.outboxPath === cfg.outboxPath ? flushAppendLog.lines : [];
+  flushAppendLog = null;
   let appended: string[] = [];
   try {
     const current = readFileSync(cfg.outboxPath, "utf8").split("\n").filter((l) => l.trim());
@@ -2509,9 +2557,62 @@ function flushOutboxImpl(): { flushed: number; remaining: number } {
     }
     return true;
   });
-  // F-2: entries queued during the flush (sub-events of an earlier
-  // intent) logically precede retained later entries for the same node.
-  let finalLines = [...freshAppended, ...remaining];
+  // Entries appended during the flush split by origin: sub-events this
+  // process re-queued while replaying an earlier intent logically
+  // precede retained later entries for the same node; appends by
+  // another process during the flush are later entries and must stay
+  // after every retained entry. flushAppendLog (recorded in toOutbox)
+  // distinguishes the two; blindly prepending all appended lines would
+  // reorder an external later entry ahead of retained earlier ones.
+  const nodeIdOfLine = (l: string): string | null => {
+    try {
+      const p = JSON.parse(l) as {
+        op?: string;
+        args?: { nodeId?: string; runId?: string; record?: { runId?: string; siteId?: string; ordinal?: number } };
+      };
+      const a = p.args ?? {};
+      if (typeof a.nodeId === "string" && a.nodeId) return a.nodeId;
+      if (p.op === "mirrorNodeTransition" && a.record) return deriveNodeId(a.record.runId ?? "", a.record.siteId ?? "", a.record.ordinal ?? 0);
+      if (p.op === "mirrorRunCreate" && a.record?.runId) return deriveRunNodeId(a.record.runId);
+      if (typeof a.runId === "string" && a.runId) return deriveRunNodeId(a.runId);
+      return null;
+    } catch {
+      return null;
+    }
+  };
+  const selfCounts = new Map<string, number>();
+  for (const l of selfAppended) selfCounts.set(l, (selfCounts.get(l) ?? 0) + 1);
+  const selfGroups = new Map<string | null, string[]>();
+  const selfOrder: Array<string | null> = [];
+  const externalAppended: string[] = [];
+  for (const l of freshAppended) {
+    const n = selfCounts.get(l) ?? 0;
+    if (n <= 0) {
+      externalAppended.push(l);
+      continue;
+    }
+    selfCounts.set(l, n - 1);
+    const nid = nodeIdOfLine(l);
+    if (!selfGroups.has(nid)) {
+      selfGroups.set(nid, []);
+      selfOrder.push(nid);
+    }
+    (selfGroups.get(nid) as string[]).push(l);
+  }
+  let finalLines: string[] = [];
+  const emittedSelf = new Set<string | null>();
+  for (const r of remaining) {
+    const nid = nodeIdOfLine(r);
+    if (nid !== null && selfGroups.has(nid) && !emittedSelf.has(nid)) {
+      finalLines.push(...(selfGroups.get(nid) as string[]));
+      emittedSelf.add(nid);
+    }
+    finalLines.push(r);
+  }
+  for (const nid of selfOrder) {
+    if (!emittedSelf.has(nid)) finalLines.push(...(selfGroups.get(nid) as string[]));
+  }
+  finalLines.push(...externalAppended);
   // Rewrite atomically (temp file + rename in the same directory) instead
   // of truncating in place: a crash mid-rewrite must not lose retained
   // entries, and entries appended by another process since the re-read
