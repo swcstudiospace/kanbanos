@@ -810,10 +810,13 @@ function mapFinishReason(stopReason: string | undefined): string {
 }
 
 function toolChoiceIsNone(toolChoice: unknown): boolean {
+  // Same acceptance domain as buildConverseRequest's object-form mapping
+  // ({type:"none"} -> {none:{}}): non-array objects only.
   return (
     toolChoice === "none" ||
     (typeof toolChoice === "object" &&
       toolChoice !== null &&
+      !Array.isArray(toolChoice) &&
       (toolChoice as Record<string, unknown>)["type"] === "none")
   );
 }

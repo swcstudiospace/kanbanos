@@ -235,7 +235,7 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
 
   it("azure JSON-looking credentials without tenantHost shape fail closed instead of becoming the api-key", async () => {
     const underlying = vi.fn<typeof fetch>(async () => Response.json({}));
-    for (const apiKey of ['{"apiKey":', '{"apiKey":"azure-key"}']) {
+    for (const apiKey of ['{"apiKey":', '{"apiKey":"azure-key"}', JSON.stringify({ apiKey: "azure-key", tenantHost: "my_res.openai.azure.com" }), JSON.stringify({ apiKey: "azure-key", tenantHost: "your-resource.openai.azure.com" }), JSON.stringify({ apiKey: "azure-key", tenantHost: "http://example.openai.azure.com" })]) {
       const shim = createAzureOpenAIResponsesFetch(underlying, apiKey, { expectedBaseUrl: "https://example.openai.azure.com/openai/v1" });
       await expect(shim("https://example.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/credential is malformed/);
     }

@@ -38,6 +38,35 @@ const AZURE_PLACEHOLDER_HOSTS: ReadonlySet<string> = new Set([
  * 绝不从 providerConfig.headers 的 x-kanbanos-azure-tenant-host 取 pin
  * （同一导入 bundle 可同时伪造 baseUrl 与该 header 使检查恒真）。
  */
+/**
+ * Same tenant-host shape as auth credential-entry login and bootstrap
+ * materialization (bare hostname or https URL; Azure first-label shape;
+ * placeholder rejected at decode): materialized credentials and the env
+ * pin are normalized here so a shape login would reject (e.g. an
+ * underscore first label) fails closed at decode instead of surfacing
+ * only later as a pin mismatch at fetch time.
+ */
+function normalizeAzureTenantPin(raw: string): string | undefined {
+  let parsed: URL;
+  try {
+    parsed = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `https://${raw}`);
+  } catch {
+    return undefined;
+  }
+  if (
+    parsed.protocol !== "https:" ||
+    parsed.port !== "" ||
+    parsed.username !== "" ||
+    parsed.password !== "" ||
+    AZURE_PLACEHOLDER_HOSTS.has(parsed.hostname) ||
+    parsed.hostname.startsWith("your-resource.") ||
+    !AZURE_ALLOWED_HOST.test(parsed.hostname)
+  ) {
+    return undefined;
+  }
+  return `https://${parsed.hostname}`;
+}
+
 function resolveAzureCredential(apiKey: string | undefined): { apiKey: string; tenantHost?: string } {
   const trimmed = apiKey?.trim();
   if (!trimmed) {
@@ -70,8 +99,11 @@ function resolveAzureCredential(apiKey: string | undefined): { apiKey: string; t
     if (EMBEDDED_WHITESPACE_OR_CONTROL.test(key.trim())) {
       throw new Error("Azure OpenAI credential is malformed; sign in again");
     }
-    const trimmedHost = tenantHost.trim();
-    return { apiKey: key.trim(), tenantHost: /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmedHost) ? trimmedHost : `https://${trimmedHost}` };
+    const normalizedTenantHost = normalizeAzureTenantPin(tenantHost.trim());
+    if (normalizedTenantHost === undefined) {
+      throw new Error("Azure OpenAI credential is malformed; sign in again");
+    }
+    return { apiKey: key.trim(), tenantHost: normalizedTenantHost };
   }
   if (EMBEDDED_WHITESPACE_OR_CONTROL.test(trimmed)) {
     throw new Error("Azure OpenAI credential is malformed; sign in again");
@@ -82,7 +114,7 @@ function resolveAzureCredential(apiKey: string | undefined): { apiKey: string; t
 function envAzureTenantPin(): string | undefined {
   const raw = process.env["KANBANOS_AZURE_TENANT_HOST"]?.trim();
   if (!raw) return undefined;
-  return /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `https://${raw}`;
+  return normalizeAzureTenantPin(raw);
 }
 
 /**

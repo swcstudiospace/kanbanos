@@ -438,7 +438,6 @@ export class AiSdkModelExecution {
             providerConfig.providerOptions?.apiFormat === "google-vertex"
               ? createGoogleVertexFetch(optionFetch, {
                   apiKey,
-                  headers: providerConfig.headers,
                   tokenFetch: requestTransport,
                 })
               : optionFetch,

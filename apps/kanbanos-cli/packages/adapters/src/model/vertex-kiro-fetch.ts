@@ -402,7 +402,6 @@ async function accessTokenForAdc(
  * prompt 送进攻击者 GCP project。location 缺省 global。project 字符集不允许
  * 点/波浪号等路径外字符（仅字母数字与连字符）。 */
 function resolveVertexProjectLocation(
-  _options: { headers: Record<string, string> | undefined },
   credential?: { project?: string; location?: string },
 ): { project: string; location: string } {
   const firstNonEmpty = (...values: Array<string | undefined>): string | undefined => {
@@ -461,7 +460,6 @@ export function createGoogleVertexFetch(
   underlying: typeof fetch,
   options: {
     apiKey?: string;
-    headers?: Record<string, string>;
     /** token 交换专用 transport（option-map 之下）。必填：缺失时 fail-closed，绝不回落 underlying
      * （underlying 在 model-execution 是 optionFetch，token 表单 body 会被其 capture/解析路径处理）。 */
     tokenFetch?: typeof fetch;
@@ -529,7 +527,7 @@ export function createGoogleVertexFetch(
     if (options.tokenFetch === undefined) {
       throw new Error("Google Vertex ADC token exchange requires a dedicated tokenFetch transport; refusing to send the token form through the model-request transport");
     }
-    const { project, location } = resolveVertexProjectLocation(options, adcCredential);
+    const { project, location } = resolveVertexProjectLocation(adcCredential);
     const accessToken = await accessTokenForAdc(options.tokenFetch, adcCredential);
     const headers = new Headers(input instanceof Request ? input.headers : undefined);
     if (init?.headers !== undefined) {
@@ -737,10 +735,13 @@ function decodeKiroCredentialParts(apiKey: string | undefined): KiroCredentialPa
 }
 
 function toolChoiceIsNone(toolChoice: unknown): boolean {
+  // Same acceptance domain as assertKiroToolChoiceSupported: the string
+  // "none" or a non-array object {type:"none"}.
   return (
     toolChoice === "none" ||
     (typeof toolChoice === "object" &&
       toolChoice !== null &&
+      !Array.isArray(toolChoice) &&
       (toolChoice as Record<string, unknown>)["type"] === "none")
   );
 }

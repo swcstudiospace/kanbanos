@@ -758,6 +758,14 @@ describe("bedrock-converse-stream wire mapping", () => {
       expect(streamed).toContain("hi-text");
       expect(streamed).not.toContain("tool_calls");
       expect(streamed).toContain('"finish_reason":"stop"');
+      // Object form {type:"none"} (accepted by buildConverseRequest) suppresses identically.
+      const objectBody = (await (await shim(url, { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }], tools, tool_choice: { type: "none" } }) })).json()) as { choices: Array<{ message: { content: string; tool_calls?: unknown[] }; finish_reason: string }> };
+      expect(objectBody.choices[0]?.message.content).toBe("hi-text");
+      expect(objectBody.choices[0]?.message.tool_calls).toBeUndefined();
+      expect(objectBody.choices[0]?.finish_reason).toBe("stop");
+      const objectStreamed = await (await shim(url, { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }], tools, tool_choice: { type: "none" }, stream: true }) })).text();
+      expect(objectStreamed).not.toContain("tool_calls");
+      expect(objectStreamed).toContain('"finish_reason":"stop"');
   });
 
   it("oversized error body is capped (stream cancelled) and still becomes an OpenAI-shaped error", async () => {

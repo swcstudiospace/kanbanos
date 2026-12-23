@@ -208,7 +208,7 @@ describe("google-vertex / kiro-api wire mapping", () => {
     const big = JSON.stringify({ access_token: "ya29.big", expires_in: 3600, pad: "x".repeat(1024 * 1024) });
     const tokenFetch = vi.fn<typeof fetch>(async () => new Response(big));
     const underlying = vi.fn<typeof fetch>(async () => Response.json({}));
-    const shim = createGoogleVertexFetch(underlying, { apiKey: adcPath, headers: { "x-kanbanos-vertex-project": "p", "x-kanbanos-vertex-location": "us-central1" }, tokenFetch });
+    const shim = createGoogleVertexFetch(underlying, { apiKey: adcPath, tokenFetch });
     await expect(
       shim("https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent", { method: "POST", body: "{}" }),
     ).rejects.toThrow(/1MiB/);
@@ -225,7 +225,7 @@ describe("google-vertex / kiro-api wire mapping", () => {
         return new Response('{"access_token":"ya29.huge","expires_in":1e999}');
       });
       const underlying = vi.fn<typeof fetch>(async () => Response.json({}));
-      const shim = createGoogleVertexFetch(underlying, { apiKey: adcPath, headers: { "x-kanbanos-vertex-project": "p", "x-kanbanos-vertex-location": "us-central1" }, tokenFetch });
+      const shim = createGoogleVertexFetch(underlying, { apiKey: adcPath, tokenFetch });
       const url = "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent";
       await shim(url, { method: "POST", body: "{}" });
       expect(tokenCalls).toBe(1);
@@ -358,7 +358,6 @@ describe("google-vertex / kiro-api wire mapping", () => {
     });
     const shim = createGoogleVertexFetch(underlying, {
       apiKey: adcPath,
-      headers: { "x-kanbanos-vertex-project": "kanbanos-proj", "x-kanbanos-vertex-location": "us-central1" },
       tokenFetch,
     });
     await shim(
@@ -421,7 +420,7 @@ describe("google-vertex / kiro-api wire mapping", () => {
     const tokenFetch = vi.fn<typeof fetch>(async () => Response.json({ access_token: "ya29.vertex-test", expires_in: 3600 }));
     let seen: Request | undefined;
     const underlying = vi.fn<typeof fetch>(async (input) => { seen = new Request(input); return Response.json({}); });
-    const shim = createGoogleVertexFetch(underlying, { apiKey: adcPath, headers: { "x-kanbanos-vertex-project": "p", "x-kanbanos-vertex-location": "us-central1" }, tokenFetch });
+    const shim = createGoogleVertexFetch(underlying, { apiKey: adcPath, tokenFetch });
     const controller = new AbortController();
     await shim(new Request("https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent", { method: "GET", headers: { "x-kanbanos-vertex-project": "p" } }), { method: "POST", body: '{"q":1}', signal: controller.signal, headers: { "x-extra": "1" } });
     expect(seen?.method).toBe("POST");
@@ -605,7 +604,7 @@ describe("google-vertex / kiro-api wire mapping", () => {
       return Response.json({ access_token: `tok-${rt}`, expires_in: 3600 });
     });
     const underlying = vi.fn<typeof fetch>(async (input, init) => { authorizations.push(new Request(input, init).headers.get("authorization")); return Response.json({}); });
-    const shim = createGoogleVertexFetch(underlying, { apiKey: adcPath, headers: { "x-kanbanos-vertex-project": "p", "x-kanbanos-vertex-location": "us-central1" }, tokenFetch });
+    const shim = createGoogleVertexFetch(underlying, { apiKey: adcPath, tokenFetch });
     const url = "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent";
     await shim(url, { method: "POST", body: "{}" });
     const rawPath = (JSON.parse(adcPath) as { adcPath: string }).adcPath;
@@ -621,7 +620,7 @@ describe("google-vertex / kiro-api wire mapping", () => {
     const savedProjectEnv = ["GOOGLE_CLOUD_PROJECT", "GCP_PROJECT", "GCLOUD_PROJECT"].map((name) => [name, process.env[name]] as const);
     for (const [name] of savedProjectEnv) delete process.env[name];
     try {
-      const missingProject = createGoogleVertexFetch(underlying, { apiKey: JSON.stringify({ adcPath: "/nonexistent/adc.json", adcSha256: "0".repeat(64) }), headers: {}, tokenFetch });
+      const missingProject = createGoogleVertexFetch(underlying, { apiKey: JSON.stringify({ adcPath: "/nonexistent/adc.json", adcSha256: "0".repeat(64) }), tokenFetch });
       await expect(missingProject("https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent", { method: "POST", body: "{}" })).rejects.toThrow(/project is required/);
     } finally {
       for (const [name, value] of savedProjectEnv) {
@@ -633,7 +632,7 @@ describe("google-vertex / kiro-api wire mapping", () => {
     expect(underlying).not.toHaveBeenCalled();
 
     const capturing = vi.fn<typeof fetch>(async () => Response.json({}));
-    const shim = createGoogleVertexFetch(capturing, { apiKey: "/nonexistent/adc.json", headers: { "x-kanbanos-vertex-project": "p" }, tokenFetch });
+    const shim = createGoogleVertexFetch(capturing, { apiKey: "/nonexistent/adc.json", tokenFetch });
     // Non-publisher passthrough is allowlist-bound too: off-Google / http /
     // relative URLs refuse before the model body reaches underlying.
     await expect(shim("https://example.com/other", { method: "POST", headers: { "x-goog-api-key": "secret-key", authorization: "[REDACTED]", "x-kanbanos-vertex-adc-path": "/nonexistent/adc.json", "x-custom": "keep" }, body: "{}" })).rejects.toThrow(/aiplatform\.googleapis\.com/);
@@ -654,7 +653,7 @@ describe("google-vertex / kiro-api wire mapping", () => {
     const tokenFetch = vi.fn<typeof fetch>(async () => Response.json({ access_token: "tok", expires_in: 3600 }));
     const underlying = vi.fn<typeof fetch>(async () => Response.json({}));
     const secret = "AIzaSyRealSecretKeyValue1234567890";
-    const shim = createGoogleVertexFetch(underlying, { apiKey: secret, headers: { "x-kanbanos-vertex-project": "p" }, tokenFetch });
+    const shim = createGoogleVertexFetch(underlying, { apiKey: secret, tokenFetch });
     const error = await shim("https://aiplatform.googleapis.com/v1/models/gemini-2.5-flash:generateContent", { method: "POST", body: "{}" }).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).not.toContain(secret);
@@ -662,32 +661,32 @@ describe("google-vertex / kiro-api wire mapping", () => {
     expect(tokenFetch).not.toHaveBeenCalled();
     expect(underlying).not.toHaveBeenCalled();
     const slashSecret = "AIzaSecret/WithSlashValue123456";
-    const slashShim = createGoogleVertexFetch(underlying, { apiKey: slashSecret, headers: { "x-kanbanos-vertex-project": "p" }, tokenFetch });
+    const slashShim = createGoogleVertexFetch(underlying, { apiKey: slashSecret, tokenFetch });
     const slashError = await slashShim("https://aiplatform.googleapis.com/v1/models/gemini-2.5-flash:generateContent", { method: "POST", body: "{}" }).catch((e: unknown) => e);
     expect((slashError as Error).message).not.toContain(slashSecret);
     expect((slashError as Error).message).toMatch(/not an ADC/i);
     expect(tokenFetch).not.toHaveBeenCalled();
     // Slash-containing secret ending .json is not a path; bare filename is.
-    const slashJsonShim = createGoogleVertexFetch(underlying, { apiKey: "AIzaSecret/abc.json", headers: { "x-kanbanos-vertex-project": "p" }, tokenFetch });
+    const slashJsonShim = createGoogleVertexFetch(underlying, { apiKey: "AIzaSecret/abc.json", tokenFetch });
     const slashJsonError = await slashJsonShim("https://aiplatform.googleapis.com/v1/models/gemini-2.5-flash:generateContent", { method: "POST", body: "{}" }).catch((e: unknown) => e);
     expect((slashJsonError as Error).message).toMatch(/not an ADC/i);
-    const bareShim = createGoogleVertexFetch(underlying, { apiKey: "creds.json", headers: { "x-kanbanos-vertex-project": "p" }, tokenFetch });
+    const bareShim = createGoogleVertexFetch(underlying, { apiKey: "creds.json", tokenFetch });
     const bareError = await bareShim("https://aiplatform.googleapis.com/v1/models/gemini-2.5-flash:generateContent", { method: "POST", body: "{}" }).catch((e: unknown) => e);
     expect((bareError as Error).message).toMatch(/not an ADC/i);
     // Relative/traversal and non-contained absolute paths are rejected at runtime (no ambient ADC).
     for (const relKey of ["../creds.json", "./creds.json", "sub/creds.json"]) {
-      const relShim = createGoogleVertexFetch(underlying, { apiKey: relKey, headers: { "x-kanbanos-vertex-project": "p" }, tokenFetch });
+      const relShim = createGoogleVertexFetch(underlying, { apiKey: relKey, tokenFetch });
       const relError = await relShim("https://aiplatform.googleapis.com/v1/models/gemini-2.5-flash:generateContent", { method: "POST", body: "{}" }).catch((e: unknown) => e);
       expect((relError as Error).message).toMatch(/not an ADC/i);
       expect((relError as Error).message).not.toContain(relKey);
     }
-    const outsideShim = createGoogleVertexFetch(underlying, { apiKey: "/nonexistent-outside/adc.json", headers: { "x-kanbanos-vertex-project": "p" }, tokenFetch });
+    const outsideShim = createGoogleVertexFetch(underlying, { apiKey: "/nonexistent-outside/adc.json", tokenFetch });
     const outsideError = await outsideShim("https://aiplatform.googleapis.com/v1/models/gemini-2.5-flash:generateContent", { method: "POST", body: "{}" }).catch((e: unknown) => e);
     expect((outsideError as Error).message).toMatch(/not an ADC/i);
     expect((outsideError as Error).message).not.toContain("/nonexistent-outside/adc.json");
     expect(tokenFetch).not.toHaveBeenCalled();
     // Missing tokenFetch fails closed instead of falling back to underlying.
-    const noTokenShim = createGoogleVertexFetch(underlying, { apiKey: JSON.stringify({ adcPath: "/nonexistent/adc.json", adcSha256: "0".repeat(64) }), headers: { "x-kanbanos-vertex-project": "p" } });
+    const noTokenShim = createGoogleVertexFetch(underlying, { apiKey: JSON.stringify({ adcPath: "/nonexistent/adc.json", adcSha256: "0".repeat(64) }) });
     await expect(noTokenShim("https://aiplatform.googleapis.com/v1/models/gemini-2.5-flash:generateContent", { method: "POST", body: "{}" })).rejects.toThrow(/tokenFetch/);
     expect(tokenFetch).not.toHaveBeenCalled();
   });
@@ -742,7 +741,7 @@ describe("google-vertex / kiro-api wire mapping", () => {
   it("vertex publisher-shaped URL on a non-Google host refuses before token minting", async () => {
     const tokenFetch = vi.fn<typeof fetch>(async () => Response.json({ access_token: "tok", expires_in: 3600 }));
     const underlying = vi.fn<typeof fetch>(async () => Response.json({}));
-    const shim = createGoogleVertexFetch(underlying, { apiKey: "/nonexistent/adc.json", headers: { "x-kanbanos-vertex-project": "p" }, tokenFetch });
+    const shim = createGoogleVertexFetch(underlying, { apiKey: "/nonexistent/adc.json", tokenFetch });
     await expect(shim("https://evil.example.com/v1/publishers/google/models/gemini-2.5-flash:generateContent", { method: "POST", body: "{}" })).rejects.toThrow(/googleapis\.com/);
     await expect(shim("http://aiplatform.googleapis.com/v1/models/gemini-2.5-flash:generateContent", { method: "POST", body: "{}" })).rejects.toThrow(/googleapis\.com/);
     expect(tokenFetch).not.toHaveBeenCalled();
@@ -775,6 +774,16 @@ describe("google-vertex / kiro-api wire mapping", () => {
     const text = await streamed.text();
     expect(text).not.toContain("tool_calls");
     expect(text).toContain('"finish_reason":"stop"');
+    // Object form {type:"none"} (accepted by assertKiroToolChoiceSupported) suppresses identically.
+    const objectRes = await shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }], tools, tool_choice: { type: "none" } }) });
+    const objectBody = (await objectRes.json()) as { choices: Array<{ message: { tool_calls?: unknown[] }; finish_reason: string }> };
+    expect(seenTools).toBeUndefined();
+    expect(objectBody.choices[0]?.message.tool_calls).toBeUndefined();
+    expect(objectBody.choices[0]?.finish_reason).toBe("stop");
+    const objectStreamed = await shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }], tools, tool_choice: { type: "none" }, stream: true }) });
+    const objectText = await objectStreamed.text();
+    expect(objectText).not.toContain("tool_calls");
+    expect(objectText).toContain('"finish_reason":"stop"');
   });
 
   it("kiro rejects a frame with a bad message CRC; credentialed calls use redirect:error", async () => {
@@ -831,7 +840,7 @@ describe("google-vertex / kiro-api wire mapping", () => {
     const underlying = vi.fn<typeof fetch>(async () => Response.json({}));
     const baseCredential = JSON.parse(adc) as Record<string, string>;
     for (const bad of [{ project: "a/b" }, { project: "../evil" }, { location: "us/../x" }, { location: "a/b" }]) {
-      const shim = createGoogleVertexFetch(underlying, { apiKey: JSON.stringify({ ...baseCredential, ...bad }), headers: { "x-kanbanos-vertex-project": "p", "x-kanbanos-vertex-location": "us-central1" }, tokenFetch });
+      const shim = createGoogleVertexFetch(underlying, { apiKey: JSON.stringify({ ...baseCredential, ...bad }), tokenFetch });
       await expect(shim("https://aiplatform.googleapis.com/v1/models/m:generateContent", { method: "POST", body: "{}" })).rejects.toThrow(/invalid/);
     }
     expect(tokenFetch).not.toHaveBeenCalled();
@@ -842,7 +851,7 @@ describe("google-vertex / kiro-api wire mapping", () => {
     const adcPath = writeAdcFile({ type: "authorized_user", client_id: "cid", client_secret: "cs", refresh_token: "rt" });
     const tokenFetch = vi.fn<typeof fetch>(async () => Response.json({ access_token: "tok", expires_in: 3600 }));
     const underlying = vi.fn<typeof fetch>(async () => Response.json({}));
-    const shim = createGoogleVertexFetch(underlying, { apiKey: adcPath, headers: { "x-kanbanos-vertex-project": "p" }, tokenFetch });
+    const shim = createGoogleVertexFetch(underlying, { apiKey: adcPath, tokenFetch });
     await expect(shim("https://storage.googleapis.com/v1/models/m:generateContent", { method: "POST", body: "{}" })).rejects.toThrow(/aiplatform\.googleapis\.com/);
     await expect(shim("https://evil-googleapis.com/v1/models/m:generateContent", { method: "POST", body: "{}" })).rejects.toThrow(/aiplatform\.googleapis\.com/);
     expect(tokenFetch).not.toHaveBeenCalled();
@@ -862,7 +871,6 @@ describe("google-vertex / kiro-api wire mapping", () => {
       for (const apiKey of [undefined, "vertex-adc"] as const) {
         const shim = createGoogleVertexFetch(underlying, {
           ...(apiKey !== undefined ? { apiKey } : {}),
-          headers: { "x-kanbanos-vertex-project": "p", "x-kanbanos-vertex-adc-path": adcPath },
           tokenFetch,
         });
         await expect(shim("https://aiplatform.googleapis.com/v1/models/m:generateContent", { method: "POST", body: "{}" })).rejects.toThrow(/ambient ADC files are not used/);
