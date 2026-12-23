@@ -66,4 +66,59 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     const raw = JSON.stringify({ contents: [{ role: "model", parts: [{ text: POISON }] }] });
     expect(stripVertexAssistantTextForToolsEnabled(raw)).toBeUndefined();
   });
+
+  it("google-interactions: blanks model_output/thought text and signatures, keeps function_result and user_input", () => {
+    const raw = JSON.stringify({
+      model: "gemini-x",
+      store: false,
+      tools: [{ type: "function", name: "f", parameters: { type: "object" } }],
+      input: [
+        { type: "user_input", content: [{ type: "text", text: "USER-TEXT" }] },
+        { type: "thought", signature: "sig", content: [{ type: "text", text: POISON }] },
+        { type: "model_output", content: [{ type: "text", text: POISON }] },
+        { type: "function_call", id: "c1", name: "f", arguments: "{}" },
+        { type: "function_result", id: "c1", name: "f", result: "ok" },
+      ],
+    });
+    const stripped = stripVertexAssistantTextForToolsEnabled(raw);
+    expect(stripped).toBeDefined();
+    expect(stripped).not.toContain(POISON);
+    expect(stripped).not.toContain("sig");
+    expect(stripped).toContain("USER-TEXT");
+    expect(stripped).toContain("function_result");
+    expect(stripped).toContain("function_call");
+  });
+
+  it("google-interactions: no-op without tools or tool history", () => {
+    const raw = JSON.stringify({
+      input: [{ type: "model_output", content: [{ type: "text", text: POISON }] }],
+    });
+    expect(stripVertexAssistantTextForToolsEnabled(raw)).toBeUndefined();
+  });
+
+  it("google-generative-ai: tools advertised without functionDeclarations still trigger stripping", () => {
+    const raw = JSON.stringify({
+      tools: [{ googleSearch: {} }],
+      contents: [{ role: "model", parts: [{ text: POISON }] }],
+    });
+    const stripped = stripVertexAssistantTextForToolsEnabled(raw);
+    expect(stripped).toBeDefined();
+    expect(stripped).not.toContain(POISON);
+  });
+
+  it("google-generative-ai: functionCall-only history triggers stripping and drops signature on non-text parts", () => {
+    const raw = JSON.stringify({
+      contents: [
+        { role: "model", parts: [{ text: POISON }, { functionCall: { name: "f", args: {} }, thoughtSignature: "sig" }] },
+        { role: "user", parts: [{ text: "USER-TEXT" }] },
+      ],
+    });
+    const stripped = stripVertexAssistantTextForToolsEnabled(raw);
+    expect(stripped).toBeDefined();
+    expect(stripped).not.toContain(POISON);
+    expect(stripped).not.toContain("thoughtSignature");
+    expect(stripped).not.toContain("sig");
+    expect(stripped).toContain("functionCall");
+    expect(stripped).toContain("USER-TEXT");
+  });
 });

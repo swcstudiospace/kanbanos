@@ -529,41 +529,89 @@ async function readVertexRequestText(input: RequestInfo | URL, init?: RequestIni
   return undefined;
 }
 
-/** Provenance stripping for credentialed Vertex (same discipline as the Azure/Bedrock/Kiro/Ollama strippers):
- * prior model-role text may have originated from an unauthenticated keyless loopback turn, so on a
- * tools-enabled generateContent turn (functionDeclarations advertised unless toolConfig mode is NONE, or a
- * functionResponse part present) model text is blanked before replay — functionCall/functionResponse parts
- * (locally produced) are kept. The blanked part's thoughtSignature is dropped with its text: the signature
- * attests to the original part content, so carrying it over blanked text would misrepresent it. */
+/** Provenance stripping for credentialed Vertex and non-Vertex Google (same discipline as the
+ * Azure/Bedrock/Kiro/Ollama strippers): prior model-role text may have originated from an
+ * unauthenticated keyless loopback turn, so on a tools-enabled turn model text is blanked before
+ * replay — functionCall/functionResponse parts (locally produced) are kept. Covers both Google
+ * wire shapes: generateContent (`contents[].parts[].text`, `tools[]` in any advertised form) and
+ * Interactions (`input[]` model_output/thought items, flat `tools[]` function entries,
+ * function_call/function_result history). The trigger is any advertised tool (not only
+ * functionDeclarations), a present function-calling config / tool_choice, or tool history.
+ * thoughtSignature/signature is dropped from every part/item of a stripped model turn (not only
+ * text parts): a signature attests to the original part content, so carrying it over blanked or
+ * non-text parts would misrepresent it. */
 export function stripVertexAssistantTextForToolsEnabled(raw: string): string | undefined {
   let parsed: unknown;
   try { parsed = JSON.parse(raw) as unknown; } catch { return undefined; }
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
   const record = parsed as Record<string, unknown>;
-  const toolConfig = typeof record["toolConfig"] === "object" && record["toolConfig"] !== null && !Array.isArray(record["toolConfig"])
-    ? record["toolConfig"] as Record<string, unknown> : undefined;
-  const fnConfig = typeof toolConfig?.["functionCallingConfig"] === "object" && toolConfig["functionCallingConfig"] !== null && !Array.isArray(toolConfig["functionCallingConfig"])
-    ? toolConfig["functionCallingConfig"] as Record<string, unknown> : undefined;
-  const choiceNone = fnConfig?.["mode"] === "NONE";
-  const contents = Array.isArray(record["contents"]) ? record["contents"] : [];
   const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
-  const hasFunctionDeclarations = Array.isArray(record["tools"]) && record["tools"].some((tool) =>
-    isRecord(tool) && Array.isArray(tool["functionDeclarations"]) && tool["functionDeclarations"].length > 0);
-  const hasFunctionResponse = contents.some((content) => isRecord(content) && Array.isArray(content["parts"]) &&
-    content["parts"].some((part) => isRecord(part) && isRecord(part["functionResponse"])));
-  if (choiceNone || (!hasFunctionDeclarations && !hasFunctionResponse)) return undefined;
+  const fnConfig =
+    (isRecord(record["toolConfig"]) && isRecord(record["toolConfig"]["functionCallingConfig"])
+      ? record["toolConfig"]["functionCallingConfig"] as Record<string, unknown>
+      : undefined) ??
+    (isRecord(record["tool_config"]) && isRecord(record["tool_config"]["function_calling_config"])
+      ? record["tool_config"]["function_calling_config"] as Record<string, unknown>
+      : undefined);
+  const toolChoice = record["tool_choice"] ?? record["toolChoice"];
+  const choiceNone =
+    fnConfig?.["mode"] === "NONE" ||
+    fnConfig?.["mode"] === "none" ||
+    toolChoice === "none" ||
+    (isRecord(toolChoice) && (toolChoice["type"] === "none" || toolChoice["mode"] === "NONE" || toolChoice["mode"] === "none"));
+  const contents = Array.isArray(record["contents"]) ? record["contents"] : [];
+  const input = Array.isArray(record["input"]) ? record["input"] : [];
+  // Any advertised tool triggers stripping — functionDeclarations, flat Interactions
+  // {type:"function",name} entries, built-in tool objects, or a tools list in any other shape.
+  const hasAdvertisedTools =
+    (Array.isArray(record["tools"]) && record["tools"].length > 0) || fnConfig !== undefined || (toolChoice !== undefined && toolChoice !== null);
+  const TOOL_ITEM_TYPES = new Set(["function_call", "function_result", "function_response", "tool_call", "tool_result", "tool_use"]);
+  const typeOf = (v: Record<string, unknown>): string => (typeof v["type"] === "string" ? v["type"] : "");
+  const hasToolHistory =
+    contents.some((content) => isRecord(content) && Array.isArray(content["parts"]) &&
+      content["parts"].some((part) => isRecord(part) &&
+        (isRecord(part["functionResponse"]) || isRecord(part["functionCall"]) || isRecord(part["functionRequest"]) || TOOL_ITEM_TYPES.has(typeOf(part))))) ||
+    input.some((item) => isRecord(item) &&
+      (TOOL_ITEM_TYPES.has(typeOf(item)) || isRecord(item["functionCall"]) || isRecord(item["function_result"]) || isRecord(item["functionResult"])));
+  if (choiceNone || (!hasAdvertisedTools && !hasToolHistory)) return undefined;
   let changed = false;
-  for (const content of contents) {
-    if (!isRecord(content) || content["role"] !== "model" || !Array.isArray(content["parts"])) continue;
-    const parts = content["parts"] as unknown[];
-    for (let i = 0; i < parts.length; i += 1) {
-      const part = parts[i];
-      if (typeof part === "string" && part !== "") { parts[i] = ""; changed = true; }
-      else if (isRecord(part) && typeof part["text"] === "string" && part["text"] !== "") {
-        part["text"] = "";
-        delete part["thoughtSignature"];
-        changed = true;
+  const KEEP_PAYLOAD_KEYS = new Set(["functionCall", "functionResponse", "functionRequest", "function_result", "functionResult", "arguments", "result", "output"]);
+  const dropSignatures = (node: Record<string, unknown>): void => {
+    for (const key of ["thoughtSignature", "signature", "thought_signature"]) {
+      if (key in node) { delete node[key]; changed = true; }
+    }
+  };
+  const blankTextIn = (node: unknown): void => {
+    if (typeof node === "string") return; // bare strings are blanked by their parent container below
+    if (Array.isArray(node)) {
+      for (let i = 0; i < node.length; i += 1) {
+        const value = node[i];
+        if (typeof value === "string" && value !== "") { node[i] = ""; changed = true; }
+        else blankTextIn(value);
       }
+      return;
+    }
+    if (!isRecord(node)) return;
+    dropSignatures(node);
+    if (TOOL_ITEM_TYPES.has(typeOf(node))) return; // locally produced tool call/result: keep payload (signatures already dropped)
+    for (const key of ["text", "summary", "content"]) {
+      if (typeof node[key] === "string" && node[key] !== "") { node[key] = ""; changed = true; }
+    }
+    for (const [key, value] of Object.entries(node)) {
+      if (KEEP_PAYLOAD_KEYS.has(key)) continue;
+      blankTextIn(value);
+    }
+  };
+  for (const content of contents) {
+    if (!isRecord(content) || (content["role"] !== "model" && content["role"] !== "assistant")) continue;
+    blankTextIn(content["parts"] ?? content);
+    dropSignatures(content);
+  }
+  const MODEL_ITEM_TYPES = new Set(["model_output", "thought"]);
+  for (const item of input) {
+    if (!isRecord(item)) continue;
+    if (item["role"] === "model" || item["role"] === "assistant" || MODEL_ITEM_TYPES.has(typeOf(item))) {
+      blankTextIn(item);
     }
   }
   return changed ? JSON.stringify(record) : undefined;
