@@ -64,10 +64,10 @@ Token 只用于 manifest 请求，不写入 URL、日志或 updater 全局请求
 下载不携带该 Token。凭据读取失败时，只记录固定、不含异常正文的 warn，继续发送不带
 Authorization 的 manifest 请求；不清理登录态。Token 内容不合法时也省略该头。
 
-回归入口 `node packages/desktop/scripts/auto-update-source-security-smoke.mjs` 使用隔离
-Electron 和本地 HTTP 服务，检查未登录、登录、切账号、退出、非法字符、读取抛错及恢复后的
-请求头，并确认下载请求不携带登录 Token、降级日志不含异常正文；同一场景也随
-`--appimage`、`--nsis` 运行。
+回归入口已退役（2026-12-22，SPE-52290）：源安全 smoke 夹具已删除，
+其断言的登录态 Bearer 合同随 `applyGitHubUpdateProvider` 一并删除，
+剩余行为以 `autoUpdater.ts` 源码与工程测试为准。
+
 
 响应体保持 electron-builder 生成的 `latest*.yml` 格式，例如：
 

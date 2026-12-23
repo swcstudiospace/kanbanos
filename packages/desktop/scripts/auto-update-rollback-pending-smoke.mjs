@@ -5,7 +5,7 @@
 //         且 pending 永不清除，每次启动重复。
 // 修复后：先向 manifest 确认。仍提供 3.19.1 则命中缓存直接安装；已回滚则撤掉提示并清除 pending。
 //
-// 复用 auto-update-source-security-smoke.mjs 的隔离方式：esbuild 打包真实 autoUpdater.ts，
+// 隔离方式：esbuild 打包真实 autoUpdater.ts，
 // 本机 HTTP 服务充当更新源，安装走 renderer 使用的同一 IPC 入口。
 // 每个 scenario 分两个 Electron 进程：进程 A 真实下载落盘，进程 B 模拟重启后的用户操作。
 // 不等于真实 AppImage 文件替换验收。
