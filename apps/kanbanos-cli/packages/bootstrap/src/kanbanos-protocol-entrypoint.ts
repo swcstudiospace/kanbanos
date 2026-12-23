@@ -231,17 +231,22 @@ export function recordProtocolRealmDisableAttemptsOnFailure(input: {
     }
   };
   try {
-    const remaining = [...(input.alreadyRecorded ?? [])];
+    // Source-set membership, never consumed: duplicate Realm attempts
+    // sharing one source (e.g. env + flag both `--disable-connector`) must
+    // not let the second slip past `alreadyRecorded` and re-record.
+    const alreadyRecorded = new Set(input.alreadyRecorded ?? []);
+    const seenRealmSources = new Set<string>();
     const attempts = input.collectAttempts().filter((attempt) => {
-      // Only Realm attempts consume `alreadyRecorded`: `recordRealmDisableAttempts`
+      // Only Realm attempts consult `alreadyRecorded`: `recordRealmDisableAttempts`
       // records realm ids only, so those sources came from realm attempts. A
-      // non-Realm attempt sharing the source must not splice the entry ahead
+      // non-Realm attempt sharing the source must not consume the entry ahead
       // of the Realm attempt and cause it to be recorded twice.
       if (attempt.id !== "realm") return true;
-      const index = remaining.indexOf(attempt.source);
-      if (index === -1) return true;
-      remaining.splice(index, 1);
-      return false;
+      if (alreadyRecorded.has(attempt.source) || seenRealmSources.has(attempt.source)) {
+        return false;
+      }
+      seenRealmSources.add(attempt.source);
+      return true;
     });
     const recorded = recordProtocolRealmDisableAttempts({
       attempts,
@@ -278,25 +283,40 @@ export function recordProtocolRealmDisableAttemptsOnFailure(input: {
 }
 
 /**
- * True when a per-session app must provision its own Realm plugin: the
- * startup plan honoured a dev-only `off` (so no startup-global plugin was
- * registered), yet the caller's `read_only` narrowing made the session env
- * `read_only`. Env semantics alone would claim a Realm session that has no
- * plugin/provision behind it, so the entrypoint creates a per-session
- * plugin for exactly this case (and fails session creation if that throws,
- * rather than silently handing out a plugin-less `read_only` session).
+ * True when a per-session app must provision its own Realm plugin: no
+ * startup-global plugin exists, yet the session env claims Realm
+ * semantics (`read_only`/`on`, or — when the startup plan was not
+ * honoured-off — an unset value that downstream would provision-derive).
+ * This covers caller `read_only` narrowing of a honoured-off startup, the
+ * routing-failure path (no plan: the overlay forces `read_only`), and the
+ * post-routing plugin-creation-failure path (a kept plan still claims
+ * `on`/`read_only` while the startup plugin was cleared). Env semantics
+ * alone would claim a Realm session with no plugin/provision behind it,
+ * so the entrypoint creates a per-session plugin for exactly these cases
+ * (and fails session creation if that throws, rather than silently
+ * handing out a plugin-less session). A honoured-off `off` session needs
+ * none: host ports own it.
  */
 export function needsPerSessionRealmPlugin(input: {
   readonly sessionEnv: Readonly<Record<string, string | undefined>>;
   readonly offHonoured: boolean;
   readonly hasStartupRealmPlugin: boolean;
 }): boolean {
-  if (!input.offHonoured || input.hasStartupRealmPlugin) return false;
-  return Object.keys(input.sessionEnv).some(
-    (key) =>
-      key.toLowerCase() === REALM_ENV_KEY.toLowerCase() &&
-      parseRealmModeEnv(input.sessionEnv[key]) === "read_only",
-  );
+  if (input.hasStartupRealmPlugin) return false;
+  let claimed = false;
+  let offClaimed = false;
+  for (const key of Object.keys(input.sessionEnv)) {
+    if (key.toLowerCase() !== REALM_ENV_KEY.toLowerCase()) continue;
+    const mode = parseRealmModeEnv(input.sessionEnv[key]);
+    if (mode === "off") offClaimed = true;
+    else if (mode !== undefined) claimed = true;
+  }
+  if (claimed) return true;
+  if (offClaimed) return false;
+  // Unset: behind a honoured-off startup the host ports own the session;
+  // otherwise only a routing/plugin-creation failure leaves a
+  // plugin-less session, and it must provision (fail closed on throw).
+  return !input.offHonoured;
 }
 
 // Realm env sanitisation is owned by `@kanbanos/realm-client`: both the Realm

@@ -125,6 +125,37 @@ describe("recordProtocolRealmDisableAttemptsOnFailure (F-3 catch path)", () => {
     expect(failures).toEqual([]);
   });
 
+  it("F-7: duplicate Realm attempts sharing one source are not re-recorded after that source already landed", () => {
+    const duplicates = [
+      { id: "realm", source: "flag:--disable-connector" },
+      { id: "realm", source: "flag:--disable-connector" },
+    ];
+    const warned: string[] = [];
+    const failures: unknown[] = [];
+    expect(
+      recordProtocolRealmDisableAttemptsOnFailure({
+        collectAttempts: () => duplicates,
+        alreadyRecorded: ["flag:--disable-connector"],
+        offHonoured: false,
+        warn: (source) => warned.push(source),
+        onFailure: (error) => failures.push(error),
+      }),
+    ).toEqual([]);
+    expect(warned).toEqual([]);
+    expect(failures).toEqual([]);
+    // With nothing recorded yet, the duplicated source is recorded once.
+    expect(
+      recordProtocolRealmDisableAttemptsOnFailure({
+        collectAttempts: () => duplicates,
+        offHonoured: false,
+        warn: (source) => warned.push(source),
+        onFailure: (error) => failures.push(error),
+      }),
+    ).toEqual(["flag:--disable-connector"]);
+    expect(warned).toEqual(["flag:--disable-connector"]);
+    expect(failures).toEqual([]);
+  });
+
   it("F-4: a non-Realm attempt sharing a source does not consume an already-recorded Realm attempt", () => {
     const shared = [
       { id: "other", source: "flag:--disable-connector" },
@@ -315,12 +346,23 @@ describe("needsPerSessionRealmPlugin (F-4)", () => {
     expect(
       needsPerSessionRealmPlugin({ sessionEnv: { kanbanos_realm: " READ_ONLY " }, offHonoured: true, hasStartupRealmPlugin: false }),
     ).toBe(true);
-    // Startup plugin already registered, or the session was not narrowed.
+    // Startup plugin already registered.
     expect(
       needsPerSessionRealmPlugin({ sessionEnv: narrowed, offHonoured: true, hasStartupRealmPlugin: true }),
     ).toBe(false);
+    // F-3/F-5: no startup plugin behind a read_only/on/unset claim on the
+    // routing- or plugin-creation-failure paths still needs a plugin.
     expect(
       needsPerSessionRealmPlugin({ sessionEnv: narrowed, offHonoured: false, hasStartupRealmPlugin: false }),
+    ).toBe(true);
+    expect(
+      needsPerSessionRealmPlugin({ sessionEnv: { KANBANOS_REALM: "on" }, offHonoured: false, hasStartupRealmPlugin: false }),
+    ).toBe(true);
+    expect(
+      needsPerSessionRealmPlugin({ sessionEnv: {}, offHonoured: false, hasStartupRealmPlugin: false }),
+    ).toBe(true);
+    expect(
+      needsPerSessionRealmPlugin({ sessionEnv: {}, offHonoured: true, hasStartupRealmPlugin: false }),
     ).toBe(false);
     expect(
       needsPerSessionRealmPlugin({

@@ -95,24 +95,22 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
     }
   });
 
-  it("honours an explicit read_only request in every runtime, even with an active Realm, by default and on honourExplicitReadOnly:true", () => {
+  it("honours an explicit read_only request in every runtime, even with an active Realm, only on honourExplicitReadOnly:true", () => {
     for (const runtime of ["production", "development", "test"]) {
-      for (const options of [undefined, { honourExplicitReadOnly: true }] as const) {
-        const resolution = resolveRealmMode(
-          { KANBANOS_REALM: "read_only", KANBANOS_RUNTIME_ENV: runtime },
-          active,
-          options,
-        );
-        expect(resolution.mode).toBe("read_only");
-        expect(resolution.offHonoured).toBe(false);
-      }
+      const resolution = resolveRealmMode(
+        { KANBANOS_REALM: "read_only", KANBANOS_RUNTIME_ENV: runtime },
+        active,
+        { honourExplicitReadOnly: true },
+      );
+      expect(resolution.mode).toBe("read_only");
+      expect(resolution.offHonoured).toBe(false);
     }
   });
 
-  it("F-3: by default (no production caller passes the opt-in) explicit read_only pins read_only; only honourExplicitReadOnly:false falls through", () => {
-    expect(resolveRealmMode({ KANBANOS_REALM: "read_only" }, active).mode).toBe("read_only");
+  it("F-4: by default explicit read_only falls through to the provision-derived mode (prior contract); only honourExplicitReadOnly:true pins read_only", () => {
+    expect(resolveRealmMode({ KANBANOS_REALM: "read_only" }, active).mode).toBe("on");
     expect(resolveRealmMode({ KANBANOS_REALM: "read_only" }, failed).mode).toBe("read_only");
-    expect(resolveRealmMode({ KANBANOS_REALM: "read_only" }, active).notes.join(" ")).not.toMatch(
+    expect(resolveRealmMode({ KANBANOS_REALM: "read_only" }, active).notes.join(" ")).toMatch(
       /fall-through/,
     );
     expect(
@@ -215,9 +213,9 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
     for (const callerValue of ["read_only", " READ_ONLY "]) {
       const merged = applyRealmEnvOverlay({ KANBANOS_REALM: callerValue }, unsetPlan);
       expect(merged[REALM_ENV_KEY]).toBe("read_only");
-      // F-3: the narrowing pin holds downstream by default (active
-      // provision, no option); only honourExplicitReadOnly:false falls through.
-      expect(resolveRealmMode(merged, active).mode).toBe("read_only");
+      // F-4: by default the pin falls through downstream (prior contract);
+      // only honourExplicitReadOnly:true holds it.
+      expect(resolveRealmMode(merged, active).mode).toBe("on");
       expect(resolveRealmMode(merged, active, { honourExplicitReadOnly: true }).mode).toBe(
         "read_only",
       );
@@ -259,7 +257,10 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
     ]) {
       const mergedOff = applyRealmEnvOverlay(callerEnv, devOffPlan);
       expect(mergedOff[REALM_ENV_KEY]).toBe("read_only");
-      expect(resolveRealmMode(mergedOff, active).mode).toBe("read_only");
+      expect(resolveRealmMode(mergedOff, active).mode).toBe("on");
+      expect(resolveRealmMode(mergedOff, active, { honourExplicitReadOnly: true }).mode).toBe(
+        "read_only",
+      );
       expect(resolveRealmMode(mergedOff, active).offHonoured).toBe(false);
     }
     // Without the caller pin, the honoured dev-only `off` still applies.
@@ -285,8 +286,9 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
       );
       expect(fallback[REALM_ENV_KEY]).toBe("read_only");
       expect(fallback[RUNTIME_ENV_KEY]).toBe("production");
-      // F-3: missing-plan pin holds downstream by default, no opt-in needed.
-      expect(resolveRealmMode(fallback, active).mode).toBe("read_only");
+      // F-4: missing-plan pin falls through by default (prior contract);
+      // only honourExplicitReadOnly:true holds it downstream.
+      expect(resolveRealmMode(fallback, active).mode).toBe("on");
       expect(resolveRealmMode(fallback, active, { honourExplicitReadOnly: true }).mode).toBe(
         "read_only",
       );
