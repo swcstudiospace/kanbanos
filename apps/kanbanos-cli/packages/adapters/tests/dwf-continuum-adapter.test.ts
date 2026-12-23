@@ -369,7 +369,7 @@ describe("enabled mirror (vendored kernel, stand-in plane)", () => {
       chmodSync(path, 0o755);
       return path;
     };
-    writeFileSync(join(dir, "pass"), "pw-only-in-env");
+    writeFileSync(join(dir, "pass"), "pw-only-in-env", { mode: 0o600 });
     writeFileSync(join(dir, "nats-token"), "tok123\n");
     const pub = stubbedPublisher(dir);
     const landRun = `rland${process.pid}`;
@@ -500,7 +500,7 @@ describe("review regressions: atomic snapshot, ledger rebuild, outbox, LIKE, tok
       chmodSync(p, 0o755);
       return p;
     };
-    writeFileSync(join(dir, "pass"), "pw-only-in-env");
+    writeFileSync(join(dir, "pass"), "pw-only-in-env", { mode: 0o600 });
     writeFileSync(join(dir, "nats-token"), "tok123\n");
     const pub = stubbedPublisher(dir);
     const env: Record<string, string> = {

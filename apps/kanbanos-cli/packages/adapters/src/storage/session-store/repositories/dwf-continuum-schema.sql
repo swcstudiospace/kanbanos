@@ -43,6 +43,15 @@ CREATE TABLE IF NOT EXISTS continuum_transitions (
     PRIMARY KEY (node_id, seq)          -- one ledger row per (node, seq): replay cannot duplicate
 );
 
+-- Unique id per queued/live mirror event, mapped to the ledger seq it
+-- landed at: replay identity is this id, not (event, at, note) alone.
+CREATE TABLE IF NOT EXISTS continuum_event_ids (
+    event_id        VARCHAR NOT NULL,
+    node_id         VARCHAR NOT NULL,
+    seq             BIGINT NOT NULL,
+    PRIMARY KEY (event_id)
+);
+
 -- One row per node: the node's current machine snapshot. A CACHE, never
 -- the truth — the truth is continuum_transitions, and every snapshot must
 -- be reproducible by replaying it (conformance K8/K10). Replaced in place

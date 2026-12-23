@@ -60,7 +60,7 @@
 
 import { execFileSync } from "node:child_process";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { accessSync, chmodSync, closeSync, constants, existsSync, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { accessSync, chmodSync, closeSync, constants, existsSync, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -721,8 +721,50 @@ function loadKernel(): KernelModule {
   }
 }
 
+/** Upper bound for the Databend password file: a larger target is untrusted (symlink/FIFO/huge file must never be read unbounded). */
+const PASS_FILE_MAX_BYTES = 8192;
+
+/** Read the password file only if it is a regular, owner-only (0600), non-symlink file owned by this user and within a sane size bound (mirrors readValidOutboxKey). Opened with O_NOFOLLOW and re-checked via fstat so a swapped-in symlink/FIFO cannot be trusted. */
+function readValidPassFile(passFile: string): string {
+  let stat;
+  try {
+    stat = lstatSync(passFile);
+  } catch {
+    throw new Error("continuum pass file unavailable");
+  }
+  if (stat.isSymbolicLink() || !stat.isFile()) throw new Error("untrusted continuum pass file");
+  const uid = currentUid();
+  if (uid !== undefined && stat.uid !== uid) throw new Error("untrusted continuum pass file");
+  if ((stat.mode & 0o777) !== 0o600) throw new Error("untrusted continuum pass file");
+  if (stat.size === 0 || stat.size > PASS_FILE_MAX_BYTES) throw new Error("untrusted continuum pass file");
+  let fd: number;
+  try {
+    fd = openSync(passFile, constants.O_RDONLY | constants.O_NOFOLLOW);
+  } catch {
+    throw new Error("untrusted continuum pass file");
+  }
+  try {
+    const fst = fstatSync(fd);
+    if (!fst.isFile() || (uid !== undefined && fst.uid !== uid) || (fst.mode & 0o777) !== 0o600) {
+      throw new Error("untrusted continuum pass file");
+    }
+    if (fst.size === 0 || fst.size > PASS_FILE_MAX_BYTES) throw new Error("untrusted continuum pass file");
+    const buf = Buffer.alloc(PASS_FILE_MAX_BYTES + 1);
+    let offset = 0;
+    for (;;) {
+      const n = readSync(fd, buf, offset, buf.length - offset, null);
+      if (n === 0) break;
+      offset += n;
+      if (offset > PASS_FILE_MAX_BYTES) throw new Error("untrusted continuum pass file");
+    }
+    return buf.subarray(0, offset).toString("utf8");
+  } finally {
+    closeSync(fd);
+  }
+}
+
 function dsn(cfg: AdapterConfig): string {
-  const pass = readFileSync(cfg.passFile, "utf8").trim();
+  const pass = readValidPassFile(cfg.passFile).trim();
   // URL-encode the password: reserved characters (@ : / ? # % ...) would
   // otherwise break authority parsing or change the parsed user/host.
   return `databend://omega_prime:${encodeURIComponent(pass)}@127.0.0.1:18000/default?sslmode=disable`;
@@ -992,10 +1034,27 @@ function toOutbox(cfg: AdapterConfig, op: string, args: unknown, error: unknown,
     args,
     error: error instanceof Error ? error.name || "Error" : "Error",
   };
+  // F-6: mirrorEvent entries carry a unique event id (in signed args) so
+  // replay identity is not merely (type, at, note).
+  let effectiveArgs = args;
+  if (op === "mirrorEvent" && args && typeof args === "object" && !Array.isArray(args)) {
+    const a = args as Record<string, unknown>;
+    if (typeof a.eventId !== "string" || !a.eventId) {
+      effectiveArgs = { ...a, eventId: randomBytes(16).toString("hex") };
+    }
+  }
+  const signedEntry = { ...entry, args: effectiveArgs };
   let line: string;
   try {
-    const sig = signOutboxEntry(cfg, entry);
-    line = JSON.stringify({ ...entry, ...(sig ? { sig } : {}) });
+    const sig = signOutboxEntry(cfg, signedEntry);
+    // F-1: never persist an unsigned entry. An invalid/empty .key yields
+    // no signature and such entries can never verify in flushOutbox while
+    // wedging the node; drop with a warning instead of wedging forever.
+    if (!sig) {
+      if (!quiet) console.warn(`[dwf-continuum-adapter] ${op} failed, queued to outbox`);
+      return;
+    }
+    line = JSON.stringify({ ...signedEntry, sig });
   } catch {
     if (!quiet) console.warn(`[dwf-continuum-adapter] ${op} failed, queued to outbox`);
     return;
@@ -1367,12 +1426,15 @@ function hasPendingOutboxForNode(cfg: AdapterConfig, nodeId: string): boolean {
       try {
         const e = JSON.parse(line) as {
           op?: string;
+          sig?: unknown;
           args?: {
             nodeId?: string;
             runId?: string;
             record?: { runId?: string; siteId?: string; ordinal?: number };
           };
         };
+        // F-1: unsigned/forged lines must not gate live events for a node.
+        if (!verifyOutboxEntry(cfg, e as unknown as Record<string, unknown>, e.sig)) continue;
         const a = e.args;
         if (!a) continue;
         if (e.op === "mirrorEvent" && a.nodeId === nodeId) return true;
@@ -1401,6 +1463,7 @@ function mirrorEventImpl(
   owner?: string,
   expectedEvidence?: EvidenceExpectation,
   replay: boolean,
+  replayEventId?: string,
 ): MirrorResult {
   const base: MirrorResult = { nodeId, event: event.type, refused: true };
   if (!continuumReady() && isEnabled()) initContinuumAdapter();
@@ -1452,9 +1515,13 @@ function mirrorEventImpl(
     );
     return { ...base, queued: true, why: "queued behind pending outbox entries to preserve ordering" };
   }
+  // F-6: live calls mint a unique event id (recorded with the transition
+  // and carried into any queued entry); replay of a queued entry reuses
+  // its id. Legacy replay entries without an id keep payload matching.
+  const callEventId = replayEventId ?? (!replay ? randomBytes(16).toString("hex") : undefined);
   const result = guarded(
     "mirrorEvent",
-    { nodeId, event: safeEvent, ...(expectedEvidence ? { expectedEvidence } : {}) },
+    { nodeId, event: safeEvent, ...(callEventId ? { eventId: callEventId } : {}), ...(expectedEvidence ? { expectedEvidence } : {}) },
     (): MirrorResult => {
     const event = safeEvent;
     ensureGraph(cfg, nodeId.split("/")[0] as string, title, owner);
@@ -1492,7 +1559,26 @@ function mirrorEventImpl(
           return "";
       }
     })();
+    const legacyReplay = replay && !replayEventId;
+    if (replay && replayEventId) {
+      const idRows = sqlRows(cfg, `SELECT seq FROM continuum_event_ids WHERE event_id = '${esc(replayEventId)}' AND node_id = '${esc(nodeId)}'`);
+      const appliedSeq = idRows.length ? Number((idRows[0] as string[])[0]) : 0;
+      const appliedRec = appliedSeq > 0 ? beforeHistory[appliedSeq - 1] : undefined;
+      if (appliedRec && appliedRec.event === event.type && appliedRec.at === event.at && (appliedRec.note ?? "") === expectedNote) {
+        try {
+          publish(cfg, `continuum.machine.${nodeId}`, { node_id: nodeId, seq: appliedSeq, ...appliedRec });
+          persistSnapshot(cfg, actor, nodeId);
+        } catch (error) {
+          actors.delete(nodeId);
+          throw error;
+        }
+        return { nodeId, event: event.type, refused: false, seq: appliedSeq, toState: appliedRec.to };
+      }
+      // No event-id row: this queued event has not landed, even if an
+      // identical (type, at, note) record exists from a distinct event.
+    }
     if (
+      (!replay || legacyReplay) &&
       lastApplied &&
       lastApplied.event === event.type &&
       lastApplied.at === event.at &&
@@ -1507,7 +1593,7 @@ function mirrorEventImpl(
       }
       return { nodeId, event: event.type, refused: false, seq: beforeHistory.length, toState: lastApplied.to };
     }
-    if (replay) {
+    if (legacyReplay) {
       // Exact-payload check BEFORE send: a queued event whose transition
       // already landed at an earlier seq (publish failed, later events
       // advanced the node) must not be re-driven from the current state.
@@ -1541,7 +1627,7 @@ function mirrorEventImpl(
       const replayIdx = history.findIndex(
         (rec) => rec.event === event.type && rec.at === event.at && (rec.note ?? "") === expectedNote,
       );
-      if (replayIdx >= 0) {
+      if (legacyReplay && replayIdx >= 0) {
         const rec = history[replayIdx] as HistoryRecord;
         try {
           publish(cfg, `continuum.machine.${nodeId}`, { node_id: nodeId, seq: replayIdx + 1, ...rec });
@@ -1572,7 +1658,7 @@ function mirrorEventImpl(
     try {
       sql(
         cfg,
-        `INSERT INTO continuum_transitions (node_id, graph_id, seq, from_state, to_state, event, origin_state, evidence_ref, at, note) VALUES ('${esc(nodeId)}', '${esc(nodeId.split("/")[0] as string)}', ${history.length}, '${esc(rec.from)}', '${esc(rec.to)}', '${esc(rec.event)}', ${origin ? `'${esc(origin)}'` : "NULL"}, ${evidenceRef ? `'${esc(evidenceRef)}'` : "NULL"}, '${esc(rec.at)}', '${esc(rec.note ?? "")}'); ${snapshotStatements(cfg, actor, nodeId)}`,
+        `INSERT INTO continuum_transitions (node_id, graph_id, seq, from_state, to_state, event, origin_state, evidence_ref, at, note) VALUES ('${esc(nodeId)}', '${esc(nodeId.split("/")[0] as string)}', ${history.length}, '${esc(rec.from)}', '${esc(rec.to)}', '${esc(rec.event)}', ${origin ? `'${esc(origin)}'` : "NULL"}, ${evidenceRef ? `'${esc(evidenceRef)}'` : "NULL"}, '${esc(rec.at)}', '${esc(rec.note ?? "")}'); ${snapshotStatements(cfg, actor, nodeId)}${callEventId ? `; INSERT INTO continuum_event_ids (event_id, node_id, seq) VALUES ('${esc(callEventId)}', '${esc(nodeId)}', ${history.length})` : ""}`,
       );
       publish(cfg, `continuum.machine.${nodeId}`, { node_id: nodeId, seq: history.length, ...rec });
     } catch (error) {
@@ -1904,9 +1990,9 @@ export function board(prefix: string): Array<Record<string, string>> {
   if (!continuumReady()) return [];
   const cfg = config as AdapterConfig;
   const result = guarded("board", { prefix }, (): Array<Record<string, string>> => {
-    // starts_with avoids LIKE escape semantics (backslash handling differs
-    // by engine/string-literal mode); only quote the literal.
-    const prefixLiteral = prefix.replace(/\0/g, "").replace(/'/g, "''");
+    // starts_with avoids LIKE escape semantics; use esc() (NUL-strip +
+    // backslash-doubling + quote-doubling) like every other literal here.
+    const prefixLiteral = esc(prefix);
     const rows = sqlRows(
       cfg,
       `SELECT node_id, state, gate_question, hold_reason, hold_origin FROM continuum_snapshots WHERE starts_with(node_id, '${prefixLiteral}') AND state IN ('held', 'gated') ORDER BY node_id`,
@@ -1960,6 +2046,7 @@ function flushOutboxImpl(): { flushed: number; remaining: number } {
         sig?: string;
         args: {
           nodeId?: string;
+          eventId?: string;
           event?: ContinuumEvent;
           expectedEvidence?: EvidenceExpectation;
           prefix?: string;
@@ -1992,7 +2079,7 @@ function flushOutboxImpl(): { flushed: number; remaining: number } {
           // Only a confirmed success drops the entry: a refusal (infra
           // failure queued again, receipt still missing, machine refusal)
           // keeps it instead of silently losing the transition.
-          const res = mirrorEventImpl(entry.args.nodeId, entry.args.event, undefined, undefined, entry.args.expectedEvidence, true);
+          const res = mirrorEventImpl(entry.args.nodeId, entry.args.event, undefined, undefined, entry.args.expectedEvidence, true, entry.args.eventId);
           if (!res.refused && !res.queued) flushed++;
           else {
             failedNodes.add(entry.args.nodeId);
@@ -2035,6 +2122,10 @@ function flushOutboxImpl(): { flushed: number; remaining: number } {
             failedNodes.add(intentNodeId);
             remaining.push(line);
           } else {
+            // F-2: sub-results queued during this flush (freshAppended)
+            // precede later entries for this node; block them here and
+            // in the rewrite ordering below.
+            if (results.some((r) => r.queued)) failedNodes.add(intentNodeId);
             flushed++;
           }
         }
@@ -2123,7 +2214,9 @@ function flushOutboxImpl(): { flushed: number; remaining: number } {
     }
     return true;
   });
-  let finalLines = [...remaining, ...freshAppended];
+  // F-2: entries queued during the flush (sub-events of an earlier
+  // intent) logically precede retained later entries for the same node.
+  let finalLines = [...freshAppended, ...remaining];
   // Rewrite atomically (temp file + rename in the same directory) instead
   // of truncating in place: a crash mid-rewrite must not lose retained
   // entries, and entries appended by another process since the re-read
@@ -2133,7 +2226,15 @@ function flushOutboxImpl(): { flushed: number; remaining: number } {
   try {
     let needsRewrite = true;
     for (let attempt = 0; attempt < 3 && needsRewrite; attempt++) {
-      writeFileSync(tmpPath, finalLines.length ? `${finalLines.join("\n")}\n` : "", { mode: 0o600 });
+      {
+        const fd = openSync(tmpPath, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC, 0o600);
+        try {
+          writeSync(fd, finalLines.length ? `${finalLines.join("\n")}\n` : "");
+          fsyncSync(fd);
+        } finally {
+          closeSync(fd);
+        }
+      }
       needsRewrite = false;
       try {
         const currentNow = readFileSync(cfg.outboxPath, "utf8").split("\n").filter((l) => l.trim());
@@ -2161,8 +2262,21 @@ function flushOutboxImpl(): { flushed: number; remaining: number } {
         // Original file unreadable: rename the temp copy as-is.
       }
     }
-    if (needsRewrite) writeFileSync(tmpPath, finalLines.length ? `${finalLines.join("\n")}\n` : "", { mode: 0o600 });
+    // F-3: never install a stale temp file unchecked (appends after the
+    // final re-read would be lost); abort the rewrite and keep the
+    // original (at-least-once replay on the next flush) instead.
+    if (needsRewrite) throw new Error("outbox rewrite raced appends");
     renameSync(tmpPath, cfg.outboxPath);
+    try {
+      const dfd = openSync(dirname(cfg.outboxPath), constants.O_RDONLY);
+      try {
+        fsyncSync(dfd);
+      } finally {
+        closeSync(dfd);
+      }
+    } catch {
+      // Directory fsync is best-effort on platforms that reject it.
+    }
   } catch {
     rewriteFailed = true;
     try {
