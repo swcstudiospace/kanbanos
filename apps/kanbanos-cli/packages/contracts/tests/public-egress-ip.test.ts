@@ -9,6 +9,11 @@ describe("public egress IP classifier", () => {
     ["fe80::1", "link-local IPv6 address"],
     ["::ffff:7f00:1", "loopback IPv4 address"],
     ["::ffff:a9fe:a9fe", "link-local IPv4 address"],
+    ["64:ff9b::a9fe:a9fe", "link-local IPv4 address"],
+    ["64:ff9b:1:a9fe:a9fe::", "link-local IPv4 address"],
+    ["::ffff:0:a9fe:a9fe", "link-local IPv4 address"],
+    ["2002:a9fe:a9fe::", "link-local IPv4 address"],
+    ["2001:db8::5efe:7f00:1", "loopback IPv4 address"],
     ["240.0.0.1", "reserved IPv4 address"],
     ["255.255.255.255", "reserved IPv4 address"],
   ])("blocks non-public address %s", (address, reason) => {

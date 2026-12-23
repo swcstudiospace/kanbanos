@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fetchProviderUrl } from "../src/config-service.js";
+import { fetchLocalProviderUrl, fetchProviderUrl } from "../src/config-service.js";
 
 const originalFetch = globalThis.fetch;
 
@@ -14,6 +14,18 @@ async function readStreamBody(body: unknown): Promise<string> {
     text += decoder.decode(value, { stream: true });
   }
   return text + decoder.decode();
+}
+
+function streamingInit(extra: RequestInit = {}): RequestInit & { duplex: "half" } {
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode("payload"));
+      controller.close();
+    },
+  });
+  return { method: "POST", body: stream, duplex: "half", ...extra } as RequestInit & {
+    duplex: "half";
+  };
 }
 
 describe("fetchProviderUrl streaming redirect replay", () => {
@@ -31,17 +43,7 @@ describe("fetchProviderUrl streaming redirect replay", () => {
       if (hop === 2) return new Response(null, { status: 307, headers: { location: "/3" } });
       return new Response("ok", { status: 200 });
     }) as typeof fetch;
-    const stream = new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.enqueue(new TextEncoder().encode("payload"));
-        controller.close();
-      },
-    });
-    const response = await fetchProviderUrl(undefined, "https://8.8.8.8/v1", {
-      method: "POST",
-      body: stream,
-      duplex: "half",
-    } as RequestInit & { duplex: "half" });
+    const response = await fetchProviderUrl(undefined, "https://8.8.8.8/v1", streamingInit());
     expect(response.status).toBe(200);
     expect(bodies).toEqual(["payload", "payload", "payload"]);
   });
@@ -51,5 +53,165 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     await expect(
       fetchProviderUrl(undefined, "https://127.0.0.1/v1", { method: "GET" }),
     ).rejects.toThrow();
+  });
+
+  it("strips body and Authorization on a cross-origin 307", async () => {
+    const seen: { bodies: string[]; auth: (string | null)[] } = { bodies: [], auth: [] };
+    let hop = 0;
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      seen.bodies.push(await readStreamBody(init?.body));
+      seen.auth.push(new Headers(init?.headers).get("authorization"));
+      hop += 1;
+      if (hop === 1) {
+        return new Response(null, {
+          status: 307,
+          headers: { location: "https://example.com/v1/next" },
+        });
+      }
+      return new Response("ok", { status: 200 });
+    }) as typeof fetch;
+    const response = await fetchProviderUrl(
+      undefined,
+      "https://8.8.8.8/v1",
+      streamingInit({ headers: { Authorization: "Bearer secret" } }),
+    );
+    expect(response.status).toBe(200);
+    expect(seen.bodies).toEqual(["payload", ""]);
+    expect(seen.auth).toEqual(["Bearer secret", null]);
+  });
+
+  it("downgrades a streaming POST to GET on a 301", async () => {
+    const seen: { methods: string[]; bodies: string[] } = { methods: [], bodies: [] };
+    let hop = 0;
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      seen.methods.push(init?.method ?? "GET");
+      seen.bodies.push(await readStreamBody(init?.body));
+      hop += 1;
+      if (hop === 1) return new Response(null, { status: 301, headers: { location: "/next" } });
+      return new Response("ok", { status: 200 });
+    }) as typeof fetch;
+    const response = await fetchProviderUrl(undefined, "https://8.8.8.8/v1", streamingInit());
+    expect(response.status).toBe(200);
+    expect(seen.methods).toEqual(["POST", "GET"]);
+    expect(seen.bodies).toEqual(["payload", ""]);
+  });
+
+  it("pins a DNS name through createPinnedDispatcher/pinnedFetch and defers close until the body is read", async () => {
+    const close = vi.fn(() => Promise.resolve());
+    const destroy = vi.fn(() => Promise.resolve());
+    const dispatcher = { close, destroy };
+    const createPinnedDispatcher = vi.fn(async () => dispatcher);
+    const pinnedFetch = vi.fn(async (_url: string, init: RequestInit) => {
+      expect((init as RequestInit & { dispatcher?: unknown }).dispatcher).toBe(dispatcher);
+      return new Response("ok", { status: 200 });
+    });
+    const response = await fetchProviderUrl(
+      undefined,
+      "https://provider.example.com/v1",
+      { method: "GET" },
+      {
+        assertDestination: async () => [{ address: "8.8.8.8", family: 4 }],
+        createPinnedDispatcher,
+        pinnedFetch,
+      },
+    );
+    expect(createPinnedDispatcher).toHaveBeenCalledTimes(1);
+    expect(pinnedFetch.mock.calls[0]?.[0]).toBe("https://provider.example.com/v1");
+    expect(close).not.toHaveBeenCalled();
+    await expect(response.text()).resolves.toBe("ok");
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(destroy).not.toHaveBeenCalled();
+  });
+
+  it("rejects a DNS hook that returns a non-public address", async () => {
+    globalThis.fetch = vi.fn() as typeof fetch;
+    await expect(
+      fetchProviderUrl(
+        undefined,
+        "https://provider.example.com/v1",
+        { method: "GET" },
+        {
+          assertDestination: async () => [{ address: "127.0.0.1", family: 4 }],
+          pinnedFetch: vi.fn(async () => new Response("ok")),
+        },
+      ),
+    ).rejects.toThrow();
+  });
+
+  it("rejects transitional IPv6 forms embedding blocked IPv4 targets", async () => {
+    globalThis.fetch = vi.fn() as typeof fetch;
+    for (const url of [
+      "https://[64:ff9b::a9fe:a9fe]/v1",
+      "https://[64:ff9b:1:a9fe:a9fe::]/v1",
+      "https://[::ffff:0:a9fe:a9fe]/v1",
+      "https://[2002:a9fe:a9fe::]/v1",
+      "https://[2001:db8::5efe:7f00:1]/v1",
+    ]) {
+      await expect(fetchProviderUrl(undefined, url, { method: "GET" })).rejects.toThrow();
+    }
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+
+  it("allows a NAT64 form embedding a public IPv4 target", async () => {
+    globalThis.fetch = (async () => new Response("ok", { status: 200 })) as typeof fetch;
+    const response = await fetchProviderUrl(
+      undefined,
+      "https://[64:ff9b::808:808]/v1",
+      { method: "GET" },
+    );
+    expect(response.status).toBe(200);
+  });
+
+  it("enforces configuredBasePath on local redirects (same-origin admin path rejected)", async () => {
+    let hop = 0;
+    globalThis.fetch = (async () => {
+      hop += 1;
+      if (hop === 1) {
+        return new Response(null, { status: 307, headers: { location: "/api/admin" } });
+      }
+      return new Response("ok", { status: 200 });
+    }) as typeof fetch;
+    await expect(
+      fetchLocalProviderUrl(
+        "http://127.0.0.1:11434/v1",
+        { method: "POST", headers: { Authorization: "Bearer secret" }, body: "payload" },
+        { configuredBasePath: "/v1" },
+      ),
+    ).rejects.toThrow();
+  });
+
+  it("allows local redirects staying under configuredBasePath", async () => {
+    let hop = 0;
+    globalThis.fetch = (async () => {
+      hop += 1;
+      if (hop === 1) {
+        return new Response(null, {
+          status: 307,
+          headers: { location: "/v1/models" },
+        });
+      }
+      return new Response("ok", { status: 200 });
+    }) as typeof fetch;
+    const response = await fetchLocalProviderUrl(
+      "http://127.0.0.1:11434/v1",
+      { method: "POST", body: "payload" },
+      { configuredBasePath: "/v1" },
+    );
+    expect(response.status).toBe(200);
+  });
+
+  it("rejects a local initial URL outside configuredBasePath and any percent-encoded path", async () => {
+    globalThis.fetch = vi.fn() as typeof fetch;
+    await expect(
+      fetchLocalProviderUrl(
+        "http://127.0.0.1:11434/api/foo",
+        { method: "GET" },
+        { configuredBasePath: "/v1" },
+      ),
+    ).rejects.toThrow();
+    await expect(
+      fetchLocalProviderUrl("http://127.0.0.1:11434/%76%31/models", { method: "GET" }),
+    ).rejects.toThrow();
+    expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 });

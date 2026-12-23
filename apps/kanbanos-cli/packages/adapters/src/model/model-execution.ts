@@ -356,44 +356,41 @@ export class AiSdkModelExecution {
       if (parsed.username || parsed.password) throw new Error(`供应商请求 URL 无效: ${url}`);
       let isLocal = false;
       let configuredOrigin: string | undefined;
+      let configuredBasePathValue: string | undefined;
       const trimmedBaseUrl = providerConfig.baseURL?.trim() ?? "";
-      try {
-        // F-3: validate/derive the origin from the same trimmed value the
-        // fallback below parses, so surrounding whitespace cannot diverge.
-        assertValidLocalBaseUrl(trimmedBaseUrl);
-        isLocal = true;
-        configuredOrigin = new URL(trimmedBaseUrl).origin;
-      } catch {
-        // F-76: fail closed — a missing/invalid baseURL, or one whose host
-        // looks local (loopback/private/single-label/.local/.lan/.internal/
-        // *.localhost) but fails the local port/path allowlist, must not
-        // fall through to the public-egress path without the origin pin.
-        const raw = providerConfig.baseURL?.trim() ?? "";
-        let host = "";
+      if (trimmedBaseUrl) {
         try {
-          host = new URL(raw).hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+          assertValidLocalBaseUrl(trimmedBaseUrl);
+          isLocal = true;
+          const configured = new URL(trimmedBaseUrl);
+          // URL.origin normalizes explicit default ports, so :80 vs
+          // implicit compare equal here.
+          configuredOrigin = configured.origin;
+          configuredBasePathValue = configured.pathname.replace(/\/+$/, "");
         } catch {
-          throw new Error(`供应商 baseURL 无效: ${raw}`);
+          // An unparseable baseURL fails closed here. A parseable
+          // non-local baseURL falls through to fetchProviderUrl, which
+          // re-validates by literal-IP classification and pinned public
+          // DNS — string-prefix heuristics must not pre-reject public
+          // DNS names that merely start with digit labels. A local-
+          // looking base that failed the local allowlist still fails
+          // closed downstream (literal local/blocked classification or
+          // blocked-hostname check in the public path).
+          try {
+            new URL(trimmedBaseUrl);
+          } catch {
+            throw new Error(`供应商 baseURL 无效: ${trimmedBaseUrl}`);
+          }
         }
-        const looksLocal =
-          host === "localhost" ||
-          host.endsWith(".localhost") ||
-          host.endsWith(".local") ||
-          host.endsWith(".lan") ||
-          host.endsWith(".internal") ||
-          host.endsWith(".home.arpa") ||
-          (!host.includes(".") && !host.includes(":")) ||
-          /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|0\.)/.test(host) ||
-          host === "::1" ||
-          /^fd[0-9a-f]{2}:/.test(host) ||
-          host.startsWith("fe80:");
-        if (!raw || looksLocal) throw new Error(`供应商 baseURL 无效: ${raw}`);
       }
       if (isLocal && parsed.origin !== configuredOrigin) {
         throw new Error(`本地供应商请求 origin 与配置不一致: ${parsed.origin}`);
       }
       const assertDestination = isLocal
-        ? undefined
+        ? async (target: URL) => {
+            const dns = await import("node:dns/promises");
+            return dns.lookup(target.hostname, { all: true, verbatim: true });
+          }
         : async (target: URL) => {
             const { assertPublicEgressDestination, defaultPublicDnsLookup } =
               await import("../http/public-egress-policy.js");
@@ -404,7 +401,7 @@ export class AiSdkModelExecution {
       return fetchProviderUrl(isLocal ? "local" : undefined, url, effectiveInit, {
         assertDestination,
         ...(isLocal
-          ? {}
+          ? { configuredBasePath: configuredBasePathValue ?? "" }
           : {
               // F-79: pin via an undici dispatcher whose lookup returns only
               // the validated addresses, keeping the original hostname for

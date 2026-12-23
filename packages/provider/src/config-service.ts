@@ -126,7 +126,7 @@ function parseIpv6Groups(hostnameRaw: string): readonly number[] | null {
   if (!left || (halves.length === 2 && !right)) return null;
   if (halves.length === 1) return left.length === 8 ? left : null;
   const missing = 8 - left.length - (right?.length ?? 0);
-  return missing >= 1 ? [...left, ...Array<number>(missing).fill(0), ...(right ?? [])] : null;
+  return missing >= 0 ? [...left, ...Array<number>(missing).fill(0), ...(right ?? [])] : null;
 }
 
 function classifyIpv4Octets(octets: readonly number[]): "blocked" | "local" | "other" {
@@ -162,6 +162,14 @@ function classifyIpv6Groups(groups: readonly number[]): "blocked" | "local" | "o
     return "local";
   }
   if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && (g5 === 0xffff || g5 === 0)) {
+    return classifyIpv4Octets([g6 >> 8, g6 & 255, g7 >> 8, g7 & 255]);
+  }
+  // IPv4-translated ::ffff:0:0/96 (SIIT): groups [0,0,0,0,0xffff,0,g6,g7].
+  if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0xffff && g5 === 0) {
+    return classifyIpv4Octets([g6 >> 8, g6 & 255, g7 >> 8, g7 & 255]);
+  }
+  // ISATAP identifier ::0:5efe:a.b.c.d under any prefix.
+  if (g4 === 0 && g5 === 0x5efe) {
     return classifyIpv4Octets([g6 >> 8, g6 & 255, g7 >> 8, g7 & 255]);
   }
   // NAT64 well-known 64:ff9b::/96 embeds the IPv4 target in the low 32 bits;
@@ -242,6 +250,9 @@ function decodePathFully(pathname: string): string | null {
 
 function hasEncodedPathTraversal(pathname: string): boolean {
   if (pathname.includes("\\")) return true;
+  // Reject any percent-encoding outright so the validated (decoded) path
+  // can never diverge from the raw path actually sent on the wire.
+  if (pathname.includes("%")) return true;
   // Local inference paths never need percent-encoding: any remaining
   // encoded separator/dot (incl. double-encoded) is rejected fail-closed,
   // and the allowlist below is matched against the fully decoded path.
@@ -454,8 +465,10 @@ async function dispatchFetch(
       };
       if (typeof undici.fetch === "function") return undici.fetch(url, init);
     } catch {
-      // Fall through to global fetch (Node's global fetch is undici-based).
+      // Fail closed below: global fetch would ignore `dispatcher` and
+      // re-resolve the hostname unpinned (DNS-rebinding TOCTOU).
     }
+    throw new Error(`供应商请求 dispatcher 无法兑现 DNS 钉住: ${url}`);
   }
   return fetch(url, init);
 }
@@ -537,21 +550,12 @@ function closePinnedDispatchers(cache: Map<string, unknown> | undefined): void {
     try {
       const candidate = dispatcher as { close?: unknown; destroy?: unknown } | null;
       if (typeof candidate?.close === "function") {
-        // F-5: destroy after graceful close settles so keep-alive sockets
-        // cannot linger on an abandoned per-fetch dispatcher.
-        void Promise.resolve((candidate.close as () => unknown)())
-          .catch(() => undefined)
-          .then(() => {
-            if (typeof candidate.destroy === "function") {
-              try {
-                void Promise.resolve((candidate.destroy as () => unknown)()).catch(
-                  () => undefined,
-                );
-              } catch {
-                // Best-effort disposal.
-              }
-            }
-          });
+        // Graceful close only; never chain destroy() after it — close()
+        // settles only once in-flight/streaming sockets drain, and a
+        // chained destroy() could then abort a pooled socket. destroy()
+        // is reserved for dispatchers with no close() (error disposal,
+        // where no request is in flight).
+        void Promise.resolve((candidate.close as () => unknown)()).catch(() => undefined);
       } else if (typeof candidate?.destroy === "function") {
         void Promise.resolve((candidate.destroy as () => unknown)()).catch(() => undefined);
       }
@@ -561,12 +565,63 @@ function closePinnedDispatchers(cache: Map<string, unknown> | undefined): void {
   }
 }
 
+/** Transfer dispatcher ownership to the returned Response body: close only
+ * once the caller has finished (or cancelled) reading it, never in a
+ * `finally` that runs before a streaming body is consumed. */
+function deferPinnedDispatcherCloseUntilBodyDone(
+  response: Response,
+  cache: Map<string, unknown> | undefined,
+): Response {
+  if (!cache || cache.size === 0) return response;
+  let closed = false;
+  const cleanup = (): void => {
+    if (closed) return;
+    closed = true;
+    closePinnedDispatchers(cache);
+  };
+  if (!response.body || response.status === 204 || response.status === 205 || response.status === 304) {
+    cleanup();
+    return response;
+  }
+  const reader = response.body.getReader();
+  const stream = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read();
+        if (done) {
+          cleanup();
+          controller.close();
+        } else {
+          controller.enqueue(value);
+        }
+      } catch (error) {
+        cleanup();
+        controller.error(error);
+      }
+    },
+    async cancel(reason) {
+      cleanup();
+      try {
+        await reader.cancel(reason);
+      } catch {
+        // Best-effort.
+      }
+    },
+  });
+  return new Response(stream, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  });
+}
+
 async function pinFetchTarget(
   rawUrl: string,
   init: RequestInit,
   options: ProviderFetchOptions,
   pinOptions: {
     readonly requirePublicAddresses?: boolean;
+    readonly requireLocalAddresses?: boolean;
     readonly dispatcherCache?: Map<string, unknown>;
   } = {},
 ): Promise<{ url: string; init: RequestInit; dispatcher?: unknown }> {
@@ -576,7 +631,7 @@ async function pinFetchTarget(
     // F-1: literal IPs are already pinned, but a non-local fetch must still
     // refuse a literal loopback/private/blocked address here (defense in
     // depth beyond assertNotBlockedBaseUrl on the URL string).
-    if (pinOptions.requirePublicAddresses) {
+    if (pinOptions.requirePublicAddresses || pinOptions.requireLocalAddresses) {
       const isV6 = hostname.includes(":");
       const probe = isV6 ? parseIpv6Groups(hostname) : parseIpv4Groups(hostname);
       const classification = probe
@@ -584,7 +639,14 @@ async function pinFetchTarget(
           ? classifyIpv6Groups(probe)
           : classifyIpv4Octets(probe)
         : "blocked";
-      if (hostname === "localhost" || classification !== "other") {
+      if (pinOptions.requirePublicAddresses && (hostname === "localhost" || classification !== "other")) {
+        throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
+      }
+      if (
+        pinOptions.requireLocalAddresses &&
+        hostname !== "localhost" &&
+        classification !== "local"
+      ) {
         throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
       }
     }
@@ -607,6 +669,9 @@ async function pinFetchTarget(
     if (!probe) throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
     const classification = isV6 ? classifyIpv6Groups(probe) : classifyIpv4Octets(probe);
     if (pinOptions.requirePublicAddresses && classification !== "other") {
+      throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
+    }
+    if (pinOptions.requireLocalAddresses && classification !== "local") {
       throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
     }
   }
@@ -785,8 +850,20 @@ export async function fetchLocalProviderUrl(
     throw new Error(`本地供应商 baseUrl 无效: ${url}`);
   }
   assertValidLocalHost(parsed.origin + parsed.pathname);
+  if (options.configuredBasePath !== undefined) {
+    const base = options.configuredBasePath.replace(/\/+$/, "");
+    const targetPath = parsed.pathname.replace(/\/+$/, "");
+    if (base !== "" && targetPath !== base && !targetPath.startsWith(`${base}/`)) {
+      throw new Error(`本地供应商 baseUrl 无效: ${url}`);
+    }
+  }
   const normalized = normalizeProviderInit(url, init);
   const dispatcherCache = new Map<string, unknown>();
+  let closeTransferred = false;
+  const finish = (response: Response): Response => {
+    closeTransferred = true;
+    return deferPinnedDispatcherCloseUntilBodyDone(response, dispatcherCache);
+  };
   try {
     const redirectMode = normalized.init.redirect ?? "follow";
     if (redirectMode === "error" || redirectMode === "manual") {
@@ -794,8 +871,13 @@ export async function fetchLocalProviderUrl(
       // to the validated address from assertDestination, rewriting to the IP
       // literal with the original Host header; literal-IP/bare-localhost
       // targets are already pinned inside pinFetchTarget.
-      const pinned = await pinFetchTarget(url, normalized.init, options, { dispatcherCache });
-      return dispatchFetch(pinned.url, { ...pinned.init, redirect: redirectMode }, options);
+      const pinned = await pinFetchTarget(url, normalized.init, options, {
+        requireLocalAddresses: true,
+        dispatcherCache,
+      });
+      return finish(
+        await dispatchFetch(pinned.url, { ...pinned.init, redirect: redirectMode }, options),
+      );
     }
     let current = url;
     let currentInit: RequestInit = { ...normalized.init };
@@ -804,24 +886,27 @@ export async function fetchLocalProviderUrl(
       const teed = teeReusableStreamBody(currentInit, reusableBody);
       currentInit = teed.init;
       reusableBody = teed.reusableBody;
-      const pinned = await pinFetchTarget(current, currentInit, options, { dispatcherCache });
+      const pinned = await pinFetchTarget(current, currentInit, options, {
+        requireLocalAddresses: true,
+        dispatcherCache,
+      });
       const response = await dispatchFetch(
         pinned.url,
         { ...pinned.init, redirect: "manual" },
         options,
       );
-      if (![301, 302, 303, 307, 308].includes(response.status)) return response;
+      if (![301, 302, 303, 307, 308].includes(response.status)) return finish(response);
       const location = response.headers.get("location");
-      if (!location) return response;
+      if (!location) return finish(response);
       if (hop === 5) throw new Error("本地供应商重定向过多");
-      current = assertValidLocalRedirectTarget(current, location);
+      current = assertValidLocalRedirectTarget(current, location, options.configuredBasePath);
       const replay = initAfterRedirectWithReplay(currentInit, response.status, false, reusableBody);
       currentInit = replay.init;
       reusableBody = replay.reusableBody;
     }
     throw new Error("本地供应商重定向过多");
   } finally {
-    closePinnedDispatchers(dispatcherCache);
+    if (!closeTransferred) closePinnedDispatchers(dispatcherCache);
   }
 }
 
@@ -845,6 +930,11 @@ export async function fetchProviderUrl(
   assertNotBlockedBaseUrl(parsed.origin + parsed.pathname);
   const normalized = normalizeProviderInit(url, init);
   const dispatcherCache = new Map<string, unknown>();
+  let closeTransferred = false;
+  const finish = (response: Response): Response => {
+    closeTransferred = true;
+    return deferPinnedDispatcherCloseUntilBodyDone(response, dispatcherCache);
+  };
   try {
     let reusableBody = normalized.reusableBody;
     if ((normalized.init.redirect ?? "follow") !== "follow") {
@@ -852,7 +942,7 @@ export async function fetchProviderUrl(
         requirePublicAddresses: true,
         dispatcherCache,
       });
-      return dispatchFetch(pinned.url, pinned.init, options);
+      return finish(await dispatchFetch(pinned.url, pinned.init, options));
     }
     let current = url;
     let currentInit: RequestInit = { ...normalized.init };
@@ -869,9 +959,9 @@ export async function fetchProviderUrl(
         { ...pinned.init, redirect: "manual" },
         options,
       );
-      if (![301, 302, 303, 307, 308].includes(response.status)) return response;
+      if (![301, 302, 303, 307, 308].includes(response.status)) return finish(response);
       const location = response.headers.get("location");
-      if (!location) return response;
+      if (!location) return finish(response);
       if (hop === 5) throw new Error("供应商重定向过多");
       const resolved = new URL(location, current);
       if (resolved.username || resolved.password) throw new Error(`供应商重定向无效: ${resolved}`);
@@ -889,7 +979,7 @@ export async function fetchProviderUrl(
     }
     throw new Error("供应商重定向过多");
   } finally {
-    closePinnedDispatchers(dispatcherCache);
+    if (!closeTransferred) closePinnedDispatchers(dispatcherCache);
   }
 }
 

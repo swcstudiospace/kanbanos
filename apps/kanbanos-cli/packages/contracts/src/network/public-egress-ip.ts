@@ -87,6 +87,7 @@ function parseIpv6Groups(value: string): readonly number[] | null {
   const dottedTail = hostname.match(/(\d{1,3}(?:\.\d{1,3}){3})$/);
   if (dottedTail) {
     const octets = dottedTail[1].split(".").map(Number);
+    if (octets.some((octet) => octet > 255)) return null;
     if (hostname[dottedTail.index - 1] !== ":") return null;
     const hi = ((octets[0] << 8) | octets[1]).toString(16);
     const lo = ((octets[2] << 8) | octets[3]).toString(16);
@@ -106,7 +107,7 @@ function parseIpv6Groups(value: string): readonly number[] | null {
   if (!left || (halves.length === 2 && !right)) return null;
   if (halves.length === 1) return left.length === 8 ? left : null;
   const missing = 8 - left.length - (right?.length ?? 0);
-  return missing >= 1 ? [...left, ...Array<number>(missing).fill(0), ...(right ?? [])] : null;
+  return missing >= 0 ? [...left, ...Array<number>(missing).fill(0), ...(right ?? [])] : null;
 }
 
 /**
@@ -126,6 +127,12 @@ function getEmbeddedIpv4BlockReason(value: string): string | undefined {
     octets = [g6 >> 8, g6 & 255, g7 >> 8, g7 & 255];
   } else if (g0 === 0x0064 && g1 === 0xff9b && g2 === 0x0001) {
     octets = [g3 >> 8, g3 & 255, g4 >> 8, g4 & 255];
+  } else if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0xffff && g5 === 0) {
+    // IPv4-translated ::ffff:0:0/96 (SIIT) embeds IPv4 in the low 32 bits.
+    octets = [g6 >> 8, g6 & 255, g7 >> 8, g7 & 255];
+  } else if (g4 === 0 && g5 === 0x5efe) {
+    // ISATAP interface identifier ::0:5efe:a.b.c.d embeds IPv4 in the low 32 bits.
+    octets = [g6 >> 8, g6 & 255, g7 >> 8, g7 & 255];
   } else if (g0 === 0x2002) {
     octets = [g1 >> 8, g1 & 255, g2 >> 8, g2 & 255];
   }
