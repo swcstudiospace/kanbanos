@@ -230,7 +230,21 @@ export function createAzureOpenAIResponsesFetch(
     const envPin = envAzureTenantPin();
     const optionsPin =
       options?.expectedBaseUrl !== undefined ? normalizeAzureExpectedBaseUrl(options.expectedBaseUrl) : undefined;
-    const tenantPin = envPin ?? optionsPin;
+    // F-10: the credential-entry login serializes {apiKey,tenantHost} from
+    // the operator's own login input and materialization substitutes that
+    // tenantHost into baseUrl, so for a JSON login credential the
+    // credential's tenantHost IS the login-provenance pin — requiring the
+    // env var the login flow never prompts for broke every legitimate
+    // login. Bare-string credentials (no tenantHost) still require the
+    // env/options pin. When several pin sources are present they must
+    // agree, so an env pin set for a different tenant fails closed.
+    if (
+      (envPin !== undefined && credential.tenantHost !== undefined && envPin !== credential.tenantHost) ||
+      (optionsPin !== undefined && credential.tenantHost !== undefined && optionsPin !== credential.tenantHost)
+    ) {
+      throw new Error("Azure OpenAI pinned tenant host does not match the login credential tenantHost; refusing to send the api-key");
+    }
+    const tenantPin = envPin ?? optionsPin ?? credential.tenantHost;
     const headers = new Headers(input instanceof Request ? input.headers : undefined);
     if (init?.headers !== undefined) {
       for (const [name, value] of new Headers(init.headers)) headers.set(name, value);

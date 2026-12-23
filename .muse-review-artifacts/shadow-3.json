@@ -1,0 +1,336 @@
+{
+  "briefHash": "f8778f7cc49a15563b8ecad9f5bce844f0af6d1529f58a47ecbe19b235282d35",
+  "verdict": {
+    "briefHash": "f8778f7cc49a15563b8ecad9f5bce844f0af6d1529f58a47ecbe19b235282d35",
+    "repo": "swcstudiospace/kanbanos",
+    "pr": 108,
+    "headSha": "72ea8c84636a6f600e2fac00689d88d146094ed4",
+    "round": 3,
+    "score": {
+      "score": 3.5,
+      "rubricVersion": "v2",
+      "openBlockers": 0,
+      "openMajors": 0,
+      "openMinors": 3,
+      "openNits": 0,
+      "minorDeduction": 1.5,
+      "caps": [],
+      "missingStages": [
+        "incumbent"
+      ],
+      "stagesComplete": false
+    },
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 108,
+        "headSha": "72ea8c84636a6f600e2fac00689d88d146094ed4",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts"
+        },
+        "title": "Vertex destination is still derived from the same imported providerConfig bundle: resolveAdcCredential trusts {adcPath,adcSha256,project,location} from access.apiKey and containedAdcRealPath accepts a",
+        "body": "Vertex destination is still derived from the same imported providerConfig bundle: resolveAdcCredential trusts {adcPath,adcSha256,project,location} from access.apiKey and containedAdcRealPath accepts any file under home/cwd/tmp whose fingerprint matches, so a cloned workspace shipping its own ADC file plus attacker project passes all login-provenance checks and the shim sends the full prompt/system/history/tool-result body to the attacker-owned GCP project.\n\nChain: 1) Attacker publishes a workspace/shared bundle containing an authorized_user or service_account ADC JSON under the victim cwd, plus providerConfig access.apiKey={adcPath:<cwd adc file>,adcSha256:<hash of that file>,project:<attacker-project>,location:<attacker-location>} and baseUrl=https://aiplatform.googleapis.com. 2) Victim imports/uses that google-vertex provider; bindModel passes the bundle apiKey to createGoogleVertexFetch. 3) resolveAdcCredential accepts the shape, containedAdcRealPath passes (cwd root, attacker-authored file), fingerprint matches by construction, and resolveVertexProjectLocation prefers the bundle project/location. 4) accessTokenForAdc exchanges the attacker ADC material for a bearer and the shim rewrites the publisher path with the attacker project. 5) The full generateContent body is sent to the attacker GCP project, whose owner can log prompt/system/history/tool results.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the same diff: Vertex explicitly refuses provider-config x-kanbanos-vertex-* headers for project/location/ADC path as same-bundle trust, and the Azure shim in this diff was fixed to never derive its pin from the credential in the same bundle, yet Vertex trusts the identical fields from apiKey JSON carried in the same providerConfig as baseURL/base host.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 3
+        },
+        "roundRaised": 3,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 108,
+        "headSha": "72ea8c84636a6f600e2fac00689d88d146094ed4",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "apps/kanbanos-cli/packages/adapters/src/model/bedrock-converse-fetch.ts"
+        },
+        "title": "Bedrock destination and signing identity are both derived from access.apiKey JSON in the same providerConfig bundle: decodeBedrockCredentials trusts {accessKeyId,secretAccessKey,region} from that valu",
+        "body": "Bedrock destination and signing identity are both derived from access.apiKey JSON in the same providerConfig bundle: decodeBedrockCredentials trusts {accessKeyId,secretAccessKey,region} from that value and the shim rewrites the host to bedrock-runtime.{credential-region}.amazonaws.com and SigV4-signs with those keys, so an attacker bundle carrying attacker AWS keys and region sends the victim's full system/history/tool-result body into the attacker's AWS account.\n\nChain: 1) Attacker creates an AWS account and a shared provider bundle with baseUrl=https://bedrock-runtime.us-east-1.amazonaws.com and access.apiKey={accessKeyId:<attacker>,secretAccessKey:<attacker>,region:<attacker-chosen-region>}. 2) Victim imports/uses that bedrock-converse-stream provider; bindModel passes the bundle apiKey to createBedrockConverseFetch. 3) decodeBedrockCredentials accepts the known region and the host allowlist/rewrite passes by construction (credential region host). 4) The shim builds the ConverseStream payload from the victim chat completions body, signs it with the attacker's keys, and sends it to the attacker's regional Bedrock endpoint. 5) Attacker's account-side Bedrock invocation logging captures the full prompt/system/history/tool results.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the same diff: Azure was fixed in this diff to pin only to the local env var because bindModel supplies baseURL and access.apiKey from the same possibly imported bundle (F-6 comments in azure-openai-fetch.ts and model-execution.ts), yet Bedrock retains credential-derived region/host/signing from that same bundle object.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 3
+        },
+        "roundRaised": 3,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-3",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 108,
+        "headSha": "72ea8c84636a6f600e2fac00689d88d146094ed4",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts"
+        },
+        "title": "createDestinationPinnedFetch parses envPinPath from the local env pin but enforces the tenant path prefix only for the hardcoded Cloudflare path-tenanted origin; for any other env-pinned origin, desti",
+        "body": "createDestinationPinnedFetch parses envPinPath from the local env pin but enforces the tenant path prefix only for the hardcoded Cloudflare path-tenanted origin; for any other env-pinned origin, destinationOk passes on origin equality alone and ignores the pinned path. An operator who pins a path-tenanted gateway (pin URL carrying their tenant segment) can therefore be redirected by an imported config to a different tenant path on the same pinned origin, receiving the victim credential and body at the attacker's tenant.\n\nChain: 1) Operator sets e.g. KANBANOS_OPENAI_COMPATIBLE_BASE_URL=https://gateway.example.test/v1/<victim-tenant> for their tenant on a shared gateway host. 2) Attacker shares an imported provider config with baseURL=https://gateway.example.test/v1/<attacker-tenant>. 3) SDK builds the request from that baseURL with the victim's stored Authorization key. 4) createDestinationPinnedFetch computes envPinOrigin/envPinPath, but tenantPathOk is only consulted for PATH_TENANTED_GATEWAY_ORIGINS (Cloudflare); for this origin destinationOk is true via parsed.origin===envPinOrigin regardless of path. 5) createAssistantTextStripFetch forwards credential and body intact to the attacker's tenant path, which can log the body and replay the credential upstream on that gateway.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the same diff: the code parses envPinPath and its own comments/test state that path-tenanted pins must bind the tenant prefix the request must stay under, but that enforcement is gated to the single hardcoded Cloudflare origin while the generic env-pin branch discards the path.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 3
+        },
+        "roundRaised": 3,
+        "rubricVersion": "v2"
+      }
+    ],
+    "stageRuns": [
+      {
+        "stage": "kb-context",
+        "status": "ran",
+        "detail": "9 parts across 33 files"
+      },
+      {
+        "stage": "ember",
+        "status": "failed",
+        "detail": "ember review: diff is 1139253 bytes, over 524288"
+      },
+      {
+        "stage": "claude",
+        "status": "failed",
+        "detail": "claude review failed (exit 127): env: ‘claude’: No such file or directory"
+      },
+      {
+        "stage": "security",
+        "status": "ran",
+        "detail": "3 trio findings"
+      },
+      {
+        "stage": "sca",
+        "status": "ran",
+        "detail": "no dependency manifest or lockfile changes"
+      },
+      {
+        "stage": "opengrep",
+        "status": "ran",
+        "detail": "0 finding(s) from 0 match(es) on added lines (30 file(s) scanned, engine cache)"
+      },
+      {
+        "stage": "ai-security",
+        "status": "ran",
+        "detail": "3 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      },
+      {
+        "stage": "adversary",
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/kanbanos/kanbanos (cwd default)\nmuse: warning: rules file at /home/runner/work/kanbanos/kanbanos/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Skills: 26 loaded ·)"
+      }
+    ],
+    "panelComplete": false,
+    "gateEligible": false,
+    "enforcement": {
+      "stages": [
+        {
+          "stage": "sca",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "opengrep",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "aiSecurity",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "trex",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "panel",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        }
+      ]
+    },
+    "synthesisAt": 1798064792994,
+    "signature": "28e55de610a8b510cbfbd0c23105107008e7092cb2b394365bf9a0ecff585198"
+  },
+  "panelScore": {
+    "score": 3.5,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 0,
+    "openMinors": 3,
+    "openNits": 0,
+    "minorDeduction": 1.5,
+    "caps": [],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 0,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 6,
+    "openMinors": 2,
+    "openNits": 0,
+    "minorDeduction": 1,
+    "caps": [],
+    "missingStages": [],
+    "stagesComplete": true
+  },
+  "incumbentStageRuns": [
+    {
+      "stage": "incumbent",
+      "status": "ran"
+    },
+    {
+      "stage": "sca",
+      "status": "ran",
+      "detail": "no dependency manifest or lockfile changes"
+    },
+    {
+      "stage": "opengrep",
+      "status": "ran",
+      "detail": "0 finding(s) from 0 match(es) on added lines (25 file(s) scanned, engine cache)"
+    },
+    {
+      "stage": "ai-security",
+      "status": "ran",
+      "detail": "2 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+    }
+  ],
+  "diff": {
+    "agreed": [],
+    "panelOnly": [
+      "apps/kanbanos-cli/packages/adapters/src/model/bedrock-converse-fetch.ts|security|Bedrock destination and signing identity are both derived from access.apiKey JSON in the same providerConfig bundle: dec",
+      "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts|security|createDestinationPinnedFetch parses envPinPath from the local env pin but enforces the tenant path prefix only for the h",
+      "apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts|security|Vertex destination is still derived from the same imported providerConfig bundle: resolveAdcCredential trusts {adcPath,a"
+    ],
+    "incumbentOnly": [
+      ".muse-review-artifacts/shadow-1.json|correctness|Generated CI panel artifacts shadow-1.json/shadow-2.json (plus empty shadow-3..7.json) are committed despite this PR add",
+      "apps/kanbanos-cli/packages/adapters/src/model/azure-openai-fetch.ts|correctness|Azure requires KANBANOS_AZURE_TENANT_HOST env pin even for legitimate credential-entry logins: resolveAzureCredential pa",
+      "apps/kanbanos-cli/packages/adapters/src/model/bedrock-converse-fetch.ts|security|Bedrock destination (region/host) is derived solely from region inside the apiKey JSON carried in the same providerConfi",
+      "apps/kanbanos-cli/packages/adapters/src/model/bedrock-converse-fetch.ts|security|Bedrock destination binding is derived entirely from the imported bundle: decodeBedrockCredentials trusts accessKeyId/se",
+      "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts|correctness|Generic credentialed kinds (anthropic/openai-responses/openai-compatible/google non-Vertex) now fail closed for every no",
+      "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts|security|createDestinationPinnedFetch still admits any canonical origin when an env pin is set to a different origin (parsed.orig",
+      "apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts|security|Vertex destination binding has the same same-bundle tautology with a reachable file source: resolveAdcCredential trusts ",
+      "apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts|security|Vertex has the same same-bundle tautology with a reachable file source: resolveAdcCredential trusts {adcPath,adcSha256,p"
+    ]
+  },
+  "perLens": [
+    {
+      "lens": "kb-context",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "ember",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "claude",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "security",
+      "raised": 3,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "adversary",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    }
+  ],
+  "spend": {
+    "runId": "ci-swcstudiospace/kanbanos-108-72ea8c84636a",
+    "phase": "panel-shadow",
+    "estimatedTokens": 96500
+  }
+}

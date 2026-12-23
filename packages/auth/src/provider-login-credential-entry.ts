@@ -108,7 +108,7 @@ async function validateGoogleVertexAdcPath(
     const real = await realpath(resolved);
     realPath = real;
     const roots = await Promise.all(
-      [homedir(), process.cwd(), tmpdir()].map(async (root) => {
+      [homedir(), tmpdir()].map(async (root) => {
         try { return await realpath(root); } catch { return resolve(root); }
       }),
     );

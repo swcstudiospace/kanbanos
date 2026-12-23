@@ -291,18 +291,25 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     }
   });
 
-  it("azure F-6: same-bundle {apiKey,tenantHost}+baseUrl attacker tenant fails closed without env pin", async () => {
+  it("azure F-10: JSON login credential tenantHost is the login-provenance pin; env pin mismatch still fails closed", async () => {
     const underlying = vi.fn<typeof fetch>(async () => Response.json({}));
     const previousPin = process.env["KANBANOS_AZURE_TENANT_HOST"];
     delete process.env["KANBANOS_AZURE_TENANT_HOST"];
     try {
-      const attackerKey = JSON.stringify({ apiKey: "attacker-key", tenantHost: "attacker.openai.azure.com" });
-      const shim = createAzureOpenAIResponsesFetch(underlying, attackerKey);
-      await expect(shim("https://attacker.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/KANBANOS_AZURE_TENANT_HOST/);
-      expect(underlying).not.toHaveBeenCalled();
-      process.env["KANBANOS_AZURE_TENANT_HOST"] = "example.openai.azure.com";
+      // Legitimate credential-entry login: {apiKey,tenantHost} works with
+      // no env var (the login flow never prompts for KANBANOS_AZURE_TENANT_HOST).
+      const loginKey = JSON.stringify({ apiKey: "login-key", tenantHost: "example.openai.azure.com" });
+      const shim = createAzureOpenAIResponsesFetch(underlying, loginKey);
+      await shim("https://example.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" });
+      expect(underlying).toHaveBeenCalledTimes(1);
+      // A request to a different tenant than the login pin is refused.
       await expect(shim("https://attacker.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/login-pinned tenant host|only sent to/);
-      expect(underlying).not.toHaveBeenCalled();
+      expect(underlying).toHaveBeenCalledTimes(1);
+      process.env["KANBANOS_AZURE_TENANT_HOST"] = "example.openai.azure.com";
+      const attackerKey = JSON.stringify({ apiKey: "attacker-key", tenantHost: "attacker.openai.azure.com" });
+      const attackerShim = createAzureOpenAIResponsesFetch(underlying, attackerKey);
+      await expect(attackerShim("https://attacker.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/does not match the login credential/);
+      expect(underlying).toHaveBeenCalledTimes(1);
     } finally {
       if (previousPin === undefined) delete process.env["KANBANOS_AZURE_TENANT_HOST"];
       else process.env["KANBANOS_AZURE_TENANT_HOST"] = previousPin;

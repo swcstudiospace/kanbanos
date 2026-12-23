@@ -179,8 +179,12 @@ async function containedAdcRealPath(adcPath: string): Promise<string> {
       "Google Vertex ADC credentials file not found (sign in again with this ADC path)",
     );
   }
+  // F-13: process.cwd() is NOT a containment root — an untrusted/shared
+  // workspace shipped with the bundle can place its own ADC JSON under
+  // cwd, and containment+fingerprint would then pass for attacker
+  // material. Only the operator's home/temp roots are trusted.
   const roots = await Promise.all(
-    [homedir(), process.cwd(), tmpdir()].map(async (root) => {
+    [homedir(), tmpdir()].map(async (root) => {
       try {
         return await realpath(root);
       } catch {
@@ -451,24 +455,42 @@ function resolveVertexProjectLocation(
     }
     return undefined;
   };
-  const project = firstNonEmpty(
-    credential?.project,
+  // F-13: the credential's project/location travel in the same
+  // providerConfig bundle as the ADC reference, so trusting them alone is
+  // a same-bundle tautology (attacker ADC + attacker project under cwd
+  // would receive the full generateContent body). The local-operator env
+  // project pin (KANBANOS_VERTEX_PROJECT / GOOGLE_CLOUD_PROJECT / …) is
+  // therefore REQUIRED and, when the credential also carries a project,
+  // must exactly match it; likewise a credential location must match an
+  // env location pin when one is set.
+  const envProject = firstNonEmpty(
+    process.env["KANBANOS_VERTEX_PROJECT"]?.trim() || undefined,
     process.env["GOOGLE_CLOUD_PROJECT"],
     process.env["GCP_PROJECT"],
     process.env["GCLOUD_PROJECT"],
   );
-  if (project === undefined) {
+  if (envProject === undefined) {
     throw new Error(
-      "Google Vertex project is required: sign in with a project bound into the credential, or set GOOGLE_CLOUD_PROJECT (provider-config headers are not trusted for the destination project)",
+      "Google Vertex project must be pinned by the local KANBANOS_VERTEX_PROJECT or GOOGLE_CLOUD_PROJECT environment variable matching the signed-in credential project; the project inside the same provider-config bundle as the ADC reference is not trusted for the destination project",
     );
   }
-  const location =
-    firstNonEmpty(
-      credential?.location,
-      process.env["GOOGLE_VERTEX_LOCATION"],
-      process.env["GOOGLE_CLOUD_LOCATION"],
-      process.env["VERTEX_LOCATION"],
-    ) ?? "global";
+  if (credential?.project !== undefined && credential.project !== envProject) {
+    throw new Error(
+      "Google Vertex credential project is invalid: it does not match the local KANBANOS_VERTEX_PROJECT/GOOGLE_CLOUD_PROJECT environment pin; refusing to send the request to the unpinned project",
+    );
+  }
+  const project = envProject;
+  const envLocation = firstNonEmpty(
+    process.env["GOOGLE_VERTEX_LOCATION"],
+    process.env["GOOGLE_CLOUD_LOCATION"],
+    process.env["VERTEX_LOCATION"],
+  );
+  if (credential?.location !== undefined && envLocation !== undefined && credential.location !== envLocation) {
+    throw new Error(
+      "Google Vertex credential location is invalid: it does not match the local GOOGLE_VERTEX_LOCATION environment pin; refusing to send the request to the unpinned location",
+    );
+  }
+  const location = envLocation ?? credential?.location ?? "global";
   if (!/^[A-Za-z0-9][A-Za-z0-9-]*$/.test(project)) {
     throw new Error("Google Vertex project is invalid; sign in with a valid project id or set a valid GOOGLE_CLOUD_PROJECT");
   }

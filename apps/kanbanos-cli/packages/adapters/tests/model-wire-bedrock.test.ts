@@ -1,9 +1,24 @@
 import { createHash, createHmac } from "node:crypto";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { generateText, streamText } from "ai";
 import { AiSdkModelExecution } from "../src/model/model-execution.js";
 import { createBedrockConverseFetch, decodeBedrockCredentials } from "../src/model/bedrock-converse-fetch.js";
 import type { ModelRequestSecurityState } from "../src/model/request-security.js";
+
+// F-12: the shim requires the local KANBANOS_BEDROCK_REGION env pin to
+// match the credential region (TEST_CREDENTIALS is eu-west-1); save/restore
+// ambient region env vars around every case so pins never leak between tests.
+const savedBedrockRegionEnv = ["KANBANOS_BEDROCK_REGION", "AWS_REGION", "AWS_DEFAULT_REGION"].map((name) => [name, process.env[name]] as const);
+beforeEach(() => {
+  for (const [name] of savedBedrockRegionEnv) delete process.env[name];
+  process.env["KANBANOS_BEDROCK_REGION"] = "eu-west-1";
+});
+afterEach(() => {
+  for (const [name, value] of savedBedrockRegionEnv) {
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
+});
 
 // 同 model-wire-vertex-kiro.test.ts：注入 requestSecurityState，用 mock fetch 截获 SDK 最终请求（无网络）；
 // Bedrock 的 ConverseStream 端点由同一 mock 返回手造 eventstream 帧。
@@ -208,6 +223,7 @@ describe("bedrock-converse-stream wire mapping", () => {
 
   it("cn-* region: .com.cn host accepted and rewrite emits the China-partition suffix", async () => {
     const cnCredentials = JSON.stringify({ accessKeyId: TEST_ACCESS_KEY_ID, secretAccessKey: TEST_SECRET_ACCESS_KEY, region: "cn-north-1" });
+    process.env["KANBANOS_BEDROCK_REGION"] = "cn-north-1";
     const init = { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) };
     for (const baseUrl of ["https://bedrock-runtime.cn-north-west-1.amazonaws.com.cn/chat/completions", "https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions"]) {
       let seenHost = "";
@@ -215,6 +231,19 @@ describe("bedrock-converse-stream wire mapping", () => {
       await createBedrockConverseFetch(underlying, { apiKey: cnCredentials })(baseUrl, init);
       expect(seenHost).toBe("bedrock-runtime.cn-north-1.amazonaws.com.cn");
     }
+    process.env["KANBANOS_BEDROCK_REGION"] = "eu-west-1";
+  });
+
+  it("F-12: missing/mismatched KANBANOS_BEDROCK_REGION pin fails closed before signing", async () => {
+    const underlying = vi.fn<typeof fetch>(async () => new Response("never"));
+    const shim = createBedrockConverseFetch(underlying, { apiKey: TEST_CREDENTIALS });
+    const url = "https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions";
+    const init = { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) };
+    delete process.env["KANBANOS_BEDROCK_REGION"];
+    await expect(shim(url, init)).rejects.toThrow(/KANBANOS_BEDROCK_REGION/);
+    process.env["KANBANOS_BEDROCK_REGION"] = "us-east-1";
+    await expect(shim(url, init)).rejects.toThrow(/KANBANOS_BEDROCK_REGION/);
+    expect(underlying).not.toHaveBeenCalled();
   });
 
   it("non-default port: signed credentials are refused instead of being sent to an arbitrary port", async () => {

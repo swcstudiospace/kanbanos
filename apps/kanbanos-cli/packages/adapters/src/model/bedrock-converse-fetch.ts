@@ -912,10 +912,25 @@ export function createBedrockConverseFetch(
     apiKey?: string;
     now?: () => Date;
     headers?: Record<string, string>;
+    expectedRegion?: string;
   },
 ): typeof fetch {
   return async (input, init) => {
     const credentials = decodeBedrockCredentials(options.apiKey);
+    // F-12: the SigV4 host/region comes from credentials.region inside the
+    // same providerConfig bundle as baseUrl, so a shared/imported bundle
+    // with attacker keys + attacker region would sign the full
+    // prompt/system/history body to the attacker's AWS account by
+    // construction. Bind the region independently: the local-operator
+    // KANBANOS_BEDROCK_REGION (or AWS_REGION/AWS_DEFAULT_REGION) env pin —
+    // or a trusted in-code caller's expectedRegion — must be present and
+    // exactly match the credential region, else fail closed before signing.
+    const envRegionPin =
+      (process.env["KANBANOS_BEDROCK_REGION"] ?? process.env["AWS_REGION"] ?? process.env["AWS_DEFAULT_REGION"])?.trim() || undefined;
+    const regionPin = envRegionPin ?? (options.expectedRegion?.trim() || undefined);
+    if (regionPin === undefined || !KNOWN_AWS_REGIONS.has(regionPin) || regionPin !== credentials.region) {
+      throw new Error("Amazon Bedrock region must be pinned by the local KANBANOS_BEDROCK_REGION environment variable matching the signed-in credential region; the region inside the same provider-config bundle as the access keys is not trusted for the destination host; refusing to sign the request");
+    }
     const requestText = await readFetchRequestText(input, init, "Amazon Bedrock");
     let openAiBody: {
       model?: string;

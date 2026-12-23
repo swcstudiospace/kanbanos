@@ -372,6 +372,7 @@ export class AiSdkModelExecution {
                     label: "OpenAI Responses",
                     envPinName: "KANBANOS_OPENAI_BASE_URL",
                     canonicalOrigins: OPENAI_RESPONSES_CANONICAL_ORIGINS,
+                    expectedBaseUrl: providerConfig.baseURL,
                   }),
                 ),
           headers,
@@ -391,6 +392,7 @@ export class AiSdkModelExecution {
                   label: "Anthropic Messages",
                   envPinName: "KANBANOS_ANTHROPIC_BASE_URL",
                   canonicalOrigins: ANTHROPIC_CANONICAL_ORIGINS,
+                  expectedBaseUrl: providerConfig.baseURL,
                 }),
               );
         const provider = createAnthropic({
@@ -445,6 +447,7 @@ export class AiSdkModelExecution {
                     label: "OpenAI-compatible",
                     envPinName: "KANBANOS_OPENAI_COMPATIBLE_BASE_URL",
                     canonicalOrigins: OPENAI_COMPATIBLE_CANONICAL_ORIGINS,
+                    expectedBaseUrl: providerConfig.baseURL,
                   }),
           headers,
           // OpenAI Compatible 流式 usage 需要显式请求，Usage 是执行结果的一部分。
@@ -474,6 +477,7 @@ export class AiSdkModelExecution {
                   label: "Google Generative AI",
                   envPinName: "KANBANOS_GOOGLE_BASE_URL",
                   canonicalOrigins: GOOGLE_CANONICAL_ORIGINS,
+                  expectedBaseUrl: providerConfig.baseURL,
                 }),
           headers,
         });
@@ -831,6 +835,9 @@ const MULTI_TENANT_GATEWAY_ORIGINS: ReadonlySet<string> = new Set([
 ]);
 const PATH_TENANTED_GATEWAY_ORIGINS: ReadonlySet<string> = new Set([
   "https://gateway.ai.cloudflare.com",
+  // F-14: Vercel AI Gateway selects the tenant path-side/credential-side
+  // on a shared host, so a bare-origin pin must not admit any tenant path.
+  "https://ai-gateway.vercel.sh",
 ]);
 
 function pathnameHasEncodedDotSegment(pathname: string): boolean {
@@ -844,7 +851,7 @@ function pathnameHasEncodedDotSegment(pathname: string): boolean {
 export function createDestinationPinnedFetch(
   underlying: typeof fetch,
   strip: (raw: string) => string | undefined,
-  options: { label: string; envPinName: string; canonicalOrigins: readonly string[] },
+  options: { label: string; envPinName: string; canonicalOrigins: readonly string[]; expectedBaseUrl?: string },
 ): typeof fetch {
   const canonical = new Set(options.canonicalOrigins);
   return async (input, init) => {
@@ -863,24 +870,49 @@ export function createDestinationPinnedFetch(
       envPinOrigin = pin.origin;
       envPinPath = pin.pathname.replace(/\/+$/u, "");
     }
+    // Configured baseUrl (pass-through from bindModel's providerConfig):
+    // binds the request to the operator-configured endpoint origin+path
+    // prefix — this is what restores self-hosted/LiteLLM/enterprise
+    // endpoints (F-15) without admitting arbitrary origins.
+    let expectedOrigin: string | undefined;
+    let expectedPath = "";
+    if (options.expectedBaseUrl !== undefined) {
+      let expected: URL;
+      try { expected = new URL(options.expectedBaseUrl); } catch { throw new Error(`${options.label} configured base URL is invalid; refusing to send the request`); }
+      expectedOrigin = expected.origin;
+      expectedPath = expected.pathname.replace(/\/+$/u, "");
+    }
+    const underPrefix = (prefix: string): boolean =>
+      prefix === "" || parsed.pathname === prefix || parsed.pathname.startsWith(`${prefix}/`);
     const multiTenant = MULTI_TENANT_GATEWAY_ORIGINS.has(parsed.origin);
-    // Path-tenanted gateways: env pin must carry the tenant prefix and the
-    // request must stay under it (segment boundary; URL parsing already
-    // collapsed literal dot segments, encoded ones are rejected above).
-    const tenantPathOk =
-      !PATH_TENANTED_GATEWAY_ORIGINS.has(parsed.origin) ||
-      (envPinPath !== "" &&
-        (parsed.pathname === envPinPath || parsed.pathname.startsWith(`${envPinPath}/`)));
+    const pathTenanted = PATH_TENANTED_GATEWAY_ORIGINS.has(parsed.origin);
+    // Plain http is refused except a configured loopback endpoint (local
+    // LiteLLM/Ollama-style proxies predating this pin worked over http
+    // loopback; remote plaintext would expose the credential/body).
+    const schemeOk =
+      parsed.protocol === "https:" ||
+      (parsed.protocol === "http:" && expectedOrigin !== undefined && parsed.origin === expectedOrigin && isOllamaLoopbackHost(parsed.hostname));
+    // F-14: when an env pin is set it is EXCLUSIVE — canonical membership
+    // no longer admits a different origin beside the pin — and the
+    // request must stay under the pin's path prefix. Path-tenanted
+    // multi-tenant gateways (Cloudflare, Vercel) additionally require a
+    // non-empty tenant path in the pin itself: a bare-origin pin admits
+    // no tenant path at all. With no env pin, canonical non-multi-tenant
+    // origins pass (tenant is credential-selected there), multi-tenant
+    // origins fail closed, and non-canonical origins pass only at the
+    // exact configured endpoint (F-15 self-hosted restoration).
     const destinationOk =
-      parsed.protocol === "https:" &&
+      schemeOk &&
       parsed.username === "" &&
       parsed.password === "" &&
       !pathnameHasEncodedDotSegment(parsed.pathname) &&
-      (multiTenant
-        ? envPinOrigin !== undefined && parsed.origin === envPinOrigin && tenantPathOk
-        : envPinOrigin === undefined
-          ? canonical.has(parsed.origin)
-          : parsed.origin === envPinOrigin || canonical.has(parsed.origin));
+      (multiTenant || pathTenanted
+        ? envPinOrigin !== undefined && parsed.origin === envPinOrigin && envPinPath !== "" && underPrefix(envPinPath)
+        : envPinOrigin !== undefined
+          ? parsed.origin === envPinOrigin && underPrefix(envPinPath)
+          : canonical.has(parsed.origin)
+            ? expectedOrigin === undefined || (parsed.origin === expectedOrigin && underPrefix(expectedPath))
+            : expectedOrigin !== undefined && parsed.origin === expectedOrigin && underPrefix(expectedPath));
     if (!destinationOk) {
       throw new Error(`${options.label} credential and request body are only sent to a canonical origin for this provider type or the exact origin pinned by the local ${options.envPinName} environment variable; refusing unpinned origin ${parsed.origin}`);
     }

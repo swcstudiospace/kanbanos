@@ -3,11 +3,26 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { generateText } from "ai";
 import { AiSdkModelExecution } from "../src/model/model-execution.js";
 import { createGoogleVertexFetch, createKiroFetch } from "../src/model/vertex-kiro-fetch.js";
 import type { ModelRequestSecurityState } from "../src/model/request-security.js";
+
+// F-13: the shim requires the local project env pin to match the
+// credential project (writeAdcFile binds "kanbanos-proj"); save/restore
+// ambient project/location env vars around every case.
+const savedVertexPinEnv = ["KANBANOS_VERTEX_PROJECT", "GOOGLE_CLOUD_PROJECT", "GCP_PROJECT", "GCLOUD_PROJECT", "GOOGLE_VERTEX_LOCATION", "GOOGLE_CLOUD_LOCATION", "VERTEX_LOCATION"].map((name) => [name, process.env[name]] as const);
+beforeEach(() => {
+  for (const [name] of savedVertexPinEnv) delete process.env[name];
+  process.env["KANBANOS_VERTEX_PROJECT"] = "kanbanos-proj";
+});
+afterEach(() => {
+  for (const [name, value] of savedVertexPinEnv) {
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
+});
 
 // 同 model-wire-azure-ollama.test.ts：注入 requestSecurityState，用 mock fetch 截获 SDK 最终请求（无网络）；
 // Vertex 的 token 端点与 Kiro 的 runtime 端点都由同一个 mock 按 URL 分发。
@@ -704,11 +719,11 @@ describe("google-vertex / kiro-api wire mapping", () => {
   it("vertex resolves project before token exchange; non-publisher URLs strip secret/config headers", async () => {
     const tokenFetch = vi.fn<typeof fetch>(async () => Response.json({ access_token: "ya29.vertex-test", expires_in: 3600 }));
     const underlying = vi.fn<typeof fetch>(async () => Response.json({}));
-    const savedProjectEnv = ["GOOGLE_CLOUD_PROJECT", "GCP_PROJECT", "GCLOUD_PROJECT"].map((name) => [name, process.env[name]] as const);
+    const savedProjectEnv = ["KANBANOS_VERTEX_PROJECT", "GOOGLE_CLOUD_PROJECT", "GCP_PROJECT", "GCLOUD_PROJECT"].map((name) => [name, process.env[name]] as const);
     for (const [name] of savedProjectEnv) delete process.env[name];
     try {
       const missingProject = createGoogleVertexFetch(underlying, { apiKey: JSON.stringify({ adcPath: "/nonexistent/adc.json", adcSha256: "0".repeat(64) }), tokenFetch });
-      await expect(missingProject("https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent", { method: "POST", body: "{}" })).rejects.toThrow(/project is required/);
+      await expect(missingProject("https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent", { method: "POST", body: "{}" })).rejects.toThrow(/project must be pinned|project is required/);
     } finally {
       for (const [name, value] of savedProjectEnv) {
         if (value === undefined) delete process.env[name];
@@ -809,7 +824,7 @@ describe("google-vertex / kiro-api wire mapping", () => {
     writeFileSync(adcPath, content, "utf8");
     const tokenBodies: string[] = [];
     const tokenFetch = vi.fn<typeof fetch>(async (input, init) => { tokenBodies.push(await new Request(input, init).text()); return Response.json({ access_token: "ya29.x", expires_in: 3600 }); });
-    const shim = createGoogleVertexFetch(vi.fn<typeof fetch>(async () => Response.json({})), { apiKey: JSON.stringify({ adcPath, adcSha256: createHash("sha256").update(content).digest("hex"), project: "p", location: "us-central1" }), tokenFetch });
+    const shim = createGoogleVertexFetch(vi.fn<typeof fetch>(async () => Response.json({})), { apiKey: JSON.stringify({ adcPath, adcSha256: createHash("sha256").update(content).digest("hex"), project: "kanbanos-proj", location: "us-central1" }), tokenFetch });
     await shim("https://aiplatform.googleapis.com/v1/publishers/google/models/m:generateContent", { method: "POST", body: "{}" });
     expect(new URLSearchParams(tokenBodies[0] ?? "").get("refresh_token")).toBe("rt-noext");
   });
@@ -820,7 +835,7 @@ describe("google-vertex / kiro-api wire mapping", () => {
     const content = JSON.stringify({ type: "authorized_user", client_id: "cid", client_secret: "cs", refresh_token: "rt", pad: "x".repeat(1024 * 1024) });
     writeFileSync(adcPath, content, "utf8");
     const tokenFetch = vi.fn<typeof fetch>(async () => Response.json({ access_token: "tok", expires_in: 3600 }));
-    const shim = createGoogleVertexFetch(vi.fn<typeof fetch>(async () => Response.json({})), { apiKey: JSON.stringify({ adcPath, adcSha256: createHash("sha256").update(content).digest("hex"), project: "p", location: "us-central1" }), tokenFetch });
+    const shim = createGoogleVertexFetch(vi.fn<typeof fetch>(async () => Response.json({})), { apiKey: JSON.stringify({ adcPath, adcSha256: createHash("sha256").update(content).digest("hex"), project: "kanbanos-proj", location: "us-central1" }), tokenFetch });
     await expect(shim("https://aiplatform.googleapis.com/v1/models/m:generateContent", { method: "POST", body: "{}" })).rejects.toThrow(/1MiB/);
     expect(tokenFetch).not.toHaveBeenCalled();
   });

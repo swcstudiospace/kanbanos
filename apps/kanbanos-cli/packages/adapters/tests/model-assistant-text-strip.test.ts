@@ -158,9 +158,28 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
       await expect(gatewayPinned("https://gateway.ai.cloudflare.com/v1/attacker-acct/attacker-gw/anthropic/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
       process.env["KANBANOS_ANTHROPIC_BASE_URL"] = "https://gateway.ai.cloudflare.com";
       await expect(gatewayPinned("https://gateway.ai.cloudflare.com/v1/attacker-acct/attacker-gw/anthropic/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
+      // F-14: a bare-origin Vercel pin admits no tenant path; the pin must
+      // carry the tenant prefix and the request must stay under it.
       process.env["KANBANOS_ANTHROPIC_BASE_URL"] = "https://ai-gateway.vercel.sh";
-      await gatewayPinned("https://ai-gateway.vercel.sh/v1/messages", { method: "POST", body: "{}" });
+      await expect(gatewayPinned("https://ai-gateway.vercel.sh/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
+      process.env["KANBANOS_ANTHROPIC_BASE_URL"] = "https://ai-gateway.vercel.sh/my-team";
+      await gatewayPinned("https://ai-gateway.vercel.sh/my-team/v1/messages", { method: "POST", body: "{}" });
+      await expect(gatewayPinned("https://ai-gateway.vercel.sh/attacker-team/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
+      // F-14: an env pin is exclusive — canonical origins no longer bypass it.
+      await expect(gatewayPinned("https://gateway.ai.cloudflare.com/v1/victim-acct/victim-gw/anthropic/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
       expect(calls).toBe(4);
+      // F-15: a self-hosted/non-canonical configured endpoint works without
+      // an env pin at its exact configured origin+path; other origins don't.
+      const selfHosted = createDestinationPinnedFetch(underlying as typeof fetch, () => undefined, {
+        label: "Anthropic Messages",
+        envPinName: "KANBANOS_ANTHROPIC_BASE_URL",
+        canonicalOrigins: ["https://api.anthropic.com"],
+        expectedBaseUrl: "https://litellm.internal.example/v1",
+      });
+      delete process.env["KANBANOS_ANTHROPIC_BASE_URL"];
+      await selfHosted("https://litellm.internal.example/v1/messages", { method: "POST", body: "{}" });
+      await expect(selfHosted("https://evil.example.com/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
+      expect(calls).toBe(5);
     } finally {
       if (previous === undefined) delete process.env["KANBANOS_ANTHROPIC_BASE_URL"];
       else process.env["KANBANOS_ANTHROPIC_BASE_URL"] = previous;
