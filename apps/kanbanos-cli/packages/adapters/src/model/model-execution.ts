@@ -776,15 +776,6 @@ function stripOllamaAssistantTextForToolsEnabled(raw: string): string | undefine
   return changed ? JSON.stringify(record) : undefined;
 }
 
-/** Generic OpenAI-compatible provenance stripping: prior assistant text may
- * have originated from an unauthenticated keyless loopback (or unkeyed
- * event-stream) turn, so on tools-enabled turns it is blanked before
- * replay to a credentialed compatible endpoint (tool_calls/tool results,
- * locally produced, are kept). No-op passthrough when nothing changes. */
-function createOpenAiCompatibleAssistantTextStripFetch(underlying: typeof fetch): typeof fetch {
-  return createAssistantTextStripFetch(underlying, stripOllamaAssistantTextForToolsEnabled);
-}
-
 const ANTHROPIC_CANONICAL_ORIGINS = [
   "https://api.anthropic.com", "https://api.z.ai", "https://open.bigmodel.cn", "https://api.moonshot.cn",
   "https://api.minimaxi.com", "https://api.minimax.cn", "https://api.minimax.io", "https://api.deepseek.com",

@@ -526,7 +526,7 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     const { existsSync, readdirSync } = await import("node:fs");
     const { join } = await import("node:path");
     const { fileURLToPath } = await import("node:url");
-    const repoRoot = join(fileURLToPath(new URL(".", import.meta.url)), "..", "..", "..", "..");
+    const repoRoot = join(fileURLToPath(new URL(".", import.meta.url)), "..", "..", "..", "..", "..");
     const dir = join(repoRoot, ".muse-review-artifacts");
     const shadowFiles = existsSync(dir) ? readdirSync(dir).filter((name) => /^shadow-\d+\.json$/.test(name)) : [];
     expect(shadowFiles).toEqual([]);
