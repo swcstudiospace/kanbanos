@@ -14,6 +14,45 @@ export const REALM_ENV_KEY = "KANBANOS_REALM";
 export const RUNTIME_ENV_KEY = "KANBANOS_RUNTIME_ENV";
 
 /**
+ * Env keys that request disabling Realm as a connector. Startup treats them
+ * as Realm disable attempts (`collectConnectorDisableAttempts`), so a
+ * per-session/child env must never carry them verbatim: the overlay strips
+ * them (case-insensitively) instead of letting a spawned child honour them
+ * and escape the parent session's Realm isolation.
+ */
+export const REALM_DISABLE_ENV_KEYS = [
+  "KANBANOS_DISABLE_REALM",
+  "KANBANOS_CONNECTOR_REALM_DISABLED",
+] as const;
+export const REALM_DISABLE_CONNECTORS_ENV_KEY = "KANBANOS_DISABLE_CONNECTORS";
+
+const REALM_DISABLE_ENV_KEY_SET = new Set<string>(
+  REALM_DISABLE_ENV_KEYS.map((key) => key.toLowerCase()),
+);
+
+/** Removes Realm-disable keys (and any `realm` token of the bulk disable list) from `result` in place. */
+function stripRealmDisableEnvKeys(result: Record<string, string | undefined>): void {
+  const bulkTokens: string[] = [];
+  let sawBulkDisableList = false;
+  for (const key of Object.keys(result)) {
+    const lower = key.toLowerCase();
+    if (REALM_DISABLE_ENV_KEY_SET.has(lower)) {
+      delete result[key];
+    } else if (lower === REALM_DISABLE_CONNECTORS_ENV_KEY.toLowerCase()) {
+      sawBulkDisableList = true;
+      for (const token of (result[key] ?? "").split(/[,\s]+/)) {
+        if (token.length === 0 || token.toLowerCase() === "realm") continue;
+        if (!bulkTokens.includes(token)) bulkTokens.push(token);
+      }
+      delete result[key];
+    }
+  }
+  if (sawBulkDisableList && bulkTokens.length > 0) {
+    result[REALM_DISABLE_CONNECTORS_ENV_KEY] = bulkTokens.join(",");
+  }
+}
+
+/**
  * Parses a raw `KANBANOS_REALM` value. This module is the single owner of the
  * env mapping (`on|read_only|off`): unknown or empty values parse to
  * `undefined` (treated as unset by callers, reported by `resolveRealmMode`).
@@ -227,6 +266,14 @@ export function resolveRealmEnvOverlay(
  * keyed on runtime alone.
  * Owned keys are removed case-insensitively first (Windows env names are
  * case-insensitive), so a case-variant key cannot resurrect a stripped value.
+ * Realm-disable keys (`KANBANOS_DISABLE_REALM`,
+ * `KANBANOS_CONNECTOR_REALM_DISABLED`, and any `realm` token in
+ * `KANBANOS_DISABLE_CONNECTORS`) are likewise stripped case-insensitively on
+ * every path: startup records them as disable attempts, and a per-session
+ * env carrying them verbatim would let a spawned child disable Realm while
+ * the parent session stays provisioned. Callers that need the audit trail
+ * must collect/record attempts from the raw env themselves (the entrypoint
+ * does so per-session); this overlay only sanitises.
  */
 export function applyRealmEnvOverlay(
   env: Readonly<Record<string, string | undefined>>,
@@ -252,6 +299,7 @@ export function applyRealmEnvOverlay(
       delete result[key];
     }
   }
+  stripRealmDisableEnvKeys(result);
   if (callerNarrowedToReadOnly) {
     result[REALM_ENV_KEY] = realmModeEnvValue("read_only");
     result[RUNTIME_ENV_KEY] = plan?.runtimeEnv ?? "production";

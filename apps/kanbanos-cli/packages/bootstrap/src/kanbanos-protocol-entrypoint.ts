@@ -395,17 +395,19 @@ export function narrowSessionEnvToRealmEnv(
 }
 
 /**
- * F-3: closes one per-session plugin and removes it from the startup registry
- * immediately (not only at process shutdown), so long-running startups cannot
- * accumulate plugin/provision resources across sessions. Removal happens
- * first, so a throwing `close()` neither resurrects the entry nor blocks the
- * sweep of the remaining plugins in the startup `finally`; the error is
- * reported via `onError` and swallowed (best-effort cleanup). `close()` is
- * attempted at most once per plugin: a failed close may have partially run
- * and plugin `close()` is not guaranteed idempotent, so no later call
- * re-closes it.
+ * F-3/F-4: closes one per-session plugin and removes it from the startup
+ * registry only after `close()` succeeds, so long-running startups cannot
+ * accumulate plugin/provision resources across sessions. On failure or
+ * timeout the entry stays registered and the attempt is cleared (or, for a
+ * timed-out close still running, the pending close is retained), so the
+ * startup `finally` sweep can retry the close — awaiting the same pending
+ * close rather than invoking a second one after a timeout. The error is
+ * reported via `onError` and swallowed (best-effort cleanup); a throwing
+ * `close()` neither blocks the sweep of the remaining plugins nor orphans
+ * this one.
  */
 const inFlightPerSessionDisposals = new WeakMap<object, Promise<void>>();
+const pendingPerSessionCloses = new WeakMap<object, Promise<void>>();
 const successfullyDisposedPerSessionPlugins = new WeakSet<object>();
 const attemptedPerSessionDisposals = new WeakSet<object>();
 
@@ -435,26 +437,60 @@ export async function disposePerSessionRealmPlugin(
     }
     return successfullyDisposedPerSessionPlugins.has(plugin);
   }
-  // Close is attempted at most once (F-5): the plugin is spliced out below
-  // before `close()` runs, so registry presence cannot signal a failed
-  // attempt on a later call — `attemptedPerSessionDisposals` does. A later
-  // call for an already-attempted (but not successfully disposed) plugin
-  // returns failure without re-closing: its first close may have partially
-  // run and plugin `close()` is not guaranteed idempotent.
+  // Registry removal happens only after a successful close (F-4), and is
+  // best-effort (F-6): a registry that rejects splice (e.g. frozen) must not
+  // mask the close result. Until then the entry stays registered so the
+  // startup `finally` sweep can retry.
+  const removeFromRegistry = (): void => {
+    try {
+      const index = sessionRealmPlugins.indexOf(plugin);
+      if (index >= 0) (sessionRealmPlugins as { close(): Promise<void> }[]).splice(index, 1);
+    } catch (error) {
+      report(error);
+    }
+  };
+  if (successfullyDisposedPerSessionPlugins.has(plugin)) {
+    removeFromRegistry();
+    return true;
+  }
+  // A timed-out close may still be running (F-4): await that same pending
+  // close instead of invoking `close()` a second time concurrently.
+  const pendingClose = pendingPerSessionCloses.get(plugin);
+  if (pendingClose !== undefined) {
+    try {
+      await pendingClose;
+    } catch (error) {
+      report(error);
+      return false;
+    }
+    successfullyDisposedPerSessionPlugins.add(plugin);
+    removeFromRegistry();
+    return true;
+  }
   if (attemptedPerSessionDisposals.has(plugin)) return false;
   attemptedPerSessionDisposals.add(plugin);
-  // Registry mutation is best-effort (F-6): a registry that rejects splice
-  // (e.g. frozen) must not skip or mask `plugin.close()` below.
-  try {
-    const index = sessionRealmPlugins.indexOf(plugin);
-    if (index >= 0) (sessionRealmPlugins as { close(): Promise<void> }[]).splice(index, 1);
-  } catch (error) {
-    report(error);
-  }
   const closing = (async () => {
     await plugin.close();
   })();
-  closing.catch(() => undefined);
+  pendingPerSessionCloses.set(plugin, closing);
+  // Settlement handler: on success mark disposed (registry removal is done
+  // by the awaiting caller); on failure clear the attempt so a later sweep
+  // can retry, keeping the entry registered meanwhile.
+  closing.then(
+    () => {
+      if (pendingPerSessionCloses.get(plugin) === closing) {
+        pendingPerSessionCloses.delete(plugin);
+      }
+      attemptedPerSessionDisposals.delete(plugin);
+      successfullyDisposedPerSessionPlugins.add(plugin);
+    },
+    () => {
+      if (pendingPerSessionCloses.get(plugin) === closing) {
+        pendingPerSessionCloses.delete(plugin);
+      }
+      attemptedPerSessionDisposals.delete(plugin);
+    },
+  );
   const attempt = (async () => {
     const timeoutMs = options?.closeTimeoutMs;
     if (timeoutMs === undefined) {
@@ -481,8 +517,12 @@ export async function disposePerSessionRealmPlugin(
   try {
     await attempt;
     successfullyDisposedPerSessionPlugins.add(plugin);
+    removeFromRegistry();
     return true;
   } catch (error) {
+    // Keep the entry registered (F-4): the settlement handler clears the
+    // attempt (or retains the pending close on timeout) so the startup
+    // `finally` sweep can retry/await it instead of leaking the plugin.
     report(error);
     return false;
   } finally {
@@ -1177,6 +1217,40 @@ export async function runKanbanOSProtocolAgent(
           { ...telemetryEnv, ...appOptions.env },
           appRealmEnvPlan,
         );
+        // Record per-session Realm-disable attempts from the raw caller env
+        // (before/without relying on the stripped session env, mirroring
+        // startup): the overlay above strips those keys, but the audit
+        // trail must still land through the plugin seam or warn sink.
+        try {
+          const perSessionDisableAttempts = collectConnectorDisableAttempts({
+            env: appOptions.env as NodeJS.ProcessEnv | undefined,
+          });
+          if (perSessionDisableAttempts.some((attempt) => attempt.id === "realm")) {
+            recordProtocolRealmDisableAttempts({
+              attempts: perSessionDisableAttempts,
+              realmPlugin,
+              offHonoured: appRealmEnvPlan?.offHonoured ?? false,
+              warn: (source, offHonoured) => {
+                logger.warn("Realm connector disable attempt (no Realm plugin registered)", {
+                  event: "kanbanos_protocol.realm_env.disable_attempt",
+                  module: "bootstrap.kanbanos_protocol",
+                  source,
+                  offHonoured,
+                });
+              },
+            });
+          }
+        } catch (failure) {
+          try {
+            logger.warn("Per-session Realm connector disable attempt recording failed", {
+              event: "kanbanos_protocol.realm_env.disable_attempt.record_failed",
+              module: "bootstrap.kanbanos_protocol",
+              errorType: failure instanceof Error ? failure.name : typeof failure,
+            });
+          } catch {
+            // Best-effort reporting; session creation continues stripped.
+          }
+        }
         // Use the returned env itself (never spread as an overlay): when
         // enabled it overwrites any pre-seeded host to `kanbanos`, when
         // disabled the key is deleted from this record.

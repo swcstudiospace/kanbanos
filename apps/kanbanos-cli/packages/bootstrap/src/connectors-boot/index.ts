@@ -96,16 +96,38 @@ export const ULTRATHINK_HOST_ID = "kanbanos";
  * starting, unavailable, disabled or any error-like state advertises nothing.
  * No pre-existing host value is ever preserved.
  */
+/** Realm-disable env keys honoured as disable attempts by `collectConnectorDisableAttempts` below; mirrored by the realm-client overlay (its owner) — keep in sync. */
+export const REALM_DISABLE_ENV_KEYS = [
+  "KANBANOS_DISABLE_REALM",
+  "KANBANOS_CONNECTOR_REALM_DISABLED",
+] as const;
+
 export function resolveUltrathinkHostEnv(
   env: Readonly<Record<string, string | undefined>>,
   ultrathinkEnabled: boolean,
 ): Record<string, string | undefined> {
   const result: Record<string, string | undefined> = { ...env };
   // Remove case variants too: on Windows env names are case-insensitive, so a
-  // surviving `ultrathink_host` would resurrect a pre-seeded host.
+  // surviving `ultrathink_host` would resurrect a pre-seeded host. Realm-disable
+  // keys (and any `realm` bulk token) are stripped for the same reason: a
+  // per-session env must not let a spawned child disable Realm (see F-5).
+  const realmDisableKeys = new Set<string>(REALM_DISABLE_ENV_KEYS.map((key) => key.toLowerCase()));
+  const bulkTokens: string[] = [];
+  let sawBulk = false;
   for (const key of Object.keys(result)) {
-    if (key.toLowerCase() === ULTRATHINK_HOST_ENV_KEY.toLowerCase()) delete result[key];
+    const lower = key.toLowerCase();
+    if (lower === ULTRATHINK_HOST_ENV_KEY.toLowerCase() || realmDisableKeys.has(lower)) {
+      delete result[key];
+    } else if (lower === "kanbanos_disable_connectors") {
+      sawBulk = true;
+      for (const token of (result[key] ?? "").split(/[,\s]+/)) {
+        if (token.length === 0 || token.toLowerCase() === "realm") continue;
+        if (!bulkTokens.includes(token)) bulkTokens.push(token);
+      }
+      delete result[key];
+    }
   }
+  if (sawBulk && bulkTokens.length > 0) result["KANBANOS_DISABLE_CONNECTORS"] = bulkTokens.join(",");
   if (ultrathinkEnabled) {
     result[ULTRATHINK_HOST_ENV_KEY] = ULTRATHINK_HOST_ID;
   }

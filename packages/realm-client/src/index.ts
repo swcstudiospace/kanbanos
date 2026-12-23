@@ -3,6 +3,8 @@ export type { Exec, ExecResult } from "./exec.js";
 export { RealmRefusal, isRealmRefusal } from "./errors.js";
 export type { RealmRefusalCode, RealmRefusalDetails } from "./errors.js";
 export {
+  REALM_DISABLE_CONNECTORS_ENV_KEY,
+  REALM_DISABLE_ENV_KEYS,
   REALM_ENV_KEY,
   REALM_OFF_BANNER,
   RUNTIME_ENV_KEY,
