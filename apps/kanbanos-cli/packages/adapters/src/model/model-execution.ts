@@ -770,17 +770,26 @@ function createOpenAiCompatibleAssistantTextStripFetch(underlying: typeof fetch)
 /** Applies a protocol-specific assistant-text stripper (tools-enabled turns
  * only) before replay to a credentialed endpoint. No-op passthrough when
  * the stripper makes no change. */
-function createAssistantTextStripFetch(
+export function createAssistantTextStripFetch(
   underlying: typeof fetch,
   strip: (raw: string) => string | undefined,
 ): typeof fetch {
   return async (input, init) => {
     const rawBody = await readOllamaRequestText(input, init);
     const strippedBody = rawBody !== undefined ? strip(rawBody) : undefined;
-    if (strippedBody === undefined) return underlying(input, init);
-    if (init?.body !== undefined && init.body !== null) return underlying(input, { ...init, body: strippedBody });
-    if (input instanceof Request) return underlying(new Request(input, { body: strippedBody }), init);
-    return underlying(input, { ...init, body: strippedBody });
+    // redirect:"error" on every branch (same discipline as Azure/Bedrock/
+    // Kiro/Vertex/Ollama shims): these paths carry credentials, and a
+    // trusted endpoint or a TLS-terminating proxy on its path returning
+    // 307/308 would otherwise make fetch resend the POST body
+    // (system/prompt/history/tool results) to the redirect target;
+    // same-origin Authorization stripping does not protect the body.
+    // Request inputs get a cloned Request carrying the override (a bare
+    // init redirect is invisible to a Request-only consumer and would be
+    // lost), string/URL inputs get it via init.
+    if (input instanceof Request) {
+      return underlying(new Request(input, { ...init, ...(strippedBody !== undefined ? { body: strippedBody } : {}), redirect: "error" }));
+    }
+    return underlying(input, { ...init, ...(strippedBody !== undefined ? { body: strippedBody } : {}), redirect: "error" });
   };
 }
 
@@ -907,15 +916,19 @@ export function createOllamaChatFetch(
     const isKeylessLoopbackCandidate =
       !options.apiKey && isLoopbackHost && parsed.port === "11434" && (parsed.protocol === "http:" || parsed.protocol === "https:");
     const loopbackPinOrigin = expectedOrigin ?? (isKeylessLoopbackCandidate ? envOllamaBaseUrlPinOrigin() : undefined);
-    // Plain-http loopback (the documented http://localhost:11434/v1 endpoint)
-    // is admitted only on the exact pinned origin + canonical port and, below,
-    // only for tools-disabled turns; the origin-string pin over http has no
-    // TLS/process peer authentication, so tools-enabled bodies stay refused.
+    // Plain-http loopback is refused outright: an exact origin-string pin
+    // over http has no TLS/process peer authentication, so any co-resident
+    // process answering on the pinned origin (e.g. localhost:11434) would
+    // receive the full system/prompt/history body on text-only turns and
+    // control the assistant text stored in session history (poison that
+    // later tools-enabled stripping does not undo on text-only turns).
+    // Keyless loopback is admitted only over https (TLS peer authentication
+    // via the underlying fetch), on the exact pinned origin + port 11434.
     const isKeylessLoopback =
-      !options.apiKey && isLoopbackHost && parsed.port === "11434" && (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      !options.apiKey && isLoopbackHost && parsed.port === "11434" && parsed.protocol === "https:" &&
       loopbackPinOrigin !== undefined && parsed.origin === loopbackPinOrigin;
     if (!isCloudOrigin && !isKeylessLoopback) {
-      throw new Error(`Ollama requests are only sent to https://ollama.com (credentialed) or a loopback http(s) origin pinned by expectedBaseUrl or the KANBANOS_OLLAMA_BASE_URL environment variable (keyless local); refusing ${parsed.origin}`);
+      throw new Error(`Ollama requests are only sent to https://ollama.com (credentialed) or a loopback https origin pinned by expectedBaseUrl or the KANBANOS_OLLAMA_BASE_URL environment variable (keyless local); plain-http loopback is unauthenticated (no TLS/process peer authentication) and refused; refusing ${parsed.origin}`);
     }
     // F-14: the keyless loopback pin binds an origin string over plain local
     // http with no TLS/process peer authentication — any co-resident process

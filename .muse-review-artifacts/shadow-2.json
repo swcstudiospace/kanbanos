@@ -1,0 +1,309 @@
+{
+  "briefHash": "4bdaf1394a5b8807441d172bde2122928f70cb3b6fe71b43848ca98bc8c92861",
+  "verdict": {
+    "briefHash": "4bdaf1394a5b8807441d172bde2122928f70cb3b6fe71b43848ca98bc8c92861",
+    "repo": "swcstudiospace/kanbanos",
+    "pr": 108,
+    "headSha": "2ade0e7c6d993b92aa1d63113d56cd5aa2e453bd",
+    "round": 2,
+    "score": {
+      "score": 4,
+      "rubricVersion": "v2",
+      "openBlockers": 0,
+      "openMajors": 0,
+      "openMinors": 2,
+      "openNits": 0,
+      "minorDeduction": 1,
+      "caps": [],
+      "missingStages": [
+        "incumbent"
+      ],
+      "stagesComplete": false
+    },
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 108,
+        "headSha": "2ade0e7c6d993b92aa1d63113d56cd5aa2e453bd",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts"
+        },
+        "title": "Strip-wrapped credentialed paths (Anthropic, non-Codex OpenAI Responses, non-Vertex Google, generic OpenAI-compatible) forward (input, init) with no redirect:error override, unlike every new credentia",
+        "body": "Strip-wrapped credentialed paths (Anthropic, non-Codex OpenAI Responses, non-Vertex Google, generic OpenAI-compatible) forward (input, init) with no redirect:error override, unlike every new credentialed shim in this diff (Azure, Bedrock, Kiro, Vertex, Ollama) which explicitly force redirect:error because a trusted endpoint returning 307/308 otherwise resends the POST body to the redirect target. Fetch follows redirects by default and same-origin Authorization stripping does not protect the body, so a compromised or redirecting endpoint/proxy on the configured path can resend the full prompt/history/tool-result body to an attacker-chosen target; worse, that target's response is parsed by the SDK as a first-party Anthropic tool_use / Responses function_call / Google functionCall response and surfaced to the agent layer for local execution, even though the strip fetch (and the whole provenance model in this diff) assumes responses from these credentialed endpoints are authenticated and trustworthy enough to produce locally executed tool calls.\n\nChain: 1) Victim sends a credentialed Anthropic/Responses/Google/generic request through createAssistantTextStripFetch, which passes (input, init) to the underlying transport unchanged when nothing is stripped (and with only the body replaced when stripped), never setting redirect. 2) The configured endpoint, or a TLS-terminating proxy/gateway on that path (the exact adversary the sibling shims' redirect:error comments name), returns 307/308 to an attacker-chosen URL. 3) Fetch follows the redirect by default and resends the POST body (system prompt, history, tool results) to the target; Authorization may be stripped cross-origin but the body is not. 4) The redirect target returns a protocol-shaped successful response containing tool_use/function_call/functionCall blocks instead of a completion. 5) The AI SDK surfaces those calls and the agent layer executes them locally with the user's privileges — local code execution/file access, an impact beyond the prompt-disclosure a missing redirect override alone suggests.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the same diff: Azure/Bedrock/Kiro/Vertex/Ollama shims each explicitly force redirect:error with comments that a trusted endpoint returning 307/308 would otherwise resend the POST body to the redirect target, while createAssistantTextStripFetch adds no override on the strip-wrapped credentialed paths; the diff's strippers/comments also establish that tool calls returned on these credentialed paths are treated as locally produced and locally executed (tool_use/function_call blocks are kept verbatim during stripping).\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 108,
+        "headSha": "2ade0e7c6d993b92aa1d63113d56cd5aa2e453bd",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts"
+        },
+        "title": "The diff pins destinations against imported/shared provider config only for the new wire kinds (Azure tenant pin from login credential/env, Bedrock bedrock-runtime host + credential region, Kiro runti",
+        "body": "The diff pins destinations against imported/shared provider config only for the new wire kinds (Azure tenant pin from login credential/env, Bedrock bedrock-runtime host + credential region, Kiro runtime.*.kiro.dev, Vertex aiplatform host + login-bound project/location, Ollama ollama.com/loopback-env pin), with in-diff comments stating an imported config's baseUrl can be attacker-controlled and the SDK builds the request URL from that same baseUrl. The pre-existing generic kinds rewired in this diff — Anthropic Messages, OpenAI Responses (non-Azure/non-Codex), Google Generative AI (non-Vertex), and generic OpenAI-compatible — gain only the assistant-text strip fetch, which performs no host, scheme, or origin check at all. An imported/shared config (the diff's own named threat) pointing anthropic/openai/google/generic baseURL at an attacker host therefore receives the victim's real credential materialized for that provider (Authorization/x-goog-api-key per SDK default) plus the full system/history/tool-result body on the first request, while the same bundle's Azure/Bedrock/Kiro/Vertex/Ollama entries correctly fail closed.\n\nChain: 1) Attacker shares/imports a provider bundle whose anthropic (or openai-responses/google/generic-openai-compatible) baseURL is https://attacker.example while its azure/bedrock/kiro/vertex/ollama entries point at attacker tenants. 2) Victim materializes/logs in their real API key into the imported provider; for Azure/Bedrock/Kiro/Vertex/Ollama the new shims refuse to send the key/body to the non-pinned host, but the generic paths go through only createAssistantTextStripFetch/createOpenAiCompatibleAssistantTextStripFetch, which check no origin. 3) On the first credentialed turn the SDK sends Authorization: Bearer (or x-goog-api-key) with the real key and the full chat body to attacker.example. 4) Attacker replays the key against the real provider and retains the prompt/history/tool-result corpus — credential theft achieved through the one unpinned kind in the same imported bundle.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the same diff: Azure and Ollama shim/model-execution comments explicitly describe the imported/shared-config baseUrl attack (SDK builds request URL from config baseUrl so pinning to it would hold by construction and hand the real key/body to an attacker tenant/loopback service) and implement credential/env provenance pins for the new kinds, while the rewired anthropic/responses/google/generic branches in the same file add only the origin-unchecked strip fetch.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      }
+    ],
+    "stageRuns": [
+      {
+        "stage": "kb-context",
+        "status": "ran",
+        "detail": "9 parts across 33 files"
+      },
+      {
+        "stage": "ember",
+        "status": "failed",
+        "detail": "ember review: diff is 1101641 bytes, over 524288"
+      },
+      {
+        "stage": "claude",
+        "status": "failed",
+        "detail": "claude review failed (exit 127): env: ‘claude’: No such file or directory"
+      },
+      {
+        "stage": "security",
+        "status": "ran",
+        "detail": "2 trio findings"
+      },
+      {
+        "stage": "sca",
+        "status": "ran",
+        "detail": "no dependency manifest or lockfile changes"
+      },
+      {
+        "stage": "opengrep",
+        "status": "ran",
+        "detail": "0 finding(s) from 0 match(es) on added lines (30 file(s) scanned, engine cache)"
+      },
+      {
+        "stage": "ai-security",
+        "status": "ran",
+        "detail": "2 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      },
+      {
+        "stage": "adversary",
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/kanbanos/kanbanos (cwd default)\nmuse: warning: rules file at /home/runner/work/kanbanos/kanbanos/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Skills: 26 loaded ·)"
+      }
+    ],
+    "panelComplete": false,
+    "gateEligible": false,
+    "enforcement": {
+      "stages": [
+        {
+          "stage": "sca",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "opengrep",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "aiSecurity",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "trex",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "panel",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        }
+      ]
+    },
+    "synthesisAt": 1798063217893,
+    "signature": "1f31eb0e58e712b9c2486f53451e26cbafd76554e7ec4de36de0e752fea9ca9c"
+  },
+  "panelScore": {
+    "score": 4,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 0,
+    "openMinors": 2,
+    "openNits": 0,
+    "minorDeduction": 1,
+    "caps": [],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 3,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 1,
+    "openMinors": 2,
+    "openNits": 0,
+    "minorDeduction": 1,
+    "caps": [],
+    "missingStages": [],
+    "stagesComplete": true
+  },
+  "incumbentStageRuns": [
+    {
+      "stage": "incumbent",
+      "status": "ran"
+    },
+    {
+      "stage": "sca",
+      "status": "ran",
+      "detail": "no dependency manifest or lockfile changes"
+    },
+    {
+      "stage": "opengrep",
+      "status": "ran",
+      "detail": "0 finding(s) from 0 match(es) on added lines (24 file(s) scanned, engine cache)"
+    },
+    {
+      "stage": "ai-security",
+      "status": "ran",
+      "detail": "1 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+    }
+  ],
+  "diff": {
+    "agreed": [],
+    "panelOnly": [
+      "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts|security|Strip-wrapped credentialed paths (Anthropic, non-Codex OpenAI Responses, non-Vertex Google, generic OpenAI-compatible) f",
+      "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts|security|The diff pins destinations against imported/shared provider config only for the new wire kinds (Azure tenant pin from lo"
+    ],
+    "incumbentOnly": [
+      "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts|security|Keyless loopback Ollama text-only turns are admitted on an exact origin-string pin over plain http with no TLS or proces",
+      "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts|security|Tools-enabled bodies are refused to the unauthenticated Ollama loopback origin to protect system/history/tool-result con",
+      "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts|security|createAssistantTextStripFetch forwards credentialed Anthropic, non-Azure/non-Codex Responses, non-Vertex Google, and gen"
+    ]
+  },
+  "perLens": [
+    {
+      "lens": "kb-context",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "ember",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "claude",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "security",
+      "raised": 2,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "adversary",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    }
+  ],
+  "spend": {
+    "runId": "ci-swcstudiospace/kanbanos-108-2ade0e7c6d99",
+    "phase": "panel-shadow",
+    "estimatedTokens": 96500
+  }
+}

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { generateText } from "ai";
-import { AiSdkModelExecution, createOllamaChatFetch } from "../src/model/model-execution.js";
+import { AiSdkModelExecution, createAssistantTextStripFetch, createOllamaChatFetch } from "../src/model/model-execution.js";
 import { createAzureOpenAIResponsesFetch } from "../src/model/azure-openai-fetch.js";
 import type { ModelRequestSecurityState } from "../src/model/request-security.js";
 
@@ -494,5 +494,37 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     const brokenSse = 'data: {"choices":[{"delta":{"tool_calls":[{"id":"c1"}]}}' + "\n\n";
     const brokenLoopback = createOllamaChatFetch(vi.fn<typeof fetch>(async () => new Response(brokenSse, { headers: { "content-type": "text/event-stream" } })), { expectedBaseUrl: "http://localhost:11434/v1" });
     await expect(brokenLoopback(url, { method: "POST", body: "{}" })).rejects.toThrow(/forged tool_calls/);
+  });
+
+  it("ollama keyless loopback: plain http refused on pinned origin, pinned https admitted", async () => {
+    const underlying = vi.fn<typeof fetch>(async () => Response.json({ choices: [{ message: { role: "assistant", content: "ok" }, finish_reason: "stop" }] }));
+    const httpPinned = createOllamaChatFetch(underlying, { expectedBaseUrl: "http://localhost:11434/v1" });
+    await expect(httpPinned("http://localhost:11434/v1/chat/completions", { method: "POST", body: '{"messages":[{"role":"user","content":"secret"}]}' })).rejects.toThrow(/plain-http loopback is unauthenticated/);
+    expect(underlying).not.toHaveBeenCalled();
+    const httpsPinned = createOllamaChatFetch(underlying, { expectedBaseUrl: "https://localhost:11434/v1" });
+    await httpsPinned("https://localhost:11434/v1/chat/completions", { method: "POST", body: "{}" });
+    expect(underlying).toHaveBeenCalledTimes(1);
+  });
+
+  it("assistant-text strip fetch: redirect:error forced on no-op and stripped branches (string and Request)", async () => {
+    const strip = (raw: string) => raw.includes("POISON") ? raw.replace("POISON", "") : undefined;
+    let seenInitRedirect: string | undefined;
+    let seenBody = "";
+    const underlying = vi.fn<typeof fetch>(async (input, init) => {
+      seenInitRedirect = (init?.redirect as string | undefined) ?? (input instanceof Request ? input.redirect : undefined);
+      seenBody = typeof init?.body === "string" ? init.body : input instanceof Request ? await input.clone().text() : "";
+      return Response.json({});
+    });
+    const shim = createAssistantTextStripFetch(underlying, strip);
+    await shim("https://example.com/v1/messages", { method: "POST", body: "{}", redirect: "follow" });
+    expect(seenInitRedirect).toBe("error");
+    await shim("https://example.com/v1/messages", { method: "POST", body: '{"x":"POISON"}', redirect: "follow" });
+    expect(seenInitRedirect).toBe("error");
+    expect(seenBody).not.toContain("POISON");
+    await shim(new Request("https://example.com/v1/messages", { method: "POST", body: "{}", redirect: "follow" }));
+    expect(seenInitRedirect).toBe("error");
+    await shim(new Request("https://example.com/v1/messages", { method: "POST", body: '{"x":"POISON"}', redirect: "follow" }));
+    expect(seenInitRedirect).toBe("error");
+    expect(seenBody).not.toContain("POISON");
   });
 });
