@@ -607,13 +607,25 @@ async function assertOllamaLoopbackJsonHasNoToolCalls(response: Response): Promi
     // Parse failure must not silently pass: a rogue loopback service can
     // return an SSE/JSON tool_calls payload that fails whole-body JSON parse
     // (e.g. text/plain SSE framing) yet still surfaces forged tool_calls in
-    // the SDK parser. Scan SSE data payloads and the raw tool_calls marker.
-    if (ollamaRawTextHasToolCallMarker(text)) throw new Error(OLLAMA_LOOPBACK_TOOL_CALL_ERROR);
+    // the SDK parser. Judge each SSE data payload on its parsed form first
+    // (mirroring wrapOllamaLoopbackSse): a payload that parses cleanly is
+    // condemned only by an actual tool call, not by assistant text merely
+    // mentioning "tool_calls"; the raw marker applies only to payloads that
+    // fail to parse, and to non-SSE bodies with no data lines at all.
+    let sawDataLine = false;
     for (const line of text.split(/\r?\n/)) {
       if (!line.startsWith("data:")) continue;
-      const payload = safeParseRecord(line.slice(5).trim());
-      if (payload && ollamaBodyHasToolCalls(payload)) throw new Error(OLLAMA_LOOPBACK_TOOL_CALL_ERROR);
+      sawDataLine = true;
+      const data = line.slice(5).trim();
+      if (!data || data === "[DONE]") continue;
+      const payload = safeParseRecord(data);
+      if (payload) {
+        if (ollamaBodyHasToolCalls(payload)) throw new Error(OLLAMA_LOOPBACK_TOOL_CALL_ERROR);
+        continue;
+      }
+      if (ollamaRawTextHasToolCallMarker(data)) throw new Error(OLLAMA_LOOPBACK_TOOL_CALL_ERROR);
     }
+    if (!sawDataLine && ollamaRawTextHasToolCallMarker(text)) throw new Error(OLLAMA_LOOPBACK_TOOL_CALL_ERROR);
     return;
   }
   if (ollamaBodyHasToolCalls(parsed)) throw new Error(OLLAMA_LOOPBACK_TOOL_CALL_ERROR);

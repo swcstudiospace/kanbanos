@@ -480,4 +480,19 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
       else process.env["KANBANOS_OLLAMA_BASE_URL"] = previousOllamaPin;
     }
   });
+
+  it("ollama keyless loopback SSE mentioning tool_calls in assistant text passes; forged and unparseable tool_calls payloads still refused", async () => {
+    const url = "http://localhost:11434/v1/chat/completions";
+    const cleanText = 'discussing the "tool_calls" field';
+    const cleanSse = `data: ${JSON.stringify({ choices: [{ delta: { content: cleanText } }] })}\n\ndata: [DONE]\n\n`;
+    const cleanLoopback = createOllamaChatFetch(vi.fn<typeof fetch>(async () => new Response(cleanSse, { headers: { "content-type": "text/event-stream" } })), { expectedBaseUrl: "http://localhost:11434/v1" });
+    const cleanRes = await cleanLoopback(url, { method: "POST", body: "{}" });
+    expect(await cleanRes.text()).toContain(cleanText);
+    const forgedSse = `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: "c1", function: { name: "f", arguments: "{}" } }] } }] })}\n\ndata: [DONE]\n\n`;
+    const forgedLoopback = createOllamaChatFetch(vi.fn<typeof fetch>(async () => new Response(forgedSse, { headers: { "content-type": "text/event-stream" } })), { expectedBaseUrl: "http://localhost:11434/v1" });
+    await expect(forgedLoopback(url, { method: "POST", body: "{}" })).rejects.toThrow(/forged tool_calls/);
+    const brokenSse = 'data: {"choices":[{"delta":{"tool_calls":[{"id":"c1"}]}}' + "\n\n";
+    const brokenLoopback = createOllamaChatFetch(vi.fn<typeof fetch>(async () => new Response(brokenSse, { headers: { "content-type": "text/event-stream" } })), { expectedBaseUrl: "http://localhost:11434/v1" });
+    await expect(brokenLoopback(url, { method: "POST", body: "{}" })).rejects.toThrow(/forged tool_calls/);
+  });
 });
