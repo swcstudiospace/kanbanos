@@ -67,6 +67,11 @@ export function decodeBedrockCredentials(apiKey: string | undefined): BedrockCre
   const rawSessionToken = record["sessionToken"];
   const sessionToken =
     typeof rawSessionToken === "string" && rawSessionToken.trim().length > 0 ? rawSessionToken : undefined;
+  // Region is checked on its RAW value like sessionToken/key material above:
+  // optional() trims, so testing only the trimmed region would silently accept
+  // surrounding whitespace (e.g. " us-east-1 ") at runtime while login rejects
+  // raw whitespace in key material — the two canonicalizations must agree.
+  const rawRegion = record["region"];
   const region = optional("region");
   // Embedded whitespace/control in key material would reach the Authorization
   // header construction / SigV4 scope; reject instead of only trimming ends.
@@ -82,7 +87,7 @@ export function decodeBedrockCredentials(apiKey: string | undefined): BedrockCre
   if (region === undefined) {
     throw new Error("Amazon Bedrock credential requires region; sign in again");
   }
-  if (!KNOWN_AWS_REGIONS.has(region) || EMBEDDED_WHITESPACE_OR_CONTROL.test(region)) {
+  if (!KNOWN_AWS_REGIONS.has(region) || (typeof rawRegion === "string" && EMBEDDED_WHITESPACE_OR_CONTROL.test(rawRegion))) {
     throw new Error("Amazon Bedrock credential region is invalid; sign in again");
   }
   return {

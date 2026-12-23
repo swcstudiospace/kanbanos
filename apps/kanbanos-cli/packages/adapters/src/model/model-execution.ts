@@ -405,10 +405,15 @@ export class AiSdkModelExecution {
           //（见 bedrock-converse-fetch），dummy 只过 SDK 门，缺真实凭据时 shim 明确报错。
           fetch:
             providerConfig.providerOptions?.apiFormat === "ollama-chat"
-              // Pin to the configured baseUrl origin: keyless loopback must
-              // match that exact origin, not any loopback:11434 service a
-              // rewritten request URL could redirect the prompt to.
-              ? createOllamaChatFetch(optionFetch, { apiKey, expectedBaseUrl: providerConfig.baseURL })
+              // No expectedBaseUrl pin is passed from imported/shared config:
+              // the SDK builds the request URL from that same baseURL, so an
+              // origin-equality pin would hold by construction and hand the
+              // prompt/credential to a rogue loopback:11434 service. The shim
+              // pins credentialed requests to https://ollama.com and keyless
+              // requests to a loopback host on the canonical port 11434 (see
+              // createOllamaChatFetch); direct trusted callers may still pass
+              // an explicit expectedBaseUrl pin.
+              ? createOllamaChatFetch(optionFetch, { apiKey })
               : providerConfig.providerOptions?.apiFormat === "kiro-api"
               ? createKiroFetch(optionFetch, {
                   apiKey,

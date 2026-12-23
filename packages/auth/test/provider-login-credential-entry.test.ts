@@ -181,6 +181,13 @@ describe("credentialEntryResult — amazon-bedrock validation", () => {
     await expect(
       credentialEntryResult(bedrockFlow({ ...validFields, secretAccessKey: "secretExample123 " }), NOW_MS),
     ).rejects.toThrow(/secretAccessKey is invalid/);
+    // Region shares the raw-whitespace canonicalization of key material and
+    // the runtime decoder: surrounding whitespace is rejected, not trimmed.
+    for (const region of [" us-east-1", "us-east-1 "]) {
+      await expect(
+        credentialEntryResult(bedrockFlow({ ...validFields, region }), NOW_MS),
+      ).rejects.toThrow(/region is invalid/);
+    }
   });
 });
 

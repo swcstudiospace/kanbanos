@@ -244,7 +244,11 @@ export async function credentialEntryResult(
       "mex-central-1", "mx-central-1", "sa-east-1", "us-east-1", "us-east-2", "us-gov-east-1",
       "us-gov-west-1", "us-west-1", "us-west-2",
     ]);
-    if (!knownAwsRegions.has(values["region"]!)) {
+    // Same raw-whitespace canonicalization as access keys/sessionToken and
+    // the runtime decoder: reject surrounding whitespace in region instead
+    // of silently storing the requireField-trimmed value.
+    const rawBedrockRegion = flow.fields["region"] ?? "";
+    if (rawBedrockRegion !== values["region"]! || !knownAwsRegions.has(values["region"]!)) {
       throw new AuthError("invalid_credential", "region is invalid");
     }
     const embeddedWhitespaceOrControl = /[\s\u0000-\u001f\u007f]/;

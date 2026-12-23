@@ -308,6 +308,13 @@ describe("bedrock-converse-stream wire mapping", () => {
     expect(() =>
       decodeBedrockCredentials(JSON.stringify({ accessKeyId: "AKIA", secretAccessKey: "s ", region: "us-east-1" })),
     ).toThrow(/secretAccessKey is invalid/);
+    // Region uses the same raw-whitespace canonicalization as key material:
+    // surrounding whitespace is rejected, not silently accepted trimmed.
+    for (const region of [" us-east-1", "us-east-1 ", " us-east-1 "]) {
+      expect(() =>
+        decodeBedrockCredentials(JSON.stringify({ accessKeyId: "AKIA", secretAccessKey: "s", region })),
+      ).toThrow(/region is invalid/);
+    }
     // Missing region fails closed instead of falling back to hostRegion/us-east-1 at fetch time.
     expect(() =>
       decodeBedrockCredentials(JSON.stringify({ accessKeyId: "AKIA", secretAccessKey: "s" })),

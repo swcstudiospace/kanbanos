@@ -1111,9 +1111,20 @@ function loadPreviousFragmentOrder(baseRelease) {
     ? config.providerConfigRules
     : {};
   const modelConfigRules = isRecord(config.modelConfigRules) ? config.modelConfigRules : {};
+  // Canonical location in the full Built-in release is
+  // config.modelConfigRules.templateModelRules (builtinModelConfigRulesSchema,
+  // and the location mergeRelease writes). Fall back to
+  // config.providerConfigRules.templateModelRules when the canonical list is
+  // absent/empty so the previous model-rule order is never silently empty
+  // (which would make reorderStably fall back to generator order and --check
+  // depend on generator ordering rather than the committed catalog).
+  const templateModelRules =
+    Array.isArray(modelConfigRules.templateModelRules) && modelConfigRules.templateModelRules.length > 0
+      ? modelConfigRules.templateModelRules
+      : providerConfigRules.templateModelRules;
   return fragmentOrderOf({
     templateRules: providerConfigRules.templateRules,
-    templateModelRules: modelConfigRules.templateModelRules,
+    templateModelRules,
   });
 }
 
