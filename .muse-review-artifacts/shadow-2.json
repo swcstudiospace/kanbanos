@@ -1,0 +1,293 @@
+{
+  "briefHash": "472fb06e6b7f5fad66407e7f546ad50daf0c1d869f78d5b1405e386962837f88",
+  "verdict": {
+    "briefHash": "472fb06e6b7f5fad66407e7f546ad50daf0c1d869f78d5b1405e386962837f88",
+    "repo": "swcstudiospace/kanbanos",
+    "pr": 104,
+    "headSha": "e04f50dda2742b60db58fdcd95a27250d62e93dd",
+    "round": 2,
+    "score": {
+      "score": 4,
+      "rubricVersion": "v2",
+      "openBlockers": 0,
+      "openMajors": 0,
+      "openMinors": 1,
+      "openNits": 0,
+      "minorDeduction": 0.5,
+      "caps": [
+        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+      ],
+      "missingStages": [
+        "incumbent"
+      ],
+      "stagesComplete": false
+    },
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 104,
+        "headSha": "e04f50dda2742b60db58fdcd95a27250d62e93dd",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "packages/realm-client/src/mode.ts",
+          "lineStart": 115,
+          "side": "RIGHT"
+        },
+        "title": "Per-session env retains unknown disable-list tokens that downstream connector parsing may interpret as Realm disable, bypassing the overlay's exact 'realm' token filter and instantiating an unprovisio",
+        "body": "Per-session env retains unknown disable-list tokens that downstream connector parsing may interpret as Realm disable, bypassing the overlay's exact 'realm' token filter and instantiating an unprovisioned/off session. The overlay strips only tokens exactly equal (case-insensitive) to 'realm' after splitting on commas/whitespace, but preserves every other token verbatim in KANBANOS_DISABLE_CONNECTORS; the same exact-token logic is duplicated in resolveUltrathinkHostEnv. If any downstream consumer splits on additional separators, trims punctuation/quotes, URL/JSON-decodes, or case/alias-normalizes connector ids (e.g. 'realm,' variants, 'realm;other', '\"realm\"', 'realm\\n' handled differently, or aliases such as the Realm connector's registry id), the preserved token reaches collectConnectorDisableAttempts/the connector registry in the spawned child while the parent session remains provisioned - the exact escape F-5 was meant to prevent, now combined with the new per-session plugin provisioning logic that trusts the sanitized env claim.\n\nChain: 1) Attacker who can influence a per-session app env (appOptions.env) sets KANBANOS_DISABLE_CONNECTORS to a non-exact spelling/encoding of the realm token that the overlay preserves. 2) applyRealmEnvOverlay/stripRealmDisableEnvKeys and resolveUltrathinkHostEnv forward it (only exact 'realm' tokens are removed). 3) Session is created with a Realm plugin/provision under the parent plan. 4) Spawned child/downstream bootstrap parses the bulk list with its own normalization and honours it as a Realm disable. 5) Child executes without Realm isolation while audit recording (collectConnectorDisableAttempts on the raw env in the entrypoint) may not recognize the same encoding, so no disable-attempt is recorded.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: duplicated exact-token stripping logic in both packages/realm-client/src/mode.ts stripRealmDisableEnvKeys and apps/kanbanos-cli/packages/bootstrap/src/connectors-boot/index.ts resolveUltrathinkHostEnv, with no shared canonical parser for KANBANOS_DISABLE_CONNECTORS in the diff\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 2
+        },
+        "roundRaised": 2,
+        "rubricVersion": "v2"
+      }
+    ],
+    "stageRuns": [
+      {
+        "stage": "kb-context",
+        "status": "ran",
+        "detail": "4 parts across 8 files"
+      },
+      {
+        "stage": "ember",
+        "status": "failed",
+        "detail": "ember review transport failed: muse completion failed (muse: workspace root: /home/runner/work/kanbanos/kanbanos (cwd default)\nmuse: warning: rules file at /home/runner/work/kanbanos/kanbanos/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Skills: 26 loaded ·)"
+      },
+      {
+        "stage": "claude",
+        "status": "failed",
+        "detail": "claude review failed (exit 127): env: ‘claude’: No such file or directory"
+      },
+      {
+        "stage": "security",
+        "status": "ran",
+        "detail": "1 trio findings"
+      },
+      {
+        "stage": "sca",
+        "status": "ran",
+        "detail": "no dependency manifest or lockfile changes"
+      },
+      {
+        "stage": "opengrep",
+        "status": "ran",
+        "detail": "0 finding(s) from 0 match(es) on added lines (8 file(s) scanned, engine cache)"
+      },
+      {
+        "stage": "ai-security",
+        "status": "ran",
+        "detail": "1 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      },
+      {
+        "stage": "adversary",
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/kanbanos/kanbanos (cwd default)\nmuse: warning: rules file at /home/runner/work/kanbanos/kanbanos/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Skills: 26 loaded ·)"
+      }
+    ],
+    "panelComplete": false,
+    "gateEligible": false,
+    "enforcement": {
+      "stages": [
+        {
+          "stage": "sca",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "opengrep",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "aiSecurity",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "trex",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "panel",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        }
+      ]
+    },
+    "synthesisAt": 1798053981888,
+    "signature": "93468ab9637326fa745d8488362b2b605febedc2cd65244ebd4c87db9ac09d76"
+  },
+  "panelScore": {
+    "score": 4,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 0,
+    "openMinors": 1,
+    "openNits": 0,
+    "minorDeduction": 0.5,
+    "caps": [
+      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+    ],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 4,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 0,
+    "openMinors": 2,
+    "openNits": 1,
+    "minorDeduction": 1,
+    "caps": [],
+    "missingStages": [],
+    "stagesComplete": true
+  },
+  "incumbentStageRuns": [
+    {
+      "stage": "incumbent",
+      "status": "ran"
+    },
+    {
+      "stage": "sca",
+      "status": "ran",
+      "detail": "no dependency manifest or lockfile changes"
+    },
+    {
+      "stage": "opengrep",
+      "status": "ran",
+      "detail": "0 finding(s) from 0 match(es) on added lines (7 file(s) scanned, engine pinned-download)"
+    },
+    {
+      "stage": "ai-security",
+      "status": "ran",
+      "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+    }
+  ],
+  "diff": {
+    "agreed": [],
+    "panelOnly": [
+      "packages/realm-client/src/mode.ts|security|Per-session env retains unknown disable-list tokens that downstream connector parsing may interpret as Realm disable, by"
+    ],
+    "incumbentOnly": [
+      ".muse-review-artifacts/shadow-2.json|simplification|Empty review artifact is committed under /.muse-review-artifacts/ in the same change that gitignores that directory; tra",
+      "apps/kanbanos-cli/packages/bootstrap/src/connectors-boot/index.ts|pattern-consistency|connectors-boot duplicates realm-client's REALM_DISABLE_ENV_KEYS list and bulk-token stripping logic instead of sharing ",
+      "packages/realm-client/src/mode.ts|test-quality|New realm-disable stripping (KANBANOS_DISABLE_REALM, KANBANOS_CONNECTOR_REALM_DISABLED, and the realm token in KANBANOS_"
+    ]
+  },
+  "perLens": [
+    {
+      "lens": "kb-context",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "ember",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "claude",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "security",
+      "raised": 1,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "adversary",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    }
+  ],
+  "spend": {
+    "runId": "ci-swcstudiospace/kanbanos-104-e04f50dda274",
+    "phase": "panel-shadow",
+    "estimatedTokens": 96500
+  }
+}

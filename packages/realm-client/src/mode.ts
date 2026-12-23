@@ -37,7 +37,7 @@ const REALM_DISABLE_ENV_KEY_SET = new Set<string>(
  * held only `realm` tokens stays present with an empty value (presence is
  * not mutated away).
  */
-function stripRealmDisableEnvKeys(result: Record<string, string | undefined>): void {
+export function stripRealmDisableEnvKeys(result: Record<string, string | undefined>): void {
   const seenBulkTokens = new Set<string>();
   let bulkValue = "";
   let sawBulkDisableList = false;

@@ -597,6 +597,44 @@ describe("resolveUltrathinkHostEnv (F-3)", () => {
     expect("ultrathink_host" in result).toBe(false);
     expect(result.OTHER).toBe("kept");
   });
+
+  it("F-4: strips realm-disable keys case-insensitively and dedups bulk tokens preserving separators (shared realm-client helper)", () => {
+    for (const enabled of [true, false]) {
+      const input = {
+        KANBANOS_DISABLE_REALM: "1",
+        kanbanos_disable_realm: "1",
+        KANBANOS_CONNECTOR_REALM_DISABLED: "1",
+        Kanbanos_Connector_Realm_Disabled: "1",
+        // `realm` tokens (any case) dropped; `SWARM` deduped case-insensitively
+        // against the first `swarm` spelling.
+        KANBANOS_DISABLE_CONNECTORS: "Realm,swarm,SWARM realm ultrathink",
+        OTHER: "kept",
+      };
+      const result = resolveUltrathinkHostEnv(input, enabled);
+      for (const key of Object.keys(result)) {
+        expect(key.toLowerCase()).not.toBe("kanbanos_disable_realm");
+        expect(key.toLowerCase()).not.toBe("kanbanos_connector_realm_disabled");
+      }
+      expect(result.KANBANOS_DISABLE_CONNECTORS).toBe("swarm,ultrathink");
+      expect(result.OTHER).toBe("kept");
+      if (enabled) expect(result[ULTRATHINK_HOST_ENV_KEY]).toBe(ULTRATHINK_HOST_ID);
+      else expect(ULTRATHINK_HOST_ENV_KEY in result).toBe(false);
+      // Untouched input: the helper sanitises a copy.
+      expect(input.KANBANOS_DISABLE_REALM).toBe("1");
+    }
+    // Separator preservation: kept tokens retain their original separator.
+    expect(
+      resolveUltrathinkHostEnv({ KANBANOS_DISABLE_CONNECTORS: "realm swarm  ultrathink" }, false)
+        .KANBANOS_DISABLE_CONNECTORS,
+    ).toBe("swarm  ultrathink");
+    // Case-variant bulk key is canonicalised; a realm-only list stays present, empty.
+    const variantBulk = resolveUltrathinkHostEnv(
+      { kanbanos_disable_connectors: "REALM realm" },
+      false,
+    );
+    expect("kanbanos_disable_connectors" in variantBulk).toBe(false);
+    expect(variantBulk.KANBANOS_DISABLE_CONNECTORS).toBe("");
+  });
 });
 
 describe("needsPerSessionRealmPlugin (F-4)", () => {

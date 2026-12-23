@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { RealmRefusal } from "../src/errors.js";
 import {
+  REALM_DISABLE_CONNECTORS_ENV_KEY,
   REALM_ENV_KEY,
   REALM_OFF_BANNER,
   RUNTIME_ENV_KEY,
@@ -331,6 +332,53 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
     expect(fallbackVariant[RUNTIME_ENV_KEY]).toBe("production");
     const fallbackUnset = applyRealmEnvOverlay({}, undefined);
     expect(fallbackUnset[RUNTIME_ENV_KEY]).toBe("production");
+  });
+
+  it("F-4: applyRealmEnvOverlay strips realm-disable keys case-insensitively on every plan path and dedups bulk tokens preserving separators", () => {
+    const unsetPlan = resolveRealmEnvOverlay({});
+    const disableEnv = {
+      KANBANOS_DISABLE_REALM: "1",
+      kanbanos_disable_realm: "1",
+      KANBANOS_CONNECTOR_REALM_DISABLED: "1",
+      Kanbanos_Connector_Realm_Disabled: "1",
+      // `realm` tokens (any case) dropped; `SWARM` deduped case-insensitively
+      // against the first `swarm` spelling.
+      KANBANOS_DISABLE_CONNECTORS: "Realm,swarm,SWARM realm ultrathink",
+      UNRELATED: "kept",
+    };
+    for (const plan of [unsetPlan, undefined] as const) {
+      const merged = applyRealmEnvOverlay({ ...disableEnv }, plan);
+      for (const key of Object.keys(merged)) {
+        expect(key.toLowerCase()).not.toBe("kanbanos_disable_realm");
+        expect(key.toLowerCase()).not.toBe("kanbanos_connector_realm_disabled");
+      }
+      expect(merged[REALM_DISABLE_CONNECTORS_ENV_KEY]).toBe("swarm,ultrathink");
+      expect(merged.UNRELATED).toBe("kept");
+    }
+    // Untouched input: the overlay sanitises a copy, callers audit the raw env.
+    expect(disableEnv.KANBANOS_DISABLE_REALM).toBe("1");
+    // Separator preservation: the kept tokens retain their original separator.
+    expect(
+      applyRealmEnvOverlay(
+        { KANBANOS_DISABLE_CONNECTORS: "realm swarm  ultrathink" },
+        unsetPlan,
+      )[REALM_DISABLE_CONNECTORS_ENV_KEY],
+    ).toBe("swarm  ultrathink");
+    // Case-variant bulk key is canonicalised; a realm-only list stays present, empty.
+    const variantBulk = applyRealmEnvOverlay(
+      { kanbanos_disable_connectors: "REALM realm" },
+      unsetPlan,
+    );
+    expect("kanbanos_disable_connectors" in variantBulk).toBe(false);
+    expect(variantBulk[REALM_DISABLE_CONNECTORS_ENV_KEY]).toBe("");
+    // The caller read_only-narrowing path strips too.
+    const narrowed = applyRealmEnvOverlay(
+      { KANBANOS_REALM: "read_only", kanbanos_disable_realm: "1", KANBANOS_DISABLE_CONNECTORS: "realm,core" },
+      unsetPlan,
+    );
+    expect(narrowed[REALM_ENV_KEY]).toBe("read_only");
+    expect("kanbanos_disable_realm" in narrowed).toBe(false);
+    expect(narrowed[REALM_DISABLE_CONNECTORS_ENV_KEY]).toBe("core");
   });
 
   it("F-2: recordRealmDisableAttempts (the unconditional recording decision the entrypoint calls outside the honoured-off branch) reaches the sink in both plugin and no-plugin sessions", () => {
