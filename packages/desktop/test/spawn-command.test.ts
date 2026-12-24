@@ -35,7 +35,9 @@ describe("spawn command runtime options", () => {
 
 describe("Windows shell command quoting", () => {
   it("含空格的命令完整路径应加双引号，裸命令名保持原样", () => {
-    expect(quoteWindowsShellCommand("C:\\Program Files\\pnpm\\pnpm.cmd")).toBe('"C:\\Program Files\\pnpm\\pnpm.cmd"');
+    expect(quoteWindowsShellCommand("C:\\Program Files\\pnpm\\pnpm.cmd")).toBe(
+      '"C:\\Program Files\\pnpm\\pnpm.cmd"',
+    );
     expect(quoteWindowsShellCommand("pnpm")).toBe("pnpm");
   });
 
@@ -48,7 +50,9 @@ describe("Windows shell command quoting", () => {
 
   it("cmd 元字符应加引号放行而非硬拒，只有真正可注入的 & | < > ^ 需要引号（F-6）", () => {
     for (const meta of ["&", "|", "<", ">", "^"]) {
-      expect(quoteWindowsShellCommand(`C:\\Tools${meta}Utils\\pnpm.cmd`)).toBe(`"C:\\Tools${meta}Utils\\pnpm.cmd"`);
+      expect(quoteWindowsShellCommand(`C:\\Tools${meta}Utils\\pnpm.cmd`)).toBe(
+        `"C:\\Tools${meta}Utils\\pnpm.cmd"`,
+      );
       expect(quoteArgsForWindowsShell([`a${meta}b`])).toEqual([`"a${meta}b"`]);
     }
     // F-6: ';' ',' '(' ')' and leading '-' pass through unquoted as before.
@@ -60,10 +64,20 @@ describe("Windows shell command quoting", () => {
 
   it("含 tab 的合法参数/路径应加引号而非硬失败，成对 %VAR%/!VAR! 拒绝、孤立 %/! 放行（F-6）", () => {
     expect(quoteArgsForWindowsShell(["a\tb"])).toEqual(['"a\tb"']);
-    expect(quoteWindowsShellCommand("C:\\My Dir\tTools\\pnpm.cmd")).toBe('"C:\\My Dir\tTools\\pnpm.cmd"');
+    expect(quoteWindowsShellCommand("C:\\My Dir\tTools\\pnpm.cmd")).toBe(
+      '"C:\\My Dir\tTools\\pnpm.cmd"',
+    );
     // F-6: only paired expansion fails closed; solitary %, %20 encoding and
     // literal ! previously worked and are not expansion sequences.
-    for (const ok of ["100%", "a!b", "https://x/%20y", "C:\\dir!tools\\x", "a%20b%20c", "%PATH", "C:\\%PATHx\\pnpm.cmd"]) {
+    for (const ok of [
+      "100%",
+      "a!b",
+      "https://x/%20y",
+      "C:\\dir!tools\\x",
+      "a%20b%20c",
+      "%PATH",
+      "C:\\%PATHx\\pnpm.cmd",
+    ]) {
       expect(quoteArgsForWindowsShell([ok])).toEqual([ok]);
     }
     expect(quoteArgsForWindowsShell(["C:\\dir\\"])).toEqual(["C:\\dir\\"]);
@@ -75,13 +89,22 @@ describe("Windows shell command quoting", () => {
     // F-51: no allowEnvExpansionChars opt-in remains — paired expansion is
     // rejected even when a caller passes the old option object, because
     // cmd.exe expands %VAR% inside quotes and could swap the executable.
-    expect(() => quoteWindowsShellCommand("C:\\Tools%PATH%\\pnpm.cmd", { allowEnvExpansionChars: true })).toThrow();
+    expect(() =>
+      quoteWindowsShellCommand("C:\\Tools%PATH%\\pnpm.cmd", { allowEnvExpansionChars: true }),
+    ).toThrow();
     expect(() => quoteArgsForWindowsShell(["%PATH%"], { allowEnvExpansionChars: true })).toThrow();
-    expect(() => quoteArgsForWindowsShell(["C:\\Tools%PATH%\\x"], { allowEnvExpansionChars: true })).toThrow();
-    expect(() => quoteArgsForWindowsShell(["!PATH!\\x"], { allowEnvExpansionChars: true })).toThrow();
+    expect(() =>
+      quoteArgsForWindowsShell(["C:\\Tools%PATH%\\x"], { allowEnvExpansionChars: true }),
+    ).toThrow();
+    expect(() =>
+      quoteArgsForWindowsShell(["!PATH!\\x"], { allowEnvExpansionChars: true }),
+    ).toThrow();
     // F-1 (round-4): solitary %/! are not expansion and pass even with the
     // (ignored) old option object; only paired %VAR%/!VAR! throws above.
-    expect(quoteArgsForWindowsShell(["100%", "a!b"], { allowEnvExpansionChars: true })).toEqual(["100%", "a!b"]);
+    expect(quoteArgsForWindowsShell(["100%", "a!b"], { allowEnvExpansionChars: true })).toEqual([
+      "100%",
+      "a!b",
+    ]);
   });
 
   it("参数含双引号或换行时必须拒绝，含空格参数应加引号且结尾反斜杠拒绝而非翻倍", () => {
@@ -106,21 +129,60 @@ describe("trusted Windows pnpm path (F-11)", () => {
   const nodeExe = "C:\\Program Files\\nodejs\\node.exe";
 
   it("accepts pnpm under trusted local installation roots", () => {
-    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\AppData\\Local\\pnpm\\pnpm.cmd", env, nodeExe)).toBe(true);
-    expect(isTrustedWindowsPnpmPath("C:\\Program Files\\nodejs\\pnpm.cmd", env, nodeExe)).toBe(true);
+    expect(
+      isTrustedWindowsPnpmPath("C:\\Users\\dev\\AppData\\Local\\pnpm\\pnpm.cmd", env, nodeExe),
+    ).toBe(true);
+    expect(isTrustedWindowsPnpmPath("C:\\Program Files\\nodejs\\pnpm.cmd", env, nodeExe)).toBe(
+      true,
+    );
     // F-14: PNPM_HOME under the real profile is trusted (custom layouts);
     // arbitrary PNPM_HOME outside the profile remains rejected below.
-    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\pnpm-home\\pnpm.exe", env, nodeExe)).toBe(true);
-    expect(isTrustedWindowsPnpmPath("C:\\Temp\\evil\\pnpm-home\\pnpm.exe", { ...env, PNPM_HOME: "C:\\Temp\\evil\\pnpm-home" }, nodeExe)).toBe(false);
+    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\pnpm-home\\pnpm.exe", env, nodeExe)).toBe(
+      true,
+    );
+    expect(
+      isTrustedWindowsPnpmPath(
+        "C:\\Temp\\evil\\pnpm-home\\pnpm.exe",
+        { ...env, PNPM_HOME: "C:\\Temp\\evil\\pnpm-home" },
+        nodeExe,
+      ),
+    ).toBe(false);
     // F-15: redirected (non-Users) profile via coherent LOCALAPPDATA/APPDATA.
-    const redirectedEnv = { ...env, USERPROFILE: "D:\\Profiles\\dev", LOCALAPPDATA: "D:\\Profiles\\dev\\AppData\\Local", APPDATA: "D:\\Profiles\\dev\\AppData\\Roaming" };
-    expect(isTrustedWindowsPnpmPath("D:\\Profiles\\dev\\AppData\\Local\\pnpm\\pnpm.cmd", redirectedEnv, nodeExe)).toBe(true);
+    const redirectedEnv = {
+      ...env,
+      USERPROFILE: "D:\\Profiles\\dev",
+      LOCALAPPDATA: "D:\\Profiles\\dev\\AppData\\Local",
+      APPDATA: "D:\\Profiles\\dev\\AppData\\Roaming",
+    };
+    expect(
+      isTrustedWindowsPnpmPath(
+        "D:\\Profiles\\dev\\AppData\\Local\\pnpm\\pnpm.cmd",
+        redirectedEnv,
+        nodeExe,
+      ),
+    ).toBe(true);
     // F-50: standalone/corepack-adjacent layouts under the canonical profile.
-    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\.local\\bin\\pnpm.cmd", env, nodeExe)).toBe(true);
-    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\AppData\\Local\\Volta\\bin\\pnpm.cmd", env, nodeExe)).toBe(true);
+    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\.local\\bin\\pnpm.cmd", env, nodeExe)).toBe(
+      true,
+    );
+    expect(
+      isTrustedWindowsPnpmPath(
+        "C:\\Users\\dev\\AppData\\Local\\Volta\\bin\\pnpm.cmd",
+        env,
+        nodeExe,
+      ),
+    ).toBe(true);
     // F-49: spoofed SystemRoot/LOCALAPPDATA anchors fail canonical shape.
-    expect(isTrustedWindowsPnpmPath("C:\\Temp\\evil\\AppData\\Local\\pnpm\\pnpm.cmd", { ...env, LOCALAPPDATA: "C:\\Temp\\evil\\AppData\\Local", SystemRoot: "C:\\Temp\\evil" }, nodeExe)).toBe(false);
-    expect(trustedWindowsComSpecPath({ SystemRoot: "C:\\Temp\\evil" }, (p: string) => p)).toBeNull();
+    expect(
+      isTrustedWindowsPnpmPath(
+        "C:\\Temp\\evil\\AppData\\Local\\pnpm\\pnpm.cmd",
+        { ...env, LOCALAPPDATA: "C:\\Temp\\evil\\AppData\\Local", SystemRoot: "C:\\Temp\\evil" },
+        nodeExe,
+      ),
+    ).toBe(false);
+    expect(
+      trustedWindowsComSpecPath({ SystemRoot: "C:\\Temp\\evil" }, (p: string) => p),
+    ).toBeNull();
     expect(isTrustedWindowsPnpmPath("c:/program files/nodejs/pnpm.cmd", env, nodeExe)).toBe(true);
   });
 
@@ -130,13 +192,27 @@ describe("trusted Windows pnpm path (F-11)", () => {
     // profile whose name contains a solitary % is still trusted.
     expect(isTrustedWindowsPnpmPath("C:\\100%tools\\a!b\\pnpm.cmd", pctEnv, nodeExe)).toBe(false);
     // F-7 (round-3): any %/! in a trust-checked path fails closed.
-    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev%tools\\AppData\\Local\\pnpm\\pnpm.cmd", { ...env, USERPROFILE: "C:\\Users\\dev%tools" }, nodeExe)).toBe(false);
-    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\AppData\\Roaming\\npm\\npm.cmd", env, nodeExe)).toBe(false);
+    expect(
+      isTrustedWindowsPnpmPath(
+        "C:\\Users\\dev%tools\\AppData\\Local\\pnpm\\pnpm.cmd",
+        { ...env, USERPROFILE: "C:\\Users\\dev%tools" },
+        nodeExe,
+      ),
+    ).toBe(false);
+    expect(
+      isTrustedWindowsPnpmPath("C:\\Users\\dev\\AppData\\Roaming\\npm\\npm.cmd", env, nodeExe),
+    ).toBe(false);
     // F-13: unterminated %PATH is not a cmd expansion and passes (see ok list).
     for (const bad of ["%%x", "%1x", "a%PATH%25b"]) {
       expect(() => quoteArgsForWindowsShell([bad])).toThrow();
     }
-    expect(isTrustedWindowsPnpmPath("C:\\Tools%PATH%\\pnpm.cmd", { ...env, PNPM_HOME: "C:\\Tools%PATH%" }, nodeExe)).toBe(false);
+    expect(
+      isTrustedWindowsPnpmPath(
+        "C:\\Tools%PATH%\\pnpm.cmd",
+        { ...env, PNPM_HOME: "C:\\Tools%PATH%" },
+        nodeExe,
+      ),
+    ).toBe(false);
     // node.exe at drive root must not degenerate to trusting all of C:\
     expect(isTrustedWindowsPnpmPath("C:\\Temp\\evil\\pnpm.cmd", env, "C:\\node.exe")).toBe(false);
     expect(isTrustedWindowsPnpmPath("C:\\pnpm.cmd", env, "C:\\node.exe")).toBe(false);
@@ -146,109 +222,300 @@ describe("trusted Windows pnpm path (F-11)", () => {
 
   it("F-57/F-58: ProgramW6432 root trusted on non-C drive; node dir only at canonical locations", () => {
     // F-57: ProgramW6432 value is '<drive>:\Program Files' — first segment 'program files'.
-    const w6432Env = { ...env, ProgramFiles: "C:\\Program Files", ProgramW6432: "D:\\Program Files" };
-    expect(isTrustedWindowsPnpmPath("D:\\Program Files\\nodejs\\pnpm.cmd", w6432Env, nodeExe)).toBe(true);
+    const w6432Env = {
+      ...env,
+      ProgramFiles: "C:\\Program Files",
+      ProgramW6432: "D:\\Program Files",
+    };
+    expect(isTrustedWindowsPnpmPath("D:\\Program Files\\nodejs\\pnpm.cmd", w6432Env, nodeExe)).toBe(
+      true,
+    );
     expect(isTrustedWindowsPnpmPath("D:\\Program Files\\pnpm.cmd", w6432Env, nodeExe)).toBe(false);
-    expect(isTrustedWindowsPnpmPath("D:\\Temp\\pnpm.cmd", { ...w6432Env, ProgramW6432: "D:\\Temp" }, nodeExe)).toBe(false);
+    expect(
+      isTrustedWindowsPnpmPath(
+        "D:\\Temp\\pnpm.cmd",
+        { ...w6432Env, ProgramW6432: "D:\\Temp" },
+        nodeExe,
+      ),
+    ).toBe(false);
     // F-58: node.exe in a writable dir must not trust that dir.
     expect(isTrustedWindowsPnpmPath("C:\\Temp\\pnpm.cmd", env, "C:\\Temp\\node.exe")).toBe(false);
-    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\Downloads\\pnpm.cmd", env, "C:\\Users\\dev\\Downloads\\node.exe")).toBe(false);
+    expect(
+      isTrustedWindowsPnpmPath(
+        "C:\\Users\\dev\\Downloads\\pnpm.cmd",
+        env,
+        "C:\\Users\\dev\\Downloads\\node.exe",
+      ),
+    ).toBe(false);
     // Canonical version-manager node dir (Volta) still trusted via node-dir root.
     const voltaNode = "C:\\Users\\dev\\AppData\\Local\\Volta\\tools\\image\\node\\20\\node.exe";
-    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\AppData\\Local\\Volta\\tools\\image\\node\\20\\pnpm.cmd", env, voltaNode)).toBe(true);
+    expect(
+      isTrustedWindowsPnpmPath(
+        "C:\\Users\\dev\\AppData\\Local\\Volta\\tools\\image\\node\\20\\pnpm.cmd",
+        env,
+        voltaNode,
+      ),
+    ).toBe(true);
     // F-8: a node.exe merely containing a volta segment, or under an evil
     // Program Files child, must not bless its directory as a trusted root.
-    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\foo\\volta\\pnpm.cmd", env, "C:\\Users\\dev\\foo\\volta\\node.exe")).toBe(false);
-    expect(isTrustedWindowsPnpmPath("C:\\Program Files\\evil\\pnpm.cmd", env, "C:\\Program Files\\evil\\node.exe")).toBe(false);
+    expect(
+      isTrustedWindowsPnpmPath(
+        "C:\\Users\\dev\\foo\\volta\\pnpm.cmd",
+        env,
+        "C:\\Users\\dev\\foo\\volta\\node.exe",
+      ),
+    ).toBe(false);
+    expect(
+      isTrustedWindowsPnpmPath(
+        "C:\\Program Files\\evil\\pnpm.cmd",
+        env,
+        "C:\\Program Files\\evil\\node.exe",
+      ),
+    ).toBe(false);
     // F-8: Program Files on the actual (non-C) system drive is trusted.
-    expect(isTrustedWindowsPnpmPath("D:\\Program Files\\nodejs\\pnpm.cmd", { ...env, SystemDrive: "D:", ProgramFiles: "D:\\Program Files" }, "C:\\Program Files\\nodejs\\node.exe")).toBe(true);
+    expect(
+      isTrustedWindowsPnpmPath(
+        "D:\\Program Files\\nodejs\\pnpm.cmd",
+        { ...env, SystemDrive: "D:", ProgramFiles: "D:\\Program Files" },
+        "C:\\Program Files\\nodejs\\node.exe",
+      ),
+    ).toBe(true);
     // Canonical hostedtoolcache node dir still trusted.
     const hostedNode = "C:\\hostedtoolcache\\windows\\node\\20\\x64\\node.exe";
-    expect(isTrustedWindowsPnpmPath("C:\\hostedtoolcache\\windows\\node\\20\\x64\\pnpm.cmd", env, hostedNode)).toBe(true);
+    expect(
+      isTrustedWindowsPnpmPath(
+        "C:\\hostedtoolcache\\windows\\node\\20\\x64\\pnpm.cmd",
+        env,
+        hostedNode,
+      ),
+    ).toBe(true);
     // F-11 (round-2): ProgramData chocolatey nodejs dir is NOT canonical —
     // a standard user can plant node.exe+pnpm.cmd under C:\ProgramData.
     const pdNode = "C:\\ProgramData\\chocolatey\\lib\\nodejs\\node.exe";
-    expect(isTrustedWindowsPnpmPath("C:\\ProgramData\\chocolatey\\lib\\nodejs\\pnpm.cmd", env, pdNode)).toBe(false);
+    expect(
+      isTrustedWindowsPnpmPath("C:\\ProgramData\\chocolatey\\lib\\nodejs\\pnpm.cmd", env, pdNode),
+    ).toBe(false);
     // F-14 (round-2): only LOCALAPPDATA set (no APPDATA/USERPROFILE coherence
     // beyond the profile itself) still derives the profile.
-    const localOnlyEnv = { LOCALAPPDATA: "D:\\Profiles\\dev\\AppData\\Local", USERPROFILE: "D:\\Profiles\\dev" };
-    expect(isTrustedWindowsPnpmPath("D:\\Profiles\\dev\\AppData\\Local\\pnpm\\pnpm.cmd", localOnlyEnv, nodeExe)).toBe(true);
+    const localOnlyEnv = {
+      LOCALAPPDATA: "D:\\Profiles\\dev\\AppData\\Local",
+      USERPROFILE: "D:\\Profiles\\dev",
+    };
+    expect(
+      isTrustedWindowsPnpmPath(
+        "D:\\Profiles\\dev\\AppData\\Local\\pnpm\\pnpm.cmd",
+        localOnlyEnv,
+        nodeExe,
+      ),
+    ).toBe(true);
     // F-16 (round-2): an 8.3 short-name candidate whose realpath resolves to
     // the long trusted form is trusted via the resolved path.
-    const shortExpand = (p: string) => p.toLowerCase().startsWith("c:\\progra~1\\") ? p.replace(/progra~1/i, "Program Files") : p;
-    expect(isTrustedWindowsPnpmPath("C:\\PROGRA~1\\nodejs\\pnpm.cmd", env, nodeExe, shortExpand)).toBe(true);
+    const shortExpand = (p: string) =>
+      p.toLowerCase().startsWith("c:\\progra~1\\") ? p.replace(/progra~1/i, "Program Files") : p;
+    expect(
+      isTrustedWindowsPnpmPath("C:\\PROGRA~1\\nodejs\\pnpm.cmd", env, nodeExe, shortExpand),
+    ).toBe(true);
   });
 
   it("F-39/F-42: ProgramData fallbacks only trusted when resolver proves installed dir exists", () => {
-    expect(isTrustedWindowsPnpmPath("C:\\ProgramData\\chocolatey\\bin\\pnpm.cmd", env, nodeExe, null)).toBe(false);
-    expect(isTrustedWindowsPnpmPath("C:\\ProgramData\\chocolatey\\lib\\pnpm\\tools\\pnpm.cmd", env, nodeExe, null)).toBe(false);
+    expect(
+      isTrustedWindowsPnpmPath("C:\\ProgramData\\chocolatey\\bin\\pnpm.cmd", env, nodeExe, null),
+    ).toBe(false);
+    expect(
+      isTrustedWindowsPnpmPath(
+        "C:\\ProgramData\\chocolatey\\lib\\pnpm\\tools\\pnpm.cmd",
+        env,
+        nodeExe,
+        null,
+      ),
+    ).toBe(false);
     // F-4: no resolver at all is never trusted, even in profile roots.
-    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\.local\\bin\\pnpm.cmd", env, nodeExe, null)).toBe(false);
+    expect(
+      isTrustedWindowsPnpmPath("C:\\Users\\dev\\.local\\bin\\pnpm.cmd", env, nodeExe, null),
+    ).toBe(false);
     expect(isTrustedWindowsPnpmPath("C:\\Program Files\\evil\\pnpm.cmd", env, nodeExe)).toBe(false);
     // F-9: ADS / 8.3 / reserved-name / trailing-dot spellings never trusted as-is;
     // trailing dots canonicalize to the Win32 form before root matching.
-    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\.local\\bin\\pnpm.cmd:evil", env, nodeExe)).toBe(false);
-    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\.local\\bin\\PNPM~1.CMD", env, nodeExe)).toBe(false);
-    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\.local\\bin\\con\\pnpm.cmd", env, nodeExe)).toBe(false);
-    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\scoop...\\shims\\pnpm.cmd", env, nodeExe)).toBe(false);
+    expect(
+      isTrustedWindowsPnpmPath("C:\\Users\\dev\\.local\\bin\\pnpm.cmd:evil", env, nodeExe),
+    ).toBe(false);
+    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\.local\\bin\\PNPM~1.CMD", env, nodeExe)).toBe(
+      false,
+    );
+    expect(
+      isTrustedWindowsPnpmPath("C:\\Users\\dev\\.local\\bin\\con\\pnpm.cmd", env, nodeExe),
+    ).toBe(false);
+    expect(
+      isTrustedWindowsPnpmPath("C:\\Users\\dev\\scoop...\\shims\\pnpm.cmd", env, nodeExe),
+    ).toBe(false);
     // F-2 (round-3): ProgramData roots are never trusted on existence alone.
-    expect(isTrustedWindowsPnpmPath("C:\\ProgramData\\chocolatey\\bin\\pnpm.cmd", env, nodeExe, (p) => p)).toBe(false);
-    expect(isTrustedWindowsPnpmPath("C:\\ProgramData\\chocolatey\\lib\\pnpm\\tools\\pnpm.cmd", env, nodeExe, (p) => p)).toBe(false);
-    expect(isTrustedWindowsPnpmPath("C:\\ProgramData\\chocolatey\\bin\\pnpm.cmd", env, nodeExe, () => { throw new Error("not installed"); })).toBe(false);
+    expect(
+      isTrustedWindowsPnpmPath(
+        "C:\\ProgramData\\chocolatey\\bin\\pnpm.cmd",
+        env,
+        nodeExe,
+        (p) => p,
+      ),
+    ).toBe(false);
+    expect(
+      isTrustedWindowsPnpmPath(
+        "C:\\ProgramData\\chocolatey\\lib\\pnpm\\tools\\pnpm.cmd",
+        env,
+        nodeExe,
+        (p) => p,
+      ),
+    ).toBe(false);
+    expect(
+      isTrustedWindowsPnpmPath("C:\\ProgramData\\chocolatey\\bin\\pnpm.cmd", env, nodeExe, () => {
+        throw new Error("not installed");
+      }),
+    ).toBe(false);
     const scoopEnv = { ...env, USERPROFILE: "C:\\Users\\dev", SCOOP: "C:\\Users\\dev\\scoop" };
-    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\scoop\\shims\\pnpm.cmd", scoopEnv, nodeExe)).toBe(true);
-    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\scoop\\apps\\pnpm\\current\\pnpm.cmd", scoopEnv, nodeExe)).toBe(true);
-    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\AppData\\Local\\Microsoft\\WinGet\\Links\\pnpm.cmd", env, nodeExe)).toBe(true);
-    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\AppData\\Local\\Microsoft\\WinGet\\Packages\\pnpm.pnpm_9\\pnpm.cmd", env, nodeExe)).toBe(true);
+    expect(
+      isTrustedWindowsPnpmPath("C:\\Users\\dev\\scoop\\shims\\pnpm.cmd", scoopEnv, nodeExe),
+    ).toBe(true);
+    expect(
+      isTrustedWindowsPnpmPath(
+        "C:\\Users\\dev\\scoop\\apps\\pnpm\\current\\pnpm.cmd",
+        scoopEnv,
+        nodeExe,
+      ),
+    ).toBe(true);
+    expect(
+      isTrustedWindowsPnpmPath(
+        "C:\\Users\\dev\\AppData\\Local\\Microsoft\\WinGet\\Links\\pnpm.cmd",
+        env,
+        nodeExe,
+      ),
+    ).toBe(true);
+    expect(
+      isTrustedWindowsPnpmPath(
+        "C:\\Users\\dev\\AppData\\Local\\Microsoft\\WinGet\\Packages\\pnpm.pnpm_9\\pnpm.cmd",
+        env,
+        nodeExe,
+      ),
+    ).toBe(true);
     // planted directly at a broad tree root / outside the manager dirs stays rejected
-    expect(isTrustedWindowsPnpmPath("C:\\ProgramData\\chocolatey\\pnpm.cmd", env, nodeExe)).toBe(false);
-    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\AppData\\Local\\Microsoft\\WinGet\\Packages\\pnpm.cmd", env, nodeExe)).toBe(false);
+    expect(isTrustedWindowsPnpmPath("C:\\ProgramData\\chocolatey\\pnpm.cmd", env, nodeExe)).toBe(
+      false,
+    );
+    expect(
+      isTrustedWindowsPnpmPath(
+        "C:\\Users\\dev\\AppData\\Local\\Microsoft\\WinGet\\Packages\\pnpm.cmd",
+        env,
+        nodeExe,
+      ),
+    ).toBe(false);
   });
 
   it("F-24: injected realpath resolution rejects junctions escaping a trusted root", () => {
-    const fakeRealpath = (p) => (p.toLowerCase().startsWith("c:\\users\\dev\\appdata\\local\\pnpm\\link") ? "C:\\Temp\\evil\\pnpm.cmd" : p);
-    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\AppData\\Local\\pnpm\\link\\pnpm.cmd", env, nodeExe, fakeRealpath)).toBe(false);
-    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\AppData\\Local\\pnpm\\pnpm.cmd", env, nodeExe, fakeRealpath)).toBe(true);
+    const fakeRealpath = (p) =>
+      p.toLowerCase().startsWith("c:\\users\\dev\\appdata\\local\\pnpm\\link")
+        ? "C:\\Temp\\evil\\pnpm.cmd"
+        : p;
+    expect(
+      isTrustedWindowsPnpmPath(
+        "C:\\Users\\dev\\AppData\\Local\\pnpm\\link\\pnpm.cmd",
+        env,
+        nodeExe,
+        fakeRealpath,
+      ),
+    ).toBe(false);
+    expect(
+      isTrustedWindowsPnpmPath(
+        "C:\\Users\\dev\\AppData\\Local\\pnpm\\pnpm.cmd",
+        env,
+        nodeExe,
+        fakeRealpath,
+      ),
+    ).toBe(true);
   });
 
   it("F-42: whole Windows tree no longer trusted; only System32/SysWOW64, never Temp", () => {
     expect(isTrustedWindowsPnpmPath("C:\\Windows\\System32\\pnpm.cmd", env, nodeExe)).toBe(true);
     expect(isTrustedWindowsPnpmPath("C:\\Windows\\SysWOW64\\pnpm.cmd", env, nodeExe)).toBe(true);
     expect(isTrustedWindowsPnpmPath("C:\\Windows\\Temp\\evil\\pnpm.cmd", env, nodeExe)).toBe(false);
-    expect(isTrustedWindowsPnpmPath("C:\\Windows\\Temp\\evil\\pnpm.cmd", { ...env, PNPM_HOME: "C:\\Windows\\Temp\\evil" }, nodeExe)).toBe(false);
+    expect(
+      isTrustedWindowsPnpmPath(
+        "C:\\Windows\\Temp\\evil\\pnpm.cmd",
+        { ...env, PNPM_HOME: "C:\\Windows\\Temp\\evil" },
+        nodeExe,
+      ),
+    ).toBe(false);
     expect(isTrustedWindowsPnpmPath("C:\\Windows\\foo\\bar\\pnpm.cmd", env, nodeExe)).toBe(false);
-    expect(isTrustedWindowsPnpmPath("C:\\Windows\\System32\\Tasks\\evil\\pnpm.cmd", env, nodeExe)).toBe(false);
+    expect(
+      isTrustedWindowsPnpmPath("C:\\Windows\\System32\\Tasks\\evil\\pnpm.cmd", env, nodeExe),
+    ).toBe(false);
     // Arbitrary nested paths under any trusted root are not provenance.
-    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\AppData\\Local\\pnpm\\nested\\evil\\pnpm.cmd", env, nodeExe)).toBe(false);
-    expect(isTrustedWindowsPnpmPath("C:\\Program Files\\nodejs\\evil\\pnpm.cmd", env, nodeExe)).toBe(false);
+    expect(
+      isTrustedWindowsPnpmPath(
+        "C:\\Users\\dev\\AppData\\Local\\pnpm\\nested\\evil\\pnpm.cmd",
+        env,
+        nodeExe,
+      ),
+    ).toBe(false);
+    expect(
+      isTrustedWindowsPnpmPath("C:\\Program Files\\nodejs\\evil\\pnpm.cmd", env, nodeExe),
+    ).toBe(false);
   });
 
   it("F-41/F-43: trusted where.exe/cmd.exe pin to System32 and fail closed without SystemRoot", () => {
     const identity = (p: string) => p;
-    const throwing = () => { throw new Error("ENOENT"); };
-    expect(trustedWindowsWhereExePath({ SystemRoot: "C:\\Windows" }, identity)).toBe("c:\\windows\\system32\\where.exe");
+    const throwing = () => {
+      throw new Error("ENOENT");
+    };
+    expect(trustedWindowsWhereExePath({ SystemRoot: "C:\\Windows" }, identity)).toBe(
+      "c:\\windows\\system32\\where.exe",
+    );
     // F-12 (round-2): explicit null resolver -> unverified -> fail closed.
     // (Omitted resolver defaults to fs.realpathSync per contract and is
     // platform-dependent, so it is not asserted here.)
     expect(trustedWindowsWhereExePath({ SystemRoot: "C:\\Windows" }, null)).toBeNull();
     expect(trustedWindowsComSpecPath({ SystemRoot: "C:\\Windows" }, null)).toBeNull();
-    expect(trustedWindowsComSpecPath({ SystemRoot: "C:\\Windows", ComSpec: "C:\\Windows\\System32\\cmd.exe" }, null)).toBeNull();
+    expect(
+      trustedWindowsComSpecPath(
+        { SystemRoot: "C:\\Windows", ComSpec: "C:\\Windows\\System32\\cmd.exe" },
+        null,
+      ),
+    ).toBeNull();
     expect(trustedWindowsWhereExePath({ SystemRoot: "C:\\Windows" }, throwing)).toBeNull();
     expect(trustedWindowsWhereExePath({}, identity)).toBeNull();
-    expect(trustedWindowsComSpecPath({ SystemRoot: "C:\\Windows" }, identity)).toBe("c:\\windows\\system32\\cmd.exe");
+    expect(trustedWindowsComSpecPath({ SystemRoot: "C:\\Windows" }, identity)).toBe(
+      "c:\\windows\\system32\\cmd.exe",
+    );
     expect(trustedWindowsComSpecPath({}, identity)).toBeNull();
-    expect(trustedWindowsComSpecPath({ SystemDrive: "C:" }, identity)).toBe("c:\\windows\\system32\\cmd.exe");
-    expect(trustedWindowsComSpecPath({ SystemRoot: "C:\\Windows", ComSpec: "C:\\Temp\\evil\\cmd.exe" }, identity)).toBeNull();
-    expect(trustedWindowsComSpecPath({ SystemRoot: "C:\\Windows", ComSpec: "C:\\Windows\\System32\\cmd.exe" }, identity)).toBe("c:\\windows\\system32\\cmd.exe");
+    expect(trustedWindowsComSpecPath({ SystemDrive: "C:" }, identity)).toBe(
+      "c:\\windows\\system32\\cmd.exe",
+    );
+    expect(
+      trustedWindowsComSpecPath(
+        { SystemRoot: "C:\\Windows", ComSpec: "C:\\Temp\\evil\\cmd.exe" },
+        identity,
+      ),
+    ).toBeNull();
+    expect(
+      trustedWindowsComSpecPath(
+        { SystemRoot: "C:\\Windows", ComSpec: "C:\\Windows\\System32\\cmd.exe" },
+        identity,
+      ),
+    ).toBe("c:\\windows\\system32\\cmd.exe");
     expect(trustedWindowsComSpecPath({ SystemRoot: "C:\\Windows" }, throwing)).toBeNull();
     // F-1 (round-2): a System32 junction to an evil target must not pass —
     // the resolved target is checked against the lexical expected set, not
     // against realpaths of the expected candidates themselves.
     const junctionToEvil = (p: string) =>
-      p.toLowerCase().endsWith("\\where.exe") ? "C:\\Temp\\evil\\where.exe" :
-      p.toLowerCase().endsWith("\\cmd.exe") ? "C:\\Temp\\evil\\cmd.exe" : p;
+      p.toLowerCase().endsWith("\\where.exe")
+        ? "C:\\Temp\\evil\\where.exe"
+        : p.toLowerCase().endsWith("\\cmd.exe")
+          ? "C:\\Temp\\evil\\cmd.exe"
+          : p;
     expect(trustedWindowsWhereExePath({ SystemRoot: "C:\\Windows" }, junctionToEvil)).toBeNull();
-    expect(trustedWindowsComSpecPath({ SystemRoot: "C:\\Windows", ComSpec: "C:\\Windows\\System32\\cmd.exe" }, junctionToEvil)).toBeNull();
+    expect(
+      trustedWindowsComSpecPath(
+        { SystemRoot: "C:\\Windows", ComSpec: "C:\\Windows\\System32\\cmd.exe" },
+        junctionToEvil,
+      ),
+    ).toBeNull();
     expect(trustedWindowsComSpecPath({ SystemRoot: "C:\\Windows" }, junctionToEvil)).toBeNull();
   });
 
@@ -272,8 +539,16 @@ describe("trusted Windows pnpm path (F-11)", () => {
     }
     // Shared Public profile is writable by every local user: never an anchor.
     const publicEnv = { ...env, USERPROFILE: "C:\\Users\\Public" };
-    expect(isTrustedWindowsPnpmPath("C:\\Users\\Public\\AppData\\Local\\pnpm\\pnpm.cmd", publicEnv, nodeExe)).toBe(false);
-    expect(isTrustedWindowsPnpmPath("C:\\Users\\Public\\scoop\\shims\\pnpm.cmd", publicEnv, nodeExe)).toBe(false);
+    expect(
+      isTrustedWindowsPnpmPath(
+        "C:\\Users\\Public\\AppData\\Local\\pnpm\\pnpm.cmd",
+        publicEnv,
+        nodeExe,
+      ),
+    ).toBe(false);
+    expect(
+      isTrustedWindowsPnpmPath("C:\\Users\\Public\\scoop\\shims\\pnpm.cmd", publicEnv, nodeExe),
+    ).toBe(false);
   });
 });
 
@@ -281,7 +556,9 @@ describe("F-9/F-10/F-11 regression", () => {
   it("F-10: pnpm.exe/npm.exe spellings take the trust-resolution path on win32 only", () => {
     expect(resolveSpawnRuntimeOptions("pnpm.exe", "win32")).toEqual({ shell: true });
     expect(resolveSpawnRuntimeOptions("npm.exe", "win32")).toEqual({ shell: true });
-    expect(resolveSpawnRuntimeOptions("C:\\Program Files\\nodejs\\pnpm.exe", "win32")).toEqual({ shell: true });
+    expect(resolveSpawnRuntimeOptions("C:\\Program Files\\nodejs\\pnpm.exe", "win32")).toEqual({
+      shell: true,
+    });
     expect(resolveSpawnRuntimeOptions("pnpm.exe", "darwin")).toEqual({});
     expect(resolveSpawnRuntimeOptions("node.exe", "win32")).toEqual({});
     // F-9: bare-name check is case-insensitive (win32 names are).
@@ -293,27 +570,95 @@ describe("F-9/F-10/F-11 regression", () => {
 
   it("F-10: redirected profile trusts Scoop apps root and version-manager node dirs", () => {
     const nodeExe = "C:\\Program Files\\nodejs\\node.exe";
-    const redirected = { USERPROFILE: "D:\\Profiles\\dev", LOCALAPPDATA: "D:\\Profiles\\dev\\AppData\\Local", APPDATA: "D:\\Profiles\\dev\\AppData\\Roaming", ProgramFiles: "C:\\Program Files", SystemDrive: "C:" };
-    expect(isTrustedWindowsPnpmPath("D:\\Profiles\\dev\\scoop\\apps\\nodejs\\pnpm.cmd", redirected, nodeExe)).toBe(true);
+    const redirected = {
+      USERPROFILE: "D:\\Profiles\\dev",
+      LOCALAPPDATA: "D:\\Profiles\\dev\\AppData\\Local",
+      APPDATA: "D:\\Profiles\\dev\\AppData\\Roaming",
+      ProgramFiles: "C:\\Program Files",
+      SystemDrive: "C:",
+    };
+    expect(
+      isTrustedWindowsPnpmPath(
+        "D:\\Profiles\\dev\\scoop\\apps\\nodejs\\pnpm.cmd",
+        redirected,
+        nodeExe,
+      ),
+    ).toBe(true);
     const voltaNode = "D:\\Profiles\\dev\\AppData\\Local\\Volta\\tools\\image\\node\\20\\node.exe";
-    expect(isTrustedWindowsPnpmPath("D:\\Profiles\\dev\\AppData\\Local\\Volta\\tools\\image\\node\\20\\pnpm.cmd", redirected, voltaNode)).toBe(true);
+    expect(
+      isTrustedWindowsPnpmPath(
+        "D:\\Profiles\\dev\\AppData\\Local\\Volta\\tools\\image\\node\\20\\pnpm.cmd",
+        redirected,
+        voltaNode,
+      ),
+    ).toBe(true);
   });
 
   it("F-11: single-source spoofed LOCALAPPDATA and disagreeing APPDATA do not anchor trust", () => {
     const nodeExe = "C:\\Program Files\\nodejs\\node.exe";
-    const singleSourceEnv = { USERPROFILE: "C:\\Users\\dev", LOCALAPPDATA: "C:\\Temp\\evil\\AppData\\Local", ProgramFiles: "C:\\Program Files", SystemDrive: "C:" };
-    expect(isTrustedWindowsPnpmPath("C:\\Temp\\evil\\AppData\\Local\\pnpm\\pnpm.cmd", singleSourceEnv, nodeExe)).toBe(false);
-    const coherenceEnv = { USERPROFILE: "D:\\Profiles\\dev", LOCALAPPDATA: "D:\\Profiles\\dev\\AppData\\Local", APPDATA: "C:\\Temp\\evil\\AppData\\Roaming", ProgramFiles: "C:\\Program Files", SystemDrive: "C:" };
-    expect(isTrustedWindowsPnpmPath("C:\\Temp\\evil\\AppData\\Roaming\\npm\\pnpm.cmd", coherenceEnv, nodeExe)).toBe(false);
-    expect(isTrustedWindowsPnpmPath("D:\\Profiles\\dev\\AppData\\Local\\pnpm\\pnpm.cmd", coherenceEnv, nodeExe)).toBe(true);
+    const singleSourceEnv = {
+      USERPROFILE: "C:\\Users\\dev",
+      LOCALAPPDATA: "C:\\Temp\\evil\\AppData\\Local",
+      ProgramFiles: "C:\\Program Files",
+      SystemDrive: "C:",
+    };
+    expect(
+      isTrustedWindowsPnpmPath(
+        "C:\\Temp\\evil\\AppData\\Local\\pnpm\\pnpm.cmd",
+        singleSourceEnv,
+        nodeExe,
+      ),
+    ).toBe(false);
+    const coherenceEnv = {
+      USERPROFILE: "D:\\Profiles\\dev",
+      LOCALAPPDATA: "D:\\Profiles\\dev\\AppData\\Local",
+      APPDATA: "C:\\Temp\\evil\\AppData\\Roaming",
+      ProgramFiles: "C:\\Program Files",
+      SystemDrive: "C:",
+    };
+    expect(
+      isTrustedWindowsPnpmPath(
+        "C:\\Temp\\evil\\AppData\\Roaming\\npm\\pnpm.cmd",
+        coherenceEnv,
+        nodeExe,
+      ),
+    ).toBe(false);
+    expect(
+      isTrustedWindowsPnpmPath(
+        "D:\\Profiles\\dev\\AppData\\Local\\pnpm\\pnpm.cmd",
+        coherenceEnv,
+        nodeExe,
+      ),
+    ).toBe(true);
     // F-9 (round-3): no USERPROFILE + a single AppData source is uncorroborated
     // and must not anchor trust, even with a canonical-looking suffix.
-    expect(isTrustedWindowsPnpmPath("C:\\Temp\\evil\\AppData\\Local\\pnpm\\pnpm.cmd", { LOCALAPPDATA: "C:\\Temp\\evil\\AppData\\Local" }, nodeExe)).toBe(false);
-    expect(isTrustedWindowsPnpmPath("C:\\Temp\\evil\\AppData\\Roaming\\npm\\npm.cmd", { APPDATA: "C:\\Temp\\evil\\AppData\\Roaming" }, "C:\\Program Files\\nodejs\\node.exe")).toBe(false);
+    expect(
+      isTrustedWindowsPnpmPath(
+        "C:\\Temp\\evil\\AppData\\Local\\pnpm\\pnpm.cmd",
+        { LOCALAPPDATA: "C:\\Temp\\evil\\AppData\\Local" },
+        nodeExe,
+      ),
+    ).toBe(false);
+    expect(
+      isTrustedWindowsPnpmPath(
+        "C:\\Temp\\evil\\AppData\\Roaming\\npm\\npm.cmd",
+        { APPDATA: "C:\\Temp\\evil\\AppData\\Roaming" },
+        "C:\\Program Files\\nodejs\\node.exe",
+      ),
+    ).toBe(false);
     // Both AppData variables agreeing on one profile corroborate each other
     // even without USERPROFILE (redirected-profile case).
-    const bothAgreeEnv = { LOCALAPPDATA: "D:\\Profiles\\dev\\AppData\\Local", APPDATA: "D:\\Profiles\\dev\\AppData\\Roaming" };
-    expect(isTrustedWindowsPnpmPath("D:\\Profiles\\dev\\AppData\\Local\\pnpm\\pnpm.cmd", bothAgreeEnv, nodeExe)).toBe(true);
+    const bothAgreeEnv = {
+      LOCALAPPDATA: "D:\\Profiles\\dev\\AppData\\Local",
+      APPDATA: "D:\\Profiles\\dev\\AppData\\Roaming",
+    };
+    expect(
+      isTrustedWindowsPnpmPath(
+        "D:\\Profiles\\dev\\AppData\\Local\\pnpm\\pnpm.cmd",
+        bothAgreeEnv,
+        nodeExe,
+      ),
+    ).toBe(true);
   });
 });
 
@@ -322,11 +667,15 @@ describe("spawn failure exit code", () => {
     expect(spawnFailureExitCode({ status: 0, signal: null, error: undefined })).toBe(0);
     expect(spawnFailureExitCode({ status: 3, signal: null, error: undefined })).toBe(3);
     expect(spawnFailureExitCode({ status: null, signal: "SIGTERM", error: undefined })).toBe(1);
-    expect(spawnFailureExitCode({ status: null, signal: null, error: new Error("spawn failed") })).toBe(1);
+    expect(
+      spawnFailureExitCode({ status: null, signal: null, error: new Error("spawn failed") }),
+    ).toBe(1);
     expect(spawnFailureExitCode({ status: null, signal: null, error: undefined })).toBe(1);
     // F-13: error 与 status 共存（如 timeout/maxBuffer kill）一律失败关闭为 1——
     // status:0+error 不得洗成成功（shim 会继续下一步并退出 0），非零 status 亦然。
-    expect(spawnFailureExitCode({ status: 0, signal: null, error: new Error("maxBuffer exceeded") })).toBe(1);
+    expect(
+      spawnFailureExitCode({ status: 0, signal: null, error: new Error("maxBuffer exceeded") }),
+    ).toBe(1);
     // F-21: 非零 status 即使与 error 共存也原样保留（2 不得塌缩为 1）。
     expect(spawnFailureExitCode({ status: 2, signal: null, error: new Error("timeout") })).toBe(2);
     expect(spawnFailureExitCode({ status: 0, signal: "SIGTERM", error: undefined })).toBe(1);

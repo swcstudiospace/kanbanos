@@ -11,7 +11,9 @@ const windowsShellToolExePattern = /(?:^|[\\/])(?:npm|pnpm)\.exe$/i;
 export function resolveSpawnRuntimeOptions(command, platform = process.platform) {
   if (
     platform === "win32" &&
-    (windowsShellCommandPattern.test(command) || windowsShellToolExePattern.test(command) || windowsShellCommandNames.has(String(command).toLowerCase()))
+    (windowsShellCommandPattern.test(command) ||
+      windowsShellToolExePattern.test(command) ||
+      windowsShellCommandNames.has(String(command).toLowerCase()))
   ) {
     return {
       // Windows runner 上 bare `pnpm` / `npm` 实际也是通过 cmd shim 提供。
@@ -56,7 +58,8 @@ const windowsShellUnsafePattern = /[\u0000-\u0008\u000a-\u001f"`]/;
 // An unterminated %VAR (trailing bare fragment or mid-string with no closing
 // %) is not an expansion cmd.exe performs, and a generic %...% match over-
 // matched legitimate %-containing args (e.g. a%20b%20c); both now pass.
-const windowsShellExpansionPattern = /%%|%[1-9](?!\d)|%[*~]|%[A-Za-z_][A-Za-z0-9_]*(?::[^%\s]*)?%|![A-Za-z_][A-Za-z0-9_]*(?::[^!\s]*)?!/;
+const windowsShellExpansionPattern =
+  /%%|%[1-9](?!\d)|%[*~]|%[A-Za-z_][A-Za-z0-9_]*(?::[^%\s]*)?%|![A-Za-z_][A-Za-z0-9_]*(?::[^!\s]*)?!/;
 const hasWindowsShellExpansion = (value) => windowsShellExpansionPattern.test(value);
 // Quote (don't reject) only what cmd.exe tokenizes/interprets bare:
 // whitespace and & | < > ^. ';' ',' '(' ')' and a leading '-' need no quoting
@@ -67,12 +70,16 @@ const hasUnsafeWindowsShellChars = (value) =>
 export function quoteArgsForWindowsShell(args) {
   return args.map((arg) => {
     if (hasUnsafeWindowsShellChars(arg)) {
-      throw new Error(`refusing to quote argument containing a double quote, backtick, control character (other than tab), or paired %VAR%/!VAR! cmd expansion for cmd.exe: ${JSON.stringify(arg)}`);
+      throw new Error(
+        `refusing to quote argument containing a double quote, backtick, control character (other than tab), or paired %VAR%/!VAR! cmd expansion for cmd.exe: ${JSON.stringify(arg)}`,
+      );
     }
     if (arg === "") return '""';
     if (windowsShellNeedsQuotePattern.test(arg)) {
       if (/\\$/.test(arg)) {
-        throw new Error(`refusing quoted argument ending with a backslash for cmd.exe: ${JSON.stringify(arg)}`);
+        throw new Error(
+          `refusing quoted argument ending with a backslash for cmd.exe: ${JSON.stringify(arg)}`,
+        );
       }
       return `"${arg}"`;
     }
@@ -85,7 +92,9 @@ export function quoteArgsForWindowsShell(args) {
 // 或可借此注入）时拒绝执行，而不是拼出可被路径内容操纵的 cmd 行。
 export function quoteWindowsShellCommand(command) {
   if (!command || hasUnsafeWindowsShellChars(command)) {
-    throw new Error(`refusing to run unsafe Windows shell command path: ${JSON.stringify(command)}`);
+    throw new Error(
+      `refusing to run unsafe Windows shell command path: ${JSON.stringify(command)}`,
+    );
   }
   // F-29/F-6 + F-2 (round-4): metacharacters in a command path are quoted, not
   // rejected (same rule as args above): only embedded quotes, control chars and
@@ -94,7 +103,9 @@ export function quoteWindowsShellCommand(command) {
   // and would escape a closing quote when quoting is needed) — unlike args,
   // where an unquoted trailing-backslash path legitimately passes through.
   if (/\\$/.test(command)) {
-    throw new Error(`refusing to run Windows shell command path ending with a backslash: ${JSON.stringify(command)}`);
+    throw new Error(
+      `refusing to run Windows shell command path ending with a backslash: ${JSON.stringify(command)}`,
+    );
   }
   if (windowsShellNeedsQuotePattern.test(command)) {
     return `"${command}"`;
@@ -109,7 +120,10 @@ export function quoteWindowsShellCommand(command) {
 // %VAR%/!VAR! expansion, or an injected realpath resolver cannot resolve it
 // to the expected System32/SysWOW64 location.
 const windowsReservedDeviceNames = new Set([
-  "con", "prn", "aux", "nul",
+  "con",
+  "prn",
+  "aux",
+  "nul",
   ...Array.from({ length: 9 }, (_, i) => `com${i + 1}`),
   ...Array.from({ length: 9 }, (_, i) => `lpt${i + 1}`),
 ]);
@@ -160,15 +174,23 @@ export function resolveTrustedWindowsSystemRoot(env = process.env) {
   ];
   for (const raw of candidates) {
     const n = normalizeWindowsAbsolutePath(raw);
-    if (n && n.slice(3).split("\\").filter(Boolean).length === 1 && n.endsWith("\\windows")) return n;
+    if (n && n.slice(3).split("\\").filter(Boolean).length === 1 && n.endsWith("\\windows"))
+      return n;
   }
   return null;
 }
 
-function resolveTrustedWindowsSystemTool(env, fileName, resolveRealPath, dirs = ["System32", "SysWOW64"]) {
+function resolveTrustedWindowsSystemTool(
+  env,
+  fileName,
+  resolveRealPath,
+  dirs = ["System32", "SysWOW64"],
+) {
   const root = resolveTrustedWindowsSystemRoot(env);
   if (!root) return null;
-  const expected = dirs.map((d) => normalizeWindowsAbsolutePath(`${root}\\${d}\\${fileName}`)).filter(Boolean);
+  const expected = dirs
+    .map((d) => normalizeWindowsAbsolutePath(`${root}\\${d}\\${fileName}`))
+    .filter(Boolean);
   if (!expected.length) return null;
   // F-7 (round-2): without a realpath resolver the lexical candidate is
   // unverified (no existence/junction check), so fail closed (null) instead
@@ -195,7 +217,10 @@ function resolveTrustedWindowsSystemTool(env, fileName, resolveRealPath, dirs = 
 // so existing Windows callers not going through resolveWindowsShellSpawn
 // still get verification; an explicit null still fails closed.
 export function trustedWindowsWhereExePath(env = process.env, resolveRealPath = realpathSync) {
-  return resolveTrustedWindowsSystemTool(env, "where.exe", resolveRealPath, ["System32", "SysWOW64"]);
+  return resolveTrustedWindowsSystemTool(env, "where.exe", resolveRealPath, [
+    "System32",
+    "SysWOW64",
+  ]);
 }
 
 export function trustedWindowsComSpecPath(env = process.env, resolveRealPath = realpathSync) {
@@ -301,14 +326,19 @@ export function resolveTrustedWindowsPnpmPath(
   // USERPROFILE, and trust the same fixed suffixes there. Also accept the
   // env-named PNPM_HOME/VOLTA_HOME/npm prefix when they canonicalize under
   // the canonical or derived real profile (custom PNPM_HOME/Volta layouts).
-  const sharedProfileLeaf = (segs) => ["public", "default", "default user", "all users"].includes(segs[segs.length - 1] ?? "");
+  const sharedProfileLeaf = (segs) =>
+    ["public", "default", "default user", "all users"].includes(segs[segs.length - 1] ?? "");
   const derivedProfile = (() => {
     const strip = (raw, suffix) => {
       const n = normalize(raw);
       if (!n) return null;
       const segs = segmentsOf(n);
       const tail = suffix.split("\\");
-      if (segs.length <= tail.length || !tail.every((s, i) => segs[segs.length - tail.length + i] === s)) return null;
+      if (
+        segs.length <= tail.length ||
+        !tail.every((s, i) => segs[segs.length - tail.length + i] === s)
+      )
+        return null;
       const profileSegs = segs.slice(0, segs.length - tail.length);
       if (!profileSegs.length || sharedProfileLeaf(profileSegs)) return null;
       return `${n.slice(0, 2)}\\${profileSegs.join("\\")}`;
@@ -318,7 +348,11 @@ export function resolveTrustedWindowsPnpmPath(
     if (fromLocal && fromRoaming && fromLocal === fromRoaming) return fromLocal;
     const up = normalize(env.USERPROFILE);
     if (up && !sharedProfileLeaf(segmentsOf(up))) {
-      if ((fromLocal && (fromLocal === up || fromLocal.startsWith(`${up}\\`))) || (fromRoaming && (fromRoaming === up || fromRoaming.startsWith(`${up}\\`)))) return up;
+      if (
+        (fromLocal && (fromLocal === up || fromLocal.startsWith(`${up}\\`))) ||
+        (fromRoaming && (fromRoaming === up || fromRoaming.startsWith(`${up}\\`)))
+      )
+        return up;
     }
     // F-11: a present USERPROFILE that neither source agrees with makes a
     // single-source prefix spoofed (e.g. APPDATA unset, LOCALAPPDATA under
@@ -349,9 +383,14 @@ export function resolveTrustedWindowsPnpmPath(
     // F-11: only a raw value under derivedProfile may anchor — the other
     // variable disagreeing with derivedProfile must not add its root.
     const rawLocal = normalize(env.LOCALAPPDATA);
-    if (rawLocal && (rawLocal === derivedProfile || rawLocal.startsWith(`${derivedProfile}\\`))) addRoot(`${rawLocal}\\pnpm`);
+    if (rawLocal && (rawLocal === derivedProfile || rawLocal.startsWith(`${derivedProfile}\\`)))
+      addRoot(`${rawLocal}\\pnpm`);
     const rawAppData = normalize(env.APPDATA);
-    if (rawAppData && (rawAppData === derivedProfile || rawAppData.startsWith(`${derivedProfile}\\`))) addRoot(`${rawAppData}\\npm`);
+    if (
+      rawAppData &&
+      (rawAppData === derivedProfile || rawAppData.startsWith(`${derivedProfile}\\`))
+    )
+      addRoot(`${rawAppData}\\npm`);
   }
   if (realProfile) {
     for (const raw of [env.PNPM_HOME, env.VOLTA_HOME, env.npm_config_prefix]) {
@@ -375,7 +414,11 @@ export function resolveTrustedWindowsPnpmPath(
   }
   // F-57: env.ProgramW6432 is '<drive>:\Program Files' (64-bit PF for a 32-bit
   // process), so its first segment is 'program files', never 'programw6432'.
-  for (const [name, base] of [["program files", env.ProgramFiles], ["program files (x86)", env["ProgramFiles(x86)"]], ["program files", env.ProgramW6432]]) {
+  for (const [name, base] of [
+    ["program files", env.ProgramFiles],
+    ["program files (x86)", env["ProgramFiles(x86)"]],
+    ["program files", env.ProgramW6432],
+  ]) {
     const n = normalize(base);
     if (n && segmentsOf(n).length === 1 && segmentsOf(n)[0] === name) addRoot(n, 2);
   }
@@ -431,8 +474,11 @@ export function resolveTrustedWindowsPnpmPath(
     const nodeSegs = segmentsOf(nodeDir);
     // F-10: version-manager dirs under a redirected (derived) profile are
     // as canonical as under the standard Users profile.
-    const profileSegList = [canonicalProfile, derivedProfile].filter(Boolean).map((p) => segmentsOf(p));
-    const restOf = (profileSegs) => (profileSegs.every((s, i) => nodeSegs[i] === s) ? nodeSegs.slice(profileSegs.length) : null);
+    const profileSegList = [canonicalProfile, derivedProfile]
+      .filter(Boolean)
+      .map((p) => segmentsOf(p));
+    const restOf = (profileSegs) =>
+      profileSegs.every((s, i) => nodeSegs[i] === s) ? nodeSegs.slice(profileSegs.length) : null;
     // F-8 (round-2): no "any already-trusted root" prefix trust and no bare
     // segment-name trust (a planted <profile>/foo/volta/node.exe must not
     // bless that dir). Version-manager dirs must match a canonical prefix
@@ -440,10 +486,15 @@ export function resolveTrustedWindowsPnpmPath(
     // nodejs child. A pnpm.cmd beside a node.exe in an already-trusted root
     // is still trusted via that root's own depth/child rules.
     const vmPrefixes = [
-      ["appdata", "local", "volta"], [".volta"],
-      ["appdata", "roaming", "nvm"], [".nvm"],
-      ["appdata", "local", "fnm_multishells"], [".fnm"],
-      ["appdata", "local", "mise"], [".local", "share", "mise"], [".mise"],
+      ["appdata", "local", "volta"],
+      [".volta"],
+      ["appdata", "roaming", "nvm"],
+      [".nvm"],
+      ["appdata", "local", "fnm_multishells"],
+      [".fnm"],
+      ["appdata", "local", "mise"],
+      [".local", "share", "mise"],
+      [".mise"],
     ];
     const isVersionManagerNodeDir = profileSegList.some((profileSegs) => {
       const rest = restOf(profileSegs);
@@ -455,7 +506,8 @@ export function resolveTrustedWindowsPnpmPath(
     // escalation the ProgramData manager-root rejection (F-2) exists to
     // prevent. hostedtoolcache is pinned to its canonical windows shape.
     const isCanonicalNodeDir =
-      ((nodeSegs[0] === "program files" || nodeSegs[0] === "program files (x86)") && nodeSegs[1] === "nodejs") ||
+      ((nodeSegs[0] === "program files" || nodeSegs[0] === "program files (x86)") &&
+        nodeSegs[1] === "nodejs") ||
       (nodeSegs[0] === "hostedtoolcache" && nodeSegs[1] === "windows" && nodeSegs[2] === "node") ||
       isVersionManagerNodeDir;
     if (isCanonicalNodeDir) roots.push({ path: nodeDir, minExtra: 1, maxExtra: 1 });
@@ -486,7 +538,10 @@ export function resolveTrustedWindowsPnpmPath(
     // F-4: broad Program Files trees must not trust an arbitrary planted
     // subdir (Program Files\evil\pnpm.cmd); only known package child dirs.
     const rootSegs = segmentsOf(root);
-    if (rootSegs.length === 1 && (rootSegs[0] === "program files" || rootSegs[0] === "program files (x86)")) {
+    if (
+      rootSegs.length === 1 &&
+      (rootSegs[0] === "program files" || rootSegs[0] === "program files (x86)")
+    ) {
       const child = segmentsOf(resolvedCandidate)[1];
       if (!["nodejs", "pnpm"].includes(child)) return false;
     }
@@ -496,11 +551,21 @@ export function resolveTrustedWindowsPnpmPath(
   return trusted ? resolvedCandidate : null;
 }
 
-export function isTrustedWindowsPnpmPath(candidate, env = process.env, execPath = process.execPath, resolveRealPath = realpathSync, allowedBasenames = ["pnpm.cmd", "pnpm.exe"]) {
-  return resolveTrustedWindowsPnpmPath(candidate, env, execPath, resolveRealPath, allowedBasenames) !== null;
+export function isTrustedWindowsPnpmPath(
+  candidate,
+  env = process.env,
+  execPath = process.execPath,
+  resolveRealPath = realpathSync,
+  allowedBasenames = ["pnpm.cmd", "pnpm.exe"],
+) {
+  return (
+    resolveTrustedWindowsPnpmPath(candidate, env, execPath, resolveRealPath, allowedBasenames) !==
+    null
+  );
 }
 
-const ACCEPTED_WINDOWS_TOOL_ROOTS = "<profile>\\.local\\bin, <profile>\\AppData\\Local\\pnpm, <profile>\\AppData\\Roaming\\npm, <profile>\\AppData\\Local\\Volta\\bin, Scoop/WinGet under <profile>, PNPM_HOME/VOLTA_HOME/npm_config_prefix under the real profile, Program Files\\nodejs|pnpm, %SystemRoot%\\System32|SysWOW64, or beside a canonically-installed node.exe";
+const ACCEPTED_WINDOWS_TOOL_ROOTS =
+  "<profile>\\.local\\bin, <profile>\\AppData\\Local\\pnpm, <profile>\\AppData\\Roaming\\npm, <profile>\\AppData\\Local\\Volta\\bin, Scoop/WinGet under <profile>, PNPM_HOME/VOLTA_HOME/npm_config_prefix under the real profile, Program Files\\nodejs|pnpm, %SystemRoot%\\System32|SysWOW64, or beside a canonically-installed node.exe";
 
 // spawnSync 被信号终止时 status 为 null；映射为显式失败码 1（由调用方记录 signal），
 // 不能用 `status ?? 1` 静默吞掉信号语义。0 表示成功。
@@ -532,35 +597,66 @@ export function resolveWindowsShellSpawn(command, options = {}) {
   // are where.exe-resolved + trust-checked; every other bare .cmd/.bat and
   // every relative/path .cmd/.bat without a trust check fails closed.
   const bareName = /^([a-z][a-z0-9._-]*)$/i.exec(command)?.[1];
-  const toolBasenames = (n) => n === "pnpm" ? ["pnpm.cmd", "pnpm.exe"] : n === "npm" ? ["npm.cmd", "npm.exe"] : null;
+  const toolBasenames = (n) =>
+    n === "pnpm" ? ["pnpm.cmd", "pnpm.exe"] : n === "npm" ? ["npm.cmd", "npm.exe"] : null;
   const stemOf = bareName ? bareName.replace(/\.(cmd|bat|exe)$/i, "").toLowerCase() : null;
   if (bareName && toolBasenames(stemOf)) {
     const whereExe = trustedWindowsWhereExePath(env, resolveReal);
-    if (!whereExe) throw new Error(`refusing bare ${stemOf} spawn without a trusted where.exe: ${command}`);
+    if (!whereExe)
+      throw new Error(`refusing bare ${stemOf} spawn without a trusted where.exe: ${command}`);
     const found = spawnSync(whereExe, [bareName], { encoding: "utf8", env });
-    const candidates = String(found.stdout ?? "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    const candidates = String(found.stdout ?? "")
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
     // F-16: execute the verified resolved path, not the lexical candidate.
-    const trusted = candidates.map((c) => resolveTrustedWindowsPnpmPath(c, env, process.execPath, resolveReal, toolBasenames(stemOf))).find(Boolean);
-    if (!trusted) throw new Error(`refusing untrusted Windows ${stemOf} resolution for ${command}: ${candidates.join(", ")}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`);
+    const trusted = candidates
+      .map((c) =>
+        resolveTrustedWindowsPnpmPath(c, env, process.execPath, resolveReal, toolBasenames(stemOf)),
+      )
+      .find(Boolean);
+    if (!trusted)
+      throw new Error(
+        `refusing untrusted Windows ${stemOf} resolution for ${command}: ${candidates.join(", ")}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
+      );
     // F-17 (round-2): a trusted native .exe needs no cmd.exe shim — spawn it
     // directly so missing ComSpec/SystemRoot environments still work.
     if (/\.exe$/i.test(trusted)) return directExe(trusted);
     effective = trusted;
   } else if (/\.(cmd|bat)$/i.test(command)) {
-    const stem = command.split(/[\\/]/).pop().replace(/\.(cmd|bat|exe)$/i, "").toLowerCase();
+    const stem = command
+      .split(/[\\/]/)
+      .pop()
+      .replace(/\.(cmd|bat|exe)$/i, "")
+      .toLowerCase();
     const basenames = toolBasenames(stem);
-    const resolvedPath = basenames && /[\\/]/.test(command) && /^[a-zA-Z]:[\\/]/.test(command) ? resolveTrustedWindowsPnpmPath(command, env, process.execPath, resolveReal, basenames) : null;
+    const resolvedPath =
+      basenames && /[\\/]/.test(command) && /^[a-zA-Z]:[\\/]/.test(command)
+        ? resolveTrustedWindowsPnpmPath(command, env, process.execPath, resolveReal, basenames)
+        : null;
     if (!resolvedPath) {
-      throw new Error(`refusing untrusted Windows shell command path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`);
+      throw new Error(
+        `refusing untrusted Windows shell command path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
+      );
     }
     effective = resolvedPath;
   } else if (/\.exe$/i.test(command)) {
     // F-13/F-17 (round-2): absolute .exe tools are trust-resolved and spawned
     // directly (no shell); relative/non-tool .exe paths fail closed.
-    const stem = command.split(/[\\/]/).pop().replace(/\.exe$/i, "").toLowerCase();
+    const stem = command
+      .split(/[\\/]/)
+      .pop()
+      .replace(/\.exe$/i, "")
+      .toLowerCase();
     const basenames = toolBasenames(stem);
-    const resolvedPath = basenames && /^[a-zA-Z]:[\\/]/.test(command) ? resolveTrustedWindowsPnpmPath(command, env, process.execPath, resolveReal, basenames) : null;
-    if (!resolvedPath) throw new Error(`refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`);
+    const resolvedPath =
+      basenames && /^[a-zA-Z]:[\\/]/.test(command)
+        ? resolveTrustedWindowsPnpmPath(command, env, process.execPath, resolveReal, basenames)
+        : null;
+    if (!resolvedPath)
+      throw new Error(
+        `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
+      );
     return directExe(resolvedPath);
   } else if (bareName) {
     throw new Error(`refusing bare Windows shell command without trust resolution: ${command}`);
@@ -571,7 +667,9 @@ export function resolveWindowsShellSpawn(command, options = {}) {
   }
   const shell = trustedWindowsComSpecPath(env, resolveReal);
   if (!shell) {
-    throw new Error(`refusing Windows shell spawn without a trusted ComSpec cmd.exe for: ${command}`);
+    throw new Error(
+      `refusing Windows shell spawn without a trusted ComSpec cmd.exe for: ${command}`,
+    );
   }
   return { shell, command: quoteWindowsShellCommand(effective) };
 }
@@ -604,7 +702,9 @@ export function runCommand(command, args, options = {}) {
   }
   const code = spawnFailureExitCode(result);
   if (code !== 0) {
-    throw new Error(`${command} ${args.join(" ")} failed with code ${code}${result.signal ? ` signal ${result.signal}` : ""}`);
+    throw new Error(
+      `${command} ${args.join(" ")} failed with code ${code}${result.signal ? ` signal ${result.signal}` : ""}`,
+    );
   }
 
   return result;
@@ -634,7 +734,9 @@ export function runCommandAndReadStdout(command, args, options = {}) {
   }
   const code = spawnFailureExitCode(result);
   if (code !== 0) {
-    throw new Error(`${command} ${args.join(" ")} failed with code ${code}${result.signal ? ` signal ${result.signal}` : ""}`);
+    throw new Error(
+      `${command} ${args.join(" ")} failed with code ${code}${result.signal ? ` signal ${result.signal}` : ""}`,
+    );
   }
 
   return result.stdout;

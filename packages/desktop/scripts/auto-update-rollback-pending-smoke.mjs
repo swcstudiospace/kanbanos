@@ -334,17 +334,37 @@ for (const scenario of scenarios) {
     for (const phaseResult of [A, B]) {
       for (const entry of phaseResult.wireHeaders ?? []) {
         for (const [k, v] of Object.entries(entry.headers ?? {})) {
-          assert.notEqual(k.toLowerCase(), "authorization", `${scenario.name}: no Authorization header on the wire`);
-          assert.equal(/Bearer/i.test(String(v)), false, `${scenario.name}: no Bearer value on the wire`);
+          assert.notEqual(
+            k.toLowerCase(),
+            "authorization",
+            `${scenario.name}: no Authorization header on the wire`,
+          );
+          assert.equal(
+            /Bearer/i.test(String(v)),
+            false,
+            `${scenario.name}: no Bearer value on the wire`,
+          );
         }
       }
       // F-12: generic-feed scope — with a credential resolver configured and
       // returning a secret, the secret must appear nowhere on this generic
       // wire and the resolver must never be consulted by this path.
-      assert.equal(JSON.stringify(phaseResult.wireHeaders ?? []).includes("tok-secret-wire-rollback"), false, `${scenario.name}: configured credential never on the wire`);
+      assert.equal(
+        JSON.stringify(phaseResult.wireHeaders ?? []).includes("tok-secret-wire-rollback"),
+        false,
+        `${scenario.name}: configured credential never on the wire`,
+      );
     }
-    assert.equal(B.tokenCalls ?? 0, 0, `${scenario.name}: credential resolver never called on the generic-feed real-wire path`);
-    assert.equal(A.tokenCalls ?? 0, 0, `${scenario.name}: credential resolver never called during generic-feed initial download phase A`);
+    assert.equal(
+      B.tokenCalls ?? 0,
+      0,
+      `${scenario.name}: credential resolver never called on the generic-feed real-wire path`,
+    );
+    assert.equal(
+      A.tokenCalls ?? 0,
+      0,
+      `${scenario.name}: credential resolver never called during generic-feed initial download phase A`,
+    );
     assert.equal(B.packageDownloads, 0, `${scenario.name}: restart must reuse the cached package`);
     assert.equal(
       B.hydrated,

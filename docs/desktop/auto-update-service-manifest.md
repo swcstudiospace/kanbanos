@@ -66,7 +66,6 @@ GET /api/v1/releases/electron/manifest
 - 凭据场景夹具在打包 GitHub 路径上断言 present/switch/logout/illegal/throw 各阶段的 resolver 均不被调用（`tokenCalls` 不变）、请求与日志均不含阶段凭据；GitHub 路径从不调用 resolver，故 throw/illegal 只由夹具的直接 resolver 对照调用证明桩会抛错/返回非法值，不断言 GitHub 路径曾经历读取失败或其失败处理。
 - 若未来重新引入需要凭据的打包更新源，必须恢复逐请求新鲜读取、可见 ASCII 校验、仅 manifest 请求携带、下载不携带、失败仅记脱敏 warn 的契约，并同步更新本节与夹具场景；在此之前不得把 JWT 接入 GitHub provider 路径。
 
-
 响应体保持 electron-builder 生成的 `latest*.yml` 格式，例如：
 
 ```yaml
