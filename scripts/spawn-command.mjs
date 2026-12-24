@@ -275,7 +275,7 @@ function normalizeWindowsAbsolutePath(value) {
   // executable. Such profiles/dirs are simply not trusted (no fallback).
   if (!/^[a-zA-Z]:\\/.test(v) || /[%!]/.test(v)) return null;
   const segments = [];
-  for (const rawSeg of v.slice(2).split("\\")) {
+  for (const rawSeg of v.slice(3).split("\\")) {
     // F-15: empty (double-backslash) or "." segments are rejected, never
     // silently collapsed — the lexical spelling must match what is spawned.
     if (rawSeg === "" || rawSeg === ".") return null;
@@ -1248,11 +1248,12 @@ export function resolveWindowsShellSpawn(command, options = {}) {
           );
         return directExe(trustedAbsoluteExe);
       }
-      // F-16 + F-14 (review round): concrete relative generic .exe
-      // (node_modules\.bin\tsc.exe) keeps the legacy direct-spawn contract
-      // (caller-named repo-local tool in the caller's own cwd) without
-      // requiring allowCallerNamedPath; absolute untrusted stays closed.
-      if (/[\\/]/.test(command) && !isRootedWindowsPath(command)) return { command };
+      // F-13 (review round): a relative generic .exe is spelled against a
+      // possibly attacker-influenced cwd, so it spawns unchecked only under
+      // the explicit allowCallerNamedPath opt-in (same rule as relative
+      // .cmd/.bat); otherwise fail closed like absolute spellings.
+      if (/[\\/]/.test(command) && !isRootedWindowsPath(command) && options.allowCallerNamedPath)
+        return { command };
       throw new Error(
         `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
       );
@@ -1368,7 +1369,7 @@ export function resolveWindowsShellSpawn(command, options = {}) {
         /^[a-zA-Z]:[\\/]/.test(command)
       )
         return directExe(command);
-      else if (!isAbsolute) return { command }; // F-14: relative extensionless repo-local tool keeps legacy direct contract
+      else if (!isAbsolute && options.allowCallerNamedPath) return { command }; // F-13 (review round): relative extensionless spawns only under the explicit opt-in; otherwise fail closed
       else
         throw new Error(
           `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
@@ -1438,17 +1439,11 @@ function resolveWindowsSpawnForRunCommand(command, options) {
       allowCallerNamedPath: options.allowCallerNamedPath ?? false,
     });
   } catch (e) {
-    // F-16 (review): restore the legacy bare-name contract at the runCommand
-    // layer only — a bare generic name (no separator, not .cmd/.bat, not a
-    // pnpm/npm tool) that the fail-closed resolver refuses (no trusted
-    // where.exe on minimal CI envs) spawns directly via PATH as before this
-    // hardening, with raw args and no shell. The resolver API itself stays
-    // fail-closed (F-14); shell spellings and absolute paths never fall back.
-    const bare = typeof command === "string" && /^([a-z0-9_+][a-z0-9_+-]*(?:\.exe)?)$/i.test(command);
-    const stem = bare ? command.toLowerCase().replace(/\.exe$/, "") : "";
-    if (bare && stem !== "pnpm" && stem !== "npm" && /refusing/.test(String(e?.message ?? e))) {
-      return { command };
-    }
+    // F-12 (review round): no bare-name PATH fallback at this layer either —
+    // a bare generic name the trusted where.exe/realpath check refused must
+    // fail closed here, or a planted binary in cwd/an earlier writable PATH
+    // dir would run unchecked through runCommand (the exact hijack the
+    // resolver refuses for .cmd/absolute spellings).
     throw e;
   }
   return resolved;

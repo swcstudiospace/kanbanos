@@ -988,8 +988,8 @@ describe("F-11/F-12: generic bare/absolute commands fail closed without a truste
     ]) {
       expect(() => resolveWindowsShellSpawn(bad, { env: {} })).toThrow(/refusing untrusted/);
     }
-    // F-14 (review round): relative extensionless repo-local tool keeps legacy direct contract without opt-in.
-    expect(resolveWindowsShellSpawn(".\\tools\\node", { env: {} }).command).toBe(".\\tools\\node");
+    // F-13 (review round): relative extensionless without the explicit opt-in fails closed.
+    expect(() => resolveWindowsShellSpawn(".\\tools\\node", { env: {} })).toThrow(/refusing/);
     // Tool basenames never bypass the trusted-root check via the opt-in.
     expect(() =>
       resolveWindowsShellSpawn("C:\\Temp\\evil\\pnpm", {
@@ -1161,9 +1161,9 @@ describe("F-11/F-12 (this round): system-drive pinning and explicit caller-named
         resolveWindowsShellSpawn(tool, { env: {}, allowCallerNamedPath: true } as never),
       ).toThrow(/refusing/);
     }
-    // F-14 (review round): relative generic .exe without opt-in keeps legacy direct contract.
-    expect(resolveWindowsShellSpawn(".\\node_modules\\.bin\\tsc.exe", { env: {} }).command).toBe(
-      ".\\node_modules\\.bin\\tsc.exe",
+    // F-13 (review round): relative generic .exe without opt-in fails closed (opt-in path tested above).
+    expect(() => resolveWindowsShellSpawn(".\\node_modules\\.bin\\tsc.exe", { env: {} })).toThrow(
+      /refusing/,
     );
   });
 });
@@ -1193,13 +1193,13 @@ describe("F-14/F-15 (this round): trailing dot/space spellings and POSIX caller 
         allowCallerNamedPath: true,
       } as never),
     ).toThrow(/refusing/);
-    // F-13/F-14 (review round): relative trailing-dot generic resolves to its normalized legacy direct spelling.
-    expect(
+    // F-13 (review round): relative trailing-dot generic fails closed — normalization strips the opt-in, and a relative spelling without it never legacy-spawns.
+    expect(() =>
       resolveWindowsShellSpawn(".\\node_modules\\.bin\\tsc.exe.", {
         env: {},
         allowCallerNamedPath: true,
-      } as never).command,
-    ).toBe(".\\node_modules\\.bin\\tsc.exe");
+      } as never),
+    ).toThrow(/refusing/);
     // F-11 (this round): without the opt-in a trailing-dot absolute .exe
     // fails closed even though its normalized form is an absolute path;
     // a bare trailing-dot generic name likewise never inherits the

@@ -147,7 +147,10 @@ async function settleStartupCheck(predicate) {
   // F-19 (review): lastResponseFinishedAt stays OUT of the signature (its
   // finish is already counted by responsesFinished) — including the raw
   // timestamp reset stableSince on every poll-adjacent finish.
-  const signature = () => JSON.stringify(getAutoUpdaterState()) + '|' + requests.length + '|' + wireHeaders.length + '|' + responsesFinished + '|' + (globalThis.__smokeTokenCalls || 0);
+  // F-16 (review round): signature is updater state + finished responses
+  // only — request/wire/token counts appended by this harness itself must
+  // not reset the stability clock.
+  const signature = () => JSON.stringify(getAutoUpdaterState()) + '|' + responsesFinished;
   let last = null;
   let stableSince = Date.now();
   const deadline = Date.now() + 15000;
@@ -169,7 +172,8 @@ async function settleStartupCheck(predicate) {
     if (held && predicateHeldSince === null) predicateHeldSince = now;
     // F-19: a held drop resets BOTH clocks, so exit requires continuous
     // hold AND continuous stability for 1500ms.
-    else if (!held) { predicateHeldSince = null; stableSince = now; }
+    // F-16 (review round): predicate drop resets only its own clock (see behavioral settle()).
+    else if (!held) predicateHeldSince = null;
     if (now - stableSince >= 1500 && held && predicateHeldSince !== null && now - predicateHeldSince >= 1500) break;
     if (now > deadline) throw new Error('updater state never settled; last=' + last);
     await new Promise((done) => setTimeout(done, 50));

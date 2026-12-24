@@ -6,8 +6,8 @@
 // unpackaged generic feed, NOT a packaged GitHub HTTP wire gate, and
 // the :generic alias carries no AppImage/NSIS evidence on any host
 // (F-11/F-12). Platform
-// evidence requires --platform-leg on Linux/win32 (SKIP+exit 0 elsewhere,
-// e.g. macOS — never evidence) or the separate fail-loud :appimage
+// evidence requires --platform-leg on Linux/win32 (exit 1 elsewhere,
+// e.g. macOS — no platform evidence, headline fails there) or the separate fail-loud :appimage
 // (Linux) / :nsis (win32) scripts run on their runners, incl. the
 // behavioral fixture's mocked-isPackaged setFeedURL packaged-feed-
 // selection execution; the legacy --*-if-* flags SKIP+exit 0 off-platform
@@ -416,16 +416,27 @@ if (variant === "nsis")
 // file + verify -> prepare -> install ordering through
 // quitAndInstallUpdate) live in the behavioral fixture's --nsis leg;
 // assert they still exist there so deleting them cannot pass silently.
-if (variant === "nsis") {
+if (variant === "nsis" || variant === "appimage") {
+  // F-15 (review round): the executed scenarios live in the behavioral
+  // smoke, wired via package.json (:appimage/:nsis/:platform-leg and the
+  // headline chain) — assert both variants' executed legs still exist
+  // there so this text-only PASS can never be cited in their place.
   const behavioralSrc = readFileSync(
     resolve(desktopDir, "scripts/auto-update-source-security-behavioral-smoke.mjs"),
     "utf8",
   );
-  assert.match(
-    behavioralSrc,
-    /nsisRuntime/,
-    "F-13: --nsis runtime scenarios must exist in auto-update-source-security-behavioral-smoke.mjs (this source PASS alone is not NSIS evidence)",
-  );
+  if (variant === "nsis")
+    assert.match(
+      behavioralSrc,
+      /nsisRuntime/,
+      "F-13: --nsis runtime scenarios must exist in auto-update-source-security-behavioral-smoke.mjs (this source PASS alone is not NSIS evidence)",
+    );
+  else
+    assert.match(
+      behavioralSrc,
+      /isAppImageUpdater/,
+      "F-15: --appimage executed AppImageUpdater binding check must exist in auto-update-source-security-behavioral-smoke.mjs (this source PASS alone is not AppImage evidence)",
+    );
 }
 // F-35: brace-bounded startup-config resolver — packaged must return before
 // argv/env are read, the "--" break must live in readSwitchValue's own body,

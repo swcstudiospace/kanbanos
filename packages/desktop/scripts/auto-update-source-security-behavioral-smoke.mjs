@@ -29,26 +29,18 @@ import { _electron } from "playwright-core";
 // F-11: --platform-leg (separate :platform-leg script, chained in the
 // headline main command but NOT in the :generic alias) selects the packaged-format leg for this host:
 // AppImage on Linux, NSIS on win32.
-// Other platforms have no AppImage/NSIS packaging and SKIP+exit 0 (no
-// platform evidence); standalone --appimage/--nsis stay fail-loud.
+// Other platforms have no AppImage/NSIS packaging and fail loud (exit 1,
+// no platform evidence); standalone --appimage/--nsis stay fail-loud.
 if (process.argv.includes("--platform-leg")) {
   if (process.platform === "linux") process.argv.push("--appimage");
   else if (process.platform === "win32") process.argv.push("--nsis");
   else {
-    // F-13 (review round): SKIP+exit 0 on hosts with no AppImage/NSIS
-    // packaging (e.g. macOS), restoring the headline gate's previous
-    // contract — `test:auto-update-source-security-smoke` must run green
-    // on the macOS runner after the source + default generic legs pass.
-    // A SKIP here is never AppImage/NSIS evidence: cite platform evidence
-    // only from a Linux/win32 --platform-leg run (where this leg really
-    // executes) or the standalone fail-loud :appimage/:nsis scripts.
-    // F-11 (review): restore the documented contract — SKIP+exit 0 on
-    // hosts with no AppImage/NSIS leg so the headline macOS command
-    // stays green after the source + generic legs pass. A SKIP is
-    // never platform evidence; cite only a Linux/win32 platform-leg
-    // run or the standalone fail-loud :appimage/:nsis scripts.
-    // F-11 (review): fail loud, never SKIP+exit 0 — a green headline run
-    // must prove the host's AppImage/NSIS leg actually executed.
+    // F-14 (review round): fail loud (exit 1), never SKIP+exit 0 — the
+    // headline command chains this leg on every host, so on a host with no
+    // AppImage/NSIS leg (e.g. macOS) the headline must fail rather than go
+    // green with zero platform evidence. Platform evidence comes only from
+    // a Linux/win32 --platform-leg run or the standalone fail-loud
+    // :appimage/:nsis scripts on their runners.
     console.error(
       `FAIL auto-update-source-security-behavioral-smoke (platform-leg): no AppImage/NSIS leg on ${process.platform} — no platform evidence on this host; run on a linux or win32 runner for AppImage/NSIS evidence`,
     );
@@ -72,7 +64,7 @@ const variant =
 // carries no AppImage/NSIS evidence on any host. Platform evidence
 // comes only from --platform-leg on Linux/win32 (the headline leg or
 // the standalone :platform-leg script)
-// (SKIP+exit 0 elsewhere, e.g. macOS, never evidence) or the separate
+// (exit 1 elsewhere, e.g. macOS — no platform evidence; the headline fails there) or the separate
 // fail-loud scripts (:appimage on Linux, :nsis on win32), which must be
 // wired/run on Linux/win32 runners respectively. The legacy --*-if-* chained flags SKIP + exit 0 off their
 // platform (restored contract, below), so a chained SKIP+pass is never
@@ -229,7 +221,10 @@ async function settle(predicate) {
   // gate — including the timestamp reset stableSince on every late finish
   // on top of the separate >=WINDOW last-finish gate, extending settle
   // past its deadline on loaded runners and flaking spuriously.
-  const signature = () => JSON.stringify(getAutoUpdaterState()) + '|' + wire.length + '|' + responsesFinished + '|' + globalThis.__smokeLogs.length + '|' + tokenCalls;
+  // F-16 (review round): signature is updater state + finished responses
+  // only — wire/log/tokenCalls counts appended by this harness itself must
+  // not reset the stability clock (self-inflicted churn never settled).
+  const signature = () => JSON.stringify(getAutoUpdaterState()) + '|' + responsesFinished;
   let last = null; let since = Date.now();
   // F-14/F-15: 10s per-settle budget (window 1.5s); predicate held at entry
   // starts its clock now. F-17 (this round): evaluate signature/predicate
@@ -254,7 +249,11 @@ async function settle(predicate) {
     // held still requires serverInFlight === 0 continuously, so a slow
     // in-flight response (constant signature) cannot satisfy the window.
     if (held && predicateHeldSince === null) predicateHeldSince = now;
-    else if (!held) { predicateHeldSince = null; since = now; }
+    // F-16 (review round): a predicate drop resets only its own clock; the
+    // stability clock tracks signature changes alone (independent clocks,
+    // exit still requires both windows), so brief flaps cannot push dozens
+    // of sequential settles into the outer 480s timer on loaded runners.
+    else if (!held) predicateHeldSince = null;
     if (now - since >= WINDOW && held && predicateHeldSince !== null && now - predicateHeldSince >= WINDOW) break;
     if (now > deadline) throw new Error('settle timed out after 10s; state=' + last);
     await new Promise((d) => setTimeout(d, 50));

@@ -207,19 +207,16 @@ describe("process provider registry runtime", () => {
           // this attempt itself issued to disk — never a fresh getSnapshot()/
           // disk re-read here, which could describe a different snapshot
           // than the one that timed out and misattribute the failure.
-          // F-17 (review round): decide fatal shape regressions from the
-          // CURRENT snapshot, not the last poll (up to one interval stale):
-          // a publish/mismatch-clear between poll and catch must count as
-          // observed (or reach the catch-up window), never throw here.
-          // Polled values remain only as diagnostics for a stale retry.
-          const currentSnapshot = runtime.runtime.registryService.getSnapshot();
-          const currentRevision = currentSnapshot?.config.kanbanosBuiltinRevision;
+          // F-17 (review round): decide fatality from the SAME polled
+          // snapshot the diagnostics report (polledSnapshotRevision /
+          // polledAccountMismatch, recorded inside the poll) — never a
+          // fresh getSnapshot() after the timeout, which could count a
+          // publish landing between poll and catch (or a shape regression
+          // cleared by catch time) against a different snapshot than the
+          // one that timed out, weakening the exact-revision contract.
+          const currentRevision = polledSnapshotRevision;
           const mm = parseBuiltinRevision(currentRevision);
-          // F-20 (review round): keep polled diagnostics untouched — decide
-          // from the fresh snapshot (currentMismatch below) but never
-          // overwrite the timed-out poll's recorded values with it.
-          const currentMismatch =
-            currentSnapshot?.account.basedOnKanbanOSBuiltinRevision !== currentRevision;
+          const currentMismatch = polledAccountMismatch;
           lastStaleSnapshotRevision = polledSnapshotRevision;
           lastStaleDiskRevision = lastIssuedRevision;
           const expectedRev = initialRevision + attempts;
