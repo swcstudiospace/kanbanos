@@ -1,8 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  assertValidLocalBaseUrl,
+  assertValidPersistedLocalBaseUrl,
   fetchLocalProviderUrl,
   fetchProviderUrl,
   isPublicProviderBaseUrl,
+  normalizeLocalBaseUrl,
 } from "../src/config-service.js";
 
 const originalFetch = globalThis.fetch;
@@ -187,18 +190,21 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     ).rejects.toThrow();
     expect(globalThis.fetch).not.toHaveBeenCalled();
     const createPinnedDispatcher = vi.fn(async () => ({}));
-    const voidHookResponse = await fetchProviderUrl(
-      undefined,
-      "https://provider.example.com/v1",
-      { method: "GET" },
-      {
-        assertDestination: async () => undefined,
-        createPinnedDispatcher,
-        pinnedFetch: vi.fn(async () => new Response("ok")),
-      },
-    );
-    expect(voidHookResponse.status).toBe(200);
+    const voidPinnedFetch = vi.fn(async () => new Response("ok"));
+    await expect(
+      fetchProviderUrl(
+        undefined,
+        "https://provider.example.com/v1",
+        { method: "GET" },
+        {
+          assertDestination: async () => undefined,
+          createPinnedDispatcher,
+          pinnedFetch: voidPinnedFetch,
+        },
+      ),
+    ).rejects.toThrow();
     expect(createPinnedDispatcher).not.toHaveBeenCalled();
+    expect(voidPinnedFetch).not.toHaveBeenCalled();
     globalThis.fetch = vi.fn(async () => new Response("ok", { status: 200 })) as typeof fetch;
     expect(isPublicProviderBaseUrl("https://localhost../v1")).toBe(false);
     expect(isPublicProviderBaseUrl("https://metadata.google.internal../v1")).toBe(false);
@@ -334,15 +340,17 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 
-  it("honors a validate-only void hook without a dispatcher and rejects documentation IPs and locked bodies", async () => {
-    globalThis.fetch = (async () => new Response("ok", { status: 200 })) as typeof fetch;
-    const response = await fetchProviderUrl(
-      undefined,
-      "https://provider.example.com/v1",
-      { method: "GET" },
-      { assertDestination: async () => undefined },
-    );
-    expect(response.status).toBe(200);
+  it("rejects a validate-only void hook for DNS names and rejects documentation IPs and locked bodies", async () => {
+    globalThis.fetch = vi.fn(async () => new Response("ok", { status: 200 })) as typeof fetch;
+    await expect(
+      fetchProviderUrl(
+        undefined,
+        "https://provider.example.com/v1",
+        { method: "GET" },
+        { assertDestination: async () => undefined },
+      ),
+    ).rejects.toThrow();
+    expect(globalThis.fetch).not.toHaveBeenCalled();
     globalThis.fetch = vi.fn(async () => new Response("ok")) as typeof fetch;
     await expect(
       fetchProviderUrl(undefined, "https://192.0.2.1/v1", { method: "GET" }),
@@ -387,12 +395,75 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     expect(seen.bodies).toEqual(["payload", "payload"]);
   });
 
-  it("fetches a non-local DNS name with no pinning options (F-4 legacy single-entry usage)", async () => {
+  it("fails closed for a non-local DNS name with no assertDestination, even with a dispatcher factory", async () => {
+    globalThis.fetch = vi.fn(async () => new Response("ok", { status: 200 })) as typeof fetch;
+    await expect(
+      fetchProviderUrl(undefined, "https://api.example.com/v1", { method: "GET" }),
+    ).rejects.toThrow();
+    const createPinnedDispatcher = vi.fn(async () => ({}));
+    await expect(
+      fetchProviderUrl(
+        undefined,
+        "https://api.example.com/v1",
+        { method: "GET" },
+        { createPinnedDispatcher, pinnedFetch: vi.fn(async () => new Response("ok")) },
+      ),
+    ).rejects.toThrow();
+    expect(createPinnedDispatcher).not.toHaveBeenCalled();
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+
+  it("strict save validation rejects default ports, root, and /api subpaths; persisted fetch allows custom ports/paths (F-3/F-4)", async () => {
+    for (const url of [
+      "http://127.0.0.1/api/admin-action",
+      "http://127.0.0.1/v1",
+      "http://127.0.0.1:80/v1",
+      "https://127.0.0.1/v1",
+      "https://127.0.0.1:443/v1",
+      "http://127.0.0.1:8080/api/admin-action",
+      "http://localhost:11434",
+      "http://localhost:11434/",
+      "http://localhost:1337/v1",
+    ]) {
+      expect(() => assertValidLocalBaseUrl(url), url).toThrow();
+      expect(normalizeLocalBaseUrl(url), url).toBeNull();
+    }
+    expect(() => assertValidLocalBaseUrl("http://localhost:11434/v1")).not.toThrow();
+    expect(() => assertValidLocalBaseUrl("http://localhost:11434/api")).not.toThrow();
+    for (const url of [
+      "http://localhost:1337/v1",
+      "http://127.0.0.1:9000/v1",
+      "http://127.0.0.1:11434/api/chat",
+      "http://127.0.0.1:11434/",
+    ]) {
+      expect(() => assertValidPersistedLocalBaseUrl(url), url).not.toThrow();
+    }
+    expect(() => assertValidPersistedLocalBaseUrl("http://169.254.169.254:11434/v1")).toThrow();
     globalThis.fetch = (async () => new Response("ok", { status: 200 })) as typeof fetch;
-    const response = await fetchProviderUrl(undefined, "https://api.example.com/v1", {
-      method: "GET",
-    });
+    const response = await fetchLocalProviderUrl("http://127.0.0.1:9000/v1", { method: "GET" });
     expect(response.status).toBe(200);
+  });
+
+  it("does not recurse on bodyUsed when the native Response bodyUsed getter is absent (F-6)", async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(Response.prototype, "bodyUsed");
+    if (!descriptor) return;
+    Reflect.deleteProperty(Response.prototype, "bodyUsed");
+    try {
+      const response = await fetchProviderUrl(
+        undefined,
+        "https://provider.example.com/v1",
+        { method: "GET" },
+        {
+          assertDestination: async () => [{ address: "8.8.8.8", family: 4 }],
+          createPinnedDispatcher: async () => ({ close: () => Promise.resolve() }),
+          pinnedFetch: vi.fn(async () => new Response("ok")),
+        },
+      );
+      expect(() => response.bodyUsed).not.toThrow();
+      await expect(response.text()).resolves.toBe("ok");
+    } finally {
+      Object.defineProperty(Response.prototype, "bodyUsed", descriptor);
+    }
   });
 
   it("rejects a localhost hook returning a blocked or non-local address before creating a pinned dispatcher (F-3)", async () => {

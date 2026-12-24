@@ -24,7 +24,7 @@ import {
   type ProviderEndpointRoutingPort,
 } from "@kanbanos/contracts";
 import {
-  assertValidLocalBaseUrl,
+  assertValidPersistedLocalBaseUrl,
   fetchProviderUrl,
   type RegistryProviderConfig,
 } from "@kanbanos/provider";
@@ -365,7 +365,11 @@ export class AiSdkModelExecution {
       if (!trimmedBaseUrl) throw new Error("供应商 baseURL 未配置");
       if (trimmedBaseUrl) {
         try {
-          assertValidLocalBaseUrl(trimmedBaseUrl);
+          // Fetch-time only: grandfather persisted local bases on any
+          // port/path (host class/traversal still checked, origin +
+          // configured base path pinned below). Strict port/path
+          // allowlists apply at config-save time, not here.
+          assertValidPersistedLocalBaseUrl(trimmedBaseUrl);
           isLocal = true;
           const configured = new URL(trimmedBaseUrl);
           // URL.origin normalizes explicit default ports, so :80 vs

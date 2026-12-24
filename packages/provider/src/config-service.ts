@@ -312,7 +312,10 @@ function hasEncodedPathTraversal(pathname: string): boolean {
     });
 }
 
-function assertValidLocalHost(value: string, options: { allowAnyPath?: boolean } = {}): URL {
+function assertValidLocalHost(
+  value: string,
+  options: { allowAnyPath?: boolean; allowAnyPort?: boolean } = {},
+): URL {
   let parsed: URL;
   try {
     parsed = new URL(value);
@@ -348,14 +351,22 @@ function assertValidLocalHost(value: string, options: { allowAnyPath?: boolean }
   ) {
     throw new Error(`本地供应商 baseUrl 无效: ${value}`);
   }
-  // F-53: a literal private/loopback host alone is not enough — any port/path
-  // would let a guided/imported endpoint aim the backend at internal admin
-  // services trusting localhost/LAN. Restrict local endpoints to well-known
-  // local-inference ports (or the scheme default) and API path prefixes.
+  // F-53/F-4: a literal private/loopback host alone is not enough — any
+  // port/path would let a guided/imported endpoint aim the backend at
+  // internal admin services trusting localhost/LAN. Restrict newly saved
+  // local endpoints to well-known local-inference ports and API path
+  // prefixes. The effective port includes the scheme default, so an
+  // absent port (http 80 / https 443) and an explicit :80/:443 (which URL
+  // normalizes away) cannot bypass the allowlist.
   const LOCAL_INFERENCE_PORTS = new Set([
     1234, 4000, 4891, 5000, 5001, 7860, 8000, 8080, 11434, 39281,
   ]);
-  if (parsed.port && !LOCAL_INFERENCE_PORTS.has(Number(parsed.port))) {
+  const effectivePort = parsed.port
+    ? Number(parsed.port)
+    : parsed.protocol === "https:"
+      ? 443
+      : 80;
+  if (!options.allowAnyPort && !LOCAL_INFERENCE_PORTS.has(effectivePort)) {
     throw new Error(`本地供应商 baseUrl 无效: ${value}`);
   }
   if (hasEncodedPathTraversal(parsed.pathname)) {
@@ -363,11 +374,17 @@ function assertValidLocalHost(value: string, options: { allowAnyPath?: boolean }
   }
   // Match the allowlist against the fully decoded path, not the raw
   // encoded pathname, so encoded traversal cannot hide outside it.
+  // Strict (save/import/guided) bases must name a versioned inference
+  // prefix or exactly `/api`; the empty root and `/api/<anything>` (e.g.
+  // `/api/admin-action`) are not saveable bases. Persisted bases are
+  // grandfathered at fetch time via assertValidLocalHost's allowAny*
+  // options instead (see assertValidPersistedLocalBaseUrl).
   const decodedPath = decodePathFully(parsed.pathname) ?? parsed.pathname;
   const localPath = decodedPath.replace(/\/+$/, "");
   if (
     !options.allowAnyPath &&
-    !/^$|^(\/(v1|v1beta|api|anthropic|openai))(\/.*)?$/.test(localPath)
+    !/^(\/(v1|v1beta|anthropic|openai))(\/.*)?$/.test(localPath) &&
+    localPath !== "/api"
   ) {
     throw new Error(`本地供应商 baseUrl 无效: ${value}`);
   }
@@ -379,6 +396,25 @@ export function assertValidLocalBaseUrl(value: string): void {
   if (parsed.search || parsed.hash) {
     throw new Error(`本地供应商 baseUrl 无效: ${value}`);
   }
+}
+
+/**
+ * Fetch-time validation for already-persisted local base URLs: host must
+ * still be bare `localhost` or a literal local (loopback/private) address
+ * (blocked/link-local/metadata targets stay rejected) and the path must
+ * not traverse, but any port/path is grandfathered so providers persisted
+ * before the save-time allowlist (e.g. http://localhost:1337/v1,
+ * http://127.0.0.1:9000/v1) keep working instead of hard-breaking at
+ * fetch time. New saves/imports still go through the strict
+ * assertValidLocalBaseUrl above; fetch-time callers additionally pin the
+ * request origin and configured base path.
+ */
+export function assertValidPersistedLocalBaseUrl(value: string): URL {
+  const parsed = assertValidLocalHost(value, { allowAnyPath: true, allowAnyPort: true });
+  if (parsed.search || parsed.hash) {
+    throw new Error(`本地供应商 baseUrl 无效: ${value}`);
+  }
+  return parsed;
 }
 
 /** Canonical form shared with the UI: origin + pathname with trailing slashes stripped. */
@@ -746,7 +782,7 @@ function deferPinnedDispatcherCloseUntilBodyDone(
       if (cancelled || pulling) return;
       pulling = true;
       try {
-        while (!cancelled && (controller.desiredSize === null || controller.desiredSize > 0)) {
+        while (!cancelled && controller.desiredSize !== null && controller.desiredSize > 0) {
           const { done, value } = await reader.read();
           if (cancelled) return;
           if (done) {
@@ -761,7 +797,7 @@ function deferPinnedDispatcherCloseUntilBodyDone(
             cleanup();
             return;
           }
-          if (controller.desiredSize !== null && controller.desiredSize <= 0) break;
+          if (controller.desiredSize === null || controller.desiredSize <= 0) break;
         }
       } catch (error) {
         if (!cancelled) {
@@ -799,13 +835,17 @@ function deferPinnedDispatcherCloseUntilBodyDone(
   // getter (wrapped stream state) instead of freezing the initial value.
   try {
     const nativeBodyUsed = Object.getOwnPropertyDescriptor(Response.prototype, "bodyUsed")?.get;
-    Object.defineProperty(wrapped, "bodyUsed", {
-      configurable: true,
-      enumerable: true,
-      get() {
-        return nativeBodyUsed ? nativeBodyUsed.call(wrapped) : wrapped.bodyUsed;
-      },
-    });
+    // Without a native getter there is nothing safe to delegate to: skip
+    // the override entirely instead of recursing into this own accessor.
+    if (nativeBodyUsed) {
+      Object.defineProperty(wrapped, "bodyUsed", {
+        configurable: true,
+        enumerable: true,
+        get() {
+          return nativeBodyUsed.call(wrapped);
+        },
+      });
+    }
   } catch {
     // Best-effort.
   }
@@ -955,18 +995,20 @@ async function pinFetchTarget(
   }
   const hookPresent = typeof options.assertDestination === "function";
   if (!hookPresent) {
-    // F-4: assertDestination is optional — callers with no pinning options
-    // (fetchProviderUrl(undefined, url) with no fourth argument) keep the
-    // legacy plain-fetch behavior instead of failing closed.
-    return { url: rawUrl, init };
+    // Fail closed: a DNS name handed to plain fetch would be re-resolved
+    // unpinned at connect time on this and every redirect hop (TTL=0
+    // rebinding to loopback/link-local/private). Guarded callers must
+    // supply assertDestination returning validated addresses to pin.
+    throw new Error(`供应商请求 DNS 未钉住校验地址: ${rawUrl}`);
   }
   const addresses = await options.assertDestination!(new URL(rawUrl), {
     signal: init.signal ?? undefined,
   });
   if (addresses === undefined) {
-    // F-4: a validate-only void hook is honored consistently, with or
-    // without a dispatcher factory (no addresses to pin, so plain fetch).
-    return { url: rawUrl, init };
+    // A validate-only void hook supplies no addresses to pin, so it must
+    // fail closed for DNS names — including when a pinned-dispatcher
+    // factory is supplied — instead of downgrading to unpinned fetch.
+    throw new Error(`供应商请求 DNS 未钉住校验地址: ${rawUrl}`);
   }
   if (addresses.length === 0) {
     throw new Error(`供应商请求 DNS 未钉住校验地址: ${rawUrl}`);
@@ -1181,7 +1223,10 @@ export function assertValidLocalRedirectTarget(currentUrl: string, location: str
   if (resolved.origin !== current.origin) {
     throw new Error(`本地供应商重定向无效: ${resolved.toString()}`);
   }
-  assertValidLocalHost(resolved.origin + resolved.pathname);
+  assertValidLocalHost(resolved.origin + resolved.pathname, {
+    allowAnyPath: true,
+    allowAnyPort: true,
+  });
   // F-2: when a configured base path is known, the redirect must stay under
   // it — the broad inference prefixes above would let a local endpoint 307
   // (with Authorization/body replayed, crossOrigin=false) to a different
@@ -1207,7 +1252,13 @@ export async function fetchLocalProviderUrl(
   if (parsed.username || parsed.password) {
     throw new Error(`本地供应商 baseUrl 无效: ${url}`);
   }
-  assertValidLocalHost(parsed.origin + parsed.pathname);
+  // Fetch-time: grandfather persisted local bases on any port/path (host
+  // class and traversal still checked; origin + configured base path pin
+  // below). Strict save-time allowlists live in assertValidLocalBaseUrl.
+  assertValidLocalHost(parsed.origin + parsed.pathname, {
+    allowAnyPath: true,
+    allowAnyPort: true,
+  });
   // F-4: always pin local fetches — derive the pin from the initial path
   // when the caller supplied none, instead of allowing any inference prefix.
   {
