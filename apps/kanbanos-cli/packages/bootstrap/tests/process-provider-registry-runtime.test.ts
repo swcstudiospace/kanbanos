@@ -152,6 +152,9 @@ describe("process provider registry runtime", () => {
       const initialRevision = builtin.revision as number;
       let observed = false;
       let attempts = 0;
+      // F-17: pin the exact revision each attempt issued (const per write),
+      // never re-read the mutable `builtin` object at assertion time.
+      let lastIssuedRevision = initialRevision;
       // F-11: last stale-snapshot diagnostics recorded inside the retry loop so
       // a fatal throw reports attempts + last disk/snapshot revision, not nothing.
       let lastStaleSnapshotRevision: string | undefined;
@@ -174,7 +177,9 @@ describe("process provider registry runtime", () => {
         polledSnapshotRevision = undefined;
         polledAccountMismatch = false;
         attempts += 1;
-        builtin.revision = initialRevision + attempts;
+        const issuedRevision = initialRevision + attempts;
+        builtin.revision = issuedRevision;
+        lastIssuedRevision = issuedRevision;
         await writeAtomically();
         try {
           await vi.waitFor(() => assertObservedExact(initialRevision + attempts), { timeout: 1_500, interval: 100 });
@@ -236,15 +241,24 @@ describe("process provider registry runtime", () => {
       // that coalesced/lagged past both 1.5s windows needs a fresh write to
       // observe; issue one and pin its revision as the fixed target instead
       // of re-reading disk as the moving target on every poll.
+      // F-17: pin the last revision actually issued this attempt; only
+      // issue a third write when the snapshot has not already caught up
+      // to it (a loop write landing just after its window counts).
+      let expectedDiskRevision = lastIssuedRevision;
       if (!observed) {
-        attempts += 1;
-        builtin.revision = initialRevision + attempts;
-        await writeAtomically();
+        const snapNow = runtime.runtime.registryService.getSnapshot();
+        const snapRevNow = snapNow
+          ? /^kanbanos-builtin:(\d+):/.exec(snapNow.config.kanbanosBuiltinRevision)
+          : null;
+        if (snapRevNow && Number(snapRevNow[1]) === lastIssuedRevision) {
+          observed = true;
+        } else {
+          attempts += 1;
+          expectedDiskRevision = initialRevision + attempts;
+          builtin.revision = expectedDiskRevision;
+          await writeAtomically();
+        }
       }
-      // F-12 (this round): the pin is the exact revision this test issued
-      // (const, never retargeted) — an external/concurrent write during
-      // the poll fails against it instead of moving the target.
-      const expectedDiskRevision = builtin.revision as number;
       const assertObservedMatchesDisk = async () => {
         // F-13: snapshot -> disk -> snapshot again; if the snapshot moved
         // during the async disk read the pair is not atomic, so retry the
@@ -320,7 +334,7 @@ describe("process provider registry runtime", () => {
     } finally {
       runtime.dispose();
     }
-  }, 30_000);
+  });
   it("真实 Built-in 下完整状态跨协议往返；仅切 current 即更新 Worker 的有效选择", async () => {
     const root = await temporaryDirectory();
     const runtime = await startProcessProviderRegistryRuntime({

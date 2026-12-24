@@ -34,12 +34,14 @@ if (process.argv.includes("--platform-leg")) {
   if (process.platform === "linux") process.argv.push("--appimage");
   else if (process.platform === "win32") process.argv.push("--nsis");
   else {
-    // F-15: fail loud on the main gate too — never SKIP+pass with zero
-    // AppImage/NSIS evidence on macOS/other runners.
+    // F-12: platform-scoped SKIP (reported separately), never a hard FAIL —
+    // macOS has no AppImage/NSIS packaging, so the headline gate must be
+    // able to pass there on the legs it can run. Standalone
+    // --appimage/--nsis remain fail-loud off-platform.
     console.log(
-      `FAIL auto-update-source-security-behavioral-smoke (platform-leg): no AppImage/NSIS evidence on ${process.platform} — run this gate on a Linux or win32 runner`,
+      `SKIP auto-update-source-security-behavioral-smoke (platform-leg): no AppImage/NSIS leg on ${process.platform}`,
     );
-    process.exit(1);
+    process.exit(0);
   }
 }
 const variant =
@@ -58,23 +60,23 @@ const variant =
 // passing with zero AppImage/NSIS evidence. Standalone --nsis/--appimage
 // also fail loud (assertions below) off-platform.
 if (process.argv.includes("--nsis-if-windows") && process.platform !== "win32") {
-  // F-16 (this round): fail loud, never SKIP+exit 0 — a chained -if- leg
-  // must not report a full gate passing with zero NSIS evidence. Run
-  // test:auto-update-source-security-smoke:nsis (--nsis) on a win32 runner.
+  // F-12: legacy -if- chained legs SKIP+pass off-platform (restored
+  // contract); the standalone :nsis (--nsis) script stays fail-loud.
   console.log(
-    "FAIL auto-update-source-security-behavioral-smoke (nsis): requires win32 host; no NSIS evidence on this platform — run the :nsis script on Windows",
+    `SKIP auto-update-source-security-behavioral-smoke (nsis): requires win32 host, skipping on ${process.platform} — run the :nsis script on Windows for evidence`,
   );
-  process.exit(1);
+  process.exit(0);
 }
 // F-14/F-15 (this round): electron-updater exports AppImageUpdater only on
 // Linux, so the chained gate's AppImage leg must SKIP off-Linux instead of
 // crashing before the win32 NSIS leg; standalone --appimage stays fail-loud.
 if (process.argv.includes("--appimage-if-linux") && process.platform !== "linux") {
-  // F-16 (this round): fail loud, never SKIP+exit 0 (see --nsis-if-windows).
+  // F-12: legacy -if- chained legs SKIP+pass off-platform (restored
+  // contract); the standalone :appimage (--appimage) script stays fail-loud.
   console.log(
-    "FAIL auto-update-source-security-behavioral-smoke (appimage): requires linux host; no AppImage evidence on this platform — run the :appimage script on Linux",
+    `SKIP auto-update-source-security-behavioral-smoke (appimage): requires linux host, skipping on ${process.platform} — run the :appimage script on Linux for evidence`,
   );
-  process.exit(1);
+  process.exit(0);
 }
 const desktopDir = resolve(import.meta.dirname, "..");
 const repoRoot = resolve(desktopDir, "../..");
@@ -174,7 +176,7 @@ globalThis.__smokeLogs = [];
 // quit-and-install entry (quitAndInstallUpdate) like the renderer does.
 globalThis.__smokeInstallHandlers = new Map();
 const __origIpcHandle = ipcMain.handle.bind(ipcMain);
-ipcMain.handle = (channel, handler) => { globalThis.__smokeInstallHandlers.set(channel, handler); return __origIpcHandle(channel, handler); };
+ipcMain.handle = (channel, handler) => { globalThis.__smokeInstallHandlers.set(channel, handler); if (typeof ipcMain.removeHandler === 'function') { try { ipcMain.removeHandler(channel); } catch {} } return __origIpcHandle(channel, handler); };
 await initAutoUpdater({ settingService, updateFeedSource: { url: feedUrl }, deviceMid: '00000000-0000-4000-8000-000000000000', resolveKanbanOSJwtToken: resolver, resolveEndpointOrigin: () => feedUrl });
 async function settle(predicate) {
   // F-15 (this round): stability signature includes wire/log/token counts,
@@ -235,14 +237,17 @@ for (const m of ['present', 'switch', 'logout', 'illegal', 'throw']) {
 // a computed/split credential (invisible to source regexes) still fails:
 // the resolver must not be consulted and no secret/header may be in the feed.
 let packagedGitHubFeed = null;
+let packagedFeedCount = 0;
+let packagedAutoDownload = null;
+let packagedAutoInstallOnAppQuit = null;
 let packagedTokenCalls = null;
 let packagedVerifyIsOverride = false;
 let packagedVerifyCallOutcome = 'not-run';
 const origSetFeedURL = autoUpdater.setFeedURL.bind(autoUpdater);
 try {
   Object.defineProperty(app, 'isPackaged', { value: true, configurable: true });
-  let capturedFeed = null;
-  autoUpdater.setFeedURL = (feed) => { capturedFeed = feed; };
+  const capturedFeeds = [];
+  autoUpdater.setFeedURL = (feed) => { capturedFeeds.push(feed); };
   const packagedBefore = tokenCalls;
   mode = 'present';
   await initAutoUpdater({ settingService, updateFeedSource: { url: feedUrl }, deviceMid: '00000000-0000-4000-8000-000000000000', resolveKanbanOSJwtToken: resolver, resolveEndpointOrigin: () => feedUrl });
@@ -252,7 +257,10 @@ try {
   // late resolver invocation cannot be missed by an immediate snapshot.
   await settle();
   packagedTokenCalls = tokenCalls - packagedBefore;
-  packagedGitHubFeed = capturedFeed;
+  packagedGitHubFeed = capturedFeeds[0] ?? null;
+  packagedFeedCount = capturedFeeds.length;
+  packagedAutoDownload = autoUpdater.autoDownload;
+  packagedAutoInstallOnAppQuit = autoUpdater.autoInstallOnAppQuit;
   packagedVerifyIsOverride = String(autoUpdater.verifyUpdateCodeSignature ?? '').includes('async () => null');
   // F-11: execute the override, not only its source shape — when installed
   // it must resolve null for any path; a source-shaped but broken override fails.
@@ -317,6 +325,9 @@ const result = {
   nsisVerifyCallOutcome,
   nsisRuntime,
   packagedGitHubFeed,
+  packagedFeedCount,
+  packagedAutoDownload,
+  packagedAutoInstallOnAppQuit,
   packagedTokenCalls,
   packagedVerifyIsOverride,
   packagedVerifyCallOutcome,
@@ -475,6 +486,10 @@ if (variant === "nsis") {
 }
 // F-13: executed packaged GitHub feed selection (setFeedURL boundary).
 assert.equal(result.packagedTokenCalls, 0, "packaged: credential resolver must never be consulted during packaged init");
+// F-11: runtime packaged-init state, regardless of source spelling/aliasing.
+assert.equal(result.packagedFeedCount, 1, `packaged: exactly one feed must be applied during packaged init (count=${result.packagedFeedCount})`);
+assert.equal(result.packagedAutoDownload, false, "packaged: autoDownload must be false after packaged init");
+assert.equal(result.packagedAutoInstallOnAppQuit, false, "packaged: autoInstallOnAppQuit must be false after packaged init");
 assert.equal(result.packagedGitHubFeed?.provider, "github", `packaged: GitHub provider must be selected (feed=${JSON.stringify(result.packagedGitHubFeed)})`);
 assert.equal(result.packagedGitHubFeed?.owner, "swcstudiospace", "packaged: GitHub owner must be swcstudiospace");
 assert.equal(result.packagedGitHubFeed?.repo, "kanbanos", "packaged: GitHub repo must be kanbanos");

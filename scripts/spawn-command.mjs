@@ -78,8 +78,21 @@ const windowsShellUnsafePattern = /[\u0000-\u0008\u000a-\u001f\u007f"`]/;
 // (previously rejected via %[1-9], a regression for URL args). Two
 // %HH encodings in one arg still pair (%20b%) and reject.
 // Trust-path matching (normalizeWindowsAbsolutePath) remains stricter.
-const windowsShellExpansionPattern = /%[^%]*%|![^!]*!/;
-const hasWindowsShellExpansion = (value) => windowsShellExpansionPattern.test(value);
+// F-15: reject only expansions cmd.exe actually performs on the joined
+// line, not every pair: (a) batch positionals %1..%9 (not %20-style digit
+// pairs, which are URL escapes), %*, %~<digit/*>; (b) paired %VAR% /
+// !VAR! whose name starts with a letter/underscore (incl. cross-arg
+// pairing `%PATH`+`x%`), and %% (for-loop). Benign pairs whose inner
+// text starts with a space/digit — `100% ... 50%`, two `%20` escapes —
+// are not variable expansions and pass.
+const hasWindowsShellExpansion = (value) => {
+  if (/%(?:[1-9](?![0-9])|\*|~[0-9*])/.test(value)) return true;
+  for (const m of value.matchAll(/%([^%]*?)%|!([^!]*?)!/g)) {
+    const inner = m[1] ?? m[2] ?? "";
+    if (inner === "" || /^[A-Za-z_]/.test(inner)) return true;
+  }
+  return false;
+};
 // Quote (don't reject) only what cmd.exe tokenizes/interprets bare:
 // whitespace and & | < > ^. ';' ',' '(' ')' and a leading '-' need no quoting
 // for injection safety and quoting them broke argv seen by .cmd shims (F-6).
@@ -654,12 +667,9 @@ export function resolveTrustedWindowsPnpmPath(
     if (isCanonicalNodeDir)
       roots.push({ path: nodeDir, minExtra: 1, maxExtra: isPnpmNpmTool ? 1 : 3 });
   }
-  // F-18: when the resolver throws (not-yet-installed tool, e.g. pnpm
-  // under %LOCALAPPDATA%\pnpm before first install) or is explicitly
-  // null, fall back to the lexical trusted-root check on the normalized
-  // candidate instead of failing closed — existence was only being used
-  // to reject junctions, and a not-yet-existing path has none to escape
-  // through. Installed paths still go through the realpath checks below.
+  // F-14: fail closed when realpath resolution throws, returns null, or
+  // no resolver is injected — a purely lexical trusted-root match proves
+  // neither existence nor junction-freedom, so callers must not spawn it.
   const resolveOne = (p) => {
     if (!resolveRealPath) return null;
     try {
@@ -670,24 +680,7 @@ export function resolveTrustedWindowsPnpmPath(
     }
   };
   const resolvedCandidate = resolveOne(normalized);
-  if (!resolvedCandidate) {
-    const trustedLexical = roots.some(({ path, minExtra, maxExtra }) => {
-      if (!normalized.startsWith(`${path}\\`)) return false;
-      const depth = segmentCount(normalized) - segmentCount(path);
-      if (depth < minExtra || depth > maxExtra) return false;
-      const rootSegs = segmentsOf(path);
-      if (
-        isPnpmNpmTool &&
-        rootSegs.length === 1 &&
-        (rootSegs[0] === "program files" || rootSegs[0] === "program files (x86)")
-      ) {
-        const child = segmentsOf(normalized)[1];
-        if (!["nodejs", "pnpm"].includes(child)) return false;
-      }
-      return true;
-    });
-    return trustedLexical ? normalized : null;
-  }
+  if (!resolvedCandidate) return null;
   // F-16: re-apply the Windows Temp/Tasks guard to the realpath-resolved
   // candidate — a trusted-root junction into Windows\Temp/Tasks (or vice
   // versa) must not bypass the lexical guard checked above.
@@ -1241,6 +1234,13 @@ export function runCommand(command, args, options = {}) {
     spawnArgs = resolved.shell
       ? quoteArgsForWindowsShell(args, { allowWindowsEnvExpansion: _allowWindowsEnvExpansion })
       : args;
+    // F-15: a lone % in the command can pair with a % in the first arg on
+    // the joined cmd line — check command+args together, not args alone.
+    if (resolved.shell && hasWindowsShellExpansion(`${spawnCommand} ${spawnArgs.join(" ")}`)) {
+      throw new Error(
+        `refusing Windows shell spawn forming a paired %VAR% expansion on the joined command line: ${JSON.stringify([spawnCommand, ...spawnArgs])}`,
+      );
+    }
   }
   const result = spawnSync(spawnCommand, spawnArgs, {
     stdio: "inherit",
@@ -1289,6 +1289,12 @@ export function runCommandAndReadStdout(command, args, options = {}) {
     spawnArgs = resolved.shell
       ? quoteArgsForWindowsShell(args, { allowWindowsEnvExpansion: _allowWindowsEnvExpansion })
       : args;
+    // F-15: joined command+args pairing check (see runCommand).
+    if (resolved.shell && hasWindowsShellExpansion(`${spawnCommand} ${spawnArgs.join(" ")}`)) {
+      throw new Error(
+        `refusing Windows shell spawn forming a paired %VAR% expansion on the joined command line: ${JSON.stringify([spawnCommand, ...spawnArgs])}`,
+      );
+    }
   }
   const result = spawnSync(spawnCommand, spawnArgs, {
     encoding: "utf8",

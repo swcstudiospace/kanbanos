@@ -710,4 +710,21 @@ assert.match(
   /if\s*\(\s*process\.platform === "win32" && app\.isPackaged\) \{[\s\S]*?await verifyWindowsUpdateInstaller\(installerPath\)/,
   "F-12: install-time verification must stay gated on win32+packaged in quitAndInstallUpdate",
 );
+// F-11: whole-file evasion guards — a credential/header must not enter
+// via an updater alias, bracket assignment, Object.assign, headers.set,
+// a spread into a feed object, or a third setFeedURL site outside the
+// provider function; autoDownload/autoInstall are assigned exactly once.
+assert.equal(
+  (strippedSrc.match(/setFeedURL\s*\(/g) ?? []).length,
+  2,
+  "F-11: exactly the generic + GitHub setFeedURL sites may exist",
+);
+assert.doesNotMatch(strippedSrc, /setFeedURL\(\{[^}]*\.\.\./, "F-11: no spread into a feed object");
+assert.doesNotMatch(
+  strippedSrc,
+  /\b(?:const|let|var)\s+\w+\s*=\s*autoUpdater(?![\w$])(?!\s+as\b)|Object\.assign\s*\(\s*autoUpdater\b|\bheaders\s*\.\s*set\s*\(|autoUpdater\s*\[\s*["'`]/,
+  "F-11: no updater alias/Object.assign/headers.set/bracket evasion anywhere",
+);
+assert.equal((strippedSrc.match(/\.autoDownload\s*=(?![=>])/g) ?? []).length, 1, "F-11: autoDownload assigned exactly once");
+assert.equal((strippedSrc.match(/\.autoInstallOnAppQuit\s*=(?![=>])/g) ?? []).length, 1, "F-11: autoInstallOnAppQuit assigned exactly once");
 console.log(`PASS auto-update-source-security-smoke (${variant})`);

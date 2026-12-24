@@ -1370,9 +1370,36 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
       if (Object.prototype.hasOwnProperty.call(target, prop)) return true;
       if (prop === "then") return false;
       if (typeof prop === "symbol") return false;
-      if (knownOptionalMembers.has(prop)) return false;
+      // F-18: `in` must agree with `get` — known optional members are
+      // exposed (ownKeys/descriptor below), and unknown members return a
+      // truthy stub from `get`, so both report present here.
+      if (knownOptionalMembers.has(prop)) return true;
       recordAccess(prop);
-      return false;
+      return true;
+    },
+    // F-18: enumeration must expose the known optional surface, not only
+    // the 11 own keys, with descriptors matching the `get` values.
+    ownKeys(target) {
+      return [
+        ...Reflect.ownKeys(target),
+        ...[...knownOptionalMembers].filter(
+          (k) => !Object.prototype.hasOwnProperty.call(target, k),
+        ),
+      ];
+    },
+    getOwnPropertyDescriptor(target, prop) {
+      if (Object.prototype.hasOwnProperty.call(target, prop)) {
+        return Reflect.getOwnPropertyDescriptor(target, prop);
+      }
+      if (typeof prop === "string" && knownOptionalMembers.has(prop)) {
+        return {
+          configurable: true,
+          enumerable: true,
+          writable: true,
+          value: mutatingOptionalMembers.has(prop) ? recordingStub(prop) : undefined,
+        };
+      }
+      return undefined;
     },
   }) as unknown as CommandCenterApp;
 }
@@ -1466,9 +1493,14 @@ test("pre-login dummy records a mutating member once, on call (F-22)", () => {
   // get and return a recording stub so a stored reference called later
   // records at call time instead of throwing TypeError.
   void app.setModel;
-  assert.equal("setModel" in app, false);
+  // F-18: `in`, enumeration and descriptors agree with `get` now.
+  assert.equal("setModel" in app, true);
   assert.equal(app.setModel, app.setModel);
-  assert.equal("getMode" in app, false);
+  assert.equal("getMode" in app, true);
+  assert.ok(Object.keys(app).includes("setModel"));
+  assert.ok(Object.keys(app).includes("getMode"));
+  assert.equal(Object.getOwnPropertyDescriptor(app, "setModel")?.value, app.setModel);
+  assert.equal(Object.getOwnPropertyDescriptor(app, "getMode")?.value, undefined);
   app.getMode?.();
   assert.deepEqual(unexpected, []);
   void app.totallyUnknownMember;

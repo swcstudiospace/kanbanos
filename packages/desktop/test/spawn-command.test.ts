@@ -78,8 +78,10 @@ describe("Windows shell command quoting", () => {
     for (const ok of ["100%", "a!b", "C:\\dir!tools\\x", "%PATH", "%20", "https://x/%20y"]) {
       expect(quoteArgsForWindowsShell([ok])).toEqual([ok]);
     }
-    // F-14: a single %HH is a URL encoding (passes); two %HH pair as %20b%.
-    for (const bad of ["a%20b%20c"]) {
+    // F-15: two %HH URL escapes are benign (inner starts with a digit).
+    expect(quoteArgsForWindowsShell(["a%20b%20c"])).toEqual(["a%20b%20c"]);
+    // F-15: batch positionals reject even as the sole % on the line.
+    for (const bad of ["%1", "%9", "%*", "x%2y", "%~1"]) {
       expect(() => quoteArgsForWindowsShell([bad])).toThrow();
     }
     for (const bad of [
@@ -147,7 +149,8 @@ describe("Windows shell command quoting", () => {
     // (`%foo "a % b" bar%` forms paired expansions) and must fail closed.
     expect(() => quoteArgsForWindowsShell(["%foo", "a % b", "bar%"])).toThrow();
     expect(() => quoteArgsForWindowsShell(["!foo", "a ! b", "bar!"])).toThrow();
-    expect(() => quoteArgsForWindowsShell(["100%", "50%"])).toThrow();
+    // F-15: benign joined pairs (inner starts with space) pass.
+    expect(quoteArgsForWindowsShell(["100%", "50%"])).toEqual(["100%", "50%"]);
     // F-13 (this round): non-string commands fail closed, never coerced raw.
     expect(() => quoteWindowsShellCommand(42 as never)).toThrow();
     expect(() => quoteWindowsShellCommand({} as never)).toThrow();
@@ -407,16 +410,16 @@ describe("trusted Windows pnpm path (F-11)", () => {
         null,
       ),
     ).toBe(false);
-    // F-18: no/throwing resolver falls back to the lexical trusted-root
-    // check (not-yet-installed tools); untrusted roots still fail closed.
+    // F-14: no/throwing resolver fails closed — a lexical-only match at a
+    // trusted-looking root is not spawnable without realpath proof.
     expect(
       isTrustedWindowsPnpmPath("C:\\Users\\dev\\.local\\bin\\pnpm.cmd", env, nodeExe, null),
-    ).toBe(true);
+    ).toBe(false);
     expect(
       isTrustedWindowsPnpmPath("C:\\Users\\dev\\AppData\\Local\\pnpm\\pnpm.cmd", env, nodeExe, () => {
         throw new Error("not installed");
       }),
-    ).toBe(true);
+    ).toBe(false);
     expect(
       isTrustedWindowsPnpmPath("C:\\Temp\\evil\\pnpm.cmd", env, nodeExe, () => {
         throw new Error("not installed");
