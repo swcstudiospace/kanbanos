@@ -349,9 +349,10 @@ export class KanbanOSProtocolAgentServer {
     await record.app.reloadWorkspaceMcpTrust();
     // F-3/F-5: fail closed. Trusted = attached AND fresh HMAC proof
     // (absent checker = untrusted). When untrusted, revocation must be
-    // proved post-reload: a still-present live substrate entry (incl.
-    // URL-less connected projection, via isLiveSubstrate) throws so the
+    // proved post-reload: a provably live substrate entry (7410-targeting
+    // or SUBSTRATE_TOKEN-bearing, via isLiveSubstrate) throws so the
     // entrypoint retry/evict path fires instead of treating it as success.
+    // URL-less projections cannot prove a 7410 target and do not throw.
     const substrate = this.context.substrate;
     if (substrate === undefined) return;
     const trustedNow =

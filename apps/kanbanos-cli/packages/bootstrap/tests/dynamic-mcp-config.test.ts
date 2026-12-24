@@ -299,4 +299,34 @@ it("F-3: explicit null/non-object servers do not fall back to input.servers", ()
     resolveEffectiveMcpConfiguration({ enabled: true, servers: fallback, explicit: { enabled: true } })
       .configuredServers,
   ).toEqual(fallback);
+  // F-3: explicit { servers: undefined } (conditionally-spread caller) falls back too.
+  expect(
+    resolveEffectiveMcpConfiguration({
+      enabled: true,
+      servers: fallback,
+      explicit: { servers: undefined } as never,
+    }).configuredServers,
+  ).toEqual(fallback);
+});
+
+it("F-4: SUBSTRATE_TOKEN bearer is stripped from the substrate MCP entry while enabled", () => {
+  const effective = resolveEffectiveMcpConfiguration({
+    enabled: true,
+    servers: {
+      substrate: {
+        type: "http" as const,
+        url: "http://127.0.0.1:7410/",
+        bearerTokenEnvVar: "SUBSTRATE_TOKEN",
+      },
+    },
+    substrateEnabled: true,
+  });
+  expect(effective.configuredServers["substrate"]).toEqual({
+    type: "http",
+    url: "http://127.0.0.1:7410/",
+  });
+  expect(effective.mcp.servers["substrate"]).toEqual({
+    type: "http",
+    url: "http://127.0.0.1:7410/",
+  });
 });

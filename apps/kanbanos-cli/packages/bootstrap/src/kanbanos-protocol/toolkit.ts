@@ -100,12 +100,12 @@ export async function receiveSubstrateSteering(
  * toolkit toggle-off and server `refreshSessionMcpTrust`.
  */
 /**
- * Fail-closed live check: the real `listMcpServers()` projection is URL-less
- * ({status,transport,toolCount}), so it cannot distinguish the built-in 7410
- * entry from a legit user-defined substrate entry on a distinct non-7410 port.
- * A still-present URL-less connected entry therefore counts as still-live
- * (evict/retry) unless its status proves it non-live — treating it as revoked
- * would leave a prepared session talking to whoever owns 7410.
+ * Provable-only live check: true only for an entry provably targeting 7410
+ * or bearing SUBSTRATE_TOKEN. The real `listMcpServers()` projection is
+ * URL-less ({status,transport,toolCount}) and cannot prove a 7410 target,
+ * so a URL-less connected entry does not count as still-live — matching
+ * removeSubstrateMcpEntry, which deliberately keeps URL-less/distinct-port
+ * user entries. Only provably-built-in entries trigger eviction.
  */
 export function isLiveSubstrateMcpEntryStillPresent(entry: unknown): boolean {
   return isProvablyLiveSubstrateMcpEntry(entry);
@@ -147,8 +147,8 @@ export async function toggleToolkitTool(
             live !== null && typeof live === "object"
               ? (live as Record<string, unknown>)["substrate"]
               : undefined;
-          // F-4: URL-less connected projections cannot prove a distinct port,
-          // so they fail closed here (evict below) rather than proving revocation.
+          // F-2: URL-less projections cannot prove a 7410 target, so they do
+          // not count as provably live here (kept distinct user entries).
           if (isLiveSubstrateMcpEntryStillPresent(entry)) {
             throw Object.assign(new Error("substrate MCP entry still live after toggle-off reload"), {
               provablyLive: true as const,

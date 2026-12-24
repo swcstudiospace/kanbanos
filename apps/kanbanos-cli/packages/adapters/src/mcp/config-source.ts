@@ -180,7 +180,6 @@ function createConfigView(
     }
     refreshing = true;
     try {
-      const loaded = entry.current();
       const next = snapshot();
       // F-10: prepare may return the identical cached snapshot object when
       // nothing changed (memoized prepare); skip re-keying/republishing then.

@@ -38,22 +38,17 @@ export function isBuiltInSubstrateMcpEntry(value: unknown): boolean {
   return false; // URL-less http config cannot prove a 7410 target (provable-only): kept
 }
 
-/** Live-projection predicate: fail closed. URL-less projections (the real
- * listMcpServers shape carries no URL/port) cannot distinguish the built-in
- * 7410 entry from a distinct-port user entry, so a still-present URL-less
- * entry counts as live unless its status proves it non-live
- * (disconnected/disabled/failed/untrusted). Treating it as revoked would
- * leave a prepared session talking to whoever owns 7410. */
+/** Live-projection predicate: provable-only, matching removeSubstrateMcpEntry.
+ * True only when the entry provably targets 7410 or bears SUBSTRATE_TOKEN.
+ * URL-less projections (the real listMcpServers shape carries no URL/port)
+ * cannot prove a 7410 target, so they are not live-built-in here: a legitimate
+ * distinct-port user entry that removal deliberately keeps must not trigger
+ * eviction. */
 export function isProvablyLiveSubstrateMcpEntry(value: unknown): boolean {
   if (value === null || typeof value !== "object") return false;
   const entry = value as Record<string, unknown>;
   if (entryTransport(entry) === "stdio") return false;
   const url = entryUrl(entry);
   if (url !== undefined) return urlTargets7410(url);
-  if (entry["bearerTokenEnvVar"] === SUBSTRATE_TOKEN_ENV_VAR_NAME) return true;
-  const status = typeof entry["status"] === "string" ? entry["status"].toLowerCase() : undefined;
-  if (status === "disconnected" || status === "disabled" || status === "failed" || status === "untrusted") {
-    return false;
-  }
-  return true; // URL-less connected/connecting (or status-less) projection: removal unproved, fail closed
+  return entry["bearerTokenEnvVar"] === SUBSTRATE_TOKEN_ENV_VAR_NAME;
 }

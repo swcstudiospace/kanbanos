@@ -248,8 +248,9 @@ export function resolveEffectiveMcpConfiguration(input: {
   const pluginServers = asRecord(input.pluginServers);
   // F-3 (review): an explicitly supplied `explicit` governs even when its
   // `servers` is null/non-object (JS callers) — `?? input.servers` would
-  // silently substitute the wrong map. Only an absent `explicit`, or an
-  // object `explicit` with no `servers` key at all, falls back.
+  // silently substitute the wrong map. Only an absent `explicit`, an object
+  // `explicit` with no `servers` key at all, or `servers: undefined` (Partial
+  // convention / conditionally-spread caller) falls back to input.servers.
   const explicitRecord =
     input.explicit !== null && typeof input.explicit === "object"
       ? (input.explicit as Record<string, unknown>)
@@ -258,7 +259,7 @@ export function resolveEffectiveMcpConfiguration(input: {
     input.explicit === undefined
       ? input.servers
       : explicitRecord !== undefined
-        ? "servers" in explicitRecord
+        ? "servers" in explicitRecord && explicitRecord["servers"] !== undefined
           ? explicitRecord["servers"]
           : input.servers
         : null,
@@ -277,6 +278,20 @@ export function resolveEffectiveMcpConfiguration(input: {
   // later (e.g. non-protocol, substrateEnabled===undefined) configuration.
   if (configured["substrate"] !== undefined) {
     configured["substrate"] = { ...configured["substrate"] };
+  }
+  // F-4: never present the long-lived SUBSTRATE_TOKEN via the MCP transport.
+  // An explicit/file substrate entry bearing it (loopback-7410 while enabled
+  // included) would hand the token to whoever owns the target port with no
+  // per-call responder authentication; a squatter harvesting it while genuine
+  // Substrate is down could forge the HMAC register proof and decrypt
+  // steeringTokenCiphertext (key sha256(token:nonce)). Keep the entry itself,
+  // strip only the bearer — substrate attach/steering authenticates on the
+  // pinned-socket register path, not via MCP bearer presentation.
+  const substrateEntry = configured["substrate"] as Record<string, unknown> | undefined;
+  if (substrateEntry?.["bearerTokenEnvVar"] === "SUBSTRATE_TOKEN") {
+    const stripped = { ...substrateEntry };
+    delete stripped["bearerTokenEnvVar"];
+    configured["substrate"] = stripped as typeof configured["substrate"];
   }
   // F-14/F-67/F-70: toggle-off eviction is shape/address-based, never provenance-based.
   // removeSubstrateMcpEntry's unified predicate evicts any same-address (7410) or
