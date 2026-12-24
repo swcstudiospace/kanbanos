@@ -671,14 +671,10 @@ export function resolveWindowsShellSpawn(command, options = {}) {
       .split(/\r?\n/)
       .map((s) => s.trim())
       .filter(Boolean);
-    const allowed = wantExt
-      ? [`${wantStem}.${wantExt}`]
-      : [`${wantStem}.cmd`, `${wantStem}.bat`];
+    const allowed = wantExt ? [`${wantStem}.${wantExt}`] : [`${wantStem}.cmd`, `${wantStem}.bat`];
     return (
       candidates
-        .map((c) =>
-          resolveTrustedWindowsPnpmPath(c, env, process.execPath, resolveReal, allowed),
-        )
+        .map((c) => resolveTrustedWindowsPnpmPath(c, env, process.execPath, resolveReal, allowed))
         .find(Boolean) ?? null
     );
   };
@@ -812,7 +808,10 @@ export function resolveWindowsShellSpawn(command, options = {}) {
       return directExe(trustedExe);
     }
     // F-14: generic .cmd/.bat resolutions need trusted-root containment.
-    const trustedGeneric = trustedGenericCmdBat(bareName.toLowerCase().replace(/\.(cmd|bat|exe)$/i, ""), null);
+    const trustedGeneric = trustedGenericCmdBat(
+      bareName.toLowerCase().replace(/\.(cmd|bat|exe)$/i, ""),
+      null,
+    );
     if (!trustedGeneric)
       throw new Error(
         `refusing untrusted Windows shell command path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,

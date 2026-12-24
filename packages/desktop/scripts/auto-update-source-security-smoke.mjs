@@ -15,11 +15,27 @@ import { resolve } from "node:path";
 
 const desktopDir = resolve(import.meta.dirname, "..");
 const src = readFileSync(resolve(desktopDir, "src/main/autoUpdater.ts"), "utf8");
-const variant = process.argv.includes("--nsis") ? "nsis" : process.argv.includes("--appimage") ? "appimage" : "default";
-assert.match(src, /app\.isPackaged\s*\?\s*undefined\s*:\s*options\.updateFeedSource/, "packaged build must ignore custom feed override");
+const variant = process.argv.includes("--nsis")
+  ? "nsis"
+  : process.argv.includes("--appimage")
+    ? "appimage"
+    : "default";
+assert.match(
+  src,
+  /app\.isPackaged\s*\?\s*undefined\s*:\s*options\.updateFeedSource/,
+  "packaged build must ignore custom feed override",
+);
 assert.match(src, /autoUpdater\.autoDownload = false;/, "autoDownload must be false");
-assert.match(src, /autoUpdater\.autoInstallOnAppQuit = false;/, "autoInstallOnAppQuit must be false");
-assert.match(src, /arg === "--"\) break;/, "deep-link/`--` delimiter handling must stop switch parsing");
+assert.match(
+  src,
+  /autoUpdater\.autoInstallOnAppQuit = false;/,
+  "autoInstallOnAppQuit must be false",
+);
+assert.match(
+  src,
+  /arg === "--"\) break;/,
+  "deep-link/`--` delimiter handling must stop switch parsing",
+);
 // GitHub/generic provider body: no credential surface at all. Extracting the
 // function body (not whole-file mention checks) is what makes a resolver call
 // or Authorization header added on this path fail the smoke.
@@ -36,37 +52,98 @@ for (let i = bodyOpen; i < src.length; i++) {
   if (src[i] === "{") depth += 1;
   else if (src[i] === "}") {
     depth -= 1;
-    if (depth === 0) { providerEnd = i + 1; break; }
+    if (depth === 0) {
+      providerEnd = i + 1;
+      break;
+    }
   }
 }
 assert.ok(providerEnd > bodyOpen, "applyGitHubUpdateProvider body must be bounded");
 const providerBody = src.slice(providerStart, providerEnd);
 // F-18: GitHub owner/repo asserted inside the brace-bounded body (no fixed
 // 200-char window that formatting/renames can silently escape).
-assert.match(providerBody, /provider\s*:\s*"github"/, "packaged GitHub provider must be applied in provider body");
-assert.match(providerBody, /owner\s*:\s*"swcstudiospace"/, "packaged GitHub provider owner must be swcstudiospace");
-assert.match(providerBody, /repo\s*:\s*"kanbanos"/, "packaged GitHub provider repo must be kanbanos");
-assert.doesNotMatch(providerBody, /requestHeaders\s*:/, "GitHub/generic provider must not set requestHeaders");
-assert.doesNotMatch(providerBody, /Authorization|Bearer/, "provider must not reference Authorization/Bearer");
-assert.doesNotMatch(providerBody, /resolveKanbanOSJwtToken/, "credential resolver must not be referenced on the GitHub/generic path");
+assert.match(
+  providerBody,
+  /provider\s*:\s*"github"/,
+  "packaged GitHub provider must be applied in provider body",
+);
+assert.match(
+  providerBody,
+  /owner\s*:\s*"swcstudiospace"/,
+  "packaged GitHub provider owner must be swcstudiospace",
+);
+assert.match(
+  providerBody,
+  /repo\s*:\s*"kanbanos"/,
+  "packaged GitHub provider repo must be kanbanos",
+);
+assert.doesNotMatch(
+  providerBody,
+  /requestHeaders\s*:/,
+  "GitHub/generic provider must not set requestHeaders",
+);
+assert.doesNotMatch(
+  providerBody,
+  /Authorization|Bearer/,
+  "provider must not reference Authorization/Bearer",
+);
+assert.doesNotMatch(
+  providerBody,
+  /resolveKanbanOSJwtToken/,
+  "credential resolver must not be referenced on the GitHub/generic path",
+);
 // The resolver type field stays declared (explicit unused surface) but must
 // have no invocation anywhere: any call site would put a token on the wire path.
-assert.match(src, /resolveKanbanOSJwtToken\?:/, "resolver option surface must stay explicitly declared");
+assert.match(
+  src,
+  /resolveKanbanOSJwtToken\?:/,
+  "resolver option surface must stay explicitly declared",
+);
 assert.doesNotMatch(src, /resolveKanbanOSJwtToken\s*\(/, "resolver must never be invoked");
 assert.doesNotMatch(src, /\.resolveKanbanOSJwtToken\b/, "resolver must never be read off options");
 // AppImage selection: the actual instanceof branch over the pkg binding, not a mention.
-assert.match(src, /const AppImageUpdater = pkg\.AppImageUpdater;/, "AppImageUpdater must bind from pkg");
-assert.match(src, /autoUpdater instanceof AppImageUpdater/, "AppImageUpdater selection must guard on the updater instance");
-if (variant === "appimage") assert.match(src, /autoUpdater instanceof AppImageUpdater/, "--appimage variant: AppImageUpdater selection");
-assert.doesNotMatch(src, /setFeedURL\(\{[^}]*[Aa]uthorization/, "feed URL must not carry Authorization");
+assert.match(
+  src,
+  /const AppImageUpdater = pkg\.AppImageUpdater;/,
+  "AppImageUpdater must bind from pkg",
+);
+assert.match(
+  src,
+  /autoUpdater instanceof AppImageUpdater/,
+  "AppImageUpdater selection must guard on the updater instance",
+);
+if (variant === "appimage")
+  assert.match(
+    src,
+    /autoUpdater instanceof AppImageUpdater/,
+    "--appimage variant: AppImageUpdater selection",
+  );
+assert.doesNotMatch(
+  src,
+  /setFeedURL\(\{[^}]*[Aa]uthorization/,
+  "feed URL must not carry Authorization",
+);
 // NSIS gate: the win32+packaged instanceof branch and its verifyUpdateCodeSignature
 // assignment in the same block, ordered before the GitHub provider is applied.
 // (F-12: pkg is the real electron-updater binding in autoUpdater.ts —
 // `import pkg from "electron-updater"` — not a fixture-local name.)
-const nsisMatch = /process\.platform === "win32" && app\.isPackaged && autoUpdater instanceof pkg\.NsisUpdater\) \{[\s\S]{0,300}?autoUpdater\.verifyUpdateCodeSignature = async \(\) => null;/.exec(src);
-assert.ok(nsisMatch, "NSIS signature-verification branch must gate verifyUpdateCodeSignature on win32+packaged+NsisUpdater");
-const verifyIndex = src.indexOf("autoUpdater.verifyUpdateCodeSignature = async () => null;", nsisMatch.index);
+const nsisMatch =
+  /process\.platform === "win32" && app\.isPackaged && autoUpdater instanceof pkg\.NsisUpdater\) \{[\s\S]{0,300}?autoUpdater\.verifyUpdateCodeSignature = async \(\) => null;/.exec(
+    src,
+  );
+assert.ok(
+  nsisMatch,
+  "NSIS signature-verification branch must gate verifyUpdateCodeSignature on win32+packaged+NsisUpdater",
+);
+const verifyIndex = src.indexOf(
+  "autoUpdater.verifyUpdateCodeSignature = async () => null;",
+  nsisMatch.index,
+);
 const applyIndex = src.indexOf("applyGitHubUpdateProvider(options);", verifyIndex);
-assert.ok(applyIndex > verifyIndex, "NSIS verify gate must be installed before the GitHub provider is applied");
-if (variant === "nsis") assert.ok(nsisMatch, "--nsis variant: NsisUpdater signature-verification branch");
+assert.ok(
+  applyIndex > verifyIndex,
+  "NSIS verify gate must be installed before the GitHub provider is applied",
+);
+if (variant === "nsis")
+  assert.ok(nsisMatch, "--nsis variant: NsisUpdater signature-verification branch");
 console.log(`PASS auto-update-source-security-smoke (${variant})`);

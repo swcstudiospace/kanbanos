@@ -16,7 +16,11 @@ import { resolve } from "node:path";
 import { build } from "esbuild";
 import { _electron } from "playwright-core";
 
-const variant = process.argv.includes("--nsis") ? "nsis" : process.argv.includes("--appimage") ? "appimage" : "default";
+const variant = process.argv.includes("--nsis")
+  ? "nsis"
+  : process.argv.includes("--appimage")
+    ? "appimage"
+    : "default";
 const desktopDir = resolve(import.meta.dirname, "..");
 const repoRoot = resolve(desktopDir, "../..");
 const require = createRequire(resolve(desktopDir, "package.json"));
@@ -114,18 +118,36 @@ server.close(); app.exit(0);
 `;
 
 await build({
-  stdin: { resolveDir: desktopDir, sourcefile: "update-source-security-fixture.mjs", contents: FIXTURE_SHELL },
-  outfile: entryPath, bundle: true, platform: "node", format: "cjs",
+  stdin: {
+    resolveDir: desktopDir,
+    sourcefile: "update-source-security-fixture.mjs",
+    contents: FIXTURE_SHELL,
+  },
+  outfile: entryPath,
+  bundle: true,
+  platform: "node",
+  format: "cjs",
   external: ["electron", "electron-updater", "semver"],
   plugins: [
     {
       name: "behavioral-smoke-origin",
       setup(api) {
-        api.onResolve({ filter: /^smoke-origin$/ }, () => ({ path: "origin", namespace: "smoke-origin" }));
-        api.onLoad({ filter: /.*/, namespace: "smoke-origin" }, () => ({ contents: "export let origin; export function setSmokeOrigin(v){origin=v;}" }));
-        api.onResolve({ filter: /^@kanbanos\/shared$/ }, () => ({ path: "shared", namespace: "smoke-shared" }));
+        api.onResolve({ filter: /^smoke-origin$/ }, () => ({
+          path: "origin",
+          namespace: "smoke-origin",
+        }));
+        api.onLoad({ filter: /.*/, namespace: "smoke-origin" }, () => ({
+          contents: "export let origin; export function setSmokeOrigin(v){origin=v;}",
+        }));
+        api.onResolve({ filter: /^@kanbanos\/shared$/ }, () => ({
+          path: "shared",
+          namespace: "smoke-shared",
+        }));
         api.onLoad({ filter: /.*/, namespace: "smoke-shared" }, () => ({
-          contents: "export * from " + JSON.stringify(resolve(repoRoot, "packages/shared/src/index.ts")) + '; export { origin as DEFAULT_KANBANOS_ENDPOINT_ORIGIN } from "smoke-origin";',
+          contents:
+            "export * from " +
+            JSON.stringify(resolve(repoRoot, "packages/shared/src/index.ts")) +
+            '; export { origin as DEFAULT_KANBANOS_ENDPOINT_ORIGIN } from "smoke-origin";',
           resolveDir: desktopDir,
         }));
       },
@@ -139,7 +161,10 @@ await build({
       setup(api) {
         const updaterName = variant === "nsis" ? "NsisUpdater" : "AppImageUpdater";
         api.onResolve({ filter: /^electron-updater$/ }, (args) =>
-          args.namespace === "appimage" ? { path: args.path, external: true } : { path: args.path, namespace: "appimage" });
+          args.namespace === "appimage"
+            ? { path: args.path, external: true }
+            : { path: args.path, namespace: "appimage" },
+        );
         api.onLoad({ filter: /.*/, namespace: "appimage" }, () => ({
           contents: `const upstream = require("electron-updater"); module.exports = { ...upstream, autoUpdater: new upstream.${updaterName}() };`,
         }));
@@ -149,34 +174,68 @@ await build({
       name: "isolated-logger",
       setup(api) {
         api.onResolve({ filter: /^\.\/logger\.js$/ }, (args) =>
-          args.importer.replaceAll("\\", "/").endsWith("/autoUpdater.ts") ? { path: "logger", namespace: "smoke" } : undefined);
+          args.importer.replaceAll("\\", "/").endsWith("/autoUpdater.ts")
+            ? { path: "logger", namespace: "smoke" }
+            : undefined,
+        );
         api.onLoad({ filter: /.*/, namespace: "smoke" }, () => ({
-          contents: "const push=(...a)=>{(globalThis.__smokeLogs??=[]).push(a.map(x=>String(x?.message??x)).join(' '));console.log(...a);}; export const logger={info:push,warn:push,error:push};",
+          contents:
+            "const push=(...a)=>{(globalThis.__smokeLogs??=[]).push(a.map(x=>String(x?.message??x)).join(' '));console.log(...a);}; export const logger={info:push,warn:push,error:push};",
         }));
       },
     },
   ],
 });
 
-const env = { ...process.env, KANBANOS_BEHAVIORAL_ROOT: root, KANBANOS_BEHAVIORAL_VARIANT: variant, NODE_PATH: resolve(repoRoot, "node_modules"), LOCALAPPDATA: root, XDG_CACHE_HOME: root };
+const env = {
+  ...process.env,
+  KANBANOS_BEHAVIORAL_ROOT: root,
+  KANBANOS_BEHAVIORAL_VARIANT: variant,
+  NODE_PATH: resolve(repoRoot, "node_modules"),
+  LOCALAPPDATA: root,
+  XDG_CACHE_HOME: root,
+};
 delete env.ELECTRON_RUN_AS_NODE;
-const electronApp = await _electron.launch({ executablePath: require("electron"), args: [entryPath], env });
+const electronApp = await _electron.launch({
+  executablePath: require("electron"),
+  args: [entryPath],
+  env,
+});
 let output = "";
 const child = electronApp.process();
-child.stdout?.on("data", (c) => { output += c; });
-child.stderr?.on("data", (c) => { output += c; });
+child.stdout?.on("data", (c) => {
+  output += c;
+});
+child.stderr?.on("data", (c) => {
+  output += c;
+});
 try {
   await new Promise((resolveExit, reject) => {
-    const timer = setTimeout(() => { child.kill(); reject(new Error("behavioral smoke timed out")); }, 60_000);
-    child.once("exit", (code) => { clearTimeout(timer); code === 0 ? resolveExit() : reject(new Error(`Electron exited ${code}`)); });
+    const timer = setTimeout(() => {
+      child.kill();
+      reject(new Error("behavioral smoke timed out"));
+    }, 60_000);
+    child.once("exit", (code) => {
+      clearTimeout(timer);
+      code === 0 ? resolveExit() : reject(new Error(`Electron exited ${code}`));
+    });
   });
 } finally {
   await electronApp.close().catch(() => {});
   await writeFile(resolve(root, "runtime.log"), output);
 }
 const result = JSON.parse(await readFile(resolve(root, "result.json"), "utf8"));
-const SECRETS = ["tok-present-secret-111", "tok-switched-secret-222", "tok-illegal-\u00e9\u0001-secret-333", "resolver-threw"];
-assert.deepEqual(result.scenarios.map((s) => s.mode), ["present", "switch", "logout", "illegal", "throw"], "all login scenarios must run");
+const SECRETS = [
+  "tok-present-secret-111",
+  "tok-switched-secret-222",
+  "tok-illegal-\u00e9\u0001-secret-333",
+  "resolver-threw",
+];
+assert.deepEqual(
+  result.scenarios.map((s) => s.mode),
+  ["present", "switch", "logout", "illegal", "throw"],
+  "all login scenarios must run",
+);
 for (const s of result.scenarios) {
   assert.equal(s.tokenCalls, 0, `${s.mode}: credential resolver must never be consulted`);
   const wireJson = JSON.stringify(s.wire);
@@ -186,22 +245,53 @@ for (const s of result.scenarios) {
     assert.equal(logJson.includes(secret), false, `${s.mode}: secret must not leak to logs`);
   }
   for (const entry of s.wire) {
-    assert.equal(Object.keys(entry.headers).some((k) => k.toLowerCase() === "authorization"), false, `${s.mode}: no Authorization header`);
-    assert.equal(/Bearer/i.test(JSON.stringify(entry.headers)), false, `${s.mode}: no Bearer value`);
-    assert.equal(SECRETS.some((x) => entry.url.includes(x)), false, `${s.mode}: secret must not be in URL`);
+    assert.equal(
+      Object.keys(entry.headers).some((k) => k.toLowerCase() === "authorization"),
+      false,
+      `${s.mode}: no Authorization header`,
+    );
+    assert.equal(
+      /Bearer/i.test(JSON.stringify(entry.headers)),
+      false,
+      `${s.mode}: no Bearer value`,
+    );
+    assert.equal(
+      SECRETS.some((x) => entry.url.includes(x)),
+      false,
+      `${s.mode}: secret must not be in URL`,
+    );
   }
 }
-if (variant === "appimage") assert.equal(result.isAppImageUpdater, true, "--appimage: real AppImageUpdater must be bound");
+if (variant === "appimage")
+  assert.equal(result.isAppImageUpdater, true, "--appimage: real AppImageUpdater must be bound");
 for (const mode of ["present", "switch"]) {
   const scenario = result.scenarios.find((s) => s.mode === mode);
-  assert.equal(scenario.state, "update-available", `${mode}: update must be available so download is attempted`);
-  assert.ok(scenario.packageDownloads >= 1, `${mode}: download request must be exercised (packageDownloads=${scenario.packageDownloads})`);
+  assert.equal(
+    scenario.state,
+    "update-available",
+    `${mode}: update must be available so download is attempted`,
+  );
+  assert.ok(
+    scenario.packageDownloads >= 1,
+    `${mode}: download request must be exercised (packageDownloads=${scenario.packageDownloads})`,
+  );
 }
 if (variant === "nsis") {
-  assert.equal(result.nsisUpdaterType, "function", "--nsis: NsisUpdater class must exist at runtime");
+  assert.equal(
+    result.nsisUpdaterType,
+    "function",
+    "--nsis: NsisUpdater class must exist at runtime",
+  );
   assert.equal(result.isNsisUpdater, true, "--nsis: real NsisUpdater must be bound");
-  if (result.platform === "win32") assert.equal(result.verifyUpdateCodeSignatureType, "function", "--nsis on win32: verifyUpdateCodeSignature must be installed at runtime");
-  else console.log(`SKIP nsis runtime signature verification on ${result.platform} packaged-win32 acceptance`);
+  if (result.platform === "win32")
+    assert.equal(
+      result.verifyUpdateCodeSignatureType,
+      "function",
+      "--nsis on win32: verifyUpdateCodeSignature must be installed at runtime",
+    );
+  else
+    console.log(
+      `SKIP nsis runtime signature verification on ${result.platform} packaged-win32 acceptance`,
+    );
 }
 console.log(`PASS auto-update-source-security-behavioral-smoke (${variant})`);
-
