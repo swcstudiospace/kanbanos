@@ -17,7 +17,9 @@ vi.mock("@kanbanos/realm-client/plugin", () => ({
   createRealmPlugin: () => ({
     recordDisableAttempt: (source: string) => {
       realmPluginMock.calls++;
-      if (realmPluginMock.calls === 2) throw new Error("second record failed");
+      // F-8: fail by source, not call count/order, so extra record/replay
+      // calls in the entrypoint cannot shift the throw to another attempt.
+      if (source === "env:KANBANOS_DISABLE_REALM") throw new Error("record failed for KANBANOS_DISABLE_REALM");
       realmPluginMock.recorded.push(source);
     },
     close: async () => {

@@ -145,14 +145,16 @@ export function stripRealmDisableEnvKeys(result: Record<string, string | undefin
           // downstream and drop here). Downstream edge-strips when it
           // records, so `(swarm)`/`_swarm_` still record as `swarm` in a
           // child exactly as in the parent.
-          const strippedToken = subToken.replace(/^[^a-z0-9]+/i, "").replace(/[^a-z0-9]+$/i, "");
+          if (subToken.length === 0) {
+            continue;
+          }
           if (isRealmLikeBulkToken(subToken)) {
             sawRealmLikeBulkToken = true;
             continue;
           }
-          if (strippedToken.length === 0) {
-            continue;
-          }
+          // F-6: punctuation-only tokens (`___`, `---`) are non-Realm tokens
+          // preserved verbatim (collector returns them verbatim); only empty
+          // separator artifacts above drop.
           kept.push({ text: subToken, cluster, intraSeparator, clusterSeparator: separator });
         }
       }
@@ -568,7 +570,10 @@ export function applyRealmEnvOverlay(
   // F-7: with a shared startup plugin the session env must not claim a
   // narrowing the startup plugin (built from the routed env) does not have;
   // the routed plan value below already agrees with that plugin.
-  if (callerNarrowedToReadOnly && !options?.hasStartupRealmPlugin) {
+  // F-4: fail-closed — absence (`undefined`) is not proof of no-plugin
+  // provisioning; only an explicit `hasStartupRealmPlugin: false` (the
+  // entrypoint path that provisions a per-session plugin) may narrow.
+  if (callerNarrowedToReadOnly && options?.hasStartupRealmPlugin === false) {
     result[REALM_ENV_KEY] = realmModeEnvValue("read_only");
     if (plan !== undefined) result[RUNTIME_ENV_KEY] = plan.runtimeEnv;
     return result;
@@ -587,7 +592,7 @@ export function applyRealmEnvOverlay(
   if (routed === "read_only") effective = "read_only";
   else if (plan.offHonoured || routed === "off") effective = "off";
   else if (routed === "on")
-    effective = callerClaim === "off" && !options?.hasStartupRealmPlugin ? "read_only" : "on";
+    effective = callerClaim === "off" && options?.hasStartupRealmPlugin === false ? "read_only" : "on";
   if (effective === undefined) delete result[REALM_ENV_KEY];
   else result[REALM_ENV_KEY] = realmModeEnvValue(effective);
   return result;

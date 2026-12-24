@@ -96,7 +96,10 @@ export class RealmPlugin {
     // same process env the session actually spawns with, not as unset.
     // Snapshot (F-8): later mutation of the caller's env object (or of
     // process.env in the omitted-env case) must not silently change mode().
-    this.#realmEnv = { ...(options.env ?? process.env) };
+    // F-5: explicit env is snapshotted (mode/transport coherence), but an
+    // omitted env keeps the prior live `process.env` reference so mutations
+    // after construction but before refresh/spawn are honoured by both.
+    this.#realmEnv = options.env === undefined ? process.env : { ...options.env };
     this.#honourExplicitReadOnly = options.honourExplicitReadOnly === true;
     this.#ttlMs = (options.ttlSeconds ?? this.#manifest.capabilities.ttl_seconds) * 1000;
     this.#blocked = new Set(this.#manifest.blocked_surfaces.map((entry) => entry.tool));

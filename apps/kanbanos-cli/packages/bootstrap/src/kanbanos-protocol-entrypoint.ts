@@ -476,6 +476,13 @@ export async function disposePerSessionRealmPlugin(
     return false;
   }
   if (closedPerSessionPlugins.has(plugin)) {
+    // F-7: `attempted` retained after a terminal removal failure (see the
+    // pending-close branch) — surface it without re-splicing a permanently
+    // frozen registry on every retry.
+    if (attemptedPerSessionDisposals.has(plugin)) {
+      report(new Error("Realm plugin registry removal failed permanently (closed plugin could not be removed from registry)"));
+      return false;
+    }
     if (removeFromRegistry()) {
       successfullyDisposedPerSessionPlugins.add(plugin);
       return true;
@@ -545,9 +552,15 @@ export async function disposePerSessionRealmPlugin(
     // disposed (removed) or closed-but-not-removed (failure reported
     // once). Never remove/report a second time here — a frozen-registry
     // error would double-report and race the handler. A
-    // closed-but-not-removed plugin returns false; the next call retries
-    // removal via the `closedPerSessionPlugins` branch above.
-    return successfullyDisposedPerSessionPlugins.has(plugin);
+    // closed-but-not-removed plugin returns false. F-7: surface the removal
+    // failure in THIS call and retain `attempted` as terminal so later calls
+    // fail without re-splicing a frozen registry forever.
+    if (successfullyDisposedPerSessionPlugins.has(plugin)) return true;
+    if (closedPerSessionPlugins.has(plugin)) {
+      attemptedPerSessionDisposals.add(plugin);
+      report(new Error("Realm plugin registry removal failed permanently (closed plugin could not be removed from registry)"));
+    }
+    return false;
   }
   let closeFn: unknown;
   try {
