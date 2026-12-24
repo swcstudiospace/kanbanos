@@ -537,7 +537,11 @@ export class AiSdkModelExecution {
             // F-4: bare localhost is OS loopback — return both families
             // without a verbatim first-address rewrite to ::1, and let
             // pinFetchTarget hand localhost to fetch as-is (incl. https).
-            if (target.hostname === "localhost") {
+            // `*.localhost` is loopback-only too (RFC 6761 tree): never
+            // dns.lookup it — a spoofed DNS/mDNS answer could point it at
+            // a LAN address and dial off-machine with the request data.
+            const normalizedTargetHost = target.hostname.toLowerCase().replace(/\.+$/, "");
+            if (normalizedTargetHost === "localhost" || normalizedTargetHost.endsWith(".localhost")) {
               return [
                 { address: "127.0.0.1", family: 4 },
                 { address: "::1", family: 6 },

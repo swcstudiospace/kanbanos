@@ -357,10 +357,12 @@ function assertValidLocalHost(
       : "name";
   // Bare `localhost` and `*.localhost` names are allowed (F-9): RFC 6761
   // reserves the whole `.localhost` tree for loopback, and fetch-time
-  // pinning re-validates resolved addresses (requireLocalAddresses in
-  // pinFetchTarget), so a name resolving off-machine fails closed there
-  // instead of being dialed unpinned. API keys stay restricted to bare
-  // `localhost`/literal loopback (see isLoopbackLocalBaseUrl).
+  // pinning restricts `*.localhost` resolutions to loopback only
+  // (127/8 and ::1 in pinFetchTarget — not merely 'local', which also
+  // includes private LAN ranges a spoofed DNS answer could claim), so a
+  // name resolving off-machine fails closed there instead of being
+  // dialed. API keys stay restricted to bare `localhost`/literal
+  // loopback (see isLoopbackLocalBaseUrl).
   const isLocalName = hostname === "localhost" || hostname.endsWith(".localhost");
   if (
     (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
@@ -538,13 +540,16 @@ export interface ProviderFetchOptions {
    * addresses pins the connection to them (F-70). A void return is a
    * validate-only hook honored only for literal-IP (and bare localhost
    * without a dispatcher factory) targets, which fetch plain with no
-   * addresses to pin; for DNS names a void return — like omitting the
-   * hook entirely — falls back to plain validated fetch in
-   * pinFetchTarget for ordinary DNS names (compat, F-4); callers that
-   * supply returning addresses plus dispatcher/pinnedFetch get pinning.
-   * A void/empty return for bare localhost *with* a dispatcher
-   * factory likewise fails closed (no fallback loopback pin); only a
-   * missing hook falls back to the OS loopback pair for localhost.
+   * addresses to pin. For DNS names there is no plain-fetch fallback:
+   * omitting the hook, returning void/empty, or supplying addresses
+   * without createPinnedDispatcher+pinnedFetch all fail closed in
+   * pinFetchTarget, because plain fetch would re-resolve DNS at connect
+   * time (TOCTOU rebinding to loopback/private addresses). A void/empty
+   * return for bare localhost *with* a dispatcher factory likewise
+   * fails closed (no fallback loopback pin); only a missing hook falls
+   * back to the OS loopback pair for localhost. Addresses returned for
+   * `localhost`/`*.localhost` names must be loopback only (127/8, ::1),
+   * not merely 'local' (private LAN ranges stay rejected there).
    */
   readonly assertDestination?: (
     url: URL,
@@ -846,8 +851,8 @@ async function pinFetchTarget(
   // (global fetch drops `dispatcher`) — fail closed at pin time instead
   // of attempting a bundler-dependent undici import per hop.
   // A dispatcher factory without pinnedFetch cannot pin; DNS-name targets
-  // then fall back to plain validated fetch below (compat, F-4) instead
-  // of failing closed for ordinary provider hostnames.
+  // fail closed below instead of falling back to a plain fetch that
+  // re-resolves DNS at connect time (TOCTOU rebinding).
   const parsed = new URL(rawUrl);
   const hostname = stripHostDecorations(parsed.hostname);
   // F-6: a zone-id suffix on a non-IPv6 literal (`127.0.0.1%eth0`) is not a
@@ -917,7 +922,15 @@ async function pinFetchTarget(
         }
       }
     } else if (hostname === "localhost" && options.assertDestination && !options.createPinnedDispatcher) {
-      await options.assertDestination(new URL(rawUrl), { signal: hopSignal });
+      const returned = await options.assertDestination(new URL(rawUrl), { signal: hopSignal });
+      // Validate-only void passes (bare localhost is OS loopback), but any
+      // addresses the hook did return must be loopback only — a hook
+      // returning a LAN address must not be silently ignored here.
+      for (const entry of returned ?? []) {
+        if (!isIpLiteralHost(entry.address) || !isLoopbackHost(entry.address)) {
+          throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
+        }
+      }
     }
     // F-8: bare localhost handed to global fetch re-resolves at connect
     // time (unpinned). When a pinned dispatcher is available, pin it to
@@ -958,6 +971,9 @@ async function pinFetchTarget(
         if (pinOptions.requireLocalAddresses && entryClassification !== "local") {
           throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
         }
+        if (!isLoopbackHost(entry.address)) {
+          throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
+        }
       }
       const cacheKey = `${parsed.protocol}//${parsed.host}|${pinnedAddresses
         .map((entry) => `${entry.address}/${entry.family}`)
@@ -980,18 +996,19 @@ async function pinFetchTarget(
   }
   const hookPresent = typeof options.assertDestination === "function";
   if (!hookPresent) {
-    // Compat fallback (F-4): callers that never migrated to pinning hooks
-    // get plain validated fetch (host class already checked by callers)
-    // instead of throwing at fetch time for ordinary provider hostnames.
-    return { url: rawUrl, init };
+    // Fail closed: with no destination hook no resolution is validated,
+    // and a plain fetch would re-resolve DNS at connect time (TOCTOU
+    // rebinding to loopback/private addresses). Direct callers passing
+    // no options get the same fetch-time revalidation as hooked ones.
+    throw new Error(`供应商请求 DNS 未钉住校验地址: ${rawUrl}`);
   }
   const addresses = await options.assertDestination!(new URL(rawUrl), {
     signal: hopSignal,
   });
   if (addresses === undefined || addresses.length === 0) {
-    // Validate-only void/empty hook: no addresses to pin, so plain fetch
-    // (the hook itself already validated the destination).
-    return { url: rawUrl, init };
+    // Validate-only void/empty hook: no addresses to pin, so it cannot
+    // fail closed-safe — plain fetch would re-resolve unpinned.
+    throw new Error(`供应商请求 DNS 未钉住校验地址: ${rawUrl}`);
   }
   // F-82: re-validate every pinned address itself with the literal
   // classification, not only its parseability — for a non-local fetch a
@@ -1014,6 +1031,20 @@ async function pinFetchTarget(
     if (pinOptions.requireLocalAddresses && classification !== "local") {
       throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
     }
+    // `*.localhost` (and bare localhost routed here) is loopback-only:
+    // 'local' also includes private LAN ranges, so a spoofed DNS answer
+    // for foo.localhost to e.g. 192.168.1.50 must fail closed, not dial.
+    if (
+      (hostname === "localhost" || hostname.endsWith(".localhost")) &&
+      !isLoopbackHost(address.address)
+    ) {
+      throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
+    }
+  }
+  if (!options.createPinnedDispatcher || !options.pinnedFetch) {
+    // Addresses without a dispatcher/pinnedFetch cannot be pinned:
+    // plain fetch would re-resolve DNS at connect time (rebinding).
+    throw new Error(`供应商请求 dispatcher 无法兑现 DNS 钉住: ${rawUrl}`);
   }
   if (options.createPinnedDispatcher && options.pinnedFetch) {
     // Keep the original hostname in the URL so TLS SNI/certificate
@@ -1038,10 +1069,10 @@ async function pinFetchTarget(
       init: withInitOverrides(init, { dispatcher } as RequestInit & { dispatcher: unknown }),
     };
   }
-  // No usable dispatcher/pinnedFetch: plain validated fetch (compat,
-  // F-4) instead of failing closed — never rewrite the hostname to a
-  // literal IP, which would break TLS SNI/cert and Host routing.
-  return { url: rawUrl, init };
+  // Unreachable: missing dispatcher/pinnedFetch fails closed above.
+  // Never rewrite the hostname to a literal IP (breaks TLS SNI/cert
+  // and Host routing) and never fall back to unpinned plain fetch.
+  throw new Error(`供应商请求 dispatcher 无法兑现 DNS 钉住: ${rawUrl}`);
 }
 
 export function isPublicProviderBaseUrl(value: string): boolean {
