@@ -32,10 +32,13 @@ const variant =
     : process.argv.includes("--appimage")
       ? "appimage"
       : "default";
-// F-11 (round-2): the default gate chains --nsis-if-windows so a Windows CI
-// runner running the default script always gets NSIS coverage; on a
-// non-win32 host this leg is an explicit SKIP (no NSIS evidence), never a
-// silent pass under the full-gate name. Standalone --nsis still fails loud.
+// F-13 (this round): the default package gate (test:auto-update-source-
+// security-smoke) runs only this default leg + --appimage — it does NOT
+// chain --nsis-if-windows, so a default-gate run produces no NSIS
+// evidence on any platform. NSIS coverage comes only from the separate
+// :nsis script (--nsis, win32 only). With --nsis-if-windows on a
+// non-win32 host this leg is an explicit SKIP (no NSIS evidence), never
+// a silent pass under the full-gate name. Standalone --nsis fails loud.
 if (process.argv.includes("--nsis-if-windows") && process.platform !== "win32") {
   console.log(
     "SKIP auto-update-source-security-behavioral-smoke (nsis): requires win32 host; no NSIS evidence on this platform",

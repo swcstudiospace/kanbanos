@@ -290,7 +290,19 @@ describe("process provider registry runtime", () => {
         const after = runtime.runtime.registryService.getSnapshot()!;
         expect(after.config.kanbanosBuiltinRevision).toBe(pinnedRevision);
         expect(after.account.basedOnKanbanOSBuiltinRevision).toBe(pinnedRevision);
-        const diskAfterProvider = (JSON.parse(await readFile(filePath, "utf8")) as { revision: number }).revision;
+        // F-14 (this round): record a read/parse failure of the
+        // post-getProvider disk read into the same diagnostics as the
+        // earlier read, instead of losing it (waitFor still retries).
+        let diskAfterProvider: number;
+        try {
+          diskAfterProvider = (JSON.parse(await readFile(filePath, "utf8")) as { revision: number }).revision;
+        } catch (readError) {
+          lastObservedDiskRevision = undefined;
+          lastDiskReadError = readError instanceof Error ? `${readError.name}: ${readError.message}` : String(readError);
+          throw readError;
+        }
+        lastDiskReadError = undefined;
+        lastObservedDiskRevision = diskAfterProvider;
         expect(diskAfterProvider).toBe(expectedDiskRevision);
         expect(provider).toBeUndefined();
       };

@@ -800,11 +800,14 @@ describe("F-9/F-10/F-11 regression", () => {
   });
 });
 
-describe("F-15: generic bare commands keep their pre-trust spawn contract", () => {
-  it("F-18: bare/absolute generic .exe keeps the legacy PATH/direct contract when no trusted candidate passes", () => {
-    expect(resolveWindowsShellSpawn("node.exe", { env: {} }).command).toBe("node.exe");
-    expect(resolveWindowsShellSpawn("C:\\Tools\\node.exe", { env: {} }).command).toBe(
-      "C:\\Tools\\node.exe",
+describe("F-11/F-12: generic bare/absolute commands fail closed without a trusted candidate", () => {
+  it("F-12: bare/absolute generic .exe fails closed when no trusted candidate passes", () => {
+    expect(() => resolveWindowsShellSpawn("node.exe", { env: {} })).toThrow(/refusing untrusted/);
+    expect(() => resolveWindowsShellSpawn("C:\\Tools\\node.exe", { env: {} })).toThrow(
+      /refusing untrusted/,
+    );
+    expect(() => resolveWindowsShellSpawn("C:\\Temp\\evil\\node.exe", { env: {} })).toThrow(
+      /refusing untrusted/,
     );
   });
   it("F-12: generic Program Files layouts (Git/node deeper, any child) trusted; pnpm strictness unchanged", () => {
@@ -834,11 +837,11 @@ describe("F-15: generic bare commands keep their pre-trust spawn contract", () =
       false,
     );
   });
-  it("F-18: bare generic .cmd/.bat keeps the legacy shell/PATH contract; bare names unchanged", () => {
-    expect(resolveWindowsShellSpawn("electron-rebuild.cmd", { env: {} }).command).toBe(
-      "electron-rebuild.cmd",
+  it("F-11: bare generic .cmd/.bat and bare names fail closed without a trusted candidate", () => {
+    expect(() => resolveWindowsShellSpawn("electron-rebuild.cmd", { env: {} })).toThrow(
+      /refusing untrusted/,
     );
-    expect(resolveWindowsShellSpawn("git", { env: {} }).command).toBe("git");
+    expect(() => resolveWindowsShellSpawn("git", { env: {} })).toThrow(/refusing untrusted/);
   });
   // F-11/F-13/F-14: absolute untrusted tool paths fail closed (never the
   // absolute fallback / directExe); absolute NON-tool .cmd is the caller's
@@ -852,11 +855,18 @@ describe("F-15: generic bare commands keep their pre-trust spawn contract", () =
     ]) {
       expect(() => resolveWindowsShellSpawn(bad, { env: {} })).toThrow(/untrusted|refusing/);
     }
-    // F-18: absolute generic .cmd keeps the legacy shell contract when no
-    // trusted candidate passes (tool basenames above stay fail-closed).
-    expect(resolveWindowsShellSpawn("C:\\Tools\\evil.cmd", { env: {} }).command).toBe(
-      "C:\\Tools\\evil.cmd",
+    // F-11: absolute generic .cmd fails closed when no trusted candidate
+    // passes (no {shell:true} without the pinned ComSpec); the explicit
+    // absolute allowCallerNamedPath opt-in stays under the pinned ComSpec.
+    expect(() => resolveWindowsShellSpawn("C:\\Tools\\evil.cmd", { env: {} })).toThrow(
+      /refusing untrusted/,
     );
+    expect(() =>
+      resolveWindowsShellSpawn("C:\\Tools\\evil.cmd", {
+        env: {},
+        allowCallerNamedPath: true,
+      } as never),
+    ).toThrow(/ComSpec/);
   });
   it("F-11: extensionless tool/generic paths fail closed (Windows appends .exe)", () => {
     for (const bad of [
