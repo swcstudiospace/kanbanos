@@ -1,5 +1,18 @@
-import { timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import type { SteeringRequest, SubstrateAttachStatus } from "@kanbanos/connectors";
+
+/** F-10: atomic one-pass snapshot (see SubstrateSessionRegistry.steeringSenderSnapshot). */
+export interface SteeringSenderSnapshot {
+  readonly targetFound: boolean;
+  readonly targetAttached: boolean;
+  readonly targetPaused: boolean;
+  readonly targetAgentId: string | undefined;
+  readonly targetVerified: boolean;
+  readonly ambiguousSender: boolean;
+  readonly senderSessionId: string | undefined;
+  readonly senderVerified: boolean;
+  readonly steeringToken: string | undefined;
+}
 
 /** Minimal registry surface the production steering verifier needs (statuses + per-attach tokens). */
 export interface SteeringSenderRegistry {
@@ -7,6 +20,17 @@ export interface SteeringSenderRegistry {
   steeringTokenFor(sessionId: string): string | undefined;
   /** F-5/F-6: freshness gate — required; a registry that cannot report it fails closed below. */
   hasVerifiedAttach(sessionId: string): boolean;
+  /** F-10: preferred atomic read; when present the verifier uses this single pass instead of separate list/token/freshness reads (no TOCTOU window, no duplicated ambiguity logic). */
+  steeringSenderSnapshot?(fromAgentId: string, targetSessionId: string): SteeringSenderSnapshot;
+}
+
+/** Fixed-length digest compare: leaks neither token length nor content via timing. */
+function tokenMatches(actual: string | undefined, expected: string | undefined): boolean {
+  if (actual === undefined || actual === "" || expected === undefined || expected === "") return false;
+  return timingSafeEqual(
+    createHash("sha256").update(actual).digest(),
+    createHash("sha256").update(expected).digest(),
+  );
 }
 
 /**
@@ -25,6 +49,17 @@ export function verifyProductionSteeringSender(
 ): boolean {
   if (registry === undefined) {
     return false;
+  }
+  // F-10: preferred path — one atomic registry pass (target freshness, sender
+  // uniqueness/freshness and token read together, no TOCTOU, ambiguity rule
+  // owned by the registry rather than duplicated here).
+  if (typeof registry.steeringSenderSnapshot === "function") {
+    const snap = registry.steeringSenderSnapshot(request.fromAgentId, request.targetSessionId);
+    if (!snap.targetFound || !snap.targetAttached || snap.targetPaused) return false;
+    if (snap.targetAgentId !== undefined && snap.targetAgentId === request.fromAgentId) return false;
+    if (snap.ambiguousSender || snap.senderSessionId === undefined) return false;
+    if (!snap.targetVerified || !snap.senderVerified) return false;
+    return tokenMatches(request.fromAgentToken, snap.steeringToken);
   }
   const statuses = registry.listStatuses();
   const target = statuses.find((status) => status.sessionId === request.targetSessionId);
@@ -46,11 +81,7 @@ export function verifyProductionSteeringSender(
   if (request.fromAgentToken === undefined || request.fromAgentToken === "") return false;
   // F-5: expired HMAC proof (target or sender) fails closed even while state is still `attached`.
   if (typeof registry.hasVerifiedAttach !== "function" || !registry.hasVerifiedAttach(request.targetSessionId) || !registry.hasVerifiedAttach(senders[0]!.sessionId)) return false;
-  const expected = registry.steeringTokenFor(senders[0]!.sessionId);
-  if (expected === undefined || expected === "") return false;
-  const actualBuf = Buffer.from(request.fromAgentToken);
-  const expectedBuf = Buffer.from(expected);
-  return actualBuf.length === expectedBuf.length && timingSafeEqual(actualBuf, expectedBuf);
+  return tokenMatches(request.fromAgentToken, registry.steeringTokenFor(senders[0]!.sessionId));
 }
 
 export function createProductionVerifySteeringSender(

@@ -194,9 +194,11 @@ const PHOENIX_ENV_ALLOWLIST = new Set([
 ]);
 /** F-10/F-6: bearer material must never travel in argv (spec forbids); reject at construction/spawn. */
 const PHOENIX_ARGS_BEARER_PATTERN = /bearer|authorization|KANBANOS_SWARM_BEARER_TOKEN/i;
-/** Secret-carrying flags (--env/-e/--token/--header/…): argv is world-visible in process listings. */
-const PHOENIX_ARGS_SECRET_FLAG_PATTERN =
-  /(?:^|[\s,;])(--?[a-z][a-z0-9-]*|[a-z][a-z0-9_-]*\s*[:=]\s*[^=\s]+.*)$/i;
+/** Secret-carrying flag names after normalization (dashes/underscores removed,
+ *  `=value` stripped): argv is world-visible in process listings. Matching is
+ *  substring-based on the normalized name, so `--header-value`, `--auth_token`
+ *  and combined single-dash clusters (`-e…`) cannot slip past a denylist. */
+const PHOENIX_ARGS_SECRET_FLAG_MARKERS = ["bearer", "token", "auth", "header", "secret", "credential", "password", "env"];
 function assertBinaryArgsClean(args: readonly string[], bearerToken?: string): void {
   const bearer = bearerToken?.trim() ?? "";
   // F-6: check every encoding a caller might smuggle the bearer through — split fragments,
@@ -239,11 +241,28 @@ function assertBinaryArgsClean(args: readonly string[], bearerToken?: string): v
     ) {
       reject();
     }
-    // Any --flag/-e/--env style secret carrier, or key=value with a secret-shaped key.
-    const flagMatch = /^\s*--?([a-z][a-z0-9-]*)/i.exec(decoded) ?? /^\s*-([a-z])\S*/i.exec(decoded);
-    const flagName = (flagMatch?.[1] ?? "").toLowerCase();
-    if (["env", "e", "bearer", "token", "auth", "authorization", "header", "secret", "credential", "password"].includes(flagName)) {
+    // Any flag whose normalized name (--header-value, --auth_token, -e<joined>,
+    // -<cluster containing a secret letter>) names a secret carrier.
+    const rawFlag = /^\s*(--[^=\s]+|-[^\s]+)/.exec(decoded)?.[1] ?? "";
+    const flagName = rawFlag.replace(/^-+/, "").replace(/[^a-z0-9]/gi, "").toLowerCase();
+    const isSingleDashCluster = rawFlag.startsWith("-") && !rawFlag.startsWith("--");
+    if (
+      PHOENIX_ARGS_SECRET_FLAG_MARKERS.some((marker) => flagName.includes(marker)) ||
+      (isSingleDashCluster && (flagName.includes("e") || PHOENIX_ARGS_SECRET_FLAG_MARKERS.some((m) => flagName.includes(m[0]!))))
+    ) {
       reject();
+    }
+    // F-5: at launch time also reject any 8-char window of the live bearer (or
+    // its encodings) in this arg — sub-fragment slices smuggled across entries
+    // stay below the >=16 fragment thresholds above but are caught here and by
+    // the joined-args pass below.
+    if (bearer !== "") {
+      const windows: string[] = [];
+      for (const source of [bearer, ...encoded]) {
+        for (let i = 0; i + 8 <= source.length; i += 1) windows.push(source.slice(i, i + 8));
+      }
+      const haystacks = forms.map((f) => f.toLowerCase());
+      if (windows.some((w) => haystacks.some((h) => h.includes(w.toLowerCase())))) reject();
     }
     if (/^[a-z0-9_-]*(bearer|token|authorization|secret|credential)[a-z0-9_-]*\s*=/i.test(decoded)) reject();
     for (const needle of [...fragments, ...encoded]) {
@@ -251,7 +270,6 @@ function assertBinaryArgsClean(args: readonly string[], bearerToken?: string): v
         reject();
       }
     }
-    void PHOENIX_ARGS_SECRET_FLAG_PATTERN;
   }
   // F-7: a bearer split across argv entries (even sub-12-char chunks, with
   // separators) is still visible in listings and reassemblable by the child.

@@ -121,11 +121,11 @@ function createConfigView(
   };
   let current = snapshot();
   let currentKey = mcpConfigKey(current);
-  let lastLoaded: unknown = entry.current();
   let lastRawSnapshot: unknown;
   let closed = false;
   let refreshing = false;
   let refreshPending = false;
+  let retryQueued = false;
   let notifyQueued = false;
   // F-6: per-listener generation at subscribe time, so a listener joining between
   // two coalesced changes is notified of the later change but not the earlier one.
@@ -163,6 +163,19 @@ function createConfigView(
     // so listeners are notified even if React never re-reads getSnapshot().
     if (refreshing) {
       refreshPending = true;
+      // F-7: schedule the retry microtask NOW (deduped) instead of relying on
+      // the outer refresh's tail — a synchronously re-reading caller can then
+      // never starve notification; the microtask runs once the stack unwinds
+      // and refreshing has cleared.
+      if (!retryQueued) {
+        retryQueued = true;
+        queueMicrotask(() => {
+          retryQueued = false;
+          if (closed || !refreshPending) return;
+          refreshPending = false;
+          refreshedSnapshot();
+        });
+      }
       return current;
     }
     refreshing = true;
@@ -181,8 +194,6 @@ function createConfigView(
       // F-46: only advance lastRawSnapshot after snapshot/key succeed; on throw the next read retries.
       lastRawSnapshot = next;
       lastRefreshFailureKey = undefined; // F-4: success re-arms the warn dedup
-      lastLoaded = loaded;
-      void lastLoaded;
       if (nextKey !== currentKey) {
         logger?.debug("MCP configuration snapshot published", {
           serverNames: Object.keys(next.servers),

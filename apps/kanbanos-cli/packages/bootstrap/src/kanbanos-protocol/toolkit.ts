@@ -159,31 +159,9 @@ export async function toggleToolkitTool(
           // report applied=false via allSettled but must NOT evict/destroy the session.
           // Only a provably-still-live built-in entry (tagged above) evicts.
           if (!(error instanceof Error) || (error as { provablyLive?: boolean }).provablyLive !== true) {
-            // F-3: unverified revocation must not strand the session reachable
-            // to a 7410 squatter — retry reload/list with backoff, then evict.
-            void (async () => {
-              for (const delayMs of [25, 50, 100]) {
-                await new Promise((r) => setTimeout(r, delayMs));
-                if (context.sessions.get(sessionId) !== record) return;
-                try {
-                  if (record.app.reloadWorkspaceMcpTrust === undefined || typeof record.app.listMcpServers !== "function") continue;
-                  await record.app.reloadWorkspaceMcpTrust();
-                  const live2 = await record.app.listMcpServers();
-                  const e2 = live2 !== null && typeof live2 === "object" ? (live2 as Record<string, unknown>)["substrate"] : undefined;
-                  if (!isLiveSubstrateMcpEntryStillPresent(e2)) return; // revocation proved
-                } catch { /* keep retrying */ }
-              }
-              if (context.sessions.get(sessionId) !== record) return;
-              try { context.substrate?.endSession?.(sessionId); } catch { /* eviction continues */ }
-              context.sessions.delete(sessionId);
-              try { abortMcpUiToolCallsForSession(sessionId); clearMcpUiAppToolsForSession(context, sessionId); } catch { /* eviction continues */ }
-              // F-3: identity re-check before each awaited gateway call so a
-              // sessionId reused during a prior await is never released/finished.
-              const reusedRetry = () => { const c = context.sessions.get(sessionId); return c !== undefined && c !== record; };
-              if (!reusedRetry()) { try { await context.v4Gateway?.releaseSessionProjection(sessionId); } catch { /* eviction continues */ } }
-              if (!reusedRetry()) { try { await context.v4Gateway?.finishSessionRelease(sessionId); } catch { /* eviction continues */ } }
-              try { await record.app.close?.(); } catch { /* eviction already dropped the record */ }
-            })();
+            // F-8: transient reload/list failures must NOT evict/destroy the
+            // session (a flaky listMcpServers is recoverable data loss).
+            // Report applied=false only; the next toggle/refresh re-verifies.
             throw error;
           }
           // F-76/F-2: deregister substrate and drop the record synchronously
@@ -195,7 +173,10 @@ export async function toggleToolkitTool(
             try { await record.app.close?.(); } catch { /* old app only */ }
             throw error;
           }
-          try { context.substrate?.endSession?.(sessionId); } catch { /* eviction continues */ }
+          // F-9: pass the epoch captured for THIS record so a late cleanup
+          // cannot delete a reused sessionId's substrate markers.
+          const epoch = context.substrate?.substrateEpoch?.(sessionId);
+          try { epoch === undefined ? context.substrate?.endSession?.(sessionId) : context.substrate?.endSession?.(sessionId, epoch); } catch { /* eviction continues */ }
           context.sessions.delete(sessionId);
           try {
             abortMcpUiToolCallsForSession(sessionId);

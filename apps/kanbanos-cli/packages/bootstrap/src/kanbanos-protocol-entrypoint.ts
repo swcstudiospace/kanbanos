@@ -1445,6 +1445,9 @@ export async function runKanbanOSProtocolAgent(
   // F-4/F-5: per-session epoch guarding in-flight refresh/retry/evict closures, and
   // entries are deleted on endSession/eviction so the map cannot grow unboundedly.
   const substrateMcpEpochBySession = new Map<string, number>();
+  // F-9: globally monotonic epochs — a reused sessionId never reissues an old
+  // epoch value, so stale endSession/evict calls are always detectable.
+  let substrateEpochCounter = 0;
   const substrateRegistry = new SubstrateSessionRegistry({
     enabled: () => substrateEnabledFlag,
     // F-43: host-supplied env (same channel as KANBANOS_SUBSTRATE_ENABLED / connector boot) wins over process.env.
@@ -1475,7 +1478,7 @@ export async function runKanbanOSProtocolAgent(
       // F-5: absent marker means untrusted — a first `attaching` publish must not refresh.
       if ((substrateMcpTrustedBySession.get(status.sessionId) ?? false) === trusted) return;
       substrateMcpTrustedBySession.set(status.sessionId, trusted);
-      const epoch = (substrateMcpEpochBySession.get(status.sessionId) ?? 0) + 1;
+      const epoch = ++substrateEpochCounter;
       substrateMcpEpochBySession.set(status.sessionId, epoch);
       const isCurrent = () =>
         substrateMcpEpochBySession.get(status.sessionId) === epoch &&
@@ -1508,7 +1511,7 @@ export async function runKanbanOSProtocolAgent(
               // flip it back so the next publish retries; on success keep `false`
               // so publishes for the evicted session do not refresh a deleted session.
               try {
-                await serverForCleanup?.evictSessionForFailedMcpRevocation(status.sessionId);
+                await serverForCleanup?.evictSessionForFailedMcpRevocation(status.sessionId, epoch);
                 // Only clean markers still owned by this closure: a reused
                 // sessionId may have registered (new epoch/trusted=true) during
                 // the eviction await; deleting then would erase its markers.
@@ -1589,7 +1592,11 @@ export async function runKanbanOSProtocolAgent(
     // F-5: expose the freshness-aware gate so refreshSessionMcpTrust does not
     // trust a stale `attached` state past the re-verify deadline.
     hasVerifiedAttach: (id: string) => substrateRegistry.hasVerifiedAttach(id),
-    endSession: (id: string) => {
+    substrateEpoch: (id: string) => substrateMcpEpochBySession.get(id),
+    endSession: (id: string, expectedEpoch?: number) => {
+      // F-9: epoch-guarded — a late cleanup for a previous incarnation must
+      // not delete a reused sessionId's markers/registry record.
+      if (expectedEpoch !== undefined && substrateMcpEpochBySession.get(id) !== expectedEpoch) return;
       substrateMcpTrustedBySession.delete(id);
       substrateMcpEpochBySession.delete(id);
       substrateRegistry.endSession(id);

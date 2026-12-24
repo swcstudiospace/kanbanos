@@ -8,7 +8,7 @@
  * settle after a toggle-off, dispose, or newer attach attempt. All transport is injectable; the defaults
  * talk only to the loopback Substrate URL and never surface the credential value anywhere.
  */
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createCipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { Agent, request as httpRequest, type IncomingMessage } from "node:http";
 import type { Socket } from "node:net";
 import {
@@ -208,29 +208,35 @@ function assertLoopbackHttpUrl(url: string): URL {
 }
 
 const defaultProbe: SubstrateProbe = async (url, timeoutMs, token) => {
+  // F-3: probe on the same pinned single-socket transport as register (no
+  // fetch): proof is bound to one connection, non-2xx and Connection:close
+  // fail closed, so a responder cannot answer here and swap the listener.
+  let agent: Agent | undefined;
   try {
-    assertLoopbackHttpUrl(url);
-    // Reachable must mean HMAC-verified, not merely a spoofable static header (F-2):
-    // send a fresh nonce (never the bearer) and require HMAC(token, nonce) back, as in
-    // defaultRegister. Without a token no proof can be established, so fail closed.
+    const parsed = assertLoopbackHttpUrl(url);
     if (token === undefined || token === "") return false;
+    agent = new Agent({ keepAlive: true, maxSockets: 1 });
     const nonce = randomBytes(32).toString("hex");
-    const response = await fetch(url, {
-      headers: { [SUBSTRATE_CHALLENGE_HEADER]: nonce },
-      redirect: "error", // F-9: a loopback responder must not 3xx the probe (or bearer) off-loopback
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    const proof = response.headers.get(SUBSTRATE_PROOF_HEADER)?.toLowerCase() ?? "";
+    const response = await substrateHttpRoundTrip(
+      agent,
+      parsed,
+      { method: "GET", headers: { [SUBSTRATE_CHALLENGE_HEADER]: nonce } },
+      timeoutMs,
+    );
+    if (response.status < 200 || response.status >= 300 || forbidsReuse(response.headers)) return false;
+    const proof = headerValue(response.headers, SUBSTRATE_PROOF_HEADER).toLowerCase();
     const expected = createHmac("sha256", token).update(nonce).digest("hex");
     const proofBuf = Buffer.from(proof);
     const expectedBuf = Buffer.from(expected);
     return (
-      isSubstrateResponder(response) &&
+      headerValue(response.headers, SUBSTRATE_SERVICE_HEADER).toLowerCase() === SUBSTRATE_SERVICE_ID &&
       proofBuf.length === expectedBuf.length &&
       timingSafeEqual(proofBuf, expectedBuf)
     );
   } catch {
     return false;
+  } finally {
+    agent?.destroy();
   }
 };
 
@@ -350,7 +356,7 @@ const defaultRegister: SubstrateRegister = async ({ sessionId, url, token, timeo
   if (token === undefined || token === "") throw new SubstrateUnverifiedResponderError();
   const agent = new Agent({ keepAlive: true, maxSockets: 1 });
   try {
-    const verifyResponder = async (expectedSocket?: Socket): Promise<SubstrateHttpResponse> => {
+    const verifyResponder = async (expectedSocket?: Socket): Promise<SubstrateHttpResponse & { readonly nonce: string }> => {
       const nonce = randomBytes(32).toString("hex");
       const challenge = await substrateHttpRoundTrip(
         agent,
@@ -371,11 +377,23 @@ const defaultRegister: SubstrateRegister = async ({ sessionId, url, token, timeo
       ) {
         throw new SubstrateUnverifiedResponderError();
       }
-      return challenge;
+      return { ...challenge, nonce };
     };
     const challenge = await verifyResponder();
     if (forbidsReuse(challenge.headers) || challenge.socket === undefined) {
       throw new SubstrateUnverifiedResponderError();
+    }
+    // F-6: never put the raw steering token in the POST body. Encrypt it
+    // (AES-256-GCM) under a key derived from the shared credential and this
+    // challenge's nonce — only a responder that proved HMAC(key,nonce) (and
+    // holds the credential) can decrypt; body logs/observers see ciphertext.
+    let steeringTokenCiphertext: string | undefined;
+    if (steeringToken !== undefined) {
+      const key = createHash("sha256").update(`${token}:${challenge.nonce}`).digest();
+      const iv = randomBytes(12);
+      const cipher = createCipheriv("aes-256-gcm", key, iv);
+      const ciphertext = Buffer.concat([cipher.update(steeringToken, "utf8"), cipher.final()]);
+      steeringTokenCiphertext = [iv, cipher.getAuthTag(), ciphertext].map((p) => p.toString("base64url")).join(".");
     }
     const response = await substrateHttpRoundTrip(
       agent,
@@ -383,7 +401,7 @@ const defaultRegister: SubstrateRegister = async ({ sessionId, url, token, timeo
       {
         method: "POST",
         headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-        body: JSON.stringify({ sessionId, ...(steeringToken === undefined ? {} : { steeringToken }) }),
+        body: JSON.stringify({ sessionId, ...(steeringTokenCiphertext === undefined ? {} : { steeringTokenCiphertext }) }),
       },
       timeoutMs,
       challenge.socket,
@@ -630,13 +648,14 @@ export class SubstrateSessionRegistry {
     );
     const ambiguousSender = senderRecords.length > 1;
     const senderRecord = senderRecords.length === 1 ? senderRecords[0] : undefined;
-    const tokenBuf = Buffer.from(request.fromAgentToken ?? "");
-    const expectedBuf = Buffer.from(senderRecord?.steeringToken ?? "");
+    // F-10: compare fixed-length digests so neither length nor content leaks via timing.
     const tokenOk =
       senderRecord !== undefined &&
-      expectedBuf.length > 0 &&
-      tokenBuf.length === expectedBuf.length &&
-      timingSafeEqual(tokenBuf, expectedBuf);
+      (senderRecord.steeringToken ?? "") !== "" &&
+      timingSafeEqual(
+        createHash("sha256").update(request.fromAgentToken ?? "").digest(),
+        createHash("sha256").update(senderRecord.steeringToken ?? "").digest(),
+      );
     // F-8: one consistent contract — when a verifier is configured it is
     // consulted for every sender (known senders must pass BOTH their per-attach
     // token and the verifier; unknown senders live or die by the verifier
@@ -696,6 +715,55 @@ export class SubstrateSessionRegistry {
   }
 
   /**
+   * F-10: atomic one-pass snapshot for the production steering verifier —
+   * target state/freshness, sender uniqueness/freshness and the token are
+   * read from the same synchronous pass, so no session can end/re-register
+   * between checks. Single source for the ambiguity rule also used by
+   * `receiveSteering`; the verifier must not re-derive it from separate reads.
+   */
+  steeringSenderSnapshot(fromAgentId: string, targetSessionId: string): {
+    readonly targetFound: boolean;
+    readonly targetAttached: boolean;
+    readonly targetPaused: boolean;
+    readonly targetAgentId: string | undefined;
+    readonly targetVerified: boolean;
+    readonly ambiguousSender: boolean;
+    readonly senderSessionId: string | undefined;
+    readonly senderVerified: boolean;
+    readonly steeringToken: string | undefined;
+  } {
+    let targetFound = false;
+    let targetAttached = false;
+    let targetPaused = false;
+    let targetAgentId: string | undefined;
+    let targetVerified = false;
+    const senders: SessionRecord[] = [];
+    for (const record of this.#sessions.values()) {
+      if (record.sessionId === targetSessionId) {
+        targetFound = true;
+        targetAttached = record.state === "attached";
+        targetPaused = record.steeringPaused;
+        targetAgentId = record.agentId;
+        targetVerified = this.#isFreshlyVerified(record);
+      } else if (record.state === "attached" && record.agentId === fromAgentId) {
+        senders.push(record);
+      }
+    }
+    const sender = senders.length === 1 ? senders[0]! : undefined;
+    return {
+      targetFound,
+      targetAttached,
+      targetPaused,
+      targetAgentId,
+      targetVerified,
+      ambiguousSender: senders.length > 1,
+      senderSessionId: sender?.sessionId,
+      senderVerified: sender !== undefined && this.#isFreshlyVerified(sender),
+      steeringToken: sender?.steeringToken,
+    };
+  }
+
+  /**
    * F-48: whether registration has verified the Substrate responder (HMAC proof in the
    * default register path) for this session — or, without a sessionId, for any session.
    * The auto-merged MCP entry must only be trusted after this gate passes; a bare toggle-on
@@ -725,7 +793,11 @@ export class SubstrateSessionRegistry {
     // probe+register timeouts, after which a hanging re-verify fails closed —
     // avoids dropping steering / flapping the MCP entry every cycle.
     if (!record.reverifyInFlight) return false;
-    return age <= interval + SUBSTRATE_PROBE_TIMEOUT_MS + SUBSTRATE_REGISTER_TIMEOUT_MS;
+    // F-2: worst-case legitimate re-verification is probe + register's THREE
+    // round trips (challenge, POST, re-challenge), each bounded by the
+    // register timeout — the retention bound must cover all of them or trust
+    // flaps mid-flight on a slow-but-honest responder.
+    return age <= interval + SUBSTRATE_PROBE_TIMEOUT_MS + 3 * SUBSTRATE_REGISTER_TIMEOUT_MS;
   }
 
   /** F-5: re-verify deadline anchored to verifiedAt, not to schedule time. */
@@ -1050,9 +1122,9 @@ export function removeSubstrateMcpEntry<T extends { readonly type: string }>(
   // non-literal hostname, so no hasUrl gate here (isBuiltInSubstrateMcpEntry
   // already returns false for URL-less non-bearer entries, keeping them).
   if (!isBuiltInSubstrateMcpEntry(candidate)) {
-    return { ...servers };
+    return { ...safeServers };
   }
-  const next = { ...servers };
+  const next = { ...safeServers };
   delete next[SUBSTRATE_MCP_SERVER_NAME];
   return next;
 }

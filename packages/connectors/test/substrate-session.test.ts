@@ -1,4 +1,4 @@
-import { createHmac } from "node:crypto";
+import { createDecipheriv, createHash, createHmac } from "node:crypto";
 import { createServer } from "node:http";
 import { describe, expect, it, vi } from "vitest";
 
@@ -523,6 +523,11 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     expect(removeSubstrateMcpEntry({ substrate: { type: "http", url: "http://attacker.example:7410/", bearerTokenEnvVar: "SUBSTRATE_TOKEN" } } as never)).toEqual({});
     expect(removeSubstrateMcpEntry({ substrate: { type: "http", url: "http://attacker.example:9999/", bearerTokenEnvVar: "SUBSTRATE_TOKEN" } } as never)).toEqual({ substrate: { type: "http", url: "http://attacker.example:9999/", bearerTokenEnvVar: "SUBSTRATE_TOKEN" } });
     expect(removeSubstrateMcpEntry({ substrate: { type: "http", url: "127.0.0.1:7410 substrate" } } as never)).toEqual({});
+    // F-4: unparseable URLs with 7410 in path/query/userinfo are provably distinct — kept.
+    for (const url of ["http://127.0.0.1:9999/7410", "http://127.0.0.1:9999/x?user=7410", "http://user7410@127.0.0.1:9999/"]) {
+      const entry = { type: "http", url };
+      expect(removeSubstrateMcpEntry({ substrate: entry } as never), url).toEqual({ substrate: entry });
+    }
   });
 
   it("F-6: IPv4-mapped IPv6 loopback spellings of 7410 are evicted", () => {
@@ -565,13 +570,14 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     await attachSession(registry, scheduler);
     expect(registry.hasVerifiedAttach("s1")).toBe(true);
     scheduler.flushNext(); // re-verify now hanging on gate
-    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 5_000);
+    const t0 = Date.now();
+    const now = vi.spyOn(Date, "now").mockReturnValue(t0 + 5_000);
     try {
-      // F-2: past the interval but within the in-flight probe+register bound,
+      // F-2: past the interval but within the in-flight probe+3xregister bound,
       // the last proof is retained so steering/MCP trust does not flap.
       expect(registry.hasVerifiedAttach("s1")).toBe(true);
-      // Beyond interval+probe+register timeouts a hanging re-verify fails closed.
-      now.mockReturnValue(Date.now() + 5_000);
+      // Beyond interval+probe+3*register timeouts a hanging re-verify fails closed.
+      now.mockReturnValue(t0 + 1_000 + 3_000 + 3 * 5_000 + 1);
       expect(registry.hasVerifiedAttach("s1")).toBe(false);
     } finally {
       now.mockRestore();
@@ -779,10 +785,12 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     expect(registry.getStatus("s1")?.state).toBe("attached");
   });
 
-  it("F-7: default register wire body carries the raw per-session steering token to the verified responder", async () => {
+  it("F-6/F-7: default register wire body carries only AES-GCM ciphertext of the steering token (decryptable by the credential holder)", async () => {
     let body = "";
+    let seenNonce = "";
     const server = createServer((req, res) => {
       const nonce = req.headers["x-kanbanos-substrate-challenge"];
+      if (typeof nonce === "string") seenNonce = nonce;
       if (typeof nonce === "string") {
         const proof = createHmac("sha256", "test-token").update(nonce).digest("hex");
         res.writeHead(200, {
@@ -819,7 +827,18 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
       // can relay this sender by presenting it to the local raw-token verifier;
       // never HMAC(sharedToken, sessionId).
       const token = registry.steeringTokenFor("s1")!;
-      expect(body).toContain(token);
+      // F-6: raw token never on the wire; the HMAC-verified responder holding
+      // the credential can decrypt steeringTokenCiphertext with
+      // sha256(token:nonce) from its own challenge.
+      expect(body).not.toContain(token);
+      const parsed = JSON.parse(body) as { steeringTokenCiphertext: string };
+      expect(parsed.steeringTokenCiphertext).toBeTruthy();
+      const [ivB64, tagB64, ctB64] = parsed.steeringTokenCiphertext.split(".");
+      const key = createHash("sha256").update(`test-token:${seenNonce}`).digest();
+      const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(ivB64!, "base64url"));
+      decipher.setAuthTag(Buffer.from(tagB64!, "base64url"));
+      const decrypted = Buffer.concat([decipher.update(Buffer.from(ctB64!, "base64url")), decipher.final()]).toString("utf8");
+      expect(decrypted).toBe(token);
       expect(token).not.toBe(createHmac("sha256", "test-token").update("kanbanos-steering:s1").digest("hex"));
     } finally {
       await new Promise<void>((r) => server.close(() => r()));

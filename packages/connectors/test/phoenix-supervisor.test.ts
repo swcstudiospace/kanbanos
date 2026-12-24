@@ -360,6 +360,12 @@ describe("PhoenixSupervisor", () => {
     }
   });
 
+  it("F-5: underscore/combined/header-value flag forms are rejected at construction", () => {
+    for (const binaryArgs of [["--header-value=abc"], ["--auth_token=abc"], ["--api-token-value"], ["-eFOO=bar"], ["-xetoken"]]) {
+      expect(() => new PhoenixSupervisor({ binaryPath: process.execPath, binaryArgs }), JSON.stringify(binaryArgs)).toThrow(/binaryArgs/);
+    }
+  });
+
   it("restart after stop generates a fresh bearer and resets the launch cap", async () => {
     const stub = makeStub();
     const supervisor = supervisorFor(stub, "good", { preferredPort: await freePort() });

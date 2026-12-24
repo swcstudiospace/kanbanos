@@ -20,7 +20,10 @@ function urlTargets7410(url: string): boolean {
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
     return parsed.port === "7410";
   } catch {
-    return url.includes("7410"); // unparseable: cannot prove a distinct port, fail closed
+    // Unparseable: only a colon-introduced authority port (`:7410`/`]:7410`)
+    // proves a 7410 target. A bare substring (path `/7410`, query, userinfo)
+    // must not evict a provably distinct user entry.
+    return /(?:^|:|\])7410(?:$|[\/?#\s])/.test(url);
   }
 }
 

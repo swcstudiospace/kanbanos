@@ -372,14 +372,18 @@ export class KanbanOSProtocolAgentServer {
    *  (mirrors toolkit toggle-off F-76): deregister substrate, drop the record so
    *  it cannot reach the stale 7410 entry again this boot, then close the app.
    *  Unknown sessions are a no-op — there is no live session to evict. */
-  async evictSessionForFailedMcpRevocation(sessionId: string): Promise<void> {
+  async evictSessionForFailedMcpRevocation(sessionId: string, expectedEpoch?: number): Promise<void> {
     const record = this.context.sessions.get(sessionId);
     if (record === undefined) return;
+    // F-9: a stale caller (epoch from a previous incarnation of this id) must
+    // not evict the session that now owns the id.
+    if (expectedEpoch !== undefined && this.context.substrate?.substrateEpoch?.(sessionId) !== expectedEpoch) return;
+    const epoch = this.context.substrate?.substrateEpoch?.(sessionId);
     // F-8: revocation first — deregister substrate and drop the record before
     // closing, so even a throwing close() cannot leave the stale token-bearing
     // 7410 entry reachable via the live record (or the last-good MCP snapshot
     // serving it) with no retry scheduled.
-    try { this.context.substrate?.endSession?.(sessionId); } catch { /* eviction continues */ }
+    try { epoch === undefined ? this.context.substrate?.endSession?.(sessionId) : this.context.substrate?.endSession?.(sessionId, epoch); } catch { /* eviction continues */ }
     this.context.sessions.delete(sessionId);
     // F-8: abort/clear MCP-UI calls+tools keyed by sessionId (toolkit toggle-off /
     // releaseSessionRecord parity) so they cannot bleed into a reused sessionId.
