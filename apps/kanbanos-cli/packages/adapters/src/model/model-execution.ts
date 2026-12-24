@@ -1332,7 +1332,11 @@ export function createOllamaChatFetch(
       if (cloudRawBody !== undefined) strippedBody = stripOllamaAssistantTextForToolsEnabled(cloudRawBody);
     }
     // Replay a consumed ReadableStream body when no stripper changed it.
-    if (strippedBody === undefined && init?.body instanceof ReadableStream) strippedBody = cloudRawBody;
+    // F-34: the stream may live on the Request itself (read via
+    // clone().text() above), not only in init.body.
+    const ollamaRequestStreamBody =
+      init?.body == null && input instanceof Request && input.body instanceof ReadableStream;
+    if (strippedBody === undefined && (init?.body instanceof ReadableStream || ollamaRequestStreamBody)) strippedBody = cloudRawBody;
     // redirect:"error" 同 Azure/Bedrock/Kiro/Vertex shim：host 校验挡不住可信端点
     // 返回 307/308（或该路径上的 MITM/代理）时 underlying 跟随重定向并把
     // POST body（prompt+history）重发到重定向目标——fetch 对 Authorization 的
@@ -1344,7 +1348,6 @@ export function createOllamaChatFetch(
         for (const [name, value] of new Headers(init.headers)) headers.set(name, value);
       }
       if (strippedBody !== undefined) headers.delete("content-length");
-      const request = new Request(rawUrl, input);
       const overrides: RequestInit & { duplex?: string } = { headers };
       const record = init as Record<string, unknown> | undefined;
       for (const key of ["method", "body", "signal", "mode", "credentials", "cache", "redirect", "referrer", "referrerPolicy", "integrity", "keepalive", "duplex"] as const) {
@@ -1355,7 +1358,17 @@ export function createOllamaChatFetch(
         overrides.body = strippedBody;
         delete (overrides as Record<string, unknown>)["duplex"];
       }
-      const reqResponse = await underlying(new Request(request, overrides as RequestInit));
+      // F-34: constructing a Request from the original (stream teed by
+      // clone().text() above) can throw on the disturbed/locked body;
+      // rebuild from the URL with the already-merged headers/body.
+      let builtRequest: Request;
+      try {
+        builtRequest = new Request(new Request(rawUrl, input), overrides as RequestInit);
+      } catch (error) {
+        if (strippedBody === undefined) throw error;
+        builtRequest = new Request(rawUrl, { ...overrides, method: init?.method ?? input.method, signal: init?.signal ?? input.signal, mode: init?.mode ?? input.mode, credentials: init?.credentials ?? input.credentials, cache: init?.cache ?? input.cache, referrer: init?.referrer ?? input.referrer, referrerPolicy: init?.referrerPolicy ?? input.referrerPolicy, integrity: init?.integrity ?? input.integrity, keepalive: init?.keepalive ?? input.keepalive } as RequestInit);
+      }
+      const reqResponse = await underlying(builtRequest);
       if (!isKeylessLoopback || !reqResponse.ok || !reqResponse.body) return reqResponse;
       return guardOllamaLoopbackResponse(reqResponse);
     }

@@ -325,16 +325,16 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     expect(seenInitHeader).toBe("1");
   });
 
-  it("google: nested non-text string arrays survive while text/content bare strings blank (F-34)", () => {
+  it("google: nested non-text string arrays blanked while kept tool payloads survive (F-33)", () => {
     const raw = JSON.stringify({
       tools: [{ functionDeclarations: [{ name: "f" }] }],
-      contents: [{ role: "model", parts: [{ text: POISON, metadata: ["KEEP-ME"] }] }],
-      input: [{ type: "model_output", content: [POISON] }],
+      contents: [{ role: "model", parts: [{ text: POISON, blocks: [POISON], metadata: ["KEEP-ME"] }] }],
+      input: [{ type: "model_output", content: [POISON], extra: [POISON] }],
     });
     const stripped = stripVertexAssistantTextForToolsEnabled(raw);
     expect(stripped).toBeDefined();
     expect(stripped).not.toContain(POISON);
-    expect(stripped).toContain("KEEP-ME");
+    expect(stripped).not.toContain("KEEP-ME");
   });
 
   it("google: kept tool payload nested text keys survive blanking (F-33)", () => {

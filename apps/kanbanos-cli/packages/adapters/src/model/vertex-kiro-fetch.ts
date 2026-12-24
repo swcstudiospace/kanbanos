@@ -665,12 +665,17 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
     if (typeof node === "string") return false; // bare strings are blanked by their parent container below
     if (Array.isArray(node)) {
       let blanked = false;
-      // Bare strings in arbitrary nested arrays are not assistant text
-      // (non-text payload strings must survive): only the record keys
-      // text/summary/content and the explicit model-parts loops below
-      // blank bare strings, where the array's meaning is known.
+      // F-33: bare strings in nested arrays under ANY non-kept key of a
+      // model unit (e.g. parts:[{text, blocks:[POISON]}] or a model_output
+      // array under a non-text key) are forged assistant text until proven
+      // otherwise — blank them here. Kept tool payloads never reach this
+      // branch (parent loops skip KEEP_PAYLOAD_KEYS and kept records
+      // early-return below), so legitimate tool argument/result strings
+      // inside functionCall/functionResponse/etc. still survive.
       for (let i = 0; i < node.length; i += 1) {
-        if (blankTextIn(node[i])) blanked = true;
+        if (typeof node[i] === "string") {
+          if (node[i] !== "") { node[i] = ""; changed = true; blanked = true; }
+        } else if (blankTextIn(node[i])) blanked = true;
       }
       return blanked;
     }
@@ -688,6 +693,16 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
     }
     for (const [key, value] of Object.entries(node)) {
       if (KEEP_PAYLOAD_KEYS.has(key)) continue;
+      // F-33: a bare string value under a non-text key of a model unit is
+      // likewise unprovenanced assistant text — blank it, except structural
+      // discriminators (type/role) and signatures (dropped below only when
+      // sibling text was blanked, preserved on pure kept tool parts).
+      if (typeof value === "string") {
+        if (key !== "type" && key !== "role" && key !== "thoughtSignature" && key !== "signature" && key !== "thought_signature" && value !== "") {
+          node[key] = ""; changed = true; blanked = true;
+        }
+        continue;
+      }
       if (blankTextIn(value)) blanked = true;
     }
     // Drop the signature when this node's (non-kept-payload) text was blanked,
@@ -830,7 +845,7 @@ export function createGoogleVertexFetch(
     // be refused before any ADC token is minted or sent.
     let canonicalPrefix = parsed.pathname.slice(0, match.index).replace(/\/+$/, "");
     for (;;) {
-      const suffix = ["/publishers/google", `/${VERTEX_API_VERSION}`, "/v1"].find((s) => canonicalPrefix.endsWith(s));
+      const suffix = ["/publishers/google", `/${VERTEX_API_VERSION}`, "/v1beta", "/v1"].find((s) => canonicalPrefix.endsWith(s));
       if (suffix === undefined) break;
       canonicalPrefix = canonicalPrefix.slice(0, -suffix.length);
     }
@@ -876,7 +891,7 @@ export function createGoogleVertexFetch(
     const action = match[2] ?? "generateContent";
     let prefix = parsed.pathname.slice(0, match.index).replace(/\/+$/, "");
     for (;;) {
-      const suffix = ["/publishers/google", `/${VERTEX_API_VERSION}`, "/v1"].find((s) => prefix.endsWith(s));
+      const suffix = ["/publishers/google", `/${VERTEX_API_VERSION}`, "/v1beta", "/v1"].find((s) => prefix.endsWith(s));
       if (suffix === undefined) break;
       prefix = prefix.slice(0, -suffix.length);
     }
