@@ -109,7 +109,20 @@ export async function receiveSubstrateSteering(
  */
 export function isLiveSubstrateMcpEntryStillPresent(entry: unknown): boolean {
   if (entry === undefined || entry === null || typeof entry !== "object") return false;
-  return isBuiltInSubstrateMcpEntry(entry);
+  const record = entry as Record<string, unknown>;
+  const transport = typeof record["type"] === "string" ? record["type"] : typeof record["transport"] === "string" ? record["transport"] : undefined;
+  if (transport !== undefined && transport.toLowerCase() === "stdio") return false;
+  if (isBuiltInSubstrateMcpEntry(entry)) return true;
+  const url = typeof record["url"] === "string" ? record["url"] : typeof record["serverUrl"] === "string" ? record["serverUrl"] : undefined;
+  if (url !== undefined) return false; // parseable/unparseable distinct URL already decided by predicate
+  // URL-less live projection ({status,transport,toolCount}): fail closed.
+  // A connected/connecting (or status-less) non-stdio entry after a
+  // revocation reload proves nothing about distinctness, so removal is
+  // NOT proved — treat as still present (caller retries/evicts). Only a
+  // terminal non-live status proves the entry is unreachable.
+  const status = typeof record["status"] === "string" ? record["status"].toLowerCase() : undefined;
+  if (status === "disconnected" || status === "disabled" || status === "failed" || status === "untrusted") return false;
+  return status === "connected" || status === "connecting" || status === undefined;
 }
 
 export async function toggleToolkitTool(

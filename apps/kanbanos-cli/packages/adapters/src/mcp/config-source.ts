@@ -144,20 +144,23 @@ function isProvablyBuiltInSubstrateEntry(entry: Record<string, unknown> | undefi
         ? entry["transport"]
         : undefined;
   if (transport !== undefined && transport.toLowerCase() === "stdio") return false;
-  if (entry["bearerTokenEnvVar"] === "SUBSTRATE_TOKEN") return true;
+  const bearer = entry["bearerTokenEnvVar"] === "SUBSTRATE_TOKEN";
   const url =
     typeof entry["url"] === "string"
       ? entry["url"]
       : typeof entry["serverUrl"] === "string"
         ? entry["serverUrl"]
         : undefined;
-  if (url === undefined) return false;
+  // Canonical mirror of connectors isBuiltInSubstrateMcpEntry: parseable
+  // distinct-port URLs are kept even with a SUBSTRATE_TOKEN bearer (user
+  // entry wins); loopback:7410, or bearer on port 7410 (any host), strips.
+  if (url === undefined) return bearer;
   try {
     const parsed = new URL(url);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
-    return parsed.port === "7410" && isLoopback7410Hostname(parsed.hostname);
+    return (parsed.port === "7410" && isLoopback7410Hostname(parsed.hostname)) || (bearer && parsed.port === "7410");
   } catch {
-    return /(127\.0\.0\.1\.?|127\.\d+|localhost\.+|0\.0\.0\.0|\[?::1\]?|0:0:0:0:0:0:0:1|::ffff:(127\.0\.0\.1|7f00:0*1)|0:0:0:0:0:ffff:7f00:0*1|2130706433|0x7f000001)[:/][^\s]*7410/.test(url) || (/7410/.test(url) && /(127\.|localhost|::1|::ffff:7f00:|2130706433|0x7f000001)/i.test(url));
+    return /(127\.0\.0\.1\.?|127\.\d+|localhost\.+|0\.0\.0\.0|\[?::1\]?|0:0:0:0:0:0:0:1|::ffff:(127\.0\.0\.1|7f00:0*1)|0:0:0:0:0:ffff:7f00:0*1|2130706433|0x7f000001)[:/][^\s]*7410/.test(url) || (/7410/.test(url) && /(127\.|localhost|::1|::ffff:7f00:|2130706433|0x7f000001)/i.test(url)) || (bearer && /7410/.test(url));
   }
 }
 

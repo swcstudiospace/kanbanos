@@ -1041,22 +1041,30 @@ export function isBuiltInSubstrateMcpEntry(value: unknown): boolean {
   // built-in http 7410 entry, even if it names SUBSTRATE_TOKEN as its bearer env var.
   const transport = typeof entry["type"] === "string" ? entry["type"] : typeof entry["transport"] === "string" ? entry["transport"] : undefined;
   if (transport !== undefined && transport.toLowerCase() === "stdio") return false;
-  // F-2: any non-stdio entry bearing SUBSTRATE_TOKEN is evictable regardless of
-  // hostname spelling/port — a DNS name/hosts entry resolving to 127.0.0.1:7410
-  // must not let the long-lived token reach a 7410 squatter after toggle-off.
-  if (entry["bearerTokenEnvVar"] === SUBSTRATE_TOKEN_ENV_VAR) return true;
+  const bearer = entry["bearerTokenEnvVar"] === SUBSTRATE_TOKEN_ENV_VAR;
   const url = typeof entry["url"] === "string" ? entry["url"] : typeof entry["serverUrl"] === "string" ? entry["serverUrl"] : undefined;
   if (url !== undefined) {
     try {
       const parsed = new URL(url);
-      // Any http/https spelling resolving to loopback:7410 is evictable; a distinct
-      // address (e.g. a user entry on 9999) is kept even with a substrate bearer var.
-      return (parsed.protocol === "http:" || parsed.protocol === "https:") && isLoopback7410Hostname(parsed.hostname) && parsed.port === "7410";
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+      // Canonical (mirrored exactly in adapters config-source): a parseable
+      // loopback:7410 URL is built-in regardless of bearer. A parseable
+      // distinct-port URL is a user entry and is KEPT even when it bears
+      // SUBSTRATE_TOKEN (user entry wins; F-5) — except a bearer-bearing
+      // entry on the substrate port itself (any host, e.g. a DNS/hosts name
+      // resolving to 127.0.0.1:7410), which must not present the token to a
+      // 7410 squatter after toggle-off.
+      return (isLoopback7410Hostname(parsed.hostname) && parsed.port === "7410") || (bearer && parsed.port === "7410");
     } catch {
       // F-3: mirror adapters config-source fallback exactly, incl. IPv4-mapped forms.
-      return /(127\.0\.0\.1\.?|127\.\d+|localhost\.+|0\.0\.0\.0|\[?::1\]?|0:0:0:0:0:0:0:1|::ffff:(127\.0\.0\.1|7f00:0*1)|0:0:0:0:0:ffff:7f00:0*1|2130706433|0x7f000001)[:/][^\s]*7410/.test(url) || (/7410/.test(url) && /(127\.|localhost|::1|::ffff:7f00:|2130706433|0x7f000001)/i.test(url));
+      // Unparseable + bearer on a 7410-looking string cannot prove distinctness.
+      return /(127\.0\.0\.1\.?|127\.\d+|localhost\.+|0\.0\.0\.0|\[?::1\]?|0:0:0:0:0:0:0:1|::ffff:(127\.0\.0\.1|7f00:0*1)|0:0:0:0:0:ffff:7f00:0*1|2130706433|0x7f000001)[:/][^\s]*7410/.test(url) || (/7410/.test(url) && /(127\.|localhost|::1|::ffff:7f00:|2130706433|0x7f000001)/i.test(url)) || (bearer && /7410/.test(url));
     }
   }
+  // URL-less: a SUBSTRATE_TOKEN-bearing config entry cannot prove a distinct
+  // port, so it is evictable; URL-less without bearer is kept at config level
+  // (the toolkit live-check separately fail-closes on the live projection).
+  if (bearer) return true;
   // F-3: URL-less entries (the real listMcpServers() McpServerStatus projection
   // {status,transport,toolCount} and {type:'http'} without url) prove nothing: a
   // user-defined substrate entry on a distinct non-7410 port is indistinguishable

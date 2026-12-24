@@ -97,6 +97,7 @@ import {
 import {
   getSubstrateAttachStatus,
   getToolkitSnapshot,
+  isLiveSubstrateMcpEntryStillPresent,
   pauseSubstrateSteering,
   receiveSubstrateSteering,
   toggleToolkitTool,
@@ -345,17 +346,26 @@ export class KanbanOSProtocolAgentServer {
     if (typeof record.app.reloadWorkspaceMcpTrust !== "function") {
       throw new Error(`refreshSessionMcpTrust: reloadWorkspaceMcpTrust unavailable for session ${sessionId}`);
     }
-    // F-5: bare `attached` is stale once HMAC proof passes the re-verify
-    // interval; require attached AND fresh proof. F-4: no post-reload live
-    // verification — the real listMcpServers() projection is URL-less, so
-    // isLiveSubstrateMcpEntryStillPresent is false for a stale entry and
-    // could never throw to trigger retry/evict. Revocation relies on the
-    // reload re-prepare (config-source strips provably built-in entries on
-    // prepare failure; prepare removes substrate when untrusted) resolving.
-    void (this.context.substrate !== undefined &&
-      (this.context.substrate.attachStatus(sessionId) ?? []).some((status) => status.state === "attached") &&
-      this.context.substrate.hasVerifiedAttach?.(sessionId) === true);
     await record.app.reloadWorkspaceMcpTrust();
+    // F-3/F-5: fail closed. Trusted = attached AND fresh HMAC proof
+    // (absent checker = untrusted). When untrusted, revocation must be
+    // proved post-reload: a still-present live substrate entry (incl.
+    // URL-less connected projection, via isLiveSubstrate) throws so the
+    // entrypoint retry/evict path fires instead of treating it as success.
+    const substrate = this.context.substrate;
+    if (substrate === undefined) return;
+    const trustedNow =
+      (substrate.attachStatus(sessionId) ?? []).some((status) => status.state === "attached") &&
+      substrate.hasVerifiedAttach?.(sessionId) === true;
+    if (trustedNow) return;
+    if (typeof record.app.listMcpServers !== "function") {
+      throw new Error(`refreshSessionMcpTrust: listMcpServers unavailable; cannot verify substrate revocation for session ${sessionId}`);
+    }
+    const live = await record.app.listMcpServers();
+    const entry = live !== null && typeof live === "object" ? (live as Record<string, unknown>)["substrate"] : undefined;
+    if (isLiveSubstrateMcpEntryStillPresent(entry)) {
+      throw new Error(`refreshSessionMcpTrust: substrate MCP entry still live after revocation reload for session ${sessionId}`);
+    }
   }
 
   /** F-88: evict a live session whose substrate MCP trust could not be revoked

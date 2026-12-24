@@ -516,10 +516,11 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     const stdioBearer = { type: "stdio", command: "mine", bearerTokenEnvVar: "SUBSTRATE_TOKEN" };
     expect(removeSubstrateMcpEntry({ substrate: stdioBearer } as never)).toEqual({ substrate: stdioBearer });
     const distinctBearer = { type: "http", url: "http://127.0.0.1:9999/", bearerTokenEnvVar: "SUBSTRATE_TOKEN" };
-    // F-2: SUBSTRATE_TOKEN-bearing entries are evicted regardless of hostname/port (DNS/hosts may resolve to 127.0.0.1:7410).
-    expect(removeSubstrateMcpEntry({ substrate: distinctBearer } as never)).toEqual({});
+    // F-5: a parseable distinct-port user entry is KEPT even with SUBSTRATE_TOKEN (user entry wins).
+    // Bearer on the substrate port itself (any host) is still evicted (DNS/hosts may resolve to 7410).
+    expect(removeSubstrateMcpEntry({ substrate: distinctBearer } as never)).toEqual({ substrate: distinctBearer });
     expect(removeSubstrateMcpEntry({ substrate: { type: "http", url: "http://attacker.example:7410/", bearerTokenEnvVar: "SUBSTRATE_TOKEN" } } as never)).toEqual({});
-    expect(removeSubstrateMcpEntry({ substrate: { type: "http", url: "http://attacker.example:9999/", bearerTokenEnvVar: "SUBSTRATE_TOKEN" } } as never)).toEqual({});
+    expect(removeSubstrateMcpEntry({ substrate: { type: "http", url: "http://attacker.example:9999/", bearerTokenEnvVar: "SUBSTRATE_TOKEN" } } as never)).toEqual({ substrate: { type: "http", url: "http://attacker.example:9999/", bearerTokenEnvVar: "SUBSTRATE_TOKEN" } });
     expect(removeSubstrateMcpEntry({ substrate: { type: "http", url: "127.0.0.1:7410 substrate" } } as never)).toEqual({});
   });
 
