@@ -890,6 +890,30 @@ describe("bedrock-converse-stream wire mapping", () => {
     expect(cancelled).toBe(true);
   });
 
+  it("oversized STS GetCallerIdentity response is cancelled past the cap and fails closed", async () => {
+    let cancelled = false;
+    const chunk = new TextEncoder().encode("x".repeat(64 * 1024));
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        // Valid <Account> up front: passing must not fall out of truncation.
+        controller.enqueue(new TextEncoder().encode(`<GetCallerIdentityResponse><Account>123456789012</Account>`));
+        for (let i = 0; i < 4; i++) controller.enqueue(chunk);
+        controller.close();
+      },
+      cancel() { cancelled = true; },
+    });
+    const stsFetch = vi.fn<typeof fetch>(async () => new Response(body, { status: 200 }));
+    const converseFetch = vi.fn<typeof fetch>(async () => new Response(bedrockFrames()));
+    // Distinct keys bypass the caller-identity cache keyed on credentials.
+    const credentials = JSON.stringify({ accessKeyId: "AKIAOVERSIZEDSTSKEY01", secretAccessKey: "test-secret-access-key-for-oversized-sts", region: "eu-west-1", accountId: "123456789012" });
+    const shim = createBedrockConverseFetch(converseFetch, { apiKey: credentials, stsFetch });
+    await expect(
+      shim("https://bedrock-runtime.eu-west-1.amazonaws.com/chat/completions", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) }),
+    ).rejects.toThrow(/could not be verified against STS GetCallerIdentity/);
+    expect(cancelled).toBe(true);
+    expect(converseFetch).not.toHaveBeenCalled();
+  });
+
   it("non-ok null-body error does not read via unbounded arrayBuffer()", async () => {
     const upstream = new Response(null, { status: 400 });
     const readSpy = vi.spyOn(upstream, "arrayBuffer");

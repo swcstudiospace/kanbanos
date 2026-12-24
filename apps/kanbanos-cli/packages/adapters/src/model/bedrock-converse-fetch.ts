@@ -931,6 +931,41 @@ async function readFetchRequestText(
 // SigV4-signing the full payload into the attacker's own account.
 const bedrockCallerIdentityCache = new Map<string, Promise<boolean>>();
 
+/** GetCallerIdentity XML is normally well under 1KiB; 64KiB is a generous
+ * yet small cap. A compromised endpoint/proxy on the allowlisted STS host
+ * must not force unbounded allocation via response.text(). */
+const MAX_STS_CALLER_IDENTITY_RESPONSE_BYTES = 64 * 1024;
+
+/** Bounded STS-response read (mirrors the Vertex token-response reader):
+ * cancel past the cap and throw — never truncate-and-accept — so the
+ * caller fails closed. */
+async function readBoundedStsCallerIdentityText(response: Response): Promise<string> {
+  if (response.body === null) {
+    throw new Error("Amazon Bedrock STS GetCallerIdentity response body is missing; refusing an unbounded read past the 64KiB size limit");
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.length;
+      if (total > MAX_STS_CALLER_IDENTITY_RESPONSE_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        throw new Error("Amazon Bedrock STS GetCallerIdentity response exceeds the 64KiB size limit");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) { out.set(chunk, offset); offset += chunk.length; }
+  return new TextDecoder().decode(out);
+}
+
 function verifyBedrockCallerIdentity(
   underlying: typeof fetch,
   credentials: BedrockCredentials,
@@ -962,7 +997,7 @@ function verifyBedrockCallerIdentity(
       if (credentials.sessionToken !== undefined) headers["x-amz-security-token"] = credentials.sessionToken;
       const response = await underlying(`https://${host}/`, { method: "POST", headers, body, redirect: "error" });
       if (!response.ok) return false;
-      const text = await response.text();
+      const text = await readBoundedStsCallerIdentityText(response);
       const account = /<Account>(\d{12})<\/Account>/.exec(text)?.[1];
       return account !== undefined && account === credentials.accountId;
     } catch {
