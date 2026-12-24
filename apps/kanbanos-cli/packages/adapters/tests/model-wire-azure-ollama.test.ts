@@ -270,6 +270,7 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     }
     const ok = createAzureOpenAIResponsesFetch(underlying, "azure-key", { expectedBaseUrl: "https://example.openai.azure.com/openai/v1" });
     await expect(ok("https://example.openai.azure.com/openai/v1/responses", { method: "POST", body: new FormData() })).rejects.toThrow(/unsupported/);
+    await expect(ok("https://example.openai.azure.com/openai/v1/responses", { method: "POST", body: new Uint8Array(16 * 1024 * 1024 + 1) })).rejects.toThrow(/size limit/);
     expect(underlying).not.toHaveBeenCalled();
   });
 

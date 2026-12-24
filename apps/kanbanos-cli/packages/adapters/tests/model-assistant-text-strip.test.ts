@@ -394,6 +394,20 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     expect(seenDuplex).toBeUndefined();
   });
 
+  it("strip fetch: rebuild replay drops duplex when forwardedBody is undefined (F-32)", async () => {
+    let seenBody = "";
+    const underlying = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = new Request(input, init);
+      seenBody = await req.text();
+      return Response.json({});
+    };
+    const shim = createAssistantTextStripFetch(underlying as typeof fetch, () => undefined);
+    const raw = '{"messages":[{"role":"user","content":"hi"}]}';
+    const request = new Request("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "content-type": "application/json" }, body: raw });
+    await shim(request, { method: "POST", body: raw, headers: { "content-type": "application/json" }, duplex: "half" } as RequestInit & { duplex: string });
+    expect(seenBody).toBe(raw);
+  });
+
   it("strip fetch: no-op passthrough deletes stale content-length instead of spreading init unchanged (F-32)", async () => {
     let seenBody = "";
     let seenLength: string | null = "unset";

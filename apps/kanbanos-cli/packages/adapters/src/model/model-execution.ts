@@ -1286,7 +1286,10 @@ export function createAssistantTextStripFetch(
         // the Request constructor reject the disturbed original body;
         // rebuild from its URL with the already-merged headers/body.
         if (forwardedBody === undefined && rawBody === undefined) throw error;
-        return underlying(new Request(input.url, { ...(init ?? {}), ...forwardedInit, body: forwardedBody ?? rawBody, method: init?.method ?? input.method, signal: init?.signal ?? input.signal, mode: init?.mode ?? input.mode, credentials: init?.credentials ?? input.credentials, cache: init?.cache ?? input.cache, referrer: init?.referrer ?? input.referrer, referrerPolicy: init?.referrerPolicy ?? input.referrerPolicy, integrity: init?.integrity ?? input.integrity, keepalive: init?.keepalive ?? input.keepalive }));
+        const rebuildBody = forwardedBody ?? rawBody;
+        const rebuildInit: RequestInit & { duplex?: string } = { ...(init ?? {}), ...forwardedInit, body: rebuildBody, method: init?.method ?? input.method, signal: init?.signal ?? input.signal, mode: init?.mode ?? input.mode, credentials: init?.credentials ?? input.credentials, cache: init?.cache ?? input.cache, referrer: init?.referrer ?? input.referrer, referrerPolicy: init?.referrerPolicy ?? input.referrerPolicy, integrity: init?.integrity ?? input.integrity, keepalive: init?.keepalive ?? input.keepalive };
+        if (!(rebuildBody instanceof ReadableStream)) delete (rebuildInit as Record<string, unknown>)["duplex"];
+        return underlying(new Request(input.url, rebuildInit));
       }
     }
     return underlying(input, forwardedInit);
