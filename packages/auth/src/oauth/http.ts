@@ -30,12 +30,8 @@ export function parseRetryAfter(value: string | null, nowMs: number): number | u
 /** Hard cap on a token-endpoint response body; anything larger is a protocol error. */
 export const MAX_RESPONSE_BODY_BYTES = 1_048_576;
 
-/**
- * Reads a response body with a byte cap, cancelling the stream once the cap is exceeded.
- * The reader is also cancelled on `signal` abort, so a FetchLike that ignores its
- * AbortSignal cannot leave a pending read behind once the deadline race settles.
- */
-async function readBodyBounded(response: Response, signal?: AbortSignal): Promise<string> {
+/** Reads a response body with a byte cap, cancelling the stream once the cap is exceeded. */
+async function readBodyBounded(response: Response): Promise<string> {
   if (response.body === null) {
     // A null body carries no bytes by definition; never fall back to text()
     // here, which would buffer an unbounded payload before any cap could apply
@@ -48,30 +44,17 @@ async function readBodyBounded(response: Response, signal?: AbortSignal): Promis
     return "";
   }
   const reader = response.body.getReader();
-  const cancelOnAbort = (): void => {
-    void reader.cancel().catch(() => undefined);
-  };
-  if (signal?.aborted === true) {
-    cancelOnAbort();
-  } else {
-    signal?.addEventListener("abort", cancelOnAbort, { once: true });
-  }
   const chunks: Uint8Array[] = [];
   let total = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > MAX_RESPONSE_BODY_BYTES) {
-        await reader.cancel().catch(() => undefined);
-        throw new AuthError("protocol_error", "token endpoint response is too large");
-      }
-      chunks.push(value);
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > MAX_RESPONSE_BODY_BYTES) {
+      await reader.cancel().catch(() => undefined);
+      throw new AuthError("protocol_error", "token endpoint response is too large");
     }
-  } finally {
-    signal?.removeEventListener("abort", cancelOnAbort);
-    reader.releaseLock();
+    chunks.push(value);
   }
   const merged = new Uint8Array(total);
   let offset = 0;
@@ -139,7 +122,7 @@ export async function boundedFetch(
   }
   let text: string;
   try {
-    text = await Promise.race([readBodyBounded(response, controller.signal), deadline]);
+    text = await Promise.race([readBodyBounded(response), deadline]);
   } catch (error) {
     if (timedOut) {
       throw new AuthError("offline", "network response timed out");
@@ -151,25 +134,10 @@ export async function boundedFetch(
   } finally {
     cleanup();
   }
-  const buffered = new Response(text === "" ? null : text, {
+  return new Response(text === "" ? null : text, {
     status: response.status,
-    statusText: response.statusText,
     headers: response.headers,
   });
-  // The Response constructor drops url/redirected/type (and trailers); restore the
-  // read-only fields callers may inspect so buffering is not observable there.
-  for (const [key, value] of [
-    ["url", response.url],
-    ["redirected", response.redirected],
-    ["type", response.type],
-  ] as const) {
-    try {
-      Object.defineProperty(buffered, key, { value, configurable: true });
-    } catch {
-      // A non-extensible Response keeps constructor defaults; status/headers/body are intact.
-    }
-  }
-  return buffered;
 }
 
 export interface PostFormOptions {

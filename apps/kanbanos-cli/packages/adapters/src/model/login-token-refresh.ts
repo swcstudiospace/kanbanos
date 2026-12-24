@@ -79,22 +79,6 @@ function credentialKeys(loginProviderId: string): readonly string[] {
   ];
 }
 
-/** Refresh sends the stored refresh_token: only ever POST it to a credential-free https endpoint. */
-function isValidRefreshEndpoint(loginProviderId: string, endpoint: string | undefined): boolean {
-  if (!endpoint) return false;
-  try {
-    const url = new URL(endpoint);
-    if (url.protocol !== "https:" || url.username !== "" || url.password !== "") return false;
-    if (loginProviderId === "xai-oauth") {
-      const host = url.hostname.toLowerCase();
-      return host === "x.ai" || host.endsWith(".x.ai");
-    }
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 function isSnowflakeEndpoint(endpoint: string | null | undefined): boolean {
   if (typeof endpoint !== "string" || endpoint === "") return false;
   try {
@@ -136,14 +120,7 @@ export async function resolveFreshLoginAccessToken(
     loginAccessToken == null &&
     deps.staticFallback !== undefined &&
     deps.staticFallback === stored[accessKey];
-  // Only a present user key that differs from the login-issued marker short-circuits.
-  // With no configured key, a fresh/refreshable stored login token is still usable.
-  if (
-    spec.sharedTemplate &&
-    !isLegacyLoginIssued &&
-    deps.staticFallback !== undefined &&
-    deps.staticFallback !== loginAccessToken
-  ) {
+  if (spec.sharedTemplate && !isLegacyLoginIssued && deps.staticFallback !== loginAccessToken) {
     return deps.staticFallback;
   }
   if (stored[accessKey] && isFresh(stored, prefix, deps.now())) {
@@ -161,12 +138,11 @@ export async function resolveFreshLoginAccessToken(
     return undefined;
   }
 
-  const clientId = spec.clientId || stored[`${prefix}:client_id`] || undefined;
+  const clientId = spec.clientId ?? stored[`${prefix}:client_id`];
   const tokenEndpoint =
-    spec.tokenEndpoint?.(stored[`${prefix}:endpoint`] ?? undefined) ||
-    stored[`${prefix}:token_endpoint`] ||
-    undefined;
-  if (!clientId || !isValidRefreshEndpoint(spec.loginProviderId, tokenEndpoint)) return undefined;
+    spec.tokenEndpoint?.(stored[`${prefix}:endpoint`] ?? undefined) ??
+    stored[`${prefix}:token_endpoint`];
+  if (!clientId || !tokenEndpoint) return undefined;
 
   const form = new URLSearchParams({
     grant_type: "refresh_token",

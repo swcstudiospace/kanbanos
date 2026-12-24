@@ -77,8 +77,6 @@ export type {
 const DEFAULT_LOGIN_TIMEOUT_MS = 10 * 60 * 1000;
 /** 终态结果至少保留这么久，让瞬时超时后的重复 poll 仍能拿到同一终态。 */
 const TERMINAL_RETENTION_MS = 5 * 60 * 1000;
-/** How long cancel waits for an in-flight poll to win before cancelling anyway. */
-const CANCEL_GRACE_MS = 1000;
 const LOOPBACK_PATH = "/callback";
 interface SessionBase {
   readonly loginId: string;
@@ -413,20 +411,9 @@ export class ProviderLoginEngine {
 
   /** Resolves true only when a live session was cancelled. */
   async cancel(loginId: string): Promise<boolean> {
-    // A poll already settling this login wins if it settles promptly; bound the wait so a
-    // slow network poll (up to the request timeout) cannot hang UI cancel. If the poll is
-    // still in flight after the grace, record `cancelled` first (terminal results are
-    // first-wins) and dispose without waiting for the poll.
+    // A poll already settling this login wins: wait for it, then cancel only if the session survived.
     const inFlight = this.inFlight.get(loginId);
-    if (inFlight !== undefined) {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const grace = new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, CANCEL_GRACE_MS);
-        timer.unref?.();
-      });
-      await Promise.race([inFlight, grace]);
-      if (timer !== undefined) clearTimeout(timer);
-    }
+    if (inFlight !== undefined) await inFlight;
     const session = this.sessions.get(loginId);
     if (session === undefined) return false;
     // Record the terminal result first so a poll interleaved with the disposal below (which awaits
@@ -574,9 +561,7 @@ export class ProviderLoginEngine {
           status: "complete",
           credential,
           ...(apiKey === undefined ? {} : { apiKey }),
-          // Post-exchange providers (muse-code-key / github-copilot-token) do not use a
-          // standard refresh_token grant against this endpoint; emit no refresh client.
-          ...(credential.refreshToken === undefined || session.flow.afterExchange !== undefined
+          ...(credential.refreshToken === undefined
             ? {}
             : {
                 refreshClient: {
@@ -696,16 +681,14 @@ export class ProviderLoginEngine {
     // Publish the terminal result before waiting on the loopback shutdown: a concurrent poll in
     // that window sees `complete` instead of an unknown session.
     this.sessions.delete(session.loginId);
-    const { clientId, tokenEndpoint, tokenRequestBody, tokenResponse } = session.flow;
+    const { clientId, tokenEndpoint, tokenRequestBody } = session.flow;
     const result = this.finish(session, {
       status: "complete",
       credential,
-      // json-code-verifier providers (Devin) have no refresh_token grant, and a
-      // devin-cli-token "refresh" value is the JWT itself, not a refresh_token.
+      // json-code-verifier providers (Devin) have no refresh_token grant.
       ...(credential.refreshToken === undefined ||
       clientId === undefined ||
-      tokenRequestBody !== undefined ||
-      tokenResponse === "devin-cli-token"
+      tokenRequestBody !== undefined
         ? {}
         : { refreshClient: { clientId, tokenEndpoint } }),
     });
@@ -727,10 +710,6 @@ export class ProviderLoginEngine {
 
   /** Records a terminal poll result so repeated polls are idempotent (at least TERMINAL_RETENTION_MS). */
   private finish(session: SessionBase, result: ProviderLoginPoll): ProviderLoginPoll {
-    // First terminal result wins: a cancel recorded while a slow poll is still in
-    // flight must not be overwritten when that poll later completes.
-    const existing = this.terminal.get(session.loginId);
-    if (existing !== undefined && this.deps.now() < existing.deadlineAt) return existing.result;
     this.terminal.set(session.loginId, {
       result,
       deadlineAt: Math.max(session.deadlineAt, this.deps.now() + TERMINAL_RETENTION_MS),

@@ -350,50 +350,6 @@ describe("login token refresh — race and fallback paths", () => {
     ).resolves.toBeUndefined();
   });
 
-  it("uses a fresh stored token when no static key is configured on a shared template", async () => {
-    const xaiSpec = loginRefreshSpecFor({
-      access: { type: "api-key" } as never,
-      templateId: "xai" as never,
-    })!;
-    const fake = fakeStore({
-      "provider:xai-oauth:access_token": "fresh-tok",
-      "provider:xai-oauth:login_access_token": "issued-tok",
-      "provider:xai-oauth:expires_at": String(NOW + 3_600_000),
-    });
-    const fetchFn = (async () => {
-      throw new Error("must not fetch");
-    }) as typeof fetch;
-    await expect(
-      resolveFreshLoginAccessToken(depsWith(fake.store, fetchFn), xaiSpec),
-    ).resolves.toBe("fresh-tok");
-  });
-
-  it("refuses to POST the refresh token to a non-https or off-xAI stored endpoint", async () => {
-    const xaiSpec = loginRefreshSpecFor({
-      access: { type: "api-key" } as never,
-      templateId: "xai" as never,
-    })!;
-    for (const endpoint of ["http://auth.x.ai/token", "https://evil.example/token"]) {
-      const fake = fakeStore({
-        "provider:xai-oauth:access_token": "stale-tok",
-        "provider:xai-oauth:login_access_token": "stale-tok",
-        "provider:xai-oauth:refresh_token": "x-ref-1",
-        "provider:xai-oauth:expires_at": String(NOW - 1000),
-        "provider:xai-oauth:client_id": "x-client",
-        "provider:xai-oauth:token_endpoint": endpoint,
-      });
-      const fetchFn = (async () => {
-        throw new Error("must not fetch");
-      }) as typeof fetch;
-      await expect(
-        resolveFreshLoginAccessToken(
-          { ...depsWith(fake.store, fetchFn), staticFallback: "stale-tok" },
-          xaiSpec,
-        ),
-      ).resolves.toBeUndefined();
-    }
-  });
-
   it("returns a fresh pre-PR legacy login token from the store", async () => {
     const xaiSpec = loginRefreshSpecFor({
       access: { type: "api-key" } as never,

@@ -54,8 +54,6 @@ export type ProviderLoginCredentialSink = (
   providerId: string,
   credential: OAuthCredential,
   refreshClient?: ProviderRefreshClient,
-  /** Materialized provider key when a post-exchange step minted one (differs from the OAuth token). */
-  providerApiKey?: string,
 ) => Promise<void>;
 
 /**
@@ -102,14 +100,12 @@ export function validateProviderFields(
 export function createSharedCredentialSink(
   store: Pick<SharedKanbanOSCredentialStore, "updateMany">,
 ): ProviderLoginCredentialSink {
-  return async (providerId, credential, refreshClient, providerApiKey) => {
+  return async (providerId, credential, refreshClient) => {
     const prefix = `${CREDENTIAL_KEY_PREFIX}:${providerId}`;
     await store.updateMany({
       [`${prefix}:access_token`]: credential.accessToken.reveal(),
       // 登录签发的原始 token（刷新不改写）：runtime 用它区分登录建的 provider 与用户手填的 key。
-      // 标记的是物化到 Personal Provider 的 key：后置步骤换发 key 时它与 OAuth token 不同，
-      // runtime 拿配置静态 key 与此标记比对，标记写 OAuth token 则永不匹配、刷新永不接管。
-      [`${prefix}:login_access_token`]: providerApiKey ?? credential.accessToken.reveal(),
+      [`${prefix}:login_access_token`]: credential.accessToken.reveal(),
       [`${prefix}:client_id`]: refreshClient?.clientId ?? null,
       [`${prefix}:token_endpoint`]: refreshClient?.tokenEndpoint ?? null,
       [`${prefix}:refresh_token`]: credential.refreshToken?.reveal() ?? null,
@@ -229,34 +225,7 @@ function substituteEndpointTokens(
  * 能直接使用该供应商。同一登录建过且仍在的 Personal Provider 原地更新；用户自建的不动。
  * 返回写入的 providerId 列表；没有匹配模板时为空。
  */
-/** In-process queue per login provider: concurrent materializations must not both create. */
-const materializeChains = new Map<string, Promise<void>>();
-
 export async function materializeLoginProvider(
-  configService: Pick<
-    ProviderConfigService,
-    "read" | "createPersonalProvider" | "savePersonalProviderOverlay"
-  >,
-  input: Parameters<typeof materializeLoginProviderLocked>[1],
-): Promise<readonly string[]> {
-  const key = input.providerId;
-  const previous = materializeChains.get(key) ?? Promise.resolve();
-  let release: () => void = () => undefined;
-  const current = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const tail = previous.then(() => current);
-  materializeChains.set(key, tail);
-  await previous;
-  try {
-    return await materializeLoginProviderLocked(configService, input);
-  } finally {
-    release();
-    if (materializeChains.get(key) === tail) materializeChains.delete(key);
-  }
-}
-
-async function materializeLoginProviderLocked(
   configService: Pick<
     ProviderConfigService,
     "read" | "createPersonalProvider" | "savePersonalProviderOverlay"
@@ -294,10 +263,7 @@ async function materializeLoginProviderLocked(
   const saveOrigins = async (next: Readonly<Record<string, string>>): Promise<void> => {
     if (input.origins === undefined) return;
     try {
-      // Reload and merge so a snapshot taken at start cannot clobber origins another
-      // process recorded for other templates in the meantime.
-      const latest = await input.origins.load(input.providerId).catch(() => ({}));
-      await input.origins.save(input.providerId, { ...latest, ...next });
+      await input.origins.save(input.providerId, next);
     } catch (error) {
       let byProvider = pendingLoginProviderOrigins.get(input.origins);
       if (byProvider === undefined) {
@@ -339,15 +305,8 @@ async function materializeLoginProviderLocked(
       providerIds.push(recorded);
       continue;
     }
-    // 记录的来源 provider 已被用户删除：丢弃过期来源行，随后新建并写回新来源。
-    if (recorded !== undefined && existing === undefined) {
-      origins = Object.fromEntries(
-        Object.entries(origins).filter(([id]) => id !== templateId),
-      );
-    }
     // origins.save 曾失败时上一轮已建的 provider 无来源记录：按模板 + 登录 token 找回它原地更新，
-    // 不再新建一个并把旧的孤儿留在过期 key 上。仅当本进程有 pending 记忆时才认领，
-    // 免得把用户手建、key 恰为同一 token 的 provider 误判为登录所建。
+    // 不再新建一个并把旧的孤儿留在过期 key 上。
     const personalProviders = snapshot.personalProviders;
     const candidateIds: readonly string[] =
       typeof personalProviders.keys === "function"
@@ -362,7 +321,7 @@ async function materializeLoginProviderLocked(
           ?.apiKey === input.accessToken,
     );
     const orphan = orphanId === undefined ? undefined : snapshot.personalProviders.get(orphanId);
-    if (pendingForProvider !== undefined && orphanId !== undefined && orphan !== undefined) {
+    if (orphanId !== undefined && orphan !== undefined) {
       await configService.savePersonalProviderOverlay(orphanId, orphan.overlay(loginConfig));
       origins = { ...origins, [templateId]: orphanId };
       await saveOrigins(origins);
@@ -537,12 +496,7 @@ export function createProviderLoginPort(
           if (persisting.has(params.loginId)) return { status: "pending" };
           persisting.add(params.loginId);
           try {
-            await options.onCredential(
-              entry.id,
-              result.credential,
-              result.refreshClient,
-              result.apiKey?.reveal(),
-            );
+            await options.onCredential(entry.id, result.credential, result.refreshClient);
             // 原生后置步骤(如 muse-code-key)会换取供应商 API key;优先用它物化 Personal Provider。
             const providerApiKey =
               result.apiKey?.reveal() ?? result.credential.accessToken.reveal();
@@ -595,22 +549,9 @@ export async function createProviderLoginPortFromEnv(options: {
   });
 }
 
-const loginProviderOriginsByEnv = new Map<string, LoginProviderOrigins>();
-
-/**
- * 按 env 组装 Personal Provider 来源记录（共享凭据库）。同一 env 返回同一实例：
- * pending 重试记忆按 origins 对象 WeakMap 暂存，若每次 run 都新建对象，跨请求重试即失效。
- */
+/** 按 env 组装 Personal Provider 来源记录（共享凭据库）。 */
 export function createLoginProviderOriginsFromEnv(
   env: Readonly<Record<string, string | undefined>>,
 ): LoginProviderOrigins {
-  const cacheKey = JSON.stringify(Object.keys(env).sort().map((key) => [key, env[key] ?? ""]));
-  let origins = loginProviderOriginsByEnv.get(cacheKey);
-  if (origins === undefined) {
-    origins = createSharedLoginProviderOrigins(
-      createSharedKanbanOSCredentialStore({ env: { ...env } }),
-    );
-    loginProviderOriginsByEnv.set(cacheKey, origins);
-  }
-  return origins;
+  return createSharedLoginProviderOrigins(createSharedKanbanOSCredentialStore({ env: { ...env } }));
 }
