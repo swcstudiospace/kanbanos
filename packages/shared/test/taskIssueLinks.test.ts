@@ -470,6 +470,19 @@ describe("planLinearColumnMove / pickLinearStateId / groupTaskIssuesByState", ()
       ok: true,
       targetState: "Closed",
     });
+    // F-2: failed's case-variant raw value is dropped by normalization as
+    // unmapped, so it does not occupy "Canceled" against done's "Canceled".
+    expect(
+      planLinearColumnMove(
+        "done",
+        [linear],
+        { failed: "canceled", done: "Canceled" },
+        { allowColumnStateOverrides: true },
+      ),
+    ).toMatchObject({
+      ok: true,
+      targetState: "Canceled",
+    });
     // F-24: a conflict between two non-target columns does not block an
     // unrelated move; only conflicts involving the target column do.
     expect(

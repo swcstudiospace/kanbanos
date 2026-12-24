@@ -77,11 +77,11 @@ export function writeSafeLocalStorage(key: string, value: string): boolean {
   // Accessing storage threw (blocked/denied): a real write failure.
   if (threw) return false;
   if (!isBrowserStorageLike(candidate)) {
-    // No usable storage object (SSR/no-window/stripped embed or an object
-    // missing setItem): nothing was persisted, so this is a write failure.
-    // Reporting success here would let callers show "saved" and adopt the
-    // value as trusted/persisted when it vanishes on reload.
-    return false;
+    // F-4: no storage at all (SSR/no-window/jsdom-without-storage) is the
+    // legacy no-op success — nothing to persist to, and the previous void
+    // contract treated it as success. A storage object that exists but is
+    // unusable (e.g. missing setItem) is a real write failure.
+    return candidate == null;
   }
   const storage: BrowserStorageLike = candidate;
   try {

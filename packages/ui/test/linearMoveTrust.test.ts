@@ -278,10 +278,10 @@ describe("linearMoveTrust", () => {
     );
     expect(writeSafeLocalStorage("k", "v")).toBe(false);
     vi.unstubAllGlobals();
-    // Storage absence (SSR/no-window, missing setItem) persisted nothing:
-    // report failure so callers never show "saved"/adopt unpersisted trust.
-    expect(writeSafeLocalStorage("k", "v")).toBe(false);
-    expect(writeLinearColumnStateOverrides("/a", undefined, { done: "Shipped" })).toBe(false);
+    // F-4: no storage at all (SSR/no-window) is the legacy no-op success;
+    // only an existing-but-unusable storage (missing setItem below) fails.
+    expect(writeSafeLocalStorage("k", "v")).toBe(true);
+    expect(writeLinearColumnStateOverrides("/a", undefined, { done: "Shipped" })).toBe(true);
     vi.stubGlobal("window", { localStorage: { getItem: () => null } });
     expect(writeSafeLocalStorage("k", "v")).toBe(false);
   });

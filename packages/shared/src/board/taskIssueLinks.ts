@@ -368,6 +368,15 @@ export function planLinearColumnMove(
       for (const movable of MOVABLE_LINEAR_COLUMNS) {
         if (movable === column) continue;
         const otherRaw = raw[movable];
+        // F-2: a raw other-column value normalization drops as a case/NFC
+        // variant of its own default is unmapped and does not occupy that
+        // default name; only a kept/remapped raw value can clash here.
+        if (
+          typeof otherRaw === "string" &&
+          otherRaw.trim() !== "" &&
+          linearStateNameKey(otherRaw) === linearStateNameKey(LINEAR_COLUMN_STATE[movable])
+        )
+          continue;
         const otherKey =
           typeof otherRaw === "string" && otherRaw.trim() !== ""
             ? linearStateNameKey(otherRaw)
@@ -393,6 +402,17 @@ export function planLinearColumnMove(
   const targetEffective = linearStateNameKey(targetState);
   for (const movable of MOVABLE_LINEAR_COLUMNS) {
     if (movable === column) continue;
+    // F-2: mirror the raw check — a dropped case/NFC-variant raw value for
+    // another column is unmapped and frees its default name (see above).
+    if (options?.allowColumnStateOverrides === true && columnStateOverrides) {
+      const otherRawValue = (columnStateOverrides as Record<string, unknown>)[movable];
+      if (
+        typeof otherRawValue === "string" &&
+        otherRawValue.trim() !== "" &&
+        linearStateNameKey(otherRawValue) === linearStateNameKey(LINEAR_COLUMN_STATE[movable])
+      )
+        continue;
+    }
     const effective = linearStateNameKey(normalized[movable] ?? LINEAR_COLUMN_STATE[movable]);
     if (effective === targetEffective) return { ok: false, reason: "state-conflict" };
   }
@@ -409,17 +429,18 @@ export interface LinearWorkflowState {
 }
 
 /** 在线性团队的 workflow states 里按名字（不区分大小写）找目标状态 id；找不到返回 null。
- * Matching is trim+case-insensitive only (no NFC): a Linear state stored
- * in a different Unicode normalization form is a distinct state and must
- * not be widened into a match for a visually identical target. Lowercasing
- * is locale-independent toLowerCase (same key family as conflict
+ * F-3: matching canonicalizes with the same linearStateNameKey as
+ * normalization/conflict detection (NFC + trim + locale-independent
+ * toLowerCase), so a saved override kept verbatim in NFD form matches an
+ * NFC Linear state instead of failing closed as state-not-available.
+ * Lowercasing is locale-independent toLowerCase (same key family as conflict
  * detection): toLocaleLowerCase in tr-TR maps "In Progress" to
  * "ın progress", which would never match a "in progress" target. */
 export function pickLinearStateId(
   states: readonly LinearWorkflowState[],
   targetName: string,
 ): string | null {
-  const key = (value: string): string => value.trim().toLowerCase();
+  const key = linearStateNameKey;
   const wanted = key(targetName);
   const match = states.find((state) => key(state.name) === wanted);
   return match ? match.id : null;

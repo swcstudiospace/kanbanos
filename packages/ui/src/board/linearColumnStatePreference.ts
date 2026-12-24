@@ -232,28 +232,23 @@ function snapshotInvalidFor(
   ensureCurrentSnapshot();
   return cachedInvalidAll![workspaceKey(workspacePath, workspaceIdentity)] ?? EMPTY_INVALID;
 }
-// Hook snapshots must NOT re-read storage: getSnapshot has to return a
-// stable reference until a subscription notification (writer/storage
-// event) refreshes the cache, otherwise a same-tab direct setItem
-// between renders tears the snapshot without notification. Imperative
-// readers above (snapshotFor) keep the re-read behaviour.
-function ensureHookSnapshotInitialized(): void {
-  if (cachedAll === undefined || cachedInvalidAll === undefined) {
-    ensureParsed(readSafeLocalStorage(STORAGE_KEY));
-  }
-}
+// F-5: hook snapshots re-read storage exactly like the imperative readers
+// (snapshotFor): ensureCurrentSnapshot reparses only when the raw string
+// changed, so unchanged reads return the stable cached references (no
+// getSnapshot loop) while a same-tab direct setItem bypassing the writer
+// is picked up on the next render instead of serving stale overrides.
 function hookSnapshotFor(
   workspacePath: string,
   workspaceIdentity?: string,
 ): LinearColumnStateOverrides {
-  ensureHookSnapshotInitialized();
+  ensureCurrentSnapshot();
   return cachedAll![workspaceKey(workspacePath, workspaceIdentity)] ?? EMPTY_OVERRIDES;
 }
 function hookSnapshotInvalidFor(
   workspacePath: string,
   workspaceIdentity?: string,
 ): Readonly<Record<string, unknown>> {
-  ensureHookSnapshotInitialized();
+  ensureCurrentSnapshot();
   return cachedInvalidAll![workspaceKey(workspacePath, workspaceIdentity)] ?? EMPTY_INVALID;
 }
 export function useLinearColumnStateOverrides(

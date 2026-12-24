@@ -255,7 +255,13 @@ export function LinearMoveControl({
   const saveMapping = () => {
     // F-22: never change executed trust under an in-flight move (the Save
     // button/inputs are also disabled while busy; this guards Enter paths).
-    if (activeMoveScopeRef.current !== null || inFlightMoveGenerationRef.current !== null) return;
+    if (activeMoveScopeRef.current !== null || inFlightMoveGenerationRef.current !== null) {
+      // F-1: never silently swallow an Enter/click save while a move is in
+      // flight — surface the failure (dirty stays true) until the move settles.
+      setMappingSaved(false);
+      setMappingSaveFailed(true);
+      return;
+    }
     if (!onSaveColumnStateOverrides) return;
     // 落盘写「编辑列取草稿值、未编辑列保留已持久化种子/先前可信基底」：
     // 无编辑保存原样保留已存映射、不再误删 workspace 键，保存无关列也不

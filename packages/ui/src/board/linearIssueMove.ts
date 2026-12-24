@@ -115,13 +115,23 @@ export async function moveLinkedLinearIssues(
         }),
       });
       if (!response.ok) throw new Error(`Linear request failed with status ${response.status}`);
+      // F-7: count the write as soon as Linear accepts it (HTTP ok), before
+      // parsing the body — a body-parse/sync throw after the final
+      // issueUpdate landed must not misreport a fully-applied move as
+      // partial (catch returns "moved" once every target is counted; a
+      // success!==true body decrements again before throwing below).
+      written += 1;
       const json: unknown = await response.json();
       const payload = isRecord(json) && isRecord(json.data) ? json.data : undefined;
       const update = payload !== undefined ? payload.issueUpdate : undefined;
       if (!isRecord(update) || update.success !== true) {
+        written -= 1;
         throw new Error("Linear issueUpdate did not succeed");
       }
     } catch (error) {
+      // F-7: every target already accepted — fully applied despite the
+      // trailing body error/cancellation race, never "partial".
+      if (written >= targets.length) return { status: "moved" };
       // Mid-write failure after ≥1 confirmed write is partial, not a plain
       // failure: callers must refresh/surface it instead of going stale.
       if (written > 0) {
@@ -132,7 +142,6 @@ export async function moveLinkedLinearIssues(
       }
       throw error;
     }
-    written += 1;
     // Re-check immediately after the write lands: if cancelled now and
     // writes remain, report partial instead of issuing another mutation
     // (the loop-head check alone would only catch this one iteration later,
