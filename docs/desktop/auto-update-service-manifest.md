@@ -54,7 +54,7 @@ GET /api/v1/releases/electron/manifest
 | `channel`    | `X-Release-Channel` | 标准通道 `1`；抢先体验/preview 通道 `3`                                          |
 | `device_mid` | `X-Device-Mid`      | 桌面端 telemetry 复用的 uuidv4 风格设备 ID                                       |
 
-回归入口为手动专用运行时 Electron 夹具 `node packages/desktop/scripts/auto-update-source-security-smoke.mjs`（含 `--appimage`/`--nsis` 运行，仅经 `manual:auto-update-source-security-smoke` 手动运行；回滚夹具 `test:auto-update-rollback-pending-smoke` 配置的是 generic 本地 feed，其真实线缆断言只覆盖 generic 路径，不能证明打包 GitHub provider 不发送 Authorization/Bearer，打包 GitHub 路径无真实线缆门禁、须以完整签名包验收为准）：在打包态 Electron 进程中执行真实 `initAutoUpdater`，逐场景断言 feed overrides 忽略、GitHub provider（owner/repo 由 `electron-builder.config.js` 的 publish 配置派生）、检查与下载请求在假 updater 边界内不携带 Authorization（F-9：不证明真实 provider 请求构造，不得单独充当放行门禁）、凭据读取失败不进日志；`--nsis` 以受控的原生 helper 与 PowerShell 进程边界结果驱动真实验签分支（真实 `readWindowsAuthenticodeSignature` 的脚本构造、同文件参数与输出解析经假 `execFile` 覆盖，仍不验真实 Authenticode），覆盖无效、不可用/已吊销回退、重试后恢复以及「验签先于 prepare、prepare 先于 quitAndInstall」顺序，不以源码字符串匹配替代运行行为，也不冒充完整签名包验收。凭据场景在同一 Electron 进程内依次执行 present→switch→logout→illegal→throw→present 恢复序列，每阶段重新发出检查请求并断言该阶段请求切片与 `computeRequestHeaders()` 均不含 Authorization/Bearer、阶段凭据不出现、且 GitHub 路径从不调用凭据 resolver（host 侧断言 `tokenCalls===0` 与完整阶段列表），覆盖启动缓存与读取失败后的状态污染；假边界模式仍不发真实 HTTP、不验真实 Authenticode，generic 本地源的真实线缆请求断言以本地 HTTP 更新源的回滚夹具（`auto-update-rollback-pending-smoke`，真实 electron-updater 对 generic feed 下载并逐请求检查请求头）为准；该 generic 夹具不能证明打包 GitHub provider 的请求头，打包 GitHub 路径须以完整签名包验收为准，本夹具不得单独充当放行门禁。
+回归入口已退役（2026-12-24，SPE-52290）：源安全 smoke 夹具已删除（登录态 Bearer 合同已随 `applyGitHubUpdateProvider` 删除），行为以 `autoUpdater.ts` 源码与工程测试为准。
 
 ## Authorization 与凭据契约
 
