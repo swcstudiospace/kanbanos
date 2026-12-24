@@ -115,8 +115,10 @@ export function isLiveSubstrateMcpEntryStillPresent(entry: unknown): boolean {
   if (entry === null || typeof entry !== "object") return false;
   const rec = entry as Record<string, unknown>;
   // A supplied URL that is not provably 7410/bearer proves a distinct target.
-  const hasUrl = ["url", "serverUrl", "endpoint", "urlPath"].some(
-    (f) => typeof rec[f] === "string" && (rec[f] as string).trim() !== "",
+  const conn = rec["connection"];
+  const connRec = conn !== null && typeof conn === "object" && !Array.isArray(conn) ? (conn as Record<string, unknown>) : undefined;
+  const hasUrl = ["url", "serverUrl", "endpoint", "urlPath", "href"].some(
+    (f) => (typeof rec[f] === "string" && (rec[f] as string).trim() !== "") || (typeof connRec?.[f] === "string" && (connRec[f] as string).trim() !== ""),
   );
   if (hasUrl) return false;
   // Fail closed (revocation proof, not the canonical provably-live predicate):
@@ -125,9 +127,9 @@ export function isLiveSubstrateMcpEntryStillPresent(entry: unknown): boolean {
   // so revocation is not proved until the projection is absent/terminal.
   const status = typeof rec["status"] === "string" ? rec["status"].trim().toLowerCase() : undefined;
   if (status !== "connected" && status !== "connecting") return false;
-  const transport = (
-    typeof rec["type"] === "string" ? rec["type"] : typeof rec["transport"] === "string" ? rec["transport"] : undefined
-  )?.toLowerCase();
+  const transport = [rec["type"], rec["transport"], connRec?.["type"], connRec?.["transport"]].find(
+    (v): v is string => typeof v === "string" && v.trim() !== "",
+  )?.trim().toLowerCase();
   return (
     transport !== undefined &&
     ["http", "https", "sse", "ws", "wss", "websocket", "streamable-http", "streamable_http", "streamablehttp"].includes(transport)

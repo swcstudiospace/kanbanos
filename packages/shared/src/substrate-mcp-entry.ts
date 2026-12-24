@@ -23,19 +23,39 @@
  */
 export const SUBSTRATE_TOKEN_ENV_VAR_NAME = "SUBSTRATE_TOKEN";
 
-const URL_FIELDS = ["url", "serverUrl", "endpoint", "urlPath"] as const;
+const URL_FIELDS = ["url", "serverUrl", "endpoint", "urlPath", "href"] as const;
 
-function entryUrls(entry: Record<string, unknown>): string[] {
+/** F-12: nested `connection:{url/type/...}` is an alternate entry shape (the
+ *  mcp-config survivor scan already treated connection.url/href as URL
+ *  sources) — predicate, survivor scan and live check all read URLs/transport
+ *  through these helpers so the sources cannot drift. */
+function connectionRecord(entry: Record<string, unknown>): Record<string, unknown> | undefined {
+  try {
+    const conn = entry["connection"];
+    return conn !== null && typeof conn === "object" && !Array.isArray(conn) ? (conn as Record<string, unknown>) : undefined;
+  } catch { return undefined; }
+}
+export function entryUrls(entry: Record<string, unknown>): string[] {
   const urls: string[] = [];
   for (const field of URL_FIELDS) {
     const url = entry[field];
     if (typeof url === "string" && url.trim() !== "") urls.push(url.trim());
   }
+  const conn = connectionRecord(entry);
+  if (conn !== undefined) {
+    for (const field of URL_FIELDS) {
+      const url = conn[field];
+      if (typeof url === "string" && url.trim() !== "") urls.push(url.trim());
+    }
+  }
   return urls;
 }
-function entryTransport(entry: Record<string, unknown>): string | undefined {
-  const t = typeof entry["type"] === "string" ? entry["type"] : typeof entry["transport"] === "string" ? entry["transport"] : undefined;
-  return t?.toLowerCase();
+export function entryTransport(entry: Record<string, unknown>): string | undefined {
+  const conn = connectionRecord(entry);
+  for (const candidate of [entry["type"], entry["transport"], conn?.["type"], conn?.["transport"]]) {
+    if (typeof candidate === "string" && candidate.trim() !== "") return candidate.trim().toLowerCase();
+  }
+  return undefined;
 }
 function hasCommand(entry: Record<string, unknown>): boolean {
   return typeof entry["command"] === "string" && entry["command"].trim() !== "";

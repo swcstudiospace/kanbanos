@@ -927,26 +927,51 @@ export class PhoenixSupervisor {
         // F-1: bind the responder before any bearer is sent — fresh-nonce HMAC proof + spawned-child pid required on the unauthenticated 401, and again (fresh nonce) on the authenticated response. A port squatter answering 401/200 to any bearer fails proof/pid, is never marked ready, and never receives the bearer.
         const token = header !== null && header.startsWith("Bearer ") ? header.slice("Bearer ".length) : null;
         const nonce = randomBytes(32).toString("hex");
-        // F-8/F-7: reuse the sequence-wide agent above; the bearer is only
+        // F-8/F-7/F-13: reuse the sequence-wide agent above; the bearer is only
         // written after the assigned socket is proven identical to the
         // unauthenticated probe's socket — unless that response forbids
         // reuse (`Connection: close`, which obligation (3) permits Phoenix
-        // to send after every response), in which case the authenticated
-        // probe uses a fresh dial in the same poll. The fresh dial is gated
-        // on the unauthenticated proof+pid above, a send-time child-liveness
-        // recheck (#probeOnce beforeSend), and a fresh-nonce proof+pid on
-        // the authenticated response below.
+        // to send after every response). On that fresh-dial path the bearer
+        // recipient is NOT authenticated by the first socket's proof (a
+        // squatter binding the port after the genuine child exits — before
+        // its `exit` event is processed — would harvest the bearer and forge
+        // the authenticated proof from it), so first re-prove the recipient
+        // with an unauthenticated challenge on a fresh socket (proof+pid
+        // require bearer knowledge a squatter does not have), pin the bearer
+        // to that socket when it is reusable, and gate every send on
+        // synchronous OS liveness (kill(pid,0)), not cached exit state.
+        const pidAlive = (): boolean => {
+          const pid = expectedChild.pid;
+          if (pid === undefined) return false;
+          try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === "EPERM"; }
+        };
+        const childSendable = (): boolean => childStillOurs() && pidAlive();
         const unauthenticated = await this.#probeOnce(port, null, budget(), { [PHOENIX_CHALLENGE_HEADER]: nonce }, agent);
         const reusePinned = unauthenticated.socket !== undefined && !unauthenticated.socket.destroyed && !this.#forbidsReuse(unauthenticated.headers);
         if (unauthenticated.status === 401 && header !== null && token !== null && this.#isBoundResponder(unauthenticated.headers, nonce, token, expectedChild)) {
           if (!childStillOurs()) return { kind: "exited" };
           const authNonce = randomBytes(32).toString("hex");
-          const authenticated = await this.#probeOnce(port, header, budget(), { [PHOENIX_CHALLENGE_HEADER]: authNonce }, agent, reusePinned ? unauthenticated.socket : undefined, childStillOurs);
-          if (authenticated.status === 401) {
+          let authenticated: { status: number; headers: Record<string, string | string[] | undefined>; socket: Socket | undefined } | undefined;
+          if (reusePinned) {
+            authenticated = await this.#probeOnce(port, header, budget(), { [PHOENIX_CHALLENGE_HEADER]: authNonce }, agent, unauthenticated.socket, childSendable);
+          } else {
+            // Fresh dial: authenticate the new recipient before any bearer.
+            const freshNonce = randomBytes(32).toString("hex");
+            const freshUnauthenticated = await this.#probeOnce(port, null, budget(), { [PHOENIX_CHALLENGE_HEADER]: freshNonce }, agent);
+            if (
+              freshUnauthenticated.status === 401 &&
+              this.#isBoundResponder(freshUnauthenticated.headers, freshNonce, token, expectedChild) &&
+              childSendable()
+            ) {
+              const freshReusable = freshUnauthenticated.socket !== undefined && !freshUnauthenticated.socket.destroyed && !this.#forbidsReuse(freshUnauthenticated.headers);
+              authenticated = await this.#probeOnce(port, header, budget(), { [PHOENIX_CHALLENGE_HEADER]: authNonce }, agent, freshReusable ? freshUnauthenticated.socket : undefined, childSendable);
+            }
+          }
+          if (authenticated !== undefined && authenticated.status === 401) {
             if (!childStillOurs()) return { kind: "exited" };
             return { kind: "bearer_rejected" };
           }
-          if (authenticated.status >= 200 && authenticated.status < 300 && this.#isBoundResponder(authenticated.headers, authNonce, token, expectedChild) && childStillOurs()) {
+          if (authenticated !== undefined && authenticated.status >= 200 && authenticated.status < 300 && this.#isBoundResponder(authenticated.headers, authNonce, token, expectedChild) && childStillOurs()) {
             return { kind: "ready" };
           }
         }

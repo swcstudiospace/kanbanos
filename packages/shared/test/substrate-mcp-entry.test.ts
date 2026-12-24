@@ -1,0 +1,26 @@
+import { describe, expect, it } from "vitest";
+import { isBuiltInSubstrateMcpEntry, isProvablyLiveSubstrateMcpEntry } from "../src/substrate-mcp-entry.js";
+
+// F-12: href and nested connection.url/type are entry URL/transport sources,
+// unified across the canonical predicate and the provably-live check.
+describe("F-12 substrate MCP entry URL sources", () => {
+  it("connection-only 7410 http entry is built-in", () => {
+    expect(isBuiltInSubstrateMcpEntry({ connection: { type: "http", url: "http://127.0.0.1:7410/" } })).toBe(true);
+  });
+  it("href 7410 entry is built-in", () => {
+    expect(isBuiltInSubstrateMcpEntry({ type: "http", href: "http://127.0.0.1:7410/" })).toBe(true);
+  });
+  it("distinct-port href entry is not built-in", () => {
+    expect(isBuiltInSubstrateMcpEntry({ type: "http", href: "http://127.0.0.1:9999/" })).toBe(false);
+  });
+  it("distinct-port connection.url entry is not built-in", () => {
+    expect(isBuiltInSubstrateMcpEntry({ type: "http", connection: { type: "http", url: "http://127.0.0.1:9999/" } })).toBe(false);
+  });
+  it("URL-less connection.type explicit-remote entry is built-in (fail-closed default)", () => {
+    expect(isBuiltInSubstrateMcpEntry({ connection: { type: "http" } })).toBe(true);
+  });
+  it("provably-live: connected loopback-7410 connection entry is live, distinct-port href is not", () => {
+    expect(isProvablyLiveSubstrateMcpEntry({ status: "connected", connection: { type: "http", url: "http://127.0.0.1:7410/" } })).toBe(true);
+    expect(isProvablyLiveSubstrateMcpEntry({ status: "connected", type: "http", href: "http://127.0.0.1:9999/" })).toBe(false);
+  });
+});
