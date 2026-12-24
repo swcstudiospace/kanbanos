@@ -59,6 +59,8 @@ describe("substrate attach", () => {
 
   it("only builds loopback http MCP entries and keeps the token out of the config", () => {
     expect(buildSubstrateMcpEntry("http://127.0.0.1:7410", "SUBSTRATE_TOKEN")).toEqual({ type: "http", url: "http://127.0.0.1:7410/", bearerTokenEnvVar: "SUBSTRATE_TOKEN" });
+    expect(buildSubstrateMcpEntry("http://localhost:7410", "SUBSTRATE_TOKEN").url).toBe("http://localhost:7410/");
+    expect(buildSubstrateMcpEntry("http://[::1]:7410", "SUBSTRATE_TOKEN").url).toBe("http://[::1]:7410/");
     expect(() => buildSubstrateMcpEntry("https://substrate.example.com", "SUBSTRATE_TOKEN")).toThrow(/loopback/);
     expect(() => buildSubstrateMcpEntry("http://127.0.0.1:7410", "token value")).toThrow(/environment variable/);
   });

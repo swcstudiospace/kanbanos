@@ -597,6 +597,13 @@ export class PhoenixSupervisor {
   async drain(): Promise<void> {
     if (this.#phase === "absent" || this.#phase === "stopped" || this.#phase === "failed") {
       this.#bearer.revoke();
+      // F-4: toggle-off must clear a terminal failure so toggle-on (start)
+      // can retry; otherwise a failed phase refuses non-retryable starts forever.
+      if (this.#phase === "failed") {
+        this.#phase = "stopped";
+        this.#failureReason = null;
+        this.#failureRetryable = false;
+      }
       return;
     }
     this.#stopRequested = true;

@@ -2216,7 +2216,6 @@ export async function runKanbanOSProtocolAgent(
         // through the startup plan overlay + ultrathink host routing, and
         // provision a per-session plugin when the session claims Realm
         // semantics with no startup plugin behind it.
-        if (clearedRealmDisposal !== undefined) await clearedRealmDisposal;
         const ultrathinkState = (connectorBoot?.snapshot() as { ultrathink?: { status?: { state?: string } } } | undefined)?.ultrathink?.status?.state;
         const ultrathinkEnabled = ultrathinkState === "ready" || ultrathinkState === "degraded";
         const preUltrathinkEnv = applyRealmEnvOverlay(
@@ -2236,6 +2235,16 @@ export async function runKanbanOSProtocolAgent(
             hasStartupRealmPlugin: realmPlugin !== undefined,
           })
         ) {
+          // F-3: only the per-session provisioning path awaits the cleared disposal, bounded (race + bounded re-dispose) so a never-settling close cannot hang every later session.
+          if (clearedRealmDisposal !== undefined) {
+            await Promise.race([
+              clearedRealmDisposal.catch(() => false),
+              new Promise((resolve) => setTimeout(resolve, 1000)),
+            ]);
+            if (clearedRealmDisposalPlugin !== undefined) {
+              await disposePerSessionRealmPlugin(sessionRealmPlugins, clearedRealmDisposalPlugin, clearedRealmDisposalOnError, { closeTimeoutMs: 1000 });
+            }
+          }
           const pluginEnv = buildPerSessionRealmEnv({
             sessionEnv: sessionEnvRaw,
             plan: appRealmEnvPlan,
@@ -2253,7 +2262,25 @@ export async function runKanbanOSProtocolAgent(
           appOptionsWithPerSessionRealmPlugin = { ...appOptions, realmPlugin: perSessionRealmPlugin };
         }
         let liveSessionId: string | undefined = undefined;
-        const createdApp = await createKanbanOSApp({
+        // F-1: audit per-session Realm disable attempts (merged telemetry+caller env) via the startup plugin seam, the per-session plugin, or the warn sink when neither exists.
+        try {
+          recordProtocolRealmDisableAttempts({
+            attempts: collectMergedPerSessionDisableAttempts(telemetryEnv, appOptions.env),
+            realmPlugin: perSessionRealmPlugin ?? realmPlugin,
+            offHonoured: appRealmEnvPlan?.offHonoured ?? false,
+            warn: (source, offHonoured) => logger.warn("Realm connector disable attempt (no Realm plugin registered)", {
+              event: "kanbanos_protocol.realm_env.disable_attempt",
+              module: "bootstrap.kanbanos_protocol",
+              source,
+              offHonoured,
+            }),
+          });
+        } catch {
+          // Audit is best-effort here; a recording failure must not fail session creation.
+        }
+        let createdApp: Awaited<ReturnType<typeof createKanbanOSApp>>;
+        try {
+        createdApp = await createKanbanOSApp({
           ...applyProtocolProviderRegistry(
             applyProtocolPresentationSurface(appOptionsWithPerSessionRealmPlugin, presentationSurface),
             activeProviderRegistryRuntime.runtime.registryService,
@@ -2330,6 +2357,18 @@ export async function runKanbanOSProtocolAgent(
           onToolExecResource: (params) =>
             connection.send({ method: kanbanosProtocolNotifications.toolExecResource, params }),
         });
+        } catch (error) {
+          // F-2: release a just-provisioned per-session plugin when app creation fails instead of leaking it until shutdown.
+          if (perSessionRealmPlugin !== undefined) {
+            await disposePerSessionRealmPlugin(sessionRealmPlugins, perSessionRealmPlugin, (failure) =>
+              logger.warn("Per-session Realm plugin disposal failed", {
+                event: "kanbanos_protocol.realm_plugin.per_session_dispose_failed",
+                module: "bootstrap.kanbanos_protocol",
+                errorType: failure instanceof Error ? failure.name : typeof failure,
+              }), { closeTimeoutMs: 1000 });
+          }
+          throw error;
+        }
         liveSessionId = createdApp.sessionId;
         if (perSessionRealmPlugin !== undefined) {
           bindPerSessionRealmPluginToAppClose({
