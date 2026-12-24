@@ -95,7 +95,7 @@ export function stripRealmDisableEnvKeys(result: Record<string, string | undefin
   stripPrototypeMutatorEnvKeys(result);
   let bulkValue = "";
   let sawBulkDisableList = false;
-  let sawBulkContent = false;
+  let sawRealmLikeBulkToken = false;
   const undefinedBulkKeys: string[] = [];
   for (const key of Object.keys(result)) {
     const lower = key.toLowerCase();
@@ -110,7 +110,6 @@ export function stripRealmDisableEnvKeys(result: Record<string, string | undefin
         continue;
       }
       sawBulkDisableList = true;
-      if ((result[key] ?? "").trim().length > 0) sawBulkContent = true;
       const parts = (result[key] ?? "").split(/([,\s]+)/);
       // Collect kept tokens first and join them afterwards: emitting a
       // token's trailing separator eagerly leaves dangling `;`/`,` clusters
@@ -144,7 +143,11 @@ export function stripRealmDisableEnvKeys(result: Record<string, string | undefin
           // records, so `(swarm)`/`_swarm_` still record as `swarm` in a
           // child exactly as in the parent.
           const strippedToken = subToken.replace(/^[^a-z0-9]+/i, "").replace(/[^a-z0-9]+$/i, "");
-          if (strippedToken.length === 0 || isRealmLikeBulkToken(subToken)) {
+          if (isRealmLikeBulkToken(subToken)) {
+            sawRealmLikeBulkToken = true;
+            continue;
+          }
+          if (strippedToken.length === 0) {
             continue;
           }
           kept.push({ text: subToken, cluster, intraSeparator, clusterSeparator: separator });
@@ -172,11 +175,13 @@ export function stripRealmDisableEnvKeys(result: Record<string, string | undefin
   if (sawBulkDisableList && bulkValue.replace(/[,\s;]+$/, "").length > 0) {
     result[REALM_DISABLE_CONNECTORS_ENV_KEY] = bulkValue.replace(/[,\s;]+$/, "");
     for (const key of undefinedBulkKeys) delete result[key];
-  } else if (sawBulkContent) {
-    for (const key of undefinedBulkKeys) delete result[key];
+  } else if (sawRealmLikeBulkToken && undefinedBulkKeys.length === 0) {
+    // Realm-only: every token dropped, key deleted (never present-but-empty).
+    // An undefined sibling falls through and preserves present-but-empty.
   } else if (sawBulkDisableList || undefinedBulkKeys.length > 0) {
-    // F-7: no bulk key carried content (only undefined/empty values), so
-    // preserve present-but-empty on the canonical key instead of deleting.
+    // No kept token and no realm token (empty/whitespace/punctuation-only
+    // or undefined-only): preserve present-but-empty on the canonical key.
+    // Keyed on the kept/realm outcome, never on raw content.
     for (const key of undefinedBulkKeys) delete result[key];
     result[REALM_DISABLE_CONNECTORS_ENV_KEY] = "";
   }

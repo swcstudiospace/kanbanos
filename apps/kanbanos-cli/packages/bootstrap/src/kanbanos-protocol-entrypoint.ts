@@ -362,7 +362,7 @@ export function buildPerSessionRealmEnv(input: {
   // while the session env advertises unset.
   return applyRealmEnvOverlay(
     {
-      ...input.startupEnv,
+      ...input.sessionEnv,
       [REALM_ENV_KEY]: claimed ?? "read_only",
     },
     input.plan,
@@ -485,16 +485,16 @@ export async function disposePerSessionRealmPlugin(
       }
       return successfullyDisposedPerSessionPlugins.has(plugin);
     }
-    // No pending close (settlement already ran): observe the owner's
-    // attempt under this caller's bound. Report on this caller too: if
-    // this caller's bound expired while the owner's attempt was still
-    // running, the owner has reported nothing yet, and swallowing here
-    // would let a still-pending startup close leak at process exit with
-    // no error naming it on this path.
+    // No pending close: settlement already ran, so the outcome is in the
+    // WeakSets. Never race the owner's (possibly already-rejected or
+    // timed-out) attempt as this caller's result or report it again
+    // (the owner owns reporting, incl. any frozen-registry error from
+    // settlement); swallow and re-read state so the shared result cannot
+    // depend on arrival timing versus a close succeeding in a later sweep.
     try {
-      await awaitBounded(inFlight);
-    } catch (error) {
-      report(error);
+      await inFlight;
+    } catch {
+      // Owner reports the attempt failure; this caller only observes state.
     }
     return successfullyDisposedPerSessionPlugins.has(plugin);
   }
@@ -1413,7 +1413,10 @@ export async function runKanbanOSProtocolAgent(
         const appEnv = applyRealmEnvOverlay(
           { ...telemetryEnv, ...appOptions.env },
           appRealmEnvPlan,
-          { hasStartupRealmPlugin: realmPlugin !== undefined },
+          // A honoured-off startup never creates `realmPlugin`, so
+          // `realmPlugin !== undefined` alone makes the overlay's
+          // honoured-off guard dead there; the plan itself is the guard.
+          { hasStartupRealmPlugin: realmPlugin !== undefined || appRealmEnvPlan?.offHonoured === true },
         );
         // Record per-session Realm-disable attempts from the raw caller env
         // (before/without relying on the stripped session env, mirroring
