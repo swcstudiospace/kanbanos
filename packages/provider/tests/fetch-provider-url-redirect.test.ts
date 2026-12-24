@@ -328,10 +328,23 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     expect(seen[1]).not.toContain("payload");
   });
 
-  it("hands https localhost to fetch as-is (F-4), rejects fec0::/10 (F-5) and 6x-encoded traversal (F-6)", async () => {
-    globalThis.fetch = (async () => new Response("ok", { status: 200 })) as typeof fetch;
-    const local = await fetchLocalProviderUrl("https://localhost:11434/v1", { method: "GET" });
+  it("pins https localhost via assertDestination+dispatcher (F-4/F-11), rejects fec0::/10 (F-5) and 6x-encoded traversal (F-6)", async () => {
+    // F-11: supply assertDestination+dispatcher+pinnedFetch so the test
+    // enshrines pinned loopback validation, not an unpinned re-resolution
+    // of bare localhost at connect time.
+    const createPinnedDispatcher = vi.fn(async () => ({ close: () => Promise.resolve() }));
+    const pinnedFetch = vi.fn(async () => new Response("ok", { status: 200 }));
+    const local = await fetchLocalProviderUrl("https://localhost:11434/v1", { method: "GET" }, {
+      assertDestination: async () => [
+        { address: "127.0.0.1", family: 4 },
+        { address: "::1", family: 6 },
+      ],
+      createPinnedDispatcher,
+      pinnedFetch,
+    });
     expect(local.status).toBe(200);
+    expect(createPinnedDispatcher).toHaveBeenCalledTimes(1);
+    expect(pinnedFetch).toHaveBeenCalledTimes(1);
     globalThis.fetch = vi.fn() as typeof fetch;
     await expect(fetchProviderUrl(undefined, "https://[fec0::1]/v1", { method: "GET" })).rejects.toThrow();
     await expect(

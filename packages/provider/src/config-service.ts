@@ -210,11 +210,19 @@ function classifyIpv6Groups(groups: readonly number[]): "blocked" | "local" | "o
     } else {
       classifications.push("other");
     }
-    if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && (g5 === 0xffff || g5 === 0)) {
-      classifications.push(classifyIpv4Octets([g6 >> 8, g6 & 255, g7 >> 8, g7 & 255]));
-    }
-    // IPv4-translated ::ffff:0:0/96 (SIIT): groups [0,0,0,0,0xffff,0,g6,g7].
-    if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0xffff && g5 === 0) {
+    // One embedding table (F-10) for the three ::/96-family forms that
+    // embed an IPv4 in the low 32 bits, mirroring contracts'
+    // getEmbeddedIpv4BlockReason: IPv4-compatible ::/96 (g5=0),
+    // IPv4-mapped ::ffff:0:0/96 (g5=0xffff), and IPv4-translated
+    // ::ffff:0:0/96 SIIT (g4=0xffff, g5=0). The forms are mutually
+    // exclusive; a single table keeps config-service and contracts from
+    // diverging on which embeddings classify.
+    const low32Embeddings: readonly boolean[] = [
+      g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0,
+      g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0xffff,
+      g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0xffff && g5 === 0,
+    ];
+    if (low32Embeddings.some(Boolean)) {
       classifications.push(classifyIpv4Octets([g6 >> 8, g6 & 255, g7 >> 8, g7 & 255]));
     }
   }
@@ -402,6 +410,10 @@ function assertValidLocalHost(
   ) {
     throw new Error(`本地供应商 baseUrl 无效: ${value}`);
   }
+  // F-8: normalize the returned URL to the fully decoded path the
+  // allowlist was checked against, so a saved base's persisted
+  // pathname cannot differ (encoded separators) from the checked path.
+  parsed.pathname = decodedPath === "" ? "/" : decodedPath;
   return parsed;
 }
 
@@ -534,10 +546,11 @@ export interface ProviderFetchOptions {
    * Local redirects — and the initial local request when set — must stay
    * under this path, not merely under any allowlisted inference prefix or a
    * broad /api/* path, so a local endpoint cannot 307 credentials/body to a
-   * different same-origin admin path. "" or "/" (root base) pins to the
-   * first segment of the initial request path (or "/" itself for a root
-   * initial request), never to any allowlisted inference prefix.
-   * Undefined preserves legacy callers.
+   * different same-origin admin path. "" or "/" (root base) has no
+   * configured path to pin to (F-4): deriving the pin from the initial
+   * request's first segment is tautological for that request and only
+   * constrains later redirects relative to the first hop; it must not be
+   * presented as a configured pin. Undefined preserves legacy callers.
    */
   readonly configuredBasePath?: string;
   /**
@@ -560,7 +573,17 @@ export interface ProviderFetchOptions {
   readonly pinnedFetch?: (url: string, init: RequestInit) => Promise<Response>;
 }
 
-/** F-5: dispatch through pinnedFetch/undici fetch when a dispatcher is carried. */
+/**
+ * F-5/F-6: dispatch through the caller-supplied pinnedFetch when a
+ * dispatcher is carried. There is deliberately no dynamic `undici`
+ * import fallback: this module is also imported by the browser/UI
+ * bundle, where a per-hop bundler-dependent import would fail (or
+ * resolve differently) at runtime. Callers that create pinned
+ * dispatchers must supply pinnedFetch (model-execution does);
+ * pinFetchTarget fails closed at pin time when they do not, and this
+ * throw is the backstop so global fetch can never silently drop the
+ * dispatcher and re-resolve unpinned.
+ */
 async function dispatchFetch(
   url: string,
   init: RequestInit,
@@ -569,19 +592,6 @@ async function dispatchFetch(
   const dispatcher = (init as RequestInit & { dispatcher?: unknown }).dispatcher;
   if (dispatcher !== undefined) {
     if (options.pinnedFetch) return options.pinnedFetch(url, init);
-    try {
-      // Variable specifier + @vite-ignore (F-14): bundlers must not try to
-      // resolve/statically include the Node-only undici build-time, since
-      // this module is also imported by the browser UI bundle.
-      const undiciSpecifier: string = "undici";
-      const undici = (await import(/* @vite-ignore */ undiciSpecifier)) as {
-        fetch?: (input: string, init?: RequestInit) => Promise<Response>;
-      };
-      if (typeof undici.fetch === "function") return undici.fetch(url, init);
-    } catch {
-      // Fail closed below: global fetch would ignore `dispatcher` and
-      // re-resolve the hostname unpinned (DNS-rebinding TOCTOU).
-    }
     throw new Error(`供应商请求 dispatcher 无法兑现 DNS 钉住: ${url}`);
   }
   return fetch(url, init);
@@ -681,6 +691,15 @@ function withInitOverrides(
     for (const [key, value] of Object.entries(overrides)) {
       if (key !== "body" && !(key in plainInit)) plainInit[key] = value;
     }
+    // F-9: preserve priority/window (standard fields outside the
+    // whitelist) from overrides or the source Request instead of
+    // silently dropping them on every body-strip hop.
+    const sourceExt = source as Request & { priority?: unknown; window?: unknown };
+    const overrideExt = overrides as RequestInit & { priority?: unknown; window?: unknown };
+    const priority = overrideExt.priority ?? sourceExt.priority;
+    if (priority !== undefined) plainInit.priority = priority as RequestInit["priority"];
+    const windowValue = overrideExt.window ?? sourceExt.window;
+    if (windowValue !== undefined) plainInit.window = windowValue as RequestInit["window"];
     const dispatcher = (init as RequestInit & { dispatcher?: unknown }).dispatcher;
     const request = new Request(source.url, plainInit) as Request & {
       dispatcher?: unknown;
@@ -693,7 +712,7 @@ function withInitOverrides(
     // cannot silently drop pinning on a cross-origin hop — bulk-copying
     // every own property could also carry forged fields or standard
     // accessors (url/method/bodyUsed) onto the rebuilt Request.
-    for (const key of ["dispatcher", "duplex", "scheduler", "proxy", "priority"]) {
+    for (const key of ["dispatcher", "duplex", "scheduler", "proxy", "priority", "window"]) {
       try {
         const value = (source as unknown as Record<string, unknown>)[key];
         if (value !== undefined) (request as Record<string, unknown>)[key] = value;
@@ -846,8 +865,18 @@ function deferPinnedDispatcherCloseUntilBodyDone(
   const wrapped = new Response(stream, {
     status: response.status,
     statusText: response.statusText,
-    headers: response.headers,
+    // F-5: clone headers so mutating wrapped.headers cannot mutate the original.
+    headers: new Headers(response.headers),
   });
+  // F-5: copy any other own descriptors (extension fields) faithfully.
+  for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(response))) {
+    if (["body", "bodyUsed", "headers", "status", "statusText", "url", "redirected", "type", "ok"].includes(key)) continue;
+    try {
+      Object.defineProperty(wrapped, key, descriptor);
+    } catch {
+      // Best-effort.
+    }
+  }
   // F-3: bodyUsed is live on the wrapped response; delegate to its native
   // getter (wrapped stream state) instead of freezing the initial value.
   try {
@@ -887,8 +916,23 @@ async function pinFetchTarget(
     readonly requirePublicAddresses?: boolean;
     readonly requireLocalAddresses?: boolean;
     readonly dispatcherCache?: Map<string, unknown>;
+    /**
+     * F-7: effective per-hop signal for assertDestination (caller signal
+     * combined with the hop deadline). Takes precedence over init.signal
+     * so a Request rebuild that dropped the signal cannot lose
+     * cancellation; not forwarded to the fetch itself, so a long
+     * streaming body is not killed by the hop DNS deadline.
+     */
+    readonly hopSignal?: AbortSignal;
   } = {},
 ): Promise<{ url: string; init: RequestInit; dispatcher?: unknown }> {
+  const hopSignal = pinOptions.hopSignal ?? init.signal ?? undefined;
+  // F-6: a pinned dispatcher without a pinnedFetch can never be honored
+  // (global fetch drops `dispatcher`) — fail closed at pin time instead
+  // of attempting a bundler-dependent undici import per hop.
+  if (options.createPinnedDispatcher && !options.pinnedFetch) {
+    throw new Error(`供应商请求 dispatcher 无法兑现 DNS 钉住: ${rawUrl}`);
+  }
   const parsed = new URL(rawUrl);
   const hostname = stripHostDecorations(parsed.hostname);
   // F-6: a zone-id suffix on a non-IPv6 literal (`127.0.0.1%eth0`) is not a
@@ -937,7 +981,7 @@ async function pinFetchTarget(
     // dispatcher is handled by the pinning block that follows.
     if (hostname !== "localhost" && options.assertDestination) {
       const returned = await options.assertDestination(new URL(rawUrl), {
-        signal: init.signal ?? undefined,
+        signal: hopSignal,
       });
       for (const entry of returned ?? []) {
         if (!isIpLiteralHost(entry.address)) throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
@@ -958,7 +1002,7 @@ async function pinFetchTarget(
         }
       }
     } else if (hostname === "localhost" && options.assertDestination && !options.createPinnedDispatcher) {
-      await options.assertDestination(new URL(rawUrl), { signal: init.signal ?? undefined });
+      await options.assertDestination(new URL(rawUrl), { signal: hopSignal });
     }
     // F-8: bare localhost handed to global fetch re-resolves at connect
     // time (unpinned). When a pinned dispatcher is available, pin it to
@@ -972,7 +1016,7 @@ async function pinFetchTarget(
       let pinnedAddresses: readonly PinnedAddress[] = fallback;
       if (options.assertDestination) {
         const returned = await options.assertDestination(new URL(rawUrl), {
-          signal: init.signal ?? undefined,
+          signal: hopSignal,
         });
         if (returned && returned.length > 0) pinnedAddresses = returned;
       }
@@ -1025,7 +1069,7 @@ async function pinFetchTarget(
     throw new Error(`供应商请求 DNS 未钉住校验地址: ${rawUrl}`);
   }
   const addresses = await options.assertDestination!(new URL(rawUrl), {
-    signal: init.signal ?? undefined,
+    signal: hopSignal,
   });
   if (addresses === undefined) {
     // A validate-only void hook supplies no addresses to pin, so it must
@@ -1233,6 +1277,18 @@ function isPathUnderConfiguredBasePin(targetPathname: string, pin: string): bool
   return target === pin || target.startsWith(`${pin}/`);
 }
 
+/** F-7: per-hop deadline combined with the caller's effective signal. */
+const PIN_HOP_DEADLINE_MS = 30_000;
+function hopDeadlineSignal(init: RequestInit): AbortSignal | undefined {
+  const caller = init.signal ?? undefined;
+  const deadline =
+    typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(PIN_HOP_DEADLINE_MS) : undefined;
+  if (caller && deadline && typeof AbortSignal.any === "function") {
+    return AbortSignal.any([caller, deadline]);
+  }
+  return caller ?? deadline;
+}
+
 export function assertValidLocalRedirectTarget(currentUrl: string, location: string, configuredBasePath?: string): string {
   const resolved = new URL(location, currentUrl);
   if (resolved.username || resolved.password) {
@@ -1307,6 +1363,7 @@ export async function fetchLocalProviderUrl(
       const pinned = await pinFetchTarget(url, normalized.init, options, {
         requireLocalAddresses: true,
         dispatcherCache,
+        hopSignal: hopDeadlineSignal(normalized.init),
       });
       return finish(
         await dispatchFetch(pinned.url, withInitOverrides(pinned.init, { redirect: redirectMode }), options),
@@ -1329,6 +1386,7 @@ export async function fetchLocalProviderUrl(
       const pinned = await pinFetchTarget(current, currentInit, options, {
         requireLocalAddresses: true,
         dispatcherCache,
+        hopSignal: hopDeadlineSignal(currentInit),
       });
       const response = await dispatchFetch(
         pinned.url,
@@ -1392,6 +1450,7 @@ export async function fetchProviderUrl(
       const pinned = await pinFetchTarget(url, normalized.init, options, {
         requirePublicAddresses: true,
         dispatcherCache,
+        hopSignal: hopDeadlineSignal(normalized.init),
       });
       return finish(await dispatchFetch(pinned.url, pinned.init, options));
     }
@@ -1411,6 +1470,7 @@ export async function fetchProviderUrl(
       const pinned = await pinFetchTarget(current, currentInit, options, {
         requirePublicAddresses: true,
         dispatcherCache,
+        hopSignal: hopDeadlineSignal(currentInit),
       });
       const response = await dispatchFetch(
         pinned.url,

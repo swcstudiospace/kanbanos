@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   isApiKeyAccess,
   isLoopbackLocalBaseUrl,
@@ -87,6 +87,17 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
   const localFormMotion = resolveLocalFormMotion(useReducedMotion() === true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // F-12: a click selection sets baseUrlValue itself (prefill/empty);
+  // any other selectedTemplateId change (keyboard/programmatic) must
+  // clear a stale baseUrlValue instead of silently reusing it.
+  const selectionFromClickRef = useRef(false);
+  useEffect(() => {
+    if (selectionFromClickRef.current) {
+      selectionFromClickRef.current = false;
+      return;
+    }
+    setBaseUrlValue("");
+  }, [selectedTemplateId]);
 
   const providerSettingsState = providerSettingsRead.state;
   const templates = useMemo(() => {
@@ -423,6 +434,7 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
                 type="button"
                 data-testid={`provider-onboarding-item-${template.templateId}`}
                 onClick={() => {
+                  selectionFromClickRef.current = true;
                   setSelectedTemplateId(template.templateId);
                   // 预填模板的已配置端点：本地模板仅在模板值通过本地校验时预填，
                   // 模板没有 baseUrl 时留空让用户填写，不再静默回退到 11434 默认端口；

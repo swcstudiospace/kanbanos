@@ -308,6 +308,15 @@ export class AiSdkModelExecution {
     apiKeyId?: string,
   ): LanguageModelFactory {
     const apiKey = this.resolveApiKey(providerConfig);
+    // F-2: the Duo rewrite exemption is bound to the actual Duo wrapper
+    // constructed below (anthropic kind + duo apiFormat + apiKey +
+    // gitlab.com base), not to a free-form providerOptions string a
+    // non-Duo provider config could set to bypass the origin pin.
+    const isGitLabDuoWrapper =
+      providerConfig.kind === "anthropic" &&
+      providerConfig.providerOptions?.apiFormat === "gitlab-duo-agent" &&
+      !!apiKey &&
+      isGitLabComBaseUrl(providerConfig.baseURL);
     // SDK 会合并 factory 默认 header；必须在这里去掉静态来源，才能保证缺失时真正省略。
     const headers = withoutContextOwnedModelHeaders(providerConfig.headers);
     const networkTransport = observeProviderFetch(
@@ -381,8 +390,12 @@ export class AiSdkModelExecution {
           // lives in assertValidLocalBaseUrl, redirects stay under this pin.
           configuredBasePathValue = configured.pathname.replace(/\/+$/, "");
           if (configuredBasePathValue === "") {
-            // Root base: pin to the SDK request's first path segment so a
-            // same-origin redirect cannot hop families (e.g. /v1 -> /api/admin).
+            // Root base (F-4): there is no configured path to pin to, so
+            // the derived first segment is NOT a configured pin and gives
+            // no cross-family protection for the initial request (it
+            // tautologically matches it). It only constrains later
+            // same-origin redirects relative to that first hop
+            // (e.g. /v1 -> /api/admin); do not present it as configured.
             // F-18: fully decode the segment before pinning — an encoded
             // segment must not become a tautological pin that downstream
             // half-decodes; undecodable/dot/separator segments pin to "/".
@@ -447,8 +460,12 @@ export class AiSdkModelExecution {
               getPublicEgressIpBlockReason(ipHost) !== undefined;
             // F-6: a zone-id suffix on a non-IPv6 host fails closed as
             // local-looking instead of falling through as a DNS name.
+            // F-3: fail closed for any zone-id (%) in the base hostname,
+            // IPv6 included — a zoned literal's parsed form can diverge
+            // from the pinned origin, so it must never fall through as a
+            // public DNS name (cf. public-egress-policy).
             const looksLocal =
-              (!isIpv6 && host.includes("%")) ||
+              host.includes("%") ||
               host === "localhost" ||
               host.endsWith(".localhost") ||
               host === "metadata.google.internal" ||
@@ -489,7 +506,7 @@ export class AiSdkModelExecution {
       // F-2: pin the exemption to the duo proxy path
       // (/ai/v1/proxy/anthropic/..., see gitlab-duo-fetch), not origin alone.
       const isGitLabDuoRewrite =
-        providerConfig.providerOptions?.apiFormat === "gitlab-duo-agent" &&
+        isGitLabDuoWrapper &&
         parsedOrigin === "https://cloud.gitlab.com" &&
         parsed.pathname.startsWith("/ai/v1/proxy/anthropic/") &&
         pinnedOrigin !== undefined &&
@@ -605,11 +622,8 @@ export class AiSdkModelExecution {
       }
 
       case "anthropic": {
-        const anthropicFetch =
-          providerConfig.providerOptions?.apiFormat === "gitlab-duo-agent" &&
-          apiKey &&
-          isGitLabComBaseUrl(providerConfig.baseURL)
-            ? createGitLabDuoFetch(createAnthropicCompatFetch(optionFetch), optionFetch, apiKey)
+        const anthropicFetch = isGitLabDuoWrapper
+          ? createGitLabDuoFetch(createAnthropicCompatFetch(optionFetch), optionFetch, apiKey!)
             : createAnthropicCompatFetch(optionFetch);
         const provider = createAnthropic({
           apiKey,

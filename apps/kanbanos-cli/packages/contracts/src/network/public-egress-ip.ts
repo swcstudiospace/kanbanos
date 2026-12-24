@@ -131,7 +131,7 @@ function parseIpv6Groups(value: string): readonly number[] | null {
   if (dottedTail) {
     const octets = dottedTail[1].split(".").map(Number);
     if (octets.some((octet) => octet > 255)) return null;
-    if (hostname[dottedTail.index - 1] !== ":") return null;
+    if (dottedTail.index === 0 || hostname[dottedTail.index - 1] !== ":") return null;
     const hi = ((octets[0] << 8) | octets[1]).toString(16);
     const lo = ((octets[2] << 8) | octets[3]).toString(16);
     hostname = `${hostname.slice(0, dottedTail.index)}${hi}:${lo}`;
