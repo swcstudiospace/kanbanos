@@ -2016,7 +2016,8 @@ export async function fetchProviderUrl(
       // sensitive-header stripping, so following would let a compromised
       // provider aim the backend at any public host.
       const pinnedOrigin = normalizeOriginForPin(options.configuredOrigin ?? parsed.origin);
-      if (normalizeOriginForPin(resolved.origin) !== pinnedOrigin) {
+      const resolvedOrigin = normalizeOriginForPin(resolved.origin);
+      if (resolvedOrigin !== pinnedOrigin) {
         throw new Error("供应商重定向无效");
       }
       if (
@@ -2025,8 +2026,11 @@ export async function fetchProviderUrl(
       ) {
         throw new Error("供应商重定向无效");
       }
-      const crossOrigin =
-        normalizeOriginForPin(resolved.origin) !== normalizeOriginForPin(new URL(current).origin);
+      // F-1: judge the crossing against the same normalized pinned origin
+      // as the pin above, not the previous hop's raw spelling — explicit
+      // default ports (:443) and trailing-dot hosts URL-normalize to the
+      // pinned origin, so a cosmetic same-origin 307/308 keeps credentials.
+      const crossOrigin = resolvedOrigin !== pinnedOrigin;
       // Round-2 F-2: under a derived/root pin (undefined configuredBasePath
       // or a root base resolved to the inference allowlist), a
       // path-changing same-origin hop may be a sibling service on a

@@ -1061,6 +1061,41 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     expect(seen.bodies).toEqual(["payload", ""]);
   });
 
+  it("preserves Authorization/body on a cosmetic same-origin 307 (explicit :443, trailing-dot host) (F-1)", async () => {
+    const cases = [
+      {
+        initial: "https://8.8.8.8/tenant/v1/chat/completions",
+        location: "https://8.8.8.8.:443/tenant/v1/chat/completions",
+      },
+      {
+        initial: "https://8.8.8.8./tenant/v1/chat/completions",
+        location: "https://8.8.8.8:443/tenant/v1/chat/completions",
+      },
+    ];
+    for (const { initial, location } of cases) {
+      const seen: { auth: (string | null)[]; bodies: string[] } = { auth: [], bodies: [] };
+      let hop = 0;
+      globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+        seen.auth.push(new Headers(init?.headers).get("authorization"));
+        seen.bodies.push(await readStreamBody(init?.body));
+        hop += 1;
+        if (hop === 1) {
+          return new Response(null, { status: 307, headers: { location } });
+        }
+        return new Response("ok", { status: 200 });
+      }) as typeof fetch;
+      const response = await fetchProviderUrl(
+        undefined,
+        initial,
+        { method: "POST", headers: { Authorization: "Bearer [REDACTED]" }, body: "payload" },
+        { configuredBasePath: "/tenant/v1" },
+      );
+      expect(response.status).toBe(200);
+      expect(seen.auth).toEqual(["Bearer [REDACTED]", "Bearer [REDACTED]"]);
+      expect(seen.bodies).toEqual(["payload", "payload"]);
+    }
+  });
+
   it("preserves scheduler/priority/window through pinned dispatch (F-3)", async () => {
     const scheduler = { postTask: () => Promise.resolve() };
     const windowValue = { name: "sentinel-window" };
