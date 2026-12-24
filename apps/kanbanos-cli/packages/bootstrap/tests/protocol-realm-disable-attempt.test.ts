@@ -845,6 +845,15 @@ describe("recordProtocolRealmDisableAttemptsOnFailure (F-3 catch path)", () => {
         ready: new Promise<void>(() => undefined),
       }),
     ).resolves.toBe("read_only");
+    // F-6: a throwing mode() fails closed to undefined (caller narrows to read_only).
+    await expect(
+      resolvePerSessionRealmPluginMode({
+        mode: () => {
+          throw new Error("foreign plugin boom");
+        },
+        ready: Promise.resolve(),
+      }),
+    ).resolves.toBeUndefined();
   });
 
   it("boundClose bounds a never-settling plugin close instead of hanging app.close", async () => {

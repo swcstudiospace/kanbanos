@@ -738,18 +738,22 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
     const merged = applyRealmEnvOverlay(hostile, plan);
     for (const key of [
       "__proto__",
-      "constructor",
-      "prototype",
       "__defineGetter__",
       "__defineSetter__",
       "__Proto__",
-      "Constructor",
-      "PROTOTYPE",
       "__DefineGetter__",
     ]) {
-      // hasOwn 而非 in：__proto__/constructor 经原型链恒为 true，须断言自有 hostile 键已被剥离。
+      // hasOwn 而非 in：__proto__ 经原型链恒为 true，须断言自有 hostile 键已被剥离。
       expect(Object.hasOwn(merged, key)).toBe(false);
     }
+    // F-13: constructor/prototype own keys merely shadow on a plain env
+    // record and cannot pollute via assignment, so they are kept (same
+    // posture as the bootstrap ultrathink-host sanitiser suite) — only
+    // keys whose assignment can actually mutate a prototype are stripped.
+    expect(merged.constructor).toBe("x");
+    expect(merged.prototype).toBe("y");
+    expect(merged.Constructor).toBe("x");
+    expect(merged.PROTOTYPE).toBe("y");
     expect(merged.KEEP).toBe("1");
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
     expect(Object.prototype.hasOwnProperty.call(Object.prototype, "polluted")).toBe(false);

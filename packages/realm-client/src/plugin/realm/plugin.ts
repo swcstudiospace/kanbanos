@@ -66,8 +66,7 @@ export class RealmPlugin {
   #lastBootFailure: { readonly code: string; readonly detail: string } | null = null;
   #rounds: RealmPluginRefreshRound[] = [];
   #disableAttempts: { readonly source: string; readonly at: string }[] = [];
-  readonly #realmEnvSource: Readonly<Record<string, string | undefined>>;
-  #realmEnv: Readonly<Record<string, string | undefined>>;
+  readonly #realmEnv: Readonly<Record<string, string | undefined>>;
   readonly #honourExplicitReadOnly: boolean;
   #mode: RealmMode | undefined = undefined;
   #started = false;
@@ -92,13 +91,11 @@ export class RealmPlugin {
       supportedMajors: [1],
     };
     this.#now = options.now ?? (() => new Date());
-    // F-10: mode() re-reads the live env source at each refresh/close
-    // (copied at resolve time), matching the transport below which receives
-    // the same live record — a frozen mode snapshot disagreed with the
-    // transport child env on the same instance and broke embedders that
-    // rotate `KANBANOS_REALM` in place and refresh.
-    this.#realmEnvSource = options.env ?? process.env;
-    this.#realmEnv = { ...this.#realmEnvSource };
+    // F-5: mode() resolves from an env snapshot taken at creation.
+    // Mutating the caller's env (or process.env when env is omitted)
+    // afterwards must not change mode() on refresh/close; the transport
+    // below still receives the caller's live record for spawns.
+    this.#realmEnv = { ...(options.env ?? process.env) };
     // Honour explicit `read_only` only on the explicit opt-in; the
     // default (undefined) falls through to the provision-derived mode,
     // preserving the pre-existing contract for direct embedders with a
@@ -268,7 +265,6 @@ export class RealmPlugin {
 
   async close(): Promise<void> {
     this.#closed = true;
-    this.#realmEnv = { ...this.#realmEnvSource };
     // F-6: closing before the first probe settles must still leave a
     // defined (fail-closed, env-aware) mode, not `undefined` forever.
     this.#mode ??= resolveRealmMode(
@@ -351,8 +347,7 @@ export class RealmPlugin {
     // F-7: guard before assigning #mode so a close() that stamped the
     // fail-closed mode while the probe was in flight is not overwritten.
     if (this.#closed || this.#lifecycle === "DISABLED") return;
-    // F-10: re-read the live env source so in-place rotation is honoured.
-    this.#realmEnv = { ...this.#realmEnvSource };
+    // F-5: resolve from the creation-time env snapshot (see constructor).
     this.#mode = resolveRealmMode(this.#realmEnv, provision, {
       honourExplicitReadOnly: this.#honourExplicitReadOnly,
     }).mode;

@@ -439,8 +439,15 @@ export async function resolvePerSessionRealmPluginMode(
 ): Promise<RealmMode | undefined> {
   const modeFn = plugin.mode;
   if (typeof modeFn !== "function") return undefined;
-  const readMode = (): RealmMode | undefined =>
-    (modeFn as () => RealmMode | undefined).call(plugin);
+  const readMode = (): RealmMode | undefined => {
+    try {
+      return (modeFn as () => RealmMode | undefined).call(plugin);
+    } catch {
+      // F-6: a foreign/fake plugin whose mode() throws must fail closed
+      // (undefined -> caller narrows to read_only), not escape provisioning.
+      return undefined;
+    }
+  };
   let mode = readMode();
   if (mode !== undefined) return mode;
   const ready: unknown = plugin.ready;
