@@ -32,6 +32,11 @@ type DatabaseSyncInstance = InstanceType<typeof DatabaseSync>;
     独立于 automation 的 CLAIM_STALE_MS（语义相同、常量独立一份，勿互相引用）。 */
 export const OFF_PEAK_CLAIM_STALE_MS = 10 * 60_000;
 
+/** transient 派发失败的指数退避与挂起上限（约 2 小时内的连续失败后转 paused）。 */
+const OFF_PEAK_DISPATCH_RETRY_BASE_MS = 30_000;
+const OFF_PEAK_DISPATCH_RETRY_CAP_MS = 15 * 60_000;
+const OFF_PEAK_DISPATCH_MAX_ATTEMPTS = 12;
+
 /** 终态 SQL IN 片段；OFF_PEAK_TERMINAL_STATUSES 的单一来源投影。 */
 const TERMINAL_SQL_LIST = OFF_PEAK_TERMINAL_STATUSES.map((s) => `'${s}'`).join(", ");
 
@@ -69,6 +74,7 @@ interface OffPeakTaskRow {
   claim_running: number;
   claimed_at: number | null;
   attempt_count: number;
+  retry_at: number | null;
   last_error: string | null;
   created_at: number;
   updated_at: number;
@@ -570,7 +576,7 @@ export class OffPeakTaskRepo {
   // ---- 调度状态机 ----
 
   /**
-   * single-flight 认领可派发任务：status=queued 且 schedulable=1 且无在途认领，
+   * single-flight 认领可派发任务：status=queued 且 schedulable=1、无在途认领且退避已到期，
    * 原子 claim_running 0→1。FIFO 序按 queued_at（权威序由服务端取号顺序保证）。
    * 同时回收认领超时（claimed_at 过期）的僵尸认领。
    */
@@ -588,9 +594,10 @@ export class OffPeakTaskRepo {
         .prepare(
           `SELECT * FROM off_peak_tasks
           WHERE status = 'queued' AND schedulable = 1 AND claim_running = 0
+            AND (retry_at IS NULL OR retry_at <= @now)
           ORDER BY queued_at ASC, created_at ASC`,
         )
-        .all() as unknown as OffPeakTaskRow[];
+        .all({ now }) as unknown as OffPeakTaskRow[];
       const claimed: KanbanOSOffPeakTask[] = [];
       const claim = db.prepare(
         `UPDATE off_peak_tasks
@@ -638,6 +645,7 @@ export class OffPeakTaskRepo {
             session_id = COALESCE(@session_id, session_id),
             server_ticket_id = COALESCE(@server_ticket_id, server_ticket_id),
             claim_running = 0, claimed_at = NULL,
+            attempt_count = 0, retry_at = NULL,
             last_error = NULL,
             updated_at = @started_at
         WHERE off_peak_task_id = @id AND status = 'queued'`,
@@ -716,7 +724,7 @@ export class OffPeakTaskRepo {
     const res = this.getDatabase()
       .prepare(
         `UPDATE off_peak_tasks
-        SET status = @to, updated_at = @now
+        SET status = @to, attempt_count = 0, retry_at = NULL, updated_at = @now
         WHERE off_peak_task_id = @id AND status = @from AND claim_running = 0`,
       )
       .run({
@@ -729,30 +737,50 @@ export class OffPeakTaskRepo {
     return rowToTask(this.getRow(offPeakTaskId)!);
   }
 
-  /**
-   * 释放认领（派发失败/关机退出）：复位 single-flight 锁；带 error 时累计 attempt_count
-   * 并记 last_error（供派发退避与诊断）。不改 status——任务留在 queued 等下轮认领（无 skip）。
-   */
-  async releaseClaim(
-    offPeakTaskId: string,
-    options?: { error?: string; now?: number },
-  ): Promise<void> {
+  /** 释放认领（结果作废/关机退出）：只复位 single-flight 锁，不计派发失败。 */
+  async releaseClaim(offPeakTaskId: string, options?: { now?: number }): Promise<void> {
     await this.ensureReady();
     this.getDatabase()
       .prepare(
         `UPDATE off_peak_tasks
-        SET claim_running = 0, claimed_at = NULL,
-            attempt_count = attempt_count + @attempt_inc,
-            last_error = COALESCE(@error, last_error),
-            updated_at = @now
+        SET claim_running = 0, claimed_at = NULL, updated_at = @now
         WHERE off_peak_task_id = @id AND claim_running = 1`,
       )
-      .run({
+      .run({ id: offPeakTaskId, now: options?.now ?? Date.now() });
+  }
+
+  /**
+   * transient 派发失败：原子累计连续失败次数并释放认领。未达上限时留在 queued，
+   * 到 retry_at 后才可再认领；达上限转 paused 挂起，等用户 Continue（retryAt=null）。
+   * 任务已不在"queued 且认领中"时返回 null。
+   */
+  async recordDispatchFailure(
+    offPeakTaskId: string,
+    options: { error: string; now: number },
+  ): Promise<{ attempts: number; retryAt: number | null } | null> {
+    await this.ensureReady();
+    const row = this.getDatabase()
+      .prepare(
+        `UPDATE off_peak_tasks
+        SET status = CASE WHEN attempt_count + 1 >= @max THEN 'paused' ELSE status END,
+            retry_at = CASE WHEN attempt_count + 1 >= @max THEN NULL
+              ELSE @now + MIN(@base << attempt_count, @cap) END,
+            attempt_count = attempt_count + 1,
+            last_error = @error,
+            claim_running = 0, claimed_at = NULL,
+            updated_at = @now
+        WHERE off_peak_task_id = @id AND status = 'queued' AND claim_running = 1
+        RETURNING attempt_count, retry_at`,
+      )
+      .get({
         id: offPeakTaskId,
-        attempt_inc: options?.error ? 1 : 0,
-        error: options?.error ?? null,
-        now: options?.now ?? Date.now(),
-      });
+        error: options.error,
+        now: options.now,
+        max: OFF_PEAK_DISPATCH_MAX_ATTEMPTS,
+        base: OFF_PEAK_DISPATCH_RETRY_BASE_MS,
+        cap: OFF_PEAK_DISPATCH_RETRY_CAP_MS,
+      }) as Pick<OffPeakTaskRow, "attempt_count" | "retry_at"> | undefined;
+    return row ? { attempts: row.attempt_count, retryAt: row.retry_at } : null;
   }
 
   /**
