@@ -9,7 +9,7 @@ import {
  * whitespace / NFD-only external changes to a trusted name retain trust
  * instead of dropping to the column default while the input shows the
  * canonically-same name. */
-const linearStateNameKey = (value: string): string =>
+export const linearStateNameKey = (value: string): string =>
   value.normalize("NFC").trim().toLowerCase().replace(/\s+/g, " ");
 
 export const MOVABLE_LINEAR_COLUMNS: readonly Exclude<BoardColumnId, "unclassified">[] = [

@@ -384,7 +384,12 @@ describe("linearMoveTrust", () => {
     // Cross-column case-variant intent fails closed in the planner.
     const linear = [{ source: "linear" as const, id: "SPE-1", identifier: "SPE-1" }];
     expect(
-      planLinearColumnMove("done", linear, { done: "canceled" }, { allowColumnStateOverrides: true }),
+      planLinearColumnMove(
+        "done",
+        linear,
+        { done: "canceled" },
+        { allowColumnStateOverrides: true },
+      ),
     ).toEqual({ ok: false, reason: "state-conflict" });
   });
   it("moveLinkedLinearIssues counts only confirmed writes for partial/cancelled (F-4)", async () => {

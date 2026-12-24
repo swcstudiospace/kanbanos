@@ -66,6 +66,15 @@ vi.stubGlobal(
 
 function setInputValue(input: HTMLInputElement, value: string) {
   const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+  if (input.value === value) {
+    // A same-value set fires no React onChange (value tracker sees no
+    // change), so an explicit edit gesture must be simulated: touch a
+    // transient value first, then restore the target. Without this,
+    // re-entering the seeded name never marks the column edited and
+    // edit+Save cannot establish trust (F-6/F-3).
+    setter?.call(input, `${value} `);
+    input.dispatchEvent(new InputEvent("input", { bubbles: true, data: `${value} ` }));
+  }
   setter?.call(input, value);
   input.dispatchEvent(new InputEvent("input", { bubbles: true, data: value }));
 }

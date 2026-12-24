@@ -24,6 +24,7 @@ import {
   shouldSaveMappingOnKey,
   trustedOverridesAfterExternalChange,
   trustedOverridesAfterSave,
+  linearStateNameKey,
   untrustedSeededOverride,
 } from "@/board/linearMoveTrust.js";
 import { linearColumnStateScopeKey } from "@/board/linearColumnStatePreference.js";
@@ -366,7 +367,13 @@ export function LinearMoveControl({
     const capturedOnMoved = onMoved;
     inFlightMoveGenerationRef.current = generation;
     activeMoveScopeRef.current = scopeKey;
-    const moveInputs: MoveInputsSnapshot = { scopeKey, column, taskLinkKey, trustedSerialized, dirty };
+    const moveInputs: MoveInputsSnapshot = {
+      scopeKey,
+      column,
+      taskLinkKey,
+      trustedSerialized,
+      dirty,
+    };
     activeMoveInputsRef.current = moveInputs;
     setBusy(true);
     setFeedback(null);
@@ -456,7 +463,10 @@ export function LinearMoveControl({
         activeMoveScopeRef.current = null;
         if (activeMoveInputsRef.current === moveInputs) activeMoveInputsRef.current = null;
         setBusy(false);
-      } else if (generation === moveGenerationRef.current && inFlightMoveGenerationRef.current === null) {
+      } else if (
+        generation === moveGenerationRef.current &&
+        inFlightMoveGenerationRef.current === null
+      ) {
         // Never clear busy while a newer move owns the flight: busy must
         // stay set until that owner clears it in its own finally.
         setBusy(false);
@@ -474,11 +484,12 @@ export function LinearMoveControl({
     // F-4: genuine unmount (not scope reuse) — never fire the refresh on an
     // unmounted instance; latestOnMovedRef would otherwise invoke a stale
     // parent retry after unmount.
-    if (((result?.ok || result?.partial) || mayHaveWritten) && isMountedRef.current) {
+    if ((result?.ok || result?.partial || mayHaveWritten) && isMountedRef.current) {
       try {
         // F-1: never fire stale captured onMoved after scope change; refresh
         // via current scope's latest onMoved when still mounted/reused.
-        const refresh = committedScopeKeyRef.current === scopeKey ? capturedOnMoved : latestOnMovedRef.current;
+        const refresh =
+          committedScopeKeyRef.current === scopeKey ? capturedOnMoved : latestOnMovedRef.current;
         await refresh();
       } catch (error) {
         console.error("LinearMoveControl: board refresh after a successful move failed", error);
@@ -568,6 +579,24 @@ export function LinearMoveControl({
           trustedOverrides,
           column,
         );
+        // F-1: while dirty, an external persisted change to an unedited
+        // column makes the displayed seed stale (the draft is preserved).
+        // Keep the seed warning visible naming the shown seed value rather
+        // than the new external value the input does not display.
+        const seedShownValue = persistedSeedOverrides[column as keyof LinearColumnStateOverrides];
+        const externalSeedValue =
+          seededPersistedOverrides(columnStateOverrides)[
+            column as keyof LinearColumnStateOverrides
+          ];
+        const staleDirtySeed =
+          dirty &&
+          !editedColumns.has(column) &&
+          seedShownValue !== undefined &&
+          externalSeedValue !== undefined &&
+          linearStateNameKey(seedShownValue) !== linearStateNameKey(externalSeedValue)
+            ? seedShownValue
+            : undefined;
+        const warningSeedValue = untrustedSeed ?? staleDirtySeed;
         // Executable target is the trusted map (Move is disabled while
         // dirty), never the post-save preview in displayOverrides/plan.
         const executableState =
@@ -586,7 +615,7 @@ export function LinearMoveControl({
                   )
                 : intl.formatMessage({ id: "board.move.targetState" }, { state: plan.targetState })}
             </span>
-            {untrustedSeed !== undefined && (!dirty || !editedColumns.has(column)) ? (
+            {warningSeedValue !== undefined && (!dirty || !editedColumns.has(column)) ? (
               <span
                 role="status"
                 className="text-xs text-destructive"
@@ -595,7 +624,7 @@ export function LinearMoveControl({
                 {intl.formatMessage(
                   { id: "board.mapping.seedNotTrusted" },
                   {
-                    state: untrustedSeed,
+                    state: warningSeedValue,
                     // Effective target Move will actually use: the trusted
                     // override when one exists, else the column default
                     // (plan.targetState) — never claim the default when a
