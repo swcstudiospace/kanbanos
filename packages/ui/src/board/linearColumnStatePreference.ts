@@ -86,18 +86,22 @@ export function linearColumnStateScopeKey(
  * map) are dropped instead of preserved forever; a scope left with no
  * valid entries is deleted. The scope being written is then overwritten/
  * deleted by the caller. */
-function readRawAll(): Record<string, LinearColumnStateOverrides> {
-  const empty = (): Record<string, LinearColumnStateOverrides> =>
-    Object.create(null) as Record<string, LinearColumnStateOverrides>;
+function readRawAll(): Record<string, unknown> {
+  const empty = (): Record<string, unknown> =>
+    Object.create(null) as Record<string, unknown>;
   const raw = readSafeLocalStorage(STORAGE_KEY);
   if (!raw) return empty();
   try {
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return empty();
     const result = empty();
+    // F-4: preserve every other scope verbatim — sanitizing all scopes here
+    // dropped invalid-but-intended seeds (and empty-normalized scopes) in
+    // unrelated workspaces, silently removing their invalid-seed warnings.
+    // Only the scope being written is normalized/replaced by the caller;
+    // parseAllDetailed re-normalizes on read.
     for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
-      const normalized = normalizeLinearColumnStateOverrides(value);
-      if (Object.keys(normalized).length > 0) result[key] = normalized;
+      result[key] = value;
     }
     return result;
   } catch {

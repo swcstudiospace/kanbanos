@@ -120,6 +120,7 @@ export const BoardMainView = memo(function BoardMainView({
           () => {
             if (generation !== moveGenerationRef.current) return;
             moveSettledRef.current = generation;
+            if (movePhantomGenerationRef.current === generation) movePhantomGenerationRef.current = null;
             setMoveFeedback({ ok: false, messageId: "board.move.failed" });
           },
         )
@@ -139,7 +140,7 @@ export const BoardMainView = memo(function BoardMainView({
           // phantom. A stale settle (a newer move bumped the generation)
           // must not clear/strand the newer move's feedback; a phantom
           // owned by a newer generation is likewise untouched here.
-          if (ownsSlot && isCurrentGeneration && ownsPhantom) {
+          if (ownsSlot && isCurrentGeneration && ownsPhantom && moveSettledRef.current !== generation) {
             setMoveFeedback((prev) =>
               prev?.messageId === "board.move.inFlight" ? null : prev,
             );
@@ -359,7 +360,8 @@ export const BoardMainView = memo(function BoardMainView({
         <TaskWindow
           // 按任务+workspace 定键：切换任务整体重挂载，窗口内派生状态（含列映射覆盖）
           // 不会带着上一任务的值先渲染一帧（F-2）。
-          key={`${selectedTask.taskId}\0${linearColumnStateScopeKey(selectedTask.workspacePath, selectedTask.workspaceIdentity)}\0${issueRefreshTick}`}
+          key={`${selectedTask.taskId}\0${linearColumnStateScopeKey(selectedTask.workspacePath, selectedTask.workspaceIdentity)}`}
+          issueRefreshTick={issueRefreshTick}
           task={selectedTask}
           column={
             view.columns.find((entry) =>

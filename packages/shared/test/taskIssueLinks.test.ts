@@ -622,6 +622,10 @@ describe("planLinearColumnMove / pickLinearStateId / groupTaskIssuesByState", ()
     // locale (tr-TR toLocaleLowerCase would produce "ın progress").
     expect(pickLinearStateId([{ id: "s2", name: "In Progress" }], "in progress")).toBe("s2");
     expect(pickLinearStateId(states, "Done")).toBeNull();
+    // F-5: NBSP/Unicode-space runs canonicalize like ASCII runs (same key
+    // as conflict detection), so they match a real "In Progress" state.
+    expect(pickLinearStateId([{ id: "s2", name: "In Progress" }], "In\u00A0Progress")).toBe("s2");
+    expect(pickLinearStateId([{ id: "s2", name: "In\u00A0Progress" }], "In Progress")).toBe("s2");
   });
 
   it("groups issues by state keeping first-seen order", () => {

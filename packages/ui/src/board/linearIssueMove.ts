@@ -176,6 +176,10 @@ export async function attemptLinearColumnMove(params: {
       ? { ok: true, messageId: "board.move.moved" }
       : { ok: false, messageId: `board.move.illegal.${result.reason}` };
   } catch (error) {
+    // F-3: a fetch rejecting after cancellation became true is an intentional
+    // cancel (scope switch / external change), not a failure.
+    if (params.isCancelled?.())
+      return { ok: false, cancelled: true, messageId: "board.move.cancelled" };
     logger.warn("[board] 移动关联 Linear Issue 失败", { error: String(error) });
     return {
       ok: false,

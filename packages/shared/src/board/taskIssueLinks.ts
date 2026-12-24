@@ -293,14 +293,14 @@ const MOVABLE_LINEAR_COLUMNS: readonly Exclude<BoardColumnId, "unclassified">[] 
  * distinct everywhere this key is used (normalization, conflict detection,
  * and pickLinearStateId) instead of being silently conflated. Display
  * values stay untouched. */
-const linearStateNameKey = (value: string): string => value.normalize("NFC").trim().toLowerCase();
+const linearStateNameKey = (value: string): string =>
+  value.normalize("NFC").trim().toLowerCase().replace(/\s+/g, " ");
 
-/** Conflict key (F-2): also collapses internal whitespace runs. Linear
- * cannot hold two states differing only by whitespace runs in practice, so
- * "In  Progress" vs another column's "In Progress" is a plan-time
- * state-conflict, not a silent state-not-available at move time. */
-const linearStateNameConflictKey = (value: string): string =>
-  linearStateNameKey(value).replace(/\s+/g, " ");
+/** Conflict key (F-2/F-5): same canonical key — \s includes NBSP and other
+ * Unicode spaces, so collapsing here and in pickLinearStateId (which uses
+ * linearStateNameKey) keeps plan-time conflict detection and move-time
+ * matching consistent for e.g. 'In\u00A0Progress' vs 'In Progress'. */
+const linearStateNameConflictKey = linearStateNameKey;
 
 export function normalizeLinearColumnStateOverrides(input: unknown): LinearColumnStateOverrides {
   if (typeof input !== "object" || input === null || Array.isArray(input)) return {};

@@ -32,6 +32,8 @@ export interface TaskWindowProps {
   readonly childSessions: readonly KanbanOSTaskMeta[];
   readonly onClose: () => void;
   readonly onOpenSession: (task: KanbanOSTaskMeta) => void;
+  /** F-6: refetch issues without remounting (preserves in-session trust). */
+  readonly issueRefreshTick?: number;
 }
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
@@ -88,9 +90,10 @@ export function TaskWindow({
   childSessions,
   onClose,
   onOpenSession,
+  issueRefreshTick,
 }: TaskWindowProps) {
   const { intl, locale } = useKanbanOSIntl();
-  const { state: issues, retry } = useTaskIssues(task);
+  const { state: issues, retry } = useTaskIssues(task, issueRefreshTick ?? 0);
   const { kanbanosTaskService } = useServices();
   // 按 workspace 同步派生覆盖：调用方按 task+workspace 给 TaskWindow key（切换
   // 即重挂载），但 keying 不是正确性前提——workspace scope 变化时在渲染期重置

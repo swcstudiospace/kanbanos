@@ -403,6 +403,18 @@ export function LinearMoveControl({
       // failing instanceof — escape as an unhandled rejection with no
       // user-visible reason (F-10).
       if (generation !== moveGenerationRef.current) return;
+      // F-3: cancellation (incl. committed-inputs mismatch) is not a failure.
+      const committedNow = committedMoveInputsRef.current;
+      if (
+        committedNow &&
+        (committedNow.scopeKey !== moveInputs.scopeKey ||
+          committedNow.column !== moveInputs.column ||
+          committedNow.taskLinkKey !== moveInputs.taskLinkKey ||
+          committedNow.trustedSerialized !== moveInputs.trustedSerialized)
+      ) {
+        setFeedback(null);
+        return;
+      }
       const notConfigured =
         error instanceof TrackerNotConfiguredError ||
         (error instanceof Error && error.name === "TrackerNotConfiguredError");
@@ -411,15 +423,13 @@ export function LinearMoveControl({
         messageId: notConfigured ? "board.move.notConfigured" : "board.move.failed",
       });
     } finally {
-      if (activeMoveScopeRef.current === scopeKey && generation === moveGenerationRef.current) {
-        activeMoveScopeRef.current = null;
-        if (activeMoveInputsRef.current === moveInputs) activeMoveInputsRef.current = null;
-      }
-      // Clear the in-flight token/busy even when generation went stale from
-      // a scope change (busy was kept set across scope for this move); the
-      // token check ensures only the owning move clears them.
+      // F-7: only the flight-token owner clears scope/inputs — a stale
+      // finally after A→B→A must not clear a new move's refs (scope-string
+      // equality alone would match the reused scope).
       if (inFlightMoveGenerationRef.current === generation) {
         inFlightMoveGenerationRef.current = null;
+        activeMoveScopeRef.current = null;
+        if (activeMoveInputsRef.current === moveInputs) activeMoveInputsRef.current = null;
         setBusy(false);
       } else if (generation === moveGenerationRef.current) setBusy(false);
     }
@@ -476,7 +486,25 @@ export function LinearMoveControl({
         {intl.formatMessage({ id: "board.move.button" })}
       </Button>
       {(() => {
-        const plan = planLinearColumnMove(column, task.linkedIssues ?? [], trustedOverrides, {
+        // F-1: while dirty, preview the post-Save trust (mirrors saveMapping)
+        // so fixing the draft updates the displayed target immediately;
+        // clean display (and execution) uses trustedOverrides.
+        const displayOverrides = dirty
+          ? trustedOverridesAfterSave(
+              persistedOverridesAfterSave(
+                mappingDraft,
+                editedColumns,
+                persistedRetentionBase({
+                  dirty,
+                  persisted: columnStateOverrides,
+                  persistedSeed: persistedSeedOverrides,
+                }),
+              ),
+              editedColumns,
+              trustedOverrides,
+            )
+          : trustedOverrides;
+        const plan = planLinearColumnMove(column, task.linkedIssues ?? [], displayOverrides, {
           allowColumnStateOverrides: true,
         });
         // F-25: surface the rejection reason (e.g. state-conflict/no-linear-link)
@@ -491,7 +519,7 @@ export function LinearMoveControl({
         // column default it replaces), not just show the state name.
         const savedState =
           column in LINEAR_COLUMN_STATE
-            ? trustedOverrides[column as keyof typeof LINEAR_COLUMN_STATE]
+            ? displayOverrides[column as keyof typeof LINEAR_COLUMN_STATE]
             : undefined;
         // F-23/F-25: surface a displayed-but-untrusted seed (incl. trust
         // dropped by an external change) instead of silently reverting.
