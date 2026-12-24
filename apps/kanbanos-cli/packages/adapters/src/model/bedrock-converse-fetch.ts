@@ -1071,17 +1071,12 @@ async function readBoundedStsCallerIdentityText(response: Response): Promise<str
   return new TextDecoder().decode(out);
 }
 
-const stsVerifyCache = new Map<string, number>();
 function verifyBedrockCallerIdentity(
   underlying: typeof fetch,
   credentials: BedrockCredentials,
   now: () => Date,
   pin: { region: string; accountId: string },
 ): Promise<boolean> {
-  const cacheKey = sha256Hex(`${credentials.accessKeyId}\0${credentials.secretAccessKey}\0${credentials.sessionToken ?? ""}\0${pin.region}\0${pin.accountId}`);
-  const cachedUntil = stsVerifyCache.get(cacheKey);
-  if (cachedUntil !== undefined && cachedUntil > Date.now()) return Promise.resolve(true);
-  if (cachedUntil !== undefined) stsVerifyCache.delete(cacheKey);
   // F-32: no caching — every Converse request re-verifies against STS, so a
   // once-forged/once-honest result cannot be replayed for 5 minutes.
   const promise = (async (): Promise<boolean> => {
@@ -1124,7 +1119,6 @@ function verifyBedrockCallerIdentity(
       if (accounts.length !== 1 || arns.length !== 1) return false;
       const arnAccount = /^arn:[^:<]+:[^:<]+:[^:<]*:(\d{12}):[^<]+$/.exec(arns[0]![1]!)?.[1];
       const ok = accounts[0]![1] === pin.accountId && arnAccount === pin.accountId;
-      if (ok) { stsVerifyCache.set(cacheKey, Date.now() + 5 * 60 * 1000); while (stsVerifyCache.size > 8) { const k = stsVerifyCache.keys().next().value; if (k === undefined) break; stsVerifyCache.delete(k); } }
       return ok;
     } catch {
       return false;
@@ -1228,10 +1222,9 @@ export function createBedrockConverseFetch(
     if (accountPin === undefined || !/^\d{12}$/.test(accountPin) || accountPin !== credentials.accountId) {
       throw new Error("Amazon Bedrock account must match the signed-in credential accountId (or the KANBANOS_BEDROCK_ACCOUNT_ID pin when set); refusing to sign the request");
     }
-    // F-43: fail closed before buffering the prompt body — credential-pin
-    // checks above, destination validation, and the STS consistency check
-    // all run before readFetchRequestText consumes the (up to 16MiB) body,
-    // mirroring the Vertex/Azure ordering.
+    // F-43/F-33: credential-pin checks and destination validation run
+    // before buffering the prompt body; the body is then read and fully
+    // validated before the STS consistency check below.
     if (options.stsFetch === undefined) {
       throw new Error("Amazon Bedrock STS GetCallerIdentity requires a dedicated stsFetch transport; refusing to send the STS form through the model-request transport");
     }
@@ -1245,10 +1238,10 @@ export function createBedrockConverseFetch(
       }
       assertCanonicalBedrockBase(earlyBase, regionPin);
     }
-    const identityVerified = await verifyBedrockCallerIdentity(options.stsFetch, credentials, options.now ?? (() => new Date()), { region: regionPin, accountId: accountPin });
-    if (!identityVerified) {
-      throw new Error("Amazon Bedrock credentials are inconsistent with STS GetCallerIdentity for the pinned account (STS over the request transport is a consistency check only, not proof of ownership against a compromised transport); refusing to sign the request");
-    }
+    // F-33/F-34: read and fully validate the body (JSON shape, model id
+    // incl. dot segments, and buildConverseRequest's messages/tool_calls/
+    // tools/inference checks) BEFORE any credential-signed STS call, so a
+    // malformed request never triggers a GetCallerIdentity network call.
     const requestText = await readFetchRequestText(input, init, "Amazon Bedrock");
     let openAiBody: {
       model?: string;
@@ -1294,8 +1287,14 @@ export function createBedrockConverseFetch(
     // all. toolUse frames remain refused, and buildConverseRequest strips
     // prior assistant text on tools-enabled replay.
     const payload = JSON.stringify(buildConverseRequest(openAiBody));
-    // STS consistency was already verified above, before the body was read
-    // (F-43); destination was validated there and is re-checked below.
+    // F-33/F-34: only now — after pin, destination, body/model/messages
+    // validation above — run the credential-signed STS consistency check
+    // (fresh on every request, never cached; F-32). Destination was
+    // validated above and is re-checked below before signing.
+    const identityVerified = await verifyBedrockCallerIdentity(options.stsFetch, credentials, options.now ?? (() => new Date()), { region: regionPin, accountId: accountPin });
+    if (!identityVerified) {
+      throw new Error("Amazon Bedrock credentials are inconsistent with STS GetCallerIdentity for the pinned account (STS over the request transport is a consistency check only, not proof of ownership against a compromised transport); refusing to sign the request");
+    }
     const rawUrl = input instanceof Request ? input.url : typeof input === "string" ? input : input.href;
     let base: URL;
     try {

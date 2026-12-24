@@ -331,6 +331,25 @@ describe("bedrock-converse-stream wire mapping", () => {
     expect(underlying).not.toHaveBeenCalled();
   });
 
+  it("F-32/F-33: STS is re-verified fresh every request and never called for malformed bodies", async () => {
+    const stsFetch = vi.fn<typeof fetch>(async () => new Response(`<GetCallerIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><GetCallerIdentityResult><Arn>arn:aws:iam::123456789012:user/test</Arn><Account>123456789012</Account></GetCallerIdentityResult></GetCallerIdentityResponse>`, { headers: { "content-type": "text/xml" } }));
+    const underlying = vi.fn<typeof fetch>(async () => new Response(bedrockFrames(), { headers: { "content-type": "application/vnd.amazon.eventstream" } }));
+    const shim = createBedrockConverseFetch(underlying, { apiKey: TEST_CREDENTIALS, stsFetch });
+    const url = "https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions";
+    const valid = { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) };
+    await shim(url, valid);
+    await shim(url, valid);
+    // F-32: no 5-minute cache — a second valid request re-verifies.
+    expect(stsFetch).toHaveBeenCalledTimes(2);
+    // F-33/F-34: malformed JSON, dot-segment model, and malformed messages
+    // are all rejected before any credential-signed STS call.
+    await expect(shim(url, { method: "POST", body: "{not json" })).rejects.toThrow(/not valid JSON/);
+    await expect(shim(url, { method: "POST", body: JSON.stringify({ model: "a/../b", messages: [{ role: "user", content: "hi" }] }) })).rejects.toThrow(/dot-segment/);
+    await expect(shim(url, { method: "POST", body: JSON.stringify({ model: "m", messages: "hi" }) })).rejects.toThrow(/Malformed Amazon Bedrock request/);
+    expect(stsFetch).toHaveBeenCalledTimes(2);
+    expect(underlying).toHaveBeenCalledTimes(2);
+  });
+
   it("missing/empty model id fails closed before signing instead of /model//converse-stream (F-33)", async () => {
     const underlying = vi.fn<typeof fetch>(async () => new Response("never"));
     const shim = createBedrockConverseFetch(underlying, { apiKey: TEST_CREDENTIALS });

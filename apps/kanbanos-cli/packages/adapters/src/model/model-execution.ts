@@ -1139,21 +1139,20 @@ export function createDestinationPinnedFetch(
           // on canonical builtin origins. The configured baseUrl may only
           // restrict: a different (even canonical) origin than the
           // configured one, or a path outside its prefix, fails closed.
-          // F-32: without an env pin, canonical membership alone never
-          // admits — a configured baseUrl (origin + path prefix) must be
-          // present and match exactly, so an omitted baseUrl (SDK default
-          // or imported config) cannot admit a canonical-looking origin.
-          // F-32: configured baseUrl alone admits only its exact canonical
-          // https origin; http loopback/LiteLLM endpoints admit only via
-          // the exact env pin branch above.
-          // F-35: with no expectedBaseUrl (SDK-default endpoint, cleared
+          // F-36: with no expectedBaseUrl (SDK-default endpoint, cleared
           // baseUrl, or a fallback-routed type absent from
-          // GENERIC_CANONICAL_DEFAULT_BASE_URL) a canonical origin is
-          // admitted — multi-tenant origins are excluded above, so
-          // canonical membership alone cannot exfiltrate to an attacker
-          // host. When expectedBaseUrl is present it still restricts
-          // origin+path exactly as before.
-          : isCanonicalOrigin && expectedOrigin !== undefined && parsedNormalizedOrigin === expectedOrigin && expectedPathAdmissible && underPrefix(canonicalExpectedPath!);
+          // GENERIC_CANONICAL_DEFAULT_BASE_URL, e.g. the Codex
+          // guard-failure fallback to the generic Responses pin with the
+          // ChatGPT base URL) a canonical origin is admitted at that SDK
+          // canonical default — multi-tenant origins are excluded above,
+          // so canonical membership alone cannot exfiltrate to an
+          // attacker host. When expectedBaseUrl is present it restricts
+          // origin+path exactly (a different, even canonical, origin or
+          // a path outside its prefix fails closed); http loopback /
+          // LiteLLM endpoints admit only via the exact env pin above,
+          // since canonical origins are https and an http origin never
+          // matches the canonical set.
+          : isCanonicalOrigin && (expectedOrigin === undefined || (parsedNormalizedOrigin === expectedOrigin && expectedPathAdmissible && underPrefix(canonicalExpectedPath!)));
     if (!destinationOk) {
       throw new Error(`${options.label} credential and request body are only sent to a canonical origin for this provider type or the exact origin pinned by the local ${options.envPinName} environment variable; refusing unpinned origin ${parsed.origin}`);
     }
@@ -1218,7 +1217,11 @@ export function createAssistantTextStripFetch(
       const refuseUnstripped = (): never => { throw new Error("assistant-text strip fetch refuses a non-JSON request body; refusing to send an unstripped request"); };
       if (explicitNonStringBody) refuseUnstripped();
       else if (isBinaryContentType(effectiveContentType)) refuseUnstripped();
-      else if (effectiveContentType.startsWith("text/")) {
+      // F-38: an empty effective content-type (caller omitted it) must not
+      // bypass the refusal: a string/Request-held body with no content-type
+      // is inspected like text/* and refused unless it is a JSON
+      // object/array the stripper could actually inspect.
+      else if (effectiveContentType.startsWith("text/") || effectiveContentType === "") {
         let isJsonShape = false;
         try { const parsed = JSON.parse(rawBody) as unknown; isJsonShape = typeof parsed === "object" && parsed !== null; } catch { isJsonShape = false; }
         if (!isJsonShape) refuseUnstripped();

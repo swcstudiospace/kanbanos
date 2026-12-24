@@ -252,9 +252,18 @@ describe("credentialEntryResult — sync back-compat (F-35)", () => {
     // F-36: a real Promise with enumerable result fields only.
     expect(hybrid).toBeInstanceOf(Promise);
     expect(Object.keys(hybrid).sort()).toEqual(["apiKey", "credential"]);
-    expect(hybrid.credential).toBeDefined();
-    expect(hybrid.apiKey).toBeDefined();
+    // F-35: the declared return type is a plain Promise (google-vertex has
+    // no synchronous fields); non-vertex still carries them at runtime, so
+    // access them via a cast here rather than the declared type.
+    const hybridSync = hybrid as unknown as { credential?: unknown; apiKey?: unknown };
+    expect(hybridSync.credential).toBeDefined();
+    expect(hybridSync.apiKey).toBeDefined();
     expect((await hybrid).credential).toBeDefined();
+    const vertexAdcPath = await writeAdc(roots.tmp, "adc-hybrid.json", VALID_ADC);
+    const vertexPending = credentialEntryResult(vertexFlow({ adcPath: vertexAdcPath }), NOW_MS);
+    expect("credential" in vertexPending).toBe(false);
+    expect("apiKey" in vertexPending).toBe(false);
+    expect((await vertexPending).credential).toBeDefined();
     expect((await credentialEntryResultAsync(bedrockFlow(validFields), NOW_MS)).credential).toBeDefined();
     // F-32: non-vertex validation failure throws synchronously (pre-PR sync contract), not a rejected Promise.
     expect(() =>

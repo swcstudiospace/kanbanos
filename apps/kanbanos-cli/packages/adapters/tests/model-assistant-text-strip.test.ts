@@ -704,6 +704,17 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     expect(calls).toBe(0);
   });
 
+  it("strip fetch: string body with empty content-type fails closed unless JSON shape (F-38)", async () => {
+    let calls = 0;
+    const underlying = async () => { calls += 1; return Response.json({}); };
+    const shim = createAssistantTextStripFetch(underlying as typeof fetch, () => undefined);
+    // No content-type header: a non-JSON string body must not bypass the
+    // refusal (previously forwarded unstripped to the credentialed endpoint).
+    await expect(shim("https://api.anthropic.com/v1/messages", { method: "POST", body: POISON })).rejects.toThrow(/refusing to send an unstripped/);
+    await shim("https://api.anthropic.com/v1/messages", { method: "POST", body: JSON.stringify({ messages: [{ role: "user", content: "hi" }] }) });
+    expect(calls).toBe(1);
+  });
+
   it("destination pin: http loopback admitted only via exact env pin (F-32)", async () => {
     const underlying = async () => Response.json({ ok: true });
     const previous = process.env["KANBANOS_ANTHROPIC_BASE_URL"];

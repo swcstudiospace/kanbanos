@@ -439,23 +439,25 @@ export async function credentialEntryResultAsync(
   };
 }
 
-/** F-35 back-compat entry point: existing callers compiled against the
- * pre-PR synchronous `credentialEntryResult` must keep receiving a
- * CredentialEntryResult, not a bare Promise. Non-vertex providers resolve
- * synchronously via credentialEntryResultSync and also return a thenable
- * so existing `await` callers keep working; google-vertex (async fs)
- * returns the credentialEntryResultAsync promise and must be awaited.
- * Validation failures for non-vertex providers throw synchronously (the
- * pre-PR sync contract) rather than returning a rejected Promise cast as a
- * result: a non-awaiting caller must get a catchable throw, not a Promise
- * whose credential/apiKey are undefined plus an unhandled rejection;
- * new code should call credentialEntryResultAsync explicitly. */
+/** F-35 back-compat entry point: the declared return type is a plain
+ * Promise<CredentialEntryResult> — google-vertex (async fs) returns the
+ * bare credentialEntryResultAsync promise with no synchronous
+ * credential/apiKey fields, so claiming `& CredentialEntryResult` was
+ * false for it and a non-awaiting caller would read undefined fields
+ * (plus an unhandled rejection on validation failure). Every caller
+ * must await. At runtime non-vertex providers still resolve
+ * synchronously via credentialEntryResultSync and carry the result
+ * fields on the returned Promise (Object.assign below), and their
+ * validation failures still throw synchronously; do not rely on those
+ * synchronous fields through this declared type — await instead, or
+ * call credentialEntryResultAsync / credentialEntryResultSync
+ * explicitly. */
 export function credentialEntryResult(
   flow: ProviderCredentialEntryFlow,
   nowMs: number,
-): Promise<CredentialEntryResult> & CredentialEntryResult {
+): Promise<CredentialEntryResult> {
   if (flow.providerId === "google-vertex") {
-    return credentialEntryResultAsync(flow, nowMs) as Promise<CredentialEntryResult> & CredentialEntryResult;
+    return credentialEntryResultAsync(flow, nowMs);
   }
   const result = credentialEntryResultSync(flow, nowMs);
   return Object.assign(Promise.resolve(result), result);
