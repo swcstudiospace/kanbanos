@@ -134,17 +134,24 @@ async function settleStartupCheck(predicate) {
   let last = signature();
   let stableSince = Date.now();
   const deadline = Date.now() + 15000;
-  let predicateHeldSince = predicate ? null : Date.now();
-  while (Date.now() - stableSince < 1500 || (predicate && !predicate()) || (predicate && (predicateHeldSince === null || Date.now() - predicateHeldSince < 1500))) {
-    if (Date.now() > deadline) throw new Error('updater state never settled; last=' + last);
-    await new Promise((done) => setTimeout(done, 50));
+  // F-17 (this round): evaluate signature/predicate ONCE per iteration and
+  // reset each clock only on an actual change/drop of its own signal (see
+  // behavioral smoke settle()) — repeated predicate() calls plus resetting
+  // stableSince on a predicate rise looped flapping states to the deadline
+  // even once the final state was correct.
+  let predicateHeldSince = predicate ? (predicate() ? Date.now() : null) : Date.now();
+  for (;;) {
+    const now = Date.now();
     const current = signature();
-    if (current !== last) { last = current; stableSince = Date.now(); }
+    if (current !== last) { last = current; stableSince = now; }
+    const held = !predicate || predicate();
     if (predicate) {
-      if (predicate()) {
-        if (predicateHeldSince === null) { predicateHeldSince = Date.now(); stableSince = Date.now(); }
-      } else { predicateHeldSince = null; stableSince = Date.now(); }
+      if (held && predicateHeldSince === null) predicateHeldSince = now;
+      else if (!held) predicateHeldSince = null;
     }
+    if (now - stableSince >= 1500 && (!predicate || (held && predicateHeldSince !== null && now - predicateHeldSince >= 1500))) break;
+    if (now > deadline) throw new Error('updater state never settled; last=' + last);
+    await new Promise((done) => setTimeout(done, 50));
   }
 }
 async function waitForState(predicate) {

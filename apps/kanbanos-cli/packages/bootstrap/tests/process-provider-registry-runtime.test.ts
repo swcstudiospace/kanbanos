@@ -265,18 +265,18 @@ describe("process provider registry runtime", () => {
         }
         lastDiskReadError = undefined;
         lastObservedDiskRevision = diskRevision;
-        // F-15/F-20 (round-2): a NEWER disk revision (external writer moved
-        // the file forward) retargets the pin — the snapshot must match
-        // the newest disk write, not fail until timeout; a stale/older
-        // disk revision still fails/retries against the pin.
-        // F-16: pin is fixed — an external writer moving disk forward
-        // must fail/retry against this revision, not retarget the pin.
-        expect(diskRevision).toBe(expectedDiskRevision);
+        // F-19 (this round): target the NEWEST disk revision read in this
+        // poll, not the fixed issued pin — a legitimate external/concurrent
+        // writer (or watcher-triggered rewrite) during the window must
+        // retarget the catch-up goal to that newest content instead of
+        // failing a snapshot that is correct for the newest disk state.
+        // The issued revision is only a floor: disk must never go below it.
+        expect(diskRevision).toBeGreaterThanOrEqual(expectedDiskRevision);
         const next = afterRead;
         lastPolledSnapshotRevision = next.config.kanbanosBuiltinRevision;
         const m = /^kanbanos-builtin:(\d+):/.exec(next.config.kanbanosBuiltinRevision);
         expect(m).toBeTruthy();
-        expect(Number(m![1])).toBe(expectedDiskRevision);
+        expect(Number(m![1])).toBe(diskRevision);
         expect(next.account.basedOnKanbanOSBuiltinRevision).toBe(next.config.kanbanosBuiltinRevision);
         // F-7/F-15: assert provider state against this same captured snapshot:
         // pin the snapshot identity (revision+account) around the getProvider()
@@ -288,7 +288,7 @@ describe("process provider registry runtime", () => {
         // so an external write before/after the provider read fails here.
         const pinnedMatch = /^kanbanos-builtin:(\d+):/.exec(pinnedRevision);
         expect(pinnedMatch).toBeTruthy();
-        expect(Number(pinnedMatch![1])).toBe(expectedDiskRevision);
+        expect(Number(pinnedMatch![1])).toBe(diskRevision);
         const provider = runtime.runtime.registryService.getProvider("account:bigmodel-individual-coding-plan");
         const after = runtime.runtime.registryService.getSnapshot()!;
         expect(after.config.kanbanosBuiltinRevision).toBe(pinnedRevision);
@@ -306,14 +306,18 @@ describe("process provider registry runtime", () => {
         }
         lastDiskReadError = undefined;
         lastObservedDiskRevision = diskAfterProvider;
-        expect(diskAfterProvider).toBe(expectedDiskRevision);
+        // F-19 (this round): disk moving during getProvider retries the
+        // poll against the newest revision instead of failing on the pin;
+        // the next poll re-reads disk and requires the snapshot to match it.
+        if (diskAfterProvider !== diskRevision)
+          throw new Error("disk changed during poll; retrying poll");
         expect(provider).toBeUndefined();
       };
       try {
         await vi.waitFor(assertObservedMatchesDisk, { timeout: 4_000, interval: 50 });
       } catch (error) {
         throw new Error(
-          `builtin snapshot did not catch up after ${attempts} attempts (pinned=${expectedDiskRevision} issued by this test, latest on disk=${String(lastObservedDiskRevision ?? lastStaleDiskRevision ?? "unknown")}${lastDiskReadError ? `, last disk read error=${lastDiskReadError}` : ""}, snapshot=${String(lastPolledSnapshotRevision ?? lastStaleSnapshotRevision ?? "none")})`,
+          `builtin snapshot did not catch up after ${attempts} attempts (issued floor=${expectedDiskRevision}, latest on disk=${String(lastObservedDiskRevision ?? lastStaleDiskRevision ?? "unknown")}${lastDiskReadError ? `, last disk read error=${lastDiskReadError}` : ""}, snapshot=${String(lastPolledSnapshotRevision ?? lastStaleSnapshotRevision ?? "none")})`,
           { cause: error ?? undefined },
         );
       }

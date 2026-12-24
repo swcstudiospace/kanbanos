@@ -1338,22 +1338,39 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
   // Symbol.iterator/hasInstance/toPrimitive/etc.). Only truly unknown
   // string members record, on get/`in`.
   const knownOptionalMembers = new Set([...optionalMemberList, ...providedOptionalList]);
+  // F-18 (this round): one CACHED recording stub per member (stable
+  // identity across gets, so a stored reference called later records at
+  // call time under the same name). Unknown string members return it too
+  // instead of undefined — storing app.someUnknownMethod and calling it
+  // later must record that call, not throw a masking TypeError. Known
+  // optional members absent from the dummy report `"x" in app === false`
+  // (like the real app lacking them), so `in` capability checks cannot
+  // pass on a stub's mere existence; a direct `app.setModel?.()` still
+  // reaches the cached stub and records on call.
+  const stubCache = new Map<string, () => undefined>();
+  const recordingStub = (prop: string) => {
+    let stub = stubCache.get(prop);
+    if (!stub) {
+      stub = () => { recordAccess(prop); return undefined; };
+      stubCache.set(prop, stub);
+    }
+    return stub;
+  };
   return new Proxy(dummyTarget, {
     get(target, prop) {
       if (Object.prototype.hasOwnProperty.call(target, prop)) return Reflect.get(target, prop);
       if (prop === "then") return undefined;
       if (typeof prop === "symbol") return undefined;
-      if (mutatingOptionalMembers.has(prop))
-        return () => { recordAccess(prop); return undefined; };
+      if (mutatingOptionalMembers.has(prop)) return recordingStub(prop);
       if (knownOptionalMembers.has(prop)) return undefined;
       recordAccess(prop);
-      return undefined;
+      return recordingStub(prop);
     },
     has(target, prop) {
       if (Object.prototype.hasOwnProperty.call(target, prop)) return true;
       if (prop === "then") return false;
       if (typeof prop === "symbol") return false;
-      if (knownOptionalMembers.has(prop)) return mutatingOptionalMembers.has(prop);
+      if (knownOptionalMembers.has(prop)) return false;
       recordAccess(prop);
       return false;
     },
@@ -1443,15 +1460,24 @@ test("pre-login dummy records a mutating member once, on call (F-22)", () => {
     string,
     ((...args: unknown[]) => unknown) | undefined
   >;
-  // F-14: capability probes (bare get, `in`, optional reads) do NOT
-  // record; mutating stubs record on call only. Unknown members record.
+  // F-14/F-18: capability probes (bare get, `in`, optional reads) do NOT
+  // record; mutating stubs record on call only, from one cached stub per
+  // member (stable identity, absent from `in`). Unknown members record on
+  // get and return a recording stub so a stored reference called later
+  // records at call time instead of throwing TypeError.
   void app.setModel;
-  assert.equal("setModel" in app, true);
+  assert.equal("setModel" in app, false);
+  assert.equal(app.setModel, app.setModel);
   assert.equal("getMode" in app, false);
   app.getMode?.();
   assert.deepEqual(unexpected, []);
   void app.totallyUnknownMember;
   assert.deepEqual(unexpected, ["totallyUnknownMember"]);
+  unexpected.length = 0;
+  const storedUnknown = app.totallyUnknownMember;
+  assert.equal(storedUnknown, app.totallyUnknownMember);
+  storedUnknown?.();
+  assert.deepEqual(unexpected, ["totallyUnknownMember", "totallyUnknownMember"]);
   unexpected.length = 0;
   app.setModel?.("openai/gpt-test");
   assert.deepEqual(unexpected, ["setModel"]);

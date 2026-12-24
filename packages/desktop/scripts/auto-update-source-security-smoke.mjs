@@ -1,10 +1,12 @@
-// F-11: supplementary source-text invariants only. The behavioral gate is
-// auto-update-source-security-behavioral-smoke.mjs (package script
-// test:auto-update-source-security-smoke runs the default leg,
-// --appimage-if-linux, and --nsis-if-windows (F-16: chained so the named gate
-// covers NSIS on win32; --nsis-if-windows SKIPs on non-win32 hosts
-// with no NSIS evidence, and standalone --nsis is the separate :nsis
-// script, win32 only);
+// F-11/F-15/F-16 (this round): supplementary source-text invariants only.
+// The behavioral gate is auto-update-source-security-behavioral-smoke.mjs
+// (package script test:auto-update-source-security-smoke runs the source
+// check + default generic leg only, incl. its mocked-isPackaged setFeedURL
+// packaged-feed-selection execution; it implies NO AppImage/NSIS evidence —
+// those are the separate fail-loud :appimage (Linux) / :nsis (win32)
+// scripts, and the legacy --*-if-* flags fail loud off-platform, never
+// SKIP+pass. Real packaged GitHub HTTP wire coverage remains absent —
+// see docs/desktop/auto-update-service-manifest.md);
 // this file must not be cited in its place. F-13 (round-2):
 // neither fixture proves the packaged win32 verifyUpdateCodeSignature
 // override is installed/performs verification at install time in the

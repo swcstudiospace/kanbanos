@@ -123,7 +123,13 @@ export function quoteArgsForWindowsShell(args, options = {}) {
   // F-12 (this round): cmd.exe expands on the joined command line, so a
   // solitary %/! in one arg can pair with a later arg (" %PATH" + "x%" ->
   // "%PATH x%"). Re-check the joined quoted line, not only each arg.
-  if (hasWindowsShellExpansion(quotedArgs.join(" "))) {
+  // F-20 (this round): check only the unquoted fragments of the joined
+  // line — a pair whose closing %/! sits inside a quoted arg (which needed
+  // quoting for spaces) must not be consumed across the quote boundary,
+  // or a legitimate solitary fragment in one arg plus a solitary % inside
+  // a later quoted arg falsely reads as one expansion. Paired forms inside
+  // a single arg were already rejected per-arg above.
+  if (quotedArgs.join(" ").split(/"[^"]*"/).some((part) => hasWindowsShellExpansion(part))) {
     throw new Error(
       `refusing to quote arguments forming a paired %VAR% cmd expansion on the joined command line for cmd.exe: ${JSON.stringify(quotedArgs)}`,
     );
@@ -747,6 +753,24 @@ export function resolveWindowsShellSpawn(command, options = {}) {
   const env = options.env ?? process.env;
   const resolveReal = (p) => realpathSync(p);
   let effective = command;
+  // F-11 (this round): Win32 strips trailing dots/spaces from EVERY path
+  // segment, not only the final suffix, so an internal segment spelling
+  // (C:\Program Files \nodejs\pnpm.exe, C:\Tools \tsc.exe) would spawn the
+  // stripped path the caller never literally named while trust matching
+  // ran on the literal spelling (or slipped into a legacy branch that
+  // never matched at all). Fail closed on any internal segment carrying a
+  // trailing dot/space ("." / ".." navigation segments excepted); the
+  // final segment keeps the trailing-suffix handling below.
+  const pathSegments = command.split(/[\\/]/);
+  if (
+    pathSegments.length > 1 &&
+    pathSegments
+      .slice(0, -1)
+      .some((seg) => seg !== "." && seg !== ".." && /[. ]$/.test(seg))
+  )
+    throw new Error(
+      `refusing Windows executable path with trailing dot/space in an internal segment: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
+    );
   // F-14 (this round): Win32 strips trailing dots/spaces and appends .exe, so
   // spellings like `pnpm.`, `node.exe.` or `C:\Temp\evil\node.exe ` must route
   // through the same gated branches as their normalized forms instead of
@@ -933,14 +957,15 @@ export function resolveWindowsShellSpawn(command, options = {}) {
         // Only a trusted-root where/absolute resolution (or the explicit
         // absolute allowCallerNamedPath opt-in under the pinned ComSpec,
         // handled above) may run; every other spelling fails closed.
-        // F-16 (this round): bare generic .cmd/.bat in a minimal env with
-        // NO trusted where.exe, and concrete relative paths
-        // (node_modules\.bin\*.cmd), keep the pre-trust legacy contract
-        // (shell:true PATH/cwd resolution) instead of hard-failing;
-        // absolute untrusted paths and tool basenames stay fail-closed.
+        // F-16/F-12 (this round): concrete relative paths
+        // (node_modules\.bin\*.cmd) keep the pre-trust legacy contract
+        // (shell:true on the caller-named relative path); absolute
+        // untrusted paths, tool basenames, and bare generic .cmd/.bat
+        // stay fail-closed. In particular a bare name with NO trusted
+        // where.exe (no corroborated SystemRoot — minimal/CI envs) must
+        // not fall back to shell:true PATH/cwd resolution, where a
+        // planted binary in cwd or an earlier writable PATH entry wins.
         else if (!bareName && /[\\/]/.test(command) && !/^[a-zA-Z]:/.test(command))
-          return { shell: true, command: quoteWindowsShellCommand(command) };
-        else if (bareName && !trustedWindowsWhereExePath(env, resolveReal))
           return { shell: true, command: quoteWindowsShellCommand(command) };
         else
           throw new Error(
@@ -992,9 +1017,10 @@ export function resolveWindowsShellSpawn(command, options = {}) {
         // PATH-spawning the bare spelling when no where candidate passes
         // the trusted-root check (a planted earlier-PATH .exe would run).
         if (!trustedExe) {
-          // F-16: no trusted where.exe at all (minimal CI env) — bare
-          // generic names keep the legacy PATH-spawn contract.
-          if (!trustedWindowsWhereExePath(env, resolveReal)) return { command };
+          // F-12 (this round): no trusted where.exe at all (no corroborated
+          // SystemRoot — minimal/CI envs) also fails closed: bare generic
+          // .exe must never PATH-spawn unchecked (cwd / earlier writable
+          // PATH entry could plant the binary).
           throw new Error(
             `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
           );
@@ -1038,9 +1064,11 @@ export function resolveWindowsShellSpawn(command, options = {}) {
     // F-12 (this round): no trusted where.exe candidate (or where found
     // nothing) — never fall back to PATH-spawning the bare name unchecked.
     if (!genericCandidates.length) {
-      // F-16: no trusted where.exe (minimal CI env) — bare generic names
-      // (git/node/tar) keep the legacy PATH-spawn contract.
-      if (!trustedWindowsWhereExePath(env, resolveReal)) return { command };
+      // F-12 (this round): no trusted where.exe (no corroborated
+      // SystemRoot — minimal/CI envs) also fails closed: bare generic
+      // names (git/node/tar) must never PATH-spawn unchecked, or a
+      // planted binary in cwd / an earlier writable PATH entry runs
+      // exactly where the trusted-where.exe invariant was meant to hold.
       throw new Error(
         `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
       );

@@ -141,6 +141,19 @@ describe("Windows shell command quoting", () => {
     // line must fail closed even though each arg alone passes.
     expect(() => quoteArgsForWindowsShell(["%PATH", "x%"])).toThrow();
     expect(() => quoteArgsForWindowsShell(["!PATH", "x!"])).toThrow();
+    // F-20: a solitary %/! fragment pair separated by a quoted arg that
+    // contains its own solitary % inside the quotes is not one expansion
+    // on the joined line — the quoted % must not close the earlier pair.
+    expect(quoteArgsForWindowsShell(["%foo", "a % b", "bar%"])).toEqual([
+      "%foo",
+      '"a % b"',
+      "bar%",
+    ]);
+    expect(quoteArgsForWindowsShell(["!foo", "a ! b", "bar!"])).toEqual([
+      "!foo",
+      '"a ! b"',
+      "bar!",
+    ]);
     // F-13 (this round): non-string commands fail closed, never coerced raw.
     expect(() => quoteWindowsShellCommand(42 as never)).toThrow();
     expect(() => quoteWindowsShellCommand({} as never)).toThrow();
@@ -811,8 +824,11 @@ describe("F-9/F-10/F-11 regression", () => {
 
 describe("F-11/F-12: generic bare/absolute commands fail closed without a trusted candidate", () => {
   it("F-12: bare/absolute generic .exe fails closed when no trusted candidate passes", () => {
-    // F-16: bare generic .exe with no trusted where.exe keeps legacy PATH contract.
-    expect(resolveWindowsShellSpawn("node.exe", { env: {} }).command).toBe("node.exe");
+    // F-12 (this round): bare generic .exe with no trusted where.exe (no
+    // corroborated SystemRoot) fails closed instead of PATH-spawning.
+    expect(() => resolveWindowsShellSpawn("node.exe", { env: {} })).toThrow(
+      /refusing untrusted/,
+    );
     expect(() => resolveWindowsShellSpawn("C:\\Tools\\node.exe", { env: {} })).toThrow(
       /refusing untrusted/,
     );
@@ -848,9 +864,14 @@ describe("F-11/F-12: generic bare/absolute commands fail closed without a truste
     );
   });
   it("F-11: bare generic .cmd/.bat and bare names fail closed without a trusted candidate", () => {
-    // F-16: bare generic .cmd/bare names with no trusted where.exe keep legacy contract.
-    expect(resolveWindowsShellSpawn("electron-rebuild.cmd", { env: {} }).shell).toBe(true);
-    expect(resolveWindowsShellSpawn("git", { env: {} }).command).toBe("git");
+    // F-12 (this round): bare generic .cmd/bare names with no trusted
+    // where.exe fail closed instead of legacy shell:true/PATH spawning.
+    expect(() => resolveWindowsShellSpawn("electron-rebuild.cmd", { env: {} })).toThrow(
+      /refusing/,
+    );
+    expect(() => resolveWindowsShellSpawn("git", { env: {} })).toThrow(/refusing untrusted/);
+    expect(() => resolveWindowsShellSpawn("tar", { env: {} })).toThrow(/refusing untrusted/);
+    expect(() => resolveWindowsShellSpawn("node", { env: {} })).toThrow(/refusing untrusted/);
   });
   // F-11/F-13/F-14: absolute untrusted tool paths fail closed (never the
   // absolute fallback / directExe); absolute NON-tool .cmd is the caller's
@@ -1099,8 +1120,23 @@ describe("F-14/F-15 (this round): trailing dot/space spellings and POSIX caller 
     expect(() => resolveWindowsShellSpawn("C:\\Tools\\tsc.exe.", { env: {} })).toThrow(
       /refusing/,
     );
-    // F-16: bare generic trailing-dot keeps legacy contract on normalized spelling.
-    expect(resolveWindowsShellSpawn("git.exe.", { env: {} }).command).toBe("git.exe");
+    // F-12 (this round): bare generic trailing-dot fails closed with no
+    // trusted where.exe, exactly like its normalized bare spelling.
+    expect(() => resolveWindowsShellSpawn("git.exe.", { env: {} })).toThrow(/refusing/);
+    // F-11 (this round): trailing dot/space in an INTERNAL segment fails
+    // closed — Win32 would strip it and spawn a path the caller never
+    // literally named, even under allowCallerNamedPath or on relative paths.
+    for (const bad of [
+      "C:\\Program Files \\nodejs\\pnpm.exe",
+      "C:\\Tools \\tsc.exe",
+      "C:\\Tools.\\tsc.exe",
+      ".\\Tools \\tsc.exe",
+    ]) {
+      expect(() => resolveWindowsShellSpawn(bad, { env: {} })).toThrow(/refusing/);
+      expect(() =>
+        resolveWindowsShellSpawn(bad, { env: {}, allowCallerNamedPath: true } as never),
+      ).toThrow(/refusing/);
+    }
   });
   it("F-15: caller-provided shell is preserved on POSIX", () => {
     if (process.platform === "win32") return;

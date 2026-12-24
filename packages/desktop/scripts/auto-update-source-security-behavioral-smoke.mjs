@@ -32,27 +32,32 @@ const variant =
     : process.argv.includes("--appimage") || process.argv.includes("--appimage-if-linux")
       ? "appimage"
       : "default";
-// F-13 (this round): the default package gate (test:auto-update-source-
-// security-smoke) chains this default leg + --appimage-if-linux + --nsis-if-windows
-// (F-16: NSIS leg chained so the named gate covers NSIS on win32; the
-// separate :nsis script remains for standalone --nsis, win32 only).
-// With --nsis-if-windows on a
-// non-win32 host this leg is an explicit SKIP (no NSIS evidence), never
-// a silent pass under the full-gate name. Standalone --nsis fails loud.
+// F-13/F-16 (this round): the default package gate
+// (test:auto-update-source-security-smoke) runs the source check + this
+// default leg ONLY — it implies no AppImage and no NSIS evidence. Those
+// legs are separate fail-loud scripts (:appimage on Linux, :nsis on
+// win32). The legacy --*-if-* chained flags now FAIL (exit 1) off their
+// platform instead of SKIP+exit 0, so no caller can report a full gate
+// passing with zero AppImage/NSIS evidence. Standalone --nsis/--appimage
+// also fail loud (assertions below) off-platform.
 if (process.argv.includes("--nsis-if-windows") && process.platform !== "win32") {
+  // F-16 (this round): fail loud, never SKIP+exit 0 — a chained -if- leg
+  // must not report a full gate passing with zero NSIS evidence. Run
+  // test:auto-update-source-security-smoke:nsis (--nsis) on a win32 runner.
   console.log(
-    "SKIP auto-update-source-security-behavioral-smoke (nsis): requires win32 host; no NSIS evidence on this platform",
+    "FAIL auto-update-source-security-behavioral-smoke (nsis): requires win32 host; no NSIS evidence on this platform — run the :nsis script on Windows",
   );
-  process.exit(0);
+  process.exit(1);
 }
 // F-14/F-15 (this round): electron-updater exports AppImageUpdater only on
 // Linux, so the chained gate's AppImage leg must SKIP off-Linux instead of
 // crashing before the win32 NSIS leg; standalone --appimage stays fail-loud.
 if (process.argv.includes("--appimage-if-linux") && process.platform !== "linux") {
+  // F-16 (this round): fail loud, never SKIP+exit 0 (see --nsis-if-windows).
   console.log(
-    "SKIP auto-update-source-security-behavioral-smoke (appimage): requires linux host; no AppImage evidence on this platform",
+    "FAIL auto-update-source-security-behavioral-smoke (appimage): requires linux host; no AppImage evidence on this platform — run the :appimage script on Linux",
   );
-  process.exit(0);
+  process.exit(1);
 }
 const desktopDir = resolve(import.meta.dirname, "..");
 const repoRoot = resolve(desktopDir, "../..");
@@ -163,21 +168,27 @@ async function settle(predicate) {
   const WINDOW = 1500;
   const signature = () => JSON.stringify(getAutoUpdaterState()) + '|' + wire.length + '|' + globalThis.__smokeLogs.length + '|' + tokenCalls;
   let last = signature(); let since = Date.now();
-  // F-14: 5s per-settle budget (window 1.5s) so ~18 settles worst-case
-  // (~90s) stay inside the parent Electron timeout below; predicate held
-  // at entry starts its clock now instead of after the first 50ms sleep.
+  // F-14: 5s per-settle budget (window 1.5s); predicate held at entry
+  // starts its clock now. F-17 (this round): evaluate signature/predicate
+  // ONCE per iteration and reset each clock only on an actual change/drop
+  // of its own signal — the old loop re-evaluated predicate() in the while
+  // condition and body and reset both clocks on a predicate rise, so a
+  // flapping updater could loop to the deadline even once the final state
+  // was correct.
   const deadline = Date.now() + 5000;
-  let predicateHeldSince = !predicate || predicate() ? Date.now() : null;
-  while (Date.now() - since < WINDOW || (predicate && !predicate()) || (predicate && (predicateHeldSince === null || Date.now() - predicateHeldSince < WINDOW))) {
-    if (Date.now() > deadline) throw new Error('settle timed out after 5s; state=' + last);
-    await new Promise((d) => setTimeout(d, 50));
+  let predicateHeldSince = predicate ? (predicate() ? Date.now() : null) : Date.now();
+  for (;;) {
+    const now = Date.now();
     const cur = signature();
-    if (cur !== last) { last = cur; since = Date.now(); }
+    if (cur !== last) { last = cur; since = now; }
+    const held = !predicate || predicate();
     if (predicate) {
-      if (predicate()) {
-        if (predicateHeldSince === null) { predicateHeldSince = Date.now(); since = Date.now(); }
-      } else { predicateHeldSince = null; since = Date.now(); }
+      if (held && predicateHeldSince === null) predicateHeldSince = now;
+      else if (!held) predicateHeldSince = null;
     }
+    if (now - since >= WINDOW && (!predicate || (held && predicateHeldSince !== null && now - predicateHeldSince >= WINDOW))) break;
+    if (now > deadline) throw new Error('settle timed out after 5s; state=' + last);
+    await new Promise((d) => setTimeout(d, 50));
   }
 }
 await settle(() => wire.length >= 1);
@@ -400,12 +411,14 @@ child.stderr?.on("data", (c) => {
 });
 try {
   await new Promise((resolveExit, reject) => {
-    // F-14: budget aligned with per-settle 5s cap (~18 settles worst-case
-    // plus downloads/checks); 60s could kill mid-result and lose result.json.
+    // F-14/F-17 (this round): budget must cover every settle worst-case
+    // (~25 settles incl. nsisRuntime refresh/download legs × 5s ≈ 125s)
+    // PLUS downloads, checks and PowerShell verification on a loaded CI
+    // runner; 240s could kill mid-result and lose result.json.
     const timer = setTimeout(() => {
       child.kill();
       reject(new Error("behavioral smoke timed out"));
-    }, 240_000);
+    }, 600_000);
     child.once("exit", (code) => {
       clearTimeout(timer);
       code === 0 ? resolveExit() : reject(new Error(`Electron exited ${code}`));
