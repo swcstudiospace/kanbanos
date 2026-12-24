@@ -1224,7 +1224,17 @@ export function createOllamaChatFetch(
     // not silently send the prompt to a rogue loopback server.
     const isKeylessLoopbackCandidate =
       !options.apiKey && isLoopbackHost && parsed.port === "11434" && parsed.protocol === "https:" && parsed.username === "" && parsed.password === "";
-    const loopbackPinOrigin = expectedOrigin ?? (isKeylessLoopbackCandidate ? envOllamaBaseUrlPinOrigin() : undefined);
+    // F-34: resolve the env pin for keyless loopback candidates even when a
+    // trusted expectedBaseUrl is present (envOllamaBaseUrlPinOrigin throws
+    // on a set-but-invalid pin), and fail closed when the two pins disagree
+    // — same discipline as Azure/Bedrock. Credentialed cloud requests are
+    // not loopback candidates, so an irrelevant loopback env pin stays
+    // ignored there.
+    const envPinOrigin = isKeylessLoopbackCandidate ? envOllamaBaseUrlPinOrigin() : undefined;
+    if (expectedOrigin !== undefined && envPinOrigin !== undefined && envPinOrigin !== expectedOrigin) {
+      throw new Error("Ollama pin mismatch: KANBANOS_OLLAMA_BASE_URL and expectedBaseUrl disagree; refusing to send the request");
+    }
+    const loopbackPinOrigin = expectedOrigin ?? envPinOrigin;
     // Exact-pin loopback over https only (F-10): plain http loopback is
     // refused even when the origin string matches the pin — a co-resident
     // process bound to port 11434 before the real Ollama would receive the
@@ -1276,6 +1286,7 @@ export function createOllamaChatFetch(
       if (init?.headers !== undefined) {
         for (const [name, value] of new Headers(init.headers)) headers.set(name, value);
       }
+      if (strippedBody !== undefined) headers.delete("content-length");
       const request = new Request(rawUrl, input);
       const overrides: RequestInit & { duplex?: string } = { headers };
       const record = init as Record<string, unknown> | undefined;
@@ -1283,12 +1294,22 @@ export function createOllamaChatFetch(
         if (record?.[key] !== undefined) (overrides as Record<string, unknown>)[key] = record[key];
       }
       overrides.redirect = "error";
-      if (strippedBody !== undefined) overrides.body = strippedBody;
+      if (strippedBody !== undefined) {
+        overrides.body = strippedBody;
+        delete (overrides as Record<string, unknown>)["duplex"];
+      }
       const reqResponse = await underlying(new Request(request, overrides as RequestInit));
       if (!isKeylessLoopback || !reqResponse.ok || !reqResponse.body) return reqResponse;
       return guardOllamaLoopbackResponse(reqResponse);
     }
-    const response = await underlying(input, { ...init, ...(strippedBody !== undefined ? { body: strippedBody } : {}), redirect: "error" });
+    const nextInit: RequestInit & { duplex?: string } = { ...init, ...(strippedBody !== undefined ? { body: strippedBody } : {}), redirect: "error" };
+    if (strippedBody !== undefined) {
+      const strippedHeaders = new Headers(init?.headers);
+      strippedHeaders.delete("content-length");
+      nextInit.headers = strippedHeaders;
+      delete (nextInit as Record<string, unknown>)["duplex"];
+    }
+    const response = await underlying(input, nextInit);
     if (!isKeylessLoopback || !response.ok || !response.body) return response;
     return guardOllamaLoopbackResponse(response);
   };

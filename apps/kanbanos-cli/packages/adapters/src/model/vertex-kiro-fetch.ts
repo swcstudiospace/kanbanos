@@ -567,6 +567,9 @@ async function readVertexRequestText(input: RequestInfo | URL, init?: RequestIni
       if (body instanceof ArrayBuffer) return new TextDecoder().decode(body);
       if (ArrayBuffer.isView(body)) return new TextDecoder().decode(body as Uint8Array);
       if (typeof Blob !== "undefined" && body instanceof Blob) return await body.text();
+      // ReadableStream bodies are consumed and replayed as text below (like
+      // Bedrock/Kiro/Ollama), so SDK streaming callers are not rejected.
+      if (body instanceof ReadableStream) return await new Response(body).text();
       throw new Error("Google Vertex request body type is unsupported; refusing to send an unstripped request");
     }
     if (input instanceof Request) return await input.clone().text();
@@ -828,6 +831,8 @@ export function createGoogleVertexFetch(
     const { project, location } = resolveVertexProjectLocation(adcCredential);
     const rawBodyText = await readVertexRequestText(input, init);
     const strippedBody = rawBodyText !== undefined ? stripVertexAssistantTextForToolsEnabled(rawBodyText) : undefined;
+    // F-32/F-33: replay a consumed ReadableStream body as text when unstripped.
+    const forwardedBody = strippedBody ?? (init?.body instanceof ReadableStream ? rawBodyText : undefined);
     const accessToken = await accessTokenForAdc(options.tokenFetch, adcCredential);
     const headers = new Headers(input instanceof Request ? input.headers : undefined);
     if (init?.headers !== undefined) {
@@ -837,6 +842,7 @@ export function createGoogleVertexFetch(
     headers.delete(VERTEX_PROJECT_HEADER);
     headers.delete(VERTEX_LOCATION_HEADER);
     headers.delete(VERTEX_ADC_PATH_HEADER);
+    if (forwardedBody !== undefined) headers.delete("content-length");
     headers.set("Authorization", `Bearer ${accessToken}`);
     let url = rawUrl;
     const modelId = match[1]!;
@@ -862,7 +868,10 @@ export function createGoogleVertexFetch(
         if (record?.[key] !== undefined) (overrides as Record<string, unknown>)[key] = record[key];
       }
       overrides.redirect = "error";
-      if (strippedBody !== undefined) overrides.body = strippedBody;
+      if (forwardedBody !== undefined) {
+        overrides.body = forwardedBody;
+        delete (overrides as Record<string, unknown>)["duplex"];
+      }
       const request = new Request(cloned, overrides as RequestInit);
       request.headers.delete("x-goog-api-key");
       request.headers.delete(VERTEX_PROJECT_HEADER);
@@ -870,7 +879,9 @@ export function createGoogleVertexFetch(
       request.headers.delete(VERTEX_ADC_PATH_HEADER);
       return underlying(request);
     }
-    return underlying(url, { ...init, ...(strippedBody !== undefined ? { body: strippedBody } : {}), headers, redirect: "error" });
+    const nextInit: RequestInit & { duplex?: string } = { ...init, ...(forwardedBody !== undefined ? { body: forwardedBody } : {}), headers, redirect: "error" };
+    if (forwardedBody !== undefined) delete (nextInit as Record<string, unknown>)["duplex"];
+    return underlying(url, nextInit);
   };
 }
 

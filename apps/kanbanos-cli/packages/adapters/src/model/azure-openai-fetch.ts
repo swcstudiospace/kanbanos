@@ -185,6 +185,9 @@ async function readAzureRequestText(input: RequestInfo | URL, init?: RequestInit
       if (body instanceof ArrayBuffer) return new TextDecoder().decode(body);
       if (ArrayBuffer.isView(body)) return new TextDecoder().decode(body as Uint8Array);
       if (typeof Blob !== "undefined" && body instanceof Blob) return await body.text();
+      // ReadableStream bodies are consumed and replayed as text below (like
+      // Bedrock/Kiro/Ollama), so SDK streaming callers are not rejected.
+      if (body instanceof ReadableStream) return await new Response(body).text();
       throw new Error("Azure OpenAI request body type is unsupported; refusing to send an unstripped request");
     }
     if (input instanceof Request) return await input.clone().text();
@@ -253,6 +256,9 @@ export function createAzureOpenAIResponsesFetch(
     const credential = resolveAzureCredential(apiKey);
     const rawBodyText = await readAzureRequestText(input, init);
     const strippedBody = rawBodyText !== undefined ? stripAzureAssistantTextForToolsEnabled(rawBodyText) : undefined;
+    // F-32/F-33: a consumed ReadableStream body is replayed as text when no
+    // stripper changed it; either replayed form needs stale headers dropped.
+    const forwardedBody = strippedBody ?? (init?.body instanceof ReadableStream ? rawBodyText : undefined);
     const effectiveApiKey = credential.apiKey;
     // Pin provenance: the materialized credential's tenantHost is NOT a pin
     // source. bindModel/providerConfig supplies both baseURL and
@@ -299,6 +305,7 @@ export function createAzureOpenAIResponsesFetch(
     }
     headers.delete("authorization");
     headers.delete("x-kanbanos-azure-tenant-host");
+    if (forwardedBody !== undefined) headers.delete("content-length");
     // The login credential always wins: a caller/provider-config api-key
     // header must never replace the credential-bound key (tenant pin alone
     // does not make a substituted key safe).
@@ -364,11 +371,16 @@ export function createAzureOpenAIResponsesFetch(
         if (record?.[key] !== undefined) (overrides as Record<string, unknown>)[key] = record[key];
       }
       overrides.redirect = "error";
-      if (strippedBody !== undefined) overrides.body = strippedBody;
+      if (forwardedBody !== undefined) {
+        overrides.body = forwardedBody;
+        delete (overrides as Record<string, unknown>)["duplex"];
+      }
       const overridden = new Request(request, overrides as RequestInit);
       overridden.headers.delete("authorization");
       return underlying(overridden);
     }
-    return underlying(url, { ...init, ...(strippedBody !== undefined ? { body: strippedBody } : {}), headers, redirect: "error" });
+    const nextInit: RequestInit & { duplex?: string } = { ...init, ...(forwardedBody !== undefined ? { body: forwardedBody } : {}), headers, redirect: "error" };
+    if (forwardedBody !== undefined) delete (nextInit as Record<string, unknown>)["duplex"];
+    return underlying(url, nextInit);
   };
 }

@@ -145,11 +145,17 @@ export function createGitLabDuoFetch(
       for (const [name, value] of new Headers(init.headers)) requestHeaders.set(name, value);
     }
     const headers = mergeDuoHeaders(token.headers, requestHeaders);
+    // F-32: the body forwarded below may be stripped/rewritten by the
+    // compat+strip layers under `underlying`, changing its byte length;
+    // a stale caller content-length must never be forwarded with it
+    // (fetch recomputes it for the replayed known-length body).
+    headers.delete("content-length");
     const rewritten = new URL(
       `${GITLAB_ANTHROPIC_PROXY_BASE_URL}${url.pathname.replace(/^\/+/, "")}${url.search}`,
     );
     if (input instanceof Request) {
       const request = new Request(rewritten, input);
+      request.headers.delete("content-length");
       request.headers.delete("x-api-key");
       request.headers.delete("authorization");
       for (const [name, value] of headers) request.headers.set(name, value);

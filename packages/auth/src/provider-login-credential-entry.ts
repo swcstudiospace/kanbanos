@@ -219,12 +219,10 @@ export async function credentialEntryResult(
     values[name] = requireField(flow.fields, name);
   }
   if (flow.providerId === "google-vertex") {
-    // Store the login-validated canonical realpath (absolute, contained), never the raw entered
-    // (possibly relative) string: runtime rejects relative paths and re-checks containment.
-    const { realPath, sha256 } = await validateGoogleVertexAdcPath(values["adcPath"]!);
-    // 只存路径引用 + 登录时文件内容指纹：序列化凭据与 materialize 用的 apiKey 都是
-    // {adcPath, adcSha256}，绝不写入文件里的 token/私钥素材。运行时要求指纹仍匹配，
-    // 因此裸路径/导入配置指向 ambient ADC 文件不会被当作登录凭据 honors。
+    // Validate entered project/location format BEFORE touching the filesystem:
+    // otherwise an invalid project would act as an oracle distinguishing a
+    // valid ADC file (uniform ADC error) from an invalid one ("project is
+    // invalid" only after ADC passes), defeating invalidAdc()'s purpose.
     const vertexProject = (flow.fields["project"] ?? "").trim();
     const vertexLocation = (flow.fields["location"] ?? "").trim();
     if (vertexProject.length > 0 && !/^[A-Za-z0-9][A-Za-z0-9-]*$/.test(vertexProject)) {
@@ -233,6 +231,9 @@ export async function credentialEntryResult(
     if (vertexLocation.length > 0 && !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(vertexLocation)) {
       throw new AuthError("invalid_credential", "location is invalid");
     }
+    // Store the login-validated canonical realpath (absolute, contained), never the raw entered
+    // (possibly relative) string: runtime rejects relative paths and re-checks containment.
+    const { realPath, sha256 } = await validateGoogleVertexAdcPath(values["adcPath"]!);
     const serialized = JSON.stringify({
       adcPath: realPath,
       adcSha256: sha256,

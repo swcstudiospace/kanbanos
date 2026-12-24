@@ -28,10 +28,18 @@ function applyAnthropicRequestBodyCompatibility(
   const restoredSystemBody = restoreMidConversationSystemStringContent(restoredSelectorBody);
   if (restoredSystemBody === body) return init;
 
-  return {
+  // F-32: the rewritten body differs in length from the original, so a
+  // stale caller content-length (and the stream-only duplex option) must
+  // not accompany the replacement string body.
+  const headers = new Headers(init.headers);
+  headers.delete("content-length");
+  const next: RequestInit & { duplex?: string } = {
     ...init,
+    headers,
     body: JSON.stringify(restoredSystemBody),
   };
+  delete (next as Record<string, unknown>)["duplex"];
+  return next;
 }
 
 function restoreMemorySelectorMessageBoundaries(
