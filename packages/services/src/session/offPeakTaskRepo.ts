@@ -784,6 +784,27 @@ export class OffPeakTaskRepo {
   }
 
   /**
+   * 进入 running 后的兜底清零：host 侧 markRunning 只迁移 queued→running 且调用方不检查
+   * 其返回值，任务已在 running 时它静默 no-op，陈旧 attempt_count/retry_at/last_error
+   * 会残留到后续中断恢复回 queued 并被续算。scheduler 结算迟到 ACK 时调用本方法补清；
+   * 仅 running 命中——queued（迟到 ACK 不得覆写新票等待）与终态行不动。返回是否命中。
+   */
+  async resetDispatchRetryState(
+    offPeakTaskId: string,
+    options?: { now?: number },
+  ): Promise<boolean> {
+    await this.ensureReady();
+    const res = this.getDatabase()
+      .prepare(
+        `UPDATE off_peak_tasks
+        SET attempt_count = 0, retry_at = NULL, last_error = NULL, updated_at = @now
+        WHERE off_peak_task_id = @id AND status = 'running'`,
+      )
+      .run({ id: offPeakTaskId, now: options?.now ?? Date.now() });
+    return res.changes === 1;
+  }
+
+  /**
    * 启动回收（app 级启动时调用一次，先于任何派发）：进程死亡时残留的
    * running 置回 queued（保留 queued_at，天然仍在队首附近；保留 session_id 供 resume
    * 续跑），并清理超时认领。返回回收的任务数。

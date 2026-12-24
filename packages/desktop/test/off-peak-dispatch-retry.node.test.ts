@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { OffPeakTaskRepo } from "../../services/src/session/offPeakTaskRepo.js";
+import { settleOffPeakDispatchResult } from "../src/scheduler/offPeakDispatchSettlement.js";
 
 const MODEL_SELECTION = { providerId: "account:zai-offpeak-idle-plan", modelId: "glm-test" };
 const T0 = 1_700_000_000_000;
@@ -257,5 +258,59 @@ test(
     } finally {
       restarted.close();
     }
+  }),
+);
+
+test(
+  "lifecycleManaged settlement clears stale retry state on running tasks but leaves queued tasks untouched",
+  withTempRepo(async (repo, dbPath) => {
+    const settle = (offPeakTaskId: string, now: number) =>
+      settleOffPeakDispatchResult(
+        { repo, now: () => now, log: () => {} },
+        { type: "offpeak-dispatch-result", offPeakTaskId, ok: true, lifecycleManaged: true },
+      );
+
+    // 已在 running 时 markRunning 静默 no-op 的等价行状态：累积两次失败后被再次认领，
+    // 再由 host 落 running 但重试列未清；迟到 ACK 必须兜底清零，否则中断恢复回 queued
+    // 后会从陈旧计数续算、远早于第 12 次连续失败就挂起。
+    await createSchedulableTask(repo, "offpeak-lifecycle-running", T0);
+    await claimAndFail(repo, "offpeak-lifecycle-running", T0, "boom-1");
+    const second = await claimAndFail(repo, "offpeak-lifecycle-running", T0 + BASE_MS, "boom-2");
+    await repo.claimDue(second.retryAt!);
+    const seed = new DatabaseSync(dbPath);
+    try {
+      seed
+        .prepare(
+          "UPDATE off_peak_tasks SET status = 'running', claim_running = 0, claimed_at = NULL WHERE off_peak_task_id = ?",
+        )
+        .run("offpeak-lifecycle-running");
+    } finally {
+      seed.close();
+    }
+    assert.deepEqual(readRetryRow(dbPath, "offpeak-lifecycle-running"), {
+      status: "running",
+      attempt_count: 2,
+      retry_at: second.retryAt,
+      last_error: "boom-2",
+    });
+
+    await settle("offpeak-lifecycle-running", second.retryAt!);
+    assert.deepEqual(readRetryRow(dbPath, "offpeak-lifecycle-running"), {
+      status: "running",
+      attempt_count: 0,
+      retry_at: null,
+      last_error: null,
+    });
+
+    // 仍在 queued 且有新票退避时，迟到 lifecycleManaged ACK 不得清零/覆写。
+    await createSchedulableTask(repo, "offpeak-lifecycle-queued", T0);
+    const failure = await claimAndFail(repo, "offpeak-lifecycle-queued", T0, "boom-queued");
+    await settle("offpeak-lifecycle-queued", T0 + 1_000);
+    assert.deepEqual(readRetryRow(dbPath, "offpeak-lifecycle-queued"), {
+      status: "queued",
+      attempt_count: 1,
+      retry_at: failure.retryAt,
+      last_error: "boom-queued",
+    });
   }),
 );

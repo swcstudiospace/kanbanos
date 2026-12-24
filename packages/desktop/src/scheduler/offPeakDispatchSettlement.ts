@@ -5,7 +5,7 @@ type OffPeakDispatchResult = Extract<MainToSchedulerMessage, { type: "offpeak-di
 
 type OffPeakDispatchSettlementRepo = Pick<
   OffPeakTaskRepo,
-  "markRunning" | "markTerminal" | "releaseClaim" | "recordDispatchFailure"
+  "markRunning" | "markTerminal" | "releaseClaim" | "recordDispatchFailure" | "resetDispatchRetryState"
 >;
 
 export interface OffPeakDispatchSettlementDeps {
@@ -28,7 +28,12 @@ export async function settleOffPeakDispatchResult(
   const now = deps.now();
   if (msg.ok) {
     // Host 在放行 CLI 生命周期通知前已落 running；迟到 ACK 不得覆写新票等待或接管状态。
-    if (msg.lifecycleManaged) return;
+    // 但 host 的 markRunning 只迁移 queued→running 且返回值被忽略，任务已在 running 时
+    // 陈旧重试列不会被清——这里只对仍在 running 的行兜底清零，不动状态/认领/票据。
+    if (msg.lifecycleManaged) {
+      await deps.repo.resetDispatchRetryState(msg.offPeakTaskId, { now });
+      return;
+    }
     const updated = await deps.repo.markRunning(msg.offPeakTaskId, {
       startedAt: now,
       ...(msg.conversationId ? { conversationId: msg.conversationId } : {}),
