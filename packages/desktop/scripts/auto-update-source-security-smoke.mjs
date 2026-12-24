@@ -486,6 +486,26 @@ assert.doesNotMatch(
   /\[\s*["'`]resolveKanbanOSJwtToken["'`]\s*\]|["'`]Authorization["'`]|\.Authorization\b|\bAuthorization\s*(?::|=(?![=>])|[,}\])])|["'`]Bearer["'`]|\bBearer\s*:|requestHeaders\s*(?::|=(?![=>])|\()|\.setHeader\s*\(|\bheaders\s*\[|Author["'`]\s*\+|\+[^\n]{0,20}["'`]ization|["'`]Author["'`]\s*\+/i,
   'F-12/F-13: no bracket resolver access or Authorization/Bearer/requestHeaders header anywhere (incl. headers.set("Authorization",...), property assignment, and shorthand forms outside applyGitHubUpdateProvider)',
 );
+// F-13 (this round): split/computed spellings must not evade the checks
+// above — quoted fragments of Authorization/resolver names (e.g.
+// ["Author","ization"].join("")), concatenation, or bracket access whose
+// key is built from fragments are rejected anywhere in the file. The
+// behavioral smoke's executed packaged-feed capture is the backstop.
+assert.doesNotMatch(
+  strippedSrc,
+  /["'`](?:Author|ization|Authori|zation|Bearer|resolveKanbanOS|KanbanOSJwt|JwtToken)["'`]/i,
+  "F-13: no quoted credential-name fragments (split-string evasion)",
+);
+assert.doesNotMatch(
+  strippedSrc,
+  /\[[^\]\n]*(?:resolveKanbanOS|KanbanOSJwt|JwtToken|Author|ization)[^\]\n]*\]/i,
+  "F-13: no bracket access with a resolver/Authorization key (incl. computed keys)",
+);
+assert.doesNotMatch(
+  strippedSrc,
+  /(?:Author|ization|resolveKanbanOS|KanbanOSJwt|JwtToken)["'`]\s*(?:\+|,|\))\s*(?:\.join\s*\(|\+)?|\.join\s*\([^)]*(?:Author|ization)/i,
+  "F-13: no fragment concatenation/join building a credential name",
+);
 assert.equal(
   (strippedSrc.match(/verifyUpdateCodeSignature\s*=/g) ?? []).length,
   1,

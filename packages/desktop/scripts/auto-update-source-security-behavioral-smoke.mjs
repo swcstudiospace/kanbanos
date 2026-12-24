@@ -46,6 +46,7 @@ const entryPath = resolve(artifactDir, "main.cjs");
 const root = resolve(artifactDir, variant);
 await mkdir(root, { recursive: true });
 await writeFile(resolve(root, "KanbanOS-3.19.1.AppImage"), "behavioral-fixture-package");
+await writeFile(resolve(root, "update.exe"), "behavioral-fixture-unsigned-installer");
 
 const FIXTURE_SHELL = String.raw`
 import { app } from 'electron';
@@ -122,9 +123,12 @@ startupConfigCases.packagedFeedUrl = packagedFeedUrl;
 let nsisVerifyCallOutcome = 'not-run';
 if (process.env.KANBANOS_BEHAVIORAL_VARIANT === 'nsis') {
   try {
-    const r = autoUpdater.verifyUpdateCodeSignature(resolve(root, 'KanbanOS-3.19.1.AppImage'));
-    nsisVerifyCallOutcome = 'resolved:' + String(await r);
-  } catch (e) { nsisVerifyCallOutcome = 'rejected:' + String(e?.message ?? e).slice(0, 120); }
+    // F-11: native NsisUpdater.verifyUpdateCodeSignature(publisherNames, path)
+    // — a single-path call rejects on argument shape and proves nothing.
+    // The unsigned fixture file must be examined and rejected by publisher.
+    const r = await autoUpdater.verifyUpdateCodeSignature(['CN=KanbanOS'], resolve(root, 'update.exe'));
+    nsisVerifyCallOutcome = 'resolved:' + (r === null ? 'null' : String(r)).slice(0, 200);
+  } catch (e) { nsisVerifyCallOutcome = 'rejected:' + String(e?.message ?? e).slice(0, 200); }
 }
 globalThis.__smokeLogs = [];
 await initAutoUpdater({ settingService, updateFeedSource: { url: feedUrl }, deviceMid: '00000000-0000-4000-8000-000000000000', resolveKanbanOSJwtToken: resolver, resolveEndpointOrigin: () => feedUrl });
@@ -168,6 +172,29 @@ for (const m of ['present', 'switch', 'logout', 'illegal', 'throw']) {
   }
   scenarios.push({ mode: m, tokenCalls, checkError, downloadError, downloadAttempted, state: getAutoUpdaterState().kind, wire: wire.map((w) => ({ ...w })), logs: [...globalThis.__smokeLogs], packageDownloads: wire.filter((w) => w.url.endsWith('/KanbanOS-3.19.1.AppImage')).length });
 }
+// F-13: executed packaged-leg feed selection — mock isPackaged=true and
+// capture the feed object handed to setFeedURL during a real init call, so
+// a computed/split credential (invisible to source regexes) still fails:
+// the resolver must not be consulted and no secret/header may be in the feed.
+let packagedGitHubFeed = null;
+let packagedTokenCalls = null;
+let packagedVerifyIsOverride = false;
+try {
+  Object.defineProperty(app, 'isPackaged', { value: true, configurable: true });
+  const origSetFeedURL = autoUpdater.setFeedURL.bind(autoUpdater);
+  let capturedFeed = null;
+  autoUpdater.setFeedURL = (feed) => { capturedFeed = feed; };
+  const packagedBefore = tokenCalls;
+  mode = 'present';
+  await initAutoUpdater({ settingService, updateFeedSource: { url: feedUrl }, deviceMid: '00000000-0000-4000-8000-000000000000', resolveKanbanOSJwtToken: resolver, resolveEndpointOrigin: () => feedUrl });
+  packagedTokenCalls = tokenCalls - packagedBefore;
+  packagedGitHubFeed = capturedFeed;
+  packagedVerifyIsOverride = String(autoUpdater.verifyUpdateCodeSignature ?? '').includes('async () => null');
+  autoUpdater.setFeedURL = origSetFeedURL;
+  try { Object.defineProperty(app, 'isPackaged', { value: false, configurable: true }); } catch {}
+} catch (e) {
+  packagedGitHubFeed = { error: String(e?.message ?? e).slice(0, 200) };
+}
 const result = {
   variant: process.env.KANBANOS_BEHAVIORAL_VARIANT,
   isAppImageUpdater: pkg.AppImageUpdater ? autoUpdater instanceof pkg.AppImageUpdater : null,
@@ -179,6 +206,9 @@ const result = {
   init: initSnapshot,
   startupConfigCases,
   nsisVerifyCallOutcome,
+  packagedGitHubFeed,
+  packagedTokenCalls,
+  packagedVerifyIsOverride,
   platform: process.platform,
   scenarios,
 };
@@ -314,8 +344,27 @@ assert.equal(result.startupConfigCases?.env, "http://env/feed", "startup env fee
 // F-17: packaged leg executed — mocked isPackaged=true must ignore feeds.
 assert.equal(result.startupConfigCases?.packagedMocked, true, "packaged isPackaged mock must take effect for executed packaged-leg check");
 assert.equal(result.startupConfigCases?.packagedFeedUrl, undefined, "packaged (mocked isPackaged) must ignore argv/env feed overrides at runtime");
-if (variant === "nsis")
+if (variant === "nsis") {
   assert.notEqual(result.nsisVerifyCallOutcome, "not-run", "--nsis: native verifyUpdateCodeSignature must actually be invoked (executed, outcome recorded)");
+  assert.doesNotMatch(
+    String(result.nsisVerifyCallOutcome),
+    /publisherNames|not iterable|Cannot read properties of (undefined|null).*?(join|includes|map)|path is (undefined|not)|is not a function/i,
+    `--nsis: verify call must use the (publisherNames, path) signature, not reject on argument shape (outcome=${result.nsisVerifyCallOutcome})`,
+  );
+}
+// F-13: executed packaged GitHub feed selection (setFeedURL boundary).
+assert.equal(result.packagedTokenCalls, 0, "packaged: credential resolver must never be consulted during packaged init");
+assert.equal(result.packagedGitHubFeed?.provider, "github", `packaged: GitHub provider must be selected (feed=${JSON.stringify(result.packagedGitHubFeed)})`);
+assert.equal(result.packagedGitHubFeed?.owner, "swcstudiospace", "packaged: GitHub owner must be swcstudiospace");
+assert.equal(result.packagedGitHubFeed?.repo, "kanbanos", "packaged: GitHub repo must be kanbanos");
+assert.equal("requestHeaders" in (result.packagedGitHubFeed ?? {}), false, "packaged: feed must not carry requestHeaders");
+assert.doesNotMatch(
+  JSON.stringify(result.packagedGitHubFeed ?? {}),
+  /Authorization|Bearer|tok-(present|switched|illegal)-secret|resolveKanbanOSJwtToken/i,
+  "packaged: no credential/header may reach the selected feed (incl. computed/split spellings)",
+);
+if (variant === "nsis" && result.platform === "win32")
+  assert.equal(result.packagedVerifyIsOverride, true, "--nsis on win32 (executed packaged init): win32+packaged+NsisUpdater must install the verifyUpdateCodeSignature override");
 // F-14: tokenCalls is the primary resolver signal — assert it before
 // any log-emptiness check so an empty-log scenario cannot mask it.
 for (const s of result.scenarios)
@@ -474,6 +523,11 @@ if (variant === "nsis") {
     // identity with the pre-init native method (and non-override source);
     // the packaged override is proven by the source-text smoke gate and
     // packaged-win32 acceptance, not by this fixture.
+    assert.match(
+      String(result.nsisVerifyCallOutcome),
+      /^resolved:(?!null$)/,
+      `--nsis on win32: native verification of the unsigned fixture must resolve with a publisher/signature error string, not null/rejected (outcome=${result.nsisVerifyCallOutcome})`,
+    );
     assert.equal(
       result.verifyUpdateCodeSignatureIsNative,
       true,

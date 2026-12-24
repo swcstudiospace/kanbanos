@@ -856,11 +856,16 @@ export function resolveWindowsShellSpawn(command, options = {}) {
             : null;
         if (generic) effective = generic;
         else if (trustedAbsolute) effective = trustedAbsolute;
-        // F-11: generic (non-pnpm/npm) .cmd/.bat — bare, relative
-        // project-local .bin shims, absolute tools — keep the pre-trust
-        // shell/PATH contract instead of failing closed; only pnpm/npm
-        // basenames stay trust-gated above.
-        else return { shell: true, command: quoteWindowsShellCommand(command) };
+        // F-14: no generic .cmd/.bat fallback — {shell:true} would bypass
+        // the pinned trusted ComSpec and re-enable cmd.exe cwd-before-PATH
+        // search for bare/relative names (planted .cmd in cwd wins),
+        // contradicting the F-1 invariant above. Only a trusted-root
+        // where/absolute resolution (or the explicit absolute
+        // allowCallerNamedPath opt-in under the pinned ComSpec) may run.
+        else
+          throw new Error(
+            `refusing untrusted Windows shell command path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
+          );
       }
     } else effective = resolvedPath;
   } else if (/\.exe$/i.test(command)) {
@@ -903,8 +908,13 @@ export function resolveWindowsShellSpawn(command, options = {}) {
       // provenance.
       if (bareName) {
         const trustedExe = trustedGenericCmdBat(stem, "exe");
-        // F-11: generic bare .exe keeps the pre-trust PATH contract.
-        return directExe(trustedExe ?? bareName);
+        // F-15: trust is not advisory — never direct-spawn the bare/PATH
+        // spelling when no where candidate passes the trusted-root check.
+        if (!trustedExe)
+          throw new Error(
+            `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
+          );
+        return directExe(trustedExe);
       }
       // F-11: absolute generic .exe gets no lexical pass either — it must
       // pass the same realpath trusted-root check (e.g. C:\Temp\evil\node.exe
@@ -917,11 +927,19 @@ export function resolveWindowsShellSpawn(command, options = {}) {
           resolveReal,
           [`${stem}.exe`],
         );
-        // F-11: generic absolute .exe keeps the pre-trust direct contract.
-        return directExe(trustedAbsoluteExe ?? command);
+        // F-15: never direct-spawn the lexical path when the trusted-root
+        // check fails (e.g. C:\Temp\evil\node.exe).
+        if (!trustedAbsoluteExe)
+          throw new Error(
+            `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
+          );
+        return directExe(trustedAbsoluteExe);
       }
-      // F-11: relative generic .exe (project-local .bin) keeps legacy contract.
-      return directExe(command);
+      // F-15: relative generic .exe without the explicit
+      // allowCallerNamedPath opt-in (handled above) fails closed.
+      throw new Error(
+        `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
+      );
     }
     return directExe(resolvedPath);
   } else if (bareName) {
