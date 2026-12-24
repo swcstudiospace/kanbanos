@@ -4,8 +4,10 @@
 // this file must not be cited in its place.
 // Login-state scenarios (present/switch/logout/illegal/throw), download-
 // carries-no-token, log-leak, and NSIS runtime signature verification have
-// NO executable coverage here (generic-feed wire coverage lives only in
-// auto-update-rollback-pending-smoke.mjs). Legacy --appimage/--nsis flags
+// NO executable coverage here (generic-feed wire coverage lives in the
+// behavioral smoke's unpackaged generic path and in
+// auto-update-rollback-pending-smoke.mjs; neither covers the packaged
+// GitHub provider wire). Legacy --appimage/--nsis flags
 // assert only their own branch instead of re-running identical checks under
 // a variant name; the package script runs this once. Assertions are
 // code-shaped (assignments/instanceof/function body), never bare mentions.
@@ -53,7 +55,7 @@ function findMatchingBrace(s, open) {
   let lastSig = "";
   let lastWord = "";
   const regexAllowed = () =>
-    lastSig === "" || "(,=:[!&|?{};+-*%<>^~".includes(lastSig) ||
+    lastSig === "" || "(,=:[!&|?{;*%<>^~".includes(lastSig) ||
     ["return", "typeof", "case", "delete", "void", "in", "of", "instanceof", "new", "yield", "await"].includes(lastWord);
   for (let i = open; i < s.length; i++) {
     const c = s[i];
@@ -93,6 +95,15 @@ function findMatchingBrace(s, open) {
     if (!/\s/.test(c)) { lastSig = c; lastWord = /[A-Za-z0-9_$]/.test(c) ? lastWord + c : ""; }
   }
   return -1;
+}
+// F-22 self-check: division after `++`/`}` must not be consumed as a
+// regex literal (which would swallow braces and hide later body content).
+for (const synthetic of [
+  "function f(){ let q = count++ / total; return { resolveKanbanOSJwtToken: 1 }; }",
+  "function f(){ let q = {k:1} / 2; return {}; }",
+]) {
+  const synEnd = findMatchingBrace(synthetic, synthetic.indexOf("{"));
+  assert.equal(synEnd, synthetic.length, "findMatchingBrace must not treat division after ++/} as regex start");
 }
 let providerEnd = findMatchingBrace(src, bodyOpen);
 assert.ok(providerEnd > bodyOpen, "applyGitHubUpdateProvider body must be bounded");

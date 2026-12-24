@@ -1,12 +1,15 @@
 // F-11: behavioral Electron security gate (restored). Runs the real
 // autoUpdater (bundled from src) + real electron-updater against a local
-// HTTP feed, capturing actual wire headers/URLs and logs across login
-// scenarios present/switch/logout/illegal/throw. Asserts the resolver
-// secret never reaches the wire (check or download), logs, or URLs, and
-// the resolver is never consulted on this path. --appimage asserts the
-// AppImageUpdater binding at runtime; --nsis asserts the NsisUpdater
-// verification surface at runtime (full signature verification remains
-// the packaged-Windows acceptance, not this Linux/macOS fixture).
+// generic dev feed (unpackaged path only — NOT the packaged GitHub
+// provider wire), capturing actual wire headers/URLs and logs across
+// login scenarios present/switch/logout/illegal/throw. Asserts the
+// resolver secret never reaches the wire (check or download), logs, or
+// URLs, and the resolver is never consulted on this generic-feed path.
+// --appimage asserts the AppImageUpdater binding at runtime; --nsis
+// asserts only that the native NsisUpdater verifyUpdateCodeSignature
+// surface is bound untouched in this unpackaged fixture (the product
+// win32+packaged override is never installed here; full signature
+// verification remains the packaged-Windows acceptance).
 // The source-text smoke (auto-update-source-security-smoke.mjs) is only a
 // supplementary check and must not be cited in place of this gate.
 import assert from "node:assert/strict";
@@ -46,6 +49,7 @@ app.setPath('userData', root);
 process.env.KANBANOS_AUTO_UPDATE_DEV = '1';
 process.env.KANBANOS_AUTO_UPDATE_DEV_VERSION = '3.18.2';
 const { autoUpdater } = pkg;
+const nativeVerifyUpdateCodeSignature = autoUpdater.verifyUpdateCodeSignature;
 autoUpdater.forceDevUpdateConfig = true;
 autoUpdater.disableDifferentialDownload = true;
 process.env.APPIMAGE = resolve(root, 'KanbanOS-3.19.1.AppImage');
@@ -92,6 +96,7 @@ async function settle() {
   }
 }
 await settle();
+const initSnapshot = { tokenCalls, wire: wire.map((w) => ({ ...w })), logs: [...globalThis.__smokeLogs] };
 const scenarios = [];
 for (const m of ['present', 'switch', 'logout', 'illegal', 'throw']) {
   mode = m; wire.length = 0; tokenCalls = 0; globalThis.__smokeLogs.length = 0;
@@ -110,6 +115,9 @@ const result = {
   isNsisUpdater: pkg.NsisUpdater ? autoUpdater instanceof pkg.NsisUpdater : null,
   nsisUpdaterType: typeof pkg.NsisUpdater,
   verifyUpdateCodeSignatureType: typeof autoUpdater.verifyUpdateCodeSignature,
+  verifyUpdateCodeSignatureIsNative: autoUpdater.verifyUpdateCodeSignature === nativeVerifyUpdateCodeSignature,
+  verifyUpdateCodeSignatureSource: String(autoUpdater.verifyUpdateCodeSignature ?? '').slice(0, 200),
+  init: initSnapshot,
   platform: process.platform,
   scenarios,
 };
@@ -236,13 +244,23 @@ assert.deepEqual(
   ["present", "switch", "logout", "illegal", "throw"],
   "all login scenarios must run",
 );
-for (const s of result.scenarios) {
-  assert.equal(s.tokenCalls, 0, `${s.mode}: credential resolver must never be consulted`);
+assert.ok(result.init, "init snapshot must be recorded before per-scenario clearing");
+assert.equal(result.init.tokenCalls, 0, "init: credential resolver must never be consulted during initAutoUpdater");
+for (const s of [{ mode: "init", wire: result.init.wire, logs: result.init.logs }, ...result.scenarios]) {
   const wireJson = JSON.stringify(s.wire);
+  // Raw header/URL values: JSON.stringify escapes control chars (e.g. the
+  // illegal secret's U+0001 becomes \\u0001), so includes(rawSecret) on
+  // wireJson alone misses that exact value — check raw values and the
+  // JSON-escaped form separately.
+  const rawWire = s.wire.map((e) => [e.url, ...Object.values(e.headers)].join("\n")).join("\n");
   const logJson = s.logs.join("\n");
   for (const secret of SECRETS) {
+    const escaped = JSON.stringify(secret).slice(1, -1);
+    assert.equal(rawWire.includes(secret), false, `${s.mode}: secret must not reach the wire`);
     assert.equal(wireJson.includes(secret), false, `${s.mode}: secret must not reach the wire`);
+    assert.equal(wireJson.includes(escaped), false, `${s.mode}: secret (JSON-escaped) must not reach the wire`);
     assert.equal(logJson.includes(secret), false, `${s.mode}: secret must not leak to logs`);
+    assert.equal(logJson.includes(escaped), false, `${s.mode}: secret (escaped) must not leak to logs`);
   }
   for (const entry of s.wire) {
     assert.equal(
@@ -261,6 +279,14 @@ for (const s of result.scenarios) {
       `${s.mode}: secret must not be in URL`,
     );
   }
+}
+for (const s of result.scenarios) {
+  assert.equal(s.tokenCalls, 0, `${s.mode}: credential resolver must never be consulted`);
+  assert.equal(s.checkError, null, `${s.mode}: checkForUpdates must succeed so no-token assertions are non-vacuous (checkError=${s.checkError}, state=${s.state})`);
+  const feedRequests = s.wire.filter((e) => !e.url.endsWith("/KanbanOS-3.19.1.AppImage")).length;
+  assert.ok(feedRequests >= 1, `${s.mode}: check must actually issue a feed request (feedRequests=${feedRequests}, wire=${s.wire.length})`);
+  if (s.mode === "logout" || s.mode === "illegal" || s.mode === "throw")
+    assert.equal(s.state, "update-available", `${s.mode}: check must reach update-available (state=${s.state})`);
 }
 if (variant === "appimage")
   assert.equal(result.isAppImageUpdater, true, "--appimage: real AppImageUpdater must be bound");
@@ -297,12 +323,24 @@ if (variant === "nsis") {
     "--nsis: NsisUpdater class must exist at runtime",
   );
   assert.equal(result.isNsisUpdater, true, "--nsis: real NsisUpdater must be bound");
-  if (result.platform === "win32")
+  if (result.platform === "win32") {
+    // Unpackaged fixture: the product win32+packaged override
+    // (`async () => null`) is never installed here, so typeof alone would
+    // pass on the native method even if the gate were removed. Assert
+    // identity with the pre-init native method (and non-override source);
+    // the packaged override is proven by the source-text smoke gate and
+    // packaged-win32 acceptance, not by this fixture.
     assert.equal(
-      result.verifyUpdateCodeSignatureType,
-      "function",
-      "--nsis on win32: verifyUpdateCodeSignature must be installed at runtime",
+      result.verifyUpdateCodeSignatureIsNative,
+      true,
+      "--nsis on win32 (unpackaged): native NsisUpdater.verifyUpdateCodeSignature must be retained untouched; packaged override proof is source-smoke + packaged acceptance",
     );
+    assert.equal(
+      String(result.verifyUpdateCodeSignatureSource).includes("async () => null"),
+      false,
+      "--nsis on win32 (unpackaged): must not claim the packaged async () => null override was installed",
+    );
+  }
   else
     console.log(
       `SKIP nsis runtime signature verification on ${result.platform} packaged-win32 acceptance`,

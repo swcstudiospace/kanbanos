@@ -83,7 +83,7 @@ describe("Windows shell command quoting", () => {
       expect(quoteArgsForWindowsShell([ok])).toEqual([ok]);
     }
     expect(quoteArgsForWindowsShell(["C:\\dir\\"])).toEqual(["C:\\dir\\"]);
-    for (const bad of ["C:\\Tools%PATH%\\x", "%TEMP%\\x", "!PATH!\\x", "%VAR:~0,1%\\x", "a`b"]) {
+    for (const bad of ["C:\\Tools%PATH%\\x", "%TEMP%\\x", "!PATH!\\x", "%VAR:~0,1%\\x", "a`b", "%my-var%\\x", "%my.var%\\x", "!my-var!\\x", "!my.var!\\x"]) {
       expect(() => quoteArgsForWindowsShell([bad])).toThrow();
     }
     // F-11 (round-2): parenthesised var names and space-bearing

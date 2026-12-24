@@ -64,7 +64,7 @@ const windowsShellUnsafePattern = /[\u0000-\u0008\u000a-\u001f"`]/;
 // inside quotes — so the name class admits '(' / ')' and the ':' tail
 // admits spaces (anything except the closing delimiter).
 const windowsShellExpansionPattern =
-  /%%|%[1-9](?!\d)|%[*~]|%[A-Za-z_][A-Za-z0-9_()]*(?::[^%]*)?%|![A-Za-z_][A-Za-z0-9_()]*(?::[^!]*)?!/;
+  /%%|%[1-9](?!\d)|%[*~]|%[A-Za-z_][A-Za-z0-9_.()\- ]*(?::[^%]*)?%|![A-Za-z_][A-Za-z0-9_.()\- ]*(?::[^!]*)?!/;
 const hasWindowsShellExpansion = (value) => windowsShellExpansionPattern.test(value);
 // Quote (don't reject) only what cmd.exe tokenizes/interprets bare:
 // whitespace and & | < > ^. ';' ',' '(' ')' and a leading '-' need no quoting
