@@ -13,6 +13,7 @@ import { useKanbanOSIntl } from "@/i18n/IntlProvider.js";
 import { COLUMN_LABEL_ID } from "@/board/columnLabels.js";
 import { attemptLinearColumnMove } from "@/board/linearIssueMove.js";
 import {
+  hasInvalidEditedDraftOverrides,
   initialTrustedOverrides,
   persistedOverridesAfterSave,
   serializeLinearColumnStateOverrides,
@@ -71,6 +72,12 @@ export function LinearMoveControl({
   // 规范化出不同值）：草稿干净时 trusted 与草稿种子一并采纳外部值（否则无编辑
   // 保存会丢弃输入框里显示的外部映射，F-3），草稿 dirty 时保留本会话 trusted（F-9/F-17）。
   const [ownSavedSerialized, setOwnSavedSerialized] = useState<string | null>(null);
+  // F-21: synchronous mirror of ownSavedSerialized, set in the event handler
+  // BEFORE onSave runs. A parent/storage echo flushed synchronously during
+  // onSave therefore sees the marker in the render-phase adjustment instead
+  // of treating the own-save echo as an external change (which reseeded a
+  // clean draft, adopted external trust, and cleared the marker).
+  const ownSavedSerializedRef = useRef<string | null>(null);
   const [prevScopeKey, setPrevScopeKey] = useState(scopeKey);
   const [prevSerializedProp, setPrevSerializedProp] = useState(serializedProp);
   // Generation guard for move() (F-5): each started move and each scope
@@ -90,6 +97,7 @@ export function LinearMoveControl({
   // settling in that window could apply feedback/onMoved to the new scope.
   useLayoutEffect(() => {
     moveGenerationRef.current += 1;
+    ownSavedSerializedRef.current = null;
   }, [scopeKey]);
   if (prevScopeKey !== scopeKey) {
     setPrevScopeKey(scopeKey);
@@ -106,7 +114,7 @@ export function LinearMoveControl({
     setBusy(false);
   } else if (prevSerializedProp !== serializedProp) {
     setPrevSerializedProp(serializedProp);
-    if (serializedProp !== ownSavedSerialized) {
+    if (serializedProp !== (ownSavedSerializedRef.current ?? ownSavedSerialized)) {
       setTrustedOverrides(
         trustedOverridesAfterExternalChange({
           scopeChanged: false,
@@ -133,20 +141,28 @@ export function LinearMoveControl({
     // 落盘写「编辑列取草稿值、未编辑列保留已持久化种子/先前可信基底」：
     // 无编辑保存原样保留已存映射、不再误删 workspace 键，保存无关列也不
     // 丢弃其他已持久化列（F-6）。
+    // F-22: an invalid-but-intended name is a validation failure, not a
+    // clear — do not persist/delete the prior override or claim success.
+    if (hasInvalidEditedDraftOverrides(mappingDraft, editedColumns)) {
+      setMappingSaved(false);
+      setMappingSaveFailed(true);
+      return;
+    }
     const next = persistedOverridesAfterSave(mappingDraft, editedColumns, trustedOverrides);
+    const persisted = normalizeLinearColumnStateOverrides(next);
+    const ownSaved = serializeLinearColumnStateOverrides(persisted);
+    // F-21: record the own-save marker synchronously BEFORE onSave, so a
+    // parent/storage echo flushed during onSave is recognised as own-save.
+    ownSavedSerializedRef.current = ownSaved;
+    setOwnSavedSerialized(ownSaved);
     if (!onSaveColumnStateOverrides(next)) {
+      ownSavedSerializedRef.current = null;
+      setOwnSavedSerialized(null);
       setMappingSaved(false);
       setMappingSaveFailed(true);
       return;
     }
     setDirty(false);
-    // F-5: base ref/trust/draft on the normalized persisted value (the same
-    // normalization the parent applies), not the pre-normalization `next`,
-    // so a parent-normalized prop cannot later differ and discard this trust.
-    const persisted = normalizeLinearColumnStateOverrides(next);
-    // 不预写任何 ref（F-9）：父组件回声经状态比对识别为自家保存后由渲染期
-    // adjustment 忽略；父组件规范化不同则在那里 fail-closed 清信任对齐。
-    setOwnSavedSerialized(serializeLinearColumnStateOverrides(persisted));
     setEditedColumns(new Set());
     // 本次保存值即本会话唯一可信值；草稿同步收敛到它（未编辑种子已含在内，F-6）。
     setTrustedOverrides(persisted);
@@ -236,7 +252,14 @@ export function LinearMoveControl({
         const plan = planLinearColumnMove(column, task.linkedIssues ?? [], trustedOverrides, {
           allowColumnStateOverrides: true,
         });
-        if (!plan.ok) return null;
+        // F-25: surface the rejection reason (e.g. state-conflict/no-linear-link)
+        // instead of hiding the target area until after clicking Move.
+        if (!plan.ok)
+          return (
+            <span className="text-xs text-destructive" data-testid="board-linear-move-target">
+              {intl.formatMessage({ id: `board.move.illegal.${plan.reason}` })}
+            </span>
+          );
         // Provenance (F-7): a saved-mapping target must say so (and name the
         // column default it replaces), not just show the state name.
         const savedState =

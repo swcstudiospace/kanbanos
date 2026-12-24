@@ -12,6 +12,35 @@ export const MOVABLE_LINEAR_COLUMNS: readonly Exclude<BoardColumnId, "unclassifi
   "failed",
 ];
 
+/**
+ * An intended-but-invalid override value (F-22): trimmed non-empty yet
+ * rejected by normalizeLinearColumnStateOverrides for control characters or
+ * length > 100. Distinct from an intentional clear (blank) and from a
+ * default-name case variant (validly unmapped, resolves to the default).
+ */
+function isInvalidOverrideValue(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim();
+  if (trimmed === "") return false;
+  return trimmed.length > 100 || /[\u0000-\u001F\u007F-\u009F]/.test(trimmed);
+}
+
+/**
+ * True when an edited draft column holds an invalid-but-intended name
+ * (F-22). Saving must fail validation instead of silently deleting the
+ * previously persisted override and reporting success.
+ */
+export function hasInvalidEditedDraftOverrides(
+  draft: Readonly<Record<string, string>>,
+  editedColumns: Iterable<string> | undefined,
+): boolean {
+  if (!editedColumns) return false;
+  for (const column of new Set(editedColumns)) {
+    if (isInvalidOverrideValue(draft[column])) return true;
+  }
+  return false;
+}
+
 /** Draft → overrides: empty trimmed values and default-name case variants are unmapped (F-25). */
 export function overridesFromDraft(
   draft: Readonly<Record<string, string>>,
@@ -81,6 +110,11 @@ export function trustedOverridesAfterSave(
   if (edited.size === 0) return normalizeLinearColumnStateOverrides(trusted);
   for (const column of MOVABLE_LINEAR_COLUMNS) {
     if (!edited.has(column)) continue;
+    // F-22: an edited column whose raw saved value is present but invalid
+    // (>100 chars / control chars, dropped by normalization) is NOT a clear:
+    // keep the prior trusted override instead of silently deleting it. The
+    // UI additionally rejects the save as a validation failure.
+    if (isInvalidOverrideValue((saved as Record<string, unknown>)[column])) continue;
     const value = normalizedSaved[column];
     if (value !== undefined) trusted[column] = value;
     else delete trusted[column];
@@ -94,7 +128,14 @@ export function persistedOverridesAfterSave(
   // F-20: required trusted base ({} explicitly when none) — see above.
   currentTrusted: LinearColumnStateOverrides,
 ): LinearColumnStateOverrides {
-  return trustedOverridesAfterSave(overridesFromDraft(draft), editedColumns, currentTrusted);
+  // F-22: overridesFromDraft normalizes invalid names away, which would look
+  // like a clear; exclude invalid edited columns so their prior trusted
+  // override is preserved (the UI rejects such saves outright).
+  if (!editedColumns) return trustedOverridesAfterSave(overridesFromDraft(draft), editedColumns, currentTrusted);
+  const validEdited = [...new Set(editedColumns)].filter(
+    (column) => !isInvalidOverrideValue(draft[column]),
+  );
+  return trustedOverridesAfterSave(overridesFromDraft(draft), validEdited, currentTrusted);
 }
 
 export function editedColumnsAfterExternalChange(params: {

@@ -337,21 +337,19 @@ export function planLinearColumnMove(
       : {};
   const override = normalized[column];
   const targetState = override ?? LINEAR_COLUMN_STATE[column];
-  // 任两可移动列的生效状态名相同（不区分大小写）——无论涉及目标列与否、
-  // 无论哪个是默认名哪个是自定义覆盖——映射整体即冲突，拒绝移动
-  // （state-conflict，F-22），绝不静默回退本列默认冒充已保存映射（F-2/F-4）。
-  // 只比其他列的生效名（覆盖或默认）：某列已被覆盖改名（如 failed→'Closed'）
-  // 就让出了其默认名 'Canceled'，done→'Canceled' 不再与任何列生效名相撞，
-  // 不得仅因撞上已让出的默认名误判冲突（F-8）。
-  // F-22: the whole effective mapping must be unambiguous, not only vs the
-  // target column — two non-target columns sharing an effective name
-  // (e.g. {done:'Shipped', running:'SHIPPED'}) make the persisted mapping
-  // ambiguous, so any move under it is a state-conflict.
-  const seenNames = new Map<string, BoardColumnId>();
+  // Only a clash involving the target column blocks this move: the target's
+  // effective name (saved override or column default) must not equal any
+  // other movable column's effective name (case-insensitive). Two unrelated
+  // non-target columns sharing a name (e.g. {done:'Shipped',
+  // running:'SHIPPED'} while moving to backlog) do not block this move —
+  // previously usable persisted mappings stay usable for unrelated columns
+  // (F-24). A column remapped away frees its default name: failed→'Closed'
+  // lets done→'Canceled' proceed (F-8).
+  const targetEffective = targetState.toLowerCase();
   for (const movable of MOVABLE_LINEAR_COLUMNS) {
+    if (movable === column) continue;
     const effective = (normalized[movable] ?? LINEAR_COLUMN_STATE[movable]).toLowerCase();
-    if (seenNames.has(effective)) return { ok: false, reason: "state-conflict" };
-    seenNames.set(effective, movable);
+    if (effective === targetEffective) return { ok: false, reason: "state-conflict" };
   }
   return {
     ok: true,

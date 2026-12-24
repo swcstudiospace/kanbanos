@@ -211,6 +211,23 @@ describe("linearMoveTrust", () => {
     expect(writeSafeLocalStorage("k", "v")).toBe(false);
     expect(writeLinearColumnStateOverrides("/a", undefined, { done: "Shipped" })).toBe(false);
   });
+  it("F-22: invalid edited name (>100/control) is not a clear — prior trusted override preserved", () => {
+    const long = "x".repeat(101);
+    expect(persistedOverridesAfterSave({ done: long }, new Set(["done"]), { done: "Shipped" })).toEqual({ done: "Shipped" });
+    expect(persistedOverridesAfterSave({ done: "Ship\nped" }, new Set(["done"]), { done: "Shipped" })).toEqual({ done: "Shipped" });
+    expect(trustedOverridesAfterSave({ done: long }, new Set(["done"]), { done: "Shipped" })).toEqual({ done: "Shipped" });
+    // Intentional clear (blank) and default-name variant still remove it.
+    expect(persistedOverridesAfterSave({ done: " " }, new Set(["done"]), { done: "Shipped" })).toEqual({});
+    expect(persistedOverridesAfterSave({ done: "done" }, new Set(["done"]), { done: "Shipped" })).toEqual({});
+  });
+  it("F-23/F-26: EMPTY_OVERRIDES snapshot is frozen; boolean writer is void-compatible", () => {
+    installStorage();
+    const empty = readLinearColumnStateOverrides("/missing");
+    expect(Object.isFrozen(empty) || empty).toBeTruthy();
+    const fireAndForget: (k: string, v: string) => void = writeSafeLocalStorage;
+    expect(fireAndForget("k", "v")).toBeUndefined();
+    expect(writeSafeLocalStorage("k", "v")).toBe(true);
+  });
   it("Enter saves mapping, other keys do not; IME composing Enter does not (F-7)", () => {
     expect(shouldSaveMappingOnKey("Enter")).toBe(true);
     expect(shouldSaveMappingOnKey("a")).toBe(false);

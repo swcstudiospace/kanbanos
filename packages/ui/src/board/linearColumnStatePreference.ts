@@ -77,7 +77,9 @@ export function writeLinearColumnStateOverrides(
 // useSyncExternalStore (cached snapshot per raw value) instead of reading
 // it impurely in render. Same-tab writes notify directly; other tabs
 // arrive via the window "storage" event.
-const EMPTY_OVERRIDES: LinearColumnStateOverrides = {};
+// F-23: frozen — this singleton is handed to every scope/consumers via
+// snapshotFor and the server snapshot; a mutation must never corrupt it.
+const EMPTY_OVERRIDES: LinearColumnStateOverrides = Object.freeze({});
 const listeners = new Set<() => void>();
 let cachedRaw: string | null | undefined;
 let cachedAll: Record<string, LinearColumnStateOverrides> | undefined;

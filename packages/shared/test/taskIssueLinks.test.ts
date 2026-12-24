@@ -354,14 +354,18 @@ describe("planLinearColumnMove / pickLinearStateId / groupTaskIssuesByState", ()
       ok: true,
       targetState: "Closed",
     });
-    // F-22: conflict between two non-target columns rejects any move.
+    // F-24: a conflict between two non-target columns does not block an
+    // unrelated move; only conflicts involving the target column do.
     expect(
       planLinearColumnMove("backlog", [linear], { done: "Shipped", running: "SHIPPED" }, { allowColumnStateOverrides: true }),
-    ).toEqual({ ok: false, reason: "state-conflict" });
-    expect(planLinearColumnMove("backlog", [linear], { running: "Done" }, { allowColumnStateOverrides: true })).toEqual({
-      ok: false,
-      reason: "state-conflict",
+    ).toMatchObject({ ok: true, targetState: "Backlog" });
+    expect(planLinearColumnMove("backlog", [linear], { running: "Done" }, { allowColumnStateOverrides: true })).toMatchObject({
+      ok: true,
+      targetState: "Backlog",
     });
+    expect(
+      planLinearColumnMove("backlog", [linear], { done: "Backlog" }, { allowColumnStateOverrides: true }),
+    ).toEqual({ ok: false, reason: "state-conflict" });
     // 本列默认名的大小写变体等同于未覆盖，走本列默认（F-5）。
     expect(planLinearColumnMove("done", [linear], { done: "DONE" })).toMatchObject({
       ok: true,

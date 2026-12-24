@@ -270,6 +270,34 @@ describe("LinearMoveControl wiring (F-8)", () => {
     expect(onSave).toHaveBeenCalledWith({ done: "Shipped" });
   });
 
+  it("F-25/F-22: state-conflict is shown before Move; invalid mapping name fails save without calling onSave", async () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const onSave = vi.fn(() => true);
+    let overrides: { done?: string; running?: string } = { done: "Canceled" };
+    const render = () =>
+      act(() => {
+        root?.render(
+          <KanbanOSIntlProvider initialLocale="en-US">
+            <ServiceProvider services={{ credentialService: { load: async () => "tok" } } as never}>
+              <LinearMoveControl task={task("t1")} onMoved={vi.fn()} columnStateOverrides={overrides} onSaveColumnStateOverrides={onSave} />
+            </ServiceProvider>
+          </KanbanOSIntlProvider>,
+        );
+      });
+    await render();
+    expect(container.querySelector('[data-testid="board-linear-move-target"]')?.textContent).toContain("conflicts with another column");
+    overrides = { done: "Shipped" };
+    await render();
+    const doneInput = container.querySelector<HTMLInputElement>('[data-testid="board-linear-mapping-done"]');
+    await act(async () => setInputValue(doneInput!, "x".repeat(101)));
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="board-linear-mapping-save"]')?.click());
+    expect(onSave).not.toHaveBeenCalled();
+    expect(container.textContent).toContain("Could not save the mapping");
+    expect(container.querySelector<HTMLInputElement>('[data-testid="board-linear-mapping-done"]')?.value).toBe("x".repeat(101));
+  });
+
   it("F-10: no token configured shows notConfigured feedback and moves nothing", async () => {
     const container = document.createElement("div");
     document.body.appendChild(container);
