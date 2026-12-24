@@ -123,12 +123,24 @@ function normalizeHostname(hostname: string): string {
 }
 
 function getBlockedHostnameReason(hostname: string): string | undefined {
-  if (hostname === "localhost" || hostname.endsWith(".localhost") || hostname.endsWith(".local")) {
+  // F-14: single-label names are not blocked per se (bare-hostname providers);
+  // exact metadata names and private-LAN suffixes (incl. ".home", F-7) are.
+  if (
+    hostname === "localhost" ||
+    hostname.endsWith(".localhost") ||
+    hostname === "metadata.google.internal" ||
+    hostname === "metadata" ||
+    hostname === "instance-data" ||
+    hostname.endsWith(".local") ||
+    hostname.endsWith(".lan") ||
+    hostname.endsWith(".internal") ||
+    hostname === "home.arpa" ||
+    hostname.endsWith(".home.arpa") ||
+    hostname.endsWith(".home") ||
+    hostname.endsWith(".corp") ||
+    hostname.endsWith(".localdomain")
+  ) {
     return `HTTP public egress blocked local hostname ${hostname}`;
-  }
-
-  if (getIpAddressVersion(hostname) === 0 && hostname.split(".").length < 2) {
-    return "HTTP public egress requires a public hostname";
   }
 
   return undefined;

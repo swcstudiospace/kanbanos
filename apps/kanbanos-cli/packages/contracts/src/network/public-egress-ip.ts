@@ -42,6 +42,9 @@ const BLOCKED_IP_RANGES: BlockedIpRange[] = [
   { address: "fec0::", family: "ipv6", prefix: 10, reason: "site-local IPv6 address" },
   { address: "fe80::", family: "ipv6", prefix: 10, reason: "link-local IPv6 address" },
   { address: "ff00::", family: "ipv6", prefix: 8, reason: "multicast IPv6 address" },
+  // 0100::/8 discard-only (RFC 6666); config-service classifyIpv6Groups
+  // already blocks it — keep both classifiers in agreement (F-6).
+  { address: "0100::", family: "ipv6", prefix: 8, reason: "discard-only IPv6 address" },
 ];
 
 const BLOCKED_PUBLIC_EGRESS_RANGES = BLOCKED_IP_RANGES.map((range) => {
@@ -55,7 +58,10 @@ export function normalizeIpAddressLiteral(value: string): string {
 }
 
 export function getIpAddressVersion(value: string): IpAddressVersion {
-  return isIP(normalizeIpAddressLiteral(value)) as IpAddressVersion;
+  const normalized = normalizeIpAddressLiteral(value);
+  // Zone ids (%eth0, incl. URL-encoded %25eth0) classify by the bare address (F-13).
+  const bare = normalized.includes(":") ? normalized.replace(/%25/gi, "%").split("%")[0] ?? "" : normalized;
+  return isIP(bare) as IpAddressVersion;
 }
 
 export function getPublicEgressIpBlockReason(value: string): PublicEgressIpBlockReason | undefined {
@@ -64,7 +70,7 @@ export function getPublicEgressIpBlockReason(value: string): PublicEgressIpBlock
     // IPv6 zone ids (fe80::1%eth0 from DNS) classify by the bare address;
     // any IPv6-looking literal that still fails to parse fails closed here,
     // mirroring classifyIpv6Groups callers instead of falling through public.
-    normalized = normalized.split("%")[0] ?? "";
+    normalized = normalized.replace(/%25/gi, "%").split("%")[0] ?? "";
     if (!parseIpv6Groups(normalized)) {
       return { reason: "unparseable IPv6 address", version: 6 };
     }
@@ -142,6 +148,12 @@ function getEmbeddedIpv4BlockReason(value: string): string | undefined {
   }
   if (g0 === 0x0064 && g1 === 0xff9b && g2 === 0x0001) {
     candidates.push([g3 >> 8, g3 & 255, g4 >> 8, g4 & 255]);
+  }
+  if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) {
+    // IPv4-compatible ::/96 (deprecated) embeds IPv4 in the low 32 bits;
+    // config-service classifies this embedding, so block here too (F-6).
+    // :: and ::1 are already range-blocked above.
+    candidates.push([g6 >> 8, g6 & 255, g7 >> 8, g7 & 255]);
   }
   if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0xffff && g5 === 0) {
     // IPv4-translated ::ffff:0:0/96 (SIIT) embeds IPv4 in the low 32 bits.

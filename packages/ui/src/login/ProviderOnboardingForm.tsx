@@ -2,7 +2,6 @@ import { useId, useMemo, useState } from "react";
 import {
   isApiKeyAccess,
   isLoopbackLocalBaseUrl,
-  isPublicProviderBaseUrl,
   normalizeLocalBaseUrl as normalizeSharedLocalBaseUrl,
   resolveProviderTemplateName,
 } from "@kanbanos/provider";
@@ -282,7 +281,6 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
         animate={localFormMotion.animate}
         className="flex flex-col gap-3"
         data-testid="provider-onboarding-key-form"
-        noValidate
         onSubmit={(event) => {
           event.preventDefault();
           void connect();
@@ -436,12 +434,12 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
                   const normalizedTemplateBaseUrl = templateBaseUrl
                     ? normalizeLocalBaseUrl(templateBaseUrl)
                     : null;
+                  // F-9: non-local baseUrl is neither shown nor sent, so
+                  // prefill only the local template's validated value.
                   setBaseUrlValue(
                     template.templateId === LOCAL_PROVIDER_TEMPLATE_ID
                       ? (normalizedTemplateBaseUrl ?? "")
-                      : templateBaseUrl && isPublicProviderBaseUrl(templateBaseUrl)
-                        ? templateBaseUrl
-                        : "",
+                      : "",
                   );
                 }}
                 className="flex min-h-12 w-full min-w-0 items-center gap-3 rounded-lg border border-border bg-surface px-3 py-2 text-left transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"

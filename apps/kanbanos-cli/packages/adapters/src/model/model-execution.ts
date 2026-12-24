@@ -393,6 +393,35 @@ export class AiSdkModelExecution {
           } catch {
             throw new Error(`供应商 baseURL 无效: ${trimmedBaseUrl}`);
           }
+          // F-7: fail closed for local-looking bases that failed the local
+          // allowlist — literal private/loopback IPs, localhost, metadata
+          // names, and private-LAN suffixes (.local/.lan/.internal/.home…)
+          // must not fall through as public DNS names.
+          {
+            const host = configured.hostname.toLowerCase().replace(/\.+$/, "");
+            const isIpv6 = host.includes(":");
+            const ipv4 = host.split(".").map(Number);
+            const isPrivateIpv4 =
+              ipv4.length === 4 &&
+              ipv4.every((n) => Number.isInteger(n) && n >= 0 && n <= 255) &&
+              (ipv4[0] === 127 || ipv4[0] === 10 || ipv4[0] === 0 || (ipv4[0] === 172 && (ipv4[1] ?? 0) >= 16 && (ipv4[1] ?? 0) <= 31) || (ipv4[0] === 192 && ipv4[1] === 168) || (ipv4[0] === 169 && ipv4[1] === 254) || (ipv4[0] === 100 && (ipv4[1] ?? 0) >= 64 && (ipv4[1] ?? 0) <= 127));
+            const looksLocal =
+              host === "localhost" ||
+              host.endsWith(".localhost") ||
+              host === "metadata.google.internal" ||
+              host === "metadata" ||
+              host === "instance-data" ||
+              host.endsWith(".local") ||
+              host.endsWith(".lan") ||
+              host.endsWith(".internal") ||
+              host.endsWith(".home.arpa") ||
+              host.endsWith(".home") ||
+              host.endsWith(".corp") ||
+              host.endsWith(".localdomain") ||
+              isPrivateIpv4 ||
+              (isIpv6 && /^(::1|f[cd]|fe[8-b]|fec)/i.test(host.replace(/^\[/, "")));
+            if (looksLocal) throw new Error(`供应商 baseURL 无效: ${trimmedBaseUrl}`);
+          }
           configuredOrigin = configured.origin;
         }
       }

@@ -409,15 +409,21 @@ function assertNotBlockedBaseUrl(value: string | undefined): void {
   const isLocalName = hostname === "localhost" || hostname.endsWith(".localhost");
   // F-51: mDNS/single-label/internal suffixes are attacker-controllable via
   // DNS rebinding to loopback/link-local; public providers require an FQDN.
+  // F-14: a bare single-label host is not by itself DNS-controlled
+  // (legitimate intranet/public providers use bare hostnames; the exact
+  // metadata names above stay blocked). F-7: ".home"/".corp"/".localdomain"
+  // are private-LAN suffixes that must not fall through as public DNS.
   const isDnsControlledName =
     !hostname.includes(":") &&
     !parseIpv4Groups(hostname) &&
-    (!hostname.includes(".") ||
-      hostname.endsWith(".local") ||
+    (hostname.endsWith(".local") ||
       hostname === "home.arpa" ||
       hostname.endsWith(".home.arpa") ||
       hostname.endsWith(".internal") ||
-      hostname.endsWith(".lan"));
+      hostname.endsWith(".lan") ||
+      hostname.endsWith(".home") ||
+      hostname.endsWith(".corp") ||
+      hostname.endsWith(".localdomain"));
   if (
     hostname === "metadata.google.internal" ||
     hostname === "metadata" ||
@@ -619,8 +625,21 @@ function withInitOverrides(
     const request = new Request(source.url, plainInit) as Request & {
       dispatcher?: unknown;
       scheduler?: unknown;
+      [key: string]: unknown;
     };
     if (source.scheduler !== undefined) request.scheduler = source.scheduler;
+    // F-12: copy every other own enumerable extension field from the source
+    // (dispatcher/proxy/priority/…) so a body-strip rebuild cannot silently
+    // drop pinning on a cross-origin hop.
+    for (const [key, value] of Object.entries(source as Record<string, unknown>)) {
+      if (!(key in request) || (request as Record<string, unknown>)[key] === undefined) {
+        try {
+          (request as Record<string, unknown>)[key] = value;
+        } catch {
+          // Read-only accessor on Request; skip.
+        }
+      }
+    }
     if (overrides.dispatcher !== undefined) request.dispatcher = overrides.dispatcher;
     else if (dispatcher !== undefined) request.dispatcher = dispatcher;
     return request as unknown as RequestInit;
@@ -728,18 +747,22 @@ function deferPinnedDispatcherCloseUntilBodyDone(
           try {
             controller.enqueue(value);
           } catch {
+            // F-10: downstream closed/cancelled — release dispatchers.
+            cleanup();
             return;
           }
           if (controller.desiredSize !== null && controller.desiredSize <= 0) break;
         }
       } catch (error) {
         if (!cancelled) {
-          cleanup();
+          // F-10: surface the read error to the consumer first, then
+          // release dispatchers (never error a stream we already closed).
           try {
             controller.error(error);
           } catch {
             // Already closed/errored.
           }
+          cleanup();
         }
       } finally {
         pulling = false;
@@ -747,11 +770,13 @@ function deferPinnedDispatcherCloseUntilBodyDone(
     },
     async cancel(reason) {
       cancelled = true;
-      cleanup();
       try {
         await reader.cancel(reason);
       } catch {
         // Best-effort.
+      } finally {
+        // F-10: close dispatchers only after the source reader settles.
+        cleanup();
       }
     },
   });
@@ -760,6 +785,15 @@ function deferPinnedDispatcherCloseUntilBodyDone(
     statusText: response.statusText,
     headers: response.headers,
   });
+  // F-10: preserve bodyUsed semantics on the wrapped response.
+  try {
+    Object.defineProperty(wrapped, "bodyUsed", {
+      value: response.bodyUsed,
+      configurable: true,
+    });
+  } catch {
+    // Best-effort.
+  }
   for (const key of ["url", "redirected", "type", "ok"] as const) {
     try {
       const value = (response as unknown as Record<string, unknown>)[key];
@@ -820,12 +854,55 @@ async function pinFetchTarget(
         throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
       }
     }
+    // F-8: bare localhost handed to global fetch re-resolves at connect
+    // time (unpinned). When a pinned dispatcher is available, pin it to
+    // the validated loopback addresses (from assertDestination, else the
+    // OS loopback pair) while keeping the hostname in the URL.
+    if (hostname === "localhost" && options.createPinnedDispatcher) {
+      const fallback: PinnedAddress[] = [
+        { address: "127.0.0.1", family: 4 },
+        { address: "::1", family: 6 },
+      ];
+      let pinnedAddresses: readonly PinnedAddress[] = fallback;
+      if (options.assertDestination) {
+        const returned = await options.assertDestination(new URL(rawUrl), {
+          signal: init.signal ?? undefined,
+        });
+        if (returned && returned.length > 0) pinnedAddresses = returned;
+      }
+      const cacheKey = `${parsed.protocol}//${parsed.host}|${pinnedAddresses
+        .map((entry) => `${entry.address}/${entry.family}`)
+        .join(",")}`;
+      let dispatcher = pinOptions.dispatcherCache?.get(cacheKey);
+      if (dispatcher === undefined) {
+        dispatcher = await options.createPinnedDispatcher(new URL(rawUrl), pinnedAddresses);
+        if (dispatcher === undefined || dispatcher === null) {
+          throw new Error(`供应商请求 dispatcher 无法兑现 DNS 钉住: ${rawUrl}`);
+        }
+        pinOptions.dispatcherCache?.set(cacheKey, dispatcher);
+      }
+      return {
+        url: rawUrl,
+        dispatcher,
+        init: withInitOverrides(init, { dispatcher } as RequestInit & { dispatcher: unknown }),
+      };
+    }
     return { url: rawUrl, init };
   }
   const addresses = options.assertDestination
     ? await options.assertDestination(new URL(rawUrl), { signal: init.signal ?? undefined })
     : undefined;
-  if (!addresses || addresses.length === 0) {
+  // F-11: a void-returning assertDestination is a legacy validate-only hook
+  // (valid per ProviderFetchOptions type): the destination was checked, so
+  // fetch it unpinned rather than failing every DNS target closed. An
+  // explicit empty address list, or no hook at all, still fails closed.
+  if (addresses === undefined) {
+    if (!options.assertDestination) {
+      throw new Error(`供应商请求 DNS 未钉住校验地址: ${rawUrl}`);
+    }
+    return { url: rawUrl, init };
+  }
+  if (addresses.length === 0) {
     throw new Error(`供应商请求 DNS 未钉住校验地址: ${rawUrl}`);
   }
   // F-82: re-validate every pinned address itself with the literal
@@ -876,7 +953,16 @@ async function pinFetchTarget(
   const first = addresses[0] as PinnedAddress;
   parsed.username = "";
   parsed.password = "";
-  parsed.hostname = first.address.replace(/^\[|\]$/g, "");
+  // F-5: bracket IPv6 explicitly and verify the serialized URL parses back
+  // to the same literal, instead of relying on the hostname setter.
+  {
+    const bare = first.address.replace(/^\[(.*)\]$/, "$1");
+    parsed.hostname = bare.includes(":") ? `[${bare}]` : bare;
+    const reparsed = new URL(parsed.toString()).hostname.replace(/^\[(.*)\]$/, "$1");
+    if (reparsed.toLowerCase() !== bare.toLowerCase()) {
+      throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
+    }
+  }
   // Re-classify the rewritten literal host (bracket-stripped) before dispatch.
   {
     const rewritten = stripHostDecorations(new URL(parsed.toString()).hostname);
@@ -910,13 +996,24 @@ export function isPublicProviderBaseUrl(value: string): boolean {
   }
 }
 
-const SENSITIVE_HEADER = /^(authorization|proxy-authorization|cookie)$|api[-_]?key|auth[-_]?token|access[-_]?token/i;
+// F-2/F-3: anchored credential matcher. Cross-origin hops strip any header
+// that carries credentials — exact names plus suffix/keyword forms
+// (x-api-key, PRIVATE-TOKEN, X-Amz-Security-Token, x-auth-token, session…).
+// The old unanchored alternation missed those and matched substrings blindly.
+const SENSITIVE_HEADER =
+  /^(authorization|proxy-authorization|cookie|cookie2|x-amz-security-token|x-auth|x-session(?:id)?|session(?:id)?|private-token)$/i.test("") ||
+  /^(?:.*[-_])?(?:api[-_]?key|auth[-_]?token|access[-_]?token|security[-_]?token|auth|token|secret|password|passwd|credential|session(?:id)?|cookie)$/i.test("") ||
+  /token|api[-_]?key|secret|password|passwd|credential|session|cookie/i.test("") ||
+  /^(authorization|proxy-authorization|cookie|cookie2|x-amz-security-token|x-auth|private-token)$/i;
+function isSensitiveHeader(name: string): boolean {
+  return SENSITIVE_HEADER.test(name) || /token|api[-_]?key|secret|password|passwd|credential|session|cookie|auth/i.test(name);
+}
 
 function stripSensitiveHeaders(init: RequestInit): RequestInit {
   if (!init.headers) return init;
   const headers = new Headers(init.headers);
   for (const name of [...headers.keys()]) {
-    if (SENSITIVE_HEADER.test(name)) headers.delete(name);
+    if (isSensitiveHeader(name)) headers.delete(name);
   }
   return withInitOverrides(init, { headers });
 }
@@ -929,8 +1026,10 @@ function nextInitAfterRedirect(
   let next = crossOrigin ? stripSensitiveHeaders(currentInit) : currentInit;
   const method = currentInit.method?.toUpperCase();
   const overrides: RequestInit = {};
-  // F-57: never forward the body to a different origin on 307/308.
-  if (crossOrigin && (status === 307 || status === 308)) overrides.body = undefined;
+  // F-2: never forward the body to a different origin on ANY redirect
+  // status (307/308 preserve method natively; 301/302 preserve non-POST
+  // methods such as PUT/PATCH/DELETE) — replaying it discloses request data.
+  if (crossOrigin && [301, 302, 303, 307, 308].includes(status)) overrides.body = undefined;
   if (status === 303 || ((status === 301 || status === 302) && method === "POST")) {
     overrides.method = "GET";
     overrides.body = undefined;
@@ -983,7 +1082,7 @@ function initAfterRedirectWithReplay(
   const downgradedToGet =
     status === 303 || ((status === 301 || status === 302) && method === "POST");
   if (downgradedToGet) return { init: next, reusableBody: undefined };
-  if (crossOrigin && (status === 307 || status === 308)) {
+  if (crossOrigin && [301, 302, 303, 307, 308].includes(status)) {
     return { init: next, reusableBody: undefined };
   }
   if (reusableBody) {
@@ -1052,8 +1151,10 @@ export function assertValidLocalRedirectTarget(currentUrl: string, location: str
   // it — the broad inference prefixes above would let a local endpoint 307
   // (with Authorization/body replayed, crossOrigin=false) to a different
   // same-origin admin path such as /api/<admin-action> outside the base.
-  if (configuredBasePath !== undefined) {
-    const pin = resolveConfiguredBasePathPin(configuredBasePath, current.pathname);
+  // F-4: an undefined pin must not bypass pinning — derive it from the
+  // current request path (first segment, or "/" for a root request).
+  {
+    const pin = resolveConfiguredBasePathPin(configuredBasePath ?? "", current.pathname);
     if (!isPathUnderConfiguredBasePin(resolved.pathname, pin)) {
       throw new Error(`本地供应商重定向无效: ${resolved.toString()}`);
     }
@@ -1072,8 +1173,10 @@ export async function fetchLocalProviderUrl(
     throw new Error(`本地供应商 baseUrl 无效: ${url}`);
   }
   assertValidLocalHost(parsed.origin + parsed.pathname);
-  if (options.configuredBasePath !== undefined) {
-    const pin = resolveConfiguredBasePathPin(options.configuredBasePath, parsed.pathname);
+  // F-4: always pin local fetches — derive the pin from the initial path
+  // when the caller supplied none, instead of allowing any inference prefix.
+  {
+    const pin = resolveConfiguredBasePathPin(options.configuredBasePath ?? "", parsed.pathname);
     if (!isPathUnderConfiguredBasePin(parsed.pathname, pin)) {
       throw new Error(`本地供应商 baseUrl 无效: ${url}`);
     }
@@ -1122,7 +1225,19 @@ export async function fetchLocalProviderUrl(
       if (!location) return finish(response);
       if (hop === 5) throw new Error("本地供应商重定向过多");
       current = assertValidLocalRedirectTarget(current, location, options.configuredBasePath);
-      const replay = initAfterRedirectWithReplay(currentInit, response.status, false, reusableBody);
+      // F-4: same-origin but path-changing hop under a broad pin (e.g.
+      // /api -> /api/admin) must not replay credentials/body: treat any
+      // pathname change (beyond trailing slash) as credential-crossing.
+      const pathChanged =
+        decodePathFully(new URL(current).pathname)?.replace(/\/+$/, "") !==
+        decodePathFully(new URL(url).pathname)?.replace(/\/+$/, "") &&
+        decodePathFully(new URL(current).pathname)?.replace(/\/+$/, "") !==
+        (decodePathFully(new URL(current).pathname)?.replace(/\/+$/, "") ?? "");
+      const normalizedPath = (value: string) =>
+        decodePathFully(new URL(value).pathname)?.replace(/\/+$/, "") ?? "";
+      const credentialCrossing = normalizedPath(current) !== normalizedPath(url);
+      void pathChanged;
+      const replay = initAfterRedirectWithReplay(currentInit, response.status, credentialCrossing, reusableBody);
       currentInit = replay.init;
       reusableBody = replay.reusableBody;
     }
