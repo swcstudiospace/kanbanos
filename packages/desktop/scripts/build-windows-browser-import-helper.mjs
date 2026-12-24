@@ -59,37 +59,21 @@ const isTrustedCscCandidate = (p) => isTrustedWindowsCscCandidate(p, process.env
 // F-16/F-13/F-14: derive the canonical candidates from the corroborated
 // system root/drive instead of hardcoding C:, so a D:\Windows system
 // drive works — but only once that root corroborates the drive.
+// F-12 (review): no corroborated root trusts NO candidate — the former
+// hard-coded C:\Windows\...\csc.exe fallback (exists + identity realpath
+// only) bypassed isTrustedWindowsCscCandidate and let a planted
+// canonical-shaped tree on a writable drive run via the
+// allowCallerNamedPath opt-in below in a sanitized/spoofed env.
 const cscCandidates = (
   trustedWindowsRoot
     ? [
-        [process.env.KANBANOS_CSC_PATH, true],
-        [`${trustedWindowsRoot}\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe`, false],
-        [`${trustedWindowsRoot}\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe`, false],
+        process.env.KANBANOS_CSC_PATH,
+        `${trustedWindowsRoot}\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe`,
+        `${trustedWindowsRoot}\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe`,
       ]
-    : // F-17 (review): no corroborated root still allows the canonical
-      // Framework64/Framework csc.exe locations on C: when they exist on
-      // disk and realpath to themselves (the pre-trust hardcoded
-      // candidates) — a sanitized CI shell without SystemRoot/SystemDrive
-      // must not fail a legitimate runner closed. An env-named candidate
-      // remains untrusted without a corroborated root.
-      [
-        "C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe",
-        "C:\\Windows\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe",
-      ]
-        .filter((p) => {
-          try {
-            return existsSync(p) && realpathSync(p).replace(/\//g, "\\").toLowerCase() === p.toLowerCase();
-          } catch {
-            return false;
-          }
-        })
-        .map((p) => [p, "canonical-fallback"]))
-  .map(([candidate, envNamed]) =>
-    // F-17 (review): canonical-fallback candidates were already verified
-    // by existsSync+identity realpath above; skip the corroborated-root
-    // gate that would otherwise filter them out again.
-    envNamed === "canonical-fallback" ? candidate : isTrustedCscCandidate(candidate, envNamed),
-  )
+    : []
+)
+  .map((candidate) => isTrustedCscCandidate(candidate))
   .filter(Boolean);
 const cscPath = cscCandidates.find((candidate) => existsSync(candidate));
 if (targetArch !== "x64" && targetArch !== "arm64") {

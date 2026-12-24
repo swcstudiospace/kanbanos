@@ -1392,9 +1392,28 @@ export function resolveWindowsShellSpawn(command, options = {}) {
 // isTrustedWindowsCscCandidate), or when it passes the trusted-root
 // checks inside resolveWindowsShellSpawn on its own merits.
 function resolveWindowsSpawnForRunCommand(command, options) {
+  // F-13 (review): an absolute path is caller-named by construction — the
+  // calling code spelled that exact file, so no cwd/PATH search is
+  // involved. Default it to the explicit-path contract for absolute
+  // non-tool paths (e.g. C:\Tools\node.exe, absolute repo/CI tools,
+  // extensionless absolute tools, the vetted csc.exe) instead of
+  // requiring every existing caller to pass allowCallerNamedPath:true;
+  // routing every win32 command through the trusted-root gate broke
+  // those legitimate callers. pnpm/npm basenames keep their trusted-root
+  // check even here (the resolver never honors the opt-in for them),
+  // bare/relative spellings stay gated, and an explicit caller option
+  // (true or false) always wins.
+  const stem =
+    typeof command === "string"
+      ? (command.split(/[\\/]/).pop() ?? "").replace(/\.[^.\\]*$/, "").toLowerCase()
+      : "";
+  const isToolBasename = stem === "pnpm" || stem === "npm";
+  const isAbsoluteWindowsPath =
+    typeof command === "string" && /^[a-zA-Z]:[\\/]/.test(command);
   return resolveWindowsShellSpawn(command, {
     ...options,
-    allowCallerNamedPath: options.allowCallerNamedPath ?? false,
+    allowCallerNamedPath:
+      options.allowCallerNamedPath ?? (isAbsoluteWindowsPath && !isToolBasename),
   });
 }
 

@@ -42,13 +42,15 @@ if (process.argv.includes("--platform-leg")) {
     // A SKIP here is never AppImage/NSIS evidence: cite platform evidence
     // only from a Linux/win32 --platform-leg run (where this leg really
     // executes) or the standalone fail-loud :appimage/:nsis scripts.
-    // F-16 (review): fail loud instead of SKIP+exit 0 — the headline
-    // gate must not pass green with zero AppImage/NSIS evidence on this
-    // host. Use the :generic alias on macOS/other hosts.
-    console.error(
-      `FAIL auto-update-source-security-behavioral-smoke (platform-leg): no AppImage/NSIS leg on ${process.platform} — platform evidence requires a linux or win32 runner; use the :generic alias on this host`,
+    // F-11 (review): restore the documented contract — SKIP+exit 0 on
+    // hosts with no AppImage/NSIS leg so the headline macOS command
+    // stays green after the source + generic legs pass. A SKIP is
+    // never platform evidence; cite only a Linux/win32 platform-leg
+    // run or the standalone fail-loud :appimage/:nsis scripts.
+    console.log(
+      `SKIP auto-update-source-security-behavioral-smoke (platform-leg): no AppImage/NSIS leg on ${process.platform} — no platform evidence on this host; run on a linux or win32 runner for AppImage/NSIS evidence`,
     );
-    process.exit(1);
+    process.exit(0);
   }
 }
 const variant =
@@ -295,6 +297,40 @@ let packagedVerifyRestoreError = null;
 // (autoUpdater[k]={[hk]:bv}) never reaches packagedGitHubFeed assertions.
 let packagedAutoUpdaterRequestHeaders = null;
 let packagedRequestHeadersBefore;
+// F-14 (review): deep descriptor snapshot of requestHeaders — every own
+// key (enumerable or not, incl. symbols), nested objects recursively,
+// and accessor/function/undefined values marked explicitly, so a
+// credential hidden that way cannot slip past the outer assertions
+// the way a shallow {...} copy + JSON.stringify missed it.
+const snapshotRequestHeaders = (value) => {
+  const seen = new Set();
+  const snap = (v, depth) => {
+    if (v === null || typeof v !== 'object') {
+      if (typeof v === 'function') return { type: 'function', name: String(v.name ?? '') };
+      if (v === undefined) return { type: 'undefined' };
+      return { type: typeof v, value: String(v) };
+    }
+    if (seen.has(v)) return { type: 'cycle' };
+    if (depth > 4) return { type: 'max-depth' };
+    seen.add(v);
+    const syms = Object.getOwnPropertySymbols(v);
+    const keys = [...Object.getOwnPropertyNames(v), ...syms.map((s) => String(s))];
+    const entries = [];
+    for (const k of keys) {
+      const prop = syms.find((s) => String(s) === k) ?? k;
+      let desc;
+      try { desc = Object.getOwnPropertyDescriptor(v, prop); } catch { desc = undefined; }
+      let val;
+      if (!desc) val = { type: 'missing' };
+      else if ('value' in desc) val = snap(desc.value, depth + 1);
+      else val = { type: 'accessor', hasGet: !!desc.get, hasSet: !!desc.set };
+      entries.push({ key: String(k), enumerable: !!desc?.enumerable, configurable: !!desc?.configurable, writable: !!desc?.writable, value: val });
+    }
+    seen.delete(v);
+    return { type: 'object', entries };
+  };
+  return snap(value, 0);
+};
 const origSetFeedURL = autoUpdater.setFeedURL.bind(autoUpdater);
 // F-14 (review): stub checkForUpdates during the packaged leg so the real
 // init's startup check can never perform a real GitHub HTTPS request —
@@ -336,7 +372,7 @@ try {
   }
   packagedAutoDownload = autoUpdater.autoDownload;
   packagedAutoInstallOnAppQuit = autoUpdater.autoInstallOnAppQuit;
-  packagedAutoUpdaterRequestHeaders = autoUpdater.requestHeaders && typeof autoUpdater.requestHeaders === 'object' ? { ...autoUpdater.requestHeaders } : (autoUpdater.requestHeaders ?? null);
+  packagedAutoUpdaterRequestHeaders = snapshotRequestHeaders(autoUpdater.requestHeaders);
   packagedVerifyIsOverride = String(autoUpdater.verifyUpdateCodeSignature ?? '').includes('async () => null');
   // F-11: execute the override, not only its source shape — when installed
   // it must resolve null for any path; a source-shaped but broken override fails.
@@ -719,15 +755,27 @@ assert.equal(result.packagedGitHubFeed?.repo, "kanbanos", "packaged: GitHub repo
 assert.equal("requestHeaders" in (result.packagedGitHubFeed ?? {}), false, "packaged: feed must not carry requestHeaders");
 // F-12 (review round): the updater's own requestHeaders after packaged init
 // must carry no credential, whatever source spelling set it there.
+const headersSnapshot = result.packagedAutoUpdaterRequestHeaders ?? {};
 assert.doesNotMatch(
-  JSON.stringify(result.packagedAutoUpdaterRequestHeaders ?? {}),
+  JSON.stringify(headersSnapshot),
   /Authorization|Bearer|tok-(present|switched|illegal)-secret/i,
-  "packaged: autoUpdater.requestHeaders after packaged init must carry no Authorization/Bearer credential (incl. computed-key sets)",
+  "packaged: autoUpdater.requestHeaders after packaged init must carry no Authorization/Bearer credential (incl. computed-key, non-enumerable, nested, symbol-keyed sets)",
 );
+const headerKeys = [];
+const collectHeaderKeys = (v) => {
+  if (!v || typeof v !== "object") return;
+  if (Array.isArray(v.entries))
+    for (const e of v.entries) {
+      headerKeys.push(String(e.key ?? ""));
+      collectHeaderKeys(e.value);
+    }
+};
+collectHeaderKeys(headersSnapshot);
+if (!headerKeys.length) headerKeys.push(...Object.keys(headersSnapshot));
 assert.equal(
-  Object.keys(result.packagedAutoUpdaterRequestHeaders ?? {}).some((k) => k.toLowerCase() === "authorization"),
+  headerKeys.some((k) => k.toLowerCase() === "authorization" || k.toLowerCase().includes("authorization")),
   false,
-  "packaged: autoUpdater.requestHeaders after packaged init must have no Authorization key",
+  `packaged: autoUpdater.requestHeaders after packaged init must have no Authorization key at any depth/enumerability (keys=${headerKeys.join(",")})`,
 );
 assert.doesNotMatch(
   JSON.stringify(result.packagedGitHubFeed ?? {}),

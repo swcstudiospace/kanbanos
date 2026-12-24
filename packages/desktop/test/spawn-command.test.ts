@@ -1252,11 +1252,19 @@ describe("F-14/F-15 (this round): trailing dot/space spellings and POSIX caller 
 describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", () => {
   it("F-11 (review round): runCommand does not auto-enable allowCallerNamedPath for full-path spellings (win32)", () => {
     if (process.platform !== "win32") return;
-    for (const bad of [
-      "C:\\Temp\\evil\\node.exe",
-      "C:\\Tools\\evil.cmd",
-      ".\\tools\\run.cmd",
-    ]) {
+    // F-13 (review): an absolute generic tool path is caller-named by
+    // construction (no cwd/PATH search), so runCommand keeps the legacy
+    // direct-spawn contract for it instead of throwing 'refusing
+    // untrusted' — any failure is the spawn itself (e.g. ENOENT), never
+    // the trust gate. Absolute .cmd still goes through the pinned
+    // ComSpec gate, and relative spellings stay fail-closed.
+    expect(
+      () => runCommand("C:\\Tools\\node.exe", [], { env: {} } as never),
+    ).not.toThrow(/refusing untrusted/);
+    expect(
+      () => runCommand("C:\\Tools\\evil.cmd", [], { env: {} } as never),
+    ).toThrow(/refusing|ComSpec/);
+    for (const bad of [".\\tools\\run.cmd"]) {
       expect(() => runCommand(bad, [], { env: {} } as never)).toThrow(/refusing/);
     }
   });
