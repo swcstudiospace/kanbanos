@@ -13,11 +13,10 @@ import {
   SLOW_DOWN_STEP_MS,
 } from "#auth/oauth/device";
 import type { DeviceAuthorization, DeviceFlowConfig } from "#auth/oauth/device";
-import type { FetchLike } from "#auth/oauth/http";
 import { startLoopbackServer } from "#auth/oauth/loopback";
 import type { LoopbackSession } from "#auth/oauth/loopback";
 import { createPkcePair } from "#auth/oauth/pkce";
-import type { PkcePair, RandomBytes } from "#auth/oauth/pkce";
+import type { PkcePair } from "#auth/oauth/pkce";
 import { generateState, statesMatch } from "#auth/oauth/state";
 import { exchangeAuthorizationCode } from "#auth/oauth/token";
 import { Secret } from "#auth/secret";
@@ -27,12 +26,19 @@ import { exchangeDevinCode } from "#auth/provider-login-devin";
 import {
   credentialEntryResult,
   type CredentialEntrySession,
-  type ProviderCredentialEntryFlow,
 } from "#auth/provider-login-credential-entry";
 import { cursorLoginUrl, cursorUuidFromBytes, pollCursorOnce } from "#auth/provider-login-cursor";
 import type { CursorPollState } from "#auth/provider-login-cursor";
-import type { ProviderCursorLoginFlow } from "#auth/provider-login-cursor";
 import { resolveXaiTokenEndpoint } from "#auth/provider-login-xai";
+import type {
+  ProviderDeviceCodeFlow,
+  ProviderLoginBegin,
+  ProviderLoginEngineDeps,
+  ProviderLoginFlow,
+  ProviderLoginPoll,
+  ProviderLoginPollInput,
+  ProviderOAuthCodeFlow,
+} from "#auth/provider-login-flows";
 import { isRecord } from "#auth/util";
 import {
   KILO_DEVICE_AUTH_BASE_URL,
@@ -41,15 +47,12 @@ import {
   kiloRequest,
   requestKiloDeviceCode,
 } from "#auth/provider-login-kilo";
-import type { ProviderKiloDeviceAuthFlow } from "#auth/provider-login-kilo";
 import {
   MISTRAL_POLL_INTERVAL_MS,
   pollMistralOnce,
   startMistralSignIn,
 } from "#auth/provider-login-mistral";
 import type { MistralPollState } from "#auth/provider-login-mistral";
-import type { ProviderMistralSignInFlow } from "#auth/provider-login-mistral";
-import type { ProviderSnowflakeOAuthFlow } from "#auth/provider-login-snowflake";
 import { snowflakeOAuthConfig } from "#auth/provider-login-snowflake";
 
 export type { ProviderKiloDeviceAuthFlow } from "#auth/provider-login-kilo";
@@ -58,107 +61,23 @@ export type { ProviderSnowflakeOAuthFlow } from "#auth/provider-login-snowflake"
 export { SNOWFLAKE_PLACEHOLDER_ORIGIN } from "#auth/provider-login-snowflake";
 export type { ProviderCursorLoginFlow } from "#auth/provider-login-cursor";
 export type { ProviderCredentialEntryFlow } from "#auth/provider-login-credential-entry";
+export type {
+  ProviderDeviceCodeFlow,
+  ProviderLoginBegin,
+  ProviderLoginEngineDeps,
+  ProviderLoginFlow,
+  ProviderLoginPoll,
+  ProviderLoginPollInput,
+  ProviderLoginPollStatus,
+  ProviderOAuthCodeFlow,
+  ProviderRefreshClient,
+} from "#auth/provider-login-flows";
 
 /** A login session lives ten minutes unless the rule says otherwise. */
 const DEFAULT_LOGIN_TIMEOUT_MS = 10 * 60 * 1000;
 /** 终态结果至少保留这么久，让瞬时超时后的重复 poll 仍能拿到同一终态。 */
 const TERMINAL_RETENTION_MS = 5 * 60 * 1000;
 const LOOPBACK_PATH = "/callback";
-/** Declarative device-code rule (from the generated provider login rules). */
-export interface ProviderDeviceCodeFlow {
-  readonly kind: "device-code";
-  readonly providerId: string;
-  readonly clientId: string;
-  readonly deviceAuthorizationEndpoint: string;
-  /** Rule-provided token endpoint; omitted when `tokenEndpointHook` resolves it (e.g. xai-token-endpoint). */
-  readonly tokenEndpoint?: string;
-  /** Native token-endpoint resolution hook the engine runs at begin (`xai-token-endpoint`). */
-  readonly tokenEndpointHook?: "xai-token-endpoint";
-  readonly scopes: readonly string[];
-  /** Extra request headers the rule requires on the device and token endpoints (e.g. `x-api-version`). */
-  readonly headers?: Readonly<Record<string, string>>;
-  /** Native post-exchange step the engine runs before reporting complete (e.g. `muse-code-key`). */
-  readonly afterExchange?: "muse-code-key" | "github-copilot-token";
-  readonly timeoutMs?: number;
-}
-
-/**
- * Declarative authorization-code rule. With `redirectUri` the provider redirects to a custom scheme
- * (manual paste: the user copies the callback URL back; `poll({ callbackUrl })` completes).
- * Without it the engine binds a loopback receiver on 127.0.0.1 and completes on the callback itself.
- */
-export interface ProviderOAuthCodeFlow {
-  readonly kind: "oauth-code";
-  readonly providerId: string;
-  /** Optional for standard=false JSON-code-verifier providers (Devin authorizes without client_id). */
-  readonly clientId?: string;
-  readonly authorizationEndpoint: string;
-  readonly tokenEndpoint: string;
-  readonly scopes: readonly string[];
-  readonly redirectUri?: string;
-  readonly extraAuthorizeParams?: Readonly<Record<string, string>>;
-  /** Fixed loopback port for the callback receiver (default ephemeral). */
-  readonly callbackPort?: number;
-  /** Callback path for the loopback receiver (default "/callback"). */
-  readonly callbackPath?: string;
-  /** When set, copied onto the completed credential as `endpoint` (e.g. Snowflake account URL). */
-  readonly credentialEndpoint?: string;
-  /** Native post-exchange step: JWT identity validation, or identity enrichment (Devin: skipped by design, see provider-login-devin). */
-  readonly afterExchange?: "openai-codex-profile" | "devin-identity";
-  /** `json-code-verifier`: POST JSON {code, code_verifier} only (Devin standard=false shape). */
-  readonly tokenRequestBody?: "json-code-verifier";
-  /** Non-standard token response parser (`devin-cli-token`: {token} JWT used as access+refresh). */
-  readonly tokenResponse?: "devin-cli-token";
-  readonly timeoutMs?: number;
-}
-
-export type ProviderLoginFlow =
-  | ProviderDeviceCodeFlow
-  | ProviderOAuthCodeFlow
-  | ProviderKiloDeviceAuthFlow
-  | ProviderMistralSignInFlow
-  | ProviderSnowflakeOAuthFlow
-  | ProviderCursorLoginFlow
-  | ProviderCredentialEntryFlow;
-
-/** Matches kanbanosProviderLoginBeginResultSchema (protocol/toolkit). */
-export interface ProviderLoginBegin {
-  readonly loginId: string;
-  readonly verificationUri: string;
-  readonly userCode?: string;
-  readonly intervalSeconds?: number;
-  readonly expiresAt: string;
-}
-
-export type ProviderLoginPollStatus =
-  | "pending"
-  | "slow_down"
-  | "complete"
-  | "expired"
-  | "denied"
-  | "cancelled";
-
-/** Matches kanbanosProviderLoginPollResultSchema; `credential` is engine-only and never goes on the wire. */
-export interface ProviderLoginPoll {
-  readonly status: ProviderLoginPollStatus;
-  readonly intervalSeconds?: number;
-  readonly credential?: OAuthCredential;
-  /** Engine-only: a provider API key minted by a native after-exchange step (`muse-code-key`). */
-  readonly apiKey?: Secret;
-}
-
-export interface ProviderLoginPollInput {
-  readonly loginId: string;
-  /** Manual-paste fallback: the callback URL the user copied from the browser. */
-  readonly callbackUrl?: string;
-}
-
-export interface ProviderLoginEngineDeps {
-  readonly fetch: FetchLike;
-  readonly now: () => number;
-  readonly randomBytes?: RandomBytes;
-}
-
 interface SessionBase {
   readonly loginId: string;
   readonly providerId: string;
@@ -490,16 +409,18 @@ export class ProviderLoginEngine {
     }
   }
 
-  async cancel(loginId: string): Promise<void> {
+  /** Resolves true only when a live session was cancelled. */
+  async cancel(loginId: string): Promise<boolean> {
     // A poll already settling this login wins: wait for it, then cancel only if the session survived.
     const inFlight = this.inFlight.get(loginId);
     if (inFlight !== undefined) await inFlight;
     const session = this.sessions.get(loginId);
-    if (session === undefined) return;
+    if (session === undefined) return false;
     // Record the terminal result first so a poll interleaved with the disposal below (which awaits
     // the loopback shutdown) observes `cancelled` instead of an unknown-session error.
     this.finish(session, { status: "cancelled" });
     await this.dispose(session);
+    return true;
   }
 
   private async pollCursor(session: CursorSession): Promise<ProviderLoginPoll> {
@@ -640,6 +561,14 @@ export class ProviderLoginEngine {
           status: "complete",
           credential,
           ...(apiKey === undefined ? {} : { apiKey }),
+          ...(credential.refreshToken === undefined
+            ? {}
+            : {
+                refreshClient: {
+                  clientId: session.config.clientId,
+                  tokenEndpoint: session.config.tokenEndpoint,
+                },
+              }),
         });
       }
       case "pending":
@@ -752,7 +681,17 @@ export class ProviderLoginEngine {
     // Publish the terminal result before waiting on the loopback shutdown: a concurrent poll in
     // that window sees `complete` instead of an unknown session.
     this.sessions.delete(session.loginId);
-    const result = this.finish(session, { status: "complete", credential });
+    const { clientId, tokenEndpoint, tokenRequestBody } = session.flow;
+    const result = this.finish(session, {
+      status: "complete",
+      credential,
+      // json-code-verifier providers (Devin) have no refresh_token grant.
+      ...(credential.refreshToken === undefined ||
+      clientId === undefined ||
+      tokenRequestBody !== undefined
+        ? {}
+        : { refreshClient: { clientId, tokenEndpoint } }),
+    });
     // The credential is already won; a loopback shutdown failure must not drop it.
     await this.closeLoopback(session).catch(() => undefined);
     return result;

@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { providerLoginRulesFileSchema } from "@kanbanos/shared";
 import type { OAuthCredential } from "@kanbanos/auth";
+import type { ProviderConfig } from "@kanbanos/provider";
 import {
   createProviderLoginPort,
   createSharedCredentialSink,
+  createSharedLoginProviderOrigins,
   materializeLoginProvider,
   resolveProviderLoginRulesPath,
   validateProviderFields,
@@ -370,14 +372,85 @@ describe("provider login port", () => {
       scopes: ["api", "read"],
       tokenType: "Bearer",
     };
-    await sink("demo-oauth", credential);
+    await sink("demo-oauth", credential, { clientId: "cid", tokenEndpoint: "https://idp.test/token" });
     expect(changes[0]).toEqual({
       "provider:demo-oauth:access_token": "at-2",
+      "provider:demo-oauth:login_access_token": "at-2",
+      "provider:demo-oauth:client_id": "cid",
+      "provider:demo-oauth:token_endpoint": "https://idp.test/token",
       "provider:demo-oauth:refresh_token": "rt-2",
       "provider:demo-oauth:expires_at": "1234",
       "provider:demo-oauth:token_type": "Bearer",
       "provider:demo-oauth:scopes": "api read",
     });
+  });
+});
+
+describe("provider login persistence", () => {
+  it("retries persistence on the next poll after a failed credential write", async () => {
+    let attempts = 0;
+    const saved: string[] = [];
+    const port = createProviderLoginPort({
+      rules,
+      fetchFn: tokenFetch(),
+      onCredential: async (providerId) => {
+        attempts += 1;
+        if (attempts === 1) throw new Error("store locked");
+        saved.push(providerId);
+      },
+    });
+    const started = await port.begin({ providerId: "demo-oauth", authKind: "oauth-code" });
+    const state = new URL(started.verificationUri).searchParams.get("state")!;
+    const poll = {
+      loginId: started.loginId,
+      callbackUrl: `vscode://demo/cb?code=c-1&state=${state}`,
+    };
+    await expect(port.poll(poll)).rejects.toThrow("store locked");
+    await expect(port.poll({ loginId: started.loginId })).resolves.toEqual({ status: "complete" });
+    expect(saved).toEqual(["demo-oauth"]);
+  });
+
+  it("updates the provider an earlier login created instead of adding another", async () => {
+    const personal = new Map<string, ProviderConfig>();
+    const created: string[] = [];
+    const templateId = "omp-demo";
+    const configService = {
+      read: async () => ({
+        kanbanosBuiltinProviderTemplates: new Map([[templateId, {}]]),
+        personalProviders: {
+          get: (id: string) => personal.get(id),
+          getRule: (id: string) => (personal.has(id) ? { templateId } : undefined),
+        },
+      }),
+      createPersonalProvider: async (input: { initialConfig: ProviderConfig }) => {
+        const providerId = `${templateId}-${created.push(templateId)}`;
+        personal.set(providerId, input.initialConfig);
+        return { providerId };
+      },
+      savePersonalProviderOverlay: async (id: string, config: ProviderConfig) => {
+        personal.set(id, config);
+      },
+    };
+    const entries: Record<string, string | null> = {};
+    const origins = createSharedLoginProviderOrigins({
+      loadMany: async (keys) =>
+        Object.fromEntries(keys.map((key) => [key, entries[key] ?? null])),
+      updateMany: async (changes) => {
+        Object.assign(entries, changes);
+        return true;
+      },
+    });
+    const login = (accessToken: string) =>
+      materializeLoginProvider(configService as never, {
+        providerId: "demo",
+        providerName: "Demo",
+        accessToken,
+        origins,
+      });
+    await login("first");
+    await expect(login("second")).resolves.toEqual(["omp-demo-1"]);
+    expect(created).toHaveLength(1);
+    expect(personal.get("omp-demo-1")?.access).toMatchObject({ apiKey: "second" });
   });
 });
 

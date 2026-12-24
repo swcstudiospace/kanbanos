@@ -1,7 +1,7 @@
 // Mistral Vibe 浏览器登录（oh-my-pi mistral-vibe-sign-in）：PKCE 建签 -> 轮询 -> 交换普通 API key。
 // 从 provider-login.ts 拆出以保持文件行数上限；流程常量与 helpers 由登录引擎调用。
 import { AuthError } from "#auth/errors";
-import type { FetchLike } from "#auth/oauth/http";
+import { boundedFetch, type FetchLike } from "#auth/oauth/http";
 import type { OAuthCredential } from "#auth/credential";
 import { Secret } from "#auth/secret";
 import { isRecord } from "#auth/util";
@@ -55,23 +55,22 @@ export async function mistralRequest(
   url: string,
   init: { readonly method: "GET" | "POST"; readonly body?: Readonly<Record<string, string>> },
 ): Promise<Response> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), MISTRAL_REQUEST_TIMEOUT_MS);
-  timer.unref?.();
   try {
-    return await fetchFn(url, {
-      method: init.method,
-      headers: {
-        Accept: "application/json",
-        ...(init.body === undefined ? {} : { "Content-Type": "application/json" }),
+    return await boundedFetch(
+      fetchFn,
+      url,
+      {
+        method: init.method,
+        headers: {
+          Accept: "application/json",
+          ...(init.body === undefined ? {} : { "Content-Type": "application/json" }),
+        },
+        ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
       },
-      ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
-      signal: controller.signal,
-    });
+      { timeoutMs: MISTRAL_REQUEST_TIMEOUT_MS },
+    );
   } catch {
     throw new AuthError("offline", "Mistral sign-in request failed");
-  } finally {
-    clearTimeout(timer);
   }
 }
 

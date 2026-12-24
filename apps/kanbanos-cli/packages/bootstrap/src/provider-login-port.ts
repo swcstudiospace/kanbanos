@@ -14,6 +14,7 @@ import {
   type OAuthCredential,
   type ProviderCredentialEntryFlow,
   type ProviderLoginFlow,
+  type ProviderRefreshClient,
   type ProviderSnowflakeOAuthFlow,
 } from "@kanbanos/auth";
 import { KANBANOS_BUILTIN_PROVIDER_CONFIG_FILE_ENV } from "@kanbanos/provider-node";
@@ -52,6 +53,7 @@ const CREDENTIAL_KEY_PREFIX = "provider";
 export type ProviderLoginCredentialSink = (
   providerId: string,
   credential: OAuthCredential,
+  refreshClient?: ProviderRefreshClient,
 ) => Promise<void>;
 
 /**
@@ -98,14 +100,19 @@ export function validateProviderFields(
 export function createSharedCredentialSink(
   store: Pick<SharedKanbanOSCredentialStore, "updateMany">,
 ): ProviderLoginCredentialSink {
-  return async (providerId, credential) => {
+  return async (providerId, credential, refreshClient) => {
     const prefix = `${CREDENTIAL_KEY_PREFIX}:${providerId}`;
     await store.updateMany({
       [`${prefix}:access_token`]: credential.accessToken.reveal(),
+      // 登录签发的原始 token（刷新不改写）：runtime 用它区分登录建的 provider 与用户手填的 key。
+      [`${prefix}:login_access_token`]: credential.accessToken.reveal(),
+      [`${prefix}:client_id`]: refreshClient?.clientId ?? null,
+      [`${prefix}:token_endpoint`]: refreshClient?.tokenEndpoint ?? null,
       [`${prefix}:refresh_token`]: credential.refreshToken?.reveal() ?? null,
       [`${prefix}:expires_at`]: String(credential.expiresAt),
       [`${prefix}:token_type`]: credential.tokenType,
-      [`${prefix}:scopes`]: credential.scopes.join(" "),
+      // 设备码登录常常没有 scope；凭据库拒绝空串，曾让整次落盘失败。
+      [`${prefix}:scopes`]: credential.scopes.join(" ") || null,
       [`${prefix}:endpoint`]: credential.endpoint ?? null,
       [`${prefix}:account_id`]: credential.accountId ?? null,
     });
@@ -126,10 +133,30 @@ function unsupportedLoginMessage(
   }
 }
 
-/**
- * 登录完成后用 Built-in 模板创建 Personal Provider（access.apiKey = 登录得到的 token），
- * 让 runtime 能直接使用该供应商；模板不存在时返回 undefined（例如尚无模板的 login-required 供应商）。
- */
+/** 记录某个登录供应商建过哪些 Personal Provider（templateId -> providerId）。 */
+export interface LoginProviderOrigins {
+  load(loginProviderId: string): Promise<Readonly<Record<string, string>>>;
+  save(loginProviderId: string, origins: Readonly<Record<string, string>>): Promise<void>;
+}
+
+/** 来源记录与登录凭据放在同一个共享凭据库命名空间。 */
+export function createSharedLoginProviderOrigins(
+  store: Pick<SharedKanbanOSCredentialStore, "loadMany" | "updateMany">,
+): LoginProviderOrigins {
+  const keyFor = (loginProviderId: string) =>
+    `${CREDENTIAL_KEY_PREFIX}:${loginProviderId}:personal_providers`;
+  return {
+    async load(loginProviderId) {
+      const key = keyFor(loginProviderId);
+      const raw = (await store.loadMany([key]))[key];
+      return raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    },
+    async save(loginProviderId, origins) {
+      await store.updateMany({ [keyFor(loginProviderId)]: JSON.stringify(origins) });
+    },
+  };
+}
+
 /**
  * 模板 baseUrl 的登录端点替换：Snowflake 占位主机前缀替换为账号 URL;AI Gateway 的
  * <account>/<gateway> 路径 token 按 credential.endpoint 的 JSON 元数据替换。无变化回 undefined。
@@ -176,8 +203,16 @@ function substituteEndpointTokens(
   return substituted;
 }
 
+/**
+ * 登录完成后用 Built-in 模板物化 Personal Provider（access.apiKey = 登录得到的 token），让 runtime
+ * 能直接使用该供应商。同一登录建过且仍在的 Personal Provider 原地更新；用户自建的不动。
+ * 返回写入的 providerId 列表；没有匹配模板时为空。
+ */
 export async function materializeLoginProvider(
-  configService: Pick<ProviderConfigService, "read" | "createPersonalProvider">,
+  configService: Pick<
+    ProviderConfigService,
+    "read" | "createPersonalProvider" | "savePersonalProviderOverlay"
+  >,
   input: {
     readonly providerId: string;
     readonly providerName: string;
@@ -186,6 +221,8 @@ export async function materializeLoginProvider(
     readonly templateIds?: readonly string[];
     /** 登录凭据的端点元数据（例如 Snowflake 账号 URL）；模板 baseUrl 以占位主机开头时替换为它。 */
     readonly endpoint?: string;
+    /** 缺省时不做复用，总是新建。 */
+    readonly origins?: LoginProviderOrigins;
   },
 ): Promise<readonly string[]> {
   const snapshot = await configService.read();
@@ -201,7 +238,8 @@ export async function materializeLoginProvider(
     found.length > 0
       ? found
       : [...templates.keys()].filter((candidate) => candidate.startsWith(prefix)).sort();
-  const createdProviderIds: string[] = [];
+  let origins = (await input.origins?.load(input.providerId)) ?? {};
+  const providerIds: string[] = [];
   for (const templateId of templateIds) {
     const template = templates.get(templateId);
     const templateBaseUrl = template?.api?.baseUrl;
@@ -213,17 +251,33 @@ export async function materializeLoginProvider(
       substitutedBaseUrl === undefined
         ? undefined
         : new ProviderApiConfig({ type: template!.api!.type, baseUrl: substitutedBaseUrl });
+    const loginConfig = new ProviderConfig({
+      access: new ApiKeyAccessConfig({ apiKey: input.accessToken }),
+      ...(apiOverride === undefined ? {} : { api: apiOverride }),
+    });
+    // 重新登录曾每次新建 provider，旧的（仍被会话选中）继续持有过期 key。
+    const recorded = origins[templateId];
+    const existing =
+      recorded === undefined ? undefined : snapshot.personalProviders.get(recorded);
+    if (
+      recorded !== undefined &&
+      existing !== undefined &&
+      snapshot.personalProviders.getRule(recorded)?.templateId === templateId
+    ) {
+      await configService.savePersonalProviderOverlay(recorded, existing.overlay(loginConfig));
+      providerIds.push(recorded);
+      continue;
+    }
     const created = await configService.createPersonalProvider({
       templateId,
       providerName: input.providerName,
-      initialConfig: new ProviderConfig({
-        access: new ApiKeyAccessConfig({ apiKey: input.accessToken }),
-        ...(apiOverride === undefined ? {} : { api: apiOverride }),
-      }),
+      initialConfig: loginConfig,
     });
-    createdProviderIds.push(created.providerId);
+    providerIds.push(created.providerId);
+    origins = { ...origins, [templateId]: created.providerId };
+    await input.origins?.save(input.providerId, origins);
   }
-  return createdProviderIds;
+  return providerIds;
 }
 
 export type ProviderLoginMaterializer = (
@@ -298,6 +352,7 @@ export function createProviderLoginPort(
 ): KanbanOSProtocolProviderLoginPort {
   const entryById = new Map(options.rules.providers.map((entry) => [entry.id, entry] as const));
   const providerByLoginId = new Map<string, ProviderLoginRuleEntry>();
+  const persisting = new Set<string>();
   const engine = new ProviderLoginEngine({
     fetch: options.fetchFn ?? ((input, init) => fetch(input, init)),
     now: options.now ?? (() => Date.now()),
@@ -377,12 +432,21 @@ export function createProviderLoginPort(
       });
       if (result.status === "complete") {
         const entry = providerByLoginId.get(params.loginId);
-        providerByLoginId.delete(params.loginId);
         if (entry !== undefined && result.credential !== undefined) {
-          await options.onCredential(entry.id, result.credential);
-          // 原生后置步骤(如 muse-code-key)会换取供应商 API key;优先用它物化 Personal Provider。
-          const providerApiKey = result.apiKey?.reveal() ?? result.credential.accessToken.reveal();
-          await options.materialize?.(entry, providerApiKey, result.credential.endpoint);
+          if (persisting.has(params.loginId)) return { status: "pending" };
+          persisting.add(params.loginId);
+          try {
+            await options.onCredential(entry.id, result.credential, result.refreshClient);
+            // 原生后置步骤(如 muse-code-key)会换取供应商 API key;优先用它物化 Personal Provider。
+            const providerApiKey =
+              result.apiKey?.reveal() ?? result.credential.accessToken.reveal();
+            await options.materialize?.(entry, providerApiKey, result.credential.endpoint);
+            // 落盘与物化都成功才删映射：失败时下一次 poll 从引擎的终态结果重试，
+            // 此前先删映射会让重试报 complete 却什么都没保存。
+            providerByLoginId.delete(params.loginId);
+          } finally {
+            persisting.delete(params.loginId);
+          }
         }
       } else if (result.status !== "pending" && result.status !== "slow_down") {
         providerByLoginId.delete(params.loginId);
@@ -396,8 +460,8 @@ export function createProviderLoginPort(
     },
 
     async cancel(params: KanbanOSProviderLoginCancelParams): Promise<void> {
-      providerByLoginId.delete(params.loginId);
-      await engine.cancel(params.loginId);
+      // 只有真正取消了存活会话才删映射；在途 poll 胜出时仍要能落盘。
+      if (await engine.cancel(params.loginId)) providerByLoginId.delete(params.loginId);
     },
 
     async validate(
@@ -423,4 +487,11 @@ export async function createProviderLoginPortFromEnv(options: {
     onCredential: createSharedCredentialSink(store),
     ...(options.materialize === undefined ? {} : { materialize: options.materialize }),
   });
+}
+
+/** 按 env 组装 Personal Provider 来源记录（共享凭据库）。 */
+export function createLoginProviderOriginsFromEnv(
+  env: Readonly<Record<string, string | undefined>>,
+): LoginProviderOrigins {
+  return createSharedLoginProviderOrigins(createSharedKanbanOSCredentialStore({ env: { ...env } }));
 }

@@ -277,4 +277,33 @@ describe("login token refresh — race and fallback paths", () => {
       resolveFreshLoginAccessToken(depsWith(fake.store, offline), snowflakeSpec),
     ).rejects.toThrowError(/refresh request failed/);
   });
+
+  it("refreshes a shared template only for the key the login issued", async () => {
+    const xaiSpec = loginRefreshSpecFor({
+      access: { type: "api-key" } as never,
+      templateId: "xai" as never,
+    })!;
+    const fake = fakeStore({
+      "provider:xai-oauth:access_token": "stale-tok",
+      "provider:xai-oauth:login_access_token": "stale-tok",
+      "provider:xai-oauth:refresh_token": "x-ref-1",
+      "provider:xai-oauth:expires_at": String(NOW - 1000),
+      "provider:xai-oauth:client_id": "x-client",
+      "provider:xai-oauth:token_endpoint": "https://auth.x.ai/token",
+    });
+    const calls: string[] = [];
+    const fetchFn = (async (input: unknown) => {
+      calls.push(String(input));
+      return Response.json({ access_token: "x-new", expires_in: 3600 });
+    }) as typeof fetch;
+    const resolve = (staticFallback: string) =>
+      resolveFreshLoginAccessToken(
+        { ...depsWith(fake.store, fetchFn), staticFallback },
+        xaiSpec,
+      );
+    await expect(resolve("typed-by-user")).resolves.toBe("typed-by-user");
+    expect(calls).toEqual([]);
+    await expect(resolve("stale-tok")).resolves.toBe("x-new");
+    expect(calls).toEqual(["https://auth.x.ai/token"]);
+  });
 });

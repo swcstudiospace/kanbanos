@@ -9,6 +9,13 @@ Status: specification, 2026-12-19 (milestone v2.0 phases 4–5). Owner rulings: 
 - Skip is always available. A skipped or partially configured onboarding resumes from Settings → Models (`ModelProviderSection` / `ProviderTemplatePicker`), which opens the same sub-forms. The blocking provider gate (`useProviderAvailabilityLoginEntryGuard` → `WelcomeScreen`) is unchanged.
 - Credentials are validated through `provider/validate` before being persisted; they are stored only in the existing credential store (per-provider multi-field records). They never appear in results, events, logs, screenshots or the onboarding record.
 
+## Login persistence
+
+- A completed login is finished only after the credential is stored and the Personal Provider is materialized. If either step fails, the next `provider/loginPoll` for the same login retries it. `provider/loginCancel` discards a login only while its session is still live.
+- Signing in again updates the API key (and endpoint) of the Personal Provider that the same login created earlier. Providers the user created are never overwritten. The templateId -> providerId record lives beside the login credential.
+- Expiring login tokens are refreshed at request time (Snowflake, ChatGPT Codex, xAI, Kimi Code, GitLab Duo). On templates that also accept a hand-typed API key, refresh applies only while the configured key is the one the login issued.
+- Every login request is bounded by one deadline covering the response body, with a response size cap.
+
 ## State machine
 
 ```mermaid

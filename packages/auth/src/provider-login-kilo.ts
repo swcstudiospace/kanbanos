@@ -1,7 +1,7 @@
 // Kilo 自定义设备授权流（oh-my-pi loginKilo）：POST /codes 拿 user code，GET /codes/<code> 轮询。
 // 从 provider-login.ts 拆出以保持文件行数上限；轮询状态机在登录引擎的 pollKilo。
 import { AuthError } from "#auth/errors";
-import type { FetchLike } from "#auth/oauth/http";
+import { boundedFetch, type FetchLike } from "#auth/oauth/http";
 import { isRecord } from "#auth/util";
 
 export const KILO_DEVICE_AUTH_BASE_URL = "https://api.kilo.ai/api/device-auth";
@@ -27,15 +27,10 @@ export async function kiloRequest(
   url: string,
   init: { readonly method: "GET" | "POST"; readonly headers: Readonly<Record<string, string>> },
 ): Promise<Response> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), KILO_REQUEST_TIMEOUT_MS);
-  timer.unref?.();
   try {
-    return await fetchFn(url, { ...init, signal: controller.signal });
+    return await boundedFetch(fetchFn, url, init, { timeoutMs: KILO_REQUEST_TIMEOUT_MS });
   } catch {
     throw new AuthError("offline", "Kilo device authorization request failed");
-  } finally {
-    clearTimeout(timer);
   }
 }
 

@@ -1,7 +1,7 @@
 // Muse Code 订阅登录的后置步骤（oh-my-pi muse-code-key）：用 Meta OAuth access token 换 Model API key。
 // 从 provider-login.ts 拆出以保持文件行数上限。
 import { AuthError } from "#auth/errors";
-import type { FetchLike } from "#auth/oauth/http";
+import { boundedFetch, type FetchLike } from "#auth/oauth/http";
 import { Secret } from "#auth/secret";
 
 const MUSE_CODE_KEY_URL = "https://api.meta.ai/muse-code/key";
@@ -14,34 +14,28 @@ const MUSE_KEY_TIMEOUT_MS = 20_000;
  * 响应缺 api_key -> protocol_error；密钥与 token 都不进错误信息。
  */
 export async function mintMuseCodeKey(token: Secret, fetchFn: FetchLike): Promise<Secret> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), MUSE_KEY_TIMEOUT_MS);
-  timer.unref?.();
   let response: Response;
   try {
-    response = await fetchFn(MUSE_CODE_KEY_URL, {
-      method: "POST",
-      headers: {
-        Accept: "application/json",
-        // 请求头需要原始 token 值;这只是构造 Authorization 头,不进入日志或错误信息。
-        Authorization: "Bearer " + token.reveal(),
-        "Content-Type": "application/json",
-        "x-api-version": MUSE_API_VERSION,
+    response = await boundedFetch(
+      fetchFn,
+      MUSE_CODE_KEY_URL,
+      {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          // 请求头需要原始 token 值;这只是构造 Authorization 头,不进入日志或错误信息。
+          Authorization: "Bearer " + token.reveal(),
+          "Content-Type": "application/json",
+          "x-api-version": MUSE_API_VERSION,
+        },
+        body: JSON.stringify({ onboard: true }),
       },
-      body: JSON.stringify({ onboard: true }),
-      signal: controller.signal,
-    });
+      { timeoutMs: MUSE_KEY_TIMEOUT_MS },
+    );
   } catch {
     throw new AuthError("offline", "Muse Code key exchange failed");
-  } finally {
-    clearTimeout(timer);
   }
-  let text: string;
-  try {
-    text = await response.text();
-  } catch {
-    throw new AuthError("offline", "Muse Code key response could not be read");
-  }
+  const text = await response.text();
   let body: unknown;
   try {
     body = JSON.parse(text);

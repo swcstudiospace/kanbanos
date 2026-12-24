@@ -13,11 +13,18 @@ const REFRESH_TIMEOUT_MS = 15_000;
 
 interface LoginRefreshSpec {
   readonly loginProviderId: string;
-  readonly clientId: string;
-  readonly tokenEndpoint: (endpoint: string | undefined) => string;
+  /** 缺省时用登录落盘的 client_id / token_endpoint（来自登录规则）。 */
+  readonly clientId?: string;
+  readonly tokenEndpoint?: (endpoint: string | undefined) => string;
+  /** 模板也供用户手填 API key：只有静态 key 就是登录签发的 token 时才接管。 */
+  readonly sharedTemplate?: boolean;
 }
 
-/** Built-in 模板 id -> 登录 provider 刷新规格（snowflake/codex 为目前有过期 token 的登录 provider）。 */
+function sharedSpec(loginProviderId: string): LoginRefreshSpec {
+  return { loginProviderId, sharedTemplate: true };
+}
+
+/** Built-in 模板 id -> 登录 provider 刷新规格（登录签发会过期的 token 且带 refresh_token 的模板）。 */
 const LOGIN_REFRESH_SPECS_BY_TEMPLATE: Readonly<Record<string, LoginRefreshSpec>> = {
   "omp-snowflake-messages": {
     loginProviderId: "snowflake",
@@ -34,6 +41,13 @@ const LOGIN_REFRESH_SPECS_BY_TEMPLATE: Readonly<Record<string, LoginRefreshSpec>
     clientId: "app_EMoamEEZ73f0CkXaXp7hrann",
     tokenEndpoint: () => "https://auth.openai.com/oauth/token",
   },
+  xai: sharedSpec("xai-oauth"),
+  "kimi-code-cn": sharedSpec("kimi-code"),
+  "kimi-code-intl": sharedSpec("kimi-code-global"),
+  "omp-gitlab-duo-chat": sharedSpec("gitlab-duo"),
+  "omp-gitlab-duo-messages": sharedSpec("gitlab-duo"),
+  "omp-gitlab-duo-responses": sharedSpec("gitlab-duo"),
+  "omp-gitlab-duo-agent": sharedSpec("gitlab-duo-agent"),
 };
 
 export function loginRefreshSpecFor(
@@ -59,6 +73,9 @@ function credentialKeys(loginProviderId: string): readonly string[] {
     `${prefix}:expires_at`,
     `${prefix}:scopes`,
     `${prefix}:endpoint`,
+    `${prefix}:client_id`,
+    `${prefix}:token_endpoint`,
+    `${prefix}:login_access_token`,
   ];
 }
 
@@ -95,6 +112,9 @@ export async function resolveFreshLoginAccessToken(
   let stored = await deps.store.loadMany(keys);
   const accessKey = `${prefix}:access_token`;
   const refreshKey = `${prefix}:refresh_token`;
+  if (spec.sharedTemplate && deps.staticFallback !== stored[`${prefix}:login_access_token`]) {
+    return deps.staticFallback;
+  }
   if (stored[accessKey] && isFresh(stored, prefix, deps.now())) {
     return stored[accessKey]!;
   }
@@ -103,16 +123,22 @@ export async function resolveFreshLoginAccessToken(
     // 库内从未登录过（无 access 也无 refresh）时回退配置静态 key，不硬断；
     // 有条目但 refresh 缺失（真登录态损坏）仍走 undefined 重新登录。
     const hadEntry = stored[accessKey] !== null && stored[accessKey] !== undefined;
-    return hadEntry ? undefined : deps.staticFallback;
+    return hadEntry && !spec.sharedTemplate ? undefined : deps.staticFallback;
   }
   if (spec.loginProviderId === "snowflake" && !isSnowflakeEndpoint(stored[`${prefix}:endpoint`])) {
     return undefined;
   }
 
+  const clientId = spec.clientId ?? stored[`${prefix}:client_id`];
+  const tokenEndpoint =
+    spec.tokenEndpoint?.(stored[`${prefix}:endpoint`] ?? undefined) ??
+    stored[`${prefix}:token_endpoint`];
+  if (!clientId || !tokenEndpoint) return undefined;
+
   const form = new URLSearchParams({
     grant_type: "refresh_token",
     refresh_token: refreshToken,
-    client_id: spec.clientId,
+    client_id: clientId,
   });
   const scopes = stored[`${prefix}:scopes`];
   if (scopes) form.set("scope", scopes);
@@ -120,7 +146,7 @@ export async function resolveFreshLoginAccessToken(
   let response: Response;
   try {
     const timeoutSignal = AbortSignal.timeout(REFRESH_TIMEOUT_MS);
-    response = await deps.fetchFn(spec.tokenEndpoint(stored[`${prefix}:endpoint`] ?? undefined), {
+    response = await deps.fetchFn(tokenEndpoint, {
       method: "POST",
       headers: {
         Accept: "application/json",
