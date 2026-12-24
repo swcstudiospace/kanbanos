@@ -587,10 +587,10 @@ describe("planLinearColumnMove / pickLinearStateId / groupTaskIssuesByState", ()
       planLinearColumnMove(
         "done",
         [linear],
-        { done: "In Progress", failed: "In\u0009Progress" },
+        { done: "Resolved", failed: "In\u0009Progress" },
         { allowColumnStateOverrides: true },
       ),
-    ).toMatchObject({ ok: true, targetState: "In Progress" });
+    ).toMatchObject({ ok: true, targetState: "Resolved" });
     expect(
       planLinearColumnMove(
         "running",
