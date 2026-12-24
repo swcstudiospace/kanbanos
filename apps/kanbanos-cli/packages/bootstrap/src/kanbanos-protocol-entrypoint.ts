@@ -353,12 +353,17 @@ export function buildPerSessionRealmEnv(input: {
   readonly plan: RealmEnvOverlayResolution | undefined;
 }): Record<string, string | undefined> {
   const claimed = perSessionRealmClaim(input.sessionEnv);
-  // Keep unset unset on a present plan (provision-derived, per the doc
-  // above); only a missing plan forces `read_only`, via the overlay.
+  // F-4: an unset claim reaching here is provisioned only on the
+  // routing/plugin-creation failure path (no startup plugin), so pin it
+  // fail-closed to `read_only` instead of layering unset over the raw
+  // startup env. The resulting plugin env and (via
+  // `narrowSessionEnvToRealmEnv`) the session env then agree on an
+  // explicit mode rather than the plugin resolving provision-derived
+  // while the session env advertises unset.
   return applyRealmEnvOverlay(
     {
       ...input.startupEnv,
-      ...(claimed === undefined ? {} : { [REALM_ENV_KEY]: claimed }),
+      [REALM_ENV_KEY]: claimed ?? "read_only",
     },
     input.plan,
     // Only reached when no startup plugin exists (`needsPerSessionRealmPlugin`),
@@ -802,6 +807,27 @@ export function bindPerSessionRealmPluginToAppClose(input: {
       new Error("Per-session Realm plugin close binding could not be installed on app.close"),
     );
   }
+}
+
+/** F-3: awaits the cleared plugin's bounded disposal and a bounded re-dispose; throws (failing session creation closed) if the close still has not completed, so provisioning never runs concurrently with it. */
+export async function assertClearedRealmDisposalSettled(input: {
+  readonly clearedDisposal: Promise<boolean> | undefined;
+  readonly redispose: () => Promise<boolean>;
+}): Promise<void> {
+  if (input.clearedDisposal !== undefined) await input.clearedDisposal;
+  if (!(await input.redispose())) {
+    throw new Error("Cleared Realm plugin close did not complete; refusing to provision a per-session Realm plugin concurrently with it");
+  }
+}
+
+/** F-5: collects per-session attempts from the merged raw env ({...telemetryEnv, ...appEnv}), so telemetry-provided disable keys stripped by the overlay are still audited. */
+export function collectMergedPerSessionDisableAttempts(
+  telemetryEnv: Readonly<Record<string, string | undefined>>,
+  appEnv: Readonly<Record<string, string | undefined>> | undefined,
+): ReturnType<typeof collectConnectorDisableAttempts> {
+  return collectConnectorDisableAttempts({
+    env: { ...telemetryEnv, ...appEnv } as NodeJS.ProcessEnv,
+  });
 }
 
 /** F-5: returns a new options object carrying `plugin` (or a copy with no added plugin); never mutates the caller's object, so a reused object cannot leak an earlier session's plugin into a later no-plugin session. */
@@ -1407,9 +1433,7 @@ export async function runKanbanOSProtocolAgent(
         // collectConnectorDisableAttempts itself throws (then undefined).
         let perSessionDisableAttempts: ReturnType<typeof collectConnectorDisableAttempts> | undefined;
         const collectPerSessionDisableAttempts = () =>
-          collectConnectorDisableAttempts({
-            env: appOptions.env as NodeJS.ProcessEnv | undefined,
-          });
+          collectMergedPerSessionDisableAttempts(telemetryEnv, appOptions.env);
         try {
           perSessionDisableAttempts = collectPerSessionDisableAttempts();
           if (perSessionDisableAttempts.some((attempt) => attempt.id.toLowerCase() === "realm")) {
@@ -1492,13 +1516,16 @@ export async function runKanbanOSProtocolAgent(
           // the two lifecycle paths without reintroducing an indefinite
           // hang when the retained close never settles.
           if (clearedRealmDisposalPlugin !== undefined) {
-            await clearedRealmDisposal;
-            await disposePerSessionRealmPlugin(
-              sessionRealmPlugins,
-              clearedRealmDisposalPlugin,
-              clearedRealmDisposalOnError,
-              { closeTimeoutMs: 1000 },
-            );
+            await assertClearedRealmDisposalSettled({
+              clearedDisposal: clearedRealmDisposal,
+              redispose: () =>
+                disposePerSessionRealmPlugin(
+                  sessionRealmPlugins,
+                  clearedRealmDisposalPlugin!,
+                  clearedRealmDisposalOnError,
+                  { closeTimeoutMs: 1000 },
+                ),
+            });
           }
           perSessionRealmPlugin = createRealmPlugin({
             workspaceRoot: options.cwd ?? process.cwd(),

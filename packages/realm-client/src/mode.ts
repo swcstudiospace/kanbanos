@@ -95,12 +95,22 @@ export function stripRealmDisableEnvKeys(result: Record<string, string | undefin
   stripPrototypeMutatorEnvKeys(result);
   let bulkValue = "";
   let sawBulkDisableList = false;
+  let sawBulkContent = false;
+  const undefinedBulkKeys: string[] = [];
   for (const key of Object.keys(result)) {
     const lower = key.toLowerCase();
     if (REALM_DISABLE_ENV_KEY_SET.has(lower)) {
       delete result[key];
     } else if (lower === REALM_DISABLE_CONNECTORS_ENV_KEY.toLowerCase()) {
+      if (result[key] === undefined) {
+        // F-7: a present-but-undefined bulk key carries no tokens; defer
+        // deletion so present-but-empty semantics survive when it is the
+        // only bulk key instead of collapsing to unset.
+        undefinedBulkKeys.push(key);
+        continue;
+      }
       sawBulkDisableList = true;
+      if ((result[key] ?? "").trim().length > 0) sawBulkContent = true;
       const parts = (result[key] ?? "").split(/([,\s]+)/);
       // Collect kept tokens first and join them afterwards: emitting a
       // token's trailing separator eagerly leaves dangling `;`/`,` clusters
@@ -161,6 +171,14 @@ export function stripRealmDisableEnvKeys(result: Record<string, string | undefin
   }
   if (sawBulkDisableList && bulkValue.replace(/[,\s;]+$/, "").length > 0) {
     result[REALM_DISABLE_CONNECTORS_ENV_KEY] = bulkValue.replace(/[,\s;]+$/, "");
+    for (const key of undefinedBulkKeys) delete result[key];
+  } else if (sawBulkContent) {
+    for (const key of undefinedBulkKeys) delete result[key];
+  } else if (sawBulkDisableList || undefinedBulkKeys.length > 0) {
+    // F-7: no bulk key carried content (only undefined/empty values), so
+    // preserve present-but-empty on the canonical key instead of deleting.
+    for (const key of undefinedBulkKeys) delete result[key];
+    result[REALM_DISABLE_CONNECTORS_ENV_KEY] = "";
   }
 }
 
@@ -246,6 +264,11 @@ function runtimeEnvClaimFromEnv(env: Readonly<Record<string, string | undefined>
     const normalized = env[key]?.trim().toLowerCase();
     if (normalized === "development" || normalized === "production" || normalized === "test") {
       claimed.add(normalized);
+    } else if (normalized !== undefined && normalized.length > 0) {
+      // F-6: an unknown non-empty runtime variant fails closed to
+      // production, so it cannot let a sibling `development` claim
+      // honour the dev-only off.
+      claimed.add("production");
     }
   }
   if (claimed.has("production")) return "production";

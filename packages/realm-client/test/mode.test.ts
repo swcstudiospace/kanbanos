@@ -692,6 +692,33 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
     );
   });
 
+  it("F-6: an unknown non-empty runtime variant fails closed to production and blocks dev-only off", () => {
+    const env = { KANBANOS_REALM: "off", KANBANOS_RUNTIME_ENV: "development", kanbanos_runtime_env: "staging" };
+    expect(resolveRealmMode(env, active).mode).toBe("on");
+    expect(resolveRealmMode(env, active).offHonoured).toBe(false);
+    expect(resolveRealmEnvOverlay(env).offHonoured).toBe(false);
+    expect(resolveRealmEnvOverlay(env).runtimeEnv).toBe("production");
+    // Empty/undefined variants remain ignored.
+    expect(resolveRealmMode({ ...env, kanbanos_runtime_env: "" }, failed).mode).toBe("off");
+    expect(resolveRealmMode({ ...env, kanbanos_runtime_env: undefined }, failed).mode).toBe("off");
+  });
+
+  it("F-7: an undefined-only bulk key is preserved present-but-empty, not deleted to unset", () => {
+    const plan = resolveRealmEnvOverlay({});
+    const variant = applyRealmEnvOverlay({ kanbanos_disable_connectors: undefined }, plan);
+    expect(REALM_DISABLE_CONNECTORS_ENV_KEY in variant).toBe(true);
+    expect(variant[REALM_DISABLE_CONNECTORS_ENV_KEY]).toBe("");
+    const canonical = applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: undefined }, plan);
+    expect(canonical[REALM_DISABLE_CONNECTORS_ENV_KEY]).toBe("");
+    // A defined sibling still canonicalises and drops the undefined variant.
+    const mixed = applyRealmEnvOverlay(
+      { KANBANOS_DISABLE_CONNECTORS: "swarm", kanbanos_disable_connectors: undefined },
+      plan,
+    );
+    expect(mixed[REALM_DISABLE_CONNECTORS_ENV_KEY]).toBe("swarm");
+    expect("kanbanos_disable_connectors" in mixed).toBe(false);
+  });
+
   it("refuses to build Realm ports for an off session", () => {
     expect(() => assertRealmPortsAllowed("off")).toThrow(RealmRefusal);
     expect(() => assertRealmPortsAllowed("on")).not.toThrow();

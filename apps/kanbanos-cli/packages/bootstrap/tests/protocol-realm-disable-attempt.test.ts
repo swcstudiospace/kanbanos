@@ -34,8 +34,10 @@ import {
   resolveUltrathinkHostEnv,
 } from "../src/connectors-boot/index.js";
 import {
+  assertClearedRealmDisposalSettled,
   bindPerSessionRealmPluginToAppClose,
   buildPerSessionRealmEnv,
+  collectMergedPerSessionDisableAttempts,
   disposePerSessionRealmPlugin,
   needsPerSessionRealmPlugin,
   narrowSessionEnvToRealmEnv,
@@ -1034,9 +1036,10 @@ describe("per-session Realm plugin env/options binding (F-4/F-5)", () => {
     expect(buildPerSessionRealmEnv({ sessionEnv: { KANBANOS_REALM: "on" }, startupEnv: {}, plan: onPlan }).KANBANOS_REALM).toBe("on");
     const unsetPlan = resolveRealmEnvOverlay({});
     const unsetEnv = buildPerSessionRealmEnv({ sessionEnv: {}, startupEnv: {}, plan: unsetPlan });
-    // F-6 round: unset stays unset on a present plan (provision-derived).
-    expect(unsetEnv.KANBANOS_REALM).toBeUndefined();
-    expect("KANBANOS_REALM" in unsetEnv).toBe(false);
+    // F-4: unset on the failure path pins fail-closed read_only so plugin
+    // env and session env agree explicitly.
+    expect(unsetEnv.KANBANOS_REALM).toBe("read_only");
+    expect(narrowSessionEnvToRealmEnv({}, unsetEnv).KANBANOS_REALM).toBe("read_only");
     const devOffPlan = resolveRealmEnvOverlay({ KANBANOS_REALM: "off", KANBANOS_RUNTIME_ENV: "development" });
     // F-5: a caller read_only claim survives a honoured-off plan.
     expect(buildPerSessionRealmEnv({ sessionEnv: { KANBANOS_REALM: "read_only" }, startupEnv: {}, plan: devOffPlan }).KANBANOS_REALM).toBe("read_only");
@@ -1096,6 +1099,25 @@ describe("per-session Realm plugin env/options binding (F-4/F-5)", () => {
     await disposePerSessionRealmPlugin(plugins2, plugin2);
     expect(plugins2).toEqual([]);
     expect(closes).toBe(2);
+  });
+
+  it("F-3: cleared-disposal guard throws when re-dispose still reports incomplete, and passes when it completes", async () => {
+    await expect(
+      assertClearedRealmDisposalSettled({ clearedDisposal: Promise.resolve(false), redispose: async () => false }),
+    ).rejects.toThrow(/did not complete/);
+    await expect(
+      assertClearedRealmDisposalSettled({ clearedDisposal: Promise.resolve(false), redispose: async () => true }),
+    ).resolves.toBeUndefined();
+  });
+
+  it("F-5: merged per-session collection audits telemetry-provided disable keys", () => {
+    const fromTelemetry = collectMergedPerSessionDisableAttempts(
+      { KANBANOS_DISABLE_REALM: "1", KANBANOS_DISABLE_CONNECTORS: "realm,swarm" },
+      {},
+    );
+    expect(fromTelemetry.filter((a) => a.id === "realm")).toHaveLength(2);
+    const fromApp = collectMergedPerSessionDisableAttempts({}, { kanbanos_disable_realm: "1" });
+    expect(fromApp.filter((a) => a.id === "realm")).toHaveLength(1);
   });
 
   it("F-5: withPerSessionRealmPlugin never mutates the caller's options, so a reused object gains no stale plugin", () => {
