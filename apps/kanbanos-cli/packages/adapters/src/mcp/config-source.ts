@@ -225,9 +225,12 @@ function createConfigView(
       // {type:'http'} (bearer stripped to avoid presenting SUBSTRATE_TOKEN),
       // which isBuiltInSubstrateMcpEntry cannot prove — yet it reaches the
       // defaulted 7410 target, so strip URL-less non-stdio entries here too.
-      const staleUrl = typeof staleSubstrate?.["url"] === "string" ? staleSubstrate["url"] : typeof staleSubstrate?.["serverUrl"] === "string" ? staleSubstrate["serverUrl"] : undefined;
+      const staleUrl = [staleSubstrate?.["url"], staleSubstrate?.["serverUrl"], staleSubstrate?.["endpoint"], staleSubstrate?.["urlPath"]].find((v): v is string => typeof v === "string" && v.trim() !== "");
       const staleTransport = (typeof staleSubstrate?.["type"] === "string" ? staleSubstrate["type"] : typeof staleSubstrate?.["transport"] === "string" ? staleSubstrate["transport"] : undefined)?.toLowerCase();
-      const stripStale = isBuiltInSubstrateMcpEntry(staleSubstrate) || (staleSubstrate !== undefined && staleUrl === undefined && staleTransport !== "stdio" && staleTransport !== undefined);
+      const staleHasCommand = typeof staleSubstrate?.["command"] === "string" && staleSubstrate["command"] !== "";
+      // F-29: also strip transport-undefined URL-less survivors ({}) — on
+      // prepare failure a stale URL-less entry defaults to 7410.
+      const stripStale = isBuiltInSubstrateMcpEntry(staleSubstrate) || (staleSubstrate !== undefined && staleUrl === undefined && staleTransport !== "stdio" && !staleHasCommand);
       if (stripStale) {
         lastRawSnapshot = undefined;
         const servers = { ...(current.servers as Record<string, McpServerConfig>) };

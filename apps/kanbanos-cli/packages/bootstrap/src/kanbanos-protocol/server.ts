@@ -383,7 +383,12 @@ export class KanbanOSProtocolAgentServer {
         void record.app.disconnectMcpServer?.("substrate")?.catch(() => undefined);
       } catch { /* reload/live-check below still prove (or fail) revocation */ }
     }
-    await record.app.reloadWorkspaceMcpTrust();
+    // F-37: bound the reload at this layer so a hung reload cannot wedge the
+    // dedup map entry forever (caller timeout races keep stacking otherwise).
+    await Promise.race([
+      record.app.reloadWorkspaceMcpTrust(),
+      new Promise<never>((_resolve, reject) => setTimeout(() => reject(new Error(`refreshSessionMcpTrust: reloadWorkspaceMcpTrust timed out for session ${sessionId}`)), 25_000)),
+    ]);
     if (substrate === undefined) return;
     if (isTrustedNow()) return;
     // F-12: an expiry-flap flip (attached -> attaching at the 1s deadline)
@@ -402,7 +407,7 @@ export class KanbanOSProtocolAgentServer {
         if (isTrustedNow()) return;
         await new Promise((resolve) => setTimeout(resolve, 25));
       }
-      if (isTrustedNow()) return;
+      if (isTrustedNow()) { await record.app.reloadWorkspaceMcpTrust(); return; } // F-38: re-trust needs a fresh reload so the entry is re-prepared, not absent/stale
     }
     if (typeof record.app.listMcpServers !== "function") {
       throw new Error(`refreshSessionMcpTrust: listMcpServers unavailable; cannot verify substrate revocation for session ${sessionId}`);

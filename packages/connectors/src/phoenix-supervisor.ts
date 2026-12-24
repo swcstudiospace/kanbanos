@@ -10,8 +10,9 @@
  * and is attached by the supervisor itself as an `Authorization` header on its own loopback calls.
  * It is never in argv, never logged, never persisted, and never part of any health projection: the
  * supervisor record (child handle + bearer) is internal and `swarm/health` is a projection of it.
- * This package stays dependency-free (cf. toolkit-state.ts); the host validates the health shape
- * against the shared wire schema before it reaches the renderer.
+ * This package's only runtime dependency is the leaf `@kanbanos/shared/substrate-mcp-entry`
+ * predicate module (imports nothing; shared never imports connectors, so no cycle); the host
+ * validates the health shape against the shared wire schema before it reaches the renderer.
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
@@ -248,7 +249,9 @@ function assertBinaryArgsClean(args: readonly string[], bearerToken?: string): v
     // rejected by letter (ordinary -p/-h/-a/-t launches stay launchable) —
     // actual bearer material in any arg is rejected below/at launch.
     const rawFlag = /^\s*(--[^=\s]+|-[^\s]+)/.exec(decoded)?.[1] ?? "";
-    if (rawFlag.startsWith("--")) {
+    // F-30: single-dash combined flags are checked too when the flag name is
+    // longer than one letter (bare -p/-h/-t stay allowed).
+    if (rawFlag.startsWith("-") && rawFlag.replace(/^-+/, "").length > 1) {
       const flagTokens = rawFlag
         .replace(/^-+/, "")
         .replace(/([a-z0-9])([A-Z])/g, "$1-$2")
@@ -283,7 +286,14 @@ function assertBinaryArgsClean(args: readonly string[], bearerToken?: string): v
     const joined = args.join("");
     const joinedAlnum = joined.replace(/[^a-z0-9]/gi, "");
     const needles = [bearer, ...encoded];
-    if (needles.some((n) => n !== "" && (joined.includes(n) || joinedAlnum.toLowerCase().includes(n.toLowerCase()) || joinedAlnum.toLowerCase().includes(Buffer.from(n).toString("hex"))))) reject();
+    // F-30: compare alnum-stripped forms on both sides so a bearer containing
+    // '-'/'_' reassembled across args (separators stripped in joinedAlnum)
+    // still matches, including 16-char alnum windows.
+    const alnum = (s: string) => s.replace(/[^a-z0-9]/gi, "").toLowerCase();
+    const alnumNeedles = needles.map(alnum).filter((n) => n !== "");
+    const alnumWindows: string[] = [];
+    for (const source of alnumNeedles) for (let i = 0; i + 16 <= source.length; i += 1) alnumWindows.push(source.slice(i, i + 16));
+    if (needles.some((n) => n !== "" && (joined.includes(n) || joinedAlnum.toLowerCase().includes(n.toLowerCase()) || joinedAlnum.toLowerCase().includes(Buffer.from(n).toString("hex")))) || alnumNeedles.some((n) => joinedAlnum.toLowerCase().includes(n)) || alnumWindows.some((w) => joinedAlnum.toLowerCase().includes(w))) reject();
   }
 }
 function scrubbedBaseEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
@@ -760,6 +770,13 @@ export class PhoenixSupervisor {
       }),
     ]);
     if (outcome.kind !== "ready") {
+      // F-41: exit may win the race before error sets spawnCode — re-check so
+      // ENOENT consumes no attempt regardless of event ordering.
+      if (outcome.kind === "exited" && spawnCode === "ENOENT") {
+        this.#launchAttempts -= 1;
+        this.#child = null;
+        return { kind: "absent" };
+      }
       await probe.catch(() => undefined);
       // F-2: probe may win the race with bearer_rejected just as the child exits on a
       // collision — re-check liveness so the loop takes the exited+collision fallback.
@@ -901,7 +918,8 @@ export class PhoenixSupervisor {
         fail(new Error("phoenix readiness probe timed out"));
         request.destroy();
       }, timeoutMs);
-      timer.unref?.();
+      // F-31: timer stays ref'd — a hung probe must settle at the deadline
+      // even when the process is otherwise idle.
       const request = httpRequest(
         {
           agent,

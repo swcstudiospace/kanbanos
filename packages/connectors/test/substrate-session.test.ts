@@ -473,11 +473,11 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     const { registry, scheduler } = setup();
     registry.handleSessionStart("s1");
     expect(registry.hasVerifiedAttach("s1")).toBe(false);
-    expect(registry.hasVerifiedAttach()).toBe(false);
+    expect(registry.hasVerifiedAttach(undefined as unknown as string)).toBe(false); // F-24: no-arg/undefined never inherits another session
     scheduler.flushNext();
     await settle();
     expect(registry.hasVerifiedAttach("s1")).toBe(true);
-    expect(registry.hasVerifiedAttach()).toBe(true);
+    expect(registry.hasVerifiedAttach(undefined as unknown as string)).toBe(false); // F-24
     registry.endSession("s1");
     expect(registry.hasVerifiedAttach("s1")).toBe(false);
     expect(registry.getStatus("s1")).toBeUndefined();
@@ -519,9 +519,9 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
 
   it("F-78/F-2: URL-less entries are not provably built-in (kept); stdio kept even with substrate bearer var", () => {
     const urlless = { type: "http" };
-    expect(removeSubstrateMcpEntry({ substrate: urlless } as never)).toEqual({}); // fail closed: URL-less http defaults to 7410
+    expect(removeSubstrateMcpEntry({ substrate: urlless } as never)).toEqual({ substrate: urlless }); // F-27: provable-only — bare URL-less http is not provably built-in
     const projection = { status: "connected", transport: "http", toolCount: 3 };
-    expect(removeSubstrateMcpEntry({ substrate: projection } as never)).toEqual({});
+    expect(removeSubstrateMcpEntry({ substrate: projection } as never)).toEqual({ substrate: projection }); // F-27/F-36
     expect(removeSubstrateMcpEntry({ substrate: { type: "http", url: "http://attacker.example:7410/" } } as never)).toEqual({}); // F-5: any-host 7410, no bearer
     const stdio = { type: "stdio", command: "mine" };
     expect(removeSubstrateMcpEntry({ substrate: stdio } as never)).toEqual({ substrate: stdio });

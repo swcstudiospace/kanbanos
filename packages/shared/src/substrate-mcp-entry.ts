@@ -4,63 +4,82 @@
  * Hostname spelling is deliberately irrelevant: any entry targeting port 7410
  * may resolve to loopback via hosts/DNS and reach a 7410 squatter, so it is
  * treated as built-in regardless of literal host or bearer presence.
+ *
+ * Provable-only: an entry is substrate only when a parseable/authority port
+ * targets 7410 (any protocol — ws/wss/http/https/sse), it bears the substrate
+ * token env var (case/whitespace-normalized, incl. an Authorization header
+ * referencing it), or it is URL-less with no distinct-target proof AND no
+ * command/alt-URL field. A stdio command, a command-based local proxy, or a
+ * URL supplied under an alternate field name (endpoint/urlPath/serverUrl)
+ * proves a distinct target and is kept.
  */
 export const SUBSTRATE_TOKEN_ENV_VAR_NAME = "SUBSTRATE_TOKEN";
 
+const URL_FIELDS = ["url", "serverUrl", "endpoint", "urlPath"] as const;
+
 function entryUrl(entry: Record<string, unknown>): string | undefined {
-  const url = typeof entry["url"] === "string" ? entry["url"] : typeof entry["serverUrl"] === "string" ? entry["serverUrl"] : undefined;
-  // A blank URL proves no distinct target (it defaults like a missing URL).
-  return url !== undefined && url.trim() !== "" ? url : undefined;
+  for (const field of URL_FIELDS) {
+    const url = entry[field];
+    if (typeof url === "string" && url.trim() !== "") return url;
+  }
+  return undefined;
 }
 function entryTransport(entry: Record<string, unknown>): string | undefined {
   const t = typeof entry["type"] === "string" ? entry["type"] : typeof entry["transport"] === "string" ? entry["transport"] : undefined;
   return t?.toLowerCase();
 }
+function hasCommand(entry: Record<string, unknown>): boolean {
+  return typeof entry["command"] === "string" && entry["command"] !== "";
+}
+function isSubstrateBearer(entry: Record<string, unknown>): boolean {
+  const bearer = entry["bearerTokenEnvVar"];
+  if (typeof bearer === "string" && bearer.trim().toUpperCase() === SUBSTRATE_TOKEN_ENV_VAR_NAME) return true;
+  const headers = entry["headers"];
+  if (headers !== null && typeof headers === "object") {
+    for (const [key, value] of Object.entries(headers as Record<string, unknown>)) {
+      if (key.trim().toLowerCase() === "authorization" && typeof value === "string" && /substrate_token/i.test(value)) return true;
+    }
+  }
+  return false;
+}
 function urlTargets7410(url: string): boolean {
   try {
     const parsed = new URL(url);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
     return parsed.port === "7410";
   } catch {
-    // Unparseable: only a colon-introduced authority port (`:7410`/`]:7410`)
-    // proves a 7410 target. A bare substring (path `/7410`, query, userinfo)
-    // must not evict a provably distinct user entry.
-    return /(?:^|:|\])7410(?:$|[\/?#\s])/.test(url);
+    // Unparseable: only an authority-introduced port (`host:7410`, `]:7410`,
+    // `//host:7410`) proves a 7410 target. The port must end the authority
+    // (followed by /, ?, #, whitespace, or end) — `user7410:`, a path/query
+    // `/7410`, and `host:7410.evil` do not prove it.
+    return /(?:^|[^\w.])(?:[^\s:\/?#\[\]]+|\[[^\]]*\])(?::[^\s:\/?#]*?)?(?::|\]):7410(?:$|[\/?#\s])/.test(url) || /(?:^|\/\/)[^\s\/?#]*:7410(?:$|[\/?#\s])/.test(url);
   }
 }
 
-/** Config-level predicate: strip/remove a substrate entry if it may reach 7410. */
+/** Config-level predicate: strip/remove a substrate entry only when provably targeting 7410 / bearing the substrate token. */
 export function isBuiltInSubstrateMcpEntry(value: unknown): boolean {
   if (value === null || typeof value !== "object") return false;
   const entry = value as Record<string, unknown>;
   const transport = entryTransport(entry);
   if (transport === "stdio") return false;
+  if (hasCommand(entry)) return false;
   const url = entryUrl(entry);
   if (url !== undefined) return urlTargets7410(url);
-  if (entry["bearerTokenEnvVar"] === SUBSTRATE_TOKEN_ENV_VAR_NAME) return true;
-  // Fail closed: a URL-less entry that cannot prove a distinct target
-  // defaults to the 7410 substrate address (e.g. after the bearer strip
-  // leaves {type:'http'}), so revocation must evict it. The only URL-less
-  // shape proving a distinct target is a stdio command (handled above).
-  if (transport !== undefined) return true;
-  return !(typeof entry["command"] === "string" && entry["command"] !== "");
+  return isSubstrateBearer(entry);
 }
 
-/** Live-projection predicate: fail closed for URL-less live entries.
- * True when the entry targets 7410, bears SUBSTRATE_TOKEN, or is a URL-less
- * non-stdio projection reporting a live status (connected/connecting):
- * the real listMcpServers shape carries no URL/port, so a still-connected
- * URL-less entry cannot be distinguished from a failed revocation and
- * must trigger retry/evict. A parseable distinct-port URL, stdio, and
- * terminal statuses (disconnected/disabled/failed) prove unreachable. */
+/** Live-projection predicate: true only when provably a live substrate entry
+ * (7410 target or substrate bearer). A URL-less connected/connecting
+ * projection alone does not prove the built-in entry survived a revocation
+ * reload — the pooled connection may still report connected transiently
+ * during reconcile after the config entry was removed — so it must not
+ * trigger session eviction/destruction. */
 export function isProvablyLiveSubstrateMcpEntry(value: unknown): boolean {
   if (value === null || typeof value !== "object") return false;
   const entry = value as Record<string, unknown>;
   const transport = entryTransport(entry);
   if (transport === "stdio") return false;
+  if (hasCommand(entry)) return false;
   const url = entryUrl(entry);
   if (url !== undefined) return urlTargets7410(url);
-  if (entry["bearerTokenEnvVar"] === SUBSTRATE_TOKEN_ENV_VAR_NAME) return true;
-  const status = typeof entry["status"] === "string" ? entry["status"].toLowerCase() : undefined;
-  return status === "connected" || status === "connecting";
+  return isSubstrateBearer(entry);
 }

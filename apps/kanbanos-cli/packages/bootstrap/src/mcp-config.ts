@@ -321,7 +321,8 @@ export function resolveEffectiveMcpConfiguration(input: {
   // strip only the bearer — substrate attach/steering authenticates on the
   // pinned-socket register path, not via MCP bearer presentation.
   const substrateEntry = configured["substrate"] as Record<string, unknown> | undefined;
-  if (substrateEntry?.["bearerTokenEnvVar"] === "SUBSTRATE_TOKEN") {
+  const bearerIsSubstrate = typeof substrateEntry?.["bearerTokenEnvVar"] === "string" && substrateEntry["bearerTokenEnvVar"].trim().toUpperCase() === "SUBSTRATE_TOKEN";
+  if (bearerIsSubstrate) {
     const stripped = { ...substrateEntry };
     delete stripped["bearerTokenEnvVar"];
     // Stripping the bearer from a URL-less entry leaves a {type:'http'}

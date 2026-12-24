@@ -104,21 +104,26 @@ export async function createAppMcpConfigurationSource(input: {
       // F-5: key every input by content (mcpConfigKey recomputed per read),
       // not by reference — in-place nested mutation under the same map
       // reference must invalidate, not serve the stale cached result.
-      const serversKey = mcpConfigKey(servers);
-      const pluginServersKey = mcpConfigKey(pluginServers);
-      const explicitKey = mcpConfigKey(explicit);
-      const builtInKey = mcpConfigKey(input.builtInMcpServers);
+      // F-39: compute non-plain first and guard keying — circular plain data
+      // makes mcpConfigKey throw (infinite recursion); such inputs bypass
+      // the memo instead of freezing config via the last-good fallback.
       const hasNonPlainInput = [servers, pluginServers, explicit, input.builtInMcpServers].some((v) => containsNonPlain(v));
+      const safeKey = (v: unknown): string | null => { try { return mcpConfigKey(v); } catch { return null; } };
+      const serversKey = safeKey(servers);
+      const pluginServersKey = safeKey(pluginServers);
+      const explicitKey = safeKey(explicit);
+      const builtInKey = safeKey(input.builtInMcpServers);
+      const memoBypass = hasNonPlainInput || serversKey === null || pluginServersKey === null || explicitKey === null || builtInKey === null;
       const cache = prepareCache;
       let effective: ReturnType<typeof resolveEffectiveMcpConfiguration>;
-      if (!hasNonPlainInput && cache && cache.serversKey === serversKey && cache.pluginServersKey === pluginServersKey && cache.enabled === enabled && cache.substrateEnabled === substrateEnabled && cache.computerUse === computerUse && cache.explicitKey === explicitKey && cache.builtInKey === builtInKey) {
+      if (!memoBypass && cache && cache.serversKey === serversKey && cache.pluginServersKey === pluginServersKey && cache.enabled === enabled && cache.substrateEnabled === substrateEnabled && cache.computerUse === computerUse && cache.explicitKey === explicitKey && cache.builtInKey === builtInKey) {
         effective = cache.result;
       } else {
         effective = resolveEffectiveMcpConfiguration({
           enabled, servers, pluginServers, explicit,
           builtInServers: input.builtInMcpServers, computerUse, substrateEnabled,
         });
-        if (!hasNonPlainInput) prepareCache = { serversKey, pluginServersKey, enabled, substrateEnabled, computerUse, explicitKey, builtInKey, result: effective };
+        if (!memoBypass) prepareCache = { serversKey: serversKey!, pluginServersKey: pluginServersKey!, enabled, substrateEnabled, computerUse, explicitKey: explicitKey!, builtInKey: builtInKey!, result: effective };
       }
       const broker =
         effective.mcp.servers.node_repl?.type === "stdio"

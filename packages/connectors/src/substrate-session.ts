@@ -32,9 +32,11 @@ export const SUBSTRATE_PROOF_HEADER = "x-kanbanos-substrate-proof";
 export const SUBSTRATE_MAX_PENDING_STEERING_REQUESTS = 16;
 /** F-8: cap responder bodies so a squatting loopback responder cannot exhaust host memory. */
 export const SUBSTRATE_MAX_RESPONSE_BYTES = 64 * 1024;
-/** F-45: bound steering message size so pending (≤16) cannot exhaust memory/context. */
-export const SUBSTRATE_MAX_STEERING_MESSAGE_LENGTH = 8192;
+/** F-45: bound steering message size so pending (≤16) cannot exhaust memory/context. Matches the wire schema (kanbanosSteeringRequestSchema max 8000). */
+export const SUBSTRATE_MAX_STEERING_MESSAGE_LENGTH = 8000;
 export const SUBSTRATE_TOKEN_ENV_VAR = "SUBSTRATE_TOKEN";
+/** F-32: wire format of `steeringTokenCiphertext` in the default register POST (normative in specs/phoenix-supervision.md §7): AES-256-GCM under key sha256(`${token}:${firstChallengeNonce}`), serialized base64url(iv).base64url(authTag).base64url(ciphertext). The nonce is the FIRST challenge nonce of this register round (the one the responder proved HMAC for), never the re-challenge nonce. */
+export const STEERING_TOKEN_CIPHERTEXT_FORMAT = "aes-256-gcm:sha256(token:first-challenge-nonce):base64url(iv).base64url(tag).base64url(ciphertext)";
 export const SUBSTRATE_MCP_SERVER_NAME = "substrate";
 export const SUBSTRATE_PROBE_TIMEOUT_MS = 3_000;
 export const SUBSTRATE_REGISTER_TIMEOUT_MS = 5_000;
@@ -195,6 +197,20 @@ interface SessionRecord {
   reverifyGeneration: number | undefined;
   /** F-16: cancel for the in-flight attempt's deadline expiry timer (separate from the schedule slot). */
   cancelExpiry: (() => void) | undefined;
+}
+
+const SAFE_STEERING_ID = /^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$/;
+/** Intake + drain re-validation (F-33): ids, length (wire-aligned), controls, fence/forged-attribution markers. */
+function isValidSteeringContent(request: SteeringRequest): boolean {
+  return (
+    SAFE_STEERING_ID.test(request.requestId) &&
+    SAFE_STEERING_ID.test(request.fromAgentId) &&
+    request.message.trim() !== "" &&
+    request.message.length <= SUBSTRATE_MAX_STEERING_MESSAGE_LENGTH &&
+    !/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/.test(request.message) &&
+    !/<<<\s*STEERING/i.test(request.message) &&
+    !/^\s*\[Steering from agent /im.test(request.message)
+  );
 }
 
 const defaultSchedule: SubstrateScheduler = (run, delayMs) => {
@@ -539,6 +555,7 @@ export class SubstrateSessionRegistry {
         record.state = "detached";
         this.#publish(record);
       } else {
+        record.failures = 0; // F-43: re-enable resets backoff so the needs-credentials poll / first retry is not delayed up to max by a stale failure count.
         // F-42: a manual re-enable must not strand an offline session (reachable===false retained).
         if (record.reachable === false) record.reachable = undefined;
         const previousState = record.state;
@@ -633,17 +650,7 @@ export class SubstrateSessionRegistry {
     // F-13: identifiers must be single-line safe tokens (no newline-forged attribution),
     // message must be non-empty without control chars, and a configured per-agent
     // verifier must authenticate the sender.
-    const SAFE_STEERING_ID = /^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$/;
-    if (
-      !SAFE_STEERING_ID.test(request.requestId) ||
-      !SAFE_STEERING_ID.test(request.fromAgentId) ||
-      request.message.trim() === "" ||
-      request.message.length > SUBSTRATE_MAX_STEERING_MESSAGE_LENGTH ||
-      /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/.test(request.message) ||
-      // F-22: untrusted body must not carry the fence marker / forged attribution.
-      /<<<\s*STEERING/i.test(request.message) ||
-      /^\s*\[Steering from agent /im.test(request.message)
-    ) {
+    if (!isValidSteeringContent(request)) {
       return dropped("invalid");
     }
     // F-21/F-33: fail closed. Claiming `fromAgentId` is not proof the caller is that agent:
@@ -718,6 +725,7 @@ export class SubstrateSessionRegistry {
     // that ended, detached, or rotated its token loses queued steering).
     // Verifier-only senders (no local record) must still pass the verifier.
     const stillAuthenticated = pending.filter((request) => {
+      if (!isValidSteeringContent(request)) return false; // F-33: re-validate content/ids at drain, not only at intake
       const senders = [...this.#sessions.values()].filter(
         (other) =>
           other.sessionId !== record.sessionId &&
@@ -803,8 +811,8 @@ export class SubstrateSessionRegistry {
         targetPaused = record.steeringPaused;
         targetAgentId = record.agentId;
         targetVerified = this.#isStrictlyFreshlyVerified(record);
-      } else if (record.state === "attached" && record.agentId === fromAgentId) {
-        senders.push(record);
+      } else if (record.state === "attached" && record.agentId === fromAgentId && this.#isStrictlyFreshlyVerified(record)) {
+        senders.push(record); // F-25: freshness is part of sender collection, matching receiveSteering
       }
     }
     const sender = senders.length === 1 ? senders[0]! : undefined;
@@ -827,12 +835,12 @@ export class SubstrateSessionRegistry {
    * The auto-merged MCP entry must only be trusted after this gate passes; a bare toggle-on
    * must not let a loopback squatter on 7410 pose as the MCP server.
    */
-  hasVerifiedAttach(sessionId?: string): boolean {
-    if (sessionId !== undefined) {
-      const record = this.#sessions.get(sessionId);
-      return record !== undefined && this.#isFreshlyVerified(record);
-    }
-    return [...this.#sessions.values()].some((record) => this.#isFreshlyVerified(record));
+  hasVerifiedAttach(sessionId: string): boolean {
+    // F-24: per-session only — no no-arg overload. A missing/empty id never
+    // inherits another session's verified attach (fail closed).
+    if (sessionId === undefined || sessionId === "") return false;
+    const record = this.#sessions.get(sessionId);
+    return record !== undefined && this.#isFreshlyVerified(record);
   }
 
   /** F-74: proof is not sticky — it expires at the re-verify deadline, so a slow/failed
@@ -1083,6 +1091,18 @@ export class SubstrateSessionRegistry {
     // decoupled hasCredential/credential deps) fails closed instead of tokenless register.
     // F-2: the token also feeds the probe's HMAC responder proof (never the bearer itself).
     const registerToken = this.#deps.credential?.() ?? process.env[SUBSTRATE_TOKEN_ENV_VAR];
+    // F-44: empty/absent token at register time is needs-credentials regardless
+    // of the injected probe (the default probe also returns false for it,
+    // which previously misclassified this as offline).
+    if (registerToken === undefined || registerToken === "") {
+      if (wasAttached) clearVerifiedAttach();
+      record.pending = [];
+      record.credentialRejected = true;
+      record.reachable = undefined;
+      this.#transition(record);
+      this.#scheduleRetry(record);
+      return;
+    }
     let reachable: boolean;
     try {
       reachable = await this.#probe(url, SUBSTRATE_PROBE_TIMEOUT_MS, registerToken);
