@@ -137,6 +137,9 @@ function classifyIpv4Octets(octets: readonly number[]): "blocked" | "local" | "o
     (a === 100 && b >= 64 && b <= 127) ||
     (a === 169 && b === 254) ||
     (a === 192 && b === 0 && c === 0) ||
+    (a === 192 && b === 0 && c === 2) ||
+    (a === 198 && b === 51 && c === 100) ||
+    (a === 203 && b === 0 && c === 113) ||
     (a === 198 && (b === 18 || b === 19))
   ) {
     return "blocked";
@@ -466,9 +469,10 @@ export interface PinnedAddress {
 export interface ProviderFetchOptions {
   /**
    * Per-hop destination check (e.g. DNS/public-egress) applied to the
-   * initial URL and every redirect target. Must return the validated
-   * addresses so the connection is pinned to them (F-70); a DNS name
-   * fetched without returned addresses fails closed.
+   * initial URL and every redirect target, literal IPs included. Returning
+   * addresses pins the connection to them (F-70); a void return is a
+   * legacy validate-only hook, honored only when no pinned dispatcher is
+   * supplied — with a dispatcher factory it fails closed.
    */
   readonly assertDestination?: (
     url: URL,
@@ -542,6 +546,7 @@ function normalizeProviderInit(
     const plain = init as RequestInit;
     const method = plain.method?.toUpperCase();
     if (plain.body instanceof ReadableStream && method !== "GET" && method !== "HEAD") {
+      if (plain.body.locked) throw new Error("供应商请求 body 已被消费");
       const [first, second] = plain.body.tee() as [
         ReadableStream<Uint8Array>,
         ReadableStream<Uint8Array>,
@@ -631,15 +636,19 @@ function withInitOverrides(
     // F-12: copy every other own enumerable extension field from the source
     // (dispatcher/proxy/priority/…) so a body-strip rebuild cannot silently
     // drop pinning on a cross-origin hop.
-    for (const [key, value] of Object.entries(source as Record<string, unknown>)) {
-      if (!(key in request) || (request as Record<string, unknown>)[key] === undefined) {
-        try {
-          (request as Record<string, unknown>)[key] = value;
-        } catch {
-          // Read-only accessor on Request; skip.
-        }
+    // F-8: Request extension fields are own properties, not enumerable
+    // entries; copy every own property (incl. dispatcher/duplex/scheduler).
+    for (const key of Object.getOwnPropertyNames(source)) {
+      if (key === "body") continue;
+      try {
+        const value = (source as unknown as Record<string, unknown>)[key];
+        if (value !== undefined) (request as Record<string, unknown>)[key] = value;
+      } catch {
+        // Read-only accessor on Request; skip.
       }
     }
+    if (source.body && source.duplex !== undefined) request.duplex = source.duplex;
+    else if (source.body) request.duplex = "half";
     if (overrides.dispatcher !== undefined) request.dispatcher = overrides.dispatcher;
     else if (dispatcher !== undefined) request.dispatcher = dispatcher;
     return request as unknown as RequestInit;
@@ -785,11 +794,16 @@ function deferPinnedDispatcherCloseUntilBodyDone(
     statusText: response.statusText,
     headers: response.headers,
   });
-  // F-10: preserve bodyUsed semantics on the wrapped response.
+  // F-3: bodyUsed is live on the wrapped response; delegate to its native
+  // getter (wrapped stream state) instead of freezing the initial value.
   try {
+    const nativeBodyUsed = Object.getOwnPropertyDescriptor(Response.prototype, "bodyUsed")?.get;
     Object.defineProperty(wrapped, "bodyUsed", {
-      value: response.bodyUsed,
       configurable: true,
+      enumerable: true,
+      get() {
+        return nativeBodyUsed ? nativeBodyUsed.call(wrapped) : wrapped.bodyUsed;
+      },
     });
   } catch {
     // Best-effort.
@@ -854,6 +868,34 @@ async function pinFetchTarget(
         throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
       }
     }
+    // F-4: literal targets invoke a supplied hook too (validate-only void
+    // passes; returned addresses are re-classified below). Localhost with a
+    // dispatcher is handled by the pinning block that follows.
+    if (hostname !== "localhost" && options.assertDestination) {
+      const returned = await options.assertDestination(new URL(rawUrl), {
+        signal: init.signal ?? undefined,
+      });
+      for (const entry of returned ?? []) {
+        if (!isIpLiteralHost(entry.address)) throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
+        const entryIsV6 = entry.address.includes(":");
+        const entryProbe = entryIsV6
+          ? parseIpv6Groups(stripHostDecorations(entry.address))
+          : parseIpv4Groups(entry.address);
+        if (!entryProbe) throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
+        const entryClassification = entryIsV6
+          ? classifyIpv6Groups(entryProbe)
+          : classifyIpv4Octets(entryProbe);
+        if (entryClassification === "blocked") throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
+        if (pinOptions.requirePublicAddresses && entryClassification !== "other") {
+          throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
+        }
+        if (pinOptions.requireLocalAddresses && entryClassification !== "local") {
+          throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
+        }
+      }
+    } else if (hostname === "localhost" && options.assertDestination && !options.createPinnedDispatcher) {
+      await options.assertDestination(new URL(rawUrl), { signal: init.signal ?? undefined });
+    }
     // F-8: bare localhost handed to global fetch re-resolves at connect
     // time (unpinned). When a pinned dispatcher is available, pin it to
     // the validated loopback addresses (from assertDestination, else the
@@ -889,14 +931,13 @@ async function pinFetchTarget(
     }
     return { url: rawUrl, init };
   }
-  const addresses = options.assertDestination
-    ? await options.assertDestination(new URL(rawUrl), { signal: init.signal ?? undefined })
+  const hookPresent = typeof options.assertDestination === "function";
+  const addresses = hookPresent
+    ? await options.assertDestination!(new URL(rawUrl), { signal: init.signal ?? undefined })
     : undefined;
-  // Void-returning assertDestination (validate-only, allowed by the
-  // ProviderFetchOptions type) does not pin the connection: fetching the
-  // DNS name afterwards re-resolves it (DNS-rebinding TOCTOU), so fail
-  // closed for DNS names instead of silently fetching unpinned.
   if (addresses === undefined) {
+    // Legacy validate-only hook: honored only without a dispatcher factory.
+    if (hookPresent && !options.createPinnedDispatcher) return { url: rawUrl, init };
     throw new Error(`供应商请求 DNS 未钉住校验地址: ${rawUrl}`);
   }
   if (addresses.length === 0) {
@@ -914,6 +955,9 @@ async function pinFetchTarget(
       : parseIpv4Groups(address.address);
     if (!probe) throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
     const classification = isV6 ? classifyIpv6Groups(probe) : classifyIpv4Octets(probe);
+    if (classification === "blocked") {
+      throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
+    }
     if (pinOptions.requirePublicAddresses && classification !== "other") {
       throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
     }
@@ -1195,10 +1239,10 @@ export async function fetchLocalProviderUrl(
       // to the original pathname cannot retain Authorization / replay body.
       const normalizedPath = (value: string) =>
         decodePathFully(new URL(value).pathname)?.replace(/\/+$/, "") ?? "";
-      const credentialCrossing =
-        new URL(current).origin !== new URL(previousUrl).origin ||
-        normalizedPath(current) !== normalizedPath(previousUrl) ||
-        new URL(current).search !== new URL(previousUrl).search;
+      // F-10: assertValidLocalRedirectTarget pins origin and configured base
+      // path, so same-origin path/query changes are not credential crossings.
+      void normalizedPath;
+      const credentialCrossing = new URL(current).origin !== new URL(previousUrl).origin;
       const replay = initAfterRedirectWithReplay(currentInit, response.status, credentialCrossing, reusableBody);
       currentInit = replay.init;
       reusableBody = replay.reusableBody;

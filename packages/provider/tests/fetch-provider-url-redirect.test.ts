@@ -123,6 +123,7 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     expect(pinnedFetch.mock.calls[0]?.[0]).toBe("https://provider.example.com/v1");
     expect(close).not.toHaveBeenCalled();
     await expect(response.text()).resolves.toBe("ok");
+    expect(response.bodyUsed).toBe(true);
     expect(close).toHaveBeenCalledTimes(1);
     expect(destroy).not.toHaveBeenCalled();
   });
@@ -329,6 +330,59 @@ describe("fetchProviderUrl streaming redirect replay", () => {
       fetchLocalProviderUrl("http://127.0.0.1:11434/v1/%25252525252e%25252525252e%25252525252fadmin", { method: "GET" }),
     ).rejects.toThrow();
     expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+
+  it("honors a validate-only void hook without a dispatcher and rejects documentation IPs and locked bodies", async () => {
+    globalThis.fetch = (async () => new Response("ok", { status: 200 })) as typeof fetch;
+    const response = await fetchProviderUrl(
+      undefined,
+      "https://provider.example.com/v1",
+      { method: "GET" },
+      { assertDestination: async () => undefined },
+    );
+    expect(response.status).toBe(200);
+    globalThis.fetch = vi.fn(async () => new Response("ok")) as typeof fetch;
+    await expect(
+      fetchProviderUrl(undefined, "https://192.0.2.1/v1", { method: "GET" }),
+    ).rejects.toThrow();
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("x"));
+      },
+    });
+    void stream.getReader();
+    await expect(
+      fetchProviderUrl(undefined, "https://8.8.8.8/v1", {
+        method: "POST",
+        body: stream,
+        duplex: "half",
+      } as RequestInit & { duplex: "half" }),
+    ).rejects.toThrow("已被消费");
+  });
+
+  it("preserves credentials/body on same-origin local path/query redirects (F-10)", async () => {
+    const seen: { auth: (string | null)[]; bodies: string[] } = { auth: [], bodies: [] };
+    let hop = 0;
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      seen.auth.push(new Headers(init?.headers).get("authorization"));
+      seen.bodies.push(await readStreamBody(init?.body));
+      hop += 1;
+      if (hop === 1) {
+        return new Response(null, {
+          status: 307,
+          headers: { location: "/v1/next?sig=abc" },
+        });
+      }
+      return new Response("ok", { status: 200 });
+    }) as typeof fetch;
+    const response = await fetchLocalProviderUrl(
+      "http://127.0.0.1:11434/v1",
+      { method: "POST", headers: { Authorization: "Bearer [REDACTED]" }, body: "payload" },
+      { configuredBasePath: "/v1" },
+    );
+    expect(response.status).toBe(200);
+    expect(seen.auth).toEqual(["Bearer secret", "Bearer secret"]);
+    expect(seen.bodies).toEqual(["payload", "payload"]);
   });
 
   it("closes pinned dispatcher on body cancel (F-3)", async () => {

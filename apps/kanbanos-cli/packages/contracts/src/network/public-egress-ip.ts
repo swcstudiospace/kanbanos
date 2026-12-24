@@ -34,6 +34,9 @@ const BLOCKED_IP_RANGES: BlockedIpRange[] = [
     reason: "IETF protocol assignment IPv4 address",
   },
   { address: "198.18.0.0", family: "ipv4", prefix: 15, reason: "benchmark IPv4 address" },
+  { address: "192.0.2.0", family: "ipv4", prefix: 24, reason: "documentation IPv4 address" },
+  { address: "198.51.100.0", family: "ipv4", prefix: 24, reason: "documentation IPv4 address" },
+  { address: "203.0.113.0", family: "ipv4", prefix: 24, reason: "documentation IPv4 address" },
   { address: "224.0.0.0", family: "ipv4", prefix: 4, reason: "multicast IPv4 address" },
   { address: "240.0.0.0", family: "ipv4", prefix: 4, reason: "reserved IPv4 address" },
   { address: "::", family: "ipv6", prefix: 128, reason: "unspecified IPv6 address" },
@@ -57,25 +60,35 @@ export function normalizeIpAddressLiteral(value: string): string {
   return value.toLowerCase().replace(/\.+$/, "").replace(/^\[|\]$/g, "");
 }
 
-export function getIpAddressVersion(value: string): IpAddressVersion {
+/** Shared zone-stripping parse used by both helpers so they agree on zone-id literals. */
+function parseIpLiteral(value: string): {
+  bare: string;
+  version: IpAddressVersion;
+  ipv6Groups: readonly number[] | null;
+} {
   const normalized = normalizeIpAddressLiteral(value);
-  // Zone ids (%eth0, incl. URL-encoded %25eth0) classify by the bare address (F-13).
-  const bare = normalized.includes(":") ? normalized.replace(/%25/gi, "%").split("%")[0] ?? "" : normalized;
-  return isIP(bare) as IpAddressVersion;
+  // Zone ids (%eth0, incl. URL-encoded %25eth0) classify by the bare address.
+  const bare = normalized.includes(":")
+    ? (normalized.replace(/%25/gi, "%").split("%")[0] ?? "")
+    : normalized;
+  if (bare.includes(":")) {
+    const ipv6Groups = parseIpv6Groups(bare);
+    // Colon-containing stripped values are version 6 even when unparseable,
+    // so version-based callers and the fail-closed block reason agree.
+    return { bare, version: 6, ipv6Groups };
+  }
+  return { bare, version: isIP(bare) as IpAddressVersion, ipv6Groups: null };
+}
+
+export function getIpAddressVersion(value: string): IpAddressVersion {
+  return parseIpLiteral(value).version;
 }
 
 export function getPublicEgressIpBlockReason(value: string): PublicEgressIpBlockReason | undefined {
-  let normalized = normalizeIpAddressLiteral(value);
-  if (normalized.includes(":")) {
-    // IPv6 zone ids (fe80::1%eth0 from DNS) classify by the bare address;
-    // any IPv6-looking literal that still fails to parse fails closed here,
-    // mirroring classifyIpv6Groups callers instead of falling through public.
-    normalized = normalized.replace(/%25/gi, "%").split("%")[0] ?? "";
-    if (!parseIpv6Groups(normalized)) {
-      return { reason: "unparseable IPv6 address", version: 6 };
-    }
+  const { bare: normalized, version, ipv6Groups } = parseIpLiteral(value);
+  if (version === 6 && !ipv6Groups) {
+    return { reason: "unparseable IPv6 address", version: 6 };
   }
-  const version = isIP(normalized) as IpAddressVersion;
   if (version === 0) {
     return { reason: "not an IP address", version };
   }

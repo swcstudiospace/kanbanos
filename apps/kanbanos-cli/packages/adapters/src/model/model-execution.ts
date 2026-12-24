@@ -15,6 +15,7 @@ import {
   type ModelOptionValues,
 } from "@kanbanos/model-option-map";
 import {
+  getIpAddressVersion,
   getPublicEgressIpBlockReason,
   type Logger,
   type ModelId,
@@ -401,11 +402,19 @@ export class AiSdkModelExecution {
           {
             const host = configured.hostname.toLowerCase().replace(/\.+$/, "");
             const isIpv6 = host.includes(":");
-            const ipv4 = host.split(".").map(Number);
+            // F-5: delegate IPv4 locality to the parse-based contracts
+            // classifier; normalize shorthand/expanded forms via URL first.
+            let ipHost = host;
+            if (!isIpv6) {
+              try {
+                ipHost = new URL(`http://${host}`).hostname.toLowerCase().replace(/\.+$/, "");
+              } catch {
+                ipHost = host;
+              }
+            }
             const isPrivateIpv4 =
-              ipv4.length === 4 &&
-              ipv4.every((n) => Number.isInteger(n) && n >= 0 && n <= 255) &&
-              (ipv4[0] === 127 || ipv4[0] === 10 || ipv4[0] === 0 || (ipv4[0] === 172 && (ipv4[1] ?? 0) >= 16 && (ipv4[1] ?? 0) <= 31) || (ipv4[0] === 192 && ipv4[1] === 168) || (ipv4[0] === 169 && ipv4[1] === 254) || (ipv4[0] === 100 && (ipv4[1] ?? 0) >= 64 && (ipv4[1] ?? 0) <= 127));
+              getIpAddressVersion(ipHost) === 4 &&
+              getPublicEgressIpBlockReason(ipHost) !== undefined;
             const looksLocal =
               host === "localhost" ||
               host.endsWith(".localhost") ||
