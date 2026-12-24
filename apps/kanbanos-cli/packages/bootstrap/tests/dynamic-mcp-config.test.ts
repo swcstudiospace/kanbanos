@@ -378,6 +378,42 @@ it("substrateEnabled:true merges the bearer-less built-in 7410 entry once; expli
   expect(explicit.configuredServers["substrate"]).toEqual({ type: "http", url: "http://127.0.0.1:9999/custom" });
 });
 
+it("F-55/F-56/F-57: endpoint-only entry wins, substrate Authorization header is stripped, URL-less http is evicted on toggle-off", () => {
+  const endpointOnly = resolveEffectiveMcpConfiguration({
+    enabled: true,
+    servers: { substrate: { type: "http" as const, endpoint: "http://127.0.0.1:9999/custom" } as never },
+    substrateEnabled: true,
+  });
+  expect(endpointOnly.configuredServers["substrate"]).toEqual({ type: "http", endpoint: "http://127.0.0.1:9999/custom" });
+  const endpointBearer = resolveEffectiveMcpConfiguration({
+    enabled: true,
+    servers: { substrate: { type: "http" as const, endpoint: "http://127.0.0.1:9999/custom", bearerTokenEnvVar: "SUBSTRATE_TOKEN" } as never },
+  });
+  expect(endpointBearer.configuredServers["substrate"]).toEqual({ type: "http", endpoint: "http://127.0.0.1:9999/custom" });
+  const authHeader = resolveEffectiveMcpConfiguration({
+    enabled: true,
+    servers: {
+      substrate: {
+        type: "http" as const,
+        url: "http://127.0.0.1:7410/",
+        headers: { Authorization: "Bearer ${SUBSTRATE_TOKEN}", "x-keep": "1" },
+      } as never,
+    },
+    substrateEnabled: true,
+  });
+  expect(authHeader.configuredServers["substrate"]).toEqual({
+    type: "http",
+    url: "http://127.0.0.1:7410/",
+    headers: { "x-keep": "1" },
+  });
+  const urllessOff = resolveEffectiveMcpConfiguration({
+    enabled: true,
+    servers: { substrate: { type: "http" as const } as never },
+    substrateEnabled: false,
+  });
+  expect(urllessOff.configuredServers["substrate"]).toBeUndefined();
+});
+
 it("non-plain substrate entry is kept by reference instead of structuredClone throwing/stripping", () => {
   const fn = () => undefined;
   const entry = { type: "http", url: "http://127.0.0.1:9999/", handler: fn } as never;

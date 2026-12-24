@@ -5,13 +5,15 @@
  * may resolve to loopback via hosts/DNS and reach a 7410 squatter, so it is
  * treated as built-in regardless of literal host or bearer presence.
  *
- * Provable-only: an entry is substrate only when a parseable/authority port
- * targets 7410 (any protocol — ws/wss/http/https/sse), it bears the substrate
- * token env var (case/whitespace-normalized, incl. an Authorization header
- * referencing it), or it is URL-less with no distinct-target proof AND no
- * command/alt-URL field. A stdio command, a command-based local proxy, or a
- * URL supplied under an alternate field name (endpoint/urlPath/serverUrl)
- * proves a distinct target and is kept.
+ * Config-level (`isBuiltInSubstrateMcpEntry`): an entry is substrate when a
+ * parseable/authority port targets 7410 (any protocol — ws/wss/http/https/sse),
+ * it bears the substrate token env var (case/whitespace-normalized, incl. an
+ * Authorization header referencing it), or it is URL-less non-stdio with no
+ * command — such an entry reaches the client-defaulted 7410 target, so removal
+ * is fail-closed. `isProvablyLiveSubstrateMcpEntry` stays provable-only (7410
+ * or bearer) for live projections. A stdio command, a command-based local
+ * proxy, or a URL supplied under an alternate field name
+ * (endpoint/urlPath/serverUrl) proves a distinct target and is kept.
  */
 export const SUBSTRATE_TOKEN_ENV_VAR_NAME = "SUBSTRATE_TOKEN";
 
@@ -55,7 +57,7 @@ function urlTargets7410(url: string): boolean {
   }
 }
 
-/** Config-level predicate: strip/remove a substrate entry only when provably targeting 7410 / bearing the substrate token. */
+/** Config-level predicate: strip/remove a substrate entry when targeting 7410, bearing the substrate token, or URL-less non-stdio/no-command (defaults to 7410). */
 export function isBuiltInSubstrateMcpEntry(value: unknown): boolean {
   if (value === null || typeof value !== "object") return false;
   const entry = value as Record<string, unknown>;
@@ -64,7 +66,7 @@ export function isBuiltInSubstrateMcpEntry(value: unknown): boolean {
   if (hasCommand(entry)) return false;
   const url = entryUrl(entry);
   if (url !== undefined) return urlTargets7410(url);
-  return isSubstrateBearer(entry);
+  return true;
 }
 
 /** Live-projection predicate: true only when provably a live substrate entry

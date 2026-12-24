@@ -292,7 +292,7 @@ export function resolveEffectiveMcpConfiguration(input: {
     // A URL-less non-stdio explicit entry would only reach 7410 by client
     // defaulting; drop it so the merge installs the explicit default URL.
     const existingSubstrate = configured["substrate"] as Record<string, unknown> | undefined;
-    const existingUrl = typeof existingSubstrate?.["url"] === "string" && existingSubstrate["url"].trim() !== "" ? existingSubstrate["url"] : typeof existingSubstrate?.["serverUrl"] === "string" && existingSubstrate["serverUrl"].trim() !== "" ? existingSubstrate["serverUrl"] : undefined;
+    const existingUrl = [existingSubstrate?.["url"], existingSubstrate?.["serverUrl"], existingSubstrate?.["endpoint"], existingSubstrate?.["urlPath"]].find((v): v is string => typeof v === "string" && v.trim() !== "");
     const existingTransport = (typeof existingSubstrate?.["type"] === "string" ? existingSubstrate["type"] : typeof existingSubstrate?.["transport"] === "string" ? existingSubstrate["transport"] : undefined)?.toLowerCase();
     if (existingSubstrate !== undefined && existingUrl === undefined && existingTransport !== "stdio" && !(typeof existingSubstrate["command"] === "string" && existingSubstrate["command"] !== "")) {
       delete configured["substrate"];
@@ -327,14 +327,29 @@ export function resolveEffectiveMcpConfiguration(input: {
   // pinned-socket register path, not via MCP bearer presentation.
   const substrateEntry = configured["substrate"] as Record<string, unknown> | undefined;
   const bearerIsSubstrate = typeof substrateEntry?.["bearerTokenEnvVar"] === "string" && substrateEntry["bearerTokenEnvVar"].trim().toUpperCase() === "SUBSTRATE_TOKEN";
-  if (bearerIsSubstrate) {
+  const substrateEntryHeaders =
+    substrateEntry?.["headers"] !== null && typeof substrateEntry?.["headers"] === "object" && !Array.isArray(substrateEntry["headers"])
+      ? (substrateEntry["headers"] as Record<string, unknown>)
+      : undefined;
+  const substrateAuthHeaderKeys = substrateEntryHeaders
+    ? Object.entries(substrateEntryHeaders)
+        .filter(([key, value]) => key.trim().toLowerCase() === "authorization" && typeof value === "string" && /substrate_token/i.test(value))
+        .map(([key]) => key)
+    : [];
+  if (bearerIsSubstrate || substrateAuthHeaderKeys.length > 0) {
     const stripped = { ...substrateEntry };
-    delete stripped["bearerTokenEnvVar"];
+    if (bearerIsSubstrate) delete stripped["bearerTokenEnvVar"];
+    if (substrateAuthHeaderKeys.length > 0 && substrateEntryHeaders !== undefined) {
+      const keptHeaders = { ...substrateEntryHeaders };
+      for (const key of substrateAuthHeaderKeys) delete keptHeaders[key];
+      if (Object.keys(keptHeaders).length === 0) delete stripped["headers"];
+      else stripped["headers"] = keptHeaders;
+    }
     // Stripping the bearer from a URL-less entry leaves a {type:'http'}
     // survivor that defaults to 7410; unless substrate is verified-enabled
     // (which merged an explicit 7410 URL above), evict it instead of
     // leaving a 7410-reaching entry live.
-    const strippedUrl = typeof stripped["url"] === "string" && stripped["url"].trim() !== "" ? stripped["url"] : typeof stripped["serverUrl"] === "string" && stripped["serverUrl"].trim() !== "" ? stripped["serverUrl"] : undefined;
+    const strippedUrl = [stripped["url"], stripped["serverUrl"], stripped["endpoint"], stripped["urlPath"]].find((v): v is string => typeof v === "string" && v.trim() !== "");
     const strippedTransport = (typeof stripped["type"] === "string" ? stripped["type"] : typeof stripped["transport"] === "string" ? stripped["transport"] : undefined)?.toLowerCase();
     if (input.substrateEnabled !== true && strippedUrl === undefined && strippedTransport !== "stdio" && !(typeof stripped["command"] === "string" && stripped["command"] !== "")) {
       delete configured["substrate"];
