@@ -66,10 +66,30 @@ const cscCandidates = (
         [`${trustedWindowsRoot}\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe`, false],
         [`${trustedWindowsRoot}\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe`, false],
       ]
-    : // F-12 (review round): no corroborated root trusts no candidate,
-      // including an explicitly env-named one.
-      [])
-  .map(([candidate, envNamed]) => isTrustedCscCandidate(candidate, envNamed))
+    : // F-17 (review): no corroborated root still allows the canonical
+      // Framework64/Framework csc.exe locations on C: when they exist on
+      // disk and realpath to themselves (the pre-trust hardcoded
+      // candidates) — a sanitized CI shell without SystemRoot/SystemDrive
+      // must not fail a legitimate runner closed. An env-named candidate
+      // remains untrusted without a corroborated root.
+      [
+        "C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe",
+        "C:\\Windows\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe",
+      ]
+        .filter((p) => {
+          try {
+            return existsSync(p) && realpathSync(p).replace(/\//g, "\\").toLowerCase() === p.toLowerCase();
+          } catch {
+            return false;
+          }
+        })
+        .map((p) => [p, "canonical-fallback"]))
+  .map(([candidate, envNamed]) =>
+    // F-17 (review): canonical-fallback candidates were already verified
+    // by existsSync+identity realpath above; skip the corroborated-root
+    // gate that would otherwise filter them out again.
+    envNamed === "canonical-fallback" ? candidate : isTrustedCscCandidate(candidate, envNamed),
+  )
   .filter(Boolean);
 const cscPath = cscCandidates.find((candidate) => existsSync(candidate));
 if (targetArch !== "x64" && targetArch !== "arm64") {

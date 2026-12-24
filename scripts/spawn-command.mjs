@@ -85,13 +85,16 @@ const windowsShellUnsafePattern = /[\u0000-\u0008\u000a-\u001f\u007f"`]/;
 // pairing `%PATH`+`x%`), and %% (for-loop). Benign pairs whose inner
 // text starts with a space/digit — `100% ... 50%`, two `%20` escapes —
 // are not variable expansions and pass.
-const hasWindowsShellExpansion = (value) => {
+const hasWindowsShellExpansion = (value, joinedLine = false) => {
   // F-13: batched positional modifiers (%~dp0, %~f1, %~n0...) — ~ then
   // optional modifier letters then digit/* — expand batch-style on the
   // joined cmd line just like %1..%9, so reject them too.
   // F-12: (?<!%) — the second % of a %% pair is not a positional (%5 in
   // the literal "100%%5" must not reject); %%<letter> rejects below.
-  if (/(?<!%)%(?:[1-9](?![0-9])|\*|~[0-9*]|~[A-Za-z]*[0-9*])/.test(value)) return true;
+  // F-13 (review): %0 is the batch script-name positional on the .cmd
+  // shim path, so cover %0 too ([0-9] with a non-digit lookahead still
+  // lets %20 URL escapes pass the positional check itself).
+  if (/(?<!%)%(?:[0-9](?![0-9])|\*|~[0-9*]|~[A-Za-z]*[0-9*])/.test(value)) return true;
   // F-11: scan every delimiter position for overlapping pairs. A global
   // non-overlapping matchAll consumes `%20%` in `%20%path%` (benign digit
   // inner) and never sees the overlapping `%path%` starting at the 2nd %.
@@ -124,7 +127,16 @@ const hasWindowsShellExpansion = (value) => {
       // so reject every paired inner starting with 1-9 — not only when the
       // tail after the digit is non-numeric. A solitary %20 (no closing %)
       // still passes via the positional regex above.
-      if (inner !== "" && /^[1-9]/.test(inner)) return true;
+      // F-12 (review): on the JOINED line only a real var-name expansion
+      // (letter/underscore-start inner, incl. cross-arg `%PATH`+`x%`)
+      // rejects; digit/space-start pairs formed across args (`100%`+
+      // `50%`, two `%20` URL escapes) are benign literals and pass.
+      // Per-arg checks below stay strict (incl. %0-start pairs, F-13).
+      if (joinedLine) {
+        if (inner !== "" && /^[A-Za-z_]/.test(inner)) return true;
+        continue;
+      }
+      if (inner !== "" && /^[0-9]/.test(inner)) return true;
       if (inner !== "" && !/^[0-9]/.test(inner)) return true;
     }
   }
@@ -188,7 +200,7 @@ export function quoteArgsForWindowsShell(args, options = {}) {
   // cmd.exe expands %...% inside quotes too, so `%foo "a % b" bar%`
   // pairs across the quoted segment on a real cmd.exe line. Stripping
   // quoted fragments under-detected exactly that cross-arg pairing.
-  if (hasWindowsShellExpansion(quotedArgs.join(" "))) {
+  if (hasWindowsShellExpansion(quotedArgs.join(" "), true)) {
     throw new Error(
       `refusing to quote arguments forming a paired %VAR% cmd expansion on the joined command line for cmd.exe: ${JSON.stringify(quotedArgs)}`,
     );
@@ -1278,14 +1290,19 @@ export function resolveWindowsShellSpawn(command, options = {}) {
       trustedGenericHit = trustedGeneric;
       break;
     }
-    // F-12 (round-2): where.exe found candidates but none passed the
-    // trusted-root check — throw instead of PATH-spawning the bare
-    // spelling, which reintroduces the cwd/PATH search (planted earlier
-    // PATH/cwd tool, PATHEXT .cmd shim) this resolver exists to prevent.
-    if (!trustedGenericHit)
+    // F-11 (review): where.exe found candidates but none passed the
+    // trusted-root check. For a native .exe candidate restore the legacy
+    // bare-spelling contract (existing runCommand('git'/'node') callers,
+    // incl. legitimate non-allowlisted installs like C:\Tools\git\git.exe)
+    // consistently, with or without a corroborated SystemRoot — a direct
+    // .exe spawn involves no shell interpretation. Only .cmd/.bat
+    // candidates (shell code) still fail closed here.
+    if (!trustedGenericHit) {
+      if (genericCandidates.some((c) => /\.exe$/i.test(c))) return { command };
       throw new Error(
         `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
       );
+    }
     effective = trustedGenericHit;
   } else if (
     (/^[a-zA-Z]:/.test(command) || /[\\/]/.test(command)) &&

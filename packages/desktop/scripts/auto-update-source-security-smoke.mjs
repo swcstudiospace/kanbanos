@@ -882,10 +882,24 @@ assert.ok(
 // so ban the builders whole-file (fail closed), and likewise ban the
 // computed-key shapes that consume a built name: computed assignment to
 // autoUpdater and computed property keys in object literals anywhere.
+// F-18 (review): scope the builder ban to the credential-surface bodies
+// (provider + init) instead of the whole file — a legitimate base64 decode
+// elsewhere (e.g. PowerShell signature fallback output) must not
+// false-fail the gate.
 assert.doesNotMatch(
-  strippedSrc,
+  `${providerBody}\n${initBody}`,
   /fromCharCode|fromCodePoint|\batob\s*\(|Buffer\.from\s*\([^)]*["'`]base64["'`]/,
-  "F-21/F-12: no char-code/atob/base64 decoding anywhere in autoUpdater.ts (a builder on a separate line evades credential-context scoping)",
+  "F-21/F-12/F-18: no char-code/atob/base64 decoding in the GitHub/init bodies",
+);
+// F-18 (review): ordering inside initAutoUpdater — the verify override
+// must be installed before the provider (and thus its setFeedURL) is
+// applied, and the provider body itself must not assign the override.
+assert.doesNotMatch(providerBody, /verifyUpdateCodeSignature\s*=/, "F-18: provider body must not assign verifyUpdateCodeSignature");
+assert.ok(
+  initBody.indexOf("autoUpdater.verifyUpdateCodeSignature = async () => null;") >= 0 &&
+    initBody.indexOf("autoUpdater.verifyUpdateCodeSignature = async () => null;") <
+      initBody.indexOf("applyGitHubUpdateProvider(options);"),
+  "F-18: verify override must precede provider application inside initAutoUpdater",
 );
 assert.doesNotMatch(
   strippedSrc,

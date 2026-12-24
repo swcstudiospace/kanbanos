@@ -42,10 +42,13 @@ if (process.argv.includes("--platform-leg")) {
     // A SKIP here is never AppImage/NSIS evidence: cite platform evidence
     // only from a Linux/win32 --platform-leg run (where this leg really
     // executes) or the standalone fail-loud :appimage/:nsis scripts.
-    console.log(
-      `SKIP auto-update-source-security-behavioral-smoke (platform-leg): no AppImage/NSIS leg on ${process.platform} — platform evidence requires a linux or win32 runner`,
+    // F-16 (review): fail loud instead of SKIP+exit 0 — the headline
+    // gate must not pass green with zero AppImage/NSIS evidence on this
+    // host. Use the :generic alias on macOS/other hosts.
+    console.error(
+      `FAIL auto-update-source-security-behavioral-smoke (platform-leg): no AppImage/NSIS leg on ${process.platform} — platform evidence requires a linux or win32 runner; use the :generic alias on this host`,
     );
-    process.exit(0);
+    process.exit(1);
   }
 }
 const variant =
@@ -293,12 +296,19 @@ let packagedVerifyRestoreError = null;
 let packagedAutoUpdaterRequestHeaders = null;
 let packagedRequestHeadersBefore;
 const origSetFeedURL = autoUpdater.setFeedURL.bind(autoUpdater);
+// F-14 (review): stub checkForUpdates during the packaged leg so the real
+// init's startup check can never perform a real GitHub HTTPS request —
+// the leg stays hermetic on the local server like every other leg.
+const origCheckForUpdates = autoUpdater.checkForUpdates.bind(autoUpdater);
 try {
   Object.defineProperty(app, 'isPackaged', { value: true, configurable: true });
   const capturedFeeds = [];
   autoUpdater.setFeedURL = (feed) => { capturedFeeds.push(feed); };
+  autoUpdater.checkForUpdates = async () => ({});
   const packagedBefore = tokenCalls;
-  packagedRequestHeadersBefore = autoUpdater.requestHeaders;
+  // F-15 (review): snapshot a COPY — reassigning the same object reference
+  // later would not undo an in-place mutation by packaged init.
+  packagedRequestHeadersBefore = autoUpdater.requestHeaders && typeof autoUpdater.requestHeaders === 'object' ? { ...autoUpdater.requestHeaders } : autoUpdater.requestHeaders;
   mode = 'present';
   await initAutoUpdater({ settingService, updateFeedSource: { url: feedUrl }, deviceMid: '00000000-0000-4000-8000-000000000000', resolveKanbanOSJwtToken: resolver, resolveEndpointOrigin: () => feedUrl });
   // F-14: settle/poll for the background work triggered by init (packaged
@@ -338,6 +348,7 @@ try {
   // mock) — on init/verify throw the catch above must not leave later
   // same-process legs capturing instead of applying the feed.
   autoUpdater.setFeedURL = origSetFeedURL;
+  autoUpdater.checkForUpdates = origCheckForUpdates;
   // F-13: also drop the packaged async () => null verify override installed
   // by init on the shared instance (delete the own property so the native
   // prototype verifier is visible again) — otherwise the later same-process

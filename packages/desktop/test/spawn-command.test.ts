@@ -159,12 +159,19 @@ describe("Windows shell command quoting", () => {
     // (`%foo "a % b" bar%` forms paired expansions) and must fail closed.
     expect(() => quoteArgsForWindowsShell(["%foo", "a % b", "bar%"])).toThrow();
     expect(() => quoteArgsForWindowsShell(["!foo", "a ! b", "bar!"])).toThrow();
-    // F-12 (review round): space-start paired forms now reject — cmd.exe
-    // attempts expansion for space-prefixed names ("100% 50%" joined
-    // inner " 50", "% path%", "%1foo%" positional) on the joined line.
-    // Digit-start URL-escape pairs in a single arg still pass (above).
-    expect(() => quoteArgsForWindowsShell(["100%", "50%"])).toThrow();
-    expect(() => quoteArgsForWindowsShell(["100%", "%20x"])).toThrow();
+    // F-12 (review): benign digit/space-start pairs formed only across
+    // args on the joined line ("100%"+"50%", two "%20" URL escapes) pass;
+    // a space-start pair inside a single arg still rejects.
+    expect(quoteArgsForWindowsShell(["100%", "50%"])).toEqual(["100%", "50%"]);
+    expect(quoteArgsForWindowsShell(["100%", "%20x"])).toEqual(["100%", "%20x"]);
+    expect(quoteArgsForWindowsShell(["https://x/%20a", "https://x/%20b"])).toEqual([
+      "https://x/%20a",
+      "https://x/%20b",
+    ]);
+    // F-13 (review): %0 batch script-name positional forms reject.
+    for (const bad of ["%0", "%0foo%", "%0%"]) {
+      expect(() => quoteArgsForWindowsShell([bad])).toThrow();
+    }
     expect(() => quoteArgsForWindowsShell(["% path%"])).toThrow();
     expect(() => quoteArgsForWindowsShell(["%1foo%"])).toThrow();
     // F-16 (this round): the legacy opt-in is an explicit BREAKING CHANGE

@@ -1366,7 +1366,12 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
       // believing the capability exists / passing vacuously. The dummy
       // is only reachable when getApp was unexpectedly called pre-login,
       // so any such access is itself the regression being caught.
-      if (mutatingOptionalMembers.has(prop)) { recordAccess(prop); return recordingStub(prop); }
+      // F-20 (review): a bare get / `in` / descriptor capability probe of a
+      // known mutating optional member must NOT record — only an actual
+      // call through the cached stub records (once), so the counter does
+      // not conflate a harmless probe with a mutating call. Unknown
+      // members below still record on get.
+      if (mutatingOptionalMembers.has(prop)) { return recordingStub(prop); }
       if (knownOptionalMembers.has(prop)) return undefined;
       recordAccess(prop);
       return recordingStub(prop);
@@ -1503,9 +1508,9 @@ test("pre-login dummy records a mutating member once, on call (F-22)", () => {
   // get and return a recording stub so a stored reference called later
   // records at call time instead of throwing TypeError.
   void app.setModel;
-  // F-15 (this round): mutating/unknown GETs record immediately, so a
-  // typeof/capability probe cannot silently believe the member exists.
-  assert.deepEqual(unexpected, ["setModel"]);
+  // F-20 (review): a bare get capability probe of a known mutating
+  // optional member records nothing — only an actual call records (once).
+  assert.deepEqual(unexpected, []);
   unexpected.length = 0;
   // F-20: absent optionals are not present via `in`/keys/descriptor.
   assert.equal("setModel" in app, false);
@@ -1530,7 +1535,8 @@ test("pre-login dummy records a mutating member once, on call (F-22)", () => {
   assert.deepEqual(unexpected, ["totallyUnknownMember", "totallyUnknownMember"]);
   unexpected.length = 0;
   app.setModel?.("openai/gpt-test");
-  assert.deepEqual(unexpected, ["setModel", "setModel"]);
+  // F-20 (review): get + call records exactly once (on call).
+  assert.deepEqual(unexpected, ["setModel"]);
 });
 
 test("command center submits prompt via getApp when models are selectable (no resume fallback)", async () => {

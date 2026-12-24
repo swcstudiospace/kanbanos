@@ -142,7 +142,7 @@ describe("process provider registry runtime", () => {
       // 写入不与计时器 race（race 的失败者不会被取消，会与下一轮写同一 tmpPath 竞争），
       // 全部写入均已 await 后才进入 finally 的 dispose，不留任何在途 rename 竞争，
       // 失败时抛出最后一次等待的错误。递增 revision 保证每次重试都是新内容而非同内容重写。
-      // 重试预算 2×1.5s 观察窗 + 收尾追平窗单独的 4s waitFor（timeout: 4_000）共约 7s，并给本 it 显式 15s 超时，为 finally 的 dispose 与 afterEach 清理留余量，
+      // F-19 (review): 重试预算 2×1.5s 观察窗 + 收尾追平窗单独的 6s waitFor（timeout: 6_000）共约 9s，并给本 it 显式 20s 超时，为 finally 的 dispose 与 afterEach 清理留余量，
       // 避免诊断错误被 Vitest 默认 5s 超时吞掉。
       // 最多两次写入、每次固定 1.5s 等待窗：先写一次递增 revision 并等快照发布，
       // 仅当该写未被观察到才写第二次，避免 watcher 迟滞时每轮无条件递增+重写。
@@ -152,6 +152,9 @@ describe("process provider registry runtime", () => {
       const initialRevision = builtin.revision as number;
       let observed = false;
       let attempts = 0;
+      // F-19 (review): count writes actually issued — `attempts` diverges
+      // from issued writes on the snapNow catch-up path.
+      let issuedWrites = 0;
       // F-17: pin the exact revision each attempt issued (const per write),
       // never re-read the mutable `builtin` object at assertion time.
       let lastIssuedRevision = initialRevision;
@@ -189,6 +192,7 @@ describe("process provider registry runtime", () => {
         builtin.revision = issuedRevision;
         lastIssuedRevision = issuedRevision;
         await writeAtomically();
+        issuedWrites += 1;
         try {
           await vi.waitFor(() => assertObservedExact(initialRevision + attempts), { timeout: 1_500, interval: 100 });
           observed = true;
@@ -281,6 +285,7 @@ describe("process provider registry runtime", () => {
           expectedDiskRevision = initialRevision + attempts;
           builtin.revision = expectedDiskRevision;
           await writeAtomically();
+          issuedWrites += 1;
         }
       }
       const assertObservedMatchesDisk = async () => {
@@ -360,7 +365,7 @@ describe("process provider registry runtime", () => {
           // F-20 (round-2): derive issued writes from the pinned revision
           // arithmetic, not the attempts counter — a snapNow catch-up sets
           // observed without a third write, so attempts alone misreports.
-          `builtin snapshot did not catch up after ${attempts} attempts (issued writes=${expectedDiskRevision - initialRevision}, issued floor=${expectedDiskRevision}, latest on disk=${String(lastObservedDiskRevision ?? lastStaleDiskRevision ?? "unknown")}${lastDiskReadError ? `, last disk read error=${lastDiskReadError}` : ""}, snapshot=${String(lastPolledSnapshotRevision ?? lastStaleSnapshotRevision ?? "none")})`,
+          `builtin snapshot did not catch up after ${attempts} attempts (issued writes=${issuedWrites}, issued floor=${expectedDiskRevision}, latest on disk=${String(lastObservedDiskRevision ?? lastStaleDiskRevision ?? "unknown")}${lastDiskReadError ? `, last disk read error=${lastDiskReadError}` : ""}, snapshot=${String(lastPolledSnapshotRevision ?? lastStaleSnapshotRevision ?? "none")})`,
           { cause: error ?? undefined },
         );
       }
