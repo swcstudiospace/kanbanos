@@ -105,7 +105,18 @@ describe("muse bridge port", () => {
       ok: false,
       reason: "not_configured",
     });
-    for (const bad of ["ftp://muse.test/bridge", "not a url", "https://user:pass@muse.test/bridge"]) {
+    for (const bad of [
+      "ftp://muse.test/bridge",
+      "not a url",
+      "https://user:pass@muse.test/bridge",
+      // 非回环明文端点会让 Bearer token 明文外发，必须在发请求前拒绝。
+      "http://muse.test/bridge",
+      "ws://muse.test/bridge",
+      // 仅以 "127." 开头的主机名是攻击者可控的远端 DNS 名（如 127.evil.com），不是回环 IPv4。
+      "http://127.evil.com/bridge",
+      "http://127.0.0.1.evil.com/bridge",
+      "ws://127.evil.com/bridge",
+    ]) {
       await expect(port.connect({ token, endpoint: bad })).resolves.toEqual({
         ok: false,
         reason: "invalid_endpoint",

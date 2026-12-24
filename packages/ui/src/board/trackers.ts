@@ -1,5 +1,5 @@
 // 任务窗口跟踪器来源的共享契约：凭据键与「已接入但缺少凭据」错误。
-import type { TaskIssueQuery, TaskIssueSource } from "@/board/taskIssueSource.js";
+import type { TaskIssueQuery, TaskIssueSource } from "./taskIssueSource.js";
 
 export type TrackerKind = "linear" | "notion";
 
