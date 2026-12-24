@@ -101,6 +101,31 @@ export async function receiveSubstrateSteering(
  * never be treated as successful revocation. Shared by toolkit toggle-off
  * and server `refreshSessionMcpTrust`.
  */
+/**
+ * F-2: a still-present `substrate` entry in the live projection that cannot be
+ * *proven* distinct from the built-in 7410 entry counts as still live. The real
+ * `listMcpServers()` projection is URL-less ({status,transport,toolCount}), so
+ * `isBuiltInSubstrateMcpEntry` (URL-provable only) returns false for it and a
+ * stale last-good entry passed revocation silently. Only an explicitly stdio
+ * entry — which can never be the built-in http entry — proves revocation here.
+ */
+export function isLiveSubstrateMcpEntryStillPresent(entry: unknown): boolean {
+  if (entry === undefined || entry === null || typeof entry !== "object") return false;
+  if (isBuiltInSubstrateMcpEntry(entry)) return true;
+  const transport =
+    typeof entry["transport"] === "string"
+      ? entry["transport"]
+      : typeof entry["type"] === "string"
+        ? entry["type"]
+        : undefined;
+  if (transport !== undefined && transport.toLowerCase() === "stdio") return false;
+  const hasUrl =
+    typeof entry["url"] === "string" || typeof entry["serverUrl"] === "string";
+  // URL-less (or non-stdio URL present but unparseable/distinctness unprovable
+  // in this projection): revocation cannot be proven — fail closed.
+  return !hasUrl || transport !== undefined;
+}
+
 export async function verifySubstrateMcpEntryRevoked(app: {
   listMcpServers?: () => Promise<Record<string, unknown>>;
 }): Promise<void> {
@@ -109,7 +134,7 @@ export async function verifySubstrateMcpEntryRevoked(app: {
   }
   const live = await app.listMcpServers();
   const entry = live !== null && typeof live === "object" ? live["substrate"] : undefined;
-  if (entry !== undefined && entry !== null && isBuiltInSubstrateMcpEntry(entry)) {
+  if (isLiveSubstrateMcpEntryStillPresent(entry)) {
     throw Object.assign(new Error("substrate MCP entry still live after revocation reload"), {
       provablyLive: true as const,
     });
@@ -152,13 +177,13 @@ export async function toggleToolkitTool(
             live !== null && typeof live === "object"
               ? (live as Record<string, unknown>)["substrate"]
               : undefined;
-          // F-3: the real listMcpServers() projection is McpServerStatus
-          // {status,transport,toolCount,updatedAt} — no URL. A URL-less entry cannot
-          // prove built-in provenance (a user substrate entry on a distinct
-          // non-7410 port looks identical), so only a URL-provable loopback-7410
-          // entry is provablyLive/evictable here; URL-less entries are kept and
-          // never evict the whole session.
-          if (entry !== undefined && entry !== null && isBuiltInSubstrateMcpEntry(entry)) {
+          // F-2: the real listMcpServers() projection is URL-less
+          // {status,transport,toolCount,updatedAt}, so a stale last-good 7410
+          // entry that the reload failed to evict is indistinguishable there
+          // from a distinct user entry. Revocation must fail closed: any
+          // non-stdio still-present entry is provablyLive/evictable here
+          // (only an explicitly stdio entry proves it is not the built-in).
+          if (isLiveSubstrateMcpEntryStillPresent(entry)) {
             throw Object.assign(new Error("substrate MCP entry still live after toggle-off reload"), {
               provablyLive: true as const,
             });

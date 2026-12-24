@@ -190,9 +190,18 @@ function createConfigView(
     } finally {
       refreshing = false;
     }
-    // F-6: never republish from a microtask outside a read (getSnapshot purity);
-    // the next getSnapshot()/entry.listen read retries the pending refresh.
-    refreshPending = false;
+    // F-4: a re-entrant refresh during snapshot() set refreshPending and its
+    // newer snapshot would otherwise be dropped forever if nothing re-reads.
+    // Retry on a microtask (after this refresh settles) so listeners are
+    // notified; the retry recomputes from live state and re-queues itself
+    // only if another re-entrant refresh lands during it.
+    if (refreshPending && !closed) {
+      queueMicrotask(() => {
+        if (closed || !refreshPending) return;
+        refreshPending = false;
+        refreshedSnapshot();
+      });
+    }
     return current;
   };
   // 条目对每次采纳都通知；内容不变的 view 不通知会话，避免多余的 reconcile。

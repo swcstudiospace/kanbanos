@@ -33,8 +33,18 @@ export const SUBSTRATE_PROBE_TIMEOUT_MS = 3_000;
 export const SUBSTRATE_REGISTER_TIMEOUT_MS = 5_000;
 /** Per-session memory of applied steering requestIds. Never evicted: at capacity, new ids are dropped (F-24). */
 export const SUBSTRATE_MAX_SEEN_REQUEST_IDS = 512;
-/** F-66: attached sessions are periodically re-probed/re-registered (HMAC proof) so a squatter that later takes 7410 is detected and the entry evicted instead of trusted forever on a one-time proof. */
-export const SUBSTRATE_REVERIFY_INTERVAL_MS = 30_000;
+/**
+ * F-66/F-3: attached sessions are periodically re-probed/re-registered (HMAC
+ * proof) so a squatter that later takes 7410 is detected and the entry evicted
+ * instead of trusted forever on a one-time proof. The auto-merged MCP entry
+ * carries no bearer and a prepared session is not rechecked per MCP call, so
+ * the verified-trust window (also the `#isFreshlyVerified` expiry, since
+ * prepare re-reads the live verified-attach getter on every snapshot read /
+ * (re)connect) must stay short: 5s bounds how long an already-prepared
+ * session can reach a squatter that took 7410 after the genuine Substrate
+ * exited, instead of the previous full 30s.
+ */
+export const SUBSTRATE_REVERIFY_INTERVAL_MS = 5_000;
 const DEFAULT_RETRY_INITIAL_MS = 1_000;
 const DEFAULT_RETRY_MAX_MS = 30_000;
 

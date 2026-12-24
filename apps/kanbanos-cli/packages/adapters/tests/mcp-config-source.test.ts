@@ -82,6 +82,50 @@ it("refreshedSnapshot: prepare re-runs on read when live state flips, without a 
   }
 });
 
+it("F-4: re-entrant refresh during snapshot() retries on a microtask and notifies without a further read", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mcp-reentrant-refresh-"));
+  const config = join(root, "config.json");
+  await writeFile(config, JSON.stringify({ mcp: { servers: {} } }));
+  let substrateOn = false;
+  let armed = false;
+  let source: Awaited<ReturnType<typeof createDynamicMcpConfigSource>>;
+  source = await createDynamicMcpConfigSource({
+    configPaths: [config],
+    userConfigPath: config,
+    pluginStorageRoot: join(root, "plugins"),
+    pluginRoots: [],
+    workingDirectory: root,
+    prepare: (servers, _pluginServers, enabled) => {
+      const wasOn = substrateOn;
+      if (armed) {
+        armed = false;
+        substrateOn = true;
+        source.getSnapshot(); // re-entrant: must be retried, not dropped
+      }
+      return {
+        enabled,
+        servers: wasOn
+          ? { ...servers, substrate: { type: "http", url: "http://127.0.0.1:7410/" } as never }
+          : servers,
+      };
+    },
+  });
+  try {
+    const notified = Promise.withResolvers<void>();
+    source.subscribe(() => {
+      if (source.getSnapshot().servers.substrate) notified.resolve();
+    });
+    armed = true;
+    source.getSnapshot(); // outer refresh captures the pre-flip snapshot
+    await notified.promise; // resolved by the microtask retry alone
+    expect(source.getSnapshot().servers.substrate).toBeDefined();
+  } finally {
+    source.close();
+    await rm(root, { recursive: true, force: true });
+    watchers.length = 0;
+  }
+});
+
 it("F-4: persistent prepare failure warns once per distinct failure, then re-arms after success", async () => {
   const root = await mkdtemp(join(tmpdir(), "mcp-refreshed-warn-"));
   const config = join(root, "config.json");

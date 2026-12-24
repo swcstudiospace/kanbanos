@@ -130,7 +130,7 @@ describe("toolkit/toggle", () => {
     expect((context as unknown as { sessions: Map<string, unknown> }).sessions.has("s1")).toBe(false);
   });
 
-  it("toggle-off F-3: URL-less listMcpServers() projection cannot prove built-in, so the session is kept (not evicted)", async () => {
+  it("toggle-off F-2: URL-less listMcpServers() http projection cannot prove revocation, so it fails closed and evicts", async () => {
     const close = vi.fn(async () => undefined);
     const endSession = vi.fn();
     const record = {
@@ -152,9 +152,9 @@ describe("toolkit/toggle", () => {
       v4Gateway: { releaseSessionProjection: async () => undefined, finishSessionRelease: async () => undefined },
     } as unknown as KanbanOSProtocolAgentServerContext;
     const result = await toggleToolkitTool(context, { tool: "substrate", enabled: false, source: "ui:settings" });
-    expect(result.applied).toBe(true);
-    expect(close).not.toHaveBeenCalled();
-    expect((context as unknown as { sessions: Map<string, unknown> }).sessions.has("s1")).toBe(true);
+    expect(result.applied).toBe(false);
+    expect(close).toHaveBeenCalledTimes(1);
+    expect((context as unknown as { sessions: Map<string, unknown> }).sessions.has("s1")).toBe(false);
   });
 
   it("toggle-off: a throwing session close() during eviction still deregisters and drops the record", async () => {

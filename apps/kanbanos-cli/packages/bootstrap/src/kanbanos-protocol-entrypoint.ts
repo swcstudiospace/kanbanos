@@ -1611,7 +1611,11 @@ export async function runKanbanOSProtocolAgent(
     admission: (input) => {
       if (input.hookEventName !== HookEventName.UserPromptSubmit) return { allowed: false };
       const status = substrateRegistry.getStatus(input.sessionId);
-      return status?.state === "attached" && !status.steeringPaused
+      // F-5: freshness gate, same as receiveSteering/drain — a stale `attached`
+      // state past the re-verify deadline must not admit the drain hook.
+      return status?.state === "attached" &&
+        !status.steeringPaused &&
+        substrateRegistry.hasVerifiedAttach(input.sessionId)
         ? { allowed: true }
         : { allowed: false, skipLifecycle: true };
     },
