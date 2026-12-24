@@ -115,11 +115,14 @@ export class WorkflowGraphScheduler {
           // discards it.
           const pending = new Map(active);
           const settled: Array<(typeof pending extends Map<string, infer V> ? V : never) extends Promise<infer T> ? T : never> = [];
-          while (pending.size > 0) {
-            const outcome = await Promise.race(pending.values());
-            pending.delete(outcome.nodeId);
-            settled.push(outcome);
-          }
+          settled.push(...(await Promise.all(pending.values())));
+          // Promise.race/all yield start order for already-settled nodes;
+          // order by each node's recorded completion time instead.
+          const completedAtOf = (outcome: (typeof settled)[number]) =>
+            outcome.snapshot.activities.find((a) => a.nodeId === outcome.nodeId)?.completedAt ??
+            outcome.snapshot.updatedAt ??
+            "";
+          settled.sort((a, b) => completedAtOf(a).localeCompare(completedAtOf(b)));
           snapshot = mergeSettledOutcomes(snapshot, settled, options.phase, consecutiveErrors);
           consecutiveErrors = snapshot.errorStreaks?.[options.phase] ?? consecutiveErrors;
           await this.writeSnapshot(snapshot, { signal: options.abortSignal });

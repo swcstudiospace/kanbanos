@@ -139,9 +139,11 @@ export async function runFinalCriticLoop(
     current = withPendingReopens(current, definition.phase, undefined);
     current = resetPhaseForRetry(ctx, current, execDefinition.phase, retryReason);
     current = resetPhaseForRetry(ctx, current, definition.phase, retryReason);
+    // Persist the reset before the graph appends: a crash in between must
+    // leave the snapshot (source of truth on resume) already pending.
+    await ctx.store.writeSnapshot(current, { signal: options.abortSignal });
     await ctx.appendGraphStatus(current, execDefinition.phase, "pending", options.abortSignal);
     await ctx.appendGraphStatus(current, definition.phase, "pending", options.abortSignal);
-    await ctx.store.writeSnapshot(current, { signal: options.abortSignal });
     current = await runScheduledPhase(ctx, current, execDefinition, options);
   }
 
@@ -270,9 +272,9 @@ async function replayPendingReopens(
   const retryReason = `Final critic reopened node(s): ${reopened.map((p) => p.nodeId).join(", ")}`;
   current = resetPhaseForRetry(ctx, current, execDefinition.phase, retryReason);
   current = resetPhaseForRetry(ctx, current, definition.phase, retryReason);
+  await ctx.store.writeSnapshot(current, { signal: options.abortSignal });
   await ctx.appendGraphStatus(current, execDefinition.phase, "pending", options.abortSignal);
   await ctx.appendGraphStatus(current, definition.phase, "pending", options.abortSignal);
-  await ctx.store.writeSnapshot(current, { signal: options.abortSignal });
   return await runScheduledPhase(ctx, current, execDefinition, options);
 }
 

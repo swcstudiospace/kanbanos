@@ -160,6 +160,9 @@ export async function holdInterruptedWorkflowRuns(input: {
     if (run.status !== "running" && run.status !== "pending") continue;
     const snapshot = await store.readRun(run.runId);
     if (!snapshot) continue;
+    // The index is written after the snapshot, so it can lag a terminal
+    // snapshot; never hold a run whose own snapshot already settled.
+    if (snapshot.status !== "running" && snapshot.status !== "pending") continue;
     // Skips this session's own (possibly live) runs; holds previous-process
     // runs recorded under any other session id.
     if (snapshot.sessionId === input.sessionId) continue;
