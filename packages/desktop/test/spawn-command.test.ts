@@ -79,20 +79,27 @@ describe("Windows shell command quoting", () => {
       "a%20b%20c",
       "%PATH",
       "C:\\%PATHx\\pnpm.cmd",
+      // F-14: paired !...! expands only with delayed expansion, which the
+      // pinned ComSpec spawn does not enable; cmd passes these literally.
+      "!PATH!\\x",
+      "!my-var!\\x",
+      "!my.var!\\x",
+      "!PATH: =!",
+      "!a!b",
     ]) {
       expect(quoteArgsForWindowsShell([ok])).toEqual([ok]);
     }
+    expect(quoteWindowsShellCommand("C:\\Tools!PATH!\\pnpm.cmd")).toBe(
+      "C:\\Tools!PATH!\\pnpm.cmd",
+    );
     expect(quoteArgsForWindowsShell(["C:\\dir\\"])).toEqual(["C:\\dir\\"]);
     for (const bad of [
       "C:\\Tools%PATH%\\x",
       "%TEMP%\\x",
-      "!PATH!\\x",
       "%VAR:~0,1%\\x",
       "a`b",
       "%my-var%\\x",
       "%my.var%\\x",
-      "!my-var!\\x",
-      "!my.var!\\x",
     ]) {
       expect(() => quoteArgsForWindowsShell([bad])).toThrow();
     }
@@ -102,16 +109,13 @@ describe("Windows shell command quoting", () => {
       "%ProgramFiles(x86)%\\x",
       "C:\\%ProgramFiles(x86)%\\pnpm.cmd",
       "%PATH: =%",
-      "!PATH: =!",
       "%PATH:~0,1%\\x",
     ]) {
       expect(() => quoteArgsForWindowsShell([bad])).toThrow();
     }
     expect(() => quoteWindowsShellCommand("C:\\Tools%PATH%\\pnpm.cmd")).toThrow();
-    expect(() => quoteWindowsShellCommand("C:\\Tools!PATH!\\pnpm.cmd")).toThrow();
     expect(() => quoteWindowsShellCommand("C:\\%ProgramFiles(x86)%\\pnpm.cmd")).toThrow();
     expect(() => quoteWindowsShellCommand("C:\\Tools%PATH: =%\\pnpm.cmd")).toThrow();
-    expect(() => quoteWindowsShellCommand("C:\\Tools!PATH: =!\\pnpm.cmd")).toThrow();
     // F-51: no allowEnvExpansionChars opt-in remains — paired expansion is
     // rejected even when a caller passes the old option object, because
     // cmd.exe expands %VAR% inside quotes and could swap the executable.
@@ -122,9 +126,10 @@ describe("Windows shell command quoting", () => {
     expect(() =>
       quoteArgsForWindowsShell(["C:\\Tools%PATH%\\x"], { allowEnvExpansionChars: true }),
     ).toThrow();
-    expect(() =>
-      quoteArgsForWindowsShell(["!PATH!\\x"], { allowEnvExpansionChars: true }),
-    ).toThrow();
+    // F-14: paired !...! passes literally (no delayed expansion on pinned ComSpec).
+    expect(quoteArgsForWindowsShell(["!PATH!\\x"], { allowEnvExpansionChars: true })).toEqual([
+      "!PATH!\\x",
+    ]);
     // F-1 (round-4): solitary %/! are not expansion and pass even with the
     // (ignored) old option object; only paired %VAR%/!VAR! throws above.
     expect(quoteArgsForWindowsShell(["100%", "a!b"], { allowEnvExpansionChars: true })).toEqual([
@@ -230,8 +235,12 @@ describe("trusted Windows pnpm path (F-11)", () => {
     ).toBe(false);
     // F-13: unterminated %PATH is not a cmd expansion and passes (see ok list).
     // F-37: paired names with characters outside the former class still expand.
-    for (const bad of ["%a!b%", "%a/b%", "!a%b!", "!a/b!", "%%x", "%1x", "a%PATH%25b"]) {
+    for (const bad of ["%a!b%", "%a/b%", "%%x", "%1x", "a%PATH%25b"]) {
       expect(() => quoteArgsForWindowsShell([bad])).toThrow();
+    }
+    // F-14: paired ! forms without a paired % are literal under pinned ComSpec.
+    for (const ok of ["!a%b!", "!a/b!"]) {
+      expect(quoteArgsForWindowsShell([ok])).toEqual([ok]);
     }
     expect(
       isTrustedWindowsPnpmPath(
@@ -814,6 +823,52 @@ describe("F-15: generic bare commands keep their pre-trust spawn contract", () =
     expect(() => resolveWindowsShellSpawn("C:\\Temp\\evil\\evil.cmd", { env: {} })).toThrow(
       /untrusted|refusing/,
     );
+  });
+});
+
+describe("F-11/F-12/F-15 (review round): profile-root, temp junction, non-string args", () => {
+  const env = {
+    LOCALAPPDATA: "C:\\Users\\dev\\AppData\\Local",
+    APPDATA: "C:\\Users\\dev\\AppData\\Roaming",
+    ProgramFiles: "C:\\Program Files",
+    SystemDrive: "C:",
+    USERPROFILE: "C:\\Users\\dev",
+  };
+  const nodeExe = "C:\\Program Files\\nodejs\\node.exe";
+  it("F-11: PNPM_HOME naming the profile root itself does not trust a shim directly under the profile", () => {
+    expect(
+      isTrustedWindowsPnpmPath(
+        "C:\\Users\\dev\\pnpm.cmd",
+        { ...env, PNPM_HOME: "C:\\Users\\dev" },
+        nodeExe,
+      ),
+    ).toBe(false);
+  });
+  it("F-12: <profile>\\Temp homes and junctions into temp dirs are not trusted", () => {
+    expect(
+      isTrustedWindowsPnpmPath(
+        "C:\\Users\\dev\\Temp\\evil\\pnpm.cmd",
+        { ...env, PNPM_HOME: "C:\\Users\\dev\\Temp\\evil" },
+        nodeExe,
+      ),
+    ).toBe(false);
+    const junctionToTemp = (p: string) =>
+      p.toLowerCase().startsWith("c:\\users\\dev\\.local\\bin")
+        ? p.replace(/\.local\\bin/i, "Temp\\evil\\bin")
+        : p;
+    expect(
+      isTrustedWindowsPnpmPath(
+        "C:\\Users\\dev\\.local\\bin\\pnpm.cmd",
+        env,
+        nodeExe,
+        junctionToTemp,
+      ),
+    ).toBe(false);
+  });
+  it("F-15: non-string args fail closed instead of reaching spawnSync unquoted", () => {
+    for (const bad of [42, true, null, undefined, {}, []]) {
+      expect(() => quoteArgsForWindowsShell([bad] as unknown as string[])).toThrow(TypeError);
+    }
   });
 });
 

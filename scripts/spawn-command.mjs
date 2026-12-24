@@ -68,8 +68,12 @@ const windowsShellUnsafePattern = /[\u0000-\u0008\u000a-\u001f"`]/;
 // paired %...% whose content cannot be proven non-expanding: a leading digit
 // is the %1-%9 positional form (already rejected unless followed by a digit,
 // e.g. %20 URL escapes), so %(?![0-9])[^%]+% covers every other paired form
-// regardless of name characters. Any paired !...! likewise rejects.
-const windowsShellExpansionPattern = /%%|%[1-9](?!\d)|%[*~]|%(?![0-9])[^%\n]+%|![^!\n]+!/;
+// regardless of name characters.
+// F-14: paired !...! is NOT rejected — !VAR! expands only under delayed
+// expansion (/V:ON), which the pinned ComSpec spawn never enables, so cmd.exe
+// passes paired-! args literally (e.g. !a!b). Rejecting them broke legitimate
+// paths/tokens containing two '!'.
+const windowsShellExpansionPattern = /%%|%[1-9](?!\d)|%[*~]|%(?![0-9])[^%\n]+%/;
 const hasWindowsShellExpansion = (value) => windowsShellExpansionPattern.test(value);
 // Quote (don't reject) only what cmd.exe tokenizes/interprets bare:
 // whitespace and & | < > ^. ';' ',' '(' ')' and a leading '-' need no quoting
@@ -79,9 +83,17 @@ const hasUnsafeWindowsShellChars = (value) =>
   windowsShellUnsafePattern.test(value) || hasWindowsShellExpansion(value);
 export function quoteArgsForWindowsShell(args) {
   return args.map((arg) => {
+    // F-15: the declared contract is string args; a numeric/boolean (or any
+    // non-string) arg must fail closed here instead of reaching spawnSync
+    // unquoted / unvalidated.
+    if (typeof arg !== "string") {
+      throw new TypeError(
+        `refusing non-string Windows shell argument of type ${typeof arg}: ${String(arg)}`,
+      );
+    }
     if (hasUnsafeWindowsShellChars(arg)) {
       throw new Error(
-        `refusing to quote argument containing a double quote, backtick, control character (other than tab), or paired %VAR%/!VAR! cmd expansion for cmd.exe: ${JSON.stringify(arg)}`,
+        `refusing to quote argument containing a double quote, backtick, control character (other than tab), or paired %VAR% cmd expansion for cmd.exe: ${JSON.stringify(arg)}`,
       );
     }
     if (arg === "") return '""';
@@ -108,7 +120,7 @@ export function quoteWindowsShellCommand(command) {
   }
   // F-29/F-6 + F-2 (round-4): metacharacters in a command path are quoted, not
   // rejected (same rule as args above): only embedded quotes, control chars and
-  // paired %VAR%/!VAR! expansion reject. No opt-in re-enables expansion. A
+  // paired %VAR% expansion reject. No opt-in re-enables expansion. A
   // command path ending in a backslash always rejects (it names a directory,
   // and would escape a closing quote when quoting is needed) — unlike args,
   // where an unquoted trailing-backslash path legitimately passes through.
@@ -290,6 +302,12 @@ export function resolveTrustedWindowsPnpmPath(
   if (!normalized) return null;
   const basename = normalized.split("\\").pop();
   if (!allowedBasenames.includes(basename)) return null;
+  // F-12: a temp/tmp segment anywhere in the lexical candidate (e.g. under
+  // <profile>\Temp, not only under %SystemRoot%\Windows) is a world-writable
+  // location and never a trusted tool path; the resolved candidate is
+  // re-checked below so junctions into temp dirs fail closed too.
+  if (normalized.slice(3).split("\\").includes("temp") || normalized.slice(3).split("\\").includes("tmp"))
+    return null;
   // F-12: generic bare tools (git/node) resolve via where.exe into standard
   // admin-installed Program Files layouts deeper than the pnpm/npm shape
   // (C:\Program Files\Git\cmd\git.exe, PF\nodejs\...\node.exe). The strict
@@ -435,7 +453,15 @@ export function resolveTrustedWindowsPnpmPath(
   if (realProfile) {
     for (const raw of [env.PNPM_HOME, env.VOLTA_HOME, env.npm_config_prefix]) {
       const n = normalize(raw);
-      if (!n || !(n === realProfile || n.startsWith(`${realProfile}\\`))) continue;
+      // F-11: the profile root itself is not a trusted tool root — a shim
+      // planted directly under <profile> (depth 1) must not pass via an
+      // env home naming the profile itself; the home must be a dedicated
+      // directory strictly below it.
+      // F-12: a home under <profile>\Temp (or Tmp/Tasks) is world-writable
+      // and must not anchor a root either.
+      if (!n || n === realProfile || !n.startsWith(`${realProfile}\\`)) continue;
+      const relSegs = segmentsOf(n).slice(segmentsOf(realProfile).length);
+      if (relSegs.some((s) => s === "temp" || s === "tmp" || s === "tasks")) continue;
       addRoot(n);
       addRoot(`${n}\\bin`);
     }
@@ -570,9 +596,15 @@ export function resolveTrustedWindowsPnpmPath(
   // F-16: re-apply the Windows Temp/Tasks guard to the realpath-resolved
   // candidate — a trusted-root junction into Windows\Temp/Tasks (or vice
   // versa) must not bypass the lexical guard checked above.
+  // F-12: generalize to any temp/tmp segment in the resolved candidate, so a
+  // junction under the profile (or any trusted root) pointing into a writable
+  // temp dir cannot satisfy a root by depth (root and candidate both resolve
+  // into the temp tree, preserving depth).
+  const resSegsAll = segmentsOf(resolvedCandidate);
+  if (resSegsAll.includes("temp") || resSegsAll.includes("tmp")) return null;
   if (windowsRoot) {
     const winSegs2 = segmentsOf(windowsRoot);
-    const resSegs = segmentsOf(resolvedCandidate);
+    const resSegs = resSegsAll;
     if (
       resSegs.length > winSegs2.length &&
       winSegs2.every((s, i) => resSegs[i] === s) &&
@@ -825,29 +857,25 @@ export function resolveWindowsShellSpawn(command, options = {}) {
       throw new Error(
         `refusing bare Windows shell command without a trusted where.exe resolution: ${command}`,
       );
-    if (/\.exe$/i.test(generic)) {
-      // F-15: generic bare .exe must pass trusted-root containment, not
-      // directExe(where-result) — a planted exe earlier in PATH wins where.
-      const trustedExe = trustedGenericCmdBat(
-        bareName.toLowerCase().replace(/\.(cmd|bat|exe)$/i, ""),
-        "exe",
-      );
-      if (!trustedExe) {
-        throw new Error(
-          `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
-        );
-      }
-      return directExe(trustedExe);
-    }
-    // F-14: generic .cmd/.bat resolutions need trusted-root containment.
-    const trustedGeneric = trustedGenericCmdBat(
-      bareName.toLowerCase().replace(/\.(cmd|bat|exe)$/i, ""),
-      null,
+    // F-13: trust-check the exact candidate matchGenericBare already vetted
+    // (single where.exe run) instead of re-running where.exe via
+    // trustedGenericCmdBat, which doubled subprocess/realpath work and could
+    // return a different candidate than the vetted one.
+    const genericBasename = generic.split(/[\\/]/).pop().toLowerCase();
+    const trustedGeneric = resolveTrustedWindowsPnpmPath(
+      generic,
+      env,
+      process.execPath,
+      resolveReal,
+      [genericBasename],
     );
     if (!trustedGeneric)
       throw new Error(
-        `refusing untrusted Windows shell command path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
+        `refusing untrusted Windows ${
+          /\.exe$/i.test(generic) ? "executable" : "shell command"
+        } path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
       );
+    if (/\.exe$/i.test(genericBasename)) return directExe(trustedGeneric);
     effective = trustedGeneric;
   } else {
     // F-13 (round-2): any remaining path-bearing command (relative .exe/.cmd
