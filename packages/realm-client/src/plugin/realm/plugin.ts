@@ -99,9 +99,12 @@ export class RealmPlugin {
     // mode(). Snapshot in BOTH cases so mode() and the transport (built
     // from `#realmEnv` below) always describe the same env.
     this.#realmEnv = { ...(options.env ?? process.env) };
-    // F-6: honour explicit `read_only` by default; only an explicit
-    // `false` opts out (mirrors `resolveRealmMode`).
-    this.#honourExplicitReadOnly = options.honourExplicitReadOnly !== false;
+    // Honour explicit `read_only` only on the explicit opt-in; the
+    // default (undefined) falls through to the provision-derived mode,
+    // preserving the pre-existing contract for direct embedders with a
+    // raw env (mirrors `resolveRealmMode`). The protocol entrypoint
+    // passes `true` for overlay-produced envs.
+    this.#honourExplicitReadOnly = options.honourExplicitReadOnly === true;
     this.#ttlMs = (options.ttlSeconds ?? this.#manifest.capabilities.ttl_seconds) * 1000;
     this.#blocked = new Set(this.#manifest.blocked_surfaces.map((entry) => entry.tool));
     this.#blockedReasons = new Map(

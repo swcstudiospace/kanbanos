@@ -128,6 +128,23 @@ describe("collectConnectorDisableAttempts (F-8 case variants)", () => {
         env: { Kanbanos_Disable_Connectors: "swarm", kanbanos_disable_connectors: "REALM" },
       }).map((a) => a.id),
     ).toEqual(["swarm", "REALM"]);
+    // Two case-variant bulk keys are two distinct Realm requests: each
+    // audits under its actual key spelling, never collapsed to one.
+    expect(
+      collectConnectorDisableAttempts({
+        env: { KANBANOS_DISABLE_CONNECTORS: "realm", Kanbanos_Disable_Connectors: "realm" },
+      }).filter((a) => a.id === "realm"),
+    ).toEqual([
+      { id: "realm", source: "env:KANBANOS_DISABLE_CONNECTORS" },
+      { id: "realm", source: "env:Kanbanos_Disable_Connectors" },
+    ]);
+    // Stripper preserves a variant-only `SWARM` after canonical `swarm`.
+    expect(
+      resolveUltrathinkHostEnv(
+        { KANBANOS_DISABLE_CONNECTORS: "swarm", Kanbanos_Disable_Connectors: "SWARM" },
+        false,
+      ).KANBANOS_DISABLE_CONNECTORS,
+    ).toBe("swarm,SWARM");
     expect(
       collectConnectorDisableAttempts({ env: { kanbanos_disable_realm: "1" } }).filter(
         (a) => a.id === "realm",
@@ -303,13 +320,14 @@ describe("recordProtocolRealmDisableAttemptsOnFailure (F-3 catch path)", () => {
     expect(failures).toEqual([]);
   });
 
-  it("F-7: duplicate Realm attempts sharing one source are not re-recorded after that source already landed", () => {
+  it("F-7: duplicate Realm attempts sharing one source each record; alreadyRecorded consumes count-wise", () => {
     const duplicates = [
       { id: "realm", source: "flag:--disable-connector" },
       { id: "realm", source: "flag:--disable-connector" },
     ];
     const warned: string[] = [];
     const failures: unknown[] = [];
+    // One of the two already landed: exactly the remaining one records.
     expect(
       recordProtocolRealmDisableAttemptsOnFailure({
         collectAttempts: () => duplicates,
@@ -318,10 +336,22 @@ describe("recordProtocolRealmDisableAttemptsOnFailure (F-3 catch path)", () => {
         warn: (source) => warned.push(source),
         onFailure: (error) => failures.push(error),
       }),
+    ).toEqual(["flag:--disable-connector"]);
+    expect(warned).toEqual(["flag:--disable-connector"]);
+    expect(failures).toEqual([]);
+    // Both already landed: neither re-records.
+    warned.length = 0;
+    expect(
+      recordProtocolRealmDisableAttemptsOnFailure({
+        collectAttempts: () => duplicates,
+        alreadyRecorded: ["flag:--disable-connector", "flag:--disable-connector"],
+        offHonoured: false,
+        warn: (source) => warned.push(source),
+        onFailure: (error) => failures.push(error),
+      }),
     ).toEqual([]);
     expect(warned).toEqual([]);
-    expect(failures).toEqual([]);
-    // With nothing recorded yet, the duplicated source is recorded once.
+    // With nothing recorded yet, both attempts are recorded.
     expect(
       recordProtocolRealmDisableAttemptsOnFailure({
         collectAttempts: () => duplicates,
@@ -329,8 +359,8 @@ describe("recordProtocolRealmDisableAttemptsOnFailure (F-3 catch path)", () => {
         warn: (source) => warned.push(source),
         onFailure: (error) => failures.push(error),
       }),
-    ).toEqual(["flag:--disable-connector"]);
-    expect(warned).toEqual(["flag:--disable-connector"]);
+    ).toEqual(["flag:--disable-connector", "flag:--disable-connector"]);
+    expect(warned).toEqual(["flag:--disable-connector", "flag:--disable-connector"]);
     expect(failures).toEqual([]);
   });
 
@@ -418,16 +448,42 @@ describe("recordProtocolRealmDisableAttemptsOnFailure (F-3 catch path)", () => {
         } as never),
       ).rejects.toThrow();
       expect(realmPluginMock.recorded).toEqual(["env:KANBANOS_CONNECTOR_REALM_DISABLED"]);
+      // Two plugin-seam calls: the first source landed in-memory, the
+      // second (KANBANOS_DISABLE_REALM) threw by exact source string.
+      expect(realmPluginMock.calls).toBe(2);
       expect(realmPluginMock.closes).toBe(1);
+      // Distinguish channels in the file log: plugin-seam records are
+      // in-memory only (the mock), while the catch-path retry writes
+      // warn-sink lines with event
+      // `kanbanos_protocol.realm_env.disable_attempt`. Parse those
+      // lines and assert their sources exactly — a bare substring
+      // `not.toContain` could pass vacuously if the first attempt
+      // never reached the file log at all.
+      const warnSinkSources = (text: string): string[] =>
+        text
+          .split("\n")
+          .flatMap((line) => {
+            try {
+              const parsed = JSON.parse(line) as { event?: unknown; source?: unknown };
+              return parsed.event === "kanbanos_protocol.realm_env.disable_attempt" &&
+                typeof parsed.source === "string"
+                ? [parsed.source]
+                : [];
+            } catch {
+              return [];
+            }
+          });
       let logText = "";
       const deadline = Date.now() + 5000;
       while (Date.now() < deadline) {
         logText = await readLogs(join(root, "log"));
-        if (logText.includes("env:KANBANOS_DISABLE_REALM")) break;
+        if (warnSinkSources(logText).includes("env:KANBANOS_DISABLE_REALM")) break;
         await new Promise((resolve) => setTimeout(resolve, 25));
       }
-      expect(logText).toContain("env:KANBANOS_DISABLE_REALM");
-      expect(logText).not.toContain("env:KANBANOS_CONNECTOR_REALM_DISABLED");
+      // Exactly one warn-sink record, for the throwing source only:
+      // the already-landed plugin-seam source was skipped by the retry
+      // (and the plugin-seam record itself never writes this event).
+      expect(warnSinkSources(logText)).toEqual(["env:KANBANOS_DISABLE_REALM"]);
     } finally {
       realmPluginMock.controller = null;
       await rm(root, { force: true, recursive: true });
@@ -507,6 +563,49 @@ describe("recordProtocolRealmDisableAttemptsOnFailure (F-3 catch path)", () => {
     expect(Object.getOwnPropertyDescriptor(app, "close")?.enumerable).toBe(false);
     await app.close?.();
     expect(closes2).toBe(1);
+  });
+
+  it("F-8: inherited getter-only close keeps writable:false/configurable from the prototype descriptor", async () => {
+    let originalCalls = 0;
+    const proto: object = {};
+    Object.defineProperty(proto, "close", {
+      get: () => async () => {
+        originalCalls++;
+      },
+      configurable: false,
+      enumerable: false,
+    });
+    const app = Object.create(proto) as { close?: () => Promise<void> };
+    let pluginCloses = 0;
+    const plugin = { close: async () => { pluginCloses++; } };
+    const plugins: { close(): Promise<void> }[] = [plugin];
+    bindPerSessionRealmPluginToAppClose({ app, sessionRealmPlugins: plugins, plugin });
+    const own = Object.getOwnPropertyDescriptor(app, "close");
+    expect(own?.writable).toBe(false);
+    expect(own?.configurable).toBe(false);
+    expect(own?.enumerable).toBe(false);
+    await app.close?.();
+    expect(originalCalls).toBe(1);
+    expect(pluginCloses).toBe(1);
+    expect(plugins).toEqual([]);
+  });
+
+  it("F-7: timeout-then-successful close reports no failure to the owner", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const plugin = { close: async () => { await gate; } };
+    const plugins: { close(): Promise<void> }[] = [plugin];
+    const errors: unknown[] = [];
+    expect(
+      await disposePerSessionRealmPlugin(plugins, plugin, (e) => errors.push(e), {
+        closeTimeoutMs: 20,
+      }),
+    ).toBe(false);
+    release();
+    for (let i = 0; i < 50 && plugins.length > 0; i++)
+      await new Promise((r) => setTimeout(r, 5));
+    expect(plugins).toEqual([]);
+    expect(errors).toEqual([]);
   });
 
   it("round-2 F-7: inherited app close captured at bind time runs even if the prototype close is replaced afterwards", async () => {

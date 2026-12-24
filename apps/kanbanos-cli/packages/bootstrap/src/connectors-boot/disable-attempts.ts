@@ -37,14 +37,18 @@ export function collectConnectorDisableAttempts(input: {
   // Read every case-variant bulk key (not only the canonical spelling):
   // `stripRealmDisableEnvKeys` merges/deletes all variants, so a variant-only
   // env (e.g. `kanbanos_disable_connectors: "realm"`) must still audit here.
-  const bulkValues: string[] = [];
+  // Keep the actual key spelling: two case-variant bulk keys are two
+  // distinct disable requests, so their attempts must not collapse to
+  // one canonical source (the canonical key still yields the canonical
+  // source, preserving existing source strings for the common case).
+  const bulkValues: { readonly key: string; readonly value: string }[] = [];
   for (const key of Object.keys(env)) {
     if (key.toLowerCase() === "kanbanos_disable_connectors") {
       const value = env[key];
-      if (value !== undefined) bulkValues.push(value);
+      if (value !== undefined) bulkValues.push({ key, value });
     }
   }
-  for (const bulk of bulkValues) {
+  for (const { key, value: bulk } of bulkValues) {
     if (bulk.trim().length === 0) continue;
     // F-4: split only on the pre-existing grammar (`,`/whitespace). `;` is
     // NOT a separator: `swarm;realm` was one verbatim non-Realm toggle id
@@ -53,7 +57,7 @@ export function collectConnectorDisableAttempts(input: {
       // F-8: verbatim token (toggle consumers see the original spelling);
       // case/edge variants audit downstream via
       // `normalizeConnectorDisableAttemptId` at the recording check.
-      attempts.push({ id: rawId, source: "env:KANBANOS_DISABLE_CONNECTORS" });
+      attempts.push({ id: rawId, source: `env:${key}` });
     }
   }
   for (const id of CONNECTOR_IDS) {
@@ -61,14 +65,17 @@ export function collectConnectorDisableAttempts(input: {
     for (const name of [`KANBANOS_CONNECTOR_${upper}_DISABLED`, `KANBANOS_DISABLE_${upper}`]) {
       // Case-variant keys audit too: the stripper deletes them
       // case-insensitively, so a variant-only truthy value must not escape.
+      // Emit one attempt per actual truthy key spelling (canonical key
+      // yields the canonical source), so duplicate variants cannot
+      // collapse into a single audited attempt.
       const lowerName = name.toLowerCase();
-      const truthy = Object.keys(env).some(
-        (key) => key.toLowerCase() === lowerName && isTruthyEnv(env[key]),
-      );
-      // F-4 round-2: verbatim CONNECTOR_IDS element (F-8 invariant) — toggle
-      // consumers must see the same casing as every other source; audit
-      // normalisation happens downstream, not here.
-      if (truthy) attempts.push({ id, source: `env:${name}` });
+      for (const key of Object.keys(env)) {
+        if (key.toLowerCase() !== lowerName || !isTruthyEnv(env[key])) continue;
+        // F-4 round-2: verbatim CONNECTOR_IDS element (F-8 invariant) — toggle
+        // consumers must see the same casing as every other source; audit
+        // normalisation happens downstream, not here.
+        attempts.push({ id, source: `env:${key}` });
+      }
     }
   }
   const argv = input.argv ?? [];

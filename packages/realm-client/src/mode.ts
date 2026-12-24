@@ -98,11 +98,12 @@ export function stripPrototypeMutatorEnvKeys(result: Record<string, string | und
 export function stripRealmDisableEnvKeys(result: Record<string, string | undefined>): void {
   stripPrototypeMutatorEnvKeys(result);
   let bulkValue = "";
-  // F-6 round-2: cross-key state — normalised tokens contributed by earlier
-  // bulk keys (deduped against later variants) and the separator that
-  // followed the last kept token of the accumulated value (join separator
-  // for the next key, instead of a hardcoded ",").
-  const seenFromPreviousBulkKeys = new Set<string>();
+  // Separator that followed the last kept token of the accumulated value
+  // (join separator for the next key, instead of a hardcoded ",").
+  // No cross-key dedup: every variant's non-Realm tokens are preserved
+  // verbatim, exactly as duplicates within one key are, so a child parses
+  // the same toggle attempts the parent applied (a variant-only `SWARM`
+  // after a canonical `swarm` must not silently drop).
   let bulkTrailingSeparator = "";
   let sawBulkDisableList = false;
   let sawRealmLikeBulkToken = false;
@@ -177,18 +178,8 @@ export function stripRealmDisableEnvKeys(result: Record<string, string | undefin
           kept.push({ text: subToken, cluster, intraSeparator, clusterSeparator: separator, leadingSeparator });
         }
       }
-      // F-6 round-2: drop tokens already contributed by an earlier bulk
-      // key (normalised comparison, so canonical "swarm" suppresses a
-      // later variant "SWARM"); duplicates within this single key are
-      // preserved exactly as before.
-      const keptAfterCrossKeyDedup = kept.filter(
-        (entry) => !seenFromPreviousBulkKeys.has(normalizeConnectorDisableAttemptId(entry.text)),
-      );
-      for (const entry of kept) {
-        seenFromPreviousBulkKeys.add(normalizeConnectorDisableAttemptId(entry.text));
-      }
-      kept.length = 0;
-      kept.push(...keptAfterCrossKeyDedup);
+      // No cross-key dedup (see `bulkTrailingSeparator`): tokens from every
+      // bulk variant are merged verbatim, duplicates included.
       let rebuilt = "";
       for (let keptIndex = 0; keptIndex < kept.length; keptIndex++) {
         const entry = kept[keptIndex]!;
@@ -356,10 +347,12 @@ function runtimeEnvClaimFromEnv(env: Readonly<Record<string, string | undefined>
 }
 
 /**
- * Explicit `read_only` is honoured over a proven-active provision by
- * default (F-6: honouring the explicit narrowing is the safe default);
- * only an explicit `honourExplicitReadOnly: false` opt-out falls
- * through to the provision-derived mode (`on` when active).
+ * Explicit `read_only` falls through to the provision-derived mode
+ * (`on` when active) by default — the pre-existing contract for direct
+ * callers with a raw env. Only an explicit
+ * `honourExplicitReadOnly: true` opt-in (the protocol entrypoint, for
+ * envs produced by `applyRealmEnvOverlay`/`buildPerSessionRealmEnv`)
+ * honours the explicit narrowing over a proven-active provision.
  * `on` always still requires a proven-active provision.
  */
 export function resolveRealmMode(
@@ -414,17 +407,17 @@ export function resolveRealmMode(
     );
   }
 
-  // Explicit `read_only` is honoured by default (F-6): it narrows away
-  // from the request only if the caller explicitly opts out with
-  // `honourExplicitReadOnly: false`. Falling through to `on` by default
-  // would silently widen past an explicit operator request (fail-open).
-  if (requested === "read_only" && options?.honourExplicitReadOnly !== false) {
+  // Explicit `read_only` is honoured only on the explicit opt-in
+  // (`honourExplicitReadOnly: true`, used by the entrypoint for overlay
+  // pins). By default (undefined/false) a direct caller keeps the
+  // pre-existing provision-derived contract: fall through below.
+  if (requested === "read_only" && options?.honourExplicitReadOnly === true) {
     notes.push("read-only session: KANBANOS_REALM=read_only requested");
     return { mode: "read_only", offHonoured: false, notes };
   }
   if (requested === "read_only") {
     notes.push(
-      "KANBANOS_REALM=read_only fall-through (honourExplicitReadOnly:false): provision-derived mode",
+      "KANBANOS_REALM=read_only fall-through (honourExplicitReadOnly not true): provision-derived mode",
     );
   }
 
@@ -679,19 +672,17 @@ export function recordRealmDisableAttempts(
   options?: { readonly onRecorded?: (source: string) => void },
 ): string[] {
   const recorded: string[] = [];
-  // Shared dedup by source (also makes the id check case-insensitive, so
-  // case-variant attempts from any collector are audited): duplicate
-  // Realm attempts sharing a source record once on every path, success
-  // and failure alike; a source joins the set only after the sink lands
-  // it, so a throwing sink does not consume it.
-  const seenRealmSources = new Set<string>();
+  // No dedup by source: every collected Realm attempt is recorded, even
+  // when several attempts legitimately share one source (duplicate
+  // `--disable-connector` flags, case-variant bulk keys normalised to
+  // one source by an older collector). The collector produced each
+  // attempt and the toggle was applied each time, so collapsing them
+  // here would silently lose attempts from the audit trail.
   for (const attempt of attempts) {
     // F-8: audit normalisation (edge-strip + lower-case) lives here, not
     // in the collector, so verbatim toggle ids cannot escape the audit.
     if (normalizeConnectorDisableAttemptId(attempt.id) !== "realm") continue;
-    if (seenRealmSources.has(attempt.source)) continue;
     sink.record(attempt.source);
-    seenRealmSources.add(attempt.source);
     recorded.push(attempt.source);
     try {
       options?.onRecorded?.(attempt.source);

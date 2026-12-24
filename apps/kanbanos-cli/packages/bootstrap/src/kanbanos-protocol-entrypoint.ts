@@ -238,17 +238,22 @@ export function recordProtocolRealmDisableAttemptsOnFailure(input: {
     }
   };
   try {
-    // Source-set membership, never consumed: duplicate Realm attempts
-    // sharing one source (e.g. env + flag both `--disable-connector`) must
-    // not let the second slip past `alreadyRecorded` and re-record.
-    const alreadyRecorded = new Set(input.alreadyRecorded ?? []);
-    // Dedup of duplicates within this call is shared in
-    // `recordRealmDisableAttempts` itself; here only sources already
-    // recorded before the throw are filtered (Realm attempts only, as
-    // before, so a non-Realm attempt sharing a source cannot consume it).
+    // Count-aware consumption: `alreadyRecorded` holds one entry per
+    // attempt that actually landed before the throw, so skip exactly
+    // that many occurrences of each Realm source. Duplicate Realm
+    // attempts sharing one source (e.g. `--disable-connector` used
+    // twice) beyond the landed count are still recorded here; a
+    // non-Realm attempt sharing a source never consumes a count.
+    const alreadyRecordedCounts = new Map<string, number>();
+    for (const source of input.alreadyRecorded ?? []) {
+      alreadyRecordedCounts.set(source, (alreadyRecordedCounts.get(source) ?? 0) + 1);
+    }
     const attempts = (input.attempts ?? input.collectAttempts?.() ?? []).filter((attempt) => {
       if (normalizeConnectorDisableAttemptId(attempt.id) !== "realm") return true;
-      return !alreadyRecorded.has(attempt.source);
+      const remaining = alreadyRecordedCounts.get(attempt.source) ?? 0;
+      if (remaining <= 0) return true;
+      alreadyRecordedCounts.set(attempt.source, remaining - 1);
+      return false;
     });
     const recorded = recordProtocolRealmDisableAttempts({
       attempts,
@@ -633,12 +638,21 @@ export async function disposePerSessionRealmPlugin(
   // so a later sweep can retry, keeping the entry registered meanwhile.
   // F-4: `settled` resolves after this handler completes; shared waiters
   // await it (not raw `closing`) so their WeakSet read is post-settlement.
+  // The holder avoids the handler closing over the `settled` const being
+  // initialised; it only ever reads the holder, which is assigned before
+  // any settlement callback can run. `closeTimedOut` lets the settlement
+  // handler own reporting exactly once when the owner's bound already
+  // fired: a timeout-then-success close reports nothing, a
+  // timeout-then-failure close reports the real close error here (the
+  // owner suppresses its timeout report below).
+  let closeTimedOut = false;
+  const settledRef: { readonly current?: Promise<void> } = {};
   const settled = closing.then(
     () => {
       if (pendingPerSessionCloses.get(plugin) === closing) {
         pendingPerSessionCloses.delete(plugin);
       }
-      if (settledPerSessionCloses.get(plugin) === settled) {
+      if (settledRef.current !== undefined && settledPerSessionCloses.get(plugin) === settledRef.current) {
         settledPerSessionCloses.delete(plugin);
       }
       attemptedPerSessionDisposals.delete(plugin);
@@ -648,11 +662,11 @@ export async function disposePerSessionRealmPlugin(
         notifyPerSessionPluginDisposed(plugin);
       }
     },
-    () => {
+    (error: unknown) => {
       if (pendingPerSessionCloses.get(plugin) === closing) {
         pendingPerSessionCloses.delete(plugin);
       }
-      if (settledPerSessionCloses.get(plugin) === settled) {
+      if (settledRef.current !== undefined && settledPerSessionCloses.get(plugin) === settledRef.current) {
         settledPerSessionCloses.delete(plugin);
       }
       // Always clear the attempted mark once the close has settled
@@ -660,8 +674,10 @@ export async function disposePerSessionRealmPlugin(
       // so a later retry cannot run concurrently with it and stays safe.
       // Retaining the mark would make the plugin permanently undisposable.
       attemptedPerSessionDisposals.delete(plugin);
+      if (closeTimedOut) report(error);
     },
   );
+  (settledRef as { current?: Promise<void> }).current = settled;
   settledPerSessionCloses.set(plugin, settled);
   const attempt = (async () => {
     const timeoutMs = options?.closeTimeoutMs;
@@ -676,6 +692,7 @@ export async function disposePerSessionRealmPlugin(
         new Promise<never>((_resolvePromise, reject) => {
           // Ref'd on purpose (F-6), as in `awaitBounded` above.
           timer = setTimeout(() => {
+            closeTimedOut = true;
             reject(new Error(`Realm plugin close timed out after ${timeoutMs}ms`));
           }, timeoutMs);
         }),
@@ -708,7 +725,11 @@ export async function disposePerSessionRealmPlugin(
     // Keep the entry registered (F-4): the settlement handler clears the
     // attempt (or retains the pending close on timeout) so the startup
     // `finally` sweep can retry/await it instead of leaking the plugin.
-    report(error);
+    // A timeout is not reported here: the close may still succeed, and
+    // reporting the timeout as a failure for a successful close would
+    // double-report. The settlement handler reports a later real
+    // rejection exactly once (see `closeTimedOut` above).
+    if (!closeTimedOut) report(error);
     return false;
   } finally {
     if (inFlightPerSessionDisposals.get(plugin) === attempt) {
@@ -976,8 +997,20 @@ export function bindPerSessionRealmPluginToAppClose(input: {
   try {
     Object.defineProperty(input.app, "close", {
       value: boundClose,
-      writable: originalDescriptor?.writable ?? inheritedDescriptor?.writable ?? true,
-      configurable: originalDescriptor?.configurable ?? true,
+      // An inherited accessor (getter-only `close`) has no `writable`:
+      // installing the own data property as writable/configurable would
+      // silently upgrade the prototype's locked semantics on the
+      // instance. Preserve them: accessor => writable:false, and
+      // `configurable` falls back to the inherited descriptor too.
+      writable:
+        originalDescriptor?.writable ??
+        (inheritedDescriptor !== undefined
+          ? "writable" in inheritedDescriptor
+            ? inheritedDescriptor.writable
+            : false
+          : true),
+      configurable:
+        originalDescriptor?.configurable ?? inheritedDescriptor?.configurable ?? true,
       enumerable: originalDescriptor?.enumerable ?? inheritedDescriptor?.enumerable ?? true,
     });
     installed = input.app.close === boundClose;
