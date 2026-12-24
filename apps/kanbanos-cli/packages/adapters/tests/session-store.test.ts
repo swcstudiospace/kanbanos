@@ -944,6 +944,22 @@ describe("SQLite session store", () => {
       expect(firstStore.debugCounts().localSettings).toBe(0);
       firstStore.close();
 
+      // 0027/0028 apply() is idempotent on a partially-migrated DB where the columns
+      // already exist but the migrations were never recorded (runner runs apply, not sql).
+      const partialDb = new DatabaseSync(":memory:");
+      partialDb.exec(
+        "create table session (id text primary key, owner_project_path text);" +
+          "create table session_purge (session_id text primary key, owner_project_path text);" +
+          "create table session_target (session_id text primary key, pause_reason text);",
+      );
+      for (const id of ["0027_session_owner_project_path", "0028_session_target_pause_reason"]) {
+        const migration = SQLITE_MIGRATIONS.find((entry) => entry.id === id);
+        expect(migration?.apply, id).toBeTypeOf("function");
+        expect(() => migration!.apply!(partialDb)).not.toThrow();
+        expect(() => migration!.apply!(partialDb)).not.toThrow();
+      }
+      partialDb.close();
+
       const db = new DatabaseSync(dbPath, { readOnly: true });
       const rows = db
         .prepare("select app_version from schema_migration order by id")
@@ -2963,7 +2979,22 @@ describe("SQLite session store", () => {
         pauseReason: "verifier_unavailable",
         status: "paused",
       });
-      // Any later status write drops the hold reason.
+      // A plain paused write without a reason preserves the persisted hold.
+      await expect(
+        store.updateTargetStatus({ sessionID, status: "paused" }),
+      ).resolves.toMatchObject({ pauseReason: "verifier_unavailable", status: "paused" });
+      // A conditional hold against a stale snapshot must not overwrite newer state.
+      const beforeHold = await store.readTarget({ sessionID });
+      const missedHold = await store.updateTargetStatus({
+        expectedStatus: beforeHold!.status,
+        expectedTargetID: beforeHold!.targetID,
+        expectedUpdatedAt: beforeHold!.time.updated - 1,
+        pauseReason: "verifier_unavailable",
+        sessionID,
+        status: "paused",
+      });
+      expect(missedHold?.time.updated).toBe(beforeHold!.time.updated);
+      // Any later non-paused status write drops the hold reason.
       await expect(
         store.updateTargetStatus({ sessionID, status: "active" }),
       ).resolves.not.toHaveProperty("pauseReason");

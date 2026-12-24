@@ -187,6 +187,11 @@ interface ScriptWorkflowReconcileDeps {
   sessionStore: SessionStorePort;
 }
 
+// Per-process guard: orphan reconciliation is only safe before this process drives any run
+// for the session, so a later runtime construction for the same session/store must not re-run
+// it and falsely pause a live in-flight run. Keyed by store so independent stores still reconcile.
+const reconciledSessionsByStore = new WeakMap<object, Set<string>>();
+
 /**
  * Holds this session's script runs that an exited process left non-terminal: the run becomes
  * "paused" (resumable; completed activities stay cached) and its unsettled activities "lost".
@@ -197,8 +202,18 @@ export async function reconcileOrphanScriptWorkflowRuns(
 ): Promise<void> {
   const { logger, sessionId, sessionStore } = deps;
   if (!isScriptWorkflowStore(sessionStore)) return;
+  let reconciled = reconciledSessionsByStore.get(sessionStore);
+  if (!reconciled) {
+    reconciled = new Set<string>();
+    reconciledSessionsByStore.set(sessionStore, reconciled);
+  }
+  if (reconciled.has(sessionId)) return;
+  reconciled.add(sessionId);
   try {
-    const runs = await sessionStore.listScriptWorkflowRuns({ statuses: ["pending", "running"] });
+    const runs = await sessionStore.listScriptWorkflowRuns({
+      parentSessionId: sessionId,
+      statuses: ["pending", "running"],
+    });
     for (const run of runs) {
       if (run.parentSessionId !== sessionId) continue;
       const failure = {
@@ -231,6 +246,7 @@ export async function reconcileOrphanScriptWorkflowRuns(
       });
     }
   } catch (error) {
+    reconciled.delete(sessionId);
     logger?.warn("Script workflow orphan run reconciliation failed", {
       errorMessage: error instanceof Error ? error.message : String(error),
       event: "workflow.run.reconcile_failed",

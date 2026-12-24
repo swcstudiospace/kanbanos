@@ -1121,6 +1121,7 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
     appVersion: "0.17.3",
     touchedTables: ["session", "session_purge"],
     // 列已存在但迁移未记账时只补缺失列；sql 参与 checksum，保持原文。
+    // runner 二选一：有 apply 时只执行 apply、不执行 sql，故 sql 的 ALTER 不会在已建列的库上重复执行。
     apply(db) {
       addMissingColumn(db, "session", "owner_project_path");
       addMissingColumn(db, "session_purge", "owner_project_path");
@@ -1132,6 +1133,7 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
     id: "0028_session_target_pause_reason",
     appVersion: "0.17.3",
     touchedTables: ["session_target"],
+    // 同 0027：runner 只执行 apply，sql 仅参与 checksum。
     apply(db) {
       addMissingColumn(db, "session_target", "pause_reason");
     },

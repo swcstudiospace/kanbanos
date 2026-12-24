@@ -144,11 +144,18 @@ export async function executeTargetContinuationCommand(
       targetId: latestTarget.targetID,
     });
     const heldTarget = await this.sessionStore!.updateTargetStatus({
+      expectedStatus: latestTarget.status,
+      expectedTargetID: latestTarget.targetID,
+      expectedUpdatedAt: latestTarget.time.updated,
       pauseReason: "verifier_unavailable",
       sessionID: this.sessionId,
       status: "paused",
     });
-    if (heldTarget) {
+    if (
+      heldTarget?.status === "paused" &&
+      heldTarget.pauseReason === "verifier_unavailable" &&
+      heldTarget.targetID === latestTarget.targetID
+    ) {
       await this.recordTargetChanged({
         action: "status_updated",
         previousTarget: latestTarget,

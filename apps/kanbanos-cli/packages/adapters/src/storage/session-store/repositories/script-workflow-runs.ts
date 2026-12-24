@@ -140,6 +140,7 @@ export async function listScriptWorkflowRuns(
   input: {
     cwd?: string;
     limit?: number;
+    parentSessionId?: string;
     statuses?: readonly ScriptWorkflowRunStatus[];
   } = {},
 ): Promise<ScriptWorkflowRunRecord[]> {
@@ -148,6 +149,10 @@ export async function listScriptWorkflowRuns(
   if (input.cwd) {
     clauses.push("cwd = ?");
     values.push(input.cwd);
+  }
+  if (input.parentSessionId) {
+    clauses.push("parent_session_id = ?");
+    values.push(input.parentSessionId);
   }
   if (input.statuses && input.statuses.length > 0) {
     clauses.push(`status in (${input.statuses.map(() => "?").join(", ")})`);

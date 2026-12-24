@@ -4,7 +4,7 @@
 
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import type { SessionId, SessionGoal, GoalStatus, GoalPauseReason } from "@kanbanos/contracts";
+import { GoalPauseReasonSchema, type SessionId, type SessionGoal, type GoalStatus, type GoalPauseReason } from "@kanbanos/contracts";
 
 interface TargetRow {
   session_id: string;
@@ -162,19 +162,49 @@ export function createSessionTarget(
 
 export function updateSessionTargetStatus(
   db: DatabaseSync,
-  input: { sessionID: SessionId; status: GoalStatus; pauseReason?: GoalPauseReason },
+  input: {
+    sessionID: SessionId;
+    status: GoalStatus;
+    pauseReason?: GoalPauseReason;
+    expectedStatus?: GoalStatus;
+    expectedTargetID?: string;
+    expectedUpdatedAt?: number;
+  },
 ): SessionGoal | null {
   const now = Date.now();
+  const pauseReason = input.pauseReason ?? null;
   const result = db
     .prepare(
       `
       update session_target
-      set status = ?, pause_reason = ?, time_updated = ?
+      set status = ?,
+        pause_reason = case
+          when ? <> 'paused' then null
+          when ? is not null then ?
+          else pause_reason
+        end,
+        time_updated = ?
       where session_id = ?
+        and (? is null or status = ?)
+        and (? is null or target_id = ?)
+        and (? is null or time_updated = ?)
       `,
     )
-    .run(input.status, input.pauseReason ?? null, now, input.sessionID);
-  if (result.changes === 0) return null;
+    .run(
+      input.status,
+      input.status,
+      pauseReason,
+      pauseReason,
+      now,
+      input.sessionID,
+      input.expectedStatus ?? null,
+      input.expectedStatus ?? null,
+      input.expectedTargetID ?? null,
+      input.expectedTargetID ?? null,
+      input.expectedUpdatedAt ?? null,
+      input.expectedUpdatedAt ?? null,
+    );
+  if (result.changes === 0) return readSessionTarget(db, { sessionID: input.sessionID });
   touchSessionForTarget(db, input.sessionID, now);
   return mustReadTarget(db, input.sessionID);
 }
@@ -433,6 +463,11 @@ function touchSessionForTarget(db: DatabaseSync, sessionID: SessionId, timeUpdat
   );
 }
 
+function decodePauseReason(value: string | null): { pauseReason: GoalPauseReason } | Record<string, never> {
+  const parsed = GoalPauseReasonSchema.safeParse(value);
+  return parsed.success ? { pauseReason: parsed.data } : {};
+}
+
 function decodeTargetRow(row: TargetRow): SessionGoal {
   return {
     sessionID: row.session_id as SessionId,
@@ -440,7 +475,7 @@ function decodeTargetRow(row: TargetRow): SessionGoal {
     objective: row.objective,
     summaryTitle: row.summary_title,
     status: row.status as GoalStatus,
-    ...(row.pause_reason ? { pauseReason: row.pause_reason as GoalPauseReason } : {}),
+    ...decodePauseReason(row.pause_reason),
     tokenBudget: row.token_budget,
     tokensUsed: row.tokens_used,
     timeUsedSeconds: row.time_used_seconds,

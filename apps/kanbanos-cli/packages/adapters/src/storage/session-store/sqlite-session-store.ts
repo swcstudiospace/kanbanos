@@ -931,6 +931,9 @@ export class SqliteSessionStore
     sessionID: SessionId;
     status: GoalStatus;
     pauseReason?: GoalPauseReason;
+    expectedStatus?: GoalStatus;
+    expectedTargetID?: string;
+    expectedUpdatedAt?: number;
   }): Promise<SessionGoal | null> {
     return updateSessionTargetStatus(this.db, input);
   }
@@ -1114,6 +1117,7 @@ export class SqliteSessionStore
   async listScriptWorkflowRuns(input?: {
     cwd?: string;
     limit?: number;
+    parentSessionId?: string;
     statuses?: readonly ScriptWorkflowRunStatus[];
   }): Promise<ScriptWorkflowRunRecord[]> {
     return scriptWorkflowRunRepository.listScriptWorkflowRuns(this.db, input);
