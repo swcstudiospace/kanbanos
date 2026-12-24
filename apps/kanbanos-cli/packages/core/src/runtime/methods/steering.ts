@@ -1614,6 +1614,9 @@ export async function discardPersistedPendingSteerInputs(
         sessionID: this.sessionId,
         status: "admitted",
       })) ?? [];
+    const queuedIds = new Set(
+      this.runtimeCommandQueue.snapshot().map((command) => String(command.id)),
+    );
     // 与上一批尚未投递的 held 合并去重：resume 重入时不能无条件覆盖，
     // 否则账本瞬时少返回的记录会从内存里丢失。
     const heldById = new Map(
@@ -1621,12 +1624,7 @@ export async function discardPersistedPendingSteerInputs(
     );
     for (const record of admitted) {
       if (record.kind === "backgroundNotification") {
-        // 每次记录都实时查队列（不能用循环前快照）：前一条记录的 settle await
-        // 期间队列可能已变化，过期快照会把已入队命令误认领进 held、重复投递。
-        const queued = this.runtimeCommandQueue
-          .snapshot()
-          .some((command) => String(command.id) === record.id);
-        if (!queued && !heldById.has(record.id)) {
+        if (!queuedIds.has(record.id) && !heldById.has(record.id)) {
           const command = heldBackgroundNotificationCommand(
             record,
             this.branchGeneration,
