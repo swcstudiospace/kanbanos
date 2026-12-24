@@ -309,12 +309,7 @@ export function resolveEffectiveMcpConfiguration(input: {
   // This must run BEFORE the bearer strip below: for a URL-less bearer-bearing
   // entry the bearer is the only eviction signal, so stripping first would
   // make isBuiltInSubstrateMcpEntry return false and keep the entry.
-  if (input.substrateEnabled === true && !("substrate" in configured)) {
-    // F-1: verified attach installs the bearer-less compatibility entry
-    // (fallback until the Main proxy lands) instead of leaving sessions tool-less.
-    configured["substrate"] = { type: "http", url: "http://127.0.0.1:7410/" } as McpServerConfig;
-  }
-  if (input.substrateEnabled === false) {
+  if (input.substrateEnabled !== undefined) {
     // F-3: union of host-env and process-env token values — a single `??`
     // chain dropped the rotated/host value whenever the other channel was set.
     const removalEnv = { ...process.env, ...(input.substrateEnv ?? {}) };
@@ -470,7 +465,6 @@ export function resolveEffectiveMcpConfiguration(input: {
       // by reference when enumerable fields are unchanged. Throwing getters
       // fail closed (dropped).
       for (const key of Reflect.ownKeys(value as Record<PropertyKey, unknown>)) {
-        if (key === "__proto__") { changed = true; lost = true; continue; } // F-7: never preserve proto keys
         if (typeof key === "string" && referencesSubstrateToken(key, inCredentialMap || /(?:bearer|auth|token|credential|secret|^env$|^headers$)/i.test(key))) { changed = true; lost = true; continue; }
         let val: unknown;
         try { val = (value as Record<PropertyKey, unknown>)[key]; } catch { changed = true; lost = true; continue; }

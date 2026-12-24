@@ -550,7 +550,12 @@ export class KanbanOSProtocolAgentServer {
     // reused during a prior await, the call must not touch the new record.
     const reused = () => {
       const current = this.context.sessions.get(sessionId);
-      return current !== undefined && current !== record;
+      if (current !== undefined) return current !== record;
+      // F-5: absent from the map is also reuse if a new substrate epoch for
+      // this id exists (re-attached before insertion into sessions) — mirrors
+      // the toolkit toggle-off path.
+      const nowEpoch = this.context.substrate?.substrateEpoch?.(sessionId);
+      return nowEpoch !== undefined && nowEpoch !== epoch;
     };
     // F-6: bound each gateway await so a hanging release cannot wedge the
     // eviction (and the entrypoint marker cleanup gated on it) forever;
@@ -569,8 +574,8 @@ export class KanbanOSProtocolAgentServer {
         if (timer !== undefined) clearTimeout(timer);
       }
     };
-    if (!reused()) await boundedGateway(() => this.context.v4Gateway?.releaseSessionProjection(sessionId));
-    if (!reused()) await boundedGateway(() => this.context.v4Gateway?.finishSessionRelease(sessionId));
+    if (!reused()) await boundedGateway(() => (reused() ? undefined : this.context.v4Gateway?.releaseSessionProjection(sessionId)));
+    if (!reused()) await boundedGateway(() => (reused() ? undefined : this.context.v4Gateway?.finishSessionRelease(sessionId)));
     try {
       await record.app.close?.();
     } catch (error) {

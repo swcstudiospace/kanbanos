@@ -193,10 +193,11 @@ export function isProvablyLiveSubstrateMcpEntry(value: unknown, opts?: Substrate
   const status = typeof entry["status"] === "string" ? entry["status"].trim().toLowerCase() : undefined;
   const transport = entryTransport(entry);
   const urls = entryUrls(entry);
-  // F-2: a terminal/stale projection status must not mask a 7410/token-bearing
-  // entry — revocation proof checks bearer/7410 before honoring status.
+  // F-3: a terminal/stale projection status proves the entry unreachable, so
+  // it is not provably live even when it targets loopback 7410 or bears a token.
   if (urls.length > 0) {
     if (transport === "stdio") return false;
+    if (status !== undefined && status !== "connected" && status !== "connecting") return false;
     return urls.some(urlTargetsLoopback7410) || isSubstrateBearer(entry, opts);
   }
   if (isSubstrateBearer(entry, opts)) return true;

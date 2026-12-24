@@ -1335,9 +1335,7 @@ export function mergeSubstrateMcpEntry<T extends { readonly type: string }>(
   const safeServers =
     servers !== null && typeof servers === "object" && !Array.isArray(servers) ? servers : ({} as Record<string, T>);
   if (SUBSTRATE_MCP_SERVER_NAME in safeServers) return { ...safeServers };
-  // F-1: compatibility fallback — legacy single-arg callers get the
-  // bearer-less default entry instead of silently losing Substrate access.
-  if (entry === undefined) return { [SUBSTRATE_MCP_SERVER_NAME]: { type: "http", url: SUBSTRATE_DEFAULT_URL }, ...safeServers };
+  if (entry === undefined) return { ...safeServers };
   return { [SUBSTRATE_MCP_SERVER_NAME]: entry, ...safeServers };
 }
 
