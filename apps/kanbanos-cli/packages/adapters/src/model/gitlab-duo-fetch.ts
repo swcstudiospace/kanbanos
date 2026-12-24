@@ -154,11 +154,15 @@ export function createGitLabDuoFetch(
       `${GITLAB_ANTHROPIC_PROXY_BASE_URL}${url.pathname.replace(/^\/+/, "")}${url.search}`,
     );
     if (input instanceof Request) {
-      const request = new Request(rewritten, input);
-      request.headers.delete("content-length");
-      request.headers.delete("x-api-key");
-      request.headers.delete("authorization");
-      for (const [name, value] of headers) request.headers.set(name, value);
+      // F-33: pass merged headers at construction (whole-table replacement)
+      // instead of mutating request.headers: under the fetch Headers guard
+      // for a Request, forbidden headers (content-length/authorization)
+      // cannot be deleted/overwritten via the Headers API in undici-style
+      // implementations, so a stale caller content-length carried on the
+      // cloned Request would survive. Merged headers already drop
+      // content-length/authorization/x-api-key (see mergeDuoHeaders/delete).
+      const base = new Request(rewritten, input);
+      const request = new Request(base, { headers });
       // 不透传 init：init 会覆盖已清理的 Request 头（PAT 可能被重新带上）。
       return underlying(request);
     }

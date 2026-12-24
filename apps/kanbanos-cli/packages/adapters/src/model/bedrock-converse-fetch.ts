@@ -1012,7 +1012,7 @@ async function readFetchRequestText(
     if (body instanceof URLSearchParams) return body.toString();
     if (body instanceof ArrayBuffer) { if (body.byteLength > MAX_REQUEST_TEXT_BYTES) throw new Error(`${label} request body exceeds the 16MiB size limit`); return new TextDecoder().decode(body); }
     if (ArrayBuffer.isView(body)) { if (body.byteLength > MAX_REQUEST_TEXT_BYTES) throw new Error(`${label} request body exceeds the 16MiB size limit`); return new TextDecoder().decode(body as Uint8Array); }
-    if (typeof Blob !== "undefined" && body instanceof Blob) { if (body.size > MAX_REQUEST_TEXT_BYTES) throw new Error(`${label} request body exceeds the 16MiB size limit`); return await body.text(); }
+    if (typeof Blob !== "undefined" && body instanceof Blob) { if (body.size > MAX_REQUEST_TEXT_BYTES) throw new Error(`${label} request body exceeds the 16MiB size limit`); if (typeof body.stream === "function") return await readBoundedStreamText(body.stream() as ReadableStream<Uint8Array>, label); const t = await body.text(); if (new TextEncoder().encode(t).length > MAX_REQUEST_TEXT_BYTES) throw new Error(`${label} request body exceeds the 16MiB size limit`); return t; }
     if (body instanceof ReadableStream) return await readBoundedStreamText(body, label);
     throw new Error(`${label} request body type is unsupported; refusing to send an empty request`);
   }
@@ -1378,7 +1378,7 @@ export function createBedrockConverseFetch(
         // disturbed/locked on reconstruction; rebuild from URL (payload
         // string body is already fully materialized above).
         // F-38: never let duplex accompany the string payload body in the rebuild.
-        const rebuildInit: RequestInit & { duplex?: string } = { ...preserved, method: "POST", headers, body: payload, redirect: "error", ...(signal !== undefined ? { signal } : {}), mode: preserved.mode ?? input.mode, credentials: preserved.credentials ?? input.credentials, cache: preserved.cache ?? input.cache, referrer: preserved.referrer ?? input.referrer, referrerPolicy: preserved.referrerPolicy ?? input.referrerPolicy, integrity: preserved.integrity ?? input.integrity, keepalive: preserved.keepalive ?? input.keepalive } as RequestInit;
+        const rebuildInit: RequestInit & { duplex?: string } = { ...(init ?? {}), ...preserved, method: "POST", headers, body: payload, redirect: "error", ...(signal !== undefined ? { signal } : {}), mode: preserved.mode ?? input.mode, credentials: preserved.credentials ?? input.credentials, cache: preserved.cache ?? input.cache, referrer: preserved.referrer ?? input.referrer, referrerPolicy: preserved.referrerPolicy ?? input.referrerPolicy, integrity: preserved.integrity ?? input.integrity, keepalive: preserved.keepalive ?? input.keepalive } as RequestInit;
         delete (rebuildInit as Record<string, unknown>)["duplex"];
         request = new Request(url, rebuildInit);
       }

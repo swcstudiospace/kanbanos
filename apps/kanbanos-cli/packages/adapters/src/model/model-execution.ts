@@ -811,7 +811,7 @@ async function ollamaRequestIsToolsEnabled(input: RequestInfo | URL, init?: Requ
       if (body instanceof URLSearchParams) { const s = body.toString(); return s.length > MAX_REQUEST_TEXT_BYTES ? true : ollamaBodyIsToolsEnabled(s); }
       if (body instanceof ArrayBuffer) return body.byteLength > MAX_REQUEST_TEXT_BYTES ? true : ollamaBodyIsToolsEnabled(new TextDecoder().decode(body));
       if (ArrayBuffer.isView(body)) return body.byteLength > MAX_REQUEST_TEXT_BYTES ? true : ollamaBodyIsToolsEnabled(new TextDecoder().decode(body as Uint8Array));
-      if (typeof Blob !== "undefined" && body instanceof Blob) return body.size > MAX_REQUEST_TEXT_BYTES ? true : ollamaBodyIsToolsEnabled(await body.text());
+      if (typeof Blob !== "undefined" && body instanceof Blob) { if (body.size > MAX_REQUEST_TEXT_BYTES) return true; if (typeof body.stream === "function") return ollamaBodyIsToolsEnabled(await readBoundedRequestStreamText(body.stream() as ReadableStream<Uint8Array>)); const t = await body.text(); return new TextEncoder().encode(t).length > MAX_REQUEST_TEXT_BYTES ? true : ollamaBodyIsToolsEnabled(t); }
       return true;
     }
     if (input instanceof Request) {
@@ -855,7 +855,7 @@ async function readOllamaRequestText(input: RequestInfo | URL, init?: RequestIni
       if (body instanceof URLSearchParams) return body.toString();
       if (body instanceof ArrayBuffer) { if (body.byteLength > MAX_REQUEST_TEXT_BYTES) throw new Error("request body exceeds the 16MiB size limit; refusing an unbounded read"); return new TextDecoder().decode(body); }
       if (ArrayBuffer.isView(body)) { if (body.byteLength > MAX_REQUEST_TEXT_BYTES) throw new Error("request body exceeds the 16MiB size limit; refusing an unbounded read"); return new TextDecoder().decode(body as Uint8Array); }
-      if (typeof Blob !== "undefined" && body instanceof Blob) { if (body.size > MAX_REQUEST_TEXT_BYTES) throw new Error("request body exceeds the 16MiB size limit; refusing an unbounded read"); return await body.text(); }
+      if (typeof Blob !== "undefined" && body instanceof Blob) { if (body.size > MAX_REQUEST_TEXT_BYTES) throw new Error("request body exceeds the 16MiB size limit; refusing an unbounded read"); if (typeof body.stream === "function") return await readBoundedRequestStreamText(body.stream() as ReadableStream<Uint8Array>); const t = await body.text(); if (new TextEncoder().encode(t).length > MAX_REQUEST_TEXT_BYTES) throw new Error("request body exceeds the 16MiB size limit; refusing an unbounded read"); return t; }
       if (body instanceof ReadableStream) return await readBoundedRequestStreamText(body);
       throw new Error("request body type is unsupported; refusing to send an unstripped request");
     }
@@ -1261,9 +1261,19 @@ export function createAssistantTextStripFetch(
     // replayed body (stripped or consumed stream) still gets redirect:error.
     const mergedHeadersForCheck = new Headers(input instanceof Request ? input.headers : undefined);
     if (init?.headers !== undefined) for (const [name, value] of new Headers(init.headers)) mergedHeadersForCheck.set(name, value);
-    // F-32/F-33: no passthrough — every branch below forces
-    // redirect:"error" and drops stale content-length, including the
-    // no-op/no-stale-content-length path.
+    // F-35: no-op passthrough preserves caller-visible behavior when the
+    // caller explicitly requested a non-"error" redirect and the call is
+    // idempotent (GET/HEAD) or carries no credential header: forward
+    // input/init unchanged instead of replacing headers and forcing
+    // redirect:"error". Credentialed non-idempotent replays (and calls
+    // with no explicit redirect) keep the forced-"error"/merged-headers
+    // discipline below.
+    const effectiveMethod = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+    const callerRequestedRedirect = (init?.redirect !== undefined && init.redirect !== "error") || (init?.redirect === undefined && input instanceof Request && input.redirect !== "follow" && input.redirect !== "error");
+    const hasCredentialHeader = ["authorization", "x-api-key", "api-key", "x-goog-api-key", "cookie"].some((name) => mergedHeadersForCheck.has(name));
+    if (forwardedBody === undefined && callerRequestedRedirect && (effectiveMethod === "GET" || effectiveMethod === "HEAD" || !hasCredentialHeader)) {
+      return underlying(input, init);
+    }
     const forwardedInit: RequestInit & { duplex?: string } = (() => {
       const headers = mergedHeadersForCheck;
       headers.delete("content-length");
@@ -1289,7 +1299,7 @@ export function createAssistantTextStripFetch(
         // the Request constructor reject the disturbed original body;
         // rebuild from its URL with the already-merged headers/body.
         if (forwardedBody === undefined && rawBody === undefined) throw error;
-        return underlying(new Request(input.url, { ...forwardedInit, body: forwardedBody ?? rawBody, method: init?.method ?? input.method, signal: init?.signal ?? input.signal, mode: init?.mode ?? input.mode, credentials: init?.credentials ?? input.credentials, cache: init?.cache ?? input.cache, referrer: init?.referrer ?? input.referrer, referrerPolicy: init?.referrerPolicy ?? input.referrerPolicy, integrity: init?.integrity ?? input.integrity, keepalive: init?.keepalive ?? input.keepalive }));
+        return underlying(new Request(input.url, { ...(init ?? {}), ...forwardedInit, body: forwardedBody ?? rawBody, method: init?.method ?? input.method, signal: init?.signal ?? input.signal, mode: init?.mode ?? input.mode, credentials: init?.credentials ?? input.credentials, cache: init?.cache ?? input.cache, referrer: init?.referrer ?? input.referrer, referrerPolicy: init?.referrerPolicy ?? input.referrerPolicy, integrity: init?.integrity ?? input.integrity, keepalive: init?.keepalive ?? input.keepalive }));
       }
     }
     return underlying(input, forwardedInit);
@@ -1574,7 +1584,7 @@ export function createOllamaChatFetch(
         // F-34: rebuild when the body was already read (cloudRawBody) even
         // if the stripper made no change, like the Azure/Vertex shims.
         if (strippedBody === undefined && cloudRawBody === undefined && init?.body === undefined && init?.method === undefined) throw error;
-        const rebuildInit: RequestInit & { duplex?: string } = { ...overrides, body: strippedBody ?? cloudRawBody ?? init?.body, method: init?.method ?? input.method, signal: init?.signal ?? input.signal, mode: init?.mode ?? input.mode, credentials: init?.credentials ?? input.credentials, cache: init?.cache ?? input.cache, referrer: init?.referrer ?? input.referrer, referrerPolicy: init?.referrerPolicy ?? input.referrerPolicy, integrity: init?.integrity ?? input.integrity, keepalive: init?.keepalive ?? input.keepalive } as RequestInit;
+        const rebuildInit: RequestInit & { duplex?: string } = { ...(init ?? {}), ...overrides, body: strippedBody ?? cloudRawBody ?? init?.body, method: init?.method ?? input.method, signal: init?.signal ?? input.signal, mode: init?.mode ?? input.mode, credentials: init?.credentials ?? input.credentials, cache: init?.cache ?? input.cache, redirect: "error", referrer: init?.referrer ?? input.referrer, referrerPolicy: init?.referrerPolicy ?? input.referrerPolicy, integrity: init?.integrity ?? input.integrity, keepalive: init?.keepalive ?? input.keepalive } as RequestInit;
         delete (rebuildInit as Record<string, unknown>)["duplex"];
         builtRequest = new Request(rawUrl, rebuildInit);
       }

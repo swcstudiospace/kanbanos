@@ -423,6 +423,19 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     expect(redirects).toEqual(["error", "error"]);
   });
 
+  it("strip fetch: no-op preserves explicit redirect for GET/non-credential calls, forces error for credentialed POST (F-35)", async () => {
+    const redirects: string[] = [];
+    const underlying = async (input: RequestInfo | URL, init?: RequestInit) => {
+      redirects.push(init?.redirect ?? new Request(input, init).redirect);
+      return Response.json({});
+    };
+    const shim = createAssistantTextStripFetch(underlying as typeof fetch, () => undefined);
+    await shim("https://api.anthropic.com/v1/messages", { method: "GET", redirect: "manual", headers: { authorization: "Bearer [REDACTED]" } });
+    await shim("https://api.anthropic.com/v1/messages", { method: "POST", redirect: "follow", body: '{"messages":[]}' });
+    await shim("https://api.anthropic.com/v1/messages", { method: "POST", redirect: "manual", body: '{"messages":[]}', headers: { authorization: "Bearer [REDACTED]" } });
+    expect(redirects).toEqual(["manual", "follow", "error"]);
+  });
+
   it("strip fetch: replayed body merges Request headers instead of replacing them (F-32)", async () => {
     let seenAuth: string | null = null;
     let seenInitHeader: string | null = null;

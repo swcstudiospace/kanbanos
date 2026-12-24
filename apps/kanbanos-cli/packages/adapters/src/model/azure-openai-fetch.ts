@@ -207,7 +207,7 @@ async function readAzureRequestText(input: RequestInfo | URL, init?: RequestInit
       if (body instanceof URLSearchParams) return body.toString();
       if (body instanceof ArrayBuffer) { if (body.byteLength > MAX_AZURE_REQUEST_BYTES) throw new Error("Azure OpenAI request body exceeds the 16MiB size limit"); return new TextDecoder().decode(body); }
       if (ArrayBuffer.isView(body)) { if (body.byteLength > MAX_AZURE_REQUEST_BYTES) throw new Error("Azure OpenAI request body exceeds the 16MiB size limit"); return new TextDecoder().decode(body as Uint8Array); }
-      if (typeof Blob !== "undefined" && body instanceof Blob) { if (body.size > MAX_AZURE_REQUEST_BYTES) throw new Error("Azure OpenAI request body exceeds the 16MiB size limit"); return await body.text(); }
+      if (typeof Blob !== "undefined" && body instanceof Blob) { if (body.size > MAX_AZURE_REQUEST_BYTES) throw new Error("Azure OpenAI request body exceeds the 16MiB size limit"); if (typeof body.stream === "function") return await readBoundedAzureStreamText(body.stream() as ReadableStream<Uint8Array>); const t = await body.text(); if (new TextEncoder().encode(t).length > MAX_AZURE_REQUEST_BYTES) throw new Error("Azure OpenAI request body exceeds the 16MiB size limit"); return t; }
       if (body instanceof ReadableStream) return await readBoundedAzureStreamText(body);
       throw new Error("Azure OpenAI request body type is unsupported; refusing to send an unstripped request");
     }
@@ -442,7 +442,7 @@ export function createAzureOpenAIResponsesFetch(
         if (forwardedBody === undefined && rawBodyText === undefined && init?.body === undefined && init?.method === undefined) throw error;
         // F-38: duplex (copied from init when forwardedBody undefined) must not accompany the string replay body.
         const rebuildBody = forwardedBody ?? rawBodyText ?? init?.body;
-        const rebuildInit: RequestInit & { duplex?: string } = { ...overrides, body: rebuildBody, method: init?.method ?? input.method, signal: init?.signal ?? input.signal, mode: init?.mode ?? input.mode, credentials: init?.credentials ?? input.credentials, cache: init?.cache ?? input.cache, referrer: init?.referrer ?? input.referrer, referrerPolicy: init?.referrerPolicy ?? input.referrerPolicy, integrity: init?.integrity ?? input.integrity, keepalive: init?.keepalive ?? input.keepalive } as RequestInit;
+        const rebuildInit: RequestInit & { duplex?: string } = { ...(init ?? {}), ...overrides, body: rebuildBody, method: init?.method ?? input.method, signal: init?.signal ?? input.signal, mode: init?.mode ?? input.mode, credentials: init?.credentials ?? input.credentials, cache: init?.cache ?? input.cache, redirect: "error", referrer: init?.referrer ?? input.referrer, referrerPolicy: init?.referrerPolicy ?? input.referrerPolicy, integrity: init?.integrity ?? input.integrity, keepalive: init?.keepalive ?? input.keepalive } as RequestInit;
         if (!(rebuildBody instanceof ReadableStream)) delete (rebuildInit as Record<string, unknown>)["duplex"];
         overridden = new Request(url, rebuildInit);
       }
