@@ -82,10 +82,14 @@ export const BoardMainView = memo(function BoardMainView({
   // cancelled settle / old finally never leaves or clears another move's phantom.
   const movePhantomGenerationRef = useRef<number | null>(null);
   const moveGenerationRef = useRef(0);
+  // Moves for a different task arriving while one is in flight are queued
+  // (latest per task) and drained on settle, not dropped.
+  const pendingMovesRef = useRef(new Map<string, { task: KanbanOSTaskMeta; column: BoardColumnId }>());
   const moveCard = useCallback(
     (task: KanbanOSTaskMeta, column: BoardColumnId) => {
       if (onMoveTask === undefined) return;
       if (moveInFlightRef.current !== null) {
+        pendingMovesRef.current.set(task.taskId, { task, column });
         // F-6: do NOT bump the generation — that would make the in-flight
         // move's settle discard its real result (incl. failures/partial)
         // with no feedback. Show inFlight now; the original settle still
@@ -145,6 +149,13 @@ export const BoardMainView = memo(function BoardMainView({
             setMoveFeedback((prev) =>
               prev?.messageId === "board.move.inFlight" ? null : prev,
             );
+          }
+          if (ownsSlot && pendingMovesRef.current.size > 0) {
+            const next = pendingMovesRef.current.values().next().value;
+            if (next) {
+              pendingMovesRef.current.delete(next.task.taskId);
+              moveCard(next.task, next.column);
+            }
           }
         });
     },

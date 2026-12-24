@@ -288,10 +288,10 @@ const MOVABLE_LINEAR_COLUMNS: readonly Exclude<BoardColumnId, "unclassified">[] 
  * 大小写变体不会成为目标状态名，避免存下的映射与默认大小写不一致。
  */
 /** Canonical comparison key for Linear state names (F-14/F-23): NFC-normalized,
- * trimmed, lowercased — internal whitespace is preserved exactly, so states
- * differing only by whitespace runs ("In Progress" vs "In  Progress") stay
- * distinct everywhere this key is used (normalization, conflict detection,
- * and pickLinearStateId) instead of being silently conflated. Display
+ * trimmed, lowercased, with internal whitespace runs collapsed to one ASCII
+ * space (\s includes NBSP and other Unicode spaces) — so "In Progress",
+ * "In  Progress" and "In\u00A0Progress" share one key everywhere this key is
+ * used (normalization, conflict detection, and pickLinearStateId). Display
  * values stay untouched. */
 const linearStateNameKey = (value: string): string =>
   value.normalize("NFC").trim().toLowerCase().replace(/\s+/g, " ");

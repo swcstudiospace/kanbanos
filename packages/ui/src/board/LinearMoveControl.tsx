@@ -528,6 +528,11 @@ export function LinearMoveControl({
           trustedOverrides,
           column,
         );
+        // Executable target is the trusted map (Move is disabled while
+        // dirty), never the post-save preview in displayOverrides/plan.
+        const executableState =
+          trustedOverrides[column as keyof LinearColumnStateOverrides] ??
+          LINEAR_COLUMN_STATE[column as keyof typeof LINEAR_COLUMN_STATE];
         return (
           <>
             <span className="text-xs text-muted-foreground" data-testid="board-linear-move-target">
@@ -541,7 +546,7 @@ export function LinearMoveControl({
                   )
                 : intl.formatMessage({ id: "board.move.targetState" }, { state: plan.targetState })}
             </span>
-            {untrustedSeed !== undefined ? (
+            {untrustedSeed !== undefined && !dirty ? (
               <span
                 role="status"
                 className="text-xs text-destructive"
@@ -555,7 +560,7 @@ export function LinearMoveControl({
                     // override when one exists, else the column default
                     // (plan.targetState) — never claim the default when a
                     // trusted override is kept.
-                    effectiveState: plan.targetState,
+                    effectiveState: executableState,
                   },
                 )}
               </span>
