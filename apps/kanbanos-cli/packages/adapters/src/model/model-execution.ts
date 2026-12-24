@@ -412,11 +412,6 @@ export class AiSdkModelExecution {
       if (hasEncodedTraversalForPin(parsed.pathname)) {
         throw new Error(`供应商请求 path 无效: ${parsed.protocol}//${parsed.host}`);
       }
-      // F-11: a Duo candidate whose origin is not https://gitlab.com fails
-      // closed instead of falling back to plain Anthropic fetch with the PAT.
-      if (isGitLabDuoCandidate && !isGitLabDuoWrapper) {
-        throw new Error("GitLab Duo baseURL 无效");
-      }
       let isLocal = false;
       let configuredOrigin: string | undefined;
       let configuredBasePathValue: string | undefined;
@@ -578,6 +573,14 @@ export class AiSdkModelExecution {
           configuredOrigin = configured.origin;
           configuredBasePathValue = configured.pathname.replace(/\/+$/, "");
         }
+      }
+      // F-11/F-1: Duo candidate check after baseURL validation above, so an
+      // unparseable/credential/query-bearing base surfaces its precise
+      // "供应商 baseURL 无效" error instead of being masked by this Duo
+      // error; a parseable non-gitlab.com origin still fails closed here
+      // instead of falling back to plain Anthropic fetch with the PAT.
+      if (isGitLabDuoCandidate && !isGitLabDuoWrapper) {
+        throw new Error("GitLab Duo baseURL 无效");
       }
       // F-17: compare origins after stripping any trailing FQDN dot from
       // the host (`provider.example.com.`), which URL.origin preserves.
