@@ -92,15 +92,16 @@ describe("collectConnectorDisableAttempts (F-8 case variants)", () => {
       const stripped = resolveUltrathinkHostEnv({ KANBANOS_DISABLE_CONNECTORS: bulk }, false);
       expect(ids(stripped as Record<string, string>)).toEqual(parent);
     }
-    // F-4 fail-closed + F-6: `;` realm sub-tokens drop, cluster preserved.
+    // `;` is not a separator: `swarm;realm` / `(swarm);(realm)` are single
+    // non-Realm tokens preserved verbatim (only whole realm tokens drop).
     expect(
       resolveUltrathinkHostEnv({ KANBANOS_DISABLE_CONNECTORS: "(swarm);(realm),core" }, false)
         .KANBANOS_DISABLE_CONNECTORS,
-    ).toBe("core");
+    ).toBe("(swarm);(realm),core");
     expect(
       resolveUltrathinkHostEnv({ KANBANOS_DISABLE_CONNECTORS: "swarm;realm,core" }, false)
         .KANBANOS_DISABLE_CONNECTORS,
-    ).toBe("core");
+    ).toBe("swarm;realm,core");
     expect(
       "KANBANOS_DISABLE_CONNECTORS" in
         resolveUltrathinkHostEnv({ KANBANOS_DISABLE_CONNECTORS: "realm" }, false),

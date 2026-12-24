@@ -636,9 +636,15 @@ export async function disposePerSessionRealmPlugin(
         removeRetryTimers.delete(plugin);
         return;
       }
-      // F-6: retry until removal succeeds (backoff capped at 1s, unref'd so
-      // it never keeps the process alive alone) instead of giving up after
-      // 50ms and leaking a plugin whose registry thaws later.
+      // Bounded retry: a permanently frozen registry must not spin a
+      // perpetual <=1s chain for the process lifetime (leaking the
+      // closure/plugin from GC). Give up after a finite number of attempts
+      // (backoff capped at 1s, unref'd so it never keeps the process alive
+      // alone); a later dispose call can schedule a fresh chain.
+      if (attempts >= 100) {
+        removeRetryTimers.delete(plugin);
+        return;
+      }
       const delay = Math.min(1000, 10 * 2 ** attempts);
       const timer = setTimeout(retry, delay);
       timer.unref();
@@ -1279,9 +1285,12 @@ export function bindPerSessionRealmPluginToAppClose(input: {
       // locking must NOT be copied onto this data property: writable:false/
       // configurable:false would freeze the binding permanently. Inherited
       // case installs a replaceable own property, preserving only enumerable.
-      // F-7: never freeze the binding with writable:false from an own
-      // descriptor; a configurable non-writable close must stay replaceable.
-      writable: true,
+      // Own data descriptors preserve their original writable (a
+      // non-writable configurable close stays non-writable once installed).
+      writable:
+        originalDescriptor !== undefined && "writable" in originalDescriptor
+          ? (originalDescriptor.writable ?? true)
+          : true,
       configurable: originalDescriptor?.configurable ?? true,
       enumerable: originalDescriptor?.enumerable ?? inheritedDescriptor?.enumerable ?? true,
     });

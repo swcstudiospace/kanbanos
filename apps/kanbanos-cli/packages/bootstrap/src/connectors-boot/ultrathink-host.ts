@@ -77,14 +77,15 @@ export function resolveUltrathinkHostEnv(
     // `production`, which would keep the unknown verbatim value alive for
     // downstream readers that do not normalise the same way).
     const runtimeValue = result[key]?.trim().toLowerCase();
-    // F-8: preserve a routed `on` as well as `read_only` when the overlay
-    // honours exactly that value, so direct callers do not silently lose an
-    // `on` claim. `off` is never preserved (a raw caller env
-    // `{off, development}` must not be legitimised verbatim downstream).
+    // Preserve a honoured `off` as well as routed `on`/`read_only` when the
+    // overlay honours exactly that value: already-overlaid envs are
+    // idempotent here, so a honoured canonical `off` survives and downstream
+    // children re-derive `off` instead of `on`/`read_only`. An unhonoured
+    // `off` (overlay does not emit `off`) still drops.
     const parsedRealm = parseRealmModeEnv(result[key]);
     const honoured =
       lower === "kanbanos_realm"
-        ? (parsedRealm === "read_only" || parsedRealm === "on") &&
+        ? parsedRealm !== undefined &&
           parseRealmModeEnv(overlay["KANBANOS_REALM"]) === parsedRealm
         : (runtimeValue === "development" ||
             runtimeValue === "production" ||

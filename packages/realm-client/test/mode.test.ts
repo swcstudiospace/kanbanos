@@ -554,7 +554,7 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
         { KANBANOS_DISABLE_CONNECTORS: "swarm;realm", kanbanos_disable_connectors: "core" },
         unsetPlan,
       )[REALM_DISABLE_CONNECTORS_ENV_KEY],
-    ).toBe("core");
+    ).toBe("swarm;realm,core");
     // F-4: strip-before-lowercase (collector order) — U+0130 lowercases to
     // `i` + combining dot, so lower-casing first would keep these tokens.
     expect(
@@ -664,15 +664,17 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
       applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "realm;other,swarm" }, plan)[
         REALM_DISABLE_CONNECTORS_ENV_KEY
       ],
-    ).toBe("swarm");
+    ).toBe("realm;other,swarm");
     expect(
-      REALM_DISABLE_CONNECTORS_ENV_KEY in
-        applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "swarm;realm" }, plan),
-    ).toBe(false);
+      applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "swarm;realm" }, plan)[
+        REALM_DISABLE_CONNECTORS_ENV_KEY
+      ],
+    ).toBe("swarm;realm");
     expect(
-      REALM_DISABLE_CONNECTORS_ENV_KEY in
-        applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "swarm;realm;core" }, plan),
-    ).toBe(false);
+      applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "swarm;realm;core" }, plan)[
+        REALM_DISABLE_CONNECTORS_ENV_KEY
+      ],
+    ).toBe("swarm;realm;core");
     expect(
       applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: '"realm",core' }, plan)[
         REALM_DISABLE_CONNECTORS_ENV_KEY
@@ -712,16 +714,17 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
       applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "(swarm);(realm),core" }, plan)[
         REALM_DISABLE_CONNECTORS_ENV_KEY
       ],
-    ).toBe("core");
+    ).toBe("(swarm);(realm),core");
     expect(
       applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "swarm;realm,core" }, plan)[
         REALM_DISABLE_CONNECTORS_ENV_KEY
       ],
-    ).toBe("core");
+    ).toBe("swarm;realm,core");
     expect(
-      REALM_DISABLE_CONNECTORS_ENV_KEY in
-        applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "(swarm);(realm)" }, plan),
-    ).toBe(false);
+      applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "(swarm);(realm)" }, plan)[
+        REALM_DISABLE_CONNECTORS_ENV_KEY
+      ],
+    ).toBe("(swarm);(realm)");
     expect(
       REALM_DISABLE_CONNECTORS_ENV_KEY in
         applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "realm;" }, plan),

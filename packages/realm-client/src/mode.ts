@@ -64,13 +64,9 @@ const REALM_DISABLE_ENV_KEY_SET = new Set<string>(
 function isRealmLikeBulkToken(token: string): boolean {
   const edgeStrip = (part: string): string =>
     part.replace(/^[^a-z0-9]+/i, "").replace(/[^a-z0-9]+$/i, "").toLowerCase();
-  // F-4: a `;`-containing token is one token for the downstream `[,\s]+`
-  // grammar, but any downstream `;`-splitting consumer (shell/config/future
-  // parsers) must not resurrect a realm sub-token. Fail closed: drop the
-  // whole token when any `;`-separated sub-token is realm-like.
-  if (token.includes(";")) {
-    return token.split(";").some((part) => edgeStrip(part) === "realm");
-  }
+  // `;` is not a separator in the downstream `[,\s]+` grammar: a token
+  // containing `;` is judged whole (edge-strip only), so `swarm;realm` and
+  // `(swarm);(realm)` are single non-Realm tokens preserved verbatim.
   // Strip edges FIRST, then lower-case — exactly the collector's order
   // (`collectConnectorDisableAttempts`). Lower-casing first breaks on
   // U+0130 (`İ` lowercases to `i` + combining dot): `İrealm` would keep a
