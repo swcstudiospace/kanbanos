@@ -47,8 +47,8 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
       bodies.push(await readStreamBody(init?.body));
       hop += 1;
-      if (hop === 1) return new Response(null, { status: 307, headers: { location: "/2" } });
-      if (hop === 2) return new Response(null, { status: 307, headers: { location: "/3" } });
+      if (hop === 1) return new Response(null, { status: 307, headers: { location: "/v1/2" } });
+      if (hop === 2) return new Response(null, { status: 307, headers: { location: "/v1/3" } });
       return new Response("ok", { status: 200 });
     }) as typeof fetch;
     const response = await fetchProviderUrl(undefined, "https://8.8.8.8/v1", streamingInit());
@@ -177,7 +177,7 @@ describe("fetchProviderUrl streaming redirect replay", () => {
       seen.methods.push(init?.method ?? "GET");
       seen.bodies.push(await readStreamBody(init?.body));
       hop += 1;
-      if (hop === 1) return new Response(null, { status: 301, headers: { location: "/next" } });
+      if (hop === 1) return new Response(null, { status: 301, headers: { location: "/v1/next" } });
       return new Response("ok", { status: 200 });
     }) as typeof fetch;
     const response = await fetchProviderUrl(undefined, "https://8.8.8.8/v1", streamingInit());
@@ -410,7 +410,7 @@ describe("fetchProviderUrl streaming redirect replay", () => {
       const req = init instanceof Request ? init : new Request(_url as string, init);
       seen.push(`${req.method}:${req.headers.get("authorization")}:${await req.clone().text().catch(() => "")}`);
       hop += 1;
-      if (hop === 1) return new Response(null, { status: 303, headers: { location: "/next" } });
+      if (hop === 1) return new Response(null, { status: 303, headers: { location: "/v1/next" } });
       return new Response("ok", { status: 200 });
     }) as typeof fetch;
     const request = new Request("https://8.8.8.8/v1", {
@@ -432,7 +432,7 @@ describe("fetchProviderUrl streaming redirect replay", () => {
       seen.methods.push(init?.method ?? "GET");
       seen.bodies.push(await readStreamBody(init?.body));
       hop += 1;
-      if (hop === 1) return new Response(null, { status: 303, headers: { location: "/next" } });
+      if (hop === 1) return new Response(null, { status: 303, headers: { location: "/v1/next" } });
       return new Response("ok", { status: 200 });
     }) as typeof fetch;
     const response = await fetchProviderUrl(undefined, "https://8.8.8.8/v1", { method: "HEAD" });
@@ -1122,7 +1122,7 @@ describe("fetchProviderUrl streaming redirect replay", () => {
         const { done } = await reader.read();
         if (done) break;
       }
-      return new Response(null, { status: 307, headers: { location: "/2" } });
+      return new Response(null, { status: 307, headers: { location: "/v1/2" } });
     }) as typeof fetch;
     await expect(
       fetchProviderUrl(undefined, "https://8.8.8.8/v1", {
@@ -1132,5 +1132,46 @@ describe("fetchProviderUrl streaming redirect replay", () => {
       } as RequestInit & { duplex: "half" }),
     ).rejects.toThrow("无法重放");
     expect(calls).toBe(1);
+  });
+
+  it("derives a public pin when configuredBasePath is undefined (F-4)", async () => {
+    globalThis.fetch = (async () =>
+      new Response(null, { status: 307, headers: { location: "/api/admin" } })) as typeof fetch;
+    await expect(
+      fetchProviderUrl(undefined, "https://8.8.8.8/v1", {
+        method: "POST",
+        headers: { Authorization: "Bearer [REDACTED]" },
+        body: "payload",
+      }),
+    ).rejects.toThrow();
+  });
+
+  it("fails closed for bare localhost dispatcher without pinnedFetch and scrubs secrets (F-2/F-3)", async () => {
+    const createPinnedDispatcher = vi.fn(async () => ({}));
+    let caught = "";
+    try {
+      await fetchLocalProviderUrl(
+        "https://localhost:11434/v1?key=SECRET",
+        { method: "GET" },
+        { createPinnedDispatcher },
+      );
+    } catch (error) {
+      caught = (error as Error).message;
+    }
+    expect(caught).toContain("dispatcher 无法兑现 DNS 钉住");
+    expect(caught).not.toContain("SECRET");
+    expect(createPinnedDispatcher).not.toHaveBeenCalled();
+  });
+
+  it("scrubs credentials/query from persisted local baseUrl errors (F-5)", async () => {
+    let caught = "";
+    try {
+      assertValidPersistedLocalBaseUrl("http://user:hunter2@127.0.0.1:11434/v1?key=SECRET");
+    } catch (error) {
+      caught = (error as Error).message;
+    }
+    expect(caught).not.toContain("hunter2");
+    expect(caught).not.toContain("SECRET");
+    expect(caught).toContain("127.0.0.1:11434/v1");
   });
 });

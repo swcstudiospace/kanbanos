@@ -423,9 +423,15 @@ function assertValidLocalHost(
 }
 
 export function assertValidLocalBaseUrl(value: string): void {
-  const parsed = assertValidLocalHost(value);
+  let parsed: URL;
+  try {
+    parsed = assertValidLocalHost(value);
+  } catch {
+    // F-5: host+path-only label — the raw value may embed credentials/query.
+    throw new Error(`本地供应商 baseUrl 无效: ${urlLabelForError(value)}`);
+  }
   if (parsed.search || parsed.hash) {
-    throw new Error(`本地供应商 baseUrl 无效: ${value}`);
+    throw new Error(`本地供应商 baseUrl 无效: ${urlLabelForError(value)}`);
   }
 }
 
@@ -441,9 +447,15 @@ export function assertValidLocalBaseUrl(value: string): void {
  * request origin and configured base path.
  */
 export function assertValidPersistedLocalBaseUrl(value: string): URL {
-  const parsed = assertValidLocalHost(value, { allowAnyPath: true, allowAnyPort: true });
+  let parsed: URL;
+  try {
+    parsed = assertValidLocalHost(value, { allowAnyPath: true, allowAnyPort: true });
+  } catch {
+    // F-5: host+path-only label — the raw value may embed credentials/query.
+    throw new Error(`本地供应商 baseUrl 无效: ${urlLabelForError(value)}`);
+  }
   if (parsed.search || parsed.hash) {
-    throw new Error(`本地供应商 baseUrl 无效: ${value}`);
+    throw new Error(`本地供应商 baseUrl 无效: ${urlLabelForError(value)}`);
   }
   return parsed;
 }
@@ -640,13 +652,14 @@ async function dispatchFetch(
       // F-4: fail closed unless the expando verifiably stuck — otherwise
       // pinnedFetch would run without the dispatcher and re-resolve DNS unpinned.
       if ((init as RequestInit & { dispatcher?: unknown }).dispatcher !== dispatcher) {
-        throw new Error(`供应商请求 dispatcher 无法兑现 DNS 钉住: ${url}`);
+        throw new Error(`供应商请求 dispatcher 无法兑现 DNS 钉住: ${urlLabelForError(url)}`);
       }
-      if (!options.pinnedFetch) throw new Error(`供应商请求 dispatcher 无法兑现 DNS 钉住: ${url}`);
+      if (!options.pinnedFetch)
+        throw new Error(`供应商请求 dispatcher 无法兑现 DNS 钉住: ${urlLabelForError(url)}`);
       return options.pinnedFetch(url, init as unknown as RequestInit);
     }
     if (options.pinnedFetch) return options.pinnedFetch(url, init);
-    throw new Error(`供应商请求 dispatcher 无法兑现 DNS 钉住: ${url}`);
+    throw new Error(`供应商请求 dispatcher 无法兑现 DNS 钉住: ${urlLabelForError(url)}`);
   }
   return fetch(url, init);
 }
@@ -1148,6 +1161,13 @@ async function pinFetchTargetUnchecked(
     // the validated loopback addresses (from assertDestination, else the
     // OS loopback pair) while keeping the hostname in the URL.
     if (hostname === "localhost" && options.createPinnedDispatcher) {
+      // F-3: fail closed at pin time like the DNS-name branch — a dispatcher
+      // without pinnedFetch can never be honoured by global fetch.
+      if (!options.pinnedFetch) {
+        throw new Error(
+          `供应商请求 dispatcher 无法兑现 DNS 钉住: ${urlLabelForError(rawUrl)}`,
+        );
+      }
       const fallback: PinnedAddress[] = [
         { address: "127.0.0.1", family: 4 },
         { address: "::1", family: 6 },
@@ -1707,9 +1727,11 @@ export async function fetchProviderUrl(
   // inference-prefix pin (or fail-closed "/") for an empty base, so the
   // initial request and every same-origin redirect hop stay under it
   // instead of replaying Authorization/body to any path on the origin.
+  // F-4: undefined must not skip pinning (legacy callers) — derive the pin
+  // from the initial path's first segment, exactly like the local path.
   const publicBasePathPin =
     options.configuredBasePath === undefined
-      ? undefined
+      ? firstSegmentBasePathPin(parsed.pathname)
       : resolveConfiguredBasePathPin(options.configuredBasePath, parsed.pathname);
   if (
     publicBasePathPin !== undefined &&
