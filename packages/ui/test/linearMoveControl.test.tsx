@@ -656,4 +656,81 @@ describe("LinearMoveControl wiring (F-8)", () => {
       globalThis.fetch = originalFetch;
     }
   });
+
+  it("F-22: scope-change cancellation does not leak activeMoveScopeRef — saveMapping works after the cancelled move settles", async () => {
+    const originalFetch = globalThis.fetch;
+    let resolveState: (() => void) | undefined;
+    globalThis.fetch = (async (_url: string, init?: { body?: string }) => {
+      const body = JSON.parse(init?.body ?? "{}") as { query?: string; variables?: { stateId?: string } };
+      const isMutation = body.query?.includes("issueUpdate");
+      if (isMutation) mutations.push(body.variables?.stateId ?? "");
+      if (!isMutation) {
+        return new Promise<Response>((resolve) => {
+          resolveState = () =>
+            resolve({
+              ok: true,
+              json: async () => ({
+                data: {
+                  issue: {
+                    id: "issue-1",
+                    team: {
+                      states: {
+                        nodes: [
+                          { id: "s-done", name: "Done" },
+                          { id: "s-shipped", name: "Shipped" },
+                        ],
+                      },
+                    },
+                  },
+                },
+              }),
+            } as Response);
+        });
+      }
+      return { ok: true, json: async () => ({ data: { issueUpdate: { success: true } } }) } as Response;
+    }) as typeof fetch;
+    try {
+      const container = document.createElement("div");
+      document.body.appendChild(container);
+      root = createRoot(container);
+      const onSave = vi.fn(() => true);
+      const render = (t: KanbanOSTaskMeta) =>
+        act(() => {
+          root?.render(
+            <KanbanOSIntlProvider initialLocale="en-US">
+              <ServiceProvider services={{ credentialService: { load: async () => "tok" } } as never}>
+                <LinearMoveControl
+                  task={t}
+                  onMoved={vi.fn()}
+                  columnStateOverrides={{}}
+                  onSaveColumnStateOverrides={onSave}
+                />
+              </ServiceProvider>
+            </KanbanOSIntlProvider>,
+          );
+        });
+      await render(task("t1"));
+      const moveButton = () =>
+        container.querySelector<HTMLButtonElement>(
+          '[data-testid="board-linear-move"] button[type="submit"]',
+        );
+      await act(async () => moveButton()?.click());
+      expect(moveButton()?.disabled).toBe(true); // move in flight on t1
+      await render(task("t2")); // scope change cancels the in-flight move
+      await act(async () => resolveState?.()); // cancelled move settles
+      expect(mutations).toEqual([]);
+      await act(async () =>
+        setInputValue(
+          container.querySelector<HTMLInputElement>('[data-testid="board-linear-mapping-done"]')!,
+          "Shipped",
+        ),
+      );
+      await act(async () =>
+        container.querySelector<HTMLButtonElement>('[data-testid="board-linear-mapping-save"]')?.click(),
+      );
+      expect(onSave).toHaveBeenCalledWith({ done: "Shipped" });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
 });

@@ -157,6 +157,7 @@ export function LinearMoveControl({
       // scope; a move already started under the new scope stays valid.
       if (activeMoveScopeRef.current !== scopeKey) {
         moveGenerationRef.current += 1;
+        activeMoveScopeRef.current = null;
         activeMoveInputsRef.current = null;
       }
       ownSavedSerializedRef.current = null;
