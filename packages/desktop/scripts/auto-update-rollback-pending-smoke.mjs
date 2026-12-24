@@ -96,7 +96,8 @@ const manifestHeld = new Promise((done) => { releaseManifest = done; });
 async function listen(version) {
   const server = createServer((req, res) => {
     requests.push(req.url);
-    wireHeaders.push({ url: req.url, headers: req.headers });
+    // F-16: snapshot headers by value at capture time; Node may reuse/mutate req.headers.
+    wireHeaders.push({ url: req.url, headers: { ...req.headers } });
     if (req.url === '/KanbanOS-3.19.1.AppImage') {
       res.end(packageBytes);
       return;

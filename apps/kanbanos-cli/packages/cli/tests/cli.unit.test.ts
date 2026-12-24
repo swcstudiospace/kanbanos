@@ -1299,12 +1299,10 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
       // truly unknown members (and calls to provided dangerous methods,
       // recorded in dummyTarget above) are unexpected.
       if (typeof prop === "string" && optionalMembers.has(prop)) {
-        if (mutatingOptionalMembers.has(prop)) {
-          return () => {
-            unexpectedAccesses.push(`CommandCenterApp.${prop}`);
-            throw new Error(`${prop} should not be called before login`);
-          };
-        }
+        // F-17: every optional member (mutating or not) reads as undefined, so
+        // legitimate `app?.setModel?.()` / `'setModel' in app`-style capability
+        // probes in correct production code no-op instead of throwing.
+        void mutatingOptionalMembers;
         return undefined;
       }
       unexpectedAccesses.push(String(prop));

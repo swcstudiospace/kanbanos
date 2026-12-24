@@ -27,5 +27,4 @@ pnpm dev:desktop:test
 
 ## 本地手动烟测（不是 CI 门禁）
 
-> 运行时夹具 `auto-update-source-security-smoke` 已退役（2026-12-24，SPE-52290）：其断言的登录态 Bearer 合同随 `applyGitHubUpdateProvider` 删除，夹具本体曾在修复循环中损坏/截断，故删除夹具与手动脚本入口；剩余不变量见 `autoUpdater.ts` 与工程测试。
-> 该夹具原先在 Electron 进程中执行的断言（打包态忽略 feed 覆盖、恒走 GitHub provider、检查与下载不发送 Authorization、凭据失败不进日志、`autoDownload`/`autoInstallOnAppQuit` 为 false、`--appimage` 选中 `AppImageUpdater`、`--nsis` 验签分支等）目前无可执行夹具覆盖，属未经夹具验证的声明，仅由 `autoUpdater.ts` 源码与工程测试支撑，不得引用为已实测结论。Authorization 契约见 `docs/desktop/auto-update-service-manifest.md`「Authorization 与凭据契约」。
+> 源码安全夹具 `auto-update-source-security-smoke` 已恢复（F-11/F-12）：`pnpm --filter @kanbanos/desktop test:auto-update-source-security-smoke`（支持旧 `--appimage`/`--nsis` 变体参数）可执行断言打包态忽略 feed 覆盖、恒走 GitHub provider、不注入 Authorization/`requestHeaders`、`autoDownload`/`autoInstallOnAppQuit` 为 false、`AppImageUpdater` 选择、NSIS 验签分支与 `--` 分隔符处理。注意该恢复夹具是源码/配置级检查，不是在线打包线缆证据；打包 GitHub 路径的真实线缆结论仍只由其源码级断言支撑。Authorization 契约见 `docs/desktop/auto-update-service-manifest.md`「Authorization 与凭据契约」。

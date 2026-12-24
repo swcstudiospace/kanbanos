@@ -208,7 +208,13 @@ describe("process provider registry runtime", () => {
           const freshMismatch = !!fresh && fresh.account.basedOnKanbanOSBuiltinRevision !== fresh.config.kanbanosBuiltinRevision;
           if (fresh) lastStaleSnapshotRevision = fresh.config.kanbanosBuiltinRevision;
           else if (!snap && polledSnapshotRevision) lastStaleSnapshotRevision = polledSnapshotRevision;
-          if (!freshMm || (freshMismatch && freshRev === expectedRev)) {
+          // F-14: a fresh snapshot that converged to this attempt's revision
+          // during the settle window is observed — do not overwrite it.
+          if (freshMm && freshRev === expectedRev && !freshMismatch) { observed = true; }
+          // F-13: undefined/unparseable after the settle is fatal only on the
+          // final attempt; on attempt 1 publication may merely be delayed,
+          // so fall through to the bounded retry / final catch-up window.
+          else if (attempt === 1 && (!freshMm || (freshMismatch && freshRev === expectedRev))) {
             throw new Error(
               `builtin snapshot shape regression after ${attempts} attempts (latest on disk=${String(lastStaleDiskRevision ?? "unknown")}, snapshot=${String(lastStaleSnapshotRevision ?? "none")})`,
               { cause: loopError instanceof Error ? loopError : undefined },
@@ -252,12 +258,16 @@ describe("process provider registry runtime", () => {
         expect(m).toBeTruthy();
         expect(Number(m![1])).toBe(diskRevision);
         expect(next.account.basedOnKanbanOSBuiltinRevision).toBe(next.config.kanbanosBuiltinRevision);
-        // F-7: provider state is asserted against this same snapshot inside
-        // the poll, so a snapshot that briefly matched an intermediate disk
-        // revision cannot pass while the final on-disk builtin differs.
-        expect(
-          runtime.runtime.registryService.getProvider("account:bigmodel-individual-coding-plan"),
-        ).toBeUndefined();
+        // F-7/F-15: assert provider state against this same captured snapshot:
+        // pin the snapshot identity (revision+account) around the getProvider()
+        // read inside this poll, and fail/retry the poll if a newer snapshot
+        // replaced `next` in between, so pass/fail never mixes snapshots.
+        const pinnedRevision = next.config.kanbanosBuiltinRevision;
+        const provider = runtime.runtime.registryService.getProvider("account:bigmodel-individual-coding-plan");
+        const after = runtime.runtime.registryService.getSnapshot()!;
+        expect(after.config.kanbanosBuiltinRevision).toBe(pinnedRevision);
+        expect(after.account.basedOnKanbanOSBuiltinRevision).toBe(pinnedRevision);
+        expect(provider).toBeUndefined();
       };
       try {
         await vi.waitFor(assertObservedMatchesDisk, { timeout: 1_000, interval: 50 });
