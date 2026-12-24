@@ -426,9 +426,23 @@ export function heldBackgroundNotificationCommand(
   };
 }
 
+/** 同一条 held 通知连续持久化失败的上限：到限后按丢弃结算，避免毒记录永久堵住队首。 */
+const MAX_HELD_BACKGROUND_DELIVERY_ATTEMPTS = 3;
+const heldBackgroundDeliveryAttempts = new WeakMap<object, Map<string, number>>();
+
+function heldBackgroundAttemptsFor(runtime: AgentRuntimeInternal): Map<string, number> {
+  let attempts = heldBackgroundDeliveryAttempts.get(runtime);
+  if (!attempts) {
+    attempts = new Map();
+    heldBackgroundDeliveryAttempts.set(runtime, attempts);
+  }
+  return attempts;
+}
+
 /**
  * 在用户的下一轮里投递 resume 时认领的通知（不为它单独开轮）。逐条落盘并结算账本；
- * 中途失败时未投递的仍留在队首，账本保持 admitted。
+ * 中途失败时未投递的仍留在队首，账本保持 admitted；同一条连续失败到上限后结算为
+ * discarded 并移除，让后面的通知在本轮继续投递。
  */
 export async function deliverHeldBackgroundNotifications(
   this: AgentRuntimeInternal,
@@ -451,17 +465,35 @@ export async function deliverHeldBackgroundNotifications(
       }
     } catch (error) {
       // 单条持久化失败不能中断本轮用户输入准备：已收集的条目照常返回，
-      // 失败项留在队首等待下一轮重试，账本保持 admitted。
+      // 失败项留在队首等待下一轮重试，账本保持 admitted。同一条连续失败到
+      // 上限必是确定性毒记录：结算为 discarded 并移除，否则它会永久堵住
+      // 后面所有 held 通知、账本记录也永远停在 admitted。
+      const attempts = heldBackgroundAttemptsFor(this);
+      const attempt = (attempts.get(String(command.id)) ?? 0) + 1;
+      const exhausted = attempt >= MAX_HELD_BACKGROUND_DELIVERY_ATTEMPTS;
+      if (exhausted) {
+        attempts.delete(String(command.id));
+        settleDroppedBackgroundNotification(this, command, "held_background_delivery_failed");
+      } else {
+        attempts.set(String(command.id), attempt);
+      }
       this.logger?.warn("Failed to deliver held background notification", {
         ...traceContextToLogContext(command.traceContext),
+        attempt,
         commandId: command.id,
+        discarded: exhausted,
         errorMessage: error instanceof Error ? error.message : String(error),
         event: "session_input.held_background_delivery_failed",
         module: "core.runtime",
         status: "failed",
       });
+      if (exhausted) {
+        held.shift();
+        continue;
+      }
       break;
     }
+    heldBackgroundAttemptsFor(this).delete(String(command.id));
     held.shift();
   }
   return entries;

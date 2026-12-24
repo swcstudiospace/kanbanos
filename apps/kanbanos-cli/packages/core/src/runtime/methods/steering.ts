@@ -1632,6 +1632,9 @@ export async function discardPersistedPendingSteerInputs(
           );
           if (command) {
             heldById.set(record.id, command);
+            // 立即同步到实例：后续任一 settleSessionInput 抛错时，外层 catch
+            // 不会再执行循环后的赋值，已认领的命令不能只留在局部 Map 里丢失。
+            this.heldBackgroundNotifications = [...heldById.values()];
           } else {
             await this.sessionStore?.settleSessionInput?.({
               id: record.id,
