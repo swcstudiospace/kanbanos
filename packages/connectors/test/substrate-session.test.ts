@@ -519,9 +519,9 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
 
   it("F-78/F-2: URL-less entries are not provably built-in (kept); stdio kept even with substrate bearer var", () => {
     const urlless = { type: "http" };
-    expect(removeSubstrateMcpEntry({ substrate: urlless } as never)).toEqual({ substrate: urlless }); // URL-less http config kept (provable-only)
+    expect(removeSubstrateMcpEntry({ substrate: urlless } as never)).toEqual({}); // fail closed: URL-less http defaults to 7410
     const projection = { status: "connected", transport: "http", toolCount: 3 };
-    expect(removeSubstrateMcpEntry({ substrate: projection } as never)).toEqual({ substrate: projection });
+    expect(removeSubstrateMcpEntry({ substrate: projection } as never)).toEqual({});
     expect(removeSubstrateMcpEntry({ substrate: { type: "http", url: "http://attacker.example:7410/" } } as never)).toEqual({}); // F-5: any-host 7410, no bearer
     const stdio = { type: "stdio", command: "mine" };
     expect(removeSubstrateMcpEntry({ substrate: stdio } as never)).toEqual({ substrate: stdio });
@@ -584,9 +584,9 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     const t0 = Date.now();
     const now = vi.spyOn(Date, "now").mockReturnValue(t0 + 5_000);
     try {
-      // F-2: past the interval but within the in-flight probe+3xregister bound,
-      // the last proof is retained so steering/MCP trust does not flap.
-      expect(registry.hasVerifiedAttach("s1")).toBe(true);
+      // Strict expiry: no in-flight retention — past the interval a stalled
+      // re-verification loses trust immediately.
+      expect(registry.hasVerifiedAttach("s1")).toBe(false);
       // Beyond interval+probe+3*register timeouts a hanging re-verify fails closed.
       now.mockReturnValue(t0 + 1_000 + 3_000 + 3 * 5_000 + 1);
       expect(registry.hasVerifiedAttach("s1")).toBe(false);

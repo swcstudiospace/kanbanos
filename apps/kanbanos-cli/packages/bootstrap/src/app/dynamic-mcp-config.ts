@@ -80,8 +80,9 @@ export async function createAppMcpConfigurationSource(input: {
     prepare(servers, pluginServers, enabled) {
       // F-10: memoize on input identity + cheap getter values so frequent
       // getSnapshot reads do not redo full assembly when nothing changed.
-      // F-11: substrateEnabled only drives toggle-off removal; no built-in
-      // substrate entry is auto-merged when enabled (phoenix-supervision §7).
+      // substrateEnabled===true (live env getter: fresh verified attach for
+      // this session) merges the bearer-less 7410 entry in
+      // resolveEffectiveMcpConfiguration; false only removes it (§7).
       const substrateEnabled =
         options.env?.["KANBANOS_SUBSTRATE_ENABLED"] === undefined
           ? undefined

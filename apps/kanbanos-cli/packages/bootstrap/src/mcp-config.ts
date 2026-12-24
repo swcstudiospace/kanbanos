@@ -15,7 +15,7 @@ import {
   KANBANOS_CUA_PLUGIN_AUTHORITY_ENV_KEY,
   KANBANOS_PLUGIN_ID_ENV_KEY,
 } from "@kanbanos/shared";
-import { removeSubstrateMcpEntry } from "@kanbanos/connectors";
+import { mergeSubstrateMcpEntry, removeSubstrateMcpEntry } from "@kanbanos/connectors";
 
 export { KANBANOS_CUA_BROKER_SOCKET_ENV_KEY as KANBANOS_CUA_BROKER_SOCKET_ENV } from "@kanbanos/shared";
 // 保留环境变量名供旧诊断脚本读取；迁移后的配置路径不会据此启动独立 CUA MCP。
@@ -230,7 +230,7 @@ export function resolveEffectiveMcpConfiguration(input: {
   explicit?: Partial<McpConfigurationSnapshot>;
   builtInServers?: Record<string, McpServerConfig>;
   computerUse?: boolean;
-  /** F-11: no built-in substrate entry is auto-merged (spec §7); `false` only removes 7410 entries, `true`/absent merges nothing. */
+  /** Spec §7: `true` (entrypoint reports it only on a fresh HMAC-verified attach) merges the bearer-less 7410 entry at lowest precedence; `false` removes 7410 entries; absent merges/removes nothing. */
   substrateEnabled?: boolean;
 }): { configuredServers: Record<string, McpServerConfig>; mcp: McpConfigurationSnapshot } {
   // F-51: JS callers may pass null/non-object server maps; `"substrate" in null` and
@@ -275,15 +275,21 @@ export function resolveEffectiveMcpConfiguration(input: {
   );
   const builtInServers = asRecord(input.builtInServers);
   const configured: Record<string, McpServerConfig> = {
-    // No built-in substrate entry is auto-merged on substrateEnabled===true:
-    // the boolean alone (e.g. a bare KANBANOS_SUBSTRATE_ENABLED=1 env) must
-    // never materialize a trusted 7410 entry a squatter can pose as. Only a
-    // caller supplying its own entry — or the entrypoint's explicit merge
-    // after a fresh HMAC-verified attach — may add one; false only removes.
     ...pluginServers,
     ...explicitServers,
     ...builtInServers,
   };
+  // Spec §7/acceptance 16: substrateEnabled===true means the protocol
+  // entrypoint already verified a fresh HMAC attach for this session, so
+  // merge the bearer-less 7410 entry at lowest precedence (an explicit
+  // same-name entry always wins via mergeSubstrateMcpEntry).
+  if (input.substrateEnabled === true) {
+    const merged = mergeSubstrateMcpEntry(configured);
+    for (const key of Object.keys(configured)) {
+      if (!(key in merged)) delete configured[key];
+    }
+    Object.assign(configured, merged);
+  }
   // F-8: never hand out a shared/cached entry object for the substrate server —
   // clone it so downstream mutation cannot leak a stale built-in entry into a
   // later (e.g. non-protocol, substrateEnabled===undefined) configuration.

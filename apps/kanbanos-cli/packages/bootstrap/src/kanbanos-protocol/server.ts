@@ -352,8 +352,8 @@ export class KanbanOSProtocolAgentServer {
     // proved post-reload: a provably live substrate entry (7410-targeting
     // or SUBSTRATE_TOKEN-bearing, via isLiveSubstrate) throws so the
     // entrypoint retry/evict path fires instead of treating it as success.
-    // Provable-only: URL-less projections cannot prove a 7410 target, so
-    // isLiveSubstrateMcpEntryStillPresent does not treat them as still-live.
+    // Fail closed: URL-less connected/connecting projections are treated
+    // as still-live by isLiveSubstrateMcpEntryStillPresent.
     const substrate = this.context.substrate;
     if (substrate === undefined) return;
     const trustedNow =

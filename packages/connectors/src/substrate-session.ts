@@ -669,8 +669,18 @@ export class SubstrateSessionRegistry {
     // token and the verifier; unknown senders live or die by the verifier
     // alone, which production wires fail-closed for senders with no local
     // attached record). The verifier is never bypassed for known senders.
+    // A stale local sender (attached agentId match excluded by the strict
+    // freshness filter above) must not re-enter via the verifier-only branch.
+    const staleLocalSender = [...this.#sessions.values()].some(
+      (other) =>
+        other.sessionId !== record.sessionId &&
+        other.state === "attached" &&
+        other.agentId === request.fromAgentId &&
+        !this.#isStrictlyFreshlyVerified(other),
+    );
     const authenticated =
       !ambiguousSender &&
+      !staleLocalSender &&
       (senderRecord !== undefined
         ? tokenOk && (verifier === undefined || verifier(request))
         : verifier !== undefined && verifier(request));
@@ -723,7 +733,14 @@ export class SubstrateSessionRegistry {
           );
         return tokenOk && (verifier === undefined || verifier(request));
       }
-      return verifier !== undefined && verifier(request);
+      const staleLocalSender = [...this.#sessions.values()].some(
+        (other) =>
+          other.sessionId !== record.sessionId &&
+          other.state === "attached" &&
+          other.agentId === request.fromAgentId &&
+          !this.#isStrictlyFreshlyVerified(other),
+      );
+      return !staleLocalSender && verifier !== undefined && verifier(request);
     });
     return stillAuthenticated.map((request) => ({
       requestId: request.requestId,
@@ -817,22 +834,11 @@ export class SubstrateSessionRegistry {
    *  re-verification (or a squatter taking 7410 after the genuine Substrate died) fails
    *  closed instead of trusting the last proof indefinitely. */
   #isFreshlyVerified(record: SessionRecord): boolean {
-    if (record.state !== "attached" || !record.registered || record.verifiedAt === undefined) return false;
-    const interval = this.#deps.reverifyIntervalMs ?? SUBSTRATE_REVERIFY_INTERVAL_MS;
-    const age = Date.now() - record.verifiedAt;
-    // F-3: a future verifiedAt (clock skew) is not trustworthy proof — fail closed.
-    if (!(interval > 0) || age < 0) return false;
-    // F-3: retain the last proof only while a re-verification is genuinely
-    // in flight (#runAttach sets reverifyInFlight for attached sessions),
-    // bounded by interval + probe timeout + 3*register timeouts (the
-    // register round-trips) so a hanging probe/register fails closed at
-    // that bound instead of flapping hasVerifiedAttach/MCP/steering at
-    // every 1s cycle. With no re-verification in flight, expiry is
-    // exactly the interval.
-    const bound = record.reverifyInFlight
-      ? interval + SUBSTRATE_PROBE_TIMEOUT_MS + 3 * SUBSTRATE_REGISTER_TIMEOUT_MS
-      : interval;
-    return age <= bound;
+    // Strict expiry with NO in-flight retention: a squatter that binds
+    // 7410 after genuine Substrate exits and stalls probe/register must
+    // lose trust at the interval, not after ~19s of retained proof.
+    // #isStrictlyFreshlyVerified is the same gate; keep one implementation.
+    return this.#isStrictlyFreshlyVerified(record);
   }
 
   /** Steering-only freshness: strict interval expiry, never the in-flight

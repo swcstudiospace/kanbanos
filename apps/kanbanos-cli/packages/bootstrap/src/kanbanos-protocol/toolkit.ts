@@ -111,12 +111,11 @@ export async function receiveSubstrateSteering(
  * terminal statuses, prove unreachable and return false.
  */
 export function isLiveSubstrateMcpEntryStillPresent(entry: unknown): boolean {
-  // Provable-only (matching removeSubstrateMcpEntry): the real listMcpServers
-  // projection carries no URL for ANY entry, so a URL-less connected entry
-  // cannot prove a 7410 target — a legitimate distinct-port user entry kept
-  // by removal looks identical to a failed revocation. Only entries provably
-  // targeting 7410 or bearing SUBSTRATE_TOKEN count as still-live; all other
-  // entries report not-applied (no retry/evict/destroy) instead of data loss.
+  // Fail closed (see doc comment above): isProvablyLiveSubstrateMcpEntry
+  // returns true for 7410/bearer entries and for URL-less non-stdio
+  // projections reporting connected/connecting, so toggle-off and
+  // refreshSessionMcpTrust retry/evict instead of reporting success while
+  // a URL-less entry still defaults to 127.0.0.1:7410.
   return isProvablyLiveSubstrateMcpEntry(entry);
 }
 
@@ -156,8 +155,8 @@ export async function toggleToolkitTool(
             live !== null && typeof live === "object"
               ? (live as Record<string, unknown>)["substrate"]
               : undefined;
-          // Provable-only: URL-less projections cannot prove a 7410 target
-          // (see isLiveSubstrateMcpEntryStillPresent), so they do not evict.
+          // Fail closed: URL-less connected/connecting projections count as
+          // still-live (see isLiveSubstrateMcpEntryStillPresent) and evict.
           if (isLiveSubstrateMcpEntryStillPresent(entry)) {
             throw Object.assign(new Error("substrate MCP entry still live after toggle-off reload"), {
               provablyLive: true as const,
