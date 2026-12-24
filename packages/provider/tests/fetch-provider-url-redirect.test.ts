@@ -312,6 +312,18 @@ describe("fetchProviderUrl streaming redirect replay", () => {
         { configuredBasePath: "/" },
       ),
     ).rejects.toThrow();
+    // F-3: /api is not a root inference prefix — a root base must fail
+    // closed for /api/... instead of pinning redirects to the /api family
+    // (an explicitly configured /api base above still pins to /api).
+    globalThis.fetch = vi.fn(async () => new Response("ok", { status: 200 })) as typeof fetch;
+    await expect(
+      fetchLocalProviderUrl(
+        "http://127.0.0.1:11434/api/chat/completions",
+        { method: "POST", headers: { Authorization: "Bearer [REDACTED]" }, body: "payload" },
+        { configuredBasePath: "" },
+      ),
+    ).rejects.toThrow();
+    expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 
   it("allows legitimate encoded model names (%2e/%2f/%5c in-segment) but rejects decoded traversal", async () => {

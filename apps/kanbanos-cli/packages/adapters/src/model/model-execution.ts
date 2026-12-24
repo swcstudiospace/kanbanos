@@ -511,7 +511,7 @@ export class AiSdkModelExecution {
         !hasEncodedTraversalForPin(parsed.pathname) &&
         duoDecodedPath.replace(/\\/g, "/").startsWith("/ai/v1/proxy/anthropic/") &&
         pinnedOrigin !== undefined &&
-        new URL(pinnedOrigin).hostname === "gitlab.com";
+        pinnedOrigin === "https://gitlab.com";
       if (!isLocal && pinnedOrigin && parsedOrigin !== pinnedOrigin && !isGitLabDuoRewrite) {
         throw new Error(`供应商请求 origin 与配置不一致: ${parsed.origin}`);
       }
@@ -552,11 +552,11 @@ export class AiSdkModelExecution {
         Agent: new (options: unknown) => unknown;
         fetch: (input: string, init?: RequestInit) => Promise<Response>;
       }> | undefined;
-      // F-14/F-15: variable specifier + @vite-ignore so bundlers do not
-      // statically resolve the Node-only undici package at build time.
-      const undiciSpecifier: string = "undici";
+      // Literal specifier so bundlers/static checks resolve undici at build
+      // time (declared dependency); a variable specifier would defer a
+      // missing-module failure to runtime.
       const loadUndici = () =>
-        (undiciPromise ??= import(/* @vite-ignore */ undiciSpecifier) as Promise<{
+        (undiciPromise ??= import("undici") as unknown as Promise<{
           Agent: new (options: unknown) => unknown;
           fetch: (input: string, init?: RequestInit) => Promise<Response>;
         }>);
@@ -569,7 +569,9 @@ export class AiSdkModelExecution {
                 ? "/ai/v1/proxy/anthropic"
                 : (configuredBasePathValue ?? ""),
             }),
-        ...(!isLocal ? { configuredOrigin: parsedOrigin } : {}),
+        ...(configuredOrigin
+          ? { configuredOrigin: isGitLabDuoRewrite ? parsedOrigin : configuredOrigin }
+          : { configuredOrigin: parsedOrigin }),
         ...({
               // F-79: pin via an undici dispatcher whose lookup returns only
               // the validated addresses, keeping the original hostname for
@@ -880,11 +882,11 @@ function isChatGptBaseUrl(baseURL: string | undefined): boolean {
   }
 }
 
-/** 仅当配置的 baseURL 指向 gitlab.com 时才启用 duo 换取（exchange 固定到 gitlab.com，防 PAT 外发）。 */
+/** 仅当配置的 baseURL 精确为 https://gitlab.com 时才启用 duo 换取（exchange 固定到 gitlab.com，防 PAT 外发）。 */
 function isGitLabComBaseUrl(baseURL: string | undefined): boolean {
   if (!baseURL) return false;
   try {
-    return new URL(baseURL).hostname === "gitlab.com";
+    return normalizeProviderOrigin(new URL(baseURL).origin) === "https://gitlab.com";
   } catch {
     return false;
   }

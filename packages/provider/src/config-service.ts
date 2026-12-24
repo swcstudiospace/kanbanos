@@ -1280,7 +1280,7 @@ function initAfterRedirectWithReplay(
 
 
 /** Explicit inference-prefix allowlist for root/empty configured bases. */
-const LOCAL_INFERENCE_PREFIXES = ["/v1", "/v1beta", "/anthropic", "/openai", "/api"] as const;
+const LOCAL_INFERENCE_PREFIXES = ["/v1", "/v1beta", "/anthropic", "/openai"] as const;
 
 function inferencePrefixForPath(pathname: string): string | null {
   const decoded = decodePathFully(pathname);
@@ -1467,7 +1467,7 @@ export async function fetchLocalProviderUrl(
       await cancelRedirectResponseBody(response);
       if (hop === 5) throw new Error("本地供应商重定向过多");
       const previousUrl = current;
-      current = assertValidLocalRedirectTarget(current, location, options.configuredBasePath, options.configuredOrigin);
+      current = assertValidLocalRedirectTarget(current, location, options.configuredBasePath, options.configuredOrigin ?? parsed.origin);
       // Per-hop credential crossing: judged against the previous hop (not
       // the original URL), on origin + normalized pathname + query string,
       // so a same-pathname query change (?admin=1) or a later hop returning
