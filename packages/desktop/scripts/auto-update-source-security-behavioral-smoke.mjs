@@ -28,8 +28,8 @@ import { _electron } from "playwright-core";
 
 // F-11: --platform-leg (wired into the main package gate) selects the
 // packaged-format leg for this host: AppImage on Linux, NSIS on win32.
-// Other platforms have no AppImage/NSIS packaging and FAIL loud (exit 1,
-// never SKIP+pass); standalone --appimage/--nsis also stay fail-loud.
+// Other platforms have no AppImage/NSIS packaging and SKIP+exit 0 (no
+// platform evidence); standalone --appimage/--nsis stay fail-loud.
 if (process.argv.includes("--platform-leg")) {
   if (process.platform === "linux") process.argv.push("--appimage");
   else if (process.platform === "win32") process.argv.push("--nsis");
@@ -397,10 +397,13 @@ if (process.env.KANBANOS_BEHAVIORAL_VARIANT === 'nsis' && process.platform === '
   const retryFirstPsSawInstaller = (globalThis.__mockVerifyCalls?.ps.slice(retryPsBefore).join('\n') ?? '').includes('update.exe');
   const wireBeforeRetry = wire.length;
   globalThis.__mockNativeVerdict = { value: { result: 'valid', subject: 'CN=KanbanOS' } };
-  runtimeOrder.length = 0;
+  // F-12: clear logs + snapshot PS count before the SECOND click so the
+  // valid retry's logs/PS delta cannot inherit the first click's PS line.
+  const retrySecondPsBefore = globalThis.__mockVerifyCalls?.ps.length ?? 0;
+  runtimeOrder.length = 0; globalThis.__smokeLogs.length = 0;
   const retryRejected = await clickInstall();
   await settle();
-  nsisRuntime.valid = { installOrder: runtimeOrder.join(','), rejected: retryRejected, verificationKind: getAutoUpdaterState().installVerification?.kind ?? null, logs: [...globalThis.__smokeLogs] };
+  nsisRuntime.valid = { installOrder: runtimeOrder.join(','), rejected: retryRejected, verificationKind: getAutoUpdaterState().installVerification?.kind ?? null, logs: [...globalThis.__smokeLogs], psCalls: (globalThis.__mockVerifyCalls?.ps.length ?? 0) - retrySecondPsBefore };
   nsisRuntime.detailed = { emptySigner, nativeInvalid, retryablePsInvalid, nonRetryable, psUnknownStatus, retryFirstKind, retryFirstPsSawInstaller, retryNativeCalls: (globalThis.__mockVerifyCalls?.native.length ?? 0) - retryNativeBefore, retryWireDelta: wire.length - wireBeforeRetry };
   setPackaged(false);
 }
@@ -630,6 +633,7 @@ assert.ok(result.init, "init snapshot must be recorded before per-scenario clear
 assert.equal(result.startupConfigCases?.argv, "http://argv/feed", "startup argv feed must be honored (unpackaged)");
 assert.equal(result.startupConfigCases?.argvAfterDelimiter, undefined, "startup argv after -- must be ignored");
 assert.equal(result.startupConfigCases?.env, "http://env/feed", "startup env feed must be honored (unpackaged)");
+assert.equal(result.startupConfigCases?.envAfterDelimiterOnly, undefined, "startup delimiter-only argv (no env feed) must yield no feed");
 // F-17: packaged leg executed — mocked isPackaged=true must ignore feeds.
 assert.equal(result.startupConfigCases?.packagedMocked, true, "packaged isPackaged mock must take effect for executed packaged-leg check");
 assert.equal(result.startupConfigCases?.packagedFeedUrl, undefined, "packaged (mocked isPackaged) must ignore argv/env feed overrides at runtime");
@@ -884,10 +888,13 @@ if (variant === "nsis" && result.platform === "win32") {
     null,
     "--nsis runtime: signed fixture install must be admitted",
   );
-  assert.match(
+  // F-12: valid native verdict on the retry click must not run PowerShell;
+  // logs were cleared before that click in the fixture.
+  assert.equal(result.nsisRuntime.valid.psCalls, 0, "--nsis runtime: native valid must not fall through to PowerShell");
+  assert.doesNotMatch(
     (result.nsisRuntime.valid.logs ?? []).join("\n"),
     /trying Windows PowerShell signature verification once/,
-    "--nsis runtime: PowerShell fallback must run on the signed fixture",
+    "--nsis runtime: PowerShell fallback must not run on the signed fixture retry",
   );
   // F-11 (this round): behavioral verdict-matrix assertions — codes and
   // mappings are exercised through the real verify code path, so a wrong

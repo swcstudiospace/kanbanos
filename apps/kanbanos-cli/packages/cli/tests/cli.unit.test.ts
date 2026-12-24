@@ -1256,18 +1256,16 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
   // F-18 (round-2): provided optional keys are a hand list checked against
   // the dummy target at compile time — deriving them from the target alone
   // let a new optional member added to both interface and dummy silently
-  // vanish from the expected-optional set (never flagged). Now either side
-  // drifting without the other is a type error.
-  // F-11: derive the provided set from the hand list, not `keyof typeof
-  // dummyTarget` — dummyTarget's annotation (`Partial<CommandCenterApp>`)
-  // makes its keyof every CommandCenterApp key, so Extract would yield all
-  // optional keys and _providedExhaustive would collapse to never. List-to-
-  // dummy drift is still caught by the runtime Object.keys assertion below.
+  // vanish from the expected-optional set (never flagged). Optional-side
+  // drift is a type error via _optionalMembersExhaustive below; provided-
+  // list drift is caught by the `satisfies` clause + runtime keys assert.
+  // F-15: no compile-time provided-set exhaustiveness check — deriving it
+  // from dummyTarget collapses (its `Partial<CommandCenterApp>` annotation
+  // makes keyof every CommandCenterApp key), and aliasing it to the hand
+  // list made the check tautologically true. Provided-list drift is caught
+  // by the `satisfies` clause here and the runtime Object.keys assert below.
   const providedOptionalList = ["getLocale", "getModel", "getTheme", "getThoughtLevel", "listModels", "listThoughtLevels"] as const satisfies readonly _OptionalKeys[];
   type _ProvidedListKeys = (typeof providedOptionalList)[number];
-  type _ProvidedOptionalKeys = _ProvidedListKeys;
-  const _providedExhaustive: [_ProvidedListKeys] extends [_ProvidedOptionalKeys] ? ([_ProvidedOptionalKeys] extends [_ProvidedListKeys] ? true : never) : never = true;
-  void _providedExhaustive;
   type _ExpectedOptional = Exclude<_OptionalKeys, _ProvidedListKeys>;
   const optionalMemberList = [
     "getMode", "getCurrentModelOption", "loadSessionTranscript", "readSubagents",
@@ -1283,7 +1281,7 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
   const _optionalMembersExhaustive: [_ListKeys] extends [_ExpectedOptional] ? ([_ExpectedOptional] extends [_ListKeys] ? true : never) : never = true;
   void _optionalMembersExhaustive;
   // F-16: runtime (not just compile-time) exhaustiveness — Vitest strips types,
-  // so _providedExhaustive/_optionalMembersExhaustive are vacuously true at
+  // so _optionalMembersExhaustive is vacuously true at
   // runtime. Fail loudly here if the hand lists drift from dummyTarget/required.
   // F-14 (this round): the list is tied to the derived required keys —
   // exhaustiveness is a compile-time check here, and the runtime key

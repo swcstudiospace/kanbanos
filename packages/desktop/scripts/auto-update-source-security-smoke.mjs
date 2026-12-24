@@ -17,8 +17,9 @@
 // packaged app — that remains packaged-Windows acceptance, so do not
 // call either run a restored packaged-path security gate.
 // Login-state scenarios (present/switch/logout/illegal/throw), download-
-// carries-no-token, log-leak, and NSIS runtime signature verification have
-// NO executable coverage here (generic-feed wire coverage lives in the
+// carries-no-token, and log-leak have NO executable coverage here
+// (NSIS verifier verdicts execute below on every platform — F-16;
+// generic-feed wire coverage lives in the
 // behavioral smoke's unpackaged generic path and in
 // auto-update-rollback-pending-smoke.mjs; neither covers the packaged
 // GitHub provider wire). Legacy --appimage/--nsis flags
@@ -159,7 +160,7 @@ function findMatchingBrace(s, open) {
       if (depth === 0) return i + 1;
     }
     if (!/\s/.test(c)) {
-      if (/[A-Za-z0-9_$]/.test(c) && lastWord === "") wordPrecededByDot = prevSig === ".";
+      if (/[A-Za-z0-9_$]/.test(c) && lastWord === "") wordPrecededByDot = lastSig === ".";
       prevSig = lastSig;
       lastSig = c;
       lastWord = /[A-Za-z0-9_$]/.test(c) ? lastWord + c : "";
@@ -224,7 +225,7 @@ function findMatchingParen(s, open) {
     }
     if (c === "(") depth++;
     else if (c === ")") { depth--; if (depth === 0) return i + 1; }
-    if (!/\s/.test(c)) { if (/[A-Za-z0-9_$]/.test(c) && lastWord === "") wordPrecededByDot = prevSig === "."; prevSig = lastSig; lastSig = c; lastWord = /[A-Za-z0-9_$]/.test(c) ? lastWord + c : ""; }
+    if (!/\s/.test(c)) { if (/[A-Za-z0-9_$]/.test(c) && lastWord === "") wordPrecededByDot = lastSig === "."; prevSig = lastSig; lastSig = c; lastWord = /[A-Za-z0-9_$]/.test(c) ? lastWord + c : ""; }
   }
   return -1;
 }
@@ -278,6 +279,10 @@ function findFunctionBodyOpen(s, start) {
 // regex literal (which would swallow braces and hide later body content).
 for (const synthetic of [
   "function f(){ let q = count++ / total; return { resolveKanbanOSJwtToken: 1 }; }",
+  // F-13: member-access keywords (x.in / x.return) are not bare keywords,
+  // so a following slash is division, not a regex literal start.
+  "function f(){ let q = x.in / total; return { resolveKanbanOSJwtToken: 1 }; }",
+  "function f(){ let q = x.return / total; return { resolveKanbanOSJwtToken: 1 }; }",
   "function f(){ let q = {k:1} / 2; return {}; }",
   // F-14: char immediately after a template interpolation's '}' must not
   // be swallowed, and nested braces inside ${...} must not truncate body.
@@ -556,7 +561,7 @@ function stripComments(s, preserveTemplateRaw = false) {
     }
     out += c;
     if (!/\s/.test(c)) {
-      if (/[A-Za-z0-9_$]/.test(c) && lastWord === "") wordPrecededByDot = prevSig === ".";
+      if (/[A-Za-z0-9_$]/.test(c) && lastWord === "") wordPrecededByDot = lastSig === ".";
       prevSig = lastSig;
       lastSig = c;
       lastWord = /[A-Za-z0-9_$]/.test(c) ? lastWord + c : "";
@@ -600,6 +605,75 @@ assert.match(
   /subject\.trim\(\) \? null : "invalid"/,
   "F-34: empty signer must be invalid",
 );
+// F-16: executable NSIS verdict scenarios on every platform — the headline
+// gate runs this smoke unconditionally, so execute the extracted verifier
+// (+ checkedSigner + trust sets) with mocked execFile/PS here instead of
+// relying only on the win32 behavioral leg a mapping regression can miss
+// on Linux/macOS.
+{
+  const retryableSetText = src.match(/const RETRYABLE_NATIVE_TRUST_CODES = new Set\(\[[\s\S]*?\]\);/)?.[0];
+  const invalidPsSetText = src.match(/const INVALID_POWERSHELL_SIGNATURE_STATUSES = new Set\(\[[\s\S]*?\]\);/)?.[0];
+  assert.ok(retryableSetText && invalidPsSetText, "F-16: trust-code sets must exist for executable verdict scenarios");
+  let mockNative = null;
+  let mockPs = null;
+  const psPaths = [];
+  const execFileStub = (_file, _args, _opts, cb) => {
+    if (mockNative?.error) cb(new Error(mockNative.error));
+    else cb(null, JSON.stringify(mockNative?.value), "");
+  };
+  const psStub = async (p) => {
+    psPaths.push(p);
+    if (mockPs?.error) throw new Error(mockPs.error);
+    return mockPs.value;
+  };
+  // F-16 fix: extracted bodies are TypeScript — translate signatures and
+  // annotations (`subject: unknown`, `installerPath: string`,
+  // `Promise<...>`, the `result: {...} | null` annotation) to JS first,
+  // otherwise new Function throws SyntaxError before any scenario runs.
+  const checkedJs = boundedBody("function checkedSigner").replace(
+    /function checkedSigner\(subject: unknown\):[^{]*\{/,
+    "function checkedSigner(subject) {",
+  );
+  const verifyJs = boundedBody("async function verifyWindowsUpdateInstaller")
+    .replace(
+      /async function verifyWindowsUpdateInstaller\([\s\S]*?\):[^{]*\{/,
+      "async function verifyWindowsUpdateInstaller(installerPath) {",
+    )
+    .replace(/new Promise<string>/g, "new Promise")
+    .replace(/const result: \{[\s\S]*?\} \| null/, "const result");
+  assert.ok(
+    checkedJs.startsWith("function checkedSigner(subject)") &&
+      verifyJs.startsWith("async function verifyWindowsUpdateInstaller(installerPath)"),
+    "F-16: extracted signatures must translate to JS (signature drift)",
+  );
+  assert.doesNotMatch(
+    `${checkedJs}\n${verifyJs}`,
+    /:\s*(?:string|unknown)\b|Promise<|\)\s*:\s*Promise/,
+    "F-16: translated verifier must contain no TypeScript annotations",
+  );
+  // oxlint-disable-next-line no-new-func -- executing the extracted product verifier in-process is the point of this smoke
+  const makeVerify = new Function("execFile", "join", "logger", "readWindowsAuthenticodeSignature", `${retryableSetText}\n${invalidPsSetText}\n${checkedJs}\n${verifyJs}\nreturn verifyWindowsUpdateInstaller;`);
+  const runVerify = makeVerify(execFileStub, () => "kanbanos-update-signature.exe", { warn() {}, info() {} }, psStub);
+  const verdictScenarios = [
+    ["native valid", { value: { result: "valid", subject: "CN=KanbanOS" } }, { value: { status: 0, subject: "CN=PS" } }, null, 0],
+    ["native valid empty signer", { value: { result: "valid", subject: "  " } }, { value: { status: 0, subject: "CN=PS" } }, "invalid", 0],
+    ["native invalid", { value: { result: "invalid", code: 0x800b0100 } }, { value: { status: 0, subject: "CN=PS" } }, "invalid", 0],
+    ["retryable offline -> PS valid", { value: { result: "unavailable", code: 0x80092013 } }, { value: { status: 0, subject: "CN=PS" } }, null, 1],
+    ["retryable revocation -> PS status 3", { value: { result: "unavailable", code: 0x800b010e } }, { value: { status: 3, subject: "" } }, "invalid", 1],
+    ["retryable -> PS unknown status", { value: { result: "unavailable", code: 0x80092013 } }, { value: { status: 1, subject: "" } }, "unavailable", 1],
+    ["retryable -> PS error", { value: { result: "unavailable", code: 0x80092013 } }, { error: "powershell query failed" }, "unavailable", 1],
+    ["non-retryable unavailable", { value: { result: "unavailable", code: 0x800b0004 } }, { value: { status: 0, subject: "CN=PS" } }, "unavailable", 0],
+    ["helper error -> PS status 2", { error: "native helper absent" }, { value: { status: 2, subject: "" } }, "invalid", 1],
+  ];
+  for (const [name, native, ps, expected, expectedPsCalls] of verdictScenarios) {
+    mockNative = native;
+    mockPs = ps;
+    psPaths.length = 0;
+    assert.equal(await runVerify("update.exe"), expected, `F-16: verdict scenario "${name}"`);
+    assert.equal(psPaths.length, expectedPsCalls, `F-16: verdict scenario "${name}" PowerShell call count`);
+    if (expectedPsCalls > 0) assert.ok(psPaths[0].includes("update.exe"), `F-16: verdict scenario "${name}" must verify the same installer path`);
+  }
+}
 const installBody = stripComments(boundedBody("async function quitAndInstallUpdate"));
 const vIdx = installBody.indexOf("await verifyWindowsUpdateInstaller(installerPath)");
 const prepIdx = installBody.indexOf("await onBeforeQuitAndInstall?.()");
