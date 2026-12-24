@@ -67,7 +67,6 @@ export class ExpertWorkflowRuntimeContext {
         status: "pending",
       })),
       recoveryActions: [],
-      ownerPid: process.pid,
       runId,
       schemaVersion: 1,
       sessionId: options.sessionId,

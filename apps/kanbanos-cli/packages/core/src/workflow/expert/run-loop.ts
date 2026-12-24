@@ -44,22 +44,6 @@ export async function continueRun(
       }
 
       const phase = snapshot.phases.find((item) => item.phase === phaseDefinition.phase);
-      // Persisted pass verdict whose phase/graph completion never landed
-      // (crash after the verdict write): mark both completed before skipping,
-      // so the finished run does not report the critic phase still pending.
-      if (
-        phaseDefinition.behavior === "critic" &&
-        phase?.status !== "completed" &&
-        snapshot.critics?.[phaseDefinition.phase]?.verdict === "pass"
-      ) {
-        snapshot = ctx.updatePhase(snapshot, phaseDefinition.phase, {
-          completedAt: ctx.timestamp(),
-          error: undefined,
-          status: "completed",
-        });
-        await ctx.store.writeSnapshot(snapshot, { signal: options.abortSignal });
-        await ctx.appendGraphStatus(snapshot, phaseDefinition.phase, "completed", options.abortSignal);
-      }
       // A critic phase only counts as done once a passing verdict is on record.
       if (
         (phase?.status === "completed" &&
@@ -126,31 +110,21 @@ export async function continueRun(
     // non-budget fields and its reset budgets win — otherwise re-reading
     // the store resurrects the pre-resume graph and cleared budgets.
     const storedIsOlder = stored.updatedAt < snapshot.updatedAt;
-    // Preserve absent budgets as absent: merging into `{}` would materialize
-    // critics:{}/errorStreaks:{} on every paused snapshot.
-    const mergeBudgets = <T,>(
-      a?: Record<string, T>,
-      b?: Record<string, T>,
-      c?: Record<string, T>,
-    ): Record<string, T> | undefined => {
-      const merged = { ...a, ...b, ...c };
-      return Object.keys(merged).length > 0 ? merged : undefined;
-    };
     const latest = {
       ...(storedIsOlder ? snapshot : stored),
       // Stored/scheduler entries win for overlapping phases: they are the
       // newest persisted budgets (e.g. a critic-hold verdict), while
       // `snapshot` here is the pre-phase-run snapshot.
-      critics: mergeBudgets(
-        snapshot.critics,
-        storedIsOlder ? undefined : stored.critics,
-        schedulerSnapshot?.critics,
-      ),
-      errorStreaks: mergeBudgets(
-        snapshot.errorStreaks,
-        storedIsOlder ? undefined : stored.errorStreaks,
-        schedulerSnapshot?.errorStreaks,
-      ),
+      critics: {
+        ...snapshot.critics,
+        ...(storedIsOlder ? {} : stored.critics),
+        ...schedulerSnapshot?.critics,
+      },
+      errorStreaks: {
+        ...snapshot.errorStreaks,
+        ...(storedIsOlder ? {} : stored.errorStreaks),
+        ...schedulerSnapshot?.errorStreaks,
+      },
     };
     const errorMessage = error instanceof Error ? error.message : String(error);
     if (options.abortSignal?.aborted) {

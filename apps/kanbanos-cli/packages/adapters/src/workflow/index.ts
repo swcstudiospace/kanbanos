@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { appendFile, link, mkdir, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, extname, isAbsolute, join, normalize, parse } from "node:path";
 import type {
@@ -139,50 +139,18 @@ export class NodeWorkflowStore implements WorkflowStorePort {
     // land between the read and the rename and be silently clobbered.
     const lockPath = `${this.snapshotPath(next.runId)}.lock`;
     await mkdir(dirname(lockPath), { recursive: true });
-    const token = randomUUID();
-    let observedKey: string | undefined;
-    let observedSince = 0;
+    const deadline = Date.now() + 10_000;
     for (;;) {
       throwIfAborted(options?.signal, "Workflow snapshot write cancelled");
       try {
-        await writeFile(lockPath, `${process.pid}\n${token}\n`, { encoding: "utf8", flag: "wx" });
+        await writeFile(lockPath, `${process.pid}\n`, { encoding: "utf8", flag: "wx" });
         break;
       } catch (error) {
         if (!(isNodeError(error) && error.code === "EEXIST")) throw error;
-        let lockStat;
-        try {
-          lockStat = await stat(lockPath);
-        } catch {
+        if (Date.now() > deadline) {
+          // Steal a stale lock left by a crashed holder.
+          await rename(lockPath, `${lockPath}.${randomUUID()}.stale`).catch(() => {});
           continue;
-        }
-        const key = `${lockStat.ino}:${lockStat.mtimeMs}:${lockStat.size}`;
-        const now = Date.now();
-        // Steal only a lock observed unchanged for the full stale window;
-        // seeing a different lock (a peer re-created it) resets the clock,
-        // so waiters cannot steal a fresh holder's lock after one deadline.
-        if (key !== observedKey) {
-          observedKey = key;
-          observedSince = now;
-        } else if (now - observedSince > 10_000) {
-          const stolenPath = `${lockPath}.stale`;
-          try {
-            await rename(lockPath, stolenPath);
-            const stolenStat = await stat(stolenPath).catch(() => undefined);
-            const stolenKey = stolenStat
-              ? `${stolenStat.ino}:${stolenStat.mtimeMs}:${stolenStat.size}`
-              : undefined;
-            if (stolenKey === key) {
-              await unlink(stolenPath).catch(() => {});
-            } else {
-              // Moved the wrong (fresh) lock: restore it without clobbering
-              // any lock created in the meantime, then drop our copy.
-              await link(stolenPath, lockPath).catch(() => {});
-              await unlink(stolenPath).catch(() => {});
-            }
-          } catch {
-            // A peer moved the stale lock first; only one rename wins.
-          }
-          observedKey = undefined;
         }
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
@@ -196,20 +164,7 @@ export class NodeWorkflowStore implements WorkflowStorePort {
       await this.upsertIndex(next, options?.signal);
       return true;
     } finally {
-      // Release only our own tokened lock: move it aside, verify ownership,
-      // restore a peer's lock if we moved the wrong one, and unlink rather
-      // than leaking one `.released` file per CAS call.
-      const releasedPath = `${lockPath}.${token}.released`;
-      try {
-        await rename(lockPath, releasedPath);
-        const content = await readFile(releasedPath, "utf8").catch(() => "");
-        if (!content.includes(token)) {
-          await link(releasedPath, lockPath).catch(() => {});
-        }
-        await unlink(releasedPath).catch(() => {});
-      } catch {
-        // Lock already stolen or removed; never delete a peer's lock.
-      }
+      await rename(lockPath, `${lockPath}.${randomUUID()}.released`).catch(() => {});
     }
   }
 

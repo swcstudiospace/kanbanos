@@ -118,15 +118,10 @@ export class WorkflowGraphScheduler {
           settled.push(...(await Promise.all(pending.values())));
           // Promise.race/all yield start order for already-settled nodes;
           // order by each node's recorded completion time instead.
-          const completedAtOf = (outcome: (typeof settled)[number]) => {
-            let latest = "";
-            for (const a of outcome.snapshot.activities) {
-              if (a.nodeId !== outcome.nodeId) continue;
-              const t = a.completedAt ?? "";
-              if (t > latest) latest = t;
-            }
-            return latest || outcome.snapshot.updatedAt || "";
-          };
+          const completedAtOf = (outcome: (typeof settled)[number]) =>
+            outcome.snapshot.activities.find((a) => a.nodeId === outcome.nodeId)?.completedAt ??
+            outcome.snapshot.updatedAt ??
+            "";
           settled.sort((a, b) => completedAtOf(a).localeCompare(completedAtOf(b)));
           snapshot = mergeSettledOutcomes(snapshot, settled, options.phase, consecutiveErrors);
           consecutiveErrors = snapshot.errorStreaks?.[options.phase] ?? consecutiveErrors;
@@ -171,13 +166,16 @@ export class WorkflowGraphScheduler {
       if (active.size > 0) {
         const outcome = await Promise.race(active.values());
         active.delete(outcome.nodeId);
-        // Fold through the drain merge instead of replacing the snapshot:
-        // this outcome branched before earlier settlements were merged, so
-        // assigning it wholesale would lose their node/activity updates.
-        snapshot = mergeSettledOutcomes(snapshot, [outcome], options.phase, consecutiveErrors);
-        consecutiveErrors =
-          snapshot.errorStreaks?.[options.phase] ?? (outcome.ok ? 0 : consecutiveErrors + 1);
-        await this.writeSnapshot(snapshot, { signal: options.abortSignal });
+        snapshot = outcome.snapshot;
+        consecutiveErrors = outcome.ok ? 0 : consecutiveErrors + 1;
+        if ((snapshot.errorStreaks?.[options.phase] ?? 0) !== consecutiveErrors) {
+          snapshot = {
+            ...snapshot,
+            errorStreaks: { ...snapshot.errorStreaks, [options.phase]: consecutiveErrors },
+            updatedAt: this.eventLog.timestamp(),
+          };
+          await this.writeSnapshot(snapshot, { signal: options.abortSignal });
+        }
         continue;
       }
 
@@ -255,10 +253,8 @@ function mergeSettledOutcomes(
     const nodeById = new Map(merged.graph.nodes.map((n) => [n.id, n]));
     const baseNodeIds = new Set(base.graph.nodes.map((n) => n.id));
     for (const n of s.graph.nodes) {
-      // Own node, plus nodes added concurrently that base never had — but
-      // never overwrite a node an earlier outcome already folded in.
-      if (n.id === outcome.nodeId) nodeById.set(n.id, n);
-      else if (!baseNodeIds.has(n.id) && !nodeById.has(n.id)) nodeById.set(n.id, n);
+      // Own node, plus nodes added concurrently that base never had.
+      if (n.id === outcome.nodeId || !baseNodeIds.has(n.id)) nodeById.set(n.id, n);
     }
     const actById = new Map(merged.activities.map((a) => [a.activityId, a]));
     const ownArtifactPaths = new Set<string>();
@@ -275,11 +271,7 @@ function mergeSettledOutcomes(
     }
     // Collections/edges: union-only. Take collections/edges this outcome
     // added over base; never replace merged ones with its stale copies.
-    const edgeKey = (e: Record<string, unknown>) =>
-      Object.entries(e)
-        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-        .map(([k, v]) => `${k}:${JSON.stringify(v)}`)
-        .join("|");
+    const edgeKey = (e: { from: string; to: string }) => `${e.from}->${e.to}`;
     const edges = [...merged.graph.edges];
     const seenEdges = new Set(edges.map(edgeKey));
     for (const e of s.graph.edges) {
@@ -321,7 +313,6 @@ function mergeSettledOutcomes(
       activities: [...actById.values()],
       artifacts: [...artByPath.values()],
       graph: {
-        ...merged.graph,
         collections: merged.graph.collections === undefined && collections.length === 0 ? undefined : collections,
         edges,
         nodes: [...nodeById.values()],

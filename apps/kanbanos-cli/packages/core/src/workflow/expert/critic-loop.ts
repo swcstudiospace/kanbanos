@@ -29,15 +29,6 @@ export async function runFinalCriticLoop(
   // snapshot landed must short-circuit here, not fall through to the limit
   // hold below (judged+1 > maxIterations).
   if (current.critics?.[definition.phase]?.verdict === "pass") {
-    if (current.phases.find((p) => p.phase === definition.phase)?.status !== "completed") {
-      current = ctx.updatePhase(current, definition.phase, {
-        completedAt: ctx.timestamp(),
-        error: undefined,
-        status: "completed",
-      });
-      await ctx.store.writeSnapshot(current, { signal: options.abortSignal });
-      await ctx.appendGraphStatus(current, definition.phase, "completed", options.abortSignal);
-    }
     return current;
   }
   // Replay fail proposals persisted with the verdict whose reopens never
@@ -245,22 +236,11 @@ async function replayPendingReopens(
   const iteration = entry.iterations;
   let current = snapshot;
   const reopened: WorkflowCriticReopenProposal[] = [];
-  const countedNodeIds = new Set<string>();
   for (const proposal of pending) {
     const node = current.graph.nodes.find((n) => n.id === proposal.nodeId);
     if (!node) continue;
     if (node.status === "pending" || node.status === "active") {
-      // Only a persisted reopen counts: reopenWorkflowGraphNode stamps
-      // error=reason and increments reopenAttempts when it applies, so a
-      // pending node without that stamp is pending for unrelated reasons
-      // and must not bypass the cap or be cleared as applied work. Each
-      // node counts at most once however many proposals target it.
-      const persistedReopen =
-        (node.reopenAttempts ?? 0) > 0 && node.error === proposal.reason;
-      if (persistedReopen && !countedNodeIds.has(node.id)) {
-        countedNodeIds.add(node.id);
-        reopened.push(proposal);
-      }
+      reopened.push(proposal); // reopen already persisted before the crash
       continue;
     }
     const reopen = await tryReopenCriticNode(ctx, current, proposal, iteration, definition.phase, options.abortSignal);
@@ -276,10 +256,7 @@ async function replayPendingReopens(
     });
     current = removePendingReopen(current, definition.phase, proposal);
     await ctx.store.writeSnapshot(current, { signal: options.abortSignal });
-    if (!countedNodeIds.has(proposal.nodeId)) {
-      countedNodeIds.add(proposal.nodeId);
-      reopened.push(proposal);
-    }
+    reopened.push(proposal);
   }
   current = withPendingReopens(current, definition.phase, undefined);
   if (reopened.length === 0) {
