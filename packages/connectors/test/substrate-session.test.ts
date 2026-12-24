@@ -670,7 +670,9 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     await settle();
     expect(registry.getStatus("s1")?.agentId).toBe("agent:changed");
     expect(registry.steeringTokenFor("s1")).toBe(sent[1]);
-    expect(registry.steeringTokenFor("s1")).toBe(sent[0]);
+    // F-5: rotation contract — a fresh token is generated on every register, so
+    // the stored token is the newly sent one, not the previous register's.
+    expect(registry.steeringTokenFor("s1")).not.toBe(sent[0]);
   });
 
   it("F-2: pending steering accepted before a failed re-verify is discarded, not applied after reattach", async () => {
@@ -705,7 +707,7 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     expect(registry.getStatus("s1")?.state).toBe("attached");
   });
 
-  it("F-7: default register wire body carries no raw steering token", async () => {
+  it("F-7: default register wire body carries the raw per-session steering token to the verified responder", async () => {
     let body = "";
     const server = createServer((req, res) => {
       const nonce = req.headers["x-kanbanos-substrate-challenge"];
@@ -740,8 +742,10 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
       });
       await attachSession(registry, scheduler);
       expect(registry.getStatus("s1")?.state).toBe("attached");
-      // F-4: token is a fresh random per-session secret sent only after HMAC proof,
-      // so genuine Substrate can relay this sender; never HMAC(sharedToken, sessionId).
+      // F-4/F-7: raw token is a fresh random per-session secret sent only to the
+      // HMAC-verified (and post-POST re-verified) responder, so genuine Substrate
+      // can relay this sender by presenting it to the local raw-token verifier;
+      // never HMAC(sharedToken, sessionId).
       const token = registry.steeringTokenFor("s1")!;
       expect(body).toContain(token);
       expect(token).not.toBe(createHmac("sha256", "test-token").update("kanbanos-steering:s1").digest("hex"));

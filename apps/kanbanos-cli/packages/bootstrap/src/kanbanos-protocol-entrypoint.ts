@@ -1524,8 +1524,30 @@ export async function runKanbanOSProtocolAgent(
                 });
               }
             } else {
-              // Allow a later status publish to re-attempt merging the entry.
-              if (isCurrent()) substrateMcpTrustedBySession.set(status.sessionId, false);
+              // F-6: do not rely on a later publish — same-agent re-verification
+              // suppresses publishing in #runAttach. Keep the trusted marker
+              // and retry on a timer until it succeeds or the epoch ends
+              // (transition/endSession deletes the epoch, stopping the retry).
+              const retryTrustedRefresh = (): void => {
+                const timer = setTimeout(() => {
+                  if (substrateMcpEpochBySession.get(status.sessionId) !== epoch) return;
+                  void (async () => {
+                    try {
+                      await serverForCleanup?.refreshSessionMcpTrust(status.sessionId);
+                    } catch (retryError) {
+                      if (substrateMcpEpochBySession.get(status.sessionId) !== epoch) return;
+                      logger.warn("Substrate session MCP trust refresh retry failed; rescheduling", {
+                        event: "kanbanos_protocol.substrate.mcp_trust_refresh_retry_failed",
+                        sessionId: status.sessionId,
+                        errorType: retryError instanceof Error ? retryError.name : typeof retryError,
+                      });
+                      retryTrustedRefresh();
+                    }
+                  })();
+                }, 1_000);
+                timer.unref?.();
+              };
+              retryTrustedRefresh();
             }
           }
         }

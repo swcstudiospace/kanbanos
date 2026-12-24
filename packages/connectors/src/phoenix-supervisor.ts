@@ -14,7 +14,7 @@
  * against the shared wire schema before it reaches the renderer.
  */
 import { spawn, type ChildProcess } from "node:child_process";
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { get as httpGet } from "node:http";
 import { createServer } from "node:net";
 
@@ -39,10 +39,9 @@ export const PHOENIX_TERMINATE_GRACE_MS = 1_000;
 export const PHOENIX_PORT_ENV_VAR = "KANBANOS_SWARM_PORT";
 /** Environment variable carrying the per-launch bearer to the Phoenix child. Contract name. */
 export const PHOENIX_BEARER_ENV_VAR = "KANBANOS_SWARM_BEARER_TOKEN";
-/** F-4: readiness responder-authentication headers — the child must prove HMAC(bearer, nonce)+pid. */
-export const PHOENIX_CHALLENGE_HEADER = "x-kanbanos-phoenix-challenge";
-export const PHOENIX_PROOF_HEADER = "x-kanbanos-phoenix-proof";
-export const PHOENIX_PID_HEADER = "x-kanbanos-phoenix-pid";
+// F-1: readiness follows the spec obligations only (loopback bind, bearer on
+// every route, authenticated 2xx) — no supervisor-invented challenge/proof/pid
+// headers; a spec-conforming Phoenix must become ready.
 
 /**
  * Opaque per-launch bearer. The token sits in a private field, so it cannot leak through
@@ -751,63 +750,29 @@ export class PhoenixSupervisor {
     isExited: () => boolean,
     expectedChild: ChildProcess,
   ): Promise<LaunchOutcome> {
-    // F-1: pin identity to the spawned child captured at launch, never this.#child at probe time.
-    const expectedPid = expectedChild.pid === undefined ? null : String(expectedChild.pid);
+    // F-1: pin identity to the spawned child captured at launch (handle liveness
+    // only — no pid header is required of Phoenix).
     const childStillOurs = () =>
-      expectedPid !== null && this.#child === expectedChild && !isExited() && expectedChild.exitCode === null && expectedChild.signalCode === null;
+      this.#child === expectedChild && !isExited() && expectedChild.exitCode === null && expectedChild.signalCode === null;
     const deadline = Date.now() + this.#readyTimeoutMs;
     while (Date.now() < deadline) {
       if (isExited() || this.#stopRequested) return { kind: "exited" };
       const budget = () => Math.max(1, Math.min(this.#readyProbeIntervalMs, deadline - Date.now()));
       try {
-        // F-4: authenticate the responder before sending the bearer. Send only a
-        // fresh nonce (never the bearer) and require HMAC(bearer, nonce) + the
-        // spawned child's pid back; a squatter pattern-matching 401-then-200
-        // cannot forge the proof and never receives the per-launch bearer.
-        const nonce = randomBytes(32).toString("hex");
-        const unauthenticated = await this.#probeOnce(port, null, budget(), { [PHOENIX_CHALLENGE_HEADER]: nonce });
-        if (unauthenticated.status === 401 && header !== null) {
-          const expected = createHmac("sha256", header.slice("Bearer ".length)).update(nonce).digest("hex");
-          const proofHeader = unauthenticated.headers[PHOENIX_PROOF_HEADER];
-          const proof = Array.isArray(proofHeader) ? proofHeader[0] : proofHeader;
-          const pidHeader = unauthenticated.headers[PHOENIX_PID_HEADER];
-          const pid = Array.isArray(pidHeader) ? pidHeader[0] : pidHeader;
-          const proofBuf = Buffer.from(typeof proof === "string" ? proof.toLowerCase() : "");
-          const expectedBuf = Buffer.from(expected);
-          const proofOk =
-            proofBuf.length === expectedBuf.length && timingSafeEqual(proofBuf, expectedBuf);
-          const pidOk = pid !== undefined && pid === expectedPid;
-          if (!proofOk || !pidOk || !childStillOurs()) {
-            await sleep(this.#readyProbeIntervalMs);
-            continue;
-          }
+        // Spec obligations only: an unauthenticated probe must be 401 (bearer
+        // enforced on every route), then an authenticated 2xx is ready and an
+        // authenticated 401 is terminal bearer_rejected. No invented headers.
+        if (!childStillOurs()) return { kind: "exited" };
+        const unauthenticated = (await this.#probeOnce(port, null, budget())).status;
+        if (unauthenticated === 401 && header !== null) {
+          if (!childStillOurs()) return { kind: "exited" };
           const authenticated = (await this.#probeOnce(port, header, budget())).status;
           if (authenticated === 401) {
             if (!childStillOurs()) return { kind: "exited" };
             return { kind: "bearer_rejected" };
           }
           if (authenticated >= 200 && authenticated < 300 && childStillOurs()) {
-            // F-1 TOCTOU: re-challenge after the authenticated 200 and require the
-            // same pid-bound proof again, so a squatter that took the port in the
-            // gap (child crashed/exited) cannot be reported ready.
-            const nonce2 = randomBytes(32).toString("hex");
-            const recheck = await this.#probeOnce(port, null, budget(), { [PHOENIX_CHALLENGE_HEADER]: nonce2 });
-            const proof2Header = recheck.headers[PHOENIX_PROOF_HEADER];
-            const proof2 = Array.isArray(proof2Header) ? proof2Header[0] : proof2Header;
-            const pid2Header = recheck.headers[PHOENIX_PID_HEADER];
-            const pid2 = Array.isArray(pid2Header) ? pid2Header[0] : pid2Header;
-            const expected2 = createHmac("sha256", header.slice("Bearer ".length)).update(nonce2).digest("hex");
-            const proof2Buf = Buffer.from(typeof proof2 === "string" ? proof2.toLowerCase() : "");
-            const expected2Buf = Buffer.from(expected2);
-            if (
-              recheck.status === 401 &&
-              pid2 === expectedPid &&
-              proof2Buf.length === expected2Buf.length &&
-              timingSafeEqual(proof2Buf, expected2Buf) &&
-              childStillOurs()
-            ) {
-              return { kind: "ready" };
-            }
+            return { kind: "ready" };
           }
         }
       } catch {

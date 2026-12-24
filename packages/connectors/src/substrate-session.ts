@@ -217,10 +217,10 @@ const defaultProbe: SubstrateProbe = async (url, timeoutMs, token) => {
  */
 const defaultRegister: SubstrateRegister = async ({ sessionId, url, token, timeoutMs, steeringToken }) => {
   assertLoopbackHttpUrl(url);
-  // Authenticate the responder before disclosing the bearer to it (F-11, F-19):
-  // send a fresh nonce (never the bearer) and require HMAC(token, nonce) back.
-  // A squatter that only sets the static service header cannot forge the proof.
-  if (token !== undefined && token !== "") {
+  // F-2: authenticated-responder check, reused before AND after the bearer POST.
+  // A tokenless register can never establish the HMAC proof and fails closed.
+  const verifyResponder = async (): Promise<void> => {
+    if (token === undefined || token === "") throw new SubstrateUnverifiedResponderError();
     const nonce = randomBytes(32).toString("hex");
     const challenge = await fetch(url, {
       headers: { [SUBSTRATE_CHALLENGE_HEADER]: nonce },
@@ -239,25 +239,15 @@ const defaultRegister: SubstrateRegister = async ({ sessionId, url, token, timeo
     ) {
       throw new SubstrateUnverifiedResponderError();
     }
-  } else {
-    // F-4: a tokenless register can never establish the HMAC responder proof, so it must
-    // never set verifiedAt / pass hasVerifiedAttach — a static-header squatter's agentId
-    // is not proof. Fail closed even if hasCredential and credential() decouple.
-    throw new SubstrateUnverifiedResponderError();
-  }
-  // F-4: the per-session steering token is a fresh random secret (never derived from the
-  // shared credential, which the responder learns from the Bearer header and could use to
-  // forge every sibling's token). It is sent only now — after the HMAC responder proof
-  // above — so genuine Substrate can present it when relaying this sender's steering,
-  // while a token-knower learns only this session's token, not siblings'.
-  // F-5: never send the raw per-session steering token to the responder — a genuine-but-
-  // compromised (or later-squatting) responder learns it and can forge this session's
-  // steering, and the registry's local verifier timing-compares the raw token. Send only
-  // a session-bound HMAC of it; the responder stores/compares the hash, not a credential.
-  const steeringTokenHash =
-    steeringToken === undefined
-      ? undefined
-      : createHmac("sha256", steeringToken).update(sessionId).digest("hex");
+  };
+  await verifyResponder();
+  // F-4: send the raw per-session steering token (fresh random, never derived
+  // from the shared credential) only to the HMAC-verified responder, so genuine
+  // Substrate can present it when relaying this sender's steering to the local
+  // verifier, which timing-compares the raw token. Sending only a hash left
+  // relayed steering unauthenticatable. Re-verification after the POST (below)
+  // re-checks the responder before the returned agentId is trusted.
+  const wireSteeringToken = steeringToken;
   const response = await fetch(url, {
     method: "POST",
     headers: {
@@ -267,7 +257,7 @@ const defaultRegister: SubstrateRegister = async ({ sessionId, url, token, timeo
     redirect: "error", // F-9: never follow a redirect carrying the Bearer to another host
     body: JSON.stringify({
       sessionId,
-      ...(steeringTokenHash === undefined ? {} : { steeringTokenHash }),
+      ...(wireSteeringToken === undefined ? {} : { steeringToken: wireSteeringToken }),
     }),
     signal: AbortSignal.timeout(timeoutMs),
   });
@@ -280,6 +270,9 @@ const defaultRegister: SubstrateRegister = async ({ sessionId, url, token, timeo
       : undefined;
   // Never accept a forged/absent agentId (including silently falling back to sessionId) (F-11).
   if (agentId === undefined) throw new SubstrateUnverifiedResponderError();
+  // F-2: re-challenge after the bearer POST with a fresh nonce before trusting
+  // agentId, so a responder takeover in the gap cannot be merged as trusted.
+  await verifyResponder();
   return { agentId };
 };
 
@@ -922,7 +915,16 @@ export function removeSubstrateMcpEntry<T extends { readonly type: string }>(
 ): Record<string, T> {
   const safeServers =
     servers !== null && typeof servers === "object" && !Array.isArray(servers) ? servers : ({} as Record<string, T>);
-  if (!isBuiltInSubstrateMcpEntry(safeServers[SUBSTRATE_MCP_SERVER_NAME])) {
+  // F-3: config removal is provable-only — URL-less entries (user {type:'http'}
+  // or status projections) are KEPT here even though the toolkit live-check's
+  // fail-closed isBuiltInSubstrateMcpEntry evicts URL-less non-stdio entries.
+  // Only a URL provably targeting loopback 7410 is removed from config.
+  const candidate = safeServers[SUBSTRATE_MCP_SERVER_NAME] as Record<string, unknown> | undefined;
+  const hasUrl =
+    candidate !== null &&
+    typeof candidate === "object" &&
+    (typeof candidate["url"] === "string" || typeof candidate["serverUrl"] === "string");
+  if (!hasUrl || !isBuiltInSubstrateMcpEntry(candidate)) {
     return { ...servers };
   }
   const next = { ...servers };
