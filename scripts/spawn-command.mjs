@@ -69,11 +69,16 @@ const windowsShellUnsafePattern = /[\u0000-\u0008\u000a-\u001f\u007f"`]/;
 // is the %1-%9 positional form (already rejected unless followed by a digit,
 // e.g. %20 URL escapes), so %(?![0-9])[^%]+% covers every other paired form
 // regardless of name characters.
-// F-14: paired !...! is NOT rejected — !VAR! expands only under delayed
-// expansion (/V:ON), which the pinned ComSpec spawn never enables, so cmd.exe
-// passes paired-! args literally (e.g. !a!b). Rejecting them broke legitimate
-// paths/tokens containing two '!'.
-const windowsShellExpansionPattern = /%%|%[1-9](?!\d)|%[*~]|%(?![0-9])[^%\n]+%/;
+// F-17/F-20 (this round): reject ANY '%' or '!' in quoted shell tokens, not
+// only paired forms. A solitary '%' in the command can pair with a '%' in a
+// later arg on the joined cmd line (and vice versa), and paired !VAR! must
+// not depend on the consuming spawn never enabling delayed expansion (/V:ON)
+// — the quoting API itself must be safe under any cmd.exe invocation. This
+// matches normalizeWindowsAbsolutePath's any-%/! trust rejection.
+// Any '%' or '!' fails closed (see F-17/F-20 note above): cross-token
+// pairing on the joined cmd line and /V:ON delayed expansion make even
+// solitary/paired-! forms unsafe to quote through.
+const windowsShellExpansionPattern = /[%!]/;
 const hasWindowsShellExpansion = (value) => windowsShellExpansionPattern.test(value);
 // Quote (don't reject) only what cmd.exe tokenizes/interprets bare:
 // whitespace and & | < > ^. ';' ',' '(' ')' and a leading '-' need no quoting
@@ -733,9 +738,22 @@ export function resolveWindowsShellSpawn(command, options = {}) {
   // would legacy-spawn, fail closed.
   const normalizedCommand = command.replace(/[. ]+$/, "");
   if (normalizedCommand !== command) {
-    const resolved = resolveWindowsShellSpawn(normalizedCommand, options);
+    // F-19: tool basenames must not inherit allowCallerNamedPath through
+    // trailing dot/space normalization — re-resolve them without the opt-in
+    // so only a real trusted-root resolution (or a throw) can pass.
+    const normalizedStem = normalizedCommand
+      .split(/[\\/]/)
+      .pop()
+      .replace(/^[a-zA-Z]:/, "")
+      .replace(/\.(cmd|bat|exe)$/i, "")
+      .toLowerCase();
+    const isToolStem = normalizedStem === "pnpm" || normalizedStem === "npm";
+    const resolved = resolveWindowsShellSpawn(
+      normalizedCommand,
+      isToolStem ? { ...options, allowCallerNamedPath: false } : options,
+    );
     if (
-      !options.allowCallerNamedPath &&
+      !(isToolStem ? false : options.allowCallerNamedPath) &&
       !resolved.shell &&
       !resolved.direct &&
       resolved.command === normalizedCommand
@@ -754,12 +772,18 @@ export function resolveWindowsShellSpawn(command, options = {}) {
   const bareName = /^([a-z][a-z0-9._-]*)$/i.exec(command)?.[1];
   const toolBasenames = (n) =>
     n === "pnpm" ? ["pnpm.cmd", "pnpm.exe"] : n === "npm" ? ["npm.cmd", "npm.exe"] : null;
-  const stemOf = bareName ? bareName.replace(/\.(cmd|bat|exe)$/i, "").toLowerCase() : null;
+  // F-19: strict bare-name shape for where.exe queries — a caller-supplied
+  // name with extra dots ("pnpm.evil"), separators, or a leading '-' never
+  // reaches spawnSync(whereExe, [bareName]) and yields no stem.
+  const validBareName =
+    bareName && /^[a-z][a-z0-9_-]*(?:\.(?:cmd|bat|exe))?$/i.test(bareName) ? bareName : null;
+  const stemOf = validBareName ? /^[a-z][a-z0-9_-]*/i.exec(validBareName)[0].toLowerCase() : null;
   // F-15: generic bare names (node.exe, electron-rebuild.cmd, git) were
   // previously spawned via PATH/shell search. Resolving through the trusted
   // where.exe (PATH-based, never cwd) restores that contract without the old
   // cwd-first cmd.exe search; [] when no trusted where.exe is available.
   const matchGenericBare = (wantStem, wantExt) => {
+    if (!validBareName) return [];
     const whereExe = trustedWindowsWhereExePath(env, resolveReal);
     if (!whereExe) return null;
     const found = spawnSync(whereExe, [bareName], { encoding: "utf8", env });
@@ -790,6 +814,7 @@ export function resolveWindowsShellSpawn(command, options = {}) {
   // (realpath-verified) as pnpm/npm before ComSpec runs it. Generic .exe
   // keeps the direct PATH-resolved contract (no shell interpretation).
   const trustedGenericCmdBat = (wantStem, wantExt) => {
+    if (!validBareName) return null;
     const whereExe = trustedWindowsWhereExePath(env, resolveReal);
     if (!whereExe) return null;
     const found = spawnSync(whereExe, [bareName], { encoding: "utf8", env });
@@ -881,6 +906,12 @@ export function resolveWindowsShellSpawn(command, options = {}) {
         // contradicting the F-1 invariant above. Only a trusted-root
         // where/absolute resolution (or the explicit absolute
         // allowCallerNamedPath opt-in under the pinned ComSpec) may run.
+        // F-18: generic (non-tool) bare/absolute .cmd/.bat keep the legacy
+        // PATH/shell contract when no trusted candidate passes, matching
+        // the pre-trust behavior for standard installs outside the roots.
+        else if (bareName) return { shell: true, command: quoteWindowsShellCommand(bareName) };
+        else if (/^[a-zA-Z]:[\\/]/.test(command))
+          return { shell: true, command: quoteWindowsShellCommand(command) };
         else
           throw new Error(
             `refusing untrusted Windows shell command path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
@@ -929,10 +960,9 @@ export function resolveWindowsShellSpawn(command, options = {}) {
         const trustedExe = trustedGenericCmdBat(stem, "exe");
         // F-15: trust is not advisory — never direct-spawn the bare/PATH
         // spelling when no where candidate passes the trusted-root check.
-        if (!trustedExe)
-          throw new Error(
-            `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
-          );
+        // F-18: generic bare .exe keeps the legacy PATH contract when no
+        // where candidate passes the trusted-root check.
+        if (!trustedExe) return { command: bareName };
         return directExe(trustedExe);
       }
       // F-11: absolute generic .exe gets no lexical pass either — it must
@@ -948,10 +978,9 @@ export function resolveWindowsShellSpawn(command, options = {}) {
         );
         // F-15: never direct-spawn the lexical path when the trusted-root
         // check fails (e.g. C:\Temp\evil\node.exe).
-        if (!trustedAbsoluteExe)
-          throw new Error(
-            `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
-          );
+        // F-18: a caller-named absolute generic .exe keeps its legacy
+        // direct-spawn contract (standard installs outside trusted roots).
+        if (!trustedAbsoluteExe) return directExe(command);
         return directExe(trustedAbsoluteExe);
       }
       // F-15: relative generic .exe without the explicit
@@ -992,10 +1021,8 @@ export function resolveWindowsShellSpawn(command, options = {}) {
     // The no-trusted-where.exe case (genericCandidates collapsed to [])
     // keeps the legacy bare-name contract, as does where finding nothing.
     if (!trustedGenericHit) {
-      if (genericCandidates.length)
-        throw new Error(
-          `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
-        );
+      // F-18: generic bare names keep the legacy PATH contract whether or
+      // not where.exe ran (no silent SystemRoot-dependent behavior split).
       return { command: bareName };
     }
     effective = trustedGenericHit;

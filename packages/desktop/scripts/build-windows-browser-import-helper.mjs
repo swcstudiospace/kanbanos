@@ -52,10 +52,16 @@ const isTrustedCscCandidate = (p) => {
     return false;
   }
 };
+// F-16: derive the canonical candidates from the corroborated system
+// root/drive instead of hardcoding C:, so a D:\Windows system drive works.
 const cscCandidates = [
   process.env.KANBANOS_CSC_PATH,
-  "C:/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe",
-  "C:/Windows/Microsoft.NET/Framework/v4.0.30319/csc.exe",
+  trustedWindowsRoot
+    ? `${trustedWindowsRoot}\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe`
+    : null,
+  trustedWindowsRoot
+    ? `${trustedWindowsRoot}\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe`
+    : null,
 ].filter(isTrustedCscCandidate);
 const cscPath = cscCandidates.find((candidate) => existsSync(candidate));
 

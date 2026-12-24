@@ -143,25 +143,25 @@ const __origIpcHandle = ipcMain.handle.bind(ipcMain);
 ipcMain.handle = (channel, handler) => { globalThis.__smokeInstallHandlers.set(channel, handler); return __origIpcHandle(channel, handler); };
 await initAutoUpdater({ settingService, updateFeedSource: { url: feedUrl }, deviceMid: '00000000-0000-4000-8000-000000000000', resolveKanbanOSJwtToken: resolver, resolveEndpointOrigin: () => feedUrl });
 async function settle(predicate) {
-  let last = JSON.stringify(getAutoUpdaterState()); let since = Date.now();
-  const deadline = Date.now() + 10000;
+  // F-15 (this round): stability signature includes wire/log/token counts,
+  // not only updater state — a late response/log line resets the window.
+  // Require BOTH the signature stable AND the predicate continuously held
+  // for a full 1500ms window (predicateHeldSince resets on any drop, and
+  // dropping the predicate also resets the stability clock).
+  const WINDOW = 1500;
+  const signature = () => JSON.stringify(getAutoUpdaterState()) + '|' + wire.length + '|' + globalThis.__smokeLogs.length + '|' + tokenCalls;
+  let last = signature(); let since = Date.now();
+  const deadline = Date.now() + 15000;
   let predicateHeldSince = predicate ? null : Date.now();
-  // F-18/F-12 (round-2): when predicate is given, a merely stable state is
-  // not enough — the init check may not have started yet (state still
-  // idle), which would take the init snapshot with an empty wire. Require
-  // the predicate to hold AND the state to stay stable for a full window
-  // measured from when the predicate first held: exiting the moment the
-  // predicate turns true can snapshot while the updater is still
-  // processing the first response (logs/wire incomplete).
-  while (Date.now() - since < 400 || (predicate && !predicate())) {
-    if (Date.now() > deadline) throw new Error('settle timed out after 10s; state=' + last);
+  while (Date.now() - since < WINDOW || (predicate && !predicate()) || (predicate && (predicateHeldSince === null || Date.now() - predicateHeldSince < WINDOW))) {
+    if (Date.now() > deadline) throw new Error('settle timed out after 15s; state=' + last);
     await new Promise((d) => setTimeout(d, 50));
-    const cur = JSON.stringify(getAutoUpdaterState());
+    const cur = signature();
     if (cur !== last) { last = cur; since = Date.now(); }
     if (predicate) {
       if (predicate()) {
         if (predicateHeldSince === null) { predicateHeldSince = Date.now(); since = Date.now(); }
-      } else predicateHeldSince = null;
+      } else { predicateHeldSince = null; since = Date.now(); }
     }
   }
 }
@@ -194,6 +194,7 @@ for (const m of ['present', 'switch', 'logout', 'illegal', 'throw']) {
 let packagedGitHubFeed = null;
 let packagedTokenCalls = null;
 let packagedVerifyIsOverride = false;
+let packagedVerifyCallOutcome = 'not-run';
 try {
   Object.defineProperty(app, 'isPackaged', { value: true, configurable: true });
   const origSetFeedURL = autoUpdater.setFeedURL.bind(autoUpdater);
@@ -210,6 +211,9 @@ try {
   packagedTokenCalls = tokenCalls - packagedBefore;
   packagedGitHubFeed = capturedFeed;
   packagedVerifyIsOverride = String(autoUpdater.verifyUpdateCodeSignature ?? '').includes('async () => null');
+  // F-11: execute the override, not only its source shape — when installed
+  // it must resolve null for any path; a source-shaped but broken override fails.
+  try { const vr = await autoUpdater.verifyUpdateCodeSignature(['CN=KanbanOS'], resolve(root, 'update.exe')); packagedVerifyCallOutcome = 'resolved:' + (vr === null ? 'null' : String(vr)).slice(0, 200); } catch (e) { packagedVerifyCallOutcome = 'rejected:' + String(e?.message ?? e).slice(0, 200); }
   autoUpdater.setFeedURL = origSetFeedURL;
   try { Object.defineProperty(app, 'isPackaged', { value: false, configurable: true }); } catch {}
 } catch (e) {
@@ -268,6 +272,7 @@ const result = {
   packagedGitHubFeed,
   packagedTokenCalls,
   packagedVerifyIsOverride,
+  packagedVerifyCallOutcome,
   platform: process.platform,
   scenarios,
 };
@@ -424,6 +429,10 @@ assert.doesNotMatch(
 );
 if (variant === "nsis" && result.platform === "win32")
   assert.equal(result.packagedVerifyIsOverride, true, "--nsis on win32 (executed packaged init): win32+packaged+NsisUpdater must install the verifyUpdateCodeSignature override");
+// F-11: whenever the packaged override was installed, its executed call
+// must resolve null — a merely source-shaped override cannot pass.
+if (result.packagedVerifyIsOverride === true)
+  assert.equal(result.packagedVerifyCallOutcome, "resolved:null", "packaged: verifyUpdateCodeSignature override must execute and resolve null");
 // F-14: tokenCalls is the primary resolver signal — assert it before
 // any log-emptiness check so an empty-log scenario cannot mask it.
 for (const s of result.scenarios)

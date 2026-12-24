@@ -238,9 +238,9 @@ describe("process provider registry runtime", () => {
         builtin.revision = initialRevision + attempts;
         await writeAtomically();
       }
-      // F-20 (round-2): let (not const) so a newer external/concurrent write
-      // during the poll retargets the pin to the newest disk revision
-      // instead of failing until timeout even though the snapshot tracked it.
+      // F-12 (this round): the pin is the exact revision this test issued
+      // (const, never retargeted) — an external/concurrent write during
+      // the poll fails against it instead of moving the target.
       const expectedDiskRevision = builtin.revision as number;
       const assertObservedMatchesDisk = async () => {
         // F-13: snapshot -> disk -> snapshot again; if the snapshot moved
@@ -298,7 +298,7 @@ describe("process provider registry runtime", () => {
         await vi.waitFor(assertObservedMatchesDisk, { timeout: 4_000, interval: 50 });
       } catch (error) {
         throw new Error(
-          `builtin snapshot did not catch up after ${attempts} attempts (latest on disk=${String(lastObservedDiskRevision ?? lastStaleDiskRevision ?? "unknown")}${lastDiskReadError ? `, last disk read error=${lastDiskReadError}` : ""}, snapshot=${String(lastPolledSnapshotRevision ?? lastStaleSnapshotRevision ?? "none")})`,
+          `builtin snapshot did not catch up after ${attempts} attempts (pinned=${expectedDiskRevision} issued by this test, latest on disk=${String(lastObservedDiskRevision ?? lastStaleDiskRevision ?? "unknown")}${lastDiskReadError ? `, last disk read error=${lastDiskReadError}` : ""}, snapshot=${String(lastPolledSnapshotRevision ?? lastStaleSnapshotRevision ?? "none")})`,
           { cause: error ?? undefined },
         );
       }

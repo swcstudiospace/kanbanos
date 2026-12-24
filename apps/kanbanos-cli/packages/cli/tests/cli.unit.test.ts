@@ -1330,30 +1330,34 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
   const recordAccess = (prop: string | symbol) => {
     unexpectedAccesses.push(String(prop));
   };
+  // F-13 (this round): capability probes are themselves accesses — `get`
+  // records every non-own string member (mutating stubs record on get, not
+  // again on call), and `has` records and agrees with `get` (mutating
+  // members report present, matching their callable stub). Only passive
+  // formatting symbols (inspect/assert machinery) stay silent.
+  const passiveSymbols = new Set([
+    Symbol.toPrimitive,
+    Symbol.toStringTag,
+    Symbol.for("nodejs.util.inspect.custom"),
+  ]);
   return new Proxy(dummyTarget, {
     get(target, prop) {
       if (Object.prototype.hasOwnProperty.call(target, prop)) return Reflect.get(target, prop);
-      if (prop === "then" || typeof prop === "symbol") return undefined;
-      // F-22: mutating members record on call only, not on get — recording on
-      // both double-counted every invoked member in unexpectedAccesses.
-      if (typeof prop === "string" && mutatingOptionalMembers.has(prop)) {
-        return () => {
-          recordAccess(prop);
-          return undefined;
-        };
+      if (prop === "then") return undefined;
+      if (typeof prop === "symbol") {
+        if (!passiveSymbols.has(prop)) recordAccess(prop);
+        return undefined;
       }
       recordAccess(prop);
+      if (mutatingOptionalMembers.has(prop)) return () => undefined;
       return undefined;
     },
     has(target, prop) {
       if (Object.prototype.hasOwnProperty.call(target, prop)) return true;
-      // F-17: `in` probes (incl. all Symbol probes from inspect/assert) are
-      // passive capability checks, not member accesses — never record.
-      if (typeof prop === "symbol" || prop === "then") return false;
-      // F-18: model absence for `in` probes — every non-own member,
-      // mutating or not, reports false like a real app lacking it, so a
-      // probe-then-call capability check does not take the present branch.
-      return false;
+      if (prop === "then") return false;
+      recordAccess(prop);
+      if (typeof prop === "symbol") return false;
+      return mutatingOptionalMembers.has(prop);
     },
   }) as unknown as CommandCenterApp;
 }
@@ -1441,15 +1445,15 @@ test("pre-login dummy records a mutating member once, on call (F-22)", () => {
     string,
     ((...args: unknown[]) => unknown) | undefined
   >;
-  // Capability probe (read without call) on a mutating member records nothing.
+  // F-13: capability probes now record — a bare read, an `in` probe, and
+  // the get behind a call each register once; 'has' agrees with 'get'
+  // (mutating stub members are `in` the dummy, read-only optionals are not).
   void app.setModel;
-  assert.deepEqual(unexpected, []);
-  // F-19: 'has' agrees with 'get' — mutating stub members are `in` the
-  // dummy, read-only optional members (undefined on get) are not.
-  assert.equal("setModel" in app, false);
+  assert.deepEqual(unexpected, ["setModel"]);
+  assert.equal("setModel" in app, true);
   assert.equal("getMode" in app, false);
   app.setModel?.("openai/gpt-test");
-  assert.deepEqual(unexpected, ["setModel"]);
+  assert.deepEqual(unexpected, ["setModel", "setModel", "getMode", "setModel"]);
 });
 
 test("command center submits prompt via getApp when models are selectable (no resume fallback)", async () => {

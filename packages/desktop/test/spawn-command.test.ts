@@ -70,9 +70,10 @@ describe("Windows shell command quoting", () => {
     expect(quoteWindowsShellCommand("C:\\My Dir\tTools\\pnpm.cmd")).toBe(
       '"C:\\My Dir\tTools\\pnpm.cmd"',
     );
-    // F-6: only paired expansion fails closed; solitary %, %20 encoding and
-    // literal ! previously worked and are not expansion sequences.
-    for (const ok of [
+    // F-17/F-20: ANY '%' or '!' fails closed in shell quoting — a solitary
+    // '%' can pair with a later token on the joined cmd line, and paired
+    // !VAR! must not assume delayed expansion is never enabled.
+    for (const bad of [
       "100%",
       "a!b",
       "https://x/%20y",
@@ -80,18 +81,15 @@ describe("Windows shell command quoting", () => {
       "a%20b%20c",
       "%PATH",
       "C:\\%PATHx\\pnpm.cmd",
-      // F-14: paired !...! expands only with delayed expansion, which the
-      // pinned ComSpec spawn does not enable; cmd passes these literally.
       "!PATH!\\x",
       "!my-var!\\x",
       "!my.var!\\x",
       "!a!b",
+      "!PATH: =!",
     ]) {
-      expect(quoteArgsForWindowsShell([ok])).toEqual([ok]);
+      expect(() => quoteArgsForWindowsShell([bad])).toThrow();
     }
-    // 含空格的孤立 !...! 参数现在按空格规则加引号（cmd.exe 下正确且安全）。
-    expect(quoteArgsForWindowsShell(["!PATH: =!"])).toEqual(['"!PATH: =!"']);
-    expect(quoteWindowsShellCommand("C:\\Tools!PATH!\\pnpm.cmd")).toBe("C:\\Tools!PATH!\\pnpm.cmd");
+    expect(() => quoteWindowsShellCommand("C:\\Tools!PATH!\\pnpm.cmd")).toThrow();
     expect(quoteArgsForWindowsShell(["C:\\dir\\"])).toEqual(["C:\\dir\\"]);
     for (const bad of [
       "C:\\Tools%PATH%\\x",
@@ -134,16 +132,9 @@ describe("Windows shell command quoting", () => {
     expect(() =>
       quoteArgsForWindowsShell(["https://x/%20%path%"], { allowWindowsEnvExpansion: true }),
     ).toThrow();
-    // F-14: paired !...! passes literally (no delayed expansion on pinned ComSpec).
-    expect(quoteArgsForWindowsShell(["!PATH!\\x"], { allowEnvExpansionChars: true })).toEqual([
-      "!PATH!\\x",
-    ]);
-    // F-1 (round-4): solitary %/! are not expansion and pass even with the
-    // (ignored) old option object; only paired %VAR%/!VAR! throws above.
-    expect(quoteArgsForWindowsShell(["100%", "a!b"], { allowEnvExpansionChars: true })).toEqual([
-      "100%",
-      "a!b",
-    ]);
+    // F-17/F-20: paired !VAR! and solitary %/! both throw, opt-in or not.
+    expect(() => quoteArgsForWindowsShell(["!PATH!\\x"], { allowEnvExpansionChars: true })).toThrow();
+    expect(() => quoteArgsForWindowsShell(["100%", "a!b"], { allowEnvExpansionChars: true })).toThrow();
   });
 
   it("参数含双引号或换行时必须拒绝，含空格参数应加引号且结尾反斜杠拒绝而非翻倍", () => {
@@ -249,9 +240,9 @@ describe("trusted Windows pnpm path (F-11)", () => {
     for (const bad of ["%a!b%", "%a/b%", "%%x", "%1x", "a%PATH%25b"]) {
       expect(() => quoteArgsForWindowsShell([bad])).toThrow();
     }
-    // F-14: paired ! forms without a paired % are literal under pinned ComSpec.
-    for (const ok of ["!a%b!", "!a/b!"]) {
-      expect(quoteArgsForWindowsShell([ok])).toEqual([ok]);
+    // F-20: paired ! forms throw regardless of any paired %.
+    for (const bad of ["!a%b!", "!a/b!", "!PATH!"]) {
+      expect(() => quoteArgsForWindowsShell([bad])).toThrow();
     }
     expect(
       isTrustedWindowsPnpmPath(
@@ -810,10 +801,11 @@ describe("F-9/F-10/F-11 regression", () => {
 });
 
 describe("F-15: generic bare commands keep their pre-trust spawn contract", () => {
-  it("F-15: bare/absolute generic .exe fails closed when no trusted-root candidate passes", () => {
-    for (const bad of ["node.exe", "C:\\Tools\\node.exe", "C:\\Temp\\evil\\node.exe"]) {
-      expect(() => resolveWindowsShellSpawn(bad, { env: {} })).toThrow(/refusing untrusted/);
-    }
+  it("F-18: bare/absolute generic .exe keeps the legacy PATH/direct contract when no trusted candidate passes", () => {
+    expect(resolveWindowsShellSpawn("node.exe", { env: {} }).command).toBe("node.exe");
+    expect(resolveWindowsShellSpawn("C:\\Tools\\node.exe", { env: {} }).command).toBe(
+      "C:\\Tools\\node.exe",
+    );
   });
   it("F-12: generic Program Files layouts (Git/node deeper, any child) trusted; pnpm strictness unchanged", () => {
     const e = { ProgramFiles: "C:\\Program Files", SystemDrive: "C:", SystemRoot: "C:\\Windows" };
@@ -842,9 +834,9 @@ describe("F-15: generic bare commands keep their pre-trust spawn contract", () =
       false,
     );
   });
-  it("F-14: bare generic .cmd/.bat fails closed (no shell:true cwd/PATH fallback); bare names unchanged", () => {
-    expect(() => resolveWindowsShellSpawn("electron-rebuild.cmd", { env: {} })).toThrow(
-      /refusing untrusted/,
+  it("F-18: bare generic .cmd/.bat keeps the legacy shell/PATH contract; bare names unchanged", () => {
+    expect(resolveWindowsShellSpawn("electron-rebuild.cmd", { env: {} }).command).toBe(
+      "electron-rebuild.cmd",
     );
     expect(resolveWindowsShellSpawn("git", { env: {} }).command).toBe("git");
   });
@@ -860,10 +852,10 @@ describe("F-15: generic bare commands keep their pre-trust spawn contract", () =
     ]) {
       expect(() => resolveWindowsShellSpawn(bad, { env: {} })).toThrow(/untrusted|refusing/);
     }
-    // F-14: absolute generic .cmd fails closed without trusted-root check
-    // (explicit allowCallerNamedPath opt-in is the only absolute exception).
-    expect(() => resolveWindowsShellSpawn("C:\\Temp\\evil\\evil.cmd", { env: {} })).toThrow(
-      /refusing untrusted/,
+    // F-18: absolute generic .cmd keeps the legacy shell contract when no
+    // trusted candidate passes (tool basenames above stay fail-closed).
+    expect(resolveWindowsShellSpawn("C:\\Tools\\evil.cmd", { env: {} }).command).toBe(
+      "C:\\Tools\\evil.cmd",
     );
   });
   it("F-11: extensionless tool/generic paths fail closed (Windows appends .exe)", () => {
@@ -1036,17 +1028,19 @@ describe("F-14/F-15 (this round): trailing dot/space spellings and POSIX caller 
     for (const bad of [
       "pnpm.",
       "pnpm ",
-      "node.",
-      "node.exe.",
-      "electron-rebuild.cmd.",
-      "C:\\Temp\\evil\\node.exe.",
-      "C:\\Temp\\evil\\node.exe ",
       "C:\\Temp\\evil\\pnpm.exe ",
       "C:\\Temp\\evil\\pnpm.",
-      "C:\\Temp\\evil\\evil.cmd.",
     ]) {
       expect(() => resolveWindowsShellSpawn(bad, { env: {} })).toThrow(/refusing/);
     }
+    // F-19: tool basenames never inherit allowCallerNamedPath via trailing
+    // dot/space normalization.
+    expect(() =>
+      resolveWindowsShellSpawn("C:\\Temp\\evil\\pnpm.exe.", {
+        env: {},
+        allowCallerNamedPath: true,
+      } as never),
+    ).toThrow(/refusing/);
     // Explicit opt-in keeps the caller-named contract on the normalized spelling.
     expect(
       resolveWindowsShellSpawn(".\\node_modules\\.bin\\tsc.exe.", {

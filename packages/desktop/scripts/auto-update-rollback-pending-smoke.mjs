@@ -126,23 +126,24 @@ ipcMain.handle = (channel, handler) => { handlers.set(channel, handler); origina
 // 等状态连续 1500ms 不变，视为在途的检查/下载结果处理都已收口。
 // 产品不暴露「检查收口」信号，这里用状态稳定代替固定延时点击。
 async function settleStartupCheck(predicate) {
-  let last = JSON.stringify(getAutoUpdaterState());
+  // F-15 (this round): signature includes request/wire/token counts so a
+  // response still being processed (new wire entries, state churn) resets
+  // the window; predicate must hold CONTINUOUSLY for the full window
+  // (dropping it resets both clocks), not merely be true at exit.
+  const signature = () => JSON.stringify(getAutoUpdaterState()) + '|' + requests.length + '|' + wireHeaders.length + '|' + (globalThis.__smokeTokenCalls || 0);
+  let last = signature();
   let stableSince = Date.now();
   const deadline = Date.now() + 15000;
   let predicateHeldSince = predicate ? null : Date.now();
-  // F-32/F-12 (round-2): stable state alone can precede the startup check's
-  // first request; when predicate is given, require it to hold AND the
-  // state to stay stable for a full window measured from when the
-  // predicate first held (not exit the moment it turns true mid-processing).
-  while (Date.now() - stableSince < 1500 || (predicate && !predicate())) {
+  while (Date.now() - stableSince < 1500 || (predicate && !predicate()) || (predicate && (predicateHeldSince === null || Date.now() - predicateHeldSince < 1500))) {
     if (Date.now() > deadline) throw new Error('updater state never settled; last=' + last);
     await new Promise((done) => setTimeout(done, 50));
-    const current = JSON.stringify(getAutoUpdaterState());
+    const current = signature();
     if (current !== last) { last = current; stableSince = Date.now(); }
     if (predicate) {
       if (predicate()) {
         if (predicateHeldSince === null) { predicateHeldSince = Date.now(); stableSince = Date.now(); }
-      } else predicateHeldSince = null;
+      } else { predicateHeldSince = null; stableSince = Date.now(); }
     }
   }
 }
