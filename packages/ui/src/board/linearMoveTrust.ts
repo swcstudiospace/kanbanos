@@ -4,6 +4,14 @@ import {
   type LinearColumnStateOverrides,
 } from "@kanbanos/shared";
 
+/** Canonical key mirroring shared linearStateNameKey (F-2): NFC-normalized,
+ * trimmed, lowercased, internal whitespace runs collapsed — so case /
+ * whitespace / NFD-only external changes to a trusted name retain trust
+ * instead of dropping to the column default while the input shows the
+ * canonically-same name. */
+const linearStateNameKey = (value: string): string =>
+  value.normalize("NFC").trim().toLowerCase().replace(/\s+/g, " ");
+
 export const MOVABLE_LINEAR_COLUMNS: readonly Exclude<BoardColumnId, "unclassified">[] = [
   "backlog",
   "running",
@@ -173,11 +181,20 @@ export function trustedOverridesAfterExternalChange(params: {
   // new one (displayed-vs-executed mismatch; the seed warning's effective
   // target must fall back to the column default, as plan.targetState does).
   // Columns whose trusted value still equals the persisted value keep trust.
+  // F-2: equality is canonical (NFC/case/whitespace-collapse, as everywhere
+  // else), so a case/whitespace/NFD-only external change retains trust
+  // instead of falling back to the column default behind the displayed name.
   const persisted = normalizeLinearColumnStateOverrides(params.persisted ?? {});
   const kept: Record<string, string> = {};
   for (const column of MOVABLE_LINEAR_COLUMNS) {
     const value = trusted[column];
-    if (value !== undefined && persisted[column] === value) kept[column] = value;
+    const persistedValue = persisted[column];
+    if (
+      value !== undefined &&
+      persistedValue !== undefined &&
+      linearStateNameKey(persistedValue) === linearStateNameKey(value)
+    )
+      kept[column] = value;
   }
   return normalizeLinearColumnStateOverrides(kept);
 }
@@ -197,7 +214,13 @@ export function untrustedSeededOverride(
   if (seedValue === undefined) return undefined;
   const trustedValue =
     normalizeLinearColumnStateOverrides(trusted)[column as keyof LinearColumnStateOverrides];
-  return trustedValue === seedValue ? undefined : seedValue;
+  // F-2: canonical equality, matching trustedOverridesAfterExternalChange —
+  // a canonically-equal trusted value covers the seed even if case /
+  // whitespace / normalization form differs textually.
+  return trustedValue !== undefined &&
+    linearStateNameKey(trustedValue) === linearStateNameKey(seedValue)
+    ? undefined
+    : seedValue;
 }
 
 /**

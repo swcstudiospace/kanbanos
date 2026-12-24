@@ -108,16 +108,21 @@ export function LinearMoveControl({
   // change/unmount bumps this; a move settling with a stale generation must
   // not touch feedback/busy or fire onMoved on the reused instance.
   const moveGenerationRef = useRef(0);
+  // F-4: mounted guard for the refresh path — after a genuine unmount,
+  // latestOnMovedRef/captured callbacks must not fire (setState-after-unmount
+  // via the parent retry). Scope reuse stays mounted and still refreshes.
+  const isMountedRef = useRef(true);
   // F-26: scope of the in-flight move, so a late layout-effect bump for a
   // scope change that already committed before the move started does not
   // cancel a legitimate new-scope move.
   const activeMoveScopeRef = useRef<string | null>(null);
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
       moveGenerationRef.current += 1;
-    },
-    [],
-  );
+    };
+  }, []);
   // F-21: scope-change invalidation must be synchronous with the commit —
   // a layout effect runs during commit, before paint and before any user
   // event can start a move on the new scope, and only for committed renders
@@ -448,7 +453,10 @@ export function LinearMoveControl({
     // not claim the move itself failed.
     // F-30: fire onMoved for ok AND partial even when generation went stale
     // mid-move (writes landed; board must refresh). Feedback stays guarded.
-    if (result?.ok || result?.partial) {
+    // F-4: genuine unmount (not scope reuse) — never fire the refresh on an
+    // unmounted instance; latestOnMovedRef would otherwise invoke a stale
+    // parent retry after unmount.
+    if ((result?.ok || result?.partial) && isMountedRef.current) {
       try {
         // F-1: never fire stale captured onMoved after scope change; refresh
         // via current scope's latest onMoved when still mounted/reused.

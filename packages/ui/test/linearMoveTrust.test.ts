@@ -141,6 +141,23 @@ describe("linearMoveTrust", () => {
         currentTrusted: { done: "Shipped", running: "Shipping" },
       }),
     ).toEqual({ done: "Shipped" });
+    // F-2: case/whitespace/NFD-only external changes retain trust (canonical equality).
+    expect(
+      trustedOverridesAfterExternalChange({
+        scopeChanged: false,
+        dirty: false,
+        persisted: { done: "SHIPPED", running: "Ship  ping" },
+        currentTrusted: { done: "Shipped", running: "Ship ping" },
+      }),
+    ).toEqual({ done: "Shipped", running: "Ship ping" });
+    expect(
+      trustedOverridesAfterExternalChange({
+        scopeChanged: false,
+        dirty: false,
+        persisted: { done: "Cafe\u0301" },
+        currentTrusted: { done: "Café" },
+      }),
+    ).toEqual({ done: "Café" });
     expect(
       trustedOverridesAfterExternalChange({
         scopeChanged: true,
@@ -423,13 +440,14 @@ describe("linearMoveTrust", () => {
         fetchImpl: s.fetchImpl,
         isCancelled: s.isCancelled,
       });
-    // Body-parse throw on a non-final target: not counted as written, so this
-    // rejects (not partial) and the second target is never attempted.
+    // F-1: body-parse throw on a dispatched target may already have landed
+    // server-side — best-effort partial (callers refresh), and the second
+    // target is never attempted.
     {
       const s = setup(() => {
         throw new Error("bad json");
       });
-      await expect(run(s)).rejects.toThrow("bad json");
+      await expect(run(s)).resolves.toEqual({ status: "partial" });
       expect(s.mutations()).toBe(1);
     }
     // success !== true with cancellation landing during the body read: zero

@@ -82,12 +82,21 @@ export const BoardMainView = memo(function BoardMainView({
   // cancelled settle / old finally never leaves or clears another move's phantom.
   const movePhantomGenerationRef = useRef<number | null>(null);
   const moveGenerationRef = useRef(0);
+  // F-3: latest onMoveTask/tasks for the finally drain — moveCard below is
+  // stable (no onMoveTask dep), so a queued move drained after the prop
+  // changed invokes the current callback with the freshest task snapshot
+  // (by taskId) instead of the closure captured when the first move began.
+  const onMoveTaskRef = useRef(onMoveTask);
+  onMoveTaskRef.current = onMoveTask;
+  const tasksRef = useRef(tasks);
+  tasksRef.current = tasks;
   // Moves for a different task arriving while one is in flight are queued
   // (latest per task) and drained on settle, not dropped.
   const pendingMovesRef = useRef(new Map<string, { task: KanbanOSTaskMeta; column: BoardColumnId }>());
   const moveCard = useCallback(
     (task: KanbanOSTaskMeta, column: BoardColumnId) => {
-      if (onMoveTask === undefined) return;
+      const latestOnMoveTask = onMoveTaskRef.current;
+      if (latestOnMoveTask === undefined) return;
       if (moveInFlightRef.current !== null) {
         pendingMovesRef.current.set(task.taskId, { task, column });
         // F-6: do NOT bump the generation — that would make the in-flight
@@ -109,7 +118,7 @@ export const BoardMainView = memo(function BoardMainView({
       setMoveFeedback(null);
       // 用 Promise 链包住调用：同步抛错也转成拒绝，不会把任务留在在途集合里。
       void Promise.resolve()
-        .then(() => onMoveTask(task, column))
+        .then(() => latestOnMoveTask(task, column))
         .then(
           (result) => {
             if (generation !== moveGenerationRef.current) return;
@@ -154,12 +163,18 @@ export const BoardMainView = memo(function BoardMainView({
             const next = pendingMovesRef.current.values().next().value;
             if (next) {
               pendingMovesRef.current.delete(next.task.taskId);
-              moveCard(next.task, next.column);
+              // F-3: execute the queued column intent with the latest task
+              // snapshot for that id (linkedIssues may have changed while
+              // queued); this stable moveCard reads the latest onMoveTask.
+              const freshTask =
+                tasksRef.current.find((candidate) => candidate.taskId === next.task.taskId) ??
+                next.task;
+              moveCard(freshTask, next.column);
             }
           }
         });
     },
-    [onMoveTask],
+    [],
   );
   const visibleMobileColumn = view.columns.some((entry) => entry.column === mobileColumn)
     ? mobileColumn

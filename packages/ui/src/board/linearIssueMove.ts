@@ -102,9 +102,17 @@ export async function moveLinkedLinearIssues(
   // must still refresh/onMoved and surface it, never report cancelled).
   if (params.isCancelled?.()) return { status: "cancelled" };
   let written = 0;
+  // F-1: a dispatched issueUpdate whose outcome cannot be confirmed
+  // (fetch/network/body-parse error) may already have landed server-side
+  // before the error surfaced, so it counts toward partial (best-effort):
+  // callers refresh instead of reporting cancelled/throw and going stale.
+  // Only definitive failures (HTTP error status, success !== true) clear
+  // the uncertain count for that target.
+  let uncertainWrites = 0;
   for (const target of targets) {
     if (params.isCancelled?.())
-      return written === 0 ? { status: "cancelled" } : { status: "partial" };
+      return written === 0 && uncertainWrites === 0 ? { status: "cancelled" } : { status: "partial" };
+    uncertainWrites += 1;
     try {
       const response = await fetchImpl(LINEAR_API_URL, {
         method: "POST",
@@ -114,24 +122,25 @@ export async function moveLinkedLinearIssues(
           variables: { id: target.id, stateId: target.stateId },
         }),
       });
-      if (!response.ok) throw new Error(`Linear request failed with status ${response.status}`);
+      if (!response.ok) {
+        uncertainWrites -= 1;
+        throw new Error(`Linear request failed with status ${response.status}`);
+      }
       const json: unknown = await response.json();
       const payload = isRecord(json) && isRecord(json.data) ? json.data : undefined;
       const update = payload !== undefined ? payload.issueUpdate : undefined;
       if (!isRecord(update) || update.success !== true) {
+        uncertainWrites -= 1;
         throw new Error("Linear issueUpdate did not succeed");
       }
-      // Count only confirmed writes (success === true verified): HTTP-ok /
-      // body-parse timing must not inflate or deflate the count, so the
-      // partial/cancelled distinction rests on confirmed writes alone. An
-      // unconfirmed target (parse throw / success !== true) is not counted,
-      // even if cancellation landed while its body was in flight.
       written += 1;
+      uncertainWrites -= 1;
     } catch (error) {
-      // Mid-write failure after ≥1 confirmed write is partial, not a plain
-      // failure: callers must refresh/surface it instead of going stale.
-      if (written > 0) {
-        logger.warn("[board] Linear move partially applied before failure", {
+      // Mid-write failure after ≥1 confirmed/uncertain write is partial,
+      // not a plain failure or cancellation: callers must
+      // refresh/surface it instead of going stale.
+      if (written > 0 || uncertainWrites > 0) {
+        logger.warn("[board] Linear move partially applied or unconfirmed before failure", {
           error: String(error),
         });
         return { status: "partial" };
