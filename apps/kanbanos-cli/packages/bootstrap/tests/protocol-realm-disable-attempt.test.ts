@@ -588,6 +588,34 @@ describe("recordProtocolRealmDisableAttemptsOnFailure (F-3 catch path)", () => {
     expect(plugin2Closes).toBe(1);
   });
 
+  it("boundClose bounds a never-settling plugin close instead of hanging app.close", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let closes = 0;
+    const plugin = {
+      close: async () => {
+        closes++;
+        await gate;
+      },
+    };
+    const plugins: { close(): Promise<void> }[] = [plugin];
+    const app: { close?: () => Promise<void> } = { close: async () => undefined };
+    bindPerSessionRealmPluginToAppClose({
+      app,
+      sessionRealmPlugins: plugins,
+      plugin,
+      closeTimeoutMs: 20,
+    });
+    await app.close?.();
+    expect(closes).toBe(1);
+    expect(plugins).toEqual([plugin]);
+    release();
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(plugins).toEqual([]);
+  });
+
   it("round-3 F-5/F-6: dispose does not re-close a removed plugin, and closes even when registry mutation throws", async () => {
     let closes = 0;
     const plugin = {

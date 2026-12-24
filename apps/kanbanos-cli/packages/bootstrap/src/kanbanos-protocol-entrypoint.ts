@@ -653,6 +653,7 @@ export function bindPerSessionRealmPluginToAppClose(input: {
   readonly sessionRealmPlugins: readonly { close(): Promise<void> }[];
   readonly plugin: { close(): Promise<void> };
   readonly onError?: (error: unknown) => void;
+  readonly closeTimeoutMs?: number;
 }): void {
   const reportBindFailure = (error: unknown): void => {
     try {
@@ -713,6 +714,7 @@ export function bindPerSessionRealmPluginToAppClose(input: {
             input.sessionRealmPlugins,
             input.plugin,
             input.onError,
+            { closeTimeoutMs: input.closeTimeoutMs ?? 1000 },
           );
           if (!pluginDisposedOk) {
             inFlight = undefined;
@@ -732,6 +734,7 @@ export function bindPerSessionRealmPluginToAppClose(input: {
               input.sessionRealmPlugins,
               input.plugin,
               input.onError,
+              { closeTimeoutMs: input.closeTimeoutMs ?? 1000 },
             );
             if (pluginDisposedOk) {
               pluginDisposed = true;

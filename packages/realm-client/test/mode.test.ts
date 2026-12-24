@@ -466,6 +466,22 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
     expect(narrowed[REALM_DISABLE_CONNECTORS_ENV_KEY]).toBe("core");
   });
 
+  it("F-4: present-but-undefined canonical bulk key does not delete the kept case-variant token", () => {
+    const unsetPlan = resolveRealmEnvOverlay({});
+    expect(
+      applyRealmEnvOverlay(
+        { KANBANOS_DISABLE_CONNECTORS: undefined, kanbanos_disable_connectors: "swarm" },
+        unsetPlan,
+      )[REALM_DISABLE_CONNECTORS_ENV_KEY],
+    ).toBe("swarm");
+    expect(
+      applyRealmEnvOverlay(
+        { kanbanos_disable_connectors: "swarm", KANBANOS_DISABLE_CONNECTORS: undefined },
+        unsetPlan,
+      )[REALM_DISABLE_CONNECTORS_ENV_KEY],
+    ).toBe("swarm");
+  });
+
   it("F-2: recordRealmDisableAttempts (the unconditional recording decision the entrypoint calls outside the honoured-off branch) reaches the sink in both plugin and no-plugin sessions", () => {
     const devPlan = resolveRealmEnvOverlay({
       KANBANOS_REALM: "off",

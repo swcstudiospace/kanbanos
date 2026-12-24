@@ -176,8 +176,11 @@ export function stripRealmDisableEnvKeys(result: Record<string, string | undefin
     }
   }
   if (sawBulkDisableList && bulkValue.replace(/[,\s;]+$/, "").length > 0) {
-    result[REALM_DISABLE_CONNECTORS_ENV_KEY] = bulkValue.replace(/[,\s;]+$/, "");
+    // Delete undefined bulk keys (incl. a present-but-undefined canonical
+    // key) BEFORE assigning the canonical value, else the delete would
+    // remove the just-assigned kept tokens.
     for (const key of undefinedBulkKeys) delete result[key];
+    result[REALM_DISABLE_CONNECTORS_ENV_KEY] = bulkValue.replace(/[,\s;]+$/, "");
   } else if (sawRealmLikeBulkToken && undefinedBulkKeys.length === 0) {
     // Realm-only: every token dropped, key deleted (never present-but-empty).
     // An undefined sibling falls through and preserves present-but-empty.
