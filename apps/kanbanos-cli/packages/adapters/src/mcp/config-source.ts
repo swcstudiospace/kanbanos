@@ -176,6 +176,35 @@ function createConfigView(
         }
       }
     } catch (error) {
+      // F-4 (fail-closed revocation): on prepare failure, never keep serving a
+      // non-stdio `substrate` entry from the last-good snapshot — it may target
+      // 7410 (genuine Substrate exited / toggle-off retire path) and a squatter
+      // binding that window would receive the prepared session. Strip it now.
+      const staleSubstrate = (current.servers as Record<string, McpServerConfig | undefined>)?.["substrate"] as
+        | Record<string, unknown>
+        | undefined;
+      const staleTransport =
+        typeof staleSubstrate?.["type"] === "string" ? staleSubstrate["type"] : typeof staleSubstrate?.["transport"] === "string" ? staleSubstrate["transport"] : undefined;
+      if (staleSubstrate !== undefined && staleTransport?.toLowerCase() !== "stdio") {
+        const servers = { ...(current.servers as Record<string, McpServerConfig>) };
+        delete servers["substrate"];
+        current = { ...current, servers: servers as typeof current.servers };
+        currentKey = mcpConfigKey(current);
+        notifyGen += 1;
+        if (!notifyQueued) {
+          notifyQueued = true;
+          queueMicrotask(() => {
+            notifyQueued = false;
+            if (closed) return;
+            for (const [listener, seenGen] of listeners) {
+              if (seenGen < notifyGen) {
+                listeners.set(listener, notifyGen);
+                listener();
+              }
+            }
+          });
+        }
+      }
       // F-83: a failing prepare/key must not break external-store reads or the
       // entry.listen callback — serve the last good snapshot and retry next read.
       // F-4: log once per distinct persistent failure, not on every read.

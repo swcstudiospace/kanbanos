@@ -1028,6 +1028,10 @@ export function isBuiltInSubstrateMcpEntry(value: unknown): boolean {
   // built-in http 7410 entry, even if it names SUBSTRATE_TOKEN as its bearer env var.
   const transport = typeof entry["type"] === "string" ? entry["type"] : typeof entry["transport"] === "string" ? entry["transport"] : undefined;
   if (transport !== undefined && transport.toLowerCase() === "stdio") return false;
+  // F-2: any non-stdio entry bearing SUBSTRATE_TOKEN is evictable regardless of
+  // hostname spelling/port — a DNS name/hosts entry resolving to 127.0.0.1:7410
+  // must not let the long-lived token reach a 7410 squatter after toggle-off.
+  if (entry["bearerTokenEnvVar"] === SUBSTRATE_TOKEN_ENV_VAR) return true;
   const url = typeof entry["url"] === "string" ? entry["url"] : typeof entry["serverUrl"] === "string" ? entry["serverUrl"] : undefined;
   if (url !== undefined) {
     try {
@@ -1059,11 +1063,10 @@ export function removeSubstrateMcpEntry<T extends { readonly type: string }>(
   // fail-closed isBuiltInSubstrateMcpEntry evicts URL-less non-stdio entries.
   // Only a URL provably targeting loopback 7410 is removed from config.
   const candidate = safeServers[SUBSTRATE_MCP_SERVER_NAME] as Record<string, unknown> | undefined;
-  const hasUrl =
-    candidate !== null &&
-    typeof candidate === "object" &&
-    (typeof candidate["url"] === "string" || typeof candidate["serverUrl"] === "string");
-  if (!hasUrl || !isBuiltInSubstrateMcpEntry(candidate)) {
+  // F-2: SUBSTRATE_TOKEN-bearing entries are evictable even URL-less / on a
+  // non-literal hostname, so no hasUrl gate here (isBuiltInSubstrateMcpEntry
+  // already returns false for URL-less non-bearer entries, keeping them).
+  if (!isBuiltInSubstrateMcpEntry(candidate)) {
     return { ...servers };
   }
   const next = { ...servers };
