@@ -3,6 +3,13 @@ import { CONNECTOR_IDS } from "@kanbanos/connectors";
 export interface ConnectorDisableAttempt {
   readonly id: string;
   readonly source: string;
+  /**
+   * F-4: true for case-variant env-key spellings. Those audit (the stripper
+   * deletes variants case-insensitively) but must not widen toggle scope:
+   * on case-sensitive platforms only the canonical key was ever read, so
+   * `startConnectorBoot` skips audit-only attempts when applying toggles.
+   */
+  readonly auditOnly?: boolean;
 }
 
 function isTruthyEnv(value: string | undefined): boolean {
@@ -33,12 +40,21 @@ export function collectConnectorDisableAttempts(input: {
   // case-variant spellings (first spelling wins); duplicates under the same
   // spelling (e.g. repeated bulk tokens) are preserved.
   const seenEnvVariant = new Map<string, string>();
-  const pushEnvAttempt = (id: string, key: string, canonicalLower: string): void => {
+  const pushEnvAttempt = (
+    id: string,
+    key: string,
+    canonicalLower: string,
+    canonicalExact: string,
+  ): void => {
     const dedupKey = `${canonicalLower}\0${id}`;
     const firstKey = seenEnvVariant.get(dedupKey);
     if (firstKey !== undefined && firstKey !== key) return;
     if (firstKey === undefined) seenEnvVariant.set(dedupKey, key);
-    attempts.push({ id, source: `env:${key}` });
+    attempts.push({
+      id,
+      source: `env:${key}`,
+      ...(key === canonicalExact ? {} : { auditOnly: true }),
+    });
   };
   for (const attempt of input.configDisabled ?? []) {
     const id = attempt.id.trim();
@@ -59,6 +75,15 @@ export function collectConnectorDisableAttempts(input: {
       if (value !== undefined) bulkValues.push({ key, value });
     }
   }
+  // Canonical spelling first so first-wins dedupe keeps the toggle-capable
+  // canonical attempt when both spellings carry the same id (F-4).
+  bulkValues.sort((a, b) =>
+    a.key === "KANBANOS_DISABLE_CONNECTORS"
+      ? -1
+      : b.key === "KANBANOS_DISABLE_CONNECTORS"
+        ? 1
+        : 0,
+  );
   for (const { key, value: bulk } of bulkValues) {
     if (bulk.trim().length === 0) continue;
     // F-4: split only on the pre-existing grammar (`,`/whitespace). `;` is
@@ -68,7 +93,7 @@ export function collectConnectorDisableAttempts(input: {
       // F-8: verbatim token (toggle consumers see the original spelling);
       // case/edge variants audit downstream via
       // `normalizeConnectorDisableAttemptId` at the recording check.
-      pushEnvAttempt(rawId, key, "kanbanos_disable_connectors");
+      pushEnvAttempt(rawId, key, "kanbanos_disable_connectors", "KANBANOS_DISABLE_CONNECTORS");
     }
   }
   for (const id of CONNECTOR_IDS) {
@@ -80,12 +105,15 @@ export function collectConnectorDisableAttempts(input: {
       // yields the canonical source), so duplicate variants cannot
       // collapse into a single audited attempt.
       const lowerName = name.toLowerCase();
-      for (const key of Object.keys(env)) {
-        if (key.toLowerCase() !== lowerName || !isTruthyEnv(env[key])) continue;
+      const matchingKeys = Object.keys(env)
+        .filter((key) => key.toLowerCase() === lowerName && isTruthyEnv(env[key]))
+        .sort((a, b) => (a === name ? -1 : b === name ? 1 : 0));
+      for (const key of matchingKeys) {
         // F-4 round-2: verbatim CONNECTOR_IDS element (F-8 invariant) — toggle
         // consumers must see the same casing as every other source; audit
-        // normalisation happens downstream, not here.
-        pushEnvAttempt(id, key, lowerName);
+        // normalisation happens downstream, not here. Case-variant keys are
+        // audit-only (see ConnectorDisableAttempt.auditOnly).
+        pushEnvAttempt(id, key, lowerName, name);
       }
     }
   }

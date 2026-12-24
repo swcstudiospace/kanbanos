@@ -774,11 +774,15 @@ export function bindPerSessionRealmPluginToAppClose(input: {
     }
   };
   let originalClose: (() => Promise<void>) | undefined;
+  // F-8: defer the failure path until registerFallbackDisposal exists
+  // (below), so an unreadable app.close still gets the beforeExit fallback.
+  let originalCloseReadError: unknown;
+  let hasOriginalCloseReadError = false;
   try {
     originalClose = input.app.close;
   } catch (error) {
-    reportBindFailure(error);
-    return;
+    originalCloseReadError = error;
+    hasOriginalCloseReadError = true;
   }
   let disposed = false;
   let inFlight: Promise<void> | undefined;
@@ -983,6 +987,11 @@ export function bindPerSessionRealmPluginToAppClose(input: {
       // Best-effort fallback; the startup registry sweep remains.
     }
   };
+  if (hasOriginalCloseReadError) {
+    registerFallbackDisposal();
+    reportBindFailure(originalCloseReadError);
+    return;
+  }
   if (originalDescriptor !== undefined) {
     try {
       input.app.close = boundClose;
@@ -994,6 +1003,7 @@ export function bindPerSessionRealmPluginToAppClose(input: {
   try {
     installed = input.app.close === boundClose;
   } catch (error) {
+    registerFallbackDisposal();
     reportBindFailure(error);
     return;
   }

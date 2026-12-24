@@ -159,6 +159,16 @@ describe("collectConnectorDisableAttempts (F-8 case variants)", () => {
         (a) => a.id === "realm",
       ),
     ).toHaveLength(1);
+    // F-4: case-variant attempts audit but are audit-only (no toggle widening).
+    expect(
+      collectConnectorDisableAttempts({ env: { kanbanos_disable_connectors: "realm" } }),
+    ).toEqual([{ id: "realm", source: "env:kanbanos_disable_connectors", auditOnly: true }]);
+    expect(
+      collectConnectorDisableAttempts({ env: { kanbanos_disable_realm: "1" } }),
+    ).toEqual([{ id: "realm", source: "env:kanbanos_disable_realm", auditOnly: true }]);
+    expect(
+      collectConnectorDisableAttempts({ env: { KANBANOS_DISABLE_REALM: "1" } }),
+    ).toEqual([{ id: "realm", source: "env:KANBANOS_DISABLE_REALM" }]);
   });
 
   it("F-8: configDisabled ids are trim-only verbatim (audit normalisation downstream)", () => {

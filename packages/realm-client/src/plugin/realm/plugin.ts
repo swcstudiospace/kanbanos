@@ -127,11 +127,10 @@ export class RealmPlugin {
         ...(options.realmCliPath === undefined ? {} : { realmCliPath: options.realmCliPath }),
         ...(options.realmCommand === undefined ? {} : { realmCommand: options.realmCommand }),
         ...(options.nodeCommand === undefined ? {} : { nodeCommand: options.nodeCommand }),
-        // F-9: explicit env spawns from the mode snapshot; omitted env
-        // passes no `env` so the transport defaults to live process.env.
-        ...(options.env === undefined
-          ? {}
-          : { env: this.#realmEnv as NodeJS.ProcessEnv }),
+        // F-9/F-6: snapshot (`#realmEnv`) is for mode() only; explicit env
+        // spawns from the caller's live record so in-place mutation (e.g.
+        // token rotation) reaches children. Omitted env defaults likewise.
+        ...(options.env === undefined ? {} : { env: options.env }),
         ...(options.settleTimeoutMs === undefined
           ? {}
           : { settleTimeoutMs: options.settleTimeoutMs }),
@@ -345,6 +344,9 @@ export class RealmPlugin {
             kind: "creation_failed",
             reason: `${probe.kind}: ${probe.detail ?? "daemon status unavailable"}`,
           };
+    // F-7: guard before assigning #mode so a close() that stamped the
+    // fail-closed mode while the probe was in flight is not overwritten.
+    if (this.#closed || this.#lifecycle === "DISABLED") return;
     this.#mode = resolveRealmMode(this.#realmEnv, provision, {
       honourExplicitReadOnly: this.#honourExplicitReadOnly,
     }).mode;

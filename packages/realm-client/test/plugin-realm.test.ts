@@ -331,6 +331,7 @@ describe("RealmPlugin registration, discovery and health", () => {
     await closedEarly.plugin.close();
     expect(closedEarly.plugin.mode()).toBe("read_only");
     const saved = process.env.KANBANOS_REALM;
+    const savedRuntime = process.env.KANBANOS_RUNTIME_ENV;
     process.env.KANBANOS_REALM = "on";
     try {
       const omitted = harness();
@@ -341,7 +342,8 @@ describe("RealmPlugin registration, discovery and health", () => {
     } finally {
       if (saved === undefined) delete process.env.KANBANOS_REALM;
       else process.env.KANBANOS_REALM = saved;
-      delete process.env.KANBANOS_RUNTIME_ENV;
+      if (savedRuntime === undefined) delete process.env.KANBANOS_RUNTIME_ENV;
+      else process.env.KANBANOS_RUNTIME_ENV = savedRuntime;
     }
   });
 

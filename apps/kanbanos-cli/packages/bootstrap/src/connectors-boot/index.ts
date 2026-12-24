@@ -331,7 +331,11 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
   let registry: ConnectorRegistry | undefined;
   let manifests: readonly ConnectorManifest[] = [];
   let repoRoot: string | undefined;
-  const pendingToggles: { id: string; enabled: boolean; source: string }[] = attempts.map(
+  // F-4: audit-only (case-variant env key) attempts audit downstream but
+  // must not widen toggle scope beyond the canonical keys read before.
+  const pendingToggles: { id: string; enabled: boolean; source: string }[] = attempts
+    .filter((attempt) => attempt.auditOnly !== true)
+    .map(
     (attempt) => ({
       id: attempt.id,
       enabled: false,

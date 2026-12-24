@@ -108,7 +108,6 @@ export function stripRealmDisableEnvKeys(result: Record<string, string | undefin
   // after a canonical `swarm` must not silently drop).
   let bulkTrailingSeparator = "";
   let sawBulkDisableList = false;
-  let sawRealmLikeBulkToken = false;
   const undefinedBulkKeys: string[] = [];
   // F-6 round-2: deterministic merge order independent of Object.keys
   // insertion order — canonical bulk key first, then variants sorted by
@@ -172,7 +171,6 @@ export function stripRealmDisableEnvKeys(result: Record<string, string | undefin
             continue;
           }
           if (isRealmLikeBulkToken(subToken)) {
-            sawRealmLikeBulkToken = true;
             continue;
           }
           // F-6: punctuation-only tokens (`___`, `---`) are non-Realm tokens
