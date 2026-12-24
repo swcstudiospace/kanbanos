@@ -705,7 +705,11 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
   });
 
   it("F-6: an unknown non-empty runtime variant fails closed to production and blocks dev-only off", () => {
-    const env = { KANBANOS_REALM: "off", KANBANOS_RUNTIME_ENV: "development", kanbanos_runtime_env: "staging" };
+    const env = {
+      KANBANOS_REALM: "off",
+      KANBANOS_RUNTIME_ENV: "development",
+      kanbanos_runtime_env: "staging",
+    };
     expect(resolveRealmMode(env, active).mode).toBe("on");
     expect(resolveRealmMode(env, active).offHonoured).toBe(false);
     expect(resolveRealmEnvOverlay(env).offHonoured).toBe(false);
