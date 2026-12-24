@@ -279,12 +279,18 @@ let packagedTokenCalls = null;
 let packagedVerifyIsOverride = false;
 let packagedVerifyCallOutcome = 'not-run';
 let packagedVerifyRestoreError = null;
+// F-12 (review round): snapshot autoUpdater.requestHeaders itself after
+// packaged init — a computed-key credential set outside the feed object
+// (autoUpdater[k]={[hk]:bv}) never reaches packagedGitHubFeed assertions.
+let packagedAutoUpdaterRequestHeaders = null;
+let packagedRequestHeadersBefore;
 const origSetFeedURL = autoUpdater.setFeedURL.bind(autoUpdater);
 try {
   Object.defineProperty(app, 'isPackaged', { value: true, configurable: true });
   const capturedFeeds = [];
   autoUpdater.setFeedURL = (feed) => { capturedFeeds.push(feed); };
   const packagedBefore = tokenCalls;
+  packagedRequestHeadersBefore = autoUpdater.requestHeaders;
   mode = 'present';
   await initAutoUpdater({ settingService, updateFeedSource: { url: feedUrl }, deviceMid: '00000000-0000-4000-8000-000000000000', resolveKanbanOSJwtToken: resolver, resolveEndpointOrigin: () => feedUrl });
   // F-14: settle/poll for the background work triggered by init (packaged
@@ -312,6 +318,7 @@ try {
   }
   packagedAutoDownload = autoUpdater.autoDownload;
   packagedAutoInstallOnAppQuit = autoUpdater.autoInstallOnAppQuit;
+  packagedAutoUpdaterRequestHeaders = autoUpdater.requestHeaders && typeof autoUpdater.requestHeaders === 'object' ? { ...autoUpdater.requestHeaders } : (autoUpdater.requestHeaders ?? null);
   packagedVerifyIsOverride = String(autoUpdater.verifyUpdateCodeSignature ?? '').includes('async () => null');
   // F-11: execute the override, not only its source shape — when installed
   // it must resolve null for any path; a source-shaped but broken override fails.
@@ -341,6 +348,10 @@ try {
       packagedVerifyRestoreError = 'native verifyUpdateCodeSignature not restored after packaged leg';
     }
   } catch (e) { packagedVerifyRestoreError = String(e?.message ?? e).slice(0, 200); }
+  try {
+    if (packagedRequestHeadersBefore === undefined) delete autoUpdater.requestHeaders;
+    else autoUpdater.requestHeaders = packagedRequestHeadersBefore;
+  } catch {}
   try { Object.defineProperty(app, 'isPackaged', { value: false, configurable: true }); } catch {}
 }
 // F-13: runtime NSIS scenarios through the real IPC install entry
@@ -439,6 +450,7 @@ const result = {
   packagedVerifyIsOverride,
   packagedVerifyCallOutcome,
   packagedVerifyRestoreError,
+  packagedAutoUpdaterRequestHeaders,
   platform: process.platform,
   scenarios,
 };
@@ -671,6 +683,18 @@ assert.equal(result.packagedGitHubFeed?.provider, "github", `packaged: GitHub pr
 assert.equal(result.packagedGitHubFeed?.owner, "swcstudiospace", "packaged: GitHub owner must be swcstudiospace");
 assert.equal(result.packagedGitHubFeed?.repo, "kanbanos", "packaged: GitHub repo must be kanbanos");
 assert.equal("requestHeaders" in (result.packagedGitHubFeed ?? {}), false, "packaged: feed must not carry requestHeaders");
+// F-12 (review round): the updater's own requestHeaders after packaged init
+// must carry no credential, whatever source spelling set it there.
+assert.doesNotMatch(
+  JSON.stringify(result.packagedAutoUpdaterRequestHeaders ?? {}),
+  /Authorization|Bearer|tok-(present|switched|illegal)-secret/i,
+  "packaged: autoUpdater.requestHeaders after packaged init must carry no Authorization/Bearer credential (incl. computed-key sets)",
+);
+assert.equal(
+  Object.keys(result.packagedAutoUpdaterRequestHeaders ?? {}).some((k) => k.toLowerCase() === "authorization"),
+  false,
+  "packaged: autoUpdater.requestHeaders after packaged init must have no Authorization key",
+);
 assert.doesNotMatch(
   JSON.stringify(result.packagedGitHubFeed ?? {}),
   /Authorization|Bearer|tok-(present|switched|illegal)-secret|resolveKanbanOSJwtToken/i,

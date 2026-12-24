@@ -1221,6 +1221,12 @@ describe("F-14/F-15 (this round): trailing dot/space spellings and POSIX caller 
       "C:\\Tools\\pnpm.evil",
       "C:\\Tools\\evil.sh",
       "\\\\server\\share\\tsc.foo",
+      // F-11 (review round): bare dotted spellings must fail closed too —
+      // previously matchGenericBare returned [] (no validBareName/stem) and
+      // the generic bare branch returned {command} for OS PATH/cwd search.
+      "pnpm.evil",
+      "tsc.foo",
+      "evil.sh",
     ]) {
       expect(() => resolveWindowsShellSpawn(bad, { env: {} })).toThrow(/refusing untrusted/);
       expect(() =>

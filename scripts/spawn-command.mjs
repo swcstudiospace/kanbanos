@@ -1247,6 +1247,16 @@ export function resolveWindowsShellSpawn(command, options = {}) {
     }
     return directExe(resolvedPath);
   } else if (bareName) {
+    // F-11 (review round): a dotted bare spelling that is not a valid
+    // .exe/.cmd/.bat name (pnpm.evil, tsc.foo) has no validBareName/stem,
+    // so matchGenericBare returns [] and the legacy {command} return below
+    // would PATH/cwd-spawn it unchecked — while the same dotted path
+    // spelling throws in the final branch. Fail closed here too.
+    if (!validBareName) {
+      throw new Error(
+        `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
+      );
+    }
     // F-15: generic bare names (git, node) resolve via trusted where.exe;
     // .exe spawns directly, .cmd/.bat fall through to the pinned ComSpec.
     const genericCandidates = matchGenericBare(bareName.toLowerCase(), null) ?? [];

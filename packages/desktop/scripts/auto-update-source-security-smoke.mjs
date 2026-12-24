@@ -71,13 +71,18 @@ function findMatchingBrace(s, open) {
   let prevSig = "";
   let wordPrecededByDot = false;
   let lastWord = "";
+  // F-13 (review round): whitespace terminates a word without merging it
+  // into the next (x in /}/ must not yield lastWord "xin"); completedWord
+  // preserves the finished keyword for regexAllowed at the next token.
+  let completedWord = "";
+  let wordDone = false;
   const regexAllowed = () => {
     // F-17: ')' ']' '}' '++' '--' end a value (division follows, not regex);
     // otherwise operators/keywords (not member-accessed) allow a regex.
     if (lastSig === ")" || lastSig === "]" || lastSig === "}") return false;
     if ((lastSig === "+" || lastSig === "-") && prevSig === lastSig) return false;
     if (lastSig === "" || "(,=:[!&|?{;*%<>^~+-".includes(lastSig)) return true;
-    return !wordPrecededByDot && ["return","typeof","case","delete","void","in","of","instanceof","new","yield","await"].includes(lastWord);
+    return /[A-Za-z0-9_$]/.test(lastSig) && !wordPrecededByDot && ["return","typeof","case","delete","void","in","of","instanceof","new","yield","await"].includes(wordDone ? completedWord : lastWord);
   };
   for (let i = open; i < s.length; i++) {
     const c = s[i];
@@ -159,11 +164,15 @@ function findMatchingBrace(s, open) {
       depth--;
       if (depth === 0) return i + 1;
     }
-    if (!/\s/.test(c)) {
-      if (/[A-Za-z0-9_$]/.test(c) && lastWord === "") wordPrecededByDot = lastSig === ".";
+    if (/\s/.test(c)) {
+      if (lastWord) completedWord = lastWord;
+      wordDone = true;
+    } else {
+      if (/[A-Za-z0-9_$]/.test(c) && (lastWord === "" || wordDone)) wordPrecededByDot = lastSig === ".";
       prevSig = lastSig;
       lastSig = c;
-      lastWord = /[A-Za-z0-9_$]/.test(c) ? lastWord + c : "";
+      if (/[A-Za-z0-9_$]/.test(c)) { lastWord = (wordDone ? "" : lastWord) + c; wordDone = false; }
+      else { lastWord = ""; wordDone = false; completedWord = ""; }
     }
   }
   return -1;
@@ -200,12 +209,13 @@ function skipQuoted(s, i) {
 }
 function findMatchingParen(s, open) {
   let depth = 0, lastSig = "", prevSig = "", wordPrecededByDot = false, lastWord = "";
+  let completedWord = "", wordDone = false; // F-13: whitespace ends a word without merging (see findMatchingBrace)
   const regexAllowed = () => {
     // F-17: same value-end/keyword classification as findMatchingBrace.
     if (lastSig === ")" || lastSig === "]" || lastSig === "}") return false;
     if ((lastSig === "+" || lastSig === "-") && prevSig === lastSig) return false;
     if (lastSig === "" || "(,=:[!&|?{;*%<>^~+-".includes(lastSig)) return true;
-    return !wordPrecededByDot && ["return","typeof","case","delete","void","in","of","instanceof","new","yield","await"].includes(lastWord);
+    return /[A-Za-z0-9_$]/.test(lastSig) && !wordPrecededByDot && ["return","typeof","case","delete","void","in","of","instanceof","new","yield","await"].includes(wordDone ? completedWord : lastWord);
   };
   for (let i = open; i < s.length; i++) {
     const c = s[i], n = s[i + 1] ?? "";
@@ -225,7 +235,8 @@ function findMatchingParen(s, open) {
     }
     if (c === "(") depth++;
     else if (c === ")") { depth--; if (depth === 0) return i + 1; }
-    if (!/\s/.test(c)) { if (/[A-Za-z0-9_$]/.test(c) && lastWord === "") wordPrecededByDot = lastSig === "."; prevSig = lastSig; lastSig = c; lastWord = /[A-Za-z0-9_$]/.test(c) ? lastWord + c : ""; }
+    if (/\s/.test(c)) { if (lastWord) completedWord = lastWord; wordDone = true; }
+    else { if (/[A-Za-z0-9_$]/.test(c) && (lastWord === "" || wordDone)) wordPrecededByDot = lastSig === "."; prevSig = lastSig; lastSig = c; if (/[A-Za-z0-9_$]/.test(c)) { lastWord = (wordDone ? "" : lastWord) + c; wordDone = false; } else { lastWord = ""; wordDone = false; completedWord = ""; } }
   }
   return -1;
 }
@@ -294,6 +305,12 @@ for (const synthetic of [
   // regex statement after a template expression, must not desync.
   "function f(){ let s = `${a}`.replace(/}/g, ''); return { resolveKanbanOSJwtToken: 1 }; }",
   "function f(){ let s = `${a}`; /}/.test(s); return { resolveKanbanOSJwtToken: 1 }; }",
+  // F-13 (review round): whitespace must end a keyword without merging it
+  // into the preceding operand (x in /}/ used to yield lastWord "xin",
+  // misclassifying the regex as division and ending the body at its '}').
+  "function f(){ let q = x in /}/; return { resolveKanbanOSJwtToken: 1 }; }",
+  "function f(){ let q = x instanceof /}/; return { resolveKanbanOSJwtToken: 1 }; }",
+  "function f(){ if (x) return /}/.test(y); return { resolveKanbanOSJwtToken: 1 }; }",
 ]) {
   const synEnd = findMatchingBrace(synthetic, synthetic.indexOf("{"));
   assert.equal(
@@ -466,13 +483,14 @@ function stripComments(s, preserveTemplateRaw = false) {
   let prevSig = "";
   let wordPrecededByDot = false;
   let lastWord = "";
+  let completedWord = "", wordDone = false; // F-13: whitespace ends a word without merging (see findMatchingBrace)
   const regexAllowed = () => {
     // F-17: same value-end/keyword classification as findMatchingBrace —
     // division after ) ] } ++ --; no keyword allowance after dot access.
     if (lastSig === ")" || lastSig === "]" || lastSig === "}") return false;
     if ((lastSig === "+" || lastSig === "-") && prevSig === lastSig) return false;
     if (lastSig === "" || "(,=:[!&|?{;*%<>^~+-".includes(lastSig)) return true;
-    return !wordPrecededByDot && ["return","typeof","case","delete","void","in","of","instanceof","new","yield","await"].includes(lastWord);
+    return /[A-Za-z0-9_$]/.test(lastSig) && !wordPrecededByDot && ["return","typeof","case","delete","void","in","of","instanceof","new","yield","await"].includes(wordDone ? completedWord : lastWord);
   };
   for (let i = 0; i < s.length; i++) {
     const c = s[i];
@@ -560,11 +578,15 @@ function stripComments(s, preserveTemplateRaw = false) {
       continue;
     }
     out += c;
-    if (!/\s/.test(c)) {
-      if (/[A-Za-z0-9_$]/.test(c) && lastWord === "") wordPrecededByDot = lastSig === ".";
+    if (/\s/.test(c)) {
+      if (lastWord) completedWord = lastWord;
+      wordDone = true;
+    } else {
+      if (/[A-Za-z0-9_$]/.test(c) && (lastWord === "" || wordDone)) wordPrecededByDot = lastSig === ".";
       prevSig = lastSig;
       lastSig = c;
-      lastWord = /[A-Za-z0-9_$]/.test(c) ? lastWord + c : "";
+      if (/[A-Za-z0-9_$]/.test(c)) { lastWord = (wordDone ? "" : lastWord) + c; wordDone = false; }
+      else { lastWord = ""; wordDone = false; completedWord = ""; }
     }
   }
   return out;
@@ -844,17 +866,23 @@ assert.ok(
 // F-21: computed-code building of credential names evades fragment regexes
 // (String.fromCharCode(...), atob, base64) — fail closed on those builders
 // anywhere, plus two-step aliasing of the resolver off options.
-// F-18 (review round): scope the builder ban to credential-context lines
-// only — a whole-file ban would false-positive on legitimate unrelated
-// fromCharCode/atob uses elsewhere in autoUpdater.ts.
-const credentialBuilderLines = strippedSrc
-  .split("\n")
-  .filter((l) => /resolveKanbanOS|Authorization|Bearer|requestHeaders|JwtToken/i.test(l))
-  .join("\n");
+// F-12 (review round): the former credential-context-line scoping was
+// evadable — String.fromCharCode(...) on a line without any credential
+// literal, stored in a variable and used later (autoUpdater[k]={[hk]:bv}),
+// reached neither this check nor the literal-fragment patterns. No
+// legitimate fromCharCode/atob/base64 builder exists in autoUpdater.ts,
+// so ban the builders whole-file (fail closed), and likewise ban the
+// computed-key shapes that consume a built name: computed assignment to
+// autoUpdater and computed property keys in object literals anywhere.
 assert.doesNotMatch(
-  credentialBuilderLines,
+  strippedSrc,
   /fromCharCode|fromCodePoint|\batob\s*\(|Buffer\.from\s*\([^)]*["'`]base64["'`]/,
-  "F-21/F-18: no char-code/base64 decoding building credential or header names (credential-context lines only)",
+  "F-21/F-12: no char-code/atob/base64 decoding anywhere in autoUpdater.ts (a builder on a separate line evades credential-context scoping)",
+);
+assert.doesNotMatch(
+  strippedSrc,
+  /\bautoUpdater\s*\[\s*\w+\s*\]\s*=(?!=)|[{,]\s*\[\s*\w+\s*\]\s*:/,
+  "F-12: no computed-key assignment to autoUpdater or computed object-literal key (autoUpdater[k]= / {[k]:v}) anywhere in the file",
 );
 assert.doesNotMatch(
   strippedSrc,
