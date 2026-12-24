@@ -269,37 +269,47 @@ describe("planLinearColumnMove / pickLinearStateId / groupTaskIssuesByState", ()
       reason: "no-linear-link",
     });
     expect(planLinearColumnMove("done")).toEqual({ ok: false, reason: "no-linear-link" });
-    expect(planLinearColumnMove("done", [linear], { done: "Shipped" })).toMatchObject({
+    expect(planLinearColumnMove("done", [linear], { done: "Shipped" }, { allowColumnStateOverrides: true })).toMatchObject({
       ok: true,
       targetState: "Shipped",
+    });
+    // F-23: overrides are opt-in at this layer — without the explicit flag they
+    // are ignored entirely (no override target, no conflict from them).
+    expect(planLinearColumnMove("done", [linear], { done: "Shipped" })).toMatchObject({
+      ok: true,
+      targetState: "Done",
+    });
+    expect(planLinearColumnMove("done", [linear], { done: "Canceled" })).toMatchObject({
+      ok: true,
+      targetState: "Done",
     });
     expect(planLinearColumnMove("done", [linear], { done: "  " })).toMatchObject({
       ok: true,
       targetState: "Done",
     });
     // 覆盖写成另一列的默认状态名（污染示例 done→Canceled）拒绝移动，不静默回退错移。
-    expect(planLinearColumnMove("done", [linear], { done: "Canceled" })).toEqual({
+    expect(planLinearColumnMove("done", [linear], { done: "Canceled" }, { allowColumnStateOverrides: true })).toEqual({
       ok: false,
       reason: "state-conflict",
     });
-    expect(planLinearColumnMove("done", [linear], { done: "canceled" })).toEqual({
+    expect(planLinearColumnMove("done", [linear], { done: "canceled" }, { allowColumnStateOverrides: true })).toEqual({
       ok: false,
       reason: "state-conflict",
     });
-    expect(planLinearColumnMove("running", [linear], { running: "Done" })).toEqual({
+    expect(planLinearColumnMove("running", [linear], { running: "Done" }, { allowColumnStateOverrides: true })).toEqual({
       ok: false,
       reason: "state-conflict",
     });
     // 反向同样冲突：另一列的覆盖等于目标列默认名时，向目标列移动也拒绝（F-2）。
-    expect(planLinearColumnMove("done", [linear], { running: "Done" })).toEqual({
+    expect(planLinearColumnMove("done", [linear], { running: "Done" }, { allowColumnStateOverrides: true })).toEqual({
       ok: false,
       reason: "state-conflict",
     });
-    expect(planLinearColumnMove("done", [linear], { running: "done" })).toEqual({
+    expect(planLinearColumnMove("done", [linear], { running: "done" }, { allowColumnStateOverrides: true })).toEqual({
       ok: false,
       reason: "state-conflict",
     });
-    expect(planLinearColumnMove("failed", [linear], { done: "Canceled" })).toEqual({
+    expect(planLinearColumnMove("failed", [linear], { done: "Canceled" }, { allowColumnStateOverrides: true })).toEqual({
       ok: false,
       reason: "state-conflict",
     });
@@ -311,44 +321,44 @@ describe("planLinearColumnMove / pickLinearStateId / groupTaskIssuesByState", ()
     // 两列撞上同一自定义名（大小写不敏感）时拒绝移动（F-4），不静默回退；
     // 目标列的单列自定义名不受影响。
     expect(
-      planLinearColumnMove("done", [linear], { done: "Shipped", running: "Shipping" }),
+      planLinearColumnMove("done", [linear], { done: "Shipped", running: "Shipping" }, { allowColumnStateOverrides: true }),
     ).toMatchObject({ ok: true, targetState: "Shipped" });
     expect(
-      planLinearColumnMove("done", [linear], { done: "Shipped", running: "Shipped" }),
+      planLinearColumnMove("done", [linear], { done: "Shipped", running: "Shipped" }, { allowColumnStateOverrides: true }),
     ).toEqual({ ok: false, reason: "state-conflict" });
     expect(
-      planLinearColumnMove("running", [linear], { done: "shipped", running: "SHIPPED" }),
+      planLinearColumnMove("running", [linear], { done: "shipped", running: "SHIPPED" }, { allowColumnStateOverrides: true }),
     ).toEqual({ ok: false, reason: "state-conflict" });
     // ASCII I/i 大小写：canonical toLowerCase 下与 running 默认名冲突（tr-TR toLocaleLowerCase 会漏判，F-3）。
-    expect(planLinearColumnMove("done", [linear], { done: "in progress" })).toEqual({
+    expect(planLinearColumnMove("done", [linear], { done: "in progress" }, { allowColumnStateOverrides: true })).toEqual({
       ok: false,
       reason: "state-conflict",
     });
     // 覆盖命名另一列默认名、或两列同名自定义名，向目标列移动同样拒绝（F-1）。
-    expect(planLinearColumnMove("done", [linear], { done: "Backlog" })).toEqual({
+    expect(planLinearColumnMove("done", [linear], { done: "Backlog" }, { allowColumnStateOverrides: true })).toEqual({
       ok: false,
       reason: "state-conflict",
     });
-    expect(planLinearColumnMove("done", [linear], { done: "Todo", backlog: "Todo" })).toEqual({
+    expect(planLinearColumnMove("done", [linear], { done: "Todo", backlog: "Todo" }, { allowColumnStateOverrides: true })).toEqual({
       ok: false,
       reason: "state-conflict",
     });
     // F-8: a column remapped away frees its default name: {failed:'Closed',
     // done:'Canceled'} has distinct effective names, so moving to done (or
     // failed) is allowed instead of a false state-conflict.
-    expect(planLinearColumnMove("done", [linear], { failed: "Closed", done: "Canceled" })).toMatchObject({
+    expect(planLinearColumnMove("done", [linear], { failed: "Closed", done: "Canceled" }, { allowColumnStateOverrides: true })).toMatchObject({
       ok: true,
       targetState: "Canceled",
     });
-    expect(planLinearColumnMove("failed", [linear], { failed: "Closed", done: "Canceled" })).toMatchObject({
+    expect(planLinearColumnMove("failed", [linear], { failed: "Closed", done: "Canceled" }, { allowColumnStateOverrides: true })).toMatchObject({
       ok: true,
       targetState: "Closed",
     });
     // F-22: conflict between two non-target columns rejects any move.
     expect(
-      planLinearColumnMove("backlog", [linear], { done: "Shipped", running: "SHIPPED" }),
+      planLinearColumnMove("backlog", [linear], { done: "Shipped", running: "SHIPPED" }, { allowColumnStateOverrides: true }),
     ).toEqual({ ok: false, reason: "state-conflict" });
-    expect(planLinearColumnMove("backlog", [linear], { running: "Done" })).toEqual({
+    expect(planLinearColumnMove("backlog", [linear], { running: "Done" }, { allowColumnStateOverrides: true })).toEqual({
       ok: false,
       reason: "state-conflict",
     });

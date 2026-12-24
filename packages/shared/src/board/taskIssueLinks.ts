@@ -317,9 +317,10 @@ export type LinearMovePlan =
 /**
  * 看板列移动 → Linear 目标状态。没有 Linear 关联或列没有映射时（含 unclassified）判为非法移动：
  * 调用方必须拒绝并什么都不写。
- * 覆盖表传入即生效，除非调用方显式传 `{ allowColumnStateOverrides: false }`（F-15/F-23）：
- * 任务窗口路径传 trusted 覆盖并显式启用；拖拽/键盘路径根本不传覆盖（且 moveLinkedLinearIssues
- * 未启用时不转发覆盖），仍一律按列默认规划。生效名冲突比较见下（按规范化后的生效名比较）。
+ * 覆盖表默认不生效：只有调用方显式传 `{ allowColumnStateOverrides: true }` 才应用传入的
+ * 覆盖（F-23 与 moveLinkedLinearIssues 同为 opt-in 安全默认），免得未审查的调用方把未信任的
+ * 已存覆盖静默执行。任务窗口路径传 trusted 覆盖并显式启用；拖拽/键盘路径根本不传覆盖
+ * （且 moveLinkedLinearIssues 未启用时不转发覆盖），一律按列默认规划。
  */
 export function planLinearColumnMove(
   column: BoardColumnId,
@@ -331,9 +332,9 @@ export function planLinearColumnMove(
   if (linear.length === 0) return { ok: false, reason: "no-linear-link" };
   if (column === "unclassified") return { ok: false, reason: "column-not-mappable" };
   const normalized =
-    options?.allowColumnStateOverrides === false
-      ? {}
-      : normalizeLinearColumnStateOverrides(columnStateOverrides);
+    options?.allowColumnStateOverrides === true
+      ? normalizeLinearColumnStateOverrides(columnStateOverrides)
+      : {};
   const override = normalized[column];
   const targetState = override ?? LINEAR_COLUMN_STATE[column];
   // 任两可移动列的生效状态名相同（不区分大小写）——无论涉及目标列与否、

@@ -8,12 +8,11 @@ import { readSafeLocalStorage, writeSafeLocalStorage } from "@/lib/browserEnviro
 /** 看板列→Linear 状态名覆盖表（按 workspace 存于 localStorage；渲染端本地偏好，非服务端事实）。 */
 const STORAGE_KEY = "kanbanos-board-linear-column-states";
 
-function readAll(): Record<string, LinearColumnStateOverrides> {
+function parseAll(raw: string | null): Record<string, LinearColumnStateOverrides> {
   // Null-prototype record: a workspace key of "__proto__" (attacker-influenced
   // remote identity) must be an own property, not trigger the prototype setter.
   const empty = (): Record<string, LinearColumnStateOverrides> =>
     Object.create(null) as Record<string, LinearColumnStateOverrides>;
-  const raw = readSafeLocalStorage(STORAGE_KEY);
   if (!raw) return empty();
   try {
     const parsed: unknown = JSON.parse(raw);
@@ -46,6 +45,10 @@ function workspaceKey(workspacePath: string, workspaceIdentity?: string): string
 /** 作用域键与 storage key 同源（trim 后 identity 与 path 的配对），避免 ' ws-1 ' 与 'ws-1' 误判为不同 scope。 */
 export function linearColumnStateScopeKey(workspacePath: string, workspaceIdentity?: string): string {
   return workspaceKey(workspacePath, workspaceIdentity);
+}
+
+function readAll(): Record<string, LinearColumnStateOverrides> {
+  return parseAll(readSafeLocalStorage(STORAGE_KEY));
 }
 
 export function readLinearColumnStateOverrides(
@@ -81,30 +84,49 @@ let cachedAll: Record<string, LinearColumnStateOverrides> | undefined;
 function notifyLinearColumnStateOverridesListeners(): void {
   for (const listener of [...listeners]) listener();
 }
-export function subscribeLinearColumnStateOverrides(onStoreChange: () => void): () => void {
-  listeners.add(onStoreChange);
-  const onStorage = (event: StorageEvent): void => {
-    if (event.key === null || event.key === STORAGE_KEY) onStoreChange();
-  };
+// F-22: one shared window "storage" listener, refcounted by the subscriber
+// set — attached on the first subscription, detached (by its stable module
+// identity) when the last one leaves, instead of a fresh closure per subscribe.
+let storageListenerAttached = false;
+const onStorageEvent = (event: StorageEvent): void => {
+  if (event.key === null || event.key === STORAGE_KEY) {
+    notifyLinearColumnStateOverridesListeners();
+  }
+};
+function attachStorageListener(): void {
+  if (storageListenerAttached) return;
   try {
     if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
-      window.addEventListener("storage", onStorage);
+      window.addEventListener("storage", onStorageEvent);
+      storageListenerAttached = true;
     }
   } catch { /* storage-less env: same-tab notify still works */ }
+}
+function detachStorageListener(): void {
+  if (!storageListenerAttached) return;
+  storageListenerAttached = false;
+  try {
+    if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+      window.removeEventListener("storage", onStorageEvent);
+    }
+  } catch { /* ignore */ }
+}
+export function subscribeLinearColumnStateOverrides(onStoreChange: () => void): () => void {
+  listeners.add(onStoreChange);
+  attachStorageListener();
   return () => {
     listeners.delete(onStoreChange);
-    try {
-      if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
-        window.removeEventListener("storage", onStorage);
-      }
-    } catch { /* ignore */ }
+    if (listeners.size === 0) detachStorageListener();
   };
 }
 function snapshotFor(workspacePath: string, workspaceIdentity?: string): LinearColumnStateOverrides {
+  // F-22: parse the exact raw string used as the cache key (single storage
+  // read). Re-reading via readAll() could cache a newer write's data under
+  // this older raw, returning a stale snapshot reference afterwards.
   const raw = readSafeLocalStorage(STORAGE_KEY);
   if (raw !== cachedRaw || cachedAll === undefined) {
     cachedRaw = raw;
-    cachedAll = readAll();
+    cachedAll = parseAll(raw);
   }
   return cachedAll[workspaceKey(workspacePath, workspaceIdentity)] ?? EMPTY_OVERRIDES;
 }

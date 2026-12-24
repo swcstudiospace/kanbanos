@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   LINEAR_COLUMN_STATE,
   normalizeLinearColumnStateOverrides,
@@ -80,11 +80,15 @@ export function LinearMoveControl({
   useEffect(() => () => {
     moveGenerationRef.current += 1;
   }, []);
-  // F-19: scope-change invalidation lives only in this passive effect
-  // (committed scope changes). No render-phase ref mutation: React may
-  // discard/replay a render, which would spuriously invalidate a legit
-  // in-flight move or miss a scope change from a discarded render.
-  useEffect(() => {
+  // F-21: scope-change invalidation must be synchronous with the commit —
+  // a layout effect runs during commit, before paint and before any user
+  // event can start a move on the new scope, and only for committed renders
+  // (no render-phase ref mutation, so a discarded/replayed render cannot
+  // spuriously invalidate an in-flight move). The previous passive effect
+  // left a window where the new scope was already interactive: a move
+  // started there could be discarded by the late bump, or an old-scope move
+  // settling in that window could apply feedback/onMoved to the new scope.
+  useLayoutEffect(() => {
     moveGenerationRef.current += 1;
   }, [scopeKey]);
   if (prevScopeKey !== scopeKey) {

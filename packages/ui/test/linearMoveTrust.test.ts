@@ -11,6 +11,7 @@ import {
 import {
   linearColumnStateScopeKey,
   readLinearColumnStateOverrides,
+  subscribeLinearColumnStateOverrides,
   writeLinearColumnStateOverrides,
 } from "@/board/linearColumnStatePreference.js";
 import { serializeLinearColumnStateOverrides } from "@/board/linearMoveTrust.js";
@@ -154,15 +155,17 @@ describe("linearMoveTrust", () => {
     const saved = persistedOverridesAfterSave({ done: "Shipped" }, new Set(["done"]), {});
     const trusted = trustedOverridesAfterSave(saved, new Set(["done"]), {});
     // Display plan and execution plan derive from the same trusted snapshot.
-    expect(planLinearColumnMove("done", linear, trusted)).toMatchObject({ targetState: "Shipped" });
+    expect(planLinearColumnMove("done", linear, trusted, { allowColumnStateOverrides: true })).toMatchObject({ targetState: "Shipped" });
+    // F-23: without the explicit opt-in the shared planner ignores overrides.
+    expect(planLinearColumnMove("done", linear, trusted)).toMatchObject({ targetState: "Done" });
     // Reload: a fresh mount trusts the persisted map (F-6), and a no-edit
     // save retains it instead of deleting the workspace key.
-    expect(planLinearColumnMove("done", linear, initialTrustedOverrides(saved))).toMatchObject({
+    expect(planLinearColumnMove("done", linear, initialTrustedOverrides(saved), { allowColumnStateOverrides: true })).toMatchObject({
       targetState: "Shipped",
     });
     const reconfirmed = persistedOverridesAfterSave({ done: "Shipped" }, new Set(), initialTrustedOverrides(saved));
     expect(reconfirmed).toEqual({ done: "Shipped" });
-    expect(planLinearColumnMove("done", linear, trustedOverridesAfterSave(reconfirmed, new Set(), initialTrustedOverrides(saved)))).toMatchObject({
+    expect(planLinearColumnMove("done", linear, trustedOverridesAfterSave(reconfirmed, new Set(), initialTrustedOverrides(saved)), { allowColumnStateOverrides: true })).toMatchObject({
       targetState: "Shipped",
     });
     const afterSwitch = trustedOverridesAfterExternalChange({
@@ -171,7 +174,7 @@ describe("linearMoveTrust", () => {
       persisted: { done: "Shipped" },
       currentTrusted: trusted,
     });
-    expect(planLinearColumnMove("done", linear, afterSwitch)).toMatchObject({ targetState: "Shipped" });
+    expect(planLinearColumnMove("done", linear, afterSwitch, { allowColumnStateOverrides: true })).toMatchObject({ targetState: "Shipped" });
     // Switching to a scope with no saved mapping falls back to the column default.
     const afterSwitchToUnmapped = trustedOverridesAfterExternalChange({
       scopeChanged: true,
@@ -262,6 +265,39 @@ describe("linearColumnStatePreference (F-9)", () => {
     installStorage({ [KEY]: '{"__proto__":{"done":"Shipped"}}' });
     expect(readLinearColumnStateOverrides("/any", "__proto__")).toEqual({});
     expect(({} as Record<string, unknown>).done).toBeUndefined();
+  });
+  it("F-22: one refcounted storage listener serves all subscribers, removed by identity at zero", () => {
+    const added: Array<{ type: string; fn: unknown }> = [];
+    const removed: Array<{ type: string; fn: unknown }> = [];
+    const store = new Map<string, string>();
+    vi.stubGlobal("window", {
+      localStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => void store.set(k, v),
+      },
+      addEventListener: (type: string, fn: unknown) => void added.push({ type, fn }),
+      removeEventListener: (type: string, fn: unknown) => void removed.push({ type, fn }),
+    });
+    const first = vi.fn();
+    const second = vi.fn();
+    const unsubFirst = subscribeLinearColumnStateOverrides(first);
+    const unsubSecond = subscribeLinearColumnStateOverrides(second);
+    expect(added).toHaveLength(1);
+    expect(added[0]?.type).toBe("storage");
+    expect(writeLinearColumnStateOverrides("/a", undefined, { done: "Shipped" })).toBe(true);
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(second).toHaveBeenCalledTimes(1);
+    const onStorage = added[0]?.fn as (event: { key: string | null }) => void;
+    onStorage({ key: "unrelated" });
+    expect(first).toHaveBeenCalledTimes(1);
+    onStorage({ key: KEY });
+    expect(first).toHaveBeenCalledTimes(2);
+    expect(second).toHaveBeenCalledTimes(2);
+    unsubFirst();
+    expect(removed).toHaveLength(0);
+    unsubSecond();
+    expect(removed).toHaveLength(1);
+    expect(removed[0]?.fn).toBe(added[0]?.fn);
   });
   it("save failure: throwing/unavailable storage returns false (no fake saved state)", () => {
     vi.stubGlobal("window", {
