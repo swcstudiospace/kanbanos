@@ -389,9 +389,7 @@ export function planLinearColumnMove(
       // its own default is likewise dropped to the default, whose key
       // the variant shares, so both paths agree.
       const otherKey =
-        typeof otherRaw === "string" &&
-        otherRaw.trim() !== "" &&
-        !isInvalidRawOverride(otherRaw)
+        typeof otherRaw === "string" && otherRaw.trim() !== "" && !isInvalidRawOverride(otherRaw)
           ? linearStateNameConflictKey(otherRaw)
           : linearStateNameConflictKey(LINEAR_COLUMN_STATE[movable]);
       if (otherKey === targetKey) return { ok: false, reason: "state-conflict" };

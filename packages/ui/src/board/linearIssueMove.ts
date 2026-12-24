@@ -112,7 +112,9 @@ export async function moveLinkedLinearIssues(
   let uncertainWrites = 0;
   for (const target of targets) {
     if (params.isCancelled?.())
-      return written === 0 && uncertainWrites === 0 ? { status: "cancelled" } : { status: "partial" };
+      return written === 0 && uncertainWrites === 0
+        ? { status: "cancelled" }
+        : { status: "partial" };
     uncertainWrites += 1;
     let response: Awaited<ReturnType<typeof fetchImpl>>;
     try {

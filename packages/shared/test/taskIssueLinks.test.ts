@@ -553,10 +553,20 @@ describe("planLinearColumnMove / pickLinearStateId / groupTaskIssuesByState", ()
       }),
     ).toMatchObject({ ok: true, targetState: "Shipped" });
     expect(
-      planLinearColumnMove("done", [linear], { done: "Canceled", failed: " " }, { allowColumnStateOverrides: true }),
+      planLinearColumnMove(
+        "done",
+        [linear],
+        { done: "Canceled", failed: " " },
+        { allowColumnStateOverrides: true },
+      ),
     ).toEqual({ ok: false, reason: "state-conflict" });
     expect(
-      planLinearColumnMove("done", [linear], { done: "Shipped", failed: " " }, { allowColumnStateOverrides: true }),
+      planLinearColumnMove(
+        "done",
+        [linear],
+        { done: "Shipped", failed: " " },
+        { allowColumnStateOverrides: true },
+      ),
     ).toMatchObject({ ok: true, targetState: "Shipped" });
     // F-1: an invalid string other-column override drops to its default,
     // so it blocks only a target naming that default; its raw intended
@@ -604,7 +614,9 @@ describe("planLinearColumnMove / pickLinearStateId / groupTaskIssuesByState", ()
       planLinearColumnMove("done", [linear], { done: "\t" }, { allowColumnStateOverrides: true }),
     ).toEqual({ ok: false, reason: "state-conflict" });
     expect(
-      planLinearColumnMove("done", [linear], { done: 42 } as never, { allowColumnStateOverrides: true }),
+      planLinearColumnMove("done", [linear], { done: 42 } as never, {
+        allowColumnStateOverrides: true,
+      }),
     ).toEqual({ ok: false, reason: "state-conflict" });
     expect(
       planLinearColumnMove("done", [linear], { done: "  " }, { allowColumnStateOverrides: true }),
@@ -613,10 +625,20 @@ describe("planLinearColumnMove / pickLinearStateId / groupTaskIssuesByState", ()
     // conflicts via the raw check; a blank target falls back to its default
     // and conflicts via the effective check when another column owns it.
     expect(
-      planLinearColumnMove("done", [linear], { done: "canceled" }, { allowColumnStateOverrides: true }),
+      planLinearColumnMove(
+        "done",
+        [linear],
+        { done: "canceled" },
+        { allowColumnStateOverrides: true },
+      ),
     ).toEqual({ ok: false, reason: "state-conflict" });
     expect(
-      planLinearColumnMove("done", [linear], { done: " ", failed: "Done" }, { allowColumnStateOverrides: true }),
+      planLinearColumnMove(
+        "done",
+        [linear],
+        { done: " ", failed: "Done" },
+        { allowColumnStateOverrides: true },
+      ),
     ).toEqual({ ok: false, reason: "state-conflict" });
     // 本列默认名的大小写变体等同于未覆盖，走本列默认（F-5）。
     expect(planLinearColumnMove("done", [linear], { done: "DONE" })).toMatchObject({

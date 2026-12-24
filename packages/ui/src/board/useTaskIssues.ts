@@ -17,7 +17,10 @@ export type TaskIssuesState =
  * 读取任务的 Issues。任务、关联或来源变化时取消上一次请求；没有接入来源时不发请求。
  * `not-configured` 表示来源已接入但缺少凭据（界面提供填写入口）。
  */
-export function useTaskIssues(task: TaskIssueQuery, refreshTick = 0): {
+export function useTaskIssues(
+  task: TaskIssueQuery,
+  refreshTick = 0,
+): {
   readonly state: TaskIssuesState;
   readonly retry: () => void;
 } {

@@ -86,8 +86,7 @@ export function linearColumnStateScopeKey(
  * warning/block when an unrelated scope is saved. The scope being
  * written is then overwritten/deleted by the caller. */
 function readRawAll(): Record<string, unknown> {
-  const empty = (): Record<string, unknown> =>
-    Object.create(null) as Record<string, unknown>;
+  const empty = (): Record<string, unknown> => Object.create(null) as Record<string, unknown>;
   const raw = readSafeLocalStorage(STORAGE_KEY);
   if (!raw) return empty();
   try {

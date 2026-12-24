@@ -104,7 +104,9 @@ export const BoardMainView = memo(function BoardMainView({
   });
   // Moves for a different task arriving while one is in flight are queued
   // (latest per task) and drained on settle, not dropped.
-  const pendingMovesRef = useRef(new Map<string, { task: KanbanOSTaskMeta; column: BoardColumnId }>());
+  const pendingMovesRef = useRef(
+    new Map<string, { task: KanbanOSTaskMeta; column: BoardColumnId }>(),
+  );
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
@@ -148,20 +150,19 @@ export const BoardMainView = memo(function BoardMainView({
             // F-5: mark settled before queueing feedback, so a second
             // attempt racing this settle cannot overwrite it (above).
             moveSettledRef.current = generation;
-            if (movePhantomGenerationRef.current === generation) movePhantomGenerationRef.current = null;
+            if (movePhantomGenerationRef.current === generation)
+              movePhantomGenerationRef.current = null;
             // cancelled（零写入）静默清反馈；partial（部分写入）必须展示。
             settledFeedback = result.cancelled ? null : result;
             setMoveFeedback(result.cancelled ? null : result);
-            if (
-              (result.ok || result.partial) &&
-              selectedTaskIdRef.current === task.taskId
-            )
+            if ((result.ok || result.partial) && selectedTaskIdRef.current === task.taskId)
               setIssueRefreshTick((tick) => tick + 1);
           },
           () => {
             if (generation !== moveGenerationRef.current || !isMountedRef.current) return;
             moveSettledRef.current = generation;
-            if (movePhantomGenerationRef.current === generation) movePhantomGenerationRef.current = null;
+            if (movePhantomGenerationRef.current === generation)
+              movePhantomGenerationRef.current = null;
             settledFeedback = { ok: false, messageId: "board.move.failed" };
             setMoveFeedback(settledFeedback);
           },
@@ -188,9 +189,7 @@ export const BoardMainView = memo(function BoardMainView({
           // must not clear/strand the newer move's feedback; a phantom
           // owned by a newer generation is likewise untouched here.
           if (ownsSlot && isCurrentGeneration && ownsPhantom && !isSettled) {
-            setMoveFeedback((prev) =>
-              prev?.messageId === "board.move.inFlight" ? null : prev,
-            );
+            setMoveFeedback((prev) => (prev?.messageId === "board.move.inFlight" ? null : prev));
           }
           if (ownsSlot && pendingMovesRef.current.size > 0) {
             const next = pendingMovesRef.current.values().next().value;
