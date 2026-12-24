@@ -339,6 +339,20 @@ export class KanbanOSProtocolAgentServer {
 
   /** F-56: re-prepare one live session's MCP config (substrate verified-attach just flipped). */
   async refreshSessionMcpTrust(sessionId: string): Promise<void> {
+    // F-18: dedupe per session — concurrent callers (timeout retry) share one
+    // attempt; the entry clears only when that attempt actually settles.
+    const inFlight = this.substrateRefreshInFlight.get(sessionId);
+    if (inFlight !== undefined) return inFlight;
+    const pending = this.#refreshSessionMcpTrustOnce(sessionId);
+    this.substrateRefreshInFlight.set(sessionId, pending);
+    const clear = () => {
+      if (this.substrateRefreshInFlight.get(sessionId) === pending) this.substrateRefreshInFlight.delete(sessionId);
+    };
+    void pending.then(clear, clear);
+    return pending;
+  }
+
+  async #refreshSessionMcpTrustOnce(sessionId: string): Promise<void> {
     // F-79: fail loudly (caller logs/retries) instead of optional-chaining away a
     // missing session/reload and silently leaving stale MCP trust.
     const record = this.context.sessions.get(sessionId);
@@ -346,19 +360,31 @@ export class KanbanOSProtocolAgentServer {
     if (typeof record.app.reloadWorkspaceMcpTrust !== "function") {
       throw new Error(`refreshSessionMcpTrust: reloadWorkspaceMcpTrust unavailable for session ${sessionId}`);
     }
-    await record.app.reloadWorkspaceMcpTrust();
-    // F-3/F-5: fail closed. Trusted = attached AND fresh HMAC proof
-    // (absent checker = untrusted). When untrusted, revocation must be
-    // proved post-reload: a provably live substrate entry (7410-targeting
-    // or SUBSTRATE_TOKEN-bearing, via isLiveSubstrate) throws so the
-    // entrypoint retry/evict path fires instead of treating it as success.
-    // Fail closed: URL-less connected/connecting projections are treated
-    // as still-live by isLiveSubstrateMcpEntryStillPresent.
+    // F-3/F-5/F-18: fail closed. Trusted = attached AND fresh HMAC proof
+    // (absent checker = untrusted), judged BEFORE the reload await. When
+    // untrusted, start disconnecting the pooled substrate entry
+    // immediately — before awaiting reloadWorkspaceMcpTrust, which a
+    // stalling responder can hold open — so the live connection is dropped
+    // at expiry instead of remaining usable throughout the reload/retry
+    // window. Revocation must still be proved post-reload: a provably live
+    // substrate entry (7410-targeting or SUBSTRATE_TOKEN-bearing, via
+    // isLiveSubstrate) throws so the entrypoint retry/evict path fires
+    // instead of treating it as success. Fail closed: URL-less
+    // connected/connecting projections are still-live by
+    // isLiveSubstrateMcpEntryStillPresent.
     const substrate = this.context.substrate;
-    if (substrate === undefined) return;
     const isTrustedNow = () =>
+      substrate !== undefined &&
       (substrate.attachStatus(sessionId) ?? []).some((status) => status.state === "attached") &&
       substrate.hasVerifiedAttach?.(sessionId) === true;
+    const trustedAtEntry = isTrustedNow();
+    if (substrate !== undefined && !trustedAtEntry) {
+      try {
+        void record.app.disconnectMcpServer?.("substrate")?.catch(() => undefined);
+      } catch { /* reload/live-check below still prove (or fail) revocation */ }
+    }
+    await record.app.reloadWorkspaceMcpTrust();
+    if (substrate === undefined) return;
     if (isTrustedNow()) return;
     // F-12: an expiry-flap flip (attached -> attaching at the 1s deadline)
     // fires this refresh while the #runAttach re-verification is still in
@@ -453,6 +479,9 @@ export class KanbanOSProtocolAgentServer {
     KanbanOSProtocolPostResponseBatch
   >();
   private nextClientRequestId = 1;
+  /** F-18: in-flight substrate MCP-trust refresh per session — a retry after a
+   *  caller-side timeout reuses the same attempt instead of racing a second reload. */
+  private readonly substrateRefreshInFlight = new Map<string, Promise<void>>();
 
   constructor(deps: KanbanOSProtocolAgentDependencies) {
     this.runtimeResources = new ProtocolRuntimeResources((options) =>

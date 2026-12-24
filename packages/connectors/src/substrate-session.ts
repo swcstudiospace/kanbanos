@@ -51,10 +51,13 @@ export const SUBSTRATE_MAX_SEEN_REQUEST_IDS = 512;
  * session can reach a squatter that took 7410 after the genuine Substrate
  * exited, instead of the previous full 30s (then 5s). The enforced bound
  * is exactly the interval: `#isFreshlyVerified` is strict expiry with NO
- * in-flight retention, and when the re-verify timer fires at the deadline
- * `#runAttach` publishes a non-attached transition before probing, so an
- * already-pooled MCP entry is evicted at expiry even if the re-verification
- * then stalls (a successful re-verify re-publishes `attached`). The
+ * in-flight retention. Re-verification starts mid-window (F-16), and a
+ * separate expiry timer at the deadline publishes the non-attached
+ * transition if that attempt has not settled by then, so an already-pooled
+ * MCP entry is evicted at expiry even if the re-verification stalls (a
+ * successful re-verify after expiry re-publishes `attached`), while a
+ * routine identical re-verify that settles before the deadline publishes
+ * nothing and causes no MCP-trust flap. The
  * auto-merged entry deliberately carries no bearer (F-31), so no per-call
  * credential exists; this bound plus the expiry publish is the mitigation,
  * and prepare re-reads this freshness gate on every snapshot read/(re)connect.
@@ -190,6 +193,8 @@ interface SessionRecord {
   reverifyInFlight: boolean;
   /** F-2: generation that owns `reverifyInFlight`; a stale attempt only clears/reschedules when it still owns the flag. */
   reverifyGeneration: number | undefined;
+  /** F-16: cancel for the in-flight attempt's deadline expiry timer (separate from the schedule slot). */
+  cancelExpiry: (() => void) | undefined;
 }
 
 const defaultSchedule: SubstrateScheduler = (run, delayMs) => {
@@ -480,6 +485,7 @@ export class SubstrateSessionRegistry {
       verifiedAt: undefined,
       reverifyInFlight: false,
       reverifyGeneration: undefined,
+      cancelExpiry: undefined,
     };
     this.#sessions.set(sessionId, record);
     record.state = this.#decide(record);
@@ -852,13 +858,18 @@ export class SubstrateSessionRegistry {
     return age >= 0 && age <= interval;
   }
 
-  /** F-5: re-verify deadline anchored to verifiedAt, not to schedule time. */
+  /** F-5/F-16: re-verify starts mid-window, anchored to verifiedAt, not to
+   *  schedule time — at `verifiedAt + interval/2`, so a routine probe/register
+   *  settles well before the strict deadline and publishes nothing (no flap).
+   *  A separate expiry timer armed by `#runAttach` still revokes at the exact
+   *  deadline if the attempt stalls. */
   #reverifyDelayMs(record: SessionRecord): number {
     const interval = this.#deps.reverifyIntervalMs ?? SUBSTRATE_REVERIFY_INTERVAL_MS;
     if (record.verifiedAt === undefined || interval <= 0) return 0;
     const age = Date.now() - record.verifiedAt;
     if (age < 0) return 0; // F-3: future-dated proof re-verifies immediately
-    return Math.max(0, interval - age);
+    const startAge = Math.floor(interval / 2);
+    return Math.max(0, startAge - age);
   }
 
   /** Session end: drop the record, its seen requestIds and any pending steering. */
@@ -867,6 +878,8 @@ export class SubstrateSessionRegistry {
     if (record === undefined) return;
     record.generation += 1;
     record.cancelScheduled?.();
+    record.cancelExpiry?.();
+    record.cancelExpiry = undefined;
     this.#sessions.delete(sessionId);
   }
 
@@ -932,6 +945,8 @@ export class SubstrateSessionRegistry {
     if (this.#sessions.get(record.sessionId) !== record) return;
     if (record.reverifyGeneration !== generation || !record.reverifyInFlight) return;
     this.#clearReverifyInFlight(record);
+    record.cancelExpiry?.(); // F-16: the stale attempt's deadline timer dies with it
+    record.cancelExpiry = undefined;
     if (this.#isEnabled() && record.state === "attached") this.#scheduleReverify(record);
   }
 
@@ -1015,6 +1030,8 @@ export class SubstrateSessionRegistry {
     const previousAgentId = record.agentId;
     const previousSteeringToken = record.steeringToken;
     const clearVerifiedAttach = () => {
+      record.cancelExpiry?.(); // F-16: settled as failed — no deadline publish needed
+      record.cancelExpiry = undefined;
       record.registered = false;
       record.agentId = undefined;
       record.verifiedAt = undefined;
@@ -1039,6 +1056,26 @@ export class SubstrateSessionRegistry {
         expiryRevoked = true;
         record.reachable = undefined;
         this.#transition(record); // attaching — entrypoint evicts pooled MCP entry now
+      }
+    }
+
+    // F-16: arm the deadline timer separately from the attempt-start check
+    // above. The attempt started mid-window (proof still fresh, nothing
+    // published); if it stalls past verifiedAt+interval this timer publishes
+    // the revocation at the deadline. A success before that cancels it and
+    // publishes nothing for an identical agent (no MCP-trust flap).
+    if (wasAttached && !expiryRevoked && record.verifiedAt !== undefined) {
+      const intervalMs = this.#deps.reverifyIntervalMs ?? SUBSTRATE_REVERIFY_INTERVAL_MS;
+      if (intervalMs > 0) {
+        const expiryDelayMs = Math.max(0, record.verifiedAt + intervalMs - Date.now());
+        record.cancelExpiry = this.#schedule(() => {
+          record.cancelExpiry = undefined;
+          if (stale() || record.reverifyGeneration !== generation || record.state !== "attached") return;
+          if (this.#isStrictlyFreshlyVerified(record)) return;
+          expiryRevoked = true;
+          record.reachable = undefined;
+          this.#transition(record); // attaching — entrypoint evicts pooled MCP entry now
+        }, expiryDelayMs);
       }
     }
 
@@ -1115,6 +1152,8 @@ export class SubstrateSessionRegistry {
       // fresh random token Substrate was never given (changed agentId, or a
       // wasAttached record whose previous token was undefined).
       record.steeringToken = steeringTokenToSend;
+      record.cancelExpiry?.(); // F-16: settled before the deadline — cancel its timer
+      record.cancelExpiry = undefined;
       record.failures = 0;
       // F-3: if expiry already revoked trust above, a same-agent success must
       // still publish `attached` so the entrypoint re-trusts/re-adds the entry.

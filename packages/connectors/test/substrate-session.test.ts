@@ -134,7 +134,7 @@ describe("Substrate SessionStart hook (specs/phoenix-supervision.md U3b)", () =>
     expect(registry.handleSessionStart("s1")).toEqual(registry.getStatus("s1"));
     // F-66: only the periodic re-verification remains scheduled, no second register from the duplicate fire.
     expect(SUBSTRATE_REVERIFY_INTERVAL_MS).toBeLessThanOrEqual(1_000); // F-6: short squatter-trust bound
-    expect(scheduler.pendingDelays()).toEqual([SUBSTRATE_REVERIFY_INTERVAL_MS]);
+    expect(scheduler.pendingDelays()).toEqual([SUBSTRATE_REVERIFY_INTERVAL_MS / 2]); // F-16: mid-window start
     expect(probe).toHaveBeenCalledTimes(1);
     expect(register).toHaveBeenCalledTimes(1);
   });
@@ -489,7 +489,7 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     const { registry, scheduler } = setup({ probe });
     await attachSession(registry, scheduler);
     expect(registry.hasVerifiedAttach("s1")).toBe(true);
-    expect(scheduler.pendingDelays()).toEqual([SUBSTRATE_REVERIFY_INTERVAL_MS]);
+    expect(scheduler.pendingDelays()).toEqual([SUBSTRATE_REVERIFY_INTERVAL_MS / 2]); // F-16: mid-window start
     scheduler.flushNext();
     await settle();
     expect(registry.getStatus("s1")?.state).toBe("offline");
@@ -608,6 +608,44 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     }
   });
 
+  it("F-16: identical re-verification starting before the deadline publishes nothing (no MCP-trust flap)", async () => {
+    const { registry, scheduler, statuses } = setup({ reverifyIntervalMs: 1_000 });
+    await attachSession(registry, scheduler);
+    expect(scheduler.pendingDelays()).toEqual([500]); // starts mid-window, well before verifiedAt+interval
+    statuses.length = 0;
+    scheduler.flushNext();
+    await settle();
+    expect(statuses).toEqual([]); // same-agent success: no attaching/attached flap
+    expect(registry.getStatus("s1")?.state).toBe("attached");
+    expect(registry.hasVerifiedAttach("s1")).toBe(true);
+  });
+
+  it("F-16: a re-verification stalled past the deadline revokes at the deadline, then re-publishes on success", async () => {
+    const gate = deferred<boolean>();
+    let probeCalls = 0;
+    const probe = vi.fn(() => {
+      probeCalls += 1;
+      return probeCalls === 1 ? Promise.resolve(true) : gate.promise;
+    });
+    const { registry, scheduler, statuses } = setup({ probe, reverifyIntervalMs: 1_000 });
+    await attachSession(registry, scheduler);
+    statuses.length = 0;
+    scheduler.flushNext(); // early re-verify starts and stalls; proof still fresh
+    expect(statuses).toEqual([]);
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 2_000);
+    try {
+      scheduler.flushNext(); // deadline expiry timer fires while the attempt is in flight
+      expect(statuses.map((s) => s.state)).toEqual(["attaching"]);
+      gate.resolve(true);
+      await settle();
+      expect(statuses.map((s) => s.state)).toEqual(["attaching", "attached"]);
+      expect(registry.hasVerifiedAttach("s1")).toBe(true);
+    } finally {
+      now.mockRestore();
+      gate.resolve(true);
+    }
+  });
+
   it("F-2: strict expiry applies while a re-verification is in flight (no proof retention)", async () => {
     const gate = deferred<boolean>();
     let probeCalls = 0;
@@ -664,8 +702,8 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
       registry.setEnabled(true);
       const delays = scheduler.pendingDelays();
       expect(delays).toHaveLength(1);
-      expect(delays[0]!).toBeGreaterThanOrEqual(19_000);
-      expect(delays[0]!).toBeLessThanOrEqual(21_000);
+      expect(delays[0]!).toBeGreaterThanOrEqual(4_000); // F-16: start at verifiedAt+15_000, now t0+10_000
+      expect(delays[0]!).toBeLessThanOrEqual(6_000);
     } finally {
       now.mockRestore();
     }
@@ -714,7 +752,7 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     await settle();
     expect(probe.mock.calls.length).toBeGreaterThan(probesBefore); // fresh probe/register
     expect(registry.getStatus("s1")?.state).toBe("attached");
-    expect(scheduler.pendingDelays()).toContain(SUBSTRATE_REVERIFY_INTERVAL_MS); // re-verify timer re-armed
+    expect(scheduler.pendingDelays()).toContain(SUBSTRATE_REVERIFY_INTERVAL_MS / 2); // F-16: re-verify timer re-armed (mid-window)
   });
 
   it("F-4: tokenless default register never verifies against a static-header squatter", async () => {
