@@ -752,7 +752,8 @@ describe("F-15: generic bare commands keep their pre-trust spawn contract", () =
   });
   it("bare generic .cmd/.bat and bare names fail closed without a trusted where.exe", () => {
     expect(() => resolveWindowsShellSpawn("electron-rebuild.cmd", { env: {} })).toThrow(/where/);
-    expect(() => resolveWindowsShellSpawn("git", { env: {} })).toThrow(/where/);
+    // 裸 exe 名走通用 fail-closed 拒绝（信息不含 where），与 F-11 断言风格一致。
+    expect(() => resolveWindowsShellSpawn("git", { env: {} })).toThrow(/untrusted|refusing/);
   });
   // F-11/F-13/F-14: absolute untrusted tool paths fail closed (never the
   // absolute fallback / directExe); absolute NON-tool .cmd is the caller's
