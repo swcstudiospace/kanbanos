@@ -452,6 +452,61 @@ describe("provider login persistence", () => {
     expect(created).toHaveLength(1);
     expect(personal.get("omp-demo-1")?.access).toMatchObject({ apiKey: "second" });
   });
+
+  it("treats a malformed stored origins value as no origins", async () => {
+    const origins = createSharedLoginProviderOrigins({
+      loadMany: async (keys) =>
+        Object.fromEntries(keys.map((key) => [key, "{not json"])),
+      updateMany: async () => true,
+    });
+    await expect(origins.load("demo")).resolves.toEqual({});
+  });
+
+  it("does not create a duplicate when the first origins.save fails and the poll retries", async () => {
+    const personal = new Map<string, ProviderConfig>();
+    const created: string[] = [];
+    const templateId = "omp-demo";
+    const configService = {
+      read: async () => ({
+        kanbanosBuiltinProviderTemplates: new Map([[templateId, {}]]),
+        personalProviders: {
+          get: (id: string) => personal.get(id),
+          getRule: (id: string) => (personal.has(id) ? { templateId } : undefined),
+        },
+      }),
+      createPersonalProvider: async (input: { initialConfig: ProviderConfig }) => {
+        const providerId = `${templateId}-${created.push(templateId)}`;
+        personal.set(providerId, input.initialConfig);
+        return { providerId };
+      },
+      savePersonalProviderOverlay: async (id: string, config: ProviderConfig) => {
+        personal.set(id, config);
+      },
+    };
+    const entries: Record<string, string | null> = {};
+    let saveAttempts = 0;
+    const origins = createSharedLoginProviderOrigins({
+      loadMany: async (keys) =>
+        Object.fromEntries(keys.map((key) => [key, entries[key] ?? null])),
+      updateMany: async (changes) => {
+        saveAttempts += 1;
+        if (saveAttempts === 1) throw new Error("store locked");
+        Object.assign(entries, changes);
+        return true;
+      },
+    });
+    const login = (accessToken: string) =>
+      materializeLoginProvider(configService as never, {
+        providerId: "demo",
+        providerName: "Demo",
+        accessToken,
+        origins,
+      });
+    await expect(login("first")).rejects.toThrow("store locked");
+    await expect(login("first")).resolves.toEqual(["omp-demo-1"]);
+    expect(created).toHaveLength(1);
+    expect(personal.get("omp-demo-1")?.access).toMatchObject({ apiKey: "first" });
+  });
 });
 
 describe("provider login protocol handlers", () => {

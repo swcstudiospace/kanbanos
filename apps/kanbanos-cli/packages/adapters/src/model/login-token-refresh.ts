@@ -112,7 +112,15 @@ export async function resolveFreshLoginAccessToken(
   let stored = await deps.store.loadMany(keys);
   const accessKey = `${prefix}:access_token`;
   const refreshKey = `${prefix}:refresh_token`;
-  if (spec.sharedTemplate && deps.staticFallback !== stored[`${prefix}:login_access_token`]) {
+  const loginAccessToken = stored[`${prefix}:login_access_token`];
+  // Pre-PR logins have no login_access_token marker (nor client_id/token_endpoint):
+  // their materialized key equals the stored access_token, so treat that as
+  // login-issued and fall through to freshness/refresh (undefined if unrefreshable).
+  const isLegacyLoginIssued =
+    loginAccessToken == null &&
+    deps.staticFallback !== undefined &&
+    deps.staticFallback === stored[accessKey];
+  if (spec.sharedTemplate && !isLegacyLoginIssued && deps.staticFallback !== loginAccessToken) {
     return deps.staticFallback;
   }
   if (stored[accessKey] && isFresh(stored, prefix, deps.now())) {
@@ -121,9 +129,10 @@ export async function resolveFreshLoginAccessToken(
   const refreshToken = stored[refreshKey];
   if (!refreshToken) {
     // 库内从未登录过（无 access 也无 refresh）时回退配置静态 key，不硬断；
-    // 有条目但 refresh 缺失（真登录态损坏）仍走 undefined 重新登录。
+    // 有条目但 refresh 缺失（真登录态损坏）走 undefined 重新登录。共享模板能走到
+    // 这里已证明配置 key 是登录签发的，同样回 undefined，而不是过期静态 key。
     const hadEntry = stored[accessKey] !== null && stored[accessKey] !== undefined;
-    return hadEntry && !spec.sharedTemplate ? undefined : deps.staticFallback;
+    return hadEntry ? undefined : deps.staticFallback;
   }
   if (spec.loginProviderId === "snowflake" && !isSnowflakeEndpoint(stored[`${prefix}:endpoint`])) {
     return undefined;

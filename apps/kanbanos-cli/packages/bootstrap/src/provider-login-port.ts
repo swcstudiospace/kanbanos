@@ -139,6 +139,12 @@ export interface LoginProviderOrigins {
   save(loginProviderId: string, origins: Readonly<Record<string, string>>): Promise<void>;
 }
 
+/** save 失败时未落盘的 origins 按 origins 对象暂存：下一 poll 重试先合并它，避免重复建 provider。 */
+const pendingLoginProviderOrigins = new WeakMap<
+  LoginProviderOrigins,
+  Map<string, Record<string, string>>
+>();
+
 /** 来源记录与登录凭据放在同一个共享凭据库命名空间。 */
 export function createSharedLoginProviderOrigins(
   store: Pick<SharedKanbanOSCredentialStore, "loadMany" | "updateMany">,
@@ -149,7 +155,18 @@ export function createSharedLoginProviderOrigins(
     async load(loginProviderId) {
       const key = keyFor(loginProviderId);
       const raw = (await store.loadMany([key]))[key];
-      return raw ? (JSON.parse(raw) as Record<string, string>) : {};
+      if (!raw) return {};
+      try {
+        const parsed: unknown = JSON.parse(raw);
+        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {};
+        return Object.fromEntries(
+          Object.entries(parsed).filter(
+            (entry): entry is [string, string] => typeof entry[1] === "string",
+          ),
+        );
+      } catch {
+        return {};
+      }
     },
     async save(loginProviderId, origins) {
       await store.updateMany({ [keyFor(loginProviderId)]: JSON.stringify(origins) });
@@ -238,7 +255,26 @@ export async function materializeLoginProvider(
     found.length > 0
       ? found
       : [...templates.keys()].filter((candidate) => candidate.startsWith(prefix)).sort();
-  let origins = (await input.origins?.load(input.providerId)) ?? {};
+  let origins = { ...((await input.origins?.load(input.providerId)) ?? {}) };
+  const pendingForProvider = input.origins
+    ? pendingLoginProviderOrigins.get(input.origins)?.get(input.providerId)
+    : undefined;
+  if (pendingForProvider !== undefined) origins = { ...origins, ...pendingForProvider };
+  const saveOrigins = async (next: Readonly<Record<string, string>>): Promise<void> => {
+    if (input.origins === undefined) return;
+    try {
+      await input.origins.save(input.providerId, next);
+    } catch (error) {
+      let byProvider = pendingLoginProviderOrigins.get(input.origins);
+      if (byProvider === undefined) {
+        byProvider = new Map();
+        pendingLoginProviderOrigins.set(input.origins, byProvider);
+      }
+      byProvider.set(input.providerId, { ...next });
+      throw error;
+    }
+    pendingLoginProviderOrigins.get(input.origins)?.delete(input.providerId);
+  };
   const providerIds: string[] = [];
   for (const templateId of templateIds) {
     const template = templates.get(templateId);
@@ -265,7 +301,31 @@ export async function materializeLoginProvider(
       snapshot.personalProviders.getRule(recorded)?.templateId === templateId
     ) {
       await configService.savePersonalProviderOverlay(recorded, existing.overlay(loginConfig));
+      if (pendingForProvider !== undefined) await saveOrigins(origins);
       providerIds.push(recorded);
+      continue;
+    }
+    // origins.save 曾失败时上一轮已建的 provider 无来源记录：按模板 + 登录 token 找回它原地更新，
+    // 不再新建一个并把旧的孤儿留在过期 key 上。
+    const personalProviders = snapshot.personalProviders;
+    const candidateIds: readonly string[] =
+      typeof personalProviders.keys === "function"
+        ? personalProviders.keys()
+        : typeof personalProviders.entries === "function"
+          ? personalProviders.entries().map(([id]) => id)
+          : [];
+    const orphanId = candidateIds.find(
+      (id) =>
+        snapshot.personalProviders.getRule(id)?.templateId === templateId &&
+        (snapshot.personalProviders.get(id)?.access as { apiKey?: string } | undefined)
+          ?.apiKey === input.accessToken,
+    );
+    const orphan = orphanId === undefined ? undefined : snapshot.personalProviders.get(orphanId);
+    if (orphanId !== undefined && orphan !== undefined) {
+      await configService.savePersonalProviderOverlay(orphanId, orphan.overlay(loginConfig));
+      origins = { ...origins, [templateId]: orphanId };
+      await saveOrigins(origins);
+      providerIds.push(orphanId);
       continue;
     }
     const created = await configService.createPersonalProvider({
@@ -275,7 +335,7 @@ export async function materializeLoginProvider(
     });
     providerIds.push(created.providerId);
     origins = { ...origins, [templateId]: created.providerId };
-    await input.origins?.save(input.providerId, origins);
+    await saveOrigins(origins);
   }
   return providerIds;
 }

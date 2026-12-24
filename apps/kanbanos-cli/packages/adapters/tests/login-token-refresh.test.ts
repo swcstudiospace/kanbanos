@@ -306,4 +306,68 @@ describe("login token refresh — race and fallback paths", () => {
     await expect(resolve("stale-tok")).resolves.toBe("x-new");
     expect(calls).toEqual(["https://auth.x.ai/token"]);
   });
+
+  it("returns undefined (re-login) for an expired shared login token without refresh_token", async () => {
+    const xaiSpec = loginRefreshSpecFor({
+      access: { type: "api-key" } as never,
+      templateId: "xai" as never,
+    })!;
+    const fake = fakeStore({
+      "provider:xai-oauth:access_token": "stale-tok",
+      "provider:xai-oauth:login_access_token": "stale-tok",
+      "provider:xai-oauth:expires_at": String(NOW - 1000),
+    });
+    const fetchFn = (async () => {
+      throw new Error("must not fetch");
+    }) as typeof fetch;
+    await expect(
+      resolveFreshLoginAccessToken(
+        { ...depsWith(fake.store, fetchFn), staticFallback: "stale-tok" },
+        xaiSpec,
+      ),
+    ).resolves.toBeUndefined();
+  });
+
+  it("does not return a pre-PR legacy login token forever: expired legacy login returns undefined", async () => {
+    const xaiSpec = loginRefreshSpecFor({
+      access: { type: "api-key" } as never,
+      templateId: "xai" as never,
+    })!;
+    // No login_access_token / client_id / token_endpoint (written only by the new sink).
+    const fake = fakeStore({
+      "provider:xai-oauth:access_token": "legacy-tok",
+      "provider:xai-oauth:refresh_token": "x-ref-1",
+      "provider:xai-oauth:expires_at": String(NOW - 1000),
+    });
+    const fetchFn = (async () => {
+      throw new Error("must not fetch");
+    }) as typeof fetch;
+    await expect(
+      resolveFreshLoginAccessToken(
+        { ...depsWith(fake.store, fetchFn), staticFallback: "legacy-tok" },
+        xaiSpec,
+      ),
+    ).resolves.toBeUndefined();
+  });
+
+  it("returns a fresh pre-PR legacy login token from the store", async () => {
+    const xaiSpec = loginRefreshSpecFor({
+      access: { type: "api-key" } as never,
+      templateId: "xai" as never,
+    })!;
+    const fake = fakeStore({
+      "provider:xai-oauth:access_token": "legacy-tok",
+      "provider:xai-oauth:refresh_token": "x-ref-1",
+      "provider:xai-oauth:expires_at": String(NOW + 3_600_000),
+    });
+    const fetchFn = (async () => {
+      throw new Error("must not fetch");
+    }) as typeof fetch;
+    await expect(
+      resolveFreshLoginAccessToken(
+        { ...depsWith(fake.store, fetchFn), staticFallback: "legacy-tok" },
+        xaiSpec,
+      ),
+    ).resolves.toBe("legacy-tok");
+  });
 });
