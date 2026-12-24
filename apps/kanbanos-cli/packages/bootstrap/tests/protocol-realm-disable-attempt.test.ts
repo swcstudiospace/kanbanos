@@ -943,7 +943,7 @@ describe("resolveUltrathinkHostEnv (F-3)", () => {
     );
     const sanitised = resolveUltrathinkHostEnv(hostile, false);
     for (const key of ["__proto__", "constructor", "prototype", "__defineGetter__"]) {
-      expect(key in sanitised).toBe(false);
+      expect(Object.hasOwn(sanitised, key)).toBe(false);
     }
     expect(sanitised.OTHER).toBe("kept");
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
