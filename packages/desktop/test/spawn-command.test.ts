@@ -84,11 +84,12 @@ describe("Windows shell command quoting", () => {
       "!PATH!\\x",
       "!my-var!\\x",
       "!my.var!\\x",
-      "!PATH: =!",
       "!a!b",
     ]) {
       expect(quoteArgsForWindowsShell([ok])).toEqual([ok]);
     }
+    // 含空格的孤立 !...! 参数现在按空格规则加引号（cmd.exe 下正确且安全）。
+    expect(quoteArgsForWindowsShell(["!PATH: =!"])).toEqual(['"!PATH: =!"']);
     expect(quoteWindowsShellCommand("C:\\Tools!PATH!\\pnpm.cmd")).toBe("C:\\Tools!PATH!\\pnpm.cmd");
     expect(quoteArgsForWindowsShell(["C:\\dir\\"])).toEqual(["C:\\dir\\"]);
     for (const bad of [
