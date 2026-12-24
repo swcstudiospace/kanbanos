@@ -10,7 +10,7 @@ const SSE_FRAME_SEPARATOR_PATTERN = /\r\n\r\n|\n\n|\r\r/;
 
 export function createAnthropicCompatFetch(baseFetch: ProviderFetch): ProviderFetch {
   return async (input, init) => {
-    const response = await baseFetch(input, applyAnthropicRequestBodyCompatibility(init));
+    const response = await baseFetch(input, applyAnthropicRequestBodyCompatibility(input, init));
     return rewriteAnthropicJsonThinkingResponse(filterAnthropicStream(response));
   };
 }
@@ -18,6 +18,7 @@ export function createAnthropicCompatFetch(baseFetch: ProviderFetch): ProviderFe
 export const createAnthropicStreamCompatFetch = createAnthropicCompatFetch;
 
 function applyAnthropicRequestBodyCompatibility(
+  input: RequestInfo | URL,
   init: RequestInit | undefined,
 ): RequestInit | undefined {
   if (typeof init?.body !== "string") return init;
@@ -28,16 +29,23 @@ function applyAnthropicRequestBodyCompatibility(
   const restoredSystemBody = restoreMidConversationSystemStringContent(restoredSelectorBody);
   if (restoredSystemBody === body) return init;
 
-  // F-32: the rewritten body differs in length from the original, so a
-  // stale caller content-length (and the stream-only duplex option) must
-  // not accompany the replacement string body.
-  const headers = new Headers(init.headers);
-  headers.delete("content-length");
+  // Merge Request-carried headers first (init overrides), otherwise
+  // fetch(Request, init) would replace them and drop credentials.
+  // Only set headers when merging, and drop stale content-length/duplex
+  // for the rewritten body.
+  const hasRequestHeaders = input instanceof Request;
   const next: RequestInit & { duplex?: string } = {
     ...init,
-    headers,
     body: JSON.stringify(restoredSystemBody),
   };
+  if (hasRequestHeaders || init.headers !== undefined) {
+    const headers = new Headers(hasRequestHeaders ? input.headers : undefined);
+    if (init.headers !== undefined) {
+      for (const [name, value] of new Headers(init.headers)) headers.set(name, value);
+    }
+    headers.delete("content-length");
+    next.headers = headers;
+  }
   delete (next as Record<string, unknown>)["duplex"];
   return next;
 }

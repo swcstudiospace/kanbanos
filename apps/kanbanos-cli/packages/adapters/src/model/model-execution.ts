@@ -1033,7 +1033,8 @@ export function createAssistantTextStripFetch(
     const initBody = init?.body;
     if (initBody !== undefined && initBody !== null && typeof initBody !== "string" &&
       !(initBody instanceof URLSearchParams) && !(initBody instanceof ArrayBuffer) &&
-      !ArrayBuffer.isView(initBody) && !(typeof Blob !== "undefined" && initBody instanceof Blob)) {
+      !ArrayBuffer.isView(initBody) && !(typeof Blob !== "undefined" && initBody instanceof Blob) &&
+      !(initBody instanceof ReadableStream)) {
       return underlying(input, init);
     }
     // Fail closed on any read error (including readOllamaRequestText's
@@ -1048,9 +1049,8 @@ export function createAssistantTextStripFetch(
       rawBody = await readOllamaRequestText(input, init);
       strippedBody = rawBody !== undefined ? strip(rawBody) : undefined;
     } catch (error) { throw error; }
-    // F-33: no-op passthrough — forward the original input/init unchanged
-    // (no redirect override, no content-length deletion, no body replay).
-    if (strippedBody === undefined) return underlying(input, init);
+    // No-op (strippedBody === undefined) still flows through the merged
+    // headers / redirect:"error" / content-length deletion below.
     // F-32: the consumed stream may live on the Request itself (read via
     // clone().text() above), not only in init.body — replay the read text
     // in both cases instead of forwarding the original stream.
