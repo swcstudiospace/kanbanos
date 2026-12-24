@@ -1398,11 +1398,7 @@ export interface SessionStorePort {
     status: GoalStatus;
     /** Persisted with a paused status; omitted preserves an existing reason, any other status clears it. */
     pauseReason?: GoalPauseReason;
-    /**
-     * Conditional-write guard: the write only lands while the row still matches.
-     * Returns null when a guard misses (no write landed) or no row exists, so
-     * non-null means the write landed and the returned row is the new state.
-     */
+    /** Conditional-write guard: the write only lands while the row still matches. */
     expectedStatus?: GoalStatus;
     expectedTargetID?: string;
     expectedUpdatedAt?: number;

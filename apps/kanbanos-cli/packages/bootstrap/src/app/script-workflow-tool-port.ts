@@ -19,10 +19,7 @@ import {
 } from "@kanbanos/contracts";
 import { readWorkflowScriptDocument } from "./script-workflow-meta.js";
 import type { ScriptWorkflowRuntime } from "./script-workflow-runtime.js";
-import {
-  isScriptWorkflowStore,
-  reconcileOrphanScriptWorkflowRuns,
-} from "./script-workflow-utils.js";
+import { isScriptWorkflowStore } from "./script-workflow-utils.js";
 
 const WORKFLOW_SCRIPT_SUFFIX = ".workflow.js";
 const WORKFLOW_NAME_PATTERN = /^[A-Za-z0-9_.-]+$/;
@@ -47,16 +44,14 @@ export function createScriptWorkflowToolPort(
   const shutdown = new AbortController();
   const launches = new Set<Promise<unknown>>();
   const readTaskSnapshot = async (taskId: string) => {
-    // After a restart this port's launch/completion maps are empty, so awaiting only
-    // launched tasks would return a stale 'running' orphan forever. Reconcile directly
-    // (shared in-flight promise, no runtime construction that could race a live driver):
-    // a no-op once this process has reconciled the session.
-    if (isScriptWorkflowStore(deps.sessionStore)) {
-      await reconcileOrphanScriptWorkflowRuns({
-        logger: deps.logger,
-        sessionId: deps.sessionId,
-        sessionStore: deps.sessionStore,
-      });
+    // Only await reconciliation for runs this port launched: their runtime was constructed
+    // at launch (before the run existed). Lazily constructing a runtime here for an
+    // unrelated task could reconcile while another instance drives a live run.
+    if (
+      isScriptWorkflowStore(deps.sessionStore) &&
+      (completionSnapshots.has(taskId) || launchSnapshots.has(taskId))
+    ) {
+      await deps.getRuntime().ready;
     }
     return getWorkflowTaskSnapshot(deps, taskId);
   };

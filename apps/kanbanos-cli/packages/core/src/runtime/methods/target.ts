@@ -135,58 +135,33 @@ export async function executeTargetContinuationCommand(
   // 不是模型确认的下一步工作；继续自动续跑会把内部错误变成无限目标迭代。
   // 同时不能让目标停在无人驱动的 active：落库为带原因的 paused，由用户 resume。
   if (verificationResult && !verificationResult.verification.nextAction?.trim()) {
-    // CAS may miss if time_updated moved during verification (e.g. usage accounting);
-    // retry once against the freshly read row instead of leaving an undriven active goal.
-    let holdBase = latestTarget;
-    let heldTarget: SessionGoal | null = null;
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      heldTarget = await this.sessionStore!.updateTargetStatus({
-        expectedStatus: holdBase.status,
-        expectedTargetID: holdBase.targetID,
-        expectedUpdatedAt: holdBase.time.updated,
-        pauseReason: "verifier_unavailable",
-        sessionID: this.sessionId,
-        status: "paused",
-      });
-      if (
-        heldTarget?.status === "paused" &&
-        heldTarget.pauseReason === "verifier_unavailable" &&
-        heldTarget.targetID === holdBase.targetID
-      ) {
-        break;
-      }
-      heldTarget = null;
-      if (attempt === 0) {
-        const fresh = await this.readSessionTargetForContext(traceContext);
-        if (!fresh || fresh.status !== "active" || fresh.targetID !== latestTarget.targetID) break;
-        holdBase = fresh;
-      }
-    }
-    if (heldTarget) {
-      this.logger?.warn("Goal held after verifier failed without next action", {
-        ...traceContextToLogContext(traceContext),
-        event: "target.continuation.held_no_next_action",
-        module: "core.runtime",
-        reason: verificationResult.verification.reason,
-        status: "waiting",
-        targetId: latestTarget.targetID,
-      });
+    this.logger?.warn("Goal held after verifier failed without next action", {
+      ...traceContextToLogContext(traceContext),
+      event: "target.continuation.held_no_next_action",
+      module: "core.runtime",
+      reason: verificationResult.verification.reason,
+      status: "waiting",
+      targetId: latestTarget.targetID,
+    });
+    const heldTarget = await this.sessionStore!.updateTargetStatus({
+      expectedStatus: latestTarget.status,
+      expectedTargetID: latestTarget.targetID,
+      expectedUpdatedAt: latestTarget.time.updated,
+      pauseReason: "verifier_unavailable",
+      sessionID: this.sessionId,
+      status: "paused",
+    });
+    if (
+      heldTarget?.status === "paused" &&
+      heldTarget.pauseReason === "verifier_unavailable" &&
+      heldTarget.targetID === latestTarget.targetID
+    ) {
       await this.recordTargetChanged({
         action: "status_updated",
-        previousTarget: holdBase,
+        previousTarget: latestTarget,
         source: "runtime",
         target: heldTarget,
         traceContext,
-      });
-    } else {
-      this.logger?.warn("Failed to hold goal after verifier failed without next action", {
-        ...traceContextToLogContext(traceContext),
-        currentStatus: holdBase.status,
-        event: "target.continuation.hold_failed",
-        module: "core.runtime",
-        reason: verificationResult.verification.reason,
-        status: "failed",
-        targetId: latestTarget.targetID,
       });
     }
     return null;

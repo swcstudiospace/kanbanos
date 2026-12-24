@@ -17287,26 +17287,14 @@ class RecordingSessionStore implements SessionStorePort {
     sessionID: SessionId;
     status: GoalStatus;
     pauseReason?: SessionGoal["pauseReason"];
-    expectedStatus?: GoalStatus;
-    expectedTargetID?: string;
-    expectedUpdatedAt?: number;
   }): Promise<SessionGoal | null> {
     const current = this.targets.get(input.sessionID);
     if (!current) return null;
-    // Mirror the sqlite conditional-write contract: a guard miss is a no-write (null).
-    if (
-      (input.expectedStatus !== undefined && current.status !== input.expectedStatus) ||
-      (input.expectedTargetID !== undefined && current.targetID !== input.expectedTargetID) ||
-      (input.expectedUpdatedAt !== undefined && current.time.updated !== input.expectedUpdatedAt)
-    ) {
-      return null;
-    }
     const next = {
       ...current,
       status: input.status,
-      pauseReason:
-        input.status !== "paused" ? undefined : (input.pauseReason ?? current.pauseReason),
-      time: { ...current.time, updated: Math.max(2, current.time.updated + 1) },
+      pauseReason: input.pauseReason,
+      time: { ...current.time, updated: 2 },
     };
     this.targets.set(input.sessionID, next);
     return next;

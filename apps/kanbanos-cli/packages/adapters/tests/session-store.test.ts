@@ -2993,11 +2993,7 @@ describe("SQLite session store", () => {
         sessionID,
         status: "paused",
       });
-      expect(missedHold).toBeNull();
-      await expect(store.readTarget({ sessionID })).resolves.toMatchObject({
-        targetID: beforeHold!.targetID,
-        time: { updated: beforeHold!.time.updated },
-      });
+      expect(missedHold?.time.updated).toBe(beforeHold!.time.updated);
       // Any later non-paused status write drops the hold reason.
       await expect(
         store.updateTargetStatus({ sessionID, status: "active" }),
