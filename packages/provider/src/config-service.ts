@@ -656,37 +656,114 @@ function isIpLiteralHost(hostnameRaw: string): boolean {
   return Boolean(parseIpv4Groups(hostname)) || hostname.includes(":");
 }
 
-/** Native Request merge (F-75): preserves every RequestInit field and tee-clones streaming bodies for redirect reuse. */
+/**
+ * F-2: bounded spool for redirect replay of streaming bodies. The body is
+ * passed through to fetch untouched (no tee up front, so an unread branch
+ * never buffers a copy of every chunk); chunks are only recorded into this
+ * spool up to MAX_REPLAYABLE_STREAM_BODY_BYTES, after which recording stops
+ * and replay fails closed instead of growing memory without bound.
+ */
+const MAX_REPLAYABLE_STREAM_BODY_BYTES = 8 * 1024 * 1024;
+
+interface StreamBodyReplaySpool {
+  chunks: Uint8Array[];
+  byteLength: number;
+  overflowed: boolean;
+  ended: boolean;
+  failed: boolean;
+  cancelled: boolean;
+  reader: ReadableStreamDefaultReader<Uint8Array>;
+}
+
+function appendToReplaySpool(spool: StreamBodyReplaySpool, chunk: Uint8Array): void {
+  if (spool.overflowed) return;
+  const copy = new Uint8Array(chunk);
+  if (spool.byteLength + copy.byteLength > MAX_REPLAYABLE_STREAM_BODY_BYTES) {
+    spool.overflowed = true;
+    spool.chunks.length = 0;
+    spool.byteLength = 0;
+    return;
+  }
+  spool.chunks.push(copy);
+  spool.byteLength += copy.byteLength;
+}
+
+/** Wrap a streaming body so fetch pulls it directly while the spool records a bounded copy for replay. */
+function wrapStreamBodyForReplay(
+  source: ReadableStream<Uint8Array>,
+): { body: ReadableStream<Uint8Array>; spool: StreamBodyReplaySpool } {
+  if (source.locked) throw new Error("供应商请求 body 已被消费");
+  const reader = source.getReader();
+  const spool: StreamBodyReplaySpool = {
+    chunks: [],
+    byteLength: 0,
+    overflowed: false,
+    ended: false,
+    failed: false,
+    cancelled: false,
+    reader,
+  };
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      if (spool.cancelled) {
+        try {
+          controller.close();
+        } catch {
+          // Already closed/errored by the consumer; nothing to do.
+        }
+        return;
+      }
+      let result: ReadableStreamReadResult<Uint8Array>;
+      try {
+        result = await reader.read();
+      } catch (error) {
+        spool.failed = true;
+        controller.error(error);
+        return;
+      }
+      if (result.done) {
+        spool.ended = true;
+        controller.close();
+        return;
+      }
+      appendToReplaySpool(spool, result.value);
+      controller.enqueue(result.value);
+    },
+    async cancel(reason) {
+      spool.cancelled = true;
+      await reader.cancel(reason);
+    },
+  });
+  return { body, spool };
+}
+
+/** Native Request merge (F-75): preserves every RequestInit field; streaming bodies pass through spool-wrapped for bounded redirect replay (F-2). */
 function normalizeProviderInit(
   url: string,
   init: RequestInit | Request,
-): { init: RequestInit; reusableBody?: ReadableStream<Uint8Array> } {
+): { init: RequestInit; reusableBody?: StreamBodyReplaySpool } {
   if (typeof Request === "undefined" || !(init instanceof Request)) {
     const plain = init as RequestInit;
     const method = plain.method?.toUpperCase();
-    // F-5: only tee for redirect replay when following is actually possible;
-    // error/manual fetches must not buffer an unread copy of a long-lived stream.
+    // F-2/F-5: only spool for redirect replay when following is actually
+    // possible; error/manual fetches pass the stream through untouched.
     if (
       (plain.redirect ?? "follow") === "follow" &&
       plain.body instanceof ReadableStream &&
       method !== "GET" &&
       method !== "HEAD"
     ) {
-      if (plain.body.locked) throw new Error("供应商请求 body 已被消费");
-      const [first, second] = plain.body.tee() as [
-        ReadableStream<Uint8Array>,
-        ReadableStream<Uint8Array>,
-      ];
+      const wrapped = wrapStreamBodyForReplay(plain.body as ReadableStream<Uint8Array>);
       return {
-        init: { ...plain, body: first, duplex: "half" } as RequestInit & { duplex: "half" },
-        reusableBody: second,
+        init: { ...plain, body: wrapped.body, duplex: "half" } as RequestInit & { duplex: "half" },
+        reusableBody: wrapped.spool,
       };
     }
     return { init: plain };
   }
   if (init.bodyUsed) throw new Error("供应商请求 body 已被消费");
   const merged = new Request(url, init);
-  let reusableBody: ReadableStream<Uint8Array> | undefined;
+  let reusableBody: StreamBodyReplaySpool | undefined;
   let request: Request = merged;
   const body: unknown = merged.body ?? undefined;
   if (
@@ -695,12 +772,10 @@ function normalizeProviderInit(
     merged.method !== "GET" &&
     merged.method !== "HEAD"
   ) {
-    // F-9: a locked Request body makes tee() throw an opaque TypeError.
-    if ((body as ReadableStream<Uint8Array>).locked) throw new Error("供应商请求 body 已被消费");
-    const [first, second] = (body as ReadableStream<Uint8Array>).tee();
-    reusableBody = second;
+    const wrapped = wrapStreamBodyForReplay(body as ReadableStream<Uint8Array>);
+    reusableBody = wrapped.spool;
     request = new Request(merged, {
-      body: first,
+      body: wrapped.body,
       duplex: "half",
     } as RequestInit & { duplex: "half" });
   }
@@ -1209,50 +1284,87 @@ function nextInitAfterRedirect(
   return next;
 }
 
-/** F-3: cancel a tee branch that will never be read, so it stops buffering copies of every chunk (unbounded for long/infinite streams). */
-function discardReusableBody(body: ReadableStream<Uint8Array> | undefined): void {
-  if (body) void body.cancel().catch(() => undefined);
-}
-
-/** F-80: tee a not-yet-consumed streaming body so a redirect hop can replay the untouched branch. */
-function teeReusableStreamBody(
-  init: RequestInit,
-  reusableBody: ReadableStream<Uint8Array> | undefined,
-): { init: RequestInit; reusableBody: ReadableStream<Uint8Array> | undefined } {
-  const method = init.method?.toUpperCase();
-  if (
-    reusableBody ||
-    !(init.body instanceof ReadableStream) ||
-    method === "GET" ||
-    method === "HEAD"
-  ) {
-    return { init, reusableBody };
+/**
+ * F-3/F-2: drop a spool that will never be replayed and cancel its source
+ * reader so a long-lived/infinite producer stops instead of being pulled
+ * further; recorded chunks are released immediately.
+ */
+function discardReusableBody(spool: StreamBodyReplaySpool | undefined): void {
+  if (!spool) return;
+  spool.chunks.length = 0;
+  spool.byteLength = 0;
+  if (!spool.ended && !spool.cancelled) {
+    spool.cancelled = true;
+    void spool.reader.cancel().catch(() => undefined);
   }
-  // F-2: never tee() a locked/consumed stream (e.g. a branch fetch already
-  // took); fail closed with a clear error instead of a TypeError from tee().
-  if (init.body.locked) throw new Error("供应商请求 body 已被消费");
-  const [first, second] = init.body.tee() as [
-    ReadableStream<Uint8Array>,
-    ReadableStream<Uint8Array>,
-  ];
-  return {
-    init: withInitOverrides(init, { body: first }),
-    reusableBody: second,
-  };
 }
 
 /**
- * F-80: on a method-preserving redirect (307/308, or 301/302 non-POST) the
- * first tee branch was consumed by the hop just made, so replay must swap in
- * the untouched branch; on a downgrade to GET (303, or POST 301/302) the
- * body is dropped and must never be re-added to the GET request.
+ * F-80/F-2: streaming bodies are pass-through spool-wrapped in
+ * normalizeProviderInit, so no per-hop tee is needed here any more; this is
+ * kept as a pass-through retained by the fetch loops.
  */
-function initAfterRedirectWithReplay(
+function teeReusableStreamBody(
+  init: RequestInit,
+  reusableBody: StreamBodyReplaySpool | undefined,
+): { init: RequestInit; reusableBody: StreamBodyReplaySpool | undefined } {
+  return { init, reusableBody };
+}
+
+/**
+ * F-2: drain any bytes the redirecting hop did not consume into the bounded
+ * spool. Returns false when replay is impossible (overflow, source error,
+ * or the consumer cancelled the stream mid-body).
+ */
+async function drainReusableBodyForReplay(spool: StreamBodyReplaySpool): Promise<boolean> {
+  if (spool.overflowed || spool.failed || spool.cancelled) return false;
+  while (!spool.ended) {
+    let result: ReadableStreamReadResult<Uint8Array>;
+    try {
+      result = await spool.reader.read();
+    } catch {
+      spool.failed = true;
+      return false;
+    }
+    if (result.done) {
+      spool.ended = true;
+      break;
+    }
+    appendToReplaySpool(spool, result.value);
+    if (spool.overflowed) return false;
+  }
+  return spool.ended && !spool.overflowed && !spool.failed && !spool.cancelled;
+}
+
+function streamFromSpoolChunks(chunks: readonly Uint8Array[]): ReadableStream<Uint8Array> {
+  let index = 0;
+  return new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (index >= chunks.length) {
+        controller.close();
+        return;
+      }
+      const chunk = chunks[index] as Uint8Array;
+      index += 1;
+      controller.enqueue(new Uint8Array(chunk));
+    },
+  });
+}
+
+/**
+ * F-80: on a method-preserving redirect (307/308, or 301/302 non-POST)
+ * replay swaps in a fresh spool-wrapped stream built from the bounded
+ * spool; on a downgrade to GET (303, or POST 301/302) the body is dropped
+ * and must never be re-added to the GET request. A body that overflowed
+ * the spool bound (or was cancelled mid-stream) fails closed here rather
+ * than replaying a truncated copy.
+ */
+async function initAfterRedirectWithReplay(
   currentInit: RequestInit,
   status: number,
   crossOrigin: boolean,
-  reusableBody: ReadableStream<Uint8Array> | undefined,
-): { init: RequestInit; reusableBody: ReadableStream<Uint8Array> | undefined } {
+  reusableBody: StreamBodyReplaySpool | undefined,
+): Promise<{ init: RequestInit; reusableBody: StreamBodyReplaySpool | undefined }> {
   const next = nextInitAfterRedirect(currentInit, status, crossOrigin);
   const method = currentInit.method?.toUpperCase();
   const downgradedToGet =
@@ -1266,18 +1378,15 @@ function initAfterRedirectWithReplay(
     return { init: next, reusableBody: undefined };
   }
   if (reusableBody) {
-    // F-2: pre-tee the untouched branch now, before it is handed to fetch.
-    // Returning it with reusableBody=undefined forced the next loop
-    // iteration to tee() a stream fetch had just consumed/locked, throwing
-    // on multi-hop 307/308 streaming replays.
-    if (reusableBody.locked) throw new Error("供应商请求 body 已被消费");
-    const [first, second] = reusableBody.tee() as [
-      ReadableStream<Uint8Array>,
-      ReadableStream<Uint8Array>,
-    ];
+    const replayable = await drainReusableBodyForReplay(reusableBody);
+    if (!replayable) {
+      discardReusableBody(reusableBody);
+      throw new Error("供应商请求 body 无法重放: 流式 body 超过重放上限或已被消费");
+    }
+    const wrapped = wrapStreamBodyForReplay(streamFromSpoolChunks(reusableBody.chunks));
     return {
-      init: withInitOverrides(next, { body: first }),
-      reusableBody: second,
+      init: withInitOverrides(next, { body: wrapped.body }),
+      reusableBody: wrapped.spool,
     };
   }
   return { init: next, reusableBody };
@@ -1487,7 +1596,7 @@ export async function fetchLocalProviderUrl(
       const credentialCrossing =
         normalizeOriginForPin(new URL(current).origin) !==
         normalizeOriginForPin(new URL(previousUrl).origin);
-      const replay = initAfterRedirectWithReplay(currentInit, response.status, credentialCrossing, reusableBody);
+      const replay = await initAfterRedirectWithReplay(currentInit, response.status, credentialCrossing, reusableBody);
       currentInit = replay.init;
       reusableBody = replay.reusableBody;
     }
@@ -1619,7 +1728,7 @@ export async function fetchProviderUrl(
       const crossOrigin =
         normalizeOriginForPin(resolved.origin) !== normalizeOriginForPin(new URL(current).origin);
       current = resolved.toString();
-      const replay = initAfterRedirectWithReplay(currentInit, response.status, crossOrigin, reusableBody);
+      const replay = await initAfterRedirectWithReplay(currentInit, response.status, crossOrigin, reusableBody);
       currentInit = replay.init;
       reusableBody = replay.reusableBody;
     }

@@ -993,4 +993,37 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     expect(seenDispatcher).toBe(dispatcher);
     await expect(response.text()).resolves.toBe("payload");
   });
+
+  it("fails closed on a 307 whose streaming body exceeded the replay spool bound (F-2)", async () => {
+    let calls = 0;
+    const chunk = new Uint8Array(1024 * 1024).fill(97);
+    let enqueued = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (enqueued >= 9) {
+          controller.close();
+          return;
+        }
+        enqueued += 1;
+        controller.enqueue(chunk.slice());
+      },
+    });
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      calls += 1;
+      const reader = (init?.body as ReadableStream<Uint8Array>).getReader();
+      for (;;) {
+        const { done } = await reader.read();
+        if (done) break;
+      }
+      return new Response(null, { status: 307, headers: { location: "/2" } });
+    }) as typeof fetch;
+    await expect(
+      fetchProviderUrl(undefined, "https://8.8.8.8/v1", {
+        method: "POST",
+        body: stream,
+        duplex: "half",
+      } as RequestInit & { duplex: "half" }),
+    ).rejects.toThrow("无法重放");
+    expect(calls).toBe(1);
+  });
 });
