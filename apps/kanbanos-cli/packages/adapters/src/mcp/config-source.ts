@@ -283,7 +283,10 @@ function createConfigView(
         const servers = { ...(current.servers as Record<string, McpServerConfig>) };
         for (const name of strippedNames) delete servers[name];
         current = { ...current, servers: servers as typeof current.servers };
-        currentKey = mcpConfigKey(current);
+        // F-5: the handed-out snapshot may have been mutated into a
+        // circular/unkeyable shape; never let re-keying throw out of the
+        // never-break-reads catch — sentinel forces re-key/publish next read.
+        try { currentKey = mcpConfigKey(current); } catch { currentKey = ""; }
         notifyGen += 1;
         if (!notifyQueued) {
           notifyQueued = true;

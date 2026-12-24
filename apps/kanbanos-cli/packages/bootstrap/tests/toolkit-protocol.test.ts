@@ -1,7 +1,7 @@
 import { CONNECTOR_IDS, type ConnectorId, type ConnectorSnapshot, type ConnectorStatus } from "@kanbanos/connectors";
 import { kanbanosToolkitSnapshotSchema } from "@kanbanos/shared";
 import { describe, expect, it, vi } from "vitest";
-import { getToolkitSnapshot, isLiveSubstrateMcpEntryStillPresent, receiveSubstrateSteering, toggleToolkitTool } from "../src/kanbanos-protocol/toolkit.js";
+import { getToolkitSnapshot, hasLiveSubstrateMcpEntry, isLiveSubstrateMcpEntryStillPresent, receiveSubstrateSteering, toggleToolkitTool } from "../src/kanbanos-protocol/toolkit.js";
 import type {
   KanbanOSProtocolAgentServerContext,
   KanbanOSProtocolToolkitPort,
@@ -80,6 +80,12 @@ describe("isLiveSubstrateMcpEntryStillPresent (F-3)", () => {
     expect(isLiveSubstrateMcpEntryStillPresent({ type: "http", url: "http://127.0.0.1:7410/", status: "disconnected" })).toBe(false); // F-96: terminal status proves unreachable
     expect(isLiveSubstrateMcpEntryStillPresent({ type: "stdio", command: "mine" })).toBe(false);
     expect(isLiveSubstrateMcpEntryStillPresent(undefined)).toBe(false);
+  });
+  it("F-4: URL-less connected projection under an unrelated key is not a live substrate entry; under 'substrate' it is", () => {
+    const unrelated = { other: { status: "connected", transport: "http", toolCount: 3 } };
+    expect(hasLiveSubstrateMcpEntry(unrelated)).toBe(false);
+    expect(hasLiveSubstrateMcpEntry({ substrate: { status: "connected", transport: "http", toolCount: 3 } })).toBe(true);
+    expect(hasLiveSubstrateMcpEntry({ renamed: { type: "http", url: "http://127.0.0.1:7410/" } })).toBe(true);
   });
 });
 

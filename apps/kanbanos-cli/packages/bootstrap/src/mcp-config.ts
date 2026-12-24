@@ -15,7 +15,7 @@ import {
   KANBANOS_CUA_PLUGIN_AUTHORITY_ENV_KEY,
   KANBANOS_PLUGIN_ID_ENV_KEY,
 } from "@kanbanos/shared";
-import { mergeSubstrateMcpEntry, removeSubstrateMcpEntry, SUBSTRATE_DEFAULT_URL } from "@kanbanos/connectors";
+import { removeSubstrateMcpEntry } from "@kanbanos/connectors";
 
 export { KANBANOS_CUA_BROKER_SOCKET_ENV_KEY as KANBANOS_CUA_BROKER_SOCKET_ENV } from "@kanbanos/shared";
 // 保留环境变量名供旧诊断脚本读取；迁移后的配置路径不会据此启动独立 CUA MCP。
@@ -239,7 +239,7 @@ export function resolveEffectiveMcpConfiguration(input: {
   explicit?: Partial<McpConfigurationSnapshot>;
   builtInServers?: Record<string, McpServerConfig>;
   computerUse?: boolean;
-  /** Spec §7: `true` (entrypoint reports it only on a fresh HMAC-verified attach) merges the bearer-less 7410 entry at lowest precedence; `false` removes 7410 entries; absent merges/removes nothing. */
+  /** Spec §7 (no-direct-7410 amendment): defined (`true` on a fresh HMAC-verified attach, or `false`) removes built-in 7410 entries on both enable and disable — no direct session entry may auto-merge/install the 7410 URL until the Main proxy entry exists; absent removes nothing here (survivor eviction below still applies). */
   substrateEnabled?: boolean;
   substrateToken?: string;
   substrateEnv?: Record<string, string | undefined>;
@@ -290,30 +290,11 @@ export function resolveEffectiveMcpConfiguration(input: {
     ...explicitServers,
     ...builtInServers,
   };
-  // Spec §7/acceptance 16: substrateEnabled===true means the protocol
-  // entrypoint already verified a fresh HMAC attach for this session, so
-  // merge the bearer-less 7410 entry at lowest precedence (an explicit
-  // same-name entry always wins via mergeSubstrateMcpEntry).
-  if (input.substrateEnabled === true) {
-    // F-1: verified attach merges the bearer-less 7410 entry (lowest
-    // precedence; explicit same-name entry wins). A URL-less explicit-remote
-    // substrate entry gets the explicit 7410 URL installed; the bearer scrub
-    // below still strips any SUBSTRATE_TOKEN reference from it.
-    const merged = mergeSubstrateMcpEntry(configured, { type: "http", url: SUBSTRATE_DEFAULT_URL }) as Record<string, McpServerConfig>;
-    const existing = merged["substrate"] as Record<string, unknown> | undefined;
-    if (existing !== undefined && isPlainData(existing)) {
-      const hasUrl = ["url", "serverUrl", "endpoint", "urlPath"].some((f) => typeof existing[f] === "string" && (existing[f] as string).trim() !== "");
-      const transport = (typeof existing["type"] === "string" ? existing["type"] : typeof existing["transport"] === "string" ? existing["transport"] : undefined)?.toLowerCase();
-      const hasCommand = typeof existing["command"] === "string" && existing["command"].trim() !== "";
-      if (!hasUrl && transport !== "stdio" && !hasCommand) {
-        merged["substrate"] = { ...existing, type: typeof existing["type"] === "string" ? existing["type"] : "http", url: SUBSTRATE_DEFAULT_URL } as McpServerConfig;
-      }
-    }
-    for (const key of Object.keys(configured)) {
-      if (!(key in merged)) delete configured[key];
-    }
-    Object.assign(configured, merged);
-  }
+  // Spec §7 no-direct-7410 amendment: substrateEnabled===true (fresh verified
+  // attach) must NOT auto-merge or install a direct {type:'http',url:7410}
+  // entry — it would reach a later 7410 squatter with no per-call attestation
+  // or Main proxy. Built-in 7410 entries are removed on enable as well as
+  // disable, until the proxy entry exists (removal below, !==undefined).
   // F-14/F-67/F-70: toggle-off eviction is shape/address-based, never provenance-based.
   // removeSubstrateMcpEntry's unified predicate evicts any same-address (7410) or
   // SUBSTRATE_TOKEN-bearing substrate entry regardless of plugin/built-in/explicit
@@ -321,7 +302,7 @@ export function resolveEffectiveMcpConfiguration(input: {
   // This must run BEFORE the bearer strip below: for a URL-less bearer-bearing
   // entry the bearer is the only eviction signal, so stripping first would
   // make isBuiltInSubstrateMcpEntry return false and keep the entry.
-  if (input.substrateEnabled === false) {
+  if (input.substrateEnabled !== undefined) {
     const cleaned = removeSubstrateMcpEntry(configured, { tokenValues: [input.substrateToken ?? (input.substrateEnv ?? process.env)["SUBSTRATE_TOKEN"] ?? process.env["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""), envVarValues: input.substrateEnv ?? process.env });
     for (const key of Object.keys(configured)) {
       if (!(key in cleaned)) delete configured[key];
@@ -473,15 +454,15 @@ export function resolveEffectiveMcpConfiguration(input: {
   // F-3: substrateEnabled===undefined (non-entrypoint callers) must also
   // fail closed — a URL-less explicit-remote no-bearer entry is not in
   // tokenStrippedNames, so scan every entry unless verified-enabled.
-  for (const name of input.substrateEnabled === true ? tokenStrippedNames : Object.keys(configured)) {
+  for (const name of Object.keys(configured)) {
     // Stripping the bearer from a URL-less explicit-remote entry leaves a
-    // {type:'http'} survivor that defaults to 7410; unless substrate is
-    // verified-enabled (which merged an explicit 7410 URL above), evict it.
+    // {type:'http'} survivor that defaults to 7410; evict it on every path
+    // (no direct-7410 URL is installed on the enabled path either).
     const stripped = configured[name] as Record<string, unknown> | undefined;
     const strippedUrl = [stripped?.["url"], stripped?.["serverUrl"], stripped?.["endpoint"], stripped?.["urlPath"]].find((v): v is string => typeof v === "string" && v.trim() !== "");
     const strippedTransport = (typeof stripped?.["type"] === "string" ? stripped["type"] : typeof stripped?.["transport"] === "string" ? stripped["transport"] : undefined)?.toLowerCase();
     const remote = strippedTransport !== undefined && ["http", "https", "sse", "ws", "wss", "websocket", "streamable-http", "streamable_http", "streamablehttp"].includes(strippedTransport);
-    if (input.substrateEnabled !== true && stripped !== undefined && strippedUrl === undefined && remote && !(typeof stripped["command"] === "string" && stripped["command"].trim() !== "")) {
+    if (stripped !== undefined && strippedUrl === undefined && remote && !(typeof stripped["command"] === "string" && stripped["command"].trim() !== "")) {
       delete configured[name];
     }
   }

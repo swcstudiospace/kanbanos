@@ -327,14 +327,9 @@ it("F-4: SUBSTRATE_TOKEN bearer is stripped from the substrate MCP entry while e
     },
     substrateEnabled: true,
   });
-  expect(effective.configuredServers["substrate"]).toEqual({
-    type: "http",
-    url: "http://127.0.0.1:7410/",
-  });
-  expect(effective.mcp.servers["substrate"]).toEqual({
-    type: "http",
-    url: "http://127.0.0.1:7410/",
-  });
+  // F-1 (no-direct-7410): built-in 7410 entry removed on enable too.
+  expect(effective.configuredServers["substrate"]).toBeUndefined();
+  expect(effective.mcp.servers["substrate"]).toBeUndefined();
 });
 
 it("F-2: URL-less SUBSTRATE_TOKEN-bearing entry is evicted on toggle-off (bearer is the only eviction signal)", () => {
@@ -363,13 +358,19 @@ it("URL-less bearer entry is evicted when substrate is not verified-enabled; ena
     servers: { substrate: { type: "http" as const, bearerTokenEnvVar: "SUBSTRATE_TOKEN" } },
     substrateEnabled: true,
   });
-  expect(on.configuredServers["substrate"]).toEqual({ type: "http", url: "http://127.0.0.1:7410/" });
+  expect(on.configuredServers["substrate"]).toBeUndefined(); // F-1: removed on enable, no 7410 URL installed
 });
 
-it("substrateEnabled:true merges the bearer-less built-in 7410 entry once; explicit entry wins (§7/acceptance 16)", () => {
+it("F-1: substrateEnabled:true removes built-in 7410 entries (no direct-7410 merge); distinct explicit entry kept", () => {
   const effective = resolveEffectiveMcpConfiguration({ enabled: true, servers: {}, substrateEnabled: true });
-  expect(effective.configuredServers["substrate"]).toEqual({ type: "http", url: "http://127.0.0.1:7410/" });
-  expect(effective.mcp.servers["substrate"]).toEqual({ type: "http", url: "http://127.0.0.1:7410/" });
+  expect(effective.configuredServers["substrate"]).toBeUndefined();
+  expect(effective.mcp.servers["substrate"]).toBeUndefined();
+  const direct = resolveEffectiveMcpConfiguration({
+    enabled: true,
+    servers: { substrate: { type: "http", url: "http://127.0.0.1:7410/" } },
+    substrateEnabled: true,
+  });
+  expect(direct.configuredServers["substrate"]).toBeUndefined();
   const explicit = resolveEffectiveMcpConfiguration({
     enabled: true,
     servers: { substrate: { type: "http", url: "http://127.0.0.1:9999/custom" } },
@@ -401,11 +402,7 @@ it("F-55/F-56/F-57: endpoint-only entry wins, substrate Authorization header is 
     },
     substrateEnabled: true,
   });
-  expect(authHeader.configuredServers["substrate"]).toEqual({
-    type: "http",
-    url: "http://127.0.0.1:7410/",
-    headers: { "x-keep": "1" },
-  });
+  expect(authHeader.configuredServers["substrate"]).toBeUndefined(); // F-1: 7410 entry removed on enable
   const urllessOff = resolveEffectiveMcpConfiguration({
     enabled: true,
     servers: { substrate: { type: "http" as const } as never },
@@ -429,7 +426,7 @@ it("F-82: SUBSTRATE_TOKEN under a non-Authorization header is stripped in enable
     servers: { substrate: { type: "http" as const, url: "http://127.0.0.1:7410/", headers } as never },
     substrateEnabled: true,
   });
-  expect(on7410.configuredServers["substrate"]).toEqual({ type: "http", url: "http://127.0.0.1:7410/", headers: { "x-keep": "1" } });
+  expect(on7410.configuredServers["substrate"]).toBeUndefined(); // F-1: 7410 entry removed on enable
   const distinct = resolveEffectiveMcpConfiguration({
     enabled: true,
     servers: { substrate: { type: "http" as const, url: "http://127.0.0.1:9999/custom", headers } as never },

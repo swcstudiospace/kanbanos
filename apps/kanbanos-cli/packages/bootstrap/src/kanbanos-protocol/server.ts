@@ -399,6 +399,21 @@ export class KanbanOSProtocolAgentServer {
     // still prove (or fail) revocation; a stored disconnect error is thrown
     // after that proof so the caller retry/evict path fires instead of
     // reporting success over a connection that was never dropped.
+    // F-3: bound list/disconnect awaits too — an unbounded stall would leave
+    // this promise unsettled, wedging the substrateRefreshInFlight dedupe
+    // entry forever and never reaching the final revocation proof.
+    const boundedApp = async <T>(op: () => Promise<T> | T | undefined, label: string): Promise<T> => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([
+          Promise.resolve().then(op),
+          new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(() => reject(new Error(`refreshSessionMcpTrust: ${label} timed out for session ${sessionId}`)), 5_000);
+            timer.unref?.();
+          }),
+        ]);
+      } finally { if (timer !== undefined) clearTimeout(timer); }
+    };
     let disconnectError: unknown;
     if (substrate !== undefined && !trustedAtEntry) {
       // F-4: disconnect every live substrate-shaped entry (any key), discovered
@@ -406,13 +421,13 @@ export class KanbanOSProtocolAgentServer {
       let names = ["substrate"];
       try {
         if (typeof record.app.listMcpServers === "function") {
-          const found = liveSubstrateMcpEntryNames(await record.app.listMcpServers());
+          const found = liveSubstrateMcpEntryNames(await boundedApp(() => record.app.listMcpServers!(), "listMcpServers"));
           if (found.length > 0) names = found;
         }
       } catch { /* fall back to the literal key */ }
       for (const name of names) {
         try {
-          await record.app.disconnectMcpServer?.(name);
+          await boundedApp(() => record.app.disconnectMcpServer?.(name), "disconnectMcpServer");
         } catch (error) {
           disconnectError ??= error;
         }
@@ -474,7 +489,7 @@ export class KanbanOSProtocolAgentServer {
     if (typeof record.app.listMcpServers !== "function") {
       throw new Error(`refreshSessionMcpTrust: listMcpServers unavailable; cannot verify substrate revocation for session ${sessionId}`);
     }
-    const live = await record.app.listMcpServers();
+    const live = await boundedApp(() => record.app.listMcpServers!(), "listMcpServers");
     // F-4: scan every key — a renamed 7410/token-bearing entry still live fails proof.
     if (hasLiveSubstrateMcpEntry(live)) {
       // F-8: a re-verify may have started/flipped trust to attached after the

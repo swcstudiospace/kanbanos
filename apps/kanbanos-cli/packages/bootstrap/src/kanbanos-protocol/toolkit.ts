@@ -134,11 +134,32 @@ export function isLiveSubstrateMcpEntryStillPresent(entry: unknown): boolean {
   );
 }
 
-/** F-4: names of every live substrate-shaped entry in a listMcpServers() map (any key, not only 'substrate'). */
+/**
+ * F-4: names of live substrate entries in a listMcpServers() map. A URL-less
+ * connected/connecting projection proves nothing about its target (real
+ * projections carry no URL), so it counts only under the canonical
+ * `substrate` key; under any other key only a provable 7410-targeting or
+ * SUBSTRATE_TOKEN-bearing entry counts — an unrelated connected HTTP server
+ * must not fail revocation/evict the session.
+ */
+function has7410OrSubstrateBearer(entry: unknown, seen = new Set<object>()): boolean {
+  if (typeof entry === "string") return /substrate_token/i.test(entry) || /(?:\]:7410|:7410)(?:[/\s?#]|$)/.test(entry);
+  if (entry === null || typeof entry !== "object" || seen.has(entry)) return false;
+  seen.add(entry);
+  try {
+    if (Array.isArray(entry)) return entry.some((v) => has7410OrSubstrateBearer(v, seen));
+    return Object.entries(entry as Record<string, unknown>).some(([k, v]) =>
+      /substrate_token/i.test(k) ||
+      (["url", "serverUrl", "endpoint", "urlPath"].includes(k) && typeof v === "string" && has7410OrSubstrateBearer(v, seen)) ||
+      has7410OrSubstrateBearer(v, seen));
+  } finally { seen.delete(entry); }
+}
 export function liveSubstrateMcpEntryNames(live: unknown): string[] {
   if (live === null || typeof live !== "object" || Array.isArray(live)) return [];
   return Object.entries(live as Record<string, unknown>)
-    .filter(([, entry]) => isLiveSubstrateMcpEntryStillPresent(entry))
+    .filter(([name, entry]) =>
+      isLiveSubstrateMcpEntryStillPresent(entry) &&
+      (name === "substrate" || has7410OrSubstrateBearer(entry)))
     .map(([name]) => name);
 }
 
@@ -177,16 +198,34 @@ export async function toggleToolkitTool(
         // F-7: capture the epoch for THIS snapshotted record before any await;
         // re-reading it at eviction time could bind a reused sessionId's epoch.
         const capturedEpoch = context.substrate?.substrateEpoch?.(sessionId);
+        // F-2: bound every app-operation await (reload/list/close) so a hung
+        // app cannot hang the toggle RPC indefinitely; reload mirrors the
+        // 25s bound in refreshSessionMcpTrust, timeouts surface as transient
+        // (non-provablyLive) failures via the catch below.
+        const boundedApp = async <T>(op: () => Promise<T> | T | undefined, ms: number, label: string): Promise<T> => {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            return await Promise.race([
+              Promise.resolve().then(op),
+              new Promise<never>((_resolve, reject) => {
+                timer = setTimeout(() => reject(new Error(`substrate revocation ${label} timed out`)), ms);
+              }),
+            ]);
+          } finally { if (timer !== undefined) clearTimeout(timer); }
+        };
+        const boundedClose = async (): Promise<void> => {
+          try { await boundedApp(() => record.app.close?.(), 5_000, "close timed out"); } catch { /* eviction continues */ }
+        };
         try {
           if (record.app.reloadWorkspaceMcpTrust === undefined) {
             throw new Error("reloadWorkspaceMcpTrust unavailable; cannot verify substrate eviction");
           }
-          await record.app.reloadWorkspaceMcpTrust();
+          await boundedApp(() => record.app.reloadWorkspaceMcpTrust!(), 25_000, "reloadWorkspaceMcpTrust timed out");
           if (context.sessions.get(sessionId) !== record) return;
           if (typeof record.app.listMcpServers !== "function") {
             throw new Error("listMcpServers unavailable; cannot verify substrate eviction");
           }
-          const live = await record.app.listMcpServers();
+          const live = await boundedApp(() => record.app.listMcpServers!(), 5_000, "listMcpServers timed out");
           // F-4: scan every key — a renamed 7410/token-bearing entry is live too.
           if (hasLiveSubstrateMcpEntry(live)) {
             throw Object.assign(new Error("substrate MCP entry still live after toggle-off reload"), {
@@ -209,7 +248,7 @@ export async function toggleToolkitTool(
           // not leave the token/attach live, and a reused sessionId must not be
           // destroyed by a late endSession/delete.
           if (context.sessions.get(sessionId) !== record) {
-            try { await record.app.close?.(); } catch { /* old app only */ }
+            await boundedClose();
             throw error;
           }
           // F-9: pass the epoch captured for THIS record so a late cleanup
@@ -250,7 +289,7 @@ export async function toggleToolkitTool(
           };
           if (!reused()) await boundedGateway(() => context.v4Gateway?.releaseSessionProjection(sessionId));
           if (!reused()) await boundedGateway(() => context.v4Gateway?.finishSessionRelease(sessionId));
-          try { await record.app.close?.(); } catch { /* eviction already dropped the record */ }
+          await boundedClose();
           throw error;
         }
       }),
