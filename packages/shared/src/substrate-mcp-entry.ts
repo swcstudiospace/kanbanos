@@ -60,7 +60,7 @@ function tokenValueMatches(value: string, opts?: SubstrateTokenMatchOptions): bo
       // F-4: alias names match only as exact values or $NAME/${NAME}
       // expansions — never whole-identifier words in prose.
       if (value === name || value.includes(`\${${name}}`)) return true;
-      if (new RegExp(`\\$\\{?${escapeRe(name)}(?![A-Za-z0-9_])`).test(value)) return true;
+      if (name.length >= 4 && new RegExp(`\\$\\{?${escapeRe(name)}(?![A-Za-z0-9_])`).test(value)) return true; // F-7: bare $NAME only for long aliases; ${NAME} above counts at any length
     }
   }
   return false;

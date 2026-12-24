@@ -712,7 +712,7 @@ export class PhoenixSupervisor {
         return;
       }
       bearer.revoke();
-      if (this.#child !== null && outcome.kind !== "exited") {
+      if (this.#child !== null) { // F-8: terminate any still-live child on every non-ready outcome; #terminateChild no-ops for a genuinely exited child
         await this.#terminateChild();
         this.#child = null;
       }
@@ -855,6 +855,12 @@ export class PhoenixSupervisor {
         return { kind: "absent" };
       }
       await probe.catch(() => undefined);
+      // F-8: stopRequested during a non-exited outcome (bearer_rejected/
+      // timeout/squatted) leaves the child live; terminate it here instead
+      // of relying solely on the caller loop's exit/stop ordering.
+      if (!exited && child.exitCode === null && child.signalCode === null && this.#stopRequested && this.#child === child) {
+        await this.#terminateChild();
+      }
       // F-2: probe may win the race with bearer_rejected just as the child exits on a
       // collision — re-check liveness so the loop takes the exited+collision fallback.
       if (

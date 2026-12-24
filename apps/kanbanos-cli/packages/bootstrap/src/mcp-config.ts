@@ -308,7 +308,7 @@ export function resolveEffectiveMcpConfiguration(input: {
     const removalEnv = { ...process.env, ...(input.substrateEnv ?? {}) };
     const cleaned = removeSubstrateMcpEntry(configured, { tokenValues: [...new Set([input.substrateToken, removalEnv["SUBSTRATE_TOKEN"], process.env["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""))], envVarValues: removalEnv });
     for (const key of Object.keys(configured)) {
-      if (!(key in cleaned)) delete configured[key];
+      if (!Object.prototype.hasOwnProperty.call(cleaned, key)) delete configured[key]; // F-2: `in` matches Object.prototype members (toString/constructor/...)
     }
     Object.assign(configured, cleaned);
   }
@@ -344,6 +344,10 @@ export function resolveEffectiveMcpConfiguration(input: {
   const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const aliasReferenced = (s: string): boolean => substrateAliasNames.some((n) => {
     if (s === n || s.includes(`\${${n}}`)) return true;
+    // F-7: bare $NAME expansion only for long alias names; short aliases
+    // (e.g. "A") in legitimate text like "$A" must not drop the field.
+    // The braced ${NAME} form above still counts for every alias length.
+    if (n.length < 4) return false;
     return new RegExp(`\\$\\{?${escapeRe(n)}(?![A-Za-z0-9_])`).test(s);
   });
   // F-8/F-10: the bare word substrate_token / an alias word only counts in a
@@ -487,7 +491,7 @@ export function resolveEffectiveMcpConfiguration(input: {
     const strippedUrl = [stripped?.["url"], stripped?.["serverUrl"], stripped?.["endpoint"], stripped?.["urlPath"], stripped?.["href"], conn !== null && typeof conn === "object" ? (conn as Record<string, unknown>)["url"] ?? (conn as Record<string, unknown>)["href"] : undefined].find((v): v is string => typeof v === "string" && v.trim() !== "");
     const strippedTransport = (typeof stripped?.["type"] === "string" ? stripped["type"] : typeof stripped?.["transport"] === "string" ? stripped["transport"] : undefined)?.toLowerCase();
     const remote = strippedTransport !== undefined && ["http", "https", "sse", "ws", "wss", "websocket", "streamable-http", "streamable_http", "streamablehttp"].includes(strippedTransport);
-    if (input.substrateEnabled !== undefined && stripped !== undefined && strippedUrl === undefined && remote && !(typeof stripped["command"] === "string" && stripped["command"].trim() !== "")) { // F-9: non-entrypoint callers (substrateEnabled undefined) keep URL-less remote entries
+    if (stripped !== undefined && strippedUrl === undefined && remote && !(typeof stripped["command"] === "string" && stripped["command"].trim() !== "")) { // F-1: fail closed also for substrateEnabled===undefined (non-entrypoint callers)
       delete configured[name];
     }
   }

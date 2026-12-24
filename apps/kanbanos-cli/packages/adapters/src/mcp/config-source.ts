@@ -122,6 +122,11 @@ function createConfigView(
   };
   let current = snapshot();
   let currentKey = mcpConfigKey(current);
+  // F-6: pristine clone of the last trusted snapshot, restored when a
+  // caller mutates the handed-out object and prepare returns that same
+  // mutated object (no fresh snapshot available from prepare).
+  let pristineClone: typeof current | undefined;
+  try { pristineClone = structuredClone(current); } catch { pristineClone = undefined; }
   let lastRawSnapshot: unknown;
   let closed = false;
   let refreshing = false;
@@ -136,7 +141,11 @@ function createConfigView(
   // listener neither aborts notification of the remaining listeners nor
   // surfaces as an uncaught microtask exception, and it is marked seen only
   // after a successful call so a later change re-notifies it for that generation.
+  let notifying = false; // F-5: true while notifyListeners iterates its snapshot
+  let joinDuringNotify = false; // F-5: a subscribe landed during the in-flight iteration
   const notifyListeners = () => {
+    notifying = true;
+    try {
     for (const [listener, seenGen] of Array.from(listeners)) {
       if (seenGen >= notifyGen) continue;
       try {
@@ -145,6 +154,15 @@ function createConfigView(
         continue;
       }
       if (listeners.has(listener)) listeners.set(listener, notifyGen);
+    }
+    } finally { notifying = false; }
+    // F-5: a listener subscribing during the iteration above (not in its
+    // snapshot) is stamped behind notifyGen; re-queue so it still receives
+    // this generation instead of permanently missing it.
+    if (!closed && joinDuringNotify && !notifyQueued) {
+      joinDuringNotify = false;
+      notifyQueued = true;
+      queueMicrotask(() => { notifyQueued = false; if (closed) return; notifyListeners(); });
     }
   };
   // F-4: deduplicate persistent refresh failures so frequent external-store reads
@@ -206,12 +224,20 @@ function createConfigView(
                 current = fresh; currentKey = freshKey; notifyGen += 1;
                 if (!notifyQueued) { notifyQueued = true; queueMicrotask(() => { notifyQueued = false; if (closed) return; notifyListeners(); }); }
               } else current = fresh;
-            } else if (mutatedKey !== null) {
-              // Fresh snapshot is the same mutated object: publish it visibly
-              // (advance generation + notify) instead of silently adopting.
-              handled = true;
-              currentKey = mutatedKey; notifyGen += 1;
-              if (!notifyQueued) { notifyQueued = true; queueMicrotask(() => { notifyQueued = false; if (closed) return; notifyListeners(); }); }
+            } else if (mutatedKey !== null && pristineClone !== undefined) {
+              // F-6: fresh snapshot is the same caller-mutated object — do
+              // NOT legitimize it as trusted current. Restore a fresh clone
+              // of the last pristine snapshot (currentKey stays the
+              // pristine key; lastRawSnapshot keeps pointing at the mutated
+              // prepare result so later reads stay on the pristine clone),
+              // then advance+notify visibly.
+              let restored: typeof current | undefined;
+              try { restored = structuredClone(pristineClone); } catch { restored = undefined; }
+              if (restored !== undefined) {
+                handled = true;
+                current = restored; notifyGen += 1;
+                if (!notifyQueued) { notifyQueued = true; queueMicrotask(() => { notifyQueued = false; if (closed) return; notifyListeners(); }); }
+              }
             }
           } catch { handled = false; }
           if (!handled) {
@@ -237,6 +263,7 @@ function createConfigView(
         } catch { /* a throwing logger must not fail a successful refresh */ }
         current = next;
         currentKey = nextKey;
+        try { pristineClone = structuredClone(current); } catch { pristineClone = undefined; } // F-6: refresh the pristine restore point on adoption
         notifyGen += 1; // F-6: every distinct change advances the generation, even when coalesced
         if (!notifyQueued) {
           notifyQueued = true;
@@ -356,7 +383,8 @@ function createConfigView(
     subscribe(listener) {
       if (closed) return () => {};
       // F-8: stamp with notifyGen-1 when a notification is already queued, so a listener subscribing between the change and the queued microtask is still notified of that pending change instead of being permanently skipped.
-      listeners.set(listener, notifyQueued ? notifyGen - 1 : notifyGen);
+      if (notifying) joinDuringNotify = true;
+      listeners.set(listener, notifyQueued || notifying ? notifyGen - 1 : notifyGen); // F-5: subscribing during notification must not be stamped at the in-flight generation
       return () => {
         listeners.delete(listener);
       };

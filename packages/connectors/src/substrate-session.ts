@@ -256,7 +256,15 @@ function pinnedEd25519Key(fingerprint: string | undefined): KeyObject | null {
   try {
     if (fp.includes("BEGIN")) return createPublicKey(fp);
     const prefix = /^(raw|spki):/i.exec(fp)?.[1]?.toLowerCase();
-    if (prefix === undefined) return null;
+    if (prefix === undefined) {
+      // F-4: bare 64-hex provisioning form is the raw 32-byte Ed25519 key
+      // (SPKI tail); accept it as `raw:` would, else verification can
+      // never succeed for that documented form. Any other bare value
+      // (e.g. a SHA-256 hash pin) still fails closed.
+      if (!/^[0-9a-fA-F]{64}$/.test(fp)) return null;
+      const raw = Buffer.from(fp, "hex");
+      return createPublicKey({ key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), raw]), format: "der", type: "spki" });
+    }
     const body = fp.slice(fp.indexOf(":") + 1);
     if (prefix === "raw") {
       const raw = /^[0-9a-fA-F]+$/.test(body) && body.length % 2 === 0 ? Buffer.from(body, "hex") : Buffer.from(body, "base64url");
@@ -1306,7 +1314,7 @@ export function mergeSubstrateMcpEntry<T extends { readonly type: string }>(
   if (SUBSTRATE_MCP_SERVER_NAME in safeServers) return { ...safeServers };
   // F-26: no default direct-7410 entry is merged (spec §7) — omitting the
   // explicit entry is a typed failure, not a silent no-op.
-  if (entry === undefined) throw new Error("mergeSubstrateMcpEntry requires an explicit entry (no direct-7410 default per spec §7)");
+  if (entry === undefined) return { ...safeServers }; // F-3: legacy single-arg callers get an unchanged copy (no default 7410 entry, no throw)
   return { [SUBSTRATE_MCP_SERVER_NAME]: entry, ...safeServers };
 }
 
