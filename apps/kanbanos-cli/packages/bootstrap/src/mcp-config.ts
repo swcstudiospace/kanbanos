@@ -286,6 +286,20 @@ export function resolveEffectiveMcpConfiguration(input: {
     // F-5: deep-clone so downstream nested mutation cannot leak into a later read.
     configured["substrate"] = structuredClone(configured["substrate"]);
   }
+  // F-14/F-67/F-70: toggle-off eviction is shape/address-based, never provenance-based.
+  // removeSubstrateMcpEntry's unified predicate evicts any same-address (7410) or
+  // SUBSTRATE_TOKEN-bearing substrate entry regardless of plugin/built-in/explicit
+  // source, while keeping provably-distinct (stdio / non-7410) user entries.
+  // This must run BEFORE the bearer strip below: for a URL-less bearer-bearing
+  // entry the bearer is the only eviction signal, so stripping first would
+  // make isBuiltInSubstrateMcpEntry return false and keep the entry.
+  if (input.substrateEnabled === false) {
+    const cleaned = removeSubstrateMcpEntry(configured);
+    for (const key of Object.keys(configured)) {
+      if (!(key in cleaned)) delete configured[key];
+    }
+    Object.assign(configured, cleaned);
+  }
   // F-4: never present the long-lived SUBSTRATE_TOKEN via the MCP transport.
   // An explicit/file substrate entry bearing it (loopback-7410 while enabled
   // included) would hand the token to whoever owns the target port with no
@@ -299,17 +313,6 @@ export function resolveEffectiveMcpConfiguration(input: {
     const stripped = { ...substrateEntry };
     delete stripped["bearerTokenEnvVar"];
     configured["substrate"] = stripped as typeof configured["substrate"];
-  }
-  // F-14/F-67/F-70: toggle-off eviction is shape/address-based, never provenance-based.
-  // removeSubstrateMcpEntry's unified predicate evicts any same-address (7410) or
-  // SUBSTRATE_TOKEN-bearing substrate entry regardless of plugin/built-in/explicit
-  // source, while keeping provably-distinct (stdio / non-7410) user entries.
-  if (input.substrateEnabled === false) {
-    const cleaned = removeSubstrateMcpEntry(configured);
-    for (const key of Object.keys(configured)) {
-      if (!(key in cleaned)) delete configured[key];
-    }
-    Object.assign(configured, cleaned);
   }
   const trusted = resolveTrustedOfficialCuaServerNames(configured, pluginServers ?? {});
   const bridgeNames = new Set(trusted);

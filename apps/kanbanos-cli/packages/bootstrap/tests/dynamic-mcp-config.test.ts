@@ -336,3 +336,18 @@ it("F-4: SUBSTRATE_TOKEN bearer is stripped from the substrate MCP entry while e
     url: "http://127.0.0.1:7410/",
   });
 });
+
+it("F-2: URL-less SUBSTRATE_TOKEN-bearing entry is evicted on toggle-off (bearer is the only eviction signal)", () => {
+  const effective = resolveEffectiveMcpConfiguration({
+    enabled: true,
+    servers: {
+      substrate: {
+        type: "http" as const,
+        bearerTokenEnvVar: "SUBSTRATE_TOKEN",
+      },
+    },
+    substrateEnabled: false,
+  });
+  expect(effective.configuredServers["substrate"]).toBeUndefined();
+  expect(effective.mcp.servers["substrate"]).toBeUndefined();
+});

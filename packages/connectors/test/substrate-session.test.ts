@@ -805,7 +805,9 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     let seenNonce = "";
     const server = createServer((req, res) => {
       const nonce = req.headers["x-kanbanos-substrate-challenge"];
-      if (typeof nonce === "string") seenNonce = nonce;
+      // F-3: ciphertext is keyed by the FIRST nonce; defaultRegister re-challenges
+      // after the POST, so later nonces must not overwrite it.
+      if (typeof nonce === "string" && seenNonce === "") seenNonce = nonce;
       if (typeof nonce === "string") {
         const proof = createHmac("sha256", "test-token").update(nonce).digest("hex");
         res.writeHead(200, {
