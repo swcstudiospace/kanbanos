@@ -143,8 +143,14 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
   });
 
   it("F-5: conflicting on+off case variants never honour off via resolveRealmMode (fail-closed read_only); a lone variant off still honours in development", () => {
+    // Canonical-on + variant-off: provision-derived (pre-PR), not early read_only.
+    expect(
+      resolveRealmMode(
+        { KANBANOS_REALM: "on", kanbanos_realm: "off", KANBANOS_RUNTIME_ENV: "development" },
+        active,
+      ).mode,
+    ).toBe("on");
     for (const env of [
-      { KANBANOS_REALM: "on", kanbanos_realm: "off", KANBANOS_RUNTIME_ENV: "development" },
       { KANBANOS_REALM: "off", kanbanos_realm: "on", kanbanos_runtime_env: "development" },
     ]) {
       for (const provision of [active, failed]) {
@@ -155,10 +161,10 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
       }
       expect(resolveRealmMode(env, active).notes.join(" ")).toMatch(/conflicting on\/off/);
     }
-    // F-6: variant-only off no longer honours; provision-derived.
+    // F-5: variant-only off honours in development, aligned with overlay.
     expect(
       resolveRealmMode({ kanbanos_realm: "off", kanbanos_runtime_env: "development" }, active).mode,
-    ).toBe("on");
+    ).toBe("off");
   });
 
   it("F-4 round-3: pure off+unknown variant in development pins read_only in mode, overlay, and apply", () => {
@@ -235,21 +241,20 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
     expect(variantReadOnly.offHonoured).toBe(false);
     expect(applyRealmEnvOverlay({}, variantReadOnly)[REALM_ENV_KEY]).toBe("read_only");
 
-    // Canonical-only development gate: variant-only runtime does not honour off.
+    // F-5: variant-aware runtime: variant-only development honours off.
     const variantDevOff = resolveRealmEnvOverlay({
       kanbanos_realm: "off",
       kanbanos_runtime_env: "development",
     });
-    expect(variantDevOff.offHonoured).toBe(false);
-    expect(variantDevOff.banner).toBeUndefined();
-    expect(variantDevOff.envOverlay[REALM_ENV_KEY]).toBeUndefined();
-    expect(variantDevOff.runtimeEnv).toBe("production");
+    expect(variantDevOff.offHonoured).toBe(true);
+    expect(variantDevOff.envOverlay[REALM_ENV_KEY]).toBe("off");
+    expect(variantDevOff.runtimeEnv).toBe("development");
     const canonicalOffVariantRuntime = resolveRealmEnvOverlay({
       KANBANOS_REALM: "off",
       kanbanos_runtime_env: "development",
     });
-    expect(canonicalOffVariantRuntime.offHonoured).toBe(false);
-    expect(canonicalOffVariantRuntime.runtimeEnv).toBe("production");
+    expect(canonicalOffVariantRuntime.offHonoured).toBe(true);
+    expect(canonicalOffVariantRuntime.runtimeEnv).toBe("development");
 
     const variantProdOff = resolveRealmEnvOverlay({
       kanbanos_realm: "off",
@@ -549,7 +554,7 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
         { KANBANOS_DISABLE_CONNECTORS: "swarm;realm", kanbanos_disable_connectors: "core" },
         unsetPlan,
       )[REALM_DISABLE_CONNECTORS_ENV_KEY],
-    ).toBe("swarm;realm,core");
+    ).toBe("core");
     // F-4: strip-before-lowercase (collector order) — U+0130 lowercases to
     // `i` + combining dot, so lower-casing first would keep these tokens.
     expect(
@@ -659,17 +664,15 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
       applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "realm;other,swarm" }, plan)[
         REALM_DISABLE_CONNECTORS_ENV_KEY
       ],
-    ).toBe("realm;other,swarm");
+    ).toBe("swarm");
     expect(
-      applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "swarm;realm" }, plan)[
-        REALM_DISABLE_CONNECTORS_ENV_KEY
-      ],
-    ).toBe("swarm;realm");
+      REALM_DISABLE_CONNECTORS_ENV_KEY in
+        applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "swarm;realm" }, plan),
+    ).toBe(false);
     expect(
-      applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "swarm;realm;core" }, plan)[
-        REALM_DISABLE_CONNECTORS_ENV_KEY
-      ],
-    ).toBe("swarm;realm;core");
+      REALM_DISABLE_CONNECTORS_ENV_KEY in
+        applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "swarm;realm;core" }, plan),
+    ).toBe(false);
     expect(
       applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: '"realm",core' }, plan)[
         REALM_DISABLE_CONNECTORS_ENV_KEY
@@ -709,17 +712,16 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
       applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "(swarm);(realm),core" }, plan)[
         REALM_DISABLE_CONNECTORS_ENV_KEY
       ],
-    ).toBe("(swarm);(realm),core");
+    ).toBe("core");
     expect(
       applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "swarm;realm,core" }, plan)[
         REALM_DISABLE_CONNECTORS_ENV_KEY
       ],
-    ).toBe("swarm;realm,core");
+    ).toBe("core");
     expect(
-      applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "(swarm);(realm)" }, plan)[
-        REALM_DISABLE_CONNECTORS_ENV_KEY
-      ],
-    ).toBe("(swarm);(realm)");
+      REALM_DISABLE_CONNECTORS_ENV_KEY in
+        applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "(swarm);(realm)" }, plan),
+    ).toBe(false);
     expect(
       REALM_DISABLE_CONNECTORS_ENV_KEY in
         applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "realm;" }, plan),
@@ -839,10 +841,17 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
       "env:KANBANOS_DISABLE_REALM",
       "env:kanbanos_disable_realm",
     ]);
-    // F-6: variant-only off no longer honours; provision-derived.
+    // F-5: variant-only off honours in development.
     expect(
       resolveRealmMode({ kanbanos_realm: "off", kanbanos_runtime_env: "development" }, failed).mode,
+    ).toBe("off");
+    expect(
+      resolveRealmMode({ kanbanos_realm: "read_only" }, active, { honourExplicitReadOnly: true }).mode,
     ).toBe("read_only");
+    // F-5: canonical-on + variant-off falls through to provision-derived.
+    expect(
+      resolveRealmMode({ KANBANOS_REALM: "on", kanbanos_realm: "off", KANBANOS_RUNTIME_ENV: "development" }, active).mode,
+    ).toBe("on");
     // Safest-mode claim is read_only; by default it falls through to
     // provision-derived `on`, and only the explicit opt-in honours it.
     expect(

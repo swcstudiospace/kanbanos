@@ -62,12 +62,20 @@ const REALM_DISABLE_ENV_KEY_SET = new Set<string>(
  * judged as a whole token here, exactly as the collector records it.
  */
 function isRealmLikeBulkToken(token: string): boolean {
+  const edgeStrip = (part: string): string =>
+    part.replace(/^[^a-z0-9]+/i, "").replace(/[^a-z0-9]+$/i, "").toLowerCase();
+  // F-4: a `;`-containing token is one token for the downstream `[,\s]+`
+  // grammar, but any downstream `;`-splitting consumer (shell/config/future
+  // parsers) must not resurrect a realm sub-token. Fail closed: drop the
+  // whole token when any `;`-separated sub-token is realm-like.
+  if (token.includes(";")) {
+    return token.split(";").some((part) => edgeStrip(part) === "realm");
+  }
   // Strip edges FIRST, then lower-case — exactly the collector's order
   // (`collectConnectorDisableAttempts`). Lower-casing first breaks on
   // U+0130 (`İ` lowercases to `i` + combining dot): `İrealm` would keep a
   // leading `i` and survive, while the collector judges it `realm`.
-  const stripped = token.replace(/^[^a-z0-9]+/i, "").replace(/[^a-z0-9]+$/i, "");
-  return stripped.toLowerCase() === "realm";
+  return edgeStrip(token) === "realm";
 }
 
 /**
@@ -389,16 +397,12 @@ export function resolveRealmMode(
   // contract); case-variant spellings previously read as unset must not
   // expand the dev-only off switch. Variants still fail-close below via
   // the on/unknown conflict checks. The overlay claim remains variant-aware.
-  const requested = parseRealmModeEnv(env[REALM_ENV_KEY]);
-  // F-5: conflict check on the variant-aware claim, not only canonical-off:
-  // canonical on + variant off must also fail closed (canonical on alone
-  // would otherwise fall through to the provision-derived mode).
-  if (realmModeClaimFromEnv(env) === "off" && (hasOnRealmClaim(env) || hasUnknownRealmClaim(env))) {
-    notes.push(
-      "KANBANOS_REALM conflicting on/off/unknown claims across case variants: staying read-only (fail closed)",
-    );
-    return { mode: "read_only", offHonoured: false, notes };
-  }
+  const canonicalRequested = parseRealmModeEnv(env[REALM_ENV_KEY]);
+  // F-5: align with the overlay's variant-aware claim. Canonical wins when
+  // present (canonical-on + variant-off falls through to provision-derived
+  // on, as pre-PR, instead of an early read_only); variant-only claims use
+  // the safest-mode claim so variant off/read_only honour like canonical.
+  const requested = canonicalRequested ?? realmModeClaimFromEnv(env);
   if (requested === "off") {
     // F-5: an `off` claim beside any `on` variant is a conflict, and the
     // least-isolating value must not win: never honour the dev-only `off`
@@ -422,17 +426,10 @@ export function resolveRealmMode(
       }
     }
   }
-  // F-4 round-4: only canonical `development` unlocks off, matching the
-  // canonical-only `requested` above. A case-variant `development` runtime
-  // alone must not honour a canonical off; non-development variant claims
-  // still fail closed via the safest-mode claim.
-  const runtimeClaim = runtimeEnvClaimFromEnv(env);
-  const runtime: RuntimeEnvName =
-    runtimeClaim === "development" && normalizeRuntimeEnv(env[RUNTIME_ENV_KEY]) === "development"
-      ? "development"
-      : runtimeClaim === "development"
-        ? "production"
-        : runtimeClaim;
+  // F-5: variant-aware safest runtime claim, aligned with the overlay, so a
+  // variant-only development runtime honours a variant off in both paths
+  // (on Windows case-variant spellings are the same env var).
+  const runtime = runtimeEnvClaimFromEnv(env);
 
   if (requested === undefined && rawRequested !== undefined && rawRequested.trim().length > 0) {
     notes.push(`KANBANOS_REALM=${rawRequested.trim()} ignored: expected on, read_only or off`);
@@ -524,16 +521,8 @@ export function resolveRealmEnvOverlay(
       }
     }
   }
-  // Canonical-only development gate (same as `resolveRealmMode`): a
-  // variant-only `development` runtime must not honour an `off` claim;
-  // non-development variant claims still fail closed via the safest claim.
-  const runtimeClaim = runtimeEnvClaimFromEnv(env);
-  const runtime: RuntimeEnvName =
-    runtimeClaim === "development" && normalizeRuntimeEnv(env[RUNTIME_ENV_KEY]) === "development"
-      ? "development"
-      : runtimeClaim === "development"
-        ? "production"
-        : runtimeClaim;
+  // F-5: variant-aware safest runtime claim, aligned with `resolveRealmMode`.
+  const runtime = runtimeEnvClaimFromEnv(env);
 
   // F-4: same alsoOn fail-closed guard as `resolveRealmMode`: conflicting
   // on+off variants must not honour the dev-only off through the overlay

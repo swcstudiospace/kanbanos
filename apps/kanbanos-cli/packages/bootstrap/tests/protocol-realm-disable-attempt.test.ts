@@ -144,16 +144,20 @@ describe("collectConnectorDisableAttempts (F-8 case variants)", () => {
     ).toEqual(["swarm", "REALM"]);
     // F-8: case-variant spellings of one logical env var dedupe by
     // canonical lower-cased name + id (first spelling wins).
+    // F-9: variant spelling kept as audit-only, not dropped from audit.
     expect(
       collectConnectorDisableAttempts({
         env: { KANBANOS_DISABLE_CONNECTORS: "realm", Kanbanos_Disable_Connectors: "realm" },
       }).filter((a) => a.id === "realm"),
-    ).toEqual([{ id: "realm", source: "env:KANBANOS_DISABLE_CONNECTORS" }]);
+    ).toEqual([
+      { id: "realm", source: "env:KANBANOS_DISABLE_CONNECTORS" },
+      { id: "realm", source: "env:Kanbanos_Disable_Connectors", auditOnly: true },
+    ]);
     expect(
       collectConnectorDisableAttempts({
         env: { KANBANOS_DISABLE_REALM: "1", kanbanos_disable_realm: "1" },
       }).filter((a) => a.id === "realm"),
-    ).toHaveLength(1);
+    ).toHaveLength(2);
     // Stripper preserves a variant-only `SWARM` after canonical `swarm`.
     expect(
       resolveUltrathinkHostEnv(
@@ -1328,7 +1332,8 @@ describe("resolveUltrathinkHostEnv (F-3)", () => {
       resolveUltrathinkHostEnv({ KANBANOS_REALM: "read_only", KANBANOS_RUNTIME_ENV: "production" }, false)
         .KANBANOS_REALM,
     ).toBe("read_only");
-    expect("KANBANOS_REALM" in resolveUltrathinkHostEnv({ KANBANOS_REALM: "on" }, false)).toBe(false);
+    // F-8: a routed `on` is preserved; `off` above remains dropped.
+    expect(resolveUltrathinkHostEnv({ KANBANOS_REALM: "on" }, false).KANBANOS_REALM).toBe("on");
   });
 
   it("removes case-variant host keys so they cannot resurrect on Windows", () => {

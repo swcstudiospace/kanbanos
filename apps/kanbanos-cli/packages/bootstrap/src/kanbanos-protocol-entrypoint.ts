@@ -636,13 +636,13 @@ export async function disposePerSessionRealmPlugin(
         removeRetryTimers.delete(plugin);
         return;
       }
-      if (attempts < 5) {
-        const timer = setTimeout(retry, 10);
-        timer.unref();
-        removeRetryTimers.set(plugin, timer);
-      } else {
-        removeRetryTimers.delete(plugin);
-      }
+      // F-6: retry until removal succeeds (backoff capped at 1s, unref'd so
+      // it never keeps the process alive alone) instead of giving up after
+      // 50ms and leaking a plugin whose registry thaws later.
+      const delay = Math.min(1000, 10 * 2 ** attempts);
+      const timer = setTimeout(retry, delay);
+      timer.unref();
+      removeRetryTimers.set(plugin, timer);
     };
     const timer = setTimeout(retry, 10);
     timer.unref();
@@ -1200,7 +1200,12 @@ export function bindPerSessionRealmPluginToAppClose(input: {
         if (!stillRegistered) return;
         void disposePerSessionRealmPlugin(input.sessionRealmPlugins, input.plugin, input.onError, {
           closeTimeoutMs: input.closeTimeoutMs ?? 1000,
-        }).catch(() => undefined).finally(() => unregisterFallbackDisposal());
+        }).then((ok) => {
+          // F-7: only unregister on confirmed disposal; a failed/timed-out
+          // async close at exit must not give false coverage.
+          if (ok) unregisterFallbackDisposal();
+          else reportBindFailure(new Error("Per-session Realm plugin disposal on beforeExit did not complete"));
+        }).catch(() => undefined);
       };
       fallbackHandler = handler;
       try {
@@ -1274,7 +1279,9 @@ export function bindPerSessionRealmPluginToAppClose(input: {
       // locking must NOT be copied onto this data property: writable:false/
       // configurable:false would freeze the binding permanently. Inherited
       // case installs a replaceable own property, preserving only enumerable.
-      writable: originalDescriptor?.writable ?? true,
+      // F-7: never freeze the binding with writable:false from an own
+      // descriptor; a configurable non-writable close must stay replaceable.
+      writable: true,
       configurable: originalDescriptor?.configurable ?? true,
       enumerable: originalDescriptor?.enumerable ?? inheritedDescriptor?.enumerable ?? true,
     });

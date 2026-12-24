@@ -57,13 +57,9 @@ export function collectConnectorDisableAttempts(input: {
       .toLowerCase();
     const dedupKey = `${canonicalLower}\0${auditId}`;
     const firstKey = seenEnvVariant.get(dedupKey);
-    // F-6 round-3 (intentional, documented): a later different-spelling
-    // duplicate is dropped entirely, so the audit trail records only the
-    // first (canonical-first-sorted) spelling for one logical attempt.
-    // On case-insensitive platforms the canonical attempt already
-    // toggles/audits the same id; the variant spelling adds no second
-    // logical toggle, so no toggle-causing attempt is lost.
-    if (firstKey !== undefined && firstKey !== key) return;
+    // F-9: a later different-spelling duplicate is kept as an audit-only
+    // attempt (below) so the audit trail shows the variant spelling actually
+    // present in env; it must not widen toggle scope (auditOnly bars that).
     if (firstKey === undefined) seenEnvVariant.set(dedupKey, key);
     attempts.push({
       id,
