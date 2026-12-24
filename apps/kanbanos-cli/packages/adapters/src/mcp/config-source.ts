@@ -227,9 +227,11 @@ function createConfigView(
       lastRawSnapshot = next;
       lastRefreshFailureKey = undefined; // F-4: success re-arms the warn dedup
       if (nextKey !== currentKey) {
-        logger?.debug("MCP configuration snapshot published", {
-          serverNames: Object.keys(next.servers),
-        });
+        try {
+          logger?.debug("MCP configuration snapshot published", {
+            serverNames: Object.keys(next.servers),
+          });
+        } catch { /* a throwing logger must not fail a successful refresh */ }
         current = next;
         currentKey = nextKey;
         notifyGen += 1; // F-6: every distinct change advances the generation, even when coalesced

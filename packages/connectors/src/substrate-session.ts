@@ -791,8 +791,9 @@ export class SubstrateSessionRegistry {
       );
       // F-1: verifier-only senders re-authenticate at drain by the same
       // verifier that admitted them at intake (production verifier rejects
-      // unknown senders, so this stays fail-closed there).
-      return verifier !== undefined && verifier(request);
+      // unknown senders, so this stays fail-closed there). A stale local
+      // sender must not re-enter via this branch, matching intake.
+      return !staleLocalSender && verifier !== undefined && verifier(request);
     });
     return stillAuthenticated.map((request) => ({
       requestId: request.requestId,

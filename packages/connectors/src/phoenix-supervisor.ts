@@ -182,6 +182,20 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/** Cancellable sleep for races: cancel() clears the timer so a losing race does not keep the event loop alive. */
+function sleepCancellable(ms: number): { promise: Promise<void>; cancel: () => void } {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const promise = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, ms);
+  });
+  return {
+    promise,
+    cancel: () => {
+      if (timer !== undefined) clearTimeout(timer);
+    },
+  };
+}
+
 /** F-6/F-10/F-4: allowlist (fail closed) — a denylist on key names misses
  *  credential-bearing values under innocent names (HTTPS_PROXY/http_proxy
  *  URLs with embedded credentials, POSTGRES_URL/REDIS_URL, *_CONNECTION_URI /
@@ -575,12 +589,14 @@ export class PhoenixSupervisor {
     this.#lifecycleGeneration += 1; // F-1: invalidate any crash-relaunch captured before drain
     this.#phase = "draining";
     if (this.#inFlight > 0) {
+      const timeout = sleepCancellable(this.#drainTimeoutMs);
       await Promise.race([
         new Promise<void>((resolve) => {
           this.#inFlightDrained = resolve;
         }),
-        sleep(this.#drainTimeoutMs),
+        timeout.promise,
       ]);
+      timeout.cancel();
       this.#inFlightDrained = null;
     }
     // F-4: await (and only clear) each run's own promise; a crash relaunch that
@@ -1051,10 +1067,14 @@ export class PhoenixSupervisor {
       child.once("exit", () => resolve());
     });
     child.kill("SIGTERM");
-    const graceful = await Promise.race([exited.then(() => true), sleep(this.#terminateGraceMs).then(() => false)]);
+    const grace = sleepCancellable(this.#terminateGraceMs);
+    const graceful = await Promise.race([exited.then(() => true), grace.promise.then(() => false)]);
+    grace.cancel();
     if (!graceful) {
       child.kill("SIGKILL");
-      await Promise.race([exited, sleep(this.#terminateGraceMs)]);
+      const killGrace = sleepCancellable(this.#terminateGraceMs);
+      await Promise.race([exited, killGrace.promise]);
+      killGrace.cancel();
     }
   }
 }
