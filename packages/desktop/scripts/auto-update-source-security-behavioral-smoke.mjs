@@ -21,17 +21,20 @@ import { resolve } from "node:path";
 import { build } from "esbuild";
 import { _electron } from "playwright-core";
 
-const variant = process.argv.includes("--nsis") || process.argv.includes("--nsis-if-windows")
-  ? "nsis"
-  : process.argv.includes("--appimage")
-    ? "appimage"
-    : "default";
+const variant =
+  process.argv.includes("--nsis") || process.argv.includes("--nsis-if-windows")
+    ? "nsis"
+    : process.argv.includes("--appimage")
+      ? "appimage"
+      : "default";
 // F-11 (round-2): the default gate chains --nsis-if-windows so a Windows CI
 // runner running the default script always gets NSIS coverage; on a
 // non-win32 host this leg is an explicit SKIP (no NSIS evidence), never a
 // silent pass under the full-gate name. Standalone --nsis still fails loud.
 if (process.argv.includes("--nsis-if-windows") && process.platform !== "win32") {
-  console.log("SKIP auto-update-source-security-behavioral-smoke (nsis): requires win32 host; no NSIS evidence on this platform");
+  console.log(
+    "SKIP auto-update-source-security-behavioral-smoke (nsis): requires win32 host; no NSIS evidence on this platform",
+  );
   process.exit(0);
 }
 const desktopDir = resolve(import.meta.dirname, "..");

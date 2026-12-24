@@ -334,7 +334,10 @@ export function resolveTrustedWindowsPnpmPath(
   // <profile>\Temp, not only under %SystemRoot%\Windows) is a world-writable
   // location and never a trusted tool path; the resolved candidate is
   // re-checked below so junctions into temp dirs fail closed too.
-  if (normalized.slice(3).split("\\").includes("temp") || normalized.slice(3).split("\\").includes("tmp"))
+  if (
+    normalized.slice(3).split("\\").includes("temp") ||
+    normalized.slice(3).split("\\").includes("tmp")
+  )
     return null;
   // F-12: generic bare tools (git/node) resolve via where.exe into standard
   // admin-installed Program Files layouts deeper than the pnpm/npm shape
@@ -550,8 +553,7 @@ export function resolveTrustedWindowsPnpmPath(
       winSegs.length > 0 &&
       candSegs.length > winSegs.length &&
       winSegs.every((s, i) => candSegs[i] === s) &&
-      (candSegs[winSegs.length] === "temp" ||
-        candSegs.slice(winSegs.length).includes("tasks"))
+      (candSegs[winSegs.length] === "temp" || candSegs.slice(winSegs.length).includes("tasks"))
     ) {
       return null;
     }
@@ -830,11 +832,7 @@ export function resolveWindowsShellSpawn(command, options = {}) {
       // basenames: a relative .cmd/.bat would be cwd-searched by cmd.exe
       // (planted shim in the working dir wins), and a tool basename must
       // keep its trusted-root check even under the opt-in.
-      if (
-        options.allowCallerNamedPath &&
-        /^[a-zA-Z]:[\\/]/.test(command) &&
-        !basenames
-      ) {
+      if (options.allowCallerNamedPath && /^[a-zA-Z]:[\\/]/.test(command) && !basenames) {
         effective = command;
       } else if (basenames) {
         // F-11/F-13: tool basenames (pnpm/npm .cmd/.bat, any path spelling)
@@ -845,24 +843,24 @@ export function resolveWindowsShellSpawn(command, options = {}) {
           `refusing untrusted Windows shell command path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
         );
       } else {
-      const ext = /\.(cmd|bat)$/i.exec(command)[1].toLowerCase();
-      const generic = bareName ? trustedGenericCmdBat(stem, ext) : null;
-      // F-14: an absolute non-tool .cmd/.bat gets no lexical pass — it must
-      // pass the same realpath trusted-root check as pnpm/npm (under the
-      // pinned ComSpec, quoted only for spaces, would otherwise execute an
-      // attacker-planted batch file under any user-writable dir).
-      const trustedAbsolute =
-        !bareName && /^[a-zA-Z]:[\\/]/.test(command)
-          ? resolveTrustedWindowsPnpmPath(command, env, process.execPath, resolveReal, [
-              `${stem}.${ext}`,
-            ])
-          : null;
-      if (generic) effective = generic;
-      else if (trustedAbsolute) effective = trustedAbsolute;
-      else
-        throw new Error(
-          `refusing untrusted Windows shell command path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
-        );
+        const ext = /\.(cmd|bat)$/i.exec(command)[1].toLowerCase();
+        const generic = bareName ? trustedGenericCmdBat(stem, ext) : null;
+        // F-14: an absolute non-tool .cmd/.bat gets no lexical pass — it must
+        // pass the same realpath trusted-root check as pnpm/npm (under the
+        // pinned ComSpec, quoted only for spaces, would otherwise execute an
+        // attacker-planted batch file under any user-writable dir).
+        const trustedAbsolute =
+          !bareName && /^[a-zA-Z]:[\\/]/.test(command)
+            ? resolveTrustedWindowsPnpmPath(command, env, process.execPath, resolveReal, [
+                `${stem}.${ext}`,
+              ])
+            : null;
+        if (generic) effective = generic;
+        else if (trustedAbsolute) effective = trustedAbsolute;
+        else
+          throw new Error(
+            `refusing untrusted Windows shell command path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
+          );
       }
     } else effective = resolvedPath;
   } else if (/\.exe$/i.test(command)) {

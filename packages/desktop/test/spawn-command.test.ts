@@ -89,9 +89,7 @@ describe("Windows shell command quoting", () => {
     ]) {
       expect(quoteArgsForWindowsShell([ok])).toEqual([ok]);
     }
-    expect(quoteWindowsShellCommand("C:\\Tools!PATH!\\pnpm.cmd")).toBe(
-      "C:\\Tools!PATH!\\pnpm.cmd",
-    );
+    expect(quoteWindowsShellCommand("C:\\Tools!PATH!\\pnpm.cmd")).toBe("C:\\Tools!PATH!\\pnpm.cmd");
     expect(quoteArgsForWindowsShell(["C:\\dir\\"])).toEqual(["C:\\dir\\"]);
     for (const bad of [
       "C:\\Tools%PATH%\\x",
@@ -129,9 +127,9 @@ describe("Windows shell command quoting", () => {
     // F-16 (round-2): explicit migration opt-in for args whose paired-% was
     // previously working — default still throws above; opt-in passes the
     // arg through (cmd.exe expansion is then the caller's stated intent).
-    expect(
-      quoteArgsForWindowsShell(["%PATH%"], { allowWindowsEnvExpansion: true }),
-    ).toEqual(["%PATH%"]);
+    expect(quoteArgsForWindowsShell(["%PATH%"], { allowWindowsEnvExpansion: true })).toEqual([
+      "%PATH%",
+    ]);
     expect(
       quoteArgsForWindowsShell(["https://x/%20%path%"], { allowWindowsEnvExpansion: true }),
     ).toEqual(["https://x/%20%path%"]);

@@ -350,7 +350,11 @@ function stripComments(s) {
       out += c;
       i++;
       while (i < s.length && s[i] !== c) {
-        if (s[i] === "\\") { out += "  "; i += 2; continue; }
+        if (s[i] === "\\") {
+          out += "  ";
+          i += 2;
+          continue;
+        }
         if (s[i] === "$" && s[i + 1] === "{") {
           const end = findMatchingBrace(s, i + 1);
           out += s.slice(i, end);
@@ -480,7 +484,7 @@ assert.equal(
 assert.doesNotMatch(
   strippedSrc,
   /\[\s*["'`]resolveKanbanOSJwtToken["'`]\s*\]|["'`]Authorization["'`]|\.Authorization\b|\bAuthorization\s*(?::|=(?![=>])|[,}\])])|["'`]Bearer["'`]|\bBearer\s*:|requestHeaders\s*(?::|=(?![=>])|\()|\.setHeader\s*\(|\bheaders\s*\[|Author["'`]\s*\+|\+[^\n]{0,20}["'`]ization|["'`]Author["'`]\s*\+/i,
-  "F-12/F-13: no bracket resolver access or Authorization/Bearer/requestHeaders header anywhere (incl. headers.set(\"Authorization\",...), property assignment, and shorthand forms outside applyGitHubUpdateProvider)",
+  'F-12/F-13: no bracket resolver access or Authorization/Bearer/requestHeaders header anywhere (incl. headers.set("Authorization",...), property assignment, and shorthand forms outside applyGitHubUpdateProvider)',
 );
 assert.equal(
   (strippedSrc.match(/verifyUpdateCodeSignature\s*=/g) ?? []).length,

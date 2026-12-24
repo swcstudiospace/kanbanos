@@ -40,7 +40,9 @@ const isTrustedCscCandidate = (p) =>
   typeof p === "string" &&
   trustedSystemDrive !== null &&
   p.slice(0, 2).toLowerCase() === trustedSystemDrive &&
-  /^[a-zA-Z]:[\\/]windows[\\/]microsoft\.net[\\/]framework(?:64)?[\\/][^\\/]+[\\/]csc\.exe$/i.test(p) &&
+  /^[a-zA-Z]:[\\/]windows[\\/]microsoft\.net[\\/]framework(?:64)?[\\/][^\\/]+[\\/]csc\.exe$/i.test(
+    p,
+  ) &&
   !/(?:^|[\\/])(?:temp|tmp)(?:[\\/]|$)/i.test(p) &&
   !/[%!]/.test(p);
 const cscCandidates = [
@@ -89,18 +91,22 @@ writeFileSync(
   "utf8",
 );
 try {
-  runCommand(cscPath, [
-    "/nologo",
-    "/optimize+",
-    "/target:exe",
-    `/platform:${targetArch}`,
-    `/win32manifest:${resolve(sourceRoot, "app.manifest")}`,
-    "/reference:System.Core.dll",
-    "/reference:System.Numerics.dll",
-    `/out:${outputPath}`,
-    resolve(sourceRoot, "Program.cs"),
-    generatedAssemblyInfoPath,
-  ], { allowCallerNamedPath: true });
+  runCommand(
+    cscPath,
+    [
+      "/nologo",
+      "/optimize+",
+      "/target:exe",
+      `/platform:${targetArch}`,
+      `/win32manifest:${resolve(sourceRoot, "app.manifest")}`,
+      "/reference:System.Core.dll",
+      "/reference:System.Numerics.dll",
+      `/out:${outputPath}`,
+      resolve(sourceRoot, "Program.cs"),
+      generatedAssemblyInfoPath,
+    ],
+    { allowCallerNamedPath: true },
+  );
 } finally {
   rmSync(generatedAssemblyInfoPath, { force: true });
 }
