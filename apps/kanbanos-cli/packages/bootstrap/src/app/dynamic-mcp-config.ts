@@ -213,7 +213,7 @@ function snapshotCallerInput(value: unknown, seen = new Map<object, { value: unk
       const raw = desc !== undefined && "value" in desc ? desc.value : (value as Record<string, unknown>)[k];
       if (desc === undefined || !("value" in desc)) nonPlain = true;
       const r = snapshotCallerInput(raw, seen);
-      out[k] = r.value;
+      Object.defineProperty(out, k, { value: r.value, writable: true, enumerable: true, configurable: true });
       nonPlain ||= r.nonPlain;
       entry.nonPlain = nonPlain;
     }
@@ -343,7 +343,7 @@ export async function createAppMcpConfigurationSource(input: {
       // strips them to plain objects. Non-plain entries stay by reference.
       const servers: Record<string, McpServerConfig> = {};
       for (const [name, entry] of Object.entries(mcp.servers)) {
-        servers[name] = isPlainData(entry) ? safeClone(entry) : entry;
+        Object.defineProperty(servers, name, { value: isPlainData(entry) ? safeClone(entry) : entry, writable: true, enumerable: true, configurable: true });
       }
       // F-1: `effective` (the prepare-cache result) must not keep referencing
       // the un-cloned scrubbed entries via configuredServers — replace each
@@ -351,9 +351,38 @@ export async function createAppMcpConfigurationSource(input: {
       // returned snapshot nor configuredServers shares a plain entry object
       // with the cached mcp servers (or with each other).
       for (const [name, entry] of Object.entries(effective.configuredServers)) {
-        if (isPlainData(entry)) effective.configuredServers[name] = safeClone(entry);
+        if (isPlainData(entry)) Object.defineProperty(effective.configuredServers, name, { value: safeClone(entry), writable: true, enumerable: true, configurable: true });
       }
       return { ...mcp, servers, trustedOfficialCuaServerNames: [...mcp.trustedOfficialCuaServerNames] };
+    },
+    prepareRevision() {
+      const substrateEnabled =
+        typeof options.substrateEnabled === "function"
+          ? options.substrateEnabled()
+          : options.env?.["KANBANOS_SUBSTRATE_ENABLED"] === undefined
+            ? undefined
+            : options.env["KANBANOS_SUBSTRATE_ENABLED"] === "1";
+      const tokenValues = [...new Set([options.env?.["SUBSTRATE_TOKEN"], process.env["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""))].toSorted();
+      const envParts: string[] = [];
+      for (const src of [options.env, process.env]) {
+        if (!src) continue;
+        for (const [k, v] of Object.entries(src)) {
+          if (v !== undefined && (/(?:TOKEN|SECRET|CREDENTIAL|API[-_]?KEY|AUTH)/i.test(k) || tokenValues.includes(v))) envParts.push(`${k}=${v}`);
+        }
+      }
+      const revOf = (v: unknown): string => {
+        let key = "";
+        try { key = mcpConfigKey(v); } catch { key = "unkeyable"; }
+        let ids = "";
+        if (v !== null && typeof v === "object") {
+          const rec = v as Record<string, unknown>;
+          const servers = (rec["servers"] as Record<string, unknown> | undefined) ?? rec;
+          if (servers !== null && typeof servers === "object") ids = Object.entries(servers).map(([n, e]) => `${n}#${e !== null && typeof e === "object" ? memoRefId(e as object) : String(e)}`).join(",");
+        }
+        const deep = containsNonPlain(v) ? (identityMemoKey(v) ?? "nonplain") : "";
+        return `${key}|${ids}|${deep}`;
+      };
+      return JSON.stringify([substrateEnabled, input.runtimeFeatures?.computerUse === true, tokenValues, envParts.toSorted(), revOf(options.runtimeConfig?.mcp), revOf(input.builtInMcpServers)]);
     },
   };
   // 同一进程内输入相同的会话共用一组 watcher 与读盘结果；prepare 仍按会话执行。

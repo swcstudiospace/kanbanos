@@ -343,7 +343,7 @@ function scrubbedBaseEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
       // F-16: world-writable/ephemeral dirs (/tmp/evil etc.) are not a home —
       // a child trusting HOME there would read attacker-planted config.
       const worldWritable = value !== undefined && /^\/(?:tmp|var\/tmp|dev\/shm|run\/shm)(?:\/|$)/.test(value);
-      if (value === undefined || worldWritable || value.length > 4096 || /[\u0000-\u001F\u007F]/.test(value) || !(value.startsWith("/") || /^[A-Za-z]:[\\/]/.test(value)) || /(^|[\\/])\.\.([\\/]|$)/.test(value) || !(/^\/(?:home\/[^/]+|root|Users\/[^/]+)$/.test(value) || /^[A-Za-z]:\\Users\\[^\\]+$/.test(value))) continue;
+      if (value === undefined || worldWritable || value.length > 4096 || /[\u0000-\u001F\u007F]/.test(value) || !(value.startsWith("/") || /^[A-Za-z]:[\\/]/.test(value)) || /(^|[\\/])\.\.([\\/]|$)/.test(value) || !(/^\/(?:(?:home|var\/home|Users)\/[^/]+|root)\/?$/.test(value) || /^[A-Za-z]:\\(?:Users\\[^\\]+|home\\[^\\]+|var\\home\\[^\\]+)\\?$/.test(value))) continue;
       env[key] = value;
       continue;
     }

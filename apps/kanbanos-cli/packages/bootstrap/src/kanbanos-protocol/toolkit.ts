@@ -253,8 +253,21 @@ export async function toggleToolkitTool(
             const nowEpoch = context.substrate?.substrateEpoch?.(sessionId);
             return nowEpoch !== undefined && nowEpoch !== capturedEpoch;
           };
-          try { if (!lateReused()) await context.v4Gateway?.releaseSessionProjection(sessionId); } catch { /* continues */ }
-          try { if (!lateReused()) await context.v4Gateway?.finishSessionRelease(sessionId); } catch { /* continues */ }
+          const boundedLateGateway = async (op: () => Promise<unknown> | undefined): Promise<void> => {
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            try {
+              await Promise.race([
+                Promise.resolve().then(op),
+                new Promise<never>((_resolve, reject) => {
+                  timer = setTimeout(() => reject(new Error("substrate revocation gateway release timed out")), 5_000);
+                }),
+              ]);
+            } catch { /* eviction continues */ } finally {
+              if (timer !== undefined) clearTimeout(timer);
+            }
+          };
+          try { if (!lateReused()) await boundedLateGateway(() => (lateReused() ? undefined : context.v4Gateway?.releaseSessionProjection(sessionId))); } catch { /* continues */ }
+          try { if (!lateReused()) await boundedLateGateway(() => (lateReused() ? undefined : context.v4Gateway?.finishSessionRelease(sessionId))); } catch { /* continues */ }
           await boundedClose();
         };
         try {

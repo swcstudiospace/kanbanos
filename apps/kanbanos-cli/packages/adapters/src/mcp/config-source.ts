@@ -29,6 +29,47 @@ export interface McpConfigurationSourceOptions extends McpConfigurationLoaderOpt
     pluginServers: Record<string, McpServerConfig>,
     enabled: boolean,
   ): McpConfigurationSnapshot;
+  /** F-5: cheap revision of live state prepare reads outside the loaded
+   * entry (substrate enable flag, env tokens, caller-owned maps). When it
+   * is unchanged and the loaded entry reference is unchanged, getSnapshot
+   * serves the current snapshot without re-running prepare. Absent means
+   * prepare re-runs on every read (legacy live-flip behaviour). */
+  prepareRevision?: () => string;
+}
+
+/** F-1: clone for pristine restore points. structuredClone throws when the
+ * snapshot holds any non-plain entry (e.g. a broker-injected node_repl
+ * handler); fall back to copying plain containers (own `__proto__` keys via
+ * defineProperty) while keeping non-plain nodes by reference, so a pristine
+ * clone still exists for such snapshots. */
+function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknown>()): unknown {
+  if (value === null || typeof value !== "object") return value;
+  const hit = seen.get(value);
+  if (hit !== undefined) return hit;
+  if (Array.isArray(value)) {
+    const out: unknown[] = [];
+    seen.set(value, out);
+    for (const item of value) out.push(cloneSnapshotWithFallback(item, seen));
+    return out;
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) return value;
+  const out: Record<string, unknown> = {};
+  seen.set(value, out);
+  for (const k of Reflect.ownKeys(value)) {
+    if (typeof k === "symbol") continue;
+    const desc = Object.getOwnPropertyDescriptor(value, k);
+    const raw = desc !== undefined && "value" in desc ? desc.value : (value as Record<string, unknown>)[k];
+    Object.defineProperty(out, k, { value: cloneSnapshotWithFallback(raw, seen), writable: true, enumerable: desc?.enumerable ?? true, configurable: true });
+  }
+  return out;
+}
+function stableSnapshotClone<T>(value: T): T {
+  try {
+    return structuredClone(value);
+  } catch {
+    return cloneSnapshotWithFallback(value) as T;
+  }
 }
 
 export interface McpConfigSourceRegistry {
@@ -92,15 +133,15 @@ export function createMcpConfigSourceRegistry(
     McpConfigurationSource
   >({
     label: "MCP configuration source",
-    key: ({ prepare: _prepare, ...loaderOptions }) => sourceKey(loaderOptions),
+    key: ({ prepare: _prepare, prepareRevision: _prepareRevision, ...loaderOptions }) => sourceKey(loaderOptions),
     // 修复原因：条目比创建它的会话活得久；带着 prepare 闭包会让该会话的 app 作用域无法回收。
-    create: ({ prepare: _prepare, ...loaderOptions }) =>
+    create: ({ prepare: _prepare, prepareRevision: _prepareRevision, ...loaderOptions }) =>
       createSharedConfigEntry({
         ...loaderOptions,
         logger: registryOptions.logger ?? loaderOptions.logger,
       }),
     view: (entry, options, release) =>
-      createConfigView(entry, options.prepare, release, options.logger, options.env ?? process.env),
+      createConfigView(entry, options.prepare, release, options.logger, options.env ?? process.env, options.prepareRevision),
   });
 }
 
@@ -113,9 +154,10 @@ function createConfigView(
   release: () => void,
   logger: Logger | undefined,
   env: Record<string, string | undefined> = process.env,
+  prepareRevision?: McpConfigurationSourceOptions["prepareRevision"],
 ): McpConfigurationSource {
-  const snapshot = () => {
-    const loaded = entry.current();
+  const snapshot = (loadedArg?: Awaited<ReturnType<SharedConfigEntry["current"]>>) => {
+    const loaded = loadedArg ?? entry.current();
     return prepare
       ? prepare(loaded.configuration.servers, loaded.pluginServers, loaded.configuration.enabled)
       : loaded.configuration;
@@ -125,9 +167,23 @@ function createConfigView(
   // F-6: pristine clone of the last trusted snapshot, restored when a
   // caller mutates the handed-out object and prepare returns that same
   // mutated object (no fresh snapshot available from prepare).
+  // F-1: stableSnapshotClone falls back to a plain-container copy keeping
+  // non-plain entries by reference, so a pristine clone exists even when
+  // structuredClone throws (e.g. broker-injected node_repl handler).
   let pristineClone: typeof current | undefined;
-  const refreshPristineClone = () => { try { pristineClone = structuredClone(current); } catch { pristineClone = undefined; } };
+  const refreshPristineClone = () => { try { pristineClone = stableSnapshotClone(current); } catch { pristineClone = undefined; } };
   refreshPristineClone();
+  // F-5: last loaded-entry reference + prepare revision that served `current`.
+  let lastLoaded: unknown;
+  let lastRevision: string | undefined;
+  let revisionInit = false;
+  const readRevision = (): string | undefined => {
+    if (!prepareRevision) return undefined;
+    try { return prepareRevision(); } catch { return undefined; }
+  };
+  try { lastLoaded = entry.current(); } catch { lastLoaded = undefined; }
+  lastRevision = readRevision();
+  revisionInit = prepareRevision !== undefined && lastRevision !== undefined;
   let lastRawSnapshot: unknown;
   let closed = false;
   let refreshing = false;
@@ -205,9 +261,28 @@ function createConfigView(
       }
       return current;
     }
+    // F-5: fast path — loaded entry and prepare's live inputs unchanged, so
+    // serve the stable snapshot without re-running prepare on every read
+    // (e.g. React useSyncExternalStore checks). A caller-mutated handed-out
+    // snapshot (content key drift) falls through to the full refresh below.
+    if (prepareRevision && revisionInit) {
+      const rev = readRevision();
+      if (rev !== undefined && rev === lastRevision) {
+        let loadedSame = false;
+        try { loadedSame = entry.current() === lastLoaded; } catch { loadedSame = false; }
+        if (loadedSame) {
+          let k: string | null = null;
+          try { k = mcpConfigKey(current); } catch { k = null; }
+          if (k === currentKey) return current;
+        }
+      }
+    }
     refreshing = true;
+    let refreshLoaded: unknown;
+    let refreshOk = false;
     try {
-      const next = snapshot();
+      try { refreshLoaded = entry.current(); } catch { refreshLoaded = undefined; }
+      const next = snapshot(refreshLoaded as never);
       // F-10: prepare may return the identical cached snapshot object when
       // nothing changed (memoized prepare); skip re-keying/republishing then.
       if (next === lastRawSnapshot) {
@@ -266,19 +341,19 @@ function createConfigView(
             }
           } catch { handled = false; }
           if (!handled) {
-            // F-9: restore the pristine clone if possible; a transient clone
-            // failure (or no pristine clone yet) serves the last-good `current`
-            // instead of discarding every user server to a disabled snapshot.
             let restored: typeof current | undefined;
-            try { restored = pristineClone !== undefined ? structuredClone(pristineClone) : undefined; } catch { restored = undefined; }
+            try { restored = pristineClone !== undefined ? stableSnapshotClone(pristineClone) : undefined; } catch { restored = undefined; }
             if (restored !== undefined) {
               current = restored;
               try { currentKey = mcpConfigKey(current); } catch { currentKey = ""; }
               refreshPristineClone();
-              lastRawSnapshot = undefined;
+              // Keep lastRawSnapshot pointing at prepare's mutated object: the next read re-enters here with mutatedKey===currentKey and serves the restored clone stably, with no further notification.
+              notifyGen += 1;
+              if (!notifyQueued) { notifyQueued = true; queueMicrotask(() => { notifyQueued = false; if (closed) return; notifyListeners(); }); }
+            } else if (mutatedKey !== null) {
+              // No restore possible: adopt the current content key without notifying. Keeping lastRawSnapshot=next makes the next read return stably instead of queueing a notification per read (unbounded microtask loop).
+              currentKey = mutatedKey;
             }
-            notifyGen += 1;
-            if (!notifyQueued) { notifyQueued = true; queueMicrotask(() => { notifyQueued = false; if (closed) return; notifyListeners(); }); }
           } else { lastRefreshFailureKey = undefined; }
         }
       } else {
@@ -294,7 +369,7 @@ function createConfigView(
         } catch { /* a throwing logger must not fail a successful refresh */ }
         current = next;
         currentKey = nextKey;
-        try { pristineClone = structuredClone(current); } catch { pristineClone = undefined; } // F-6: refresh the pristine restore point on adoption
+        try { pristineClone = stableSnapshotClone(current); } catch { pristineClone = undefined; } // F-6: refresh the pristine restore point on adoption
         notifyGen += 1; // F-6: every distinct change advances the generation, even when coalesced
         if (!notifyQueued) {
           notifyQueued = true;
@@ -314,6 +389,7 @@ function createConfigView(
         if (currentContentKey !== nextKey) { current = next; refreshPristineClone(); }
       }
       }
+      refreshOk = true;
     } catch (error) {
       // F-4/F-2 (provable-only revocation): on prepare failure, strip the
       // `substrate` entry from the last-good snapshot only when it is provably
@@ -391,6 +467,11 @@ function createConfigView(
       }
     } finally {
       refreshing = false;
+      if (refreshOk && refreshLoaded !== undefined) {
+        lastLoaded = refreshLoaded;
+        const rev = readRevision();
+        if (rev !== undefined) { lastRevision = rev; revisionInit = true; }
+      }
     }
     // F-4: a re-entrant refresh during snapshot() set refreshPending and its
     // newer snapshot would otherwise be dropped forever if nothing re-reads.
