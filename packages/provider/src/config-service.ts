@@ -178,7 +178,11 @@ function classifyIpv6Groups(groups: readonly number[]): "blocked" | "local" | "o
   // prefix (e.g. fe80::5efe:808:808, ff00::5efe:808:808,
   // 0100::5efe:808:808, fd00::5efe:808:808) must not classify as
   // other/public solely on the embedded address.
+  // Base-prefix classifications and embedding classifications are kept in
+  // separate lists and combined explicitly at the strictest-wins check
+  // below (F-6), never aliased into one mutable array.
   const classifications: ReturnType<typeof classifyIpv4Octets>[] = [];
+  const embeddedClassifications: ReturnType<typeof classifyIpv4Octets>[] = [];
   const isUnspecified = groups.every((group) => group === 0);
   const isLoopback =
     g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0 && g6 === 0 && g7 === 1;
@@ -227,14 +231,13 @@ function classifyIpv6Groups(groups: readonly number[]): "blocked" | "local" | "o
       g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0xffff && g5 === 0,
     ];
     if (low32Embeddings.some(Boolean)) {
-      classifications.push(classifyIpv4Octets([g6 >> 8, g6 & 255, g7 >> 8, g7 & 255]));
+      embeddedClassifications.push(classifyIpv4Octets([g6 >> 8, g6 & 255, g7 >> 8, g7 & 255]));
     }
   }
   // Transitional embeddings can overlap (e.g. 6to4 2002:a9fe:a9fe:0:0:5efe:808:808
   // embeds a blocked relay in g1,g2 and a public ISATAP tail in g6,g7), so
   // classify every applicable embedding instead of returning on the first branch.
   if (!isUnspecified && !isLoopback) {
-  const embeddedClassifications = classifications;
   // ISATAP identifier ::0:5efe:a.b.c.d embeds an IPv4 tunnel target; an
   // overlapping transitional form (e.g. a 6to4 prefix) can carry a blocked
   // ISATAP IPv4 even under a global-unicast prefix, so always classify it.
@@ -266,8 +269,9 @@ function classifyIpv6Groups(groups: readonly number[]): "blocked" | "local" | "o
     );
   }
   }
-  if (classifications.includes("blocked")) return "blocked";
-  if (classifications.includes("local")) return "local";
+  const combinedClassifications = [...classifications, ...embeddedClassifications];
+  if (combinedClassifications.includes("blocked")) return "blocked";
+  if (combinedClassifications.includes("local")) return "local";
   return "other";
 }
 
@@ -642,6 +646,26 @@ async function dispatchFetch(
 ): Promise<Response> {
   const dispatcher = (init as RequestInit & { dispatcher?: unknown }).dispatcher;
   if (dispatcher !== undefined) {
+    // F-7: dispatchFetch never spools for redirect replay — that is
+    // normalizeProviderInit's job, and every in-repo caller reaches here
+    // with redirect overridden to "manual" (follow-mode loops, already
+    // spool-wrapped) or manual/error passthrough. A follow-mode streaming
+    // body here bypassed normalizeProviderInit (only possible via direct
+    // pinFetchTarget callers); fail closed instead of silently losing
+    // replay when the Request-flattening below copies source.body.
+    {
+      const redirectMode = (init as RequestInit).redirect ?? "follow";
+      const method = ((init as RequestInit).method ?? "GET").toUpperCase();
+      const bodyValue = (init as RequestInit).body as unknown;
+      if (
+        redirectMode === "follow" &&
+        bodyValue instanceof ReadableStream &&
+        method !== "GET" &&
+        method !== "HEAD"
+      ) {
+        throw new Error("供应商请求 body 无法重放: 流式 body 未经重放预处理");
+      }
+    }
     // F-9: undici fetch reads dispatcher from a plain init object, not an
     // expando on a Request; flatten Request inputs so pinning is not lost.
     if (typeof Request !== "undefined" && init instanceof Request) {

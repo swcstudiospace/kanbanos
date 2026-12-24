@@ -463,6 +463,25 @@ export class AiSdkModelExecution {
             ) {
               throw new Error(`供应商请求 path 无效: ${parsed.protocol}//${parsed.host}`);
             }
+            // F-5: a root base has no configured path, so the initial
+            // request itself must stay under the explicit inference-prefix
+            // allowlist (mirroring fetchLocalProviderUrl's root pin);
+            // origin pinning alone would let a rewritten SDK URL reach
+            // any same-origin path (e.g. /api/admin). Root "/" passes.
+            const decodedPathname = decodePathFullyForPin(parsed.pathname);
+            const normalizedPathname =
+              decodedPathname?.replace(/\\/g, "/").replace(/\/+$/, "") ?? null;
+            const isInferencePath =
+              normalizedPathname !== null &&
+              (normalizedPathname === "" ||
+                ["/v1", "/v1beta", "/anthropic", "/openai"].some(
+                  (prefix) =>
+                    normalizedPathname === prefix ||
+                    normalizedPathname.startsWith(`${prefix}/`),
+                ));
+            if (!isInferencePath) {
+              throw new Error(`供应商请求 path 无效: ${parsed.protocol}//${parsed.host}`);
+            }
             configuredBasePathValue = "";
           }
         } catch (error) {
@@ -980,12 +999,19 @@ function isChatGptBaseUrl(baseURL: string | undefined): boolean {
   }
 }
 
-/** 仅当配置的 baseURL 精确为 https://gitlab.com 时才启用 duo 换取（exchange 固定到 gitlab.com，防 PAT 外发）。 */
+/** 仅当配置的 baseURL 的规范化 origin（与 guardedFetch 的 pinnedOrigin 同一形式：去尾随 FQDN 点）为 https://gitlab.com 时才启用 duo 换取（exchange 固定到 gitlab.com，防 PAT 外发）。 */
 function isGitLabComBaseUrl(baseURL: string | undefined): boolean {
   if (!baseURL) return false;
   try {
-    // F-5: exact hostname only (no trailing-dot alias) for the PAT exchange.
-    return new URL(baseURL).hostname === "gitlab.com" && new URL(baseURL).origin === "https://gitlab.com";
+    // F-4: use the same normalized form as guardedFetch's pinnedOrigin
+    // (normalizeProviderOrigin strips trailing dots), so a baseURL like
+    // https://gitlab.com./ (trailing dot) that guarded validation accepts
+    // as https://gitlab.com also constructs the duo wrapper here.
+    const parsed = new URL(baseURL);
+    return (
+      parsed.hostname.replace(/\.+$/, "") === "gitlab.com" &&
+      normalizeProviderOrigin(parsed.origin) === "https://gitlab.com"
+    );
   } catch {
     return false;
   }
