@@ -351,15 +351,39 @@ export class AiSdkModelExecution {
       let effectiveInit: RequestInit | Request | undefined = init;
       let signal: AbortSignal | undefined = init?.signal ?? undefined;
       if (input instanceof Request) {
-        // F-75: pass the natively merged Request itself through
-        // fetchProviderUrl (which re-merges via new Request(url, init),
-        // preserving window/priority/referrerPolicy/etc. and tee-cloning
-        // streaming bodies) instead of hand-copying a lossy subset.
+        // F-75/F-1: never merge via `new Request(input, init)` — that tees a
+        // streaming body and the unread branch buffers unboundedly. The
+        // merged URL is always input.url; merge overrides onto a plain init
+        // copied from the Request's getters (body stream passed through
+        // directly, no tee) and let fetchProviderUrl spool/replay it.
         if (input.bodyUsed) throw new Error("供应商请求 body 已被消费");
-        const merged = init ? new Request(input, init) : input;
-        url = merged.url;
-        effectiveInit = merged;
-        signal = merged.signal;
+        url = input.url;
+        signal = init?.signal ?? input.signal ?? undefined;
+        if (init) {
+          const hasBody = Object.prototype.hasOwnProperty.call(init, "body");
+          const mergedBody = hasBody ? init.body : (input.body ?? undefined);
+          const mergedInit: RequestInit & { [key: string]: unknown } = {
+            method: init.method ?? input.method,
+            headers: init.headers ?? input.headers,
+            body: mergedBody,
+            signal: init.signal ?? input.signal ?? undefined,
+            redirect: init.redirect ?? input.redirect,
+            credentials: init.credentials ?? input.credentials,
+            cache: init.cache ?? input.cache,
+            mode: init.mode ?? input.mode,
+            referrer: init.referrer ?? input.referrer,
+            referrerPolicy: init.referrerPolicy ?? input.referrerPolicy,
+            integrity: init.integrity ?? input.integrity,
+            keepalive: init.keepalive ?? input.keepalive,
+          };
+          for (const [key, value] of Object.entries(init)) {
+            if (!(key in mergedInit)) mergedInit[key] = value;
+          }
+          if (mergedBody instanceof ReadableStream) mergedInit.duplex = "half";
+          effectiveInit = mergedInit as RequestInit;
+        } else {
+          effectiveInit = input;
+        }
       } else {
         url = typeof input === "string" ? input : input instanceof URL ? input.href : String(input);
       }
@@ -368,9 +392,21 @@ export class AiSdkModelExecution {
       let isLocal = false;
       let configuredOrigin: string | undefined;
       let configuredBasePathValue: string | undefined;
-      const trimmedBaseUrl = providerConfig.baseURL?.trim() ?? "";
-      // Fail closed: without a configured baseURL there is no origin to pin
-      // against, so an SDK-built URL must not be trusted on its own.
+      // F-2: save-time validation accepts a missing baseUrl, and the SDK
+      // factories previously fell back to their default endpoints when it
+      // was undefined. Pin an empty baseURL to that same SDK default origin
+      // (for kinds that have one) instead of failing every request at fetch
+      // time; kinds without an SDK default (openai-compatible) still fail
+      // closed because there is no default origin to pin to.
+      const sdkDefaultBaseUrl =
+        providerConfig.kind === "openai"
+          ? "https://api.openai.com/v1"
+          : providerConfig.kind === "anthropic"
+            ? "https://api.anthropic.com/v1"
+            : providerConfig.kind === "google"
+              ? "https://generativelanguage.googleapis.com/v1beta"
+              : undefined;
+      const trimmedBaseUrl = providerConfig.baseURL?.trim() || sdkDefaultBaseUrl || "";
       if (!trimmedBaseUrl) throw new Error("供应商 baseURL 未配置");
       if (trimmedBaseUrl) {
         try {

@@ -762,43 +762,54 @@ function normalizeProviderInit(
     return { init: plain };
   }
   if (init.bodyUsed) throw new Error("供应商请求 body 已被消费");
-  const merged = new Request(url, init);
-  let reusableBody: StreamBodyReplaySpool | undefined;
-  let request: Request = merged;
-  const body: unknown = merged.body ?? undefined;
-  if (
-    (merged.redirect ?? "follow") === "follow" &&
-    body instanceof ReadableStream &&
-    merged.method !== "GET" &&
-    merged.method !== "HEAD"
-  ) {
-    const wrapped = wrapStreamBodyForReplay(body as ReadableStream<Uint8Array>);
-    reusableBody = wrapped.spool;
-    request = new Request(merged, {
-      body: wrapped.body,
-      duplex: "half",
-    } as RequestInit & { duplex: "half" });
+  const sourceBody: unknown = init.body ?? undefined;
+  const needsSpool =
+    (init.redirect ?? "follow") === "follow" &&
+    sourceBody instanceof ReadableStream &&
+    init.method !== "GET" &&
+    init.method !== "HEAD";
+  // F-1: never rebuild via `new Request(url, request)` / `new Request(request, …)`:
+  // constructing a Request from another Request tees its stream body, and the
+  // unread tee branch buffers every chunk the fetch branch pulls, unbounded —
+  // the spool bound cannot cap a branch it never sees. When nothing must
+  // change (same URL, no spool), pass the caller's Request through untouched.
+  if (!needsSpool && url === init.url) {
+    return { init: init as unknown as RequestInit };
   }
-  // Preserve extension fields a Request may carry (scheduler/duplex/custom)
-  // instead of whitelisting them away; the merged Request itself is passed
-  // to fetch so body types (FormData/Blob/…) and unknown fields survive.
-  const extra = merged as Request & { scheduler?: unknown; duplex?: unknown };
-  const target = request as Request & { scheduler?: unknown; duplex?: unknown };
-  if (extra.scheduler !== undefined) target.scheduler = extra.scheduler;
-  // Fall back to the source Request: a constructor merge may drop expandos.
-  for (const key of ["scheduler", "priority", "window", "proxy"] as const) {
+  let reusableBody: StreamBodyReplaySpool | undefined;
+  let body: unknown = sourceBody;
+  if (needsSpool) {
+    // Wrap the source stream directly (single pass-through reader, bounded
+    // spool); the plain rebuild below feeds fetch from the wrapper only.
+    const wrapped = wrapStreamBodyForReplay(sourceBody as ReadableStream<Uint8Array>);
+    reusableBody = wrapped.spool;
+    body = wrapped.body;
+  }
+  const plainInit: RequestInit & { [key: string]: unknown } = {
+    method: init.method,
+    headers: init.headers,
+    signal: init.signal ?? undefined,
+    redirect: init.redirect,
+    credentials: init.credentials,
+    cache: init.cache,
+    mode: init.mode,
+    referrer: init.referrer,
+    referrerPolicy: init.referrerPolicy,
+    integrity: init.integrity,
+    keepalive: init.keepalive,
+  };
+  if (body !== undefined) plainInit.body = body;
+  if (body instanceof ReadableStream) plainInit.duplex = "half";
+  const request = new Request(url, plainInit) as Request & { [key: string]: unknown };
+  for (const key of ["scheduler", "priority", "window", "proxy", "duplex"] as const) {
     try {
       const value = (init as unknown as Record<string, unknown>)[key];
-      const current = (target as unknown as Record<string, unknown>)[key];
-      if (value !== undefined && current === undefined) {
-        (target as unknown as Record<string, unknown>)[key] = value;
-      }
+      if (value !== undefined && request[key] === undefined) request[key] = value;
     } catch {
       // Read-only accessor; skip.
     }
   }
-  if (reusableBody) target.duplex = "half";
-  else if (extra.duplex !== undefined) target.duplex = extra.duplex;
+  if (reusableBody) request.duplex = "half";
   return { init: request as unknown as RequestInit, reusableBody };
 }
 
@@ -881,17 +892,38 @@ function withInitOverrides(
     else if (dispatcher !== undefined) request.dispatcher = dispatcher;
     return request as unknown as RequestInit;
   }
-  const dispatcher = (init as RequestInit & { dispatcher?: unknown }).dispatcher;
-  const requestInit: RequestInit & { duplex?: string } = { ...overrides };
-  if (overrides.body instanceof ReadableStream) requestInit.duplex = "half";
-  const request = new Request(init, requestInit) as Request & {
+  // F-1: rebuild from the URL string + a plain init copied from the source
+  // Request's getters — never `new Request(init, …)`, which tees the stream
+  // body on every pin/redirect hop and leaves an unread branch buffering
+  // unboundedly. Passing the source/wrapper stream as a plain body locks it
+  // into the rebuilt Request only (single consumer, spool stays bounded).
+  const source = init as Request & { scheduler?: unknown; duplex?: unknown };
+  const hasBodyOverride = Object.prototype.hasOwnProperty.call(overrides, "body");
+  const bodyValue = hasBodyOverride ? overrides.body : (source.body ?? undefined);
+  const plainInit: RequestInit & { [key: string]: unknown } = {
+    method: overrides.method ?? source.method,
+    headers: overrides.headers ?? source.headers,
+    signal: overrides.signal ?? source.signal ?? undefined,
+    redirect: overrides.redirect ?? source.redirect,
+    credentials: overrides.credentials ?? source.credentials,
+    cache: overrides.cache ?? source.cache,
+    mode: overrides.mode ?? source.mode,
+    referrer: overrides.referrer ?? source.referrer,
+    referrerPolicy: overrides.referrerPolicy ?? source.referrerPolicy,
+    integrity: overrides.integrity ?? source.integrity,
+    keepalive: overrides.keepalive ?? source.keepalive,
+  };
+  if (bodyValue != null) plainInit.body = bodyValue;
+  for (const [key, value] of Object.entries(overrides)) {
+    if (key !== "body" && !(key in plainInit)) plainInit[key] = value;
+  }
+  if (bodyValue instanceof ReadableStream) plainInit.duplex = "half";
+  const request = new Request(source.url, plainInit) as Request & {
     dispatcher?: unknown;
     scheduler?: unknown;
     duplex?: unknown;
   };
-  const source = init as Request & { scheduler?: unknown; duplex?: unknown };
-  if (source.scheduler !== undefined) request.scheduler = source.scheduler;
-  for (const key of ["priority", "window", "proxy"] as const) {
+  for (const key of ["scheduler", "priority", "window", "proxy"] as const) {
     try {
       const value =
         (overrides as unknown as Record<string, unknown>)[key] ??
@@ -901,8 +933,9 @@ function withInitOverrides(
       // Read-only accessor; skip.
     }
   }
-  if (requestInit.duplex) request.duplex = requestInit.duplex;
+  if (plainInit.duplex !== undefined) request.duplex = plainInit.duplex;
   else if (source.duplex !== undefined) request.duplex = source.duplex;
+  const dispatcher = (init as RequestInit & { dispatcher?: unknown }).dispatcher;
   if (dispatcher !== undefined) request.dispatcher = dispatcher;
   if (overrides.dispatcher !== undefined) request.dispatcher = overrides.dispatcher;
   return request as unknown as RequestInit;

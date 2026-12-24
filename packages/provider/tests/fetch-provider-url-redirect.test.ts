@@ -994,6 +994,45 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     await expect(response.text()).resolves.toBe("payload");
   });
 
+  it("does not tee-clone a streaming Request body on pin rebuild (F-1)", async () => {
+    let pulls = 0;
+    let sourceCancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulls += 1;
+        controller.enqueue(new Uint8Array(1024).fill(97));
+      },
+      cancel() {
+        sourceCancelled = true;
+      },
+    });
+    const request = new Request("https://provider.example.com/v1", {
+      method: "POST",
+      body: stream,
+      duplex: "half",
+    } as RequestInit & { duplex: "half" });
+    const dispatcher = { close: () => Promise.resolve() };
+    const pinnedFetch = vi.fn(async (_url: string, init: RequestInit) => {
+      const reader = (init.body as ReadableStream<Uint8Array>).getReader();
+      await reader.read();
+      await reader.read();
+      await reader.read();
+      return new Response("ok", { status: 200 });
+    });
+    const response = await fetchProviderUrl(undefined, "https://provider.example.com/v1", request, {
+      assertDestination: async () => [{ address: "8.8.8.8", family: 4 }],
+      createPinnedDispatcher: async () => dispatcher,
+      pinnedFetch,
+    });
+    expect(response.status).toBe(200);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // Pass-through spool: only the consumer's reads pull from the source,
+    // and disposal cancels it — an unread tee branch would keep pulling
+    // (and buffering) long after the fetch finished.
+    expect(pulls).toBeLessThanOrEqual(10);
+    expect(sourceCancelled).toBe(true);
+  });
+
   it("fails closed on a 307 whose streaming body exceeded the replay spool bound (F-2)", async () => {
     let calls = 0;
     const chunk = new Uint8Array(1024 * 1024).fill(97);
