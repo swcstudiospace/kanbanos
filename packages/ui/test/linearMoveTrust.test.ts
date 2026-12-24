@@ -294,11 +294,11 @@ describe("linearMoveTrust", () => {
     );
     expect(writeSafeLocalStorage("k", "v")).toBe(false);
     vi.unstubAllGlobals();
-    // F-26: no window/storage at all (SSR) is the legacy fire-and-forget
-    // no-op, NOT a write failure — branching callers must not show a
-    // spurious save failure. Distinct from present-but-threw above (false).
-    expect(writeSafeLocalStorage("k", "v")).toBe(true);
-    expect(writeLinearColumnStateOverrides("/a", undefined, { done: "Shipped" })).toBe(true);
+    // F-24: no window/storage at all (SSR) means no write occurred, so the
+    // result is false — fire-and-forget callers ignore it, but a branching
+    // caller must not report "saved" for a write that never happened.
+    expect(writeSafeLocalStorage("k", "v")).toBe(false);
+    expect(writeLinearColumnStateOverrides("/a", undefined, { done: "Shipped" })).toBe(false);
   });
   it("F-22: invalid edited name (>100/control) is not a clear — prior trusted override preserved", () => {
     const long = "x".repeat(101);
