@@ -440,6 +440,18 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
     );
     expect("kanbanos_disable_connectors" in variantBulk).toBe(false);
     expect(REALM_DISABLE_CONNECTORS_ENV_KEY in variantBulk).toBe(false);
+    // F-4: strip-before-lowercase (collector order) — U+0130 lowercases to
+    // `i` + combining dot, so lower-casing first would keep these tokens.
+    expect(
+      applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "İrealm,swarm" }, unsetPlan)[
+        REALM_DISABLE_CONNECTORS_ENV_KEY
+      ],
+    ).toBe("swarm");
+    expect(
+      applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "realmİ,core" }, unsetPlan)[
+        REALM_DISABLE_CONNECTORS_ENV_KEY
+      ],
+    ).toBe("core");
     // The caller read_only-narrowing path strips too.
     const narrowed = applyRealmEnvOverlay(
       {

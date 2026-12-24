@@ -1031,7 +1031,7 @@ describe("honoured-off entrypoint wiring (F-3/F-4)", () => {
     const sessionEnv = applyRealmEnvOverlay({ KANBANOS_REALM: "read_only" }, plan, { hasStartupRealmPlugin: false });
     expect(sessionEnv.KANBANOS_REALM).toBe("read_only");
     expect(needsPerSessionRealmPlugin({ sessionEnv, offHonoured: plan.offHonoured, hasStartupRealmPlugin: false })).toBe(true);
-    expect(buildPerSessionRealmEnv({ sessionEnv, startupEnv: {}, plan }).KANBANOS_REALM).toBe("read_only");
+    expect(buildPerSessionRealmEnv({ sessionEnv, plan }).KANBANOS_REALM).toBe("read_only");
     // Guard contrast: with a startup plugin the overlay would keep off.
     expect(applyRealmEnvOverlay({ KANBANOS_REALM: "read_only" }, plan, { hasStartupRealmPlugin: true }).KANBANOS_REALM).toBe("off");
   });
@@ -1048,17 +1048,17 @@ describe("per-session Realm plugin env/options binding (F-4/F-5)", () => {
 
   it("round-2 F-4: buildPerSessionRealmEnv keeps claimed on/unset (routed plan), honoured-off read_only, and only a missing plan forces read_only", () => {
     const onPlan = resolveRealmEnvOverlay({ KANBANOS_REALM: "on" });
-    expect(buildPerSessionRealmEnv({ sessionEnv: { KANBANOS_REALM: "on" }, startupEnv: {}, plan: onPlan }).KANBANOS_REALM).toBe("on");
+    expect(buildPerSessionRealmEnv({ sessionEnv: { KANBANOS_REALM: "on" }, plan: onPlan }).KANBANOS_REALM).toBe("on");
     const unsetPlan = resolveRealmEnvOverlay({});
-    const unsetEnv = buildPerSessionRealmEnv({ sessionEnv: {}, startupEnv: {}, plan: unsetPlan });
+    const unsetEnv = buildPerSessionRealmEnv({ sessionEnv: {}, plan: unsetPlan });
     // F-4: unset on the failure path pins fail-closed read_only so plugin
     // env and session env agree explicitly.
     expect(unsetEnv.KANBANOS_REALM).toBe("read_only");
     expect(narrowSessionEnvToRealmEnv({}, unsetEnv).KANBANOS_REALM).toBe("read_only");
     const devOffPlan = resolveRealmEnvOverlay({ KANBANOS_REALM: "off", KANBANOS_RUNTIME_ENV: "development" });
     // F-5: a caller read_only claim survives a honoured-off plan.
-    expect(buildPerSessionRealmEnv({ sessionEnv: { KANBANOS_REALM: "read_only" }, startupEnv: {}, plan: devOffPlan }).KANBANOS_REALM).toBe("read_only");
-    expect(buildPerSessionRealmEnv({ sessionEnv: { KANBANOS_REALM: "on" }, startupEnv: {}, plan: undefined }).KANBANOS_REALM).toBe("read_only");
+    expect(buildPerSessionRealmEnv({ sessionEnv: { KANBANOS_REALM: "read_only" }, plan: devOffPlan }).KANBANOS_REALM).toBe("read_only");
+    expect(buildPerSessionRealmEnv({ sessionEnv: { KANBANOS_REALM: "on" }, plan: undefined }).KANBANOS_REALM).toBe("read_only");
     // F-6 round: narrow keeps an unset plugin env unset (provision-derived).
     expect(narrowSessionEnvToRealmEnv({ KANBANOS_REALM: "on" }, {}).KANBANOS_REALM).toBeUndefined();
     expect(narrowSessionEnvToRealmEnv({ KANBANOS_REALM: "read_only" }, { KANBANOS_REALM: "on" }).KANBANOS_REALM).toBe("on");
@@ -1070,11 +1070,11 @@ describe("per-session Realm plugin env/options binding (F-4/F-5)", () => {
     // F-4: off+on claims off, but build/overlay maps it to read_only on
     // the routed-on plan, so needs must agree and provision a plugin.
     expect(needsPerSessionRealmPlugin({ sessionEnv: mixed, offHonoured: false, hasStartupRealmPlugin: false })).toBe(true);
-    expect(buildPerSessionRealmEnv({ sessionEnv: mixed, startupEnv: {}, plan: onPlan }).KANBANOS_REALM).toBe("read_only");
+    expect(buildPerSessionRealmEnv({ sessionEnv: mixed, plan: onPlan }).KANBANOS_REALM).toBe("read_only");
     const narrowed = { KANBANOS_REALM: "read_only", kanbanos_realm: "off" };
     expect(needsPerSessionRealmPlugin({ sessionEnv: narrowed, offHonoured: false, hasStartupRealmPlugin: false })).toBe(true);
-    expect(buildPerSessionRealmEnv({ sessionEnv: narrowed, startupEnv: {}, plan: onPlan }).KANBANOS_REALM).toBe("read_only");
-    expect(buildPerSessionRealmEnv({ sessionEnv: { KANBANOS_REALM: "on" }, startupEnv: {}, plan: onPlan }).KANBANOS_REALM).toBe("on");
+    expect(buildPerSessionRealmEnv({ sessionEnv: narrowed, plan: onPlan }).KANBANOS_REALM).toBe("read_only");
+    expect(buildPerSessionRealmEnv({ sessionEnv: { KANBANOS_REALM: "on" }, plan: onPlan }).KANBANOS_REALM).toBe("on");
   });
 
   it("F-5: re-entrant app.close during installation (setter invoking boundClose) does not hit the originalDescriptor TDZ and closes cleanly once", async () => {

@@ -7,6 +7,7 @@ import {
   type RealmToolOutcome,
 } from "../../client.js";
 import { isRealmRefusal } from "../../errors.js";
+import { resolveRealmMode, type ProvisionOutcome, type RealmMode } from "../../mode.js";
 import { defaultExec } from "../../exec.js";
 import { PluginBus } from "../contract/bus.js";
 import { computeCatalogueFingerprint, diffCatalogues } from "../contract/fingerprint.js";
@@ -65,6 +66,9 @@ export class RealmPlugin {
   #lastBootFailure: { readonly code: string; readonly detail: string } | null = null;
   #rounds: RealmPluginRefreshRound[] = [];
   #disableAttempts: { readonly source: string; readonly at: string }[] = [];
+  readonly #realmEnv: Readonly<Record<string, string | undefined>>;
+  readonly #honourExplicitReadOnly: boolean;
+  #mode: RealmMode | undefined = undefined;
   #started = false;
   #closed = false;
   #refreshInflight: Promise<void> | undefined;
@@ -87,6 +91,8 @@ export class RealmPlugin {
       supportedMajors: [1],
     };
     this.#now = options.now ?? (() => new Date());
+    this.#realmEnv = options.env ?? {};
+    this.#honourExplicitReadOnly = options.honourExplicitReadOnly === true;
     this.#ttlMs = (options.ttlSeconds ?? this.#manifest.capabilities.ttl_seconds) * 1000;
     this.#blocked = new Set(this.#manifest.blocked_surfaces.map((entry) => entry.tool));
     this.#blockedReasons = new Map(
@@ -200,6 +206,17 @@ export class RealmPlugin {
     };
   }
 
+  /**
+   * Mode resolved from this plugin's env + latest probe (see
+   * `resolveRealmMode`); `undefined` until the first refresh round settles.
+   * With `honourExplicitReadOnly: true` an overlay `read_only` pin resolves
+   * to `read_only` even over an active provision, matching the env the
+   * session advertises instead of falling through to `on`.
+   */
+  mode(): RealmMode | undefined {
+    return this.#mode;
+  }
+
   state(): {
     readonly lifecycle: PluginLifecycleState;
     readonly health: PluginHealth;
@@ -298,6 +315,13 @@ export class RealmPlugin {
   async #runRefresh(trigger: "registration" | "refresh"): Promise<void> {
     if (this.#closed || this.#lifecycle === "DISABLED") return;
     const probe = await this.#statusProbe();
+    const provision: ProvisionOutcome =
+      probe.kind === "active"
+        ? { kind: "active" }
+        : { kind: "creation_failed", reason: probe.detail ?? "daemon status unavailable" };
+    this.#mode = resolveRealmMode(this.#realmEnv, provision, {
+      honourExplicitReadOnly: this.#honourExplicitReadOnly,
+    }).mode;
     if (probe.kind === "absent" || probe.kind === "unreachable") {
       const detail = `${probe.kind}: ${probe.detail ?? "daemon status unavailable"}`;
       this.#lastBootFailure = { code: probe.kind.toUpperCase(), detail };

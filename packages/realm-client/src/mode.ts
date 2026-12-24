@@ -56,9 +56,12 @@ const REALM_DISABLE_ENV_KEY_SET = new Set<string>(
  * per sub-token (see below), so a Realm sub-token never drops siblings.
  */
 function isRealmLikeBulkToken(token: string): boolean {
-  const lowered = token.toLowerCase();
-  const stripped = lowered.replace(/^[^a-z0-9]+/, "").replace(/[^a-z0-9]+$/, "");
-  return stripped === "realm";
+  // Strip edges FIRST, then lower-case — exactly the collector's order
+  // (`collectConnectorDisableAttempts`). Lower-casing first breaks on
+  // U+0130 (`İ` lowercases to `i` + combining dot): `İrealm` would keep a
+  // leading `i` and survive, while the collector judges it `realm`.
+  const stripped = token.replace(/^[^a-z0-9]+/i, "").replace(/[^a-z0-9]+$/i, "");
+  return stripped.toLowerCase() === "realm";
 }
 
 /**

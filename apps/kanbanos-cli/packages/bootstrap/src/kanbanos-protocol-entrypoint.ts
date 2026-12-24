@@ -340,8 +340,7 @@ export function perSessionRealmClaim(
 
 /**
  * F-4: builds the env a per-session plugin is provisioned from. The session's
- * claimed mode (when present) is layered over the raw startup env and both
- * pass through the startup plan overlay: a honoured-off `read_only` narrowing
+ * claimed mode (when present) passes through the startup plan overlay: a honoured-off `read_only` narrowing
  * stays `read_only`, a routed `on` stays `on` (downstream still fail-closes
  * without a proven-active provision), and unset stays unset (provision-derived).
  * Only a missing plan (routing itself threw) forces `read_only` fail-closed,
@@ -349,7 +348,6 @@ export function perSessionRealmClaim(
  */
 export function buildPerSessionRealmEnv(input: {
   readonly sessionEnv: Readonly<Record<string, string | undefined>>;
-  readonly startupEnv: Readonly<Record<string, string | undefined>>;
   readonly plan: RealmEnvOverlayResolution | undefined;
 }): Record<string, string | undefined> {
   const claimed = perSessionRealmClaim(input.sessionEnv);
@@ -1029,6 +1027,10 @@ export async function runKanbanOSProtocolAgent(
           workspaceRoot: options.cwd ?? process.cwd(),
           env: realmChildEnv,
           logger,
+          // F-3: `realmChildEnv` is an overlay output; wire the read-only
+          // opt-in through the plugin so its resolved mode honours the
+          // overlay's `read_only` pin instead of falling through to `on`.
+          honourExplicitReadOnly: true,
         });
         // Register the startup plugin too: the `finally` 3-round sweep
         // retries timed-out closes from this registry, so a close that
@@ -1510,7 +1512,6 @@ export async function runKanbanOSProtocolAgent(
           const claimedRealmMode = perSessionRealmClaim(sessionEnv);
           const narrowedRealmEnv = buildPerSessionRealmEnv({
             sessionEnv,
-            startupEnv: options.env ?? process.env,
             plan: appRealmEnvPlan,
           });
           const effectiveRealmMode = perSessionRealmClaim(narrowedRealmEnv);
@@ -1535,6 +1536,10 @@ export async function runKanbanOSProtocolAgent(
             workspaceRoot: options.cwd ?? process.cwd(),
             env: narrowedRealmEnv,
             logger,
+            // F-3: honour this overlay pin (caller narrowing / missing-plan /
+            // unset-failure) in the plugin's resolved mode, matching the
+            // `read_only` the session env advertises.
+            honourExplicitReadOnly: true,
           });
           sessionRealmPlugins.push(perSessionRealmPlugin);
           // F-4: write the plugin's effective mode into the session env so
