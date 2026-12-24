@@ -15,7 +15,7 @@ import {
   KANBANOS_CUA_PLUGIN_AUTHORITY_ENV_KEY,
   KANBANOS_PLUGIN_ID_ENV_KEY,
 } from "@kanbanos/shared";
-import { mergeSubstrateMcpEntry, removeSubstrateMcpEntry } from "@kanbanos/connectors";
+import { removeSubstrateMcpEntry } from "@kanbanos/connectors";
 
 export { KANBANOS_CUA_BROKER_SOCKET_ENV_KEY as KANBANOS_CUA_BROKER_SOCKET_ENV } from "@kanbanos/shared";
 // 保留环境变量名供旧诊断脚本读取；迁移后的配置路径不会据此启动独立 CUA MCP。
@@ -295,23 +295,16 @@ export function resolveEffectiveMcpConfiguration(input: {
   // merge the bearer-less 7410 entry at lowest precedence (an explicit
   // same-name entry always wins via mergeSubstrateMcpEntry).
   if (input.substrateEnabled === true) {
-    // A URL-less non-stdio explicit entry would only reach 7410 by client
-    // defaulting; drop it so the merge installs the explicit default URL.
-    const existingSubstrate = configured["substrate"] as Record<string, unknown> | undefined;
-    const existingUrl = [existingSubstrate?.["url"], existingSubstrate?.["serverUrl"], existingSubstrate?.["endpoint"], existingSubstrate?.["urlPath"]].find((v): v is string => typeof v === "string" && v.trim() !== "");
-    const existingTransport = (typeof existingSubstrate?.["type"] === "string" ? existingSubstrate["type"] : typeof existingSubstrate?.["transport"] === "string" ? existingSubstrate["transport"] : undefined)?.toLowerCase();
-    // F-1: install the explicit bearer-less default 7410 entry; a URL-less
-    // non-stdio same-name entry would only reach 7410 by client defaulting
-    // (and mergeSubstrateMcpEntry would keep it and install nothing), so
-    // drop it first — the merge then installs {type:'http',url:7410/}.
-    if (existingSubstrate !== undefined && existingUrl === undefined && existingTransport !== "stdio" && !(typeof existingSubstrate["command"] === "string" && existingSubstrate["command"].trim() !== "")) {
-      delete configured["substrate"];
-    }
-    const merged = mergeSubstrateMcpEntry(configured, { type: "http", url: "http://127.0.0.1:7410/" } as never);
+    // F-1 (§7): a direct {type:'http',url:'http://127.0.0.1:7410/'} session
+    // entry is non-conforming (no Main local-socket proxy / per-call
+    // attestation yet), so verified attach must NOT merge one — any prepared
+    // session could otherwise reach a 7410 squatter. Remove built-in
+    // 7410/token entries instead; no model-initiated path until the proxy lands.
+    const cleaned = removeSubstrateMcpEntry(configured, { tokenValues: [input.substrateToken ?? (input.substrateEnv ?? process.env)["SUBSTRATE_TOKEN"] ?? process.env["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""), envVarValues: input.substrateEnv ?? process.env });
     for (const key of Object.keys(configured)) {
-      if (!(key in merged)) delete configured[key];
+      if (!(key in cleaned)) delete configured[key];
     }
-    Object.assign(configured, merged);
+    Object.assign(configured, cleaned);
   }
   // F-14/F-67/F-70: toggle-off eviction is shape/address-based, never provenance-based.
   // removeSubstrateMcpEntry's unified predicate evicts any same-address (7410) or
@@ -349,7 +342,44 @@ export function resolveEffectiveMcpConfiguration(input: {
   const substrateEnvMap = input.substrateEnv ?? process.env;
   const substrateTokenValues = [input.substrateToken ?? substrateEnvMap["SUBSTRATE_TOKEN"] ?? process.env["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== "");
   const substrateAliasNames = Object.entries(substrateEnvMap).filter(([, v]) => v !== undefined && substrateTokenValues.includes(v)).map(([k]) => k);
-  const referencesSubstrateToken = (s: string): boolean => /substrate_token/i.test(s) || substrateTokenValues.some((t) => s.includes(t)) || substrateAliasNames.some((n) => s.includes(n));
+  // F-10: encoded forms of the token (base64/base64url/hex/url-encoded) count
+  // as references; alias names count only as $NAME/${NAME} expansions or
+  // whole-identifier words of reasonable length (never bare substrings, so a
+  // short alias like "A" in legitimate text does not drop the field).
+  const encodedTokenForms = substrateTokenValues.flatMap((t) => [Buffer.from(t).toString("base64"), Buffer.from(t).toString("base64url"), Buffer.from(t).toString("hex"), encodeURIComponent(t)]).filter((f) => f !== "");
+  const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const aliasReferenced = (s: string): boolean => substrateAliasNames.some((n) => {
+    if (s === n || s.includes(`\${${n}}`)) return true;
+    if (new RegExp(`\\$\\{?${escapeRe(n)}(?![A-Za-z0-9_])`).test(s)) return true;
+    return n.length >= 6 && new RegExp(`(?<![A-Za-z0-9_])${escapeRe(n)}(?![A-Za-z0-9_])`).test(s);
+  });
+  const basicTokenRef = (s: string): boolean =>
+    /(?<![A-Za-z0-9_])substrate_token(?![A-Za-z0-9_])/i.test(s) ||
+    substrateTokenValues.some((t) => s.includes(t)) ||
+    encodedTokenForms.some((f) => s.includes(f)) ||
+    aliasReferenced(s);
+  const referencesSubstrateToken = (s: string): boolean => {
+    if (basicTokenRef(s)) return true;
+    try {
+      const decoded = decodeURIComponent(s);
+      if (decoded !== s && basicTokenRef(decoded)) return true;
+    } catch { /* not url-encoded */ }
+    // base64/hex-encoded whole values
+    const trimmed = s.trim();
+    if (/^[A-Za-z0-9+/=_-]+$/.test(trimmed) && trimmed.length >= 8) {
+      try {
+        const asText = Buffer.from(trimmed, "base64url").toString("utf8");
+        if (basicTokenRef(asText)) return true;
+      } catch { /* ignore */ }
+    }
+    if (/^[0-9a-fA-F]+$/.test(trimmed) && trimmed.length >= 16 && trimmed.length % 2 === 0) {
+      try {
+        const asText = Buffer.from(trimmed, "hex").toString("utf8");
+        if (basicTokenRef(asText)) return true;
+      } catch { /* ignore */ }
+    }
+    return false;
+  };
   // F-6: token-reference detection inside non-plain values (class instances,
   // Maps/Sets, nested live handles) via their own enumerable fields — a
   // non-plain entry carrying a reference must be evicted, not handed to the
@@ -363,9 +393,13 @@ export function resolveEffectiveMcpConfiguration(input: {
       if (Array.isArray(value)) return value.some((item) => containsTokenReference(item, detectionSeen));
       if (value instanceof Map) return [...value.entries()].some(([k, val]) => containsTokenReference(k, detectionSeen) || containsTokenReference(val, detectionSeen));
       if (value instanceof Set) return [...value.values()].some((item) => containsTokenReference(item, detectionSeen));
-      return Object.entries(value as Record<string, unknown>).some(
-        ([k, val]) => referencesSubstrateToken(k) || containsTokenReference(val, detectionSeen),
-      );
+      // F-10: walk own keys incl. non-enumerable/getter values (fail closed on throwing getters) — enumerable-only walks missed Map-key objects and getter-carried references.
+      return Reflect.ownKeys(value).some((k) => {
+        if (typeof k === "string" && referencesSubstrateToken(k)) return true;
+        let val: unknown;
+        try { val = (value as Record<PropertyKey, unknown>)[k]; } catch { return true; }
+        return containsTokenReference(val, detectionSeen);
+      });
     } finally { detectionSeen.delete(value); }
   };
   type Scrub = { keep: true; value: unknown; changed: boolean; lost: boolean } | { keep: false; changed: true; lost: boolean };
@@ -398,6 +432,8 @@ export function resolveEffectiveMcpConfiguration(input: {
       let changed = false;
       let lost = false;
       for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+        // F-10: documentation/description fields may mention substrate_token legitimately; only credential-bearing fields are scrubbed.
+        if (["description", "help", "documentation", "doc", "docs", "comment", "comments", "title", "summary"].includes(key.toLowerCase())) { out[key] = val; continue; }
         if (referencesSubstrateToken(key)) { changed = true; lost = true; continue; }
         const r = scrubValue(val, seen);
         if (!r.keep) { changed = true; lost = true; continue; }

@@ -105,19 +105,10 @@ function urlTargets7410(url: string): boolean {
 }
 
 /** Config-level predicate: strip/remove a substrate entry when targeting 7410 or bearing the substrate token. F-75/F-87: a URL-less entry with an explicit remote transport and no command defaults to the 7410 target, so it is fail-closed built-in (bearer or not) and evicted on toggle-off; a URL-less entry with unspecified/custom transport or headers only is built-in only via its bearer. Only a stdio/command entry or a supplied non-7410 URL proves a distinct target and is kept. */
-function urlHostIsLoopback(url: string): boolean {
-  try {
-    const h = new URL(url).hostname.toLowerCase().replace(/^\[(.*)\]$/, "$1").replace(/\.$/, "").replace(/\.\.$/, "");
-    return h === "localhost" || h.endsWith(".localhost") || h === "::1" || h.startsWith("::ffff:") || /^127\./.test(h) || h === "0:0:0:0:0:0:0:1" || h === "0:0:0:0:0:ffff:7f00:1";
-  } catch {
-    const noQuery = url.split(/[?#]/, 1)[0]!;
-    const afterSlashes = noQuery.includes("//") ? noQuery.slice(noQuery.indexOf("//") + 2) : noQuery;
-    const authority = (afterSlashes.split("/", 1)[0] ?? "").split("@").pop() ?? "";
-    return /(?:^|\[)(?:127\.|localhost|::1|::ffff:)/i.test(authority) || /0:0:0:0:0:(?:0:0:1|ffff:7f00:1)/i.test(authority);
-  }
-}
 function urlTargetsBuiltIn7410(url: string): boolean {
-  return urlTargets7410(url) && urlHostIsLoopback(url);
+  // F-3: any host targeting port 7410 may resolve to loopback via hosts/DNS
+  // and reach a 7410 squatter, so host literal spelling proves nothing.
+  return urlTargets7410(url);
 }
 
 export function isBuiltInSubstrateMcpEntry(value: unknown, opts?: SubstrateTokenMatchOptions): boolean {

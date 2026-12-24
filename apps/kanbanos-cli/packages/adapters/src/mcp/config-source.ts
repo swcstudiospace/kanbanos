@@ -192,18 +192,32 @@ function createConfigView(
         let mutatedKey: string | null = null;
         try { mutatedKey = mcpConfigKey(current); } catch { mutatedKey = null; }
         if (mutatedKey !== currentKey) {
-          const fresh = snapshot();
-          if (fresh !== next) {
-            const freshKey = mcpConfigKey(fresh);
-            lastRawSnapshot = fresh;
-            if (freshKey !== currentKey) {
-              current = fresh; currentKey = freshKey; notifyGen += 1;
+          let handled = false;
+          try {
+            const fresh = snapshot();
+            if (fresh !== next) {
+              const freshKey = mcpConfigKey(fresh);
+              lastRawSnapshot = fresh;
+              handled = true;
+              if (freshKey !== currentKey) {
+                current = fresh; currentKey = freshKey; notifyGen += 1;
+                if (!notifyQueued) { notifyQueued = true; queueMicrotask(() => { notifyQueued = false; if (closed) return; notifyListeners(); }); }
+              } else current = fresh;
+            } else if (mutatedKey !== null) {
+              // Fresh snapshot is the same mutated object: publish it visibly
+              // (advance generation + notify) instead of silently adopting.
+              handled = true;
+              currentKey = mutatedKey; notifyGen += 1;
               if (!notifyQueued) { notifyQueued = true; queueMicrotask(() => { notifyQueued = false; if (closed) return; notifyListeners(); }); }
-            } else current = fresh;
-          } else if (mutatedKey !== null) {
-            // Fresh snapshot is the same mutated object: publish it visibly
-            // (advance generation + notify) instead of silently adopting.
-            currentKey = mutatedKey; notifyGen += 1;
+            }
+          } catch { handled = false; }
+          if (!handled) {
+            // F-4: mutated content is unkeyable (mutatedKey===null) or the
+            // fresh snapshot/key threw: invalidate the identical-snapshot
+            // fast path, advance+notify visibly, and force a fresh snapshot
+            // object on the next read instead of serving the mutation forever.
+            lastRawSnapshot = undefined;
+            notifyGen += 1;
             if (!notifyQueued) { notifyQueued = true; queueMicrotask(() => { notifyQueued = false; if (closed) return; notifyListeners(); }); }
           }
         }

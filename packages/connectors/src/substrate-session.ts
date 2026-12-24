@@ -253,7 +253,9 @@ function expectedEndpointOf(parsed: URL): string {
   return `${parsed.hostname.replace(/^\[(.*)\]$/, "$1")}:${parsed.port}`;
 }
 function verifyAttestation(headers: IncomingMessage["headers"], nonce: string, expectedEndpoint: string, fingerprint: string | undefined): boolean {
-  const key = ed25519PublicKey(fingerprint ?? process.env[SUBSTRATE_SERVER_KEY_FINGERPRINT_ENV_VAR]);
+  // F-2: fail closed on the caller-supplied fingerprint channel only; never
+  // fall back to process.env, which may belong to a different host/env channel.
+  const key = ed25519PublicKey(fingerprint);
   if (key === null) return false;
   const actual = headerValue(headers, SUBSTRATE_ACTUAL_ENDPOINT_HEADER);
   if (actual !== expectedEndpoint) return false;
@@ -716,12 +718,15 @@ export class SubstrateSessionRegistry {
         other.agentId === request.fromAgentId &&
         !this.#isStrictlyFreshlyVerified(other),
     );
+    // F-9: a sender with no local attached record is never authenticated by a
+    // verifier alone — a permissive embedding verifier must not reintroduce
+    // external forgery. Known senders require their per-attach token (+verifier).
     const authenticated =
       !ambiguousSender &&
       !staleLocalSender &&
-      (senderRecord !== undefined
-        ? tokenOk && (verifier === undefined || verifier(request))
-        : verifier !== undefined && verifier(request));
+      senderRecord !== undefined &&
+      tokenOk &&
+      (verifier === undefined || verifier(request));
     if (!authenticated) return dropped("unauthenticated");
     if (record.seenRequestIds.has(request.requestId)) return dropped("duplicate");
     // F-24: never evict seen ids (exactly-once) and bound pending (memory).
@@ -779,7 +784,7 @@ export class SubstrateSessionRegistry {
           other.agentId === request.fromAgentId &&
           !this.#isStrictlyFreshlyVerified(other),
       );
-      return !staleLocalSender && verifier !== undefined && verifier(request);
+      return false; // F-9: verifier-only (no local record) senders never re-authenticate at drain
     });
     return stillAuthenticated.map((request) => ({
       requestId: request.requestId,

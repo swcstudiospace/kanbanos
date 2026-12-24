@@ -464,6 +464,18 @@ export class KanbanOSProtocolAgentServer {
     const live = await record.app.listMcpServers();
     const entry = live !== null && typeof live === "object" ? (live as Record<string, unknown>)["substrate"] : undefined;
     if (isLiveSubstrateMcpEntryStillPresent(entry)) {
+      // F-8: a re-verify may have started/flipped trust to attached after the
+      // checks above but during the listMcpServers await — never evict a
+      // now-trusted session on the stale untrusted judgement.
+      if (isTrustedNow()) { await reloadBounded(); return; }
+      if (substrate.isReverifyInFlight?.(sessionId) === true) {
+        const deadline = Date.now() + 10_000;
+        while (substrate.isReverifyInFlight?.(sessionId) === true && Date.now() < deadline) {
+          if (isTrustedNow()) { await reloadBounded(); return; }
+          await new Promise((resolve) => { const t = setTimeout(resolve, 25); t.unref?.(); });
+        }
+        if (isTrustedNow()) { await reloadBounded(); return; }
+      }
       throw new Error(`refreshSessionMcpTrust: substrate MCP entry still live after revocation reload for session ${sessionId}`);
     }
     // F-63: surface the disconnect failure instead of reporting success.

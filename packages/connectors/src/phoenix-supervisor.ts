@@ -317,6 +317,17 @@ function scrubbedBaseEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(base)) {
     const upper = key.toUpperCase();
+    // F-6: host HOME/PATH are not passed verbatim (they can point the child
+    // binary/libraries at attacker-controlled dirs). HOME is dropped; PATH
+    // keeps only fixed system bin dirs.
+    if (upper === "HOME") continue;
+    if (upper === "PATH") {
+      if (value === undefined || /[\u0000-\u001F\u007F]/.test(value)) continue;
+      const SAFE_PATH_DIRS = new Set(["/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin", "/opt/homebrew/bin", "/opt/local/bin"]);
+      const safe = value.split(/[:;]/).map((e) => e.trim()).filter((e) => SAFE_PATH_DIRS.has(e));
+      if (safe.length > 0) env[key] = safe.join(":");
+      continue;
+    }
     const isLc = PHOENIX_LC_ALLOWLIST.has(upper);
     if (!PHOENIX_ENV_ALLOWLIST.has(upper) && !isLc) continue;
     if (value === undefined || value.length > 4096 || /[\u0000-\u001F\u007F]/.test(value)) continue;

@@ -74,12 +74,17 @@ function identityMemoKey(value: unknown): string | null {
   // sub-objects are not recomputed exponentially; `seen` holds only the
   // current ancestor path, so a back-edge falls back to reference identity
   // while the ancestor frame still serializes that node's fields.
-  const completed = new Map<object, string>();
+  // F-5: completed-node reuse is keyed by the full ancestor path: a node
+  // first completed under one ancestor chain must never serve a fingerprint
+  // computed under a different chain (back-edge/truncation context differs).
+  const completed = new Map<string, string>();
+  const completedKey = (v: object, seen: Set<object>): string =>
+    `${[...seen].map((a) => memoRefId(a)).join(".")}|${memoRefId(v)}`;
   const fingerprint = (v: unknown, seen: Set<object>): string => {
     if (typeof v === "function") {
-      const hitFn = completed.get(v as object);
-      if (hitFn !== undefined) return hitFn;
       if (seen.has(v as object)) throw new Error("cyclic fingerprint"); // F-6: bypass memo instead of caching a truncated fp
+      const hitFn = completed.get(completedKey(v as object, seen));
+      if (hitFn !== undefined) return hitFn;
       seen.add(v as object);
       try {
         const props = Object.entries(v as Record<string, unknown>)
@@ -87,14 +92,15 @@ function identityMemoKey(value: unknown): string | null {
           .map(([k, val]) => `${JSON.stringify(k)}=${fingerprint(val, seen)}`)
           .join(",");
         const fp = `#fn${memoRefId(v as object)}{${props}}`;
-        completed.set(v as object, fp);
+        // F-5: functions are not completed-cached; their ancestor-path key at completion differs from lookup, and recomputation is fail-safe.
         return fp;
       } finally { seen.delete(v as object); }
     }
     if (v === null || typeof v !== "object") return JSON.stringify(v) ?? "undefined";
-    const hit = completed.get(v);
-    if (hit !== undefined && !seen.has(v)) return hit;
     if (seen.has(v)) throw new Error("cyclic fingerprint"); // F-6: bypass memo instead of caching a truncated fp
+    const cacheKey = completedKey(v, seen);
+    const hit = completed.get(cacheKey);
+    if (hit !== undefined) return hit;
     seen.add(v);
     try {
       let fp: string;
@@ -125,7 +131,7 @@ function identityMemoKey(value: unknown): string | null {
           .join(",");
         fp = `${prefix}{${props}}`;
       }
-      completed.set(v, fp);
+      completed.set(cacheKey, fp);
       return fp;
     } finally {
       seen.delete(v);

@@ -162,6 +162,9 @@ export async function toggleToolkitTool(
         // not have reload/list executed against its old app. Re-checked
         // after every await below before the next side effect.
         if (context.sessions.get(sessionId) !== record) return;
+        // F-7: capture the epoch for THIS snapshotted record before any await;
+        // re-reading it at eviction time could bind a reused sessionId's epoch.
+        const capturedEpoch = context.substrate?.substrateEpoch?.(sessionId);
         try {
           if (record.app.reloadWorkspaceMcpTrust === undefined) {
             throw new Error("reloadWorkspaceMcpTrust unavailable; cannot verify substrate eviction");
@@ -204,7 +207,7 @@ export async function toggleToolkitTool(
           }
           // F-9: pass the epoch captured for THIS record so a late cleanup
           // cannot delete a reused sessionId's substrate markers.
-          const epoch = context.substrate?.substrateEpoch?.(sessionId);
+          const epoch = capturedEpoch;
           try { epoch === undefined ? context.substrate?.endSession?.(sessionId) : context.substrate?.endSession?.(sessionId, epoch); } catch { /* eviction continues */ }
           context.sessions.delete(sessionId);
           try {
@@ -215,7 +218,14 @@ export async function toggleToolkitTool(
           // release+finish the gateway projection so no residue survives reuse.
           // F-3: identity re-check before each awaited gateway call so a
           // sessionId reused during a prior await is never released/finished.
-          const reused = () => { const c = context.sessions.get(sessionId); return c !== undefined && c !== record; };
+          const reused = () => {
+            const c = context.sessions.get(sessionId);
+            if (c !== undefined) return c !== record;
+            // F-7: absent from the map is also reuse if a new substrate epoch
+            // for this id exists (re-attached before insertion into sessions).
+            const nowEpoch = context.substrate?.substrateEpoch?.(sessionId);
+            return nowEpoch !== undefined && nowEpoch !== capturedEpoch;
+          };
           // F-6: bound gateway awaits (mirrors server evictSessionForFailedMcpRevocation)
           // so a hanging release cannot wedge toggle-off eviction indefinitely.
           const boundedGateway = async (op: () => Promise<unknown> | undefined): Promise<void> => {
