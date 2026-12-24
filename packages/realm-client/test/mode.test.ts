@@ -120,9 +120,9 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
       resolveRealmMode({ KANBANOS_REALM: "read_only" }, active, { honourExplicitReadOnly: false })
         .mode,
     ).toBe("on");
-    expect(
-      resolveRealmMode({ KANBANOS_REALM: "read_only" }, active).notes.join(" "),
-    ).toMatch(/fall-through/);
+    expect(resolveRealmMode({ KANBANOS_REALM: "read_only" }, active).notes.join(" ")).toMatch(
+      /fall-through/,
+    );
     expect(
       resolveRealmMode({ KANBANOS_REALM: "read_only" }, active, { honourExplicitReadOnly: false })
         .offHonoured,
@@ -390,9 +390,13 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
     // with an explicit no-startup-plugin caller; omitted/true keeps the
     // routed `on` the shared startup plugin was built with.
     const mixedOffOn = { KANBANOS_REALM: "on", kanbanos_realm: "off" };
-    expect(applyRealmEnvOverlay(mixedOffOn, onPlan, { hasStartupRealmPlugin: false })[REALM_ENV_KEY]).toBe("read_only");
+    expect(
+      applyRealmEnvOverlay(mixedOffOn, onPlan, { hasStartupRealmPlugin: false })[REALM_ENV_KEY],
+    ).toBe("read_only");
     expect(applyRealmEnvOverlay(mixedOffOn, onPlan)[REALM_ENV_KEY]).toBe("on");
-    expect(applyRealmEnvOverlay(mixedOffOn, onPlan, { hasStartupRealmPlugin: true })[REALM_ENV_KEY]).toBe("on");
+    expect(
+      applyRealmEnvOverlay(mixedOffOn, onPlan, { hasStartupRealmPlugin: true })[REALM_ENV_KEY],
+    ).toBe("on");
     expect(applyRealmEnvOverlay(mixedOffOn, undefined)[REALM_ENV_KEY]).toBe("read_only");
     expect(applyRealmEnvOverlay(mixedOffOn, devOffPlan)[REALM_ENV_KEY]).toBe("off");
     expect(REALM_ENV_KEY in applyRealmEnvOverlay(mixedOffOn, unsetPlan)).toBe(false);
@@ -806,12 +810,18 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
     const canonical = applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: undefined }, plan);
     expect(REALM_DISABLE_CONNECTORS_ENV_KEY in canonical).toBe(false);
     for (const bulk of ["", "  ", "realm", "_REALM_"]) {
-      expect(REALM_DISABLE_CONNECTORS_ENV_KEY in applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: bulk }, plan)).toBe(false);
+      expect(
+        REALM_DISABLE_CONNECTORS_ENV_KEY in
+          applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: bulk }, plan),
+      ).toBe(false);
     }
     // Realm-only with an undefined sibling: same deleted outcome.
     expect(
       REALM_DISABLE_CONNECTORS_ENV_KEY in
-        applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "realm", kanbanos_disable_connectors: undefined }, plan),
+        applyRealmEnvOverlay(
+          { KANBANOS_DISABLE_CONNECTORS: "realm", kanbanos_disable_connectors: undefined },
+          plan,
+        ),
     ).toBe(false);
     // A defined sibling still canonicalises and drops the undefined variant.
     const mixed = applyRealmEnvOverlay(

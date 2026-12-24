@@ -176,7 +176,13 @@ export function stripRealmDisableEnvKeys(result: Record<string, string | undefin
           // F-6: punctuation-only tokens (`___`, `---`) are non-Realm tokens
           // preserved verbatim (collector returns them verbatim); only empty
           // separator artifacts above drop.
-          kept.push({ text: subToken, cluster, intraSeparator, clusterSeparator: separator, leadingSeparator });
+          kept.push({
+            text: subToken,
+            cluster,
+            intraSeparator,
+            clusterSeparator: separator,
+            leadingSeparator,
+          });
         }
       }
       // No cross-key dedup (see `bulkTrailingSeparator`): tokens from every
@@ -206,9 +212,7 @@ export function stripRealmDisableEnvKeys(result: Record<string, string | undefin
           // first token into the previous token (`swarm;core`).
           const joinSeparator =
             kept[0]!.leadingSeparator ||
-            (bulkTrailingSeparator && bulkTrailingSeparator !== ";"
-              ? bulkTrailingSeparator
-              : ",");
+            (bulkTrailingSeparator && bulkTrailingSeparator !== ";" ? bulkTrailingSeparator : ",");
           bulkValue += joinSeparator + rebuilt;
         } else {
           bulkValue = rebuilt;
@@ -245,7 +249,11 @@ export function stripRealmDisableEnvKeys(result: Record<string, string | undefin
  * as `realm` while remaining a harmless no-op toggle verbatim.
  */
 export function normalizeConnectorDisableAttemptId(id: string): string {
-  return id.trim().replace(/^[^a-z0-9]+/i, "").replace(/[^a-z0-9]+$/i, "").toLowerCase();
+  return id
+    .trim()
+    .replace(/^[^a-z0-9]+/i, "")
+    .replace(/[^a-z0-9]+$/i, "")
+    .toLowerCase();
 }
 
 /**
