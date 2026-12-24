@@ -206,7 +206,12 @@ export function resolveTrustedWindowsSystemRoot(env = process.env) {
   if (systemDrive) {
     if (fromRoot && fromRoot.slice(0, 2) !== systemDrive) return null;
     if (fromWindir && fromWindir.slice(0, 2) !== systemDrive) return null;
-    return fromRoot ?? fromWindir ?? `${systemDrive}\\windows`;
+    // F-11 (this round): never synthesize `<SystemDrive>\Windows` from
+    // SystemDrive alone — a spoofed SystemDrive=D: with a planted
+    // D:\Windows\System32\cmd.exe on a writable drive must not become a
+    // trusted root. A canonical SystemRoot/windir on that drive must
+    // corroborate it; without one, fail closed (null).
+    return fromRoot ?? fromWindir;
   }
   if (fromRoot && fromWindir && fromRoot !== fromWindir) return null;
   return fromRoot ?? fromWindir;
@@ -485,8 +490,18 @@ export function resolveTrustedWindowsPnpmPath(
   const systemDriveLetter = (() => {
     const wr = resolveTrustedWindowsSystemRoot(env);
     if (wr) return wr.slice(0, 2);
+    // F-11 (this round): a bare SystemDrive alone never pins the drive —
+    // it must agree with the canonical ProgramFiles env drive, so a lone
+    // spoofed SystemDrive (or lone spoofed ProgramFiles) cannot move the
+    // trusted Program Files roots to a writable alternate drive. With a
+    // corroborated SystemRoot/windir, wr above is the pin.
     const sd = typeof env.SystemDrive === "string" ? env.SystemDrive.trim() : "";
-    return /^[a-zA-Z]:$/.test(sd) ? sd : null;
+    if (!/^[a-zA-Z]:$/.test(sd)) return null;
+    const pf = normalize(env.ProgramFiles);
+    return pf && segmentsOf(pf).length === 1 && segmentsOf(pf)[0] === "program files" &&
+      pf.slice(0, 2) === sd.toLowerCase()
+      ? sd.toLowerCase()
+      : null;
   })();
   if (systemDriveLetter) {
     addRoot(`${systemDriveLetter}\\Program Files`, 2, programFilesMaxExtra);
@@ -500,7 +515,16 @@ export function resolveTrustedWindowsPnpmPath(
     ["program files", env.ProgramW6432],
   ]) {
     const n = normalize(base);
-    if (n && segmentsOf(n).length === 1 && segmentsOf(n)[0] === name)
+    // F-11 (this round): pin env Program Files roots to the corroborated
+    // system drive — a spoofed ProgramFiles/ProgramW6432 on D: while the
+    // system drive is C: must not make D:\Program Files a trusted root.
+    if (
+      n &&
+      systemDriveLetter &&
+      n.slice(0, 2) === systemDriveLetter &&
+      segmentsOf(n).length === 1 &&
+      segmentsOf(n)[0] === name
+    )
       addRoot(n, 2, programFilesMaxExtra);
   }
   // F-42: never trust the whole %SystemRoot%\Windows tree — Temp/Tasks etc.

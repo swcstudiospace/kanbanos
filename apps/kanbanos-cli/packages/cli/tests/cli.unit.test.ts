@@ -1213,8 +1213,14 @@ test("command center localizes the Coding Plan setup picker", async () => {
 // harmless stub for any other CommandCenterApp member, so a regression touching a
 // missing method before login surfaces via the appCreated/resumeCalls counters below
 // instead of a TypeError masking them. "then"/symbols stay undefined to avoid thenable traps.
-function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = []) {
-  const dummyTarget = {
+function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = []): CommandCenterApp {
+  // F-14 (this round): required keys are derived from CommandCenterApp, and
+  // dummyTarget is annotated with them — adding a required member to the
+  // interface without implementing it here is a compile error, not a
+  // runtime-only miss. `runtime` is a non-CommandCenterApp extra the dummy
+  // carries for callers that probe it, so it is intersected explicitly.
+  type _RequiredKeys = { [K in keyof CommandCenterApp]: {} extends Pick<CommandCenterApp, K> ? never : K }[keyof CommandCenterApp];
+  const dummyTarget: Pick<CommandCenterApp, _RequiredKeys> & Partial<CommandCenterApp> & { runtime: never } = {
     getLocale: () => locale,
     getModel: () => "openai/gpt-test",
     getTheme: () => undefined,
@@ -1274,10 +1280,17 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
   // F-16: runtime (not just compile-time) exhaustiveness — Vitest strips types,
   // so _providedExhaustive/_optionalMembersExhaustive are vacuously true at
   // runtime. Fail loudly here if the hand lists drift from dummyTarget/required.
-  const requiredMemberList = ["sessionId", "traceId", "resume", "submitPrompt", "runtime"];
+  // F-14 (this round): the list is tied to the derived required keys —
+  // exhaustiveness is a compile-time check here, and the runtime key
+  // assertion below then proves the dummy actually implements every listed
+  // required member (`runtime` stays a dummy-only extra, checked separately).
+  const requiredMemberList = ["sessionId", "traceId", "resume", "submitPrompt"] satisfies readonly _RequiredKeys[];
+  type _RequiredListKeys = (typeof requiredMemberList)[number];
+  const _requiredExhaustive: [_RequiredListKeys] extends [_RequiredKeys] ? ([_RequiredKeys] extends [_RequiredListKeys] ? true : never) : never = true;
+  void _requiredExhaustive;
   assert.deepEqual(
     Object.keys(dummyTarget).sort(),
-    [...providedOptionalList, ...requiredMemberList].sort(),
+    [...providedOptionalList, ...requiredMemberList, "runtime"].sort(),
     "pre-login dummyTarget keys must equal provided-optional + required members",
   );
   for (const key of [...optionalMemberList, ...providedOptionalList]) {
@@ -1334,7 +1347,7 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
       if (typeof prop === "symbol" || prop === "then") return false;
       return false;
     },
-  }) as never;
+  }) as unknown as CommandCenterApp;
 }
 
 test("command center keeps local commands usable before login", async () => {

@@ -366,4 +366,38 @@ assert.match(
   /if\s*\(failure[^)]*\) \{\s*reportInstallVerificationFailure\(failure \?\? "unavailable", rejectUnavailable\);\s*return;/,
   "F-34/F-14: verification failure must block install before prepare",
 );
+// F-12 (this round): whole-file aliasing checks on comment-stripped source —
+// aliasing outside applyGitHubUpdateProvider (destructured, renamed, or
+// bracket access) introduces a second resolveKanbanOSJwtToken identifier, an
+// Authorization/Bearer/requestHeaders header shape anywhere, or a second
+// verifyUpdateCodeSignature assignment, each of which must fail here even if
+// the asserted snippets above are preserved verbatim. The install-time
+// verification must also stay gated on win32+packaged inside
+// quitAndInstallUpdate, not merely mentioned.
+const strippedSrc = stripComments(src);
+assert.equal(
+  (strippedSrc.match(/resolveKanbanOSJwtToken/g) ?? []).length,
+  1,
+  "F-12: resolver identifier must appear only in its type declaration (no destructured/bracket/aliased access anywhere)",
+);
+assert.doesNotMatch(
+  strippedSrc,
+  /\[\s*["']resolveKanbanOSJwtToken["']\s*\]|["']?Authorization["']?\s*:|["']Bearer["']|requestHeaders\s*:/,
+  "F-12: no bracket resolver access or Authorization/Bearer/requestHeaders header anywhere",
+);
+assert.equal(
+  (strippedSrc.match(/verifyUpdateCodeSignature\s*=/g) ?? []).length,
+  1,
+  "F-12: exactly one verifyUpdateCodeSignature assignment (the NSIS gate) may exist",
+);
+assert.doesNotMatch(
+  strippedSrc,
+  /\[\s*["']verifyUpdateCodeSignature["']\s*\]\s*=/,
+  "F-12: no bracket-form verifyUpdateCodeSignature assignment",
+);
+assert.match(
+  installBody,
+  /if\s*\(\s*process\.platform === "win32" && app\.isPackaged\) \{[\s\S]*?await verifyWindowsUpdateInstaller\(installerPath\)/,
+  "F-12: install-time verification must stay gated on win32+packaged in quitAndInstallUpdate",
+);
 console.log(`PASS auto-update-source-security-smoke (${variant})`);

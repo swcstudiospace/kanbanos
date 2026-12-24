@@ -265,9 +265,18 @@ describe("trusted Windows pnpm path (F-11)", () => {
       ProgramFiles: "C:\\Program Files",
       ProgramW6432: "D:\\Program Files",
     };
+    // F-11 (this round): ProgramW6432 on D: is pinned out while the
+    // corroborated system drive (SystemDrive+ProgramFiles) is C:.
     expect(isTrustedWindowsPnpmPath("D:\\Program Files\\nodejs\\pnpm.cmd", w6432Env, nodeExe)).toBe(
-      true,
+      false,
     );
+    expect(
+      isTrustedWindowsPnpmPath(
+        "D:\\Program Files\\nodejs\\pnpm.cmd",
+        { ...w6432Env, SystemDrive: "D:", SystemRoot: "D:\\Windows" },
+        nodeExe,
+      ),
+    ).toBe(true);
     expect(isTrustedWindowsPnpmPath("D:\\Program Files\\pnpm.cmd", w6432Env, nodeExe)).toBe(false);
     expect(
       isTrustedWindowsPnpmPath(
@@ -536,9 +545,12 @@ describe("trusted Windows pnpm path (F-11)", () => {
       "c:\\windows\\system32\\cmd.exe",
     );
     expect(trustedWindowsComSpecPath({}, identity)).toBeNull();
-    expect(trustedWindowsComSpecPath({ SystemDrive: "C:" }, identity)).toBe(
-      "c:\\windows\\system32\\cmd.exe",
-    );
+    // F-11 (this round): SystemDrive alone no longer synthesizes a root.
+    expect(trustedWindowsComSpecPath({ SystemDrive: "C:" }, identity)).toBeNull();
+    expect(trustedWindowsComSpecPath({ SystemDrive: "D:" }, identity)).toBeNull();
+    expect(
+      trustedWindowsComSpecPath({ SystemDrive: "C:", SystemRoot: "C:\\Windows" }, identity),
+    ).toBe("c:\\windows\\system32\\cmd.exe");
     expect(
       trustedWindowsComSpecPath(
         { SystemRoot: "C:\\Windows", ComSpec: "C:\\Temp\\evil\\cmd.exe" },
