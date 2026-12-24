@@ -308,16 +308,16 @@ function isBedrockImagePart(part: BedrockOpenAiTextPart): boolean {
 }
 
 function openAiBlocks(content: BedrockOpenAiMessage["content"]): Array<Record<string, unknown>> {
-  if (typeof content === "string") return [{ text: content }];
+  if (typeof content === "string") return content.length > 0 ? [{ text: content }] : [];
   if (!Array.isArray(content)) return [];
   const blocks: Array<Record<string, unknown>> = [];
   for (const part of content) {
     if (typeof part === "string") {
-      blocks.push({ text: part });
+      if (part.length > 0) blocks.push({ text: part });
     } else if (part !== null && typeof part === "object" && isBedrockImagePart(part)) {
       blocks.push(bedrockImageBlock(part));
     } else if (part !== null && typeof part === "object" && typeof part.text === "string") {
-      blocks.push({ text: part.text });
+      if (part.text.length > 0) blocks.push({ text: part.text });
     } else {
       throw new Error(
         `Unsupported content part type for Amazon Bedrock: ${typeof part === "object" && part !== null ? (part.type ?? "(missing)") : typeof part}`,
@@ -450,16 +450,17 @@ function buildConverseRequest(body: {
           toolUse: { toolUseId: call.id as string, name: call.function?.name as string, input },
         });
       }
-      pushMessage("assistant", content.length > 0 ? content : [{ text: "" }]);
+      // Converse TextBlocks require non-empty text: drop now-empty assistant messages (toolUse-only stays).
+      if (content.length > 0) pushMessage("assistant", content);
     } else if (message.role === "tool") {
       const blocks = openAiBlocks(message.content);
       const toolBlock = {
-        toolResult: { toolUseId: message.tool_call_id as string, content: blocks.length > 0 ? blocks : [{ text: "" }] },
+        toolResult: { toolUseId: message.tool_call_id as string, content: blocks },
       };
       pushMessage("user", [toolBlock]);
     } else {
       const blocks = openAiBlocks(message.content);
-      pushMessage("user", blocks.length > 0 ? blocks : [{ text: "" }]);
+      if (blocks.length > 0) pushMessage("user", blocks);
     }
   }
   if (body.tools !== undefined && !Array.isArray(body.tools)) throw new Error("Malformed Amazon Bedrock tool spec: tools must be an array");

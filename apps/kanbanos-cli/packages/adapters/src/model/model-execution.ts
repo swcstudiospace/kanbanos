@@ -714,12 +714,26 @@ async function guardOllamaLoopbackResponse(response: Response): Promise<Response
     // Whitespace-only padding must not stop the sniff: a rogue service can
     // pad >4096 whitespace before a JSON tool_calls body. Keep reading while
     // everything so far is whitespace (bounded by the 8MiB assert cap).
-    while (prefix.length < 4096 || (prefix.trim() === "" && prefix.length < 8 * 1024 * 1024)) {
+    let onlyWhitespace = true;
+    let firstNonWsIndex = -1;
+    let prevTail = "";
+    while (prefix.length < 4096 || (onlyWhitespace && prefix.length < 8 * 1024 * 1024)) {
       const { done, value } = await reader.read();
       if (done) break;
-      prefix += decoder.decode(value, { stream: true });
-      const trimmed = prefix.trimStart();
-      if (trimmed.startsWith("{") || trimmed.startsWith("[") || trimmed.startsWith("data:") || prefix.includes("\ndata:") || prefix.includes("\rdata:")) break;
+      const chunkText = decoder.decode(value, { stream: true });
+      const startLen = prefix.length;
+      prefix += chunkText;
+      if (onlyWhitespace) {
+        for (let i = 0; i < chunkText.length; i += 1) {
+          if (!/\s/.test(chunkText[i]!)) { onlyWhitespace = false; firstNonWsIndex = startLen + i; break; }
+        }
+      }
+      if (!onlyWhitespace) {
+        const c = prefix[firstNonWsIndex];
+        const window = prevTail + chunkText;
+        if (c === "{" || c === "[" || prefix.startsWith("data:", firstNonWsIndex) || window.includes("\ndata:") || window.includes("\rdata:")) break;
+      }
+      prevTail = (prevTail + chunkText).slice(-5);
     }
     await reader.cancel().catch(() => undefined);
     reader.releaseLock();
@@ -1101,10 +1115,14 @@ export function createAssistantTextStripFetch(
       if (init?.headers !== undefined) for (const [name, value] of new Headers(init.headers)) merged.set(name, value);
       return merged.get("content-type")?.toLowerCase().split(";")[0]?.trim() ?? "";
     })();
-    const requestBinaryBody =
-      (initBody === undefined || initBody === null) && input instanceof Request && input.body !== null &&
-      effectiveContentType !== "" && !effectiveContentType.includes("json") &&
-      !effectiveContentType.startsWith("text/") && effectiveContentType !== "application/x-www-form-urlencoded";
+    const isBinaryContentType = (ct: string): boolean =>
+      ct !== "" && !ct.includes("json") && !ct.startsWith("text/") && ct !== "application/x-www-form-urlencoded";
+    const hasBody = (initBody !== undefined && initBody !== null) || (input instanceof Request && input.body !== null);
+    const blobBinaryBody =
+      initBody !== undefined && initBody !== null && typeof Blob !== "undefined" && initBody instanceof Blob &&
+      initBody.type !== "" && isBinaryContentType(initBody.type.toLowerCase().split(";")[0]?.trim() ?? "");
+    // Binary/multipart by effective content-type fails closed for every body shape (string/Blob/ArrayBuffer/view/ReadableStream/Request-held), not only Request-held or unknown init types: those shapes are otherwise lossy UTF-8 decoded or forwarded byte-identical unstripped.
+    const requestBinaryBody = hasBody && (isBinaryContentType(effectiveContentType) || blobBinaryBody);
     if (requestBinaryBody || (initBody !== undefined && initBody !== null && typeof initBody !== "string" &&
       !(initBody instanceof URLSearchParams) && !(initBody instanceof ArrayBuffer) &&
       !ArrayBuffer.isView(initBody) && !(typeof Blob !== "undefined" && initBody instanceof Blob) &&
@@ -1234,6 +1252,7 @@ function wrapOllamaLoopbackSse(response: Response): Response {
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
   let pending = "";
+  let pendingFirstNonWs: string | undefined;
   let failed = false;
   // F-35: hold every checked frame until flush succeeds, so a later forged
   // tool_calls frame cannot leak earlier SSE frames to the SDK first.
@@ -1259,13 +1278,18 @@ function wrapOllamaLoopbackSse(response: Response): Response {
   const stream = body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
     transform(chunk, controller) {
       if (failed) return;
-      pending += decoder.decode(chunk, { stream: true });
+      const chunkText = decoder.decode(chunk, { stream: true });
+      pending += chunkText;
+      if (pendingFirstNonWs === undefined) {
+        for (let i = 0; i < chunkText.length; i += 1) {
+          if (!/\s/.test(chunkText[i]!)) { pendingFirstNonWs = chunkText[i]; break; }
+        }
+      }
       // F-34: JSON-shaped bodies are a single frame already fully
       // pre-checked by assertOllamaLoopbackJsonHasNoToolCalls in guard;
       // exempt them from the per-frame cap so a large non-streaming
       // JSON completion is judged at flush instead of rejected on size.
-      const trimmedPending = pending.trimStart();
-      const isJsonPending = trimmedPending.startsWith("{") || trimmedPending.startsWith("[");
+      const isJsonPending = pendingFirstNonWs === "{" || pendingFirstNonWs === "[";
       // F-33: JSON-shaped pending is exempt from the 8MiB per-frame cap but
       // bounded by the 64MiB aggregate during accumulation, fail-closed.
       if (isJsonPending && pending.length > OLLAMA_LOOPBACK_MAX_JSON_BYTES) { failed = true; controller.error(new Error(OLLAMA_LOOPBACK_MAX_JSON_ERROR)); return; }

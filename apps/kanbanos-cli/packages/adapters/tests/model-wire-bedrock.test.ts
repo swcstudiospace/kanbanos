@@ -1028,7 +1028,7 @@ describe("bedrock-converse-stream wire mapping", () => {
     expect(seenBody.messages).toEqual([
       { role: "user", content: [{ text: "a" }, { text: "b" }] },
       // F-8: tool_call/tool-result history present (no tools array) strips prior assistant text.
-      { role: "assistant", content: [{ text: "" }, { toolUse: { toolUseId: "t1", name: "f", input: {} } }] },
+      { role: "assistant", content: [{ toolUse: { toolUseId: "t1", name: "f", input: {} } }] },
       {
         role: "user",
         content: [
