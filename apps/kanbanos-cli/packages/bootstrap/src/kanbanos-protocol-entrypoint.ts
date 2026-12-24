@@ -316,10 +316,14 @@ export function needsPerSessionRealmPlugin(input: {
   const claimedMode = perSessionRealmClaim(input.sessionEnv);
   if (claimedMode === "read_only" || claimedMode === "on") return true;
   if (claimedMode === "off") return !input.offHonoured;
-  // Unset: behind a honoured-off startup the host ports own the session;
-  // otherwise only a routing/plugin-creation failure leaves a
-  // plugin-less session, and it must provision (fail closed on throw).
-  return !input.offHonoured;
+  // Unset (F-10): never provision for an unset claim alone. Behind a
+  // honoured-off startup the host ports own the session; on a
+  // routing/plugin-creation failure path the overlay already pins the
+  // session to `read_only` (claimed above) or leaves it unset, and
+  // re-attempting per-session provisioning for every unset session
+  // would brick all sessions on a transient plugin-creation throw
+  // instead of degrading to a plugin-less session. Degrade, don't throw.
+  return false;
 }
 
 /**
@@ -436,7 +440,10 @@ export async function disposePerSessionRealmPlugin(
     }
   };
   const awaitBounded = async (promise: Promise<unknown>): Promise<void> => {
-    const timeoutMs = options?.closeTimeoutMs;
+    // F-8: `awaitPendingOnly` waits are always bounded (default 1s) so a
+    // never-settling pending close cannot hang the caller forever.
+    const timeoutMs =
+      options?.closeTimeoutMs ?? (options?.awaitPendingOnly === true ? 1000 : undefined);
     if (timeoutMs === undefined) { await promise; return; }
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -732,9 +739,15 @@ export function bindPerSessionRealmPluginToAppClose(input: {
   // app.close: keep awaiting the already-pending close in the
   // background (never invoking a fresh close) and complete the binding
   // flags when it settles successfully.
+  // F-8: single shared background disposal (bounded, never a fresh
+  // close). A secondary `app.close()` shares `pendingDisposal` instead
+  // of starting a second in-flight close while it is still running.
+  let pendingDisposal: Promise<void> | undefined;
   const schedulePendingPluginDisposal = (): void => {
-    void disposePerSessionRealmPlugin(input.sessionRealmPlugins, input.plugin, input.onError, {
+    if (pendingDisposal !== undefined) return;
+    pendingDisposal = disposePerSessionRealmPlugin(input.sessionRealmPlugins, input.plugin, input.onError, {
       awaitPendingOnly: true,
+      closeTimeoutMs: input.closeTimeoutMs ?? 1000,
     })
       .then((ok) => {
         if (ok) {
@@ -742,7 +755,10 @@ export function bindPerSessionRealmPluginToAppClose(input: {
           disposed = true;
         }
       })
-      .catch(() => undefined);
+      .catch(() => undefined)
+      .finally(() => {
+        if (!disposed && !pluginDisposed) pendingDisposal = undefined;
+      });
   };
   const boundClose = () => {
     if (disposed) return Promise.resolve();
@@ -751,6 +767,9 @@ export function bindPerSessionRealmPluginToAppClose(input: {
     // disposal, so a failed original close can be retried (the plugin itself
     // is still disposed exactly once).
     if (inFlight !== undefined) return inFlight;
+    // F-8: a background pending disposal is still running — share it
+    // instead of reporting success / starting a concurrent close.
+    if (pendingDisposal !== undefined) return pendingDisposal;
     // F-7: defer the body to a microtask so `inFlight` is assigned before
     // `originalClose` runs; a synchronous re-entrant `app.close()` from
     // inside it then shares this promise instead of starting a second one.
@@ -831,6 +850,22 @@ export function bindPerSessionRealmPluginToAppClose(input: {
   // default enumerability (true), shadowing a possibly non-enumerable
   // inherited close. Skip assignment in that case and let defineProperty
   // below install the own property with inherited enumerability.
+  // F-9 fallback: if `app.close` cannot be replaced (frozen /
+  // non-configurable), disposal must not rely solely on the startup
+  // sweep at process shutdown. Register a bounded disposal on process
+  // exit as the fallback registration (plugin stays in the registry
+  // for the sweep regardless).
+  const registerFallbackDisposal = (): void => {
+    try {
+      process.once("beforeExit", () => {
+        void disposePerSessionRealmPlugin(input.sessionRealmPlugins, input.plugin, input.onError, {
+          closeTimeoutMs: input.closeTimeoutMs ?? 1000,
+        }).catch(() => undefined);
+      });
+    } catch {
+      // Best-effort fallback; the startup registry sweep remains.
+    }
+  };
   if (originalDescriptor !== undefined) {
     try {
       input.app.close = boundClose;
@@ -866,10 +901,12 @@ export function bindPerSessionRealmPluginToAppClose(input: {
     });
     installed = input.app.close === boundClose;
   } catch (error) {
+    registerFallbackDisposal();
     reportBindFailure(error);
     return;
   }
   if (!installed) {
+    registerFallbackDisposal();
     reportBindFailure(
       new Error("Per-session Realm plugin close binding could not be installed on app.close"),
     );
@@ -1196,7 +1233,7 @@ export async function runKanbanOSProtocolAgent(
       try {
         logger.warn(
           realmEnvPlan === undefined
-            ? "Realm env routing failed; per-session KANBANOS_REALM will be forced to read_only fail-closed and KANBANOS_RUNTIME_ENV left unset"
+            ? "Realm env routing failed; per-session KANBANOS_REALM will be forced to read_only fail-closed and KANBANOS_RUNTIME_ENV pinned to production"
             : "Realm env routing failed after a valid plan was computed; per-session env will keep the computed plan",
           {
             event: "kanbanos_protocol.realm_env.routing_failed",

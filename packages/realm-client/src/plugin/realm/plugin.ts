@@ -94,13 +94,14 @@ export class RealmPlugin {
     // Mirror the transport default (`options.env ?? process.env` in
     // HeldRealmMcpTransport): omitting `env` must resolve `mode()` from the
     // same process env the session actually spawns with, not as unset.
-    // Snapshot (F-8): later mutation of the caller's env object (or of
-    // process.env in the omitted-env case) must not silently change mode().
-    // F-5: explicit env is snapshotted (mode/transport coherence), but an
-    // omitted env keeps the prior live `process.env` reference so mutations
-    // after construction but before refresh/spawn are honoured by both.
-    this.#realmEnv = options.env === undefined ? process.env : { ...options.env };
-    this.#honourExplicitReadOnly = options.honourExplicitReadOnly === true;
+    // Snapshot (F-7): later mutation of the caller's env object (or of
+    // process.env in the omitted-env case) must not silently change
+    // mode(). Snapshot in BOTH cases so mode() and the transport (built
+    // from `#realmEnv` below) always describe the same env.
+    this.#realmEnv = { ...(options.env ?? process.env) };
+    // F-6: honour explicit `read_only` by default; only an explicit
+    // `false` opts out (mirrors `resolveRealmMode`).
+    this.#honourExplicitReadOnly = options.honourExplicitReadOnly !== false;
     this.#ttlMs = (options.ttlSeconds ?? this.#manifest.capabilities.ttl_seconds) * 1000;
     this.#blocked = new Set(this.#manifest.blocked_surfaces.map((entry) => entry.tool));
     this.#blockedReasons = new Map(

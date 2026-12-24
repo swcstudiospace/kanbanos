@@ -35,8 +35,9 @@ const REALM_DISABLE_ENV_KEY_SET = new Set<string>(
  * from `result` in place. The rewrite is limited to removing Realm tokens:
  * every other token is preserved verbatim (spelling, case, duplicates and
  * surrounding punctuation) with its original separator, so a child parsing
- * the emitted value with the downstream grammar (`[,\s;]+` split + edge
- * strip) records exactly the non-Realm attempts the parent recorded. A
+ * the emitted value with the downstream grammar (`[,\s]+` split + edge
+ * strip; `;` is not a separator, F-4) records exactly the non-Realm
+ * attempts the parent recorded. A
  * bulk key whose tokens all drop is deleted (never left present-but-empty,
  * which callers distinguishing unset from empty would read differently).
  */
@@ -132,11 +133,10 @@ export function stripRealmDisableEnvKeys(result: Record<string, string | undefin
         const token = parts[index] ?? "";
         const separator = parts[index + 1] ?? "";
         if (token.length === 0) continue;
-        // `;` is not a primary separator: sub-tokenise on `;` and judge
-        // each sub-token on its own (the per-sub-token realm check below),
-        // so a Realm sub-token drops only itself, never its `;`-siblings
-        // (`swarm;realm` keeps `swarm`), matching downstream `;` splitting.
-        const subParts = token.split(/(;+)/);
+        // `;` is not a separator (F-4): judge the whole token, so
+        // `swarm;realm` stays one verbatim non-Realm token exactly as the
+        // downstream collector (split on `[,\s]+` only) records it.
+        const subParts = [token];
         for (let subIndex = 0; subIndex < subParts.length; subIndex += 2) {
           const subToken = subParts[subIndex] ?? "";
           const intraSeparator = subParts[subIndex + 1] ?? "";
@@ -308,12 +308,10 @@ function runtimeEnvClaimFromEnv(env: Readonly<Record<string, string | undefined>
 }
 
 /**
- * Explicit `read_only` is honoured over a proven-active provision only
- * when the caller opts in with `honourExplicitReadOnly: true` (e.g. for
- * an `applyRealmEnvOverlay` pin). By default (option unset or `false`)
- * a `read_only` request falls through to the provision-derived mode
- * (`on` when active) — the pre-existing contract for direct callers
- * passing a startup env, which must not be silently downgraded.
+ * Explicit `read_only` is honoured over a proven-active provision by
+ * default (F-6: honouring the explicit narrowing is the safe default);
+ * only an explicit `honourExplicitReadOnly: false` opt-out falls
+ * through to the provision-derived mode (`on` when active).
  * `on` always still requires a proven-active provision.
  */
 export function resolveRealmMode(
@@ -368,18 +366,17 @@ export function resolveRealmMode(
     );
   }
 
-  // Explicit `read_only` over a proven-active provision requires the
-  // opt-in `honourExplicitReadOnly: true` (used for overlay pins); by
-  // default it falls through to the provision-derived mode below, so
-  // pre-existing direct callers passing a startup env keep the
-  // provision-derived result instead of being silently downgraded.
-  if (requested === "read_only" && options?.honourExplicitReadOnly === true) {
+  // Explicit `read_only` is honoured by default (F-6): it narrows away
+  // from the request only if the caller explicitly opts out with
+  // `honourExplicitReadOnly: false`. Falling through to `on` by default
+  // would silently widen past an explicit operator request (fail-open).
+  if (requested === "read_only" && options?.honourExplicitReadOnly !== false) {
     notes.push("read-only session: KANBANOS_REALM=read_only requested");
     return { mode: "read_only", offHonoured: false, notes };
   }
   if (requested === "read_only") {
     notes.push(
-      "KANBANOS_REALM=read_only fall-through (honourExplicitReadOnly not true): provision-derived mode",
+      "KANBANOS_REALM=read_only fall-through (honourExplicitReadOnly:false): provision-derived mode",
     );
   }
 
@@ -576,15 +573,18 @@ export function applyRealmEnvOverlay(
   // contradicting the documented narrowing-wins contract above.
   if (callerNarrowedToReadOnly && options?.hasStartupRealmPlugin !== true) {
     result[REALM_ENV_KEY] = realmModeEnvValue("read_only");
-    if (plan !== undefined) result[RUNTIME_ENV_KEY] = plan.runtimeEnv;
+    // F-5: pin production fail-closed when there is no plan (never leave
+    // unset, which non-normalizeRuntimeEnv readers could read differently).
+    result[RUNTIME_ENV_KEY] = plan !== undefined ? plan.runtimeEnv : "production";
     return result;
   }
   if (plan === undefined) {
     // Unknown startup intent: force the narrowing mode instead of stripping
     // to unset, which downstream would resolve to `on` for an active
-    // provision; leave the runtime unset (already deleted above) rather
-    // than trusting the caller runtime or fabricating a production claim.
+    // provision; pin the runtime to production (never trust the caller
+    // runtime, never leave unset — F-5).
     result[REALM_ENV_KEY] = realmModeEnvValue("read_only");
+    result[RUNTIME_ENV_KEY] = "production";
     return result;
   }
   result[RUNTIME_ENV_KEY] = plan.runtimeEnv;

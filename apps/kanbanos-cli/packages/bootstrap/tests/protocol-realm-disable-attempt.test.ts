@@ -1072,8 +1072,9 @@ describe("needsPerSessionRealmPlugin (F-4)", () => {
       needsPerSessionRealmPlugin({ sessionEnv: { KANBANOS_REALM: "on" }, offHonoured: false, hasStartupRealmPlugin: false }),
     ).toBe(true);
     expect(
+      // F-10: unset alone never provisions (degrade instead of bricking).
       needsPerSessionRealmPlugin({ sessionEnv: {}, offHonoured: false, hasStartupRealmPlugin: false }),
-    ).toBe(true);
+    ).toBe(false);
     expect(
       needsPerSessionRealmPlugin({ sessionEnv: {}, offHonoured: true, hasStartupRealmPlugin: false }),
     ).toBe(false);

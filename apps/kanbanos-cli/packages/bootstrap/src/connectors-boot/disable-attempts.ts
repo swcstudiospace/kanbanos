@@ -46,7 +46,10 @@ export function collectConnectorDisableAttempts(input: {
   }
   for (const bulk of bulkValues) {
     if (bulk.trim().length === 0) continue;
-    for (const rawId of bulk.split(/[,\s;]+/).filter((part) => part.length > 0)) {
+    // F-4: split only on the pre-existing grammar (`,`/whitespace). `;` is
+    // NOT a separator: `swarm;realm` was one verbatim non-Realm toggle id
+    // (no-op) before, and must stay one token so toggle semantics are unchanged.
+    for (const rawId of bulk.split(/[,\s]+/).filter((part) => part.length > 0)) {
       // F-8: verbatim token (toggle consumers see the original spelling);
       // case/edge variants audit downstream via
       // `normalizeConnectorDisableAttemptId` at the recording check.
