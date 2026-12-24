@@ -557,7 +557,8 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
     );
     const merged = applyRealmEnvOverlay(hostile, plan);
     for (const key of ["__proto__", "constructor", "prototype", "__defineGetter__", "__defineSetter__"]) {
-      expect(key in merged).toBe(false);
+      // hasOwn 而非 in：__proto__/constructor 经原型链恒为 true，须断言自有 hostile 键已被剥离。
+      expect(Object.hasOwn(merged, key)).toBe(false);
     }
     expect(merged.KEEP).toBe("1");
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
