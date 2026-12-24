@@ -168,12 +168,7 @@ test(
 
     // 再攒一次失败计数后 Continue：立即可认领，且计数从 0 重新开始（不是在旧值上累加）。
     await repo.setPaused("offpeak-manual-reset", false, { now: T0 + BASE_MS });
-    const afterContinue = await claimAndFail(
-      repo,
-      "offpeak-manual-reset",
-      T0 + BASE_MS,
-      "boom-3",
-    );
+    const afterContinue = await claimAndFail(repo, "offpeak-manual-reset", T0 + BASE_MS, "boom-3");
     assert.equal(afterContinue.attempts, 1);
     assert.equal(afterContinue.retryAt, T0 + BASE_MS + BASE_MS);
   }),
@@ -346,10 +341,10 @@ test(
     }
 
     const reclaimed = await repo.claimDue(T0 + 1 + staleMs);
-    assert.deepEqual(
-      reclaimed.map((task) => task.offPeakTaskId).sort(),
-      ["offpeak-stale-future-retry", "offpeak-stale-null-claimed"],
-    );
+    assert.deepEqual(reclaimed.map((task) => task.offPeakTaskId).sort(), [
+      "offpeak-stale-future-retry",
+      "offpeak-stale-null-claimed",
+    ]);
     assert.equal(readRetryRow(dbPath, "offpeak-stale-future-retry").retry_at, null);
     assert.equal(readRetryRow(dbPath, "offpeak-stale-null-claimed").retry_at, null);
   }),
