@@ -231,11 +231,13 @@ export function LinearMoveControl({
     // receives any queued trust from that same batch.
     const isOwnSave =
       serializedProp === ownSavedSerialized || serializedProp === ownSavedSerializedRef.current;
-    // Read dirty from the synchronous mirror, not only the render
-    // closure: a handler-queued setDirty in the same batch as this
-    // external prop change is already reflected in dirtyRef, whereas
-    // the closure-state of the in-flight render can still lag it.
-    const effectiveDirty = dirtyRef.current;
+    // Read dirty from BOTH the closure state and the synchronous mirror:
+    // a handler-queued setDirty in the same batch is reflected in
+    // dirtyRef, while a discarded queued save can leave the mirror false
+    // with state still dirty. Either signal must block the clean reseed
+    // (which drops trust and reseeds the draft while the warning and
+    // Move gating still read the dirty state).
+    const effectiveDirty = dirty || dirtyRef.current;
     if (!isOwnSave) {
       setTrustedOverrides((prev) =>
         trustedOverridesAfterExternalChange({
@@ -258,6 +260,10 @@ export function LinearMoveControl({
         setMappingSaved(false);
         setMappingSaveFailed(false);
       } else {
+        // Keep the displayed seed current while dirty (save retention
+        // uses the latest prop directly; the seed only drives the
+        // warning), so the warning never names a stale seeded value.
+        setPersistedSeedOverrides(seededPersistedOverrides(columnStateOverrides));
         setMappingSaved(false);
         setMappingSaveFailed(false);
       }
@@ -516,10 +522,11 @@ export function LinearMoveControl({
             </span>
           );
         // Provenance (F-7): a saved-mapping target must say so (and name the
-        // column default it replaces), not just show the state name.
+        // column default it replaces), not just show the state name. The
+        // dirty preview is not saved yet, so it never earns the label.
         const savedState =
-          column in LINEAR_COLUMN_STATE
-            ? displayOverrides[column as keyof typeof LINEAR_COLUMN_STATE]
+          !dirty && column in LINEAR_COLUMN_STATE
+            ? trustedOverrides[column as keyof LinearColumnStateOverrides]
             : undefined;
         // F-23/F-25: surface a displayed-but-untrusted seed (incl. trust
         // dropped by an external change) instead of silently reverting.
@@ -546,7 +553,7 @@ export function LinearMoveControl({
                   )
                 : intl.formatMessage({ id: "board.move.targetState" }, { state: plan.targetState })}
             </span>
-            {untrustedSeed !== undefined && !dirty ? (
+            {untrustedSeed !== undefined && (!dirty || !editedColumns.has(column)) ? (
               <span
                 role="status"
                 className="text-xs text-destructive"

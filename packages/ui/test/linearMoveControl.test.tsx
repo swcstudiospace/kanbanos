@@ -910,4 +910,65 @@ describe("LinearMoveControl wiring (F-8)", () => {
       globalThis.fetch = originalFetch;
     }
   });
+
+  it("F-1: dirty preview is not labeled saved; seed warning for an unedited column stays visible while dirty across an external change", async () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const onSave = vi.fn(() => true);
+    const render = (overrides: { done?: string; running?: string }) =>
+      act(() => {
+        root?.render(
+          <KanbanOSIntlProvider initialLocale="en-US">
+            <ServiceProvider services={{ credentialService: { load: async () => "tok" } } as never}>
+              <LinearMoveControl
+                task={task("t1")}
+                onMoved={vi.fn()}
+                columnStateOverrides={overrides}
+                onSaveColumnStateOverrides={onSave}
+              />
+            </ServiceProvider>
+          </KanbanOSIntlProvider>,
+        );
+      });
+    const target = () =>
+      container.querySelector('[data-testid="board-linear-move-target"]')?.textContent ?? "";
+    const warning = () =>
+      container.querySelector('[data-testid="board-linear-move-seed-warning"]')?.textContent ?? "";
+    const input = (id: string) =>
+      container.querySelector<HTMLInputElement>(`[data-testid="board-linear-mapping-${id}"]`);
+    await render({ done: "Shipped" });
+    expect(warning()).toContain("Shipped");
+    // Dirty edit of the selected column: preview shows the draft target
+    // without claiming it is saved, and the seed warning is suppressed.
+    await act(async () => setInputValue(input("done")!, "Shipped "));
+    expect(target()).toContain("Shipped");
+    expect(target()).not.toContain("saved mapping");
+    expect(warning()).toBe("");
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="board-linear-mapping-save"]')
+        ?.click(),
+    );
+    expect(target()).toContain("saved mapping");
+    expect(warning()).toBe("");
+    // Dirty edit of an unrelated column: the seed warning for the
+    // selected (unedited) column remains visible, and an external change
+    // updates the named seed without reseeding the preserved draft.
+    await act(async () => setInputValue(input("running")!, "ShipX"));
+    await render({ done: "External", running: "ShipX" });
+    expect(input("done")?.value).toBe("Shipped");
+    expect(input("running")?.value).toBe("ShipX");
+    expect(target()).toContain("Shipped");
+    expect(warning()).toContain("External");
+    expect(warning()).toContain("Shipped");
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="board-linear-mapping-save"]')
+        ?.click(),
+    );
+    expect(onSave).toHaveBeenCalledWith({ done: "External", running: "ShipX" });
+    expect(warning()).toContain("External");
+    expect(target()).toContain("Shipped");
+  });
 });
