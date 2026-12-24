@@ -63,7 +63,7 @@ describe("Windows shell command quoting", () => {
     expect(quoteWindowsShellCommand("C:\\My Dir\tTools\\pnpm.cmd")).toBe('"C:\\My Dir\tTools\\pnpm.cmd"');
     // F-6: only paired expansion fails closed; solitary %, %20 encoding and
     // literal ! previously worked and are not expansion sequences.
-    for (const ok of ["100%", "a!b", "https://x/%20y", "C:\\dir!tools\\x"]) {
+    for (const ok of ["100%", "a!b", "https://x/%20y", "C:\\dir!tools\\x", "a%20b%20c", "%PATH", "C:\\%PATHx\\pnpm.cmd"]) {
       expect(quoteArgsForWindowsShell([ok])).toEqual([ok]);
     }
     expect(quoteArgsForWindowsShell(["C:\\dir\\"])).toEqual(["C:\\dir\\"]);
@@ -108,8 +108,13 @@ describe("trusted Windows pnpm path (F-11)", () => {
   it("accepts pnpm under trusted local installation roots", () => {
     expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\AppData\\Local\\pnpm\\pnpm.cmd", env, nodeExe)).toBe(true);
     expect(isTrustedWindowsPnpmPath("C:\\Program Files\\nodejs\\pnpm.cmd", env, nodeExe)).toBe(true);
-    // F-49: arbitrary env-named roots (PNPM_HOME) are no longer trusted.
-    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\pnpm-home\\pnpm.exe", env, nodeExe)).toBe(false);
+    // F-14: PNPM_HOME under the real profile is trusted (custom layouts);
+    // arbitrary PNPM_HOME outside the profile remains rejected below.
+    expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\pnpm-home\\pnpm.exe", env, nodeExe)).toBe(true);
+    expect(isTrustedWindowsPnpmPath("C:\\Temp\\evil\\pnpm-home\\pnpm.exe", { ...env, PNPM_HOME: "C:\\Temp\\evil\\pnpm-home" }, nodeExe)).toBe(false);
+    // F-15: redirected (non-Users) profile via coherent LOCALAPPDATA/APPDATA.
+    const redirectedEnv = { ...env, USERPROFILE: "D:\\Profiles\\dev", LOCALAPPDATA: "D:\\Profiles\\dev\\AppData\\Local", APPDATA: "D:\\Profiles\\dev\\AppData\\Roaming" };
+    expect(isTrustedWindowsPnpmPath("D:\\Profiles\\dev\\AppData\\Local\\pnpm\\pnpm.cmd", redirectedEnv, nodeExe)).toBe(true);
     // F-50: standalone/corepack-adjacent layouts under the canonical profile.
     expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\.local\\bin\\pnpm.cmd", env, nodeExe)).toBe(true);
     expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\AppData\\Local\\Volta\\bin\\pnpm.cmd", env, nodeExe)).toBe(true);
@@ -127,7 +132,8 @@ describe("trusted Windows pnpm path (F-11)", () => {
     // F-7 (round-3): any %/! in a trust-checked path fails closed.
     expect(isTrustedWindowsPnpmPath("C:\\Users\\dev%tools\\AppData\\Local\\pnpm\\pnpm.cmd", { ...env, USERPROFILE: "C:\\Users\\dev%tools" }, nodeExe)).toBe(false);
     expect(isTrustedWindowsPnpmPath("C:\\Users\\dev\\AppData\\Roaming\\npm\\npm.cmd", env, nodeExe)).toBe(false);
-    for (const bad of ["%PATH", "%%x", "%1x", "a%PATH%25b"]) {
+    // F-13: unterminated %PATH is not a cmd expansion and passes (see ok list).
+    for (const bad of ["%%x", "%1x", "a%PATH%25b"]) {
       expect(() => quoteArgsForWindowsShell([bad])).toThrow();
     }
     expect(isTrustedWindowsPnpmPath("C:\\Tools%PATH%\\pnpm.cmd", { ...env, PNPM_HOME: "C:\\Tools%PATH%" }, nodeExe)).toBe(false);

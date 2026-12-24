@@ -169,6 +169,10 @@ describe("process provider registry runtime", () => {
         expect(polledAccountMismatch).toBe(false);
       };
       for (let attempt = 0; attempt < 2 && !observed; attempt++) {
+        // F-17: reset poll-recorded diagnostics per attempt so a momentarily
+        // undefined first poll cannot attribute the prior attempt's values.
+        polledSnapshotRevision = undefined;
+        polledAccountMismatch = false;
         attempts += 1;
         builtin.revision = initialRevision + attempts;
         await writeAtomically();
@@ -190,12 +194,12 @@ describe("process provider registry runtime", () => {
           } catch { /* diagnostic only; the loop error below carries the cause */ }
           const snapRev = mm ? Number(mm[1]) : null;
           const expectedRev = initialRevision + attempts;
-          // F-5 (round-3): account mismatch is fatal at ANY revision (even a
-          // parseable-but-stale snapshot) — it is a shape regression, not
-          // not-yet-caught-up; use poll-recorded values over the catch re-read.
+          // F-18: one contract — account mismatch is fatal only once the
+          // snapshot has caught up to this attempt's revision; a transiently
+          // mismatched stale snapshot during watcher reload is retried.
           const accountMismatch = polledAccountMismatch || (!!snap && snap.account.basedOnKanbanOSBuiltinRevision !== snap.config.kanbanosBuiltinRevision);
           if (polledSnapshotRevision) lastStaleSnapshotRevision = polledSnapshotRevision;
-          if (!mm || accountMismatch) {
+          if (!mm || (accountMismatch && snapRev === expectedRev)) {
             throw new Error(
               `builtin snapshot shape regression after ${attempts} attempts (latest on disk=${String(lastStaleDiskRevision ?? "unknown")}, snapshot=${String(lastStaleSnapshotRevision ?? "none")})`,
               { cause: loopError instanceof Error ? loopError : undefined },

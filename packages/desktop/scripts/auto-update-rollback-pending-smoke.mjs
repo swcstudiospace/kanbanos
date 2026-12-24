@@ -87,6 +87,8 @@ autoUpdater.updateConfigPath = configPath;
 const packageBytes = readFileSync(resolve(root, 'KanbanOS-3.19.1.AppImage'));
 const packageSha512 = createHash('sha512').update(packageBytes).digest('base64');
 const requests = [];
+// F-9: real-wire headers from the real electron-updater HTTP requests.
+const wireHeaders = [];
 // early-click 场景：扣住启动检查的 manifest 响应，直到夹具点完「安装」才放行。
 // 这样点击一定发生在检查在途期间，不靠延时赌时序。
 let releaseManifest = () => {};
@@ -94,6 +96,7 @@ const manifestHeld = new Promise((done) => { releaseManifest = done; });
 async function listen(version) {
   const server = createServer((req, res) => {
     requests.push(req.url);
+    wireHeaders.push({ url: req.url, headers: req.headers });
     if (req.url === '/KanbanOS-3.19.1.AppImage') {
       res.end(packageBytes);
       return;
@@ -190,6 +193,7 @@ async function clickInstall() {
       afterInstallVersion: afterVersion ?? null,
       pendingPersisted: settings.pendingPostUpdateReleaseNotes?.version ?? null,
       requests,
+      wireHeaders,
       packageDownloads: requests.filter((url) => url === '/KanbanOS-3.19.1.AppImage').length,
     });
     persistResult = () => {
@@ -220,6 +224,7 @@ async function clickInstall() {
     result = snapshot(after.kind, after.version);
   }
   result.requests = requests;
+  result.wireHeaders = wireHeaders;
   result.packageDownloads = requests.filter((url) => url === '/KanbanOS-3.19.1.AppImage').length;
   await writeFileSync(resolve(root, 'result-' + phase + '.json'), JSON.stringify(result, null, 2));
   console.log('UPDATE_ROLLBACK_RESULT=' + JSON.stringify(result));
@@ -317,6 +322,16 @@ for (const scenario of scenarios) {
       `${scenario.name}: phase A must persist pending notes`,
     );
     const { A, B } = results;
+    // F-9: real-wire credential-leak gate — no Authorization/Bearer on any
+    // real electron-updater request (manifest or package download).
+    for (const phaseResult of [A, B]) {
+      for (const entry of phaseResult.wireHeaders ?? []) {
+        for (const [k, v] of Object.entries(entry.headers ?? {})) {
+          assert.notEqual(k.toLowerCase(), "authorization", `${scenario.name}: no Authorization header on the wire`);
+          assert.equal(/Bearer/i.test(String(v)), false, `${scenario.name}: no Bearer value on the wire`);
+        }
+      }
+    }
     assert.equal(B.packageDownloads, 0, `${scenario.name}: restart must reuse the cached package`);
     assert.equal(
       B.hydrated,

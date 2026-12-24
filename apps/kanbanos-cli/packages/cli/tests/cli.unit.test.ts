@@ -1266,14 +1266,18 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
   const optionalMembers = new Set<string>(optionalMemberList);
   return new Proxy(dummyTarget, {
     get(target, prop) {
-      if (prop in target) return Reflect.get(target, prop);
+      // F-19: own-property check only — `in` also matches Object.prototype
+      // (toString/constructor/…) and would silently swallow those accesses.
+      if (Object.prototype.hasOwnProperty.call(target, prop)) return Reflect.get(target, prop);
       if (typeof prop === "symbol" || prop === "then") return undefined;
-      // F-6 (round-3): optional CommandCenterApp members read as undefined
-      // (like a real app lacking them) WITHOUT recording — legitimate
-      // `app?.member?.()` capability probes must not false-fail
-      // deepEqual(unexpected, []). The compile-time list now gates the trap.
-      // Only truly unknown members are recorded as unexpected.
-      if (typeof prop === "string" && optionalMembers.has(prop)) return undefined;
+      // F-19: known CommandCenterApp keys still read as undefined but ARE
+      // recorded (prefixed, distinguishing them from unrelated probes), so
+      // production accesses — incl. computed/dynamic keys — surface in the
+      // deepEqual(unexpected, []) assertions instead of passing vacuously.
+      if (typeof prop === "string" && optionalMembers.has(prop)) {
+        unexpectedAccesses.push(`CommandCenterApp.${prop}`);
+        return undefined;
+      }
       unexpectedAccesses.push(String(prop));
       return undefined;
     },

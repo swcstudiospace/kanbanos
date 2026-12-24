@@ -6,9 +6,11 @@
 // same-file argument, and output parsing are exercised; no real PowerShell
 // or signature is involved) — this makes no real HTTP request and verifies
 // no real signature, so it cannot detect a JWT leaking via real provider
-// request construction. It is a MANUAL regression aid, not a CI gate (no
-// workflow wires it), and does not replace the real HTTP fixture /
-// signed-package acceptance.
+// request construction (F-9: fake headers are empty unless production sets
+// requestHeaders). It is a MANUAL-ONLY regression aid (`manual:` script, not
+// on the test surface, no workflow wires it), must not be cited as real-wire
+// evidence, and does not replace the real HTTP fixture (rollback smoke now
+// asserts wire headers) / signed-package acceptance.
 // The fake records every check/download request (feed + requestHeaders + call
 // args) and scenario-controlled outcomes flow through the real branching.
 // --appimage selects the fake AppImageUpdater (asserted by class); --nsis
@@ -44,7 +46,8 @@ const SECRETS = {
   throw: "tok-secret-throw",
 };
 
-const FIXTURE = `
+// F-10: parameterize by buildFor(m) argument, never outer argv.
+const fixtureContents = (m) => `
 import assert from "node:assert/strict";
 import { app, ipcMain } from "electron";
 import { PlatformChannels } from "@kanbanos/shared";
@@ -87,8 +90,8 @@ const headerLeaks = (reqs) => reqs.flatMap((r) => Object.entries(r.headers || {}
   assert.equal(resolveUpdateFeedSourceFromStartupConfig({ argv: ["app", "--", "--kanbanos-update-feed-url", evil], env: {} }), undefined, "dev after -- ignored");
   setPackaged(true);
   // F-3: updater class selection per mode.
-  if (${JSON.stringify(mode)} === "appimage") { assert.ok(fake instanceof pkg.AppImageUpdater, "appimage mode must select AppImageUpdater"); assert.equal(fake.kind, "appimage"); }
-  if (${JSON.stringify(mode)} === "nsis") { assert.ok(fake instanceof pkg.NsisUpdater, "nsis mode must select NsisUpdater"); assert.equal(fake.kind, "nsis"); }
+  if (${JSON.stringify(m)} === "appimage") { assert.ok(fake instanceof pkg.AppImageUpdater, "appimage mode must select AppImageUpdater"); assert.equal(fake.kind, "appimage"); }
+  if (${JSON.stringify(m)} === "nsis") { assert.ok(fake instanceof pkg.NsisUpdater, "nsis mode must select NsisUpdater"); assert.equal(fake.kind, "nsis"); }
   const order = [];
   const settingService = { get: async () => ({}), update: async () => {} };
   await initAutoUpdater({
@@ -109,11 +112,11 @@ const headerLeaks = (reqs) => reqs.flatMap((r) => Object.entries(r.headers || {}
   assert.ok(await waitFor(() => globalThis.__smokeRequests.some((r) => r.type === "check")), "startup check request recorded");
   // Drive a production download request (unauthenticated like the check).
   fake.emit("update-available", { version: "99.0.0" });
-  assert.ok(await waitFor(() => {
-    const h = handlers.get(PlatformChannels.DownloadUpdate);
-    if (h) h({});
-    return globalThis.__smokeRequests.some((r) => r.type === "download");
-  }), "download request recorded");
+  // F-12: invoke the handler exactly once outside the poll; wait only for recording.
+  const downloadHandler = handlers.get(PlatformChannels.DownloadUpdate);
+  assert.ok(downloadHandler, "download IPC handler registered");
+  await downloadHandler({});
+  assert.ok(await waitFor(() => globalThis.__smokeRequests.some((r) => r.type === "download")), "download request recorded");
   await new Promise((r) => setTimeout(r, 100));
   const requests = globalThis.__smokeRequests;
   assert.deepEqual(headerLeaks(requests), [], "no Authorization/Bearer header on check or download requests");
@@ -148,7 +151,7 @@ const headerLeaks = (reqs) => reqs.flatMap((r) => Object.entries(r.headers || {}
     tokenPhases.push(phaseKind);
   }
   const sigAttempts = [];
-  if (${JSON.stringify(mode === "nsis")}) {
+  if (${JSON.stringify(m === "nsis")}) {
     fake.emit("update-downloaded", { version: "99.0.0", path: fake.installerPath });
     const install = handlers.get(PlatformChannels.QuitAndInstallUpdate);
     assert.ok(install, "install IPC registered");
@@ -198,7 +201,7 @@ const headerLeaks = (reqs) => reqs.flatMap((r) => Object.entries(r.headers || {}
     for (const p of globalThis.__smokePsAttempts) assert.equal(p, fake.installerPath, "PowerShell reader verified the installer file");
   }
   console.log("SMOKE_RESULT=" + JSON.stringify({
-    mode: ${JSON.stringify(mode)}, feeds, requests, logs: globalThis.__smokeLogs, order,
+    mode: ${JSON.stringify(m)}, feeds, requests, logs: globalThis.__smokeLogs, order,
     events: globalThis.__smokeEvents, sigAttempts, tokenCalls, tokenPhases,
     fakeKind: fake.kind, autoDownload: fake.autoDownload, autoInstallOnAppQuit: fake.autoInstallOnAppQuit,
   }));
@@ -206,7 +209,7 @@ const headerLeaks = (reqs) => reqs.flatMap((r) => Object.entries(r.headers || {}
 })().catch((e) => { console.error(e); app.exit(1); });
 `;
 
-function updaterPluginContents() {
+function updaterPluginContents(m) {
   return [
     'import { EventEmitter } from "node:events";',
     "globalThis.__smokeFeeds = []; globalThis.__smokeRequests = []; globalThis.__smokeEvents = [];",
@@ -225,7 +228,7 @@ function updaterPluginContents() {
     "export class MacUpdater extends Base { constructor() { super('mac'); } }",
     "export class DebUpdater extends Base { constructor() { super('deb'); } }",
     "export class RpmUpdater extends Base { constructor() { super('rpm'); } }",
-    "globalThis.__smokeUpdater = new (" + (mode === "appimage" ? "AppImageUpdater" : "NsisUpdater") + ")();",
+    "globalThis.__smokeUpdater = new (" + (m === "appimage" ? "AppImageUpdater" : "NsisUpdater") + ")();",
     "export default { autoUpdater: globalThis.__smokeUpdater, NsisUpdater, AppImageUpdater, MacUpdater, DebUpdater, RpmUpdater, CancellationToken };",
   ].join("\n");
 }
@@ -233,7 +236,7 @@ function updaterPluginContents() {
 async function buildFor(m) {
   const entryPath = resolve(artifactDir, "main-" + m + ".cjs");
   await build({
-    stdin: { resolveDir: desktopDir, sourcefile: "update-source-security-fixture.mjs", contents: FIXTURE },
+    stdin: { resolveDir: desktopDir, sourcefile: "update-source-security-fixture.mjs", contents: fixtureContents(m) },
     outfile: entryPath,
     bundle: true,
     platform: "node",
@@ -250,7 +253,7 @@ async function buildFor(m) {
           // and `fake instanceof pkg.AppImageUpdater/NsisUpdater` can never
           // hold for the fake singleton production code also receives.
           api.onResolve({ filter: /^electron-updater$/ }, () => ({ path: "fake-updater", namespace: "smoke" }));
-          api.onLoad({ filter: /.*/, namespace: "smoke" }, () => ({ contents: updaterPluginContents(), resolveDir: desktopDir }));
+          api.onLoad({ filter: /.*/, namespace: "smoke" }, () => ({ contents: updaterPluginContents(m), resolveDir: desktopDir }));
         },
       },
       {
@@ -386,7 +389,8 @@ if (mode === "default" || mode === "appimage") {
   // Electron process whose startup + download requests are inspected.
   for (const kind of ["present", "switch", "logout", "illegal", "throw"]) {
     const r = await runOne(entries[mode], { KANBANOS_SMOKE_TOKEN_SCENARIO: kind }, mode + "-token-" + kind);
-    if (mode === "appimage") { assert.equal(r.fakeKind, "appimage", "appimage updater class"); break; }
+    // F-11: run every token scenario under AppImageUpdater too (no break).
+    if (mode === "appimage") assert.equal(r.fakeKind, "appimage", "appimage updater class");
   }
 } else {
   for (const scenario of ["recover", "invalid-native", "nonretryable", "invalid-ps", "ps-unavailable"]) {
