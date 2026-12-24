@@ -484,6 +484,7 @@ export class AiSdkModelExecution {
             if (looksLocal) throw new Error(`供应商 baseURL 无效: ${trimmedBaseUrl}`);
           }
           configuredOrigin = configured.origin;
+          configuredBasePathValue = configured.pathname.replace(/\/+$/, "");
         }
       }
       // F-17: compare origins after stripping any trailing FQDN dot from
@@ -502,10 +503,13 @@ export class AiSdkModelExecution {
       // proxy on cloud.gitlab.com.
       // F-2: pin the exemption to the duo proxy path
       // (/ai/v1/proxy/anthropic/..., see gitlab-duo-fetch), not origin alone.
+      const duoDecodedPath = decodePathFullyForPin(parsed.pathname);
       const isGitLabDuoRewrite =
         isGitLabDuoWrapper &&
         parsedOrigin === "https://cloud.gitlab.com" &&
-        parsed.pathname.startsWith("/ai/v1/proxy/anthropic/") &&
+        duoDecodedPath !== null &&
+        !hasEncodedTraversalForPin(parsed.pathname) &&
+        duoDecodedPath.replace(/\\/g, "/").startsWith("/ai/v1/proxy/anthropic/") &&
         pinnedOrigin !== undefined &&
         new URL(pinnedOrigin).hostname === "gitlab.com";
       if (!isLocal && pinnedOrigin && parsedOrigin !== pinnedOrigin && !isGitLabDuoRewrite) {
@@ -558,7 +562,13 @@ export class AiSdkModelExecution {
         }>);
       return fetchProviderUrl(isLocal ? "local" : undefined, url, effectiveInit, {
         assertDestination,
-        ...(isLocal ? { configuredBasePath: configuredBasePathValue ?? "" } : {}),
+        ...(isLocal
+          ? { configuredBasePath: configuredBasePathValue ?? "" }
+          : {
+              configuredBasePath: isGitLabDuoRewrite
+                ? "/ai/v1/proxy/anthropic"
+                : (configuredBasePathValue ?? ""),
+            }),
         ...(!isLocal ? { configuredOrigin: parsedOrigin } : {}),
         ...({
               // F-79: pin via an undici dispatcher whose lookup returns only
@@ -816,6 +826,37 @@ function hasHeader(headers: Record<string, string> | undefined, name: string): b
   }
   const normalizedName = name.toLowerCase();
   return Object.keys(headers).some((key) => key.toLowerCase() === normalizedName);
+}
+
+function decodePathFullyForPin(pathname: string): string | null {
+  let decoded = pathname;
+  for (let i = 0; i < 32; i += 1) {
+    try {
+      const next = decodeURIComponent(decoded);
+      if (next === decoded) return decoded;
+      decoded = next;
+    } catch {
+      return null;
+    }
+  }
+  try {
+    return decodeURIComponent(decoded) === decoded ? decoded : null;
+  } catch {
+    return null;
+  }
+}
+
+function hasEncodedTraversalForPin(pathname: string): boolean {
+  if (pathname.includes("\\")) return true;
+  const decoded = decodePathFullyForPin(pathname);
+  if (decoded === null || /[\u0000-\u001f\u007f]/.test(decoded)) return true;
+  return decoded
+    .replace(/\\/g, "/")
+    .split("/")
+    .some((segment) => {
+      const bare = segment.split(";")[0] ?? segment;
+      return bare === "." || bare === "..";
+    });
 }
 
 /** Strip trailing FQDN dots from an origin's host for pin comparison (F-17). */

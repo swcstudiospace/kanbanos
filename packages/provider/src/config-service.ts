@@ -116,7 +116,7 @@ function parseIpv4Groups(hostname: string): readonly number[] | null {
 
 function parseIpv6Groups(hostnameRaw: string): readonly number[] | null {
   let hostname = hostnameRaw;
-  const dottedTail = hostname.match(/(\d{1,3}(?:\.\d{1,3}){3})$/);
+  const dottedTail = hostname.match(/([0-9a-fA-Fx]+(?:\.[0-9a-fA-Fx]+){3,})$/);
   if (dottedTail) {
     const octets = parseIpv4Groups(dottedTail[1]);
     if (!octets || dottedTail.index === 0 || hostname[dottedTail.index - 1] !== ":") return null;
@@ -539,7 +539,9 @@ export interface ProviderFetchOptions {
    * addresses to pin; for DNS names a void return — like omitting the
    * hook entirely — fails closed in pinFetchTarget instead of falling
    * back to unpinned plain fetch, with or without a dispatcher factory
-   * (F-4).
+   * (F-4). A void/empty return for bare localhost *with* a dispatcher
+   * factory likewise fails closed (no fallback loopback pin); only a
+   * missing hook falls back to the OS loopback pair for localhost.
    */
   readonly assertDestination?: (
     url: URL,
@@ -1042,7 +1044,10 @@ async function pinFetchTarget(
         const returned = await options.assertDestination(new URL(rawUrl), {
           signal: hopSignal,
         });
-        if (returned && returned.length > 0) pinnedAddresses = returned;
+        if (!returned || returned.length === 0) {
+          throw new Error(`供应商请求 DNS 未钉住校验地址: ${rawUrl}`);
+        }
+        pinnedAddresses = returned;
       }
       // F-3: re-validate pinned addresses here too, as in the literal-IP
       // and DNS-name branches — a hook returning e.g. 169.254.169.254 for
@@ -1350,8 +1355,8 @@ export function assertValidLocalRedirectTarget(currentUrl: string, location: str
   // same-origin admin path such as /api/<admin-action> outside the base.
   // F-4: an undefined pin must not bypass pinning — derive it from the
   // current request path (first segment, or "/" for a root request).
-  {
-    const pin = resolveConfiguredBasePathPin(configuredBasePath ?? "", current.pathname);
+  if (configuredBasePath !== undefined) {
+    const pin = resolveConfiguredBasePathPin(configuredBasePath, current.pathname);
     if (!isPathUnderConfiguredBasePin(resolved.pathname, pin)) {
       throw new Error(`本地供应商重定向无效: ${resolved.toString()}`);
     }
@@ -1378,8 +1383,8 @@ export async function fetchLocalProviderUrl(
   });
   // F-4: always pin local fetches — derive the pin from the initial path
   // when the caller supplied none, instead of allowing any inference prefix.
-  {
-    const pin = resolveConfiguredBasePathPin(options.configuredBasePath ?? "", parsed.pathname);
+  if (options.configuredBasePath !== undefined) {
+    const pin = resolveConfiguredBasePathPin(options.configuredBasePath, parsed.pathname);
     if (!isPathUnderConfiguredBasePin(parsed.pathname, pin)) {
       throw new Error(`本地供应商 baseUrl 无效: ${url}`);
     }
@@ -1486,6 +1491,18 @@ export async function fetchProviderUrl(
   const parsed = new URL(url);
   if (parsed.username || parsed.password) throw new Error(`供应商 baseUrl 无效: ${url}`);
   assertNotBlockedBaseUrl(parsed.origin + parsed.pathname);
+  if (hasEncodedPathTraversal(parsed.pathname)) throw new Error(`供应商 baseUrl 无效: ${url}`);
+  const publicBasePathPin =
+    options.configuredBasePath === undefined
+      ? undefined
+      : (decodePathFully(options.configuredBasePath)?.replace(/\/+$/, "") ?? "");
+  if (
+    publicBasePathPin &&
+    publicBasePathPin !== "/" &&
+    !isPathUnderConfiguredBasePin(parsed.pathname, publicBasePathPin)
+  ) {
+    throw new Error(`供应商请求 path 与配置不一致: ${parsed.pathname}`);
+  }
   if (
     options.configuredOrigin &&
     normalizeOriginForPin(parsed.origin) !== normalizeOriginForPin(options.configuredOrigin)
@@ -1549,6 +1566,13 @@ export async function fetchProviderUrl(
       // provider aim the backend at any public host.
       const pinnedOrigin = normalizeOriginForPin(options.configuredOrigin ?? parsed.origin);
       if (normalizeOriginForPin(resolved.origin) !== pinnedOrigin) {
+        throw new Error(`供应商重定向无效: ${resolved}`);
+      }
+      if (
+        publicBasePathPin &&
+        publicBasePathPin !== "/" &&
+        !isPathUnderConfiguredBasePin(resolved.pathname, publicBasePathPin)
+      ) {
         throw new Error(`供应商重定向无效: ${resolved}`);
       }
       const crossOrigin = resolved.origin !== new URL(current).origin;

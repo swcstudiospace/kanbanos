@@ -693,4 +693,57 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     expect(seen[0]).toContain("POST:Bearer secret:payload");
     expect(seen).toHaveLength(1);
   });
+
+  it("pins public initial/redirect paths to configuredBasePath and rejects initial encoded traversal (F-2/F-3)", async () => {
+    globalThis.fetch = vi.fn(async () => new Response("ok")) as typeof fetch;
+    await expect(
+      fetchProviderUrl(
+        undefined,
+        "https://8.8.8.8/other/v1",
+        { method: "GET" },
+        { configuredBasePath: "/tenant/v1" },
+      ),
+    ).rejects.toThrow();
+    await expect(
+      fetchProviderUrl(undefined, "https://8.8.8.8/tenant/v1/%2e%2e%2fadmin", { method: "GET" }),
+    ).rejects.toThrow();
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+    let hop = 0;
+    globalThis.fetch = (async () => {
+      hop += 1;
+      return hop === 1
+        ? new Response(null, { status: 307, headers: { location: "/other/admin" } })
+        : new Response("ok");
+    }) as typeof fetch;
+    await expect(
+      fetchProviderUrl(
+        undefined,
+        "https://8.8.8.8/tenant/v1",
+        { method: "POST", body: "payload" },
+        { configuredBasePath: "/tenant/v1" },
+      ),
+    ).rejects.toThrow();
+  });
+
+  it("honours undefined configuredBasePath as legacy for local custom paths (F-5)", async () => {
+    globalThis.fetch = (async () => new Response("ok", { status: 200 })) as typeof fetch;
+    const response = await fetchLocalProviderUrl("http://127.0.0.1:9000/custom", { method: "GET" });
+    expect(response.status).toBe(200);
+  });
+
+  it("fails closed for localhost with dispatcher when assertDestination returns void (F-6)", async () => {
+    const createPinnedDispatcher = vi.fn(async () => ({}));
+    await expect(
+      fetchLocalProviderUrl(
+        "https://localhost:11434/v1",
+        { method: "GET" },
+        {
+          assertDestination: async () => undefined,
+          createPinnedDispatcher,
+          pinnedFetch: vi.fn(async () => new Response("ok")),
+        },
+      ),
+    ).rejects.toThrow();
+    expect(createPinnedDispatcher).not.toHaveBeenCalled();
+  });
 });

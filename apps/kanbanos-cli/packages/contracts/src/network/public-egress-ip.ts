@@ -149,7 +149,7 @@ function parseDottedTailOctets(tail: string): readonly number[] | null {
 /** Parse an IPv6 literal (incl. dotted tail) into 8 groups, or null. */
 function parseIpv6Groups(value: string): readonly number[] | null {
   let hostname = value;
-  const dottedTail = hostname.match(/(\d{1,3}(?:\.\d{1,3}){3})$/);
+  const dottedTail = hostname.match(/([0-9a-fA-Fx]+(?:\.[0-9a-fA-Fx]+){3,})$/);
   if (dottedTail) {
     const octets = parseDottedTailOctets(dottedTail[1]);
     if (!octets) return null;
