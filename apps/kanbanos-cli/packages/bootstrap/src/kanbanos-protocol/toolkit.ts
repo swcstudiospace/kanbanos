@@ -102,14 +102,11 @@ export async function receiveSubstrateSteering(
  * and server `refreshSessionMcpTrust`.
  */
 /**
- * F-4: provably-live ONLY. The real `listMcpServers()` projection is URL-less
- * ({status,transport,toolCount}), so a legitimate user-defined http substrate
- * entry on a distinct port (e.g. 9999) is indistinguishable there from the
- * built-in 7410 entry. Treating URL-less as provably live evicted whole
- * sessions on toggle-off, contradicting removeSubstrateMcpEntry/mcp-config
- * (which keep provably distinct non-7410 entries). URL-less therefore does
- * NOT count as still-live here; revocation of the built-in is proven by the
- * URL-aware config path (reloadWorkspaceMcpTrust re-prepare).
+ * Fail-closed live check: the real `listMcpServers()` projection is URL-less
+ * ({status,transport,toolCount}), so it cannot distinguish the built-in 7410
+ * entry from a distinct user entry. URL-less non-stdio presence therefore
+ * counts as still-live here (revocation unproven -> throw/evict), unlike the
+ * URL-aware config-removal path which keeps provably distinct entries.
  */
 export function isLiveSubstrateMcpEntryStillPresent(entry: unknown): boolean {
   if (entry === undefined || entry === null || typeof entry !== "object") return false;
@@ -127,12 +124,10 @@ export function isLiveSubstrateMcpEntryStillPresent(entry: unknown): boolean {
       : typeof entry["serverUrl"] === "string"
         ? entry["serverUrl"]
         : undefined;
-  // F-3/F-5: a parseable URL cleared by isBuiltInSubstrateMcpEntry is provably
+  // A parseable URL cleared by isBuiltInSubstrateMcpEntry is provably
   // distinct (e.g. user server on 9999). A URL-less entry (the real
-  // listMcpServers() projection) is likewise not provably the built-in 7410
-  // entry: a distinct user entry looks identical there, so URL-less does NOT
-  // count as still-live (provable-only); revocation of the built-in is proven
-  // by the URL-aware config path (removeSubstrateMcpEntry / re-prepare).
+  // listMcpServers() projection) cannot distinguish built-in 7410 from a
+  // distinct user entry, so revocation is unproven: fail closed.
   if (url !== undefined) {
     try {
       new URL(url);
@@ -141,7 +136,7 @@ export function isLiveSubstrateMcpEntryStillPresent(entry: unknown): boolean {
       return true;
     }
   }
-  return false;
+  return true;
 }
 
 export async function verifySubstrateMcpEntryRevoked(app: {

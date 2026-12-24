@@ -271,8 +271,17 @@ function substrateHttpRoundTrip(
     }, timeoutMs);
     timer.unref?.();
     const hostname = url.hostname.replace(/^\[(.*)\]$/, "$1");
+    // Defer Authorization out of constructor headers (phoenix pattern): set
+    // via setHeader only after pinned-socket proof in send(), so it cannot
+    // flush on a fresh/swapped socket before the identity check.
+    const deferredHeaders: Record<string, string> = {};
+    const constructorHeaders: Record<string, string> = {};
+    for (const [key, value] of Object.entries(init.headers)) {
+      if (key.toLowerCase() === "authorization") deferredHeaders[key] = value;
+      else constructorHeaders[key] = value;
+    }
     const req = httpRequest(
-      { agent, hostname, port: url.port === "" ? undefined : Number(url.port), path: `${url.pathname}${url.search}`, method: init.method, headers: init.headers },
+      { agent, hostname, port: url.port === "" ? undefined : Number(url.port), path: `${url.pathname}${url.search}`, method: init.method, headers: constructorHeaders },
       (res) => {
         socket = (res.socket as Socket | undefined) ?? socket;
         const chunks: Buffer[] = [];
@@ -287,11 +296,12 @@ function substrateHttpRoundTrip(
     const send = () => {
       if (sent || settled) return;
       sent = true;
-      if (expectedSocket !== undefined && socket !== expectedSocket) {
+      if (expectedSocket !== undefined && (socket !== expectedSocket || socket?.destroyed)) {
         fail(new SubstrateUnverifiedResponderError());
         req.destroy();
         return;
       }
+      for (const [key, value] of Object.entries(deferredHeaders)) req.setHeader(key, value);
       if (init.body !== undefined) req.write(init.body);
       req.end();
     };

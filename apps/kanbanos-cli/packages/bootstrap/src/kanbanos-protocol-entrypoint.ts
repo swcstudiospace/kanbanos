@@ -1509,11 +1509,20 @@ export async function runKanbanOSProtocolAgent(
               // so publishes for the evicted session do not refresh a deleted session.
               try {
                 await serverForCleanup?.evictSessionForFailedMcpRevocation(status.sessionId);
-                // F-11: eviction is terminal for this session and endSession already
-                // deleted the epoch entry, so isCurrent() is necessarily false here;
-                // clean the markers unconditionally instead of gating on it.
-                substrateMcpTrustedBySession.delete(status.sessionId);
-                substrateMcpEpochBySession.delete(status.sessionId);
+                // Only clean markers still owned by this closure: a reused
+                // sessionId may have registered (new epoch/trusted=true) during
+                // the eviction await; deleting then would erase its markers.
+                {
+                  const currentEpoch = substrateMcpEpochBySession.get(status.sessionId);
+                  const marker = substrateMcpTrustedBySession.get(status.sessionId) ?? false;
+                  const owns =
+                    marker === trusted &&
+                    (currentEpoch === epoch || (currentEpoch === undefined && !substrateMcpEpochBySession.has(status.sessionId)));
+                  if (owns) {
+                    substrateMcpTrustedBySession.delete(status.sessionId);
+                    substrateMcpEpochBySession.delete(status.sessionId);
+                  }
+                }
               } catch (evictError) {
                 if (!isCurrent()) return;
                 substrateMcpTrustedBySession.set(status.sessionId, true);

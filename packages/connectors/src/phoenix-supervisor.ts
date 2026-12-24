@@ -184,7 +184,7 @@ function sleep(ms: number): Promise<void> {
 /** F-6/F-10: secret-shaped keys never enter the Phoenix child. Denylist plus any
  *  `*_KEY`/`*_AUTH`/`*_BEARER`/`*_SESSION`/`*_COOKIE`-suffixed key (e.g. OPENAI_KEY). */
 const PHOENIX_ENV_SECRET_PATTERN =
-  /token|secret|password|passwd|credential|api[_-]?key|private[_-]?key|access[_-]?key|aws_|(^|_)(key|auth|bearer|session|cookie)(_|$)/i;
+  /token|secret|password|passwd|passphrase|credential|api[_-]?key|private[_-]?key|access[_-]?key|database[_-]?url|dsn|connection[_-]?string|kubeconfig|node_options|ld_preload|dyld_insert_libraries|aws_|(^|_)(key|auth|bearer|session|cookie|pwd|pass|dsn)(_|$)/i;
 /** F-10/F-6: bearer material must never travel in argv (spec forbids); reject at construction/spawn. */
 const PHOENIX_ARGS_BEARER_PATTERN = /bearer|authorization|KANBANOS_SWARM_BEARER_TOKEN/i;
 /** Secret-carrying flags (--env/-e/--token/--header/…): argv is world-visible in process listings. */
