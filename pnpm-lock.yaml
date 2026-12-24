@@ -1370,6 +1370,19 @@ importers:
       '@modelcontextprotocol/sdk':
         specifier: ^1.27.1
         version: 1.29.0(zod@4.6.5)
+    devDependencies:
+      '@kanbanos/bootstrap':
+        specifier: workspace:*
+        version: link:../../apps/kanbanos-cli/packages/bootstrap
+      '@kanbanos/connectors':
+        specifier: workspace:*
+        version: link:../connectors
+      '@kanbanos/shared':
+        specifier: workspace:*
+        version: link:../shared
+      '@kanbanos/ui':
+        specifier: workspace:*
+        version: link:../ui
 
   packages/kanbanos-server-cli:
     dependencies:

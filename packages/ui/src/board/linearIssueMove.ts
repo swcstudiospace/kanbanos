@@ -5,9 +5,9 @@ import {
   type KanbanOSTaskLinkedIssue,
   type LinearWorkflowState,
 } from "@kanbanos/shared";
-import { LINEAR_API_URL } from "@/board/linearIssueSource.js";
-import { TrackerNotConfiguredError, type TrackerSourceDeps } from "@/board/trackers.js";
-import { logger } from "@/logger.js";
+import { LINEAR_API_URL } from "./linearIssueSource.js";
+import { TrackerNotConfiguredError, type TrackerSourceDeps } from "./trackers.js";
+import { logger } from "../logger.js";
 
 export type LinearMoveResult =
   | { readonly status: "moved" }

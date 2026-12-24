@@ -1,0 +1,25 @@
+name: Install workspace
+description: Set up pnpm and Node, then install the frozen lockfile. The caller checks out the repository first.
+
+runs:
+  using: composite
+  steps:
+    - uses: pnpm/action-setup@v4
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 24.14.0
+        cache: pnpm
+    # Install scripts are skipped, but patched dependencies still run pnpm's build phase, which under the
+    # hoisted linker copies packages (esbuild) to their other locations. Running that phase in parallel
+    # intermittently fails with ERR_PNPM_ENOENT on rename, so it is serialised. The bounded retry stays
+    # as a backstop and removes nested node_modules too, so every attempt starts clean.
+    - name: Install (serialised build phase, bounded retry)
+      shell: bash
+      run: |
+        n=0
+        until pnpm install --frozen-lockfile --ignore-scripts --child-concurrency=1; do
+          n=$((n + 1))
+          if [ "$n" -ge 3 ]; then exit 1; fi
+          find . -name node_modules -type d -prune -exec rm -rf {} +
+          sleep 5
+        done

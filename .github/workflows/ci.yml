@@ -38,20 +38,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24.14.0
-          cache: pnpm
-      - name: Install (retried; pnpm hoisted installs sometimes lose a rename race)
-        run: |
-          n=0
-          until pnpm install --frozen-lockfile --ignore-scripts; do
-            n=$((n + 1))
-            if [ "$n" -ge 3 ]; then exit 1; fi
-            find . -name node_modules -type d -prune -exec rm -rf {} +
-            sleep 5
-          done
+      - uses: ./.github/actions/install
       - run: pnpm typecheck
 
   lint:
@@ -62,20 +49,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24.14.0
-          cache: pnpm
-      - name: Install (retried; pnpm hoisted installs sometimes lose a rename race)
-        run: |
-          n=0
-          until pnpm install --frozen-lockfile --ignore-scripts; do
-            n=$((n + 1))
-            if [ "$n" -ge 3 ]; then exit 1; fi
-            find . -name node_modules -type d -prune -exec rm -rf {} +
-            sleep 5
-          done
+      - uses: ./.github/actions/install
       - run: pnpm lint
       - run: pnpm fmt:check
 
@@ -88,21 +62,15 @@ jobs:
         with:
           submodules: recursive
           fetch-depth: 0
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24.14.0
-          cache: pnpm
-      - name: Install (retried; pnpm hoisted installs sometimes lose a rename race)
-        run: |
-          n=0
-          until pnpm install --frozen-lockfile --ignore-scripts; do
-            n=$((n + 1))
-            if [ "$n" -ge 3 ]; then exit 1; fi
-            find . -name node_modules -type d -prune -exec rm -rf {} +
-            sleep 5
-          done
+      - uses: ./.github/actions/install
       - run: pnpm architecture:check
+      - run: pnpm check:realm-bypass
+      - run: pnpm docs:stale-phrases:check
+      # Compare against the target's schema baselines, so editing a baseline in the same change
+      # cannot bypass the additive-only rule.
+      - run: pnpm db:schema:check
+        env:
+          SQLITE_SCHEMA_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before }}
 
   connectors:
     name: connectors
@@ -112,20 +80,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24.14.0
-          cache: pnpm
-      - name: Install (retried; pnpm hoisted installs sometimes lose a rename race)
-        run: |
-          n=0
-          until pnpm install --frozen-lockfile --ignore-scripts; do
-            n=$((n + 1))
-            if [ "$n" -ge 3 ]; then exit 1; fi
-            find . -name node_modules -type d -prune -exec rm -rf {} +
-            sleep 5
-          done
+      - uses: ./.github/actions/install
       - run: node scripts/check-connectors-lock.mjs
       - run: pnpm --filter @kanbanos/connectors test
 
@@ -137,22 +92,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24.14.0
-          cache: pnpm
-      # The identical install block the other jobs use: these suites need
-      # no install-time script output, and the only build output they
-      # resolve is produced explicitly by the next step, so a retried
-      # install cannot change what the suites see.
-      - name: Install dependencies (with retry)
-        run: |
-          for i in 1 2 3; do
-            if pnpm install --frozen-lockfile --ignore-scripts; then break; fi
-            if [ "$i" = 3 ]; then echo "Install failed after 3 attempts"; exit 1; fi
-            echo "Install attempt $i failed, retrying..."; rm -rf node_modules; sleep 5
-          done
+      - uses: ./.github/actions/install
       # In a clean checkout exactly two workspace packages resolve only to
       # build output under the test runner: @kanbanos/e2e-report (exports
       # import -> dist-node) and @kanbanos/contracts (import -> dist).
