@@ -68,7 +68,7 @@ export const SUBSTRATE_MAX_SEEN_REQUEST_IDS = 512;
  * credential exists; this bound plus the expiry publish is the mitigation,
  * and prepare re-reads this freshness gate on every snapshot read/(re)connect.
  */
-export const SUBSTRATE_REVERIFY_INTERVAL_MS = 15_000;
+export const SUBSTRATE_REVERIFY_INTERVAL_MS = 1_000;
 const DEFAULT_RETRY_INITIAL_MS = 1_000;
 const DEFAULT_RETRY_MAX_MS = 30_000;
 
@@ -949,7 +949,7 @@ export class SubstrateSessionRegistry {
     if (record.verifiedAt === undefined || interval <= 0) return 0;
     const age = Date.now() - record.verifiedAt;
     if (age < 0) return 0; // F-3: future-dated proof re-verifies immediately
-    const startAge = Math.floor(interval / 4); // F-17: start early enough for a full probe+register attempt (3s+5s timeouts) to settle inside the window
+    const startAge = Math.floor(interval / 2); // F-16: mid-window start
     return Math.max(0, startAge - age);
   }
 

@@ -78,7 +78,9 @@ function isSubstrateBearer(entry: Record<string, unknown>, opts?: SubstrateToken
   // merely mentioning substrate_token or an alias word is not a bearer.
   // Literal token values still count in credential contexts (headers/env/bearer*).
   const visit = (value: unknown, seen: Set<object>, credential: boolean): boolean => {
-    if (typeof value === "string") return credential && (/substrate_token/i.test(value) || tokenValueMatches(value, opts));
+    // Expansions/literal values count in any field (args/url/command included);
+    // a bare substrate_token word counts only in a credential context.
+    if (typeof value === "string") return tokenValueMatches(value, opts) || /\$\{?SUBSTRATE_TOKEN(?![A-Za-z0-9_])/i.test(value) || (credential && /substrate_token/i.test(value));
     if (value === null || (typeof value !== "object" && typeof value !== "function")) return false;
     if (seen.has(value)) return false;
     seen.add(value);
@@ -96,7 +98,10 @@ function isSubstrateBearer(entry: Record<string, unknown>, opts?: SubstrateToken
       }
       for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
         const cred = credential || CREDENTIAL_KEY_RE.test(key);
-        if (cred && (/substrate_token/i.test(key) || tokenValueMatches(key, opts) || visit(val, seen, cred))) return true;
+        // Always descend through innocent containers (connection/options/…):
+        // credentials nested under them are still bearer-bearing.
+        if (visit(val, seen, cred)) return true;
+        if (cred && (/substrate_token/i.test(key) || tokenValueMatches(key, opts))) return true;
       }
       return false;
     } finally { seen.delete(value); }
@@ -123,9 +128,36 @@ function urlTargets7410(url: string): boolean {
 
 /** Config-level predicate: strip/remove a substrate entry when targeting 7410 or bearing the substrate token. F-75/F-87: a URL-less entry with an explicit remote transport and no command defaults to the 7410 target, so it is fail-closed built-in (bearer or not) and evicted on toggle-off; a URL-less entry with unspecified/custom transport or headers only is built-in only via its bearer. Only a stdio/command entry or a supplied non-7410 URL proves a distinct target and is kept. */
 function urlTargetsBuiltIn7410(url: string): boolean {
-  // F-3: any host targeting port 7410 may resolve to loopback via hosts/DNS
-  // and reach a 7410 squatter, so host literal spelling proves nothing.
+  // F-3 (config-level removal only): any host targeting port 7410 may resolve
+  // to loopback via hosts/DNS and reach a 7410 squatter, so host spelling
+  // proves nothing for eviction.
   return urlTargets7410(url);
+}
+function isLoopbackHost(rawHost: string): boolean {
+  let h = rawHost.trim().toLowerCase();
+  if (h.startsWith("[")) h = h.slice(1, h.endsWith("]") ? -1 : undefined);
+  h = h.replace(/\.+$/, "");
+  if (h === "localhost" || h.endsWith(".localhost")) return true;
+  if (/^127\.\d+\.\d+\.\d+$/.test(h) || h === "127.1" || h === "2130706433" || h === "0x7f000001") return true;
+  if (h === "::1" || h === "0:0:0:0:0:0:0:1") return true;
+  if (/^(?:0*:){5}ffff:(?:127\.0\.0\.1|7f00:0*1)$/.test(h) || /^::ffff:(?:127\.\d+\.\d+\.\d+|7f00:0*1)$/.test(h)) return true;
+  return false;
+}
+/** Provably-live 7410: only a loopback host proves the built-in target; a
+ * distinct host on 7410 is a distinct user target for revocation proof
+ * (config-level removal above remains any-host fail-closed). */
+function urlTargetsLoopback7410(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.port === "7410" && isLoopbackHost(parsed.hostname);
+  } catch {
+    if (!urlTargets7410(url)) return false;
+    const noQuery = url.split(/[?#]/, 1)[0]!;
+    const afterSlashes = noQuery.includes("//") ? noQuery.slice(noQuery.indexOf("//") + 2) : noQuery;
+    const authority = (afterSlashes.split("/", 1)[0] ?? "").split("@").pop() ?? "";
+    const host = authority.startsWith("[") ? authority.slice(0, authority.indexOf("]") + 1) : authority.split(":", 1)[0] ?? "";
+    return isLoopbackHost(host);
+  }
 }
 
 export function isBuiltInSubstrateMcpEntry(value: unknown, opts?: SubstrateTokenMatchOptions): boolean {
@@ -165,7 +197,7 @@ export function isProvablyLiveSubstrateMcpEntry(value: unknown, opts?: Substrate
   if (urls.length > 0) {
     if (transport === "stdio") return false;
     // F-2: a substrate bearer on a distinct URL is still token-bearing live.
-    return urls.some(urlTargetsBuiltIn7410) || isSubstrateBearer(entry, opts);
+    return urls.some(urlTargetsLoopback7410) || isSubstrateBearer(entry, opts);
   }
   if (transport === "stdio") return false;
   if (isSubstrateBearer(entry, opts)) return true;

@@ -353,9 +353,17 @@ export function resolveEffectiveMcpConfiguration(input: {
   // F-8/F-10: the bare word substrate_token / an alias word only counts in a
   // credential context (headers/env/bearer*); descriptive prose mentioning it
   // is kept. Literal token values and their encodings always count.
+  // Expansion forms ($NAME/${NAME} for SUBSTRATE_TOKEN or any token alias)
+  // count in EVERY field — the MCP client expands them in args/url/command/
+  // description too, not only credential maps — while a bare substrate_token
+  // word still counts only in a credential context (prose is kept).
+  const expansionReferenced = (s: string): boolean =>
+    /\$\{?SUBSTRATE_TOKEN(?![A-Za-z0-9_])/i.test(s) ||
+    substrateAliasNames.some((n) => s.includes(`\${${n}}`) || (n.length >= 4 && new RegExp(`\\$\\{?${escapeRe(n)}(?![A-Za-z0-9_])`).test(s)));
   const basicTokenRef = (s: string, credential = false): boolean =>
     substrateTokenValues.some((t) => s.includes(t)) ||
     encodedTokenForms.some((f) => s.includes(f)) ||
+    expansionReferenced(s) ||
     (credential && (/(?<![A-Za-z0-9_])substrate_token(?![A-Za-z0-9_])/i.test(s) || aliasReferenced(s)));
   const referencesSubstrateToken = (s: string, credential = false): boolean => {
     if (basicTokenRef(s, credential)) return true;
