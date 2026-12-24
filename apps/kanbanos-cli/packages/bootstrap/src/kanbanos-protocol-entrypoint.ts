@@ -426,8 +426,9 @@ export async function disposePerSessionRealmPlugin(
       await Promise.race([
         promise,
         new Promise<never>((_r, reject) => {
+          // Ref'd on purpose (F-6): if the hung close is the only remaining
+          // work, an unref'd timer would let Node exit before it fires.
           timer = setTimeout(() => reject(new Error(`Realm plugin close timed out after ${timeoutMs}ms`)), timeoutMs);
-          timer.unref();
         }),
       ]);
     } finally { if (timer !== undefined) clearTimeout(timer); }
@@ -530,20 +531,12 @@ export async function disposePerSessionRealmPlugin(
     report(error);
     return false;
   }
-  if (closeFn !== undefined && typeof closeFn !== "function") {
-    report(new TypeError("Realm plugin close is not a function"));
-    return false;
-  }
   if (typeof closeFn !== "function") {
-    if (plugin !== null && (typeof plugin === "object" || typeof plugin === "function")) {
-      closedPerSessionPlugins.add(plugin);
-    }
-    if (removeFromRegistry()) {
-      if (plugin !== null && (typeof plugin === "object" || typeof plugin === "function")) {
-        successfullyDisposedPerSessionPlugins.add(plugin);
-      }
-      return true;
-    }
+    // A missing/non-function close is a broken plugin, not a disposed one:
+    // fail closed (report, stay registered, never mark closed/disposed) so
+    // the startup sweep can retry/inspect it instead of leaking its
+    // resources as silently cleaned up.
+    report(new TypeError("Realm plugin close is not a function"));
     return false;
   }
   if (attemptedPerSessionDisposals.has(plugin)) return false;
@@ -599,10 +592,10 @@ export async function disposePerSessionRealmPlugin(
       await Promise.race([
         closing,
         new Promise<never>((_resolvePromise, reject) => {
+          // Ref'd on purpose (F-6), as in `awaitBounded` above.
           timer = setTimeout(() => {
             reject(new Error(`Realm plugin close timed out after ${timeoutMs}ms`));
           }, timeoutMs);
-          timer.unref();
         }),
       ]);
     } finally {
@@ -690,7 +683,10 @@ export function bindPerSessionRealmPluginToAppClose(input: {
     // disposal, so a failed original close can be retried (the plugin itself
     // is still disposed exactly once).
     if (inFlight !== undefined) return inFlight;
-    inFlight = (async () => {
+    // F-7: defer the body to a microtask so `inFlight` is assigned before
+    // `originalClose` runs; a synchronous re-entrant `app.close()` from
+    // inside it then shares this promise instead of starting a second one.
+    inFlight = Promise.resolve().then(async () => {
       try {
         if (!originalClosed) {
           // Use the close captured once at bind time for BOTH the own-
@@ -754,7 +750,7 @@ export function bindPerSessionRealmPluginToAppClose(input: {
         }
         throw error;
       }
-    })();
+    });
     return inFlight;
   };
   // A non-writable/getter-only or frozen `close` must not fail session

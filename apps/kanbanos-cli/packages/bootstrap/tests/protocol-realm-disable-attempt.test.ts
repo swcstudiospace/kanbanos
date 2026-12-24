@@ -445,7 +445,7 @@ describe("recordProtocolRealmDisableAttemptsOnFailure (F-3 catch path)", () => {
     }
   });
 
-  it("F-11/F-6: timeout-then-reject does not double-close concurrently but allows a retry after settlement; missing close treated disposed; descriptor preserved", async () => {
+  it("F-11/F-6: timeout-then-reject does not double-close concurrently but allows a retry after settlement; missing close fails closed (stays registered); descriptor preserved", async () => {
     let rejectGate!: (error: Error) => void;
     const gate = new Promise<void>((_resolve, reject) => { rejectGate = reject; });
     let closes = 0;
@@ -462,8 +462,12 @@ describe("recordProtocolRealmDisableAttemptsOnFailure (F-3 catch path)", () => {
     expect(plugins).toEqual([plugin]);
     const noClose = {} as never;
     const reg2: { close(): Promise<void> }[] = [noClose];
-    expect(await disposePerSessionRealmPlugin(reg2, noClose)).toBe(true);
-    expect(reg2).toEqual([]);
+    const noCloseErrors: unknown[] = [];
+    expect(
+      await disposePerSessionRealmPlugin(reg2, noClose, (error) => noCloseErrors.push(error)),
+    ).toBe(false);
+    expect(noCloseErrors).toHaveLength(1);
+    expect(reg2).toEqual([noClose]);
     let closes2 = 0;
     const plugin2 = { close: async () => { closes2++; } };
     const plugins2: { close(): Promise<void> }[] = [plugin2];
@@ -1122,6 +1126,32 @@ describe("per-session Realm plugin env/options binding (F-4/F-5)", () => {
     await app.close?.();
     expect(appCloses).toBe(1);
     expect(closes).toBe(1);
+    expect(plugins).toEqual([]);
+  });
+
+  it("F-7: synchronous re-entrant app.close() from inside the original close shares the in-flight close and runs it once", async () => {
+    let appCloses = 0;
+    let pluginCloses = 0;
+    let reentered = false;
+    const plugin = {
+      close: async () => {
+        pluginCloses++;
+      },
+    };
+    const plugins: { close(): Promise<void> }[] = [plugin];
+    const app: { close?: () => Promise<void> } = {};
+    app.close = async () => {
+      appCloses++;
+      if (!reentered) {
+        reentered = true;
+        // Synchronous re-entry (not awaited: awaiting would await itself).
+        void app.close?.();
+      }
+    };
+    bindPerSessionRealmPluginToAppClose({ app, sessionRealmPlugins: plugins, plugin });
+    await app.close?.();
+    expect(appCloses).toBe(1);
+    expect(pluginCloses).toBe(1);
     expect(plugins).toEqual([]);
   });
 

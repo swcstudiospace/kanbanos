@@ -91,7 +91,10 @@ export class RealmPlugin {
       supportedMajors: [1],
     };
     this.#now = options.now ?? (() => new Date());
-    this.#realmEnv = options.env ?? {};
+    // Mirror the transport default (`options.env ?? process.env` in
+    // HeldRealmMcpTransport): omitting `env` must resolve `mode()` from the
+    // same process env the session actually spawns with, not as unset.
+    this.#realmEnv = options.env ?? process.env;
     this.#honourExplicitReadOnly = options.honourExplicitReadOnly === true;
     this.#ttlMs = (options.ttlSeconds ?? this.#manifest.capabilities.ttl_seconds) * 1000;
     this.#blocked = new Set(this.#manifest.blocked_surfaces.map((entry) => entry.tool));

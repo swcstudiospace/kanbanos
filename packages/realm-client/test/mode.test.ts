@@ -148,6 +148,24 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
     expect(resolution.notes.join(" ")).toMatch(/KANBANOS_REALM=sometimes ignored/);
   });
 
+  it("F-5: conflicting on+off case variants never honour off via resolveRealmMode (fail-closed read_only); a lone variant off still honours in development", () => {
+    for (const env of [
+      { KANBANOS_REALM: "on", kanbanos_realm: "off", KANBANOS_RUNTIME_ENV: "development" },
+      { KANBANOS_REALM: "off", kanbanos_realm: "on", kanbanos_runtime_env: "development" },
+    ]) {
+      for (const provision of [active, failed]) {
+        const resolution = resolveRealmMode(env, provision);
+        expect(resolution.mode).toBe("read_only");
+        expect(resolution.offHonoured).toBe(false);
+        expect(resolution.banner).toBeUndefined();
+      }
+      expect(resolveRealmMode(env, active).notes.join(" ")).toMatch(/conflicting on\/off/);
+    }
+    expect(
+      resolveRealmMode({ kanbanos_realm: "off", kanbanos_runtime_env: "development" }, active).mode,
+    ).toBe("off");
+  });
+
   it("routes the env overlay through the same owner: off only in development, read_only/on canonical, the rest stripped", () => {
     const devOff = resolveRealmEnvOverlay({
       KANBANOS_REALM: "off",

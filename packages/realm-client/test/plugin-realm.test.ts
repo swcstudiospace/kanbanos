@@ -290,6 +290,23 @@ function req(
 }
 
 describe("RealmPlugin registration, discovery and health", () => {
+  it("F-8: omitting env resolves mode() from process.env (the transport default), not as unset", async () => {
+    const savedRealm = process.env.KANBANOS_REALM;
+    const savedRuntime = process.env.KANBANOS_RUNTIME_ENV;
+    process.env.KANBANOS_REALM = "off";
+    process.env.KANBANOS_RUNTIME_ENV = "development";
+    try {
+      const h = harness();
+      await h.plugin.refresh();
+      expect(h.plugin.mode()).toBe("off");
+    } finally {
+      if (savedRealm === undefined) delete process.env.KANBANOS_REALM;
+      else process.env.KANBANOS_REALM = savedRealm;
+      if (savedRuntime === undefined) delete process.env.KANBANOS_RUNTIME_ENV;
+      else process.env.KANBANOS_RUNTIME_ENV = savedRuntime;
+    }
+  });
+
   it("registers synchronously, refuses invocations while discovery is pending, then discovers and records fingerprint", async () => {
     const h = harness();
     expect(h.plugin.state()).toMatchObject({ lifecycle: "REGISTERED", health: "REGISTERED" });

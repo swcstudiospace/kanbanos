@@ -309,6 +309,26 @@ export function resolveRealmMode(
   // unknown-value note uses the first non-empty variant value, exactly
   // as `resolveRealmEnvOverlay` preserves it.
   const requested = realmModeClaimFromEnv(env);
+  if (requested === "off") {
+    // F-5: an `off` claim beside any `on` variant is a conflict, and the
+    // least-isolating value must not win: never honour the dev-only `off`
+    // here. Fail closed to `read_only`, matching the overlay's off+on
+    // mapping for routed-on plans, instead of widening past a canonical `on`.
+    let alsoOn = false;
+    for (const key of Object.keys(env)) {
+      if (key.toLowerCase() !== REALM_ENV_KEY.toLowerCase()) continue;
+      if (parseRealmModeEnv(env[key]) === "on") {
+        alsoOn = true;
+        break;
+      }
+    }
+    if (alsoOn) {
+      notes.push(
+        "KANBANOS_REALM conflicting on/off claims across case variants: staying read-only (fail closed)",
+      );
+      return { mode: "read_only", offHonoured: false, notes };
+    }
+  }
   let rawRequested: string | undefined;
   if (requested === undefined) {
     for (const key of Object.keys(env)) {
