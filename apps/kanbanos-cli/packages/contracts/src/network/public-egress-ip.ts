@@ -125,13 +125,34 @@ export function getPublicEgressIpBlockReason(value: string): PublicEgressIpBlock
   return undefined;
 }
 
+/**
+ * Parse a dotted-quad tail the way config-service parseIpv4Groups does:
+ * canonicalize IPv4 shorthand (octal `0177` → 127) via the WHATWG URL
+ * parser before decimal parsing, so both classifiers agree (F-3).
+ */
+function parseDottedTailOctets(tail: string): readonly number[] | null {
+  let candidate = tail;
+  if (/^[0-9a-fx.]+$/i.test(candidate)) {
+    try {
+      const canonical = new URL(`http://${candidate}`).hostname.toLowerCase().replace(/\.+$/, "");
+      if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(canonical)) candidate = canonical;
+    } catch {
+      // Keep the original candidate; the decimal parse below decides.
+    }
+  }
+  const parts = candidate.split(".");
+  if (parts.length !== 4) return null;
+  const octets = parts.map((part) => (/^\d{1,3}$/.test(part) ? Number(part) : Number.NaN));
+  return octets.every((octet) => octet >= 0 && octet <= 255) ? octets : null;
+}
+
 /** Parse an IPv6 literal (incl. dotted tail) into 8 groups, or null. */
 function parseIpv6Groups(value: string): readonly number[] | null {
   let hostname = value;
   const dottedTail = hostname.match(/(\d{1,3}(?:\.\d{1,3}){3})$/);
   if (dottedTail) {
-    const octets = dottedTail[1].split(".").map(Number);
-    if (octets.some((octet) => octet > 255)) return null;
+    const octets = parseDottedTailOctets(dottedTail[1]);
+    if (!octets) return null;
     if (dottedTail.index === 0 || hostname[dottedTail.index - 1] !== ":") return null;
     const hi = ((octets[0] << 8) | octets[1]).toString(16);
     const lo = ((octets[2] << 8) | octets[3]).toString(16);
@@ -181,6 +202,12 @@ function getEmbeddedIpv4BlockReason(value: string): string | undefined {
     // IPv4-compatible ::/96 (deprecated) embeds IPv4 in the low 32 bits;
     // config-service classifies this embedding, so block here too (F-6).
     // :: and ::1 are already range-blocked above.
+    candidates.push([g6 >> 8, g6 & 255, g7 >> 8, g7 & 255]);
+  }
+  if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0xffff) {
+    // IPv4-mapped ::ffff:0.0.0.0/96 embeds IPv4 in the low 32 bits;
+    // mirrored here (not left to BlockList alone) so a shorthand dotted
+    // tail (0177 → 127, F-3) classifies by the canonicalized groups.
     candidates.push([g6 >> 8, g6 & 255, g7 >> 8, g7 & 255]);
   }
   if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0xffff && g5 === 0) {

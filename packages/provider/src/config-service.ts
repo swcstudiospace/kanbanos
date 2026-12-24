@@ -533,10 +533,13 @@ export interface ProviderFetchOptions {
   /**
    * Per-hop destination check (e.g. DNS/public-egress) applied to the
    * initial URL and every redirect target, literal IPs included. Returning
-   * addresses pins the connection to them (F-70); a void return is a
-   * legacy validate-only hook, honored with or without a dispatcher
-   * factory (plain fetch, no addresses to pin). Omitting the hook
-   * entirely also keeps the legacy plain-fetch behavior (F-4).
+   * addresses pins the connection to them (F-70). A void return is a
+   * validate-only hook honored only for literal-IP (and bare localhost
+   * without a dispatcher factory) targets, which fetch plain with no
+   * addresses to pin; for DNS names a void return — like omitting the
+   * hook entirely — fails closed in pinFetchTarget instead of falling
+   * back to unpinned plain fetch, with or without a dispatcher factory
+   * (F-4).
    */
   readonly assertDestination?: (
     url: URL,

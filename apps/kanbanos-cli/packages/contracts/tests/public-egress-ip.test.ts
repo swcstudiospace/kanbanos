@@ -10,6 +10,7 @@ describe("public egress IP classifier", () => {
     ["fec0::1", "site-local IPv6 address"],
     ["fed0::1", "site-local IPv6 address"],
     ["::ffff:7f00:1", "loopback IPv4 address"],
+    ["::ffff:0177.0.0.1", "loopback IPv4 address"],
     ["::ffff:a9fe:a9fe", "link-local IPv4 address"],
     ["64:ff9b::a9fe:a9fe", "link-local IPv4 address"],
     ["64:ff9b:1:a9fe:a9fe::", "link-local IPv4 address"],

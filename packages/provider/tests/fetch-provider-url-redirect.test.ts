@@ -202,7 +202,7 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     expect(response.status).toBe(200);
   });
 
-  it("fails closed for DNS names over http without a dispatcher, honors void assertDestination with a dispatcher factory (F-4), and rejects double-trailing-dot local names", async () => {
+  it("fails closed for DNS names over http without a dispatcher, rejects void assertDestination with a dispatcher factory (F-4), and rejects double-trailing-dot local names", async () => {
     globalThis.fetch = vi.fn(async () => new Response("ok", { status: 200 })) as typeof fetch;
     await expect(
       fetchProviderUrl(
