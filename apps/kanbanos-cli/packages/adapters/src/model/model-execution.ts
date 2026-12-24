@@ -966,14 +966,13 @@ const OPENAI_COMPATIBLE_CANONICAL_ORIGINS = [
 const MULTI_TENANT_GATEWAY_ORIGINS: ReadonlySet<string> = new Set([
   "https://gateway.ai.cloudflare.com",
   "https://ai-gateway.vercel.sh",
-  // F-33: aggregator/gateway origins where tenancy is selected
+  // F-33/F-34: aggregator origins where tenancy is selected
   // path-side or credential-side on a shared host: canonical membership
   // plus a same-bundle configured baseUrl must never admit them without
-  // the local env pin (the SDK builds the URL from that baseUrl).
-  // F-35: aggregator origins (openrouter/x.ai/opencode/zenmux/gitlab/
-  // aimlapi/nano-gpt/huggingface/kilo) are canonical-admitted via the
-  // configured baseUrl like other canonical origins; only path-tenanted
-  // gateways above require an env pin.
+  // the local env pin (the SDK builds the URL from that baseUrl), so an
+  // imported config cannot route the credential/body to an
+  // attacker-selected aggregator tenant unpinned.
+  "https://openrouter.ai",
 ]);
 const PATH_TENANTED_GATEWAY_ORIGINS: ReadonlySet<string> = new Set([
   "https://gateway.ai.cloudflare.com",

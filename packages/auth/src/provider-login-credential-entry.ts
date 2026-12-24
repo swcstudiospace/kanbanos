@@ -442,17 +442,13 @@ export function credentialEntryResult(
   nowMs: number,
 ): CredentialEntryResult & Promise<CredentialEntryResult> {
   if (flow.providerId === "google-vertex") {
-    // F-36: run all synchronously-decidable validation synchronously (sync
-    // throws, pre-PR contract) instead of returning a bare promise whose
-    // failures become unhandled rejections; attach resolved fields to the
-    // hybrid (like the non-vertex branch) and a catch sink so a
-    // non-awaiting caller's rejection is never unhandled — awaiting
-    // callers still observe the rejection via the returned promise.
-    requireField(flow.fields, "adcPath");
-    const vertexProject = (flow.fields["project"] ?? "").trim();
-    const vertexLocation = (flow.fields["location"] ?? "").trim();
-    if (vertexProject.length > 0 && !/^[A-Za-z0-9][A-Za-z0-9-]*$/.test(vertexProject)) throw new AuthError("invalid_credential", "project is invalid");
-    if (vertexLocation.length > 0 && !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(vertexLocation)) throw new AuthError("invalid_credential", "location is invalid");
+    // F-35: do not throw synchronously for google-vertex — callers (and
+    // tests) use `expect(credentialEntryResult(...)).rejects`, and a sync
+    // throw escapes before expect() is constructed. Let the async entry
+    // point reject instead; attach resolved fields to the hybrid (like
+    // the non-vertex branch) and a catch sink so a non-awaiting caller's
+    // rejection is never unhandled — awaiting callers still observe the
+    // rejection via the returned promise.
     const promise = credentialEntryResultAsync(flow, nowMs);
     const hybrid = promise as CredentialEntryResult & Promise<CredentialEntryResult>;
     void promise.then((result) => { Object.assign(hybrid, result); }).catch(() => undefined);

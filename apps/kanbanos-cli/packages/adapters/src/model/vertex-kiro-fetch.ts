@@ -649,7 +649,7 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
   let changed = false;
   // F-38: inlineData/fileData/executableCode/codeExecutionResult subtrees are
   // legitimate non-text model payload (base64 media, generated code, output).
-  const KEEP_PAYLOAD_KEYS = new Set(["functionCall", "function_call", "functionResponse", "function_response", "functionRequest", "function_request", "function_result", "functionResult", "toolCall", "tool_call", "toolUse", "tool_use", "toolResult", "tool_result", "args", "arguments", "inlineData", "inline_data", "fileData", "file_data", "executableCode", "executable_code", "codeExecutionResult", "code_execution_result"]);
+  const KEEP_PAYLOAD_KEYS = new Set(["functionCall", "function_call", "functionResponse", "function_response", "functionRequest", "function_request", "function_result", "functionResult", "toolCall", "tool_call", "toolUse", "tool_use", "toolResult", "tool_result", "args", "arguments", "fileData", "file_data"]);
   // F-33: collect kept tool-payload subtrees BEFORE any blanking (the
   // post-blanking unit collection cannot protect them). A payload value
   // under a KEEP_PAYLOAD_KEYS key — or a whole TOOL_ITEM_TYPES node — is

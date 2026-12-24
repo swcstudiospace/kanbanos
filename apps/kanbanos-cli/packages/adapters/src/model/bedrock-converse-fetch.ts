@@ -1131,15 +1131,14 @@ function verifyBedrockCallerIdentity(
  * `/chat/completions` suffix (an attacker prefix such as
  * `/attacker-prefix` or an encoded dot segment must be refused, not
  * carried verbatim into the signed converse-stream URL). */
-function assertCanonicalBedrockBase(base: URL, regionPin?: string): void {
+function assertCanonicalBedrockBase(base: URL, _regionPin?: string): void {
   const hostRegion = /^bedrock-runtime\.([a-z0-9-]+)\.amazonaws\.com(?:\.cn)?\.?$/.exec(base.hostname)?.[1];
-  // F-32/F-36: host must be exactly the pinned/credential region's canonical
-  // host (partition suffix matches region, e.g. cn-* -> .com.cn), and no
+  // F-32/F-36: any known-region canonical Bedrock host is admitted as the
+  // template/base here; the caller repoints it to the pinned/credential
+  // region's canonical host (partition suffix derived from the pinned
+  // region, e.g. cn-* -> .com.cn) before signing, so the shipped
+  // us-east-1 template host must not be required to equal the pin. No
   // path prefix beyond the SDK's /chat/completions suffix is signed.
-  const expectedHost = regionPin !== undefined
-    ? `bedrock-runtime.${regionPin}.${regionPin.startsWith("cn-") ? "amazonaws.com.cn" : "amazonaws.com"}`
-    : undefined;
-  const actualHost = base.hostname.endsWith(".") ? base.hostname.slice(0, -1) : base.hostname;
   const cleanPath = base.pathname.replace(/\/+$/, "");
   const hasDotSegment = base.pathname.split("/").some((segment) => {
     let decoded = segment;
@@ -1149,7 +1148,6 @@ function assertCanonicalBedrockBase(base: URL, regionPin?: string): void {
   if (
     base.protocol !== "https:" || base.port !== "" || base.username !== "" || base.password !== "" ||
     base.search !== "" || base.hash !== "" || hostRegion === undefined || !KNOWN_AWS_REGIONS.has(hostRegion) ||
-    (expectedHost !== undefined && actualHost !== expectedHost) ||
     (cleanPath !== "" && cleanPath !== "/chat/completions") ||
     hasDotSegment
   ) {
