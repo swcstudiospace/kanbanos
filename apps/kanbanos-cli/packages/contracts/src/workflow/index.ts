@@ -414,9 +414,6 @@ export const WorkflowRunSnapshotSchema = z.object({
       z.object({
         iterations: z.number().int().nonnegative(),
         verdict: z.enum(["pass", "fail"]),
-        /** Fail-verdict reopen proposals persisted with the verdict but not
-         * yet applied; replayed on resume after a crash mid-reopen. */
-        pendingReopens: z.array(WorkflowCriticReopenProposalSchema).optional(),
       }),
     )
     .optional(),
@@ -833,15 +830,6 @@ export interface WorkflowStorePort {
     options?: { signal?: AbortSignal },
   ): Promise<{ path: string; relativePath: string }>;
   writeSnapshot(snapshot: WorkflowRunSnapshot, options?: { signal?: AbortSignal }): Promise<void>;
-  /** Compare-and-swap: write `next` only if the stored snapshot still equals
-   * `expected` (full-value comparison, not just updatedAt). Returns false —
-   * writing nothing — when a peer changed the snapshot first. Optional so
-   * stores without CAS keep working; callers fall back to re-read + check. */
-  writeSnapshotIfUnchanged?(
-    expected: WorkflowRunSnapshot,
-    next: WorkflowRunSnapshot,
-    options?: { signal?: AbortSignal },
-  ): Promise<boolean>;
 }
 
 export interface WorkflowDefinitionStorePort {

@@ -128,21 +128,6 @@ export class NodeWorkflowStore implements WorkflowStorePort {
     await this.upsertIndex(snapshot, options?.signal);
   }
 
-  async writeSnapshotIfUnchanged(
-    expected: WorkflowRunSnapshot,
-    next: WorkflowRunSnapshot,
-    options?: { signal?: AbortSignal },
-  ): Promise<boolean> {
-    throwIfAborted(options?.signal, "Workflow snapshot write cancelled");
-    WorkflowRunSnapshotSchema.parse(next);
-    const current = await this.readRun(next.runId, options);
-    // Full-value comparison: updatedAt alone ties within the same millisecond.
-    if (!current || JSON.stringify(current) !== JSON.stringify(expected)) return false;
-    await writeJsonFile(this.snapshotPath(next.runId), next, options?.signal);
-    await this.upsertIndex(next, options?.signal);
-    return true;
-  }
-
   private async upsertIndex(snapshot: WorkflowRunSnapshot, signal?: AbortSignal): Promise<void> {
     const index = await this.readIndex(signal);
     const item: WorkflowRunListItem = {

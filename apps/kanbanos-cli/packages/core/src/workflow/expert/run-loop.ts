@@ -32,10 +32,6 @@ export async function continueRun(
   });
 
   try {
-    // Persist the entry (resume-repaired / budget-reset) snapshot before
-    // dispatch, so the catch below re-reading the store sees it instead of
-    // the pre-resume snapshot whose cleared budgets would resurrect.
-    await ctx.store.writeSnapshot(snapshot, { signal: options.abortSignal });
     for (const phaseId of ctx.definition.phaseOrder) {
       const phaseDefinition = ctx.getPhaseDefinition(phaseId);
       if (phaseDefinition.behavior === "complete") {
@@ -46,12 +42,8 @@ export async function continueRun(
       const phase = snapshot.phases.find((item) => item.phase === phaseDefinition.phase);
       // A critic phase only counts as done once a passing verdict is on record.
       if (
-        (phase?.status === "completed" &&
-          (phaseDefinition.behavior !== "critic" ||
-            snapshot.critics?.[phaseDefinition.phase]?.verdict === "pass")) ||
-        // A persisted pass verdict alone also completes a critic phase whose
-        // completed snapshot never landed before a crash.
-        (phaseDefinition.behavior === "critic" &&
+        phase?.status === "completed" &&
+        (phaseDefinition.behavior !== "critic" ||
           snapshot.critics?.[phaseDefinition.phase]?.verdict === "pass")
       ) {
         continue;
@@ -104,24 +96,11 @@ export async function continueRun(
     const schedulerSnapshot = (error as { snapshot?: ExpertWorkflowRunSnapshot } | null)?.snapshot;
     // Merge (not replace) budgets from the persisted snapshot and any
     // scheduler snapshot on the error: a crash between the scheduler's
-    // writeSnapshot and this catch is recovered from `stored`. But when the
-    // stored snapshot predates the in-memory entry snapshot (the entry
-    // write above normally prevents this), the in-memory snapshot's
-    // non-budget fields and its reset budgets win — otherwise re-reading
-    // the store resurrects the pre-resume graph and cleared budgets.
-    const storedIsOlder = stored.updatedAt < snapshot.updatedAt;
+    // writeSnapshot and this catch is recovered from `stored`.
     const latest = {
-      ...(storedIsOlder ? snapshot : stored),
-      critics: {
-        ...(storedIsOlder ? {} : stored.critics),
-        ...snapshot.critics,
-        ...schedulerSnapshot?.critics,
-      },
-      errorStreaks: {
-        ...(storedIsOlder ? {} : stored.errorStreaks),
-        ...snapshot.errorStreaks,
-        ...schedulerSnapshot?.errorStreaks,
-      },
+      ...stored,
+      critics: { ...stored.critics, ...schedulerSnapshot?.critics },
+      errorStreaks: { ...stored.errorStreaks, ...schedulerSnapshot?.errorStreaks },
     };
     const errorMessage = error instanceof Error ? error.message : String(error);
     if (options.abortSignal?.aborted) {

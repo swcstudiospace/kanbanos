@@ -110,16 +110,7 @@ export class WorkflowGraphScheduler {
 
       if (consecutiveErrors >= maxConsecutiveErrors) {
         if (active.size > 0) {
-          // Drain in completion (settlement) order, not start order: the
-          // consecutive-error streak depends on that order. Promise.all
-          // discards it.
-          const pending = new Map(active);
-          const settled: Array<(typeof pending extends Map<string, infer V> ? V : never) extends Promise<infer T> ? T : never> = [];
-          while (pending.size > 0) {
-            const outcome = await Promise.race(pending.values());
-            pending.delete(outcome.nodeId);
-            settled.push(outcome);
-          }
+          const settled = await Promise.all(active.values());
           snapshot = mergeSettledOutcomes(snapshot, settled, options.phase, consecutiveErrors);
           consecutiveErrors = snapshot.errorStreaks?.[options.phase] ?? consecutiveErrors;
           await this.writeSnapshot(snapshot, { signal: options.abortSignal });
@@ -232,12 +223,8 @@ export class WorkflowGraphScheduler {
   }
 }
 
-/** Fold concurrently-settled outcomes (in completion order) into one snapshot.
- * Each outcome is branched from a pre-drain snapshot, so only its own node's
- * state may be taken from it: its node, its activities (matched by nodeId),
- * and artifacts referenced by those activities. Everything else — other
- * nodes, collections, edges, critics, phases, session links — stays with the
- * merged snapshot, so a stale outcome cannot clobber a concurrent update. */
+/** Fold concurrently-settled outcomes into one snapshot instead of letting
+ * the last stale outcome clobber earlier nodes/activities/artifacts. */
 function mergeSettledOutcomes(
   base: WorkflowGraphSchedulerRunResult["snapshot"],
   settled: Array<{ nodeId: string; ok: boolean; snapshot: WorkflowGraphSchedulerRunResult["snapshot"] }>,
@@ -248,47 +235,20 @@ function mergeSettledOutcomes(
   for (const outcome of settled) {
     const s = outcome.snapshot;
     const nodeById = new Map(merged.graph.nodes.map((n) => [n.id, n]));
-    const baseNodeIds = new Set(base.graph.nodes.map((n) => n.id));
-    for (const n of s.graph.nodes) {
-      // Own node, plus nodes added concurrently that base never had.
-      if (n.id === outcome.nodeId || !baseNodeIds.has(n.id)) nodeById.set(n.id, n);
-    }
+    for (const n of s.graph.nodes) if (n.id === outcome.nodeId) nodeById.set(n.id, n);
     const actById = new Map(merged.activities.map((a) => [a.activityId, a]));
-    const ownArtifactPaths = new Set<string>();
-    for (const a of s.activities) {
-      if (a.nodeId !== outcome.nodeId) continue;
-      actById.set(a.activityId, a);
-      if (a.artifactPath) ownArtifactPaths.add(a.artifactPath);
-      for (const p of a.outputArtifactPaths) ownArtifactPaths.add(p);
-    }
+    for (const a of s.activities) actById.set(a.activityId, a);
     const artByPath = new Map(merged.artifacts.map((a) => [a.path, a]));
-    for (const a of s.artifacts) {
-      // Only artifacts this node produced, and never overwrite a folded one.
-      if (ownArtifactPaths.has(a.path) && !artByPath.has(a.path)) artByPath.set(a.path, a);
-    }
-    // Collections/edges: union-only. Take collections/edges this outcome
-    // added over base; never replace merged ones with its stale copies.
-    const edgeKey = (e: { from: string; to: string }) => `${e.from}->${e.to}`;
-    const edges = [...merged.graph.edges];
-    const seenEdges = new Set(edges.map(edgeKey));
-    for (const e of s.graph.edges) {
-      if (!seenEdges.has(edgeKey(e))) { seenEdges.add(edgeKey(e)); edges.push(e); }
-    }
-    const collections = [...(merged.graph.collections ?? [])];
-    const collById = new Map(collections.map((c) => [c.collectionId, c]));
-    for (const c of s.graph.collections ?? []) {
-      if (!collById.has(c.collectionId)) { collById.set(c.collectionId, c); collections.push(c); }
-    }
+    for (const a of s.artifacts) artByPath.set(a.path, a);
+    const streaks: Record<string, number> = { ...merged.errorStreaks };
+    for (const [k, v] of Object.entries(s.errorStreaks ?? {})) streaks[k] = Math.max(streaks[k] ?? 0, v);
     merged = {
-      ...merged,
+      ...s,
       activities: [...actById.values()],
       artifacts: [...artByPath.values()],
-      graph: {
-        collections: merged.graph.collections === undefined && collections.length === 0 ? undefined : collections,
-        edges,
-        nodes: [...nodeById.values()],
-      },
-      updatedAt: s.updatedAt,
+      critics: { ...merged.critics, ...s.critics },
+      errorStreaks: streaks,
+      graph: { ...merged.graph, collections: s.graph.collections ?? merged.graph.collections, edges: s.graph.edges.length ? s.graph.edges : merged.graph.edges, nodes: [...nodeById.values()] },
     };
     streak = outcome.ok ? 0 : streak + 1;
   }

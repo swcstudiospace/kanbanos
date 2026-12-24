@@ -79,45 +79,6 @@ class MemoryWorkflowStore implements WorkflowStorePort {
   async writeSnapshot(snapshot: ExpertWorkflowRunSnapshot): Promise<void> {
     this.snapshots.set(snapshot.runId, snapshot);
   }
-
-  async writeSnapshotIfUnchanged(
-    expected: ExpertWorkflowRunSnapshot,
-    next: ExpertWorkflowRunSnapshot,
-  ): Promise<boolean> {
-    const current = this.snapshots.get(next.runId);
-    if (!current || JSON.stringify(current) !== JSON.stringify(expected)) return false;
-    this.snapshots.set(next.runId, next);
-    return true;
-  }
-}
-
-function makeRunningSnapshot(
-  runId: string,
-  sessionId: string,
-  updatedAt: string,
-): ExpertWorkflowRunSnapshot {
-  return {
-    activities: [],
-    artifacts: [],
-    createdAt: updatedAt,
-    cwd: "/repo",
-    graph: {
-      edges: [],
-      nodes: [{ dependsOn: [], id: "phase:clarify", kind: "phase", phase: "clarify", status: "active", title: "Clarify" }],
-    },
-    kind: "expert",
-    phaseOrder: ["clarify"],
-    phases: [{ phase: "clarify", status: "active" }],
-    recoveryActions: [],
-    runId,
-    schemaVersion: 1,
-    sessionId,
-    sessionLinks: [],
-    status: "running",
-    strategy: DEFAULT_EXPERT_WORKFLOW_STRATEGY,
-    task: "work",
-    updatedAt,
-  };
 }
 
 function criticRunner(phases: string[], critic: () => object): ExpertWorkflowAgentRunner {
@@ -567,14 +528,19 @@ describe("ExpertWorkflowRuntime", () => {
   });
 
   it.each([
-    { message: "without proposing any node", name: "no reopen proposal", proposals: [] as never[], criticRuns: 1 },
+    { name: "no reopen proposal", proposals: [], criticRuns: 1 },
     {
-      message: "none of its proposed nodes can be reopened",
       name: "no proposal that can be reopened",
       proposals: [{ nodeId: "missing-node", reason: "unknown node" }],
       criticRuns: 1,
     },
-  ])("holds the run when a failing critic has $name", async ({ proposals, criticRuns, message }) => {
+    {
+      name: "the iteration limit",
+      proposals: [{ nodeId: "phase:exec", reason: "still failing" }],
+      // Two reopenings are allowed per node, then the limit of three is spent.
+      criticRuns: 3,
+    },
+  ])("holds the run when a failing critic has $name", async ({ proposals, criticRuns }) => {
     const store = new MemoryWorkflowStore();
     const phases: string[] = [];
     let verdict: "pass" | "fail" = "fail";
@@ -588,9 +554,6 @@ describe("ExpertWorkflowRuntime", () => {
 
     expect(held.status).toBe("paused");
     expect(held.snapshot?.failure?.phase).toBe("final_critic");
-    expect(held.snapshot?.failure?.message).toContain(message);
-    expect(held.snapshot?.failure?.code).toBe("final_critic_not_passed");
-    expect(store.events.map((event) => event.type)).not.toContain("critic_iteration_limit_reached");
     expect(held.snapshot?.recoveryActions.map((action) => action.action)).toContain("retry");
     expect(phases.filter((phase) => phase === "final_critic")).toHaveLength(criticRuns);
     expect(store.artifacts.has("wf_critic_hold/report.md")).toBe(false);
@@ -601,49 +564,6 @@ describe("ExpertWorkflowRuntime", () => {
 
     expect(resumed.status).toBe("completed");
     expect(resumed.snapshot?.failure).toBeUndefined();
-  });
-
-  it("holds via the iteration-limit branch when each fail reopens a fresh node", async () => {
-    const store = new MemoryWorkflowStore();
-    const phases: string[] = [];
-    const sequence = ["phase:exec", "phase:clarify", "phase:meta_prompt"];
-    let criticCalls = 0;
-    const runtime = new ExpertWorkflowRuntime({
-      agentRunner: {
-        run: async (input) => {
-          phases.push(input.phase);
-          if (input.phase === "final_critic") {
-            const nodeId = sequence[Math.min(criticCalls++, sequence.length - 1)];
-            return {
-              response: JSON.stringify({
-                reasoning: "still failing",
-                reopenProposals: [{ nodeId, reason: "rework" }],
-                verdict: "fail",
-              }),
-              sessionId: `sess-critic-${criticCalls}`,
-            };
-          }
-          return { response: `# ${input.phase}\n\nok`, sessionId: `sess-${input.phase}` };
-        },
-      },
-      createRunId: () => "wf_critic_limit",
-      store,
-    });
-
-    const held = await runtime.start({ cwd: "/repo", task: "ship unmet criteria" });
-
-    // Every iteration reopened a distinct node (under the per-node cap of 2),
-    // so the loop itself spent all 3 iterations and exited at the limit.
-    expect(held.status).toBe("paused");
-    expect(held.snapshot?.failure?.message).toContain("iteration limit reached");
-    expect(phases.filter((p) => p === "final_critic")).toHaveLength(3);
-    expect(phases.filter((p) => p === "exec")).toHaveLength(4);
-    const types = store.events.map((event) => event.type);
-    expect(types.filter((t) => t === "critic_iteration_limit_reached")).toHaveLength(1);
-    expect(types.indexOf("critic_iteration_limit_reached")).toBeLessThan(types.indexOf("workflow_paused"));
-    expect(
-      store.events.filter((e) => e.type === "critic_started").map((e) => e.payload?.iteration),
-    ).toEqual([1, 2, 3]);
   });
 
   it("keeps the critic iteration budget across an interrupted run", async () => {
@@ -671,13 +591,11 @@ describe("ExpertWorkflowRuntime", () => {
     // Restore what was on disk after the first verdict, as if the process died there.
     await store.writeSnapshot(interrupted!);
 
-    // The owning session may be live: never held. A new process (different
-    // session) holds the previous process's in-flight run.
-    await expect(
-      holdInterruptedWorkflowRuns({ cwd: "/repo", sessionId: "sess-owner", store }),
-    ).resolves.toEqual([]);
     await expect(
       holdInterruptedWorkflowRuns({ cwd: "/repo", sessionId: "sess-other", store }),
+    ).resolves.toEqual([]);
+    await expect(
+      holdInterruptedWorkflowRuns({ cwd: "/repo", sessionId: "sess-owner", store }),
     ).resolves.toEqual(["wf_interrupted"]);
     expect(store.snapshots.get("wf_interrupted")?.status).toBe("paused");
 
@@ -728,7 +646,7 @@ describe("ExpertWorkflowRuntime", () => {
       status: "running",
     });
     await expect(
-      holdInterruptedWorkflowRuns({ cwd: "/repo", sessionId: "sess-new-process", store }),
+      holdInterruptedWorkflowRuns({ cwd: "/repo", sessionId: "sess-owner", store }),
     ).resolves.toEqual(["wf_streak"]);
     const interruptedSnap = store.snapshots.get("wf_streak");
     expect(interruptedSnap?.failure?.code).toBe("interrupted");
@@ -852,141 +770,6 @@ describe("ExpertWorkflowRuntime", () => {
         "workflow_session_linked",
       ]),
     );
-  });
-
-  it("holds previous-process runs despite a throwing handler, and never clobbers a peer write", async () => {
-    const store = new MemoryWorkflowStore();
-    await store.writeSnapshot(makeRunningSnapshot("wf_a", "sess-prev", "2026-05-05T00:00:02.000Z"));
-    await store.writeSnapshot(makeRunningSnapshot("wf_b", "sess-prev", "2026-05-05T00:00:01.000Z"));
-    await store.writeSnapshot(makeRunningSnapshot("wf_own", "sess-new", "2026-05-05T00:00:03.000Z"));
-
-    const held = await holdInterruptedWorkflowRuns({
-      cwd: "/repo",
-      onWorkflowEvent: () => { throw new Error("listener down"); },
-      sessionId: "sess-new",
-      store,
-    });
-
-    expect(held.sort()).toEqual(["wf_a", "wf_b"]);
-    expect(store.snapshots.get("wf_a")?.status).toBe("paused");
-    expect(store.snapshots.get("wf_b")?.status).toBe("paused");
-    expect(store.snapshots.get("wf_own")?.status).toBe("running");
-
-    // CAS: a peer write landing between read and commit wins.
-    const store2 = new MemoryWorkflowStore();
-    await store2.writeSnapshot(makeRunningSnapshot("wf_peer", "sess-prev", "2026-05-05T00:00:01.000Z"));
-    const originalAppend = store2.appendEvent.bind(store2);
-    store2.appendEvent = async (event) => {
-      await originalAppend(event);
-      const current = store2.snapshots.get("wf_peer")!;
-      await store2.writeSnapshot({ ...current, task: "peer write", updatedAt: "2026-05-05T00:00:09.000Z" });
-    };
-    await expect(
-      holdInterruptedWorkflowRuns({ cwd: "/repo", sessionId: "sess-new", store: store2 }),
-    ).resolves.toEqual([]);
-    expect(store2.snapshots.get("wf_peer")?.status).toBe("running");
-    expect(store2.snapshots.get("wf_peer")?.task).toBe("peer write");
-  });
-
-  it("completes a critic phase whose pass landed at the limit before its completed snapshot", async () => {
-    const store = new MemoryWorkflowStore();
-    const phases: string[] = [];
-    const runtime = new ExpertWorkflowRuntime({
-      agentRunner: criticRunner(phases, () => ({ verdict: "pass" })),
-      createRunId: () => "wf_pass_limit",
-      store,
-    });
-    const done = await runtime.start({ cwd: "/repo", sessionId: "sess-owner", task: "ship" });
-    expect(done.status).toBe("completed");
-    // Crash after verdict+write at iteration==max, before phase completed.
-    await store.writeSnapshot({
-      ...done.snapshot!,
-      critics: { final_critic: { iterations: 3, verdict: "pass" } },
-      failure: { code: "interrupted", kind: "unknown", message: "interrupted", recoverable: true, retryable: true },
-      graph: {
-        ...done.snapshot!.graph,
-        nodes: done.snapshot!.graph.nodes.map((n) => (n.id === "phase:final_critic" ? { ...n, status: "pending" as const } : n)),
-      },
-      phases: done.snapshot!.phases.map((p) => (p.phase === "final_critic" ? { ...p, completedAt: undefined, status: "pending" as const } : p)),
-      status: "paused",
-    });
-    phases.length = 0;
-
-    const resumed = await runtime.resume({ cwd: "/repo", runId: "wf_pass_limit" });
-
-    expect(resumed.status).toBe("completed");
-    expect(phases).not.toContain("final_critic");
-  });
-
-  it("replays persisted fail proposals whose reopens never landed", async () => {
-    const store = new MemoryWorkflowStore();
-    const phases: string[] = [];
-    let criticVerdict: "pass" | "fail" = "pass";
-    const runtime = new ExpertWorkflowRuntime({
-      agentRunner: criticRunner(phases, () => ({ verdict: criticVerdict })),
-      createRunId: () => "wf_pending_replay",
-      store,
-    });
-    const done = await runtime.start({ cwd: "/repo", sessionId: "sess-owner", task: "ship" });
-    expect(done.status).toBe("completed");
-    // Crash after the fail verdict (with proposals) but before any reopen.
-    await store.writeSnapshot({
-      ...done.snapshot!,
-      critics: {
-        final_critic: {
-          iterations: 1,
-          pendingReopens: [{ nodeId: "phase:exec", reason: "rework" }],
-          verdict: "fail",
-        },
-      },
-      failure: { code: "interrupted", kind: "unknown", message: "interrupted", recoverable: true, retryable: true },
-      phases: done.snapshot!.phases.map((p) => (p.phase === "final_critic" ? { ...p, completedAt: undefined, status: "pending" as const } : p)),
-      status: "paused",
-    });
-    phases.length = 0;
-    store.events.length = 0;
-
-    const resumed = await runtime.resume({ cwd: "/repo", runId: "wf_pending_replay" });
-
-    expect(resumed.status).toBe("completed");
-    expect(phases.filter((p) => p === "exec")).toHaveLength(1);
-    expect(store.events.map((e) => e.type)).toContain("node_reopened");
-    expect(
-      store.events.filter((e) => e.type === "critic_started").map((e) => e.payload?.iteration),
-    ).toEqual([2]);
-  });
-
-  it("preserves error streaks when retrying an interrupted hold", async () => {
-    const store = new MemoryWorkflowStore();
-    const phases: string[] = [];
-    const runtime = new ExpertWorkflowRuntime({
-      agentRunner: {
-        run: async (input) => {
-          phases.push(input.phase);
-          if (input.phase === "exec") throw new Error("node failed");
-          return {
-            response: input.phase === "final_critic" ? JSON.stringify({ verdict: "pass" }) : `# ${input.phase}`,
-            sessionId: `sess-${input.phase}`,
-          };
-        },
-      },
-      createRunId: () => "wf_retry_streak",
-      store,
-    });
-    const held = await runtime.start({ cwd: "/repo", sessionId: "sess-owner", task: "flaky" });
-    expect(held.status).toBe("paused");
-    await store.writeSnapshot({
-      ...held.snapshot!,
-      errorStreaks: { exec: 2 },
-      failure: { ...held.snapshot!.failure!, code: "interrupted" },
-    });
-    phases.length = 0;
-
-    const retried = await runtime.retry({ cwd: "/repo", runId: "wf_retry_streak" });
-
-    expect(retried.status).toBe("paused");
-    expect(phases.filter((p) => p === "exec")).toHaveLength(1);
-    expect(retried.snapshot?.errorStreaks?.exec).toBe(3);
   });
 
   it("marks the latest run cancelled", async () => {
