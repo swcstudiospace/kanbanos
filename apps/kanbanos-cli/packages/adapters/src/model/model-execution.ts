@@ -428,13 +428,21 @@ export class AiSdkModelExecution {
       // time; kinds without an SDK default (openai-compatible) still fail
       // closed because there is no default origin to pin to.
       const sdkDefaultBaseUrl =
-        providerConfig.kind === "openai"
-          ? "https://api.openai.com/v1"
-          : providerConfig.kind === "anthropic"
-            ? "https://api.anthropic.com/v1"
-            : providerConfig.kind === "google"
-              ? "https://generativelanguage.googleapis.com/v1beta"
-              : undefined;
+        providerConfig.providerOptions?.apiFormat === "gitlab-duo-agent"
+          ? // F-5: a Duo provider with a missing baseURL relied on the
+            // gitlab.com origin (wrapper rewrite), not the Anthropic SDK
+            // default — pinning api.anthropic.com made it throw.
+            "https://gitlab.com"
+          : providerConfig.kind === "openai" ||
+              providerConfig.kind === "openai-compatible"
+            ? // F-5: openai-compatible factories also defaulted to the
+              // OpenAI origin when baseURL was undefined.
+              "https://api.openai.com/v1"
+            : providerConfig.kind === "anthropic"
+              ? "https://api.anthropic.com/v1"
+              : providerConfig.kind === "google"
+                ? "https://generativelanguage.googleapis.com/v1beta"
+                : undefined;
       const trimmedBaseUrl = providerConfig.baseURL?.trim() || sdkDefaultBaseUrl || "";
       if (!trimmedBaseUrl) throw new Error("供应商 baseURL 未配置");
       if (trimmedBaseUrl) {
@@ -667,6 +675,11 @@ export class AiSdkModelExecution {
               verbatim: true,
               signal: hopSignal,
             } as Parameters<typeof dns.lookup>[1]);
+            // F-6: an empty answer set must fail closed here, not slip
+            // through the loopback-only check below as a vacuous pass.
+            if (answers.length === 0) {
+              throw new Error(`供应商请求 DNS 地址无效: ${target.protocol}//${target.host}`);
+            }
             // F-3: a DNS *name* (non-literal) for a local target must
             // resolve loopback-only; returning private-LAN answers would
             // let DNS rebinding aim the origin at arbitrary LAN services.
@@ -744,10 +757,14 @@ export class AiSdkModelExecution {
                       // dual-stack pinned set must not hand an IPv4
                       // address to an IPv6-constrained lookup (or vice
                       // versa). `hints` alone is not a family constraint.
+                      // F-7: numeric family overload (lookup(host, 4, cb)).
+                      const numericFamily = lookupOptions as unknown;
                       const wantedFamily =
-                        lookupOptions?.family === 4 || lookupOptions?.family === 6
-                          ? lookupOptions.family
-                          : undefined;
+                        numericFamily === 4 || numericFamily === 6
+                          ? numericFamily
+                          : lookupOptions?.family === 4 || lookupOptions?.family === 6
+                            ? lookupOptions.family
+                            : undefined;
                       const candidates = wantedFamily
                         ? pinned.filter((entry) => entry.family === wantedFamily)
                         : pinned;
@@ -999,10 +1016,22 @@ function hasHeader(headers: Record<string, string> | undefined, name: string): b
 function decodePathFullyForPin(pathname: string): string | null {
   // F-4: decode only valid %XX; bare % / %25 literal percent stays literal.
   let decoded = pathname;
+  const decoder = new TextDecoder("utf-8", { fatal: true });
   for (let i = 0; i < 32; i += 1) {
-    const next = decoded.replace(/%([0-9a-f]{2})/gi, (_m, hex: string) =>
-      String.fromCharCode(parseInt(hex, 16)),
-    );
+    let next: string;
+    try {
+      // F-4: UTF-8 fatal decoding of %-byte runs (see config-service
+      // decodePathFully); invalid/overlong sequences fail closed (null).
+      next = decoded.replace(/(?:%[0-9a-f]{2})+/gi, (run) => {
+        const bytes = new Uint8Array(run.length / 3);
+        for (let j = 0; j < bytes.length; j += 1) {
+          bytes[j] = parseInt(run.slice(j * 3 + 1, j * 3 + 3), 16);
+        }
+        return decoder.decode(bytes);
+      });
+    } catch {
+      return null;
+    }
     if (next === decoded) return decoded;
     decoded = next;
   }

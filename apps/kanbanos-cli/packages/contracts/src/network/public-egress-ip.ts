@@ -121,14 +121,14 @@ function parseIpLiteral(value: string): {
 }
 
 export function getIpAddressVersion(value: string): IpAddressVersion {
+  // F-2: a dotless numeric label (`2130706433`, `0x08080808`) canonicalizes
+  // via the URL parser to a dotted quad and is dialed as that literal, so
+  // it must report version 4 — agreeing with config-service
+  // parseIpv4Groups/isIpLiteralHost — instead of 0, which made
+  // version-keyed callers treat it as a single-label DNS name while the
+  // block reason still blocked/public-classified the canonical quad.
+  // Plain hex words (`deadbeef`) are not shorthand candidates and stay 0.
   const { version } = parseIpLiteral(value);
-  // F-1: key on the raw (pre-canonicalization) label shape. The canonical
-  // bare quad from parseIpLiteral always contains dots, so checking it
-  // made the dotless guard dead code (e.g. `2130706433`, `134744072`
-  // reported 4 instead of the documented 0 for dotless DNS labels).
-  // getPublicEgressIpBlockReason still blocks by the canonical quad.
-  const rawLabel = normalizeIpAddressLiteral(value).replace(/%25/gi, "%").split("%")[0] ?? "";
-  if (!rawLabel.includes(".") && !rawLabel.includes(":")) return 0;
   return version;
 }
 
@@ -292,10 +292,12 @@ function getEmbeddedIpv4BlockReason(value: string): string | undefined {
     // IPv4-translated ::ffff:0:0/96 (SIIT) embeds IPv4 in the low 32 bits.
     candidates.push([g6 >> 8, g6 & 255, g7 >> 8, g7 & 255]);
   }
-  // ISATAP identifier ::0:5efe:a.b.c.d embeds an IPv4 tunnel target; an
-  // overlapping transitional form (e.g. a 6to4 prefix) can carry a blocked
-  // ISATAP IPv4 even under a global-unicast prefix, so always classify it.
-  if (g4 === 0 && g5 === 0x5efe) {
+  // ISATAP identifier ::0:5efe:a.b.c.d embeds an IPv4 tunnel target.
+  // F-15: only classify it under a non-global-unicast or 6to4 prefix.
+  // Under ordinary global unicast the low 64 bits are a SLAAC IID, and
+  // an IID tail coincidentally forming a blocked IPv4 (e.g.
+  // 2606:...:0:5efe:7f00:1) must not over-block a legitimate provider.
+  if (g4 === 0 && g5 === 0x5efe && ((g0 & 0xe000) !== 0x2000 || g0 === 0x2002)) {
     candidates.push([g6 >> 8, g6 & 255, g7 >> 8, g7 & 255]);
   }
   if (g0 === 0x2002) {

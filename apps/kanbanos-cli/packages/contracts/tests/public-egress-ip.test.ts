@@ -40,7 +40,7 @@ describe("public egress IP classifier", () => {
 
   it("agrees on zone-id literals via the shared parse", () => {
     expect(getIpAddressVersion("fe80::1%eth0")).toBe(6);
-    expect(getIpAddressVersion("fe80:::1%eth0")).toBe(6);
+    expect(getIpAddressVersion("fe80:::1%eth0")).toBe(0);
     expect(getPublicEgressIpBlockReason("fe80:::1%eth0")).toMatchObject({
       reason: "unparseable IPv6 address",
       version: 0,
@@ -69,13 +69,15 @@ describe("public egress IP classifier", () => {
         reason: "loopback IPv4 address",
       });
     }
-    // F-6: dotless label is version 0 for callers; canonical quad still blocks.
-    expect(getIpAddressVersion("2130706433")).toBe(0);
+    // F-2: dotless numeric labels canonicalize (URL) to a quad, so they
+    // report version 4 like config-service parseIpv4Groups — callers
+    // keying on version===0 must not treat them as DNS names.
+    expect(getIpAddressVersion("2130706433")).toBe(4);
     expect(getPublicEgressIpBlockReason("2130706433")).toMatchObject({
       reason: "loopback IPv4 address",
     });
-    expect(getIpAddressVersion("12345")).toBe(0);
-    expect(getIpAddressVersion("0x08080808")).toBe(0);
+    expect(getIpAddressVersion("12345")).toBe(4);
+    expect(getIpAddressVersion("0x08080808")).toBe(4);
     expect(getPublicEgressIpBlockReason("0x08080808")).toBeUndefined();
     expect(getPublicEgressIpBlockReason("100.64.0.1")).toMatchObject({
       reason: "carrier-grade NAT IPv4 address",
@@ -118,12 +120,12 @@ describe("public egress IP classifier", () => {
     // F-5: plain hex words are DNS labels, not IPv4 shorthand candidates.
     expect(getIpAddressVersion("deadbeef")).toBe(0);
     expect(getIpAddressVersion("1e2")).toBe(0);
-    expect(getIpAddressVersion("134744072")).toBe(0);
+    expect(getIpAddressVersion("134744072")).toBe(4);
   });
 
   it("keeps embedded/unspecified and special-purpose ranges in agreement (F-6/F-7)", () => {
     expect(getPublicEgressIpBlockReason("::ffff:0:0")).toMatchObject({
-      reason: expect.any(String),
+      reason: "unspecified IPv4 address",
     });
     expect(getPublicEgressIpBlockReason("::a9fe:a9fe")).toMatchObject({
       reason: "link-local IPv4 address",

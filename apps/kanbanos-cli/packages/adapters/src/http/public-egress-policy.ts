@@ -51,13 +51,17 @@ export function createPublicEgressLookup(
         // Round-2 F-3 (same class as the undici Agent lookup): honor a
         // family-constrained lookup instead of returning the first
         // pinned address regardless of the requested family.
+        // F-7: dns.lookup also accepts a bare numeric family argument
+        // (lookup(host, 4, cb)); honor it like the options-object form.
         const wantedFamily =
-          typeof lookupOptions === "object" &&
-          lookupOptions !== null &&
-          ((lookupOptions as { family?: unknown }).family === 4 ||
-            (lookupOptions as { family?: unknown }).family === 6)
-            ? (lookupOptions as { family: number }).family
-            : undefined;
+          typeof lookupOptions === "number" && (lookupOptions === 4 || lookupOptions === 6)
+            ? lookupOptions
+            : typeof lookupOptions === "object" &&
+                lookupOptions !== null &&
+                ((lookupOptions as { family?: unknown }).family === 4 ||
+                  (lookupOptions as { family?: unknown }).family === 6)
+              ? (lookupOptions as { family: number }).family
+              : undefined;
         const filtered = wantedFamily
           ? addresses.filter((entry) => entry.family === wantedFamily)
           : addresses;
@@ -148,13 +152,26 @@ function normalizeHostname(hostname: string): string {
   let normalized = normalizeIpAddressLiteral(hostname);
   // F-5: match the 32-round path bound; decode %uXXXX too and decode only
   // valid %XX sequences so a bare % stays (and blocks via the % check).
+  const decoder = new TextDecoder("utf-8", { fatal: true });
   for (let i = 0; i < 32; i += 1) {
-    const unfolded = normalized
-      .replace(/%u([0-9a-f]{4})/gi, (_m, hex: string) => String.fromCharCode(parseInt(hex, 16)))
-      .replace(/%25/gi, "%");
-    const decoded = unfolded.replace(/%([0-9a-f]{2})/gi, (_m, hex: string) =>
-      String.fromCharCode(parseInt(hex, 16)),
-    );
+    // F-3: non-ASCII percent bytes / %uXXXX can never appear in a legit
+    // (punycode) hostname; decoding them per-byte via fromCharCode
+    // corrupts UTF-8 (e.g. overlong %c0%ae -> À®) and can bypass suffix
+    // checks. Keep the % encoded so getBlockedHostnameReason fails closed.
+    if (/%u[0-9a-f]{4}/i.test(normalized) && [...normalized.matchAll(/%u([0-9a-f]{4})/gi)].some((m) => parseInt(m[1] ?? "0", 16) > 127)) break;
+    let decoded: string;
+    try {
+      const unfolded = normalized
+        .replace(/%u([0-9a-f]{4})/gi, (_m, hex: string) => String.fromCharCode(parseInt(hex, 16)))
+        .replace(/%25/gi, "%");
+      decoded = unfolded.replace(/(?:%[0-9a-f]{2})+/gi, (run) => {
+        const bytes = new Uint8Array(run.length / 3);
+        for (let j = 0; j < bytes.length; j += 1) bytes[j] = parseInt(run.slice(j * 3 + 1, j * 3 + 3), 16);
+        return decoder.decode(bytes);
+      });
+    } catch {
+      break;
+    }
     if (decoded === normalized) break;
     normalized = decoded;
     if (i === 31 && /%[0-9a-f]{2}|%u[0-9a-f]{4}/i.test(normalized)) {

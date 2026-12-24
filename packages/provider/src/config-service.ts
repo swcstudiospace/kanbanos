@@ -252,7 +252,10 @@ function classifyIpv6Groups(groups: readonly number[]): "blocked" | "local" | "o
     // ISATAP identifier ::0:5efe:a.b.c.d embeds an IPv4 tunnel target; an
     // overlapping transitional form (e.g. a 6to4 prefix) can carry a blocked
     // ISATAP IPv4 even under a global-unicast prefix, so always classify it.
-    if (g4 === 0 && g5 === 0x5efe) {
+    // F-15: under ordinary global unicast the low 64 bits are a SLAAC
+    // IID; only classify ISATAP there for 6to4, avoiding over-blocking
+    // legitimate IPv6 providers whose IID tail resembles 0:5efe:a.b.c.d.
+    if (g4 === 0 && g5 === 0x5efe && ((g0 & 0xe000) !== 0x2000 || g0 === 0x2002)) {
       embeddedClassifications.push(classifyIpv4Octets([g6 >> 8, g6 & 255, g7 >> 8, g7 & 255]));
     }
     // NAT64 well-known 64:ff9b::/96 embeds the IPv4 target in the low 32 bits;
@@ -309,10 +312,24 @@ function decodePathFully(pathname: string): string | null {
   // in a model name) stays literal instead of failing closed as traversal.
   // Still changing after 32 rounds of valid decoding fails closed (null).
   let decoded = pathname;
+  const decoder = new TextDecoder("utf-8", { fatal: true });
   for (let i = 0; i < 32; i += 1) {
-    const next = decoded.replace(/%([0-9a-f]{2})/gi, (_m, hex: string) =>
-      String.fromCharCode(parseInt(hex, 16)),
-    );
+    let next: string;
+    try {
+      // F-4: decode %-byte runs as UTF-8 (fatal) instead of per-byte
+      // String.fromCharCode, which corrupts multi-byte sequences and
+      // lets %ff / overlong forms (%c0%ae) smuggle past control checks
+      // divergently from downstream decoders. Invalid UTF-8 fails closed.
+      next = decoded.replace(/(?:%[0-9a-f]{2})+/gi, (run) => {
+        const bytes = new Uint8Array(run.length / 3);
+        for (let j = 0; j < bytes.length; j += 1) {
+          bytes[j] = parseInt(run.slice(j * 3 + 1, j * 3 + 3), 16);
+        }
+        return decoder.decode(bytes);
+      });
+    } catch {
+      return null;
+    }
     if (next === decoded) return decoded;
     decoded = next;
   }
@@ -328,7 +345,10 @@ function hasEncodedPathTraversal(pathname: string): boolean {
   // inside a segment (e.g. a model name with %2e, %2f, %5c, %20, ;) stay
   // legitimate because the decoded path is what is allowlist-checked.
   const decoded = decodePathFully(pathname);
-  if (decoded === null || /[\u0000-\u001f\u007f]/.test(decoded)) return true;
+  // F-12: a decoded backslash (%5c) would be normalized to "/" by the
+  // URL pathname setter for special schemes, diverging from the checked
+  // decoded path — fail closed instead of reassigning it.
+  if (decoded === null || decoded.includes("\\") || /[\u0000-\u001f\u007f]/.test(decoded)) return true;
   return decoded
     .replace(/\\/g, "/")
     .split("/")
@@ -1244,7 +1264,7 @@ async function pinFetchTargetUnchecked(
       // F-13: canonical dialed form of the classified literal.
       canonicalLiteralHost = probe
         ? isV6
-          ? `[${(probe as readonly number[]).map((g) => g.toString(16)).join(":")}]`
+          ? `[${(probe as readonly number[]).map((g) => g.toString(16).padStart(4, "0")).join(":")}]`
           : (probe as readonly number[]).join(".")
         : undefined;
       const classification = probe
@@ -1287,7 +1307,7 @@ async function pinFetchTargetUnchecked(
         if (!entryProbe) throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
         // F-13: hook-returned addresses must equal the classified literal.
         const entryCanonical = entryIsV6
-          ? `[${(entryProbe as readonly number[]).map((g) => g.toString(16)).join(":")}]`
+          ? `[${(entryProbe as readonly number[]).map((g) => g.toString(16).padStart(4, "0")).join(":")}]`
           : (entryProbe as readonly number[]).join(".");
         if (canonicalLiteralHost && entryCanonical !== canonicalLiteralHost) {
           throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
@@ -1561,6 +1581,15 @@ function discardReusableBody(spool: StreamBodyReplaySpool | undefined): void {
   }
 }
 
+/** F-21: on a successful return the request upload may still be streaming
+ * to the server after headers arrive; release recorded chunks without
+ * cancelling the reader, which could truncate the upload. */
+function releaseReusableBody(spool: StreamBodyReplaySpool | undefined): void {
+  if (!spool) return;
+  spool.chunks.length = 0;
+  spool.byteLength = 0;
+}
+
 /**
  * F-80/F-2: streaming bodies are pass-through spool-wrapped in
  * normalizeProviderInit, so no per-hop tee is needed here any more; this is
@@ -1707,7 +1736,46 @@ function hopDeadlineSignal(init: RequestInit): AbortSignal | undefined {
   if (caller && deadline && typeof AbortSignal.any === "function") {
     return AbortSignal.any([caller, deadline]);
   }
+  // F-9: AbortSignal.any unavailable — forward caller aborts onto a
+  // controller tied to the deadline instead of silently losing it.
+  if (caller && deadline) {
+    const controller = new AbortController();
+    const onAbort = () => controller.abort(caller.reason);
+    if (caller.aborted) controller.abort(caller.reason);
+    else caller.addEventListener("abort", onAbort, { once: true });
+    deadline.addEventListener("abort", () => controller.abort(deadline.reason), { once: true });
+    return controller.signal;
+  }
   return caller ?? deadline;
+}
+
+/** F-9: bound a dispatch (connect through headers) by the hop deadline
+ * without killing a long streaming response body afterwards: the
+ * deadline controller is cleared as soon as dispatchFetch resolves. */
+async function dispatchWithHopDeadline(
+  url: string,
+  init: RequestInit,
+  options: ProviderFetchOptions,
+): Promise<Response> {
+  const caller = init.signal ?? undefined;
+  const controller = new AbortController();
+  const timer = setTimeout(
+    () => controller.abort(new Error("HTTP request was cancelled")),
+    PIN_HOP_DEADLINE_MS,
+  );
+  const onAbort = () => controller.abort(caller?.reason);
+  if (caller?.aborted) controller.abort(caller.reason);
+  else caller?.addEventListener("abort", onAbort, { once: true });
+  const signal =
+    caller && typeof AbortSignal.any === "function"
+      ? AbortSignal.any([caller, controller.signal])
+      : controller.signal;
+  try {
+    return await dispatchFetch(url, withInitOverrides(init, { signal }), options);
+  } finally {
+    clearTimeout(timer);
+    caller?.removeEventListener("abort", onAbort);
+  }
 }
 
 /**
@@ -1838,7 +1906,7 @@ export async function fetchLocalProviderUrl(
         hopSignal: hopDeadlineSignal(normalized.init),
       });
       return finish(
-        await dispatchFetch(
+        await dispatchWithHopDeadline(
           pinned.url,
           withInitOverrides(pinned.init, { redirect: redirectMode }),
           options,
@@ -1863,7 +1931,7 @@ export async function fetchLocalProviderUrl(
         dispatcherCache,
         hopSignal: hopDeadlineSignal(currentInit),
       });
-      const response = await dispatchFetch(
+      const response = await dispatchWithHopDeadline(
         pinned.url,
         withInitOverrides(pinned.init, { redirect: "manual" }),
         options,
@@ -1908,7 +1976,8 @@ export async function fetchLocalProviderUrl(
     }
     throw new Error("本地供应商重定向过多");
   } finally {
-    discardReusableBody(reusableBody);
+    if (closeTransferred) releaseReusableBody(reusableBody);
+    else discardReusableBody(reusableBody);
     if (!closeTransferred) closePinnedDispatchers(dispatcherCache);
   }
 }
@@ -1995,7 +2064,7 @@ export async function fetchProviderUrl(
         dispatcherCache,
         hopSignal: hopDeadlineSignal(normalized.init),
       });
-      return finish(await dispatchFetch(pinned.url, pinned.init, options));
+      return finish(await dispatchWithHopDeadline(pinned.url, pinned.init, options));
     }
     let current = url;
     // F-1: never spread a Request into a plain object (loses method/headers/body/signal).
@@ -2015,7 +2084,7 @@ export async function fetchProviderUrl(
         dispatcherCache,
         hopSignal: hopDeadlineSignal(currentInit),
       });
-      const response = await dispatchFetch(
+      const response = await dispatchWithHopDeadline(
         pinned.url,
         withInitOverrides(pinned.init, { redirect: "manual" }),
         options,
@@ -2074,7 +2143,8 @@ export async function fetchProviderUrl(
     }
     throw new Error("供应商重定向过多");
   } finally {
-    discardReusableBody(reusableBody);
+    if (closeTransferred) releaseReusableBody(reusableBody);
+    else discardReusableBody(reusableBody);
     if (!closeTransferred) closePinnedDispatchers(dispatcherCache);
   }
 }
