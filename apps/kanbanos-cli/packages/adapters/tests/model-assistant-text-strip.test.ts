@@ -237,6 +237,51 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     expect(seenDuplex).toBeUndefined();
   });
 
+  it("strip fetch: Request-held ReadableStream replay drops stale content-length and duplex on no-op (F-32)", async () => {
+    let seenBody = "";
+    let seenLength: string | null = "unset";
+    let seenAuth: string | null = null;
+    let seenDuplex: unknown = "unset";
+    const underlying = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = new Request(input, init);
+      seenBody = await req.text();
+      seenLength = req.headers.get("content-length");
+      seenAuth = req.headers.get("authorization");
+      seenDuplex = (init as Record<string, unknown> | undefined)?.["duplex"];
+      return Response.json({});
+    };
+    const shim = createAssistantTextStripFetch(underlying as typeof fetch, () => undefined);
+    const raw = '{"messages":[{"role":"user","content":"hi"}]}';
+    const stream = new ReadableStream<Uint8Array>({ start(c) { c.enqueue(new TextEncoder().encode(raw)); c.close(); } });
+    const request = new Request("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: { Authorization: "Bearer [REDACTED]" },
+      body: stream,
+      duplex: "half",
+    } as RequestInit & { duplex: string });
+    await shim(request, { headers: { "content-length": String(raw.length + 99) }, duplex: "half" } as RequestInit & { duplex: string });
+    expect(seenBody).toBe(raw);
+    expect(seenLength).toBeNull();
+    expect(seenAuth).toBe("Bearer [REDACTED]");
+    expect(seenDuplex).toBeUndefined();
+  });
+
+  it("strip fetch: no-op passthrough deletes stale content-length instead of spreading init unchanged (F-32)", async () => {
+    let seenBody = "";
+    let seenLength: string | null = "unset";
+    const underlying = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = new Request(input, init);
+      seenBody = await req.text();
+      seenLength = req.headers.get("content-length");
+      return Response.json({});
+    };
+    const shim = createAssistantTextStripFetch(underlying as typeof fetch, () => undefined);
+    const raw = '{"messages":[{"role":"user","content":"hi"}]}';
+    await shim("https://api.anthropic.com/v1/messages", { method: "POST", body: raw, headers: { "content-length": String(raw.length + 99) } });
+    expect(seenBody).toBe(raw);
+    expect(seenLength).toBeNull();
+  });
+
   it("strip fetch: replayed body merges Request headers instead of replacing them (F-32)", async () => {
     let seenAuth: string | null = null;
     let seenInitHeader: string | null = null;

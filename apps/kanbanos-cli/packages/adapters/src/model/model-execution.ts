@@ -1038,29 +1038,35 @@ export function createAssistantTextStripFetch(
       rawBody = await readOllamaRequestText(input, init);
       strippedBody = rawBody !== undefined ? strip(rawBody) : undefined;
     } catch (error) { throw error; }
+    // F-32: the consumed stream may live on the Request itself (read via
+    // clone().text() above), not only in init.body — replay the read text
+    // in both cases instead of forwarding the original stream.
+    const requestStreamBody =
+      init?.body == null && input instanceof Request && input.body instanceof ReadableStream;
     const forwardedBody =
-      strippedBody ?? (init?.body instanceof ReadableStream ? rawBody : undefined);
-    // F-34: a replayed body is sent as text (stripped JSON, or a consumed
+      strippedBody ?? (init?.body instanceof ReadableStream || requestStreamBody ? rawBody : undefined);
+    // F-34/F-32: a replayed body is sent as text (stripped JSON, or a consumed
     // ReadableStream re-read above — including when the stripper found
     // nothing to change / parsing failed): its byte length can differ
     // from the original, so a stale caller/init content-length must not
     // be forwarded, and the stream-only duplex option must not accompany
-    // the replacement string body.
-    const forwardedInit: RequestInit & { duplex?: string } = forwardedBody !== undefined
-      ? (() => {
-          // Merge, never replace: headers carried on the Request itself
-          // (e.g. Authorization) must survive when init.headers is present;
-          // init entries override same-named Request headers (fetch semantics).
-          const headers = new Headers(input instanceof Request ? input.headers : undefined);
-          if (init?.headers !== undefined) {
-            for (const [name, value] of new Headers(init.headers)) headers.set(name, value);
-          }
-          headers.delete("content-length");
-          const next: RequestInit & { duplex?: string } = { ...init, headers, body: forwardedBody, redirect: "error" };
-          delete (next as Record<string, unknown>)["duplex"];
-          return next;
-        })()
-      : { ...init, redirect: "error" };
+    // the replacement string body. The no-op passthrough branch deletes
+    // content-length too (fetch recomputes it for the unchanged known
+    // body) rather than spreading init/Request headers unchanged.
+    const forwardedInit: RequestInit & { duplex?: string } = (() => {
+      // Merge, never replace: headers carried on the Request itself
+      // (e.g. Authorization) must survive when init.headers is present;
+      // init entries override same-named Request headers (fetch semantics).
+      const headers = new Headers(input instanceof Request ? input.headers : undefined);
+      if (init?.headers !== undefined) {
+        for (const [name, value] of new Headers(init.headers)) headers.set(name, value);
+      }
+      headers.delete("content-length");
+      if (forwardedBody === undefined) return { ...init, headers, redirect: "error" };
+      const next: RequestInit & { duplex?: string } = { ...init, headers, body: forwardedBody, redirect: "error" };
+      delete (next as Record<string, unknown>)["duplex"];
+      return next;
+    })();
     // redirect:"error" on every branch (same discipline as Azure/Bedrock/
     // Kiro/Vertex/Ollama shims): these paths carry credentials, and a
     // trusted endpoint or a TLS-terminating proxy on its path returning
@@ -1071,7 +1077,15 @@ export function createAssistantTextStripFetch(
     // init redirect is invisible to a Request-only consumer and would be
     // lost), string/URL inputs get it via init.
     if (input instanceof Request) {
-      return underlying(new Request(input, forwardedInit));
+      try {
+        return underlying(new Request(input, forwardedInit));
+      } catch (error) {
+        // F-32: replaying a consumed Request stream body as text can make
+        // the Request constructor reject the disturbed original body;
+        // rebuild from its URL with the already-merged headers/body.
+        if (forwardedBody === undefined) throw error;
+        return underlying(new Request(input.url, { ...forwardedInit, method: input.method }));
+      }
     }
     return underlying(input, forwardedInit);
   };
