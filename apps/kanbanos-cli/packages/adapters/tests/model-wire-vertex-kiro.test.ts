@@ -962,6 +962,21 @@ describe("google-vertex / kiro-api wire mapping", () => {
     expect(await seen?.text()).toContain("GenerateAssistantResponse".length ? "userInputMessage" : "");
   });
 
+  it("vertex F-32: credential project/location never substitute for the required env pins (no global fallback)", async () => {
+    const credential = writeAdcFile({ type: "authorized_user", client_id: "cid", client_secret: "cs", refresh_token: "rt" });
+    const tokenFetch = vi.fn<typeof fetch>(async () => Response.json({ access_token: "tok", expires_in: 3600 }));
+    const underlying = vi.fn<typeof fetch>(async () => Response.json({}));
+    const shim = createGoogleVertexFetch(underlying, { apiKey: credential, tokenFetch });
+    const url = "https://aiplatform.googleapis.com/v1/models/m:generateContent";
+    delete process.env["KANBANOS_VERTEX_PROJECT"];
+    await expect(shim(url, { method: "POST", body: "{}" })).rejects.toThrow(/project must be pinned by the local KANBANOS_VERTEX_PROJECT/);
+    process.env["KANBANOS_VERTEX_PROJECT"] = "kanbanos-proj";
+    delete process.env["KANBANOS_VERTEX_LOCATION"];
+    await expect(shim(url, { method: "POST", body: "{}" })).rejects.toThrow(/location must be pinned by the local KANBANOS_VERTEX_LOCATION/);
+    expect(tokenFetch).not.toHaveBeenCalled();
+    expect(underlying).not.toHaveBeenCalled();
+  });
+
   it("vertex rejects project/location with path separators or traversal before minting", async () => {
     const adc = writeAdcFile({ type: "authorized_user", client_id: "cid", client_secret: "cs", refresh_token: "rt" });
     const tokenFetch = vi.fn<typeof fetch>(async () => Response.json({ access_token: "tok", expires_in: 3600 }));

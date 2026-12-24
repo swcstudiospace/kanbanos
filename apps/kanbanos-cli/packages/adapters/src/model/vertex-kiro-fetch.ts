@@ -473,15 +473,17 @@ function resolveVertexProjectLocation(
   // and, when the credential also carries a project, must exactly match
   // it; likewise a credential location must match an env location pin.
   const envProject = process.env["KANBANOS_VERTEX_PROJECT"]?.trim() || undefined;
-  // F-38: fall back to the login-entered credential project when no env pin
-  // is set (login explicitly allows it), so a successful login is usable;
-  // when both are present they must match exactly.
-  const project = envProject ?? credential?.project;
-  if (project === undefined) {
+  // F-32: no credential fallback. The credential project travels in the same
+  // materialized bundle as adcPath/adcSha256/baseUrl, so an imported/shared
+  // bundle with an attacker-selected project would satisfy destination
+  // binding by construction. The local-operator env pin is REQUIRED; a
+  // credential project, when present, must additionally match it exactly.
+  if (envProject === undefined) {
     throw new Error(
       "Google Vertex project must be pinned by the local KANBANOS_VERTEX_PROJECT environment variable matching the signed-in credential project; the project inside the same provider-config bundle as the ADC reference is not trusted for the destination project",
     );
   }
+  const project = envProject;
   if (envProject !== undefined && credential?.project !== undefined && credential.project !== envProject) {
     throw new Error(
       "Google Vertex credential project is invalid: it does not match the local KANBANOS_VERTEX_PROJECT environment pin; refusing to send the request to the unpinned project",
@@ -494,9 +496,15 @@ function resolveVertexProjectLocation(
   // a victim project pin with no local-operator opt-in. A credential
   // location, when present, must match the env pin.
   const envLocation = process.env["KANBANOS_VERTEX_LOCATION"]?.trim() || undefined;
-  // F-38: credential location entered at login is a valid fallback; global
-  // is the documented default when neither env nor credential carries one.
-  const location = envLocation ?? credential?.location ?? "global";
+  // F-32: no credential or "global" fallback (same same-bundle tautology as
+  // project above). The env pin is REQUIRED; a credential location, when
+  // present, must additionally match it exactly.
+  if (envLocation === undefined) {
+    throw new Error(
+      "Google Vertex location must be pinned by the local KANBANOS_VERTEX_LOCATION environment variable matching the signed-in credential location; neither the credential location nor a global default inside the same provider-config bundle is trusted for the destination location",
+    );
+  }
+  const location = envLocation;
   if (envLocation !== undefined && credential?.location !== undefined && credential.location !== envLocation) {
     throw new Error(
       "Google Vertex credential location is invalid: it does not match the local KANBANOS_VERTEX_LOCATION environment pin; refusing to send the request to the unpinned location",

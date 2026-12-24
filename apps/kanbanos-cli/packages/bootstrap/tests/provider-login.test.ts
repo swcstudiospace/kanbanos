@@ -1,3 +1,6 @@
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { providerLoginRulesFileSchema } from "@kanbanos/shared";
 import type { OAuthCredential } from "@kanbanos/auth";
@@ -6,6 +9,7 @@ import {
   createSharedCredentialSink,
   materializeLoginProvider,
   resolveProviderLoginRulesPath,
+  validateGoogleVertexCredentialEntry,
   validateProviderFields,
 } from "../src/provider-login-port.js";
 import {
@@ -92,6 +96,19 @@ describe("provider login port", () => {
       }),
     ).toBe("/cfg/provider/omp-provider-login.generated.json");
     expect(resolveProviderLoginRulesPath({})).toBeUndefined();
+  });
+
+  it("F-33: validates google-vertex adcPath/project/location at the bootstrap boundary", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "kanbanos-bootstrap-adc-"));
+    const adcPath = join(dir, "adc.json");
+    writeFileSync(adcPath, "{}", "utf8");
+    await expect(validateGoogleVertexCredentialEntry({ adcPath, project: "my-project", location: "us-central1" })).resolves.toBeUndefined();
+    for (const bad of ["adc.json", "./adc.json", "../adc.json", "sub/adc.json"]) {
+      await expect(validateGoogleVertexCredentialEntry({ adcPath: bad })).rejects.toMatchObject({ code: -32602 });
+    }
+    await expect(validateGoogleVertexCredentialEntry({ adcPath, project: "bad_project" })).rejects.toMatchObject({ code: -32602 });
+    await expect(validateGoogleVertexCredentialEntry({ adcPath, location: "bad/location" })).rejects.toMatchObject({ code: -32602 });
+    await expect(validateGoogleVertexCredentialEntry({ adcPath: "/nonexistent-outside/adc.json" })).rejects.toMatchObject({ code: -32602 });
   });
 
   it("validates fields locally as complete, partial or empty", () => {

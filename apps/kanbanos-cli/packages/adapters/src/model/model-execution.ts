@@ -1256,15 +1256,33 @@ export function createOllamaChatFetch(
   };
 }
 
+/** F-34: SDK canonical defaults for the generic destination-pinned wire
+ * types. When providerConfig.baseURL is omitted, the SDK would target these
+ * canonical origins itself, but the destination pin previously failed closed
+ * on the missing expectedBaseUrl — breaking existing providers that rely on
+ * SDK-default endpoints (e.g. api.anthropic.com with no configured baseUrl).
+ * Filling the canonical default here (in-code, never from imported config)
+ * makes the pin's expected origin exactly that default, so the request is
+ * admitted only to the canonical origin+path. Special shims (Azure/Vertex/
+ * Ollama/Kiro/Bedrock) keep their own destination rules and get no default. */
+const GENERIC_CANONICAL_DEFAULT_BASE_URL: Readonly<Partial<Record<string, string>>> = {
+  "anthropic-messages": "https://api.anthropic.com/v1",
+  "openai-responses": "https://api.openai.com/v1",
+  "openai-chat-completions": "https://api.openai.com/v1",
+  "google-generative-ai": "https://generativelanguage.googleapis.com/v1beta",
+  "google-interactions": "https://generativelanguage.googleapis.com/v1beta",
+};
+
 function toAiSdkProviderConfig(
   providerId: string,
   config: RegistryProviderConfig,
 ): AiSdkProviderConfig {
+  const configuredBaseUrl = config.api.baseUrl?.trim() ? config.api.baseUrl : undefined;
   const common = {
     ...(config.access.type !== "zhipu-account" && config.access.apiKey
       ? { apiKey: config.access.apiKey }
       : {}),
-    baseURL: config.api.baseUrl,
+    baseURL: configuredBaseUrl ?? GENERIC_CANONICAL_DEFAULT_BASE_URL[config.api.type],
     ...(config.api.headers ? { headers: { ...config.api.headers } } : {}),
     providerOptions: { apiFormat: config.api.type },
     access: config.access,

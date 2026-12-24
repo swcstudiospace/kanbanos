@@ -2,8 +2,9 @@
 // 共享凭据库（凭据只写凭据库，不进结果、日志或错误信息）。
 // 规格：specs/provider-onboarding.md。
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { readFile, realpath } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   createSharedKanbanOSCredentialStore,
   type SharedKanbanOSCredentialStore,
@@ -306,10 +307,63 @@ const CREDENTIAL_ENTRY_FIELDS: Readonly<Record<string, readonly string[]>> = {
   "azure": ["apiKey", "tenantHost"],
 };
 
-function credentialEntryFlow(
+function isUnderRoot(filePath: string, root: string): boolean {
+  const rel = relative(root, filePath);
+  return (
+    rel === "" ||
+    (rel !== ".." && !rel.startsWith(`..${sep}`) && !rel.startsWith("../") && !rel.startsWith("..\\") && !isAbsolute(rel))
+  );
+}
+
+/** F-33: bootstrap-boundary validation for google-vertex credential-entry
+ * fields, mirroring the auth layer (validateGoogleVertexAdcPath) and the
+ * runtime shim — so this port never forwards a bare/relative or
+ * non-contained ADC reference, or a project/location the runtime regexes
+ * would only reject at fetch time, to materializeLoginProvider. Format +
+ * realpath containment under home/tmp only (cwd is not trusted); the auth
+ * layer still does the full file parse/fingerprint at begin/poll. Never
+ * echoes the entered path. */
+export async function validateGoogleVertexCredentialEntry(fields: {
+  readonly adcPath: string;
+  readonly project?: string;
+  readonly location?: string;
+}): Promise<void> {
+  const adcPath = fields.adcPath.trim();
+  const project = fields.project?.trim() ?? "";
+  const location = fields.location?.trim() ?? "";
+  if (project.length > 0 && !/^[A-Za-z0-9][A-Za-z0-9-]*$/.test(project)) {
+    throw new ProtocolRequestError(-32602, "Google Vertex project is invalid");
+  }
+  if (location.length > 0 && !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(location)) {
+    throw new ProtocolRequestError(-32602, "Google Vertex location is invalid");
+  }
+  const pathLike =
+    !/[\u0000-\u001f\u007f]/.test(adcPath) &&
+    (adcPath.startsWith("/") || adcPath.startsWith("\\\\") || /^[A-Za-z]:[\\/]/.test(adcPath) || /^~[\\/]/.test(adcPath) || adcPath === "~");
+  if (!pathLike) {
+    throw new ProtocolRequestError(-32602, "Google Vertex ADC path must be an absolute path under your home or temp directory");
+  }
+  const expanded = adcPath === "~" ? homedir() : /^~[\\/]/.test(adcPath) ? join(homedir(), adcPath.slice(2)) : adcPath;
+  let real: string;
+  try {
+    real = await realpath(resolve(expanded));
+  } catch {
+    throw new ProtocolRequestError(-32602, "Google Vertex ADC credentials file not found");
+  }
+  const roots = await Promise.all(
+    [homedir(), tmpdir()].map(async (root) => {
+      try { return await realpath(root); } catch { return resolve(root); }
+    }),
+  );
+  if (!roots.some((root) => isUnderRoot(real, root))) {
+    throw new ProtocolRequestError(-32602, "Google Vertex ADC path must be under your home or temp directory");
+  }
+}
+
+async function credentialEntryFlow(
   providerId: string,
   fields: Readonly<Record<string, string>> | undefined,
-): ProviderCredentialEntryFlow {
+): Promise<ProviderCredentialEntryFlow> {
   const required = CREDENTIAL_ENTRY_FIELDS[providerId] ?? ["token", "accountId", "gatewayId"];
   const values: Record<string, string> = {};
   const missing: string[] = [];
@@ -336,6 +390,13 @@ function credentialEntryFlow(
   }
   if (missing.length > 0) {
     throw new ProtocolRequestError(-32602, `${providerId} requires fields: ${missing.join(", ")}`);
+  }
+  if (providerId === "google-vertex" && values["adcPath"] !== undefined) {
+    await validateGoogleVertexCredentialEntry({
+      adcPath: values["adcPath"],
+      ...(values["project"] !== undefined ? { project: values["project"] } : {}),
+      ...(values["location"] !== undefined ? { location: values["location"] } : {}),
+    });
   }
   const idPattern = /^[A-Za-z0-9_-]+$/;
   for (const name of ["accountId", "gatewayId", "region"]) {
@@ -423,7 +484,7 @@ export function createProviderLoginPort(
         mapping.flow.kind === "snowflake-oauth"
           ? snowflakeFlow(mapping.flow.providerId, params.fields?.account)
           : mapping.flow.kind === "credential-entry"
-            ? credentialEntryFlow(mapping.flow.providerId, params.fields)
+            ? await credentialEntryFlow(mapping.flow.providerId, params.fields)
             : mapping.flow;
       const started = await engine.begin(flow);
       providerByLoginId.set(started.loginId, entry);
