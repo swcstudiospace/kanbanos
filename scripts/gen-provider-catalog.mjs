@@ -1125,7 +1125,10 @@ function loadPreviousFragmentOrder(baseRelease) {
   if (
     canonicalRules.length > 0 &&
     legacyRules.length > 0 &&
-    !isDeepStrictEqual(fragmentOrderOf({ templateModelRules: canonicalRules }), fragmentOrderOf({ templateModelRules: legacyRules }))
+    !isDeepStrictEqual(
+      fragmentOrderOf({ templateModelRules: canonicalRules }),
+      fragmentOrderOf({ templateModelRules: legacyRules }),
+    )
   ) {
     throw new Error(
       "templateModelRules present in both modelConfigRules and providerConfigRules with differing order; refusing ambiguous previous-order oracle",
