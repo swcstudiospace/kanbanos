@@ -348,7 +348,9 @@ function openAiText(content: BedrockOpenAiMessage["content"]): string {
 }
 
 function parseBedrockToolArguments(raw: string | undefined): unknown {
-  if (raw === undefined || raw.trim().length === 0) return {};
+  if (typeof raw !== "string" || raw.trim().length === 0) {
+    throw new Error("Malformed Amazon Bedrock request: tool_calls function.arguments must be a non-empty JSON string; refusing to fabricate empty input");
+  }
   try {
     // Converse toolUse input is a document: a tool whose schema is not
     // type:object legitimately carries an array/scalar input, so any valid
@@ -386,6 +388,18 @@ function buildConverseRequest(body: {
       for (const call of message.tool_calls) {
         if (typeof call !== "object" || call === null || Array.isArray(call)) {
           throw new Error("Malformed Amazon Bedrock request: tool_calls entries must be objects");
+        }
+        // F-33: fail closed on missing/fabricated fields instead of signing
+        // a toolUse block with empty name, invented id, or {} input (same
+        // strictness as advertised tool specs below).
+        const fn = (call as Record<string, unknown>)["function"];
+        if (
+          typeof call.id !== "string" || call.id.length === 0 ||
+          typeof fn !== "object" || fn === null || Array.isArray(fn) ||
+          typeof (fn as Record<string, unknown>)["name"] !== "string" || ((fn as Record<string, unknown>)["name"] as string).length === 0 ||
+          typeof (fn as Record<string, unknown>)["arguments"] !== "string" || ((fn as Record<string, unknown>)["arguments"] as string).trim().length === 0
+        ) {
+          throw new Error("Malformed Amazon Bedrock request: tool_calls entries require a non-empty id, function.name and function.arguments");
         }
       }
     }
@@ -427,10 +441,10 @@ function buildConverseRequest(body: {
       const text = openAiText(message.content);
       const content: Array<Record<string, unknown>> = [];
       if (!stripAssistantText && text.length > 0) content.push({ text });
-      for (const [index, call] of (message.tool_calls ?? []).entries()) {
+      for (const call of message.tool_calls ?? []) {
         const input = parseBedrockToolArguments(call.function?.arguments);
         content.push({
-          toolUse: { toolUseId: call.id ?? `tool_${index}`, name: call.function?.name ?? "", input },
+          toolUse: { toolUseId: call.id as string, name: call.function?.name as string, input },
         });
       }
       pushMessage("assistant", content.length > 0 ? content : [{ text: "" }]);

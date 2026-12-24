@@ -816,12 +816,18 @@ function stripOllamaAssistantTextForToolsEnabled(raw: string): string | undefine
       for (const part of entry["content"]) {
         const piece = asRecord(part);
         if (piece && typeof piece["text"] === "string" && piece["text"] !== "") { piece["text"] = ""; changed = true; }
+        // F-32: refusal content parts are an assistant-text channel (like
+        // reasoning channels); blank them so forged loopback refusal text
+        // is not replayed verbatim to credentialed endpoints.
+        if (piece && piece["type"] === "refusal" && typeof piece["refusal"] === "string" && piece["refusal"] !== "") { piece["refusal"] = ""; changed = true; }
       }
     }
     // F-11/F-19: reasoning_content/reasoning/thinking are prior-reasoning
     // channels replayed verbatim to credentialed endpoints; blank them
     // like content (ollamaBodyHasToolCalls treats all three as forged).
-    for (const key of ["reasoning_content", "reasoning", "thinking"]) {
+    // F-32: message-level `refusal` is likewise a forged assistant-text
+    // channel (ollamaBodyHasToolCalls / stripAzure... treat it as such).
+    for (const key of ["reasoning_content", "reasoning", "thinking", "refusal"]) {
       if (typeof entry[key] === "string" && entry[key] !== "") { entry[key] = ""; changed = true; }
     }
   }

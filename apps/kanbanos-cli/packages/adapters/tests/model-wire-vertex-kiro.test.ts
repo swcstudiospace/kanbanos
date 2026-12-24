@@ -543,6 +543,9 @@ describe("google-vertex / kiro-api wire mapping", () => {
     for (const args of ["[1,2]", '"str"', "not-json"]) {
       await expect(shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "assistant", content: "", tool_calls: [{ id: "t1", function: { name: "f", arguments: args } }] }, { role: "user", content: "hi" }] }) })).rejects.toThrow(/tool call arguments/);
     }
+    for (const toolCalls of [[{}], [{ id: "t1" }], [{ function: { name: "f", arguments: "{}" } }], [{ id: "t1", function: { name: "", arguments: "{}" } }], [{ id: "t1", function: { name: "f" } }], [{ id: "t1", function: { name: "f", arguments: "" } }], "x"]) {
+      await expect(shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "assistant", content: "", tool_calls: toolCalls }, { role: "user", content: "hi" }] }) })).rejects.toThrow(/Malformed Kiro request: tool_calls/);
+    }
     expect(underlying).not.toHaveBeenCalled();
   });
 

@@ -972,7 +972,9 @@ function openAiText(content: KiroOpenAiMessage["content"]): string {
 }
 
 function parseToolArguments(raw: string | undefined): Record<string, unknown> {
-  if (raw === undefined || raw.trim().length === 0) return {};
+  if (typeof raw !== "string" || raw.trim().length === 0) {
+    throw new Error("Malformed Kiro request: tool_calls function.arguments must be a non-empty JSON string; refusing to fabricate empty input");
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw) as unknown;
@@ -999,14 +1001,33 @@ function toKiroTurns(messages: KiroOpenAiMessage[], stripAssistantText = false):
     if (message.role === "system" || message.role === "developer") {
       system = system.length > 0 ? `${system}\n${openAiText(message.content)}` : openAiText(message.content);
     } else if (message.role === "assistant") {
+      // F-34: fail closed on malformed history tool calls instead of
+      // fabricating a toolUse with empty name, invented id, or {} input
+      // (same strictness as advertised tool specs in buildKiroRequest).
+      if (message.tool_calls !== undefined && !Array.isArray(message.tool_calls)) {
+        throw new Error("Malformed Kiro request: tool_calls must be an array");
+      }
       const turn: KiroTurn = {
         role: "assistant",
         text: stripAssistantText ? "" : openAiText(message.content),
-        toolUses: (message.tool_calls ?? []).map((call, index) => ({
-          name: call.function?.name ?? "",
-          toolUseId: call.id ?? `tool_${index}`,
-          input: parseToolArguments(call.function?.arguments),
-        })),
+        toolUses: (message.tool_calls ?? []).map((call) => {
+          const fn = (call as Record<string, unknown> | null)?.["function"];
+          if (
+            typeof call !== "object" || call === null || Array.isArray(call) ||
+            typeof call.id !== "string" || call.id.length === 0 ||
+            typeof fn !== "object" || fn === null || Array.isArray(fn) ||
+            typeof (fn as Record<string, unknown>)["name"] !== "string" || ((fn as Record<string, unknown>)["name"] as string).length === 0 ||
+            typeof (fn as Record<string, unknown>)["arguments"] !== "string" || ((fn as Record<string, unknown>)["arguments"] as string).trim().length === 0
+          ) {
+            throw new Error("Malformed Kiro request: tool_calls entries require a non-empty id, function.name and function.arguments");
+          }
+          const fnRecord = fn as { name: string; arguments: string };
+          return {
+            name: fnRecord.name,
+            toolUseId: call.id as string,
+            input: parseToolArguments(fnRecord.arguments),
+          };
+        }),
         toolResults: [],
       };
       turns.push(turn);
