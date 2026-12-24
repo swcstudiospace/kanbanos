@@ -15,6 +15,7 @@ import {
   type ModelOptionValues,
 } from "@kanbanos/model-option-map";
 import {
+  getPublicEgressIpBlockReason,
   type Logger,
   type ModelId,
   type ModelProviderId,
@@ -419,7 +420,11 @@ export class AiSdkModelExecution {
               host.endsWith(".corp") ||
               host.endsWith(".localdomain") ||
               isPrivateIpv4 ||
-              (isIpv6 && /^(::1|f[cd]|fe[8-b]|fec)/i.test(host.replace(/^\[/, "")));
+              // Reuse the contracts classifier (parse-based): covers ::1,
+              // fc00::/7, fe80::/10, fec0::/10 and IPv4-mapped/expanded
+              // loopback forms (::ffff:7f00:1, 0:0:0:0:0:ffff:7f00:1, …)
+              // that a bare string-prefix regex misses.
+              (isIpv6 && getPublicEgressIpBlockReason(host) !== undefined);
             if (looksLocal) throw new Error(`供应商 baseURL 无效: ${trimmedBaseUrl}`);
           }
           configuredOrigin = configured.origin;

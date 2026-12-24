@@ -123,8 +123,12 @@ function normalizeHostname(hostname: string): string {
 }
 
 function getBlockedHostnameReason(hostname: string): string | undefined {
-  // F-14: single-label names are not blocked per se (bare-hostname providers);
-  // exact metadata names and private-LAN suffixes (incl. ".home", F-7) are.
+  // Fail closed for single-label (non-IP) hostnames: they resolve via
+  // search domains / the local resolver and are not public FQDNs.
+  if (getIpAddressVersion(hostname) === 0 && !hostname.includes(".")) {
+    return `HTTP public egress blocked single-label hostname ${hostname}`;
+  }
+  // Exact metadata names and private-LAN suffixes (incl. ".home", F-7) are blocked.
   if (
     hostname === "localhost" ||
     hostname.endsWith(".localhost") ||

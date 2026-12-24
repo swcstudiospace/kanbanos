@@ -892,15 +892,12 @@ async function pinFetchTarget(
   const addresses = options.assertDestination
     ? await options.assertDestination(new URL(rawUrl), { signal: init.signal ?? undefined })
     : undefined;
-  // F-11: a void-returning assertDestination is a legacy validate-only hook
-  // (valid per ProviderFetchOptions type): the destination was checked, so
-  // fetch it unpinned rather than failing every DNS target closed. An
-  // explicit empty address list, or no hook at all, still fails closed.
+  // Void-returning assertDestination (validate-only, allowed by the
+  // ProviderFetchOptions type) does not pin the connection: fetching the
+  // DNS name afterwards re-resolves it (DNS-rebinding TOCTOU), so fail
+  // closed for DNS names instead of silently fetching unpinned.
   if (addresses === undefined) {
-    if (!options.assertDestination) {
-      throw new Error(`供应商请求 DNS 未钉住校验地址: ${rawUrl}`);
-    }
-    return { url: rawUrl, init };
+    throw new Error(`供应商请求 DNS 未钉住校验地址: ${rawUrl}`);
   }
   if (addresses.length === 0) {
     throw new Error(`供应商请求 DNS 未钉住校验地址: ${rawUrl}`);
@@ -947,42 +944,11 @@ async function pinFetchTarget(
       init: withInitOverrides(init, { dispatcher } as RequestInit & { dispatcher: unknown }),
     };
   }
-  if (parsed.protocol === "https:") {
-    throw new Error(`供应商请求 HTTPS DNS 钉住需要 dispatcher 以保留 TLS SNI: ${rawUrl}`);
-  }
-  const first = addresses[0] as PinnedAddress;
-  parsed.username = "";
-  parsed.password = "";
-  // F-5: bracket IPv6 explicitly and verify the serialized URL parses back
-  // to the same literal, instead of relying on the hostname setter.
-  {
-    const bare = first.address.replace(/^\[(.*)\]$/, "$1");
-    parsed.hostname = bare.includes(":") ? `[${bare}]` : bare;
-    const reparsed = new URL(parsed.toString()).hostname.replace(/^\[(.*)\]$/, "$1");
-    if (reparsed.toLowerCase() !== bare.toLowerCase()) {
-      throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
-    }
-  }
-  // Re-classify the rewritten literal host (bracket-stripped) before dispatch.
-  {
-    const rewritten = stripHostDecorations(new URL(parsed.toString()).hostname);
-    const isV6 = rewritten.includes(":");
-    const probe = isV6
-      ? parseIpv6Groups(rewritten.split("%")[0] ?? rewritten)
-      : parseIpv4Groups(rewritten);
-    if (!probe) throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
-    const classification = isV6 ? classifyIpv6Groups(probe) : classifyIpv4Octets(probe);
-    if (classification === "blocked") throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
-    if (pinOptions.requirePublicAddresses && classification !== "other") {
-      throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
-    }
-    if (pinOptions.requireLocalAddresses && classification !== "local") {
-      throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
-    }
-  }
-  const headers = new Headers(init.headers);
-  if (!headers.has("host")) headers.set("host", new URL(rawUrl).host);
-  return { url: parsed.toString(), init: withInitOverrides(init, { headers }) };
+  // No dispatcher: both HTTPS (SNI/cert) and plain HTTP (virtual-host
+  // routing — fetch derives the Host authority from the URL and ignores a
+  // manually set Host header) must fail closed instead of rewriting the
+  // hostname to an IP literal and silently dispatching to it.
+  throw new Error(`供应商请求 DNS 钉住需要 dispatcher 以保留 TLS SNI 与 Host 路由: ${rawUrl}`);
 }
 
 export function isPublicProviderBaseUrl(value: string): boolean {
@@ -1001,12 +967,9 @@ export function isPublicProviderBaseUrl(value: string): boolean {
 // (x-api-key, PRIVATE-TOKEN, X-Amz-Security-Token, x-auth-token, session…).
 // The old unanchored alternation missed those and matched substrings blindly.
 const SENSITIVE_HEADER =
-  /^(authorization|proxy-authorization|cookie|cookie2|x-amz-security-token|x-auth|x-session(?:id)?|session(?:id)?|private-token)$/i.test("") ||
-  /^(?:.*[-_])?(?:api[-_]?key|auth[-_]?token|access[-_]?token|security[-_]?token|auth|token|secret|password|passwd|credential|session(?:id)?|cookie)$/i.test("") ||
-  /token|api[-_]?key|secret|password|passwd|credential|session|cookie/i.test("") ||
-  /^(authorization|proxy-authorization|cookie|cookie2|x-amz-security-token|x-auth|private-token)$/i;
+  /^(?:authorization|proxy-authorization|cookie2?|x-amz-security-token|private-token|auth|token|key|signature|(?:.*[-_])?(?:api[-_]?key|access[-_]?key|secret[-_]?key|internal[-_]?key|signing[-_]?key|api[-_]?secret(?:[-_]?key)?|access[-_]?token|auth[-_]?token|refresh[-_]?token|security[-_]?token|session(?:[-_]?id)?|cookie2?|credentials?|secret|password|passwd|signature|auth|token|key))$/i;
 function isSensitiveHeader(name: string): boolean {
-  return SENSITIVE_HEADER.test(name) || /token|api[-_]?key|secret|password|passwd|credential|session|cookie|auth/i.test(name);
+  return SENSITIVE_HEADER.test(name.trim());
 }
 
 function stripSensitiveHeaders(init: RequestInit): RequestInit {
@@ -1224,19 +1187,18 @@ export async function fetchLocalProviderUrl(
       const location = response.headers.get("location");
       if (!location) return finish(response);
       if (hop === 5) throw new Error("本地供应商重定向过多");
+      const previousUrl = current;
       current = assertValidLocalRedirectTarget(current, location, options.configuredBasePath);
-      // F-4: same-origin but path-changing hop under a broad pin (e.g.
-      // /api -> /api/admin) must not replay credentials/body: treat any
-      // pathname change (beyond trailing slash) as credential-crossing.
-      const pathChanged =
-        decodePathFully(new URL(current).pathname)?.replace(/\/+$/, "") !==
-        decodePathFully(new URL(url).pathname)?.replace(/\/+$/, "") &&
-        decodePathFully(new URL(current).pathname)?.replace(/\/+$/, "") !==
-        (decodePathFully(new URL(current).pathname)?.replace(/\/+$/, "") ?? "");
+      // Per-hop credential crossing: judged against the previous hop (not
+      // the original URL), on origin + normalized pathname + query string,
+      // so a same-pathname query change (?admin=1) or a later hop returning
+      // to the original pathname cannot retain Authorization / replay body.
       const normalizedPath = (value: string) =>
         decodePathFully(new URL(value).pathname)?.replace(/\/+$/, "") ?? "";
-      const credentialCrossing = normalizedPath(current) !== normalizedPath(url);
-      void pathChanged;
+      const credentialCrossing =
+        new URL(current).origin !== new URL(previousUrl).origin ||
+        normalizedPath(current) !== normalizedPath(previousUrl) ||
+        new URL(current).search !== new URL(previousUrl).search;
       const replay = initAfterRedirectWithReplay(currentInit, response.status, credentialCrossing, reusableBody);
       currentInit = replay.init;
       reusableBody = replay.reusableBody;
@@ -1416,7 +1378,7 @@ export class ProviderConfigService implements ProviderSource<ProviderConfigSnaps
     this.#assertNotDisposed();
     const kanbanosBuiltin = await this.#kanbanosBuiltinSource.read();
     // 全量导入/分发与字段编辑不同；新信封未带默认选择时必须清除，不能继承接收端旧值。
-    return this.#personalRepository.update(() => {
+    return this.#personalRepository.update((current) => {
       for (const rule of config.providers.rules()) {
         // Validate the runtime-effective config (template overlay wins for
         // baseUrl at fetch time) for every rule, not only self-declared
@@ -1425,24 +1387,24 @@ export class ProviderConfigService implements ProviderSource<ProviderConfigSnaps
         // baseUrl past the non-local check.
         const template = rule.templateId
           ? (config.providerTemplates?.get(rule.templateId) ??
-            kanbanosBuiltin.providerTemplates?.get(rule.templateId))
+            kanbanosBuiltin.providerTemplates?.get(rule.templateId) ??
+            // Template may live only in the existing personal layer.
+            current.providerTemplates?.get(rule.templateId))
           : undefined;
+        // No throw on a missing template (regression): validate the raw
+        // rule config below instead of aborting the whole import.
         const effective = template ? template.config.overlay(rule.config) : rule.config;
-        // F-52: a declared templateId with no resolvable template, or a raw
-        // rule baseUrl, must not skip validation — runtime may overlay the
-        // template (or use the raw rule) at fetch time.
-        if (rule.templateId && !template) {
-          throw new Error(`Provider Template 不存在: ${rule.templateId}`);
-        }
         // F-74: local rules/templates legitimately carry loopback/private
         // baseUrls that assertNotBlockedBaseUrl rejects; validate them via
         // the local branch below instead of throwing before it runs.
         if (rule.templateId === LOCAL_TEMPLATE_ID) {
           const localTemplate =
             config.providerTemplates?.get(LOCAL_TEMPLATE_ID) ??
-            kanbanosBuiltin.providerTemplates?.get(LOCAL_TEMPLATE_ID);
-          if (!localTemplate) throw new Error(`Provider Template 不存在: ${LOCAL_TEMPLATE_ID}`);
-          assertValidLocalProviderConfig(localTemplate.config.overlay(rule.config));
+            kanbanosBuiltin.providerTemplates?.get(LOCAL_TEMPLATE_ID) ??
+            current.providerTemplates?.get(LOCAL_TEMPLATE_ID);
+          assertValidLocalProviderConfig(
+            localTemplate ? localTemplate.config.overlay(rule.config) : rule.config,
+          );
         } else {
           assertNotBlockedBaseUrl(rule.config.api?.baseUrl);
           if (template) assertNotBlockedBaseUrl(template.config.api?.baseUrl);

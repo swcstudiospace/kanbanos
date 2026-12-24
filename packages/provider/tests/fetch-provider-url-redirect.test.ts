@@ -174,20 +174,29 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     expect(response.status).toBe(200);
   });
 
-  it("pins a DNS name to a bare IPv6 address over http and rejects double-trailing-dot local names", async () => {
-    const seen: string[] = [];
-    globalThis.fetch = (async (url: unknown) => {
-      seen.push(String(url));
-      return new Response("ok", { status: 200 });
-    }) as typeof fetch;
-    const response = await fetchProviderUrl(
-      undefined,
-      "http://provider.example.com/v1",
-      { method: "GET" },
-      { assertDestination: async () => [{ address: "2606:4700:4700::AAAA", family: 6 }] },
-    );
-    expect(response.status).toBe(200);
-    expect(seen).toEqual(["http://[2606:4700:4700::aaaa]/v1"]);
+  it("fails closed for DNS names over http without a dispatcher, rejects void assertDestination, and rejects double-trailing-dot local names", async () => {
+    globalThis.fetch = vi.fn(async () => new Response("ok", { status: 200 })) as typeof fetch;
+    await expect(
+      fetchProviderUrl(
+        undefined,
+        "http://provider.example.com/v1",
+        { method: "GET" },
+        { assertDestination: async () => [{ address: "2606:4700:4700::AAAA", family: 6 }] },
+      ),
+    ).rejects.toThrow();
+    await expect(
+      fetchProviderUrl(
+        undefined,
+        "https://provider.example.com/v1",
+        { method: "GET" },
+        {
+          assertDestination: async () => undefined,
+          createPinnedDispatcher: async () => ({}),
+          pinnedFetch: vi.fn(async () => new Response("ok")),
+        },
+      ),
+    ).rejects.toThrow();
+    expect(globalThis.fetch).not.toHaveBeenCalled();
     expect(isPublicProviderBaseUrl("https://localhost../v1")).toBe(false);
     expect(isPublicProviderBaseUrl("https://metadata.google.internal../v1")).toBe(false);
     expect(isPublicProviderBaseUrl("https://evil.local../v1")).toBe(false);
