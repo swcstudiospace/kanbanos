@@ -1169,14 +1169,11 @@ export function removeSubstrateMcpEntry<T extends { readonly type: string }>(
 ): Record<string, T> {
   const safeServers =
     servers !== null && typeof servers === "object" && !Array.isArray(servers) ? servers : ({} as Record<string, T>);
-  // F-3: config removal is provable-only — URL-less entries (user {type:'http'}
-  // or status projections) are KEPT here even though the toolkit live-check's
-  // fail-closed isBuiltInSubstrateMcpEntry evicts URL-less non-stdio entries.
-  // Only a URL provably targeting loopback 7410 is removed from config.
   const candidate = safeServers[SUBSTRATE_MCP_SERVER_NAME] as Record<string, unknown> | undefined;
-  // F-2: SUBSTRATE_TOKEN-bearing entries are evictable even URL-less / on a
-  // non-literal hostname, so no hasUrl gate here (isBuiltInSubstrateMcpEntry
-  // already returns false for URL-less non-bearer entries, keeping them).
+  // F-2: fail closed via the canonical predicate — URL-less non-stdio
+  // entries (incl. bearer-stripped {type:'http'} survivors and blank-URL
+  // entries) default to 7410 in the MCP client and are evicted; only a
+  // provably distinct target (stdio command or parseable non-7410 URL) is kept.
   if (!isBuiltInSubstrateMcpEntry(candidate)) {
     return { ...safeServers };
   }

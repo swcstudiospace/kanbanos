@@ -8,7 +8,9 @@
 export const SUBSTRATE_TOKEN_ENV_VAR_NAME = "SUBSTRATE_TOKEN";
 
 function entryUrl(entry: Record<string, unknown>): string | undefined {
-  return typeof entry["url"] === "string" ? entry["url"] : typeof entry["serverUrl"] === "string" ? entry["serverUrl"] : undefined;
+  const url = typeof entry["url"] === "string" ? entry["url"] : typeof entry["serverUrl"] === "string" ? entry["serverUrl"] : undefined;
+  // A blank URL proves no distinct target (it defaults like a missing URL).
+  return url !== undefined && url.trim() !== "" ? url : undefined;
 }
 function entryTransport(entry: Record<string, unknown>): string | undefined {
   const t = typeof entry["type"] === "string" ? entry["type"] : typeof entry["transport"] === "string" ? entry["transport"] : undefined;
@@ -36,10 +38,12 @@ export function isBuiltInSubstrateMcpEntry(value: unknown): boolean {
   const url = entryUrl(entry);
   if (url !== undefined) return urlTargets7410(url);
   if (entry["bearerTokenEnvVar"] === SUBSTRATE_TOKEN_ENV_VAR_NAME) return true;
-  // Fail closed: a URL-less non-stdio http entry cannot prove a distinct
-  // target and defaults to the 7410 substrate address (e.g. after the
-  // bearer strip leaves {type:'http'}), so revocation must evict it.
-  return transport !== undefined;
+  // Fail closed: a URL-less entry that cannot prove a distinct target
+  // defaults to the 7410 substrate address (e.g. after the bearer strip
+  // leaves {type:'http'}), so revocation must evict it. The only URL-less
+  // shape proving a distinct target is a stdio command (handled above).
+  if (transport !== undefined) return true;
+  return !(typeof entry["command"] === "string" && entry["command"] !== "");
 }
 
 /** Live-projection predicate: fail closed for URL-less live entries.

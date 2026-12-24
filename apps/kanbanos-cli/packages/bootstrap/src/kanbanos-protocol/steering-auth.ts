@@ -62,27 +62,12 @@ export function verifyProductionSteeringSender(
     if (request.fromAgentToken === undefined || request.fromAgentToken === "") return false;
     return tokenMatches(request.fromAgentToken, snap.steeringToken);
   }
-  const statuses = registry.listStatuses();
-  const target = statuses.find((status) => status.sessionId === request.targetSessionId);
-  if (target?.agentId !== undefined && target.agentId === request.fromAgentId) return false;
-  if (target === undefined || target.state !== "attached" || target.steeringPaused) return false;
-  const senders = statuses.filter(
-    (status) =>
-      status.state === "attached" &&
-      status.agentId === request.fromAgentId &&
-      status.sessionId !== request.targetSessionId,
-  );
-  if (senders.length > 1) return false;
-  if (senders.length === 0) {
-    // No local attached record for the claimed sender: there is no sender
-    // credential to verify against, so fail closed regardless of any token
-    // presented (or omitted). Never accept invented external attribution.
-    return false;
-  }
-  if (request.fromAgentToken === undefined || request.fromAgentToken === "") return false;
-  // F-5: expired HMAC proof (target or sender) fails closed even while state is still `attached`.
-  if (typeof registry.hasVerifiedAttach !== "function" || !registry.hasVerifiedAttach(request.targetSessionId) || !registry.hasVerifiedAttach(senders[0]!.sessionId)) return false;
-  return tokenMatches(request.fromAgentToken, registry.steeringTokenFor(senders[0]!.sessionId));
+  // No atomic snapshot: fail closed. The fallback's separate
+  // listStatuses/hasVerifiedAttach/steeringTokenFor reads are non-atomic
+  // (TOCTOU) and hasVerifiedAttach may retain a proof past the strict
+  // re-verify deadline a snapshot enforces, so a registry that cannot
+  // produce a snapshot must not authenticate steering at all.
+  return false;
 }
 
 export function createProductionVerifySteeringSender(

@@ -284,6 +284,14 @@ export function resolveEffectiveMcpConfiguration(input: {
   // merge the bearer-less 7410 entry at lowest precedence (an explicit
   // same-name entry always wins via mergeSubstrateMcpEntry).
   if (input.substrateEnabled === true) {
+    // A URL-less non-stdio explicit entry would only reach 7410 by client
+    // defaulting; drop it so the merge installs the explicit default URL.
+    const existingSubstrate = configured["substrate"] as Record<string, unknown> | undefined;
+    const existingUrl = typeof existingSubstrate?.["url"] === "string" && existingSubstrate["url"].trim() !== "" ? existingSubstrate["url"] : typeof existingSubstrate?.["serverUrl"] === "string" && existingSubstrate["serverUrl"].trim() !== "" ? existingSubstrate["serverUrl"] : undefined;
+    const existingTransport = (typeof existingSubstrate?.["type"] === "string" ? existingSubstrate["type"] : typeof existingSubstrate?.["transport"] === "string" ? existingSubstrate["transport"] : undefined)?.toLowerCase();
+    if (existingSubstrate !== undefined && existingUrl === undefined && existingTransport !== "stdio" && !(typeof existingSubstrate["command"] === "string" && existingSubstrate["command"] !== "")) {
+      delete configured["substrate"];
+    }
     const merged = mergeSubstrateMcpEntry(configured);
     for (const key of Object.keys(configured)) {
       if (!(key in merged)) delete configured[key];
@@ -329,7 +337,17 @@ export function resolveEffectiveMcpConfiguration(input: {
   if (substrateEntry?.["bearerTokenEnvVar"] === "SUBSTRATE_TOKEN") {
     const stripped = { ...substrateEntry };
     delete stripped["bearerTokenEnvVar"];
-    configured["substrate"] = stripped as typeof configured["substrate"];
+    // Stripping the bearer from a URL-less entry leaves a {type:'http'}
+    // survivor that defaults to 7410; unless substrate is verified-enabled
+    // (which merged an explicit 7410 URL above), evict it instead of
+    // leaving a 7410-reaching entry live.
+    const strippedUrl = typeof stripped["url"] === "string" && stripped["url"].trim() !== "" ? stripped["url"] : typeof stripped["serverUrl"] === "string" && stripped["serverUrl"].trim() !== "" ? stripped["serverUrl"] : undefined;
+    const strippedTransport = (typeof stripped["type"] === "string" ? stripped["type"] : typeof stripped["transport"] === "string" ? stripped["transport"] : undefined)?.toLowerCase();
+    if (input.substrateEnabled !== true && strippedUrl === undefined && strippedTransport !== "stdio" && !(typeof stripped["command"] === "string" && stripped["command"] !== "")) {
+      delete configured["substrate"];
+    } else {
+      configured["substrate"] = stripped as typeof configured["substrate"];
+    }
   }
   const trusted = resolveTrustedOfficialCuaServerNames(configured, pluginServers ?? {});
   const bridgeNames = new Set(trusted);

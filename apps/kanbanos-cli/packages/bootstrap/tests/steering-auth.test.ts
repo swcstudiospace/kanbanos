@@ -78,4 +78,16 @@ describe("production verifySteeringSender (F-1/F-7)", () => {
     // Control: the correct non-empty token still verifies via the snapshot path.
     expect(verifyProductionSteeringSender(snapshotRegistry("real-token"), { ...base, requestId: "e5", fromAgentToken: "real-token" })).toBe(true);
   });
+
+  it("fails closed without steeringSenderSnapshot even when hasVerifiedAttach retains proof", () => {
+    const legacyRegistry = {
+      listStatuses: () => [
+        { sessionId: "s1", state: "attached" as const, steeringPaused: false, agentId: "agent:s1" },
+        { sessionId: "s2", state: "attached" as const, steeringPaused: false, agentId: "agent:s2" },
+      ],
+      steeringTokenFor: () => "real-token",
+      hasVerifiedAttach: () => true, // in-flight-retained proof must not authenticate
+    };
+    expect(verifyProductionSteeringSender(legacyRegistry, { targetSessionId: "s1", fromAgentId: "agent:s2", fromAgentToken: "real-token", requestId: "e6", message: "hi" })).toBe(false);
+  });
 });
