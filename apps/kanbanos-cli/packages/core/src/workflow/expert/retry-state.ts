@@ -102,10 +102,16 @@ export function prepareSnapshotForRetry(
     }
     return entry;
   });
+  // Budgets survive an interrupted hold on retry too (same rule as resume);
+  // only leaving a non-interrupted hold grants fresh budgets. Resetting
+  // unconditionally here would launder the interruption preservation.
+  const budgetBase = shouldPreserveAttemptBudgets(snapshot)
+    ? resumeRepair.snapshot
+    : resetAttemptBudgets(resumeRepair.snapshot);
   return {
     nodeChanges: dedupeWorkflowNodeChanges(nodeChanges),
     snapshot: {
-      ...resetAttemptBudgets(resumeRepair.snapshot),
+      ...budgetBase,
       failure: undefined,
       graph: {
         collections: resumeRepair.snapshot.graph.collections,
@@ -126,8 +132,12 @@ export function prepareSnapshotForRetry(
 }
 
 /**
- * Holds this session's runs that are still marked in flight. Call only while the
- * session has no live run of its own, such as at app construction.
+ * Holds cwd-scoped runs still marked in flight that this session does not own.
+ * `sessionId` is the calling process's own session: runs recorded under it may
+ * be live in this process and are never held, while runs from any other
+ * (previous-process) session were left in flight by a process that exited and
+ * are held as interrupted. Call at app construction, before this session
+ * starts any run of its own.
  */
 export async function holdInterruptedWorkflowRuns(input: {
   cwd: string;
@@ -141,13 +151,10 @@ export async function holdInterruptedWorkflowRuns(input: {
   for (const run of await store.listRuns({ cwd: input.cwd })) {
     if (run.status !== "running" && run.status !== "pending") continue;
     const snapshot = await store.readRun(run.runId);
-    if (snapshot?.sessionId !== input.sessionId) continue;
-
-    // TOCTOU: a live peer process may have updated the run since listRuns;
-    // only hold the exact snapshot we read.
-    const fresh = await store.readRun(run.runId);
-    if (!fresh || fresh.sessionId !== input.sessionId || fresh.updatedAt !== snapshot.updatedAt) continue;
-    if (fresh.status !== "running" && fresh.status !== "pending") continue;
+    if (!snapshot) continue;
+    // Skips this session's own (possibly live) runs; holds previous-process
+    // runs recorded under any other session id.
+    if (snapshot.sessionId === input.sessionId) continue;
     const timestamp = (input.now?.() ?? new Date()).toISOString();
     const holdId = `${run.runId}:${snapshot.updatedAt}`;
     const prior = await store.readEvents(run.runId).catch(() => []);
@@ -198,8 +205,30 @@ export async function holdInterruptedWorkflowRuns(input: {
       }
       await store.appendEvent(event);
     }
-    await store.writeSnapshot(held);
-    await input.onWorkflowEvent?.(event);
+    // Commit point: compare-and-swap against the exact snapshot read, so a
+    // live peer that updated the run in the meantime wins and is not
+    // clobbered to paused. Stores without CAS fall back to an immediate
+    // re-read + full-value comparison just before the write.
+    let committed: boolean;
+    if (store.writeSnapshotIfUnchanged) {
+      committed = await store.writeSnapshotIfUnchanged(snapshot, held);
+    } else {
+      const fresh = await store.readRun(run.runId);
+      committed = Boolean(
+        fresh &&
+        JSON.stringify(fresh) === JSON.stringify(snapshot) &&
+        (fresh.status === "running" || fresh.status === "pending"),
+      );
+      if (committed) await store.writeSnapshot(held);
+    }
+    if (!committed) continue;
+    // Notification is best-effort: a throwing app handler must not poison
+    // the caller (e.g. a facade caching this promise) nor skip later runs.
+    try {
+      await input.onWorkflowEvent?.(event);
+    } catch {
+      // The hold already committed; swallow listener errors.
+    }
     heldRunIds.push(run.runId);
   }
   return heldRunIds;

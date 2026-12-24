@@ -80,12 +80,23 @@ export function createWorkflowFacade(deps: CreateWorkflowFacadeDeps): WorkflowFa
   });
   const builtInExpertWorkflowDefinition = createExpertWorkflowDefinition();
   const workflowRuntimeCache = new Map<string, ExpertWorkflowRuntime>();
-  // At construction this session owns no live run, so any run still marked in
-  // flight was left behind by an earlier process. Every entry point below waits
-  // for this before touching runs.
+  // At construction this process's session owns no live run yet, so any
+  // cwd run still marked in flight under another session was left behind by
+  // an earlier process. Every entry point below waits for this first.
   const interruptedRunsHeld = holdInterruptedWorkflowRuns({
     cwd: deps.workingDirectory,
-    onWorkflowEvent: deps.appOptions.onWorkflowEvent,
+    // Fire-and-forget notification: awaiting the app handler here would let
+    // a handler that calls back into any facade method deadlock on this
+    // very promise, and a throwing handler must not poison it.
+    onWorkflowEvent: (event) => {
+      void Promise.resolve(deps.appOptions.onWorkflowEvent?.(event)).catch((error: unknown) => {
+        deps.logger.warn("Workflow event handler failed during interrupted-run hold", {
+          errorMessage: error instanceof Error ? error.message : String(error),
+          event: "workflow.run.hold_handler_failed",
+          module: "bootstrap.app",
+        });
+      });
+    },
     sessionId: deps.sessionId,
     store: workflowStore,
   }).catch((error: unknown) => {
@@ -115,6 +126,7 @@ export function createWorkflowFacade(deps: CreateWorkflowFacadeDeps): WorkflowFa
     writeArtifact: async (...args) => { await interruptedRunsHeld; return workflowStore.writeArtifact(...args); },
     writeReport: async (...args) => { await interruptedRunsHeld; return workflowStore.writeReport(...args); },
     writeSnapshot: async (...args) => { await interruptedRunsHeld; return workflowStore.writeSnapshot(...args); },
+    writeSnapshotIfUnchanged: async (...args) => { await interruptedRunsHeld; return workflowStore.writeSnapshotIfUnchanged!(...args); },
   };
   const workflowAgentRunner: WorkflowAgentRunner = {
     run: async (request) => {
