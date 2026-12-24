@@ -344,16 +344,18 @@ export function resolveEffectiveMcpConfiguration(input: {
   const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const aliasReferenced = (s: string): boolean => substrateAliasNames.some((n) => {
     if (s === n || s.includes(`\${${n}}`)) return true;
-    if (new RegExp(`\\$\\{?${escapeRe(n)}(?![A-Za-z0-9_])`).test(s)) return true;
-    return n.length >= 6 && new RegExp(`(?<![A-Za-z0-9_])${escapeRe(n)}(?![A-Za-z0-9_])`).test(s);
+    return new RegExp(`\\$\\{?${escapeRe(n)}(?![A-Za-z0-9_])`).test(s);
   });
-  const basicTokenRef = (s: string): boolean =>
-    /(?<![A-Za-z0-9_])substrate_token(?![A-Za-z0-9_])/i.test(s) ||
+  // F-8/F-10: the bare word substrate_token / an alias word only counts in a
+  // credential context (headers/env/bearer*); descriptive prose mentioning it
+  // is kept. Literal token values and their encodings always count.
+  const basicTokenRef = (s: string, credential = false): boolean =>
     substrateTokenValues.some((t) => s.includes(t)) ||
     encodedTokenForms.some((f) => s.includes(f)) ||
-    aliasReferenced(s);
-  const referencesSubstrateToken = (s: string): boolean => {
-    if (basicTokenRef(s)) return true;
+    (credential && (/(?<![A-Za-z0-9_])substrate_token(?![A-Za-z0-9_])/i.test(s) || aliasReferenced(s)));
+  const referencesSubstrateToken = (s: string, credential = false): boolean => {
+    if (basicTokenRef(s, credential)) return true;
+    if (!credential) return false; // F-10: no base64/hex-run decoding outside credential contexts
     try {
       const decoded = decodeURIComponent(s);
       if (decoded !== s && basicTokenRef(decoded)) return true;
@@ -386,7 +388,7 @@ export function resolveEffectiveMcpConfiguration(input: {
   // non-plain entry carrying a reference must be evicted, not handed to the
   // MCP client unscrubbed by reference.
   const containsTokenReference = (value: unknown, detectionSeen: Set<object>): boolean => {
-    if (typeof value === "string") return referencesSubstrateToken(value);
+    if (typeof value === "string") return referencesSubstrateToken(value, true);
     if (value === null || (typeof value !== "object" && typeof value !== "function")) return false;
     if (detectionSeen.has(value)) return false;
     detectionSeen.add(value);
@@ -406,7 +408,7 @@ export function resolveEffectiveMcpConfiguration(input: {
   };
   type Scrub = { keep: true; value: unknown; changed: boolean; lost: boolean } | { keep: false; changed: true; lost: boolean };
   const scrubValue = (value: unknown, seen: Set<object>, inCredentialMap = false): Scrub => {
-    if (typeof value === "string") return referencesSubstrateToken(value) ? { keep: false, changed: true, lost: true } : { keep: true, value, changed: false, lost: false };
+    if (typeof value === "string") return referencesSubstrateToken(value, inCredentialMap) ? { keep: false, changed: true, lost: true } : { keep: true, value, changed: false, lost: false };
     if (value === null || (typeof value !== "object" && typeof value !== "function")) return { keep: true, value, changed: false, lost: false };
     if (typeof value === "function") {
       return containsTokenReference(value, new Set())
@@ -444,11 +446,11 @@ export function resolveEffectiveMcpConfiguration(input: {
       // by reference when enumerable fields are unchanged. Throwing getters
       // fail closed (dropped).
       for (const key of Reflect.ownKeys(value as Record<PropertyKey, unknown>)) {
-        if (typeof key === "string" && referencesSubstrateToken(key)) { changed = true; lost = true; continue; }
+        if (typeof key === "string" && referencesSubstrateToken(key, inCredentialMap || /(?:bearer|auth|token|credential|secret|^env$|^headers$)/i.test(key))) { changed = true; lost = true; continue; }
         let val: unknown;
         try { val = (value as Record<PropertyKey, unknown>)[key]; } catch { changed = true; lost = true; continue; }
         const desc = Object.getOwnPropertyDescriptor(value, key);
-        const childInCredential = inCredentialMap || (typeof key === "string" && (key.toLowerCase() === "headers" || key.toLowerCase() === "env"));
+        const childInCredential = inCredentialMap || (typeof key === "string" && /(?:bearer|auth|token|credential|secret|^headers$|^env$)/i.test(key));
         const r = scrubValue(val, seen, childInCredential);
         if (!r.keep) { changed = true; lost = true; continue; }
         Object.defineProperty(out, key, { value: r.value, writable: true, enumerable: desc?.enumerable ?? true, configurable: true });
@@ -481,10 +483,11 @@ export function resolveEffectiveMcpConfiguration(input: {
     // {type:'http'} survivor that defaults to 7410; evict it on every path
     // (no direct-7410 URL is installed on the enabled path either).
     const stripped = configured[name] as Record<string, unknown> | undefined;
-    const strippedUrl = [stripped?.["url"], stripped?.["serverUrl"], stripped?.["endpoint"], stripped?.["urlPath"]].find((v): v is string => typeof v === "string" && v.trim() !== "");
+    const conn = stripped?.["connection"];
+    const strippedUrl = [stripped?.["url"], stripped?.["serverUrl"], stripped?.["endpoint"], stripped?.["urlPath"], stripped?.["href"], conn !== null && typeof conn === "object" ? (conn as Record<string, unknown>)["url"] ?? (conn as Record<string, unknown>)["href"] : undefined].find((v): v is string => typeof v === "string" && v.trim() !== "");
     const strippedTransport = (typeof stripped?.["type"] === "string" ? stripped["type"] : typeof stripped?.["transport"] === "string" ? stripped["transport"] : undefined)?.toLowerCase();
     const remote = strippedTransport !== undefined && ["http", "https", "sse", "ws", "wss", "websocket", "streamable-http", "streamable_http", "streamablehttp"].includes(strippedTransport);
-    if (stripped !== undefined && strippedUrl === undefined && remote && !(typeof stripped["command"] === "string" && stripped["command"].trim() !== "")) {
+    if (input.substrateEnabled !== undefined && stripped !== undefined && strippedUrl === undefined && remote && !(typeof stripped["command"] === "string" && stripped["command"].trim() !== "")) { // F-9: non-entrypoint callers (substrateEnabled undefined) keep URL-less remote entries
       delete configured[name];
     }
   }

@@ -225,7 +225,7 @@ export async function createAppMcpConfigurationSource(input: {
         .filter(([, v]) => v !== undefined && substrateTokenValues.includes(v))
         .map(([k]) => k)
         .toSorted();
-      const substrateKey = JSON.stringify([substrateTokenValues, substrateAliasNames]);
+      const substrateKey = JSON.stringify([substrateTokenValues, substrateAliasNames, Object.entries(substrateEnvMap).filter(([k]) => /(?:TOKEN|SECRET|CREDENTIAL|API[-_]?KEY|AUTH)/i.test(k)).sort(([a], [b]) => (a < b ? -1 : 1))]); // F-7: cover rotations of any credential-shaped env var an entry may expand
       const computerUse = input.runtimeFeatures?.computerUse === true;
       const explicit = options.runtimeConfig?.mcp;
       // F-5: key every input by content (mcpConfigKey recomputed per read),

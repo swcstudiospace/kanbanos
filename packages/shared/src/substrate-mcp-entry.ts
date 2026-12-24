@@ -57,17 +57,15 @@ function tokenValueMatches(value: string, opts?: SubstrateTokenMatchOptions): bo
     const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     for (const [name, v] of Object.entries(opts.envVarValues)) {
       if (!v || !(opts.tokenValues && [...opts.tokenValues].includes(v))) continue;
-      // F-5: alias names match only as $NAME/${NAME} expansions or (len>=6)
-      // whole-identifier words — never bare substrings, so short/common
-      // aliases ('A','API','TOKEN') cannot over-classify unrelated strings.
+      // F-4: alias names match only as exact values or $NAME/${NAME}
+      // expansions — never whole-identifier words in prose.
       if (value === name || value.includes(`\${${name}}`)) return true;
       if (new RegExp(`\\$\\{?${escapeRe(name)}(?![A-Za-z0-9_])`).test(value)) return true;
-      if (name.length >= 6 && new RegExp(`(?<![A-Za-z0-9_])${escapeRe(name)}(?![A-Za-z0-9_])`).test(value)) return true;
     }
-    if (opts.tokenValues) for (const t of opts.tokenValues) if (t) for (const v of Object.values(opts.envVarValues)) if (v === t && value.includes(v)) return true;
   }
   return false;
 }
+const CREDENTIAL_KEY_RE = /(?:bearer|auth|token|credential|secret|api[-_]?key|password|^env$|^headers$)/i;
 function isSubstrateBearer(entry: Record<string, unknown>, opts?: SubstrateTokenMatchOptions): boolean {
   const bearer = entry["bearerTokenEnvVar"];
   if (typeof bearer === "string" && bearer.trim().toUpperCase() === SUBSTRATE_TOKEN_ENV_VAR_NAME) return true;
@@ -76,31 +74,34 @@ function isSubstrateBearer(entry: Record<string, unknown>, opts?: SubstrateToken
   // bearerTokenEnvVar referencing it (not only the exact name).
   const bearerRef = entry["bearerTokenEnvVar"];
   if (typeof bearerRef === "string" && (/substrate_token/i.test(bearerRef) || tokenValueMatches(bearerRef, opts))) return true;
-  // F-88: any nested shape — headers array-of-pairs, env map key/value, args.
-  const visit = (value: unknown, seen: Set<object>): boolean => {
-    if (typeof value === "string") return /substrate_token/i.test(value) || tokenValueMatches(value, opts);
+  // F-4: only credential-carrying subtrees count — a description/prose field
+  // merely mentioning substrate_token or an alias word is not a bearer.
+  // Literal token values still count in credential contexts (headers/env/bearer*).
+  const visit = (value: unknown, seen: Set<object>, credential: boolean): boolean => {
+    if (typeof value === "string") return credential && (/substrate_token/i.test(value) || tokenValueMatches(value, opts));
     if (value === null || (typeof value !== "object" && typeof value !== "function")) return false;
     if (seen.has(value)) return false;
     seen.add(value);
     try {
-      if (Array.isArray(value)) return value.some((item) => visit(item, seen));
+      if (Array.isArray(value)) return value.some((item) => visit(item, seen, credential));
       if (typeof value === "function") {
-        // Callable entries: walk own properties (incl. non-enumerable), skipping intrinsic poison getters.
         return Reflect.ownKeys(value).some((k) => {
           if (k === "arguments" || k === "caller") return false;
-          if (typeof k === "string" && (/substrate_token/i.test(k) || tokenValueMatches(k, opts))) return true;
+          const cred = credential || (typeof k === "string" && CREDENTIAL_KEY_RE.test(k));
+          if (cred && typeof k === "string" && (/substrate_token/i.test(k) || tokenValueMatches(k, opts))) return true;
           let val: unknown;
           try { val = (value as unknown as Record<PropertyKey, unknown>)[k]; } catch { return true; }
-          return visit(val, seen);
+          return visit(val, seen, cred);
         });
       }
       for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
-        if (/substrate_token/i.test(key) || tokenValueMatches(key, opts) || visit(val, seen)) return true;
+        const cred = credential || CREDENTIAL_KEY_RE.test(key);
+        if (cred && (/substrate_token/i.test(key) || tokenValueMatches(key, opts) || visit(val, seen, cred))) return true;
       }
       return false;
     } finally { seen.delete(value); }
   };
-  return visit(entry, new Set());
+  return visit(entry, new Set(), false);
 }
 function urlTargets7410(url: string): boolean {
   try {
@@ -116,7 +117,7 @@ function urlTargets7410(url: string): boolean {
     const noQuery = url.split(/[?#]/, 1)[0]!;
     const afterSlashes = noQuery.includes("//") ? noQuery.slice(noQuery.indexOf("//") + 2) : noQuery;
     const authority = afterSlashes.split("/", 1)[0] ?? "";
-    return /(?:\]:7410|:7410)(?:$|\s)/.test(authority);
+    return /^(?:\[[^\]]+\]:7410|[A-Za-z0-9.-]+:7410)(?:$|\s)/.test(authority);
   }
 }
 
