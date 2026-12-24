@@ -948,7 +948,7 @@ describe("bedrock-converse-stream wire mapping", () => {
     const stsFetch = vi.fn<typeof fetch>(async () => new Response(body, { status: 200 }));
     const converseFetch = vi.fn<typeof fetch>(async () => new Response(bedrockFrames()));
     // Distinct keys bypass the caller-identity cache keyed on credentials.
-    const credentials = JSON.stringify({ accessKeyId: "AKIAOVERSIZEDSTSKEY01", secretAccessKey: "test-secret-access-key-for-oversized-sts", region: "eu-west-1", accountId: "123456789012" });
+    const credentials = JSON.stringify({ accessKeyId: "TESTKEYOVERSIZED0001", secretAccessKey: "test-secret-access-key-for-oversized-sts", region: "eu-west-1", accountId: "123456789012" });
     const shim = createBedrockConverseFetch(converseFetch, { apiKey: credentials, stsFetch });
     await expect(
       shim("https://bedrock-runtime.eu-west-1.amazonaws.com/chat/completions", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) }),
