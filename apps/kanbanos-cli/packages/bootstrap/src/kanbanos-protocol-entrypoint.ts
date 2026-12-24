@@ -1612,6 +1612,7 @@ export async function runKanbanOSProtocolAgent(
     // F-5: expose the freshness-aware gate so refreshSessionMcpTrust does not
     // trust a stale `attached` state past the re-verify deadline.
     hasVerifiedAttach: (id: string) => substrateRegistry.hasVerifiedAttach(id),
+    isReverifyInFlight: (id: string) => substrateRegistry.isReverifyInFlight(id),
     substrateEpoch: (id: string) => substrateMcpEpochBySession.get(id),
     endSession: (id: string, expectedEpoch?: number) => {
       // F-9: epoch-guarded — a late cleanup for a previous incarnation must

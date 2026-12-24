@@ -384,3 +384,41 @@ it("non-plain substrate entry is kept by reference instead of structuredClone th
   const effective = resolveEffectiveMcpConfiguration({ enabled: true, servers: { substrate: entry } });
   expect(effective.configuredServers["substrate"]).toBe(entry);
 });
+
+it("F-10: plain entry with missing/unknown type is cloned, not handed out by reference", () => {
+  const entry = { url: "http://127.0.0.1:9999/" } as never;
+  const effective = resolveEffectiveMcpConfiguration({ enabled: true, servers: { custom: entry } });
+  expect(effective.configuredServers["custom"]).toEqual(entry);
+  expect(effective.configuredServers["custom"]).not.toBe(entry);
+  (effective.configuredServers["custom"] as unknown as { url: string }).url = "http://mutated/";
+  expect((entry as unknown as { url: string }).url).toBe("http://127.0.0.1:9999/");
+});
+
+it("F-9: replacing a non-plain entry with the same JSON fields bypasses the prepare memo", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mcp-nonplain-handler-"));
+  const user = join(root, "user.json");
+  await writeFile(user, JSON.stringify({ mcp: { servers: {} } }));
+  const handler1 = () => "one";
+  const handler2 = () => "two";
+  const builtInMcpServers: Record<string, unknown> = {
+    live: { type: "http", url: "http://127.0.0.1:9999/", handler: handler1 },
+  };
+  const source = await createAppMcpConfigurationSource({
+    options: { pluginStorageRoot: join(root, "plugins") },
+    configResult: { sources: { user: { path: user } } } as ConfigResult,
+    runtimeFeatures: {} as AgentRuntimeConfig["runtimeFeatures"],
+    pluginOutcome: { plugins: [] } as unknown as PluginLoadOutcome,
+    builtInMcpServers: builtInMcpServers as never,
+    cliStorageRoot: root,
+    workingDirectory: root,
+    logger: { warn: vi.fn(), debug: vi.fn() } as unknown as Logger,
+  });
+  try {
+    expect((source!.getSnapshot().servers.live as unknown as { handler: unknown }).handler).toBe(handler1);
+    builtInMcpServers.live = { type: "http", url: "http://127.0.0.1:9999/", handler: handler2 };
+    expect((source!.getSnapshot().servers.live as unknown as { handler: unknown }).handler).toBe(handler2);
+  } finally {
+    source?.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

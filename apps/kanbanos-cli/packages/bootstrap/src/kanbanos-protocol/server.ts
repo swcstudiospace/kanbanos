@@ -356,10 +356,28 @@ export class KanbanOSProtocolAgentServer {
     // as still-live by isLiveSubstrateMcpEntryStillPresent.
     const substrate = this.context.substrate;
     if (substrate === undefined) return;
-    const trustedNow =
+    const isTrustedNow = () =>
       (substrate.attachStatus(sessionId) ?? []).some((status) => status.state === "attached") &&
       substrate.hasVerifiedAttach?.(sessionId) === true;
-    if (trustedNow) return;
+    if (isTrustedNow()) return;
+    // F-12: an expiry-flap flip (attached -> attaching at the 1s deadline)
+    // fires this refresh while the #runAttach re-verification is still in
+    // flight. The reload above already dropped the entry from the new
+    // snapshot, but the pooled connection may still report connected until
+    // it reconciles — judging that as failed revocation would retry+evict
+    // a session whose re-verify is about to succeed. Wait (bounded, well
+    // under caller timeouts) for the in-flight attempt to settle: success
+    // returns here and the attached-flip refresh re-trusts; failure falls
+    // through to the live-entry check below (no longer in flight) so a
+    // terminal detach still retry/evicts.
+    if (substrate.isReverifyInFlight?.(sessionId) === true) {
+      const deadline = Date.now() + 10_000;
+      while (substrate.isReverifyInFlight?.(sessionId) === true && Date.now() < deadline) {
+        if (isTrustedNow()) return;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      if (isTrustedNow()) return;
+    }
     if (typeof record.app.listMcpServers !== "function") {
       throw new Error(`refreshSessionMcpTrust: listMcpServers unavailable; cannot verify substrate revocation for session ${sessionId}`);
     }

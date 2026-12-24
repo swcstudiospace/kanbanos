@@ -298,19 +298,6 @@ export function resolveEffectiveMcpConfiguration(input: {
     }
     Object.assign(configured, merged);
   }
-  // F-8: never hand out a shared/cached entry object for the substrate server —
-  // clone it so downstream mutation cannot leak a stale built-in entry into a
-  // later (e.g. non-protocol, substrateEnabled===undefined) configuration.
-  if (configured["substrate"] !== undefined && isPlainData(configured["substrate"])) {
-    // Deep-clone plain data only so downstream nested mutation cannot leak;
-    // non-plain entries (functions/class instances/live sdk servers) stay by
-    // reference — structuredClone would throw DataCloneError or strip them.
-    try {
-      configured["substrate"] = structuredClone(configured["substrate"]);
-    } catch {
-      /* keep the original reference */
-    }
-  }
   // F-14/F-67/F-70: toggle-off eviction is shape/address-based, never provenance-based.
   // removeSubstrateMcpEntry's unified predicate evicts any same-address (7410) or
   // SUBSTRATE_TOKEN-bearing substrate entry regardless of plugin/built-in/explicit
@@ -352,6 +339,20 @@ export function resolveEffectiveMcpConfiguration(input: {
   const trusted = resolveTrustedOfficialCuaServerNames(configured, pluginServers ?? {});
   const bridgeNames = new Set(trusted);
   if (input.computerUse && configured.node_repl) bridgeNames.add("node_repl");
+  // F-10: never hand out shared plain entries for ANY server (substrate
+  // included). Clone every plain entry here — after trust resolution (which
+  // needs plugin reference identity above) and after substrate merge /
+  // removal / bearer-strip — so downstream mutation cannot leak into later
+  // snapshots or cached results. Non-plain entries stay by reference.
+  for (const name of Object.keys(configured)) {
+    const entry = configured[name]!;
+    if (!isPlainData(entry)) continue;
+    try {
+      configured[name] = structuredClone(entry);
+    } catch {
+      /* keep the original reference */
+    }
+  }
   return {
     configuredServers: configured,
     mcp: {

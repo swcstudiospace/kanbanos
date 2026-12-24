@@ -916,6 +916,12 @@ export class SubstrateSessionRegistry {
     this.#publish(record);
   }
 
+  /** F-12: whether a re-verification attempt currently owns this session (set before the expiry publish in #runAttach, cleared when the attempt settles). Lets MCP-trust refresh defer its live-entry verdict until the attempt settles instead of racing it. */
+  isReverifyInFlight(sessionId: string): boolean {
+    const record = this.#sessions.get(sessionId);
+    return record !== undefined && record.reverifyInFlight;
+  }
+
   #clearReverifyInFlight(record: SessionRecord): void {
     record.reverifyInFlight = false;
     record.reverifyGeneration = undefined;

@@ -592,6 +592,7 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
       // stalled probe/register to settle as offline.
       expect(registry.getStatus("s1")?.state).not.toBe("attached");
       expect(statuses.map((s) => s.state)).toEqual(["attaching"]);
+      expect(registry.isReverifyInFlight("s1")).toBe(true); // F-12: expiry publish happens while re-verify is in flight
       expect(registry.hasVerifiedAttach("s1")).toBe(false);
       gate.resolve(true);
       await settle();
@@ -600,6 +601,7 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
       expect(registry.getStatus("s1")?.state).toBe("attached");
       expect(statuses.map((s) => s.state)).toEqual(["attaching", "attached"]);
       expect(registry.hasVerifiedAttach("s1")).toBe(true);
+      expect(registry.isReverifyInFlight("s1")).toBe(false);
     } finally {
       now.mockRestore();
       gate.resolve(true);

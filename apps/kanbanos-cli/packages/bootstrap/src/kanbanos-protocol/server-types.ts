@@ -226,6 +226,8 @@ export interface KanbanOSProtocolSubstratePort {
    */
   /** F-5: freshness-aware verified-attach check (HMAC proof within the re-verify window), not bare `attached` state. */
   hasVerifiedAttach?(sessionId: string): boolean;
+  /** F-12: a re-verification attempt is in flight for this session (expiry flap); trust refresh waits for it to settle instead of racing it. */
+  isReverifyInFlight?(sessionId: string): boolean;
   /** F-9: current trust epoch for a sessionId; eviction passes it back to endSession so a reused id's markers survive late cleanup. */
   substrateEpoch?(sessionId: string): number | undefined;
   endSession?(sessionId: string, expectedEpoch?: number): void;

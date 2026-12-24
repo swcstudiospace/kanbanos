@@ -26,6 +26,18 @@ function isPlainData(value: unknown): boolean {
   return Object.values(value as Record<string, unknown>).every(isPlainData);
 }
 
+/** True when any nested value is non-plain (function/class/live handle). Such inputs bypass the prepare memo (F-9): mcpConfigKey is JSON-content only, so a same-JSON handler swap must not serve the cached result. */
+function containsNonPlain(value: unknown, seen = new Set<object>()): boolean {
+  if (typeof value === "function") return true;
+  if (value === null || typeof value !== "object") return false;
+  if (seen.has(value)) return false;
+  seen.add(value);
+  if (Array.isArray(value)) return value.some((v) => containsNonPlain(v, seen));
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) return true;
+  return Object.values(value as Record<string, unknown>).some((v) => containsNonPlain(v, seen));
+}
+
 function safeClone<T>(value: T): T {
   try {
     return structuredClone(value);
@@ -96,16 +108,17 @@ export async function createAppMcpConfigurationSource(input: {
       const pluginServersKey = mcpConfigKey(pluginServers);
       const explicitKey = mcpConfigKey(explicit);
       const builtInKey = mcpConfigKey(input.builtInMcpServers);
+      const hasNonPlainInput = [servers, pluginServers, explicit, input.builtInMcpServers].some((v) => containsNonPlain(v));
       const cache = prepareCache;
       let effective: ReturnType<typeof resolveEffectiveMcpConfiguration>;
-      if (cache && cache.serversKey === serversKey && cache.pluginServersKey === pluginServersKey && cache.enabled === enabled && cache.substrateEnabled === substrateEnabled && cache.computerUse === computerUse && cache.explicitKey === explicitKey && cache.builtInKey === builtInKey) {
+      if (!hasNonPlainInput && cache && cache.serversKey === serversKey && cache.pluginServersKey === pluginServersKey && cache.enabled === enabled && cache.substrateEnabled === substrateEnabled && cache.computerUse === computerUse && cache.explicitKey === explicitKey && cache.builtInKey === builtInKey) {
         effective = cache.result;
       } else {
         effective = resolveEffectiveMcpConfiguration({
           enabled, servers, pluginServers, explicit,
           builtInServers: input.builtInMcpServers, computerUse, substrateEnabled,
         });
-        prepareCache = { serversKey, pluginServersKey, enabled, substrateEnabled, computerUse, explicitKey, builtInKey, result: effective };
+        if (!hasNonPlainInput) prepareCache = { serversKey, pluginServersKey, enabled, substrateEnabled, computerUse, explicitKey, builtInKey, result: effective };
       }
       const broker =
         effective.mcp.servers.node_repl?.type === "stdio"
@@ -115,16 +128,13 @@ export async function createAppMcpConfigurationSource(input: {
         ? { ...effective.mcp, servers: injectNodeReplBrowserBroker(effective.mcp.servers, broker) }
         : effective.mcp;
       // Never hand out the cached plain entries (mutation would leak into
-      // later snapshots), but clone only plain stdio/http/sse data entries:
+      // later snapshots), but clone only plain data entries (any or missing type — F-10):
       // structuredClone of the whole snapshot throws DataCloneError on
       // function/class/live-instance entries (failing session creation) or
       // strips them to plain objects. Non-plain entries stay by reference.
       const servers: Record<string, McpServerConfig> = {};
       for (const [name, entry] of Object.entries(mcp.servers)) {
-        servers[name] =
-          (entry.type === "stdio" || entry.type === "http" || entry.type === "sse") && isPlainData(entry)
-            ? safeClone(entry)
-            : entry;
+        servers[name] = isPlainData(entry) ? safeClone(entry) : entry;
       }
       return { ...mcp, servers, trustedOfficialCuaServerNames: [...mcp.trustedOfficialCuaServerNames] };
     },

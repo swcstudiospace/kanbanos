@@ -259,14 +259,13 @@ function assertBinaryArgsClean(args: readonly string[], bearerToken?: string): v
         reject();
       }
     }
-    // F-5: at launch time also reject any 8-char window of the live bearer (or
-    // its encodings) in this arg — sub-fragment slices smuggled across entries
-    // stay below the >=16 fragment thresholds above but are caught here and by
-    // the joined-args pass below.
+    // F-11: at launch time also reject any 16-char window of the live bearer
+    // (or its encodings) in this arg. 8 chars false-positived on benign long
+    // hex/base64 args (hashes/ids) that construction-time checks passed.
     if (bearer !== "") {
       const windows: string[] = [];
       for (const source of [bearer, ...encoded]) {
-        for (let i = 0; i + 8 <= source.length; i += 1) windows.push(source.slice(i, i + 8));
+        for (let i = 0; i + 16 <= source.length; i += 1) windows.push(source.slice(i, i + 16));
       }
       const haystacks = forms.map((f) => f.toLowerCase());
       if (windows.some((w) => haystacks.some((h) => h.includes(w.toLowerCase())))) reject();
@@ -802,6 +801,12 @@ export class PhoenixSupervisor {
     const childStillOurs = () =>
       this.#child === expectedChild && !isExited() && expectedChild.exitCode === null && expectedChild.signalCode === null;
     const deadline = Date.now() + this.#readyTimeoutMs;
+    // F-8: one pinned keep-alive agent for the WHOLE readiness sequence (all
+    // polls), destroyed only when the sequence settles — a socket proved
+    // against the spawned child in an early poll stays pinned for later
+    // polls instead of being torn down and re-dialed per poll.
+    const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+    try {
     while (Date.now() < deadline) {
       if (isExited() || this.#stopRequested) return { kind: "exited" };
       const budget = () => Math.max(1, Math.min(this.#readyProbeIntervalMs, deadline - Date.now()));
@@ -814,13 +819,10 @@ export class PhoenixSupervisor {
         // F-1: bind the responder before any bearer is sent — fresh-nonce HMAC proof + spawned-child pid required on the unauthenticated 401, and again (fresh nonce) on the authenticated response. A port squatter answering 401/200 to any bearer fails proof/pid, is never marked ready, and never receives the bearer.
         const token = header !== null && header.startsWith("Bearer ") ? header.slice("Bearer ".length) : null;
         const nonce = randomBytes(32).toString("hex");
-        // F-4: one pinned keep-alive agent/socket for both probes of this poll.
-        // The bearer is only written after the assigned socket is proven
-        // identical to the unauthenticated probe's socket, and a
-        // `Connection: close` first response fails the poll closed — a
-        // squatter binding the freed port between probes gets no bearer.
-        const agent = new Agent({ keepAlive: true, maxSockets: 1 });
-        try {
+        // F-8: reuse the sequence-wide pinned agent above; the bearer is
+        // only written after the assigned socket is proven identical to the
+        // unauthenticated probe's socket, and a `Connection: close` first
+        // response fails the poll closed.
         const unauthenticated = await this.#probeOnce(port, null, budget(), { [PHOENIX_CHALLENGE_HEADER]: nonce }, agent);
         if (unauthenticated.status === 401 && header !== null && token !== null && unauthenticated.socket !== undefined && !unauthenticated.socket.destroyed && !this.#forbidsReuse(unauthenticated.headers) && this.#isBoundResponder(unauthenticated.headers, nonce, token, expectedChild)) {
           if (!childStillOurs()) return { kind: "exited" };
@@ -834,15 +836,15 @@ export class PhoenixSupervisor {
             return { kind: "ready" };
           }
         }
-        } finally {
-          agent.destroy();
-        }
       } catch {
         // Not listening yet / transient probe failure: keep polling to the deadline.
       }
       await sleep(this.#readyProbeIntervalMs);
     }
     return { kind: "timeout" };
+    } finally {
+      agent.destroy();
+    }
   }
 
   /** F-4: a `Connection: close` response forbids socket reuse — never send the bearer on a fresh connection after it. */
