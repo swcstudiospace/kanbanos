@@ -423,6 +423,18 @@ export class KanbanOSProtocolAgentServer {
         ]);
       } finally { if (timer !== undefined) clearTimeout(timer); }
     };
+    // F-4: the trusted path must prove enrollment — a reload that resolves
+    // with the substrate entry absent (e.g. prepare-failure strip serving
+    // last-good) is a failure the caller retries, not a success.
+    const verifyTrustedLive = async (): Promise<void> => {
+      if (typeof record.app.listMcpServers !== "function") {
+        throw new Error(`refreshSessionMcpTrust: listMcpServers unavailable; cannot verify substrate enrollment for session ${sessionId}`);
+      }
+      const liveNow = await boundedApp(() => record.app.listMcpServers!(), "listMcpServers");
+      assertCurrent();
+      if (!isTrustedNow()) throw new Error(`refreshSessionMcpTrust: verified attach expired for session ${sessionId}; retry`);
+      if (!hasLiveSubstrateMcpEntry(liveNow)) throw new Error(`refreshSessionMcpTrust: substrate MCP entry absent after trusted reload for session ${sessionId}; retry`);
+    };
     let disconnectError: unknown;
     if (substrate !== undefined && !trustedAtEntry) {
       // F-4: disconnect every live substrate-shaped entry (any key), discovered
@@ -473,6 +485,7 @@ export class KanbanOSProtocolAgentServer {
     // re-verify wait below, which reloads again once the attempt settles.
     if (isTrustedNow() && substrate.isReverifyInFlight?.(sessionId) !== true) {
       if (!trustedAtEntry) await reloadBounded();
+      await verifyTrustedLive(); // F-4: prove the entry is actually enrolled/live
       return;
     }
     // F-3: trust flipped to untrusted during the first reload — that reload ran
@@ -480,7 +493,7 @@ export class KanbanOSProtocolAgentServer {
     // before the live-entry proof below judges revocation.
     if (trustedAtEntry && !isTrustedNow() && substrate.isReverifyInFlight?.(sessionId) !== true) {
       await reloadBounded();
-      if (isTrustedNow()) { await reloadBounded(); return; }
+      if (isTrustedNow()) { await reloadBounded(); await verifyTrustedLive(); return; } // F-4
     }
     // F-12: an expiry-flap flip (attached -> attaching at the 1s deadline)
     // fires this refresh while the #runAttach re-verification is still in
@@ -495,12 +508,12 @@ export class KanbanOSProtocolAgentServer {
     if (substrate.isReverifyInFlight?.(sessionId) === true) {
       const deadline = Date.now() + 10_000;
       while (substrate.isReverifyInFlight?.(sessionId) === true && Date.now() < deadline) {
-        if (isTrustedNow()) { await reloadBounded(); return; } // F-46: re-trust needs a fresh reload
+        if (isTrustedNow()) { await reloadBounded(); await verifyTrustedLive(); return; } // F-46+F-4: re-trust needs a fresh, verified reload
         // F-64: unref the poll timer so a stalled re-verification cannot
         // keep an otherwise-idle shutting-down process alive for the wait.
         await new Promise((resolve) => { const t = setTimeout(resolve, 25); t.unref?.(); });
       }
-      if (isTrustedNow()) { await reloadBounded(); return; } // F-38: re-trust needs a fresh reload so the entry is re-prepared, not absent/stale
+      if (isTrustedNow()) { await reloadBounded(); await verifyTrustedLive(); return; } // F-38+F-4: re-trust needs a fresh, verified reload so the entry is re-prepared, not absent/stale
       // F-5: re-verify still in flight after the bounded wait — transient retry, never fall through to the still-live check that would evict a session whose re-verify may yet succeed.
       if (substrate.isReverifyInFlight?.(sessionId) === true) {
         throw new Error(`refreshSessionMcpTrust: verified attach expired for session ${sessionId}; retry`);
@@ -519,14 +532,14 @@ export class KanbanOSProtocolAgentServer {
       // F-8: a re-verify may have started/flipped trust to attached after the
       // checks above but during the listMcpServers await — never evict a
       // now-trusted session on the stale untrusted judgement.
-      if (isTrustedNow()) { await reloadBounded(); return; }
+      if (isTrustedNow()) { await reloadBounded(); await verifyTrustedLive(); return; } // F-4
       if (substrate.isReverifyInFlight?.(sessionId) === true) {
         const deadline = Date.now() + 10_000;
         while (substrate.isReverifyInFlight?.(sessionId) === true && Date.now() < deadline) {
-          if (isTrustedNow()) { await reloadBounded(); return; }
+          if (isTrustedNow()) { await reloadBounded(); await verifyTrustedLive(); return; } // F-4
           await new Promise((resolve) => { const t = setTimeout(resolve, 25); t.unref?.(); });
         }
-        if (isTrustedNow()) { await reloadBounded(); return; }
+        if (isTrustedNow()) { await reloadBounded(); await verifyTrustedLive(); return; } // F-4
         // F-5: still in flight after the wait — retry transiently instead of evicting via still-live.
         if (substrate.isReverifyInFlight?.(sessionId) === true) {
           throw new Error(`refreshSessionMcpTrust: verified attach expired for session ${sessionId}; retry`);
@@ -539,7 +552,7 @@ export class KanbanOSProtocolAgentServer {
     // the fallback `substrate` disconnect failing on an already-gone
     // entry — must not drive the caller retry/evict path here.
     // F-46: trust flipped back during the live check — reload trusted snapshot.
-    if (!trustedAtEntry && isTrustedNow()) await reloadBounded();
+    if (!trustedAtEntry && isTrustedNow()) { await reloadBounded(); await verifyTrustedLive(); } // F-4: flipped back during the live check — prove enrollment
   }
 
   /** F-88: evict a live session whose substrate MCP trust could not be revoked
@@ -552,11 +565,22 @@ export class KanbanOSProtocolAgentServer {
     // F-9: a stale caller (epoch from a previous incarnation of this id) must
     // not evict the session that now owns the id.
     if (expectedEpoch !== undefined && this.context.substrate?.substrateEpoch?.(sessionId) !== expectedEpoch) return;
+    // F-3: epoch alone cannot distinguish a stale eviction from a session
+    // re-enabling and re-attaching (attaching publish, trusted=false, epoch
+    // unchanged) — defer to the pending attach instead of ending it.
+    const reattachingNow = (): boolean => {
+      try {
+        const sub = this.context.substrate;
+        return typeof sub?.attachStatus === "function" && (sub.attachStatus(sessionId) ?? []).some((s) => s.state === "attaching");
+      } catch { return false; }
+    };
+    if (reattachingNow()) return;
     const epoch = this.context.substrate?.substrateEpoch?.(sessionId);
     // F-8: revocation first — deregister substrate and drop the record before
     // closing, so even a throwing close() cannot leave the stale token-bearing
     // 7410 entry reachable via the live record (or the last-good MCP snapshot
     // serving it) with no retry scheduled.
+    if (reattachingNow()) return; // F-3: re-checked synchronously before ending the session
     try { epoch === undefined ? this.context.substrate?.endSession?.(sessionId) : this.context.substrate?.endSession?.(sessionId, epoch); } catch { /* eviction continues */ }
     this.context.sessions.delete(sessionId);
     // F-8: abort/clear MCP-UI calls+tools keyed by sessionId (toolkit toggle-off /

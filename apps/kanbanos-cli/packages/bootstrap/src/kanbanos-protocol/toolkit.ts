@@ -200,6 +200,18 @@ export async function toggleToolkitTool(
         // F-7: capture the epoch for THIS snapshotted record before any await;
         // re-reading it at eviction time could bind a reused sessionId's epoch.
         const capturedEpoch = context.substrate?.substrateEpoch?.(sessionId);
+        // F-2: a re-enabled session republishes `attaching` (trusted=false)
+        // without bumping the epoch, so epoch+verified checks alone cannot
+        // tell a pending re-attach from a still-revoked session — defer
+        // eviction while attaching (or a re-verify is in flight) instead of
+        // destroying the session a lagging live projection still shows.
+        const isAttachingNow = (): boolean => {
+          try {
+            if (context.substrate?.isReverifyInFlight?.(sessionId) === true) return true;
+            const sub = context.substrate;
+            return typeof sub?.attachStatus === "function" && (sub.attachStatus(sessionId) ?? []).some((s) => s.state === "attaching");
+          } catch { return false; }
+        };
         // F-2: bound every app-operation await (reload/list/close) so a hung
         // app cannot hang the toggle RPC indefinitely; reload mirrors the
         // 25s bound in refreshSessionMcpTrust, timeouts surface as transient
@@ -243,6 +255,7 @@ export async function toggleToolkitTool(
           // legitimately re-merged the entry (verified attach fresh again) must
           // not evict the now-trusted session.
           if (context.substrate?.hasVerifiedAttach?.(sessionId) === true) return;
+          if (isAttachingNow()) return; // F-2: pending re-attach — defer to it, do not end the session
           try { capturedEpoch === undefined ? context.substrate?.endSession?.(sessionId) : context.substrate?.endSession?.(sessionId, capturedEpoch); } catch { /* continues */ }
           context.sessions.delete(sessionId);
           try { abortMcpUiToolCallsForSession(sessionId); clearMcpUiAppToolsForSession(context, sessionId); } catch { /* continues */ }
@@ -315,6 +328,7 @@ export async function toggleToolkitTool(
           // endSession/delete/close (no await between check and delete).
           if (context.substrate?.substrateEpoch?.(sessionId) !== capturedEpoch) throw error;
           if (context.substrate?.hasVerifiedAttach?.(sessionId) === true) throw error;
+          if (isAttachingNow()) throw error; // F-2: re-enabled and re-attaching — report failure without evicting
           // F-9: pass the epoch captured for THIS record so a late cleanup
           // cannot delete a reused sessionId's substrate markers.
           const epoch = capturedEpoch;

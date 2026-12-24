@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import {
   createDynamicMcpConfigSource,
@@ -288,7 +289,10 @@ export async function createAppMcpConfigurationSource(input: {
         .filter(([, v]) => v !== undefined && substrateTokenValues.includes(v))
         .map(([k]) => k)
         .toSorted();
-      const substrateKey = JSON.stringify([substrateTokenValues, substrateAliasNames, Object.entries({ ...process.env, ...substrateEnvMap }).filter(([k]) => /(?:TOKEN|SECRET|CREDENTIAL|API[-_]?KEY|AUTH)/i.test(k)).sort(([a], [b]) => (a < b ? -1 : 1))]); // F-7/F-17: credential-shaped rotations from BOTH env channels (merged), not only options.env
+      // F-7: hash credential values — the raw key is retained long-lived in
+      // prepareCache, so it must never embed raw secrets (rotation still
+      // changes the hash and invalidates).
+      const substrateKey = createHash("sha256").update(JSON.stringify([substrateTokenValues, substrateAliasNames, Object.entries({ ...process.env, ...substrateEnvMap }).filter(([k]) => /(?:TOKEN|SECRET|CREDENTIAL|API[-_]?KEY|AUTH)/i.test(k)).sort(([a], [b]) => (a < b ? -1 : 1))])).digest("hex"); // F-7/F-17: credential-shaped rotations from BOTH env channels (merged), not only options.env
       const computerUse = input.runtimeFeatures?.computerUse === true;
       const explicit = options.runtimeConfig?.mcp;
       // F-5: key every input by content (mcpConfigKey recomputed per read),
@@ -367,7 +371,7 @@ export async function createAppMcpConfigurationSource(input: {
       for (const src of [options.env, process.env]) {
         if (!src) continue;
         for (const [k, v] of Object.entries(src)) {
-          if (v !== undefined && (/(?:TOKEN|SECRET|CREDENTIAL|API[-_]?KEY|AUTH)/i.test(k) || tokenValues.includes(v))) envParts.push(`${k}=${v}`);
+          if (v !== undefined && (/(?:TOKEN|SECRET|CREDENTIAL|API[-_]?KEY|AUTH)/i.test(k) || tokenValues.includes(v))) envParts.push(`${k}=${createHash("sha256").update(v).digest("hex")}`); // F-7: never retain raw credential values in the revision string
         }
       }
       const revOf = (v: unknown): string => {
@@ -382,7 +386,7 @@ export async function createAppMcpConfigurationSource(input: {
         const deep = containsNonPlain(v) ? (identityMemoKey(v) ?? "nonplain") : "";
         return `${key}|${ids}|${deep}`;
       };
-      return JSON.stringify([substrateEnabled, input.runtimeFeatures?.computerUse === true, tokenValues, envParts.toSorted(), revOf(options.runtimeConfig?.mcp), revOf(input.builtInMcpServers)]);
+      return JSON.stringify([substrateEnabled, input.runtimeFeatures?.computerUse === true, tokenValues.map((v) => createHash("sha256").update(v).digest("hex")), envParts.toSorted(), revOf(options.runtimeConfig?.mcp), revOf(input.builtInMcpServers)]); // F-7: hashed token values only
     },
   };
   // 同一进程内输入相同的会话共用一组 watcher 与读盘结果；prepare 仍按会话执行。

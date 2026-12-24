@@ -73,7 +73,42 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
   const proto = Object.getPrototypeOf(value);
   if (proto !== Object.prototype && proto !== null) {
     if (value instanceof Date || value instanceof RegExp || value instanceof Map || value instanceof Set || value instanceof ArrayBuffer || ArrayBuffer.isView(value)) {
-      try { const cloned = structuredClone(value); seen.set(value, cloned); return cloned; } catch { return value; }
+      try { const cloned = structuredClone(value); seen.set(value, cloned); return cloned; } catch { /* manual detach below — never return the original by reference */ }
+      const copyOwn = (target: object): object => {
+        for (const k of Reflect.ownKeys(value)) {
+          if (typeof k === "symbol") continue;
+          const desc = Object.getOwnPropertyDescriptor(value, k);
+          const raw = desc !== undefined && "value" in desc ? desc.value : (value as Record<string, unknown>)[k as string];
+          try { Object.defineProperty(target, k, { value: cloneSnapshotWithFallback(raw, seen), writable: true, enumerable: desc?.enumerable ?? true, configurable: true }); } catch { /* keep target shape */ }
+        }
+        return target;
+      };
+      try {
+        if (value instanceof Date) { const out = new Date(value.getTime()); seen.set(value, out); return copyOwn(out); }
+        if (value instanceof RegExp) { const out = new RegExp(value.source, value.flags); out.lastIndex = value.lastIndex; seen.set(value, out); return copyOwn(out); }
+        if (value instanceof Map) {
+          const out = new Map<unknown, unknown>(); seen.set(value, out);
+          for (const [k, v] of value) out.set(cloneSnapshotWithFallback(k, seen), cloneSnapshotWithFallback(v, seen));
+          return copyOwn(out);
+        }
+        if (value instanceof Set) {
+          const out = new Set<unknown>(); seen.set(value, out);
+          for (const v of value) out.add(cloneSnapshotWithFallback(v, seen));
+          return copyOwn(out);
+        }
+        if (value instanceof ArrayBuffer) { const out = value.slice(0); seen.set(value, out); return out; }
+        if (ArrayBuffer.isView(value)) {
+          const buf = cloneSnapshotWithFallback(value.buffer, seen) as ArrayBuffer;
+          const out = value instanceof DataView
+            ? new DataView(buf, value.byteOffset, value.byteLength)
+            : new (value.constructor as new (b: ArrayBuffer, o: number, l: number) => object)(buf, value.byteOffset, (value as unknown as { length: number }).length);
+          seen.set(value, out);
+          return copyOwn(out);
+        }
+      } catch { /* fall through to same-prototype detach */ }
+      const detached: Record<string, unknown> = Object.create(proto) as Record<string, unknown>;
+      seen.set(value, detached);
+      return copyOwn(detached);
     }
     const detached: Record<string, unknown> = Object.create(proto) as Record<string, unknown>;
     seen.set(value, detached);

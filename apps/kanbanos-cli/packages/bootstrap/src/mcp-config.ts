@@ -263,6 +263,12 @@ export function resolveEffectiveMcpConfiguration(input: {
 }): { configuredServers: Record<string, McpServerConfig>; mcp: McpConfigurationSnapshot } {
   // F-51: JS callers may pass null/non-object server maps; `"substrate" in null` and
   // spreading nullish values throw. Normalize every map to a plain object (or absent) once.
+  // F-8: defineProperty so a server named "__proto__" creates an own entry
+  // instead of invoking the prototype setter (losing the entry and mutating
+  // the record's prototype).
+  const setOwn = (rec: Record<string, McpServerConfig>, key: string, val: McpServerConfig): void => {
+    Object.defineProperty(rec, key, { value: val, writable: true, enumerable: true, configurable: true });
+  };
   const asRecord = (value: unknown): Record<string, McpServerConfig> | undefined => {
     if (value === null || typeof value !== "object") return undefined;
     // F-8: normalize array-shaped maps from JS callers ([name, config] pairs or
@@ -271,11 +277,11 @@ export function resolveEffectiveMcpConfiguration(input: {
       const out: Record<string, McpServerConfig> = {};
       for (const item of value) {
         if (Array.isArray(item) && typeof item[0] === "string" && item[1] !== null && typeof item[1] === "object") {
-          out[item[0]] = item[1] as McpServerConfig;
+          setOwn(out, item[0], item[1] as McpServerConfig);
         } else if (item !== null && typeof item === "object") {
           const rec = item as Record<string, unknown>;
           const name = typeof rec["name"] === "string" ? rec["name"] : typeof rec["id"] === "string" ? rec["id"] : undefined;
-          if (name !== undefined) out[name] = item as McpServerConfig;
+          if (name !== undefined) setOwn(out, name, item as McpServerConfig);
         }
       }
       return out;
@@ -327,7 +333,7 @@ export function resolveEffectiveMcpConfiguration(input: {
     for (const key of Object.keys(configured)) {
       if (!Object.prototype.hasOwnProperty.call(cleaned, key)) delete configured[key]; // F-2: `in` matches Object.prototype members (toString/constructor/...)
     }
-    Object.assign(configured, cleaned);
+    for (const key of Object.keys(cleaned)) setOwn(configured, key, cleaned[key]!); // F-8: defineProperty, never Object.assign (a "__proto__" entry would invoke the setter)
   }
   // F-4: never present the long-lived SUBSTRATE_TOKEN via the MCP transport.
   // An explicit/file substrate entry bearing it (loopback-7410 while enabled
@@ -509,7 +515,7 @@ export function resolveEffectiveMcpConfiguration(input: {
     const r = scrubValue(configured[name], new Set());
     if (!r.keep) { delete configured[name]; continue; }
     if (r.keep && r.changed) {
-      configured[name] = r.value as typeof configured[name];
+      setOwn(configured, name, r.value as McpServerConfig); // F-8
       tokenStrippedNames.push(name);
     }
   }
@@ -549,7 +555,7 @@ export function resolveEffectiveMcpConfiguration(input: {
     if (!isPlainData(entry)) continue; // F-4: non-plain entries stay by reference, cycle or not
     if (hasCycle(entry)) { delete configured[name]; continue; } // F-10 (plain entries only)
     try {
-      configured[name] = structuredClone(entry);
+      setOwn(configured, name, structuredClone(entry)); // F-8
     } catch {
       /* keep the original reference */
     }
@@ -564,7 +570,7 @@ export function resolveEffectiveMcpConfiguration(input: {
     if (!isPlainData(entry)) continue; // F-4: non-plain entries stay by reference, cycle or not
     if (hasCycle(entry)) { delete mcpServers[name]; continue; } // F-10 (plain entries only)
     try {
-      mcpServers[name] = structuredClone(entry);
+      setOwn(mcpServers, name, structuredClone(entry)); // F-8
     } catch {
       /* keep the original reference */
     }

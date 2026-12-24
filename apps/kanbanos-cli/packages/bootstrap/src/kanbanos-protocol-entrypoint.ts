@@ -1444,6 +1444,10 @@ export async function runKanbanOSProtocolAgent(
   // F-4/F-5: per-session epoch guarding in-flight refresh/retry/evict closures, and
   // entries are deleted on endSession/eviction so the map cannot grow unboundedly.
   const substrateMcpEpochBySession = new Map<string, number>();
+  // F-1: sessions whose post-revocation eviction failed — a later
+  // detached/offline publish must retry the eviction instead of hitting
+  // the marker===trusted early return (the marker already reads false).
+  const substrateEvictionPendingBySession = new Set<string>();
   // F-9: globally monotonic epochs — a reused sessionId never reissues an old
   // epoch value, so stale endSession/evict calls are always detectable.
   let substrateEpochCounter = 0;
@@ -1487,12 +1491,20 @@ export async function runKanbanOSProtocolAgent(
     // unknown/external senders; a unique attached local sender must present its token.
     verifySteeringSender: createProductionVerifySteeringSender(() => substrateRegistryRef.current),
     onStatus: (status) => {
-      logger.debug("Substrate session attach status changed", {
-        event: "kanbanos_protocol.substrate.attach_status",
-        sessionId: status.sessionId,
-        state: status.state,
-        steeringPaused: status.steeringPaused,
-      });
+      // F-5: a throwing logger must never drop the trust flip or abort
+      // retry scheduling — every log call in this handler is guarded, and
+      // the void async closures below carry a trailing catch.
+      const safeWarn = (...args: Parameters<typeof logger.warn>): void => {
+        try { logger.warn(...args); } catch { /* isolated */ }
+      };
+      try {
+        logger.debug("Substrate session attach status changed", {
+          event: "kanbanos_protocol.substrate.attach_status",
+          sessionId: status.sessionId,
+          state: status.state,
+          steeringPaused: status.steeringPaused,
+        });
+      } catch { /* isolated: trust work below must still run */ }
       // F-56: verified attach completed after session creation (getter was "0" at
       // creation) — trigger a re-prepare for this live session now so the substrate
       // entry merges without waiting for a file change or next poll.
@@ -1500,7 +1512,11 @@ export async function runKanbanOSProtocolAgent(
       // transitions (steering pause, identical re-verification) leave the entry alone.
       const trusted = status.state === "attached";
       // F-5: absent marker means untrusted — a first `attaching` publish must not refresh.
-      if ((substrateMcpTrustedBySession.get(status.sessionId) ?? false) === trusted) return;
+      // F-1: a pending failed eviction bypasses the early return so the
+      // next detached/offline publish retries refresh+eviction.
+      const pendingEviction = !trusted && substrateEvictionPendingBySession.has(status.sessionId);
+      if (!pendingEviction && (substrateMcpTrustedBySession.get(status.sessionId) ?? false) === trusted) return;
+      substrateEvictionPendingBySession.delete(status.sessionId);
       substrateMcpTrustedBySession.set(status.sessionId, trusted);
       const epoch = ++substrateEpochCounter;
       substrateMcpEpochBySession.set(status.sessionId, epoch);
@@ -1515,7 +1531,7 @@ export async function runKanbanOSProtocolAgent(
         try {
           await withSubstrateTimeout(serverForCleanup?.refreshSessionMcpTrust(status.sessionId));
         } catch (error) {
-          logger.warn("Substrate session MCP trust refresh failed; retrying once", {
+          safeWarn("Substrate session MCP trust refresh failed; retrying once", {
             event: "kanbanos_protocol.substrate.mcp_trust_refresh_failed",
             sessionId: status.sessionId,
             errorType: error instanceof Error ? error.name : typeof error,
@@ -1525,7 +1541,7 @@ export async function runKanbanOSProtocolAgent(
             await withSubstrateTimeout(serverForCleanup?.refreshSessionMcpTrust(status.sessionId));
           } catch (retryError) {
             if (!isCurrent()) return;
-            logger.warn("Substrate session MCP trust refresh retry failed", {
+            safeWarn("Substrate session MCP trust refresh retry failed", {
               event: "kanbanos_protocol.substrate.mcp_trust_refresh_retry_failed",
               sessionId: status.sessionId,
               errorType: retryError instanceof Error ? retryError.name : typeof retryError,
@@ -1548,19 +1564,53 @@ export async function runKanbanOSProtocolAgent(
                   if (owns) {
                     substrateMcpTrustedBySession.delete(status.sessionId);
                     substrateMcpEpochBySession.delete(status.sessionId);
+                    substrateEvictionPendingBySession.delete(status.sessionId);
                   }
                 }
               } catch (evictError) {
                 if (!isCurrent()) return;
-                // Keep untrusted (false): flipping back to true would make the
-                // next genuine `attached` publish hit the early-return guard
-                // and never re-trigger refreshSessionMcpTrust.
-                substrateMcpTrustedBySession.set(status.sessionId, false);
-                logger.warn("Substrate session eviction after failed MCP revocation failed", {
+                // F-1: keep untrusted (false) — flipping back to true would
+                // make the next genuine `attached` publish hit the
+                // early-return guard — but record the pending eviction so
+                // a later detached/offline publish retries (pending
+                // bypass above), and schedule a backoff timer retry so
+                // eviction is retried even if no publish follows (trusted
+                // branch parity). Either path owns marker cleanup.
+                substrateEvictionPendingBySession.add(status.sessionId);
+                safeWarn("Substrate session eviction after failed MCP revocation failed", {
                   event: "kanbanos_protocol.substrate.evict_failed",
                   sessionId: status.sessionId,
                   errorType: evictError instanceof Error ? evictError.name : typeof evictError,
                 });
+                let evictRetryAttempt = 0;
+                const scheduleEvictRetry = (): void => {
+                  const delayMs = Math.min(1_000 * 2 ** evictRetryAttempt, 30_000);
+                  evictRetryAttempt += 1;
+                  const timer = setTimeout(() => {
+                    if (substrateMcpEpochBySession.get(status.sessionId) !== epoch) return;
+                    void (async () => {
+                      try {
+                        await withSubstrateTimeout(serverForCleanup?.evictSessionForFailedMcpRevocation(status.sessionId, epoch));
+                        if (substrateMcpEpochBySession.get(status.sessionId) !== epoch) return;
+                        if ((substrateMcpTrustedBySession.get(status.sessionId) ?? false) === trusted) {
+                          substrateMcpTrustedBySession.delete(status.sessionId);
+                          substrateMcpEpochBySession.delete(status.sessionId);
+                        }
+                        substrateEvictionPendingBySession.delete(status.sessionId);
+                      } catch (retryError) {
+                        if (substrateMcpEpochBySession.get(status.sessionId) !== epoch) return;
+                        safeWarn("Substrate session eviction after failed MCP revocation failed; rescheduling", {
+                          event: "kanbanos_protocol.substrate.evict_failed",
+                          sessionId: status.sessionId,
+                          errorType: retryError instanceof Error ? retryError.name : typeof retryError,
+                        });
+                        scheduleEvictRetry();
+                      }
+                    })().catch(() => undefined); // F-5: never surface as unhandled rejection
+                  }, delayMs);
+                  timer.unref?.();
+                };
+                scheduleEvictRetry();
               }
             } else {
               // F-6: do not rely on a later publish — same-agent re-verification
@@ -1583,7 +1633,7 @@ export async function runKanbanOSProtocolAgent(
                       const failureKey = `${retryError instanceof Error ? retryError.name : typeof retryError}:${retryError instanceof Error ? retryError.message : String(retryError)}`;
                       if (failureKey !== lastRetryFailureKey) {
                         lastRetryFailureKey = failureKey;
-                        logger.warn("Substrate session MCP trust refresh retry failed; rescheduling", {
+                        safeWarn("Substrate session MCP trust refresh retry failed; rescheduling", {
                           event: "kanbanos_protocol.substrate.mcp_trust_refresh_retry_failed",
                           sessionId: status.sessionId,
                           errorType: retryError instanceof Error ? retryError.name : typeof retryError,
@@ -1599,7 +1649,7 @@ export async function runKanbanOSProtocolAgent(
             }
           }
         }
-      })();
+      })().catch(() => undefined); // F-5: a throwing logger/op must not surface as an unhandled rejection
     },
   });
   substrateRegistryRef.current = substrateRegistry;
