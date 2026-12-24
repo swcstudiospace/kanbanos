@@ -987,7 +987,7 @@ export function createDestinationPinnedFetch(
       (multiTenant || pathTenanted
         ? envPinOrigin !== undefined && parsedNormalizedOrigin === envPinOrigin && canonicalEnvPinPath !== undefined && canonicalEnvPinPath !== "" && underPrefix(canonicalEnvPinPath)
         : envPinOrigin !== undefined
-          ? parsedNormalizedOrigin === envPinOrigin && canonicalEnvPinPath !== undefined && underPrefix(canonicalEnvPinPath) && (expectedOrigin === undefined || (parsedNormalizedOrigin === expectedOrigin && canonicalExpectedPath !== undefined && underPrefix(canonicalExpectedPath)))
+          ? parsedNormalizedOrigin === envPinOrigin && canonicalEnvPinPath !== undefined && underPrefix(canonicalEnvPinPath) && (expectedOrigin === undefined || envPinOrigin !== expectedOrigin || (parsedNormalizedOrigin === expectedOrigin && canonicalExpectedPath !== undefined && underPrefix(canonicalExpectedPath)))
           // F-10: the configured baseUrl never admits by itself (the SDK
           // builds the request URL from it, so equality holds by
           // construction for an imported bundle); it may only restrict a
@@ -1015,20 +1015,20 @@ export function createAssistantTextStripFetch(
   strip: (raw: string) => string | undefined,
 ): typeof fetch {
   return async (input, init) => {
-    // F-32/F-33: non-JSON/unsupported bodies (images, file uploads, other
-    // binary payloads) carry no assistant text to strip, so forward the
-    // original body instead of failing the send. ReadableStream bodies are
-    // read above; when no stripper changes them, replay the read text
-    // because the stream has been consumed.
+    // Fail closed on any read error (including readOllamaRequestText's
+    // explicit unsupported-body throw for FormData etc.): forwarding the
+    // original input/init unchanged would send prior assistant text intact
+    // to a credentialed endpoint, exactly what the Bedrock/Kiro/Vertex/Azure
+    // readers refuse. ReadableStream bodies are read above; when no stripper
+    // changes them, replay the read text because the stream has been consumed.
     let rawBody: string | undefined;
     let strippedBody: string | undefined;
-    let readFailed = false;
     try {
       rawBody = await readOllamaRequestText(input, init);
       strippedBody = rawBody !== undefined ? strip(rawBody) : undefined;
-    } catch { readFailed = true; }
+    } catch (error) { throw error; }
     const forwardedBody =
-      strippedBody ?? (!readFailed && init?.body instanceof ReadableStream ? rawBody : undefined);
+      strippedBody ?? (init?.body instanceof ReadableStream ? rawBody : undefined);
     // redirect:"error" on every branch (same discipline as Azure/Bedrock/
     // Kiro/Vertex/Ollama shims): these paths carry credentials, and a
     // trusted endpoint or a TLS-terminating proxy on its path returning

@@ -625,6 +625,7 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
   // Per-node blanking is tracked by the local return value, not the global
   // `changed` flag: once an earlier part flips `changed`, comparing against
   // it would miss later parts/items whose text was blanked.
+  const blankedNodes = new Set<Record<string, unknown>>();
   const blankTextIn = (node: unknown, preserveSignatures = false): boolean => {
     if (typeof node === "string") return false; // bare strings are blanked by their parent container below
     if (Array.isArray(node)) {
@@ -646,13 +647,34 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
       if (KEEP_PAYLOAD_KEYS.has(key)) continue;
       if (blankTextIn(value, preserveSignatures)) blanked = true;
     }
-    // Drop the signature only when this node's own (non-kept-payload) text was blanked; a kept
-    // functionCall/tool part is unchanged, so its signature still attests to its payload.
-    // A node carrying a kept tool payload keeps its signature even when other
-    // text on the same node was blanked: Gemini requires that signature back.
-    const hasKeptPayload = [...KEEP_PAYLOAD_KEYS].some((key) => key in node);
-    if (blanked && !hasKeptPayload && !preserveSignatures) dropSignatures(node);
+    // Drop the signature when this node's (non-kept-payload) text was blanked,
+    // even if the node also carries a kept tool payload: that signature may
+    // attest to the blanked text. A pure kept functionCall/tool part has no
+    // blanked text, so its signature (required by Gemini) is untouched here.
+    if (blanked) blankedNodes.add(node);
+    if (blanked && !preserveSignatures) dropSignatures(node);
     return blanked;
+  };
+  // A blanked model unit (content/item) also drops signatures on nodes in its
+  // subtree that carried no blanked text themselves — signature-only parts
+  // whose text lives in a sibling part must not keep attesting to blanked
+  // text — except pure kept tool nodes (no blanked text), kept verbatim.
+  const dropUnitSignaturesExceptKept = (unit: unknown): void => {
+    const kept = new Set<Record<string, unknown>>();
+    const collectKept = (node: unknown): void => {
+      if (Array.isArray(node)) { for (const value of node) collectKept(value); return; }
+      if (!isRecord(node)) return;
+      if ((TOOL_ITEM_TYPES.has(typeOf(node)) || [...KEEP_PAYLOAD_KEYS].some((key) => key in node)) && !blankedNodes.has(node)) kept.add(node);
+      for (const value of Object.values(node)) collectKept(value);
+    };
+    const dropExceptKept = (node: unknown): void => {
+      if (Array.isArray(node)) { for (const value of node) dropExceptKept(value); return; }
+      if (!isRecord(node) || kept.has(node)) return;
+      dropSignatures(node);
+      for (const value of Object.values(node)) dropExceptKept(value);
+    };
+    collectKept(unit);
+    dropExceptKept(unit);
   };
   for (const content of contents) {
     if (!isRecord(content) || (content["role"] !== "model" && content["role"] !== "assistant")) continue;
@@ -669,13 +691,13 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
     } else {
       contentBlanked = blankTextIn(content);
     }
-    if (contentBlanked) dropSignatures(content);
+    if (contentBlanked) dropUnitSignaturesExceptKept(content);
   }
   const MODEL_ITEM_TYPES = new Set(["model_output", "thought"]);
   for (const item of input) {
     if (!isRecord(item)) continue;
     if (item["role"] === "model" || item["role"] === "assistant" || MODEL_ITEM_TYPES.has(typeOf(item))) {
-      blankTextIn(item);
+      if (blankTextIn(item)) dropUnitSignaturesExceptKept(item);
     }
   }
   return changed ? JSON.stringify(record) : undefined;
@@ -966,9 +988,15 @@ function decodeKiroCredentialParts(apiKey: string | undefined): KiroCredentialPa
       throw new Error("Kiro credential JSON requires a token; sign in again");
     }
     const profileArn = record["profileArn"];
+    // Same canonicalization as the token above: a present profileArn must be
+    // a non-blank string with no embedded whitespace/control, stored trimmed
+    // — never embedded in the request payload verbatim.
+    if (profileArn !== undefined && (typeof profileArn !== "string" || profileArn.trim().length === 0 || /[\s\u0000-\u001f\u007f]/.test(profileArn.trim()))) {
+      throw new Error("Kiro credential JSON profileArn is invalid; sign in again");
+    }
     return {
       token: token.trim(),
-      ...(typeof profileArn === "string" && profileArn.length > 0 ? { profileArn } : {}),
+      ...(typeof profileArn === "string" ? { profileArn: profileArn.trim() } : {}),
     };
   }
   if (/[\s\u0000-\u001f\u007f]/.test(trimmed)) {
@@ -1010,9 +1038,24 @@ function buildKiroRequest(body: {
   messages?: KiroOpenAiMessage[];
   tools?: unknown;
   tool_choice?: unknown;
+  max_tokens?: unknown;
+  temperature?: unknown;
+  top_p?: unknown;
+  stop?: unknown;
   profileArn?: string;
 }): Record<string, unknown> {
   assertKiroToolChoiceSupported(body.tool_choice);
+  // Fail closed on malformed inference parameters instead of silently
+  // dropping them (same discipline as malformed tools/tool_choice): a caller
+  // that capped output tokens must not get an uncapped request with no error.
+  for (const [wireName, value] of [["max_tokens", body.max_tokens], ["temperature", body.temperature], ["top_p", body.top_p]] as const) {
+    if (value !== undefined && (typeof value !== "number" || !Number.isFinite(value))) {
+      throw new Error(`Malformed Kiro inference config: ${wireName} must be a number`);
+    }
+  }
+  if (body.stop !== undefined && typeof body.stop !== "string" && !(Array.isArray(body.stop) && body.stop.every((s) => typeof s === "string"))) {
+    throw new Error("Malformed Kiro inference config: stop must be a string or string array");
+  }
   if (body.tools !== undefined && !Array.isArray(body.tools)) throw new Error("Malformed Kiro tool spec: tools must be an array");
   const modelId = body.model ?? "";
   // Prior assistant text arrived over the unauthenticated (unkeyed-CRC32)

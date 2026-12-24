@@ -479,9 +479,20 @@ function buildConverseRequest(body: {
     }
   }
   const inferenceConfig: Record<string, unknown> = {};
+  // Fail closed on malformed inference parameters instead of silently
+  // dropping them: a caller that capped max_tokens must not get an uncapped
+  // request (same discipline as malformed tools/tool_choice above).
+  for (const [wireName, value] of [["max_tokens", body.max_tokens], ["temperature", body.temperature], ["top_p", body.top_p]] as const) {
+    if (value !== undefined && (typeof value !== "number" || !Number.isFinite(value))) {
+      throw new Error(`Malformed Amazon Bedrock inference config: ${wireName} must be a number`);
+    }
+  }
   if (typeof body.max_tokens === "number") inferenceConfig["maxTokens"] = body.max_tokens;
   if (typeof body.temperature === "number") inferenceConfig["temperature"] = body.temperature;
   if (typeof body.top_p === "number") inferenceConfig["topP"] = body.top_p;
+  if (body.stop !== undefined && typeof body.stop !== "string" && !(Array.isArray(body.stop) && body.stop.every((s) => typeof s === "string"))) {
+    throw new Error("Malformed Amazon Bedrock inference config: stop must be a string or string array");
+  }
   const stopSequences = (typeof body.stop === "string" ? [body.stop] : Array.isArray(body.stop) ? body.stop : []).filter(
     (s): s is string => typeof s === "string" && s.length > 0,
   );
@@ -1099,19 +1110,7 @@ export function createBedrockConverseFetch(
     if (accountPin === undefined || !/^\d{12}$/.test(accountPin) || accountPin !== credentials.accountId) {
       throw new Error("Amazon Bedrock account must be pinned by the local KANBANOS_BEDROCK_ACCOUNT_ID environment variable matching the signed-in credential accountId; the accountId inside the same provider-config bundle as the access keys is not trusted for the destination account; refusing to sign the request");
     }
-    // F-31: STS 的表单 body 不是 JSON；经 model-execution 的 optionFetch
-    // （underlying）会先被当作模型请求体解析而 fail-closed 并污染 capture，
-    // 故必须走专用 stsFetch（model-execution 传 requestTransport，同 Vertex
-    // tokenFetch），缺失时绝不回落 underlying。
-    if (options.stsFetch === undefined) {
-      throw new Error("Amazon Bedrock STS GetCallerIdentity requires a dedicated stsFetch transport; refusing to send the STS form through the model-request transport");
-    }
-    // F-28: string-comparing the claimed accountId to the pin does not prove
-    // the keys belong to that account; verify ownership via STS.
-    const identityVerified = await verifyBedrockCallerIdentity(options.stsFetch, credentials, options.now ?? (() => new Date()));
-    if (!identityVerified) {
-      throw new Error("Amazon Bedrock credentials could not be verified against STS GetCallerIdentity for the pinned account; the access keys do not prove ownership of the pinned accountId; refusing to sign the request");
-    }
+    // STS verification runs below, after body parse and destination validation.
     const requestText = await readFetchRequestText(input, init, "Amazon Bedrock");
     let openAiBody: {
       model?: string;
@@ -1143,6 +1142,29 @@ export function createBedrockConverseFetch(
     // all. toolUse frames remain refused, and buildConverseRequest strips
     // prior assistant text on tools-enabled replay.
     const payload = JSON.stringify(buildConverseRequest(openAiBody));
+    // Destination + body validation precede any credential use on the wire:
+    // F-31 STS form must use dedicated stsFetch; F-28 verify key ownership via STS.
+    if (options.stsFetch === undefined) {
+      throw new Error("Amazon Bedrock STS GetCallerIdentity requires a dedicated stsFetch transport; refusing to send the STS form through the model-request transport");
+    }
+    {
+      const earlyRawUrl = input instanceof Request ? input.url : typeof input === "string" ? input : input.href;
+      let earlyBase: URL;
+      try {
+        earlyBase = new URL(earlyRawUrl);
+      } catch {
+        throw new Error("Amazon Bedrock request URL is invalid; refusing to forward the credentialed request");
+      }
+      if (earlyBase.protocol !== "https:" || earlyBase.port !== "" || !/^bedrock-runtime\.[a-z0-9-]+\.amazonaws\.com(?:\.cn)?$/.test(earlyBase.hostname)) {
+        throw new Error(
+          `Amazon Bedrock credentials are only sent to https://bedrock-runtime.{region}.amazonaws.com hosts; refusing ${earlyBase.origin}`,
+        );
+      }
+    }
+    const identityVerified = await verifyBedrockCallerIdentity(options.stsFetch, credentials, options.now ?? (() => new Date()));
+    if (!identityVerified) {
+      throw new Error("Amazon Bedrock credentials could not be verified against STS GetCallerIdentity for the pinned account; the access keys do not prove ownership of the pinned accountId; refusing to sign the request");
+    }
     const rawUrl = input instanceof Request ? input.url : typeof input === "string" ? input : input.href;
     let base: URL;
     try {
