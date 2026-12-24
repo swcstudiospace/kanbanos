@@ -5,6 +5,7 @@ import {
   quoteWindowsShellCommand,
   resolveSpawnRuntimeOptions,
   resolveWindowsShellSpawn,
+  runCommandAndReadStdout,
   spawnFailureExitCode,
   trustedWindowsComSpecPath,
   trustedWindowsWhereExePath,
@@ -1026,6 +1027,38 @@ describe("F-11/F-12 (this round): system-drive pinning and explicit caller-named
     // F-15: relative generic .exe without the opt-in fails closed.
     expect(() => resolveWindowsShellSpawn(".\\node_modules\\.bin\\tsc.exe", { env: {} })).toThrow(
       /refusing untrusted/,
+    );
+  });
+});
+
+describe("F-14/F-15 (this round): trailing dot/space spellings and POSIX caller shell", () => {
+  it("F-14: trailing dot/space spellings route through gated branches or fail closed", () => {
+    for (const bad of [
+      "pnpm.",
+      "pnpm ",
+      "node.",
+      "node.exe.",
+      "electron-rebuild.cmd.",
+      "C:\\Temp\\evil\\node.exe.",
+      "C:\\Temp\\evil\\node.exe ",
+      "C:\\Temp\\evil\\pnpm.exe ",
+      "C:\\Temp\\evil\\pnpm.",
+      "C:\\Temp\\evil\\evil.cmd.",
+    ]) {
+      expect(() => resolveWindowsShellSpawn(bad, { env: {} })).toThrow(/refusing/);
+    }
+    // Explicit opt-in keeps the caller-named contract on the normalized spelling.
+    expect(
+      resolveWindowsShellSpawn(".\\node_modules\\.bin\\tsc.exe.", {
+        env: {},
+        allowCallerNamedPath: true,
+      } as never).command,
+    ).toBe(".\\node_modules\\.bin\\tsc.exe");
+  });
+  it("F-15: caller-provided shell is preserved on POSIX", () => {
+    if (process.platform === "win32") return;
+    expect(runCommandAndReadStdout("printf shell-preserved", [], { shell: true })).toBe(
+      "shell-preserved",
     );
   });
 });

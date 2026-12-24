@@ -726,6 +726,25 @@ export function resolveWindowsShellSpawn(command, options = {}) {
   const env = options.env ?? process.env;
   const resolveReal = (p) => realpathSync(p);
   let effective = command;
+  // F-14 (this round): Win32 strips trailing dots/spaces and appends .exe, so
+  // spellings like `pnpm.`, `node.exe.` or `C:\Temp\evil\node.exe ` must route
+  // through the same gated branches as their normalized forms instead of
+  // falling through to a legacy direct/PATH spawn. If the normalized form
+  // would legacy-spawn, fail closed.
+  const normalizedCommand = command.replace(/[. ]+$/, "");
+  if (normalizedCommand !== command) {
+    const resolved = resolveWindowsShellSpawn(normalizedCommand, options);
+    if (
+      !options.allowCallerNamedPath &&
+      !resolved.shell &&
+      !resolved.direct &&
+      resolved.command === normalizedCommand
+    )
+      throw new Error(
+        `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
+      );
+    return resolved;
+  }
   const directExe = (p) => ({ shell: undefined, command: p, direct: true });
   // F-1 (round-3): cmd.exe searches cwd before PATH, so NO bare or relative
   // shell name may pass through unresolved — a planted npm.cmd/other .cmd in
@@ -1068,7 +1087,13 @@ export function runCommand(command, args, options = {}) {
   // where.exe, realpath-resolved path, and trusted-root checks.
   const windowsShell = process.platform === "win32";
   let spawnCommand = command;
-  let shellOptions = runtimeOptions;
+  // F-15 (this round): authoritative-shell stripping is win32-only; on POSIX
+  // preserve a caller-provided shell instead of silently discarding it.
+  let shellOptions = windowsShell
+    ? runtimeOptions
+    : _callerShell !== undefined
+      ? { shell: _callerShell }
+      : runtimeOptions;
   // F-9: resolve first; cmd quoting only on the shell path — a direct .exe
   // (shell undefined) must receive raw args or Node re-escapes the quotes.
   let spawnArgs = args;
@@ -1112,7 +1137,12 @@ export function runCommandAndReadStdout(command, args, options = {}) {
   // F-31: see runCommand — all win32 commands go through the resolver.
   const windowsShell = process.platform === "win32";
   let spawnCommand = command;
-  let shellOptions = runtimeOptions;
+  // F-15 (this round): see runCommand — preserve caller shell on POSIX.
+  let shellOptions = windowsShell
+    ? runtimeOptions
+    : _callerShell !== undefined
+      ? { shell: _callerShell }
+      : runtimeOptions;
   // F-9: resolve first; cmd quoting only on the shell path (see runCommand).
   let spawnArgs = args;
   if (windowsShell) {

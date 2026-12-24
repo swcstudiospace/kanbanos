@@ -167,6 +167,11 @@ async function settle(predicate) {
 }
 await settle(() => wire.length >= 1);
 const initSnapshot = { tokenCalls, wire: wire.map((w) => ({ ...w })), logs: [...globalThis.__smokeLogs] };
+// F-11 (this round): snapshot native verify identity/source now, while still
+// unpackaged — the packaged-mock init below installs the async () => null
+// override on this same instance, so reading it at result assembly can never
+// be both that override (packagedVerifyIsOverride) and untouched-native.
+const verifySnapshot = { isNative: autoUpdater.verifyUpdateCodeSignature === nativeVerifyUpdateCodeSignature, source: String(autoUpdater.verifyUpdateCodeSignature ?? '').slice(0, 200) };
 const scenarios = [];
 for (const m of ['present', 'switch', 'logout', 'illegal', 'throw']) {
   mode = m; wire.length = 0; tokenCalls = 0; globalThis.__smokeLogs.length = 0;
@@ -219,7 +224,11 @@ let nsisRuntime = null;
 if (process.env.KANBANOS_BEHAVIORAL_VARIANT === 'nsis' && process.platform === 'win32') {
   nsisRuntime = { invalid: null, valid: null };
   const runtimeOrder = [];
-  try { Object.defineProperty(app, 'isPackaged', { value: true, configurable: true }); } catch {}
+  // F-12 (this round): init + download stay UNPACKAGED so the hermetic local
+  // generic feed (updateFeedSource) is selected; mocking isPackaged=true here
+  // would select the GitHub provider and bypass the local server entirely.
+  // isPackaged is mocked only at install-click time below, where
+  // quitAndInstallUpdate gates signature verification on it.
   await initAutoUpdater({ settingService, updateFeedSource: { url: feedUrl }, deviceMid: '00000000-0000-4000-8000-000000000000', resolveKanbanOSJwtToken: resolver, resolveEndpointOrigin: () => feedUrl, onBeforeQuitAndInstall: async () => { runtimeOrder.push('prepare'); } });
   await settle();
   autoUpdater.quitAndInstall = () => { runtimeOrder.push('install'); };
@@ -227,18 +236,22 @@ if (process.env.KANBANOS_BEHAVIORAL_VARIANT === 'nsis' && process.platform === '
   const clickInstall = async () => { const h = globalThis.__smokeInstallHandlers.get('kanbanos:quit-and-install-update'); if (!h) return 'no-install-handler'; try { await h(); return null; } catch (e) { return String((e && e.message) || e); } };
   const refreshDownloaded = async () => { mode = 'present'; try { await autoUpdater.checkForUpdates(); } catch {} await settle(); if (getAutoUpdaterState().kind === 'update-available') { try { await downloadAvailableUpdate('smoke-nsis-runtime'); } catch {} await settle(); } };
   await refreshDownloaded();
+  const setPackaged = (v) => { try { Object.defineProperty(app, 'isPackaged', { value: v, configurable: true }); } catch {} };
+  setPackaged(true);
   setInstallerPath(resolve(root, 'update.exe'));
   runtimeOrder.length = 0; globalThis.__smokeLogs.length = 0;
   const invalidRejected = await clickInstall();
   await settle();
   nsisRuntime.invalid = { installOrder: runtimeOrder.join(','), rejected: invalidRejected, verificationKind: getAutoUpdaterState().installVerification?.kind ?? null, logs: [...globalThis.__smokeLogs] };
+  setPackaged(false);
   await refreshDownloaded();
+  setPackaged(true);
   setInstallerPath('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe');
   runtimeOrder.length = 0; globalThis.__smokeLogs.length = 0;
   const validRejected = await clickInstall();
   await settle();
   nsisRuntime.valid = { installOrder: runtimeOrder.join(','), rejected: validRejected, verificationKind: getAutoUpdaterState().installVerification?.kind ?? null, logs: [...globalThis.__smokeLogs] };
-  try { Object.defineProperty(app, 'isPackaged', { value: false, configurable: true }); } catch {}
+  setPackaged(false);
 }
 const result = {
   variant: process.env.KANBANOS_BEHAVIORAL_VARIANT,
@@ -246,8 +259,8 @@ const result = {
   isNsisUpdater: pkg.NsisUpdater ? autoUpdater instanceof pkg.NsisUpdater : null,
   nsisUpdaterType: typeof pkg.NsisUpdater,
   verifyUpdateCodeSignatureType: typeof autoUpdater.verifyUpdateCodeSignature,
-  verifyUpdateCodeSignatureIsNative: autoUpdater.verifyUpdateCodeSignature === nativeVerifyUpdateCodeSignature,
-  verifyUpdateCodeSignatureSource: String(autoUpdater.verifyUpdateCodeSignature ?? '').slice(0, 200),
+  verifyUpdateCodeSignatureIsNative: verifySnapshot.isNative,
+  verifyUpdateCodeSignatureSource: verifySnapshot.source,
   init: initSnapshot,
   startupConfigCases,
   nsisVerifyCallOutcome,
