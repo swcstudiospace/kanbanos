@@ -24,6 +24,9 @@ const bodyOf = (name) => {
   let quote = "";
   let inClass = false;
   let prevSignificant = "(";
+  let prevWord = "";
+  let curWord = "";
+  const REGEX_KEYWORDS = new Set(["return", "typeof", "instanceof", "in", "of", "case", "delete", "void", "new", "yield", "await", "throw", "else", "do"]);
   let parenDepth = 0;
   let seenParen = false;
   let braceDepth = 0;
@@ -71,16 +74,18 @@ const bodyOf = (name) => {
     // code mode
     if (ch === "/" && next === "/") { mode = "line-comment"; i += 1; continue; }
     if (ch === "/" && next === "*") { mode = "block-comment"; i += 1; continue; }
-    if (ch === "'" || ch === '"') { mode = "string"; quote = ch; continue; }
-    if (ch === "`") { mode = "template"; continue; }
-    if (ch === "/" && !seenParen || (ch === "/" && bodyStart < 0 && parenDepth === 0)) {
-      // params region: a slash here cannot be a regex before the body brace
-      // except in defaults; fall through to regex handling below by depth.
-    }
+    if (ch === "'" || ch === '"') { mode = "string"; quote = ch; prevWord = ""; curWord = ""; continue; }
+    if (ch === "`") { mode = "template"; prevWord = ""; curWord = ""; continue; }
+    // F-16: track last completed word so a regex after a keyword (return/)
+    // is not misread as division from the keyword's final letter alone.
+    const wordBefore = curWord || prevWord;
+    if (/[A-Za-z0-9_$]/.test(ch)) curWord += ch;
+    else if (!/\s/.test(ch)) { prevWord = ""; curWord = ""; }
+    else if (curWord) { prevWord = curWord; curWord = ""; }
     if (
       ch === "/" &&
       (bodyStart >= 0 || parenDepth > 0) &&
-      !/[A-Za-z0-9_$\])}]/.test(prevSignificant)
+      (!/[A-Za-z0-9_$\])}]/.test(prevSignificant) || REGEX_KEYWORDS.has(wordBefore))
     ) {
       mode = "regex";
       inClass = false;

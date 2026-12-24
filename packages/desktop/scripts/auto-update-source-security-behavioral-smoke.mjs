@@ -341,7 +341,11 @@ const snapshotRequestHeaders = (value) => {
       let val;
       if (!desc) val = { type: 'missing' };
       else if ('value' in desc) val = snap(desc.value, depth + 1);
-      else val = { type: 'accessor', hasGet: !!desc.get, hasSet: !!desc.set };
+      else if (desc.get) {
+        try { val = { type: 'accessor', hasGet: true, hasSet: !!desc.set, value: snap(desc.get.call(v), depth + 1) }; }
+        catch (e) { val = { type: 'accessor', hasGet: true, hasSet: !!desc.set, error: String(e?.message ?? e) }; }
+      }
+      else val = { type: 'accessor', hasGet: false, hasSet: !!desc.set };
       entries.push({ key: String(k), enumerable: !!desc?.enumerable, configurable: !!desc?.configurable, writable: !!desc?.writable, value: val });
     }
     seen.delete(v);
@@ -468,7 +472,7 @@ if (process.env.KANBANOS_BEHAVIORAL_VARIANT === 'nsis' && process.platform === '
   autoUpdater.quitAndInstall = () => { runtimeOrder.push('install'); };
   const setInstallerPath = (p) => { try { Object.defineProperty(autoUpdater, 'installerPath', { value: p, configurable: true, writable: true }); } catch { autoUpdater.installerPath = p; } };
   const clickInstall = async () => { const h = globalThis.__smokeInstallHandlers.get('kanbanos:quit-and-install-update'); if (!h) return 'no-install-handler'; try { await h(); return null; } catch (e) { return String((e && e.message) || e); } };
-  const refreshDownloaded = async () => { mode = 'present'; try { await autoUpdater.checkForUpdates(); } catch {} await settle(); if (getAutoUpdaterState().kind === 'update-available') { try { await downloadAvailableUpdate('smoke-nsis-runtime'); } catch {} await settle(); } };
+  const refreshDownloaded = async () => { mode = 'present'; const wireBefore = wire.length; let checkError = null; let downloadError = null; try { await autoUpdater.checkForUpdates(); } catch (e) { checkError = String((e && e.message) || e); } await settle(); if (getAutoUpdaterState().kind === 'update-available') { try { await downloadAvailableUpdate('smoke-nsis-runtime'); } catch (e) { downloadError = String((e && e.message) || e); } await settle(); } return { checkError, downloadError, wireCalls: wire.length - wireBefore, state: getAutoUpdaterState().kind }; };
   // F-11 (this round): behavioral native/PS verdict scenarios through the
   // real verifyWindowsUpdateInstaller (banner mock verdicts, same path).
   // Failure scenarios first (each preceded by refreshDownloaded); the
@@ -476,7 +480,8 @@ if (process.env.KANBANOS_BEHAVIORAL_VARIANT === 'nsis' && process.platform === '
   // (unavailable, retryable state retained) -> retry click with NO
   // intervening refresh/download -> native valid -> prepare -> install.
   const runScenario = async (native, ps) => {
-    await refreshDownloaded();
+    setPackaged(false);
+    const refresh = await refreshDownloaded();
     setPackaged(true);
     setInstallerPath(resolve(root, 'update.exe'));
     globalThis.__mockNativeVerdict = native;
@@ -486,7 +491,8 @@ if (process.env.KANBANOS_BEHAVIORAL_VARIANT === 'nsis' && process.platform === '
     runtimeOrder.length = 0; globalThis.__smokeLogs.length = 0;
     const rejected = await clickInstall();
     await settle();
-    return { installOrder: runtimeOrder.join(','), rejected, verificationKind: getAutoUpdaterState().installVerification?.kind ?? null, logs: [...globalThis.__smokeLogs], nativeCalls: (globalThis.__mockVerifyCalls?.native.length ?? 0) - nativeBefore, psCalls: (globalThis.__mockVerifyCalls?.ps.length ?? 0) - psBefore, psSawInstaller: (globalThis.__mockVerifyCalls?.ps.slice(psBefore).join('\n') ?? '').includes('update.exe') };
+    setPackaged(false);
+    return { installOrder: runtimeOrder.join(','), rejected, refreshError: refresh.checkError, refreshDownloadError: refresh.downloadError, refreshWireCalls: refresh.wireCalls, refreshState: refresh.state, verificationKind: getAutoUpdaterState().installVerification?.kind ?? null, logs: [...globalThis.__smokeLogs], nativeCalls: (globalThis.__mockVerifyCalls?.native.length ?? 0) - nativeBefore, psCalls: (globalThis.__mockVerifyCalls?.ps.length ?? 0) - psBefore, psSawInstaller: (globalThis.__mockVerifyCalls?.ps.slice(psBefore).join('\n') ?? '').includes('update.exe') };
   };
   nsisRuntime.invalid = await runScenario({ error: 'native helper absent' }, { value: { status: 2, subject: '' } });
   const emptySigner = await runScenario({ value: { result: 'valid', subject: '  ' } }, { value: { status: 0, subject: 'CN=PS' } });
@@ -1094,6 +1100,13 @@ if (variant === "nsis" && result.platform === "win32") {
   // mapping, or broken checkedSigner cannot hide behind source snippets.
   const d = result.nsisRuntime.detailed;
   assert.ok(d, "--nsis runtime: detailed verdict scenarios must run");
+  for (const [scenarioName, s] of Object.entries({ invalid: result.nsisRuntime.invalid, ...d })) {
+    if (!s || typeof s !== 'object' || !('refreshWireCalls' in s)) continue;
+    assert.equal(s.refreshError, null, `F-18: ${scenarioName} refresh check must not error`);
+    assert.equal(s.refreshDownloadError, null, `F-18: ${scenarioName} refresh download must not error`);
+    assert.ok(s.refreshWireCalls >= 1, `F-18: ${scenarioName} refresh must hit local generic feed wire`);
+    assert.equal(s.refreshState, 'update-downloaded', `F-18: ${scenarioName} refresh must reach downloaded via local feed`);
+  }
   assert.equal(d.emptySigner.installOrder, "", "F-11: native valid with empty signer must be invalid (checkedSigner), no install");
   assert.equal(d.emptySigner.verificationKind, "invalid", "F-11: empty signer kind must be invalid");
   assert.equal(d.emptySigner.psCalls, 0, "F-11: native valid (even empty-signer) must not fall through to PowerShell");

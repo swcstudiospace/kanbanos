@@ -97,7 +97,7 @@ const hasWindowsShellExpansion = (value, joinedLine = false) => {
   // F-15 (review): %<digit> rejects only as a lone positional (next char
   // not a digit); %20-style percent-escapes (%<digit><digit>...) are the
   // documented URL-escape carve-out and pass this check (paired forms are
-  // still scanned below, with the same %20 carve-out).
+  // still scanned below under the general all-digit/digit+letter rules).
   if (/(?<!%)%(?:[0-9](?![0-9])|\*|~[0-9*]|~[A-Za-z]*[0-9*])/.test(value)) return true;
   // F-11: scan every delimiter position for overlapping pairs. A global
   // non-overlapping matchAll consumes `%20%` in `%20%path%` (benign digit
@@ -110,9 +110,8 @@ const hasWindowsShellExpansion = (value, joinedLine = false) => {
       // F-15 (this round): scan every delimiter position for overlapping
       // pairs, but reject only expansions cmd.exe actually performs:
       // %% / ! (empty inner, for-loop form) and paired %VAR% / !VAR!
-      // whose name starts with a letter/underscore. Benign pairs whose
-      // inner starts with a digit/space (`a%20b%20c`, `100% 50%`) are
-      // URL escapes / percentages, not variable expansions, and pass;
+      // whose name starts with a letter/underscore. Space-start pairs
+      // (`100% 50%`) are percentages, not variable expansions, and pass;
       // overlapping pairs are still seen (`%20%PATH%` -> `%PATH%`).
       // F-11/F-12: empty inner %% rejects only as a for-variable form
       // (%%x / %%* / %%~...); %%<digit> (legit "100%%5") is literal, and
@@ -130,11 +129,9 @@ const hasWindowsShellExpansion = (value, joinedLine = false) => {
       // F-12 (review): a digit before the opener confers no exemption —
       // `100%PATH: =%` / `100%PATH:\=%` are genuine expansions cmd.exe
       // performs, so digit-prefixed pairs refuse like any other pair.
-      // F-15 (review): %20 URL escapes pass — inners starting "20" (two
-      // %20 escapes, a%20b%20c, https://x/%20y) are percent-encoding, not
-      // a %2 positional expansion; overlapping real pairs still reject
-      // when their own delimiter position is scanned.
-      if (inner.startsWith("20")) continue;
+      // F-13/F-14 (this round): NO %20 carve-out for paired forms — a lone
+      // unpaired %20 passes, but any paired inner (a%20b%20c -> "20b",
+      // %200%, %20a%) rejects under the all-digit/digit+letter rules below.
       if (inner !== "" && /^[0-9]+$/.test(inner)) return true;
       // F-11 (review): digit-start paired inners with a letter (%12foo%)
       // are %1-style positional expansions, not benign literals; only the
@@ -1220,7 +1217,8 @@ export function resolveWindowsShellSpawn(command, options = {}) {
       // normalized spellings (flag above) stay fail-closed.
       if (
         !options.__trailingDotNormalized &&
-        (/^[a-zA-Z]:[\\/]/.test(command) || (options.allowCallerNamedPath && /^[a-zA-Z]:[\\/]/.test(command))) &&
+        options.allowCallerNamedPath &&
+        /^[a-zA-Z]:[\\/]/.test(command) &&
         !basenames
       ) {
         effective = command;
@@ -1298,7 +1296,8 @@ export function resolveWindowsShellSpawn(command, options = {}) {
       // basenames and trailing-dot normalized spellings stay gated.
       if (
         command === process.execPath ||
-        (!options.__trailingDotNormalized &&
+        (options.allowCallerNamedPath &&
+          !options.__trailingDotNormalized &&
           /^[a-zA-Z]:[\\/]/.test(command) &&
           !basenames)
       )
