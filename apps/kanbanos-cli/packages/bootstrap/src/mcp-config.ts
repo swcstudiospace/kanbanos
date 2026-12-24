@@ -213,6 +213,15 @@ function getConfiguredServerError(
   return "Project MCP server requires explicit connection before use.";
 }
 
+/** True only for plain data (plain objects/arrays/primitives) — safe to structuredClone without losing prototype/methods or throwing DataCloneError. */
+function isPlainData(value: unknown): boolean {
+  if (value === null || typeof value !== "object") return typeof value !== "function";
+  if (Array.isArray(value)) return value.every(isPlainData);
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) return false;
+  return Object.values(value as Record<string, unknown>).every(isPlainData);
+}
+
 /** 用户覆盖插件，宿主身份最后合并；首次加载和热更新共用。 */
 export function resolveEffectiveMcpConfiguration(input: {
   enabled: boolean;
@@ -266,15 +275,11 @@ export function resolveEffectiveMcpConfiguration(input: {
   );
   const builtInServers = asRecord(input.builtInServers);
   const configured: Record<string, McpServerConfig> = {
-    // 内置 substrate 条目在最底层：用户或插件已定义同名服务器时胜出，重复装配不产生第二份。
-    // F-4: restore the historical default entry (no bearer) when substrate is
-    // enabled — the entrypoint only reports substrateEnabled===true on a
-    // fresh HMAC-verified attach — so existing sessions keep substrate MCP
-    // access instead of silently losing it on upgrade. Migration: supply an
-    // explicit same-name entry to override; substrateEnabled===false removes.
-    ...(input.substrateEnabled === true
-      ? { substrate: { type: "http" as const, url: "http://127.0.0.1:7410/" } }
-      : {}),
+    // No built-in substrate entry is auto-merged on substrateEnabled===true:
+    // the boolean alone (e.g. a bare KANBANOS_SUBSTRATE_ENABLED=1 env) must
+    // never materialize a trusted 7410 entry a squatter can pose as. Only a
+    // caller supplying its own entry — or the entrypoint's explicit merge
+    // after a fresh HMAC-verified attach — may add one; false only removes.
     ...pluginServers,
     ...explicitServers,
     ...builtInServers,
@@ -282,9 +287,15 @@ export function resolveEffectiveMcpConfiguration(input: {
   // F-8: never hand out a shared/cached entry object for the substrate server —
   // clone it so downstream mutation cannot leak a stale built-in entry into a
   // later (e.g. non-protocol, substrateEnabled===undefined) configuration.
-  if (configured["substrate"] !== undefined) {
-    // F-5: deep-clone so downstream nested mutation cannot leak into a later read.
-    configured["substrate"] = structuredClone(configured["substrate"]);
+  if (configured["substrate"] !== undefined && isPlainData(configured["substrate"])) {
+    // Deep-clone plain data only so downstream nested mutation cannot leak;
+    // non-plain entries (functions/class instances/live sdk servers) stay by
+    // reference — structuredClone would throw DataCloneError or strip them.
+    try {
+      configured["substrate"] = structuredClone(configured["substrate"]);
+    } catch {
+      /* keep the original reference */
+    }
   }
   // F-14/F-67/F-70: toggle-off eviction is shape/address-based, never provenance-based.
   // removeSubstrateMcpEntry's unified predicate evicts any same-address (7410) or

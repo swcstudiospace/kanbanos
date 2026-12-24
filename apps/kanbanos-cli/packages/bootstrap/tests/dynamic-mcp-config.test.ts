@@ -351,3 +351,16 @@ it("F-2: URL-less SUBSTRATE_TOKEN-bearing entry is evicted on toggle-off (bearer
   expect(effective.configuredServers["substrate"]).toBeUndefined();
   expect(effective.mcp.servers["substrate"]).toBeUndefined();
 });
+
+it("substrateEnabled:true merges no built-in 7410 entry (boolean alone never materializes trusted entry)", () => {
+  const effective = resolveEffectiveMcpConfiguration({ enabled: true, servers: {}, substrateEnabled: true });
+  expect(effective.configuredServers["substrate"]).toBeUndefined();
+  expect(effective.mcp.servers["substrate"]).toBeUndefined();
+});
+
+it("non-plain substrate entry is kept by reference instead of structuredClone throwing/stripping", () => {
+  const fn = () => undefined;
+  const entry = { type: "http", url: "http://127.0.0.1:9999/", handler: fn } as never;
+  const effective = resolveEffectiveMcpConfiguration({ enabled: true, servers: { substrate: entry } });
+  expect(effective.configuredServers["substrate"]).toBe(entry);
+});

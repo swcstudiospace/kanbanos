@@ -17,6 +17,23 @@ import {
   type NodeReplBrowserBroker,
 } from "./node-repl-browser-broker.js";
 
+/** True only for plain data — safe to structuredClone (no functions/class instances). */
+function isPlainData(value: unknown): boolean {
+  if (value === null || typeof value !== "object") return typeof value !== "function";
+  if (Array.isArray(value)) return value.every(isPlainData);
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) return false;
+  return Object.values(value as Record<string, unknown>).every(isPlainData);
+}
+
+function safeClone<T>(value: T): T {
+  try {
+    return structuredClone(value);
+  } catch {
+    return value;
+  }
+}
+
 export async function createAppMcpConfigurationSource(input: {
   options: KanbanOSAppOptions;
   configResult: ConfigResult;
@@ -96,12 +113,19 @@ export async function createAppMcpConfigurationSource(input: {
       const mcp = broker
         ? { ...effective.mcp, servers: injectNodeReplBrowserBroker(effective.mcp.servers, broker) }
         : effective.mcp;
-      // F-5: never hand out the cached object graph (previously only the
-      // substrate entry was cloned, so mutation of any other returned entry
-      // leaked into later snapshots). Deep-clone the whole snapshot on every
-      // read; the cache above only saves re-running the assembly, and its
-      // keys are recomputed per read solely to detect in-place input mutation.
-      return structuredClone(mcp);
+      // Never hand out the cached plain entries (mutation would leak into
+      // later snapshots), but clone only plain stdio/http/sse data entries:
+      // structuredClone of the whole snapshot throws DataCloneError on
+      // function/class/live-instance entries (failing session creation) or
+      // strips them to plain objects. Non-plain entries stay by reference.
+      const servers: Record<string, McpServerConfig> = {};
+      for (const [name, entry] of Object.entries(mcp.servers)) {
+        servers[name] =
+          (entry.type === "stdio" || entry.type === "http" || entry.type === "sse") && isPlainData(entry)
+            ? safeClone(entry)
+            : entry;
+      }
+      return { ...mcp, servers, trustedOfficialCuaServerNames: [...mcp.trustedOfficialCuaServerNames] };
     },
   };
   // 同一进程内输入相同的会话共用一组 watcher 与读盘结果；prepare 仍按会话执行。

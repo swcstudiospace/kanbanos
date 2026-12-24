@@ -258,6 +258,33 @@ it.each([
   }
 });
 
+it("prepare failure strips a URL-less http substrate entry (bearer-stripped survivor reaching defaulted 7410)", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mcp-stale-urlless-"));
+  const config = join(root, "config.json");
+  await writeFile(config, JSON.stringify({ mcp: { servers: {} } }));
+  let broken = false;
+  const source = await createDynamicMcpConfigSource({
+    configPaths: [config],
+    userConfigPath: config,
+    pluginStorageRoot: join(root, "plugins"),
+    pluginRoots: [],
+    workingDirectory: root,
+    prepare: (servers, _pluginServers, enabled) => {
+      if (broken) throw new Error("prepare boom");
+      return { enabled, servers: { ...servers, substrate: { type: "http" } as never } };
+    },
+  });
+  try {
+    expect(source.getSnapshot().servers.substrate).toBeDefined();
+    broken = true;
+    expect(source.getSnapshot().servers.substrate).toBeUndefined();
+  } finally {
+    source.close();
+    await rm(root, { recursive: true, force: true });
+    watchers.length = 0;
+  }
+});
+
 it("F-4: persistent prepare failure warns once per distinct failure, then re-arms after success", async () => {
   const root = await mkdtemp(join(tmpdir(), "mcp-refreshed-warn-"));
   const config = join(root, "config.json");
@@ -297,8 +324,7 @@ it("F-4: persistent prepare failure warns once per distinct failure, then re-arm
 
 it.each([
   { type: "http", url: "http://127.0.0.1:9999/" } as never,
-  { type: "http" } as never,
-])("F-2: prepare failure keeps a provably distinct/URL-less substrate entry %s", async (entry) => {
+])("F-2: prepare failure keeps a provably distinct substrate entry %s", async (entry) => {
   const root = await mkdtemp(join(tmpdir(), "mcp-distinct-substrate-"));
   const config = join(root, "config.json");
   await writeFile(config, JSON.stringify({ mcp: { servers: {} } }));
