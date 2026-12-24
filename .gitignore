@@ -84,5 +84,6 @@ packages/desktop/build/generated/
 
 # Runtime swarm event log (generated)
 .swarm/
-# Generated CI review artifacts; never commit (go stale immediately).
-.muse-review-artifacts/
+# Generated CI review artifacts go stale immediately and are never committed — with one exception: shadow-4.json is an intentionally tracked snapshot, so its edits are diffed on purpose.
+.muse-review-artifacts/*
+!.muse-review-artifacts/shadow-4.json
