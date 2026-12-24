@@ -84,3 +84,5 @@ packages/desktop/build/generated/
 
 # Runtime swarm event log (generated)
 .swarm/
+# Generated CI review artifacts go stale immediately and are never committed. (This pattern covers untracked artifacts only: .gitignore rules never apply to an already-tracked file and do not untrack it — a tracked copy under .muse-review-artifacts/ must be removed from the index separately, or its future edits will still be diffed/committed.)
+.muse-review-artifacts/*
