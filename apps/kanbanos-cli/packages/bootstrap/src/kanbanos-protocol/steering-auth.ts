@@ -62,6 +62,10 @@ export function verifyProductionSteeringSender(
     // present token — require it explicitly here instead of relying on
     // tokenMatches' downstream empty check.
     if (!snap.targetVerified || !snap.senderVerified) return false;
+    // F-12: independent freshness re-check — never trust snapshot booleans alone.
+    if (typeof registry.hasVerifiedAttach !== "function") return false;
+    if (!registry.hasVerifiedAttach(request.targetSessionId)) return false;
+    if (snap.senderSessionId !== undefined && !registry.hasVerifiedAttach(snap.senderSessionId)) return false;
     if (snap.steeringToken === undefined || snap.steeringToken === "") return false;
     if (request.fromAgentToken === undefined || request.fromAgentToken === "") return false;
     return tokenMatches(request.fromAgentToken, snap.steeringToken);

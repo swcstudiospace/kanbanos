@@ -155,15 +155,18 @@ function createConfigView(
       }
       if (listeners.has(listener)) listeners.set(listener, notifyGen);
     }
-    } finally { notifying = false; }
-    // F-5: a listener subscribing during the iteration above (not in its
-    // snapshot) is stamped behind notifyGen; re-queue so it still receives
-    // this generation instead of permanently missing it.
+    } catch { /* loop errors isolated per-listener above */ }
+    // F-8: keep notifying=true until the join re-queue decision is made, so
+    // a subscribe landing after iteration but before this check is stamped
+    // behind and re-queued instead of stranded at notifyGen.
     if (!closed && joinDuringNotify && !notifyQueued) {
       joinDuringNotify = false;
+      notifying = false;
       notifyQueued = true;
       queueMicrotask(() => { notifyQueued = false; if (closed) return; notifyListeners(); });
+      return;
     }
+    notifying = false;
   };
   // F-4: deduplicate persistent refresh failures so frequent external-store reads
   // do not flood logs; cleared on the next successful refresh.
@@ -241,10 +244,12 @@ function createConfigView(
             }
           } catch { handled = false; }
           if (!handled) {
-            // F-4: mutated content is unkeyable (mutatedKey===null) or the
-            // fresh snapshot/key threw: invalidate the identical-snapshot
-            // fast path, advance+notify visibly, and force a fresh snapshot
-            // object on the next read instead of serving the mutation forever.
+            // F-9: fail closed — never re-adopt the mutated object as trusted.
+            try {
+              const restored = pristineClone !== undefined ? structuredClone(pristineClone) : undefined;
+              current = restored ?? ({ enabled: false, servers: {}, trustedOfficialCuaServerNames: [] } as typeof current);
+              try { currentKey = mcpConfigKey(current); } catch { currentKey = ""; }
+            } catch { current = { enabled: false, servers: {}, trustedOfficialCuaServerNames: [] } as typeof current; currentKey = ""; }
             lastRawSnapshot = undefined;
             notifyGen += 1;
             if (!notifyQueued) { notifyQueued = true; queueMicrotask(() => { notifyQueued = false; if (closed) return; notifyListeners(); }); }

@@ -331,10 +331,13 @@ function scrubbedBaseEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(base)) {
     const upper = key.toUpperCase();
-    // F-6: host HOME/PATH are not passed verbatim (they can point the child
-    // binary/libraries at attacker-controlled dirs). HOME is dropped; PATH
-    // keeps only fixed system bin dirs.
-    if (upper === "HOME") continue;
+    // F-16: HOME is kept only as a plain absolute path (many binaries need
+    // it); PATH keeps only fixed system bin dirs.
+    if (upper === "HOME") {
+      if (value === undefined || value.length > 4096 || /[\u0000-\u001F\u007F]/.test(value) || !(value.startsWith("/") || /^[A-Za-z]:[\\/]/.test(value)) || /(^|[\\/])\.\.([\\/]|$)/.test(value)) continue;
+      env[key] = value;
+      continue;
+    }
     if (upper === "PATH") {
       if (value === undefined || /[\u0000-\u001F\u007F]/.test(value)) continue;
       // F-2: Windows PATH entries are ';'-separated drive paths — a POSIX-only allowlist/split dropped every entry on win32, leaving no PATH.
@@ -345,7 +348,7 @@ function scrubbedBaseEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
         if (safe.length > 0) env[key] = safe.join(";");
       } else {
         const SAFE_PATH_DIRS = new Set(["/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin", "/opt/homebrew/bin", "/opt/local/bin"]);
-        const safe = value.split(":").map((e) => e.trim()).filter((e) => SAFE_PATH_DIRS.has(e));
+        const safe = value.split(":").map((e) => e.trim().replace(/\/+$/, "") || "/").filter((e) => SAFE_PATH_DIRS.has(e));
         if (safe.length > 0) env[key] = safe.join(":");
       }
       continue;
@@ -551,7 +554,9 @@ export class PhoenixSupervisor {
     // F-5: an authenticated 401 is terminal with no retry this boot — a second
     // start() must stay failed(bearer_rejected, retryable=false) instead of
     // resetting the launch cap and respawning Phoenix.
-    if (this.#phase === "failed" && this.#failureReason === "bearer_rejected" && !this.#failureRetryable) {
+    // F-15: any non-retryable terminal failure (incl. runtime-exit cap) stays
+    // failed until toggle-or-reboot; a repeat start() must not reset the cap.
+    if (this.#phase === "failed" && !this.#failureRetryable) {
       return this.status();
     }
     this.#stopRequested = false;
@@ -1016,7 +1021,7 @@ export class PhoenixSupervisor {
           // F-2: Authorization is NOT passed at construction — it is set via
           // setHeader in send() only after the assigned socket is proven to be
           // the pinned socket, so no bearer bytes can flush on a fresh/swapped conn.
-          headers: { ...extraHeaders },
+          headers: {}, // F-6: extras deferred to send() after socket proof
         },
         (response) => {
           socket = (response.socket as Socket | undefined) ?? socket;
@@ -1064,6 +1069,7 @@ export class PhoenixSupervisor {
         }
         // F-2: bearer enters the request only here — synchronously after the
         // pinned-socket identity check, on the socket that returned the proof.
+        for (const [k, v] of Object.entries(extraHeaders)) request.setHeader(k, v);
         if (authorization !== null) request.setHeader("authorization", authorization);
         request.end();
       };

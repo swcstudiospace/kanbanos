@@ -231,6 +231,13 @@ function isPlainData(value: unknown, seen = new Set<object>()): boolean {
   } finally { seen.delete(value); }
 }
 
+/** F-10: cyclic plain entries break downstream JSON keying — drop them fail-closed. */
+function hasCycle(value: unknown, ancestors = new Set<object>()): boolean {
+  if (value === null || typeof value !== "object") return false;
+  if (ancestors.has(value)) return true;
+  ancestors.add(value);
+  try { return Object.values(value as Record<string, unknown>).some((v) => hasCycle(v, ancestors)); } finally { ancestors.delete(value); }
+}
 /** 用户覆盖插件，宿主身份最后合并；首次加载和热更新共用。 */
 export function resolveEffectiveMcpConfiguration(input: {
   enabled: boolean;
@@ -302,7 +309,12 @@ export function resolveEffectiveMcpConfiguration(input: {
   // This must run BEFORE the bearer strip below: for a URL-less bearer-bearing
   // entry the bearer is the only eviction signal, so stripping first would
   // make isBuiltInSubstrateMcpEntry return false and keep the entry.
-  if (input.substrateEnabled !== undefined) {
+  if (input.substrateEnabled === true && !("substrate" in configured)) {
+    // F-1: verified attach installs the bearer-less compatibility entry
+    // (fallback until the Main proxy lands) instead of leaving sessions tool-less.
+    configured["substrate"] = { type: "http", url: "http://127.0.0.1:7410/" } as McpServerConfig;
+  }
+  if (input.substrateEnabled === false) {
     // F-3: union of host-env and process-env token values — a single `??`
     // chain dropped the rotated/host value whenever the other channel was set.
     const removalEnv = { ...process.env, ...(input.substrateEnv ?? {}) };
@@ -438,7 +450,7 @@ export function resolveEffectiveMcpConfiguration(input: {
           const r = scrubValue(item, seen, inCredentialMap);
           if (!r.keep) { changed = true; continue; }
           // headers/env pair whose value leaf was scrubbed: drop the pair.
-          if (r.lost && r.value !== null && typeof r.value === "object" && !Array.isArray(r.value) && ("name" in (r.value as Record<string, unknown>) || "key" in (r.value as Record<string, unknown>))) { changed = true; continue; }
+          if (r.lost && item !== null && typeof item === "object" && !Array.isArray(item) && (["name", "key", "value", "header", "env"].some((k) => k in (item as Record<string, unknown>)) || (r.value !== null && typeof r.value === "object" && !Array.isArray(r.value) && ("name" in (r.value as Record<string, unknown>) || "key" in (r.value as Record<string, unknown>))))) { changed = true; continue; }
           out.push(r.value);
           changed ||= r.changed;
         }
@@ -458,6 +470,7 @@ export function resolveEffectiveMcpConfiguration(input: {
       // by reference when enumerable fields are unchanged. Throwing getters
       // fail closed (dropped).
       for (const key of Reflect.ownKeys(value as Record<PropertyKey, unknown>)) {
+        if (key === "__proto__") { changed = true; lost = true; continue; } // F-7: never preserve proto keys
         if (typeof key === "string" && referencesSubstrateToken(key, inCredentialMap || /(?:bearer|auth|token|credential|secret|^env$|^headers$)/i.test(key))) { changed = true; lost = true; continue; }
         let val: unknown;
         try { val = (value as Record<PropertyKey, unknown>)[key]; } catch { changed = true; lost = true; continue; }
@@ -513,6 +526,7 @@ export function resolveEffectiveMcpConfiguration(input: {
   // snapshots or cached results. Non-plain entries stay by reference.
   for (const name of Object.keys(configured)) {
     const entry = configured[name]!;
+    if (hasCycle(entry)) { delete configured[name]; continue; } // F-10
     if (!isPlainData(entry)) continue;
     try {
       configured[name] = structuredClone(entry);
@@ -527,6 +541,7 @@ export function resolveEffectiveMcpConfiguration(input: {
   const mcpServers = omitMcpServers(configured, new Set(), bridgeNames);
   for (const name of Object.keys(mcpServers)) {
     const entry = mcpServers[name]!;
+    if (hasCycle(entry)) { delete mcpServers[name]; continue; } // F-10
     if (!isPlainData(entry)) continue;
     try {
       mcpServers[name] = structuredClone(entry);

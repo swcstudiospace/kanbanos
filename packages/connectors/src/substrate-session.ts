@@ -241,8 +241,9 @@ function isSubstrateResponder(response: Response): boolean {
 
 function assertLoopbackHttpUrl(url: string): URL {
   const parsed = new URL(url);
-  const loopback =
-    parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost" || parsed.hostname === "[::1]";
+  // F-3: only the normative literal loopback host; localhost/[::1] can be
+  // redirected via hosts/DNS and would bind attestation to a non-normative endpoint.
+  const loopback = parsed.hostname === "127.0.0.1";
   if (parsed.protocol !== "http:" || !loopback) {
     throw new SubstrateUnverifiedResponderError();
   }
@@ -256,15 +257,10 @@ function pinnedEd25519Key(fingerprint: string | undefined): KeyObject | null {
   try {
     if (fp.includes("BEGIN")) return createPublicKey(fp);
     const prefix = /^(raw|spki):/i.exec(fp)?.[1]?.toLowerCase();
-    if (prefix === undefined) {
-      // F-4: bare 64-hex provisioning form is the raw 32-byte Ed25519 key
-      // (SPKI tail); accept it as `raw:` would, else verification can
-      // never succeed for that documented form. Any other bare value
-      // (e.g. a SHA-256 hash pin) still fails closed.
-      if (!/^[0-9a-fA-F]{64}$/.test(fp)) return null;
-      const raw = Buffer.from(fp, "hex");
-      return createPublicKey({ key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), raw]), format: "der", type: "spki" });
-    }
+    // F-4: bare values (incl. bare 64-hex) are ambiguous hash-vs-key and fail
+    // closed; use raw:/spki:/PEM, or sha256:<hex> (handled in verifyAttestation
+    // against the responder-presented public key).
+    if (prefix === undefined) return null;
     const body = fp.slice(fp.indexOf(":") + 1);
     if (prefix === "raw") {
       const raw = /^[0-9a-fA-F]+$/.test(body) && body.length % 2 === 0 ? Buffer.from(body, "hex") : Buffer.from(body, "base64url");
@@ -284,8 +280,20 @@ function expectedEndpointOf(parsed: URL): string {
 function verifyAttestation(headers: IncomingMessage["headers"], nonce: string, expectedEndpoint: string, fingerprint: string | undefined): boolean {
   // F-2: fail closed on the caller-supplied fingerprint channel only; never
   // fall back to process.env, which may belong to a different host/env channel.
-  const pinned = pinnedEd25519Key(fingerprint);
-  if (pinned === null) return false;
+  let pinned = pinnedEd25519Key(fingerprint);
+  if (pinned === null) {
+    // F-4: sha256:<hex> hash pin — verify against the responder-presented
+    // public key only when its SPKI SHA-256 equals the pin.
+    const m = /^sha256:([0-9a-fA-F]{64})$/i.exec(fingerprint?.trim() ?? "");
+    if (!m) return false;
+    const presentedB64 = headerValue(headers, SUBSTRATE_PUBLIC_KEY_HEADER);
+    if (presentedB64 === "") return false;
+    try {
+      const der = /^[0-9a-fA-F]+$/.test(presentedB64) && presentedB64.length % 2 === 0 ? Buffer.from(presentedB64, "hex") : Buffer.from(presentedB64, "base64url");
+      if (createHash("sha256").update(der).digest("hex").toLowerCase() !== m[1]!.toLowerCase()) return false;
+      pinned = createPublicKey({ key: der, format: "der", type: "spki" });
+    } catch { return false; }
+  }
   const keys = [pinned];
   const actual = headerValue(headers, SUBSTRATE_ACTUAL_ENDPOINT_HEADER);
   if (actual !== expectedEndpoint) return false;
@@ -371,12 +379,9 @@ function substrateHttpRoundTrip(
     // Defer Authorization out of constructor headers (phoenix pattern): set
     // via setHeader only after pinned-socket proof in send(), so it cannot
     // flush on a fresh/swapped socket before the identity check.
-    const deferredHeaders: Record<string, string> = {};
+    // F-6: defer ALL headers (incl. challenge nonce) past socket proof.
+    const deferredHeaders: Record<string, string> = { ...init.headers };
     const constructorHeaders: Record<string, string> = {};
-    for (const [key, value] of Object.entries(init.headers)) {
-      if (key.toLowerCase() === "authorization") deferredHeaders[key] = value;
-      else constructorHeaders[key] = value;
-    }
     const req = httpRequest(
       { agent, hostname, port: url.port === "" ? undefined : Number(url.port), path: `${url.pathname}${url.search}`, method: init.method, headers: constructorHeaders },
       (res) => {
@@ -462,6 +467,10 @@ const defaultRegister: SubstrateRegister = async ({ sessionId, url, token, timeo
     if (forbidsReuse(challenge.headers) || challenge.socket === undefined) {
       throw new SubstrateUnverifiedResponderError();
     }
+    // F-5: re-attest on the pinned socket BEFORE any secret is sent; the
+    // post-POST check alone cannot protect already-delivered credentials.
+    const preSend = await verifyResponder(challenge.socket);
+    if (forbidsReuse(preSend.headers)) throw new SubstrateUnverifiedResponderError();
     // F-6/F-70: never put the raw steering token in the POST body. Encrypt
     // it (AES-256-GCM) under sha256(token) ONLY — the challenge nonce is
     // deliberately NOT in the key: a logged nonce plus a later token leak
@@ -761,9 +770,17 @@ export class SubstrateSessionRegistry {
         : verifier !== undefined && verifier(request));
     if (!authenticated) return dropped("unauthenticated");
     if (record.seenRequestIds.has(request.requestId)) return dropped("duplicate");
-    // F-24: never evict seen ids (exactly-once) and bound pending (memory).
-    if (record.seenRequestIds.size >= SUBSTRATE_MAX_SEEN_REQUEST_IDS) return dropped("capacity");
-    if (record.pending.length >= SUBSTRATE_MAX_PENDING_STEERING_REQUESTS) return dropped("capacity");
+    // F-13: recovery without agent rotation — evict oldest half at the seen
+    // cap instead of permanent deafness; pending-full drops are marked seen
+    // so a redelivery cannot sneak in after drain (exactly-once).
+    if (record.seenRequestIds.size >= SUBSTRATE_MAX_SEEN_REQUEST_IDS) {
+      let evict = Math.ceil(SUBSTRATE_MAX_SEEN_REQUEST_IDS / 2);
+      for (const id of record.seenRequestIds) { if (evict-- <= 0) break; record.seenRequestIds.delete(id); }
+    }
+    if (record.pending.length >= SUBSTRATE_MAX_PENDING_STEERING_REQUESTS) {
+      record.seenRequestIds.add(request.requestId);
+      return dropped("capacity");
+    }
 
     record.seenRequestIds.add(request.requestId);
     record.pending.push(request);
@@ -780,8 +797,10 @@ export class SubstrateSessionRegistry {
     if (record === undefined || record.pending.length === 0) return [];
     const pending = record.pending;
     record.pending = [];
-    // F-5: pending steering accepted while fresh is discarded if the proof has since expired.
-    if (record.state !== "attached" || record.steeringPaused || !this.#isStrictlyFreshlyVerified(record)) return [];
+    // F-5/F-14: unapplied pending is not consumed — release seen ids so a
+    // redelivery (e.g. after sender token rotation) can be re-evaluated.
+    const releaseUnapplied = (reqs: readonly SteeringRequest[]) => { for (const r of reqs) record.seenRequestIds.delete(r.requestId); };
+    if (record.state !== "attached" || record.steeringPaused || !this.#isStrictlyFreshlyVerified(record)) { releaseUnapplied(pending); return []; }
     // F-4: re-authenticate the sender at application time, not only at
     // intake: it must still be uniquely attached, freshly verified, and
     // still hold the same per-attach token presented at intake (a sender
@@ -822,6 +841,7 @@ export class SubstrateSessionRegistry {
       // sender must not re-enter via this branch, matching intake.
       return !staleLocalSender && verifier !== undefined && verifier(request);
     });
+    releaseUnapplied(pending.filter((r) => !stillAuthenticated.includes(r))); // F-14
     return stillAuthenticated.map((request) => ({
       requestId: request.requestId,
       fromAgentId: request.fromAgentId,
@@ -894,8 +914,11 @@ export class SubstrateSessionRegistry {
       // F-66/F-72: collection above already applied the single freshness
       // filter; senderVerified additionally guarantees a present token in
       // the snapshot contract itself (no downstream empty-check reliance).
+      // F-12: senderVerified = strictly freshly verified (collection filter
+      // re-asserted here) AND token present — not token presence alone.
       senderVerified:
         sender !== undefined &&
+        this.#isStrictlyFreshlyVerified(sender) &&
         sender.steeringToken !== undefined &&
         sender.steeringToken !== "",
       steeringToken: sender?.steeringToken,
@@ -1312,9 +1335,9 @@ export function mergeSubstrateMcpEntry<T extends { readonly type: string }>(
   const safeServers =
     servers !== null && typeof servers === "object" && !Array.isArray(servers) ? servers : ({} as Record<string, T>);
   if (SUBSTRATE_MCP_SERVER_NAME in safeServers) return { ...safeServers };
-  // F-26: no default direct-7410 entry is merged (spec §7) — omitting the
-  // explicit entry is a typed failure, not a silent no-op.
-  if (entry === undefined) return { ...safeServers }; // F-3: legacy single-arg callers get an unchanged copy (no default 7410 entry, no throw)
+  // F-1: compatibility fallback — legacy single-arg callers get the
+  // bearer-less default entry instead of silently losing Substrate access.
+  if (entry === undefined) return { [SUBSTRATE_MCP_SERVER_NAME]: { type: "http", url: SUBSTRATE_DEFAULT_URL }, ...safeServers };
   return { [SUBSTRATE_MCP_SERVER_NAME]: entry, ...safeServers };
 }
 

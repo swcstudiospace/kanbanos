@@ -191,14 +191,16 @@ export function isProvablyLiveSubstrateMcpEntry(value: unknown, opts?: Substrate
   if (value === null || (typeof value !== "object" && typeof value !== "function")) return false;
   const entry = value as Record<string, unknown>;
   const status = typeof entry["status"] === "string" ? entry["status"].trim().toLowerCase() : undefined;
-  if (status !== undefined && status !== "connected" && status !== "connecting") return false;
   const transport = entryTransport(entry);
   const urls = entryUrls(entry);
+  // F-2: a terminal/stale projection status must not mask a 7410/token-bearing
+  // entry — revocation proof checks bearer/7410 before honoring status.
   if (urls.length > 0) {
     if (transport === "stdio") return false;
-    // F-2: a substrate bearer on a distinct URL is still token-bearing live.
     return urls.some(urlTargetsLoopback7410) || isSubstrateBearer(entry, opts);
   }
+  if (isSubstrateBearer(entry, opts)) return true;
+  if (status !== undefined && status !== "connected" && status !== "connecting") return false;
   if (transport === "stdio") return false;
   if (isSubstrateBearer(entry, opts)) return true;
   if (hasCommand(entry)) return false;

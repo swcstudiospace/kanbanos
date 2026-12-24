@@ -921,7 +921,7 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     let port = 0;
     const { publicKey, privateKey } = generateKeyPairSync("ed25519");
     const spki = publicKey.export({ format: "der", type: "spki" }) as Buffer;
-    const fingerprint = spki.subarray(spki.length - 32).toString("hex");
+    const fingerprint = `sha256:${createHash("sha256").update(spki).digest("hex")}`; // F-4: hash pin via presented key
     const server = createServer((req, res) => {
       const nonce = req.headers["x-kanbanos-substrate-challenge"];
       if (typeof nonce === "string" && seenNonce === "") seenNonce = nonce;
@@ -933,6 +933,7 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
           "x-kanbanos-substrate": "kanbanos-substrate",
           "x-kanbanos-substrate-proof": proof,
           "x-kanbanos-substrate-actual-endpoint": expected,
+          "x-kanbanos-substrate-public-key": spki.toString("base64url"),
           "content-type": "application/json",
         });
         res.end("{}");
