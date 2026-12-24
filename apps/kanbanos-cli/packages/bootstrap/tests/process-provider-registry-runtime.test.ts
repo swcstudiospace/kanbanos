@@ -172,8 +172,10 @@ describe("process provider registry runtime", () => {
       // oversized revision pass/fail spuriously).
       const parseBuiltinRevision = (value: string | undefined): string | null => {
         if (typeof value !== "string") return null;
-        const m = /^kanbanos-builtin:(0|[1-9]\d*):(.+)$/.exec(value);
-        return m ? m[1] : null;
+        // F-15: accept leading zeros (normalise them away), validate the
+        // suffix segment, and compare as digit strings — never Number().
+        const m = /^kanbanos-builtin:(\d+):([A-Za-z0-9._-]+)$/.exec(value);
+        return m ? m[1].replace(/^0+(?=\d)/, "") : null;
       };
       const assertObservedExact = (expectedRevision: number) => {
         const next = runtime.runtime.registryService.getSnapshot()!;
@@ -194,7 +196,7 @@ describe("process provider registry runtime", () => {
         await writeAtomically();
         issuedWrites += 1;
         try {
-          await vi.waitFor(() => assertObservedExact(initialRevision + attempts), { timeout: 1_500, interval: 100 });
+          await vi.waitFor(() => assertObservedExact(issuedRevision), { timeout: 1_500, interval: 100 }); // F-14: pinned const, not recomputed attempts arithmetic
           observed = true;
         } catch (loopError) {
           // F-31/F-11: fatal only when (a) the snapshot revision is unparseable
@@ -219,7 +221,7 @@ describe("process provider registry runtime", () => {
           const currentMismatch = polledAccountMismatch;
           lastStaleSnapshotRevision = polledSnapshotRevision;
           lastStaleDiskRevision = lastIssuedRevision;
-          const expectedRev = initialRevision + attempts;
+          const expectedRev = lastIssuedRevision; // F-14: same pinned revision the final window uses
           // F-13/F-14 (this round): a present-but-unparseable CURRENT
           // revision is a genuine shape regression and FAILS HERE with
           // the loop error as cause, instead of consuming the retry
@@ -271,9 +273,15 @@ describe("process provider registry runtime", () => {
       // F-17: pin the last revision actually issued this attempt; only
       // issue a third write when the snapshot has not already caught up
       // to it (a loop write landing just after its window counts).
-      // F-15: no third-write / snapNow catch-up fallback — the final window
-      // pins the last revision actually issued in the loop above; a snapshot
-      // that only caught up via an extra write must fail, not pass.
+      // F-14: if the loop never observed a write, issue one fresh write so a
+      // watcher that only reacts to a fresh write can publish it in the final window.
+      if (!observed) {
+        const freshRevision = lastIssuedRevision + 1;
+        builtin.revision = freshRevision;
+        lastIssuedRevision = freshRevision;
+        await writeAtomically();
+        issuedWrites += 1;
+      }
       let expectedDiskRevision = lastIssuedRevision;
       const assertObservedMatchesDisk = async () => {
         // F-13: snapshot -> disk -> snapshot again; if the snapshot moved

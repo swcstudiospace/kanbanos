@@ -162,11 +162,14 @@ async function settleStartupCheck(predicate) {
   // F-17 (this round): predicate evaluated once per iteration below;
   // no pre-loop double evaluation and no dead no-predicate clock.
   let predicateHeldSince = null;
+  let lastHeld = false;
+  let lastInFlight = 0;
   for (;;) {
     const now = Date.now();
     const current = signature();
     if (current !== last) { last = current; stableSince = now; }
     const held = ((!predicate || predicate()) && serverInFlight === 0);
+    lastHeld = held; lastInFlight = serverInFlight;
     // F-16 (review round): track held unconditionally — no-predicate
     // settles still require serverInFlight === 0 continuously.
     if (held && predicateHeldSince === null) predicateHeldSince = now;
@@ -175,7 +178,7 @@ async function settleStartupCheck(predicate) {
     // F-16 (review round): predicate drop resets only its own clock (see behavioral settle()).
     else if (!held) predicateHeldSince = null;
     if (now - stableSince >= 1500 && held && predicateHeldSince !== null && now - predicateHeldSince >= 1500) break;
-    if (now > deadline) throw new Error('updater state never settled; last=' + last);
+    if (now > deadline) throw new Error('updater state never settled; last=' + last + '; held=' + lastHeld + '; serverInFlight=' + lastInFlight + '; responsesFinished=' + responsesFinished + '; requests=' + requests.length + '; predicateHeldSince=' + predicateHeldSince + '; stableSince=' + stableSince);
     await new Promise((done) => setTimeout(done, 50));
   }
 }

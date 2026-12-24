@@ -174,6 +174,11 @@ describe("Windows shell command quoting", () => {
     expect(quoteArgsForWindowsShell(["100%", "50%"])).toEqual(["100%", "50%"]);
     expect(quoteArgsForWindowsShell(["100%", "%20x"])).toEqual(["100%", "%20x"]);
     expect(() => assertNoJoinedWindowsShellExpansion(['"C:\\100%tools\\pnpm.cmd"', "%PATH%"])).toThrow();
+    // F-21: digit-preceded literal % in a path + a later solitary % must not pair spuriously (per-arg == joined contract).
+    expect(() => assertNoJoinedWindowsShellExpansion(['"C:\\100%tools\\pnpm.cmd"', "test"])).not.toThrow();
+    expect(quoteArgsForWindowsShell(["C:\\100%tools\\pnpm.cmd", "test"])).toEqual(["C:\\100%tools\\pnpm.cmd", "test"]);
+    // F-20: lone canonical windir corroborates a system root.
+    expect(trustedWindowsComSpecPath({ windir: "C:\\Windows" }, (p: string) => p)).toBe("c:\\windows\\system32\\cmd.exe");
     expect(() => assertNoJoinedWindowsShellExpansion(["%PATH", "x%"])).toThrow();
     expect(quoteArgsForWindowsShell(["https://x/%20a", "https://x/%20b"])).toEqual([
       "https://x/%20a",

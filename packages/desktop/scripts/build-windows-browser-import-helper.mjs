@@ -145,13 +145,15 @@ try {
     { allowCallerNamedPath: true },
   );
 } catch (error) {
-  // F-20 (this round): cscPath was already vetted by
-  // isTrustedWindowsCscCandidate above (canonical Framework location,
-  // realpath, corroborated drive); if runCommand's re-resolution still
-  // refuses it, say so instead of a bare "refusing untrusted" that
-  // hides the already-vetted candidate on legitimate installs.
+  // F-22: only a trust refusal is a re-check failure; a compiler exit
+  // (runCommand "failed with code N") is a genuine build error and must
+  // surface as such, not be masked as a trust refusal.
+  const msg = error?.message ?? String(error);
+  if (/failed with code \d+/.test(msg) || error?.code !== undefined) {
+    throw new Error(`browser-import helper: csc compilation failed (${msg})`, { cause: error });
+  }
   throw new Error(
-    `browser-import helper: csc candidate ${cscPath} was vetted by isTrustedWindowsCscCandidate but runCommand re-check/spawn refused it: ${error?.message ?? error}`,
+    `browser-import helper: csc candidate ${cscPath} was vetted by isTrustedWindowsCscCandidate but runCommand re-check/spawn refused it: ${msg}`,
     { cause: error },
   );
 } finally {

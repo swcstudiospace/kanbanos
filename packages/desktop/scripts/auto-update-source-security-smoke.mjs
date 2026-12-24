@@ -546,7 +546,8 @@ function stripComments(s, preserveTemplateRaw = false) {
         }
         if (s[i] === "$" && s[i + 1] === "{") {
           const end = findMatchingBrace(s, i + 1);
-          out += s.slice(i, end);
+          // F-18: recursively strip nested template raw text inside the interpolation so inner literal text cannot feed credential regexes inconsistently.
+          out += preserveTemplateRaw ? s.slice(i, end) : stripComments(s.slice(i, end));
           // end is already past the matching '}' (findMatchingBrace
           // returns its index + 1) and the slice includes it, so resume
           // at end — stepping back to end - 1 would re-emit s[end - 1].
@@ -702,6 +703,11 @@ assert.match(
     /:\s*(?:string|unknown)\b|Promise<|\)\s*:\s*Promise/,
     "F-16: translated verifier must contain no TypeScript annotations",
   );
+  // F-18: translation must actually have happened (not a silent no-op replace) and bind the expected names.
+  assert.notEqual(checkedJs, boundedBody("function checkedSigner"), "F-18: checkedSigner translation must not no-op");
+  assert.notEqual(verifyJs, boundedBody("async function verifyWindowsUpdateInstaller"), "F-18: verify translation must not no-op");
+  assert.match(verifyJs, /const result\b(?!:)/, "F-18: result annotation must be translated and installerPath param bound");
+  assert.match(verifyJs, /verifyWindowsUpdateInstaller\(installerPath\)|readWindowsAuthenticodeSignature\(installerPath\)/, "F-18: verifier must bind installerPath, not a renamed param");
   // oxlint-disable-next-line no-new-func -- executing the extracted product verifier in-process is the point of this smoke
   const makeVerify = new Function("execFile", "join", "logger", "readWindowsAuthenticodeSignature", `${retryableSetText}\n${invalidPsSetText}\n${checkedJs}\n${verifyJs}\nreturn verifyWindowsUpdateInstaller;`);
   const runVerify = makeVerify(execFileStub, () => "kanbanos-update-signature.exe", { warn() {}, info() {} }, psStub);

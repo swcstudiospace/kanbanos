@@ -31,6 +31,12 @@ import { _electron } from "playwright-core";
 // AppImage on Linux, NSIS on win32.
 // Other platforms have no AppImage/NSIS packaging and fail loud (exit 1,
 // no platform evidence); standalone --appimage/--nsis stay fail-loud.
+if (process.argv.includes("--platform-leg-if-supported")) {
+  // F-11: headline leg — platform evidence on Linux/win32, loud SKIP+exit 0 elsewhere (never evidence); standalone --platform-leg below stays fail-loud.
+  if (process.platform === "linux") process.argv.push("--appimage");
+  else if (process.platform === "win32") process.argv.push("--nsis");
+  else { console.log(`SKIP auto-update-source-security-behavioral-smoke (platform-leg-if-supported): no AppImage/NSIS leg on ${process.platform} — headline generic legs only, no platform evidence; run --platform-leg/:appimage/:nsis on linux/win32 runner`); process.exit(0); }
+}
 if (process.argv.includes("--platform-leg")) {
   if (process.platform === "linux") process.argv.push("--appimage");
   else if (process.platform === "win32") process.argv.push("--nsis");
@@ -425,6 +431,19 @@ try {
   } catch {}
   try { Object.defineProperty(app, 'isPackaged', { value: false, configurable: true }); } catch {}
 }
+// F-12: executed packaged-mock wire leg — real check+download against the local feed with isPackaged mocked, after the captured GitHub feed-selection leg above; proves download/log/token behaviour on the packaged-mocked instance (real GitHub wire remains packaged acceptance).
+let packagedWireExecution = null;
+try {
+  Object.defineProperty(app, 'isPackaged', { value: true, configurable: true });
+  const beforeTok = tokenCalls; const beforeWire = wire.length; globalThis.__smokeLogs.length = 0; mode = 'present';
+  autoUpdater.setFeedURL({ provider: 'generic', url: feedUrl });
+  await autoUpdater.checkForUpdates();
+  await settle();
+  let dlErr = null;
+  if (getAutoUpdaterState().kind === 'update-available') { try { await downloadAvailableUpdate('smoke-packaged-wire'); } catch (e) { dlErr = String(e?.message ?? e); } await settle(); }
+  packagedWireExecution = { state: getAutoUpdaterState().kind, tokenCalls: tokenCalls - beforeTok, downloadError: dlErr, wire: wire.slice(beforeWire).map((w) => ({ url: w.url, headers: { ...w.headers } })), logs: [...globalThis.__smokeLogs] };
+} catch (e) { packagedWireExecution = { error: String(e?.message ?? e), state: null, tokenCalls: null, downloadError: null, wire: [], logs: [] }; }
+finally { try { Object.defineProperty(app, 'isPackaged', { value: false, configurable: true }); } catch {} }
 // F-13: runtime NSIS scenarios through the real IPC install entry
 // (quitAndInstallUpdate) with isPackaged mocked: unsigned fixture must
 // be rejected (native helper absent in this unpackaged fixture, so the
@@ -436,6 +455,7 @@ let nsisRuntime = null;
 // signature verification and the signed/unsigned order assertions would
 // be vacuous. nsisRuntime stays null and the outer gate fails loud.
 if (process.env.KANBANOS_BEHAVIORAL_VARIANT === 'nsis' && process.platform === 'win32' && !packagedVerifyRestoreError) {
+  try {
   nsisRuntime = { invalid: null, valid: null };
   const runtimeOrder = [];
   // F-12 (this round): init + download stay UNPACKAGED so the hermetic local
@@ -483,6 +503,8 @@ if (process.env.KANBANOS_BEHAVIORAL_VARIANT === 'nsis' && process.platform === '
   globalThis.__mockPsVerdict = { error: 'powershell query failed' };
   const retryNativeBefore = globalThis.__mockVerifyCalls?.native.length ?? 0;
   const retryPsBefore = globalThis.__mockVerifyCalls?.ps.length ?? 0;
+  const retryWireBeforeSetup = wire.length;
+  const retryInstallerPathBefore = autoUpdater.installerPath;
   runtimeOrder.length = 0; globalThis.__smokeLogs.length = 0;
   await clickInstall();
   await settle();
@@ -497,8 +519,9 @@ if (process.env.KANBANOS_BEHAVIORAL_VARIANT === 'nsis' && process.platform === '
   const retryRejected = await clickInstall();
   await settle();
   nsisRuntime.valid = { installOrder: runtimeOrder.join(','), rejected: retryRejected, verificationKind: getAutoUpdaterState().installVerification?.kind ?? null, logs: [...globalThis.__smokeLogs], psCalls: (globalThis.__mockVerifyCalls?.ps.length ?? 0) - retrySecondPsBefore };
-  nsisRuntime.detailed = { emptySigner, nativeInvalid, retryablePsInvalid, nonRetryable, psUnknownStatus, retryFirstKind, retryFirstPsSawInstaller, retryNativeCalls: (globalThis.__mockVerifyCalls?.native.length ?? 0) - retryNativeBefore, retryWireDelta: wire.length - wireBeforeRetry };
-  setPackaged(false);
+  // F-17: retry setup must not re-download or swap installerPath between clicks.
+  nsisRuntime.detailed = { emptySigner, nativeInvalid, retryablePsInvalid, nonRetryable, psUnknownStatus, retryFirstKind, retryFirstPsSawInstaller, retryNativeCalls: (globalThis.__mockVerifyCalls?.native.length ?? 0) - retryNativeBefore, retryWireDelta: wire.length - wireBeforeRetry, retrySetupWireDelta: wireBeforeRetry - retryWireBeforeSetup, retryInstallerSame: autoUpdater.installerPath === retryInstallerPathBefore };
+  } finally { setPackaged(false); }
 }
 const result = {
   variant: process.env.KANBANOS_BEHAVIORAL_VARIANT,
@@ -523,6 +546,7 @@ const result = {
   packagedVerifyIsOverride,
   packagedVerifyCallOutcome,
   packagedVerifyRestoreError,
+  packagedWireExecution,
   packagedAutoUpdaterRequestHeaders,
   packagedHttpExecutorRequestHeaders,
   platform: process.platform,
@@ -776,6 +800,10 @@ assert.equal(result.packagedTokenCalls, 0, "packaged: credential resolver must n
 assert.equal(result.packagedFeedCount, 1, `packaged: exactly one feed must be applied during packaged init (count=${result.packagedFeedCount})`);
 assert.equal(result.packagedAutoDownload, false, "packaged: autoDownload must be false after packaged init");
 assert.equal(result.packagedAutoInstallOnAppQuit, false, "packaged: autoInstallOnAppQuit must be false after packaged init");
+// F-12: executed packaged-mock check+download must run without token and reach downloaded state.
+assert.equal(result.packagedWireExecution?.tokenCalls, 0, `packaged-wire: resolver must never be consulted (exec=${JSON.stringify(result.packagedWireExecution)})`);
+assert.equal(result.packagedWireExecution?.state, "update-downloaded", `packaged-wire: real check+download must complete under mocked isPackaged (exec=${JSON.stringify(result.packagedWireExecution)})`);
+assert.doesNotMatch(JSON.stringify(result.packagedWireExecution?.wire ?? []), /Authorization|Bearer|tok-(present|switched|illegal)-secret/i, "packaged-wire: no credential on executed wire");
 assert.equal(result.packagedGitHubFeed?.provider, "github", `packaged: GitHub provider must be selected (feed=${JSON.stringify(result.packagedGitHubFeed)})`);
 assert.equal(result.packagedGitHubFeed?.owner, "swcstudiospace", "packaged: GitHub owner must be swcstudiospace");
 assert.equal(result.packagedGitHubFeed?.repo, "kanbanos", "packaged: GitHub repo must be kanbanos");

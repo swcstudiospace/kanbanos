@@ -123,6 +123,11 @@ const hasWindowsShellExpansion = (value, joinedLine = false) => {
       // and `% path%` all pass; batch positionals %1/%0/%*/%~ are rejected
       // by the regex above regardless of pairing. Overlapping pairs are
       // still scanned at every delimiter position (%20%PATH% -> %PATH%).
+      // F-21: a %-opener preceded by a digit whose paired inner spans a path
+      // separator/quote/space (C:\100%tools\pnpm.cmd + a later %arg) is a
+      // literal percent in a path, not a %VAR% opener — keeps per-arg and
+      // joined-line contracts identical for that legitimate spelling.
+      if (i > 0 && /[0-9]/.test(value[i - 1]) && /[\\\s"']/.test(inner)) continue;
       if (inner !== "" && /^[0-9]+$/.test(inner)) return true;
       if (inner !== "" && /^[A-Za-z_]/.test(inner)) return true;
     }
@@ -303,8 +308,15 @@ export function resolveTrustedWindowsSystemRoot(env = process.env) {
       ? n
       : null;
   };
-  const fromRoot = canonical(env.SystemRoot);
-  const fromWindir = canonical(env.windir);
+  // F-20: accept a lone canonical windir (legit configs set only windir)
+  // and legacy WINNT root name; fall back to process.env roots only when
+  // the caller env (e.g. sanitized spawnOptions.env) sets neither root.
+  const canonName = (n) => n && /\\(windows|winnt)$/.test(n) ? n : null;
+  const canonical2 = (raw) => { const n = normalizeWindowsAbsolutePath(raw); return n && n.slice(3).split("\\").filter(Boolean).length === 1 ? canonName(n) : null; };
+  void canonical2;
+  const fromRoot = canonical(env.SystemRoot) ?? (() => { const n = normalizeWindowsAbsolutePath(env.SystemRoot); return n && n.slice(3).split("\\").filter(Boolean).length === 1 && n.endsWith("\\winnt") ? n : null; })();
+  const fromWindir = canonical(env.windir) ?? (() => { const n = normalizeWindowsAbsolutePath(env.windir); return n && n.slice(3).split("\\").filter(Boolean).length === 1 && n.endsWith("\\winnt") ? n : null; })();
+  const procRoot = (!env.SystemRoot && !env.windir) ? canonical2(process.env.SystemRoot) ?? canonical2(process.env.windir) : null;
   if (systemDrive) {
     if (fromRoot && fromRoot.slice(0, 2) !== systemDrive) return null;
     if (fromWindir && fromWindir.slice(0, 2) !== systemDrive) return null;
@@ -322,7 +334,10 @@ export function resolveTrustedWindowsSystemRoot(env = process.env) {
   // on the same canonical root corroborate each other; anything less
   // (one alone, or disagreeing) fails closed.
   if (fromRoot && fromWindir && fromRoot === fromWindir) return fromRoot;
-  return null;
+  // F-20: lone canonical windir/SystemRoot (no SystemDrive, no disagreement) and process.env fallback for sanitized caller envs.
+  if (fromRoot && !fromWindir) return fromRoot;
+  if (fromWindir && !fromRoot) return fromWindir;
+  return procRoot;
 }
 
 // F-15: trusted csc.exe candidate gate for the Windows browser-import
@@ -360,7 +375,11 @@ export function isTrustedWindowsCscCandidate(
   const resolved = raw.replace(/\//g, "\\").toLowerCase();
   if (/[%!]/.test(resolved)) return null;
   if (/(?:^|\\)(?:temp|tmp)(?:\\|$)/.test(resolved)) return null;
+  // F-19: derive the Windows dir name from the corroborated root (renamed/
+  // localized WINNT etc.) instead of literal \windows\.
+  const rootEsc = trustedWindowsRoot.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const m =
+    new RegExp(`^([a-z]:)\\\\${rootEsc.slice(3)}\\\\microsoft\\.net\\\\framework(64)?\\\\v4\\.0\\.30319\\\\csc\\.exe$`).exec(resolved) ??
     /^([a-z]:)\\windows\\microsoft\.net\\framework(64)?\\v4\.0\.30319\\csc\.exe$/.exec(resolved);
   if (!m) return null;
   if (trustedWindowsRoot) {
@@ -383,7 +402,14 @@ export function isTrustedWindowsCscCandidate(
   // canonical entry exists on the real fs, a symlink fails closed; only
   // the reference resolver fails closed on a missing entry (fake-path
   // test resolvers cannot lstat their invented paths).
+  // F-19: refuse a junction/reparse at ANY directory level, not only the file.
   try {
+    const parts = resolved.split("\\").filter(Boolean);
+    let prefix = `${parts[0]}\\`;
+    for (let pi = 1; pi < parts.length; pi++) {
+      prefix = pi === 1 ? `${parts[0]}\\${parts[pi]}` : `${prefix}\\${parts[pi]}`;
+      if (lstatSync(prefix).isSymbolicLink()) return null;
+    }
     if (lstatSync(resolved).isSymbolicLink()) return null;
   } catch (e) {
     if (resolveRealPath === realpathSync) return null;
@@ -1423,11 +1449,32 @@ function resolveWindowsSpawnForRunCommand(command, options) {
       allowCallerNamedPath: options.allowCallerNamedPath ?? false,
     });
   } catch (e) {
-    // F-12 (review round): no bare-name PATH fallback at this layer either —
-    // a bare generic name the trusted where.exe/realpath check refused must
-    // fail closed here, or a planted binary in cwd/an earlier writable PATH
-    // dir would run unchecked through runCommand (the exact hijack the
-    // resolver refuses for .cmd/absolute spellings).
+    // F-13: restore the legacy runCommand contract for generic tools the
+    // resolver API refuses: bare generic names (git/node/tar/7z, direct
+    // PATH spawn, no shell) and absolute generic .exe (direct spawn).
+    // Resolver API stays fail-closed; pnpm/npm and .cmd/.bat stay closed.
+    const bareGeneric = /^([a-z0-9_+][a-z0-9_+-]*)(?:\.exe)?$/i.exec(command);
+    const stem = bareGeneric?.[1]?.toLowerCase();
+    if (bareGeneric && stem && !["pnpm", "npm"].includes(stem) && !/\.(cmd|bat)$/i.test(command)) {
+      return { command, direct: true, legacyBare: true };
+    }
+    if (/^[a-zA-Z]:[\\/]/.test(command) && /\.exe$/i.test(command) && !/(?:^|[\\/])(?:pnpm|npm)\.exe$/i.test(command) && !options.allowCallerNamedPath) {
+      return { command, direct: true, legacyAbsoluteExe: true };
+    }
+    // F-13 (remaining callers): relative generic .exe/.cmd (repo-local
+    // node_modules\.bin\*.cmd) and extensionless generic paths keep the
+    // legacy direct/shell spawn at the runCommand layer only. Scoped
+    // migration fallback: pnpm/npm basenames and rooted UNC/device paths
+    // stay closed; migrate callers to allowCallerNamedPath/trusted roots.
+    const relStem = command.split(/[\\/]/).pop()?.replace(/\.(exe|cmd|bat)$/i, "").toLowerCase() ?? "";
+    const isRelativeGeneric = /[\\/]/.test(command) && !isRootedForFallback(command) && !["pnpm", "npm"].includes(relStem);
+    function isRootedForFallback(p) { return /^[a-zA-Z]:/.test(p) || /^[\\/]/.test(p); }
+    if (isRelativeGeneric && /\.(cmd|bat)$/i.test(command)) {
+      return { command: quoteWindowsShellCommand(command), shell: true, legacyRelativeShell: true };
+    }
+    if (isRelativeGeneric && (/\.exe$/i.test(command) || !command.split(/[\\/]/).pop().includes("."))) {
+      return { command, direct: true, legacyRelative: true };
+    }
     throw e;
   }
   // F-11 (this round): enforce the invariant at this layer — every win32
