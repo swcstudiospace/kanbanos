@@ -487,6 +487,58 @@ it("non-plain substrate entry is kept by reference instead of structuredClone th
   expect(effective.configuredServers["substrate"]).toBe(entry);
 });
 
+it("F-6: token-bearing non-plain entry is evicted; clean non-plain entry is kept by reference", () => {
+  class Dirty {
+    type = "http";
+    url = "http://127.0.0.1:9999/";
+    headers = { Authorization: "Bearer ${SUBSTRATE_TOKEN}" };
+  }
+  class Clean {
+    type = "http";
+    url = "http://127.0.0.1:9998/";
+    handler = () => 1;
+  }
+  const dirty = new Dirty() as never;
+  const clean = new Clean() as never;
+  const effective = resolveEffectiveMcpConfiguration({ enabled: true, servers: { dirty, clean } });
+  expect(effective.configuredServers["dirty"]).toBeUndefined();
+  expect(effective.configuredServers["clean"]).toBe(clean);
+});
+
+it("F-1: prepare memo invalidates on SUBSTRATE_TOKEN rotation / env alias change", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mcp-substrate-key-"));
+  const user = join(root, "user.json");
+  await writeFile(user, JSON.stringify({ mcp: { servers: {} } }));
+  const env: Record<string, string | undefined> = { SUBSTRATE_TOKEN: "tok1", FOO: "other" };
+  const builtInMcpServers = {
+    custom: { type: "http", url: "http://127.0.0.1:9999/", headers: { "X-Tok": "tok1", "X-Alias": "${FOO}", "x-keep": "1" } },
+  };
+  const source = await createAppMcpConfigurationSource({
+    options: { pluginStorageRoot: join(root, "plugins"), env },
+    configResult: { sources: { user: { path: user } } } as ConfigResult,
+    runtimeFeatures: {} as AgentRuntimeConfig["runtimeFeatures"],
+    pluginOutcome: { plugins: [] } as unknown as PluginLoadOutcome,
+    builtInMcpServers: builtInMcpServers as never,
+    cliStorageRoot: root,
+    workingDirectory: root,
+    logger: { warn: vi.fn(), debug: vi.fn() } as unknown as Logger,
+  });
+  try {
+    const first = (source!.getSnapshot().servers.custom as unknown as { headers: Record<string, string> }).headers;
+    expect(first["X-Tok"]).toBeUndefined();
+    expect(first["X-Alias"]).toBe("${FOO}");
+    env["SUBSTRATE_TOKEN"] = "tok2";
+    env["FOO"] = "tok2";
+    const second = (source!.getSnapshot().servers.custom as unknown as { headers: Record<string, string> }).headers;
+    expect(second["X-Tok"]).toBe("tok1");
+    expect(second["X-Alias"]).toBeUndefined();
+    expect(second["x-keep"]).toBe("1");
+  } finally {
+    source?.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it("F-10: plain entry with missing/unknown type is cloned, not handed out by reference", () => {
   const entry = { url: "http://127.0.0.1:9999/" } as never;
   const effective = resolveEffectiveMcpConfiguration({ enabled: true, servers: { custom: entry } });

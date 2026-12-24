@@ -350,6 +350,24 @@ export function resolveEffectiveMcpConfiguration(input: {
   const substrateTokenValues = [input.substrateToken ?? substrateEnvMap["SUBSTRATE_TOKEN"] ?? process.env["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== "");
   const substrateAliasNames = Object.entries(substrateEnvMap).filter(([, v]) => v !== undefined && substrateTokenValues.includes(v)).map(([k]) => k);
   const referencesSubstrateToken = (s: string): boolean => /substrate_token/i.test(s) || substrateTokenValues.some((t) => s.includes(t)) || substrateAliasNames.some((n) => s.includes(n));
+  // F-6: token-reference detection inside non-plain values (class instances,
+  // Maps/Sets, nested live handles) via their own enumerable fields — a
+  // non-plain entry carrying a reference must be evicted, not handed to the
+  // MCP client unscrubbed by reference.
+  const containsTokenReference = (value: unknown, detectionSeen: Set<object>): boolean => {
+    if (typeof value === "string") return referencesSubstrateToken(value);
+    if (value === null || typeof value !== "object") return false;
+    if (detectionSeen.has(value)) return false;
+    detectionSeen.add(value);
+    try {
+      if (Array.isArray(value)) return value.some((item) => containsTokenReference(item, detectionSeen));
+      if (value instanceof Map) return [...value.entries()].some(([k, val]) => containsTokenReference(k, detectionSeen) || containsTokenReference(val, detectionSeen));
+      if (value instanceof Set) return [...value.values()].some((item) => containsTokenReference(item, detectionSeen));
+      return Object.entries(value as Record<string, unknown>).some(
+        ([k, val]) => referencesSubstrateToken(k) || containsTokenReference(val, detectionSeen),
+      );
+    } finally { detectionSeen.delete(value); }
+  };
   type Scrub = { keep: true; value: unknown; changed: boolean; lost: boolean } | { keep: false; changed: true; lost: boolean };
   const scrubValue = (value: unknown, seen: Set<object>): Scrub => {
     if (typeof value === "string") return referencesSubstrateToken(value) ? { keep: false, changed: true, lost: true } : { keep: true, value, changed: false, lost: false };
@@ -371,7 +389,11 @@ export function resolveEffectiveMcpConfiguration(input: {
         return { keep: true, value: changed ? out : value, changed, lost: false };
       }
       const proto = Object.getPrototypeOf(value);
-      if (proto !== Object.prototype && proto !== null) return { keep: true, value, changed: false, lost: false };
+      if (proto !== Object.prototype && proto !== null) {
+        return containsTokenReference(value, new Set())
+          ? { keep: false, changed: true, lost: true }
+          : { keep: true, value, changed: false, lost: false };
+      }
       const out: Record<string, unknown> = {};
       let changed = false;
       let lost = false;
@@ -391,6 +413,7 @@ export function resolveEffectiveMcpConfiguration(input: {
     // F-2: scrub EVERY entry — a distinct-port entry still must not receive
     // the long-lived SUBSTRATE_TOKEN in any field/header/env/arg shape.
     const r = scrubValue(configured[name], new Set());
+    if (!r.keep) { delete configured[name]; continue; }
     if (r.keep && r.changed) {
       configured[name] = r.value as typeof configured[name];
       tokenStrippedNames.push(name);

@@ -247,16 +247,13 @@ function createConfigView(
       const staleSubstrate = (current.servers as Record<string, McpServerConfig | undefined>)?.["substrate"] as
         | Record<string, unknown>
         | undefined;
-      // A URL-less bearer-bearing entry survives a successful prepare as
-      // {type:'http'} (bearer stripped to avoid presenting SUBSTRATE_TOKEN),
-      // which isBuiltInSubstrateMcpEntry cannot prove — yet it reaches the
-      // defaulted 7410 target, so strip URL-less non-stdio entries here too.
-      const staleUrl = [staleSubstrate?.["url"], staleSubstrate?.["serverUrl"], staleSubstrate?.["endpoint"], staleSubstrate?.["urlPath"]].find((v): v is string => typeof v === "string" && v.trim() !== "");
-      const staleTransport = (typeof staleSubstrate?.["type"] === "string" ? staleSubstrate["type"] : typeof staleSubstrate?.["transport"] === "string" ? staleSubstrate["transport"] : undefined)?.toLowerCase();
-      const staleHasCommand = typeof staleSubstrate?.["command"] === "string" && staleSubstrate["command"].trim() !== "";
-      // F-29: also strip transport-undefined URL-less survivors ({}) — on
-      // prepare failure a stale URL-less entry defaults to 7410.
-      const stripStale = isBuiltInSubstrateMcpEntry(staleSubstrate) || (staleSubstrate !== undefined && staleUrl === undefined && staleTransport !== "stdio" && !staleHasCommand);
+      // Gate strictly on the canonical predicate: it already covers a
+      // URL-less bearer-bearing survivor and a URL-less explicit-remote
+      // ({type:'http'}) entry that defaults to 7410. A transport-undefined
+      // URL-less entry ({}, headers-only without a bearer) proves no remote
+      // target, so it is kept — over-stripping would silently drop user config
+      // on a transient prepare error.
+      const stripStale = isBuiltInSubstrateMcpEntry(staleSubstrate);
       if (stripStale) {
         lastRawSnapshot = undefined;
         const servers = { ...(current.servers as Record<string, McpServerConfig>) };

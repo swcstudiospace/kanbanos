@@ -172,7 +172,7 @@ export async function createAppMcpConfigurationSource(input: {
   });
   const userPath = options.skipUserConfig ? undefined : configResult.sources.user.path;
   let prepareCache:
-    | { serversKey: string; pluginServersKey: string; enabled: unknown; substrateEnabled: unknown; computerUse: unknown; explicitKey: string; builtInKey: string; result: ReturnType<typeof resolveEffectiveMcpConfiguration> }
+    | { serversKey: string; pluginServersKey: string; enabled: unknown; substrateEnabled: unknown; computerUse: unknown; explicitKey: string; builtInKey: string; substrateKey: string; result: ReturnType<typeof resolveEffectiveMcpConfiguration> }
     | undefined;
   const paths = projectPaths.map((ref) => ref.path);
   // MCP 的既有专用优先级是 user 覆盖 project，与配置来源标记无关。
@@ -205,6 +205,21 @@ export async function createAppMcpConfigurationSource(input: {
         options.env?.["KANBANOS_SUBSTRATE_ENABLED"] === undefined
           ? undefined
           : options.env["KANBANOS_SUBSTRATE_ENABLED"] === "1";
+      // F-1: resolveEffectiveMcpConfiguration uses the token value and the
+      // env alias names holding it (toggle-off removal + bearer scrubbing),
+      // so both must be part of the memo key — a rotation/alias change with
+      // otherwise identical inputs must not serve the cached result.
+      const substrateEnvMap = options.env ?? process.env;
+      const substrateTokenResolved =
+        options.env?.["SUBSTRATE_TOKEN"] ?? process.env["SUBSTRATE_TOKEN"] ?? substrateEnvMap["SUBSTRATE_TOKEN"];
+      const substrateAliasNames =
+        substrateTokenResolved === undefined
+          ? []
+          : Object.entries(substrateEnvMap)
+              .filter(([, v]) => v !== undefined && v === substrateTokenResolved)
+              .map(([k]) => k)
+              .toSorted();
+      const substrateKey = JSON.stringify([substrateTokenResolved ?? null, substrateAliasNames]);
       const computerUse = input.runtimeFeatures?.computerUse === true;
       const explicit = options.runtimeConfig?.mcp;
       // F-5: key every input by content (mcpConfigKey recomputed per read),
@@ -228,7 +243,7 @@ export async function createAppMcpConfigurationSource(input: {
       const memoBypass = hasNonPlainInput || serversKey === null || pluginServersKey === null || explicitKey === null || builtInKey === null;
       const cache = prepareCache;
       let effective: ReturnType<typeof resolveEffectiveMcpConfiguration>;
-      if (!memoBypass && cache && cache.serversKey === serversKey && cache.pluginServersKey === pluginServersKey && cache.enabled === enabled && cache.substrateEnabled === substrateEnabled && cache.computerUse === computerUse && cache.explicitKey === explicitKey && cache.builtInKey === builtInKey) {
+      if (!memoBypass && cache && cache.serversKey === serversKey && cache.pluginServersKey === pluginServersKey && cache.enabled === enabled && cache.substrateEnabled === substrateEnabled && cache.computerUse === computerUse && cache.explicitKey === explicitKey && cache.builtInKey === builtInKey && cache.substrateKey === substrateKey) {
         effective = cache.result;
       } else {
         effective = resolveEffectiveMcpConfiguration({
@@ -237,7 +252,7 @@ export async function createAppMcpConfigurationSource(input: {
           substrateToken: options.env?.["SUBSTRATE_TOKEN"] ?? process.env["SUBSTRATE_TOKEN"],
           substrateEnv: options.env ?? process.env,
         });
-        if (!memoBypass) prepareCache = { serversKey: serversKey!, pluginServersKey: pluginServersKey!, enabled, substrateEnabled, computerUse, explicitKey: explicitKey!, builtInKey: builtInKey!, result: effective };
+        if (!memoBypass) prepareCache = { serversKey: serversKey!, pluginServersKey: pluginServersKey!, enabled, substrateEnabled, computerUse, explicitKey: explicitKey!, builtInKey: builtInKey!, substrateKey, result: effective };
       }
       const broker =
         effective.mcp.servers.node_repl?.type === "stdio"

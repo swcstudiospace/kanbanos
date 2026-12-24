@@ -64,10 +64,10 @@ describe("isLiveSubstrateMcpEntryStillPresent (F-3)", () => {
     expect(isLiveSubstrateMcpEntryStillPresent({ type: "http", url: "http://127.0.0.1:9999/" })).toBe(false);
     expect(isLiveSubstrateMcpEntryStillPresent({ type: "http", url: "http://127.0.0.1:7410/" })).toBe(true);
     expect(isLiveSubstrateMcpEntryStillPresent({ type: "http" })).toBe(false); // F-9/F-4: URL-less no-bearer/no-live-status is not provably live
-    expect(isLiveSubstrateMcpEntryStillPresent({ transport: "http", status: "connected" })).toBe(false); // URL-less connected projection is transient reconcile lag, not provably live
-    expect(isLiveSubstrateMcpEntryStillPresent({ transport: "http", status: "connected", url: "" })).toBe(false);
+    expect(isLiveSubstrateMcpEntryStillPresent({ transport: "http", status: "connected" })).toBe(true); // F-4: URL-less connected remote projection is not proved revoked
+    expect(isLiveSubstrateMcpEntryStillPresent({ transport: "http", status: "connected", url: "" })).toBe(true);
     expect(isLiveSubstrateMcpEntryStillPresent({ status: "connected" })).toBe(false); // F-9: no remote transport proves nothing
-    expect(isLiveSubstrateMcpEntryStillPresent({ transport: "http", status: "connecting" })).toBe(false); // URL-less connecting is transient lag
+    expect(isLiveSubstrateMcpEntryStillPresent({ transport: "http", status: "connecting" })).toBe(true); // F-4: URL-less connecting remote projection is not proved revoked
     expect(isLiveSubstrateMcpEntryStillPresent({ type: "http", url: "http://127.0.0.1:7410/", command: "x", bearerTokenEnvVar: "SUBSTRATE_TOKEN" })).toBe(true); // F-3: http+command+bearer still live
     expect(isLiveSubstrateMcpEntryStillPresent({ transport: "http", status: "connected", url: "http://127.0.0.1:9999/" })).toBe(false); // parseable distinct URL proves a distinct target
     expect(isLiveSubstrateMcpEntryStillPresent({ bearerTokenEnvVar: "SUBSTRATE_TOKEN" })).toBe(true); // token-bearing proves built-in
@@ -153,7 +153,7 @@ describe("toolkit/toggle", () => {
     expect((context as unknown as { sessions: Map<string, unknown> }).sessions.has("s1")).toBe(false);
   });
 
-  it("toggle-off F-9: URL-less connected projection is transient reconcile lag — session kept, toggle applied", async () => {
+  it("toggle-off F-4: URL-less connected projection is not proved revoked — session evicted, toggle not applied", async () => {
     const close = vi.fn(async () => undefined);
     const endSession = vi.fn();
     const record = {
@@ -161,7 +161,7 @@ describe("toolkit/toggle", () => {
         close,
         reloadWorkspaceMcpTrust: async () => undefined,
         // Real McpServerStatus shape: no url/serverUrl, no bearerTokenEnvVar.
-        listMcpServers: async () => ({ substrate: { status: "connected", transport: "http", toolCount: 3, updatedAt: CHECKED_AT } }), // URL-less projection: transient reconcile lag (F-9)
+        listMcpServers: async () => ({ substrate: { status: "connected", transport: "http", toolCount: 3, updatedAt: CHECKED_AT } }), // URL-less projection: still pooled, not proved revoked (F-4)
       },
     };
     const context = {
@@ -175,10 +175,10 @@ describe("toolkit/toggle", () => {
       v4Gateway: { releaseSessionProjection: async () => undefined, finishSessionRelease: async () => undefined },
     } as unknown as KanbanOSProtocolAgentServerContext;
     const result = await toggleToolkitTool(context, { tool: "substrate", enabled: false, source: "ui:settings" });
-    expect(result.applied).toBe(true);
-    expect(close).not.toHaveBeenCalled();
-    expect(endSession).not.toHaveBeenCalled();
-    expect((context as unknown as { sessions: Map<string, unknown> }).sessions.has("s1")).toBe(true);
+    expect(result.applied).toBe(false);
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(endSession).toHaveBeenCalledWith("s1");
+    expect((context as unknown as { sessions: Map<string, unknown> }).sessions.has("s1")).toBe(false);
   });
 
   it("toggle-off F-6: retry path does not evict a sessionId reused during retries (identity guard)", async () => {

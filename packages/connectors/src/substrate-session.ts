@@ -43,7 +43,7 @@ export const STEERING_TOKEN_CIPHERTEXT_FORMAT = "aes-256-gcm:sha256(token):base6
 export const SUBSTRATE_MCP_SERVER_NAME = "substrate";
 export const SUBSTRATE_PROBE_TIMEOUT_MS = 3_000;
 export const SUBSTRATE_REGISTER_TIMEOUT_MS = 5_000;
-/** Per-session memory of applied steering requestIds. Never evicted: at capacity, new ids are dropped (F-24). */
+/** Per-session memory of applied steering requestIds, bounded at this size. At capacity new ids are dropped only until the next genuine re-attach/re-verify rotation clears the set (F-7) — there is always a recovery path. */
 export const SUBSTRATE_MAX_SEEN_REQUEST_IDS = 512;
 /**
  * F-66/F-3: attached sessions are periodically re-probed/re-registered (HMAC
@@ -1207,7 +1207,12 @@ export class SubstrateSessionRegistry {
       const sameAgent = wasAttached && agentId === previousAgentId;
       // F-11: a genuine new attach under a changed agentId resets the seen-id
       // set, so a session that hit the 512 cap is not permanently deaf.
-      if (previousAgentId !== undefined && agentId !== previousAgentId) { record.seenRequestIds.clear(); record.pending = []; }
+      // F-7: rotation — a genuine re-attach (not a same-agent periodic
+      // re-verify), an expiry-revoked re-attach, or a changed agentId clears
+      // the seen set, so a session that hit the 512 cap recovers instead of
+      // staying permanently deaf. Pending is discarded only on agent change.
+      if (!wasAttached || expiryRevoked || (previousAgentId !== undefined && agentId !== previousAgentId)) record.seenRequestIds.clear();
+      if (previousAgentId !== undefined && agentId !== previousAgentId) record.pending = [];
       record.registered = true;
       record.verifiedAt = Date.now();
       record.agentId = agentId;

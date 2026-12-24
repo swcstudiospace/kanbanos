@@ -111,10 +111,27 @@ export async function receiveSubstrateSteering(
  * terminal statuses, prove unreachable and return false.
  */
 export function isLiveSubstrateMcpEntryStillPresent(entry: unknown): boolean {
-  // Provably-live only (7410 target / substrate bearer): a URL-less
-  // connected/connecting projection may be transient reconcile lag after a
-  // successful revocation reload, so it must NOT evict/destroy the session.
-  return isProvablyLiveSubstrateMcpEntry(entry);
+  if (isProvablyLiveSubstrateMcpEntry(entry)) return true;
+  if (entry === null || typeof entry !== "object") return false;
+  const rec = entry as Record<string, unknown>;
+  // A supplied URL that is not provably 7410/bearer proves a distinct target.
+  const hasUrl = ["url", "serverUrl", "endpoint", "urlPath"].some(
+    (f) => typeof rec[f] === "string" && (rec[f] as string).trim() !== "",
+  );
+  if (hasUrl) return false;
+  // Fail closed (revocation proof, not the canonical provably-live predicate):
+  // a URL-less connected/connecting projection over an explicit remote
+  // transport may still be the pooled 7410 connection during reconcile lag,
+  // so revocation is not proved until the projection is absent/terminal.
+  const status = typeof rec["status"] === "string" ? rec["status"].trim().toLowerCase() : undefined;
+  if (status !== "connected" && status !== "connecting") return false;
+  const transport = (
+    typeof rec["type"] === "string" ? rec["type"] : typeof rec["transport"] === "string" ? rec["transport"] : undefined
+  )?.toLowerCase();
+  return (
+    transport !== undefined &&
+    ["http", "https", "sse", "ws", "wss", "websocket", "streamable-http", "streamable_http", "streamablehttp"].includes(transport)
+  );
 }
 
 export async function toggleToolkitTool(

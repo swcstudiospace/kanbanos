@@ -351,6 +351,33 @@ it.each([
   }
 });
 
+it("F-5: prepare failure keeps a transport-undefined URL-less substrate entry ({})", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mcp-stale-empty-"));
+  const config = join(root, "config.json");
+  await writeFile(config, JSON.stringify({ mcp: { servers: {} } }));
+  let broken = false;
+  const source = await createDynamicMcpConfigSource({
+    configPaths: [config],
+    userConfigPath: config,
+    pluginStorageRoot: join(root, "plugins"),
+    pluginRoots: [],
+    workingDirectory: root,
+    prepare: (servers, _pluginServers, enabled) => {
+      if (broken) throw new Error("prepare boom");
+      return { enabled, servers: { ...servers, substrate: {} as never } };
+    },
+  });
+  try {
+    expect(source.getSnapshot().servers.substrate).toBeDefined();
+    broken = true;
+    expect(source.getSnapshot().servers.substrate).toBeDefined();
+  } finally {
+    source.close();
+    await rm(root, { recursive: true, force: true });
+    watchers.length = 0;
+  }
+});
+
 it("F-4: a throwing listener neither blocks others nor is marked seen; a later change re-notifies it", async () => {
   const root = await mkdtemp(join(tmpdir(), "mcp-throwing-listener-"));
   const config = join(root, "config.json");
