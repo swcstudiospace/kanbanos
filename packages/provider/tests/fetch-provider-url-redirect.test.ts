@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fetchLocalProviderUrl, fetchProviderUrl } from "../src/config-service.js";
+import {
+  fetchLocalProviderUrl,
+  fetchProviderUrl,
+  isPublicProviderBaseUrl,
+} from "../src/config-service.js";
 
 const originalFetch = globalThis.fetch;
 
@@ -152,6 +156,8 @@ describe("fetchProviderUrl streaming redirect replay", () => {
       "https://[0100::5efe:808:808]/v1",
       "https://[fd00::5efe:808:808]/v1",
       "https://[fd00:ec2::254]/v1",
+      "https://[2001:0:a9fe:a9fe::]/v1",
+      "https://[2001:0:808:808:0:0:5601:5601]/v1",
     ]) {
       await expect(fetchProviderUrl(undefined, url, { method: "GET" })).rejects.toThrow();
     }
@@ -166,6 +172,25 @@ describe("fetchProviderUrl streaming redirect replay", () => {
       { method: "GET" },
     );
     expect(response.status).toBe(200);
+  });
+
+  it("pins a DNS name to a bare IPv6 address over http and rejects double-trailing-dot local names", async () => {
+    const seen: string[] = [];
+    globalThis.fetch = (async (url: unknown) => {
+      seen.push(String(url));
+      return new Response("ok", { status: 200 });
+    }) as typeof fetch;
+    const response = await fetchProviderUrl(
+      undefined,
+      "http://provider.example.com/v1",
+      { method: "GET" },
+      { assertDestination: async () => [{ address: "2606:4700:4700::AAAA", family: 6 }] },
+    );
+    expect(response.status).toBe(200);
+    expect(seen).toEqual(["http://[2606:4700:4700::aaaa]/v1"]);
+    expect(isPublicProviderBaseUrl("https://localhost../v1")).toBe(false);
+    expect(isPublicProviderBaseUrl("https://metadata.google.internal../v1")).toBe(false);
+    expect(isPublicProviderBaseUrl("https://evil.local../v1")).toBe(false);
   });
 
   it("enforces configuredBasePath on local redirects (same-origin admin path rejected)", async () => {

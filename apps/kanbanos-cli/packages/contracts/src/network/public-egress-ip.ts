@@ -51,7 +51,7 @@ const BLOCKED_PUBLIC_EGRESS_RANGES = BLOCKED_IP_RANGES.map((range) => {
 });
 
 export function normalizeIpAddressLiteral(value: string): string {
-  return value.toLowerCase().replace(/\.$/, "").replace(/^\[|\]$/g, "");
+  return value.toLowerCase().replace(/\.+$/, "").replace(/^\[|\]$/g, "");
 }
 
 export function getIpAddressVersion(value: string): IpAddressVersion {
@@ -109,7 +109,7 @@ function parseIpv6Groups(value: string): readonly number[] | null {
     if (half === "") return [];
     const groups = half
       .split(":")
-      .map((group) => (/^[0-9a-f]{1,4}$/.test(group) ? parseInt(group, 16) : Number.NaN));
+      .map((group) => (/^[0-9a-fA-F]{1,4}$/.test(group) ? parseInt(group, 16) : Number.NaN));
     return groups.every((group) => !Number.isNaN(group)) ? groups : null;
   };
   const left = parseHalf(halves[0] ?? "");
@@ -155,6 +155,12 @@ function getEmbeddedIpv4BlockReason(value: string): string | undefined {
   }
   if (g0 === 0x2002) {
     candidates.push([g1 >> 8, g1 & 255, g2 >> 8, g2 & 255]);
+  }
+  // Teredo 2001:0000::/32 embeds the server IPv4 in g2,g3 and the client
+  // IPv4 XOR-obfuscated with 0xffffffff in the low 32 bits (g6,g7).
+  if (g0 === 0x2001 && g1 === 0) {
+    candidates.push([g2 >> 8, g2 & 255, g3 >> 8, g3 & 255]);
+    candidates.push([255 - (g6 >> 8), 255 - (g6 & 255), 255 - (g7 >> 8), 255 - (g7 & 255)]);
   }
   for (const octets of candidates) {
     const ipv4 = octets.join(".");

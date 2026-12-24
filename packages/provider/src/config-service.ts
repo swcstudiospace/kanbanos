@@ -118,7 +118,7 @@ function parseIpv6Groups(hostnameRaw: string): readonly number[] | null {
     if (half === "") return [];
     const groups = half
       .split(":")
-      .map((group) => (/^[0-9a-f]{1,4}$/.test(group) ? parseInt(group, 16) : Number.NaN));
+      .map((group) => (/^[0-9a-fA-F]{1,4}$/.test(group) ? parseInt(group, 16) : Number.NaN));
     return groups.every((group) => !Number.isNaN(group)) ? groups : null;
   };
   const left = parseHalf(halves[0] ?? "");
@@ -229,6 +229,14 @@ function classifyIpv6Groups(groups: readonly number[]): "blocked" | "local" | "o
   if (g0 === 0x2002) {
     embeddedClassifications.push(classifyIpv4Octets([g1 >> 8, g1 & 255, g2 >> 8, g2 & 255]));
   }
+  // Teredo 2001:0000::/32 embeds the server IPv4 in g2,g3 and the client
+  // IPv4 XOR-obfuscated with 0xffffffff in the low 32 bits (g6,g7).
+  if (g0 === 0x2001 && g1 === 0) {
+    embeddedClassifications.push(classifyIpv4Octets([g2 >> 8, g2 & 255, g3 >> 8, g3 & 255]));
+    embeddedClassifications.push(
+      classifyIpv4Octets([255 - (g6 >> 8), 255 - (g6 & 255), 255 - (g7 >> 8), 255 - (g7 & 255)]),
+    );
+  }
   if (embeddedClassifications.includes("blocked")) return "blocked";
   if (embeddedClassifications.includes("local")) return "local";
   return "other";
@@ -247,12 +255,11 @@ function classifyIpv6Groups(groups: readonly number[]): "blocked" | "local" | "o
  */
 function stripHostDecorations(hostnameRaw: string): string {
   // URL.hostname is already bracketless/lowercase for IPv6; strip brackets
-  // only as a pair (never independently) and at most one trailing FQDN dot,
-  // so classification cannot diverge from URL parsing (`localhost..` stays
-  // non-local instead of collapsing onto `localhost`).
+  // only as a pair (never independently) and all trailing FQDN dots, so
+  // resolvers normalizing `localhost..` cannot diverge from classification.
   let hostname = hostnameRaw.toLowerCase();
   if (hostname.startsWith("[") && hostname.endsWith("]")) hostname = hostname.slice(1, -1);
-  if (hostname.endsWith(".")) hostname = hostname.slice(0, -1);
+  hostname = hostname.replace(/\.+$/, "");
   return hostname;
 }
 
@@ -869,7 +876,7 @@ async function pinFetchTarget(
   const first = addresses[0] as PinnedAddress;
   parsed.username = "";
   parsed.password = "";
-  parsed.hostname = first.address.includes(":") ? `[${first.address}]` : first.address;
+  parsed.hostname = first.address.replace(/^\[|\]$/g, "");
   // Re-classify the rewritten literal host (bracket-stripped) before dispatch.
   {
     const rewritten = stripHostDecorations(new URL(parsed.toString()).hostname);

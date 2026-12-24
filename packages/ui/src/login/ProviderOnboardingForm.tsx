@@ -282,11 +282,9 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
         animate={localFormMotion.animate}
         className="flex flex-col gap-3"
         data-testid="provider-onboarding-key-form"
-        noValidate={false}
+        noValidate
         onSubmit={(event) => {
           event.preventDefault();
-          // Native required/constraint validation must run before connect().
-          if (!event.currentTarget.reportValidity()) return;
           void connect();
         }}
       >
