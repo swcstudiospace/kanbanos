@@ -1359,6 +1359,11 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
     }
     // A leading '-' still never reaches where.exe as a bare query.
     expect(() => resolveWindowsShellSpawn("-tool", { env: {} })).toThrow(/refusing/);
+    // F-11 (review): bare single-segment trailing dot/space spellings fail
+    // closed instead of re-resolving the stripped form via where/PATH.
+    for (const bare of ["pnpm ", "pnpm.", "node.", "node.exe."]) {
+      expect(() => resolveWindowsShellSpawn(bare, { env: {} })).toThrow(/refusing/);
+    }
   });
 
   it("F-12: legacy allowEnvExpansionChars/allowWindowsEnvExpansion opt-ins are rejected up front by runCommand/runCommandAndReadStdout/quoteWindowsShellCommand", () => {

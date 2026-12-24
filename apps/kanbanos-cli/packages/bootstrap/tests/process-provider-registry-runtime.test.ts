@@ -237,11 +237,6 @@ describe("process provider registry runtime", () => {
               `builtin snapshot revision shape regression after ${attempts} attempts (snapshot=${String(polledSnapshotRevision)}, latest on disk=${String(lastStaleDiskRevision ?? "unknown")})`,
               { cause: loopError instanceof Error ? loopError : undefined },
             );
-          } else if (mm && snapRev === String(expectedRev) && !snapMismatch) {
-            // F-15 (this round): the publish did arrive (just after waitFor
-            // timed out) — count it observed instead of discarding it and
-            // forcing another revision write + catch-up window.
-            observed = true;
           } else if (snapMismatch && snapRev === String(expectedRev)) {
             throw new Error(
               `builtin snapshot shape regression after ${attempts} attempts (latest on disk=${String(lastStaleDiskRevision ?? "unknown")}, snapshot=${String(lastStaleSnapshotRevision ?? polledSnapshotRevision ?? "none")})`,
@@ -276,11 +271,26 @@ describe("process provider registry runtime", () => {
       // F-14: if the loop never observed a write, issue one fresh write so a
       // watcher that only reacts to a fresh write can publish it in the final window.
       if (!observed) {
-        const freshRevision = lastIssuedRevision + 1;
-        builtin.revision = freshRevision;
-        lastIssuedRevision = freshRevision;
-        await writeAtomically();
-        issuedWrites += 1;
+        // F-16 (review): re-check a FRESH snapshot before the third write —
+        // the loop's last write may have been published after its waitFor
+        // timed out but before this point; issuing another write would
+        // bump the revision and weaken the exact-revision intent. The
+        // dead in-poll branch that claimed this case is removed above.
+        const freshSnap = runtime.runtime.registryService.getSnapshot()!;
+        const freshMatches =
+          parseBuiltinRevision(freshSnap.config.kanbanosBuiltinRevision) ===
+            String(lastIssuedRevision) &&
+          freshSnap.account.basedOnKanbanOSBuiltinRevision ===
+            freshSnap.config.kanbanosBuiltinRevision;
+        if (freshMatches) {
+          observed = true;
+        } else {
+          const freshRevision = lastIssuedRevision + 1;
+          builtin.revision = freshRevision;
+          lastIssuedRevision = freshRevision;
+          await writeAtomically();
+          issuedWrites += 1;
+        }
       }
       let expectedDiskRevision = lastIssuedRevision;
       const assertObservedMatchesDisk = async () => {

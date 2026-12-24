@@ -150,7 +150,10 @@ async function settleStartupCheck(predicate) {
   // F-16 (review round): signature is updater state + finished responses
   // only — request/wire/token counts appended by this harness itself must
   // not reset the stability clock.
-  const signature = () => JSON.stringify(getAutoUpdaterState()) + '|' + responsesFinished;
+  // F-18 (review): include request/wire/token counts — a lazy resolver
+  // call landing between settles with no response/state change must reset
+  // the stability clock, or tokenCalls===0 can pass vacuously.
+  const signature = () => JSON.stringify(getAutoUpdaterState()) + '|' + responsesFinished + '|' + requests.length + '|' + wireHeaders.length + '|' + (globalThis.__smokeTokenCalls || 0);
   let last = null;
   let stableSince = Date.now();
   const deadline = Date.now() + 15000;

@@ -397,15 +397,20 @@ export function isTrustedWindowsCscCandidate(
   // test resolvers cannot lstat their invented paths).
   // F-19: refuse a junction/reparse at ANY directory level, not only the file.
   try {
+    // F-12 (review): build each prefix incrementally (the loop's last
+    // prefix is `resolved` itself — no redundant final lstat), and fail
+    // closed on ANY lstat error when the resolver is the real fs resolver
+    // or we are on win32 (a wrapped `(p)=>realpathSync(p)` resolver is
+    // production code there and must not swallow ENOENT past a junction).
+    // Only off-win32 fake-path test resolvers may miss on the real fs.
     const parts = resolved.split("\\").filter(Boolean);
-    let prefix = `${parts[0]}\\`;
+    let prefix = parts[0];
     for (let pi = 1; pi < parts.length; pi++) {
-      prefix = pi === 1 ? `${parts[0]}\\${parts[pi]}` : `${prefix}\\${parts[pi]}`;
+      prefix = `${prefix}\\${parts[pi]}`;
       if (lstatSync(prefix).isSymbolicLink()) return null;
     }
-    if (lstatSync(resolved).isSymbolicLink()) return null;
   } catch (e) {
-    if (resolveRealPath === realpathSync) return null;
+    if (resolveRealPath === realpathSync || process.platform === "win32") return null;
     if (!e || (e.code !== "ENOENT" && e.code !== "ENOTDIR")) return null;
   }
   return resolved;
@@ -994,6 +999,14 @@ export function resolveWindowsShellSpawn(command, options = {}) {
   // would legacy-spawn, fail closed.
   const normalizedCommand = command.replace(/[. ]+$/, "");
   if (normalizedCommand !== command) {
+    // F-11 (review): a bare single-segment spelling ("pnpm ", "node.")
+    // must fail closed like other dot-suffixed bare names — Win32 strips it
+    // to a different command than literally named, so only path spellings
+    // may re-resolve their normalized form through the gated branches.
+    if (!/[\\/]/.test(command))
+      throw new Error(
+        `refusing Windows executable path with trailing dot/space: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
+      );
     // F-19: tool basenames must not inherit allowCallerNamedPath through
     // trailing dot/space normalization — re-resolve them without the opt-in
     // so only a real trusted-root resolution (or a throw) can pass.
@@ -1439,10 +1452,27 @@ function resolveWindowsSpawnForRunCommand(command, options) {
   // names, absolute/relative generic .exe and relative .cmd/.bat must not
   // silently restore unchecked PATH/cwd/shell:true spawns; they run only
   // via a trusted candidate or an explicit allowCallerNamedPath opt-in.
-  const resolved = resolveWindowsShellSpawn(command, {
-    ...options,
-    allowCallerNamedPath: options.allowCallerNamedPath ?? false,
-  });
+  let resolved;
+  try {
+    resolved = resolveWindowsShellSpawn(command, {
+      ...options,
+      allowCallerNamedPath: options.allowCallerNamedPath ?? false,
+    });
+  } catch (error) {
+    // F-13 (review): restore the legacy bare generic-name PATH contract at
+    // the runCommand layer only (resolveWindowsShellSpawn stays
+    // fail-closed): bare non-tool `node`/`git` (extensionless or .exe, no
+    // separator, no shell interpretation) spawn via PATH when no trusted
+    // where candidate exists (e.g. minimal CI envs without corroborated
+    // SystemRoot/SystemDrive). Bare .cmd/.bat and pnpm/npm keep failing.
+    const bareGeneric = /^([a-z0-9_+][a-z0-9_+-]*)(?:\.exe)?$/i.test(command)
+      ? command.toLowerCase().replace(/\.exe$/, "")
+      : null;
+    if (bareGeneric && bareGeneric !== "pnpm" && bareGeneric !== "npm" && !/[\\/]/.test(command)) {
+      return { command, direct: true };
+    }
+    throw error;
+  }
   // F-11 (this round): enforce the invariant at this layer — every win32
   // spawn is either a pinned-ComSpec shell spawn (string path, never
   // shell:true) or an explicitly direct trusted/caller-named resolution.

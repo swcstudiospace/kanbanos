@@ -46,9 +46,18 @@ const variant = process.argv.includes("--nsis")
 // a legacy direct caller would get a misleading platform PASS on any host.
 // Use the behavioral fixture via the :appimage/:nsis package scripts.
 if (variant !== "default") {
-  assert.fail(
-    `--${variant} is not a platform leg for auto-update-source-security-smoke.mjs (source-text only, no ${variant} updater executed here); run test:auto-update-source-security-smoke:${variant} (auto-update-source-security-behavioral-smoke.mjs --${variant}) on its ${variant === "nsis" ? "win32" : "Linux"} runner instead`,
+  // F-14 (review): compatibility shim for legacy direct callers
+  // (`node scripts/auto-update-source-security-smoke.mjs --appimage/--nsis`,
+  // the form the old package script chained): delegate to the behavioral
+  // fixture's fail-loud platform leg and propagate its exit code, instead
+  // of exiting non-zero with no platform evidence (or PASSing as evidence).
+  const { spawnSync } = await import("node:child_process");
+  const result = spawnSync(
+    process.execPath,
+    [resolve(desktopDir, "scripts/auto-update-source-security-behavioral-smoke.mjs"), `--${variant}`],
+    { stdio: "inherit" },
   );
+  process.exit(result.status ?? 1);
 }
 assert.match(
   src,

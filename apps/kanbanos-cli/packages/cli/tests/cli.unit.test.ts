@@ -1394,7 +1394,9 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
       // get of a mutating member still reaches its recording stub.
       // F-20 (review): coherent surface — known optionals ARE present
       // (enumerated below), so `in` agrees with get/keys/descriptor.
-      if (knownOptionalMembers.has(prop)) return false; // F-16: absent like a real app lacking optionals
+      // F-17 (review): coherent surface — mutating optionals are present via get, so `in` agrees; read-only absent optionals stay absent.
+      if (typeof prop === "string" && mutatingOptionalMembers.has(prop)) return true;
+      if (knownOptionalMembers.has(prop)) return false;
       // Unknown members report absent WITHOUT recording: a legitimate
       // `'x' in app` capability probe must not spuriously fail; only a
       // direct get/call of an unknown member records (in `get` above).
@@ -1406,13 +1408,17 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
     ownKeys(target) {
       // F-16: only real own keys — enumerating stub optionals would
       // materialise capabilities the real app lacks (keys/spread/JSON).
-      return Reflect.ownKeys(target);
+      return [...Reflect.ownKeys(target), ...mutatingOptionalMembers].filter(
+        (key, index, all) => all.indexOf(key) === index,
+      ) as (string | symbol)[];
     },
     getOwnPropertyDescriptor(target, prop) {
       if (Object.prototype.hasOwnProperty.call(target, prop)) {
         return Reflect.getOwnPropertyDescriptor(target, prop);
       }
-      if (typeof prop === "string" && knownOptionalMembers.has(prop)) return undefined; // F-16: absent optional has no descriptor
+      if (typeof prop === "string" && mutatingOptionalMembers.has(prop)) {
+        return { value: recordingStub(prop), writable: true, enumerable: true, configurable: true };
+      }
       return undefined;
     },
   }) as unknown as CommandCenterApp;
@@ -1525,13 +1531,15 @@ test("pre-login dummy records a mutating member once, on call (F-22)", () => {
   // F-20: absent optionals are not present via `in`/keys/descriptor.
   // F-20 (review): enumeration/`in`/descriptor agree with `get` — known
   // optionals are present with the cached stub / undefined respectively.
-  assert.equal("setModel" in app, false); // F-16: absent like real app lacking it
+  // F-17 (review): coherent surface — mutating stub present via
+  // get/`in`/keys/descriptor alike; read-only absent optional absent via all.
+  assert.equal("setModel" in app, true);
   assert.equal(app.setModel, app.setModel);
   unexpected.length = 0;
   assert.equal("getMode" in app, false);
-  assert.equal(Object.keys(app).includes("setModel"), false);
+  assert.equal(Object.keys(app).includes("setModel"), true);
   assert.equal(Object.keys(app).includes("getMode"), false);
-  assert.equal(Object.getOwnPropertyDescriptor(app, "setModel"), undefined);
+  assert.equal(Object.getOwnPropertyDescriptor(app, "setModel")?.value, app.setModel);
   assert.equal(Object.getOwnPropertyDescriptor(app, "getMode"), undefined);
   assert.equal(Object.keys(app).includes("totallyUnknownMember"), false);
   app.getMode?.();
