@@ -110,7 +110,12 @@ export function stripRealmDisableEnvKeys(result: Record<string, string | undefin
       // token: its `;` cluster separator when the next kept token is in the
       // same `;` cluster, otherwise the primary separator after that
       // token's whole cluster.
-      const kept: { text: string; cluster: number; intraSeparator: string; clusterSeparator: string }[] = [];
+      const kept: {
+        text: string;
+        cluster: number;
+        intraSeparator: string;
+        clusterSeparator: string;
+      }[] = [];
       for (let index = 0, cluster = 0; index < parts.length; index += 2, cluster++) {
         const token = parts[index] ?? "";
         const separator = parts[index + 1] ?? "";
@@ -147,7 +152,10 @@ export function stripRealmDisableEnvKeys(result: Record<string, string | undefin
         }
         rebuilt += entry.text;
       }
-      bulkValue = bulkValue.length > 0 && rebuilt.length > 0 ? `${bulkValue.replace(/[,\s;]+$/, "")},${rebuilt}` : bulkValue + rebuilt;
+      bulkValue =
+        bulkValue.length > 0 && rebuilt.length > 0
+          ? `${bulkValue.replace(/[,\s;]+$/, "")},${rebuilt}`
+          : bulkValue + rebuilt;
       delete result[key];
     }
   }
@@ -231,9 +239,7 @@ export function normalizeRuntimeEnv(value: string | undefined): RuntimeEnvName {
  * Empty/unknown variants are ignored (as in `realmModeClaimFromEnv`);
  * with no recognised claim the runtime falls back to `production`.
  */
-function runtimeEnvClaimFromEnv(
-  env: Readonly<Record<string, string | undefined>>,
-): RuntimeEnvName {
+function runtimeEnvClaimFromEnv(env: Readonly<Record<string, string | undefined>>): RuntimeEnvName {
   const claimed = new Set<RuntimeEnvName>();
   for (const key of Object.keys(env)) {
     if (key.toLowerCase() !== RUNTIME_ENV_KEY.toLowerCase()) continue;
@@ -407,9 +413,7 @@ export function resolveRealmEnvOverlay(
     );
   }
   const honoured =
-    requested === "read_only" || requested === "on"
-      ? realmModeEnvValue(requested)
-      : undefined;
+    requested === "read_only" || requested === "on" ? realmModeEnvValue(requested) : undefined;
   return {
     envOverlay: { [REALM_ENV_KEY]: honoured },
     runtimeEnv: runtime,
