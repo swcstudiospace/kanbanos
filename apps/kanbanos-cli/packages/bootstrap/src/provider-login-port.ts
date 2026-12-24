@@ -154,7 +154,10 @@ function substituteEndpointTokens(
   if (templateBaseUrl.startsWith(SNOWFLAKE_PLACEHOLDER_ORIGIN)) {
     return endpoint + templateBaseUrl.slice(SNOWFLAKE_PLACEHOLDER_ORIGIN.length);
   }
-  if (templateApiType === "azure-openai-responses" && templateBaseUrl.includes("your-resource")) {
+  // F-41: only a placeholder HOST triggers substitution — the substring in a
+  // path/query of an already-real tenant URL must not fail materialization.
+  const templateHost = (() => { try { return new URL(templateBaseUrl).hostname; } catch { return ""; } })();
+  if (templateApiType === "azure-openai-responses" && templateHost.startsWith("your-resource.")) {
     // Azure 模板占位 tenant：登录绑定的 tenantHost（endpoint 元数据）替换整个占位 host 段，
     // 使物化出的 Personal Provider 指向操作者自己的 tenant 而非 your-resource；
     // 只换首标签会保留模板的 .openai.azure.com 后缀，与 *.azure.cn/*.cognitiveservices.* pin 不符。

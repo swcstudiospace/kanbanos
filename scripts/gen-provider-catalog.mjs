@@ -1113,11 +1113,25 @@ function loadPreviousFragmentOrder(baseRelease) {
   // absent/empty so the previous model-rule order is never silently empty
   // (which would make reorderStably fall back to generator order and --check
   // depend on generator ordering rather than the committed catalog).
-  const templateModelRules =
-    Array.isArray(modelConfigRules.templateModelRules) &&
-    modelConfigRules.templateModelRules.length > 0
-      ? modelConfigRules.templateModelRules
-      : providerConfigRules.templateModelRules;
+  // F-40: rules present in BOTH locations with differing order is an
+  // ambiguous oracle — fail instead of silently switching source, so
+  // --check stays reproducible across the layout migration.
+  const canonicalRules = Array.isArray(modelConfigRules.templateModelRules)
+    ? modelConfigRules.templateModelRules
+    : [];
+  const legacyRules = Array.isArray(providerConfigRules.templateModelRules)
+    ? providerConfigRules.templateModelRules
+    : [];
+  if (
+    canonicalRules.length > 0 &&
+    legacyRules.length > 0 &&
+    !isDeepStrictEqual(fragmentOrderOf({ templateModelRules: canonicalRules }), fragmentOrderOf({ templateModelRules: legacyRules }))
+  ) {
+    throw new Error(
+      "templateModelRules present in both modelConfigRules and providerConfigRules with differing order; refusing ambiguous previous-order oracle",
+    );
+  }
+  const templateModelRules = canonicalRules.length > 0 ? canonicalRules : legacyRules;
   return fragmentOrderOf({
     templateRules: providerConfigRules.templateRules,
     templateModelRules,

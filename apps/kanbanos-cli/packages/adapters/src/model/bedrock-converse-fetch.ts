@@ -15,6 +15,7 @@
 // （accessKeyId/secretAccessKey/sessionToken?/region?，见 auth credential-entry），缺失/非法直接报错，
 // 不发未签名请求。
 import { createHash, createHmac } from "node:crypto";
+import { KNOWN_AWS_REGIONS } from "@kanbanos/shared";
 
 export interface BedrockCredentials {
   accessKeyId: string;
@@ -24,16 +25,8 @@ export interface BedrockCredentials {
   accountId: string;
 }
 
-/** Known AWS regions: a syntactically valid but unknown label must fail at decode, not redirect signed requests to a wrong regional endpoint. */
-const KNOWN_AWS_REGIONS: ReadonlySet<string> = new Set([
-  "af-south-1", "ap-east-1", "ap-northeast-1", "ap-northeast-2", "ap-northeast-3",
-  "ap-south-1", "ap-south-2", "ap-southeast-1", "ap-southeast-2", "ap-southeast-3",
-  "ap-southeast-4", "ap-southeast-5", "ca-central-1", "ca-west-1", "cn-north-1",
-  "cn-northwest-1", "eu-central-1", "eu-central-2", "eu-north-1", "eu-south-1", "eu-south-2",
-  "eu-west-1", "eu-west-2", "eu-west-3", "il-central-1", "me-central-1", "me-south-1",
-  "mex-central-1", "mx-central-1", "sa-east-1", "us-east-1", "us-east-2", "us-gov-east-1",
-  "us-gov-west-1", "us-west-1", "us-west-2",
-]);
+// Known AWS regions come from @kanbanos/shared (F-34) so login validation
+// and this decoder cannot drift; an unknown label fails at decode.
 
 const EMBEDDED_WHITESPACE_OR_CONTROL = /[\s\u0000-\u001f\u007f]/;
 
@@ -933,11 +926,12 @@ async function readFetchRequestText(
     if (body instanceof ArrayBuffer) return new TextDecoder().decode(body);
     if (ArrayBuffer.isView(body)) return new TextDecoder().decode(body as Uint8Array);
     if (typeof Blob !== "undefined" && body instanceof Blob) return await body.text();
-    if (body instanceof ReadableStream) return await new Response(body).text();
+    // F-33: fail closed on ReadableStream like Azure/Vertex — consuming it
+    // here would lose the body if the SDK retries/reuses the same stream.
     throw new Error(`${label} request body type is unsupported; refusing to send an empty request`);
   }
   if (input instanceof Request) return await input.clone().text();
-  return "";
+  throw new Error(`${label} request body is missing; refusing to send an empty request`);
 }
 
 // F-28: the accountId inside the credential JSON is only a claim — the same

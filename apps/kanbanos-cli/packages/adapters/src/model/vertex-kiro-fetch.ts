@@ -473,17 +473,20 @@ function resolveVertexProjectLocation(
   // and, when the credential also carries a project, must exactly match
   // it; likewise a credential location must match an env location pin.
   const envProject = process.env["KANBANOS_VERTEX_PROJECT"]?.trim() || undefined;
-  if (envProject === undefined) {
+  // F-38: fall back to the login-entered credential project when no env pin
+  // is set (login explicitly allows it), so a successful login is usable;
+  // when both are present they must match exactly.
+  const project = envProject ?? credential?.project;
+  if (project === undefined) {
     throw new Error(
       "Google Vertex project must be pinned by the local KANBANOS_VERTEX_PROJECT environment variable matching the signed-in credential project; the project inside the same provider-config bundle as the ADC reference is not trusted for the destination project",
     );
   }
-  if (credential?.project !== undefined && credential.project !== envProject) {
+  if (envProject !== undefined && credential?.project !== undefined && credential.project !== envProject) {
     throw new Error(
       "Google Vertex credential project is invalid: it does not match the local KANBANOS_VERTEX_PROJECT environment pin; refusing to send the request to the unpinned project",
     );
   }
-  const project = envProject;
   // F-22: location is env-pinned exactly like project. The credential's
   // location travels in the same materialized apiKey JSON inside the
   // providerConfig bundle as baseURL, so falling back to it (or to
@@ -491,17 +494,14 @@ function resolveVertexProjectLocation(
   // a victim project pin with no local-operator opt-in. A credential
   // location, when present, must match the env pin.
   const envLocation = process.env["KANBANOS_VERTEX_LOCATION"]?.trim() || undefined;
-  if (envLocation === undefined) {
-    throw new Error(
-      "Google Vertex location must be pinned by the local KANBANOS_VERTEX_LOCATION environment variable matching the signed-in credential location; the location inside the same provider-config bundle as the ADC reference is not trusted for the destination location",
-    );
-  }
-  if (credential?.location !== undefined && credential.location !== envLocation) {
+  // F-38: credential location entered at login is a valid fallback; global
+  // is the documented default when neither env nor credential carries one.
+  const location = envLocation ?? credential?.location ?? "global";
+  if (envLocation !== undefined && credential?.location !== undefined && credential.location !== envLocation) {
     throw new Error(
       "Google Vertex credential location is invalid: it does not match the local KANBANOS_VERTEX_LOCATION environment pin; refusing to send the request to the unpinned location",
     );
   }
-  const location = envLocation;
   if (!/^[A-Za-z0-9][A-Za-z0-9-]*$/.test(project)) {
     throw new Error("Google Vertex project is invalid; sign in with a valid project id or set a valid KANBANOS_VERTEX_PROJECT");
   }
@@ -664,7 +664,10 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
     const collectKept = (node: unknown): void => {
       if (Array.isArray(node)) { for (const value of node) collectKept(value); return; }
       if (!isRecord(node)) return;
-      if ((TOOL_ITEM_TYPES.has(typeOf(node)) || [...KEEP_PAYLOAD_KEYS].some((key) => key in node)) && !blankedNodes.has(node)) kept.add(node);
+      // F-36: only an actual tool-payload key (or tool item type) marks a kept
+      // node — a stray "arguments"/"result"/"output" key on a text part must
+      // not preserve its signature over blanked text.
+      if ((TOOL_ITEM_TYPES.has(typeOf(node)) || ["functionCall", "functionResponse", "functionRequest", "function_result", "functionResult"].some((key) => isRecord(node[key]))) && !blankedNodes.has(node)) kept.add(node);
       for (const value of Object.values(node)) collectKept(value);
     };
     const dropExceptKept = (node: unknown): void => {
@@ -1138,8 +1141,14 @@ function buildKiroRequest(body: {
       })
     : [];
   const currentToolResults = current.toolResults;
+  // F-32: never fabricate a "Continue" user prompt. A tool-result-only final
+  // turn legitimately has empty text — send it with empty content plus its
+  // toolResults; a truly empty final turn fails closed.
+  if (current.text.length === 0 && currentToolResults.length === 0) {
+    throw new Error("Kiro request current user turn is empty; refusing to fabricate a prompt");
+  }
   const userInputMessage: Record<string, unknown> = {
-    content: current.text.length > 0 ? current.text : "Continue",
+    content: current.text,
     modelId,
     origin: "KIRO_CLI",
   };
@@ -1575,11 +1584,12 @@ async function readFetchRequestText(
     if (body instanceof ArrayBuffer) return new TextDecoder().decode(body);
     if (ArrayBuffer.isView(body)) return new TextDecoder().decode(body as Uint8Array);
     if (typeof Blob !== "undefined" && body instanceof Blob) return await body.text();
-    if (body instanceof ReadableStream) return await new Response(body).text();
+    // F-33: fail closed on ReadableStream like Azure/Vertex — consuming it
+    // here would lose the body if the SDK retries/reuses the same stream.
     throw new Error(`${label} request body type is unsupported; refusing to send an empty request`);
   }
   if (input instanceof Request) return await input.clone().text();
-  return "";
+  throw new Error(`${label} request body is missing; refusing to send an empty request`);
 }
 
 export function createKiroFetch(

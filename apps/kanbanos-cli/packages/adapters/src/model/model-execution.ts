@@ -931,6 +931,10 @@ export function createDestinationPinnedFetch(
     // encoded separators (/ or \) and controls, then re-encode. Raw
     // string prefix checks let encoded/normalized variants and
     // sibling-prefix tricks slip the pin's tenant-segment binding.
+    // F-35: plain dot segments in the raw URL are already collapsed by the
+    // URL parser before this point (the normalized pathname is what is
+    // sent); the checks below catch encoded dot/separator forms that
+    // survive normalization, not raw ../ segments.
     const canonicalPath = (pathname: string): string | undefined => {
       const segments: string[] = [];
       for (const segment of pathname.split("/")) {

@@ -10,6 +10,7 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { OAuthCredential } from "#auth/credential";
 import { AuthError } from "#auth/errors";
 import { Secret } from "#auth/secret";
+import { KNOWN_AWS_REGIONS } from "@kanbanos/shared";
 
 /** 凭据录入流的字段形状（字段名与校验规则由 provider spec 决定）。 */
 export interface ProviderCredentialEntryFlow {
@@ -259,49 +260,12 @@ export async function credentialEntryResult(
     }
   }
   if (flow.providerId === "amazon-bedrock") {
-    const knownAwsRegions: ReadonlySet<string> = new Set([
-      "af-south-1",
-      "ap-east-1",
-      "ap-northeast-1",
-      "ap-northeast-2",
-      "ap-northeast-3",
-      "ap-south-1",
-      "ap-south-2",
-      "ap-southeast-1",
-      "ap-southeast-2",
-      "ap-southeast-3",
-      "ap-southeast-4",
-      "ap-southeast-5",
-      "ca-central-1",
-      "ca-west-1",
-      "cn-north-1",
-      "cn-northwest-1",
-      "eu-central-1",
-      "eu-central-2",
-      "eu-north-1",
-      "eu-south-1",
-      "eu-south-2",
-      "eu-west-1",
-      "eu-west-2",
-      "eu-west-3",
-      "il-central-1",
-      "me-central-1",
-      "me-south-1",
-      "mex-central-1",
-      "mx-central-1",
-      "sa-east-1",
-      "us-east-1",
-      "us-east-2",
-      "us-gov-east-1",
-      "us-gov-west-1",
-      "us-west-1",
-      "us-west-2",
-    ]);
+    // F-34: KNOWN_AWS_REGIONS shared from @kanbanos/shared (same list as runtime).
     // Same raw-whitespace canonicalization as access keys/sessionToken and
     // the runtime decoder: reject surrounding whitespace in region instead
     // of silently storing the requireField-trimmed value.
     const rawBedrockRegion = flow.fields["region"] ?? "";
-    if (rawBedrockRegion !== values["region"]! || !knownAwsRegions.has(values["region"]!)) {
+    if (rawBedrockRegion !== values["region"]! || !KNOWN_AWS_REGIONS.has(values["region"]!)) {
       throw new AuthError("invalid_credential", "region is invalid");
     }
     const embeddedWhitespaceOrControl = /[\s\u0000-\u001f\u007f]/;
