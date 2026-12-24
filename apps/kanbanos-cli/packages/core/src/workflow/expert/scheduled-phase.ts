@@ -95,7 +95,12 @@ export async function runScheduledPhase(
   });
 
   if (result.status !== "completed") {
-    throw new Error(`Workflow ${definition.phase} scheduler paused: ${result.reason}`);
+    // Carry the scheduler's snapshot (with persisted errorStreaks) to the
+    // run-loop catch, whose own snapshot predates the scheduler run.
+    throw Object.assign(
+      new Error(`Workflow ${definition.phase} scheduler paused: ${result.reason}`),
+      { snapshot: result.snapshot },
+    );
   }
 
   const summary = buildScheduledPhaseSummary(result.snapshot, definition.phase);

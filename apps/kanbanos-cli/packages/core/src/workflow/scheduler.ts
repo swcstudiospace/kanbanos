@@ -110,7 +110,8 @@ export class WorkflowGraphScheduler {
 
       if (consecutiveErrors >= maxConsecutiveErrors) {
         if (active.size > 0) {
-          await Promise.all(active.values());
+          const settled = await Promise.all(active.values());
+          for (const outcome of settled) snapshot = outcome.snapshot;
           active.clear();
         }
         await this.eventLog.emitEvent(snapshot, "executor_paused", {
@@ -151,6 +152,7 @@ export class WorkflowGraphScheduler {
       if (active.size > 0) {
         const outcome = await Promise.race(active.values());
         active.delete(outcome.nodeId);
+        snapshot = outcome.snapshot;
         consecutiveErrors = outcome.ok ? 0 : consecutiveErrors + 1;
         if ((snapshot.errorStreaks?.[options.phase] ?? 0) !== consecutiveErrors) {
           snapshot = {

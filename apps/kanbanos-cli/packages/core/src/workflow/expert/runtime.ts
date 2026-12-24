@@ -2,7 +2,7 @@ import { cancelWorkflowSnapshot, reconcileWorkflowSnapshotForResume } from "../l
 import { formatExpertWorkflowStatus } from "./formatters.js";
 import { isTerminalStatus } from "./ids.js";
 import { ExpertWorkflowRuntimeContext, lifecyclePayload } from "./runtime-context.js";
-import { prepareSnapshotForRetry } from "./retry-state.js";
+import { prepareSnapshotForRetry, resetAttemptBudgets } from "./retry-state.js";
 import { continueRun } from "./run-loop.js";
 import type {
   ExpertWorkflowCommandResult,
@@ -111,8 +111,12 @@ export class ExpertWorkflowRuntime {
     const resumeRepair = reconcileWorkflowSnapshotForResume(snapshot, {
       timestamp: this.ctx.timestamp(),
     });
+    // Leaving a failure hold grants fresh attempt budgets; an interrupted
+    // hold keeps its budgets so a crashed run resumes where it left off.
     const resumed = {
-      ...resumeRepair.snapshot,
+      ...(snapshot.failure?.code === "interrupted"
+        ? resumeRepair.snapshot
+        : resetAttemptBudgets(resumeRepair.snapshot)),
       status: "running" as const,
       updatedAt: this.ctx.timestamp(),
     };
