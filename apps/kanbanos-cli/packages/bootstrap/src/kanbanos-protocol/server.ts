@@ -98,6 +98,7 @@ import {
   getSubstrateAttachStatus,
   getToolkitSnapshot,
   pauseSubstrateSteering,
+  receiveSubstrateSteering,
   toggleToolkitTool,
 } from "./toolkit.js";
 import {
@@ -367,8 +368,12 @@ export class KanbanOSProtocolAgentServer {
       });
       throw error;
     }
+    // F-7: release the v4 gateway projection like releaseSessionRecord, so no
+    // gateway residue keyed by sessionId survives eviction/reuse.
+    try { await this.context.v4Gateway?.releaseSessionProjection(sessionId); } catch { /* eviction continues */ }
     try { this.context.substrate?.endSession?.(sessionId); } catch { /* eviction continues */ }
     this.context.sessions.delete(sessionId);
+    try { await this.context.v4Gateway?.finishSessionRelease(sessionId); } catch { /* eviction continues */ }
   }
 
   private messageSink?: (message: KanbanOSProtocolOutboundMessage) => void;
@@ -1017,6 +1022,8 @@ export class KanbanOSProtocolAgentServer {
         return await getSubstrateAttachStatus(this.context, request.params);
       case kanbanosProtocolMethods.substrateSteeringPause:
         return await pauseSubstrateSteering(this.context, request.params);
+      case kanbanosProtocolMethods.substrateSteering:
+        return await receiveSubstrateSteering(this.context, request.params);
       case kanbanosProtocolMethods.providerLoginCatalog:
         return await listProviderLoginCatalog(this.context, request.params);
       case kanbanosProtocolMethods.providerLoginBegin:

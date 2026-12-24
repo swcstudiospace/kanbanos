@@ -24,7 +24,7 @@ import {
  * bound port and a hash of the bearer it received (never the bearer itself) to the record file.
  */
 const STUB_SOURCE = `
-import { createHash, createHmac } from "node:crypto";
+import { createHash } from "node:crypto";
 import { appendFileSync } from "node:fs";
 import { createServer } from "node:http";
 const [mode, recordPath] = process.argv.slice(2);
@@ -40,11 +40,6 @@ const expected = mode === "reject" ? "a-different-bearer-token" : token;
 createServer((request, response) => {
   if (mode === "impostor") {
     response.writeHead(200);
-    response.end("ok");
-  } else if (request.headers["x-kanbanos-swarm-challenge"]) {
-    const nonce = String(request.headers["x-kanbanos-swarm-challenge"]);
-    const proof = createHmac("sha256", expected).update(nonce).digest("hex");
-    response.writeHead(200, { "x-kanbanos-swarm-proof": proof, "x-kanbanos-phoenix-pid": String(process.pid) });
     response.end("ok");
   } else if (mode === "notfound") {
     response.writeHead(404);
@@ -226,14 +221,14 @@ describe("PhoenixSupervisor", () => {
     await expect(supervisor.dispatch(async () => "never")).rejects.toMatchObject({ reason: "down" });
   }, 15_000);
 
-  it("bearer rejected (401): pid+bad-proof is not terminal — bounded retries, then down with bearer_rejected (F-49)", async () => {
+  it("bearer rejected (401): authenticated 401 is terminal bearer_rejected with no retry (spec §4)", async () => {
     const stub = makeStub();
     const supervisor = supervisorFor(stub, "reject", { preferredPort: await freePort() });
     try {
       const settled = await supervisor.start();
-      expect(settled).toMatchObject({ phase: "failed", failureReason: "bearer_rejected", launchAttempts: PHOENIX_MAX_LAUNCH_ATTEMPTS });
+      expect(settled).toMatchObject({ phase: "failed", failureReason: "bearer_rejected", launchAttempts: 1 });
       expect(supervisor.healthWire(roster).status).toBe("down");
-      expect(stub.records()).toHaveLength(PHOENIX_MAX_LAUNCH_ATTEMPTS);
+      expect(stub.records()).toHaveLength(1);
       await expect(getBody(stub.records()[0]!.port)).rejects.toThrow();
     } finally {
       await supervisor.stop();
@@ -295,16 +290,12 @@ describe("PhoenixSupervisor", () => {
     }
   }, 15_000);
 
-  it("F-1: unverifiable port ownership (non-Linux) is fail-closed — forged/valid proof alone never settles listening", async () => {
+  it("spec obligations: bearer-on-every-route stub (401 unauthenticated, 2xx authenticated) becomes ready", async () => {
     const stub = makeStub();
-    const supervisor = supervisorFor(stub, "good", {
-      preferredPort: await freePort(),
-      readyTimeoutMs: 600,
-      ownsLoopbackPort: () => false,
-    });
+    const supervisor = supervisorFor(stub, "good", { preferredPort: await freePort(), readyTimeoutMs: 600 });
     try {
       const settled = await supervisor.start();
-      expect(settled.phase).not.toBe("listening");
+      expect(settled.phase).toBe("listening");
     } finally {
       await supervisor.stop();
     }

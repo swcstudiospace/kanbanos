@@ -169,9 +169,32 @@ export const kanbanosSteeringRequestSchema = z
     targetSessionId: nonEmptyString,
     fromAgentId: nonEmptyString,
     message: nonEmptyString.max(8_000),
+    /** Per-attach steering secret of a LOCAL sender session; external agents relayed by Substrate omit it. */
+    fromAgentToken: nonEmptyString.max(256).optional(),
   })
   .strict();
 export type KanbanOSSteeringRequest = z.infer<typeof kanbanosSteeringRequestSchema>;
+
+export const kanbanosSteeringReceiveResultSchema = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("accepted"), requestId: nonEmptyString }).strict(),
+  z
+    .object({
+      status: z.literal("dropped"),
+      requestId: nonEmptyString,
+      reason: z.enum([
+        "unknown-session",
+        "detached",
+        "paused",
+        "self",
+        "duplicate",
+        "invalid",
+        "capacity",
+        "unauthenticated",
+      ]),
+    })
+    .strict(),
+]);
+export type KanbanOSSteeringReceiveResult = z.infer<typeof kanbanosSteeringReceiveResultSchema>;
 
 export const kanbanosSteeringPauseParamsSchema = z
   .object({ sessionId: nonEmptyString, paused: z.boolean() })
@@ -353,6 +376,7 @@ export const KANBANOS_TOOLKIT_METHODS = {
   swarmHealth: "swarm/health",
   substrateAttachStatus: "substrate/attachStatus",
   substrateSteeringPause: "substrate/steeringPause",
+  substrateSteering: "substrate/steering",
   providerLoginCatalog: "provider/loginCatalog",
   providerLoginBegin: "provider/loginBegin",
   providerLoginPoll: "provider/loginPoll",

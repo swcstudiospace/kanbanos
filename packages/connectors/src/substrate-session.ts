@@ -112,6 +112,8 @@ export type SubstrateRegister = (args: {
   readonly url: string;
   readonly token: string | undefined;
   readonly timeoutMs: number;
+  /** Per-attach steering secret sent to Substrate at first attach so it can present it when relaying this session's steering. */
+  readonly steeringToken?: string;
 }) => Promise<{ readonly agentId: string }>;
 
 /** Returns a cancel function. */
@@ -197,7 +199,7 @@ const defaultProbe: SubstrateProbe = async (url, timeoutMs) => {
  * DEVIATION: no register route is defined in the pinned spec/checkouts, so this transport is an
  * injectable seam — hosts with the real Substrate contract pass `deps.register`.
  */
-const defaultRegister: SubstrateRegister = async ({ sessionId, url, token, timeoutMs }) => {
+const defaultRegister: SubstrateRegister = async ({ sessionId, url, token, timeoutMs, steeringToken }) => {
   assertLoopbackHttpUrl(url);
   // Authenticate the responder before disclosing the bearer to it (F-11, F-19):
   // send a fresh nonce (never the bearer) and require HMAC(token, nonce) back.
@@ -229,7 +231,7 @@ const defaultRegister: SubstrateRegister = async ({ sessionId, url, token, timeo
       "content-type": "application/json",
       ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
     },
-    body: JSON.stringify({ sessionId }),
+    body: JSON.stringify(steeringToken === undefined ? { sessionId } : { sessionId, steeringToken }),
     signal: AbortSignal.timeout(timeoutMs),
   });
   if (response.status === 401) throw new SubstrateCredentialRejectedError();
@@ -325,6 +327,9 @@ export class SubstrateSessionRegistry {
       record.generation += 1;
       record.cancelScheduled?.();
       record.cancelScheduled = undefined;
+      // F-2: cycling the toggle is a recovery path — a prior 401 must not
+      // strand the session in needs-credentials after a correct token arrives.
+      record.credentialRejected = false;
       if (!enabled) {
         record.registered = false;
         record.agentId = undefined;
@@ -393,6 +398,7 @@ export class SubstrateSessionRegistry {
     if (record.state !== "attached") {
       record.generation += 1; // F-26: invalidate in-flight #runAttach, not only the timer
       record.cancelScheduled?.();
+      record.credentialRejected = false; // F-2: manual retry after supplying a corrected credential
       record.reachable = undefined; // F-42: manual retry must schedule even from offline
       record.state = this.#decide(record);
       this.#publish(record);
@@ -566,7 +572,8 @@ export class SubstrateSessionRegistry {
   #hasCredential(record: SessionRecord): boolean {
     if (record.credentialRejected) return false;
     if (this.#deps.hasCredential !== undefined) return this.#deps.hasCredential();
-    return (this.#deps.credential?.() ?? process.env[SUBSTRATE_TOKEN_ENV_VAR]) !== undefined;
+    const token = this.#deps.credential?.() ?? process.env[SUBSTRATE_TOKEN_ENV_VAR];
+    return token !== undefined && token !== "";
   }
 
   #decide(record: SessionRecord): SubstrateAttachState {
@@ -673,12 +680,16 @@ export class SubstrateSessionRegistry {
       return;
     }
 
+    // F-1: send the per-attach steering secret to Substrate at first attach so a
+    // locally-originated steering request relayed by Substrate can authenticate.
+    const steeringTokenToSend = wasAttached ? previousSteeringToken : randomBytes(32).toString("hex");
     try {
       const { agentId } = await this.#register({
         sessionId: record.sessionId,
         url,
         token: this.#deps.credential?.() ?? process.env[SUBSTRATE_TOKEN_ENV_VAR],
         timeoutMs: SUBSTRATE_REGISTER_TIMEOUT_MS,
+        ...(steeringTokenToSend === undefined ? {} : { steeringToken: steeringTokenToSend }),
       });
       if (stale()) return;
       // F-85: an identical re-registration keeps the existing steering token and
@@ -688,8 +699,12 @@ export class SubstrateSessionRegistry {
       record.registered = true;
       record.verifiedAt = Date.now();
       record.agentId = agentId;
-      if (!sameAgent || previousSteeringToken === undefined) {
-        record.steeringToken = randomBytes(32).toString("hex"); // F-33: per-attach steering secret
+      if (!sameAgent) {
+        // First attach: keep the secret already sent to Substrate. Changed agentId on
+        // re-register: rotate (Substrate learns the new secret on its next register).
+        record.steeringToken = wasAttached ? randomBytes(32).toString("hex") : steeringTokenToSend;
+      } else if (previousSteeringToken === undefined) {
+        record.steeringToken = steeringTokenToSend ?? randomBytes(32).toString("hex");
       }
       record.failures = 0;
       if (!sameAgent) this.#transition(record); // attached
@@ -750,6 +765,22 @@ export function mergeSubstrateMcpEntry<T extends { readonly type: string }>(
 function isLoopback7410Hostname(rawHostname: string): boolean {
   const hostname = rawHostname.toLowerCase().replace(/\]+$/, "").replace(/\[[^\]]*\]$/, (m) => m).replace(/^\[/, "").replace(/\]$/, "").replace(/\.+$/, "");
   if (hostname === "127.0.0.1" || hostname === "localhost" || hostname === "::1" || hostname === "0:0:0:0:0:0:0:1" || hostname === "0.0.0.0") return true;
+  // F-6: IPv4-mapped IPv6 spellings (::ffff:127.0.0.1, ::ffff:7f00:1, expanded forms) are loopback too.
+  if (hostname.includes(":")) {
+    const lastColon = hostname.lastIndexOf(":");
+    const tail = hostname.slice(lastColon + 1);
+    const mappedDotted = /^0:0:0:0:0:ffff:(.+)$/.test(hostname) ? hostname.slice("0:0:0:0:0:ffff:".length) : hostname.startsWith("::ffff:") ? hostname.slice("::ffff:".length) : undefined;
+    if (mappedDotted !== undefined) {
+      if (mappedDotted === "127.0.0.1" || mappedDotted === "7f00:1" || mappedDotted === "7f00:0001") return true;
+    }
+    if (tail.includes(".")) {
+      // Embedded dotted quad at the end (e.g. ::ffff:127.0.0.1 after URL normalization splits differ).
+      const dotted = hostname.slice(hostname.lastIndexOf(":") + 1);
+      if (dotted === "127.0.0.1" && /(^|:)ffff:$/i.test(hostname.slice(0, hostname.lastIndexOf(":")))) return true;
+    }
+    // Fully expanded mapped form: 0:0:0:0:0:ffff:7f00:1
+    if (/^0:0:0:0:0:ffff:7f00:0*1$/.test(hostname)) return true;
+  }
   if (/^\d+$/.test(hostname)) return Number.parseInt(hostname, 10) === 2130706433; // 127.0.0.1 as uint32
   if (/^0x[0-9a-f]+$/.test(hostname)) return Number.parseInt(hostname, 16) === 0x7f000001;
   const parts = hostname.split(".");

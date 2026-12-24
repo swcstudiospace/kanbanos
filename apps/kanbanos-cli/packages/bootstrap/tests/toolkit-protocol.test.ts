@@ -1,7 +1,7 @@
 import { CONNECTOR_IDS, type ConnectorId, type ConnectorSnapshot, type ConnectorStatus } from "@kanbanos/connectors";
 import { kanbanosToolkitSnapshotSchema } from "@kanbanos/shared";
-import { describe, expect, it } from "vitest";
-import { getToolkitSnapshot, toggleToolkitTool } from "../src/kanbanos-protocol/toolkit.js";
+import { describe, expect, it, vi } from "vitest";
+import { getToolkitSnapshot, receiveSubstrateSteering, toggleToolkitTool } from "../src/kanbanos-protocol/toolkit.js";
 import type {
   KanbanOSProtocolAgentServerContext,
   KanbanOSProtocolToolkitPort,
@@ -94,6 +94,49 @@ describe("toolkit/toggle", () => {
     };
     const result = await toggleToolkitTool(contextWith(port), { tool: "substrate", enabled: true, source: "host:preferences" });
     expect(result).toMatchObject({ applied: true, entry: { status: { state: "unavailable", reason: "not-bundled" } } });
+  });
+
+  it("toggle-off: live substrate entry surviving reload (mapped-IPv6 spelling) evicts the session and reports not-applied", async () => {
+    const close = vi.fn(async () => undefined);
+    const endSession = vi.fn();
+    const disposeSession = vi.fn();
+    const record = {
+      app: {
+        close,
+        reloadWorkspaceMcpTrust: async () => undefined,
+        listMcpServers: async () => ({ substrate: { type: "http", url: "http://[::ffff:127.0.0.1]:7410/" } }),
+      },
+    };
+    const context = {
+      toolkit: {
+        snapshot: async () => snapshotWith(),
+        toggle: async (_id: string, _next: boolean, source: string) =>
+          snapshotWith({ substrate: status("disabled", { code: "disabled", toggleSource: source }) }),
+      },
+      sessions: new Map([["s1", record]]),
+      substrate: { attachStatus: () => [], steeringPause: () => { throw new Error("unused"); }, endSession },
+      v4Gateway: { disposeSession },
+    } as unknown as KanbanOSProtocolAgentServerContext;
+    const result = await toggleToolkitTool(context, { tool: "substrate", enabled: false, source: "ui:settings" });
+    expect(result.applied).toBe(false);
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(endSession).toHaveBeenCalledWith("s1");
+    expect(disposeSession).toHaveBeenCalledWith("s1");
+    expect((context as unknown as { sessions: Map<string, unknown> }).sessions.has("s1")).toBe(false);
+  });
+
+  it("substrate/steering: handler delegates to the port intake and validates the wire shape", async () => {
+    const receiveSteering = vi.fn((request: unknown) => ({ status: "accepted", requestId: (request as { requestId: string }).requestId }));
+    const context = {
+      substrate: { attachStatus: () => [], steeringPause: () => { throw new Error("unused"); }, receiveSteering },
+    } as unknown as KanbanOSProtocolAgentServerContext;
+    await expect(
+      receiveSubstrateSteering(context, { requestId: "r1", targetSessionId: "s1", fromAgentId: "agent:x", message: "hi", fromAgentToken: "t" }),
+    ).resolves.toEqual({ status: "accepted", requestId: "r1" });
+    await expect(receiveSubstrateSteering(context, { requestId: "r1" })).rejects.toMatchObject({ code: -32602 });
+    await expect(
+      receiveSubstrateSteering({} as unknown as KanbanOSProtocolAgentServerContext, { requestId: "r1", targetSessionId: "s1", fromAgentId: "a", message: "hi" }),
+    ).rejects.toMatchObject({ code: -32023 });
   });
 
   it("rejects an unknown tool id and a missing source", async () => {

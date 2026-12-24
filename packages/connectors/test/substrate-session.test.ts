@@ -445,6 +445,14 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     expect(removeSubstrateMcpEntry({ substrate: { type: "http", url: "127.0.0.1:7410 substrate" } } as never)).toEqual({});
   });
 
+  it("F-6: IPv4-mapped IPv6 loopback spellings of 7410 are evicted", () => {
+    for (const url of ["http://[::ffff:127.0.0.1]:7410/", "http://[::ffff:7f00:1]:7410/", "http://[0:0:0:0:0:ffff:7f00:1]:7410/"]) {
+      expect(removeSubstrateMcpEntry({ substrate: { type: "http", url } } as never), url).toEqual({});
+    }
+    const distinct = { type: "http", url: "http://[::ffff:127.0.0.1]:9999/" };
+    expect(removeSubstrateMcpEntry({ substrate: distinct } as never)).toEqual({ substrate: distinct });
+  });
+
   it("F-2: https and alternate loopback spellings of 7410 are evicted", () => {
     for (const url of [
       "https://127.0.0.1:7410/",
@@ -480,6 +488,25 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
       now.mockRestore();
     }
     expect(registry.hasVerifiedAttach("s1")).toBe(true);
+  });
+
+  it("F-2: toggle cycle and retryNow clear a 401 credential rejection without notifyCredentialAvailable", async () => {
+    let registerCalls = 0;
+    const register = vi.fn(async ({ sessionId }: { sessionId: string }) => {
+      registerCalls += 1;
+      if (registerCalls === 1) throw new SubstrateCredentialRejectedError();
+      return { agentId: `agent:${sessionId}` };
+    });
+    const { registry, scheduler } = setup({ register });
+    registry.handleSessionStart("s1");
+    scheduler.flushNext();
+    await settle();
+    expect(registry.getStatus("s1")?.state).toBe("needs-credentials");
+    registry.setEnabled(false);
+    registry.setEnabled(true);
+    scheduler.flushNext();
+    await settle();
+    expect(registry.getStatus("s1")?.state).toBe("attached");
   });
 
   it("F-5: setEnabled(true) reschedules re-verify anchored to verifiedAt, not now+interval", async () => {

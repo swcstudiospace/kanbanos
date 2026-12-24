@@ -1441,6 +1441,9 @@ export async function runKanbanOSProtocolAgent(
   // do not flip verified-attach (pause toggles, identical re-verify) must not
   // re-prepare/reconcile the substrate entry (tool flap).
   const substrateMcpTrustedBySession = new Map<string, boolean>();
+  // F-4/F-5: per-session epoch guarding in-flight refresh/retry/evict closures, and
+  // entries are deleted on endSession/eviction so the map cannot grow unboundedly.
+  const substrateMcpEpochBySession = new Map<string, number>();
   const substrateRegistry = new SubstrateSessionRegistry({
     enabled: () => substrateEnabledFlag,
     // F-43: host-supplied env (same channel as KANBANOS_SUBSTRATE_ENABLED / connector boot) wins over process.env.
@@ -1472,7 +1475,11 @@ export async function runKanbanOSProtocolAgent(
           status.agentId === request.fromAgentId &&
           status.sessionId !== request.targetSessionId,
       );
-      if (senders.length !== 1) return false;
+      if (senders.length > 1) return false;
+      // F-1: an external agent (no local attached record) arrives relayed by Substrate over
+      // the trusted Host protocol channel; claiming a LOCAL agent's id without its token
+      // is rejected below, but a genuinely external sender is not impersonating anyone.
+      if (senders.length === 0) return true;
       const expected = registry.steeringTokenFor(senders[0]!.sessionId);
       if (expected === undefined || expected === "") return false;
       const actualBuf = Buffer.from(request.fromAgentToken);
@@ -1492,8 +1499,14 @@ export async function runKanbanOSProtocolAgent(
       // F-85: only refresh when verified-attach actually flips; non-flipping
       // transitions (steering pause, identical re-verification) leave the entry alone.
       const trusted = status.state === "attached";
-      if (substrateMcpTrustedBySession.get(status.sessionId) === trusted) return;
+      // F-5: absent marker means untrusted — a first `attaching` publish must not refresh.
+      if ((substrateMcpTrustedBySession.get(status.sessionId) ?? false) === trusted) return;
       substrateMcpTrustedBySession.set(status.sessionId, trusted);
+      const epoch = (substrateMcpEpochBySession.get(status.sessionId) ?? 0) + 1;
+      substrateMcpEpochBySession.set(status.sessionId, epoch);
+      const isCurrent = () =>
+        substrateMcpEpochBySession.get(status.sessionId) === epoch &&
+        (substrateMcpTrustedBySession.get(status.sessionId) ?? false) === trusted;
       // F-79: surface and retry once instead of silently leaving stale MCP trust.
       // F-88: when flipping away from attached and the evicting refresh still
       // fails after the retry, evict the live session (toolkit F-76 parity) —
@@ -1507,9 +1520,11 @@ export async function runKanbanOSProtocolAgent(
             sessionId: status.sessionId,
             errorType: error instanceof Error ? error.name : typeof error,
           });
+          if (!isCurrent()) return;
           try {
             await serverForCleanup?.refreshSessionMcpTrust(status.sessionId);
           } catch (retryError) {
+            if (!isCurrent()) return;
             logger.warn("Substrate session MCP trust refresh retry failed", {
               event: "kanbanos_protocol.substrate.mcp_trust_refresh_retry_failed",
               sessionId: status.sessionId,
@@ -1521,8 +1536,11 @@ export async function runKanbanOSProtocolAgent(
               // so publishes for the evicted session do not refresh a deleted session.
               try {
                 await serverForCleanup?.evictSessionForFailedMcpRevocation(status.sessionId);
-                substrateMcpTrustedBySession.set(status.sessionId, false);
+                if (!isCurrent()) return;
+                substrateMcpTrustedBySession.delete(status.sessionId);
+                substrateMcpEpochBySession.delete(status.sessionId);
               } catch (evictError) {
+                if (!isCurrent()) return;
                 substrateMcpTrustedBySession.set(status.sessionId, true);
                 logger.warn("Substrate session eviction after failed MCP revocation failed", {
                   event: "kanbanos_protocol.substrate.evict_failed",
@@ -1532,7 +1550,7 @@ export async function runKanbanOSProtocolAgent(
               }
             } else {
               // Allow a later status publish to re-attempt merging the entry.
-              substrateMcpTrustedBySession.set(status.sessionId, false);
+              if (isCurrent()) substrateMcpTrustedBySession.set(status.sessionId, false);
             }
           }
         }
@@ -1550,7 +1568,14 @@ export async function runKanbanOSProtocolAgent(
       return substrateRegistry.listStatuses();
     },
     steeringPause: (id: string, paused: boolean) => substrateRegistry.setSteeringPaused(id, paused),
-    endSession: (id: string) => substrateRegistry.endSession(id),
+    // F-1: production intake feeding the registry pending queue drained at turn boundaries.
+    receiveSteering: (request: Parameters<typeof substrateRegistry.receiveSteering>[0]) =>
+      substrateRegistry.receiveSteering(request),
+    endSession: (id: string) => {
+      substrateMcpTrustedBySession.delete(id);
+      substrateMcpEpochBySession.delete(id);
+      substrateRegistry.endSession(id);
+    },
   };
   // SessionStart 内置 hook：runtime 在会话创建边界同步派发，handler 只做本地登记
   // （≤50ms 预算、不等网络），probe/register 由注册表后台完成。重复派发由注册表
@@ -2044,6 +2069,8 @@ export async function runKanbanOSProtocolAgent(
           // 开 → 后台重新 attach 存活会话（规格 U3b Product rules）。
           if (id === "substrate") {
             substrateEnabledFlag = enabled;
+            // F-2: a credential supplied since a 401/missing-credential start re-triggers attach.
+            if (enabled) substrateRegistry.notifyCredentialAvailable();
             substrateRegistry.setEnabled(enabled);
           }
           // 关闭立即体现在快照里；启用后必须等重新探测结束，调用方才能看到 ready/unavailable 而不是停在 disabled。

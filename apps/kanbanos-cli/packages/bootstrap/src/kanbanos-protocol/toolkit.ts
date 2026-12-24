@@ -6,6 +6,8 @@ import {
   kanbanosProtocolErrorCodes,
   kanbanosSteeringPauseParamsSchema,
   kanbanosSteeringPauseResultSchema,
+  kanbanosSteeringReceiveResultSchema,
+  kanbanosSteeringRequestSchema,
   kanbanosSubstrateAttachStatusParamsSchema,
   kanbanosSubstrateAttachStatusResultSchema,
   kanbanosToolkitSnapshotParamsSchema,
@@ -13,6 +15,7 @@ import {
   kanbanosToolkitToggleParamsSchema,
   kanbanosToolkitToggleResultSchema,
   type KanbanOSSteeringPauseResult,
+  type KanbanOSSteeringReceiveResult,
   type KanbanOSSubstrateAttachStatusResult,
   type KanbanOSToolkitSnapshot,
   type KanbanOSToolkitToggleResult,
@@ -78,6 +81,18 @@ export async function pauseSubstrateSteering(
   }
 }
 
+/** `substrate/steering`: production intake into the registry pending queue (drained at turn boundaries). */
+export async function receiveSubstrateSteering(
+  context: KanbanOSProtocolAgentServerContext,
+  rawParams: unknown,
+): Promise<KanbanOSSteeringReceiveResult> {
+  const params = parseParams(kanbanosSteeringRequestSchema, rawParams);
+  if (context.substrate?.receiveSteering === undefined) {
+    throw new ProtocolRequestError(-32023, "Substrate session registry is not configured in this process");
+  }
+  return kanbanosSteeringReceiveResultSchema.parse(context.substrate.receiveSteering(params));
+}
+
 export async function toggleToolkitTool(
   context: KanbanOSProtocolAgentServerContext,
   rawParams: unknown,
@@ -124,6 +139,7 @@ export async function toggleToolkitTool(
           // F-7: close before dropping the record; a close failure propagates
           // (record retained for retry) instead of orphaning the app.
           await record.app.close?.();
+          try { context.v4Gateway?.disposeSession(sessionId); } catch { /* eviction continues */ }
           try { context.substrate?.endSession?.(sessionId); } catch { /* eviction continues */ }
           context.sessions.delete(sessionId);
           throw error;

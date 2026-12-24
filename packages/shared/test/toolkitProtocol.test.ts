@@ -217,6 +217,14 @@ describe("toolkit protocol validators", () => {
     ).toBe(true);
   });
 
+  it("registers substrate/steering intake with token-capable strict contracts", () => {
+    expect(kanbanosProtocolMethods.substrateSteering).toBe(KANBANOS_TOOLKIT_METHODS.substrateSteering);
+    expect(kanbanosProtocolSessionMethodContracts[kanbanosProtocolMethods.substrateSteering]).toBeDefined();
+    expect(
+      kanbanosSteeringRequestSchema.safeParse({ requestId: "r", targetSessionId: "s", fromAgentId: "a", message: "hi", fromAgentToken: "t" }).success,
+    ).toBe(true);
+  });
+
   it("only allows the derived board columns", () => {
     expect(
       kanbanosBoardSnapshotResultSchema.safeParse({

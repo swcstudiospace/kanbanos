@@ -25,6 +25,8 @@ import {
   kanbanosSubstrateAttachStatusResultSchema,
   kanbanosSteeringPauseParamsSchema,
   kanbanosSteeringPauseResultSchema,
+  kanbanosSteeringReceiveResultSchema,
+  kanbanosSteeringRequestSchema,
 } from "./toolkit.js";
 import {
   kanbanosMuseBridgeConnectParamsSchema,
@@ -4559,6 +4561,7 @@ export const kanbanosProtocolMethods = {
   toolkitToggle: "toolkit/toggle",
   substrateAttachStatus: "substrate/attachStatus",
   substrateSteeringPause: "substrate/steeringPause",
+  substrateSteering: "substrate/steering",
   // Provider 登录会话（首次启动引导与设置共用；规格 specs/provider-onboarding.md）。
   providerLoginCatalog: "provider/loginCatalog",
   providerLoginBegin: "provider/loginBegin",
@@ -4736,6 +4739,10 @@ export const kanbanosProtocolSessionMethodContracts = {
   [kanbanosProtocolMethods.substrateSteeringPause]: {
     params: kanbanosSteeringPauseParamsSchema,
     result: kanbanosSteeringPauseResultSchema,
+  },
+  [kanbanosProtocolMethods.substrateSteering]: {
+    params: kanbanosSteeringRequestSchema,
+    result: kanbanosSteeringReceiveResultSchema,
   },
   [kanbanosProtocolMethods.providerLoginCatalog]: {
     params: kanbanosProviderLoginCatalogParamsSchema,

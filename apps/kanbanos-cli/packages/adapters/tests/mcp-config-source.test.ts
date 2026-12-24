@@ -47,3 +47,37 @@ it.each([null, undefined, 0])(
     }
   },
 );
+
+it("refreshedSnapshot: prepare re-runs on read when live state flips, without a file change", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mcp-refreshed-snapshot-"));
+  const config = join(root, "config.json");
+  await writeFile(config, JSON.stringify({ mcp: { servers: {} } }));
+  let substrateOn = false;
+  const source = await createDynamicMcpConfigSource({
+    configPaths: [config],
+    userConfigPath: config,
+    pluginStorageRoot: join(root, "plugins"),
+    pluginRoots: [],
+    workingDirectory: root,
+    prepare: (servers, _pluginServers, enabled) => ({
+      enabled,
+      servers: substrateOn
+        ? { ...servers, substrate: { type: "http", url: "http://127.0.0.1:7410/" } as never }
+        : servers,
+    }),
+  });
+  try {
+    expect(source.getSnapshot().servers.substrate).toBeUndefined();
+    const notified = Promise.withResolvers<void>();
+    source.subscribe(() => {
+      if (source.getSnapshot().servers.substrate) notified.resolve();
+    });
+    substrateOn = true;
+    expect(source.getSnapshot().servers.substrate).toBeDefined();
+    await notified.promise;
+  } finally {
+    source.close();
+    await rm(root, { recursive: true, force: true });
+    watchers.length = 0;
+  }
+});

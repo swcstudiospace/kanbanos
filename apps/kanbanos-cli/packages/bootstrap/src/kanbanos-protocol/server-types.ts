@@ -213,6 +213,14 @@ export interface KanbanOSProtocolSubstratePort {
    * handler 将其映射为协议错误且不新建任何状态。
    */
   steeringPause(sessionId: string, paused: boolean): KanbanOSSubstrateAttachStatus;
+  /** Live Session Steering intake (`substrate/steering`); absent when unconfigured. */
+  receiveSteering?(request: {
+    requestId: string;
+    targetSessionId: string;
+    fromAgentId: string;
+    message: string;
+    fromAgentToken?: string;
+  }): { status: "accepted"; requestId: string } | { status: "dropped"; requestId: string; reason: string };
   /**
    * 会话 runtime 释放时摘除注册表记录（ghost session 清理）；缺席时记录随进程存活。
    */

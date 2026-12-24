@@ -14,8 +14,7 @@
  * against the shared wire schema before it reaches the renderer.
  */
 import { spawn, type ChildProcess } from "node:child_process";
-import { readFileSync, readdirSync, readlinkSync } from "node:fs";
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { get as httpGet } from "node:http";
 import { createServer } from "node:net";
 
@@ -164,8 +163,6 @@ export interface PhoenixSupervisorOptions {
   readonly baseEnv?: NodeJS.ProcessEnv;
   /** Ephemeral fallback port source; injectable seam for pre-flight failure tests. */
   readonly ephemeralPort?: () => Promise<number>;
-  /** Port-ownership proof (pid owns listening loopback port). Default: Linux /proc check. Injectable seam so the unverifiable-ownership (non-Linux) path can be tested fail-closed. */
-  readonly ownsLoopbackPort?: (pid: number, port: number) => boolean;
 }
 
 type LaunchOutcome =
@@ -189,36 +186,6 @@ function portInUse(port: number): Promise<boolean> {
       probe.close(() => resolve(false));
     });
   });
-}
-
-/** F-68: best-effort Linux ownership proof — pid's fd table holds the listening socket inode for the port in /proc/net/tcp{,6}. Unverifiable (non-Linux, races) returns false, so classification falls back to timeout/retry. */
-function childOwnsLoopbackPort(pid: number, port: number): boolean {
-  try {
-    const inodes = new Set<string>();
-    for (const table of ["/proc/net/tcp", "/proc/net/tcp6"]) {
-      let rows: string[];
-      try { rows = readFileSync(table, "utf8").split("\n"); } catch { continue; }
-      for (const row of rows) {
-        const cols = row.trim().split(/\s+/);
-        const local = cols[1] ?? "";
-        const state = cols[3] ?? "";
-        if (state !== "0A") continue;
-        const localPort = Number.parseInt(local.split(":").pop() ?? "", 16);
-        if (localPort === port && cols[9]) inodes.add(cols[9]);
-      }
-    }
-    if (inodes.size === 0) return false;
-    for (const fd of readdirSync(`/proc/${pid}/fd`)) {
-      try {
-        const target = readlinkSync(`/proc/${pid}/fd/${fd}`);
-        const m = /^socket:\[(\d+)\]$/.exec(target);
-        if (m && inodes.has(m[1]!)) return true;
-      } catch { /* fd closed meanwhile */ }
-    }
-    return false;
-  } catch {
-    return false;
-  }
 }
 
 /** An OS-assigned free loopback port: bind `127.0.0.1:0`, read the port, release. */
@@ -249,7 +216,6 @@ export class PhoenixSupervisor {
   readonly #terminateGraceMs: number;
   readonly #baseEnv: NodeJS.ProcessEnv;
   readonly #ephemeralPort: () => Promise<number>;
-  readonly #ownsLoopbackPort: (pid: number, port: number) => boolean;
 
   #phase: PhoenixSupervisorPhase = "absent";
   #child: ChildProcess | null = null;
@@ -283,7 +249,6 @@ export class PhoenixSupervisor {
     this.#terminateGraceMs = options.terminateGraceMs ?? PHOENIX_TERMINATE_GRACE_MS;
     this.#baseEnv = options.baseEnv ?? process.env;
     this.#ephemeralPort = options.ephemeralPort ?? ephemeralPort;
-    this.#ownsLoopbackPort = options.ownsLoopbackPort ?? childOwnsLoopbackPort;
   }
 
   get phase(): PhoenixSupervisorPhase {
@@ -553,27 +518,10 @@ export class PhoenixSupervisor {
         return;
       }
       if (outcome.kind === "bearer_rejected") {
-        // F-49: pid+bad-proof can be a TOCTOU squatter that guessed/observed the sequential
-        // child pid, not proof our child rejected the bearer. Never settle terminally on
-        // first sight: fall through to the bounded retry below (fallback port when the
-        // preferred port is occupied), failing as bearer_rejected only at the launch cap.
-      }
-      if (outcome.kind === "squatted") {
-        // F-77: a squatter answered with the observed child pid + bad proof but our child
-        // does not own the port. The probe-release/preferred race must not consume the
-        // launch cap or settle non-retryable: refund the attempt and retry on a fresh
-        // ephemeral port (squatter cannot pre-know it), bounded by squatRetries.
-        if (this.#launchAttempts > 0) this.#launchAttempts -= 1;
-        if (squatRetries < this.#maxLaunchAttempts && !this.#stopRequested) {
-          squatRetries += 1;
-          port = await this.#ephemeralPort();
-          source = "fallback";
-          this.#portSource = source;
-          this.#chosenPort = port;
-          continue;
-        }
+        // Spec §4/§supervision step 2: an authenticated probe answered 401 is terminal —
+        // stop the child (terminated above), settle bearer_rejected, no retry this boot.
         this.#failureReason = "bearer_rejected";
-        this.#failureRetryable = true;
+        this.#failureRetryable = false;
         this.#phase = this.#stopRequested ? "stopped" : "failed";
         return;
       }
@@ -653,7 +601,7 @@ export class PhoenixSupervisor {
     };
     child.once("exit", handlePostReadyCrash);
 
-    const probe = this.#probeUntilReady(port, header, child.pid ?? null, () => exited);
+    const probe = this.#probeUntilReady(port, header, () => exited);
     const outcome = await Promise.race([
       probe,
       childSettled.then((): LaunchOutcome => {
@@ -680,99 +628,51 @@ export class PhoenixSupervisor {
   }
 
   /**
-   * Polls readiness with a pid-bound challenge (F-20): each probe sends a fresh nonce
-   * (never the bearer) and readiness requires HMAC(bearer, nonce) plus the spawned
-   * child's pid in the response headers. A squatter on the port learns no bearer and
-   * cannot forge either value.
+   * Spec readiness (§supervision step 2 + obligations): Phoenix requires
+   * `Authorization: Bearer <token>` on every route. Each poll first probes
+   * unauthenticated — a spec Phoenix answers 401, proving it enforces the bearer
+   * (an impostor returning bare 200 never becomes ready) — then probes with the
+   * bearer: an authenticated 2xx is ready, an authenticated 401 is the terminal
+   * `bearer_rejected`. No supervisor-invented challenge/proof/pid headers.
    */
   async #probeUntilReady(
     port: number,
     header: string | null,
-    childPid: number | null,
     isExited: () => boolean,
   ): Promise<LaunchOutcome> {
-    const token = header === null ? null : header.slice("Bearer ".length);
     const deadline = Date.now() + this.#readyTimeoutMs;
-    // F-59: consecutive pid+bad-proof polls required before classifying as
-    // bearer_rejected, so a transient TOCTOU squatter that briefly answers with a
-    // guessed sequential pid cannot force a terminal rejection on the first poll.
-    let badProofStreak = 0;
     while (Date.now() < deadline) {
       if (isExited() || this.#stopRequested) return { kind: "exited" };
+      const budget = () => Math.max(1, Math.min(this.#readyProbeIntervalMs, deadline - Date.now()));
       try {
-        const nonce = randomBytes(32).toString("hex");
-        const { status, proof, pid } = await this.#probeOnce(port, nonce, Math.max(1, Math.min(this.#readyProbeIntervalMs, deadline - Date.now())));
-        // F-32: a bare status (401 included) proves nothing about who answered — a TOCTOU squatter
-        // must not permanently fail supervision as `bearer_rejected`. Only a response carrying the
-        // spawned child's pid with a bad proof is a genuine bearer rejection; anything else loops.
-        const expected = token === null ? "" : createHmac("sha256", token).update(nonce).digest("hex");
-        const proofBuf = Buffer.from(proof.toLowerCase());
-        const expectedBuf = Buffer.from(expected);
-        const proofOk =
-          expectedBuf.length > 0 &&
-          proofBuf.length === expectedBuf.length &&
-          timingSafeEqual(proofBuf, expectedBuf);
-        const pidOk = childPid !== null && pid === String(childPid);
-        if ((proof !== "" || pid !== "") && pidOk && !proofOk) {
-          // F-68: pid is observable/guessable (/proc), so pid+bad-proof — however many
-          // polls — never settles bearer_rejected early. Keep polling until child exit
-          // (bind failure vs squatter) or the deadline; classify only at the deadline
-          // and only if the still-live child verifiably owns the listening port.
-          badProofStreak += 1;
-          await sleep(this.#readyProbeIntervalMs);
-          continue;
+        const unauthenticated = await this.#probeOnce(port, null, budget());
+        if (unauthenticated === 401 && header !== null) {
+          const authenticated = await this.#probeOnce(port, header, budget());
+          if (authenticated === 401) return { kind: "bearer_rejected" };
+          if (authenticated >= 200 && authenticated < 300 && !isExited() && this.#child !== null && this.#child.exitCode === null) {
+            return { kind: "ready" };
+          }
         }
-        badProofStreak = 0;
-        // F-86: proof+pid alone is not ownership — the bearer travels via the child's
-        // env, readable same-user via /proc/<pid>/environ, so a squatter that wins the
-        // pre-flight TOCTOU race can forge a correct HMAC while our child is still
-        // starting. Where /proc ownership is verifiable (Linux, as on the deadline
-        // path), settle ready only when the child verifiably owns the listening port;
-        // otherwise keep polling (deadline classification then retries on a fresh port).
-        if (status >= 200 && status < 300 && proofOk && pidOk && childPid !== null && this.#ownsLoopbackPort(childPid, port) && !isExited() && this.#child !== null && this.#child.exitCode === null) {
-          return { kind: "ready" };
-        }
-        await sleep(this.#readyProbeIntervalMs);
       } catch {
-        badProofStreak = 0;
-        await sleep(this.#readyProbeIntervalMs);
+        // Not listening yet / transient probe failure: keep polling to the deadline.
       }
-    }
-    if (
-      badProofStreak >= 3 &&
-      !isExited() &&
-      this.#child !== null &&
-      this.#child.exitCode === null &&
-      this.#child.signalCode === null &&
-      childPid !== null
-    ) {
-      // F-77: pid+bad-proof from a responder our child does not own the port for is a
-      // squatter (pid is observable via /proc), not a genuine bearer rejection.
-      return this.#ownsLoopbackPort(childPid, port) ? { kind: "bearer_rejected" } : { kind: "squatted" };
+      await sleep(this.#readyProbeIntervalMs);
     }
     return { kind: "timeout" };
   }
 
-  #probeOnce(
-    port: number,
-    nonce: string,
-    timeoutMs: number,
-  ): Promise<{ status: number; proof: string; pid: string }> {
+  #probeOnce(port: number, authorization: string | null, timeoutMs: number): Promise<number> {
     return new Promise((resolve, reject) => {
       const request = httpGet(
         {
           host: PHOENIX_LOOPBACK_HOST,
           port,
           path: "/",
-          headers: { "x-kanbanos-swarm-challenge": nonce },
+          headers: authorization === null ? {} : { authorization },
         },
         (response) => {
           response.resume();
-          resolve({
-            status: response.statusCode ?? 0,
-            proof: String(response.headers["x-kanbanos-swarm-proof"] ?? ""),
-            pid: String(response.headers["x-kanbanos-phoenix-pid"] ?? ""),
-          });
+          resolve(response.statusCode ?? 0);
         },
       );
       request.once("error", reject);
