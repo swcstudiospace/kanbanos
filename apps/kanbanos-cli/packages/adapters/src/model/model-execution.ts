@@ -375,14 +375,40 @@ export class AiSdkModelExecution {
           // URL.origin normalizes explicit default ports, so :80 vs
           // implicit compare equal here.
           configuredOrigin = configured.origin;
+          // F-10: the fetch-time pin is the configured base family (SDK-built
+          // URLs append their operation path to the base, e.g. an exact
+          // `/api` base serves `/api/...`); save-time exactness for `/api`
+          // lives in assertValidLocalBaseUrl, redirects stay under this pin.
           configuredBasePathValue = configured.pathname.replace(/\/+$/, "");
           if (configuredBasePathValue === "") {
             // Root base: pin to the SDK request's first path segment so a
             // same-origin redirect cannot hop families (e.g. /v1 -> /api/admin).
-            const firstSegment = parsed.pathname
-              .split("/")
-              .find((segment) => segment !== "" && segment !== "." && segment !== "..");
-            configuredBasePathValue = firstSegment ? `/${firstSegment}` : "/";
+            // F-18: fully decode the segment before pinning — an encoded
+            // segment must not become a tautological pin that downstream
+            // half-decodes; undecodable/dot/separator segments pin to "/".
+            let firstSegment =
+              parsed.pathname.split("/").find((segment) => segment !== "") ?? "";
+            try {
+              for (
+                let i = 0;
+                i < 8 && firstSegment !== "" && /%[0-9a-fA-F]{2}/.test(firstSegment);
+                i += 1
+              ) {
+                const decoded = decodeURIComponent(firstSegment);
+                if (decoded === firstSegment) break;
+                firstSegment = decoded;
+              }
+            } catch {
+              firstSegment = "";
+            }
+            configuredBasePathValue =
+              firstSegment &&
+              firstSegment !== "." &&
+              firstSegment !== ".." &&
+              !firstSegment.includes("/") &&
+              !firstSegment.includes("\\")
+                ? `/${firstSegment}`
+                : "/";
           }
         } catch {
           // An unparseable baseURL fails closed here. A parseable
@@ -419,7 +445,10 @@ export class AiSdkModelExecution {
             const isPrivateIpv4 =
               getIpAddressVersion(ipHost) === 4 &&
               getPublicEgressIpBlockReason(ipHost) !== undefined;
+            // F-6: a zone-id suffix on a non-IPv6 host fails closed as
+            // local-looking instead of falling through as a DNS name.
             const looksLocal =
+              (!isIpv6 && host.includes("%")) ||
               host === "localhost" ||
               host.endsWith(".localhost") ||
               host === "metadata.google.internal" ||
@@ -443,19 +472,29 @@ export class AiSdkModelExecution {
           configuredOrigin = configured.origin;
         }
       }
-      if (isLocal && parsed.origin !== configuredOrigin) {
+      // F-17: compare origins after stripping any trailing FQDN dot from
+      // the host (`provider.example.com.`), which URL.origin preserves.
+      const parsedOrigin = normalizeProviderOrigin(parsed.origin);
+      const pinnedOrigin = configuredOrigin
+        ? normalizeProviderOrigin(configuredOrigin)
+        : undefined;
+      if (isLocal && parsedOrigin !== pinnedOrigin) {
         throw new Error(`本地供应商请求 origin 与配置不一致: ${parsed.origin}`);
       }
       // Non-local: the SDK-built request URL must stay on the configured
       // origin; locality from baseURL alone must not let a rewritten URL
       // reach an attacker-chosen public host. Sole exception: the GitLab
-      // Duo wrapper rewrites gitlab.com requests to cloud.gitlab.com.
+      // Duo wrapper rewrites gitlab.com requests to the duo anthropic
+      // proxy on cloud.gitlab.com.
+      // F-2: pin the exemption to the duo proxy path
+      // (/ai/v1/proxy/anthropic/..., see gitlab-duo-fetch), not origin alone.
       const isGitLabDuoRewrite =
         providerConfig.providerOptions?.apiFormat === "gitlab-duo-agent" &&
-        parsed.origin === "https://cloud.gitlab.com" &&
-        configuredOrigin !== undefined &&
-        new URL(configuredOrigin).hostname === "gitlab.com";
-      if (!isLocal && configuredOrigin && parsed.origin !== configuredOrigin && !isGitLabDuoRewrite) {
+        parsedOrigin === "https://cloud.gitlab.com" &&
+        parsed.pathname.startsWith("/ai/v1/proxy/anthropic/") &&
+        pinnedOrigin !== undefined &&
+        new URL(pinnedOrigin).hostname === "gitlab.com";
+      if (!isLocal && pinnedOrigin && parsedOrigin !== pinnedOrigin && !isGitLabDuoRewrite) {
         throw new Error(`供应商请求 origin 与配置不一致: ${parsed.origin}`);
       }
       const assertDestination = isLocal
@@ -491,8 +530,11 @@ export class AiSdkModelExecution {
         Agent: new (options: unknown) => unknown;
         fetch: (input: string, init?: RequestInit) => Promise<Response>;
       }> | undefined;
+      // F-14/F-15: variable specifier + @vite-ignore so bundlers do not
+      // statically resolve the Node-only undici package at build time.
+      const undiciSpecifier: string = "undici";
       const loadUndici = () =>
-        (undiciPromise ??= import("undici" as string) as Promise<{
+        (undiciPromise ??= import(/* @vite-ignore */ undiciSpecifier) as Promise<{
           Agent: new (options: unknown) => unknown;
           fetch: (input: string, init?: RequestInit) => Promise<Response>;
         }>);
@@ -759,6 +801,17 @@ function hasHeader(headers: Record<string, string> | undefined, name: string): b
   }
   const normalizedName = name.toLowerCase();
   return Object.keys(headers).some((key) => key.toLowerCase() === normalizedName);
+}
+
+/** Strip trailing FQDN dots from an origin's host for pin comparison (F-17). */
+function normalizeProviderOrigin(value: string): string {
+  try {
+    const url = new URL(value);
+    url.hostname = url.hostname.replace(/\.+$/, "");
+    return url.origin;
+  } catch {
+    return value;
+  }
 }
 
 /** 仅当配置的 baseURL 指向 chatgpt.com 时才注入 codex 头（account id 是标识符非秘密，但避免误发第三方端点）。 */

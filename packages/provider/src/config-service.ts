@@ -96,7 +96,19 @@ function writableProviderOverlay(
 const LOCAL_TEMPLATE_ID = "local";
 
 function parseIpv4Groups(hostname: string): readonly number[] | null {
-  const parts = hostname.split(".");
+  let candidate = hostname;
+  // Canonicalize IPv4 shorthand (octal/hex/integer/short forms) via the
+  // WHATWG URL parser before decimal parsing (F-3 anticipated this class):
+  // `0177.0.0.1` must classify as 127.0.0.1, not decimal 177.0.0.1.
+  if (/^[0-9a-fx.]+$/i.test(candidate)) {
+    try {
+      const canonical = new URL(`http://${candidate}`).hostname.toLowerCase().replace(/\.+$/, "");
+      if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(canonical)) candidate = canonical;
+    } catch {
+      // Keep the original candidate; the decimal parse below decides.
+    }
+  }
+  const parts = candidate.split(".");
   if (parts.length !== 4) return null;
   const octets = parts.map((part) => (/^\d{1,3}$/.test(part) ? Number(part) : Number.NaN));
   return octets.every((octet) => octet >= 0 && octet <= 255) ? octets : null;
@@ -332,11 +344,13 @@ function assertValidLocalHost(
         ? classifyIpv6Groups(ipv6)
         : "blocked"
       : "name";
-  // Only bare `localhost` (OS-defined loopback, no attacker DNS) is allowed
-  // as a name; `*.localhost` is rejected because subdomain resolution/
-  // rebinding is not pinned here and could smuggle a fetch to a blocked
-  // literal (link-local/metadata/CGNAT) that literal checks would reject.
-  const isLocalName = hostname === "localhost";
+  // Bare `localhost` and `*.localhost` names are allowed (F-9): RFC 6761
+  // reserves the whole `.localhost` tree for loopback, and fetch-time
+  // pinning re-validates resolved addresses (requireLocalAddresses in
+  // pinFetchTarget), so a name resolving off-machine fails closed there
+  // instead of being dialed unpinned. API keys stay restricted to bare
+  // `localhost`/literal loopback (see isLoopbackLocalBaseUrl).
+  const isLocalName = hostname === "localhost" || hostname.endsWith(".localhost");
   if (
     (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
     !hostname ||
@@ -556,7 +570,11 @@ async function dispatchFetch(
   if (dispatcher !== undefined) {
     if (options.pinnedFetch) return options.pinnedFetch(url, init);
     try {
-      const undici = (await import("undici" as string)) as {
+      // Variable specifier + @vite-ignore (F-14): bundlers must not try to
+      // resolve/statically include the Node-only undici build-time, since
+      // this module is also imported by the browser UI bundle.
+      const undiciSpecifier: string = "undici";
+      const undici = (await import(/* @vite-ignore */ undiciSpecifier)) as {
         fetch?: (input: string, init?: RequestInit) => Promise<Response>;
       };
       if (typeof undici.fetch === "function") return undici.fetch(url, init);
@@ -670,13 +688,12 @@ function withInitOverrides(
       [key: string]: unknown;
     };
     if (source.scheduler !== undefined) request.scheduler = source.scheduler;
-    // F-12: copy every other own enumerable extension field from the source
-    // (dispatcher/proxy/priority/…) so a body-strip rebuild cannot silently
-    // drop pinning on a cross-origin hop.
-    // F-8: Request extension fields are own properties, not enumerable
-    // entries; copy every own property (incl. dispatcher/duplex/scheduler).
-    for (const key of Object.getOwnPropertyNames(source)) {
-      if (key === "body") continue;
+    // F-13: copy only known extension fields from the source
+    // (dispatcher/duplex/scheduler/proxy/priority) so a body-strip rebuild
+    // cannot silently drop pinning on a cross-origin hop — bulk-copying
+    // every own property could also carry forged fields or standard
+    // accessors (url/method/bodyUsed) onto the rebuilt Request.
+    for (const key of ["dispatcher", "duplex", "scheduler", "proxy", "priority"]) {
       try {
         const value = (source as unknown as Record<string, unknown>)[key];
         if (value !== undefined) (request as Record<string, unknown>)[key] = value;
@@ -782,22 +799,22 @@ function deferPinnedDispatcherCloseUntilBodyDone(
       if (cancelled || pulling) return;
       pulling = true;
       try {
-        while (!cancelled && controller.desiredSize !== null && controller.desiredSize > 0) {
-          const { done, value } = await reader.read();
-          if (cancelled) return;
-          if (done) {
-            cleanup();
-            controller.close();
-            return;
-          }
-          try {
-            controller.enqueue(value);
-          } catch {
-            // F-10: downstream closed/cancelled — release dispatchers.
-            cleanup();
-            return;
-          }
-          if (controller.desiredSize === null || controller.desiredSize <= 0) break;
+        // F-11/F-12: exactly one chunk per pull — the stream runtime drives
+        // further pulls from downstream demand, so backpressure is never
+        // bypassed by reading/enqueueing ahead. Reading a tee'd clone to
+        // completion still drives this source to done (cleanup fires).
+        const { done, value } = await reader.read();
+        if (cancelled) return;
+        if (done) {
+          cleanup();
+          controller.close();
+          return;
+        }
+        try {
+          controller.enqueue(value);
+        } catch {
+          // F-10: downstream closed/cancelled — release dispatchers.
+          cleanup();
         }
       } catch (error) {
         if (!cancelled) {
@@ -874,6 +891,12 @@ async function pinFetchTarget(
 ): Promise<{ url: string; init: RequestInit; dispatcher?: unknown }> {
   const parsed = new URL(rawUrl);
   const hostname = stripHostDecorations(parsed.hostname);
+  // F-6: a zone-id suffix on a non-IPv6 literal (`127.0.0.1%eth0`) is not a
+  // DNS name to resolve — fail closed instead of falling through to the
+  // DNS branch, where it would be classified by name only.
+  if (hostname.includes("%") && !hostname.includes(":")) {
+    throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
+  }
   // F-4: bare `localhost` is OS-defined loopback — hand it to fetch as-is
   // (trying all OS addresses) instead of resolving it to a single literal
   // (often ::1) that may not match the listening family, and never require
@@ -1294,6 +1317,12 @@ export async function fetchLocalProviderUrl(
     let currentInit: RequestInit = normalized.init;
     let reusableBody = normalized.reusableBody;
     for (let hop = 0; hop <= 5; hop += 1) {
+      // F-11: honor cancellation between hops, not only inside assertDestination.
+      if (currentInit.signal?.aborted) {
+        throw currentInit.signal.reason instanceof Error
+          ? currentInit.signal.reason
+          : new Error("HTTP request was cancelled");
+      }
       const teed = teeReusableStreamBody(currentInit, reusableBody);
       currentInit = teed.init;
       reusableBody = teed.reusableBody;
@@ -1370,6 +1399,12 @@ export async function fetchProviderUrl(
     // F-1: never spread a Request into a plain object (loses method/headers/body/signal).
     let currentInit: RequestInit = normalized.init;
     for (let hop = 0; hop <= 5; hop += 1) {
+      // F-11: honor cancellation between hops, not only inside assertDestination.
+      if (currentInit.signal?.aborted) {
+        throw currentInit.signal.reason instanceof Error
+          ? currentInit.signal.reason
+          : new Error("HTTP request was cancelled");
+      }
       const teed = teeReusableStreamBody(currentInit, reusableBody);
       currentInit = teed.init;
       reusableBody = teed.reusableBody;

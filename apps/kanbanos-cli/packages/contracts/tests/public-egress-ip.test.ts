@@ -52,4 +52,43 @@ describe("public egress IP classifier", () => {
       expect(getPublicEgressIpBlockReason(address)).toBeUndefined();
     },
   );
+
+  it("blocks IPv4 shorthand loopback forms (F-3)", () => {
+    for (const address of ["0177.0.0.1", "0x7f.1", "2130706433", "127.1", "127.0.0.1."]) {
+      expect(getIpAddressVersion(address), address).toBe(4);
+      expect(getPublicEgressIpBlockReason(address), address).toMatchObject({
+        reason: "loopback IPv4 address",
+      });
+    }
+  });
+
+  it("allows public IPv4 shorthand and trailing-dot forms (F-3/F-24)", () => {
+    for (const address of ["8.8.8.8.", "0x08080808", "134744072"]) {
+      expect(getPublicEgressIpBlockReason(address), address).toBeUndefined();
+    }
+  });
+
+  it("classifies zone-id literals by bare address for every family (F-6/F-24)", () => {
+    expect(getPublicEgressIpBlockReason("127.0.0.1%eth0")).toMatchObject({
+      reason: "loopback IPv4 address",
+      version: 4,
+    });
+    expect(getPublicEgressIpBlockReason("127.0.0.1%25eth0")).toMatchObject({
+      reason: "loopback IPv4 address",
+    });
+    expect(getPublicEgressIpBlockReason("8.8.8.8%eth0")).toBeUndefined();
+    expect(getPublicEgressIpBlockReason("2606:4700:4700::1111%eth0")).toBeUndefined();
+    expect(getPublicEgressIpBlockReason("fe80::1%25eth0")).toMatchObject({
+      reason: "link-local IPv6 address",
+    });
+  });
+
+  it("rejects dotted-tail misparses (F-4)", () => {
+    expect(getPublicEgressIpBlockReason("1:2:3:4:5:6:1.2.3.4.5")).toMatchObject({
+      reason: "unparseable IPv6 address",
+    });
+    expect(getPublicEgressIpBlockReason("::ffff:999.1.1.1")).toMatchObject({
+      reason: "unparseable IPv6 address",
+    });
+  });
 });

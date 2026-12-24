@@ -504,4 +504,158 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     await response.body?.cancel();
     expect(close).toHaveBeenCalledTimes(1);
   });
+
+  it("allows *.localhost local bases and pins resolution to loopback at fetch (F-9)", async () => {
+    expect(() => assertValidLocalBaseUrl("http://foo.localhost:11434/v1")).not.toThrow();
+    expect(normalizeLocalBaseUrl("http://foo.localhost:11434/v1")).toBe(
+      "http://foo.localhost:11434/v1",
+    );
+    expect(() => assertValidPersistedLocalBaseUrl("http://foo.localhost:1337/v1")).not.toThrow();
+    const dispatcher = { close: () => Promise.resolve() };
+    const pinnedFetch = vi.fn(async () => new Response("ok", { status: 200 }));
+    const response = await fetchLocalProviderUrl(
+      "http://foo.localhost:11434/v1",
+      { method: "GET" },
+      {
+        assertDestination: async () => [{ address: "127.0.0.1", family: 4 }],
+        createPinnedDispatcher: async () => dispatcher,
+        pinnedFetch,
+      },
+    );
+    expect(pinnedFetch.mock.calls[0]?.[0]).toBe("http://foo.localhost:11434/v1");
+    await expect(response.text()).resolves.toBe("ok");
+    await expect(
+      fetchLocalProviderUrl(
+        "http://foo.localhost:11434/v1",
+        { method: "GET" },
+        {
+          assertDestination: async () => [{ address: "8.8.8.8", family: 4 }],
+          createPinnedDispatcher: async () => dispatcher,
+          pinnedFetch,
+        },
+      ),
+    ).rejects.toThrow();
+  });
+
+  it("pins https://localhost through a dispatcher while keeping the hostname (F-23)", async () => {
+    const dispatcher = { close: () => Promise.resolve() };
+    const createPinnedDispatcher = vi.fn(async () => dispatcher);
+    const pinnedFetch = vi.fn(async (url: string, init: RequestInit) => {
+      expect(url).toBe("https://localhost:11434/v1");
+      expect((init as RequestInit & { dispatcher?: unknown }).dispatcher).toBe(dispatcher);
+      return new Response("ok");
+    });
+    const response = await fetchLocalProviderUrl(
+      "https://localhost:11434/v1",
+      { method: "GET" },
+      {
+        assertDestination: async () => [
+          { address: "127.0.0.1", family: 4 },
+          { address: "::1", family: 6 },
+        ],
+        createPinnedDispatcher,
+        pinnedFetch,
+      },
+    );
+    expect(createPinnedDispatcher).toHaveBeenCalledTimes(1);
+    await expect(response.text()).resolves.toBe("ok");
+  });
+
+  it("closes the pinned dispatcher when a cloned body is read to completion (F-12)", async () => {
+    const close = vi.fn(() => Promise.resolve());
+    const response = await fetchProviderUrl(
+      undefined,
+      "https://provider.example.com/v1",
+      { method: "GET" },
+      {
+        assertDestination: async () => [{ address: "8.8.8.8", family: 4 }],
+        createPinnedDispatcher: async () => ({ close }),
+        pinnedFetch: vi.fn(async () => new Response("ok")),
+      },
+    );
+    const cloned = response.clone();
+    await expect(cloned.text()).resolves.toBe("ok");
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it("treats an exact /api configured base as the /api family pin, rejecting prefix trickery (F-10)", async () => {
+    let hop = 0;
+    globalThis.fetch = (async () => {
+      hop += 1;
+      if (hop === 1) {
+        return new Response(null, {
+          status: 307,
+          headers: { location: "/api/chat/completions" },
+        });
+      }
+      return new Response("ok", { status: 200 });
+    }) as typeof fetch;
+    const response = await fetchLocalProviderUrl(
+      "http://127.0.0.1:11434/api",
+      { method: "POST", body: "payload" },
+      { configuredBasePath: "/api" },
+    );
+    expect(response.status).toBe(200);
+    globalThis.fetch = (async () =>
+      new Response(null, {
+        status: 307,
+        headers: { location: "/apiary/admin" },
+      })) as typeof fetch;
+    await expect(
+      fetchLocalProviderUrl(
+        "http://127.0.0.1:11434/api",
+        { method: "POST", body: "payload" },
+        { configuredBasePath: "/api" },
+      ),
+    ).rejects.toThrow();
+  });
+
+  it("reclassifies IPv4-shorthand loopback addresses (F-3)", async () => {
+    globalThis.fetch = vi.fn() as typeof fetch;
+    await expect(
+      fetchProviderUrl(undefined, "https://0177.0.0.1/v1", { method: "GET" }),
+    ).rejects.toThrow();
+    await expect(
+      fetchProviderUrl(
+        undefined,
+        "https://provider.example.com/v1",
+        { method: "GET" },
+        {
+          assertDestination: async () => [{ address: "0177.0.0.1", family: 4 }],
+          createPinnedDispatcher: async () => ({}),
+          pinnedFetch: vi.fn(async () => new Response("ok")),
+        },
+      ),
+    ).rejects.toThrow();
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+
+  it("strips a Request string body and credentials on a cross-origin 307 (F-22)", async () => {
+    const seen: string[] = [];
+    let hop = 0;
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      const req = init instanceof Request ? init : new Request(_url as string, init);
+      seen.push(
+        `${req.method}:${req.headers.get("authorization")}:${await req.clone().text().catch(() => "")}`,
+      );
+      hop += 1;
+      if (hop === 1) {
+        return new Response(null, {
+          status: 307,
+          headers: { location: "https://example.com/next" },
+        });
+      }
+      return new Response("ok", { status: 200 });
+    }) as typeof fetch;
+    const request = new Request("https://8.8.8.8/v1", {
+      method: "POST",
+      headers: { Authorization: "Bearer [REDACTED]" },
+      body: "payload",
+    });
+    const response = await fetchProviderUrl(undefined, "https://8.8.8.8/v1", request);
+    expect(response.status).toBe(200);
+    expect(seen[0]).toContain("POST:Bearer secret:payload");
+    expect(seen[1]).toContain("POST:null:");
+    expect(seen[1]).not.toContain("payload");
+  });
 });

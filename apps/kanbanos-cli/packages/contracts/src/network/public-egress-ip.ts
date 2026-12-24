@@ -67,15 +67,29 @@ function parseIpLiteral(value: string): {
   ipv6Groups: readonly number[] | null;
 } {
   const normalized = normalizeIpAddressLiteral(value);
-  // Zone ids (%eth0, incl. URL-encoded %25eth0) classify by the bare address.
-  const bare = normalized.includes(":")
-    ? (normalized.replace(/%25/gi, "%").split("%")[0] ?? "")
-    : normalized;
-  if (bare.includes(":")) {
-    const ipv6Groups = parseIpv6Groups(bare);
+  // Zone ids (%eth0, incl. URL-encoded %25eth0) classify by the bare
+  // address for every literal family (F-6): a non-IPv6 value such as
+  // `127.0.0.1%eth0` must not fall through as a DNS name in callers that
+  // key locality off the parsed version.
+  const zoneless = normalized.replace(/%25/gi, "%").split("%")[0] ?? "";
+  if (zoneless.includes(":")) {
+    const ipv6Groups = parseIpv6Groups(zoneless);
     // Colon-containing stripped values are version 6 even when unparseable,
     // so version-based callers and the fail-closed block reason agree.
-    return { bare, version: 6, ipv6Groups };
+    return { bare: zoneless, version: 6, ipv6Groups };
+  }
+  // Canonicalize IPv4 shorthand (octal/hex/integer/short forms such as
+  // `0177.0.0.1`, `0x7f.1`, `2130706433`) via the WHATWG URL parser, which
+  // serializes them to a dotted quad (F-3). Restrict to the shorthand
+  // alphabet so ordinary DNS names are never rewritten.
+  let bare = zoneless;
+  if (/^[0-9a-fx.]+$/i.test(bare)) {
+    try {
+      const canonical = new URL(`http://${bare}`).hostname.toLowerCase().replace(/\.+$/, "");
+      if (isIP(canonical) === 4) bare = canonical;
+    } catch {
+      // Keep the bare value; its version stays 0 below.
+    }
   }
   return { bare, version: isIP(bare) as IpAddressVersion, ipv6Groups: null };
 }

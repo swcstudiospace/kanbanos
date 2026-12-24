@@ -35,7 +35,8 @@ const LOCAL_FORM_ENTER_DURATION_SECONDS = 0.18;
 const LOCAL_FORM_ENTER_EASING = [0.23, 1, 0.32, 1] as const;
 
 /**
- * 本地端点只允许字面 loopback/私有 IP 或 localhost/*.localhost（http/https 均可），
+ * 本地端点只允许字面 loopback/私有 IP 或 localhost/*.localhost（http/https 均可；
+ * *.localhost 仅可作 keyless 本地端点，API Key 仍只允许裸 localhost/字面 loopback），
  * 与服务端共用同一份校验（normalizeSharedLocalBaseUrl）；URL 内嵌凭据与
  * query/fragment 也拒绝。只返回校验后的规范 URL。
  */
@@ -169,13 +170,9 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
       const templateAccess = template.config.access;
       // 保存可选 Key：模板为 api-key 型时沿用其 type；本地 keyless 模板则合成 api-key
       // access 而非丢弃用户填写的 Key。非本地模板的 api-key 形状已由上面的守卫保证。
-      // F-77: never synthesize a persisted key for a non-loopback local
-      // endpoint (bare localhost/literal loopback only; *.localhost and
-      // private-LAN names can resolve off-machine and harvest the key).
-      if (apiKey && isLocal && !isLoopbackLocalBaseUrl(normalizedBaseUrl)) {
-        setError(intl.formatMessage({ id: "login.local.apiKeyLoopbackError" }));
-        return;
-      }
+      // F-77/F-20: the loopback-only key guard above already ran on this
+      // same immutable normalizedBaseUrl before setSaving(true); every
+      // return in this try is covered by the finally that resets saving.
       const access =
         apiKey && isApiKeyAccess(templateAccess)
           ? { type: templateAccess.type, apiKey }
@@ -277,8 +274,8 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
   if (selected) {
     return (
       <motion.form
-        initial={localFormMotion.initial}
-        animate={localFormMotion.animate}
+        initial={isLocalSelected ? localFormMotion.initial : false}
+        animate={isLocalSelected ? localFormMotion.animate : { opacity: 1, y: 0 }}
         className="flex flex-col gap-3"
         data-testid="provider-onboarding-key-form"
         onSubmit={(event) => {

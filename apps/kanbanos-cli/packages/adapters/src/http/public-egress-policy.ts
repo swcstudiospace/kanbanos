@@ -123,6 +123,11 @@ function normalizeHostname(hostname: string): string {
 }
 
 function getBlockedHostnameReason(hostname: string): string | undefined {
+  // F-6: a zone-id suffix on a non-IPv6 host is not a public DNS name —
+  // fail closed instead of handing it to the resolver as one.
+  if (hostname.includes("%") && !hostname.includes(":")) {
+    return `HTTP public egress blocked zone-id hostname ${hostname}`;
+  }
   // Fail closed for single-label (non-IP) hostnames: they resolve via
   // search domains / the local resolver and are not public FQDNs.
   if (getIpAddressVersion(hostname) === 0 && !hostname.includes(".")) {
