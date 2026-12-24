@@ -241,6 +241,16 @@ export async function toggleToolkitTool(
           try { capturedEpoch === undefined ? context.substrate?.endSession?.(sessionId) : context.substrate?.endSession?.(sessionId, capturedEpoch); } catch { /* continues */ }
           context.sessions.delete(sessionId);
           try { abortMcpUiToolCallsForSession(sessionId); clearMcpUiAppToolsForSession(context, sessionId); } catch { /* continues */ }
+          // F-4: mirror the main eviction — release+finish the gateway
+          // projection so no state keyed by sessionId survives reuse.
+          const lateReused = (): boolean => {
+            const c = context.sessions.get(sessionId);
+            if (c !== undefined) return c !== record;
+            const nowEpoch = context.substrate?.substrateEpoch?.(sessionId);
+            return nowEpoch !== undefined && nowEpoch !== capturedEpoch;
+          };
+          try { if (!lateReused()) await context.v4Gateway?.releaseSessionProjection(sessionId); } catch { /* continues */ }
+          try { if (!lateReused()) await context.v4Gateway?.finishSessionRelease(sessionId); } catch { /* continues */ }
           await boundedClose();
         };
         try {

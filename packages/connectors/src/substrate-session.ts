@@ -1295,13 +1295,10 @@ export class SubstrateSessionRegistry {
       // publishes nothing (no transition, no MCP-trust refresh / tool flap);
       // only a genuinely new attach (or a changed agentId) rotates + publishes.
       const sameAgent = wasAttached && agentId === previousAgentId;
-      // F-11: a genuine new attach under a changed agentId resets the seen-id
-      // set, so a session that hit the 512 cap is not permanently deaf.
-      // F-7: rotation — a genuine re-attach (not a same-agent periodic
-      // re-verify), an expiry-revoked re-attach, or a changed agentId clears
-      // the seen set, so a session that hit the 512 cap recovers instead of
-      // staying permanently deaf. Pending is discarded only on agent change.
-      if (!wasAttached || expiryRevoked || (previousAgentId !== undefined && agentId !== previousAgentId)) record.seenRequestIds.clear();
+      // F-5: never clear seenRequestIds on (re)attach — a requestId
+      // applied before a detach/expiry/agent flap must stay duplicate
+      // on redelivery, preserving per-session exactly-once semantics.
+      // Pending is discarded only on agent change (below).
       if (previousAgentId !== undefined && agentId !== previousAgentId) record.pending = [];
       record.registered = true;
       record.verifiedAt = Date.now();

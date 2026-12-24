@@ -2235,16 +2235,16 @@ export async function runKanbanOSProtocolAgent(
             hasStartupRealmPlugin: realmPlugin !== undefined,
           })
         ) {
-          // F-3: only the per-session provisioning path awaits the cleared disposal, bounded (race + bounded re-dispose) so a never-settling close cannot hang every later session.
-          if (clearedRealmDisposal !== undefined) {
-            await Promise.race([
-              clearedRealmDisposal.catch(() => false),
-              new Promise((resolve) => setTimeout(resolve, 1000)),
-            ]);
-            if (clearedRealmDisposalPlugin !== undefined) {
-              await disposePerSessionRealmPlugin(sessionRealmPlugins, clearedRealmDisposalPlugin, clearedRealmDisposalOnError, { closeTimeoutMs: 1000 });
-            }
-          }
+          // F-1: fail session creation closed until the cleared startup
+          // plugin's disposal has settled (await + bounded re-dispose);
+          // never provision concurrently with a never-settling close().
+          await assertClearedRealmDisposalSettled({
+            clearedDisposal: clearedRealmDisposal,
+            redispose: async () =>
+              clearedRealmDisposalPlugin === undefined
+                ? true
+                : disposePerSessionRealmPlugin(sessionRealmPlugins, clearedRealmDisposalPlugin, clearedRealmDisposalOnError, { closeTimeoutMs: 1000 }),
+          });
           const pluginEnv = buildPerSessionRealmEnv({
             sessionEnv: sessionEnvRaw,
             plan: appRealmEnvPlan,
@@ -2258,25 +2258,93 @@ export async function runKanbanOSProtocolAgent(
           });
           sessionRealmPlugins.push(perSessionRealmPlugin);
           const resolvedMode = await resolvePerSessionRealmPluginMode(perSessionRealmPlugin);
+          // F-3: record claimed vs effective mode so a session narrowed
+          // to a downgraded/read_only plugin is distinguishable in logs.
+          const claimedMode =
+            perSessionRealmClaim(sessionEnvRaw) ?? perSessionRealmClaim(preUltrathinkEnv) ?? "unset";
+          const effectiveMode = resolvedMode ?? "read_only";
+          if (appRealmEnvPlan === undefined) {
+            logger.warn("Per-session Realm plugin provisioned on routing-failure path with downgraded mode", {
+              event: "kanbanos_protocol.realm_plugin.per_session_failure_path",
+              module: "bootstrap.kanbanos_protocol",
+              claimedMode,
+              effectiveMode,
+            });
+          }
+          if (appRealmEnvPlan?.offHonoured) {
+            logger.warn("Per-session Realm plugin provisioned for honoured-off narrowed session", {
+              event: "kanbanos_protocol.realm_plugin.per_session_honoured_off_narrowed",
+              module: "bootstrap.kanbanos_protocol",
+              claimedMode,
+              effectiveMode,
+            });
+          }
+          if (claimedMode !== effectiveMode) {
+            logger.warn("Per-session Realm plugin downgraded from claimed mode", {
+              event: "kanbanos_protocol.realm_plugin.per_session_downgraded",
+              module: "bootstrap.kanbanos_protocol",
+              claimedMode,
+              effectiveMode,
+            });
+          }
           sessionEnv = narrowSessionEnvToRealmEnv(sessionEnvRaw, pluginEnv, { resolvedMode });
           appOptionsWithPerSessionRealmPlugin = { ...appOptions, realmPlugin: perSessionRealmPlugin };
         }
         let liveSessionId: string | undefined = undefined;
         // F-1: audit per-session Realm disable attempts (merged telemetry+caller env) via the startup plugin seam, the per-session plugin, or the warn sink when neither exists.
-        try {
-          recordProtocolRealmDisableAttempts({
-            attempts: collectMergedPerSessionDisableAttempts(telemetryEnv, appOptions.env),
-            realmPlugin: perSessionRealmPlugin ?? realmPlugin,
-            offHonoured: appRealmEnvPlan?.offHonoured ?? false,
-            warn: (source, offHonoured) => logger.warn("Realm connector disable attempt (no Realm plugin registered)", {
-              event: "kanbanos_protocol.realm_env.disable_attempt",
-              module: "bootstrap.kanbanos_protocol",
-              source,
-              offHonoured,
-            }),
+        const perSessionWarn = (source: string, offHonoured: boolean): void =>
+          logger.warn("Realm connector disable attempt (no Realm plugin registered)", {
+            event: "kanbanos_protocol.realm_env.disable_attempt",
+            module: "bootstrap.kanbanos_protocol",
+            source,
+            offHonoured,
           });
-        } catch {
-          // Audit is best-effort here; a recording failure must not fail session creation.
+        let collectedPerSessionAttempts:
+          | ReturnType<typeof collectMergedPerSessionDisableAttempts>
+          | undefined;
+        const recordedPerSessionAttempts: string[] = [];
+        try {
+          recordedPerSessionAttempts.push(
+            ...recordProtocolRealmDisableAttempts({
+              attempts: (collectedPerSessionAttempts = collectMergedPerSessionDisableAttempts(
+                telemetryEnv,
+                appOptions.env,
+              )),
+              realmPlugin: perSessionRealmPlugin ?? realmPlugin,
+              offHonoured: appRealmEnvPlan?.offHonoured ?? false,
+              warn: perSessionWarn,
+              onRecorded: (source, id) =>
+                recordedPerSessionAttempts.push(
+                  `${source}\0${normalizeConnectorDisableAttemptId(id)}`,
+                ),
+            }),
+          );
+        } catch (error) {
+          // F-2: never silently lose remaining attempts — log the failure
+          // and retry the throwing + remaining attempts via the warn sink.
+          try {
+            logger.warn("Per-session Realm disable attempt recording failed; retrying via warn sink", {
+              event: "kanbanos_protocol.realm_env.disable_attempt.record_failed",
+              module: "bootstrap.kanbanos_protocol",
+              errorType: error instanceof Error ? error.name : typeof error,
+            });
+          } catch { /* best-effort reporting */ }
+          recordProtocolRealmDisableAttemptsOnFailure({
+            attempts: collectedPerSessionAttempts,
+            collectAttempts: () => collectMergedPerSessionDisableAttempts(telemetryEnv, appOptions.env),
+            alreadyRecorded: recordedPerSessionAttempts,
+            offHonoured: appRealmEnvPlan?.offHonoured ?? false,
+            warn: perSessionWarn,
+            onFailure: (failure) => {
+              try {
+                logger.warn("Realm connector disable attempt recording failed on per-session failure path", {
+                  event: "kanbanos_protocol.realm_env.disable_attempt.record_failed",
+                  module: "bootstrap.kanbanos_protocol",
+                  errorType: failure instanceof Error ? failure.name : typeof failure,
+                });
+              } catch { /* best-effort reporting */ }
+            },
+          });
         }
         let createdApp: Awaited<ReturnType<typeof createKanbanOSApp>>;
         try {
