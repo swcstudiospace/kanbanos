@@ -412,8 +412,10 @@ describe("PhoenixSupervisor", () => {
       await supervisor.start();
       expect(supervisor.status().phase).toBe("listening");
       supervisor.record().child!.kill("SIGKILL");
+      // Poll on the relaunch record, not phase: phase stays "listening" until
+      // the exit event is processed, so a phase poll can assert too early.
       const deadline = Date.now() + 5_000;
-      while (supervisor.status().phase !== "listening" && Date.now() < deadline) {
+      while (stub.records().length < 2 && Date.now() < deadline) {
         await new Promise((r) => setTimeout(r, 25));
       }
       expect(supervisor.status().phase).toBe("listening");
