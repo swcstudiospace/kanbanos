@@ -616,6 +616,25 @@ export function resolveWindowsShellSpawn(command, options = {}) {
   const toolBasenames = (n) =>
     n === "pnpm" ? ["pnpm.cmd", "pnpm.exe"] : n === "npm" ? ["npm.cmd", "npm.exe"] : null;
   const stemOf = bareName ? bareName.replace(/\.(cmd|bat|exe)$/i, "").toLowerCase() : null;
+  // F-15: generic bare names (node.exe, electron-rebuild.cmd, git) were
+  // previously spawned via PATH/shell search. Resolving through the trusted
+  // where.exe (PATH-based, never cwd) restores that contract without the old
+  // cwd-first cmd.exe search; [] when no trusted where.exe is available.
+  const matchGenericBare = (wantStem, wantExt) => {
+    const whereExe = trustedWindowsWhereExePath(env, resolveReal);
+    if (!whereExe) return null;
+    const found = spawnSync(whereExe, [bareName], { encoding: "utf8", env });
+    const candidates = String(found.stdout ?? "")
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    return (
+      candidates.find((c) => {
+        const m = /^(.+?)\.(exe|cmd|bat)$/i.exec(c.split(/[\\/]/).pop() ?? "");
+        return m && m[1].toLowerCase() === wantStem && (!wantExt || m[2].toLowerCase() === wantExt);
+      }) ?? null
+    );
+  };
   if (bareName && toolBasenames(stemOf)) {
     const whereExe = trustedWindowsWhereExePath(env, resolveReal);
     if (!whereExe)
@@ -651,11 +670,18 @@ export function resolveWindowsShellSpawn(command, options = {}) {
         ? resolveTrustedWindowsPnpmPath(command, env, process.execPath, resolveReal, basenames)
         : null;
     if (!resolvedPath) {
-      throw new Error(
-        `refusing untrusted Windows shell command path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
-      );
-    }
-    effective = resolvedPath;
+      // F-15: bare generic .cmd/.bat (electron-rebuild.cmd) restores via the
+      // trusted where.exe; an explicit absolute .cmd/.bat path runs through
+      // the pinned ComSpec below (quoted). Relative spellings stay fail-closed.
+      const ext = /\.(cmd|bat)$/i.exec(command)[1].toLowerCase();
+      const generic = bareName ? matchGenericBare(stem, ext) : null;
+      if (generic) effective = generic;
+      else if (!bareName && /^[a-zA-Z]:[\\/]/.test(command)) effective = command;
+      else
+        throw new Error(
+          `refusing untrusted Windows shell command path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
+        );
+    } else effective = resolvedPath;
   } else if (/\.exe$/i.test(command)) {
     // F-13/F-17 (round-2): absolute .exe tools are trust-resolved and spawned
     // directly (no shell); relative/non-tool .exe paths fail closed.
@@ -669,13 +695,25 @@ export function resolveWindowsShellSpawn(command, options = {}) {
       basenames && /^[a-zA-Z]:[\\/]/.test(command)
         ? resolveTrustedWindowsPnpmPath(command, env, process.execPath, resolveReal, basenames)
         : null;
-    if (!resolvedPath)
+    if (!resolvedPath) {
+      // F-15: bare/absolute generic .exe (node.exe) was spawned directly via
+      // OS search before; restore that direct contract. Relative stays closed.
+      if (bareName || /^[a-zA-Z]:[\\/]/.test(command)) return directExe(command);
       throw new Error(
         `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
       );
+    }
     return directExe(resolvedPath);
   } else if (bareName) {
-    throw new Error(`refusing bare Windows shell command without trust resolution: ${command}`);
+    // F-15: generic bare names (git, node) resolve via trusted where.exe;
+    // .exe spawns directly, .cmd/.bat fall through to the pinned ComSpec.
+    const generic = matchGenericBare(bareName.toLowerCase(), null);
+    if (!generic)
+      throw new Error(
+        `refusing bare Windows shell command without a trusted where.exe resolution: ${command}`,
+      );
+    if (/\.exe$/i.test(generic)) return directExe(generic);
+    effective = generic;
   } else {
     // F-13 (round-2): any remaining path-bearing command (relative .exe/.cmd
     // spellings, device paths) must never fall through to the pinned shell.

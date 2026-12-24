@@ -1,9 +1,10 @@
-// Packaged auto-update source-security invariants (restored coverage, F-11/F-12).
-// Executable source/config check run via test:auto-update-source-security-smoke;
-// accepts legacy --appimage / --nsis variant flags from existing CI/release jobs.
-// Asserts: packaged feed override ignored (GitHub provider always), no
-// Authorization/requestHeaders injection, autoDownload/autoInstallOnAppQuit=false,
-// AppImageUpdater selection, NSIS signature-verification gate, `--` delimiter stop.
+// Packaged auto-update source-security invariants (source/config check, F-11/F-12/F-13).
+// Restored as executable source assertions (NOT packaged wire/behavioral evidence):
+// login-state credential scenarios (present/switch/logout/illegal/throw) have no
+// behavioral fixture. Accepts legacy --appimage / --nsis variant flags from existing
+// CI/release jobs; every run asserts the same core invariants plus the variant branch.
+// Assertions are code-shaped (assignments/instanceof/function body), never bare
+// mentions: a comment or identifier mention alone must not pass.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -13,14 +14,38 @@ const src = readFileSync(resolve(desktopDir, "src/main/autoUpdater.ts"), "utf8")
 const variant = process.argv.includes("--nsis") ? "nsis" : process.argv.includes("--appimage") ? "appimage" : "default";
 assert.match(src, /app\.isPackaged \? undefined : options\.updateFeedSource/, "packaged build must ignore custom feed override");
 assert.match(src, /provider: "github"[\s\S]{0,200}owner: "swcstudiospace"[\s\S]{0,80}repo: "kanbanos"/, "packaged GitHub provider must be swcstudiospace/kanbanos");
-assert.doesNotMatch(src, /applyGitHubUpdateProvider[\s\S]{0,2000}requestHeaders\s*:/, "GitHub provider must not set requestHeaders/Authorization");
-assert.doesNotMatch(src, /setFeedURL\(\{[^}]*[Aa]uthorization/, "feed URL must not carry Authorization");
 assert.match(src, /autoUpdater\.autoDownload = false;/, "autoDownload must be false");
 assert.match(src, /autoUpdater\.autoInstallOnAppQuit = false;/, "autoInstallOnAppQuit must be false");
-assert.match(src, /AppImageUpdater/, "AppImageUpdater selection must be present");
-if (variant === "appimage") assert.match(src, /instanceof AppImageUpdater|new upstream\.AppImageUpdater|AppImageUpdater\(\)/, "--appimage variant: AppImageUpdater selection");
-assert.match(src, /verifyUpdateCodeSignature|NSIS|NsisUpdater/, "NSIS signature verification gate must be present");
-if (variant === "nsis") assert.match(src, /instanceof pkg\.NsisUpdater/, "--nsis variant: NsisUpdater signature-verification branch");
 assert.match(src, /arg === "--"\) break;/, "deep-link/`--` delimiter handling must stop switch parsing");
-assert.match(src, /resolveKanbanOSJwtToken/, "credential resolver surface must remain explicit (unused on GitHub path)");
+// GitHub/generic provider body: no credential surface at all. Extracting the
+// function body (not whole-file mention checks) is what makes a resolver call
+// or Authorization header added on this path fail the smoke.
+const providerStart = src.indexOf("function applyGitHubUpdateProvider");
+assert.ok(providerStart >= 0, "applyGitHubUpdateProvider must exist");
+const providerEnd = src.indexOf("function pickFallbackReleaseNotesMarkdown", providerStart);
+assert.ok(providerEnd > providerStart, "applyGitHubUpdateProvider body must be bounded");
+const providerBody = src.slice(providerStart, providerEnd);
+assert.doesNotMatch(providerBody, /requestHeaders\s*:/, "GitHub/generic provider must not set requestHeaders");
+assert.doesNotMatch(providerBody, /Authorization|Bearer/, "provider must not reference Authorization/Bearer");
+assert.doesNotMatch(providerBody, /resolveKanbanOSJwtToken/, "credential resolver must not be referenced on the GitHub/generic path");
+// The resolver type field stays declared (explicit unused surface) but must
+// have no invocation anywhere: any call site would put a token on the wire path.
+assert.match(src, /resolveKanbanOSJwtToken\?:/, "resolver option surface must stay explicitly declared");
+assert.doesNotMatch(src, /resolveKanbanOSJwtToken\s*\(/, "resolver must never be invoked");
+assert.doesNotMatch(src, /\.resolveKanbanOSJwtToken\b/, "resolver must never be read off options");
+// AppImage selection: the actual instanceof branch over the pkg binding, not a mention.
+assert.match(src, /const AppImageUpdater = pkg\.AppImageUpdater;/, "AppImageUpdater must bind from pkg");
+assert.match(src, /autoUpdater instanceof AppImageUpdater/, "AppImageUpdater selection must guard on the updater instance");
+if (variant === "appimage") assert.match(src, /autoUpdater instanceof AppImageUpdater/, "--appimage variant: AppImageUpdater selection");
+assert.doesNotMatch(src, /setFeedURL\(\{[^}]*[Aa]uthorization/, "feed URL must not carry Authorization");
+// NSIS gate: the win32+packaged instanceof branch and its verifyUpdateCodeSignature
+// assignment in the same block, ordered before the GitHub provider is applied.
+// (F-12: pkg is the real electron-updater binding in autoUpdater.ts —
+// `import pkg from "electron-updater"` — not a fixture-local name.)
+const nsisMatch = /process\.platform === "win32" && app\.isPackaged && autoUpdater instanceof pkg\.NsisUpdater\) \{[\s\S]{0,300}?autoUpdater\.verifyUpdateCodeSignature = async \(\) => null;/.exec(src);
+assert.ok(nsisMatch, "NSIS signature-verification branch must gate verifyUpdateCodeSignature on win32+packaged+NsisUpdater");
+const verifyIndex = src.indexOf("autoUpdater.verifyUpdateCodeSignature = async () => null;", nsisMatch.index);
+const applyIndex = src.indexOf("applyGitHubUpdateProvider(options);", verifyIndex);
+assert.ok(applyIndex > verifyIndex, "NSIS verify gate must be installed before the GitHub provider is applied");
+if (variant === "nsis") assert.ok(nsisMatch, "--nsis variant: NsisUpdater signature-verification branch");
 console.log(`PASS auto-update-source-security-smoke (${variant})`);

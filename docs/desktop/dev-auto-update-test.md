@@ -27,4 +27,4 @@ pnpm dev:desktop:test
 
 ## 本地手动烟测（不是 CI 门禁）
 
-> 源码安全夹具 `auto-update-source-security-smoke` 已恢复（F-11/F-12）：`pnpm --filter @kanbanos/desktop test:auto-update-source-security-smoke`（支持旧 `--appimage`/`--nsis` 变体参数）可执行断言打包态忽略 feed 覆盖、恒走 GitHub provider、不注入 Authorization/`requestHeaders`、`autoDownload`/`autoInstallOnAppQuit` 为 false、`AppImageUpdater` 选择、NSIS 验签分支与 `--` 分隔符处理。注意该恢复夹具是源码/配置级检查，不是在线打包线缆证据；打包 GitHub 路径的真实线缆结论仍只由其源码级断言支撑。Authorization 契约见 `docs/desktop/auto-update-service-manifest.md`「Authorization 与凭据契约」。
+> 源码安全夹具 `auto-update-source-security-smoke` 已恢复（F-11/F-12）：`pnpm --filter @kanbanos/desktop test:auto-update-source-security-smoke` 依次运行默认、`--appimage`、`--nsis` 三个变体，源码级断言打包态忽略 feed 覆盖、恒走 GitHub provider、`applyGitHubUpdateProvider` 函数体内无 resolver 调用/`requestHeaders`/`Authorization` 且全文件无 resolver 调用点、`autoDownload`/`autoInstallOnAppQuit` 为 false、`autoUpdater instanceof AppImageUpdater` 选择、win32+packaged 的 `pkg.NsisUpdater` 验签分支（在 provider 应用前安装）与 `--` 分隔符处理。注意该恢复夹具是源码/配置级检查，不是在线打包线缆证据，登录态各阶段行为场景无可执行覆盖；打包 GitHub 路径的线缆结论仍只由其源码级断言支撑。Authorization 契约见 `docs/desktop/auto-update-service-manifest.md`「Authorization 与凭据契约」。

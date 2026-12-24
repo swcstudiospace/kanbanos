@@ -4,6 +4,7 @@ import {
   quoteArgsForWindowsShell,
   quoteWindowsShellCommand,
   resolveSpawnRuntimeOptions,
+  resolveWindowsShellSpawn,
   spawnFailureExitCode,
   trustedWindowsComSpecPath,
   trustedWindowsWhereExePath,
@@ -703,6 +704,20 @@ describe("F-9/F-10/F-11 regression", () => {
         nodeExe,
       ),
     ).toBe(false);
+  });
+});
+
+describe("F-15: generic bare commands keep their pre-trust spawn contract", () => {
+  it("bare/absolute generic .exe spawns directly instead of throwing", () => {
+    expect(resolveWindowsShellSpawn("node.exe")).toMatchObject({ command: "node.exe", direct: true });
+    expect(resolveWindowsShellSpawn("C:\\Tools\\node.exe")).toMatchObject({
+      command: "C:\\Tools\\node.exe",
+      direct: true,
+    });
+  });
+  it("bare generic .cmd/.bat and bare names fail closed without a trusted where.exe", () => {
+    expect(() => resolveWindowsShellSpawn("electron-rebuild.cmd", { env: {} })).toThrow(/where/);
+    expect(() => resolveWindowsShellSpawn("git", { env: {} })).toThrow(/where/);
   });
 });
 
