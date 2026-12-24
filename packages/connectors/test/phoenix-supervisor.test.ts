@@ -24,26 +24,39 @@ import {
  * bound port and a hash of the bearer it received (never the bearer itself) to the record file.
  */
 const STUB_SOURCE = `
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { appendFileSync } from "node:fs";
 import { createServer } from "node:http";
 const [mode, recordPath] = process.argv.slice(2);
 const port = Number(process.env.KANBANOS_SWARM_PORT ?? "0");
 const token = process.env.KANBANOS_SWARM_BEARER_TOKEN ?? "";
+let sawBearer = false;
 appendFileSync(recordPath, JSON.stringify({
   port,
   tokenHash: createHash("sha256").update(token).digest("hex"),
   tokenLength: token.length,
+  substrateTokenPresent: "SUBSTRATE_TOKEN" in process.env,
+  hostSecretPresent: "MY_HOST_SECRET" in process.env,
 }) + "\\n");
 if (mode === "crash") process.exit(1);
 const expected = mode === "reject" ? "a-different-bearer-token" : token;
 createServer((request, response) => {
-  if (mode === "impostor") {
+  if (request.headers.authorization !== undefined) sawBearer = true;
+  const nonce = request.headers["x-kanbanos-phoenix-challenge"];
+  if (mode === "squatter") {
+    // F-4 pattern-matcher: 401 unauthenticated, 200 to any bearer, no proof headers.
+    if (request.headers.authorization === undefined) { response.writeHead(401); response.end("unauthorized"); }
+    else { response.writeHead(200); response.end("ok"); }
+  } else if (mode === "impostor") {
     response.writeHead(200);
     response.end("ok");
   } else if (mode === "notfound") {
     response.writeHead(404);
     response.end("not found");
+  } else if (typeof nonce === "string" && request.headers.authorization === undefined) {
+    const proof = createHmac("sha256", token).update(nonce).digest("hex");
+    response.writeHead(401, { "x-kanbanos-phoenix-proof": proof, "x-kanbanos-phoenix-pid": String(process.pid) });
+    response.end("unauthorized");
   } else if (request.headers.authorization === \`Bearer \${expected}\`) {
     response.writeHead(200);
     response.end("ok");
@@ -57,7 +70,7 @@ createServer((request, response) => {
 interface Stub {
   readonly stubPath: string;
   readonly recordPath: string;
-  records: () => { port: number; tokenHash: string; tokenLength: number }[];
+  records: () => { port: number; tokenHash: string; tokenLength: number; substrateTokenPresent?: boolean; hostSecretPresent?: boolean }[];
 }
 
 function makeStub(): Stub {
@@ -74,7 +87,7 @@ function makeStub(): Stub {
             .trim()
             .split("\n")
             .filter((line) => line !== "")
-            .map((line) => JSON.parse(line) as { port: number; tokenHash: string; tokenLength: number })
+            .map((line) => JSON.parse(line) as { port: number; tokenHash: string; tokenLength: number; substrateTokenPresent?: boolean; hostSecretPresent?: boolean })
         : [],
   };
 }
@@ -274,6 +287,33 @@ describe("PhoenixSupervisor", () => {
       const settled = await supervisor.start();
       expect(settled.phase).not.toBe("listening");
       expect(settled.failureReason).toBe("ready-timeout");
+    } finally {
+      await supervisor.stop();
+    }
+  }, 15_000);
+
+  it("F-4 squatter: 401-then-200 pattern matcher without HMAC/pid proof is never ready", async () => {
+    const stub = makeStub();
+    const supervisor = supervisorFor(stub, "squatter", { preferredPort: await freePort(), readyTimeoutMs: 600 });
+    try {
+      const settled = await supervisor.start();
+      expect(settled.phase).not.toBe("listening");
+    } finally {
+      await supervisor.stop();
+    }
+  }, 15_000);
+
+  it("F-6: child env carries no SUBSTRATE_TOKEN or host secrets from the base env", async () => {
+    const stub = makeStub();
+    const supervisor = supervisorFor(stub, "good", {
+      preferredPort: await freePort(),
+      baseEnv: { ...process.env, SUBSTRATE_TOKEN: "substrate-secret", MY_HOST_SECRET: "host-secret" },
+    });
+    try {
+      const started = await supervisor.start();
+      expect(started.phase).toBe("listening");
+      const [launch] = stub.records();
+      expect(launch).toMatchObject({ substrateTokenPresent: false, hostSecretPresent: false });
     } finally {
       await supervisor.stop();
     }

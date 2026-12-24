@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { createServer } from "node:http";
 import { describe, expect, it, vi } from "vitest";
 
@@ -132,7 +133,7 @@ describe("Substrate SessionStart hook (specs/phoenix-supervision.md U3b)", () =>
     const { registry, scheduler } = setup({ hasCredential: () => credential });
 
     expect(registry.handleSessionStart("s1").state).toBe("needs-credentials");
-    expect(scheduler.pendingDelays()).toEqual([]); // no background probe without a credential
+    expect(scheduler.pendingDelays()).toEqual([10]); // F-9: credential poll armed, no probe yet
 
     credential = true;
     registry.notifyCredentialAvailable("s1");
@@ -637,5 +638,96 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     scheduler.flushNext();
     await settle();
     expect(registry.getStatus("s1")?.state).toBe("attached");
+  });
+
+  it("F-1: stored steering token equals the token sent to register, including on changed-agent re-register", async () => {
+    let agentId = "agent:s1";
+    const sent: string[] = [];
+    const register = vi.fn(async ({ steeringToken }: { steeringToken?: string }) => {
+      if (steeringToken !== undefined) sent.push(steeringToken);
+      return { agentId };
+    });
+    const { registry, scheduler } = setup({ register });
+    await attachSession(registry, scheduler);
+    expect(registry.steeringTokenFor("s1")).toBe(sent[0]);
+    agentId = "agent:changed";
+    scheduler.flushNext(); // periodic re-verify
+    await settle();
+    expect(registry.getStatus("s1")?.agentId).toBe("agent:changed");
+    expect(registry.steeringTokenFor("s1")).toBe(sent[1]);
+    expect(registry.steeringTokenFor("s1")).toBe(sent[0]);
+  });
+
+  it("F-2: pending steering accepted before a failed re-verify is discarded, not applied after reattach", async () => {
+    let probeOk = true;
+    const { registry, scheduler } = setup({ probe: async () => probeOk });
+    await attachSession(registry, scheduler);
+    expect(registry.receiveSteering(steering()).status).toBe("accepted");
+    probeOk = false;
+    scheduler.flushNext();
+    await settle();
+    expect(registry.getStatus("s1")?.state).toBe("offline");
+    probeOk = true;
+    scheduler.flushNext();
+    await settle();
+    expect(registry.getStatus("s1")?.state).toBe("attached");
+    expect(registry.drainSteeringAtTurnBoundary("s1")).toEqual([]);
+  });
+
+  it("F-9: empty-token retry re-arms while credential absent and recovers when it appears", async () => {
+    let token = "";
+    const { registry, scheduler } = setup({ hasCredential: () => true, credential: () => token });
+    registry.handleSessionStart("s1");
+    scheduler.flushNext();
+    await settle();
+    expect(registry.getStatus("s1")?.state).toBe("needs-credentials");
+    scheduler.flushNext();
+    await settle();
+    expect(scheduler.pendingDelays().length).toBeGreaterThan(0);
+    token = "test-token";
+    scheduler.flushNext();
+    await settle();
+    expect(registry.getStatus("s1")?.state).toBe("attached");
+  });
+
+  it("F-7: default register wire body carries no raw steering token", async () => {
+    let body = "";
+    const server = createServer((req, res) => {
+      const nonce = req.headers["x-kanbanos-substrate-challenge"];
+      if (typeof nonce === "string") {
+        const proof = createHmac("sha256", "test-token").update(nonce).digest("hex");
+        res.writeHead(200, {
+          "x-kanbanos-substrate": "kanbanos-substrate",
+          "x-kanbanos-substrate-proof": proof,
+          "content-type": "application/json",
+        });
+        res.end("{}");
+        return;
+      }
+      let data = "";
+      req.on("data", (chunk: Buffer) => {
+        data += chunk.toString();
+      });
+      req.on("end", () => {
+        body = data;
+        res.writeHead(200, { "x-kanbanos-substrate": "kanbanos-substrate", "content-type": "application/json" });
+        res.end(JSON.stringify({ agentId: "agent:s1" }));
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    try {
+      const address = server.address();
+      const port = typeof address === "object" && address !== null ? address.port : 0;
+      const { registry, scheduler } = setup({
+        probe: async () => true,
+        register: undefined,
+        substrateUrl: () => `http://127.0.0.1:${port}/`,
+      });
+      await attachSession(registry, scheduler);
+      expect(registry.getStatus("s1")?.state).toBe("attached");
+      expect(body).not.toContain(registry.steeringTokenFor("s1")!);
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+    }
   });
 });

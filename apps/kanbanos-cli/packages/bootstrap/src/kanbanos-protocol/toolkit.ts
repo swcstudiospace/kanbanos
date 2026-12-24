@@ -130,7 +130,21 @@ export async function toggleToolkitTool(
             live !== null && typeof live === "object"
               ? (live as Record<string, unknown>)["substrate"]
               : undefined;
-          if (entry !== undefined && entry !== null && isBuiltInSubstrateMcpEntry(entry)) {
+          // F-3 (this round): listMcpServers() is a status projection with no URL, and
+          // isBuiltInSubstrateMcpEntry() fails closed (true) for every URL-less non-stdio
+          // entry — using it here evicted live sessions whose user-defined substrate
+          // entry on a distinct port was correctly kept by the config-path removal.
+          // Only a URL-bearing entry can prove it is the built-in 7410 entry here.
+          const entryRecord =
+            entry !== null && typeof entry === "object" ? (entry as Record<string, unknown>) : undefined;
+          const hasUrl =
+            entryRecord !== undefined &&
+            (typeof entryRecord["url"] === "string" || typeof entryRecord["serverUrl"] === "string");
+          const provablyBuiltIn =
+            entryRecord !== undefined &&
+            (entryRecord["bearerTokenEnvVar"] === "SUBSTRATE_TOKEN" ||
+              (hasUrl && isBuiltInSubstrateMcpEntry(entry)));
+          if (entry !== undefined && entry !== null && provablyBuiltIn) {
             throw new Error("substrate MCP entry still live after toggle-off reload");
           }
         } catch (error) {

@@ -243,13 +243,20 @@ const defaultRegister: SubstrateRegister = async ({ sessionId, url, token, timeo
     // is not proof. Fail closed even if hasCredential and credential() decouple.
     throw new SubstrateUnverifiedResponderError();
   }
+  // F-7 (this round): never send the raw per-session steeringToken to the responder.
+  // HMAC proof of the shared token is not responder identity against a token-knower
+  // squatting 7410; harvesting raw steering tokens would let it impersonate sibling
+  // senders. The registry derives the steering token from the shared credential +
+  // sessionId (both known to genuine Substrate from this request), so Substrate can
+  // derive the same secret itself when relaying steering, and this wire carries none.
+  void steeringToken;
   const response = await fetch(url, {
     method: "POST",
     headers: {
       "content-type": "application/json",
       ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
     },
-    body: JSON.stringify(steeringToken === undefined ? { sessionId } : { sessionId, steeringToken }),
+    body: JSON.stringify({ sessionId }),
     signal: AbortSignal.timeout(timeoutMs),
   });
   if (response.status === 401) throw new SubstrateCredentialRejectedError();
@@ -313,6 +320,8 @@ export class SubstrateSessionRegistry {
     record.state = this.#decide(record);
     this.#publish(record);
     if (record.state === "attaching") this.#scheduleAttach(record, 0);
+    // F-9: poll for a credential supplied later while substrate stays enabled.
+    else if (record.state === "needs-credentials") this.#scheduleRetry(record);
     return this.#statusOf(record);
   }
 
@@ -373,6 +382,8 @@ export class SubstrateSessionRegistry {
           // cannot push the re-verify deadline out indefinitely.
           this.#scheduleAttach(record, this.#reverifyDelayMs(record));
         }
+        // F-9: re-enable into needs-credentials must keep polling for a credential.
+        else if (record.state === "needs-credentials") this.#scheduleRetry(record);
       }
     }
   }
@@ -671,7 +682,12 @@ export class SubstrateSessionRegistry {
       record.verifiedAt = undefined;
       record.steeringToken = undefined;
       record.reverifyInFlight = false;
+      record.pending = []; // F-2: credential loss discards accepted-before-detach steering
       this.#transition(record); // needs-credentials; re-triggered by notifyCredentialAvailable
+      // F-9: keep polling (bounded backoff) so a credential supplied while enabled
+      // reattaches without toggle/restart; the empty-token retry below lands here
+      // via credentialRejected and previously stranded with no reschedule.
+      this.#scheduleRetry(record);
       return;
     }
 
@@ -691,6 +707,9 @@ export class SubstrateSessionRegistry {
       record.agentId = undefined;
       record.verifiedAt = undefined;
       record.steeringToken = undefined;
+      // F-2: detach (failed re-verify/probe/register) discards pending steering
+      // accepted before the detach — never applied late after a later reattach.
+      record.pending = [];
     };
     if (!wasAttached) {
       record.reachable = undefined;
@@ -719,11 +738,19 @@ export class SubstrateSessionRegistry {
       return;
     }
 
-    // F-1: send the per-attach steering secret to Substrate at first attach so a
-    // locally-originated steering request relayed by Substrate can authenticate.
-    const steeringTokenToSend = wasAttached ? previousSteeringToken : randomBytes(32).toString("hex");
+    // F-1/F-7: derive (never random-store-unsent) the per-session steering secret
+    // from the shared credential + sessionId. The exact value handed to register
+    // is the value stored below, on first attach, unchanged-agent re-register,
+    // and changed-agent re-register alike; genuine Substrate can derive the same
+    // secret from the bearer + sessionId it receives, so defaultRegister puts
+    // no raw steering token on the wire for a 7410 squatter to harvest.
+    const steeringTokenToSend =
+      registerToken === undefined || registerToken === ""
+        ? undefined
+        : createHmac("sha256", registerToken).update(`kanbanos-steering:${record.sessionId}`).digest("hex");
     if (registerToken === undefined || registerToken === "") {
       if (wasAttached) clearVerifiedAttach();
+      record.pending = []; // F-2: credential loss discards pending steering
       // F-3: hasCredential() may still say true (decoupled deps), so reachable=undefined
       // alone decides `attaching` and strands the session. Mark rejected so #decide()
       // yields needs-credentials, and schedule a retry that recovers once the value
@@ -750,13 +777,11 @@ export class SubstrateSessionRegistry {
       record.registered = true;
       record.verifiedAt = Date.now();
       record.agentId = agentId;
-      if (!sameAgent) {
-        // First attach: keep the secret already sent to Substrate. Changed agentId on
-        // re-register: rotate (Substrate learns the new secret on its next register).
-        record.steeringToken = wasAttached ? randomBytes(32).toString("hex") : steeringTokenToSend;
-      } else if (previousSteeringToken === undefined) {
-        record.steeringToken = steeringTokenToSend ?? randomBytes(32).toString("hex");
-      }
+      // F-1: always store exactly the token sent to register above — never a
+      // fresh random token Substrate was never given (changed agentId, or a
+      // wasAttached record whose previous token was undefined).
+      record.steeringToken = steeringTokenToSend;
+      void previousSteeringToken;
       record.failures = 0;
       if (!sameAgent) this.#transition(record); // attached
       // F-66: never trust the one-time proof forever — re-probe/re-register periodically.

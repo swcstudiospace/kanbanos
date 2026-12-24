@@ -1594,9 +1594,27 @@ export async function runKanbanOSProtocolAgent(
       if (input.hookEventName !== HookEventName.UserPromptSubmit) return undefined;
       const applied = substrateRegistry.drainSteeringAtTurnBoundary(input.sessionId);
       if (applied.length === 0) return undefined;
+      // F-10: record the visible attributed timeline entry for every application
+      // (fromAgentId+requestId+message) in the target session log, and carry the
+      // same attribution visibly in the injected context — never silent smuggling.
+      for (const entry of applied) {
+        logger.info("Substrate steering applied", {
+          event: "kanbanos_protocol.substrate.steering_applied",
+          sessionId: input.sessionId,
+          kind: entry.timeline.kind,
+          requestId: entry.timeline.requestId,
+          fromAgentId: entry.timeline.fromAgentId,
+          message: entry.timeline.message,
+        });
+      }
       return {
         hookSpecificOutput: {
-          additionalContext: applied.map((entry) => entry.additionalContext).join("\n\n"),
+          additionalContext: applied
+            .map(
+              (entry) =>
+                `[Steering from agent ${entry.timeline.fromAgentId} (request ${entry.timeline.requestId})] ${entry.timeline.message}\n${entry.additionalContext}`,
+            )
+            .join("\n\n"),
           hookEventName: HookEventName.UserPromptSubmit,
         },
       };

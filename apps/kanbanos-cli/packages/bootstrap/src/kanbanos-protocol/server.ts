@@ -361,6 +361,12 @@ export class KanbanOSProtocolAgentServer {
     // serving it) with no retry scheduled.
     try { this.context.substrate?.endSession?.(sessionId); } catch { /* eviction continues */ }
     this.context.sessions.delete(sessionId);
+    // F-8: abort/clear MCP-UI calls+tools keyed by sessionId (toolkit toggle-off /
+    // releaseSessionRecord parity) so they cannot bleed into a reused sessionId.
+    try {
+      abortMcpUiToolCallsForSession(sessionId);
+      clearMcpUiAppToolsForSession(this.context, sessionId);
+    } catch { /* eviction continues */ }
     // Release the v4 gateway projection like releaseSessionRecord, so no
     // gateway residue keyed by sessionId survives eviction/reuse.
     try { await this.context.v4Gateway?.releaseSessionProjection(sessionId); } catch { /* eviction continues */ }

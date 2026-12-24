@@ -14,7 +14,7 @@
  * against the shared wire schema before it reaches the renderer.
  */
 import { spawn, type ChildProcess } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { get as httpGet } from "node:http";
 import { createServer } from "node:net";
 
@@ -39,6 +39,10 @@ export const PHOENIX_TERMINATE_GRACE_MS = 1_000;
 export const PHOENIX_PORT_ENV_VAR = "KANBANOS_SWARM_PORT";
 /** Environment variable carrying the per-launch bearer to the Phoenix child. Contract name. */
 export const PHOENIX_BEARER_ENV_VAR = "KANBANOS_SWARM_BEARER_TOKEN";
+/** F-4: readiness responder-authentication headers — the child must prove HMAC(bearer, nonce)+pid. */
+export const PHOENIX_CHALLENGE_HEADER = "x-kanbanos-phoenix-challenge";
+export const PHOENIX_PROOF_HEADER = "x-kanbanos-phoenix-proof";
+export const PHOENIX_PID_HEADER = "x-kanbanos-phoenix-pid";
 
 /**
  * Opaque per-launch bearer. The token sits in a private field, so it cannot leak through
@@ -177,6 +181,16 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/** F-6: host secret-shaped env keys never enter the Phoenix child (tokens must not mix). */
+const PHOENIX_ENV_SECRET_PATTERN = /token|secret|password|passwd|credential|api[_-]?key|private[_-]?key/i;
+function scrubbedBaseEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(base)) {
+    if (!PHOENIX_ENV_SECRET_PATTERN.test(key)) env[key] = value;
+  }
+  return env;
+}
+
 /** True when binding `127.0.0.1:<port>` fails (in practice `EADDRINUSE`). The probe socket is released at once. */
 function portInUse(port: number): Promise<boolean> {
   return new Promise((resolve) => {
@@ -247,7 +261,7 @@ export class PhoenixSupervisor {
     this.#maxLaunchAttempts = options.maxLaunchAttempts ?? PHOENIX_MAX_LAUNCH_ATTEMPTS;
     this.#drainTimeoutMs = options.drainTimeoutMs ?? PHOENIX_DRAIN_TIMEOUT_MS;
     this.#terminateGraceMs = options.terminateGraceMs ?? PHOENIX_TERMINATE_GRACE_MS;
-    this.#baseEnv = options.baseEnv ?? process.env;
+    this.#baseEnv = scrubbedBaseEnv(options.baseEnv ?? process.env);
     this.#ephemeralPort = options.ephemeralPort ?? ephemeralPort;
   }
 
@@ -668,9 +682,28 @@ export class PhoenixSupervisor {
       if (isExited() || this.#stopRequested) return { kind: "exited" };
       const budget = () => Math.max(1, Math.min(this.#readyProbeIntervalMs, deadline - Date.now()));
       try {
-        const unauthenticated = await this.#probeOnce(port, null, budget());
-        if (unauthenticated === 401 && header !== null) {
-          const authenticated = await this.#probeOnce(port, header, budget());
+        // F-4: authenticate the responder before sending the bearer. Send only a
+        // fresh nonce (never the bearer) and require HMAC(bearer, nonce) + the
+        // spawned child's pid back; a squatter pattern-matching 401-then-200
+        // cannot forge the proof and never receives the per-launch bearer.
+        const nonce = randomBytes(32).toString("hex");
+        const unauthenticated = await this.#probeOnce(port, null, budget(), { [PHOENIX_CHALLENGE_HEADER]: nonce });
+        if (unauthenticated.status === 401 && header !== null) {
+          const expected = createHmac("sha256", header.slice("Bearer ".length)).update(nonce).digest("hex");
+          const proofHeader = unauthenticated.headers[PHOENIX_PROOF_HEADER];
+          const proof = Array.isArray(proofHeader) ? proofHeader[0] : proofHeader;
+          const pidHeader = unauthenticated.headers[PHOENIX_PID_HEADER];
+          const pid = Array.isArray(pidHeader) ? pidHeader[0] : pidHeader;
+          const proofBuf = Buffer.from(typeof proof === "string" ? proof.toLowerCase() : "");
+          const expectedBuf = Buffer.from(expected);
+          const proofOk =
+            proofBuf.length === expectedBuf.length && timingSafeEqual(proofBuf, expectedBuf);
+          const pidOk = pid !== undefined && this.#child?.pid !== undefined && pid === String(this.#child.pid);
+          if (!proofOk || !pidOk || isExited()) {
+            await sleep(this.#readyProbeIntervalMs);
+            continue;
+          }
+          const authenticated = (await this.#probeOnce(port, header, budget())).status;
           // F-2: a 401 from a port our child no longer owns (it exited on a bind
           // collision; a squatter now answers) is exited+collision, not terminal
           // bearer_rejected — check child liveness before deciding.
@@ -690,18 +723,23 @@ export class PhoenixSupervisor {
     return { kind: "timeout" };
   }
 
-  #probeOnce(port: number, authorization: string | null, timeoutMs: number): Promise<number> {
+  #probeOnce(
+    port: number,
+    authorization: string | null,
+    timeoutMs: number,
+    extraHeaders: Record<string, string> = {},
+  ): Promise<{ status: number; headers: Record<string, string | string[] | undefined> }> {
     return new Promise((resolve, reject) => {
       const request = httpGet(
         {
           host: PHOENIX_LOOPBACK_HOST,
           port,
           path: "/",
-          headers: authorization === null ? {} : { authorization },
+          headers: authorization === null ? { ...extraHeaders } : { ...extraHeaders, authorization },
         },
         (response) => {
           response.resume();
-          resolve(response.statusCode ?? 0);
+          resolve({ status: response.statusCode ?? 0, headers: response.headers });
         },
       );
       request.once("error", reject);
