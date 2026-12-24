@@ -313,6 +313,13 @@ function rememberBackgroundNotificationAdmission(
  * admitted 记录会在下次 resume 时被认领并重新投递。
  * 结算算作常驻阻塞工作，完成前不会误判空闲。
  */
+/**
+ * 同一命令对象在本 runtime 内只结算一次：shouldSuppress 是谓词、可能被重复求值
+ * （如 held 投递失败后下一轮重试），重复 settle 同一账本 id 会覆盖先前的结算。
+ * 按对象记（WeakSet）不随会话增长；结算失败时摘除，允许下次求值重试。
+ */
+const settledDroppedBackgroundNotifications = new WeakMap<object, WeakSet<object>>();
+
 export function settleDroppedBackgroundNotification(
   runtime: AgentRuntimeInternal,
   command: TaskNotificationRuntimeCommand,
@@ -320,6 +327,13 @@ export function settleDroppedBackgroundNotification(
 ): void {
   const settle = runtime.sessionStore?.settleSessionInput;
   if (!settle) return;
+  let settled = settledDroppedBackgroundNotifications.get(runtime);
+  if (!settled) {
+    settled = new WeakSet();
+    settledDroppedBackgroundNotifications.set(runtime, settled);
+  }
+  if (settled.has(command)) return;
+  settled.add(command);
   const commandId = String(command.id);
   const work = (async () => {
     // 出队可能就发生在入队的同一同步片里（空闲时入队即开轮），那时 enqueue 还没调用
@@ -333,18 +347,55 @@ export function settleDroppedBackgroundNotification(
       reason,
     });
   })();
-  const tracked = runtime.trackResidencyBlockingWork?.(work) ?? work;
+  // 谓词调用方（shouldSuppress 的过滤点）不能被结算登记的同步抛错打断：
+  // track 抛错时退回未追踪的 work 本身，结算仍会异步完成。
+  let tracked: Promise<unknown>;
+  try {
+    tracked = Promise.resolve(runtime.trackResidencyBlockingWork?.(work) ?? work);
+  } catch {
+    tracked = work;
+  }
   void tracked.catch((error: unknown) => {
-    runtime.logger?.warn("Failed to settle dropped background notification", {
-      ...traceContextToLogContext(command.traceContext),
-      commandId,
-      errorMessage: error instanceof Error ? error.message : String(error),
-      event: "session_input.settle_failed",
-      module: "core.runtime",
-      reason,
-      status: "failed",
-    });
+    settled!.delete(command);
+    try {
+      runtime.logger?.warn("Failed to settle dropped background notification", {
+        ...traceContextToLogContext(command.traceContext),
+        commandId,
+        errorMessage: error instanceof Error ? error.message : String(error),
+        event: "session_input.settle_failed",
+        module: "core.runtime",
+        reason,
+        status: "failed",
+      });
+    } catch {
+      // 日志本身抛错不能变成未捕获拒绝。
+    }
   });
+}
+
+/** 结算失败只记日志、绝不抛出：held 投递的毒记录丢弃路径靠它收口，不能反过来打断本轮输入准备。 */
+function settleDroppedBackgroundNotificationLenient(
+  runtime: AgentRuntimeInternal,
+  command: TaskNotificationRuntimeCommand,
+  reason: string,
+): void {
+  try {
+    settleDroppedBackgroundNotification(runtime, command, reason);
+  } catch (error) {
+    try {
+      runtime.logger?.warn("Failed to settle dropped background notification", {
+        ...traceContextToLogContext(command.traceContext),
+        commandId: String(command.id),
+        errorMessage: error instanceof Error ? error.message : String(error),
+        event: "session_input.settle_failed",
+        module: "core.runtime",
+        reason,
+        status: "failed",
+      });
+    } catch {
+      // 日志本身抛错不能变成未捕获拒绝。
+    }
+  }
 }
 
 export function shouldSuppressTaskNotificationRuntimeCommand(
@@ -452,12 +503,33 @@ export async function deliverHeldBackgroundNotifications(
   while (held?.length) {
     const command = held[0]!;
     if (typeof command.text !== "string") {
-      settleDroppedBackgroundNotification(this, command, "malformed_background_notification");
+      settleDroppedBackgroundNotificationLenient(this, command, "malformed_background_notification");
+      held.shift();
+      continue;
+    }
+    // 抑制判定与持久化分开：判定同步抛错（多半是结算登记）不能算成投递失败
+    // 重试——重试会重复调用 shouldSuppress、重复结算同一命令。判定抛错按毒记录
+    // 直接丢弃（结算由 lenient 包装兜底，重复结算另有去重），不堵本轮输入准备。
+    let suppressed: boolean;
+    try {
+      suppressed = shouldSuppressTaskNotificationRuntimeCommand.call(this, command);
+    } catch (error) {
+      settleDroppedBackgroundNotificationLenient(this, command, "held_background_delivery_failed");
+      this.logger?.warn("Failed to evaluate held background notification suppression", {
+        ...traceContextToLogContext(command.traceContext),
+        commandId: command.id,
+        discarded: true,
+        errorMessage: error instanceof Error ? error.message : String(error),
+        event: "session_input.held_background_delivery_failed",
+        module: "core.runtime",
+        status: "failed",
+      });
+      heldBackgroundAttemptsFor(this).delete(String(command.id));
       held.shift();
       continue;
     }
     try {
-      if (!shouldSuppressTaskNotificationRuntimeCommand.call(this, command)) {
+      if (!suppressed) {
         await persistBackgroundTaskNotificationCommand.call(this, command);
         entries.push(
           createRuntimeUserEntry(command.text, runtimeInputMetadata("task_notification_steer")),
@@ -473,7 +545,7 @@ export async function deliverHeldBackgroundNotifications(
       const exhausted = attempt >= MAX_HELD_BACKGROUND_DELIVERY_ATTEMPTS;
       if (exhausted) {
         attempts.delete(String(command.id));
-        settleDroppedBackgroundNotification(this, command, "held_background_delivery_failed");
+        settleDroppedBackgroundNotificationLenient(this, command, "held_background_delivery_failed");
       } else {
         attempts.set(String(command.id), attempt);
       }
@@ -594,7 +666,10 @@ export async function collectPreviousRuntimeAgentInterruptions(
   // taskId → 最近一条通知（含本对账自己落盘的提醒）的写入时间；parked 是最近一条中间通知的写入时间，
   // 中间通知不算 notified。
   const lastNotifiedAt = new Map<string, { notified?: number; parked?: number }>();
-  const recordNotifications = (text: string, time: number) => {
+  // held 里可能有绕过 claim 时 typeof 检查的畸形条目、part.text 也可能不是字符串：
+  // 对账只跳过这类条目（投递时由 deliverHeld 结算丢弃），不能让 matchAll 抛错打断恢复。
+  const recordNotifications = (text: unknown, time: number) => {
+    if (typeof text !== "string" || !Number.isFinite(time)) return;
     for (const [block] of text.matchAll(TASK_NOTIFICATION_BLOCK_PATTERN)) {
       const taskId = block.match(TASK_ID_PATTERN)?.[1]?.trim();
       if (!taskId) continue;
@@ -612,7 +687,7 @@ export async function collectPreviousRuntimeAgentInterruptions(
   }
   // 账本里待投递的通知也算已通知，避免同一 Agent 再报一次「被中断」。
   for (const command of this.heldBackgroundNotifications ?? []) {
-    recordNotifications(command.text, command.createdAt.getTime());
+    recordNotifications(command.text, command.createdAt?.getTime?.() ?? Number.NaN);
   }
 
   const notifications: string[] = [];
