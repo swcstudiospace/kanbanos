@@ -1897,7 +1897,8 @@ const zhCN: Record<string, string> = {
   "login.local.emptyBaseUrlError": "请输入本地端点 URL。",
   "login.local.invalidBaseUrlError":
     "请输入有效的本地端点 URL（localhost、*.localhost 或 loopback/私有 IP），例如 http://localhost:11434/v1。",
-  "login.local.apiKeyLoopbackError": "API Key 只能发送到 loopback 端点（localhost 或 loopback IP）。请清空 Key 或改用 loopback 端点。",
+  "login.local.apiKeyLoopbackError":
+    "API Key 只能发送到 loopback 端点（localhost 或 loopback IP）。请清空 Key 或改用 loopback 端点。",
   "login.providers.title": "需要登录的供应商",
   "login.providers.unsupported": "暂不可用",
   "login.providers.starting": "正在开始登录…",

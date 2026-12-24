@@ -44,7 +44,6 @@ function normalizeLocalBaseUrl(value: string): string | null {
   return normalizeSharedLocalBaseUrl(value);
 }
 
-
 /** 选中供应商表单的进入动效：淡入 + 小幅上滑；减少动态偏好时不播放位移（initial: false）。 */
 function resolveLocalFormMotion(prefersReducedMotion: boolean) {
   if (prefersReducedMotion) {
@@ -213,7 +212,9 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
         templateId: template.templateId,
         initialConfig: {
           ...(access ? { access } : {}),
-          ...(isLocal ? { api: { ...(template.config.api ?? {}), baseUrl: normalizedBaseUrl } } : {}),
+          ...(isLocal
+            ? { api: { ...(template.config.api ?? {}), baseUrl: normalizedBaseUrl } }
+            : {}),
         },
       });
       markApiKeyLoginSuccess(
@@ -306,10 +307,7 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
         {isLocalSelected ? (
           <>
             <label className="flex flex-col gap-1.5 text-ui-sm text-foreground-subtle">
-              {intl.formatMessage(
-                { id: "login.local.baseUrlLabel" },
-                { provider: selected.label },
-              )}
+              {intl.formatMessage({ id: "login.local.baseUrlLabel" }, { provider: selected.label })}
               <Input
                 type="text"
                 inputMode="url"
@@ -336,7 +334,9 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
         ) : null}
         <label className="flex flex-col gap-1.5 text-ui-sm text-foreground-subtle">
           {intl.formatMessage(
-            { id: isLocalSelected ? "login.local.apiKeyLabel" : "login.otherProviders.apiKeyLabel" },
+            {
+              id: isLocalSelected ? "login.local.apiKeyLabel" : "login.otherProviders.apiKeyLabel",
+            },
             { provider: selected.label },
           )}
           <Input

@@ -29,6 +29,7 @@ import {
   type RegistryProviderConfig,
 } from "@kanbanos/provider";
 import { withOpenRouterAttributionHeaders } from "@kanbanos/shared";
+import { getBlockedHostnameReason } from "../http/public-egress-policy.js";
 import { createAnthropicCompatFetch } from "./anthropic-stream-compat.js";
 import { createGitLabDuoFetch } from "./gitlab-duo-fetch.js";
 import { createOpenAICodexFetch } from "./openai-codex-fetch.js";
@@ -312,11 +313,26 @@ export class AiSdkModelExecution {
     // constructed below (anthropic kind + duo apiFormat + apiKey +
     // gitlab.com base), not to a free-form providerOptions string a
     // non-Duo provider config could set to bypass the origin pin.
+    // F-11: single normalized-origin source shared by wrapper construction
+    // and guardedFetch's Duo exchange/rewrite pins below.
+    const duoConfiguredOrigin = providerConfig.baseURL?.trim()
+      ? (() => {
+          try {
+            return normalizeProviderOrigin(new URL(providerConfig.baseURL.trim()).origin);
+          } catch {
+            return undefined;
+          }
+        })()
+      : undefined;
     const isGitLabDuoWrapper =
       providerConfig.kind === "anthropic" &&
       providerConfig.providerOptions?.apiFormat === "gitlab-duo-agent" &&
       !!apiKey &&
-      isGitLabComBaseUrl(providerConfig.baseURL);
+      duoConfiguredOrigin === "https://gitlab.com";
+    const isGitLabDuoCandidate =
+      providerConfig.kind === "anthropic" &&
+      providerConfig.providerOptions?.apiFormat === "gitlab-duo-agent" &&
+      !!apiKey;
     // SDK 会合并 factory 默认 header；必须在这里去掉静态来源，才能保证缺失时真正省略。
     const headers = withoutContextOwnedModelHeaders(providerConfig.headers);
     const networkTransport = observeProviderFetch(
@@ -389,6 +405,11 @@ export class AiSdkModelExecution {
       }
       const parsed = new URL(url);
       if (parsed.username || parsed.password) throw new Error("供应商请求 URL 无效");
+      // F-11: a Duo candidate whose origin is not https://gitlab.com fails
+      // closed instead of falling back to plain Anthropic fetch with the PAT.
+      if (isGitLabDuoCandidate && !isGitLabDuoWrapper) {
+        throw new Error("GitLab Duo baseURL 无效");
+      }
       let isLocal = false;
       let configuredOrigin: string | undefined;
       let configuredBasePathValue: string | undefined;
@@ -527,8 +548,9 @@ export class AiSdkModelExecution {
                 ipHost = host;
               }
             }
-            const isPrivateIpv4 =
-              getIpAddressVersion(ipHost) === 4 &&
+            // F-12: unified IP check for both families on the canonical host.
+            const isNonPublicIp =
+              getIpAddressVersion(ipHost) !== 0 &&
               getPublicEgressIpBlockReason(ipHost) !== undefined;
             // F-6: a zone-id suffix on a non-IPv6 host fails closed as
             // local-looking instead of falling through as a DNS name.
@@ -536,31 +558,12 @@ export class AiSdkModelExecution {
             // IPv6 included — a zoned literal's parsed form can diverge
             // from the pinned origin, so it must never fall through as a
             // public DNS name (cf. public-egress-policy).
+            // F-12: reuse the egress hostname policy instead of ad-hoc suffixes.
             const looksLocal =
-              // F-5: fail closed (never reclassify as public) for single-label
-              // names and encoded-traversal bases that failed local validation.
-              (!isIpv6 && !host.includes(".") && getIpAddressVersion(ipHost) === 0) ||
               hasEncodedTraversalForPin(configured.pathname) ||
               host.includes("%") ||
-              host === "localhost" ||
-              host.endsWith(".localhost") ||
-              host === "metadata.google.internal" ||
-              host === "metadata" ||
-              host === "instance-data" ||
-              host.endsWith(".local") ||
-              host.endsWith(".lan") ||
-              host.endsWith(".internal") ||
-              host === "home.arpa" ||
-              host.endsWith(".home.arpa") ||
-              host.endsWith(".home") ||
-              host.endsWith(".corp") ||
-              host.endsWith(".localdomain") ||
-              isPrivateIpv4 ||
-              // Reuse the contracts classifier (parse-based): covers ::1,
-              // fc00::/7, fe80::/10, fec0::/10 and IPv4-mapped/expanded
-              // loopback forms (::ffff:7f00:1, 0:0:0:0:0:ffff:7f00:1, …)
-              // that a bare string-prefix regex misses.
-              (isIpv6 && getPublicEgressIpBlockReason(host) !== undefined);
+              getBlockedHostnameReason(host) !== undefined ||
+              isNonPublicIp;
             if (looksLocal) throw new Error("供应商 baseURL 无效");
           }
           configuredOrigin = configured.origin;
@@ -595,7 +598,8 @@ export class AiSdkModelExecution {
         !duoDecodedPath.replace(/\\/g, "/").split("/").slice(4).includes("") &&
         duoDecodedPath.replace(/\\/g, "/").length > "/ai/v1/proxy/anthropic/".length &&
         pinnedOrigin !== undefined &&
-        pinnedOrigin === "https://gitlab.com";
+        pinnedOrigin === duoConfiguredOrigin &&
+        duoConfiguredOrigin === "https://gitlab.com";
       // F-2: the Duo token exchange (gitlab-duo-fetch) posts to the exact
       // gitlab.com direct_access endpoint through this same guardedFetch.
       // A root gitlab.com base would otherwise pin "" to "/" in
@@ -603,7 +607,8 @@ export class AiSdkModelExecution {
       const isGitLabDuoExchange =
         isGitLabDuoWrapper &&
         pinnedOrigin !== undefined &&
-        pinnedOrigin === "https://gitlab.com" &&
+        pinnedOrigin === duoConfiguredOrigin &&
+        duoConfiguredOrigin === "https://gitlab.com" &&
         parsedOrigin === "https://gitlab.com" &&
         duoDecodedPath !== null &&
         !hasEncodedTraversalForPin(parsed.pathname) &&
@@ -994,24 +999,6 @@ function isChatGptBaseUrl(baseURL: string | undefined): boolean {
   if (!baseURL) return false;
   try {
     return new URL(baseURL).hostname === "chatgpt.com";
-  } catch {
-    return false;
-  }
-}
-
-/** 仅当配置的 baseURL 的规范化 origin（与 guardedFetch 的 pinnedOrigin 同一形式：去尾随 FQDN 点）为 https://gitlab.com 时才启用 duo 换取（exchange 固定到 gitlab.com，防 PAT 外发）。 */
-function isGitLabComBaseUrl(baseURL: string | undefined): boolean {
-  if (!baseURL) return false;
-  try {
-    // F-4: use the same normalized form as guardedFetch's pinnedOrigin
-    // (normalizeProviderOrigin strips trailing dots), so a baseURL like
-    // https://gitlab.com./ (trailing dot) that guarded validation accepts
-    // as https://gitlab.com also constructs the duo wrapper here.
-    const parsed = new URL(baseURL);
-    return (
-      parsed.hostname.replace(/\.+$/, "") === "gitlab.com" &&
-      normalizeProviderOrigin(parsed.origin) === "https://gitlab.com"
-    );
   } catch {
     return false;
   }

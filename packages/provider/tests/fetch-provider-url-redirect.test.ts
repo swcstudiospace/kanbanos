@@ -80,11 +80,16 @@ describe("fetchProviderUrl streaming redirect replay", () => {
   it("scrubs query secrets from pin/DNS errors, keeping host+path (F-1)", async () => {
     let caught = "";
     try {
-      await fetchProviderUrl(undefined, "https://example.com/v1?key=SECRET", { method: "GET" }, {
-        assertDestination: async (url) => {
-          throw new Error(`dns failed for ${url}`);
+      await fetchProviderUrl(
+        undefined,
+        "https://example.com/v1?key=SECRET",
+        { method: "GET" },
+        {
+          assertDestination: async (url) => {
+            throw new Error(`dns failed for ${url}`);
+          },
         },
-      });
+      );
     } catch (error) {
       caught = (error as Error).message;
     }
@@ -97,11 +102,16 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     try {
       // Uppercase host + explicit default port: new URL(rawUrl).href drops
       // both, so the hook error never contains the raw string verbatim.
-      await fetchProviderUrl(undefined, "https://EXAMPLE.COM:443/v1?key=SECRET", { method: "GET" }, {
-        assertDestination: async (url) => {
-          throw new Error(`dns failed for ${url}`);
+      await fetchProviderUrl(
+        undefined,
+        "https://EXAMPLE.COM:443/v1?key=SECRET",
+        { method: "GET" },
+        {
+          assertDestination: async (url) => {
+            throw new Error(`dns failed for ${url}`);
+          },
         },
-      });
+      );
     } catch (error) {
       caught = (error as Error).message;
     }
@@ -258,11 +268,9 @@ describe("fetchProviderUrl streaming redirect replay", () => {
 
   it("allows a NAT64 form embedding a public IPv4 target", async () => {
     globalThis.fetch = (async () => new Response("ok", { status: 200 })) as typeof fetch;
-    const response = await fetchProviderUrl(
-      undefined,
-      "https://[64:ff9b::808:808]/v1",
-      { method: "GET" },
-    );
+    const response = await fetchProviderUrl(undefined, "https://[64:ff9b::808:808]/v1", {
+      method: "GET",
+    });
     expect(response.status).toBe(200);
   });
 
@@ -352,10 +360,9 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     ).rejects.toThrow();
     expect(globalThis.fetch).not.toHaveBeenCalled();
     globalThis.fetch = (async () => new Response("ok", { status: 200 })) as typeof fetch;
-    const response = await fetchLocalProviderUrl(
-      "http://127.0.0.1:11434/v1/model%20name",
-      { method: "GET" },
-    );
+    const response = await fetchLocalProviderUrl("http://127.0.0.1:11434/v1/model%20name", {
+      method: "GET",
+    });
     expect(response.status).toBe(200);
   });
 
@@ -392,7 +399,12 @@ describe("fetchProviderUrl streaming redirect replay", () => {
 
   it("allows legitimate encoded model names (%2e/%2f/%5c in-segment) but rejects decoded traversal", async () => {
     globalThis.fetch = (async () => new Response("ok", { status: 200 })) as typeof fetch;
-    for (const path of ["/v1/model%2ename", "/v1/model%2fname", "/v1/model%5cname", "/v1/model%20name"]) {
+    for (const path of [
+      "/v1/model%2ename",
+      "/v1/model%2fname",
+      "/v1/model%5cname",
+      "/v1/model%20name",
+    ]) {
       const response = await fetchLocalProviderUrl(`http://127.0.0.1:11434${path}`, {
         method: "GET",
       });
@@ -412,7 +424,12 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     let hop = 0;
     globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
       const req = init instanceof Request ? init : new Request(_url as string, init);
-      seen.push(`${req.method}:${req.headers.get("authorization")}:${await req.clone().text().catch(() => "")}`);
+      seen.push(
+        `${req.method}:${req.headers.get("authorization")}:${await req
+          .clone()
+          .text()
+          .catch(() => "")}`,
+      );
       hop += 1;
       if (hop === 1) return new Response(null, { status: 303, headers: { location: "/v1/next" } });
       return new Response("ok", { status: 200 });
@@ -451,21 +468,30 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     // of bare localhost at connect time.
     const createPinnedDispatcher = vi.fn(async () => ({ close: () => Promise.resolve() }));
     const pinnedFetch = vi.fn(async () => new Response("ok", { status: 200 }));
-    const local = await fetchLocalProviderUrl("https://localhost:11434/v1", { method: "GET" }, {
-      assertDestination: async () => [
-        { address: "127.0.0.1", family: 4 },
-        { address: "::1", family: 6 },
-      ],
-      createPinnedDispatcher,
-      pinnedFetch,
-    });
+    const local = await fetchLocalProviderUrl(
+      "https://localhost:11434/v1",
+      { method: "GET" },
+      {
+        assertDestination: async () => [
+          { address: "127.0.0.1", family: 4 },
+          { address: "::1", family: 6 },
+        ],
+        createPinnedDispatcher,
+        pinnedFetch,
+      },
+    );
     expect(local.status).toBe(200);
     expect(createPinnedDispatcher).toHaveBeenCalledTimes(1);
     expect(pinnedFetch).toHaveBeenCalledTimes(1);
     globalThis.fetch = vi.fn() as typeof fetch;
-    await expect(fetchProviderUrl(undefined, "https://[fec0::1]/v1", { method: "GET" })).rejects.toThrow();
     await expect(
-      fetchLocalProviderUrl("http://127.0.0.1:11434/v1/%25252525252e%25252525252e%25252525252fadmin", { method: "GET" }),
+      fetchProviderUrl(undefined, "https://[fec0::1]/v1", { method: "GET" }),
+    ).rejects.toThrow();
+    await expect(
+      fetchLocalProviderUrl(
+        "http://127.0.0.1:11434/v1/%25252525252e%25252525252e%25252525252fadmin",
+        { method: "GET" },
+      ),
     ).rejects.toThrow();
     expect(globalThis.fetch).not.toHaveBeenCalled();
   });
@@ -622,9 +648,7 @@ describe("fetchProviderUrl streaming redirect replay", () => {
           "https://localhost:11434/v1",
           { method: "GET" },
           {
-            assertDestination: async () => [
-              { address, family: address.includes(":") ? 6 : 4 },
-            ],
+            assertDestination: async () => [{ address, family: address.includes(":") ? 6 : 4 }],
             createPinnedDispatcher,
             pinnedFetch: vi.fn(async () => new Response("ok")),
           },
@@ -793,13 +817,38 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 
+  it("canonicalizes literal-IP targets, rejects zoned IPv6 literals, and spools manual-redirect streams (F-13/F-14/F-17)", async () => {
+    const seenUrls: string[] = [];
+    globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
+      seenUrls.push(String(url));
+      await readStreamBody(init?.body);
+      return new Response("ok", { status: 200 });
+    }) as typeof fetch;
+    const local = await fetchLocalProviderUrl("http://0177.0.0.1:11434/v1", { method: "GET" });
+    expect(local.status).toBe(200);
+    expect(seenUrls[0]).toBe("http://127.0.0.1:11434/v1");
+    await expect(
+      fetchProviderUrl(undefined, "https://[2606:4700:4700::1111%25eth0]/v1", { method: "GET" }),
+    ).rejects.toThrow();
+    const manual = await fetchProviderUrl(
+      undefined,
+      "https://8.8.8.8/v1",
+      streamingInit({ redirect: "manual" }),
+    );
+    expect(manual.status).toBe(200);
+    expect(seenUrls).toContain("https://8.8.8.8/v1");
+  });
+
   it("strips a Request string body and credentials on a cross-origin 307 (F-22)", async () => {
     const seen: string[] = [];
     let hop = 0;
     globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
       const req = init instanceof Request ? init : new Request(_url as string, init);
       seen.push(
-        `${req.method}:${req.headers.get("authorization")}:${await req.clone().text().catch(() => "")}`,
+        `${req.method}:${req.headers.get("authorization")}:${await req
+          .clone()
+          .text()
+          .catch(() => "")}`,
       );
       hop += 1;
       if (hop === 1) {
@@ -911,7 +960,12 @@ describe("fetchProviderUrl streaming redirect replay", () => {
   it("fails closed on an undecodable public configuredBasePath (F-2)", async () => {
     globalThis.fetch = vi.fn(async () => new Response("ok", { status: 200 })) as typeof fetch;
     await expect(
-      fetchProviderUrl(undefined, "https://8.8.8.8/v1", { method: "GET" }, { configuredBasePath: "/%E0%A4%A" }),
+      fetchProviderUrl(
+        undefined,
+        "https://8.8.8.8/v1",
+        { method: "GET" },
+        { configuredBasePath: "/%E0%A4%A" },
+      ),
     ).rejects.toThrow();
     expect(globalThis.fetch).not.toHaveBeenCalled();
   });
@@ -919,16 +973,34 @@ describe("fetchProviderUrl streaming redirect replay", () => {
   it("enforces configuredOrigin on local initial/delegated requests and redirects (F-3)", async () => {
     globalThis.fetch = vi.fn(async () => new Response("ok", { status: 200 })) as typeof fetch;
     await expect(
-      fetchLocalProviderUrl("http://127.0.0.1:11434/v1", { method: "GET" }, { configuredOrigin: "http://127.0.0.1:9999" }),
+      fetchLocalProviderUrl(
+        "http://127.0.0.1:11434/v1",
+        { method: "GET" },
+        { configuredOrigin: "http://127.0.0.1:9999" },
+      ),
     ).rejects.toThrow();
     await expect(
-      fetchProviderUrl("local", "http://127.0.0.1:11434/v1", { method: "GET" }, { configuredOrigin: "http://127.0.0.1:9999" }),
+      fetchProviderUrl(
+        "local",
+        "http://127.0.0.1:11434/v1",
+        { method: "GET" },
+        { configuredOrigin: "http://127.0.0.1:9999" },
+      ),
     ).rejects.toThrow();
     expect(globalThis.fetch).not.toHaveBeenCalled();
     expect(() =>
-      assertValidLocalRedirectTarget("http://127.0.0.1:11434/v1/chat", "/v1/models", "/v1", "http://127.0.0.1:9999"),
+      assertValidLocalRedirectTarget(
+        "http://127.0.0.1:11434/v1/chat",
+        "/v1/models",
+        "/v1",
+        "http://127.0.0.1:9999",
+      ),
     ).toThrow();
-    globalThis.fetch = (async () => new Response(null, { status: 307, headers: { location: "http://127.0.0.1:9999/v1/models" } })) as typeof fetch;
+    globalThis.fetch = (async () =>
+      new Response(null, {
+        status: 307,
+        headers: { location: "http://127.0.0.1:9999/v1/models" },
+      })) as typeof fetch;
     await expect(
       fetchLocalProviderUrl(
         "http://127.0.0.1:11434/v1",
@@ -939,13 +1011,26 @@ describe("fetchProviderUrl streaming redirect replay", () => {
   });
 
   it("derives a local pin from the current path when configuredBasePath is undefined (F-4)", async () => {
-    expect(() => assertValidLocalRedirectTarget("http://127.0.0.1:11434/v1/chat", "/api/admin")).toThrow();
-    expect(() => assertValidLocalRedirectTarget("http://127.0.0.1:11434/v1/chat", "/v1/models")).not.toThrow();
-    expect(() => assertValidLocalRedirectTarget("http://127.0.0.1:11434/custom/foo", "/custom/bar")).not.toThrow();
-    expect(() => assertValidLocalRedirectTarget("http://127.0.0.1:11434/custom/foo", "/other")).toThrow();
-    globalThis.fetch = (async () => new Response(null, { status: 307, headers: { location: "/api/admin" } })) as typeof fetch;
+    expect(() =>
+      assertValidLocalRedirectTarget("http://127.0.0.1:11434/v1/chat", "/api/admin"),
+    ).toThrow();
+    expect(() =>
+      assertValidLocalRedirectTarget("http://127.0.0.1:11434/v1/chat", "/v1/models"),
+    ).not.toThrow();
+    expect(() =>
+      assertValidLocalRedirectTarget("http://127.0.0.1:11434/custom/foo", "/custom/bar"),
+    ).not.toThrow();
+    expect(() =>
+      assertValidLocalRedirectTarget("http://127.0.0.1:11434/custom/foo", "/other"),
+    ).toThrow();
+    globalThis.fetch = (async () =>
+      new Response(null, { status: 307, headers: { location: "/api/admin" } })) as typeof fetch;
     await expect(
-      fetchLocalProviderUrl("http://127.0.0.1:11434/v1", { method: "POST", headers: { Authorization: "Bearer [REDACTED]" }, body: "payload" }),
+      fetchLocalProviderUrl("http://127.0.0.1:11434/v1", {
+        method: "POST",
+        headers: { Authorization: "Bearer [REDACTED]" },
+        body: "payload",
+      }),
     ).rejects.toThrow();
   });
 
@@ -1051,16 +1136,11 @@ describe("fetchProviderUrl streaming redirect replay", () => {
       seenDispatcher = (init as RequestInit & { dispatcher?: unknown }).dispatcher;
       return new Response(await new Request(url, init).text(), { status: 200 });
     });
-    const response = await fetchProviderUrl(
-      undefined,
-      "https://provider.example.com/v1",
-      request,
-      {
-        assertDestination: async () => [{ address: "8.8.8.8", family: 4 }],
-        createPinnedDispatcher: async () => dispatcher,
-        pinnedFetch,
-      },
-    );
+    const response = await fetchProviderUrl(undefined, "https://provider.example.com/v1", request, {
+      assertDestination: async () => [{ address: "8.8.8.8", family: 4 }],
+      createPinnedDispatcher: async () => dispatcher,
+      pinnedFetch,
+    });
     expect(seenIsRequest).toBe(false);
     expect(seenDispatcher).toBe(dispatcher);
     await expect(response.text()).resolves.toBe("payload");

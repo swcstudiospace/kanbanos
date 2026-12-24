@@ -144,15 +144,18 @@ function normalizeHostname(hostname: string): string {
   return normalizeIpAddressLiteral(hostname).replace(/%25/gi, "%");
 }
 
-function getBlockedHostnameReason(hostname: string): string | undefined {
-  // F-6: a zone-id suffix on a non-IPv6 host is not a public DNS name —
-  // fail closed instead of handing it to the resolver as one.
-  if (hostname.includes("%") && !hostname.includes(":")) {
+export function getBlockedHostnameReason(hostname: string): string | undefined {
+  // F-6/F-17: any zone-id suffix (IPv6 included) fails closed — a zoned
+  // literal dials via the zone interface, outside the pinned address set,
+  // even when the bare address classifies as public in contracts.
+  if (hostname.includes("%")) {
     return `HTTP public egress blocked zone-id hostname ${hostname}`;
   }
-  // Fail closed for single-label (non-IP) hostnames: they resolve via
-  // search domains / the local resolver and are not public FQDNs.
-  if (getIpAddressVersion(hostname) === 0 && !hostname.includes(".")) {
+  // Fail closed for single-label hostnames: they resolve via search
+  // domains / the local resolver and are not public FQDNs. Dotless
+  // numeric labels report IP version 4 in contracts (F-16), so key on
+  // the label shape (no dot, no colon), not on version===0.
+  if (!hostname.includes(".") && !hostname.includes(":")) {
     return `HTTP public egress blocked single-label hostname ${hostname}`;
   }
   // Exact metadata names and private-LAN suffixes (incl. ".home", F-7) are blocked.

@@ -187,8 +187,14 @@ function classifyIpv6Groups(groups: readonly number[]): "blocked" | "local" | "o
   const isLoopback =
     g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0 && g6 === 0 && g7 === 1;
   if (isUnspecified) {
+    // F-15: :: is blocked on both axes (contracts ranges it unspecified);
+    // its embedded 0.0.0.0 is not classified separately.
     classifications.push("blocked");
   } else if (isLoopback) {
+    // F-15: ::1 is local on the config axis (usable loopback endpoint)
+    // while contracts blocks it on the public-egress axis; its embedded
+    // 0.0.0.1 is deliberately not classified here so the axes stay
+    // explicitly distinct instead of aliasing one classifier's verdict.
     classifications.push("local");
   } else {
     // Base-prefix classification.
@@ -238,36 +244,36 @@ function classifyIpv6Groups(groups: readonly number[]): "blocked" | "local" | "o
   // embeds a blocked relay in g1,g2 and a public ISATAP tail in g6,g7), so
   // classify every applicable embedding instead of returning on the first branch.
   if (!isUnspecified && !isLoopback) {
-  // ISATAP identifier ::0:5efe:a.b.c.d embeds an IPv4 tunnel target; an
-  // overlapping transitional form (e.g. a 6to4 prefix) can carry a blocked
-  // ISATAP IPv4 even under a global-unicast prefix, so always classify it.
-  if (g4 === 0 && g5 === 0x5efe) {
-    embeddedClassifications.push(classifyIpv4Octets([g6 >> 8, g6 & 255, g7 >> 8, g7 & 255]));
-  }
-  // NAT64 well-known 64:ff9b::/96 embeds the IPv4 target in the low 32 bits;
-  // on a translation network the dispatcher dials that embedded address, so
-  // e.g. 64:ff9b::a9fe:a9fe must classify like 169.254.169.254, not "other".
-  if (g0 === 0x0064 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) {
-    embeddedClassifications.push(classifyIpv4Octets([g6 >> 8, g6 & 255, g7 >> 8, g7 & 255]));
-  }
-  // NAT64 local-use 64:ff9b:1::/48 embeds the IPv4 target at bits 48-79
-  // (RFC 6052 /48 layout: g3 is its high 16 bits, g4 its low 16 bits).
-  if (g0 === 0x0064 && g1 === 0xff9b && g2 === 0x0001) {
-    embeddedClassifications.push(classifyIpv4Octets([g3 >> 8, g3 & 255, g4 >> 8, g4 & 255]));
-  }
-  // 6to4 2002::/16 embeds the IPv4 relay in g1,g2; a relay that is a blocked
-  // or local IPv4 must not classify as a public "other" IPv6 address.
-  if (g0 === 0x2002) {
-    embeddedClassifications.push(classifyIpv4Octets([g1 >> 8, g1 & 255, g2 >> 8, g2 & 255]));
-  }
-  // Teredo 2001:0000::/32 embeds the server IPv4 in g2,g3 and the client
-  // IPv4 XOR-obfuscated with 0xffffffff in the low 32 bits (g6,g7).
-  if (g0 === 0x2001 && g1 === 0) {
-    embeddedClassifications.push(classifyIpv4Octets([g2 >> 8, g2 & 255, g3 >> 8, g3 & 255]));
-    embeddedClassifications.push(
-      classifyIpv4Octets([255 - (g6 >> 8), 255 - (g6 & 255), 255 - (g7 >> 8), 255 - (g7 & 255)]),
-    );
-  }
+    // ISATAP identifier ::0:5efe:a.b.c.d embeds an IPv4 tunnel target; an
+    // overlapping transitional form (e.g. a 6to4 prefix) can carry a blocked
+    // ISATAP IPv4 even under a global-unicast prefix, so always classify it.
+    if (g4 === 0 && g5 === 0x5efe) {
+      embeddedClassifications.push(classifyIpv4Octets([g6 >> 8, g6 & 255, g7 >> 8, g7 & 255]));
+    }
+    // NAT64 well-known 64:ff9b::/96 embeds the IPv4 target in the low 32 bits;
+    // on a translation network the dispatcher dials that embedded address, so
+    // e.g. 64:ff9b::a9fe:a9fe must classify like 169.254.169.254, not "other".
+    if (g0 === 0x0064 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) {
+      embeddedClassifications.push(classifyIpv4Octets([g6 >> 8, g6 & 255, g7 >> 8, g7 & 255]));
+    }
+    // NAT64 local-use 64:ff9b:1::/48 embeds the IPv4 target at bits 48-79
+    // (RFC 6052 /48 layout: g3 is its high 16 bits, g4 its low 16 bits).
+    if (g0 === 0x0064 && g1 === 0xff9b && g2 === 0x0001) {
+      embeddedClassifications.push(classifyIpv4Octets([g3 >> 8, g3 & 255, g4 >> 8, g4 & 255]));
+    }
+    // 6to4 2002::/16 embeds the IPv4 relay in g1,g2; a relay that is a blocked
+    // or local IPv4 must not classify as a public "other" IPv6 address.
+    if (g0 === 0x2002) {
+      embeddedClassifications.push(classifyIpv4Octets([g1 >> 8, g1 & 255, g2 >> 8, g2 & 255]));
+    }
+    // Teredo 2001:0000::/32 embeds the server IPv4 in g2,g3 and the client
+    // IPv4 XOR-obfuscated with 0xffffffff in the low 32 bits (g6,g7).
+    if (g0 === 0x2001 && g1 === 0) {
+      embeddedClassifications.push(classifyIpv4Octets([g2 >> 8, g2 & 255, g3 >> 8, g3 & 255]));
+      embeddedClassifications.push(
+        classifyIpv4Octets([255 - (g6 >> 8), 255 - (g6 & 255), 255 - (g7 >> 8), 255 - (g7 & 255)]),
+      );
+    }
   }
   const combinedClassifications = [...classifications, ...embeddedClassifications];
   if (combinedClassifications.includes("blocked")) return "blocked";
@@ -395,11 +401,7 @@ function assertValidLocalHost(
   const LOCAL_INFERENCE_PORTS = new Set([
     1234, 4000, 4891, 5000, 5001, 7860, 8000, 8080, 11434, 39281,
   ]);
-  const effectivePort = parsed.port
-    ? Number(parsed.port)
-    : parsed.protocol === "https:"
-      ? 443
-      : 80;
+  const effectivePort = parsed.port ? Number(parsed.port) : parsed.protocol === "https:" ? 443 : 80;
   if (!options.allowAnyPort && !LOCAL_INFERENCE_PORTS.has(effectivePort)) {
     throw new Error(`本地供应商 baseUrl 无效: ${urlLabelForError(value)}`);
   }
@@ -766,9 +768,10 @@ function appendToReplaySpool(spool: StreamBodyReplaySpool, chunk: Uint8Array): v
 }
 
 /** Wrap a streaming body so fetch pulls it directly while the spool records a bounded copy for replay. */
-function wrapStreamBodyForReplay(
-  source: ReadableStream<Uint8Array>,
-): { body: ReadableStream<Uint8Array>; spool: StreamBodyReplaySpool } {
+function wrapStreamBodyForReplay(source: ReadableStream<Uint8Array>): {
+  body: ReadableStream<Uint8Array>;
+  spool: StreamBodyReplaySpool;
+} {
   if (source.locked) throw new Error("供应商请求 body 已被消费");
   const reader = source.getReader();
   const spool: StreamBodyReplaySpool = {
@@ -822,14 +825,11 @@ function normalizeProviderInit(
   if (typeof Request === "undefined" || !(init instanceof Request)) {
     const plain = init as RequestInit;
     const method = plain.method?.toUpperCase();
-    // F-2/F-5: only spool for redirect replay when following is actually
-    // possible; error/manual fetches pass the stream through untouched.
-    if (
-      (plain.redirect ?? "follow") === "follow" &&
-      plain.body instanceof ReadableStream &&
-      method !== "GET" &&
-      method !== "HEAD"
-    ) {
+    // F-14: spool decision is redirect-mode independent — the fetch loops
+    // force `manual` before dispatch (or pass through), and pin/rebuild
+    // hops may rebuild the init, so every streaming body is spool-wrapped
+    // here instead of trusting the caller-supplied redirect value.
+    if (plain.body instanceof ReadableStream && method !== "GET" && method !== "HEAD") {
       const wrapped = wrapStreamBodyForReplay(plain.body as ReadableStream<Uint8Array>);
       return {
         init: { ...plain, body: wrapped.body, duplex: "half" } as RequestInit & { duplex: "half" },
@@ -840,11 +840,9 @@ function normalizeProviderInit(
   }
   if (init.bodyUsed) throw new Error("供应商请求 body 已被消费");
   const sourceBody: unknown = init.body ?? undefined;
+  // F-14: spool regardless of caller redirect mode (see plain branch).
   const needsSpool =
-    (init.redirect ?? "follow") === "follow" &&
-    sourceBody instanceof ReadableStream &&
-    init.method !== "GET" &&
-    init.method !== "HEAD";
+    sourceBody instanceof ReadableStream && init.method !== "GET" && init.method !== "HEAD";
   // F-1: never rebuild via `new Request(url, request)` / `new Request(request, …)`:
   // constructing a Request from another Request tees its stream body, and the
   // unread tee branch buffers every chunk the fetch branch pulls, unbounded —
@@ -1150,7 +1148,8 @@ async function pinFetchTargetUnchecked(
   // F-6: a zone-id suffix on a non-IPv6 literal (`127.0.0.1%eth0`) is not a
   // DNS name to resolve — fail closed instead of falling through to the
   // DNS branch, where it would be classified by name only.
-  if (hostname.includes("%") && !hostname.includes(":")) {
+  // F-17: any zone-id (IPv6 included) fails closed at pin time.
+  if (hostname.includes("%")) {
     throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
   }
   // F-4: bare `localhost` is OS-defined loopback — hand it to fetch as-is
@@ -1164,9 +1163,18 @@ async function pinFetchTargetUnchecked(
     // F-1: literal IPs are already pinned, but a non-local fetch must still
     // refuse a literal loopback/private/blocked address here (defense in
     // depth beyond assertNotBlockedBaseUrl on the URL string).
+    let canonicalLiteralHost: string | undefined;
     {
       const isV6 = hostname.includes(":");
-      const probe = isV6 ? parseIpv6Groups(hostname.split("%")[0] ?? hostname) : parseIpv4Groups(hostname);
+      const probe = isV6
+        ? parseIpv6Groups(hostname.split("%")[0] ?? hostname)
+        : parseIpv4Groups(hostname);
+      // F-13: canonical dialed form of the classified literal.
+      canonicalLiteralHost = probe
+        ? isV6
+          ? `[${(probe as readonly number[]).map((g) => g.toString(16)).join(":")}]`
+          : (probe as readonly number[]).join(".")
+        : undefined;
       const classification = probe
         ? isV6
           ? classifyIpv6Groups(probe)
@@ -1177,7 +1185,10 @@ async function pinFetchTargetUnchecked(
       if (classification === "blocked" && hostname !== "localhost") {
         throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
       }
-      if (pinOptions.requirePublicAddresses && (hostname === "localhost" || classification !== "other")) {
+      if (
+        pinOptions.requirePublicAddresses &&
+        (hostname === "localhost" || classification !== "other")
+      ) {
         throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
       }
       if (
@@ -1202,10 +1213,18 @@ async function pinFetchTargetUnchecked(
           ? parseIpv6Groups(stripHostDecorations(entry.address))
           : parseIpv4Groups(entry.address);
         if (!entryProbe) throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
+        // F-13: hook-returned addresses must equal the classified literal.
+        const entryCanonical = entryIsV6
+          ? `[${(entryProbe as readonly number[]).map((g) => g.toString(16)).join(":")}]`
+          : (entryProbe as readonly number[]).join(".");
+        if (canonicalLiteralHost && entryCanonical !== canonicalLiteralHost) {
+          throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
+        }
         const entryClassification = entryIsV6
           ? classifyIpv6Groups(entryProbe)
           : classifyIpv4Octets(entryProbe);
-        if (entryClassification === "blocked") throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
+        if (entryClassification === "blocked")
+          throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
         if (pinOptions.requirePublicAddresses && entryClassification !== "other") {
           throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
         }
@@ -1213,7 +1232,11 @@ async function pinFetchTargetUnchecked(
           throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
         }
       }
-    } else if (hostname === "localhost" && options.assertDestination && !options.createPinnedDispatcher) {
+    } else if (
+      hostname === "localhost" &&
+      options.assertDestination &&
+      !options.createPinnedDispatcher
+    ) {
       const returned = await options.assertDestination(new URL(rawUrl), { signal: hopSignal });
       // Validate-only void passes (bare localhost is OS loopback), but any
       // addresses the hook did return must be loopback only — a hook
@@ -1232,9 +1255,7 @@ async function pinFetchTargetUnchecked(
       // F-3: fail closed at pin time like the DNS-name branch — a dispatcher
       // without pinnedFetch can never be honoured by global fetch.
       if (!options.pinnedFetch) {
-        throw new Error(
-          `供应商请求 dispatcher 无法兑现 DNS 钉住: ${urlLabelForError(rawUrl)}`,
-        );
+        throw new Error(`供应商请求 dispatcher 无法兑现 DNS 钉住: ${urlLabelForError(rawUrl)}`);
       }
       const fallback: PinnedAddress[] = [
         { address: "127.0.0.1", family: 4 },
@@ -1263,7 +1284,8 @@ async function pinFetchTargetUnchecked(
         const entryClassification = entryIsV6
           ? classifyIpv6Groups(entryProbe)
           : classifyIpv4Octets(entryProbe);
-        if (entryClassification === "blocked") throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
+        if (entryClassification === "blocked")
+          throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
         if (pinOptions.requirePublicAddresses && entryClassification !== "other") {
           throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
         }
@@ -1290,6 +1312,12 @@ async function pinFetchTargetUnchecked(
         dispatcher,
         init: withInitOverrides(init, { dispatcher } as RequestInit & { dispatcher: unknown }),
       };
+    }
+    // F-13: dial the canonical validated literal, never the raw shorthand.
+    if (canonicalLiteralHost && hostname !== "localhost") {
+      const canonicalUrl = new URL(rawUrl);
+      canonicalUrl.hostname = canonicalLiteralHost;
+      return { url: canonicalUrl.toString(), init };
     }
     return { url: rawUrl, init };
   }
@@ -1508,8 +1536,7 @@ async function initAfterRedirectWithReplay(
   const method = currentInit.method?.toUpperCase();
   // 303 drops the body for every method (HEAD stays HEAD, others become
   // GET in nextInitAfterRedirect); POST 301/302 likewise downgrades to GET.
-  const dropsBody =
-    status === 303 || ((status === 301 || status === 302) && method === "POST");
+  const dropsBody = status === 303 || ((status === 301 || status === 302) && method === "POST");
   if (dropsBody) {
     discardReusableBody(reusableBody);
     return { init: next, reusableBody: undefined };
@@ -1532,7 +1559,6 @@ async function initAfterRedirectWithReplay(
   }
   return { init: next, reusableBody };
 }
-
 
 /** Explicit inference-prefix allowlist for root/empty configured bases. */
 const LOCAL_INFERENCE_PREFIXES = ["/v1", "/v1beta", "/anthropic", "/openai"] as const;
@@ -1572,7 +1598,10 @@ function firstSegmentBasePathPin(pathname: string): string {
   const decoded = decodePathFully(pathname);
   if (decoded === null) return "/";
   const firstSegment =
-    decoded.replace(/\\/g, "/").split("/").find((segment) => segment !== "") ?? "";
+    decoded
+      .replace(/\\/g, "/")
+      .split("/")
+      .find((segment) => segment !== "") ?? "";
   if (firstSegment === "" || firstSegment === "." || firstSegment === "..") return "/";
   return `/${firstSegment}`;
 }
@@ -1580,9 +1609,7 @@ function firstSegmentBasePathPin(pathname: string): string {
 function isPathUnderConfiguredBasePin(targetPathname: string, pin: string): boolean {
   const decodedTarget = decodePathFully(targetPathname);
   if (decodedTarget === null) return false;
-  const target = decodedTarget
-    .replace(/\\/g, "/")
-    .replace(/\/+$/, "");
+  const target = decodedTarget.replace(/\\/g, "/").replace(/\/+$/, "");
   if (pin === "/") return target === "";
   return target === pin || target.startsWith(`${pin}/`);
 }
@@ -1592,7 +1619,9 @@ const PIN_HOP_DEADLINE_MS = 30_000;
 function hopDeadlineSignal(init: RequestInit): AbortSignal | undefined {
   const caller = init.signal ?? undefined;
   const deadline =
-    typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(PIN_HOP_DEADLINE_MS) : undefined;
+    typeof AbortSignal.timeout === "function"
+      ? AbortSignal.timeout(PIN_HOP_DEADLINE_MS)
+      : undefined;
   if (caller && deadline && typeof AbortSignal.any === "function") {
     return AbortSignal.any([caller, deadline]);
   }
@@ -1620,7 +1649,12 @@ function normalizedPathnameForPin(pathname: string): string {
   return (decoded ?? pathname).replace(/\\/g, "/").replace(/\/+$/, "");
 }
 
-export function assertValidLocalRedirectTarget(currentUrl: string, location: string, configuredBasePath?: string, configuredOrigin?: string): string {
+export function assertValidLocalRedirectTarget(
+  currentUrl: string,
+  location: string,
+  configuredBasePath?: string,
+  configuredOrigin?: string,
+): string {
   const resolved = new URL(location, currentUrl);
   if (resolved.username || resolved.password) {
     throw new Error("本地供应商重定向无效");
@@ -1713,7 +1747,11 @@ export async function fetchLocalProviderUrl(
         hopSignal: hopDeadlineSignal(normalized.init),
       });
       return finish(
-        await dispatchFetch(pinned.url, withInitOverrides(pinned.init, { redirect: redirectMode }), options),
+        await dispatchFetch(
+          pinned.url,
+          withInitOverrides(pinned.init, { redirect: redirectMode }),
+          options,
+        ),
       );
     }
     let current = url;
@@ -1745,7 +1783,12 @@ export async function fetchLocalProviderUrl(
       await cancelRedirectResponseBody(response);
       if (hop === 5) throw new Error("本地供应商重定向过多");
       const previousUrl = current;
-      current = assertValidLocalRedirectTarget(current, location, options.configuredBasePath, options.configuredOrigin ?? parsed.origin);
+      current = assertValidLocalRedirectTarget(
+        current,
+        location,
+        options.configuredBasePath,
+        options.configuredOrigin ?? parsed.origin,
+      );
       // Per-hop credential crossing: judged against the previous hop (not
       // the original URL), on origin + normalized pathname + query string,
       // so a same-pathname query change (?admin=1) or a later hop returning
@@ -1763,7 +1806,12 @@ export async function fetchLocalProviderUrl(
             normalizedPathnameForPin(new URL(previousUrl).pathname) ||
             // F-3: a query-only change can select a sibling tenant/service on a shared origin.
             new URL(current).search !== new URL(previousUrl).search));
-      const replay = await initAfterRedirectWithReplay(currentInit, response.status, credentialCrossing, reusableBody);
+      const replay = await initAfterRedirectWithReplay(
+        currentInit,
+        response.status,
+        credentialCrossing,
+        reusableBody,
+      );
       currentInit = replay.init;
       reusableBody = replay.reusableBody;
     }
@@ -1806,7 +1854,9 @@ export async function fetchProviderUrl(
   // F-2: an undecodable configured base path fails closed instead of
   // collapsing to an empty pin that skips initial/redirect path checks.
   const decodedConfiguredBasePath =
-    options.configuredBasePath === undefined ? undefined : decodePathFully(options.configuredBasePath);
+    options.configuredBasePath === undefined
+      ? undefined
+      : decodePathFully(options.configuredBasePath);
   if (options.configuredBasePath !== undefined && decodedConfiguredBasePath === null) {
     throw new Error("供应商 configuredBasePath 无效");
   }
@@ -1914,7 +1964,12 @@ export async function fetchProviderUrl(
             normalizedPathnameForPin(new URL(current).pathname) ||
             resolved.search !== new URL(current).search));
       current = resolved.toString();
-      const replay = await initAfterRedirectWithReplay(currentInit, response.status, credentialCrossing, reusableBody);
+      const replay = await initAfterRedirectWithReplay(
+        currentInit,
+        response.status,
+        credentialCrossing,
+        reusableBody,
+      );
       currentInit = replay.init;
       reusableBody = replay.reusableBody;
     }
@@ -1944,12 +1999,23 @@ function isLoopbackHost(hostnameRaw: string): boolean {
   if (!groups) return false;
   if (groups.every((group, index) => group === (index === 7 ? 1 : 0))) return true;
   const [g0, g1, g2, g3, g4, g5, g6] = groups as unknown as [
-    number, number, number, number, number, number, number, number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
   ];
   return (
-    g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 &&
+    g0 === 0 &&
+    g1 === 0 &&
+    g2 === 0 &&
+    g3 === 0 &&
+    g4 === 0 &&
     (g5 === 0xffff || g5 === 0) &&
-    (g6 >> 8) === 127
+    g6 >> 8 === 127
   );
 }
 
@@ -2190,17 +2256,11 @@ export class ProviderConfigService implements ProviderSource<ProviderConfigSnaps
       if (!template) throw new Error(`Provider Template 不存在: ${templateId}`);
       // Validate the persisted-effective baseUrl (template merged with initialConfig),
       // so omitting baseUrl cannot fall back to an unvalidated template default.
-      const effective = template.config.overlay(
-        input.initialConfig ?? new ProviderConfigValue({}),
-      );
+      const effective = template.config.overlay(input.initialConfig ?? new ProviderConfigValue({}));
       assertValidLocalProviderConfig(effective);
       const templateAccessType = template.config.access?.type;
       const effectiveAccessType = effective.access?.type;
-      if (
-        templateAccessType &&
-        effectiveAccessType &&
-        effectiveAccessType !== templateAccessType
-      ) {
+      if (templateAccessType && effectiveAccessType && effectiveAccessType !== templateAccessType) {
         throw new Error("initialConfig access 类型与模板不一致");
       }
       // A keyless local template may still carry an optional api-key access for
@@ -2236,8 +2296,7 @@ export class ProviderConfigService implements ProviderSource<ProviderConfigSnaps
       // persisted-effective config, so a local create whose template was
       // only resolved via a fallback (or not at all) cannot skip the check.
       if (templateId === LOCAL_TEMPLATE_ID) {
-        const localTemplate =
-          template ?? current.providerTemplates?.get(LOCAL_TEMPLATE_ID);
+        const localTemplate = template ?? current.providerTemplates?.get(LOCAL_TEMPLATE_ID);
         if (!localTemplate) throw new Error(`Provider Template 不存在: ${LOCAL_TEMPLATE_ID}`);
         assertValidLocalProviderConfig(localTemplate.config.overlay(initial));
       }
