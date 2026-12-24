@@ -63,7 +63,10 @@ const REALM_DISABLE_ENV_KEY_SET = new Set<string>(
  */
 function isRealmLikeBulkToken(token: string): boolean {
   const edgeStrip = (part: string): string =>
-    part.replace(/^[^a-z0-9]+/i, "").replace(/[^a-z0-9]+$/i, "").toLowerCase();
+    part
+      .replace(/^[^a-z0-9]+/i, "")
+      .replace(/[^a-z0-9]+$/i, "")
+      .toLowerCase();
   // `;` is not a separator in the downstream `[,\s]+` grammar: a token
   // containing `;` is judged whole (edge-strip only), so `swarm;realm` and
   // `(swarm);(realm)` are single non-Realm tokens preserved verbatim.
@@ -354,7 +357,9 @@ export function normalizeRuntimeEnv(value: string | undefined): RuntimeEnvName {
  * Empty/unknown variants are ignored (as in `realmModeClaimFromEnv`);
  * with no recognised claim the runtime falls back to `production`.
  */
-export function runtimeEnvClaimFromEnv(env: Readonly<Record<string, string | undefined>>): RuntimeEnvName {
+export function runtimeEnvClaimFromEnv(
+  env: Readonly<Record<string, string | undefined>>,
+): RuntimeEnvName {
   const claimed = new Set<RuntimeEnvName>();
   for (const key of Object.keys(env)) {
     if (key.toLowerCase() !== RUNTIME_ENV_KEY.toLowerCase()) continue;
