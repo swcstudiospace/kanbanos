@@ -125,11 +125,13 @@ const originalHandle = ipcMain.handle.bind(ipcMain);
 ipcMain.handle = (channel, handler) => { handlers.set(channel, handler); originalHandle(channel, handler); };
 // 等状态连续 1500ms 不变，视为在途的检查/下载结果处理都已收口。
 // 产品不暴露「检查收口」信号，这里用状态稳定代替固定延时点击。
-async function settleStartupCheck() {
+async function settleStartupCheck(predicate) {
   let last = JSON.stringify(getAutoUpdaterState());
   let stableSince = Date.now();
   const deadline = Date.now() + 15000;
-  while (Date.now() - stableSince < 1500) {
+  // F-32: stable state alone can precede the startup check's first request;
+  // when predicate is given, also wait until it holds (first wire request).
+  while (Date.now() - stableSince < 1500 || (predicate && !predicate())) {
     if (Date.now() > deadline) throw new Error('updater state never settled; last=' + last);
     await new Promise((done) => setTimeout(done, 50));
     const current = JSON.stringify(getAutoUpdaterState());
@@ -220,7 +222,7 @@ async function clickInstall() {
     } else {
       // 用户在启动检查收口之后才点「安装」：伪 ready 要么已被启动检查换成真实 ready
       // （远端仍提供），要么已被撤掉（远端已回滚）。
-      await settleStartupCheck();
+      await settleStartupCheck(() => requests.length >= 1);
       beforeInstall = getAutoUpdaterState();
       await clickInstall();
     }

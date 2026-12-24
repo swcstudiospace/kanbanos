@@ -85,17 +85,20 @@ async function resolver() {
 function slurpDefault() { return TOKENS.present; }
 globalThis.__smokeLogs = [];
 await initAutoUpdater({ settingService, updateFeedSource: { url: feedUrl }, deviceMid: '00000000-0000-4000-8000-000000000000', resolveKanbanOSJwtToken: resolver, resolveEndpointOrigin: () => feedUrl });
-async function settle() {
+async function settle(predicate) {
   let last = JSON.stringify(getAutoUpdaterState()); let since = Date.now();
   const deadline = Date.now() + 10000;
-  while (Date.now() - since < 400) {
+  // F-18: when predicate is given, a merely stable state is not enough — the
+  // init check may not have started yet (state still idle), which would take
+  // the init snapshot with an empty wire. Wait for the predicate too.
+  while (Date.now() - since < 400 || (predicate && !predicate())) {
     if (Date.now() > deadline) throw new Error('settle timed out after 10s; state=' + last);
     await new Promise((d) => setTimeout(d, 50));
     const cur = JSON.stringify(getAutoUpdaterState());
     if (cur !== last) { last = cur; since = Date.now(); }
   }
 }
-await settle();
+await settle(() => wire.length >= 1);
 const initSnapshot = { tokenCalls, wire: wire.map((w) => ({ ...w })), logs: [...globalThis.__smokeLogs] };
 const scenarios = [];
 for (const m of ['present', 'switch', 'logout', 'illegal', 'throw']) {

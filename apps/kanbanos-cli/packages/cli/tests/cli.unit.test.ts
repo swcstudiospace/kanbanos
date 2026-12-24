@@ -1316,13 +1316,15 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
     get(target, prop) {
       if (Object.prototype.hasOwnProperty.call(target, prop)) return Reflect.get(target, prop);
       if (prop === "then" || typeof prop === "symbol") return undefined;
-      recordAccess(prop);
+      // F-22: mutating members record on call only, not on get — recording on
+      // both double-counted every invoked member in unexpectedAccesses.
       if (typeof prop === "string" && mutatingOptionalMembers.has(prop)) {
         return () => {
           recordAccess(prop);
           return undefined;
         };
       }
+      recordAccess(prop);
       return undefined;
     },
     has(target, prop) {
@@ -1410,6 +1412,19 @@ test("command center localizes the pre-login prompt in zh-CN", async () => {
   assert.deepEqual(zhPreLoginUnexpected, [], "zh prompt before login must not access missing CommandCenterApp members");
   assert.equal(zhAppCreated, false);
   assert.equal(zhResumeCalls, 0);
+});
+
+test("pre-login dummy records a mutating member once, on call (F-22)", () => {
+  const unexpected: string[] = [];
+  const app = createPreLoginDummyApp("en-US", unexpected) as unknown as Record<
+    string,
+    ((...args: unknown[]) => unknown) | undefined
+  >;
+  // Capability probe (read without call) on a mutating member records nothing.
+  void app.setModel;
+  assert.deepEqual(unexpected, []);
+  app.setModel?.("openai/gpt-test");
+  assert.deepEqual(unexpected, ["setModel"]);
 });
 
 test("command center submits prompt via getApp when models are selectable (no resume fallback)", async () => {

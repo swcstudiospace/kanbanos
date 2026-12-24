@@ -141,6 +141,8 @@ describe("Windows shell command quoting", () => {
   it("参数含双引号或换行时必须拒绝，含空格参数应加引号且结尾反斜杠拒绝而非翻倍", () => {
     expect(() => quoteArgsForWindowsShell(['a"b'])).toThrow();
     expect(() => quoteArgsForWindowsShell(["a\nb"])).toThrow();
+    // F-14: DEL (0x7f) is also a control char and must fail closed.
+    expect(() => quoteArgsForWindowsShell(["a\u007fb"])).toThrow();
     expect(quoteArgsForWindowsShell(["run", "test:x"])).toEqual(["run", "test:x"]);
     expect(quoteArgsForWindowsShell(["E:\\My Dir\\file"])).toEqual(['"E:\\My Dir\\file"']);
     expect(() => quoteArgsForWindowsShell(["E:\\My Dir\\"])).toThrow();
@@ -543,6 +545,14 @@ describe("trusted Windows pnpm path (F-11)", () => {
         identity,
       ),
     ).toBeNull();
+    // F-30: an un-normalizable ComSpec (expansion form) falls back to the
+    // SystemRoot-derived trusted path instead of failing every shell spawn.
+    expect(
+      trustedWindowsComSpecPath(
+        { SystemRoot: "C:\\Windows", ComSpec: "%SystemRoot%\\System32\\cmd.exe" },
+        identity,
+      ),
+    ).toBe("c:\\windows\\system32\\cmd.exe");
     expect(
       trustedWindowsComSpecPath(
         { SystemRoot: "C:\\Windows", ComSpec: "C:\\Windows\\System32\\cmd.exe" },

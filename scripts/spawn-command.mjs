@@ -51,7 +51,7 @@ export function resolveSpawnRuntimeOptions(command, platform = process.platform)
 // Also fail closed on " ` and control chars (except tab, quoted below).
 // A trailing backslash is unsafe only when the arg will be quoted (it would
 // escape the closing quote); unquoted trailing-backslash paths pass through.
-const windowsShellUnsafePattern = /[\u0000-\u0008\u000a-\u001f"`]/;
+const windowsShellUnsafePattern = /[\u0000-\u0008\u000a-\u001f\u007f"`]/;
 // F-13: only paired expansion forms cmd.exe actually performs reject:
 // %% / %1..%9 (not followed by a digit, so %20 URL escapes stay literal) /
 // %* / %~ positional forms and paired %VAR% / %VAR:~n,m% (and !VAR!).
@@ -253,7 +253,11 @@ export function trustedWindowsComSpecPath(env = process.env, resolveRealPath = r
     .filter(Boolean);
   if (env.ComSpec) {
     const given = normalizeWindowsAbsolutePath(env.ComSpec);
-    if (!given) return null;
+    // F-30: an un-normalizable ComSpec (e.g. the "%SystemRoot%\System32\cmd.exe"
+    // expansion form) falls back to the SystemRoot-derived path below rather
+    // than failing every shell spawn; a well-formed ComSpec that resolves
+    // outside System32/SysWOW64 still fails closed (null) further down.
+    if (!given) return resolveTrustedWindowsSystemTool(env, "cmd.exe", resolveRealPath);
     if (!resolveRealPath) return null;
     const tryReal = (p) => {
       try {
