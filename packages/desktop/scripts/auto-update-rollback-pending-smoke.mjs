@@ -166,9 +166,11 @@ async function clickInstall() {
     onBeforeQuitAndInstall: async () => { installOrder.push('prepare'); },
     updateFeedSource: { url: feed.url },
     deviceMid: '00000000-0000-4000-8000-000000000000',
-    // F-9 (round-2): a configured credential resolver returning a secret —
-    // the real-wire assertions below now prove it never reaches the wire
-    // (previously null meant a resolver-based leak passed vacuously).
+    // F-12: this fixture configures a generic local feed (updateFeedSource
+    // below), so its wire assertions cover only the generic-feed path. They
+    // cannot detect GitHub-provider-specific header injection for the
+    // packaged feed and must not be cited as its real-wire gate; a configured
+    // resolver returning a secret must simply never reach this generic wire.
     resolveKanbanOSJwtToken: async () => { globalThis.__smokeTokenCalls = (globalThis.__smokeTokenCalls || 0) + 1; return 'tok-secret-wire-rollback'; },
     resolveEndpointOrigin: () => feed.url,
   });
@@ -326,8 +328,9 @@ for (const scenario of scenarios) {
       `${scenario.name}: phase A must persist pending notes`,
     );
     const { A, B } = results;
-    // F-9: real-wire credential-leak gate — no Authorization/Bearer on any
-    // real electron-updater request (manifest or package download).
+    // F-12: real-wire assertions for the generic local feed only (this
+    // fixture sets updateFeedSource {url: feed.url}); they prove nothing
+    // about GitHub-provider-specific header injection on the packaged path.
     for (const phaseResult of [A, B]) {
       for (const entry of phaseResult.wireHeaders ?? []) {
         for (const [k, v] of Object.entries(entry.headers ?? {})) {
@@ -335,13 +338,13 @@ for (const scenario of scenarios) {
           assert.equal(/Bearer/i.test(String(v)), false, `${scenario.name}: no Bearer value on the wire`);
         }
       }
-      // F-9 (round-2): with a credential resolver configured and returning a
-      // secret, the secret must appear nowhere on the wire and the resolver
-      // must never have been consulted by the update path.
+      // F-12: generic-feed scope — with a credential resolver configured and
+      // returning a secret, the secret must appear nowhere on this generic
+      // wire and the resolver must never be consulted by this path.
       assert.equal(JSON.stringify(phaseResult.wireHeaders ?? []).includes("tok-secret-wire-rollback"), false, `${scenario.name}: configured credential never on the wire`);
     }
-    assert.equal(B.tokenCalls ?? 0, 0, `${scenario.name}: credential resolver never called on the real-wire path`);
-    assert.equal(A.tokenCalls ?? 0, 0, `${scenario.name}: credential resolver never called during initial download phase A`);
+    assert.equal(B.tokenCalls ?? 0, 0, `${scenario.name}: credential resolver never called on the generic-feed real-wire path`);
+    assert.equal(A.tokenCalls ?? 0, 0, `${scenario.name}: credential resolver never called during generic-feed initial download phase A`);
     assert.equal(B.packageDownloads, 0, `${scenario.name}: restart must reuse the cached package`);
     assert.equal(
       B.hydrated,

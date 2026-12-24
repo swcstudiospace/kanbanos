@@ -284,6 +284,19 @@ describe("F-9/F-10/F-11 regression", () => {
     expect(resolveSpawnRuntimeOptions("C:\\Program Files\\nodejs\\pnpm.exe", "win32")).toEqual({ shell: true });
     expect(resolveSpawnRuntimeOptions("pnpm.exe", "darwin")).toEqual({});
     expect(resolveSpawnRuntimeOptions("node.exe", "win32")).toEqual({});
+    // F-9: bare-name check is case-insensitive (win32 names are).
+    for (const bare of ["PNPM", "NPM", "PnPm", "nPm"]) {
+      expect(resolveSpawnRuntimeOptions(bare, "win32")).toEqual({ shell: true });
+    }
+    expect(resolveSpawnRuntimeOptions("PNPM", "darwin")).toEqual({});
+  });
+
+  it("F-10: redirected profile trusts Scoop apps root and version-manager node dirs", () => {
+    const nodeExe = "C:\\Program Files\\nodejs\\node.exe";
+    const redirected = { USERPROFILE: "D:\\Profiles\\dev", LOCALAPPDATA: "D:\\Profiles\\dev\\AppData\\Local", APPDATA: "D:\\Profiles\\dev\\AppData\\Roaming", ProgramFiles: "C:\\Program Files", SystemDrive: "C:" };
+    expect(isTrustedWindowsPnpmPath("D:\\Profiles\\dev\\scoop\\apps\\nodejs\\pnpm.cmd", redirected, nodeExe)).toBe(true);
+    const voltaNode = "D:\\Profiles\\dev\\AppData\\Local\\Volta\\tools\\image\\node\\20\\node.exe";
+    expect(isTrustedWindowsPnpmPath("D:\\Profiles\\dev\\AppData\\Local\\Volta\\tools\\image\\node\\20\\pnpm.cmd", redirected, voltaNode)).toBe(true);
   });
 
   it("F-11: single-source spoofed LOCALAPPDATA and disagreeing APPDATA do not anchor trust", () => {

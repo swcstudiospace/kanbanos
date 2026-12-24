@@ -11,7 +11,7 @@ const windowsShellToolExePattern = /(?:^|[\\/])(?:npm|pnpm)\.exe$/i;
 export function resolveSpawnRuntimeOptions(command, platform = process.platform) {
   if (
     platform === "win32" &&
-    (windowsShellCommandPattern.test(command) || windowsShellToolExePattern.test(command) || windowsShellCommandNames.has(command))
+    (windowsShellCommandPattern.test(command) || windowsShellToolExePattern.test(command) || windowsShellCommandNames.has(String(command).toLowerCase()))
   ) {
     return {
       // Windows runner 上 bare `pnpm` / `npm` 实际也是通过 cmd shim 提供。
@@ -342,6 +342,7 @@ export function resolveTrustedWindowsPnpmPath(
     addRoot(`${derivedProfile}\\appdata\\local\\volta\\bin`);
     addRoot(`${derivedProfile}\\scoop\\shims`);
     addRoot(`${derivedProfile}\\scoop\\apps\\pnpm`, 1, 2);
+    addRoot(`${derivedProfile}\\scoop\\apps`, 2);
     addRoot(`${derivedProfile}\\appdata\\local\\microsoft\\winget\\links`);
     addRoot(`${derivedProfile}\\appdata\\local\\microsoft\\winget\\packages`, 2);
     // Actual LOCALAPPDATA/APPDATA values when coherent (covers suffix drift).
@@ -428,8 +429,10 @@ export function resolveTrustedWindowsPnpmPath(
     // nvm/mise), or any dir already under a trusted root above.
     const nodeDir = nodePath.slice(0, nodePath.lastIndexOf("\\"));
     const nodeSegs = segmentsOf(nodeDir);
-    const profileSegs = canonicalProfile ? segmentsOf(canonicalProfile) : null;
-    const rest = profileSegs && profileSegs.every((s, i) => nodeSegs[i] === s) ? nodeSegs.slice(profileSegs.length) : null;
+    // F-10: version-manager dirs under a redirected (derived) profile are
+    // as canonical as under the standard Users profile.
+    const profileSegList = [canonicalProfile, derivedProfile].filter(Boolean).map((p) => segmentsOf(p));
+    const restOf = (profileSegs) => (profileSegs.every((s, i) => nodeSegs[i] === s) ? nodeSegs.slice(profileSegs.length) : null);
     // F-8 (round-2): no "any already-trusted root" prefix trust and no bare
     // segment-name trust (a planted <profile>/foo/volta/node.exe must not
     // bless that dir). Version-manager dirs must match a canonical prefix
@@ -442,8 +445,10 @@ export function resolveTrustedWindowsPnpmPath(
       ["appdata", "local", "fnm_multishells"], [".fnm"],
       ["appdata", "local", "mise"], [".local", "share", "mise"], [".mise"],
     ];
-    const isVersionManagerNodeDir =
-      rest !== null && vmPrefixes.some((p) => p.every((s, i) => rest[i] === s));
+    const isVersionManagerNodeDir = profileSegList.some((profileSegs) => {
+      const rest = restOf(profileSegs);
+      return rest !== null && vmPrefixes.some((p) => p.every((s, i) => rest[i] === s));
+    });
     // F-11 (round-2): ProgramData\chocolatey\...\nodejs is NOT canonical —
     // standard users can create missing subdirs under C:\ProgramData and
     // plant node.exe+pnpm.cmd there for an elevated process, the same
