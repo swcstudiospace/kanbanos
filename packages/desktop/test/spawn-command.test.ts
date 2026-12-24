@@ -293,6 +293,14 @@ describe("F-9/F-10/F-11 regression", () => {
     const coherenceEnv = { USERPROFILE: "D:\\Profiles\\dev", LOCALAPPDATA: "D:\\Profiles\\dev\\AppData\\Local", APPDATA: "C:\\Temp\\evil\\AppData\\Roaming", ProgramFiles: "C:\\Program Files", SystemDrive: "C:" };
     expect(isTrustedWindowsPnpmPath("C:\\Temp\\evil\\AppData\\Roaming\\npm\\pnpm.cmd", coherenceEnv, nodeExe)).toBe(false);
     expect(isTrustedWindowsPnpmPath("D:\\Profiles\\dev\\AppData\\Local\\pnpm\\pnpm.cmd", coherenceEnv, nodeExe)).toBe(true);
+    // F-9 (round-3): no USERPROFILE + a single AppData source is uncorroborated
+    // and must not anchor trust, even with a canonical-looking suffix.
+    expect(isTrustedWindowsPnpmPath("C:\\Temp\\evil\\AppData\\Local\\pnpm\\pnpm.cmd", { LOCALAPPDATA: "C:\\Temp\\evil\\AppData\\Local" }, nodeExe)).toBe(false);
+    expect(isTrustedWindowsPnpmPath("C:\\Temp\\evil\\AppData\\Roaming\\npm\\npm.cmd", { APPDATA: "C:\\Temp\\evil\\AppData\\Roaming" }, "C:\\Program Files\\nodejs\\node.exe")).toBe(false);
+    // Both AppData variables agreeing on one profile corroborate each other
+    // even without USERPROFILE (redirected-profile case).
+    const bothAgreeEnv = { LOCALAPPDATA: "D:\\Profiles\\dev\\AppData\\Local", APPDATA: "D:\\Profiles\\dev\\AppData\\Roaming" };
+    expect(isTrustedWindowsPnpmPath("D:\\Profiles\\dev\\AppData\\Local\\pnpm\\pnpm.cmd", bothAgreeEnv, nodeExe)).toBe(true);
   });
 });
 

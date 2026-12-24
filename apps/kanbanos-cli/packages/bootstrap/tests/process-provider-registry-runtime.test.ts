@@ -192,21 +192,23 @@ describe("process provider registry runtime", () => {
           try {
             lastStaleDiskRevision = (JSON.parse(await readFile(filePath, "utf8")) as { revision: number }).revision;
           } catch { /* diagnostic only; the loop error below carries the cause */ }
-          const snapRev = mm ? Number(mm[1]) : null;
+          void mm;
           const expectedRev = initialRevision + attempts;
           // F-18: one contract — account mismatch is fatal only once the
           // snapshot has caught up to this attempt's revision; a transiently
           // mismatched stale snapshot during watcher reload is retried.
-          const accountMismatch = polledAccountMismatch || (!!snap && snap.account.basedOnKanbanOSBuiltinRevision !== snap.config.kanbanosBuiltinRevision);
-          // F-15 (round-2): the polled snapshot is the one the poll actually
-          // judged; a later catch-time snap may have moved past expectedRev.
-          // Fatal when either the polled or catch-time revision is exactly
-          // expectedRev with a mismatch. Keep the catch-time snapshot as the
-          // diagnostic (only fall back to the polled one when snap is absent).
-          const polledMm = polledSnapshotRevision ? /^kanbanos-builtin:(\d+):/.exec(polledSnapshotRevision) : null;
-          const polledRev = polledMm ? Number(polledMm[1]) : null;
-          if (!snap && polledSnapshotRevision) lastStaleSnapshotRevision = polledSnapshotRevision;
-          if (!mm || (accountMismatch && (snapRev === expectedRev || polledRev === expectedRev))) {
+          // F-13 (round-3): fatality must come from a fresh catch-time check,
+          // not the stale polledAccountMismatch — a transient
+          // config-before-account publication may converge right after the
+          // final poll. Briefly settle, then re-read once.
+          await new Promise((resolveSettle) => setTimeout(resolveSettle, 200));
+          const fresh = runtime.runtime.registryService.getSnapshot();
+          const freshMm = fresh ? /^kanbanos-builtin:(\d+):/.exec(fresh.config.kanbanosBuiltinRevision) : null;
+          const freshRev = freshMm ? Number(freshMm[1]) : null;
+          const freshMismatch = !!fresh && fresh.account.basedOnKanbanOSBuiltinRevision !== fresh.config.kanbanosBuiltinRevision;
+          if (fresh) lastStaleSnapshotRevision = fresh.config.kanbanosBuiltinRevision;
+          else if (!snap && polledSnapshotRevision) lastStaleSnapshotRevision = polledSnapshotRevision;
+          if (!freshMm || (freshMismatch && freshRev === expectedRev)) {
             throw new Error(
               `builtin snapshot shape regression after ${attempts} attempts (latest on disk=${String(lastStaleDiskRevision ?? "unknown")}, snapshot=${String(lastStaleSnapshotRevision ?? "none")})`,
               { cause: loopError instanceof Error ? loopError : undefined },

@@ -1272,6 +1272,17 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
   const _optionalMembersExhaustive: [_ListKeys] extends [_ExpectedOptional] ? ([_ExpectedOptional] extends [_ListKeys] ? true : never) : never = true;
   void _optionalMembersExhaustive;
   const optionalMembers = new Set<string>(optionalMemberList);
+  // F-14 (round-3): mutating optional members must not read as plain
+  // undefined — `app?.setModel?.()` would no-op and pass vacuously. They
+  // return a recording stub (recorded on call, not on read, so capability
+  // probes still pass); read-only optional members keep reading undefined.
+  const mutatingOptionalMembers = new Set([
+    "setTarget", "updateTargetStatus", "clearTarget", "continueActiveTarget",
+    "setPluginEnabled", "uninstallPlugin", "connectMcpServer", "disconnectMcpServer",
+    "cancelBackgroundTask", "resumeWorkflowRun", "forkFromCheckpoint",
+    "resumeExpertWorkflow", "runExpertWorkflow", "sendInput",
+    "setModel", "setThoughtLevel", "setLocale", "stopExpertWorkflow",
+  ]);
   return new Proxy(dummyTarget, {
     get(target, prop) {
       // F-19: own-property check only — `in` also matches Object.prototype
@@ -1288,6 +1299,12 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
       // truly unknown members (and calls to provided dangerous methods,
       // recorded in dummyTarget above) are unexpected.
       if (typeof prop === "string" && optionalMembers.has(prop)) {
+        if (mutatingOptionalMembers.has(prop)) {
+          return () => {
+            unexpectedAccesses.push(`CommandCenterApp.${prop}`);
+            throw new Error(`${prop} should not be called before login`);
+          };
+        }
         return undefined;
       }
       unexpectedAccesses.push(String(prop));

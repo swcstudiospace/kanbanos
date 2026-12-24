@@ -324,11 +324,15 @@ export function resolveTrustedWindowsPnpmPath(
     // single-source prefix spoofed (e.g. APPDATA unset, LOCALAPPDATA under
     // Temp/evil) — fail closed instead of anchoring trust on it below.
     if (up && (fromLocal || fromRoaming)) return null;
-    // F-14 (round-2): a single present source (only LOCALAPPDATA or only
-    // APPDATA set, common in CI/minimal envs) is a coherent profile on its
-    // own; only both-present-and-disagreeing is incoherent.
+    // F-9 (round-3): a single present source (only LOCALAPPDATA or only
+    // APPDATA set) is NOT trusted on its own — without USERPROFILE or the
+    // other AppData variable corroborating the same profile, an
+    // attacker-controlled value (e.g. C:\Temp\evil\AppData\Local in a
+    // minimal/CI env with no USERPROFILE) would anchor trust roots under
+    // the attacker's dir. Only both-present-and-agreeing (handled above)
+    // derives a profile without USERPROFILE.
     if (fromLocal && fromRoaming) return fromLocal === fromRoaming ? fromLocal : null;
-    return fromLocal || fromRoaming || null;
+    return null;
   })();
   const realProfile = canonicalProfile || derivedProfile;
   if (derivedProfile && derivedProfile !== canonicalProfile) {

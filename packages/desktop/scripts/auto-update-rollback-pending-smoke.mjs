@@ -180,7 +180,7 @@ async function clickInstall() {
     // ready 状态先同步发布，pending 版本说明随后异步落盘；等它写完再让进程退出。
     await waitForState(() => settings.pendingPostUpdateReleaseNotes?.version === '3.19.1');
     installStubs();
-    result = { phaseA: getAutoUpdaterState().kind, pendingPersisted: settings.pendingPostUpdateReleaseNotes?.version ?? null };
+    result = { phaseA: getAutoUpdaterState().kind, pendingPersisted: settings.pendingPostUpdateReleaseNotes?.version ?? null, tokenCalls: globalThis.__smokeTokenCalls || 0 };
   } else {
     // 模拟重启：上一进程已退出，本进程启动时先 hydrate，再初始化更新器。
     await hydratePendingPostUpdateReleaseNotes(settingService);
@@ -341,6 +341,7 @@ for (const scenario of scenarios) {
       assert.equal(JSON.stringify(phaseResult.wireHeaders ?? []).includes("tok-secret-wire-rollback"), false, `${scenario.name}: configured credential never on the wire`);
     }
     assert.equal(B.tokenCalls ?? 0, 0, `${scenario.name}: credential resolver never called on the real-wire path`);
+    assert.equal(A.tokenCalls ?? 0, 0, `${scenario.name}: credential resolver never called during initial download phase A`);
     assert.equal(B.packageDownloads, 0, `${scenario.name}: restart must reuse the cached package`);
     assert.equal(
       B.hydrated,

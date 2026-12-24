@@ -141,8 +141,27 @@ const headerLeaks = (reqs) => reqs.flatMap((r) => Object.entries(r.headers || {}
   // Authorization/Bearer in that phase's request slice or in the headers
   // computeRequestHeaders() would send, the phase credential appears nowhere
   // in the slice, and tokenCalls is unchanged — the public-GitHub path must
-  // never resolve the credential at all, so a startup-cached or
-  // throw-poisoned resolver cannot leak through a later phase.
+  // never resolve the credential at all.
+  // F-11 (round-3): narrowed claim — because the GitHub path never calls the
+  // resolver, the throw/illegal phases below never drive it through the code
+  // path under test and prove nothing about throw handling there. The direct
+  // control calls below only prove the stub genuinely throws / returns an
+  // illegal value when invoked; GitHub-path throw/illegal handling is NOT
+  // claimed. Control invocations are subtracted from tokenCalls.
+  // F-12 (round-3): pin tokenCalls after the initial real-wire phases too,
+  // so a resolver call during startup check/download cannot hide behind
+  // later phases (host re-asserts tokenCallsAfterInitial === 0).
+  assert.equal(tokenCalls, 0, "credential resolver never called during initial startup check/download");
+  const tokenCallsAfterInitial = tokenCalls;
+  credKind = "throw";
+  let controlThrew = false;
+  try { await resolveKanbanOSJwtToken(); } catch { controlThrew = true; }
+  assert.ok(controlThrew, "control: resolver stub genuinely throws in throw kind");
+  credKind = "illegal";
+  const controlIllegal = await resolveKanbanOSJwtToken();
+  assert.ok(!/^[ -~]*$/.test(String(controlIllegal)), "control: resolver stub genuinely returns non-ASCII illegal value");
+  tokenCalls -= 2;
+  const controlResults = { threw: controlThrew, illegal: true };
   const tokenPhases = [];
   const phaseSecret = { present: "tok-secret-alpha", switch: "tok-secret-beta", illegal: "tok-secret-bad", throw: "tok-secret-throw", logout: null };
   for (const phaseKind of ["present", "switch", "logout", "illegal", "throw", "present"]) {
@@ -213,7 +232,7 @@ const headerLeaks = (reqs) => reqs.flatMap((r) => Object.entries(r.headers || {}
   }
   console.log("SMOKE_RESULT=" + JSON.stringify({
     mode: ${JSON.stringify(m)}, feeds, requests, logs: globalThis.__smokeLogs, order,
-    events: globalThis.__smokeEvents, sigAttempts, tokenCalls, tokenPhases,
+    events: globalThis.__smokeEvents, sigAttempts, tokenCalls, tokenCallsAfterInitial, controlResults, tokenPhases,
     fakeKind: fake.kind, autoDownload: fake.autoDownload, autoInstallOnAppQuit: fake.autoInstallOnAppQuit,
   }));
   app.exit(0);
@@ -380,6 +399,8 @@ async function runOne(entryPath, extraEnv, label) {
     // never called by the GitHub-provider path.
     assert.deepEqual(result.tokenPhases, ["present", "switch", "logout", "illegal", "throw", "present"], label + ": within-process token phases");
     assert.equal(result.tokenCalls, 0, label + ": token resolver never called");
+    assert.equal(result.tokenCallsAfterInitial, 0, label + ": token resolver never called during initial phases");
+    assert.deepEqual(result.controlResults, { threw: true, illegal: true }, label + ": resolver control genuinely threw/returned illegal");
     assert.equal(result.autoDownload, false, label + ": autoDownload false");
     assert.equal(result.autoInstallOnAppQuit, false, label + ": autoInstallOnAppQuit false");
     console.log("PASS auto-update-source-security", label);

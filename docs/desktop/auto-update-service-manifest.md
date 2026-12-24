@@ -58,12 +58,13 @@ GET /api/v1/releases/electron/manifest
 
 ## Authorization 与凭据契约
 
-更新走公开 GitHub Releases（`swcstudiospace/kanbanos` 的 `github` provider，见 `electron-builder.config.js` 的 `publish`），不向任何更新端点发送 KanbanOS JWT 或其他 Authorization 头：
+打包态更新走公开 GitHub Releases（`swcstudiospace/kanbanos` 的 `github` provider，见 `electron-builder.config.js` 的 `publish`），该打包 GitHub 路径不向任何更新端点发送 KanbanOS JWT 或其他 Authorization 头，也不解析凭据。未打包开发态的 generic feed 是另一条路径（见下）：它仍按既有规则在 manifest 请求上发送新鲜读取的 Bearer token，故「不携带 Authorization」只 scoped 到打包 GitHub provider，不得读作所有更新路径都不发送。
 
-- 检查请求与安装包/blockmap 下载请求都不携带 `Authorization`/`Bearer`，token 不进入 URL、全局请求头或 updater 的 `requestHeaders`；下载仅受清单文件哈希约束，与验签是两道独立关口（见「兼容与迁移」）。
+- 打包 GitHub 路径：检查请求与安装包/blockmap 下载请求都不携带 `Authorization`/`Bearer`，token 不进入 URL、全局请求头或 updater 的 `requestHeaders`，凭据 resolver 在该路径上从不被调用；下载仅受清单文件哈希约束，与验签是两道独立关口（见「兼容与迁移」）。
 - 打包态忽略 `KANBANOS_UPDATE_FEED_URL`、`--kanbanos-update-feed-url`、内部传入的自定义 feed URL，以及后端 endpoint origin / deep-link 风格的启动参数覆盖；`--` 后的参数不作为更新器开关解析。未打包开发态才可通过 `updateFeedSource` 使用 generic feed（见「本地调试启动」）。
-- 凭据解析失败（读取异常、非法字符、账号切换、登出返回空）不得影响 feed 选择，更不得把凭据或异常原文写入日志、URL 或请求头；夹具以 present/switch/logout/illegal/throw 五种凭据场景逐一断言检查与下载请求、feed 与日志均不含凭据。
-- 若未来重新引入需要凭据的更新源，必须恢复逐请求新鲜读取、可见 ASCII 校验、仅 manifest 请求携带、下载不携带、失败仅记脱敏 warn 的契约，并同步更新本节与夹具场景；在此之前不得把 JWT 接入 GitHub provider 路径。
+- generic dev feed 路径（未打包）：manifest 请求逐请求新鲜读取 KanbanOS JWT 并经可见 ASCII 校验后携带 `Authorization: Bearer`，安装包/blockmap 下载不携带；凭据解析失败（读取异常、非法字符、账号切换、登出返回空）不影响 feed 选择，不得把凭据或异常原文写入 URL 或下载请求，失败仅记脱敏 warn。此 token 规则不适用于打包 GitHub 路径，两条路径不得混述。
+- 凭据场景夹具在打包 GitHub 路径上断言 present/switch/logout/illegal/throw 各阶段的 resolver 均不被调用（`tokenCalls` 不变）、请求与日志均不含阶段凭据；GitHub 路径从不调用 resolver，故 throw/illegal 只由夹具的直接 resolver 对照调用证明桩会抛错/返回非法值，不断言 GitHub 路径曾经历读取失败或其失败处理。
+- 若未来重新引入需要凭据的打包更新源，必须恢复逐请求新鲜读取、可见 ASCII 校验、仅 manifest 请求携带、下载不携带、失败仅记脱敏 warn 的契约，并同步更新本节与夹具场景；在此之前不得把 JWT 接入 GitHub provider 路径。
 
 
 响应体保持 electron-builder 生成的 `latest*.yml` 格式，例如：
