@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   assertValidLocalBaseUrl,
+  assertValidLocalRedirectTarget,
   assertValidPersistedLocalBaseUrl,
   fetchLocalProviderUrl,
   fetchProviderUrl,
@@ -745,5 +746,46 @@ describe("fetchProviderUrl streaming redirect replay", () => {
       ),
     ).rejects.toThrow();
     expect(createPinnedDispatcher).not.toHaveBeenCalled();
+  });
+
+  it("fails closed on an undecodable public configuredBasePath (F-2)", async () => {
+    globalThis.fetch = vi.fn(async () => new Response("ok", { status: 200 })) as typeof fetch;
+    await expect(
+      fetchProviderUrl(undefined, "https://8.8.8.8/v1", { method: "GET" }, { configuredBasePath: "/%E0%A4%A" }),
+    ).rejects.toThrow();
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+
+  it("enforces configuredOrigin on local initial/delegated requests and redirects (F-3)", async () => {
+    globalThis.fetch = vi.fn(async () => new Response("ok", { status: 200 })) as typeof fetch;
+    await expect(
+      fetchLocalProviderUrl("http://127.0.0.1:11434/v1", { method: "GET" }, { configuredOrigin: "http://127.0.0.1:9999" }),
+    ).rejects.toThrow();
+    await expect(
+      fetchProviderUrl("local", "http://127.0.0.1:11434/v1", { method: "GET" }, { configuredOrigin: "http://127.0.0.1:9999" }),
+    ).rejects.toThrow();
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+    expect(() =>
+      assertValidLocalRedirectTarget("http://127.0.0.1:11434/v1/chat", "/v1/models", "/v1", "http://127.0.0.1:9999"),
+    ).toThrow();
+    globalThis.fetch = (async () => new Response(null, { status: 307, headers: { location: "http://127.0.0.1:9999/v1/models" } })) as typeof fetch;
+    await expect(
+      fetchLocalProviderUrl(
+        "http://127.0.0.1:11434/v1",
+        { method: "POST", headers: { Authorization: "Bearer [REDACTED]" }, body: "payload" },
+        { configuredBasePath: "/v1", configuredOrigin: "http://127.0.0.1:11434" },
+      ),
+    ).rejects.toThrow();
+  });
+
+  it("derives a local pin from the current path when configuredBasePath is undefined (F-4)", async () => {
+    expect(() => assertValidLocalRedirectTarget("http://127.0.0.1:11434/v1/chat", "/api/admin")).toThrow();
+    expect(() => assertValidLocalRedirectTarget("http://127.0.0.1:11434/v1/chat", "/v1/models")).not.toThrow();
+    expect(() => assertValidLocalRedirectTarget("http://127.0.0.1:11434/custom/foo", "/custom/bar")).not.toThrow();
+    expect(() => assertValidLocalRedirectTarget("http://127.0.0.1:11434/custom/foo", "/other")).toThrow();
+    globalThis.fetch = (async () => new Response(null, { status: 307, headers: { location: "/api/admin" } })) as typeof fetch;
+    await expect(
+      fetchLocalProviderUrl("http://127.0.0.1:11434/v1", { method: "POST", headers: { Authorization: "Bearer [REDACTED]" }, body: "payload" }),
+    ).rejects.toThrow();
   });
 });

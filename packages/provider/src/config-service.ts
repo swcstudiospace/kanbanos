@@ -556,7 +556,9 @@ export interface ProviderFetchOptions {
    * configured path to pin to (F-4): deriving the pin from the initial
    * request's first segment is tautological for that request and only
    * constrains later redirects relative to the first hop; it must not be
-   * presented as a configured pin. Undefined preserves legacy callers.
+   * presented as a configured pin. Undefined derives the pin from the
+   * current/initial request path's first segment ("/" for a root request,
+   * failing closed) so local redirects cannot escape it (F-4).
    */
   readonly configuredBasePath?: string;
   /**
@@ -1310,6 +1312,16 @@ function resolveConfiguredBasePathPin(
   return inferencePrefixForPath(referencePathname) ?? "/";
 }
 
+/** F-4: pin derived from a request path when no configured base path was supplied. */
+function firstSegmentBasePathPin(pathname: string): string {
+  const decoded = decodePathFully(pathname);
+  if (decoded === null) return "/";
+  const firstSegment =
+    decoded.replace(/\\/g, "/").split("/").find((segment) => segment !== "") ?? "";
+  if (firstSegment === "" || firstSegment === "." || firstSegment === "..") return "/";
+  return `/${firstSegment}`;
+}
+
 function isPathUnderConfiguredBasePin(targetPathname: string, pin: string): boolean {
   const decodedTarget = decodePathFully(targetPathname);
   if (decodedTarget === null) return false;
@@ -1332,17 +1344,19 @@ function hopDeadlineSignal(init: RequestInit): AbortSignal | undefined {
   return caller ?? deadline;
 }
 
-export function assertValidLocalRedirectTarget(currentUrl: string, location: string, configuredBasePath?: string): string {
+export function assertValidLocalRedirectTarget(currentUrl: string, location: string, configuredBasePath?: string, configuredOrigin?: string): string {
   const resolved = new URL(location, currentUrl);
   if (resolved.username || resolved.password) {
     throw new Error(`本地供应商重定向无效: ${resolved.toString()}`);
   }
-  // F-84: pin redirects to the configured origin only. Pathname may change
-  // (trailing-slash canonicalization, sibling inference path) and a query
-  // or fragment may be present — assertValidLocalHost below revalidates
-  // scheme, port, host class and the inference-path prefix for every hop.
+  // F-84/F-3: pin redirects to the configured origin only (current hop
+  // origin by default). Pathname may change (trailing-slash
+  // canonicalization, sibling inference path) and a query or fragment may
+  // be present — assertValidLocalHost below revalidates scheme, port, host
+  // class and the inference-path prefix for every hop.
   const current = new URL(currentUrl);
-  if (resolved.origin !== current.origin) {
+  const pinnedOrigin = normalizeOriginForPin(configuredOrigin ?? current.origin);
+  if (normalizeOriginForPin(resolved.origin) !== pinnedOrigin) {
     throw new Error(`本地供应商重定向无效: ${resolved.toString()}`);
   }
   assertValidLocalHost(resolved.origin + resolved.pathname, {
@@ -1355,11 +1369,12 @@ export function assertValidLocalRedirectTarget(currentUrl: string, location: str
   // same-origin admin path such as /api/<admin-action> outside the base.
   // F-4: an undefined pin must not bypass pinning — derive it from the
   // current request path (first segment, or "/" for a root request).
-  if (configuredBasePath !== undefined) {
-    const pin = resolveConfiguredBasePathPin(configuredBasePath, current.pathname);
-    if (!isPathUnderConfiguredBasePin(resolved.pathname, pin)) {
-      throw new Error(`本地供应商重定向无效: ${resolved.toString()}`);
-    }
+  const pin =
+    configuredBasePath !== undefined
+      ? resolveConfiguredBasePathPin(configuredBasePath, current.pathname)
+      : firstSegmentBasePathPin(current.pathname);
+  if (!isPathUnderConfiguredBasePin(resolved.pathname, pin)) {
+    throw new Error(`本地供应商重定向无效: ${resolved.toString()}`);
   }
   return resolved.toString();
 }
@@ -1381,13 +1396,23 @@ export async function fetchLocalProviderUrl(
     allowAnyPath: true,
     allowAnyPort: true,
   });
-  // F-4: always pin local fetches — derive the pin from the initial path
-  // when the caller supplied none, instead of allowing any inference prefix.
-  if (options.configuredBasePath !== undefined) {
-    const pin = resolveConfiguredBasePathPin(options.configuredBasePath, parsed.pathname);
-    if (!isPathUnderConfiguredBasePin(parsed.pathname, pin)) {
-      throw new Error(`本地供应商 baseUrl 无效: ${url}`);
-    }
+  // F-3: honor a configured origin on the local path (initial request and,
+  // via assertValidLocalRedirectTarget below, every redirect hop).
+  if (
+    options.configuredOrigin &&
+    normalizeOriginForPin(parsed.origin) !== normalizeOriginForPin(options.configuredOrigin)
+  ) {
+    throw new Error(`本地供应商请求 origin 与配置不一致: ${parsed.origin}`);
+  }
+  // F-4: always pin local fetches — derive the pin from the initial path's
+  // first segment when the caller supplied none, instead of allowing any
+  // inference prefix or skipping the check (and later redirect hops).
+  const localBasePathPin =
+    options.configuredBasePath !== undefined
+      ? resolveConfiguredBasePathPin(options.configuredBasePath, parsed.pathname)
+      : firstSegmentBasePathPin(parsed.pathname);
+  if (!isPathUnderConfiguredBasePin(parsed.pathname, localBasePathPin)) {
+    throw new Error(`本地供应商 baseUrl 无效: ${url}`);
   }
   const normalized = normalizeProviderInit(url, init);
   const dispatcherCache = new Map<string, unknown>();
@@ -1442,7 +1467,7 @@ export async function fetchLocalProviderUrl(
       await cancelRedirectResponseBody(response);
       if (hop === 5) throw new Error("本地供应商重定向过多");
       const previousUrl = current;
-      current = assertValidLocalRedirectTarget(current, location, options.configuredBasePath);
+      current = assertValidLocalRedirectTarget(current, location, options.configuredBasePath, options.configuredOrigin);
       // Per-hop credential crossing: judged against the previous hop (not
       // the original URL), on origin + normalized pathname + query string,
       // so a same-pathname query change (?admin=1) or a later hop returning
@@ -1492,10 +1517,14 @@ export async function fetchProviderUrl(
   if (parsed.username || parsed.password) throw new Error(`供应商 baseUrl 无效: ${url}`);
   assertNotBlockedBaseUrl(parsed.origin + parsed.pathname);
   if (hasEncodedPathTraversal(parsed.pathname)) throw new Error(`供应商 baseUrl 无效: ${url}`);
-  const publicBasePathPin =
-    options.configuredBasePath === undefined
-      ? undefined
-      : (decodePathFully(options.configuredBasePath)?.replace(/\/+$/, "") ?? "");
+  // F-2: an undecodable configured base path fails closed instead of
+  // collapsing to an empty pin that skips initial/redirect path checks.
+  const decodedConfiguredBasePath =
+    options.configuredBasePath === undefined ? undefined : decodePathFully(options.configuredBasePath);
+  if (options.configuredBasePath !== undefined && decodedConfiguredBasePath === null) {
+    throw new Error(`供应商 configuredBasePath 无效: ${options.configuredBasePath}`);
+  }
+  const publicBasePathPin = decodedConfiguredBasePath?.replace(/\/+$/, "");
   if (
     publicBasePathPin &&
     publicBasePathPin !== "/" &&
