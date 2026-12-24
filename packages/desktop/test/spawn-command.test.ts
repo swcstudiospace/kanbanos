@@ -750,8 +750,8 @@ describe("F-15: generic bare commands keep their pre-trust spawn contract", () =
       direct: true,
     });
   });
-  it("bare generic .cmd/.bat and bare names fail closed without a trusted where.exe", () => {
-    expect(() => resolveWindowsShellSpawn("electron-rebuild.cmd", { env: {} })).toThrow(/where/);
+  it("bare generic .cmd/.bat and bare names fail closed as untrusted shell commands", () => {
+    expect(() => resolveWindowsShellSpawn("electron-rebuild.cmd", { env: {} })).toThrow(/untrusted|refusing/);
     // 裸 exe 名走通用 fail-closed 拒绝（信息不含 where），与 F-11 断言风格一致。
     expect(() => resolveWindowsShellSpawn("git", { env: {} })).toThrow(/untrusted|refusing/);
   });
