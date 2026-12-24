@@ -51,4 +51,31 @@ describe("production verifySteeringSender (F-1/F-7)", () => {
     expect(wired.receiveSteering({ ...base, requestId: "rext", fromAgentId: "agent:external" })).toMatchObject({ status: "dropped", reason: "unauthenticated" }); // external token-less: no sender credential, fail closed
     expect(wired.receiveSteering({ ...base, requestId: "ry", fromAgentId: "agent:s2", fromAgentToken: wired.steeringTokenFor("s2") })).toMatchObject({ status: "accepted" });
   });
+
+  it("snapshot path rejects empty/missing fromAgentToken (parity with fallback path)", () => {
+    const snapshotRegistry = (steeringToken: string | undefined) => ({
+      listStatuses: () => [],
+      steeringTokenFor: () => undefined,
+      hasVerifiedAttach: () => true,
+      steeringSenderSnapshot: () => ({
+        targetFound: true,
+        targetAttached: true,
+        targetPaused: false,
+        targetAgentId: "agent:s1",
+        targetVerified: true,
+        ambiguousSender: false,
+        senderSessionId: "s2",
+        senderVerified: true,
+        steeringToken,
+      }),
+    });
+    const base = { targetSessionId: "s1", fromAgentId: "agent:s2", message: "hi" } as const;
+    // Missing/empty token rejected even when the snapshot token is also empty/undefined.
+    expect(verifyProductionSteeringSender(snapshotRegistry(undefined), { ...base, requestId: "e1" })).toBe(false);
+    expect(verifyProductionSteeringSender(snapshotRegistry(undefined), { ...base, requestId: "e2", fromAgentToken: "" })).toBe(false);
+    expect(verifyProductionSteeringSender(snapshotRegistry(""), { ...base, requestId: "e3", fromAgentToken: "" })).toBe(false);
+    expect(verifyProductionSteeringSender(snapshotRegistry("real-token"), { ...base, requestId: "e4", fromAgentToken: "" })).toBe(false);
+    // Control: the correct non-empty token still verifies via the snapshot path.
+    expect(verifyProductionSteeringSender(snapshotRegistry("real-token"), { ...base, requestId: "e5", fromAgentToken: "real-token" })).toBe(true);
+  });
 });

@@ -59,6 +59,7 @@ export function verifyProductionSteeringSender(
     if (snap.targetAgentId !== undefined && snap.targetAgentId === request.fromAgentId) return false;
     if (snap.ambiguousSender || snap.senderSessionId === undefined) return false;
     if (!snap.targetVerified || !snap.senderVerified) return false;
+    if (request.fromAgentToken === undefined || request.fromAgentToken === "") return false;
     return tokenMatches(request.fromAgentToken, snap.steeringToken);
   }
   const statuses = registry.listStatuses();
