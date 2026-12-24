@@ -41,15 +41,14 @@ export function shouldPreserveAttemptBudgets(snapshot: ExpertWorkflowRunSnapshot
   return snapshot.failure?.code === "interrupted";
 }
 
-function canonicalSnapshotStringify(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(canonicalSnapshotStringify).join(",")}]`;
-  if (value !== null && typeof value === "object") {
-    const entries = Object.entries(value as Record<string, unknown>)
-      .filter(([, v]) => v !== undefined)
-      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalSnapshotStringify(v)}`).join(",")}}`;
+function defaultIsProcessAlive(pid: number): boolean {
+  if (pid === process.pid) return true;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as { code?: string } | null)?.code === "EPERM";
   }
-  return JSON.stringify(value) ?? "null";
 }
 
 export function prepareSnapshotForRetry(
@@ -149,12 +148,14 @@ export function prepareSnapshotForRetry(
  */
 export async function holdInterruptedWorkflowRuns(input: {
   cwd: string;
+  isProcessAlive?: (pid: number) => boolean;
   now?: () => Date;
   onWorkflowEvent?: (event: WorkflowEvent) => void | Promise<void>;
   sessionId: string;
   store: WorkflowStorePort;
 }): Promise<string[]> {
   const { store } = input;
+  const isAlive = input.isProcessAlive ?? defaultIsProcessAlive;
   const heldRunIds: string[] = [];
   for (const run of await store.listRuns({ cwd: input.cwd })) {
     if (run.status !== "running" && run.status !== "pending") continue;
@@ -162,16 +163,44 @@ export async function holdInterruptedWorkflowRuns(input: {
     if (!snapshot) continue;
     // The index is written after the snapshot, so it can lag a terminal
     // snapshot; never hold a run whose own snapshot already settled.
-    if (snapshot.status !== "running" && snapshot.status !== "pending") continue;
+    // A paused interrupted snapshot whose audit appends were lost to a crash
+    // between the CAS commit and the appends is recovered below, not skipped.
+    const interruptedPaused =
+      snapshot.status === "paused" && snapshot.failure?.code === "interrupted";
+    if (
+      snapshot.status !== "running" &&
+      snapshot.status !== "pending" &&
+      !interruptedPaused
+    )
+      continue;
     // Skips this session's own (possibly live) runs; holds previous-process
     // runs recorded under any other session id.
     if (snapshot.sessionId === input.sessionId) continue;
+    // Liveness: a foreign owner PID that is still alive is a live peer (e.g.
+    // a second terminal or a status command in the same cwd), not a crashed
+    // predecessor — never hold its run. Same-PID snapshots fall through to
+    // the session check above (this process's own simulation/legacy path).
+    if (
+      !interruptedPaused &&
+      snapshot.ownerPid &&
+      snapshot.ownerPid !== process.pid &&
+      isAlive(snapshot.ownerPid)
+    )
+      continue;
     const timestamp = (input.now?.() ?? new Date()).toISOString();
     const holdId = `${run.runId}:${snapshot.updatedAt}`;
     const prior = await store.readEvents(run.runId).catch(() => []);
-    const alreadyAudited = prior.some(
-      (e) => e.type === "workflow_paused" && (e.payload as { holdId?: string } | undefined)?.holdId === holdId,
-    );
+    const alreadyAudited = interruptedPaused
+      ? prior.some(
+          (e) =>
+            e.type === "workflow_paused" &&
+            (e.payload as { code?: string } | undefined)?.code === "interrupted",
+        )
+      : prior.some(
+          (e) =>
+            e.type === "workflow_paused" &&
+            (e.payload as { holdId?: string } | undefined)?.holdId === holdId,
+        );
     const repair = reconcileWorkflowSnapshotForResume(snapshot, { timestamp });
     const failure: WorkflowFailure = {
       code: "interrupted",
@@ -198,24 +227,41 @@ export async function holdInterruptedWorkflowRuns(input: {
       timestamp,
       type: "workflow_paused",
     };
+    if (interruptedPaused) {
+      // CAS already committed before a crash lost the audit appends; the
+      // snapshot must not be rewritten, only the missing records recovered.
+      if (alreadyAudited) continue;
+      for (const change of repair.nodeChanges) {
+        await store.appendGraphRecord(run.runId, {
+          nodeId: change.nodeId,
+          phase: change.phase,
+          recordType: "op",
+          runId: run.runId,
+          status: change.status,
+          timestamp,
+          type: "update_status",
+        });
+      }
+      await store.appendEvent(event);
+      try {
+        await input.onWorkflowEvent?.(event);
+      } catch {
+        // The hold already committed; swallow listener errors.
+      }
+      heldRunIds.push(run.runId);
+      continue;
+    }
     // Commit point first: compare-and-swap against the exact snapshot read,
     // so a live peer that updated the run in the meantime wins and is not
     // clobbered to paused. Audit records/events are appended only after a
     // successful commit, so a losing CAS leaves no orphan records for a run
     // that was never held. Stores without CAS fall back to an immediate
     // re-read + canonical full-value comparison just before the write.
-    let committed: boolean;
-    if (store.writeSnapshotIfUnchanged) {
-      committed = await store.writeSnapshotIfUnchanged(snapshot, held);
-    } else {
-      const fresh = await store.readRun(run.runId);
-      committed = Boolean(
-        fresh &&
-        canonicalSnapshotStringify(fresh) === canonicalSnapshotStringify(snapshot) &&
-        (fresh.status === "running" || fresh.status === "pending"),
-      );
-      if (committed) await store.writeSnapshot(held);
-    }
+    // CAS is required on the port now; a store without it at runtime fails
+    // safe (no hold, no clobber) instead of falling back to a non-atomic
+    // read-compare-write that a peer write could land inside.
+    if (typeof store.writeSnapshotIfUnchanged !== "function") continue;
+    const committed = await store.writeSnapshotIfUnchanged(snapshot, held);
     if (!committed) continue;
     if (!alreadyAudited) {
       for (const change of repair.nodeChanges) {

@@ -125,17 +125,16 @@ export function createWorkflowFacade(deps: CreateWorkflowFacadeDeps): WorkflowFa
     readRun: async (...args) => { await interruptedRunsHeld; return workflowStore.readRun(...args); },
     writeArtifact: async (...args) => { await interruptedRunsHeld; return workflowStore.writeArtifact(...args); },
     writeReport: async (...args) => { await interruptedRunsHeld; return workflowStore.writeReport(...args); },
-    writeSnapshot: async (...args) => { await interruptedRunsHeld; return workflowStore.writeSnapshot(...args); },
-    // Optional on the port: only expose it when the underlying store has
-    // CAS, so callers' presence check falls back instead of throwing.
-    ...(workflowStore.writeSnapshotIfUnchanged
-      ? {
-          writeSnapshotIfUnchanged: async (...args: Parameters<NonNullable<typeof workflowStore.writeSnapshotIfUnchanged>>) => {
-            await interruptedRunsHeld;
-            return workflowStore.writeSnapshotIfUnchanged!(...args);
-          },
-        }
-      : {}),
+    // Stamp this process as owner on every write so the next process's
+    // startup hold can liveness-check the recorded PID before holding.
+    writeSnapshot: async (snapshot, ...rest) => { await interruptedRunsHeld; return workflowStore.writeSnapshot({ ...snapshot, ownerPid: process.pid }, ...rest); },
+    // CAS is required on the port; delegate unconditionally (stamping the
+    // owner PID on `next` only — `expected` must stay byte-identical to the
+    // stored snapshot it is compared against).
+    writeSnapshotIfUnchanged: async (expected, next, ...rest) => {
+      await interruptedRunsHeld;
+      return workflowStore.writeSnapshotIfUnchanged(expected, { ...next, ownerPid: process.pid }, ...rest);
+    },
   };
   const workflowAgentRunner: WorkflowAgentRunner = {
     run: async (request) => {

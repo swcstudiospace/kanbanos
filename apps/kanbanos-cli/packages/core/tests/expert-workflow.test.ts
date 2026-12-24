@@ -920,6 +920,10 @@ describe("ExpertWorkflowRuntime", () => {
 
     expect(resumed.status).toBe("completed");
     expect(phases).not.toContain("final_critic");
+    expect(resumed.snapshot?.phases.find((p) => p.phase === "final_critic")?.status).toBe("completed");
+    expect(
+      resumed.snapshot?.graph.nodes.find((n) => n.id === "phase:final_critic")?.status,
+    ).toBe("completed");
   });
 
   it("replays persisted fail proposals whose reopens never landed", async () => {
@@ -1064,5 +1068,114 @@ describe("ExpertWorkflowRuntime", () => {
     expect(cancelled?.phases[0]?.status).toBe("cancelled");
     expect(cancelled?.activities[0]?.status).toBe("cancelled");
     expect(store.graphRecords.some((record) => record.recordType === "op")).toBe(true);
+  });
+
+  it("does not hold a run whose foreign owner PID is still alive", async () => {
+    const store = new MemoryWorkflowStore();
+    await store.writeSnapshot({
+      ...makeRunningSnapshot("wf_live", "sess-prev", "2026-05-05T00:00:01.000Z"),
+      ownerPid: 424242,
+    });
+    await expect(
+      holdInterruptedWorkflowRuns({
+        cwd: "/repo",
+        isProcessAlive: () => true,
+        sessionId: "sess-new",
+        store,
+      }),
+    ).resolves.toEqual([]);
+    expect(store.snapshots.get("wf_live")?.status).toBe("running");
+    await expect(
+      holdInterruptedWorkflowRuns({
+        cwd: "/repo",
+        isProcessAlive: () => false,
+        sessionId: "sess-new",
+        store,
+      }),
+    ).resolves.toEqual(["wf_live"]);
+  });
+
+  it("fails safe without CAS instead of a non-atomic read-compare-write", async () => {
+    const store = new MemoryWorkflowStore();
+    await store.writeSnapshot(makeRunningSnapshot("wf_nocas", "sess-prev", "2026-05-05T00:00:01.000Z"));
+    (store as { writeSnapshotIfUnchanged?: unknown }).writeSnapshotIfUnchanged = undefined;
+    await expect(
+      holdInterruptedWorkflowRuns({ cwd: "/repo", sessionId: "sess-new", store }),
+    ).resolves.toEqual([]);
+    expect(store.snapshots.get("wf_nocas")?.status).toBe("running");
+  });
+
+  it("recovers audit records lost after the hold CAS committed", async () => {
+    const store = new MemoryWorkflowStore();
+    await store.writeSnapshot(makeRunningSnapshot("wf_audit", "sess-prev", "2026-05-05T00:00:01.000Z"));
+    await holdInterruptedWorkflowRuns({ cwd: "/repo", sessionId: "sess-new", store });
+    // Crash after the CAS commit but before the audit appends landed.
+    store.events.length = 0;
+    store.graphRecords.length = 0;
+    await expect(
+      holdInterruptedWorkflowRuns({ cwd: "/repo", sessionId: "sess-new", store }),
+    ).resolves.toEqual(["wf_audit"]);
+    expect(store.snapshots.get("wf_audit")?.status).toBe("paused");
+    expect(store.events.some((e) => e.type === "workflow_paused")).toBe(true);
+  });
+
+  it("keeps critics and errorStreaks absent on a plain failure pause", async () => {
+    const store = new MemoryWorkflowStore();
+    const runtime = new ExpertWorkflowRuntime({
+      agentRunner: {
+        run: async () => {
+          throw new Error("boom");
+        },
+      },
+      createRunId: () => "wf_plain_pause",
+      store,
+    });
+    const paused = await runtime.start({ cwd: "/repo", task: "fail fast" });
+    expect(paused.status).toBe("paused");
+    expect(paused.snapshot?.critics).toBeUndefined();
+    expect(paused.snapshot?.errorStreaks).toBeUndefined();
+  });
+
+  it("does not count an unrelated pending node as a replayed reopen", async () => {
+    const store = new MemoryWorkflowStore();
+    const phases: string[] = [];
+    const runtime = new ExpertWorkflowRuntime({
+      agentRunner: criticRunner(phases, () => ({ verdict: "pass" })),
+      createRunId: () => "wf_unrelated_pending",
+      store,
+    });
+    const done = await runtime.start({ cwd: "/repo", sessionId: "sess-owner", task: "ship" });
+    await store.writeSnapshot({
+      ...done.snapshot!,
+      critics: {
+        final_critic: {
+          iterations: 1,
+          pendingReopens: [
+            { nodeId: "phase:clarify", reason: "rework" },
+            { nodeId: "phase:clarify", reason: "rework" },
+          ],
+          verdict: "fail",
+        },
+      },
+      failure: { code: "interrupted", kind: "unknown", message: "interrupted", recoverable: true, retryable: true },
+      graph: {
+        ...done.snapshot!.graph,
+        nodes: done.snapshot!.graph.nodes.map((n) =>
+          n.id === "phase:clarify" ? { ...n, error: undefined, reopenAttempts: undefined, status: "pending" as const } : n,
+        ),
+      },
+      phases: done.snapshot!.phases.map((p) =>
+        p.phase === "final_critic" ? { ...p, completedAt: undefined, status: "pending" as const } : p,
+      ),
+      status: "paused",
+    });
+    phases.length = 0;
+    store.events.length = 0;
+
+    const resumed = await runtime.resume({ cwd: "/repo", runId: "wf_unrelated_pending" });
+
+    expect(resumed.status).toBe("paused");
+    expect(store.events.some((e) => e.type === "node_reopened")).toBe(false);
+    expect(phases).not.toContain("final_critic");
   });
 });

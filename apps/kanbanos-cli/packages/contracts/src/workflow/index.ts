@@ -437,6 +437,9 @@ export const WorkflowRunSnapshotSchema = z.object({
   runId: z.string(),
   schemaVersion: z.literal(1),
   sessionId: z.string().optional(),
+  /** PID of the process that last wrote this snapshot; liveness evidence
+   * for the startup interrupted-run hold (absent on legacy snapshots). */
+  ownerPid: z.number().int().positive().optional(),
   sessionLinks: z.array(WorkflowSessionLinkSchema).default([]),
   startedAt: z.string().optional(),
   status: WorkflowRunStatusSchema,
@@ -835,9 +838,11 @@ export interface WorkflowStorePort {
   writeSnapshot(snapshot: WorkflowRunSnapshot, options?: { signal?: AbortSignal }): Promise<void>;
   /** Compare-and-swap: write `next` only if the stored snapshot still equals
    * `expected` (full-value comparison, not just updatedAt). Returns false —
-   * writing nothing — when a peer changed the snapshot first. Optional so
-   * stores without CAS keep working; callers fall back to re-read + check. */
-  writeSnapshotIfUnchanged?(
+   * writing nothing — when a peer changed the snapshot first. Required: the
+   * interrupted-run hold's protection against clobbering a live peer depends
+   * on the compare and the write being atomic inside the store; a non-CAS
+   * read-compare-write fallback silently loses that guarantee. */
+  writeSnapshotIfUnchanged(
     expected: WorkflowRunSnapshot,
     next: WorkflowRunSnapshot,
     options?: { signal?: AbortSignal },
