@@ -95,14 +95,25 @@ export function LinearMoveControl({
   // left a window where the new scope was already interactive: a move
   // started there could be discarded by the late bump, or an old-scope move
   // settling in that window could apply feedback/onMoved to the new scope.
+  // F-23: guard by the last committed scope so mount (and StrictMode's
+  // double-invoked layout effects) does not spuriously bump the generation
+  // or clear the marker; only a genuine committed scope change does. The
+  // render-phase scope branch below clears the ref synchronously with the
+  // state reset in the same commit, so ref/state invalidation cannot diverge
+  // when a scope change and a prop change land together.
+  const committedScopeKeyRef = useRef(scopeKey);
   useLayoutEffect(() => {
-    moveGenerationRef.current += 1;
-    ownSavedSerializedRef.current = null;
+    if (committedScopeKeyRef.current !== scopeKey) {
+      committedScopeKeyRef.current = scopeKey;
+      moveGenerationRef.current += 1;
+      ownSavedSerializedRef.current = null;
+    }
   }, [scopeKey]);
   if (prevScopeKey !== scopeKey) {
     setPrevScopeKey(scopeKey);
     setPrevSerializedProp(serializedProp);
     setOwnSavedSerialized(null);
+    ownSavedSerializedRef.current = null;
     setTrustedOverrides(initialTrustedOverrides(columnStateOverrides));
     setEditedColumns(new Set());
     setDirty(false);
@@ -124,6 +135,10 @@ export function LinearMoveControl({
         }),
       );
       setOwnSavedSerialized(null);
+      // F-22: clear the ref mirror too, otherwise the stale own-save marker
+      // survives (the next comparison prefers the ref) and a later external
+      // change back to that exact value is misclassified as an own-save echo.
+      ownSavedSerializedRef.current = null;
       if (!dirty) {
         setEditedColumns(new Set());
         setMappingDraft({ ...normalizeLinearColumnStateOverrides(columnStateOverrides ?? {}) });
@@ -210,13 +225,22 @@ export function LinearMoveControl({
     } finally {
       if (generation === moveGenerationRef.current) setBusy(false);
     }
-    // F-18: onMoved (TaskWindow retry) runs outside the move try/catch,
-    // guarded separately — its throw/rejection cannot overwrite the
-    // success feedback, since the Linear issue already moved.
+    // F-18/F-21: onMoved (TaskWindow retry) runs outside the move try/catch,
+    // guarded separately. A synchronous throw or a rejected promise must be
+    // awaited so both are caught here (Promise.resolve(onMoved()) evaluated
+    // onMoved inside the try but its catch swallowed failures silently: the
+    // issue already moved in Linear, yet the board would keep showing the
+    // stale column with no signal). Log and surface a refresh failure; do
+    // not claim the move itself failed.
     if (result?.ok && generation === moveGenerationRef.current) {
       try {
-        void Promise.resolve(onMoved()).catch(() => undefined);
-      } catch { /* success feedback stands */ }
+        await onMoved();
+      } catch (error) {
+        console.error("LinearMoveControl: board refresh after a successful move failed", error);
+        if (generation === moveGenerationRef.current) {
+          setFeedback({ ok: false, messageId: "board.move.refreshFailed" });
+        }
+      }
     }
   };
 

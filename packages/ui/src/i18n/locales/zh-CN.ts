@@ -2986,6 +2986,7 @@ const zhCN: Record<string, string> = {
   "board.move.illegal.state-conflict": "Linear 状态映射与另一列的状态冲突，未做任何修改。",
   "board.move.notConfigured": "请先保存 Linear API Key，未做任何修改。",
   "board.move.failed": "移动失败。",
+  "board.move.refreshFailed": "Linear Issue 已移动，但看板无法刷新。请重新打开任务以查看更新后的状态。",
   "board.move.inFlight": "该任务已有移动请求在处理中。",
   "board.keyboardMove.hint": "可拖动卡片到列，或聚焦卡片后按 Alt+← / Alt+→ 移到相邻列。",
   "board.issues.groupedTitle": "按阶段状态",

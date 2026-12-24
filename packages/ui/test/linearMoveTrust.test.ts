@@ -206,10 +206,11 @@ describe("linearMoveTrust", () => {
     );
     expect(writeSafeLocalStorage("k", "v")).toBe(false);
     vi.unstubAllGlobals();
-    // F-21: no window/storage at all (SSR) — setItem did not run, so the
-    // write did not persist and must not report success.
-    expect(writeSafeLocalStorage("k", "v")).toBe(false);
-    expect(writeLinearColumnStateOverrides("/a", undefined, { done: "Shipped" })).toBe(false);
+    // F-26: no window/storage at all (SSR) is the legacy fire-and-forget
+    // no-op, NOT a write failure — branching callers must not show a
+    // spurious save failure. Distinct from present-but-threw above (false).
+    expect(writeSafeLocalStorage("k", "v")).toBe(true);
+    expect(writeLinearColumnStateOverrides("/a", undefined, { done: "Shipped" })).toBe(true);
   });
   it("F-22: invalid edited name (>100/control) is not a clear — prior trusted override preserved", () => {
     const long = "x".repeat(101);
@@ -227,6 +228,15 @@ describe("linearMoveTrust", () => {
     const fireAndForget: (k: string, v: string) => void = writeSafeLocalStorage;
     expect(fireAndForget("k", "v")).toBeUndefined();
     expect(writeSafeLocalStorage("k", "v")).toBe(true);
+    // F-25: non-empty cached per-scope objects are frozen too, so a consumer
+    // mutating a snapshot cannot corrupt later reads.
+    expect(writeLinearColumnStateOverrides("/frozen", undefined, { done: "Shipped" })).toBe(true);
+    const frozen = readLinearColumnStateOverrides("/frozen");
+    expect(Object.isFrozen(frozen)).toBe(true);
+    try {
+      (frozen as Record<string, string>).done = "Hacked";
+    } catch { /* strict-mode frozen assignment may throw */ }
+    expect(readLinearColumnStateOverrides("/frozen")).toEqual({ done: "Shipped" });
   });
   it("Enter saves mapping, other keys do not; IME composing Enter does not (F-7)", () => {
     expect(shouldSaveMappingOnKey("Enter")).toBe(true);

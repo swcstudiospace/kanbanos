@@ -19,7 +19,10 @@ function parseAll(raw: string | null): Record<string, LinearColumnStateOverrides
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return empty();
     const result = empty();
     for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
-      result[key] = normalizeLinearColumnStateOverrides(value);
+      // Freeze per-scope objects: snapshotFor hands these exact objects to
+      // every consumer (hook + server snapshot), so a mutation by any of
+      // them must not silently corrupt the cached snapshot (F-25).
+      result[key] = Object.freeze(normalizeLinearColumnStateOverrides(value));
     }
     return result;
   } catch {

@@ -352,4 +352,65 @@ describe("LinearMoveControl wiring (F-8)", () => {
     expect(mutations).toEqual(["s-done"]);
     boardTasks.tasks = [];
   });
+
+  it("F-21: onMoved synchronous throw is logged and surfaced; move already applied", async () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await act(async () => {
+        root?.render(
+          <KanbanOSIntlProvider initialLocale="en-US">
+            <ServiceProvider services={{ credentialService: { load: async () => "tok" } } as never}>
+              <LinearMoveControl
+                task={task("t1")}
+                onMoved={() => { throw new Error("retry failed"); }}
+                columnStateOverrides={{}}
+                onSaveColumnStateOverrides={() => true}
+              />
+            </ServiceProvider>
+          </KanbanOSIntlProvider>,
+        );
+      });
+      const moveButton = container.querySelector<HTMLButtonElement>('[data-testid="board-linear-move"] button[type="submit"]');
+      await act(async () => moveButton?.click());
+      expect(mutations).toEqual(["s-done"]);
+      expect(errSpy).toHaveBeenCalled();
+      expect(container.textContent).toContain("could not refresh");
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
+
+  it("F-22/F-23: external change clears own-save ref; scope+prop same commit reseeds draft", async () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const onSave = vi.fn(() => true);
+    const render = (t: KanbanOSTaskMeta, overrides: { done?: string }) =>
+      act(() => {
+        root?.render(
+          <KanbanOSIntlProvider initialLocale="en-US">
+            <ServiceProvider services={{ credentialService: { load: async () => "tok" } } as never}>
+              <LinearMoveControl task={t} onMoved={vi.fn()} columnStateOverrides={overrides} onSaveColumnStateOverrides={onSave} />
+            </ServiceProvider>
+          </KanbanOSIntlProvider>,
+        );
+      });
+    await render(task("t1"), {});
+    const doneInput = container.querySelector<HTMLInputElement>('[data-testid="board-linear-mapping-done"]');
+    await act(async () => setInputValue(doneInput!, "Shipped"));
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="board-linear-mapping-save"]')?.click());
+    await render(task("t1"), { done: "Shipped" }); // own-save echo
+    await render(task("t1"), { done: "Duplicate" }); // genuine external change
+    expect(container.querySelector<HTMLInputElement>('[data-testid="board-linear-mapping-done"]')?.value).toBe("Duplicate");
+    // External change back to the previously own-saved value must be adopted,
+    // not misclassified as an own-save echo via the stale ref (F-22).
+    await render(task("t1"), { done: "Shipped" });
+    expect(container.querySelector<HTMLInputElement>('[data-testid="board-linear-mapping-done"]')?.value).toBe("Shipped");
+    // Scope change and prop change in the same commit reseed from the new prop (F-23).
+    await render(task("t2"), { done: "Duplicate" });
+    expect(container.querySelector<HTMLInputElement>('[data-testid="board-linear-mapping-done"]')?.value).toBe("Duplicate");
+  });
 });

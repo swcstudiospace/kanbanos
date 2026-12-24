@@ -313,8 +313,18 @@ describe("planLinearColumnMove / pickLinearStateId / groupTaskIssuesByState", ()
       ok: false,
       reason: "state-conflict",
     });
-    // 本列自己的默认名与非默认自定义名仍可用。
+    // 本列自己的默认名（无标志时走默认）与非默认自定义名（需 opt-in）仍可用。
+    // "Canceled" 是 failed 的默认名，必须用真正非默认的 "Closed" + opt-in
+    // 标志才能证明 failed 列的 override 处理（F-24）。
     expect(planLinearColumnMove("failed", [linear], { failed: "Canceled" })).toMatchObject({
+      ok: true,
+      targetState: "Canceled",
+    });
+    expect(planLinearColumnMove("failed", [linear], { failed: "Closed" }, { allowColumnStateOverrides: true })).toMatchObject({
+      ok: true,
+      targetState: "Closed",
+    });
+    expect(planLinearColumnMove("failed", [linear], { failed: "Closed" })).toMatchObject({
       ok: true,
       targetState: "Canceled",
     });

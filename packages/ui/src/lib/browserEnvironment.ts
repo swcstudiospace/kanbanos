@@ -65,20 +65,40 @@ export function readSafeLocalStorage(key: string): string | null {
  * （TS 下忽略 boolean 合法），需要「已保存」类反馈的调用方必须检查 false（F-4）。
  */
 export function writeSafeLocalStorage(key: string, value: string): boolean {
+  let storage: BrowserStorageLike | null;
   try {
-    const storage = getSafeLocalStorage();
-    if (!storage) {
-      // setItem did not run, so nothing was persisted: report failure in
-      // every context (SSR/no-window and browser alike) — never claim
-      // "saved" for a write that did not happen (F-21/F-6). Fire-and-forget
-      // callers may ignore the boolean.
+    storage = getSafeLocalStorage();
+  } catch {
+    return false;
+  }
+  if (!storage) {
+    // Distinguish "no storage present" from "storage present but unusable":
+    // SSR/no-window (no window/localStorage global at all) keeps the legacy
+    // fire-and-forget no-op contract — report true so branching callers do
+    // not show a spurious save failure on a server-rendered first paint.
+    // A present-but-blocked/invalid storage (accessor throws, or a truthy
+    // non-storage object) is a real write failure.
+    let hasStorageGlobal = false;
+    try {
+      hasStorageGlobal = typeof window !== "undefined" || typeof localStorage !== "undefined";
+    } catch {
       return false;
     }
+    if (!hasStorageGlobal) return true;
+    try {
+      const candidate =
+        typeof window !== "undefined" ? window.localStorage : localStorage;
+      if (!candidate) return true;
+    } catch {
+      return false;
+    }
+    return false;
+  }
+  try {
     storage.setItem(key, value);
     return true;
   } catch {
-    // SSR/测试环境或隐私模式下 localStorage 可能存在但不可写。
-    // 写入失败不应阻断 UI 渲染，真实偏好下次仍可从 settingService 或默认值恢复；
+    // 隐私模式下 localStorage 可能存在但不可写。写入失败不应阻断 UI 渲染；
     // 返回 false 让调用方不要呈现「已保存」类成功状态。
     return false;
   }
