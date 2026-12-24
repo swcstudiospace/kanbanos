@@ -219,7 +219,8 @@ describe("trusted Windows pnpm path (F-11)", () => {
       isTrustedWindowsPnpmPath("C:\\Users\\dev\\AppData\\Roaming\\npm\\npm.cmd", env, nodeExe),
     ).toBe(false);
     // F-13: unterminated %PATH is not a cmd expansion and passes (see ok list).
-    for (const bad of ["%%x", "%1x", "a%PATH%25b"]) {
+    // F-37: paired names with characters outside the former class still expand.
+    for (const bad of ["%a!b%", "%a/b%", "!a%b!", "!a/b!", "%%x", "%1x", "a%PATH%25b"]) {
       expect(() => quoteArgsForWindowsShell([bad])).toThrow();
     }
     expect(

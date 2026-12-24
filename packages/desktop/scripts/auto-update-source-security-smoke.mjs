@@ -194,4 +194,50 @@ assert.ok(
 );
 if (variant === "nsis")
   assert.ok(nsisMatch, "--nsis variant: NsisUpdater signature-verification branch");
+// F-35: brace-bounded startup-config resolver — packaged must return before
+// argv/env are read, the "--" break must live in readSwitchValue's own body,
+// and the isPackaged ternary must feed the generic setFeedURL in providerBody.
+function boundedBody(name) {
+  const start = src.indexOf(name);
+  assert.ok(start >= 0, `${name} must exist`);
+  const openMatch = /\)(?:\s*:\s*[^{]*?)?\{/.exec(src.slice(start));
+  assert.ok(openMatch, `${name} signature must be found`);
+  const open = start + openMatch.index + openMatch[0].length - 1;
+  const end = findMatchingBrace(src, open);
+  assert.ok(end > open, `${name} body must be bounded`);
+  return src.slice(start, end);
+}
+const resolverBody = boundedBody("function resolveUpdateFeedSourceFromStartupConfig");
+assert.ok(
+  resolverBody.indexOf("if (app.isPackaged) return undefined;") >= 0 &&
+    resolverBody.indexOf("if (app.isPackaged) return undefined;") < resolverBody.indexOf("readSwitchValue(argv"),
+  "F-35: packaged resolver must bail before argv/env handling",
+);
+assert.match(resolverBody, /env\[UPDATE_FEED_URL_ENV\]\?\.trim\(\)/, "F-35: unpackaged env fallback must feed the result");
+assert.match(boundedBody("function readSwitchValue"), /if \(arg === "--"\) break;/, "F-35: -- delimiter break must be in readSwitchValue body");
+assert.match(providerBody, /const devFeedUrl = app\.isPackaged \? undefined : options\.updateFeedSource\?\.url\.trim\(\);[\s\S]*?if \(devFeedUrl\) \{[\s\S]*?autoUpdater\.setFeedURL\(\{\s*provider: "generic"/, "F-35: isPackaged ternary must gate the generic setFeedURL branch");
+// F-34: brace-bounded install-time verification (not only the override line):
+// native valid/invalid, retryable-unavailable-only PowerShell fallback on the
+// same path, empty-signer invalid, and verify -> prepare -> install ordering.
+const verifyBody = boundedBody("async function verifyWindowsUpdateInstaller");
+for (const needle of [
+  'result?.result === "valid"',
+  'result?.result === "invalid"',
+  'result?.result === "unavailable"',
+  "RETRYABLE_NATIVE_TRUST_CODES.has(result.code)",
+  "readWindowsAuthenticodeSignature(installerPath)",
+  "INVALID_POWERSHELL_SIGNATURE_STATUSES.has(status)",
+])
+  assert.ok(verifyBody.includes(needle), `F-34: verifyWindowsUpdateInstaller must contain ${needle}`);
+assert.ok(
+  verifyBody.indexOf("RETRYABLE_NATIVE_TRUST_CODES.has(result.code)") < verifyBody.indexOf("trying Windows PowerShell signature verification once"),
+  "F-34: PowerShell fallback only after native retryable-unavailable",
+);
+assert.match(boundedBody("function checkedSigner"), /subject\.trim\(\) \? null : "invalid"/, "F-34: empty signer must be invalid");
+const installBody = boundedBody("async function quitAndInstallUpdate");
+const vIdx = installBody.indexOf("await verifyWindowsUpdateInstaller(installerPath)");
+const prepIdx = installBody.indexOf("await onBeforeQuitAndInstall?.()");
+const installIdx = installBody.indexOf("autoUpdater.quitAndInstall(");
+assert.ok(vIdx >= 0 && prepIdx > vIdx && installIdx > prepIdx, "F-34: ordering must be verify -> prepare (onBeforeQuitAndInstall) -> quitAndInstall");
+assert.ok(installBody.includes('reportInstallVerificationFailure(failure ?? "unavailable"'), "F-34: verification failure must block install");
 console.log(`PASS auto-update-source-security-smoke (${variant})`);

@@ -1271,7 +1271,6 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
   type _ListKeys = (typeof optionalMemberList)[number];
   const _optionalMembersExhaustive: [_ListKeys] extends [_ExpectedOptional] ? ([_ExpectedOptional] extends [_ListKeys] ? true : never) : never = true;
   void _optionalMembersExhaustive;
-  const optionalMembers = new Set<string>(optionalMemberList);
   // F-16: runtime (not just compile-time) exhaustiveness — Vitest strips types,
   // so _providedExhaustive/_optionalMembersExhaustive are vacuously true at
   // runtime. Fail loudly here if the hand lists drift from dummyTarget/required.

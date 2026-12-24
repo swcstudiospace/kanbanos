@@ -191,7 +191,8 @@ await build({
         );
         api.onLoad({ filter: /.*/, namespace: "smoke" }, () => ({
           contents:
-            "const push=(...a)=>{(globalThis.__smokeLogs??=[]).push(a.map(x=>String(x?.message??x)).join(' '));console.log(...a);}; export const logger={info:push,warn:push,error:push};",
+            // F-36: inspect() (not String()) so an expanded object argument is captured verbatim instead of [object Object].
+            "const {inspect}=require('node:util'); const fmt=(x)=>x instanceof Error?(x.stack??x.message):(x!==null&&typeof x==='object'?inspect(x):String(x?.message??x)); const push=(...a)=>{(globalThis.__smokeLogs??=[]).push(a.map(fmt).join(' '));console.log(...a);}; export const logger={info:push,warn:push,error:push};",
         }));
       },
     },
@@ -256,7 +257,16 @@ assert.ok(
   Array.isArray(result.init.wire) && result.init.wire.filter((e) => !e.url.endsWith("/KanbanOS-3.19.1.AppImage")).length >= 1,
   `init: must actually issue a feed request (wire=${Array.isArray(result.init.wire) ? result.init.wire.length : "missing"})`,
 );
+// F-36: log-leak checks are vacuous unless capture actually recorded logs,
+// and secrets must also be absent from captured Electron stdout (runtime.log).
+const runtimeLog = await readFile(resolve(root, "runtime.log"), "utf8").catch(() => output);
+assert.ok(runtimeLog.length > 0, "runtime.log/Electron stdout must be non-empty");
+for (const secret of SECRETS) {
+  assert.equal(runtimeLog.includes(secret), false, "secret must not leak to runtime.log/Electron stdout");
+  assert.equal(runtimeLog.includes(JSON.stringify(secret).slice(1, -1)), false, "secret (escaped) must not leak to runtime.log");
+}
 for (const s of [{ mode: "init", wire: result.init.wire, logs: result.init.logs }, ...result.scenarios]) {
+  assert.ok(Array.isArray(s.logs) && s.logs.length >= 1 && s.logs.join("\n").length > 0, `${s.mode}: captured logs must be non-empty`);
   const wireJson = JSON.stringify(s.wire);
   // Raw header/URL values: JSON.stringify escapes control chars (e.g. the
   // illegal secret's U+0001 becomes \\u0001), so includes(rawSecret) on

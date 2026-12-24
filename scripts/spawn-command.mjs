@@ -63,8 +63,14 @@ const windowsShellUnsafePattern = /[\u0000-\u0008\u000a-\u001f"`]/;
 // contain spaces (%PATH: =%, !PATH: =!), all of which cmd.exe expands even
 // inside quotes — so the name class admits '(' / ')' and the ':' tail
 // admits spaces (anything except the closing delimiter).
+// F-37: env-block names may contain characters outside [A-Za-z0-9_.() -]
+// (%a!b%, %a/b%), and cmd.exe still expands those inside quotes. Reject any
+// paired %...% whose content cannot be proven non-expanding: a leading digit
+// is the %1-%9 positional form (already rejected unless followed by a digit,
+// e.g. %20 URL escapes), so %(?![0-9])[^%]+% covers every other paired form
+// regardless of name characters. Any paired !...! likewise rejects.
 const windowsShellExpansionPattern =
-  /%%|%[1-9](?!\d)|%[*~]|%[A-Za-z_][A-Za-z0-9_.()\- ]*(?::[^%]*)?%|![A-Za-z_][A-Za-z0-9_.()\- ]*(?::[^!]*)?!/;
+  /%%|%[1-9](?!\d)|%[*~]|%(?![0-9])[^%\n]+%|![^!\n]+!/;
 const hasWindowsShellExpansion = (value) => windowsShellExpansionPattern.test(value);
 // Quote (don't reject) only what cmd.exe tokenizes/interprets bare:
 // whitespace and & | < > ^. ';' ',' '(' ')' and a leading '-' need no quoting
