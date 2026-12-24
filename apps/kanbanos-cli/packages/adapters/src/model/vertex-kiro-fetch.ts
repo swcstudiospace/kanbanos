@@ -650,6 +650,11 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
   // F-38: inlineData/fileData/executableCode/codeExecutionResult subtrees are
   // legitimate non-text model payload (base64 media, generated code, output).
   const KEEP_PAYLOAD_KEYS = new Set(["functionCall", "function_call", "functionResponse", "function_response", "functionRequest", "function_request", "function_result", "functionResult", "toolCall", "tool_call", "toolUse", "tool_use", "toolResult", "tool_result", "args", "arguments", "fileData", "file_data"]);
+  // F-34: bare args/arguments/fileData/file_data are payload only inside a
+  // functionCall/tool payload (or directly on a tool item, handled by the
+  // tool branch below); on an ordinary model part they are unprovenanced
+  // text channels and must not mark/skip a subtree as kept.
+  const PAYLOAD_CONTAINER_KEYS = new Set(["functionCall", "function_call", "functionResponse", "function_response", "functionRequest", "function_request", "function_result", "functionResult", "toolCall", "tool_call", "toolUse", "tool_use", "toolResult", "tool_result"]);
   // F-33: collect kept tool-payload subtrees BEFORE any blanking (the
   // post-blanking unit collection cannot protect them). A payload value
   // under a KEEP_PAYLOAD_KEYS key — or a whole TOOL_ITEM_TYPES node — is
@@ -669,7 +674,7 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
     if (!isRecord(node)) return;
     if (TOOL_ITEM_TYPES.has(typeOf(node))) { markKeptSubtree(node); return; }
     for (const [key, value] of Object.entries(node)) {
-      if (KEEP_PAYLOAD_KEYS.has(key)) markKeptSubtree(value);
+      if (PAYLOAD_CONTAINER_KEYS.has(key)) markKeptSubtree(value);
       else collectKeptPayloads(value);
     }
   };
@@ -734,7 +739,7 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
         for (const [key, v] of Object.entries(value)) {
           // F-32: "result" is tool payload in any shape (string/object/array);
           // never walk it, or structured results replay blanked.
-          if (KEEP_PAYLOAD_KEYS.has(key) || key === "result") continue;
+          if (PAYLOAD_CONTAINER_KEYS.has(key) || key === "result") continue;
           if (typeof v === "string") {
             if (!PRESERVE_TOOL_KEYS.has(key) && v !== "") { value[key] = ""; changed = true; b = true; }
             continue;
@@ -782,7 +787,7 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
       }
     }
     for (const [key, value] of Object.entries(node)) {
-      if (KEEP_PAYLOAD_KEYS.has(key)) continue;
+      if (PAYLOAD_CONTAINER_KEYS.has(key)) continue;
       // F-33: a bare string value under a non-text key of a model unit is
       // likewise unprovenanced assistant text — blank it, except structural
       // discriminators (type/role) and signatures (dropped below only when

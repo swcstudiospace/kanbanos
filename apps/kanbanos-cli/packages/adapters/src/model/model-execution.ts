@@ -1255,24 +1255,12 @@ export function createAssistantTextStripFetch(
     // the replacement string body. The no-op passthrough branch deletes
     // content-length too (fetch recomputes it for the unchanged known
     // body) rather than spreading init/Request headers unchanged.
-    // F-34: no-op passthrough preserves wire behaviour (no synthesized
-    // headers/redirect) unless a stale content-length must be dropped; a
-    // replayed body (stripped or consumed stream) still gets redirect:error.
     const mergedHeadersForCheck = new Headers(input instanceof Request ? input.headers : undefined);
     if (init?.headers !== undefined) for (const [name, value] of new Headers(init.headers)) mergedHeadersForCheck.set(name, value);
-    // F-35: no-op passthrough preserves caller-visible behavior when the
-    // caller explicitly requested a non-"error" redirect and the call is
-    // idempotent (GET/HEAD) or carries no credential header: forward
-    // input/init unchanged instead of replacing headers and forcing
-    // redirect:"error". Credentialed non-idempotent replays (and calls
-    // with no explicit redirect) keep the forced-"error"/merged-headers
-    // discipline below.
-    const effectiveMethod = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
-    const callerRequestedRedirect = (init?.redirect !== undefined && init.redirect !== "error") || (init?.redirect === undefined && input instanceof Request && input.redirect !== "follow" && input.redirect !== "error");
-    const hasCredentialHeader = ["authorization", "x-api-key", "api-key", "x-goog-api-key", "cookie"].some((name) => mergedHeadersForCheck.has(name));
-    if (forwardedBody === undefined && callerRequestedRedirect && (effectiveMethod === "GET" || effectiveMethod === "HEAD" || !hasCredentialHeader)) {
-      return underlying(input, init);
-    }
+    // F-32: no no-op passthrough. A credential may travel outside the
+    // checked headers (api-key in the query string, a custom header), and
+    // the prompt/history body itself must never be resent by a 307/308, so
+    // every branch below forces redirect:"error" like the other shims.
     const forwardedInit: RequestInit & { duplex?: string } = (() => {
       const headers = mergedHeadersForCheck;
       headers.delete("content-length");

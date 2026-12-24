@@ -233,7 +233,7 @@ export function stripAzureAssistantTextForToolsEnabled(raw: string): string | un
   const toolChoice = record["tool_choice"];
   const choiceNone = toolChoice === "none" || (typeof toolChoice === "object" && toolChoice !== null && !Array.isArray(toolChoice) && (toolChoice as Record<string, unknown>)["type"] === "none");
   const inputItems = Array.isArray(record["input"]) ? record["input"] : [];
-  const toolsEnabled = !choiceNone && ((Array.isArray(record["tools"]) && record["tools"].length > 0) || inputItems.some((item) => typeof item === "object" && item !== null && (item as Record<string, unknown>)["type"] === "function_call_output"));
+  const toolsEnabled = !choiceNone && ((Array.isArray(record["tools"]) && record["tools"].length > 0) || inputItems.some((item) => typeof item === "object" && item !== null && ["function_call_output", "custom_tool_call_output", "function_call", "custom_tool_call"].includes((item as Record<string, unknown>)["type"] as string)));
   if (!toolsEnabled) return undefined;
   let changed = false;
   for (const item of inputItems) {

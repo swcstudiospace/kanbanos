@@ -423,7 +423,7 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     expect(redirects).toEqual(["error", "error"]);
   });
 
-  it("strip fetch: no-op preserves explicit redirect for GET/non-credential calls, forces error for credentialed POST (F-35)", async () => {
+  it("strip fetch: no-op forces redirect:error even for GET, non-header-credential, and query-string-credential calls (F-32)", async () => {
     const redirects: string[] = [];
     const underlying = async (input: RequestInfo | URL, init?: RequestInit) => {
       redirects.push(init?.redirect ?? new Request(input, init).redirect);
@@ -433,7 +433,32 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     await shim("https://api.anthropic.com/v1/messages", { method: "GET", redirect: "manual", headers: { authorization: "Bearer [REDACTED]" } });
     await shim("https://api.anthropic.com/v1/messages", { method: "POST", redirect: "follow", body: '{"messages":[]}' });
     await shim("https://api.anthropic.com/v1/messages", { method: "POST", redirect: "manual", body: '{"messages":[]}', headers: { authorization: "Bearer [REDACTED]" } });
-    expect(redirects).toEqual(["manual", "follow", "error"]);
+    await shim("https://api.anthropic.com/v1/messages?api-key=query-secret", { method: "POST", redirect: "follow", body: '{"messages":[]}', headers: { "x-custom-key": "custom-secret" } });
+    expect(redirects).toEqual(["error", "error", "error", "error"]);
+  });
+
+  it("openai-responses: function_call history without output or advertised tools blanks assistant text (F-33)", () => {
+    const raw = JSON.stringify({
+      input: [
+        { role: "assistant", content: [{ type: "output_text", text: POISON }] },
+        { type: "function_call", call_id: "c1", name: "f", arguments: "{}" },
+      ],
+    });
+    const stripped = stripAzureAssistantTextForToolsEnabled(raw);
+    expect(stripped).toBeDefined();
+    expect(stripped).not.toContain(POISON);
+    expect(stripped).toContain("function_call");
+  });
+
+  it("google: bare args/arguments/fileData on an ordinary model part are blanked, payload args kept (F-34)", () => {
+    const raw = JSON.stringify({
+      tools: [{ functionDeclarations: [{ name: "f" }] }],
+      contents: [{ role: "model", parts: [{ text: POISON, args: POISON, arguments: { text: POISON }, fileData: { fileUri: POISON } }, { functionCall: { name: "f", args: { text: "KEEP-TEXT" } } }] }],
+    });
+    const stripped = stripVertexAssistantTextForToolsEnabled(raw);
+    expect(stripped).toBeDefined();
+    expect(stripped).not.toContain(POISON);
+    expect(stripped).toContain("KEEP-TEXT");
   });
 
   it("strip fetch: replayed body merges Request headers instead of replacing them (F-32)", async () => {
