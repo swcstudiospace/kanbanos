@@ -120,6 +120,7 @@ function createConfigView(
   let lastLoaded: unknown = entry.current();
   let closed = false;
   let refreshing = false;
+  let refreshPending = false;
   let notifyQueued = false;
   const listeners = new Set<() => void>();
   // F-35: never notify synchronously during a read; listener notification is deferred
@@ -130,7 +131,14 @@ function createConfigView(
   // entry.current() reference change would never merge the substrate entry for such
   // sessions. Change detection still gates notification via currentKey.
   const refreshedSnapshot = () => {
-    if (refreshing || closed) return current;
+    if (closed) return current;
+    // F-6: a re-entrant call during snapshot() must not silently drop the newer
+    // snapshot — remember it and retry on a microtask after this refresh settles
+    // so listeners are notified even if React never re-reads getSnapshot().
+    if (refreshing) {
+      refreshPending = true;
+      return current;
+    }
     refreshing = true;
     try {
       const loaded = entry.current();
@@ -167,9 +175,14 @@ function createConfigView(
         event: "kanbanos_protocol.mcp_config.refresh_failed",
         errorType: error instanceof Error ? error.name : typeof error,
       });
-      return current;
     } finally {
       refreshing = false;
+    }
+    if (refreshPending && !closed) {
+      refreshPending = false;
+      queueMicrotask(() => {
+        if (!closed) refreshedSnapshot();
+      });
     }
     return current;
   };

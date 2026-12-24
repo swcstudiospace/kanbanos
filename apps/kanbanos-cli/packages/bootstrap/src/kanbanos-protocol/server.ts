@@ -354,8 +354,9 @@ export class KanbanOSProtocolAgentServer {
   async evictSessionForFailedMcpRevocation(sessionId: string): Promise<void> {
     const record = this.context.sessions.get(sessionId);
     if (record === undefined) return;
-    try { this.context.substrate?.endSession?.(sessionId); } catch { /* eviction continues */ }
-    this.context.sessions.delete(sessionId);
+    // F-7: close first and only deregister/drop the record once close succeeds.
+    // On close failure the record stays in the map (and substrate registration
+    // stays) so a later publish can retry eviction instead of an orphaned app.
     try {
       await record.app.close?.();
     } catch (error) {
@@ -364,7 +365,10 @@ export class KanbanOSProtocolAgentServer {
         sessionId,
         errorType: error instanceof Error ? error.name : typeof error,
       });
+      throw error;
     }
+    try { this.context.substrate?.endSession?.(sessionId); } catch { /* eviction continues */ }
+    this.context.sessions.delete(sessionId);
   }
 
   private messageSink?: (message: KanbanOSProtocolOutboundMessage) => void;

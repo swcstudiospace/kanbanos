@@ -1516,15 +1516,20 @@ export async function runKanbanOSProtocolAgent(
               errorType: retryError instanceof Error ? retryError.name : typeof retryError,
             });
             if (!trusted) {
-              substrateMcpTrustedBySession.delete(status.sessionId);
-              await serverForCleanup
-                ?.evictSessionForFailedMcpRevocation(status.sessionId).catch((evictError: unknown) => {
-                  logger.warn("Substrate session eviction after failed MCP revocation failed", {
-                    event: "kanbanos_protocol.substrate.evict_failed",
-                    sessionId: status.sessionId,
-                    errorType: evictError instanceof Error ? evictError.name : typeof evictError,
-                  });
+              // F-7: keep the trusted marker until eviction succeeds. On failure
+              // flip it back so the next publish retries; on success keep `false`
+              // so publishes for the evicted session do not refresh a deleted session.
+              try {
+                await serverForCleanup?.evictSessionForFailedMcpRevocation(status.sessionId);
+                substrateMcpTrustedBySession.set(status.sessionId, false);
+              } catch (evictError) {
+                substrateMcpTrustedBySession.set(status.sessionId, true);
+                logger.warn("Substrate session eviction after failed MCP revocation failed", {
+                  event: "kanbanos_protocol.substrate.evict_failed",
+                  sessionId: status.sessionId,
+                  errorType: evictError instanceof Error ? evictError.name : typeof evictError,
                 });
+              }
             } else {
               // Allow a later status publish to re-attempt merging the entry.
               substrateMcpTrustedBySession.set(status.sessionId, false);

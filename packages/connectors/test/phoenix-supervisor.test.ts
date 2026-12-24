@@ -294,4 +294,19 @@ describe("PhoenixSupervisor", () => {
       await supervisor.stop();
     }
   }, 15_000);
+
+  it("F-1: unverifiable port ownership (non-Linux) is fail-closed — forged/valid proof alone never settles listening", async () => {
+    const stub = makeStub();
+    const supervisor = supervisorFor(stub, "good", {
+      preferredPort: await freePort(),
+      readyTimeoutMs: 600,
+      ownsLoopbackPort: () => false,
+    });
+    try {
+      const settled = await supervisor.start();
+      expect(settled.phase).not.toBe("listening");
+    } finally {
+      await supervisor.stop();
+    }
+  }, 15_000);
 });

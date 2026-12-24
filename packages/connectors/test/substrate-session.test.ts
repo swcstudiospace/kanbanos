@@ -437,10 +437,76 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     }
   });
 
-  it("F-78: URL-less non-stdio entry without bearer is kept; malformed same-address URL is evicted", () => {
-    const urlLess = { type: "http" };
-    expect(removeSubstrateMcpEntry({ substrate: urlLess } as never)).toEqual({ substrate: urlLess });
+  it("F-78/F-3: URL-less non-stdio entries are evictable (status projections omit url/bearer); provably-distinct stdio kept", () => {
+    expect(removeSubstrateMcpEntry({ substrate: { type: "http" } } as never)).toEqual({});
+    expect(removeSubstrateMcpEntry({ substrate: { status: "connected", transport: "http", toolCount: 3 } } as never)).toEqual({});
+    const stdio = { type: "stdio", command: "mine" };
+    expect(removeSubstrateMcpEntry({ substrate: stdio } as never)).toEqual({ substrate: stdio });
     expect(removeSubstrateMcpEntry({ substrate: { type: "http", url: "127.0.0.1:7410 substrate" } } as never)).toEqual({});
+  });
+
+  it("F-2: https and alternate loopback spellings of 7410 are evicted", () => {
+    for (const url of [
+      "https://127.0.0.1:7410/",
+      "http://127.1:7410/",
+      "http://2130706433:7410/",
+      "http://0x7f000001:7410/",
+      "http://localhost..:7410/",
+      "http://[0:0:0:0:0:0:0:1]:7410/",
+    ]) {
+      expect(removeSubstrateMcpEntry({ substrate: { type: "http", url, bearerTokenEnvVar: "SUBSTRATE_TOKEN" } } as never), url).toEqual({});
+    }
+    const distinct = { type: "https", url: "https://127.0.0.1:9999/" };
+    expect(removeSubstrateMcpEntry({ substrate: distinct } as never)).toEqual({ substrate: distinct });
+  });
+
+  it("F-4: verified proof is retained while a re-verification exceeding the interval is still in flight", async () => {
+    const gate = deferred<boolean>();
+    let probeCalls = 0;
+    const probe = vi.fn(() => {
+      probeCalls += 1;
+      return probeCalls === 1 ? Promise.resolve(true) : gate.promise;
+    });
+    const { registry, scheduler } = setup({ probe, reverifyIntervalMs: 1_000 });
+    await attachSession(registry, scheduler);
+    expect(registry.hasVerifiedAttach("s1")).toBe(true);
+    scheduler.flushNext(); // re-verify now hanging on gate
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 5_000);
+    try {
+      expect(registry.hasVerifiedAttach("s1")).toBe(true);
+    } finally {
+      gate.resolve(true);
+      await settle();
+      now.mockRestore();
+    }
+    expect(registry.hasVerifiedAttach("s1")).toBe(true);
+  });
+
+  it("F-5: setEnabled(true) reschedules re-verify anchored to verifiedAt, not now+interval", async () => {
+    const { registry, scheduler } = setup({ reverifyIntervalMs: 30_000 });
+    const t0 = Date.now();
+    await attachSession(registry, scheduler);
+    const now = vi.spyOn(Date, "now").mockReturnValue(t0 + 10_000);
+    try {
+      registry.setEnabled(true);
+      const delays = scheduler.pendingDelays();
+      expect(delays).toHaveLength(1);
+      expect(delays[0]!).toBeGreaterThanOrEqual(19_000);
+      expect(delays[0]!).toBeLessThanOrEqual(21_000);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it("F-8: a known sender must pass both its steering token and the verifier", async () => {
+    const { registry, scheduler } = setup({ verifySteeringSender: () => false });
+    await attachSession(registry, scheduler, "s1");
+    await attachSession(registry, scheduler, "s2");
+    const token = registry.steeringTokenFor("s2");
+    expect(token).toBeTruthy();
+    expect(
+      registry.receiveSteering({ ...steering({ requestId: "r-known", fromAgentId: "agent:s2" }), fromAgentToken: token }),
+    ).toMatchObject({ status: "dropped", reason: "unauthenticated" });
   });
 
   it("F-52: duplicate sender agentIds fail closed even with a permissive verifier", async () => {

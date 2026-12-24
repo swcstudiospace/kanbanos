@@ -157,6 +157,8 @@ interface SessionRecord {
   state: SubstrateAttachState;
   /** F-74: wall-clock of the last successful HMAC-verified register; proof expires at the re-verify deadline. */
   verifiedAt: number | undefined;
+  /** F-4: a re-verification of an attached session is in flight; retained proof must not wall-clock-expire mid-probe/register. */
+  reverifyInFlight: boolean;
 }
 
 const defaultSchedule: SubstrateScheduler = (run, delayMs) => {
@@ -285,6 +287,7 @@ export class SubstrateSessionRegistry {
       cancelScheduled: undefined,
       state: "attaching",
       verifiedAt: undefined,
+      reverifyInFlight: false,
     };
     this.#sessions.set(sessionId, record);
     record.state = this.#decide(record);
@@ -327,6 +330,7 @@ export class SubstrateSessionRegistry {
         record.agentId = undefined;
         record.steeringToken = undefined;
         record.verifiedAt = undefined;
+        record.reverifyInFlight = false;
         record.reachable = undefined;
         record.pending = []; // F-25: no late application after toggle off/on
         record.state = "detached";
@@ -342,12 +346,9 @@ export class SubstrateSessionRegistry {
         // Reschedule it — immediately if the proof already expired — so an
         // idempotent re-enable cannot permanently stop periodic re-verification.
         else if (record.state === "attached") {
-          this.#scheduleAttach(
-            record,
-            this.#isFreshlyVerified(record)
-              ? (this.#deps.reverifyIntervalMs ?? SUBSTRATE_REVERIFY_INTERVAL_MS)
-              : 0,
-          );
+          // F-5: anchor to verifiedAt so repeated setEnabled(true) replays
+          // cannot push the re-verify deadline out indefinitely.
+          this.#scheduleAttach(record, this.#reverifyDelayMs(record));
         }
       }
     }
@@ -455,13 +456,16 @@ export class SubstrateSessionRegistry {
       expectedBuf.length > 0 &&
       tokenBuf.length === expectedBuf.length &&
       timingSafeEqual(tokenBuf, expectedBuf);
-    // F-57: authenticate exactly once. A known attached sender is proven by its
-    // per-attach steering token (tokenOk); do not re-invoke the verifier, which
-    // would duplicate the same token comparison. Unknown senders fall through to
-    // the verifier alone (production verifier fails closed for them).
+    // F-8: one consistent contract — when a verifier is configured it is
+    // consulted for every sender (known senders must pass BOTH their per-attach
+    // token and the verifier; unknown senders live or die by the verifier
+    // alone, which production wires fail-closed for senders with no local
+    // attached record). The verifier is never bypassed for known senders.
     const authenticated =
       !ambiguousSender &&
-      (senderRecord !== undefined ? tokenOk : verifier !== undefined && verifier(request));
+      (senderRecord !== undefined
+        ? tokenOk && (verifier === undefined || verifier(request))
+        : verifier !== undefined && verifier(request));
     if (!authenticated) return dropped("unauthenticated");
     if (record.seenRequestIds.has(request.requestId)) return dropped("duplicate");
     // F-24: never evict seen ids (exactly-once) and bound pending (memory).
@@ -528,8 +532,18 @@ export class SubstrateSessionRegistry {
    *  closed instead of trusting the last proof indefinitely. */
   #isFreshlyVerified(record: SessionRecord): boolean {
     if (record.state !== "attached" || !record.registered || record.verifiedAt === undefined) return false;
+    // F-4: while a re-verification is in flight, trust is outcome-driven, not
+    // wall-clock-driven — expiry only applies once that attempt settles.
+    if (record.reverifyInFlight) return true;
     const interval = this.#deps.reverifyIntervalMs ?? SUBSTRATE_REVERIFY_INTERVAL_MS;
     return interval > 0 && Date.now() - record.verifiedAt <= interval;
+  }
+
+  /** F-5: re-verify deadline anchored to verifiedAt, not to schedule time. */
+  #reverifyDelayMs(record: SessionRecord): number {
+    const interval = this.#deps.reverifyIntervalMs ?? SUBSTRATE_REVERIFY_INTERVAL_MS;
+    if (record.verifiedAt === undefined || interval <= 0) return 0;
+    return Math.max(0, interval - (Date.now() - record.verifiedAt));
   }
 
   /** Session end: drop the record, its seen requestIds and any pending steering. */
@@ -587,6 +601,7 @@ export class SubstrateSessionRegistry {
   }
 
   #scheduleAttach(record: SessionRecord, delayMs: number): void {
+    record.reverifyInFlight = false; // F-4: scheduling the next attempt settles the previous one
     record.cancelScheduled?.();
     const generation = record.generation;
     record.cancelScheduled = this.#schedule(() => {
@@ -626,6 +641,7 @@ export class SubstrateSessionRegistry {
     // probe/register; only a failed re-verify clears + publishes (evicting).
     const wasAttached =
       record.state === "attached" && record.registered && record.agentId !== undefined;
+    record.reverifyInFlight = wasAttached; // F-4: retain verified state while this re-verify is in flight
     const previousAgentId = record.agentId;
     const previousSteeringToken = record.steeringToken;
     const clearVerifiedAttach = () => {
@@ -731,30 +747,39 @@ export function mergeSubstrateMcpEntry<T extends { readonly type: string }>(
  * entries (stdio, or http to a non-7410 address) are kept. For live-status projections
  * without a URL, non-stdio transport cannot prove distinctness, so it is evictable.
  */
+function isLoopback7410Hostname(rawHostname: string): boolean {
+  const hostname = rawHostname.toLowerCase().replace(/\]+$/, "").replace(/\[[^\]]*\]$/, (m) => m).replace(/^\[/, "").replace(/\]$/, "").replace(/\.+$/, "");
+  if (hostname === "127.0.0.1" || hostname === "localhost" || hostname === "::1" || hostname === "0:0:0:0:0:0:0:1" || hostname === "0.0.0.0") return true;
+  if (/^\d+$/.test(hostname)) return Number.parseInt(hostname, 10) === 2130706433; // 127.0.0.1 as uint32
+  if (/^0x[0-9a-f]+$/.test(hostname)) return Number.parseInt(hostname, 16) === 0x7f000001;
+  const parts = hostname.split(".");
+  // Shortened dotted-quad spellings the resolver/client may accept (127.1, 127.0.1).
+  return parts.length >= 2 && parts.length <= 4 && parts[0] === "127" && parts.every((p) => /^\d+$/.test(p));
+}
+
 export function isBuiltInSubstrateMcpEntry(value: unknown): boolean {
   if (value === null || typeof value !== "object") return false;
   const entry = value as Record<string, unknown>;
+  const bearer = entry["bearerTokenEnvVar"] === SUBSTRATE_TOKEN_ENV_VAR;
   const url = typeof entry["url"] === "string" ? entry["url"] : typeof entry["serverUrl"] === "string" ? entry["serverUrl"] : undefined;
   if (url !== undefined) {
     try {
       const parsed = new URL(url);
-      // F-87: normalize spellings that still resolve to loopback:7410 — trailing-dot
-      // `localhost.` and the wildcard `0.0.0.0` — or a bearer-bearing entry at those
-      // spellings would survive toggle-off eviction and disclose the token to a squatter.
-      const hostname = parsed.hostname.toLowerCase().replace(/\.$/, "");
-      const loopback = hostname === "127.0.0.1" || hostname === "localhost" || hostname === "[::1]" || hostname === "::1" || hostname === "0.0.0.0";
-      return parsed.protocol === "http:" && loopback && parsed.port === "7410";
+      // F-2: any http/https spelling resolving to loopback:7410 is evictable —
+      // trailing dots (any count), 127.1/integer/hex IPv4 forms, expanded IPv6 ::1.
+      return (parsed.protocol === "http:" || parsed.protocol === "https:") && isLoopback7410Hostname(parsed.hostname) && parsed.port === "7410";
     } catch {
-      // F-78: a malformed spelling of the same loopback:7410 address must not survive
-      // eviction merely because URL parsing failed.
-      if (entry["bearerTokenEnvVar"] === SUBSTRATE_TOKEN_ENV_VAR) return true;
-      return /(127\.0\.0\.1|localhost\.?|0\.0\.0\.0|\[?::1\]?):7410(\/|$|\?|#|\s)/.test(url) || /(127\.0\.0\.1|localhost\.?|0\.0\.0\.0|\[?::1\]?)[:/][^\s]*7410/.test(url);
+      if (bearer) return true;
+      return /(127\.0\.0\.1\.?|127\.\d+|localhost\.+|0\.0\.0\.0|\[?::1\]?|0:0:0:0:0:0:0:1|2130706433|0x7f000001)[:/][^\s]*7410/.test(url) || /7410/.test(url) && /(127\.|localhost|::1|2130706433|0x7f000001)/.test(url);
     }
   }
-  // F-78: URL-less entries (incl. live-status projections) are only evictable on the
-  // bearer evidence. Non-stdio transport alone cannot prove a URL-less entry targets
-  // 7410, so a legitimate user http substrate entry must not be evicted/failed.
-  return entry["bearerTokenEnvVar"] === SUBSTRATE_TOKEN_ENV_VAR;
+  // F-3: URL-less projections (listMcpServers status shape carries no url/bearer)
+  // cannot prove distinctness — fail closed for every non-stdio transport.
+  // Provably-distinct stdio entries are kept unless they bear the substrate token.
+  if (bearer) return true;
+  const transport = typeof entry["type"] === "string" ? entry["type"] : typeof entry["transport"] === "string" ? entry["transport"] : undefined;
+  if (transport !== undefined && transport.toLowerCase() === "stdio") return false;
+  return true;
 }
 
 export function removeSubstrateMcpEntry<T extends { readonly type: string }>(

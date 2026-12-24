@@ -14,7 +14,7 @@
  * against the shared wire schema before it reaches the renderer.
  */
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, readFileSync, readdirSync, readlinkSync } from "node:fs";
+import { readFileSync, readdirSync, readlinkSync } from "node:fs";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { get as httpGet } from "node:http";
 import { createServer } from "node:net";
@@ -164,6 +164,8 @@ export interface PhoenixSupervisorOptions {
   readonly baseEnv?: NodeJS.ProcessEnv;
   /** Ephemeral fallback port source; injectable seam for pre-flight failure tests. */
   readonly ephemeralPort?: () => Promise<number>;
+  /** Port-ownership proof (pid owns listening loopback port). Default: Linux /proc check. Injectable seam so the unverifiable-ownership (non-Linux) path can be tested fail-closed. */
+  readonly ownsLoopbackPort?: (pid: number, port: number) => boolean;
 }
 
 type LaunchOutcome =
@@ -247,6 +249,7 @@ export class PhoenixSupervisor {
   readonly #terminateGraceMs: number;
   readonly #baseEnv: NodeJS.ProcessEnv;
   readonly #ephemeralPort: () => Promise<number>;
+  readonly #ownsLoopbackPort: (pid: number, port: number) => boolean;
 
   #phase: PhoenixSupervisorPhase = "absent";
   #child: ChildProcess | null = null;
@@ -280,6 +283,7 @@ export class PhoenixSupervisor {
     this.#terminateGraceMs = options.terminateGraceMs ?? PHOENIX_TERMINATE_GRACE_MS;
     this.#baseEnv = options.baseEnv ?? process.env;
     this.#ephemeralPort = options.ephemeralPort ?? ephemeralPort;
+    this.#ownsLoopbackPort = options.ownsLoopbackPort ?? childOwnsLoopbackPort;
   }
 
   get phase(): PhoenixSupervisorPhase {
@@ -725,8 +729,7 @@ export class PhoenixSupervisor {
         // starting. Where /proc ownership is verifiable (Linux, as on the deadline
         // path), settle ready only when the child verifiably owns the listening port;
         // otherwise keep polling (deadline classification then retries on a fresh port).
-        const ownershipKnown = existsSync("/proc/net/tcp") || existsSync("/proc/net/tcp6");
-        if (status >= 200 && status < 300 && proofOk && pidOk && childPid !== null && (!ownershipKnown || childOwnsLoopbackPort(childPid, port)) && !isExited() && this.#child !== null && this.#child.exitCode === null) {
+        if (status >= 200 && status < 300 && proofOk && pidOk && childPid !== null && this.#ownsLoopbackPort(childPid, port) && !isExited() && this.#child !== null && this.#child.exitCode === null) {
           return { kind: "ready" };
         }
         await sleep(this.#readyProbeIntervalMs);
@@ -745,7 +748,7 @@ export class PhoenixSupervisor {
     ) {
       // F-77: pid+bad-proof from a responder our child does not own the port for is a
       // squatter (pid is observable via /proc), not a genuine bearer rejection.
-      return childOwnsLoopbackPort(childPid, port) ? { kind: "bearer_rejected" } : { kind: "squatted" };
+      return this.#ownsLoopbackPort(childPid, port) ? { kind: "bearer_rejected" } : { kind: "squatted" };
     }
     return { kind: "timeout" };
   }

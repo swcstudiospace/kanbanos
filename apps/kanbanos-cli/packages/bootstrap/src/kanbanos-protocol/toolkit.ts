@@ -121,8 +121,10 @@ export async function toggleToolkitTool(
           // F-76: revocation failure must not leave a live session trusting 7410.
           // Evict the session (substrate deregister + app close + map removal) so it
           // cannot reach the unauthenticated/token-bearing entry again this boot.
+          // F-7: close before dropping the record; a close failure propagates
+          // (record retained for retry) instead of orphaning the app.
+          await record.app.close?.();
           try { context.substrate?.endSession?.(sessionId); } catch { /* eviction continues */ }
-          try { await record.app.close?.(); } catch { /* eviction continues */ }
           context.sessions.delete(sessionId);
           throw error;
         }
