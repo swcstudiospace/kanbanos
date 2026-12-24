@@ -49,16 +49,15 @@ export const SUBSTRATE_MAX_SEEN_REQUEST_IDS = 512;
  * prepare re-reads the live verified-attach getter on every snapshot read /
  * (re)connect) must stay short: 1s bounds how long an already-prepared
  * session can reach a squatter that took 7410 after the genuine Substrate
- * exited, instead of the previous full 30s (then 5s). Note the enforced
- * worst case is wider than the 1s schedule: `#isFreshlyVerified` deliberately
- * retains the last proof while a re-verification is genuinely in flight, up
- * to `interval + SUBSTRATE_PROBE_TIMEOUT_MS + 3*SUBSTRATE_REGISTER_TIMEOUT_MS`
- * (19s at defaults) — a responder that accepts the probe and stalls keeps
- * trust for that long, not 1s; with no re-verification in flight the bound
- * is exactly the 1s interval. The auto-merged entry deliberately carries no
- * bearer (F-31), so no per-call credential exists; this re-verification
- * bound is the mitigation, and prepare re-reads this freshness gate on every
- * snapshot read/(re)connect.
+ * exited, instead of the previous full 30s (then 5s). The enforced bound
+ * is exactly the interval: `#isFreshlyVerified` is strict expiry with NO
+ * in-flight retention, and when the re-verify timer fires at the deadline
+ * `#runAttach` publishes a non-attached transition before probing, so an
+ * already-pooled MCP entry is evicted at expiry even if the re-verification
+ * then stalls (a successful re-verify re-publishes `attached`). The
+ * auto-merged entry deliberately carries no bearer (F-31), so no per-call
+ * credential exists; this bound plus the expiry publish is the mitigation,
+ * and prepare re-reads this freshness gate on every snapshot read/(re)connect.
  */
 export const SUBSTRATE_REVERIFY_INTERVAL_MS = 1_000;
 const DEFAULT_RETRY_INITIAL_MS = 1_000;
@@ -187,7 +186,7 @@ interface SessionRecord {
   state: SubstrateAttachState;
   /** F-74: wall-clock of the last successful HMAC-verified register; proof expires at the re-verify deadline. */
   verifiedAt: number | undefined;
-  /** F-4: a re-verification of an attached session is in flight; retained proof must not wall-clock-expire mid-probe/register. */
+  /** F-4: a re-verification of an attached session is in flight. Scheduling dedup only — freshness is strict wall-clock expiry with no in-flight retention. */
   reverifyInFlight: boolean;
   /** F-2: generation that owns `reverifyInFlight`; a stale attempt only clears/reschedules when it still owns the flag. */
   reverifyGeneration: number | undefined;
@@ -841,10 +840,10 @@ export class SubstrateSessionRegistry {
     return this.#isStrictlyFreshlyVerified(record);
   }
 
-  /** Steering-only freshness: strict interval expiry, never the in-flight
-   *  retention above — queued steering must not survive a stalled re-verify
-   *  after Substrate revokes the sender. MCP trust (hasVerifiedAttach) keeps
-   *  the retained-proof behavior to avoid tool flap. */
+  /** Strict freshness for BOTH gates (hasVerifiedAttach/MCP trust and
+   *  steering): interval expiry with NO in-flight retention — a stalled
+   *  re-verify loses trust at the deadline, and `#runAttach` publishes the
+   *  revocation at that point so the pooled entry is evicted. */
   #isStrictlyFreshlyVerified(record: SessionRecord): boolean {
     if (record.state !== "attached" || !record.registered || record.verifiedAt === undefined) return false;
     const interval = this.#deps.reverifyIntervalMs ?? SUBSTRATE_REVERIFY_INTERVAL_MS;
@@ -937,9 +936,9 @@ export class SubstrateSessionRegistry {
   }
 
   #scheduleAttach(record: SessionRecord, delayMs: number): void {
-    // F-3: never clear reverifyInFlight here — scheduling a retry/replay while a
-    // re-verify is in flight must retain verified trust until that attempt settles.
-    // #runAttach clears it on outcome (success below, clearVerifiedAttach on failure).
+    // F-3: never clear reverifyInFlight here — it only dedups re-verify
+    // scheduling while an attempt is in flight; it does not retain freshness
+    // (strict expiry in #isStrictlyFreshlyVerified, revocation publish in #runAttach).
     record.cancelScheduled?.();
     const generation = record.generation;
     record.cancelScheduled = this.#schedule(() => {
@@ -991,15 +990,22 @@ export class SubstrateSessionRegistry {
     }
 
     // F-85: a periodic re-verification of an attached session must not clear
-    // registered/agentId/verifiedAt or publish `attaching` before the outcome is
-    // known — the entrypoint refreshes MCP trust on every transition, so that
-    // churn evicted/re-added the substrate entry every cycle (tool flap) and
-    // rotated the steering token. Keep serving the last verified attach during
-    // probe/register; only a failed re-verify clears + publishes (evicting).
+    // registered/agentId/verifiedAt before the outcome is known — the entrypoint
+    // refreshes MCP trust on every transition, so that churn evicted/re-added
+    // the substrate entry every cycle (tool flap) and rotated the steering
+    // token. While the proof is still fresh, keep serving the last verified
+    // attach during probe/register and publish nothing. But expiry alone must
+    // revoke: the re-verify timer fires at the deadline, so when the proof is
+    // no longer strictly fresh at attempt start, publish a non-attached
+    // transition BEFORE probing — the entrypoint then evicts the pooled MCP
+    // entry at the deadline even if this attempt stalls against a squatter
+    // (a successful re-verify re-publishes `attached` below). Only a failed
+    // re-verify clears the verified attach.
     const wasAttached =
       record.state === "attached" && record.registered && record.agentId !== undefined;
-    record.reverifyInFlight = wasAttached; // F-4: retain verified state while this re-verify is in flight
+    record.reverifyInFlight = wasAttached; // F-4: this generation owns the in-flight flag (scheduling dedup, no freshness retention)
     record.reverifyGeneration = wasAttached ? generation : undefined; // F-2: this generation owns the flag
+    let expiryRevoked = false;
     const previousAgentId = record.agentId;
     const previousSteeringToken = record.steeringToken;
     const clearVerifiedAttach = () => {
@@ -1018,6 +1024,16 @@ export class SubstrateSessionRegistry {
       this.#transition(record); // attaching
     } else {
       record.reachable = true;
+      // F-3: publish revocation at expiry, before the probe below can stall.
+      // `>= interval` also covers the exact-boundary case the `<= interval`
+      // strict gate still admits. reachable=undefined decides `attaching`.
+      const interval = this.#deps.reverifyIntervalMs ?? SUBSTRATE_REVERIFY_INTERVAL_MS;
+      const proofAge = record.verifiedAt === undefined ? undefined : Date.now() - record.verifiedAt;
+      if (!this.#isStrictlyFreshlyVerified(record) || (proofAge !== undefined && interval > 0 && proofAge >= interval)) {
+        expiryRevoked = true;
+        record.reachable = undefined;
+        this.#transition(record); // attaching — entrypoint evicts pooled MCP entry now
+      }
     }
 
     // F-4: re-read the credential value at attach time; an empty/absent token (race or
@@ -1094,7 +1110,9 @@ export class SubstrateSessionRegistry {
       // wasAttached record whose previous token was undefined).
       record.steeringToken = steeringTokenToSend;
       record.failures = 0;
-      if (!sameAgent) this.#transition(record); // attached
+      // F-3: if expiry already revoked trust above, a same-agent success must
+      // still publish `attached` so the entrypoint re-trusts/re-adds the entry.
+      if (!sameAgent || expiryRevoked) this.#transition(record); // attached
       this.#clearReverifyInFlight(record); // F-3: this attempt settled; freshness is wall-clock again
       // F-66/F-2: never trust the one-time proof forever — re-probe/re-register
       // periodically, anchored to verifiedAt (not a full interval after the

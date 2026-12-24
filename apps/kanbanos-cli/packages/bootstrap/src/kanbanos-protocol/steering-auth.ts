@@ -64,9 +64,9 @@ export function verifyProductionSteeringSender(
   }
   // No atomic snapshot: fail closed. The fallback's separate
   // listStatuses/hasVerifiedAttach/steeringTokenFor reads are non-atomic
-  // (TOCTOU) and hasVerifiedAttach may retain a proof past the strict
-  // re-verify deadline a snapshot enforces, so a registry that cannot
-  // produce a snapshot must not authenticate steering at all.
+  // (TOCTOU) and cannot pair hasVerifiedAttach freshness with the steering
+  // token in one pass, so a registry that cannot produce a snapshot must
+  // not authenticate steering at all.
   return false;
 }
 

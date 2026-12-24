@@ -570,7 +570,43 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     expect(removeSubstrateMcpEntry({ substrate: distinct } as never)).toEqual({ substrate: distinct });
   });
 
-  it("F-2: verified proof is retained only while a re-verification is in flight, bounded by probe+register timeouts", async () => {
+  it("F-3: expiry alone publishes revocation before a stalled re-verify settles; success re-publishes attached", async () => {
+    const gate = deferred<boolean>();
+    let probeCalls = 0;
+    const probe = vi.fn(() => {
+      probeCalls += 1;
+      return probeCalls === 1 ? Promise.resolve(true) : gate.promise;
+    });
+    const register = vi.fn(async ({ sessionId }: { sessionId: string }) => ({ agentId: `agent:${sessionId}` }));
+    const { registry, scheduler, statuses } = setup({ probe, register, reverifyIntervalMs: 1_000 });
+    await attachSession(registry, scheduler);
+    expect(registry.getStatus("s1")?.state).toBe("attached");
+    statuses.length = 0;
+    // The re-verify timer fires at the deadline; simulate that by advancing
+    // the clock past verifiedAt+interval before flushing it.
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 2_000);
+    try {
+      scheduler.flushNext(); // re-verify starts and stalls on the probe gate
+      // Expiry alone must publish a non-attached transition so the entrypoint
+      // evicts the pooled substrate MCP entry, without waiting for the
+      // stalled probe/register to settle as offline.
+      expect(registry.getStatus("s1")?.state).not.toBe("attached");
+      expect(statuses.map((s) => s.state)).toEqual(["attaching"]);
+      expect(registry.hasVerifiedAttach("s1")).toBe(false);
+      gate.resolve(true);
+      await settle();
+      // A successful same-agent re-verify must re-publish attached (it was
+      // revoked at expiry), so the entrypoint re-trusts the entry.
+      expect(registry.getStatus("s1")?.state).toBe("attached");
+      expect(statuses.map((s) => s.state)).toEqual(["attaching", "attached"]);
+      expect(registry.hasVerifiedAttach("s1")).toBe(true);
+    } finally {
+      now.mockRestore();
+      gate.resolve(true);
+    }
+  });
+
+  it("F-2: strict expiry applies while a re-verification is in flight (no proof retention)", async () => {
     const gate = deferred<boolean>();
     let probeCalls = 0;
     const probe = vi.fn(() => {
