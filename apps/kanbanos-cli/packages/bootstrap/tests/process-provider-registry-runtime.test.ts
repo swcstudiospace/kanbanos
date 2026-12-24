@@ -192,31 +192,22 @@ describe("process provider registry runtime", () => {
           try {
             lastStaleDiskRevision = (JSON.parse(await readFile(filePath, "utf8")) as { revision: number }).revision;
           } catch { /* diagnostic only; the loop error below carries the cause */ }
-          void mm;
           const expectedRev = initialRevision + attempts;
-          // F-18: one contract — account mismatch is fatal only once the
-          // snapshot has caught up to this attempt's revision; a transiently
-          // mismatched stale snapshot during watcher reload is retried.
-          // F-13 (round-3): fatality must come from a fresh catch-time check,
-          // not the stale polledAccountMismatch — a transient
-          // config-before-account publication may converge right after the
-          // final poll. Briefly settle, then re-read once.
-          await new Promise((resolveSettle) => setTimeout(resolveSettle, 200));
-          const fresh = runtime.runtime.registryService.getSnapshot();
-          const freshMm = fresh ? /^kanbanos-builtin:(\d+):/.exec(fresh.config.kanbanosBuiltinRevision) : null;
-          const freshRev = freshMm ? Number(freshMm[1]) : null;
-          const freshMismatch = !!fresh && fresh.account.basedOnKanbanOSBuiltinRevision !== fresh.config.kanbanosBuiltinRevision;
-          if (fresh) lastStaleSnapshotRevision = fresh.config.kanbanosBuiltinRevision;
-          else if (!snap && polledSnapshotRevision) lastStaleSnapshotRevision = polledSnapshotRevision;
-          // F-14: a fresh snapshot that converged to this attempt's revision
-          // during the settle window is observed — do not overwrite it.
-          if (freshMm && freshRev === expectedRev && !freshMismatch) { observed = true; }
-          // F-13: undefined/unparseable after the settle is fatal only on the
-          // final attempt; on attempt 1 publication may merely be delayed,
-          // so fall through to the bounded retry / final catch-up window.
-          else if (attempt === 1 && (!freshMm || (freshMismatch && freshRev === expectedRev))) {
+          // F-15: fatality from the catch-time parse (mm) of the same
+          // snapshot recorded above — no settle re-read, so pass/fail is
+          // decided by the polled predicate's snapshot, not wall-clock
+          // luck. Unparseable shape is fatal on any attempt (diagnostic
+          // preserved, no silent rewrite); caught-up (rev==expected) with
+          // account mismatch is fatal; a parseable stale rev retries.
+          const snapRev = mm ? Number(mm[1]) : null;
+          const snapMismatch =
+            !!snap &&
+            snap.account.basedOnKanbanOSBuiltinRevision !== snap.config.kanbanosBuiltinRevision;
+          if (mm && snapRev === expectedRev && !snapMismatch) {
+            observed = true;
+          } else if (!mm || (snapMismatch && snapRev === expectedRev)) {
             throw new Error(
-              `builtin snapshot shape regression after ${attempts} attempts (latest on disk=${String(lastStaleDiskRevision ?? "unknown")}, snapshot=${String(lastStaleSnapshotRevision ?? "none")})`,
+              `builtin snapshot shape regression after ${attempts} attempts (latest on disk=${String(lastStaleDiskRevision ?? "unknown")}, snapshot=${String(lastStaleSnapshotRevision ?? polledSnapshotRevision ?? "none")})`,
               { cause: loopError instanceof Error ? loopError : undefined },
             );
           }

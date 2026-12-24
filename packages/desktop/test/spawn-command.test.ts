@@ -719,6 +719,22 @@ describe("F-15: generic bare commands keep their pre-trust spawn contract", () =
     expect(() => resolveWindowsShellSpawn("electron-rebuild.cmd", { env: {} })).toThrow(/where/);
     expect(() => resolveWindowsShellSpawn("git", { env: {} })).toThrow(/where/);
   });
+  // F-11/F-13/F-14: absolute untrusted tool paths fail closed (never the
+  // absolute fallback / directExe); absolute NON-tool .cmd is the caller's
+  // named file fallback (fails later only on missing trusted ComSpec here).
+  it("F-11: absolute untrusted pnpm/npm .cmd/.exe fail closed", () => {
+    for (const bad of [
+      "C:\\Temp\\evil\\pnpm.cmd",
+      "C:\\Temp\\evil\\pnpm.exe",
+      "C:\\Temp\\evil\\npm.cmd",
+      "C:\\Temp\\evil\\npm.exe",
+    ]) {
+      expect(() => resolveWindowsShellSpawn(bad, { env: {} })).toThrow(/untrusted|refusing/);
+    }
+    expect(() => resolveWindowsShellSpawn("C:\\Temp\\evil\\evil.cmd", { env: {} })).toThrow(
+      /ComSpec/,
+    );
+  });
 });
 
 describe("spawn failure exit code", () => {

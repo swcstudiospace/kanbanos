@@ -1,10 +1,12 @@
-// Packaged auto-update source-security invariants (source/config check, F-11/F-12/F-13).
-// Restored as executable source assertions (NOT packaged wire/behavioral evidence):
-// login-state credential scenarios (present/switch/logout/illegal/throw) have no
-// behavioral fixture. Accepts legacy --appimage / --nsis variant flags from existing
-// CI/release jobs; every run asserts the same core invariants plus the variant branch.
-// Assertions are code-shaped (assignments/instanceof/function body), never bare
-// mentions: a comment or identifier mention alone must not pass.
+// Packaged auto-update SOURCE invariants only (F-12): this is a source-text
+// check, NOT a behavioral/wire security gate and must not be cited as one.
+// Login-state scenarios (present/switch/logout/illegal/throw), download-
+// carries-no-token, log-leak, and NSIS runtime signature verification have
+// NO executable coverage here (generic-feed wire coverage lives only in
+// auto-update-rollback-pending-smoke.mjs). Legacy --appimage/--nsis flags
+// assert only their own branch instead of re-running identical checks under
+// a variant name; the package script runs this once. Assertions are
+// code-shaped (assignments/instanceof/function body), never bare mentions.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";

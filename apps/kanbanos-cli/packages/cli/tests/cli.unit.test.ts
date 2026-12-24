@@ -1299,10 +1299,18 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
       // truly unknown members (and calls to provided dangerous methods,
       // recorded in dummyTarget above) are unexpected.
       if (typeof prop === "string" && optionalMembers.has(prop)) {
-        // F-17: every optional member (mutating or not) reads as undefined, so
-        // legitimate `app?.setModel?.()` / `'setModel' in app`-style capability
-        // probes in correct production code no-op instead of throwing.
-        void mutatingOptionalMembers;
+        // F-16: mutating members return a recording stub — a pre-login
+        // `app.setModel?.()` / `app.sendInput?.()` must surface in
+        // unexpectedAccesses (recorded on call, not on read, so mere
+        // capability probes still pass) instead of no-op passing vacuously.
+        // Read-only optional members keep reading as undefined (like the
+        // real app lacking them).
+        if (mutatingOptionalMembers.has(prop)) {
+          return () => {
+            unexpectedAccesses.push(String(prop));
+            return undefined;
+          };
+        }
         return undefined;
       }
       unexpectedAccesses.push(String(prop));

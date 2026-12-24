@@ -635,6 +635,29 @@ export function resolveWindowsShellSpawn(command, options = {}) {
       }) ?? null
     );
   };
+  // F-14: a where-resolved generic .cmd/.bat is shell code — PATH presence
+  // alone proves nothing, so it must pass the same trusted-root containment
+  // (realpath-verified) as pnpm/npm before ComSpec runs it. Generic .exe
+  // keeps the direct PATH-resolved contract (no shell interpretation).
+  const trustedGenericCmdBat = (wantStem, wantExt) => {
+    const whereExe = trustedWindowsWhereExePath(env, resolveReal);
+    if (!whereExe) return null;
+    const found = spawnSync(whereExe, [bareName], { encoding: "utf8", env });
+    const candidates = String(found.stdout ?? "")
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const allowed = wantExt
+      ? [`${wantStem}.${wantExt}`]
+      : [`${wantStem}.cmd`, `${wantStem}.bat`];
+    return (
+      candidates
+        .map((c) =>
+          resolveTrustedWindowsPnpmPath(c, env, process.execPath, resolveReal, allowed),
+        )
+        .find(Boolean) ?? null
+    );
+  };
   if (bareName && toolBasenames(stemOf)) {
     const whereExe = trustedWindowsWhereExePath(env, resolveReal);
     if (!whereExe)
@@ -670,11 +693,19 @@ export function resolveWindowsShellSpawn(command, options = {}) {
         ? resolveTrustedWindowsPnpmPath(command, env, process.execPath, resolveReal, basenames)
         : null;
     if (!resolvedPath) {
-      // F-15: bare generic .cmd/.bat (electron-rebuild.cmd) restores via the
-      // trusted where.exe; an explicit absolute .cmd/.bat path runs through
-      // the pinned ComSpec below (quoted). Relative spellings stay fail-closed.
+      // F-11/F-13: tool basenames (pnpm/npm .cmd/.bat, any path spelling)
+      // fail closed when untrusted — never fall through to the absolute
+      // fallback. Bare generic .cmd/.bat restores only via a trusted-root
+      // where resolution (F-14). An explicit absolute NON-tool .cmd/.bat is
+      // the caller's named file and runs through the pinned ComSpec below
+      // (quoted; tested). Relative spellings stay fail-closed.
+      if (basenames) {
+        throw new Error(
+          `refusing untrusted Windows shell command path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
+        );
+      }
       const ext = /\.(cmd|bat)$/i.exec(command)[1].toLowerCase();
-      const generic = bareName ? matchGenericBare(stem, ext) : null;
+      const generic = bareName ? trustedGenericCmdBat(stem, ext) : null;
       if (generic) effective = generic;
       else if (!bareName && /^[a-zA-Z]:[\\/]/.test(command)) effective = command;
       else
@@ -696,8 +727,15 @@ export function resolveWindowsShellSpawn(command, options = {}) {
         ? resolveTrustedWindowsPnpmPath(command, env, process.execPath, resolveReal, basenames)
         : null;
     if (!resolvedPath) {
-      // F-15: bare/absolute generic .exe (node.exe) was spawned directly via
-      // OS search before; restore that direct contract. Relative stays closed.
+      // F-11: tool .exe (pnpm.exe/npm.exe, any path spelling) fails closed
+      // when untrusted — never direct-spawn the lexical path. Generic
+      // bare/absolute .exe (node.exe) keeps the direct contract. Relative
+      // generic stays closed.
+      if (basenames) {
+        throw new Error(
+          `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
+        );
+      }
       if (bareName || /^[a-zA-Z]:[\\/]/.test(command)) return directExe(command);
       throw new Error(
         `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
@@ -713,7 +751,13 @@ export function resolveWindowsShellSpawn(command, options = {}) {
         `refusing bare Windows shell command without a trusted where.exe resolution: ${command}`,
       );
     if (/\.exe$/i.test(generic)) return directExe(generic);
-    effective = generic;
+    // F-14: generic .cmd/.bat resolutions need trusted-root containment.
+    const trustedGeneric = trustedGenericCmdBat(bareName.toLowerCase().replace(/\.(cmd|bat|exe)$/i, ""), null);
+    if (!trustedGeneric)
+      throw new Error(
+        `refusing untrusted Windows shell command path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
+      );
+    effective = trustedGeneric;
   } else {
     // F-13 (round-2): any remaining path-bearing command (relative .exe/.cmd
     // spellings, device paths) must never fall through to the pinned shell.
@@ -751,13 +795,14 @@ export function runCommand(command, args, options = {}) {
     ...shellOptions,
   });
 
-  if (result.error) {
-    throw result.error;
-  }
+  // F-17: consult spawnFailureExitCode first — status 2 with error keeps 2
+  // (error preserved as cause), status 0 with error maps to 1; never throw
+  // the raw spawn error past that contract.
   const code = spawnFailureExitCode(result);
   if (code !== 0) {
     throw new Error(
       `${command} ${args.join(" ")} failed with code ${code}${result.signal ? ` signal ${result.signal}` : ""}`,
+      { cause: result.error ?? undefined },
     );
   }
 
@@ -783,13 +828,11 @@ export function runCommandAndReadStdout(command, args, options = {}) {
     ...shellOptions,
   });
 
-  if (result.error) {
-    throw result.error;
-  }
   const code = spawnFailureExitCode(result);
   if (code !== 0) {
     throw new Error(
       `${command} ${args.join(" ")} failed with code ${code}${result.signal ? ` signal ${result.signal}` : ""}`,
+      { cause: result.error ?? undefined },
     );
   }
 
