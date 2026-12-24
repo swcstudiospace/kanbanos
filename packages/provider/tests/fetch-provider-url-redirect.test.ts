@@ -98,14 +98,16 @@ describe("fetchProviderUrl streaming redirect replay", () => {
       }
       return new Response("ok", { status: 200 });
     }) as typeof fetch;
-    const response = await fetchProviderUrl(
-      undefined,
-      "https://8.8.8.8/v1",
-      streamingInit({ headers: { Authorization: "Bearer secret" } }),
-    );
-    expect(response.status).toBe(200);
-    expect(seen.bodies).toEqual(["payload", ""]);
-    expect(seen.auth).toEqual(["Bearer secret", null]);
+    await expect(
+      fetchProviderUrl(
+        undefined,
+        "https://8.8.8.8/v1",
+        streamingInit({ headers: { Authorization: "Bearer secret" } }),
+      ),
+    ).rejects.toThrow();
+    // Cross-origin 307 is rejected (F-2); second hop never dispatched.
+    expect(seen.bodies).toEqual(["payload"]);
+    expect(seen.auth).toEqual(["Bearer secret"]);
   });
 
   it("downgrades a streaming POST to GET on a 301", async () => {
@@ -687,10 +689,8 @@ describe("fetchProviderUrl streaming redirect replay", () => {
       headers: { Authorization: "Bearer [REDACTED]" },
       body: "payload",
     });
-    const response = await fetchProviderUrl(undefined, "https://8.8.8.8/v1", request);
-    expect(response.status).toBe(200);
+    await expect(fetchProviderUrl(undefined, "https://8.8.8.8/v1", request)).rejects.toThrow();
     expect(seen[0]).toContain("POST:Bearer secret:payload");
-    expect(seen[1]).toContain("POST:null:");
-    expect(seen[1]).not.toContain("payload");
+    expect(seen).toHaveLength(1);
   });
 });

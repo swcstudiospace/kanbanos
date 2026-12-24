@@ -414,14 +414,11 @@ export class AiSdkModelExecution {
             } catch {
               firstSegment = "";
             }
-            configuredBasePathValue =
-              firstSegment &&
-              firstSegment !== "." &&
-              firstSegment !== ".." &&
-              !firstSegment.includes("/") &&
-              !firstSegment.includes("\\")
-                ? `/${firstSegment}`
-                : "/";
+            // Do not derive a pin from the SDK-chosen first segment (tautological
+            // for the initial request); pass root through so fetchLocalProviderUrl
+            // confines it to the explicit inference-prefix allowlist.
+            void firstSegment;
+            configuredBasePathValue = "";
           }
         } catch {
           // An unparseable baseURL fails closed here. A parseable
@@ -562,6 +559,7 @@ export class AiSdkModelExecution {
       return fetchProviderUrl(isLocal ? "local" : undefined, url, effectiveInit, {
         assertDestination,
         ...(isLocal ? { configuredBasePath: configuredBasePathValue ?? "" } : {}),
+        ...(!isLocal ? { configuredOrigin: parsedOrigin } : {}),
         ...({
               // F-79: pin via an undici dispatcher whose lookup returns only
               // the validated addresses, keeping the original hostname for

@@ -555,6 +555,17 @@ export interface ProviderFetchOptions {
    */
   readonly configuredBasePath?: string;
   /**
+   * Origin redirect hops are pinned to (defaults to the initial request
+   * origin). Cross-origin redirects are rejected outright — not followed
+   * with stripped headers/body — because custom provider headers and
+   * method/content-type are not covered by sensitive-header stripping, so
+   * a compromised provider could otherwise aim the backend at any public
+   * host. The sole documented exception lives in guardedFetch (GitLab Duo
+   * rewrite), which validates the *initial* SDK URL before calling here;
+   * hops must still stay on that initial origin.
+   */
+  readonly configuredOrigin?: string;
+  /**
    * Build a fetch dispatcher (e.g. undici Agent) whose connect lookup pins
    * the connection to `addresses` while the URL keeps the original hostname,
    * preserving TLS SNI/certificate verification and virtual-host routing.
@@ -1258,10 +1269,28 @@ function initAfterRedirectWithReplay(
 }
 
 
-/** A root/empty configured base must not nullify the pin: pin to the first
- * segment of the reference (initial/current) request path, or "/" for a
- * root reference, so a same-origin 307 cannot hop to another inference
- * family (e.g. /v1 -> /api/admin) with credentials/body replayed. */
+/** Explicit inference-prefix allowlist for root/empty configured bases. */
+const LOCAL_INFERENCE_PREFIXES = ["/v1", "/v1beta", "/anthropic", "/openai", "/api"] as const;
+
+function inferencePrefixForPath(pathname: string): string | null {
+  const decoded = decodePathFully(pathname);
+  if (decoded === null) return null;
+  const normalized = decoded.replace(/\\/g, "/").replace(/\/+$/, "");
+  for (const prefix of LOCAL_INFERENCE_PREFIXES) {
+    if (normalized === prefix || normalized.startsWith(`${prefix}/`)) return prefix;
+  }
+  return null;
+}
+
+/**
+ * A root/empty configured base has no configured path to pin to: deriving
+ * the pin from the initial request's first segment would be tautological
+ * for that request (any SDK-chosen path passes). Instead the pin is the
+ * explicit inference-prefix allowlist entry matching the reference path,
+ * or "/" (which only matches a root path, failing closed) when the
+ * reference is outside the allowlist. Non-root configured bases pin to
+ * themselves unchanged.
+ */
 function resolveConfiguredBasePathPin(
   configuredBasePath: string,
   referencePathname: string,
@@ -1270,11 +1299,7 @@ function resolveConfiguredBasePathPin(
   if (decodedBase === null) return "/";
   const base = decodedBase.replace(/\/+$/, "");
   if (base !== "") return base;
-  const reference = (decodePathFully(referencePathname) ?? "")
-    .replace(/\\/g, "/")
-    .split("/")
-    .find((segment) => segment !== "" && segment !== "." && segment !== "..");
-  return reference ? `/${reference}` : "/";
+  return inferencePrefixForPath(referencePathname) ?? "/";
 }
 
 function isPathUnderConfiguredBasePin(targetPathname: string, pin: string): boolean {
@@ -1437,6 +1462,16 @@ export async function fetchLocalProviderUrl(
  * re-check every hop via assertNotBlockedBaseUrl. Backend provider
  * fetches must call this instead of bare fetch(baseUrl).
  */
+function normalizeOriginForPin(value: string): string {
+  try {
+    const parsedOrigin = new URL(value);
+    parsedOrigin.hostname = parsedOrigin.hostname.replace(/\.+$/, "");
+    return parsedOrigin.origin;
+  } catch {
+    return value;
+  }
+}
+
 export async function fetchProviderUrl(
   templateId: string | undefined,
   input: string | URL,
@@ -1448,6 +1483,12 @@ export async function fetchProviderUrl(
   const parsed = new URL(url);
   if (parsed.username || parsed.password) throw new Error(`供应商 baseUrl 无效: ${url}`);
   assertNotBlockedBaseUrl(parsed.origin + parsed.pathname);
+  if (
+    options.configuredOrigin &&
+    normalizeOriginForPin(parsed.origin) !== normalizeOriginForPin(options.configuredOrigin)
+  ) {
+    throw new Error(`供应商请求 origin 与配置不一致: ${parsed.origin}`);
+  }
   const normalized = normalizeProviderInit(url, init);
   const dispatcherCache = new Map<string, unknown>();
   let closeTransferred = false;
@@ -1497,10 +1538,16 @@ export async function fetchProviderUrl(
       if (resolved.username || resolved.password) throw new Error(`供应商重定向无效: ${resolved}`);
       if (hasEncodedPathTraversal(resolved.pathname)) throw new Error(`供应商重定向无效: ${resolved}`);
       assertNotBlockedBaseUrl(resolved.origin + resolved.pathname);
-      // F-83: follow cross-origin hops (canonical host/CDN redirects) instead
-      // of rejecting them; the target is re-validated above and re-pinned
-      // next iteration, and initAfterRedirectWithReplay strips sensitive
-      // headers and drops the body cross-origin on 307/308.
+      // Bind every hop to the configured origin (initial request origin by
+      // default; guardedFetch may pin explicitly). Cross-origin hops are
+      // rejected rather than followed with stripped headers/body: custom
+      // provider headers and method/content-type are not covered by
+      // sensitive-header stripping, so following would let a compromised
+      // provider aim the backend at any public host.
+      const pinnedOrigin = normalizeOriginForPin(options.configuredOrigin ?? parsed.origin);
+      if (normalizeOriginForPin(resolved.origin) !== pinnedOrigin) {
+        throw new Error(`供应商重定向无效: ${resolved}`);
+      }
       const crossOrigin = resolved.origin !== new URL(current).origin;
       current = resolved.toString();
       const replay = initAfterRedirectWithReplay(currentInit, response.status, crossOrigin, reusableBody);
