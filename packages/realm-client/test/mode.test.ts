@@ -143,13 +143,14 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
   });
 
   it("F-5: conflicting on+off case variants never honour off via resolveRealmMode (fail-closed read_only); a lone variant off still honours in development", () => {
-    // Canonical-on + variant-off: provision-derived (pre-PR), not early read_only.
+    // Canonical-on + variant-off: shared safest claim is off, and the
+    // on+off conflict fails closed to read_only (same as the overlay).
     expect(
       resolveRealmMode(
         { KANBANOS_REALM: "on", kanbanos_realm: "off", KANBANOS_RUNTIME_ENV: "development" },
         active,
       ).mode,
-    ).toBe("on");
+    ).toBe("read_only");
     for (const env of [
       { KANBANOS_REALM: "off", kanbanos_realm: "on", kanbanos_runtime_env: "development" },
     ]) {
@@ -851,21 +852,23 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
     expect(
       resolveRealmMode({ kanbanos_realm: "read_only" }, active, { honourExplicitReadOnly: true }).mode,
     ).toBe("read_only");
-    // F-5: canonical-on + variant-off falls through to provision-derived.
+    // F-5/F-6: canonical-on + variant-off uses the shared safest claim
+    // (off) and fails closed to read_only, matching the overlay.
     expect(
       resolveRealmMode({ KANBANOS_REALM: "on", kanbanos_realm: "off", KANBANOS_RUNTIME_ENV: "development" }, active).mode,
-    ).toBe("on");
+    ).toBe("read_only");
     // Safest-mode claim is read_only; by default it falls through to
     // provision-derived `on`, and only the explicit opt-in honours it.
     expect(
       resolveRealmMode({ KANBANOS_REALM: "on", kanbanos_realm: "read_only" }, active).mode,
     ).toBe("on");
-    // F-6: variant read_only no longer honours over canonical on.
+    // F-6: with the shared claim, variant read_only honours over
+    // canonical on under the explicit opt-in (matching the overlay).
     expect(
       resolveRealmMode({ KANBANOS_REALM: "on", kanbanos_realm: "read_only" }, active, {
         honourExplicitReadOnly: true,
       }).mode,
-    ).toBe("on");
+    ).toBe("read_only");
     expect(resolveRealmMode({ kanbanos_realm: "bogus" }, active).notes.join(" ")).toMatch(
       /KANBANOS_REALM=bogus ignored/,
     );

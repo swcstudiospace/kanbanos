@@ -36,31 +36,20 @@ export function collectConnectorDisableAttempts(input: {
   // (`normalizeConnectorDisableAttemptId` in `@kanbanos/realm-client`),
   // so `_REALM_` still audits as `realm` without toggling anything extra.
   const attempts: ConnectorDisableAttempt[] = [];
-  // F-8: dedupe env attempts by canonical lower-cased env name + id across
-  // case-variant spellings (first spelling wins); duplicates under the same
-  // spelling (e.g. repeated bulk tokens) are preserved.
-  const seenEnvVariant = new Map<string, string>();
   const pushEnvAttempt = (
     id: string,
     key: string,
     canonicalLower: string,
     canonicalExact: string,
   ): void => {
-    // F-8: dedupe on the audit-normalised id (edge-strip + lower-case), not
-    // the verbatim token: bulk `realm` (canonical key) and `REALM` (variant
-    // key) are one logical attempt and must not double-count in the audit,
-    // matching the per-connector path whose ids are already canonical.
-    // The returned attempt keeps the verbatim id (see above).
-    const auditId = id
-      .replace(/^[^a-z0-9]+/i, "")
-      .replace(/[^a-z0-9]+$/i, "")
-      .toLowerCase();
-    const dedupKey = `${canonicalLower}\0${auditId}`;
-    const firstKey = seenEnvVariant.get(dedupKey);
-    // F-9: a later different-spelling duplicate is kept as an audit-only
-    // attempt (below) so the audit trail shows the variant spelling actually
-    // present in env; it must not widen toggle scope (auditOnly bars that).
-    if (firstKey === undefined) seenEnvVariant.set(dedupKey, key);
+    void canonicalLower;
+    // F-6/F-9: every env spelling is pushed (no dedupe map): a later
+    // different-spelling duplicate appears as an audit-only attempt so
+    // the audit trail shows the variant spelling actually present, and
+    // `auditOnly` (set for non-canonical keys) is the sole dedupe against
+    // toggle widening — `startConnectorBoot` skips audit-only attempts.
+    // Duplicates under the same spelling (repeated bulk tokens) are
+    // likewise preserved for audit. The id stays verbatim (see above).
     attempts.push({
       id,
       source: `env:${key}`,

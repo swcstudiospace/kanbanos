@@ -1333,8 +1333,9 @@ describe("resolveUltrathinkHostEnv (F-3)", () => {
       resolveUltrathinkHostEnv({ KANBANOS_REALM: "read_only", KANBANOS_RUNTIME_ENV: "production" }, false)
         .KANBANOS_REALM,
     ).toBe("read_only");
-    // F-8: a routed `on` is preserved; `off` above remains dropped.
-    expect(resolveUltrathinkHostEnv({ KANBANOS_REALM: "on" }, false).KANBANOS_REALM).toBe("on");
+    // F-4: a routed `on` is deleted too (only read_only pins survive);
+    // `off` above remains dropped.
+    expect("KANBANOS_REALM" in resolveUltrathinkHostEnv({ KANBANOS_REALM: "on" }, false)).toBe(false);
   });
 
   it("removes case-variant host keys so they cannot resurrect on Windows", () => {

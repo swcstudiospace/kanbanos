@@ -354,7 +354,7 @@ export function normalizeRuntimeEnv(value: string | undefined): RuntimeEnvName {
  * Empty/unknown variants are ignored (as in `realmModeClaimFromEnv`);
  * with no recognised claim the runtime falls back to `production`.
  */
-function runtimeEnvClaimFromEnv(env: Readonly<Record<string, string | undefined>>): RuntimeEnvName {
+export function runtimeEnvClaimFromEnv(env: Readonly<Record<string, string | undefined>>): RuntimeEnvName {
   const claimed = new Set<RuntimeEnvName>();
   for (const key of Object.keys(env)) {
     if (key.toLowerCase() !== RUNTIME_ENV_KEY.toLowerCase()) continue;
@@ -389,16 +389,14 @@ export function resolveRealmMode(
   options?: { readonly honourExplicitReadOnly?: boolean },
 ): RealmModeResolution {
   const notes: string[] = [];
-  // F-6: only the canonical key honours `off`/`read_only` here (pre-PR
-  // contract); case-variant spellings previously read as unset must not
-  // expand the dev-only off switch. Variants still fail-close below via
-  // the on/unknown conflict checks. The overlay claim remains variant-aware.
-  const canonicalRequested = parseRealmModeEnv(env[REALM_ENV_KEY]);
-  // F-5: align with the overlay's variant-aware claim. Canonical wins when
-  // present (canonical-on + variant-off falls through to provision-derived
-  // on, as pre-PR, instead of an early read_only); variant-only claims use
-  // the safest-mode claim so variant off/read_only honour like canonical.
-  const requested = canonicalRequested ?? realmModeClaimFromEnv(env);
+  // F-5/F-6: single shared derivation — the safest-mode claim over ALL
+  // case variants (`read_only > off > on`), exactly as
+  // `resolveRealmEnvOverlay`/`applyRealmEnvOverlay`. No canonical-key-wins:
+  // canonical-on beside a variant off/read_only resolves through the same
+  // claim here (off+on conflicts fail closed to read_only below; read_only
+  // honours only on the explicit opt-in below), so plugin mode() and the
+  // overlay session env cannot diverge on a mixed-variant raw env.
+  const requested = realmModeClaimFromEnv(env);
   if (requested === "off") {
     // F-5: an `off` claim beside any `on` variant is a conflict, and the
     // least-isolating value must not win: never honour the dev-only `off`

@@ -1,8 +1,7 @@
 import {
-  applyRealmEnvOverlay,
-  parseRealmModeEnv,
   realmModeEnvValue,
-  resolveRealmEnvOverlay,
+  realmModeClaimFromEnv,
+  runtimeEnvClaimFromEnv,
   stripPrototypeMutatorEnvKeys,
   stripRealmDisableEnvKeys,
 } from "@kanbanos/realm-client";
@@ -56,52 +55,33 @@ export function resolveUltrathinkHostEnv(
     }
   }
   stripRealmDisableEnvKeys(result);
-  // F-5: realm-owning keys are re-derived value-based, not spelling-based:
-  // delete every case variant, then restore only the canonical values the
-  // overlay honours for this env (`resolveRealmEnvOverlay` over the raw
-  // env). A canonical `KANBANOS_REALM=off` beside a variant
-  // `kanbanos_runtime_env=development` therefore survives only when the
-  // overlay itself honours that off, and a raw env reaching this helper
-  // without the overlay (mis-ordered/bypassed pipeline) cannot resurrect
-  // an unhonoured off. Already-overlaid envs are idempotent here.
-  const overlay = applyRealmEnvOverlay(env, resolveRealmEnvOverlay(env), {
-    hasStartupRealmPlugin: false,
-  });
+  // F-4: realm-owning keys are sanitised, never re-derived from this same
+  // env. Delete every case variant of both owned keys, then restore only:
+  // (a) a canonical `read_only` pin when the safest-mode claim over all
+  // variants is `read_only` (the only pin that survives this helper), and
+  // (b) a canonical runtime env when a recognised canonical value equals
+  // the safest runtime claim. `on` and `off` never survive — raw or
+  // already-overlaid — so a raw dev `off` cannot be legitimised here and
+  // a routed `on` is deleted (recovered by callers via the startup plan /
+  // pre-ultrathink env, never by re-deriving a plan from this env).
+  const realmClaim = realmModeClaimFromEnv(env);
+  const runtimeClaim = runtimeEnvClaimFromEnv(env);
+  const canonicalRuntime = env["KANBANOS_RUNTIME_ENV"]?.trim().toLowerCase();
+  const keepRuntime =
+    (canonicalRuntime === "development" ||
+      canonicalRuntime === "production" ||
+      canonicalRuntime === "test") &&
+    canonicalRuntime === runtimeClaim;
   for (const key of Object.keys(result)) {
     const lower = key.toLowerCase();
     if (lower !== "kanbanos_realm" && lower !== "kanbanos_runtime_env") continue;
-    // Keep a canonical spelling only when its (normalised) value is exactly
-    // the value the overlay honours for this env; never invent new keys.
-    // F-6: the runtime value must parse to a recognised name, not merely
-    // normalise to the honoured one (`normalizeRuntimeEnv('staging')` is
-    // `production`, which would keep the unknown verbatim value alive for
-    // downstream readers that do not normalise the same way).
-    const runtimeValue = result[key]?.trim().toLowerCase();
-    // Preserve a honoured `off` as well as routed `on`/`read_only` when the
-    // overlay honours exactly that value: already-overlaid envs are
-    // idempotent here, so a honoured canonical `off` survives and downstream
-    // children re-derive `off` instead of `on`/`read_only`. An unhonoured
-    // `off` (overlay does not emit `off`) still drops.
-    const parsedRealm = parseRealmModeEnv(result[key]);
-    const honoured =
-      lower === "kanbanos_realm"
-        ? parsedRealm !== undefined &&
-          parseRealmModeEnv(overlay["KANBANOS_REALM"]) === parsedRealm
-        : (runtimeValue === "development" ||
-            runtimeValue === "production" ||
-            runtimeValue === "test") &&
-          runtimeValue === overlay["KANBANOS_RUNTIME_ENV"];
-    if (!(key === (lower === "kanbanos_realm" ? "KANBANOS_REALM" : "KANBANOS_RUNTIME_ENV") && honoured)) {
-      delete result[key];
-    } else {
-      // F-4: emit the overlay's canonical value, never the raw spelling
-      // (`' Development '`): readers that do not trim/lower-case must not
-      // diverge from the honoured value.
-      result[key] =
-        lower === "kanbanos_realm"
-          ? realmModeEnvValue(parsedRealm!)
-          : overlay["KANBANOS_RUNTIME_ENV"];
-    }
+    delete result[key];
+  }
+  if (realmClaim === "read_only") {
+    result["KANBANOS_REALM"] = realmModeEnvValue("read_only");
+  }
+  if (keepRuntime) {
+    result["KANBANOS_RUNTIME_ENV"] = runtimeClaim;
   }
   if (ultrathinkEnabled) {
     result[ULTRATHINK_HOST_ENV_KEY] = ULTRATHINK_HOST_ID;

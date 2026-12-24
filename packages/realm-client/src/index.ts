@@ -18,6 +18,7 @@ export {
   recordRealmDisableAttempts,
   resolveRealmEnvOverlay,
   resolveRealmMode,
+  runtimeEnvClaimFromEnv,
   stripPrototypeMutatorEnvKeys,
   stripRealmDisableEnvKeys,
 } from "./mode.js";
