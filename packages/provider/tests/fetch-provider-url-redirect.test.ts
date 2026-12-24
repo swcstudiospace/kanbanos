@@ -262,4 +262,55 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     }
     expect(globalThis.fetch).not.toHaveBeenCalled();
   });
+
+  it("preserves Request method/headers/body across redirects (F-1/F-2)", async () => {
+    const seen: string[] = [];
+    let hop = 0;
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      const req = init instanceof Request ? init : new Request(_url as string, init);
+      seen.push(`${req.method}:${req.headers.get("authorization")}:${await req.clone().text().catch(() => "")}`);
+      hop += 1;
+      if (hop === 1) return new Response(null, { status: 303, headers: { location: "/next" } });
+      return new Response("ok", { status: 200 });
+    }) as typeof fetch;
+    const request = new Request("https://8.8.8.8/v1", {
+      method: "POST",
+      headers: { Authorization: "Bearer secret" },
+      body: "payload",
+    });
+    const response = await fetchProviderUrl(undefined, "https://8.8.8.8/v1", request);
+    expect(response.status).toBe(200);
+    expect(seen[0]).toContain("POST:Bearer secret:payload");
+    expect(seen[1]).toContain("GET:Bearer secret:");
+    expect(seen[1]).not.toContain("payload");
+  });
+
+  it("hands https localhost to fetch as-is (F-4), rejects fec0::/10 (F-5) and 6x-encoded traversal (F-6)", async () => {
+    globalThis.fetch = (async () => new Response("ok", { status: 200 })) as typeof fetch;
+    const local = await fetchLocalProviderUrl("https://localhost:11434/v1", { method: "GET" });
+    expect(local.status).toBe(200);
+    globalThis.fetch = vi.fn() as typeof fetch;
+    await expect(fetchProviderUrl(undefined, "https://[fec0::1]/v1", { method: "GET" })).rejects.toThrow();
+    await expect(
+      fetchLocalProviderUrl("http://127.0.0.1:11434/v1/%25252525252e%25252525252e%25252525252fadmin", { method: "GET" }),
+    ).rejects.toThrow();
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+
+  it("closes pinned dispatcher on body cancel (F-3)", async () => {
+    const close = vi.fn(() => Promise.resolve());
+    const response = await fetchProviderUrl(
+      undefined,
+      "https://provider.example.com/v1",
+      { method: "GET" },
+      {
+        assertDestination: async () => [{ address: "8.8.8.8", family: 4 }],
+        createPinnedDispatcher: async () => ({ close }),
+        pinnedFetch: vi.fn(async () => new Response("ok")),
+      },
+    );
+    expect(close).not.toHaveBeenCalled();
+    await response.body?.cancel();
+    expect(close).toHaveBeenCalledTimes(1);
+  });
 });

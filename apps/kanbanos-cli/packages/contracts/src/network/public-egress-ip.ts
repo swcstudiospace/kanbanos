@@ -39,6 +39,7 @@ const BLOCKED_IP_RANGES: BlockedIpRange[] = [
   { address: "::", family: "ipv6", prefix: 128, reason: "unspecified IPv6 address" },
   { address: "::1", family: "ipv6", prefix: 128, reason: "loopback IPv6 address" },
   { address: "fc00::", family: "ipv6", prefix: 7, reason: "unique-local IPv6 address" },
+  { address: "fec0::", family: "ipv6", prefix: 10, reason: "site-local IPv6 address" },
   { address: "fe80::", family: "ipv6", prefix: 10, reason: "link-local IPv6 address" },
   { address: "ff00::", family: "ipv6", prefix: 8, reason: "multicast IPv6 address" },
 ];

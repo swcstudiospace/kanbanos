@@ -416,6 +416,15 @@ export class AiSdkModelExecution {
             const dns = await import("node:dns/promises");
             const hopSignal = destinationOptions?.signal ?? signal;
             if (hopSignal?.aborted) throw hopSignal.reason instanceof Error ? hopSignal.reason : new Error("HTTP request was cancelled");
+            // F-4: bare localhost is OS loopback — return both families
+            // without a verbatim first-address rewrite to ::1, and let
+            // pinFetchTarget hand localhost to fetch as-is (incl. https).
+            if (target.hostname === "localhost") {
+              return [
+                { address: "127.0.0.1", family: 4 },
+                { address: "::1", family: 6 },
+              ];
+            }
             return dns.lookup(target.hostname, {
               all: true,
               verbatim: true,

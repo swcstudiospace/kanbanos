@@ -184,6 +184,7 @@ function classifyIpv6Groups(groups: readonly number[]): "blocked" | "local" | "o
       g7 === 0x254;
     if (
       (g0 & 0xffc0) === 0xfe80 ||
+      (g0 & 0xffc0) === 0xfec0 ||
       (g0 & 0xff00) === 0xff00 ||
       (g0 & 0xff00) === 0x0100 ||
       isEc2Metadata
@@ -260,16 +261,25 @@ function stripHostDecorations(hostnameRaw: string): string {
  * dot-segment that only appears after (repeated) decoding. */
 function decodePathFully(pathname: string): string | null {
   let decoded = pathname;
-  for (let i = 0; i < 5; i += 1) {
+  // Loop until stable with a generous cap (F-6): a 6+-times-encoded
+  // traversal must not survive decoding half-done and slip past prefix
+  // checks a downstream decoder would normalize outside the allowlist.
+  // Still changing after the cap fails closed (null) instead of
+  // returning a partially-decoded path.
+  for (let i = 0; i < 32; i += 1) {
     try {
       const next = decodeURIComponent(decoded);
-      if (next === decoded) break;
+      if (next === decoded) return decoded;
       decoded = next;
     } catch {
       return null;
     }
   }
-  return decoded;
+  try {
+    return decodeURIComponent(decoded) === decoded ? decoded : null;
+  } catch {
+    return null;
+  }
 }
 
 function hasEncodedPathTraversal(pathname: string): boolean {
@@ -560,7 +570,51 @@ function withInitOverrides(
   overrides: RequestInit & { dispatcher?: unknown },
 ): RequestInit {
   if (typeof Request === "undefined" || !(init instanceof Request)) {
-    return { ...init, ...overrides } as RequestInit;
+    const merged = { ...init, ...overrides } as RequestInit & { dispatcher?: unknown };
+    // Explicit body stripping on a plain init: drop the key entirely so no
+    // downstream Request construction can inherit a body (F-2).
+    if (
+      Object.prototype.hasOwnProperty.call(overrides, "body") &&
+      (overrides as RequestInit).body == null
+    ) {
+      delete merged.body;
+    }
+    return merged as RequestInit;
+  }
+  // F-2: `new Request(source, { body: undefined })` does not reliably clear
+  // the source body, so a downgraded GET or cross-origin hop could retain
+  // (and leak) it or throw "GET cannot have body". Rebuild from the URL
+  // string with a plain init that never inherits the source body.
+  if (
+    Object.prototype.hasOwnProperty.call(overrides, "body") &&
+    (overrides as RequestInit).body == null
+  ) {
+    const source = init as Request & { scheduler?: unknown; duplex?: unknown };
+    const plainInit: RequestInit & { dispatcher?: unknown; [key: string]: unknown } = {
+      method: overrides.method ?? source.method,
+      headers: overrides.headers ?? source.headers,
+      signal: overrides.signal ?? source.signal,
+      redirect: overrides.redirect ?? source.redirect,
+      credentials: overrides.credentials ?? source.credentials,
+      cache: overrides.cache ?? source.cache,
+      mode: overrides.mode ?? source.mode,
+      referrer: overrides.referrer ?? source.referrer,
+      referrerPolicy: overrides.referrerPolicy ?? source.referrerPolicy,
+      integrity: overrides.integrity ?? source.integrity,
+      keepalive: overrides.keepalive ?? source.keepalive,
+    };
+    for (const [key, value] of Object.entries(overrides)) {
+      if (key !== "body" && !(key in plainInit)) plainInit[key] = value;
+    }
+    const dispatcher = (init as RequestInit & { dispatcher?: unknown }).dispatcher;
+    const request = new Request(source.url, plainInit) as Request & {
+      dispatcher?: unknown;
+      scheduler?: unknown;
+    };
+    if (source.scheduler !== undefined) request.scheduler = source.scheduler;
+    if (overrides.dispatcher !== undefined) request.dispatcher = overrides.dispatcher;
+    else if (dispatcher !== undefined) request.dispatcher = dispatcher;
+    return request as unknown as RequestInit;
   }
   const dispatcher = (init as RequestInit & { dispatcher?: unknown }).dispatcher;
   const requestInit: RequestInit & { duplex?: string } = { ...overrides };
@@ -643,22 +697,47 @@ function deferPinnedDispatcherCloseUntilBodyDone(
     cleanup();
     return response;
   }
+  // F-3: respect backpressure (only read while desiredSize > 0, never read
+  // ahead of demand), guard concurrent pulls, and surface read errors via
+  // controller.error() instead of closing after enqueue. Cleanup fires on
+  // natural end, on error, and on cancel (caller abandonment via cancel).
+  let cancelled = false;
+  let pulling = false;
   const stream = new ReadableStream<Uint8Array>({
     async pull(controller) {
+      if (cancelled || pulling) return;
+      pulling = true;
       try {
-        const { done, value } = await reader.read();
-        if (done) {
-          cleanup();
-          controller.close();
-        } else {
-          controller.enqueue(value);
+        while (!cancelled && (controller.desiredSize === null || controller.desiredSize > 0)) {
+          const { done, value } = await reader.read();
+          if (cancelled) return;
+          if (done) {
+            cleanup();
+            controller.close();
+            return;
+          }
+          try {
+            controller.enqueue(value);
+          } catch {
+            return;
+          }
+          if (controller.desiredSize !== null && controller.desiredSize <= 0) break;
         }
       } catch (error) {
-        cleanup();
-        controller.error(error);
+        if (!cancelled) {
+          cleanup();
+          try {
+            controller.error(error);
+          } catch {
+            // Already closed/errored.
+          }
+        }
+      } finally {
+        pulling = false;
       }
     },
     async cancel(reason) {
+      cancelled = true;
       cleanup();
       try {
         await reader.cancel(reason);
@@ -672,7 +751,7 @@ function deferPinnedDispatcherCloseUntilBodyDone(
     statusText: response.statusText,
     headers: response.headers,
   });
-  for (const key of ["url", "redirected", "type"] as const) {
+  for (const key of ["url", "redirected", "type", "ok"] as const) {
     try {
       const value = (response as unknown as Record<string, unknown>)[key];
       if (value !== undefined) {
@@ -697,14 +776,14 @@ async function pinFetchTarget(
 ): Promise<{ url: string; init: RequestInit; dispatcher?: unknown }> {
   const parsed = new URL(rawUrl);
   const hostname = stripHostDecorations(parsed.hostname);
-  // Bare localhost under requireLocalAddresses must be resolved and
-  // re-classified like any DNS name (a rebound localhost resolving
-  // off-loopback must fail closed); under requirePublic it always fails.
-  const localhostAsDnsName = hostname === "localhost" && pinOptions.requireLocalAddresses;
+  // F-4: bare `localhost` is OS-defined loopback — hand it to fetch as-is
+  // (trying all OS addresses) instead of resolving it to a single literal
+  // (often ::1) that may not match the listening family, and never require
+  // a pinned dispatcher for https://localhost. It always fails public.
   if (hostname === "localhost" && pinOptions.requirePublicAddresses) {
     throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
   }
-  if ((isIpLiteralHost(hostname) || hostname === "localhost") && !localhostAsDnsName) {
+  if (isIpLiteralHost(hostname) || hostname === "localhost") {
     // F-1: literal IPs are already pinned, but a non-local fetch must still
     // refuse a literal loopback/private/blocked address here (defense in
     // depth beyond assertNotBlockedBaseUrl on the URL string).
@@ -921,9 +1000,11 @@ function resolveConfiguredBasePathPin(
   configuredBasePath: string,
   referencePathname: string,
 ): string {
-  const base = (decodePathFully(configuredBasePath) ?? configuredBasePath).replace(/\/+$/, "");
+  const decodedBase = decodePathFully(configuredBasePath);
+  if (decodedBase === null) return "/";
+  const base = decodedBase.replace(/\/+$/, "");
   if (base !== "") return base;
-  const reference = (decodePathFully(referencePathname) ?? referencePathname)
+  const reference = (decodePathFully(referencePathname) ?? "")
     .replace(/\\/g, "/")
     .split("/")
     .find((segment) => segment !== "" && segment !== "." && segment !== "..");
@@ -931,7 +1012,9 @@ function resolveConfiguredBasePathPin(
 }
 
 function isPathUnderConfiguredBasePin(targetPathname: string, pin: string): boolean {
-  const target = (decodePathFully(targetPathname) ?? targetPathname)
+  const decodedTarget = decodePathFully(targetPathname);
+  if (decodedTarget === null) return false;
+  const target = decodedTarget
     .replace(/\\/g, "/")
     .replace(/\/+$/, "");
   if (pin === "/") return target === "";
@@ -1005,7 +1088,8 @@ export async function fetchLocalProviderUrl(
       );
     }
     let current = url;
-    let currentInit: RequestInit = { ...normalized.init };
+    // F-1: never spread a Request into a plain object (loses method/headers/body/signal).
+    let currentInit: RequestInit = normalized.init;
     let reusableBody = normalized.reusableBody;
     for (let hop = 0; hop <= 5; hop += 1) {
       const teed = teeReusableStreamBody(currentInit, reusableBody);
@@ -1017,7 +1101,7 @@ export async function fetchLocalProviderUrl(
       });
       const response = await dispatchFetch(
         pinned.url,
-        { ...pinned.init, redirect: "manual" },
+        withInitOverrides(pinned.init, { redirect: "manual" }),
         options,
       );
       if (![301, 302, 303, 307, 308].includes(response.status)) return finish(response);
@@ -1070,7 +1154,8 @@ export async function fetchProviderUrl(
       return finish(await dispatchFetch(pinned.url, pinned.init, options));
     }
     let current = url;
-    let currentInit: RequestInit = { ...normalized.init };
+    // F-1: never spread a Request into a plain object (loses method/headers/body/signal).
+    let currentInit: RequestInit = normalized.init;
     for (let hop = 0; hop <= 5; hop += 1) {
       const teed = teeReusableStreamBody(currentInit, reusableBody);
       currentInit = teed.init;
@@ -1081,7 +1166,7 @@ export async function fetchProviderUrl(
       });
       const response = await dispatchFetch(
         pinned.url,
-        { ...pinned.init, redirect: "manual" },
+        withInitOverrides(pinned.init, { redirect: "manual" }),
         options,
       );
       if (![301, 302, 303, 307, 308].includes(response.status)) return finish(response);
