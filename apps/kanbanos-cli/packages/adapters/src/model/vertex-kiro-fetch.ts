@@ -1032,10 +1032,13 @@ function toKiroTurns(messages: KiroOpenAiMessage[], stripAssistantText = false):
       };
       turns.push(turn);
     } else if (message.role === "tool") {
+      if (typeof message.tool_call_id !== "string" || message.tool_call_id.length === 0) {
+        throw new Error("Malformed Kiro request: tool messages require a non-empty tool_call_id");
+      }
       userTurn().toolResults.push({
         content: [{ text: openAiText(message.content) }],
         status: "success",
-        toolUseId: message.tool_call_id ?? "",
+        toolUseId: message.tool_call_id,
       });
     } else {
       const turn = userTurn();

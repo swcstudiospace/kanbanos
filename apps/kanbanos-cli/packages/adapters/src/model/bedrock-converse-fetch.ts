@@ -384,6 +384,9 @@ function buildConverseRequest(body: {
     if (message.tool_calls !== undefined && !Array.isArray(message.tool_calls)) {
       throw new Error("Malformed Amazon Bedrock request: tool_calls must be an array");
     }
+    if (message.role === "tool" && (typeof message.tool_call_id !== "string" || message.tool_call_id.length === 0)) {
+      throw new Error("Malformed Amazon Bedrock request: tool messages require a non-empty tool_call_id");
+    }
     if (Array.isArray(message.tool_calls)) {
       for (const call of message.tool_calls) {
         if (typeof call !== "object" || call === null || Array.isArray(call)) {
@@ -451,7 +454,7 @@ function buildConverseRequest(body: {
     } else if (message.role === "tool") {
       const blocks = openAiBlocks(message.content);
       const toolBlock = {
-        toolResult: { toolUseId: message.tool_call_id ?? "", content: blocks.length > 0 ? blocks : [{ text: "" }] },
+        toolResult: { toolUseId: message.tool_call_id as string, content: blocks.length > 0 ? blocks : [{ text: "" }] },
       };
       pushMessage("user", [toolBlock]);
     } else {

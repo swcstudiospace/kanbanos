@@ -479,6 +479,9 @@ describe("bedrock-converse-stream wire mapping", () => {
       JSON.stringify({ model: "m", messages: [{ role: "assistant", content: "", tool_calls: [{ id: "t1", function: { name: "", arguments: "{}" } }] }] }),
       JSON.stringify({ model: "m", messages: [{ role: "assistant", content: "", tool_calls: [{ id: "t1", function: { name: "f" } }] }] }),
       JSON.stringify({ model: "m", messages: [{ role: "assistant", content: "", tool_calls: [{ id: "t1", function: { name: "f", arguments: "" } }] }] }),
+      JSON.stringify({ model: "m", messages: [{ role: "tool", content: "r" }] }),
+      JSON.stringify({ model: "m", messages: [{ role: "tool", tool_call_id: "", content: "r" }] }),
+      JSON.stringify({ model: "m", messages: [{ role: "tool", tool_call_id: 42, content: "r" }] }),
     ]) {
       await expect(shim(url, { method: "POST", body })).rejects.toThrow(/Malformed Amazon Bedrock request/);
     }
