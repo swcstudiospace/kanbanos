@@ -95,6 +95,12 @@ const hasWindowsShellExpansion = (value, joinedLine = false) => {
   // shim path, so cover %0 too ([0-9] with a non-digit lookahead still
   // lets %20 URL escapes pass the positional check itself).
   if (/(?<!%)%(?:[0-9](?![0-9])|\*|~[0-9*]|~[A-Za-z]*[0-9*])/.test(value)) return true;
+  // F-11 (review): multi-digit positional forms (%12foo% / %12foo) expand
+  // as %1 followed by literal text, so the (?![0-9]) above must not let
+  // %<digit><digit...><letter> pass. The established %20 URL-escape
+  // carve-out stays exempt (a%20b%20c, solitary %20); every other
+  // %<digits><letter> form rejects, paired or solitary.
+  if (/(?<!%)%(?!20)[0-9]+[A-Za-z_]/.test(value)) return true;
   // F-11: scan every delimiter position for overlapping pairs. A global
   // non-overlapping matchAll consumes `%20%` in `%20%path%` (benign digit
   // inner) and never sees the overlapping `%path%` starting at the 2nd %.
@@ -127,6 +133,11 @@ const hasWindowsShellExpansion = (value, joinedLine = false) => {
       // `100%PATH: =%` / `100%PATH:\=%` are genuine expansions cmd.exe
       // performs, so digit-prefixed pairs refuse like any other pair.
       if (inner !== "" && /^[0-9]+$/.test(inner)) return true;
+      // F-11 (review): digit-start paired inners with a letter (%12foo%)
+      // are %1-style positional expansions, not benign literals; only the
+      // %20 URL-escape carve-out (inner starting "20") still passes.
+      if (inner !== "" && /^[0-9]+[A-Za-z_]/.test(inner) && !(delimiter === "%" && inner.startsWith("20")))
+        return true;
       if (inner !== "" && /^[A-Za-z_]/.test(inner)) return true;
     }
   }
@@ -966,12 +977,12 @@ export function resolveWindowsShellSpawn(command, options = {}) {
   const env = options.env ?? process.env;
   const resolveReal = (p) => realpathSync(p);
   let effective = command;
-  // F-13 (review round): paired %VAR% expansion is a cmd.exe hazard only.
-  // Direct-.exe branches spawn without any shell, so cmd never expands
-  // there — rejecting `%PATH%`-paired literal dir names (C:\Tools%PATH%\csc.exe)
-  // on those branches broke legitimate direct spawns. Validate type up
-  // front; the shell return below still rejects expansions via
-  // quoteWindowsShellCommand (hasUnsafeWindowsShellChars).
+  // F-13 (review): paired %VAR% expansion rejects on EVERY branch,
+  // including direct-.exe — a caller-named .exe path carrying a paired
+  // %VAR% segment (C:\Tools%PATH%\csc.exe) must fail closed like the same
+  // spelling as .cmd, not spawn by literal spelling. directExe() below
+  // enforces this at every direct return; the shell return still rejects
+  // via quoteWindowsShellCommand (hasUnsafeWindowsShellChars).
   if (typeof command !== "string") {
     throw new Error(
       `refusing non-string Windows executable path: ${JSON.stringify(command)}`,
@@ -1038,7 +1049,17 @@ export function resolveWindowsShellSpawn(command, options = {}) {
       );
     return resolved;
   }
-  const directExe = (p) => ({ shell: undefined, command: p, direct: true });
+  // F-13 (review): fail closed on %-paired spellings at every direct
+  // return (incl. command === process.execPath and allowCallerNamedPath),
+  // matching the shell-branch rejection for the same spelling.
+  const directExe = (p) => {
+    if (typeof p === "string" && hasWindowsShellExpansion(p)) {
+      throw new Error(
+        `refusing Windows executable path with paired %VAR% expansion: ${p}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
+      );
+    }
+    return { shell: undefined, command: p, direct: true };
+  };
   // F-12: UNC/device (`\\server\share\...`, `\\?\...`), root-relative
   // (`\Temp\...`), forward-slash rooted, and drive (`C:...`) spellings are
   // rooted/absolute, never caller-relative — they must fail the trusted-root

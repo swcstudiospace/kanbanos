@@ -97,6 +97,11 @@ describe("Windows shell command quoting", () => {
     expect(quoteArgsForWindowsShell(["%12", "%"])).toEqual(["%12", "%"]);
     expect(() => assertNoJoinedWindowsShellExpansion(["%12", "%"])).not.toThrow();
     expect(() => quoteArgsForWindowsShell(["%1foo%"])).toThrow();
+    // F-11 (review): multi-digit positional paired/solitary forms reject like %1foo%/%12%.
+    expect(() => quoteArgsForWindowsShell(["%12foo%"])).toThrow();
+    expect(() => quoteArgsForWindowsShell(["%12foo"])).toThrow();
+    expect(() => quoteArgsForWindowsShell(["%34abc%"])).toThrow();
+    expect(() => quoteWindowsShellCommand("C:\\%12foo%\\pnpm.cmd")).toThrow();
     expect(() => quoteArgsForWindowsShell(["%12%"])).toThrow();
     expect(() => quoteArgsForWindowsShell(["%20%PATH%"])).toThrow();
     expect(() => quoteArgsForWindowsShell(["%a/b%"])).toThrow();
@@ -1447,14 +1452,14 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
     expect(quoteArgsForWindowsShell(["100%%5"])).toEqual(["100%%5"]);
     // F-13 (review): two %20 escapes in one arg are benign and pass.
     expect(quoteArgsForWindowsShell(["a%20b%20c"])).toEqual(["a%20b%20c"]);
-    // F-13 (review round): direct-.exe branches spawn without cmd.exe, so a
-    // paired-% literal dir name passes there; the shell (.cmd) branch still rejects it.
-    const directPct = resolveWindowsShellSpawn("C:\\Tools%PATH%\\csc.exe", {
-      env: {},
-      allowCallerNamedPath: true,
-    } as never);
-    expect(directPct.command).toBe("C:\\Tools%PATH%\\csc.exe");
-    expect(directPct.direct).toBe(true);
+    // F-13 (review): direct-.exe caller-named paired-% paths fail closed
+    // like the shell (.cmd) branch below, incl. process.execPath spelling.
+    expect(() =>
+      resolveWindowsShellSpawn("C:\\Tools%PATH%\\csc.exe", {
+        env: {},
+        allowCallerNamedPath: true,
+      } as never),
+    ).toThrow(/refusing/);
     expect(() =>
       resolveWindowsShellSpawn("C:\\Tools%PATH%\\evil.cmd", {
         env: { SystemRoot: "C:\\Windows", SystemDrive: "C:" },
