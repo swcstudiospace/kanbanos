@@ -589,32 +589,13 @@ export class AiSdkModelExecution {
         ? normalizeProviderOrigin(configuredOrigin)
         : undefined;
       if (isLocal && parsedOrigin !== pinnedOrigin) {
-        // F-3: an SDK-built https URL for a persisted http local base is a
-        // scheme *upgrade* on the same host/port — accept it and re-pin to
-        // the parsed origin so downstream validation agrees. A downgrade
-        // (https configured -> http requested) or any host/port change
-        // still fails closed, distinguished from the plain-fetch past.
-        let upgraded = false;
-        if (configuredOrigin) {
-          try {
-            const configuredParsed = new URL(configuredOrigin);
-            const sameHostPort =
-              normalizeProviderOrigin(configuredParsed.origin).replace(/^[^:]+:/, "") ===
-                parsedOrigin.replace(/^[^:]+:/, "") &&
-              configuredParsed.hostname.endsWith("") &&
-              configuredParsed.port === parsed.port;
-            upgraded =
-              sameHostPort &&
-              configuredParsed.protocol === "http:" &&
-              parsed.protocol === "https:";
-          } catch {
-            upgraded = false;
-          }
-        }
-        if (!upgraded) {
-          throw new Error(`本地供应商请求 origin 与配置不一致: ${parsed.origin}`);
-        }
-        configuredOrigin = parsedOrigin;
+        // F-3: the configured origin (scheme included) binds local requests.
+        // No http->https scheme-upgrade acceptance: re-pinning
+        // configuredOrigin to the parsed origin would let a rewritten/
+        // redirected same-host https URL escape the configured http pin
+        // downstream, and the old sameHostPort check was tautological
+        // (`hostname.endsWith("")` is always true).
+        throw new Error(`本地供应商请求 origin 与配置不一致: ${parsed.origin}`);
       }
       // Non-local: the SDK-built request URL must stay on the configured
       // origin; locality from baseURL alone must not let a rewritten URL

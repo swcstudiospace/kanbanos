@@ -662,8 +662,14 @@ async function dispatchFetch(
     // replay when the Request-flattening below copies source.body.
     {
       const redirectMode = (init as RequestInit).redirect ?? "follow";
-      const method = ((init as RequestInit).method ?? "GET").toUpperCase();
       const bodyValue = (init as RequestInit).body as unknown;
+      // F-1: a plain init with a stream body and no explicit method is
+      // body-bearing by intent (normalizeProviderInit spools it); it must
+      // not be read as GET here or the follow-mode guard is bypassed and
+      // the Request-flattening below loses the body on redirect replay.
+      const method =
+        (init as RequestInit).method?.toUpperCase() ??
+        (bodyValue instanceof ReadableStream ? "POST" : "GET");
       if (
         redirectMode === "follow" &&
         bodyValue instanceof ReadableStream &&
@@ -889,17 +895,21 @@ function normalizeProviderInit(
   };
   if (body !== undefined) plainInit.body = body;
   if (body instanceof ReadableStream) plainInit.duplex = "half";
-  const request = new Request(url, plainInit) as Request & { [key: string]: unknown };
+  // F-2: return the plain init (never `new Request(url, plainInit)`):
+  // constructing a Request from a stream body locks/disturbs that stream,
+  // so a second pin/redirect rebuild passing `request.body` onward tears
+  // it. A plain init passes the (spool-wrapped) stream through untouched
+  // as the single consumer, and fetch(url, plainInit) honors `url`.
   for (const key of ["scheduler", "priority", "window", "proxy", "duplex"] as const) {
     try {
       const value = (init as unknown as Record<string, unknown>)[key];
-      if (value !== undefined && request[key] === undefined) request[key] = value;
+      if (value !== undefined && plainInit[key] === undefined) plainInit[key] = value;
     } catch {
       // Read-only accessor; skip.
     }
   }
-  if (reusableBody) request.duplex = "half";
-  return { init: request as unknown as RequestInit, reusableBody };
+  if (reusableBody) plainInit.duplex = "half";
+  return { init: plainInit as RequestInit, reusableBody };
 }
 
 /** Apply init overrides without flattening a Request: rebuild via the
@@ -981,11 +991,13 @@ function withInitOverrides(
     else if (dispatcher !== undefined) request.dispatcher = dispatcher;
     return request as unknown as RequestInit;
   }
-  // F-1: rebuild from the URL string + a plain init copied from the source
-  // Request's getters — never `new Request(init, …)`, which tees the stream
-  // body on every pin/redirect hop and leaves an unread branch buffering
-  // unboundedly. Passing the source/wrapper stream as a plain body locks it
-  // into the rebuilt Request only (single consumer, spool stays bounded).
+  // F-1/F-2: return a plain init copied from the source Request's getters
+  // — never `new Request(source.url, plainInit)`: passing `source.body`
+  // through the Request constructor extracts/locks that stream, so a
+  // second pin/redirect rebuild cannot consume it again. The plain init
+  // carries the source/wrapper stream untouched (single consumer) and
+  // fetch(pinnedUrl, plainInit) honors the pinned URL; later rebuilds
+  // are plain spreads that never lock the stream.
   const source = init as Request & { scheduler?: unknown; duplex?: unknown };
   const hasBodyOverride = Object.prototype.hasOwnProperty.call(overrides, "body");
   const bodyValue = hasBodyOverride ? overrides.body : (source.body ?? undefined);
@@ -1007,27 +1019,18 @@ function withInitOverrides(
     if (key !== "body" && !(key in plainInit)) plainInit[key] = value;
   }
   if (bodyValue instanceof ReadableStream) plainInit.duplex = "half";
-  const request = new Request(source.url, plainInit) as Request & {
-    dispatcher?: unknown;
-    scheduler?: unknown;
-    duplex?: unknown;
-  };
   for (const key of ["scheduler", "priority", "window", "proxy"] as const) {
-    try {
-      const value =
-        (overrides as unknown as Record<string, unknown>)[key] ??
-        (source as unknown as Record<string, unknown>)[key];
-      if (value !== undefined) (request as unknown as Record<string, unknown>)[key] = value;
-    } catch {
-      // Read-only accessor; skip.
-    }
+    const value =
+      (overrides as unknown as Record<string, unknown>)[key] ??
+      (source as unknown as Record<string, unknown>)[key];
+    if (value !== undefined && plainInit[key] === undefined) plainInit[key] = value;
   }
-  if (plainInit.duplex !== undefined) request.duplex = plainInit.duplex;
-  else if (source.duplex !== undefined) request.duplex = source.duplex;
+  if (plainInit.duplex === undefined && source.duplex !== undefined)
+    plainInit.duplex = source.duplex;
   const dispatcher = (init as RequestInit & { dispatcher?: unknown }).dispatcher;
-  if (dispatcher !== undefined) request.dispatcher = dispatcher;
-  if (overrides.dispatcher !== undefined) request.dispatcher = overrides.dispatcher;
-  return request as unknown as RequestInit;
+  if (dispatcher !== undefined) plainInit.dispatcher = dispatcher;
+  if (overrides.dispatcher !== undefined) plainInit.dispatcher = overrides.dispatcher;
+  return plainInit as RequestInit;
 }
 
 /**
@@ -1074,20 +1077,57 @@ function closePinnedDispatchers(cache: Map<string, unknown> | undefined): void {
   }
 }
 
-/** F-10: close pinned dispatchers eagerly (despite the defer* name kept
- * for call-site stability) and return the native Response untouched.
- * Graceful undici close() drains in-flight streaming bodies, so eager
- * unawaited close is safe; wrapping/leaking on abandonment is avoided. */
+/** F-5/F-85: defer dispatcher close until the response body is done or
+ * cancelled. Eager close() on an Agent with an unread streaming body can
+ * hang/leak its socket in a fire-and-forget promise and destroys pooled
+ * keep-alive sockets a manual-redirect caller would reuse; the wrapped
+ * body closes the dispatchers exactly once on completion/cancel. */
 function deferPinnedDispatcherCloseUntilBodyDone(
   response: Response,
   cache: Map<string, unknown> | undefined,
 ): Response {
-  // Eager close (single contract): graceful undici close() drains
-  // in-flight streaming bodies, so close now and return the native
-  // Response untouched — no wrapping, and no leak if the body is
-  // never read or cancelled.
-  closePinnedDispatchers(cache);
-  return response;
+  if (!cache || cache.size === 0 || !response.body) {
+    closePinnedDispatchers(cache);
+    return response;
+  }
+  const sourceBody = response.body;
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  let closed = false;
+  const closeOnce = () => {
+    if (closed) return;
+    closed = true;
+    closePinnedDispatchers(cache);
+  };
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        reader ??= sourceBody.getReader();
+        const result = await reader.read();
+        if (result.done) {
+          controller.close();
+          closeOnce();
+          return;
+        }
+        controller.enqueue(result.value);
+      } catch (error) {
+        closeOnce();
+        controller.error(error);
+      }
+    },
+    async cancel(reason) {
+      closeOnce();
+      try {
+        await reader?.cancel(reason);
+      } catch {
+        // Best-effort; close already fired.
+      }
+    },
+  });
+  return new Response(body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  });
 }
 
 /** Host-only label for errors: never interpolates credentials, query, or a path that may embed a path-style credential (F-1/F-2). */
@@ -1336,7 +1376,16 @@ async function pinFetchTargetUnchecked(
     if (canonicalLiteralHost && hostname !== "localhost") {
       const canonicalUrl = new URL(rawUrl);
       canonicalUrl.hostname = canonicalLiteralHost;
-      return { url: canonicalUrl.toString(), init };
+      // F-6: a Request init's own .url (raw shorthand form) would win over
+      // the canonical url argument in fetch/undici, losing canonicalization.
+      // Flatten to a plain init (no Request reconstruction) when they differ.
+      const canonicalInit =
+        typeof Request !== "undefined" &&
+        init instanceof Request &&
+        (init as Request).url !== canonicalUrl.toString()
+          ? withInitOverrides(init, {})
+          : init;
+      return { url: canonicalUrl.toString(), init: canonicalInit };
     }
     return { url: rawUrl, init };
   }

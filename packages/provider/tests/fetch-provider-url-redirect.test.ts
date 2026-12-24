@@ -198,7 +198,7 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     expect(seen.bodies).toEqual(["payload", ""]);
   });
 
-  it("pins a DNS name through createPinnedDispatcher/pinnedFetch and closes the dispatcher eagerly (F-10)", async () => {
+  it("pins a DNS name through createPinnedDispatcher/pinnedFetch and defers dispatcher close until body done (F-5)", async () => {
     const close = vi.fn(() => Promise.resolve());
     const destroy = vi.fn(() => Promise.resolve());
     const dispatcher = { close, destroy };
@@ -219,9 +219,8 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     );
     expect(createPinnedDispatcher).toHaveBeenCalledTimes(1);
     expect(pinnedFetch.mock.calls[0]?.[0]).toBe("https://provider.example.com/v1");
-    // Eager close (single contract, matching the body-cancel/bodyUsed
-    // tests): graceful close drains the body, so it runs before reading.
-    expect(close).toHaveBeenCalledTimes(1);
+    // F-5: close is deferred until the body is consumed, not eager.
+    expect(close).not.toHaveBeenCalled();
     await expect(response.text()).resolves.toBe("ok");
     expect(response.bodyUsed).toBe(true);
     expect(close).toHaveBeenCalledTimes(1);

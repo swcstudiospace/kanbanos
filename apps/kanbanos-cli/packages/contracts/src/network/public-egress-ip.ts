@@ -140,8 +140,15 @@ export function getPublicEgressIpBlockReason(value: string): PublicEgressIpBlock
   const family = version === 4 ? "ipv4" : "ipv6";
   // BlockList 按 CIDR 匹配时能覆盖 IPv4-mapped IPv6，
   // 避免手写正则漏掉 ::ffff:7f00:1 这类标准化后的 loopback 表示。
+  // F-4: check BlockList against the canonical group form so dotted-tail
+  // forms (`::ffff:0177.0.0.1`) parse identically in the range and embedded
+  // branches instead of depending on BlockList accepting the raw string.
+  const blockListValue =
+    version === 6 && ipv6Groups
+      ? ipv6Groups.map((group) => group.toString(16)).join(":")
+      : normalized;
   for (const range of BLOCKED_PUBLIC_EGRESS_RANGES) {
-    if (range.blockList.check(normalized, family)) {
+    if (range.blockList.check(blockListValue, family)) {
       return { reason: range.reason, version };
     }
   }
