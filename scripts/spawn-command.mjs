@@ -957,13 +957,6 @@ export function resolveWindowsShellSpawn(command, options = {}) {
     // F-19: tool basenames must not inherit allowCallerNamedPath through
     // trailing dot/space normalization — re-resolve them without the opt-in
     // so only a real trusted-root resolution (or a throw) can pass.
-    const normalizedStem = normalizedCommand
-      .split(/[\\/]/)
-      .pop()
-      .replace(/^[a-zA-Z]:/, "")
-      .replace(/\.(cmd|bat|exe)$/i, "")
-      .toLowerCase();
-    const isToolStem = normalizedStem === "pnpm" || normalizedStem === "npm";
     const resolved = resolveWindowsShellSpawn(
       normalizedCommand,
       // F-13: never inherit allowCallerNamedPath through normalization for

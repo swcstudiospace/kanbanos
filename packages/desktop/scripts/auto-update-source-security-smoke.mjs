@@ -526,9 +526,10 @@ function stripComments(s, preserveTemplateRaw = false) {
         if (s[i] === "$" && s[i + 1] === "{") {
           const end = findMatchingBrace(s, i + 1);
           out += s.slice(i, end);
-          // F-15: step back so the loop lands past '}' without skipping
-          // the following char (mirrors findMatchingBrace's -1 step-back).
-          i = end > i ? end - 1 : i + 1;
+          // end is already past the matching '}' (findMatchingBrace
+          // returns its index + 1) and the slice includes it, so resume
+          // at end — stepping back to end - 1 would re-emit s[end - 1].
+          i = end > i ? end : i + 1;
           continue;
         }
         out += preserveTemplateRaw ? s[i] : s[i] === "\n" ? "\n" : " ";
@@ -594,6 +595,10 @@ function stripComments(s, preserveTemplateRaw = false) {
   }
   return out;
 }
+// F-11 (review): the interpolation slice already includes its closing
+// '}', so stripped output must not contain a duplicated '}'.
+assert.equal(stripComments("`a${x}b`", true), "`a${x}b`");
+assert.equal(stripComments("`a${x}b`"), "` ${x} `");
 const verifyBody = stripComments(boundedBody("async function verifyWindowsUpdateInstaller"));
 assert.match(
   verifyBody,
