@@ -381,6 +381,10 @@ function buildConverseRequest(body: {
     if (typeof message !== "object" || message === null || Array.isArray(message)) {
       throw new Error("Malformed Amazon Bedrock request: messages entries must be message objects");
     }
+    // F-37: fail closed on unknown/missing roles instead of replaying them as trusted user content.
+    if (message.role !== "system" && message.role !== "developer" && message.role !== "assistant" && message.role !== "tool" && message.role !== "user") {
+      throw new Error(`Malformed Amazon Bedrock request: unsupported message role: ${String(message.role)}`);
+    }
     if (message.tool_calls !== undefined && !Array.isArray(message.tool_calls)) {
       throw new Error("Malformed Amazon Bedrock request: tool_calls must be an array");
     }
@@ -459,10 +463,12 @@ function buildConverseRequest(body: {
         toolResult: { toolUseId: message.tool_call_id as string, content: blocks },
       };
       pushMessage("user", [toolBlock]);
-    } else {
+    } else if (message.role === "user") {
       const blocks = openAiBlocks(message.content);
       if (blocks.length === 0) throw new Error("Malformed Amazon Bedrock request: user messages must have non-empty content");
       pushMessage("user", blocks);
+    } else {
+      throw new Error(`Malformed Amazon Bedrock request: unsupported message role: ${String(message.role)}`);
     }
   }
   if (messages.length === 0) throw new Error("Malformed Amazon Bedrock request: messages must produce at least one non-empty Converse message");
@@ -1371,7 +1377,10 @@ export function createBedrockConverseFetch(
         // F-32: Request body consumed via clone().text() can throw
         // disturbed/locked on reconstruction; rebuild from URL (payload
         // string body is already fully materialized above).
-        request = new Request(url, { ...preserved, method: "POST", headers, body: payload, redirect: "error", ...(signal !== undefined ? { signal } : {}), mode: preserved.mode ?? input.mode, credentials: preserved.credentials ?? input.credentials, cache: preserved.cache ?? input.cache, referrer: preserved.referrer ?? input.referrer, referrerPolicy: preserved.referrerPolicy ?? input.referrerPolicy, integrity: preserved.integrity ?? input.integrity, keepalive: preserved.keepalive ?? input.keepalive } as RequestInit);
+        // F-38: never let duplex accompany the string payload body in the rebuild.
+        const rebuildInit: RequestInit & { duplex?: string } = { ...preserved, method: "POST", headers, body: payload, redirect: "error", ...(signal !== undefined ? { signal } : {}), mode: preserved.mode ?? input.mode, credentials: preserved.credentials ?? input.credentials, cache: preserved.cache ?? input.cache, referrer: preserved.referrer ?? input.referrer, referrerPolicy: preserved.referrerPolicy ?? input.referrerPolicy, integrity: preserved.integrity ?? input.integrity, keepalive: preserved.keepalive ?? input.keepalive } as RequestInit;
+        delete (rebuildInit as Record<string, unknown>)["duplex"];
+        request = new Request(url, rebuildInit);
       }
       response = await underlying(request);
     } else {

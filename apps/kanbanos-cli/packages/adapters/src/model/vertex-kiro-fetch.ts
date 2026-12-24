@@ -1028,7 +1028,11 @@ export function createGoogleVertexFetch(
         // F-32: Request body consumed via clone().text()/stream replay can
         // throw disturbed/locked; rebuild from URL with merged overrides.
         if (forwardedBody === undefined && rawBodyText === undefined && init?.body === undefined && init?.method === undefined) throw error;
-        request = new Request(url, { ...overrides, body: forwardedBody ?? rawBodyText ?? init?.body, method: init?.method ?? input.method, signal: init?.signal ?? input.signal, mode: init?.mode ?? input.mode, credentials: init?.credentials ?? input.credentials, cache: init?.cache ?? input.cache, referrer: init?.referrer ?? input.referrer, referrerPolicy: init?.referrerPolicy ?? input.referrerPolicy, integrity: init?.integrity ?? input.integrity, keepalive: init?.keepalive ?? input.keepalive } as RequestInit);
+        // F-38: duplex from init must not accompany the string replay body.
+        const rebuildBody = forwardedBody ?? rawBodyText ?? init?.body;
+        const rebuildInit: RequestInit & { duplex?: string } = { ...overrides, body: rebuildBody, method: init?.method ?? input.method, signal: init?.signal ?? input.signal, mode: init?.mode ?? input.mode, credentials: init?.credentials ?? input.credentials, cache: init?.cache ?? input.cache, referrer: init?.referrer ?? input.referrer, referrerPolicy: init?.referrerPolicy ?? input.referrerPolicy, integrity: init?.integrity ?? input.integrity, keepalive: init?.keepalive ?? input.keepalive } as RequestInit;
+        if (!(rebuildBody instanceof ReadableStream)) delete (rebuildInit as Record<string, unknown>)["duplex"];
+        request = new Request(url, rebuildInit);
       }
       request.headers.delete("x-goog-api-key");
       request.headers.delete(VERTEX_PROJECT_HEADER);
@@ -1930,7 +1934,10 @@ export function createKiroFetch(
       throw new Error("Kiro credential region does not match the local KANBANOS_KIRO_REGION pin; refusing to send the bearer token");
     }
     const expectedKiroRegion = envKiroRegion ?? credential.region;
-    if (parsedUrl.protocol !== "https:" || parsedUrl.port !== "" || parsedUrl.username !== "" || parsedUrl.password !== "" || hasDotSegment || kiroHostRegion === undefined || !KNOWN_AWS_REGIONS.has(kiroHostRegion) || kiroHostRegion !== expectedKiroRegion) {
+    // F-32: with neither env pin nor credential region (bare ksk_/SSO token),
+    // expectedKiroRegion is undefined — any known runtime.{region}.kiro.dev
+    // host is admitted; a set pin must still match exactly.
+    if (parsedUrl.protocol !== "https:" || parsedUrl.port !== "" || parsedUrl.username !== "" || parsedUrl.password !== "" || hasDotSegment || kiroHostRegion === undefined || !KNOWN_AWS_REGIONS.has(kiroHostRegion) || (expectedKiroRegion !== undefined && kiroHostRegion !== expectedKiroRegion)) {
       throw new Error(
         `Kiro bearer token is only sent to https://runtime.{region}.kiro.dev hosts; refusing ${parsedUrl.origin}`,
       );
@@ -1984,7 +1991,10 @@ export function createKiroFetch(
           ...(signal !== undefined ? { signal } : {}),
         } as RequestInit);
       } catch {
-        request = new Request(runtimeUrl, { ...preserved, method: "POST", headers, body: JSON.stringify(payload), redirect: "error", ...(signal !== undefined ? { signal } : {}), mode: preserved.mode ?? input.mode, credentials: preserved.credentials ?? input.credentials, cache: preserved.cache ?? input.cache, referrer: preserved.referrer ?? input.referrer, referrerPolicy: preserved.referrerPolicy ?? input.referrerPolicy, integrity: preserved.integrity ?? input.integrity, keepalive: preserved.keepalive ?? input.keepalive } as RequestInit);
+        // F-38: never let duplex accompany the string payload body in the rebuild.
+        const rebuildInit: RequestInit & { duplex?: string } = { ...preserved, method: "POST", headers, body: JSON.stringify(payload), redirect: "error", ...(signal !== undefined ? { signal } : {}), mode: preserved.mode ?? input.mode, credentials: preserved.credentials ?? input.credentials, cache: preserved.cache ?? input.cache, referrer: preserved.referrer ?? input.referrer, referrerPolicy: preserved.referrerPolicy ?? input.referrerPolicy, integrity: preserved.integrity ?? input.integrity, keepalive: preserved.keepalive ?? input.keepalive } as RequestInit;
+        delete (rebuildInit as Record<string, unknown>)["duplex"];
+        request = new Request(runtimeUrl, rebuildInit);
       }
       response = await underlying(request);
     } else {

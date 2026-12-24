@@ -805,14 +805,20 @@ async function ollamaRequestIsToolsEnabled(input: RequestInfo | URL, init?: Requ
   try {
     const body = init?.body;
     if (body !== undefined && body !== null) {
-      if (typeof body === "string") return ollamaBodyIsToolsEnabled(body);
-      if (body instanceof URLSearchParams) return ollamaBodyIsToolsEnabled(body.toString());
-      if (body instanceof ArrayBuffer) return ollamaBodyIsToolsEnabled(new TextDecoder().decode(body));
-      if (ArrayBuffer.isView(body)) return ollamaBodyIsToolsEnabled(new TextDecoder().decode(body as Uint8Array));
-      if (typeof Blob !== "undefined" && body instanceof Blob) return ollamaBodyIsToolsEnabled(await body.text());
+      // F-34: size-check BEFORE any decode/materialization (16MiB cap,
+      // same as readOllamaRequestText); oversized => tools-enabled (fail closed).
+      if (typeof body === "string") return body.length > MAX_REQUEST_TEXT_BYTES ? true : ollamaBodyIsToolsEnabled(body);
+      if (body instanceof URLSearchParams) { const s = body.toString(); return s.length > MAX_REQUEST_TEXT_BYTES ? true : ollamaBodyIsToolsEnabled(s); }
+      if (body instanceof ArrayBuffer) return body.byteLength > MAX_REQUEST_TEXT_BYTES ? true : ollamaBodyIsToolsEnabled(new TextDecoder().decode(body));
+      if (ArrayBuffer.isView(body)) return body.byteLength > MAX_REQUEST_TEXT_BYTES ? true : ollamaBodyIsToolsEnabled(new TextDecoder().decode(body as Uint8Array));
+      if (typeof Blob !== "undefined" && body instanceof Blob) return body.size > MAX_REQUEST_TEXT_BYTES ? true : ollamaBodyIsToolsEnabled(await body.text());
       return true;
     }
-    if (input instanceof Request) return ollamaBodyIsToolsEnabled(await input.clone().text());
+    if (input instanceof Request) {
+      const cloned = input.clone();
+      if (cloned.body === null) return false;
+      return ollamaBodyIsToolsEnabled(await readBoundedRequestStreamText(cloned.body));
+    }
     return false;
   } catch { return true; }
 }
@@ -1149,7 +1155,14 @@ export function createDestinationPinnedFetch(
           // F-32: configured baseUrl alone admits only its exact canonical
           // https origin; http loopback/LiteLLM endpoints admit only via
           // the exact env pin branch above.
-          : expectedOrigin !== undefined && isCanonicalOrigin && parsedNormalizedOrigin === expectedOrigin && expectedPathAdmissible && underPrefix(canonicalExpectedPath!);
+          // F-35: with no expectedBaseUrl (SDK-default endpoint, cleared
+          // baseUrl, or a fallback-routed type absent from
+          // GENERIC_CANONICAL_DEFAULT_BASE_URL) a canonical origin is
+          // admitted — multi-tenant origins are excluded above, so
+          // canonical membership alone cannot exfiltrate to an attacker
+          // host. When expectedBaseUrl is present it still restricts
+          // origin+path exactly as before.
+          : isCanonicalOrigin && (expectedOrigin === undefined || (parsedNormalizedOrigin === expectedOrigin && expectedPathAdmissible && underPrefix(canonicalExpectedPath!)));
     if (!destinationOk) {
       throw new Error(`${options.label} credential and request body are only sent to a canonical origin for this provider type or the exact origin pinned by the local ${options.envPinName} environment variable; refusing unpinned origin ${parsed.origin}`);
     }
@@ -1601,7 +1614,8 @@ function toAiSdkProviderConfig(
   providerId: string,
   config: RegistryProviderConfig,
 ): AiSdkProviderConfig {
-  const configuredBaseUrl = config.api.baseUrl?.trim() ? config.api.baseUrl : undefined;
+  // F-35: use the trimmed value (whitespace-only clears to undefined, then the canonical default below fills it).
+  const configuredBaseUrl = config.api.baseUrl?.trim() || undefined;
   const common = {
     ...(config.access.type !== "zhipu-account" && config.access.apiKey
       ? { apiKey: config.access.apiKey }

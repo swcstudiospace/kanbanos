@@ -440,7 +440,11 @@ export function createAzureOpenAIResponsesFetch(
         // rebuild when init supplies method/body overrides the rebuild
         // can use even if no body was read/replayed.
         if (forwardedBody === undefined && rawBodyText === undefined && init?.body === undefined && init?.method === undefined) throw error;
-        overridden = new Request(url, { ...overrides, body: forwardedBody ?? rawBodyText ?? init?.body, method: init?.method ?? input.method, signal: init?.signal ?? input.signal, mode: init?.mode ?? input.mode, credentials: init?.credentials ?? input.credentials, cache: init?.cache ?? input.cache, referrer: init?.referrer ?? input.referrer, referrerPolicy: init?.referrerPolicy ?? input.referrerPolicy, integrity: init?.integrity ?? input.integrity, keepalive: init?.keepalive ?? input.keepalive } as RequestInit);
+        // F-38: duplex (copied from init when forwardedBody undefined) must not accompany the string replay body.
+        const rebuildBody = forwardedBody ?? rawBodyText ?? init?.body;
+        const rebuildInit: RequestInit & { duplex?: string } = { ...overrides, body: rebuildBody, method: init?.method ?? input.method, signal: init?.signal ?? input.signal, mode: init?.mode ?? input.mode, credentials: init?.credentials ?? input.credentials, cache: init?.cache ?? input.cache, referrer: init?.referrer ?? input.referrer, referrerPolicy: init?.referrerPolicy ?? input.referrerPolicy, integrity: init?.integrity ?? input.integrity, keepalive: init?.keepalive ?? input.keepalive } as RequestInit;
+        if (!(rebuildBody instanceof ReadableStream)) delete (rebuildInit as Record<string, unknown>)["duplex"];
+        overridden = new Request(url, rebuildInit);
       }
       overridden.headers.delete("authorization");
       return underlying(overridden);

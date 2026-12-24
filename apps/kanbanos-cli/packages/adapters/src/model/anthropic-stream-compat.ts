@@ -7,6 +7,29 @@ import {
 type ProviderFetch = typeof globalThis.fetch;
 
 const SSE_FRAME_SEPARATOR_PATTERN = /\r\n\r\n|\n\n|\r\r/;
+const MAX_ANTHROPIC_REQUEST_BYTES = 16 * 1024 * 1024;
+/** Bounded stream read (16MiB cap enforced during the read): returns
+ * undefined past the cap so caller forwards init unchanged, never an
+ * unbounded string. */
+async function readBoundedRequestText(stream: ReadableStream<Uint8Array> | null): Promise<string | undefined> {
+  if (stream === null) return undefined;
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.length;
+      if (total > MAX_ANTHROPIC_REQUEST_BYTES) { await reader.cancel().catch(() => undefined); return undefined; }
+      chunks.push(value);
+    }
+  } finally { reader.releaseLock(); }
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) { out.set(c, off); off += c.length; }
+  return new TextDecoder().decode(out);
+}
 
 export function createAnthropicCompatFetch(baseFetch: ProviderFetch): ProviderFetch {
   return async (input, init) => {
@@ -25,7 +48,10 @@ async function applyAnthropicRequestBodyCompatibility(
   let bodyText: string | undefined;
   if (typeof init?.body === "string") bodyText = init.body;
   else if (init?.body == null && input instanceof Request && input.body !== null) {
-    try { bodyText = await input.clone().text(); } catch { return init; }
+    // F-33: bounded read (16MiB, same cap as every other body reader) —
+    // never materialize an unbounded Request body via clone().text().
+    try { bodyText = await readBoundedRequestText(input.clone().body); } catch { return init; }
+    if (bodyText === undefined) return init;
   }
   if (bodyText === undefined) return init;
 
