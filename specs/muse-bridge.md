@@ -61,14 +61,14 @@ Real endpoint: `wss://vps.hedgehog-mooneye.ts.net:8443/bridge/v1` (OpenClaw gate
 
 ## Bridge-53033 dispatch evidence (2026-12-22, Lane E)
 
-**Verdict: one listener timeout defect evidenced at pin `15b0b2b7e2ae00c5a35e3dfb8b7a3f15439d2e35`, which remains the pinned pin (submodule and `connectors/connectors.lock.json` reverted to it in this PR: the candidate-pin bump carried no in-diff `standby.py` review/test evidence, so it is not adopted here). Candidate pin `5b24dd717522044d318aeccc6e1366d02c6011dd` (substrate timeout fix, PR #460) is NOT adopted; adoption requires its own PR recording the `standby.py` review and listener test-suite evidence in-diff. Schema still Muse-side (§8 unpublished). Zero `link.sync` queue mutation: no sync frame was ever sent by KanbanOS.**
+**Verdict: one listener timeout defect evidenced at pin `15b0b2b7e2ae00c5a35e3dfb8b7a3f15439d2e35`, which remains the pinned pin per `connectors/connectors.lock.json` (this PR changes no pin and touches only this spec — no submodule or lockfile reversion is in this diff: the candidate-pin bump carried no in-diff `standby.py` review/test evidence, so it is not adopted here). Candidate pin `5b24dd717522044d318aeccc6e1366d02c6011dd` (substrate timeout fix, PR #460) is NOT adopted; adoption requires its own PR recording the `standby.py` review and listener test-suite evidence in-diff. Schema still Muse-side (§8 unpublished). Zero `link.sync` queue mutation: no sync frame was ever sent by KanbanOS.**
 
 ### What was tried (all live Hello World, no reply ever received)
 
 | Attempt                                          | Frame sent                                                                      | Outcome                                                                                                    |
 | ------------------------------------------------ | ------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
 | 1 (flat)                                         | `{"type":"link.dispatch","id":"<uuid>","prompt":"Hello World"}` instant-on-live | No reply frame; waiter `504` at 30 s; Muse disconnect ~+32 s, then redial                                  |
-| 2 (payload-wrapped shape)                        | nested-payload variant (exact JSON not recorded in-repo)                        | No reply within 30 s; disconnect ~+30 s both shapes, then redial                                           |
+| 2 (payload-wrapped shape)                        | nested-payload variant — **exact JSON not recorded in-repo; non-reproducible, cannot be distinguished from attempt 1, and not evidence for any schema question below** | No reply within 30 s; disconnect ~+30 s, then redial (outcome only; frame unverifiable, no schema conclusion drawn from this attempt) |
 | 3 (post-sync timed)                              | flat, after `link.sync`                                                         | `503 no live bridge` registry race (bot-hardened listener), never sent                                     |
 | 4–6 (retries 2026-12-21 ~08:25Z/~11:20Z/~14:52Z) | flat, instant-on-live (VPS + Mac endpoints)                                     | No reply frame (only `link.ping`); session dropped +19 s / +19 s / +21 s → `503` failed-path (not timeout) |
 
@@ -85,15 +85,15 @@ At pinned pin `15b0b2b`, the greeted connection's socket read timeout was hard-c
 - A bridge silent for >30 s while generating a reply (LLM latency, no interim frame) is reaped by the listener's own socket timeout (`socket.timeout` ⊂ `OSError` escapes the reader loop → pending dispatch failed `503`) before its reply can arrive — a >30 s reply was structurally impossible, not merely slow.
 - Env-raised `BRIDGE_DISPATCH_TIMEOUT_S` up to 120 s was silently unreachable: the socket died at 30 s of silence regardless.
 
-Observed disconnects (+19/+21/+32 s) are _consistent_ with 30 s-after-last-frame (dispatch sent 9–11 s after a ping/sync) but also with Muse-side session rotation (~36–95 s sessions), and `15b0b2b` logs cannot distinguish them (no close-receipt logging — that listener echoes closes silently). Whether the adopted pin logs peer closes is not verifiable from this diff (see Verdict); if it does, post-redeploy journals could distinguish Muse rotation from listener reap.
+Observed disconnects (+19/+21/+32 s) are _consistent_ with 30 s-after-last-frame (dispatch sent 9–11 s after a ping/sync) but also with Muse-side session rotation (~36–95 s sessions), and `15b0b2b` logs cannot distinguish them (no close-receipt logging — that listener echoes closes silently). Whether candidate pin `5b24dd7` (not adopted) logs peer closes is not verifiable from this diff (see Verdict); if it did and were adopted, post-redeploy journals could distinguish Muse rotation from listener reap.
 
-**Defect evidenced at `15b0b2b`; adopted pin `5b24dd7` not verified in this PR (see Verdict):** `15b0b2b` had the hard-coded 30 s socket timeout with env-raised dispatch waits structurally unreachable. **Even once such a fix is verified, it would not prove the disconnects were listener-caused; it would remove a structural ceiling and make the next attempt attributable.** Blind `link.sync` injection remains deliberately avoided: sync is a 28-item programme queue (`{dispatch_id,stage,status,tier,claimed_by,updated_at,version}`), full-vs-delta semantics unknown, a fabricated sync could clobber Muse's queue.
+**Defect evidenced at `15b0b2b`; candidate pin `5b24dd7` not adopted and not verified in this PR (see Verdict):** `15b0b2b` had the hard-coded 30 s socket timeout with env-raised dispatch waits structurally unreachable. **Even once such a fix is verified, it would not prove the disconnects were listener-caused; it would remove a structural ceiling and make the next attempt attributable.** Blind `link.sync` injection remains deliberately avoided: sync is a 28-item programme queue (`{dispatch_id,stage,status,tier,claimed_by,updated_at,version}`), full-vs-delta semantics unknown, a fabricated sync could clobber Muse's queue.
 
 ### Frame log format (existing discipline: types/keys/counts only, never values or tokens)
 
 - `bridge frame type=<type>` / `bridge frame unparsed`
 - `bridge sync keys=[...]`, `bridge sync dispatches=<n> item_keys=[...]` (first item only)
-- `bridge dispatch reply id=<id>`, `bridge disconnect`, `bridge hello accepted` (at pre-fix pin `15b0b2b`; any adopted-pin additions are not in this diff and remain unobserved live until redeploy)
+- `bridge dispatch reply id=<id>`, `bridge disconnect`, `bridge hello accepted` (at pre-fix pin `15b0b2b`; any candidate-pin `5b24dd7` (not adopted) additions are not in this diff and would remain unobserved live until adoption and redeploy)
 
 Observed from Muse: `link.hello` → `link.sync` (`{type,owner,generated_at,dispatches}`, 28 items, keys above, no prompt field) → `link.ping` ~26 s cadence; listener acks `link.received`. **No `link.dispatch.result` (valid or invalid) has ever been observed**, so `_bridge_reply_valid` strictness has never been exercised live and there is no evidence it mismatches Muse's reply shape.
 
@@ -104,7 +104,7 @@ Observed from Muse: `link.hello` → `link.sync` (`{type,owner,generated_at,disp
 3. **Result/ack frame:** exact `type`; correlation field; success/failure field names (`text`/`ok` vs alternatives); does `link.received` suffice as ack for sync-originated dispatch, or is a distinct result required?
 4. **Unknown/malformed frame handling:** on an unrecognised `type`, does the bridge drop silently, reply an error frame, or close? (Observed: no error frame in logs; connection drops ~19–32 s after dispatch — is that rotation or a reaction to the frame?)
 5. **Session rotation:** expected session lifetime and redial cadence; close code/reason on rotation? (Needed to attribute disconnects in listener journals.)
-6. **Keepalive during generation:** does the bridge send `link.ping` while a >30 s reply is being generated? (Determines the safe idle timeout; at pre-fix pin `15b0b2b` 30 s of silence reaps the socket regardless of `BRIDGE_DISPATCH_TIMEOUT_S`; whether the adopted pin `5b24dd7` raises it is not verifiable from this diff (see Verdict above).)
+6. **Keepalive during generation:** does the bridge send `link.ping` while a >30 s reply is being generated? (Determines the safe idle timeout; at pre-fix pin `15b0b2b` 30 s of silence reaps the socket regardless of `BRIDGE_DISPATCH_TIMEOUT_S`; whether candidate pin `5b24dd7` (not adopted) raises it is not verifiable from this diff (see Verdict above).)
 7. **Ordering/concurrency:** must dispatch wait for the session's `link.sync` first? Maximum in-flight dispatches per connection? Any post-hello greeting/scope frame required before dispatch is accepted?
 
 ## UI states and quality bar
