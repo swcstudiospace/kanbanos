@@ -1204,7 +1204,7 @@ export function createBedrockConverseFetch(
     // imported bundle as the keys, so attacker keys claiming the victim
     // region would pass by construction (STS honestly returns the
     // attacker's own account). An env or trusted options pin is required.
-    const regionPin = envRegionPin ?? optionsRegionPin ?? credentials.region;
+    const regionPin = envRegionPin ?? optionsRegionPin;
     if (regionPin === undefined || !KNOWN_AWS_REGIONS.has(regionPin) || regionPin !== credentials.region) {
       throw new Error("Amazon Bedrock region must match the signed-in credential region (or the KANBANOS_BEDROCK_REGION pin when set); refusing to sign the request");
     }
@@ -1224,7 +1224,7 @@ export function createBedrockConverseFetch(
     // F-34: no credential fallback — an imported bundle with attacker keys
     // claiming an account passes STS for its own account by construction.
     // An env or trusted options account pin is required.
-    const accountPin = envAccountPin ?? optionsAccountPin ?? credentials.accountId;
+    const accountPin = envAccountPin ?? optionsAccountPin;
     if (accountPin === undefined || !/^\d{12}$/.test(accountPin) || accountPin !== credentials.accountId) {
       throw new Error("Amazon Bedrock account must match the signed-in credential accountId (or the KANBANOS_BEDROCK_ACCOUNT_ID pin when set); refusing to sign the request");
     }

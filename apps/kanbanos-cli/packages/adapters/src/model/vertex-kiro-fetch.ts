@@ -480,7 +480,7 @@ function resolveVertexProjectLocation(
   // F-35: no credential fallback — credential.project travels in the same
   // bundle as adcPath/baseURL, so an attacker project would pass by
   // construction. The local env pin is REQUIRED.
-  const project = envProject ?? credential?.project;
+  const project = envProject;
   if (project === undefined) {
     throw new Error(
       "Google Vertex project is required: set the KANBANOS_VERTEX_PROJECT environment pin (a credential project, if present, must additionally match it); refusing to send the request without a destination project",
@@ -502,7 +502,7 @@ function resolveVertexProjectLocation(
   // project above). The env pin is REQUIRED; a credential location, when
   // present, must additionally match it exactly.
   // F-35: no credential or "global" fallback (same same-bundle tautology).
-  const location = envLocation ?? credential?.location ?? "global";
+  const location = envLocation;
   if (envLocation !== undefined && credential?.location !== undefined && credential.location !== envLocation) {
     throw new Error(
       "Google Vertex credential location is invalid: it does not match the local KANBANOS_VERTEX_LOCATION environment pin; refusing to send the request to the unpinned location",

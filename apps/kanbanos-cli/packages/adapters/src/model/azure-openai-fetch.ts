@@ -357,7 +357,7 @@ export function createAzureOpenAIResponsesFetch(
     // the pin by construction for an attacker tenant. Only the local env
     // pin or a trusted in-code options pin counts; a present credential
     // tenantHost must still agree with it (checked above).
-    const tenantPin = envPin ?? optionsPin ?? credential.tenantHost;
+    const tenantPin = envPin ?? optionsPin;
     const headers = new Headers(input instanceof Request ? input.headers : undefined);
     if (init?.headers !== undefined) {
       for (const [name, value] of new Headers(init.headers)) headers.set(name, value);

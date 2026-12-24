@@ -453,8 +453,12 @@ export async function credentialEntryResultAsync(
 export function credentialEntryResult(
   flow: ProviderCredentialEntryFlow,
   nowMs: number,
-): Promise<CredentialEntryResult> {
-  return credentialEntryResultAsync(flow, nowMs);
+): Promise<CredentialEntryResult> & CredentialEntryResult {
+  if (flow.providerId === "google-vertex") {
+    return credentialEntryResultAsync(flow, nowMs) as Promise<CredentialEntryResult> & CredentialEntryResult;
+  }
+  const result = credentialEntryResultSync(flow, nowMs);
+  return Object.assign(Promise.resolve(result), result);
 }
 
 /** Engine session record for a credential-entry login (structural SessionBase fields + flow). */
