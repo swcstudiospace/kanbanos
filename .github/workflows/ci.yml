@@ -128,3 +128,39 @@ jobs:
           done
       - run: node scripts/check-connectors-lock.mjs
       - run: pnpm --filter @kanbanos/connectors test
+
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.14.0
+          cache: pnpm
+      # The identical install block the other jobs use: these suites need
+      # no install-time script output, and the only build output they
+      # resolve is produced explicitly by the next step, so a retried
+      # install cannot change what the suites see.
+      - name: Install dependencies (with retry)
+        run: |
+          for i in 1 2 3; do
+            if pnpm install --frozen-lockfile --ignore-scripts; then break; fi
+            if [ "$i" = 3 ]; then echo "Install failed after 3 attempts"; exit 1; fi
+            echo "Install attempt $i failed, retrying..."; rm -rf node_modules; sleep 5
+          done
+      # In a clean checkout exactly two workspace packages resolve only to
+      # build output under the test runner: @kanbanos/e2e-report (exports
+      # import -> dist-node) and @kanbanos/contracts (import -> dist).
+      # Every other workspace package resolves to source under vitest.
+      # Without this step 4 suites fail to resolve their entry points.
+      - name: Build workspace packages the suites resolve at runtime
+        run: |
+          pnpm --filter @kanbanos/e2e-report build:node
+          pnpm --filter @kanbanos/contracts build
+      - run: pnpm test:architecture
+      - run: pnpm test:engineering

@@ -1,6 +1,6 @@
 # STATE — current position
 
-Last updated: 2026-12-18 (Muse takeover of Omp session 01a27f3d — COMPLETE).
+Last updated: 2026-12-22 (poteto run — see Position (2026-12-22, poteto run) in the Milestone v2.0 section below).
 
 ## Takeover (2026-12-17 → 2026-12-18) — see .planning/phases/01-takeover/takeover-summary.md
 
@@ -36,6 +36,10 @@ the phase record above.
 Phases 2–8 in ROADMAP.md; tracker map in `.planning/milestones/v2.0-tracker-map.md`; execution plan in `.planning/milestones/v2.0-ultrathink-plan.md`.
 
 HITL rulings (owner, 2026-12-19): import all live oh-my-pi providers, all enabled (inception, yolo-auto excluded as shut down); all five tools toggleable by slash command; fifth tool is Core (Poteto = its runner), amend specs/five-tools-boot-runtime.md; board columns derived from live session state (no new Host table); tracker sync two-way; Tier-D providers all enabled without extra consent screen; Substrate steering applied automatically (with a pause control); Core routes every prompt. Merge gate: all CI green, no review gate, merge-commit method.
+
+Position (2026-12-21, Hello World retry 3): flat dispatch into live Mac session again unanswered (drop +19-26s, 503). Sync-injection deliberately not attempted blind (could clobber Muse 28-item queue; semantics unknown). Schema confirmation still requested (SPE-53033).
+
+Position (2026-12-21, robust cross-platform bridge v2): SPE-53310 — muse host outbound-only (verified :443 refused); KanbanOS listeners per machine (VPS dev systemd+Serve, Mac prod launchd+Serve, XPS installer ready/manual). LINK_TOKEN_FILE contract + /bridge/health live on VPS+Mac; tests 42/42. Queue claim/advance semantics still SPE-53033.
 
 Position (2026-12-21, sync schema discovered): link.sync carries programme dispatch queue (28 items: dispatch_id/stage/status/tier/claimed_by/updated_at/version), no prompt field. Hello World retry again unanswered (drop +19s, 503). Clean link is queue-sync, not chat; exact claim/advance contract requested from Muse (SPE-53033).
 
@@ -81,6 +85,10 @@ Environment finding: spawned subagents cannot edit in this environment (bash/eva
 
 Remaining (not started or partial): Q1 quality baseline (CLI TS2741 needs the CLI workspace deps installed to reproduce); U0c auth-kind discriminator; Phase 3 supervisor/toggle slash commands/Core router/desktop relay + ToolStatus UI; Phase 4 provider slices S1–S4 + completeness check; Phase 5 onboarding record v3 + UI; Phase 6 Phoenix supervision, SessionStart hook, steering; Phase 7 board view, task window, two-way issue source; Phase 8 hardening.
 
+Superseded (2026-12-22): the Remaining paragraph above is superseded by Position (2026-12-22, poteto run) immediately below (history retained, not rewritten).
+
+Position (2026-12-22, poteto run): HITL rulings — provider `wire_kinds_plus_hooks` (wire kinds plus hooks ported, PR #108); Phase 6 `spec_then_build` (spec PR #102 before build PR #107); 5/5 merge gate; PR #97 fixed rather than dropped; Muse bridge in scope (PR #105 evidence). Opened: PR #97 (fix lane — configurable Linear column-state mapping, SPE-52306), PR #102 (Phase 6 Phoenix supervision + SessionStart/steering contract spec, SPE-52302/SPE-52303), PR #103 (Q1 quality baseline, SPE-52290), PR #104 (U3c KANBANOS_REALM routing + Ultrathink host-id overlay, SPE-52295), PR #105 (SPE-53033 dispatch evidence + 7 schema questions), PR #106 (keyless local provider onboarding sub-form, SPE-52297), PR #107 (Phoenix loopback supervisor core, stacked on #102), PR #108 (SPE-53329 — **SCOPE FLAG: titled `azure-openai-responses + ollama-chat wire kinds` (2 kinds) but the diff adds 5 wire kinds, ProviderApiType enum 7 -> 12, including bedrock/vertex kinds not named in the title — title is stale; track SPE-53329 scope as the 5 kinds in the diff, not the 2 in the title**; unmerged); substrate#460 merged (deployed-listener timeout fix). Linear corrections: SPE-52279 reopened; SPE-53329 created as Phase 4 unit U2e. Remaining blockers: SPE-53033 dispatch/result/claim schema is Muse-side (PR #105); deployed listener redeploy of the substrate timeout fix still pending; `--require-complete` exclusions remain cursor/devin agent APIs (merged login-only PRs #76/#77 — protobuf wire not generatable/blocked), copilot custom headers (PR #75 annotated as merged login-only; merge commit not cited in this diff — verify on origin/main before relying on it), and workers-ai wire (merged login-only PR #82). Annotation is not ticking: open PRs (#97, #102–#108) are annotated unticked in ROADMAP.md for tracking only; no unit is ticked ([x]) on the basis of an open PR — ticking requires merged evidence on origin/main.
+
 ## Dual-Harness Wave 3 (Realm plugin) — 2026-12-20
 
-- DONE (PR #47 open, CI green, unmerged): `@kanbanos/realm-client` graduated to the Dual-Harness plugin contract v1 — manifest (`packages/realm-client/plugin-manifest.json`), generic contract machinery + Realm wrapper/held labelled MCP transport (`packages/realm-client/src/plugin/`), startup/session wiring in CLI bootstrap, 94 package tests. STEP 0 report + conformance C-01…C-16 + live UR-8 proof (positive 5/5, negative SCHEMA_INVALID, blocked edit, gate refusal, host-side cleanup) filed under `.planning/phases/02-dual-harness/`. UR-8 closed client-side; UR-6 and UR-9 remain open upstream.
+- DONE (PR #47 annotated as merged — correction 2026-12-22: STATE update 8 records the concurrent #47 merge push, but no #47 merge commit SHA is cited in this diff; verify on origin/main before relying on it; the open/unmerged status originally recorded here is superseded only to that extent): `@kanbanos/realm-client` graduated to the Dual-Harness plugin contract v1 — manifest (`packages/realm-client/plugin-manifest.json`), generic contract machinery + Realm wrapper/held labelled MCP transport (`packages/realm-client/src/plugin/`), startup/session wiring in CLI bootstrap, 94 package tests. STEP 0 report + conformance C-01…C-16 + live UR-8 proof (positive 5/5, negative SCHEMA_INVALID, blocked edit, gate refusal, host-side cleanup) filed under `.planning/phases/02-dual-harness/`. UR-8 closed client-side; UR-6 and UR-9 remain open upstream.

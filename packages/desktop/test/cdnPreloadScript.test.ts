@@ -43,6 +43,12 @@ function runPreload(workspaceDir: string, env: NodeJS.ProcessEnv): PreloadRun {
     cwd: REPO_ROOT,
     env: {
       ...process.env,
+      // CDN_DOMAIN 默认值：脚本删掉内置默认域名后，提交阶段缺域名即退出，
+      // 而这些用例原本靠发布环境的变量隐式传入，在干净环境（CI）必挂。
+      // 故未显式设置的用例统一补上与显式用例相同的 mock 域名。默认值在
+      // ...env 之前展开，显式传入的值（包括刻意传空）始终优先，见下方
+      // “提交阶段未配置 CDN_DOMAIN 时直接失败”用例。
+      CDN_DOMAIN: "cdn-zcode.z.ai,cdn.zcode-ai.com",
       ...env,
       CDN_PRELOAD_TASKS_FILE: join(workspaceDir, "cdn-preload-tasks.txt"),
       CDN_PRELOAD_RESULT_FILE: join(workspaceDir, "cdn-preload-result.json"),
@@ -129,7 +135,7 @@ exit 1
     writeJqMock(binDir);
 
     const { output } = runPreload(workspaceDir, {
-      CDN_DOMAIN: "",
+      CDN_DOMAIN: "cdn-zcode.z.ai,cdn.zcode-ai.com",
       PATH: `${binDir}:${process.env.PATH ?? ""}`,
       CDN_URLS_IN: cdnUrlsIn,
       POLL_INTERVAL: "0",
@@ -152,7 +158,9 @@ exit 1
     const describeCalls = aliyunCalls.filter((line) => line.includes("DescribeRefreshTaskById"));
     expect(pushCalls).toHaveLength(1);
     expect(pushCalls[0]).toContain("latest-mac.yml");
-    expect(pushCalls[0]).toContain("KanbanOS-1.3.0-mac-arm64.dmg");
+    expect(pushCalls[0]).toContain(
+      "https://cdn-zcode.z.ai/zcode/electron/releases/1.3.0/ZCode-1.3.0-mac-arm64.dmg",
+    );
     expect(pushCalls.every((line) => !line.includes("--Area"))).toBe(true);
     expect(output).not.toContain("--Area");
     expect(describeCalls).toHaveLength(1);
@@ -316,7 +324,9 @@ exit 1
 
     expect(aliyunCalls).toHaveLength(2);
     expect(aliyunCalls[0]).toContain("PushObjectCache");
-    expect(aliyunCalls[0]).toContain("KanbanOS-1.3.0-mac-arm64.dmg");
+    expect(aliyunCalls[0]).toContain(
+      "https://cdn.codegeex.cn/zcode/electron/releases/1.3.0/ZCode-1.3.0-mac-arm64.dmg",
+    );
     expect(aliyunCalls[1]).toContain("DescribeRefreshTaskById");
   }, 30_000);
 
@@ -1030,5 +1040,30 @@ exit 1
         encoding: "utf-8",
       }),
     ).toThrow(/No preload task manifest found at .*missing\.txt/);
+  }, 30_000);
+
+  it("提交阶段未配置 CDN_DOMAIN 时直接失败", () => {
+    const workspaceDir = makeTempDir("cdn-preload-missing-domain-");
+    const cdnUrlsIn = join(workspaceDir, "cdn-urls.txt");
+    writeFileSync(
+      cdnUrlsIn,
+      "https://cdn-zcode.z.ai/zcode/electron/releases/1.3.0/ZCode-1.3.0-mac-arm64.dmg\t3145728\n",
+      "utf-8",
+    );
+
+    expect(() =>
+      execFileSync("bash", ["scripts/cdn-preload.sh"], {
+        cwd: REPO_ROOT,
+        env: {
+          ...process.env,
+          CDN_DOMAIN: "",
+          CDN_URLS_IN: cdnUrlsIn,
+          CDN_PRELOAD_TASKS_FILE: join(workspaceDir, "cdn-preload-tasks.txt"),
+          CDN_PRELOAD_RESULT_FILE: join(workspaceDir, "cdn-preload-result.json"),
+        },
+        stdio: "pipe",
+        encoding: "utf-8",
+      }),
+    ).toThrow(/CDN_DOMAIN must contain at least one domain/);
   }, 30_000);
 });
