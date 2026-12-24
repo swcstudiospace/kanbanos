@@ -294,6 +294,12 @@ export async function toggleToolkitTool(
             await boundedClose();
             throw error;
           }
+          // F-2: mirror evictLateIfLive — a session toggled back on and
+          // freshly verified during the awaited reload/list must not be
+          // evicted. Recheck epoch/verified-attach synchronously before
+          // endSession/delete/close (no await between check and delete).
+          if (context.substrate?.substrateEpoch?.(sessionId) !== capturedEpoch) throw error;
+          if (context.substrate?.hasVerifiedAttach?.(sessionId) === true) throw error;
           // F-9: pass the epoch captured for THIS record so a late cleanup
           // cannot delete a reused sessionId's substrate markers.
           const epoch = capturedEpoch;

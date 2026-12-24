@@ -2263,30 +2263,35 @@ export async function runKanbanOSProtocolAgent(
           const claimedMode =
             perSessionRealmClaim(sessionEnvRaw) ?? perSessionRealmClaim(preUltrathinkEnv) ?? "unset";
           const effectiveMode = resolvedMode ?? "read_only";
-          if (appRealmEnvPlan === undefined) {
-            logger.warn("Per-session Realm plugin provisioned on routing-failure path with downgraded mode", {
-              event: "kanbanos_protocol.realm_plugin.per_session_failure_path",
-              module: "bootstrap.kanbanos_protocol",
-              claimedMode,
-              effectiveMode,
-            });
-          }
-          if (appRealmEnvPlan?.offHonoured) {
-            logger.warn("Per-session Realm plugin provisioned for honoured-off narrowed session", {
-              event: "kanbanos_protocol.realm_plugin.per_session_honoured_off_narrowed",
-              module: "bootstrap.kanbanos_protocol",
-              claimedMode,
-              effectiveMode,
-            });
-          }
-          if (claimedMode !== effectiveMode) {
-            logger.warn("Per-session Realm plugin downgraded from claimed mode", {
-              event: "kanbanos_protocol.realm_plugin.per_session_downgraded",
-              module: "bootstrap.kanbanos_protocol",
-              claimedMode,
-              effectiveMode,
-            });
-          }
+          // F-3: best-effort logging only — a throwing logger must not abort
+          // session creation here (before createKanbanOSApp's failure
+          // disposal), stranding the just-pushed plugin until the sweep.
+          try {
+            if (appRealmEnvPlan === undefined) {
+              logger.warn("Per-session Realm plugin provisioned on routing-failure path with downgraded mode", {
+                event: "kanbanos_protocol.realm_plugin.per_session_failure_path",
+                module: "bootstrap.kanbanos_protocol",
+                claimedMode,
+                effectiveMode,
+              });
+            }
+            if (appRealmEnvPlan?.offHonoured) {
+              logger.warn("Per-session Realm plugin provisioned for honoured-off narrowed session", {
+                event: "kanbanos_protocol.realm_plugin.per_session_honoured_off_narrowed",
+                module: "bootstrap.kanbanos_protocol",
+                claimedMode,
+                effectiveMode,
+              });
+            }
+            if (claimedMode !== effectiveMode) {
+              logger.warn("Per-session Realm plugin downgraded from claimed mode", {
+                event: "kanbanos_protocol.realm_plugin.per_session_downgraded",
+                module: "bootstrap.kanbanos_protocol",
+                claimedMode,
+                effectiveMode,
+              });
+            }
+          } catch { /* best-effort reporting */ }
           sessionEnv = narrowSessionEnvToRealmEnv(sessionEnvRaw, pluginEnv, { resolvedMode });
           appOptionsWithPerSessionRealmPlugin = { ...appOptions, realmPlugin: perSessionRealmPlugin };
         }

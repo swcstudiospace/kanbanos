@@ -487,6 +487,11 @@ export function resolveEffectiveMcpConfiguration(input: {
         let val: unknown;
         try { val = (value as Record<PropertyKey, unknown>)[key]; } catch { changed = true; lost = true; continue; }
         const desc = Object.getOwnPropertyDescriptor(value, key);
+        // F-1: an accessor read once here must not survive by reference —
+        // isPlainData would reject the original as non-plain and the clone
+        // loops would keep it, letting the MCP client re-invoke the getter
+        // (TOCTOU token leak). Force the materialized copy `out`.
+        if (desc !== undefined && !("value" in desc)) changed = true;
         const childInCredential = inCredentialMap || (typeof key === "string" && /(?:bearer|auth|token|credential|secret|^headers$|^env$)/i.test(key));
         const r = scrubValue(val, seen, childInCredential);
         if (!r.keep) { changed = true; lost = true; continue; }
@@ -541,8 +546,8 @@ export function resolveEffectiveMcpConfiguration(input: {
   // snapshots or cached results. Non-plain entries stay by reference.
   for (const name of Object.keys(configured)) {
     const entry = configured[name]!;
-    if (hasCycle(entry)) { delete configured[name]; continue; } // F-10
-    if (!isPlainData(entry)) continue;
+    if (!isPlainData(entry)) continue; // F-4: non-plain entries stay by reference, cycle or not
+    if (hasCycle(entry)) { delete configured[name]; continue; } // F-10 (plain entries only)
     try {
       configured[name] = structuredClone(entry);
     } catch {
@@ -556,8 +561,8 @@ export function resolveEffectiveMcpConfiguration(input: {
   const mcpServers = omitMcpServers(configured, new Set(), bridgeNames);
   for (const name of Object.keys(mcpServers)) {
     const entry = mcpServers[name]!;
-    if (hasCycle(entry)) { delete mcpServers[name]; continue; } // F-10
-    if (!isPlainData(entry)) continue;
+    if (!isPlainData(entry)) continue; // F-4: non-plain entries stay by reference, cycle or not
+    if (hasCycle(entry)) { delete mcpServers[name]; continue; } // F-10 (plain entries only)
     try {
       mcpServers[name] = structuredClone(entry);
     } catch {
