@@ -1389,25 +1389,36 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
       // app === false` (like the real app lacking them), so capability
       // checks cannot believe the full optional surface exists; a direct
       // get of a mutating member still reaches its recording stub.
-      if (knownOptionalMembers.has(prop)) return false;
-      // F-15 (this round): unknown members report absent on `in` (like
-      // the real app) BUT record the probe — a silent false let a
-      // newly-added-member capability check pass unrecorded.
-      recordAccess(prop as string);
+      // F-20 (review): coherent surface — known optionals ARE present
+      // (enumerated below), so `in` agrees with get/keys/descriptor.
+      if (knownOptionalMembers.has(prop)) return true;
+      // Unknown members report absent WITHOUT recording: a legitimate
+      // `'x' in app` capability probe must not spuriously fail; only a
+      // direct get/call of an unknown member records (in `get` above).
       return false;
     },
-    // F-18: enumeration must expose the known optional surface, not only
-    // the 11 own keys, with descriptors matching the `get` values.
+    // F-20 (review): enumeration exposes the same surface as `get`/`in`
+    // (own keys + known optionals), so spread/Object.assign/JSON via
+    // ownKeys+descriptor cannot miss a member a direct read would see.
     ownKeys(target) {
-      // F-20: enumerate only own keys — absent optionals must not appear.
-      return Reflect.ownKeys(target);
+      const own = Reflect.ownKeys(target);
+      return [
+        ...own,
+        ...optionalMemberList.filter((k) => !own.includes(k)),
+      ];
     },
     getOwnPropertyDescriptor(target, prop) {
       if (Object.prototype.hasOwnProperty.call(target, prop)) {
         return Reflect.getOwnPropertyDescriptor(target, prop);
       }
-      // F-20: absent optionals have no descriptor (value must not read as
-      // a present undefined/stub via descriptor truthiness checks).
+      if (typeof prop === "string" && knownOptionalMembers.has(prop)) {
+        return {
+          value: mutatingOptionalMembers.has(prop) ? recordingStub(prop) : undefined,
+          writable: true,
+          enumerable: true,
+          configurable: true,
+        };
+      }
       return undefined;
     },
   }) as unknown as CommandCenterApp;
@@ -1518,14 +1529,17 @@ test("pre-login dummy records a mutating member once, on call (F-22)", () => {
   assert.deepEqual(unexpected, []);
   unexpected.length = 0;
   // F-20: absent optionals are not present via `in`/keys/descriptor.
-  assert.equal("setModel" in app, false);
+  // F-20 (review): enumeration/`in`/descriptor agree with `get` — known
+  // optionals are present with the cached stub / undefined respectively.
+  assert.equal("setModel" in app, true);
   assert.equal(app.setModel, app.setModel);
   unexpected.length = 0;
-  assert.equal("getMode" in app, false);
-  assert.equal(Object.keys(app).includes("setModel"), false);
-  assert.equal(Object.keys(app).includes("getMode"), false);
-  assert.equal(Object.getOwnPropertyDescriptor(app, "setModel"), undefined);
-  assert.equal(Object.getOwnPropertyDescriptor(app, "getMode"), undefined);
+  assert.equal("getMode" in app, true);
+  assert.equal(Object.keys(app).includes("setModel"), true);
+  assert.equal(Object.keys(app).includes("getMode"), true);
+  assert.equal(Object.getOwnPropertyDescriptor(app, "setModel")?.value, app.setModel);
+  assert.equal(Object.getOwnPropertyDescriptor(app, "getMode")?.value, undefined);
+  assert.equal(Object.keys(app).includes("totallyUnknownMember"), false);
   app.getMode?.();
   assert.deepEqual(unexpected, []);
   // Unknown members: recording stub on get, recorded `in` probe, and a
@@ -1533,8 +1547,10 @@ test("pre-login dummy records a mutating member once, on call (F-22)", () => {
   assert.equal(typeof app.totallyUnknownMember, "function");
   assert.deepEqual(unexpected, ["totallyUnknownMember"]);
   unexpected.length = 0;
+  // F-20 (review): an `in` capability probe of an unknown member is
+  // absent but records nothing (only direct get/call records).
   assert.equal("totallyUnknownMember" in app, false);
-  assert.deepEqual(unexpected, ["totallyUnknownMember"]);
+  assert.deepEqual(unexpected, []);
   unexpected.length = 0;
   app.totallyUnknownMember?.();
   assert.deepEqual(unexpected, ["totallyUnknownMember", "totallyUnknownMember"]);

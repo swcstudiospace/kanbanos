@@ -84,9 +84,17 @@ describe("Windows shell command quoting", () => {
     // F-15 (this round): benign digit/space-start pairs (two %20 URL
     // escapes) are not variable expansions and pass; overlapping pairs
     // forming a real %VAR% (%20%PATH% -> %PATH%) still throw below.
-    // F-14 (round-2): paired digit-start forms (%20b% = %2 positional + tail) reject.
-    expect(() => quoteArgsForWindowsShell(["a%20b%20c"])).toThrow();
-    expect(() => quoteArgsForWindowsShell(["https://x/%20a%20b%20c"])).toThrow();
+    // F-13 (review): benign digit-start pairs (two %20 escapes) pass
+    // per-arg, matching the joined-line contract; %1-style positionals
+    // (%1foo%) and all-digit pairs (%12%) still reject below.
+    expect(quoteArgsForWindowsShell(["a%20b%20c"])).toEqual(["a%20b%20c"]);
+    expect(quoteArgsForWindowsShell(["https://x/%20a%20b%20c"])).toEqual([
+      "https://x/%20a%20b%20c",
+    ]);
+    // F-14 (review): '%12','%' split evades per-arg checks but the joined
+    // line (digits/whitespace-only inner) must reject.
+    expect(() => quoteArgsForWindowsShell(["%12", "%"])).toThrow();
+    expect(() => assertNoJoinedWindowsShellExpansion(["%12", "%"])).toThrow();
     expect(() => quoteArgsForWindowsShell(["%1foo%"])).toThrow();
     expect(() => quoteArgsForWindowsShell(["%12%"])).toThrow();
     expect(() => quoteArgsForWindowsShell(["%20%PATH%"])).toThrow();
@@ -636,6 +644,23 @@ describe("trusted Windows pnpm path (F-11)", () => {
       trustedWindowsComSpecPath({ SystemRoot: "C:\\Windows", SystemDrive: "C:" }, identity),
     ).toBe("c:\\windows\\system32\\cmd.exe");
     expect(trustedWindowsComSpecPath({}, identity)).toBeNull();
+    // F-16 (review): explicit canonical ComSpec realpath-verifies even
+    // without corroborated SystemRoot/SystemDrive; junction target fails.
+    expect(
+      trustedWindowsComSpecPath({ ComSpec: "C:\\Windows\\System32\\cmd.exe" }, identity),
+    ).toBe("c:\\windows\\system32\\cmd.exe");
+    expect(
+      trustedWindowsComSpecPath({ SystemRoot: "C:\\Windows", ComSpec: "C:\\Windows\\System32\\cmd.exe" }, identity),
+    ).toBe("c:\\windows\\system32\\cmd.exe");
+    // F-15 (review): PF node dir on a non-system drive is not canonical.
+    expect(
+      isTrustedWindowsPnpmPath(
+        "D:\\Program Files\\nodejs\\pnpm.cmd",
+        { SystemRoot: "C:\\Windows", SystemDrive: "C:" },
+        "D:\\Program Files\\nodejs\\node.exe",
+        identity,
+      ),
+    ).toBe(false);
     // F-11 (this round): SystemDrive alone no longer synthesizes a root.
     expect(trustedWindowsComSpecPath({ SystemDrive: "C:" }, identity)).toBeNull();
     expect(trustedWindowsComSpecPath({ SystemDrive: "D:" }, identity)).toBeNull();
@@ -1352,7 +1377,8 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
 
   it("F-11/F-12/F-21: legitimate percents pass, direct %VAR% command refuses, broad Program Files trees untrusted", () => {
     expect(quoteArgsForWindowsShell(["100%%5"])).toEqual(["100%%5"]);
-    expect(() => quoteArgsForWindowsShell(["a%20b%20c"])).toThrow();
+    // F-13 (review): two %20 escapes in one arg are benign and pass.
+    expect(quoteArgsForWindowsShell(["a%20b%20c"])).toEqual(["a%20b%20c"]);
     // F-13 (review round): direct-.exe branches spawn without cmd.exe, so a
     // paired-% literal dir name passes there; the shell (.cmd) branch still rejects it.
     const directPct = resolveWindowsShellSpawn("C:\\Tools%PATH%\\csc.exe", {

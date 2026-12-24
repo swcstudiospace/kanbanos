@@ -362,7 +362,10 @@ describe("process provider registry runtime", () => {
           // F-20 (round-2): derive issued writes from the pinned revision
           // arithmetic, not the attempts counter — a snapNow catch-up sets
           // observed without a third write, so attempts alone misreports.
-          `builtin snapshot did not catch up after ${attempts} attempts (issued writes=${issuedWrites}, issued floor=${expectedDiskRevision}, latest on disk=${String(lastObservedDiskRevision ?? lastStaleDiskRevision ?? "unknown")}${lastDiskReadError ? `, last disk read error=${lastDiskReadError}` : ""}, snapshot=${String(lastPolledSnapshotRevision ?? lastStaleSnapshotRevision ?? "none")})`,
+          // F-19 (review): report issued writes (not loop attempts) as the
+          // count — a snapNow catch-up sets observed without a third write,
+          // so attempts and the issued floor (initial+issuedWrites) diverge.
+          `builtin snapshot did not catch up after ${issuedWrites} issued writes (loop attempts=${attempts}, issued floor=${expectedDiskRevision}, latest on disk=${String(lastObservedDiskRevision ?? lastStaleDiskRevision ?? "unknown")}${lastDiskReadError ? `, last disk read error=${lastDiskReadError}` : ""}, snapshot=${String(lastPolledSnapshotRevision ?? lastStaleSnapshotRevision ?? "none")})`,
           { cause: error ?? undefined },
         );
       }

@@ -224,7 +224,10 @@ async function settle(predicate) {
   // F-16 (review round): signature is updater state + finished responses
   // only — wire/log/tokenCalls counts appended by this harness itself must
   // not reset the stability clock (self-inflicted churn never settled).
-  const signature = () => JSON.stringify(getAutoUpdaterState()) + '|' + responsesFinished;
+  // F-18 (review): include tokenCalls/wire/logs in the signature — a
+  // resolver call that produces no finished response in the window (lazy
+  // retry, swallowed throw) must still reset the stability clock.
+  const signature = () => JSON.stringify(getAutoUpdaterState()) + '|' + responsesFinished + '|' + wire.length + '|' + tokenCalls + '|' + (globalThis.__smokeLogs?.length ?? 0);
   let last = null; let since = Date.now();
   // F-14/F-15: 10s per-settle budget (window 1.5s); predicate held at entry
   // starts its clock now. F-17 (this round): evaluate signature/predicate
@@ -272,19 +275,27 @@ for (const m of ['present', 'switch', 'logout', 'illegal', 'throw']) {
   let checkError = null;
   try { await autoUpdater.checkForUpdates(); } catch (e) { checkError = String(e?.message ?? e); }
   await settle();
+  // F-18 (review): second window after check — a late resolver call
+  // landing just after the first window must not be missed by snapshot.
+  await settle();
   let downloadError = null;
   let downloadAttempted = false;
   if ((m === 'present' || m === 'switch') && getAutoUpdaterState().kind === 'update-available') {
     downloadAttempted = true;
     try { await downloadAvailableUpdate('smoke-wire-check'); } catch (e) { downloadError = String(e?.message ?? e); }
     await settle();
+    await settle();
   }
   scenarios.push({ mode: m, tokenCalls, checkError, downloadError, downloadAttempted, state: getAutoUpdaterState().kind, wire: wire.map((w) => ({ ...w })), logs: [...globalThis.__smokeLogs], packageDownloads: wire.filter((w) => w.url.endsWith('/KanbanOS-3.19.1.AppImage')).length });
 }
-// F-13: executed packaged-leg feed selection — mock isPackaged=true and
-// capture the feed object handed to setFeedURL during a real init call, so
-// a computed/split credential (invisible to source regexes) still fails:
-// the resolver must not be consulted and no secret/header may be in the feed.
+// F-17 (review): this packaged leg proves ONLY feed/header selection at
+// the stubbed setFeedURL boundary with checkForUpdates replaced by a
+// no-op — it never exercises real GitHub provider construction outside
+// applyGitHubUpdateProvider (requestHeaders/httpExecutor defaults set in
+// init, or the real wire). The source-text smoke's providerBody checks
+// remain the gate for the real packaged GitHub wire; do not cite this
+// leg as executed packaged-wire evidence. A computed/split credential
+// in the feed object still fails here: resolver unconsulted, no secret.
 let packagedGitHubFeed = null;
 let packagedFeedCount = 0;
 let packagedAutoDownload = null;
@@ -297,6 +308,7 @@ let packagedVerifyRestoreError = null;
 // packaged init — a computed-key credential set outside the feed object
 // (autoUpdater[k]={[hk]:bv}) never reaches packagedGitHubFeed assertions.
 let packagedAutoUpdaterRequestHeaders = null;
+let packagedHttpExecutorRequestHeaders = null;
 let packagedRequestHeadersBefore;
 // F-14 (review): deep descriptor snapshot of requestHeaders — every own
 // key (enumerable or not, incl. symbols), nested objects recursively,
@@ -374,6 +386,9 @@ try {
   packagedAutoDownload = autoUpdater.autoDownload;
   packagedAutoInstallOnAppQuit = autoUpdater.autoInstallOnAppQuit;
   packagedAutoUpdaterRequestHeaders = snapshotRequestHeaders(autoUpdater.requestHeaders);
+  // F-17 (review): also snapshot httpExecutor-carried headers (a credential
+  // set via executor defaults outside the feed would miss requestHeaders).
+  packagedHttpExecutorRequestHeaders = snapshotRequestHeaders(autoUpdater.httpExecutor?.requestHeaders ?? null);
   packagedVerifyIsOverride = String(autoUpdater.verifyUpdateCodeSignature ?? '').includes('async () => null');
   // F-11: execute the override, not only its source shape — when installed
   // it must resolve null for any path; a source-shaped but broken override fails.
@@ -509,6 +524,7 @@ const result = {
   packagedVerifyCallOutcome,
   packagedVerifyRestoreError,
   packagedAutoUpdaterRequestHeaders,
+  packagedHttpExecutorRequestHeaders,
   platform: process.platform,
   scenarios,
 };
@@ -750,7 +766,9 @@ if (variant === "nsis") {
     `--nsis: verify call must use the (publisherNames, path) signature, not reject on argument shape (outcome=${result.nsisVerifyCallOutcome})`,
   );
 }
-// F-13: executed packaged GitHub feed selection (setFeedURL boundary).
+// F-17 (review): setFeedURL-boundary feed selection ONLY — not real
+// GitHub provider construction/wire (checkForUpdates is stubbed in the
+// fixture); the source-text smoke providerBody checks gate the real wire.
 assert.equal(result.packagedVerifyRestoreError ?? null, null, `packaged: native verifyUpdateCodeSignature must be restored before runtime legs (error=${result.packagedVerifyRestoreError})`);
 assert.equal(result.packagedTokenCalls, 0, "packaged: credential resolver must never be consulted during packaged init");
 // F-11: runtime packaged-init state, regardless of source spelling/aliasing.
@@ -784,6 +802,11 @@ assert.equal(
   headerKeys.some((k) => k.toLowerCase() === "authorization" || k.toLowerCase().includes("authorization")),
   false,
   `packaged: autoUpdater.requestHeaders after packaged init must have no Authorization key at any depth/enumerability (keys=${headerKeys.join(",")})`,
+);
+assert.doesNotMatch(
+  JSON.stringify(result.packagedHttpExecutorRequestHeaders ?? {}),
+  /Authorization|Bearer|tok-(present|switched|illegal)-secret/i,
+  "packaged: httpExecutor requestHeaders after packaged init must carry no credential (F-17)",
 );
 assert.doesNotMatch(
   JSON.stringify(result.packagedGitHubFeed ?? {}),

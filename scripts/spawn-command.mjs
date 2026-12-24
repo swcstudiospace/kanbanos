@@ -138,9 +138,22 @@ const hasWindowsShellExpansion = (value, joinedLine = false) => {
         // start pairs cmd.exe attempts to expand — not only letter-start.
         // Digit-start pairs stay benign (two %20 URL escapes).
         if (inner !== "" && !/^[0-9]/.test(inner)) return true;
+        // F-14 (review): a digit-start pair whose inner is only digits and
+        // whitespace is a %1..%9 batch positional formed across a token
+        // boundary ('%12','%' -> "%12 %": %1 + literal "2"), which the
+        // (?![0-9]) positional regex above and the digit-skip both miss.
+        // The loop still visits the overlapping pair at the closing
+        // delimiter next iteration; URL escapes (%20a) carry non-digit
+        // inner text and still pass.
+        if (inner !== "" && /^[0-9]/.test(inner) && /^[\d\s]+$/.test(inner)) return true;
         continue;
       }
-      if (inner !== "" && /^[0-9]/.test(inner)) return true;
+      // F-13 (review): per-arg must match the joined-line contract — benign
+      // digit-start pairs (two %20 escapes, 'a%20b%20c') are not expansions
+      // cmd.exe performs and pass. Only an all-digit paired inner (%12%)
+      // is a %<digit> positional form and rejects; %1-style positionals
+      // (%1x) already reject via the positional regex above.
+      if (inner !== "" && /^[0-9]+$/.test(inner)) return true;
       if (inner !== "" && !/^[0-9]/.test(inner)) return true;
     }
   }
@@ -454,7 +467,25 @@ export function trustedWindowsWhereExePath(env = process.env, resolveRealPath = 
 
 export function trustedWindowsComSpecPath(env = process.env, resolveRealPath = realpathSync) {
   const root = resolveTrustedWindowsSystemRoot(env);
-  if (!root) return null;
+  if (!root) {
+    // F-16 (review): no corroborated root must not refuse every shell spawn
+    // when ComSpec explicitly names the canonical System32/SysWOW64 cmd.exe
+    // and realpath resolves into that exact canonical set on its drive.
+    // A bare/no-ComSpec env still fails closed (null) — never synthesize a
+    // root from SystemDrive or a guessed C:\Windows tree here.
+    const given = normalizeWindowsAbsolutePath(env.ComSpec);
+    const m = given && /^([a-z]:)\\windows\\(system32|syswow64)\\cmd\.exe$/.test(given) ? given : null;
+    if (!m || !resolveRealPath) return null;
+    const expected = ["System32", "SysWOW64"]
+      .map((d) => normalizeWindowsAbsolutePath(`${given.slice(0, 2)}\\Windows\\${d}\\cmd.exe`))
+      .filter(Boolean);
+    try {
+      const resolved = normalizeWindowsAbsolutePath(resolveRealPath(given));
+      return resolved && expected.includes(resolved) ? resolved : null;
+    } catch {
+      return null;
+    }
+  }
   const expected = ["System32", "SysWOW64"]
     .map((d) => normalizeWindowsAbsolutePath(`${root}\\${d}\\cmd.exe`))
     .filter(Boolean);
@@ -825,10 +856,19 @@ export function resolveTrustedWindowsPnpmPath(
     // plant node.exe+pnpm.cmd there for an elevated process, the same
     // escalation the ProgramData manager-root rejection (F-2) exists to
     // prevent. hostedtoolcache is pinned to its canonical windows shape.
+    // F-15 (review): pin Program Files / hostedtoolcache node dirs to the
+    // corroborated system drive — a planted D:\Program Files\nodejs\node.exe
+    // on a writable non-system drive must not bless D:\Program Files\nodejs
+    // as a trusted root (same drive-pinning as the PF roots above).
+    const nodeDrive = nodePath.slice(0, 2);
     const isCanonicalNodeDir =
-      ((nodeSegs[0] === "program files" || nodeSegs[0] === "program files (x86)") &&
-        nodeSegs[1] === "nodejs") ||
-      (nodeSegs[0] === "hostedtoolcache" && nodeSegs[1] === "windows" && nodeSegs[2] === "node") ||
+      (systemDriveLetter &&
+        nodeDrive === systemDriveLetter &&
+        ((nodeSegs[0] === "program files" || nodeSegs[0] === "program files (x86)") &&
+          nodeSegs[1] === "nodejs" ||
+          (nodeSegs[0] === "hostedtoolcache" &&
+            nodeSegs[1] === "windows" &&
+            nodeSegs[2] === "node"))) ||
       isVersionManagerNodeDir;
     if (isCanonicalNodeDir)
       roots.push({ path: nodeDir, minExtra: 1, maxExtra: isPnpmNpmTool ? 1 : 3 });
