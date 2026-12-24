@@ -54,7 +54,10 @@ export function getSessionLifecycle(
         ...snapshot,
       });
       try {
-        context.notify({ method: kanbanosProtocolMethods.sessionLifecycleChanged, params: snapshot });
+        context.notify({
+          method: kanbanosProtocolMethods.sessionLifecycleChanged,
+          params: snapshot,
+        });
       } catch (error) {
         // 通知连接失败不改变已完成的生命周期事实，客户端重连后通过查询对账。
         context.logger?.warn("Session lifecycle notification failed", {
@@ -381,7 +384,9 @@ export function requestPluginSessionReload(
       }),
     ]);
     // DB 读取期间可以有新输入。丢弃过期读结果，并在同一同步片检查租约、取得 restart flight。
-    if (evaluated !== revision || goal?.status === "active" || admitted?.length || !idle()) return;
+    // 后台通知由账本保存、重启后照常投递，不阻止重载。
+    const pendingInput = admitted?.some((input) => input.kind !== "backgroundNotification");
+    if (evaluated !== revision || goal?.status === "active" || pendingInput || !idle()) return;
     const flight = lifecycle.restartIdle(id);
     if (flight) {
       dispose();

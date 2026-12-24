@@ -4,8 +4,14 @@ import {
   STREAM_RECOVERY_DISCARDED_ERROR_NAME,
   traceContextToLogContext,
 } from "../deps.js";
+import { createRuntimeUserEntry, type RuntimeMessageEntry } from "../../agent/message-history.js";
+import { isStaleBranchRuntimeCommand } from "./runtime-command-generation.js";
 import type { MessageId, MessageWithParts, SessionId, TraceContext } from "../deps.js";
-import type { BackgroundResultOriginMeta, ToolStateCompleted } from "@kanbanos/contracts";
+import type {
+  BackgroundResultOriginMeta,
+  SessionInputRecord,
+  ToolStateCompleted,
+} from "@kanbanos/contracts";
 import { createRuntimeCommandId, type TaskNotificationRuntimeCommand } from "../command-queue.js";
 import { runtimeInputMetadata } from "../../agent/runtime-input-presentation.js";
 import type { AgentRuntimeInternal } from "../internal.js";
@@ -44,6 +50,8 @@ export function enqueueBackgroundTaskNotification(
     return;
   }
   const task = notification.taskId ? this.runtimeTaskRegistry.get(notification.taskId) : undefined;
+  // 任务卡已取消的迟到通知不入账：账本里的 admitted 记录会在恢复后重新投递。
+  if (task?.offPeakCancelled) return;
   const branchGeneration = task?.branchGeneration ?? this.branchGeneration;
   if (branchGeneration !== this.branchGeneration) {
     this.logger?.debug("Dropped stale-branch background task notification", {
@@ -70,9 +78,8 @@ export function enqueueBackgroundTaskNotification(
     toolName: notification.toolName,
     traceContext: notification.traceContext,
   });
-  // wake 入账本（admitted）。runtime 命令队列是纯内存的，账本是唯一
-  // durable 痕迹——崩溃重启后后台子进程已死、通知不可恢复，resume 会把残留
-  // admitted 收口为 discarded(session_resumed)（留痕不静默，同一语义）。
+  // wake 入账本（admitted）。runtime 命令队列是纯内存的，账本是唯一 durable 痕迹：
+  // 进程在投递前退出时，记录保持 admitted，resume 后随下一轮送达。
   const admission = this.sessionStore?.saveSessionInput?.({
     id: String(commandId),
     sessionID: this.sessionId,
@@ -80,6 +87,8 @@ export function enqueueBackgroundTaskNotification(
     delivery: "queue",
     payload: {
       text: notification.text,
+      branchGeneration,
+      ...(notification.toolName ? { toolName: notification.toolName } : {}),
       ...(notification.taskId ? { taskId: notification.taskId } : {}),
       ...(notification.originMeta ? { originMeta: notification.originMeta } : {}),
     },
@@ -301,10 +310,10 @@ function rememberBackgroundNotificationAdmission(
 
 /**
  * 出队丢弃的通知要在账本里结算为 discarded（!3563 评审第四轮 CR-02）：内存命令已移除，留下的
- * admitted 会被会话常驻池当作未处理输入，挡住空闲时的插件自动重载，直到下次 resume 才收口。
+ * admitted 记录会在下次 resume 时被认领并重新投递。
  * 结算算作常驻阻塞工作，完成前不会误判空闲。
  */
-function settleDroppedBackgroundNotification(
+export function settleDroppedBackgroundNotification(
   runtime: AgentRuntimeInternal,
   command: TaskNotificationRuntimeCommand,
   reason: string,
@@ -342,6 +351,10 @@ export function shouldSuppressTaskNotificationRuntimeCommand(
   this: AgentRuntimeInternal,
   command: TaskNotificationRuntimeCommand,
 ): boolean {
+  if (isStaleBranchRuntimeCommand(this, command)) {
+    settleDroppedBackgroundNotification(this, command, "stale_branch");
+    return true;
+  }
   const registryTask = command.taskId ? this.runtimeTaskRegistry.get(command.taskId) : undefined;
   // 无进展提醒出队时已不成立（Agent 已结束、有新进展、在等审批或已恢复成新执行）：丢弃。
   // 终态通知会单独送达，模型不会先读到过时的「无进展」。
@@ -380,6 +393,51 @@ export function shouldSuppressTaskNotificationRuntimeCommand(
   });
   settleDroppedBackgroundNotification(this, command, "subagent_notifications_sealed");
   return true;
+}
+
+/** 上一代进程入账但未投递的通知：从账本记录还原成命令，branchGeneration 缺省视为当前分支。 */
+export function heldBackgroundNotificationCommand(
+  record: SessionInputRecord,
+  currentBranchGeneration: number,
+  traceContext: TraceContext,
+): TaskNotificationRuntimeCommand {
+  const { branchGeneration, originMeta, taskId, text, toolName } = record.payload;
+  return {
+    branchGeneration:
+      typeof branchGeneration === "number" ? branchGeneration : currentBranchGeneration,
+    createdAt: new Date(record.time.created),
+    id: record.id as TaskNotificationRuntimeCommand["id"],
+    mode: "task-notification",
+    priority: "next",
+    source: "background_task",
+    ...(originMeta ? { originMeta: originMeta as BackgroundResultOriginMeta } : {}),
+    ...(typeof taskId === "string" ? { taskId } : {}),
+    text,
+    ...(typeof toolName === "string" ? { toolName } : {}),
+    traceContext,
+  };
+}
+
+/**
+ * 在用户的下一轮里投递 resume 时认领的通知（不为它单独开轮）。逐条落盘并结算账本；
+ * 中途失败时未投递的仍留在队首，账本保持 admitted。
+ */
+export async function deliverHeldBackgroundNotifications(
+  this: AgentRuntimeInternal,
+): Promise<RuntimeMessageEntry[]> {
+  const held = this.heldBackgroundNotifications;
+  const entries: RuntimeMessageEntry[] = [];
+  while (held?.length) {
+    const command = held[0]!;
+    if (!shouldSuppressTaskNotificationRuntimeCommand.call(this, command)) {
+      await persistBackgroundTaskNotificationCommand.call(this, command);
+      entries.push(
+        createRuntimeUserEntry(command.text, runtimeInputMetadata("task_notification_steer")),
+      );
+    }
+    held.shift();
+  }
+  return entries;
 }
 
 const PREVIOUS_RUNTIME_EXIT_REASON = "the KanbanOS runtime process exited before it finished";
@@ -477,20 +535,25 @@ export async function collectPreviousRuntimeAgentInterruptions(
   // taskId → 最近一条通知（含本对账自己落盘的提醒）的写入时间；parked 是最近一条中间通知的写入时间，
   // 中间通知不算 notified。
   const lastNotifiedAt = new Map<string, { notified?: number; parked?: number }>();
+  const recordNotifications = (text: string, time: number) => {
+    for (const [block] of text.matchAll(TASK_NOTIFICATION_BLOCK_PATTERN)) {
+      const taskId = block.match(TASK_ID_PATTERN)?.[1]?.trim();
+      if (!taskId) continue;
+      const entry = lastNotifiedAt.get(taskId) ?? {};
+      const key =
+        block.match(TASK_STATUS_PATTERN)?.[1]?.trim() === "parked" ? "parked" : "notified";
+      entry[key] = Math.max(entry[key] ?? 0, time);
+      lastNotifiedAt.set(taskId, entry);
+    }
+  };
   for (const message of messages) {
     for (const part of message.parts) {
-      if (part.type !== "text") continue;
-      for (const [block] of part.text.matchAll(TASK_NOTIFICATION_BLOCK_PATTERN)) {
-        const taskId = block.match(TASK_ID_PATTERN)?.[1]?.trim();
-        if (!taskId) continue;
-        const time = message.info.time.created;
-        const entry = lastNotifiedAt.get(taskId) ?? {};
-        const key =
-          block.match(TASK_STATUS_PATTERN)?.[1]?.trim() === "parked" ? "parked" : "notified";
-        entry[key] = Math.max(entry[key] ?? 0, time);
-        lastNotifiedAt.set(taskId, entry);
-      }
+      if (part.type === "text") recordNotifications(part.text, message.info.time.created);
     }
+  }
+  // 账本里待投递的通知也算已通知，避免同一 Agent 再报一次「被中断」。
+  for (const command of this.heldBackgroundNotifications ?? []) {
+    recordNotifications(command.text, command.createdAt.getTime());
   }
 
   const notifications: string[] = [];

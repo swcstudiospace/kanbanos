@@ -56,7 +56,7 @@ import type {
   McpStartupPolicy,
   RuntimeTurnFileChangeMap,
 } from "./types.js";
-import type { RuntimeCommandQueue } from "./command-queue.js";
+import type { RuntimeCommandQueue, TaskNotificationRuntimeCommand } from "./command-queue.js";
 import type { RuntimeTaskRegistry } from "../runtime-task/registry.js";
 import type { WorkflowBlockedReminderClock } from "../runtime-task/workflow-blocked-reminder.js";
 import type { BackgroundSubagentStallClock } from "../subagent/background-stall.js";
@@ -198,6 +198,8 @@ export interface AgentRuntimeInternal
   needsPlanModeExitReminder: boolean;
   /** 恢复时对账出的「上一代 runtime 退出时被中断的后台 Agent」提醒，下一轮请求前落盘后清空。 */
   pendingPreviousRuntimeAgentNotice?: string;
+  /** resume 从账本认领、尚未投递的后台通知；下一轮请求前落盘后清空。 */
+  heldBackgroundNotifications?: TaskNotificationRuntimeCommand[];
   /** resume 时从父 transcript 建的 agentId → 子代理输出文件；冷恢复后 SendMessage 按它找 metadata.json。 */
   transcriptAgentOutputFiles: Map<string, string>;
   latestConversationMessageId?: MessageId;

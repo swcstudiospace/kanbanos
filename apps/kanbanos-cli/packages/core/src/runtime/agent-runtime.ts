@@ -9,7 +9,10 @@ import {
   createAgentDefinitionsReader,
   type GetAgentDefinitions,
 } from "../subagent/definitions.js";
-import { DEFAULT_KANBANOS_MODEL_CONTEXT_BUDGET_STRATEGY, resolveExecutionState } from "@kanbanos/shared";
+import {
+  DEFAULT_KANBANOS_MODEL_CONTEXT_BUDGET_STRATEGY,
+  resolveExecutionState,
+} from "@kanbanos/shared";
 import type { BackgroundBashOutputResult } from "@kanbanos/shared";
 import type { ModelRequestSessionFeature } from "@kanbanos/contracts";
 import {
@@ -85,7 +88,7 @@ import type {
   AmendWorkflowRunSettingsResult,
 } from "./methods/dynamic-workflow-run-settings.js";
 import { createRuntimeCommandQueue } from "./command-queue.js";
-import type { RuntimeCommandQueue } from "./command-queue.js";
+import type { RuntimeCommandQueue, TaskNotificationRuntimeCommand } from "./command-queue.js";
 import type {
   ModelConnectivityTestInput,
   WorkspaceGenerateTextInput,
@@ -265,6 +268,7 @@ export class AgentRuntime {
   private sessionPersisted = false;
   private needsPlanModeExitReminder = false;
   private pendingPreviousRuntimeAgentNotice?: string;
+  private heldBackgroundNotifications?: TaskNotificationRuntimeCommand[];
   private transcriptAgentOutputFiles = new Map<string, string>();
   private latestConversationMessageId?: MessageId;
   private latestAssistantMessageId?: MessageId;

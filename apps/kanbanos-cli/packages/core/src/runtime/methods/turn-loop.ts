@@ -5,6 +5,7 @@ import {
   persistAnnouncements,
 } from "./context-refresh.js";
 import { getTurnTools } from "./turn-tool-visibility.js";
+import { deliverHeldBackgroundNotifications } from "./background-notifications.js";
 import { refreshOffPeakTurnAfterTakeover } from "../off-peak/turn.js";
 import { appendRuntimeAgentListing } from "../helpers/agent-listing.js";
 import { beginLocalTurnPreparation } from "@kanbanos/contracts";
@@ -319,6 +320,11 @@ async function collectInputAttachments(
     state.turnRequestState,
     tools,
     state.turnTraceContext,
+  );
+  // 上一代 runtime 入账但未投递的后台通知。
+  appendTurnRequestEntries(
+    state.turnRequestState,
+    await deliverHeldBackgroundNotifications.call(runtime),
   );
   // 上一代 runtime 退出时中断的后台 Agent：恢复时只记下，随下一轮落盘送达（不为它单独开轮）。
   const previousRuntimeAgentNotice = runtime.pendingPreviousRuntimeAgentNotice;
