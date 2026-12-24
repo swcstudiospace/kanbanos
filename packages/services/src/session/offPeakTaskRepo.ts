@@ -585,10 +585,13 @@ export class OffPeakTaskRepo {
     const db = this.getDatabase();
     db.exec("BEGIN IMMEDIATE");
     try {
+      // 过期认领无条件回收并清 retry_at：正常认领时 retry_at 必已到期，残留的未来值只
+      // 来自 legacy / 崩溃恢复行，保留它会让下方退避过滤把已回收任务挡在门外；
+      // claimed_at 为 NULL 的认领同理视为过期（合法认领必同时写 claimed_at）。
       db.prepare(
         `UPDATE off_peak_tasks
-        SET claim_running = 0, claimed_at = NULL
-        WHERE claim_running = 1 AND claimed_at IS NOT NULL AND claimed_at <= @stale`,
+        SET claim_running = 0, claimed_at = NULL, retry_at = NULL
+        WHERE claim_running = 1 AND (claimed_at IS NULL OR claimed_at <= @stale)`,
       ).run({ stale: now - OFF_PEAK_CLAIM_STALE_MS });
       const dueRows = db
         .prepare(
@@ -824,8 +827,8 @@ export class OffPeakTaskRepo {
         .run({ now });
       db.prepare(
         `UPDATE off_peak_tasks
-        SET claim_running = 0, claimed_at = NULL, updated_at = @now
-        WHERE claim_running = 1 AND claimed_at IS NOT NULL AND claimed_at <= @stale`,
+        SET claim_running = 0, claimed_at = NULL, retry_at = NULL, updated_at = @now
+        WHERE claim_running = 1 AND (claimed_at IS NULL OR claimed_at <= @stale)`,
       ).run({ now, stale: now - OFF_PEAK_CLAIM_STALE_MS });
       db.exec("COMMIT");
       return Number(recovered.changes ?? 0);

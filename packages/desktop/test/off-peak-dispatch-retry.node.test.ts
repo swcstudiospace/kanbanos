@@ -314,3 +314,38 @@ test(
     });
   }),
 );
+
+test(
+  "claimDue reaps an expired claim regardless of a future retry_at or a null claimed_at",
+  withTempRepo(async (repo, dbPath) => {
+    // spec 固定值：认领超时 10 分钟。
+    const staleMs = 10 * 60_000;
+    await createSchedulableTask(repo, "offpeak-stale-future-retry", T0);
+    await createSchedulableTask(repo, "offpeak-stale-null-claimed", T0 + 1);
+    assert.equal((await repo.claimDue(T0 + 1)).length, 2);
+
+    // 认领在途期间 retry_at 被写成未来值（legacy / 崩溃恢复行）：认领超时回收后
+    // 不得被退避过滤挡住；claimed_at 为 NULL 的认领同样视为过期，否则永不回收。
+    const seed = new DatabaseSync(dbPath);
+    try {
+      seed
+        .prepare("UPDATE off_peak_tasks SET retry_at = ? WHERE off_peak_task_id = ?")
+        .run(T0 + 60 * 60_000, "offpeak-stale-future-retry");
+      seed
+        .prepare(
+          "UPDATE off_peak_tasks SET retry_at = ?, claimed_at = NULL WHERE off_peak_task_id = ?",
+        )
+        .run(T0 + 60 * 60_000, "offpeak-stale-null-claimed");
+    } finally {
+      seed.close();
+    }
+
+    const reclaimed = await repo.claimDue(T0 + 1 + staleMs);
+    assert.deepEqual(
+      reclaimed.map((task) => task.offPeakTaskId).sort(),
+      ["offpeak-stale-future-retry", "offpeak-stale-null-claimed"],
+    );
+    assert.equal(readRetryRow(dbPath, "offpeak-stale-future-retry").retry_at, null);
+    assert.equal(readRetryRow(dbPath, "offpeak-stale-null-claimed").retry_at, null);
+  }),
+);
