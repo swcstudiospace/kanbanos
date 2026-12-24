@@ -1394,7 +1394,9 @@ function wrapOllamaLoopbackSse(response: Response): Response {
       if (parsedFrame) return !ollamaBodyHasToolCalls(parsedFrame);
       return !ollamaRawTextHasToolCallMarker(frame) && !ollamaRawTextHasToolCallMarker(joined);
     }
-    const parsed = safeParseRecord(data);
+    // F-41: strip a leading BOM so valid JSON is judged by the parsed
+    // form, not only by the raw-marker fallback (inconsistent parse path).
+    const parsed = safeParseRecord(data.replace(/^\uFEFF/u, ""));
     if (parsed && ollamaBodyHasToolCalls(parsed)) return false;
     if (!parsed && (ollamaRawTextHasToolCallMarker(data) || ollamaRawTextHasToolCallMarker(joined) || ollamaBodyHasToolCalls(safeParseRecord(data)))) return false;
     return true;
@@ -1629,7 +1631,12 @@ function toAiSdkProviderConfig(
   providerId: string,
   config: RegistryProviderConfig,
 ): AiSdkProviderConfig {
-  // F-35: use the trimmed value (whitespace-only clears to undefined, then the canonical default below fills it).
+  // F-35/F-42: an omitted baseUrl fills the canonical default below, but a
+  // configured-but-blank (whitespace-only) baseUrl fails closed instead of
+  // silently rerouting to the canonical default origin.
+  if (config.api.baseUrl !== undefined && config.api.baseUrl.trim() === "") {
+    throw new Error("Provider baseUrl is blank; refusing to fall back to a canonical default endpoint");
+  }
   const configuredBaseUrl = config.api.baseUrl?.trim() || undefined;
   const common = {
     ...(config.access.type !== "zhipu-account" && config.access.apiKey

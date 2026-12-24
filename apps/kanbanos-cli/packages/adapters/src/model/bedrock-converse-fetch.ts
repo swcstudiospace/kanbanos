@@ -1221,7 +1221,27 @@ export function createBedrockConverseFetch(
     if (accountPin === undefined || !/^\d{12}$/.test(accountPin) || accountPin !== credentials.accountId) {
       throw new Error("Amazon Bedrock account must match the signed-in credential accountId (or the KANBANOS_BEDROCK_ACCOUNT_ID pin when set); refusing to sign the request");
     }
-    // STS verification runs below, after body parse and destination validation.
+    // F-43: fail closed before buffering the prompt body — credential-pin
+    // checks above, destination validation, and the STS consistency check
+    // all run before readFetchRequestText consumes the (up to 16MiB) body,
+    // mirroring the Vertex/Azure ordering.
+    if (options.stsFetch === undefined) {
+      throw new Error("Amazon Bedrock STS GetCallerIdentity requires a dedicated stsFetch transport; refusing to send the STS form through the model-request transport");
+    }
+    {
+      const earlyRawUrl = input instanceof Request ? input.url : typeof input === "string" ? input : input.href;
+      let earlyBase: URL;
+      try {
+        earlyBase = new URL(earlyRawUrl);
+      } catch {
+        throw new Error("Amazon Bedrock request URL is invalid; refusing to forward the credentialed request");
+      }
+      assertCanonicalBedrockBase(earlyBase, regionPin);
+    }
+    const identityVerified = await verifyBedrockCallerIdentity(options.stsFetch, credentials, options.now ?? (() => new Date()), { region: regionPin, accountId: accountPin });
+    if (!identityVerified) {
+      throw new Error("Amazon Bedrock credentials are inconsistent with STS GetCallerIdentity for the pinned account (STS over the request transport is a consistency check only, not proof of ownership against a compromised transport); refusing to sign the request");
+    }
     const requestText = await readFetchRequestText(input, init, "Amazon Bedrock");
     let openAiBody: {
       model?: string;
@@ -1267,25 +1287,8 @@ export function createBedrockConverseFetch(
     // all. toolUse frames remain refused, and buildConverseRequest strips
     // prior assistant text on tools-enabled replay.
     const payload = JSON.stringify(buildConverseRequest(openAiBody));
-    // Destination + body validation precede any credential use on the wire:
-    // F-31 STS form must use dedicated stsFetch; F-28 verify key ownership via STS.
-    if (options.stsFetch === undefined) {
-      throw new Error("Amazon Bedrock STS GetCallerIdentity requires a dedicated stsFetch transport; refusing to send the STS form through the model-request transport");
-    }
-    {
-      const earlyRawUrl = input instanceof Request ? input.url : typeof input === "string" ? input : input.href;
-      let earlyBase: URL;
-      try {
-        earlyBase = new URL(earlyRawUrl);
-      } catch {
-        throw new Error("Amazon Bedrock request URL is invalid; refusing to forward the credentialed request");
-      }
-      assertCanonicalBedrockBase(earlyBase, regionPin);
-    }
-    const identityVerified = await verifyBedrockCallerIdentity(options.stsFetch, credentials, options.now ?? (() => new Date()), { region: regionPin, accountId: accountPin });
-    if (!identityVerified) {
-      throw new Error("Amazon Bedrock credentials are inconsistent with STS GetCallerIdentity for the pinned account (STS over the request transport is a consistency check only, not proof of ownership against a compromised transport); refusing to sign the request");
-    }
+    // STS consistency was already verified above, before the body was read
+    // (F-43); destination was validated there and is re-checked below.
     const rawUrl = input instanceof Request ? input.url : typeof input === "string" ? input : input.href;
     let base: URL;
     try {

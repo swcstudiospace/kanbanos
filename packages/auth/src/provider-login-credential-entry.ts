@@ -127,8 +127,11 @@ async function validateGoogleVertexAdcPath(
     const resolved = resolve(expanded);
     const real = await realpath(resolved);
     realPath = real;
+    // F-38: tmpdir() is world-writable on shared hosts — any local user could
+    // plant an ADC file there for the operator to fingerprint at login.
+    // Only the operator's home directory is a trusted containment root.
     const roots = await Promise.all(
-      [homedir(), tmpdir()].map(async (root) => {
+      [homedir()].map(async (root) => {
         try {
           return await realpath(root);
         } catch {
@@ -216,6 +219,9 @@ function requireField(fields: Readonly<Record<string, string>>, name: string): s
  * Async because google-vertex validates the ADC file on disk: every caller
  * must await the Promise<CredentialEntryResult> (both ProviderLoginEngine
  * call sites in provider-login.ts do; no other in-repo caller exists).
+ * F-37: documented break — this synchronous export throws AuthError
+ * "protocol_error" for google-vertex (see below); google-vertex callers
+ * must use credentialEntryResultAsync / await credentialEntryResult.
  */
 export function credentialEntryResultSync(
   flow: ProviderCredentialEntryFlow,
@@ -330,6 +336,12 @@ export function credentialEntryResultSync(
     // at login, not materialize and then fail every fetch as malformed.
     if (rawAzureApiKey !== azureApiKey || /[^!-~]/.test(rawAzureApiKey)) {
       throw new AuthError("invalid_credential", "apiKey is invalid");
+    }
+    // F-39: reject a padded tenantHost on the raw field (like apiKey
+    // above) instead of silently canonicalizing via requireField's trim;
+    // bootstrap preserves the raw value so this boundary is the only one.
+    if ((flow.fields["tenantHost"] ?? "") !== values["tenantHost"]!) {
+      throw new AuthError("invalid_credential", "tenantHost is invalid");
     }
     const rawTenantHost = values["tenantHost"]!;
     let tenantUrl: URL;
@@ -455,6 +467,21 @@ export function credentialEntryResult(
     // rejection via the returned promise.
     const promise = credentialEntryResultAsync(flow, nowMs);
     const hybrid = promise as CredentialEntryResult & Promise<CredentialEntryResult>;
+    // F-36: fields attach only asynchronously, so a non-awaiting caller
+    // reading .credential/.apiKey before settlement must fail loudly
+    // (throw) instead of silently getting undefined.
+    let resolved: { credential?: CredentialEntryResult["credential"]; apiKey?: CredentialEntryResult["apiKey"] } | undefined;
+    for (const key of ["credential", "apiKey"] as const) {
+      Object.defineProperty(hybrid, key, {
+        enumerable: true,
+        configurable: true,
+        get: () => {
+          if (resolved?.[key] === undefined) throw new AuthError("protocol_error", "google-vertex credentialEntryResult must be awaited before reading credential/apiKey");
+          return resolved[key];
+        },
+        set: (value: CredentialEntryResult[typeof key]) => { (resolved ??= {})[key] = value; },
+      });
+    }
     void promise.then((result) => { Object.assign(hybrid, result); }).catch(() => undefined);
     return hybrid;
   }

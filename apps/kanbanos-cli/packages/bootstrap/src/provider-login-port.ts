@@ -150,6 +150,13 @@ function substituteEndpointTokens(
     if (presentTokens.length > 0) {
       throw new Error("Login endpoint metadata is missing; sign in again");
     }
+    // F-40: an Azure placeholder template needs endpoint tenantHost
+    // metadata; fail with the login-metadata error instead of silently
+    // keeping the placeholder (or reaching JSON.parse(undefined)).
+    const hostForUndefined = (() => { try { return new URL(templateBaseUrl).hostname; } catch { return ""; } })();
+    if (templateApiType === "azure-openai-responses" && (hostForUndefined === "your-resource" || hostForUndefined.startsWith("your-resource."))) {
+      throw new Error("Login endpoint metadata is missing; sign in again");
+    }
     return undefined;
   }
   if (templateBaseUrl.startsWith(SNOWFLAKE_PLACEHOLDER_ORIGIN)) {
@@ -355,8 +362,9 @@ export async function validateGoogleVertexCredentialEntry(fields: {
   } catch {
     throw new ProtocolRequestError(-32602, "Google Vertex ADC credentials file not found");
   }
+  // F-38: tmpdir() is world-writable on shared hosts; only home is trusted.
   const roots = await Promise.all(
-    [homedir(), tmpdir()].map(async (root) => {
+    [homedir()].map(async (root) => {
       try { return await realpath(root); } catch { return resolve(root); }
     }),
   );
@@ -380,7 +388,7 @@ async function credentialEntryFlow(
     const rawValue = fields?.[name] ?? "";
     const value = rawValue.trim();
     if (value === "") missing.push(name);
-    else values[name] = (providerId === "amazon-bedrock" && (name === "accessKeyId" || name === "secretAccessKey" || name === "region" || name === "accountId")) || (providerId === "azure" && name === "apiKey") || (providerId === "google-vertex" && name === "adcPath") ? rawValue : value;
+    else values[name] = (providerId === "amazon-bedrock" && (name === "accessKeyId" || name === "secretAccessKey" || name === "region" || name === "accountId")) || (providerId === "azure" && (name === "apiKey" || name === "tenantHost")) || (providerId === "google-vertex" && name === "adcPath") ? rawValue : value;
   }
   // 可选字段透传仅限声明它的 provider（amazon-bedrock sessionToken）；其余 provider 即使
   // 调用方带了 stray sessionToken 也不得进入 values（auth 层按各 provider spec 拒绝/忽略）。

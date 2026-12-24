@@ -192,8 +192,9 @@ async function containedAdcRealPath(adcPath: string): Promise<string> {
   // workspace shipped with the bundle can place its own ADC JSON under
   // cwd, and containment+fingerprint would then pass for attacker
   // material. Only the operator's home/temp roots are trusted.
+  // F-38: tmpdir() is world-writable on shared hosts; only home is trusted.
   const roots = await Promise.all(
-    [homedir(), tmpdir()].map(async (root) => {
+    [homedir()].map(async (root) => {
       try {
         return await realpath(root);
       } catch {
@@ -761,6 +762,15 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
       for (const [key, value] of Object.entries(node)) {
         // F-32: "result" is tool payload in any shape (string/object/array);
         // never walk it, or structured results replay blanked.
+        // F-34: a bare string under args/arguments/fileData/file_data directly
+        // on a tool-typed node is not inside a payload container (functionCall
+        // etc., handled by keptPayloadNodes) — blank it like other bare
+        // strings on ordinary model parts; structured (non-string) payload
+        // values under those keys stay kept.
+        if ((key === "args" || key === "arguments" || key === "fileData" || key === "file_data") && typeof value === "string") {
+          if (value !== "") { node[key] = ""; changed = true; blanked = true; }
+          continue;
+        }
         if (KEEP_PAYLOAD_KEYS.has(key) || key === "result" || TEXT_KEYS.includes(key)) {
           // Text-channel arrays may hold objects ({content:[{text:POISON}]}).
           if (TEXT_KEYS.includes(key) && !KEEP_PAYLOAD_KEYS.has(key) && walkNonPayload(value)) blanked = true;
