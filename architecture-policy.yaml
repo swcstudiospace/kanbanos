@@ -2170,7 +2170,7 @@ modules:
     roots:
       - apps/kanbanos-cli/packages/bootstrap/src/connectors-boot
     managed: true
-    requires: [connectors, kanbanos-cli]
+    requires: [connectors, kanbanos-cli, realm-client]
     publicEntrypoints:
       - apps/kanbanos-cli/packages/bootstrap/src/connectors-boot/index.ts
       - apps/kanbanos-cli/packages/bootstrap/src/connectors-boot/contract.ts
@@ -2835,3 +2835,7 @@ exceptions:
     rule: unmanaged-new-file
     paths: [apps/kanbanos-cli/packages/adapters/src/model/official-coding-plan-gateway.ts]
     reason: Lane I (Z.AI decoupling) replaces the removed vendor-hosted gateway rewrite with a pass-through routing port in the adapters model layer, where the rewrite lived and where its callers sit; it adds no new module boundary, and adopting the whole legacy adapters model directory for one port file is out of this lane's scope (same shape as the runner-attribution exception in the same directory).
+  - id: realm-plugin-lifecycle-size
+    rule: max-file-lines
+    paths: [packages/realm-client/src/plugin/realm/plugin.ts]
+    reason: RealmPlugin 是单一生命周期 owner（#runRefresh/#dispatchContext/invoke 共享私有状态机、transport 与 bus 闭包），机械拆分会破坏状态一致性；819 行由本例外接管，后续新增逻辑优先放入同目录 sibling 模块。

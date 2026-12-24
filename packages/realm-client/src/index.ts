@@ -3,14 +3,33 @@ export type { Exec, ExecResult } from "./exec.js";
 export { RealmRefusal, isRealmRefusal } from "./errors.js";
 export type { RealmRefusalCode, RealmRefusalDetails } from "./errors.js";
 export {
+  REALM_DISABLE_CONNECTORS_ENV_KEY,
+  REALM_DISABLE_ENV_KEYS,
   REALM_ENV_KEY,
   REALM_OFF_BANNER,
   RUNTIME_ENV_KEY,
+  applyRealmEnvOverlay,
   assertRealmPortsAllowed,
+  normalizeConnectorDisableAttemptId,
   normalizeRuntimeEnv,
+  parseRealmModeEnv,
+  realmModeEnvValue,
+  realmModeClaimFromEnv,
+  recordRealmDisableAttempts,
+  resolveRealmEnvOverlay,
   resolveRealmMode,
+  runtimeEnvClaimFromEnv,
+  stripPrototypeMutatorEnvKeys,
+  stripRealmDisableEnvKeys,
 } from "./mode.js";
-export type { ProvisionOutcome, RealmMode, RealmModeResolution, RuntimeEnvName } from "./mode.js";
+export type {
+  ProvisionOutcome,
+  RealmDisableAttemptSink,
+  RealmEnvOverlayResolution,
+  RealmMode,
+  RealmModeResolution,
+  RuntimeEnvName,
+} from "./mode.js";
 export { canTransitionRealmState, isRealmDaemonState, mapDaemonState } from "./state.js";
 export type { RealmDaemonState, RealmSessionState } from "./state.js";
 export { RealmCliClient, parseDaemonStatusJson } from "./client.js";

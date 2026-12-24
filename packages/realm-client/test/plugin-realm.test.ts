@@ -201,6 +201,7 @@ function defaultOutcome(tool: string, args: Record<string, unknown>): RealmSurfa
 }
 
 interface HarnessOptions {
+  env?: NodeJS.ProcessEnv;
   autoDiscover?: boolean;
   ttlSeconds?: number;
   hostContract?: RealmPluginOptions["hostContract"];
@@ -268,6 +269,7 @@ function harness(options: HarnessOptions = {}) {
     now: clock.now,
     ...(options.ttlSeconds === undefined ? {} : { ttlSeconds: options.ttlSeconds }),
     ...(options.hostContract === undefined ? {} : { hostContract: options.hostContract }),
+    ...(options.env === undefined ? {} : { env: options.env }),
   });
   return { plugin, transport, state, events, receipts, logs, clock };
 }
@@ -290,6 +292,61 @@ function req(
 }
 
 describe("RealmPlugin registration, discovery and health", () => {
+  it("F-8: omitting env resolves mode() from process.env (the transport default), not as unset", async () => {
+    const savedRealm = process.env.KANBANOS_REALM;
+    const savedRuntime = process.env.KANBANOS_RUNTIME_ENV;
+    process.env.KANBANOS_REALM = "off";
+    process.env.KANBANOS_RUNTIME_ENV = "development";
+    try {
+      const h = harness();
+      await h.plugin.refresh();
+      expect(h.plugin.mode()).toBe("off");
+    } finally {
+      if (savedRealm === undefined) delete process.env.KANBANOS_REALM;
+      else process.env.KANBANOS_REALM = savedRealm;
+      if (savedRuntime === undefined) delete process.env.KANBANOS_RUNTIME_ENV;
+      else process.env.KANBANOS_RUNTIME_ENV = savedRuntime;
+    }
+  });
+
+  it("F-8: mutating the caller's env after creation does not change mode() on refresh", async () => {
+    const env: NodeJS.ProcessEnv = { KANBANOS_REALM: "on" };
+    const h = harness({ env });
+    await h.plugin.refresh();
+    expect(h.plugin.mode()).toBe("on");
+    env.KANBANOS_REALM = "off";
+    env.KANBANOS_RUNTIME_ENV = "development";
+    await h.plugin.refresh();
+    expect(h.plugin.mode()).toBe("on");
+  });
+
+  it("F-6: mode() is defined for a DISABLED plugin and after close-before-probe, and omitted-env snapshot ignores later process.env mutation", async () => {
+    const disabled = harness({
+      autoDiscover: true,
+      hostContract: { version: "2.0.0", supportedMajors: [2] },
+    });
+    expect(disabled.plugin.state().lifecycle).toBe("DISABLED");
+    expect(disabled.plugin.mode()).toBe("read_only");
+    const closedEarly = harness({ env: { KANBANOS_REALM: "on" } });
+    await closedEarly.plugin.close();
+    expect(closedEarly.plugin.mode()).toBe("read_only");
+    const saved = process.env.KANBANOS_REALM;
+    const savedRuntime = process.env.KANBANOS_RUNTIME_ENV;
+    process.env.KANBANOS_REALM = "on";
+    try {
+      const omitted = harness();
+      process.env.KANBANOS_REALM = "off";
+      process.env.KANBANOS_RUNTIME_ENV = "development";
+      await omitted.plugin.refresh();
+      expect(omitted.plugin.mode()).toBe("on");
+    } finally {
+      if (saved === undefined) delete process.env.KANBANOS_REALM;
+      else process.env.KANBANOS_REALM = saved;
+      if (savedRuntime === undefined) delete process.env.KANBANOS_RUNTIME_ENV;
+      else process.env.KANBANOS_RUNTIME_ENV = savedRuntime;
+    }
+  });
+
   it("registers synchronously, refuses invocations while discovery is pending, then discovers and records fingerprint", async () => {
     const h = harness();
     expect(h.plugin.state()).toMatchObject({ lifecycle: "REGISTERED", health: "REGISTERED" });
