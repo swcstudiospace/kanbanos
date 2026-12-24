@@ -348,7 +348,7 @@ export function createAzureOpenAIResponsesFetch(
       );
     }
     if (tenantPin === undefined) {
-      throw new Error("Azure OpenAI request requires a tenant host pinned by KANBANOS_AZURE_TENANT_HOST, a trusted expectedBaseUrl, or the login credential tenantHost; refusing to send the request body to an unpinned tenant");
+      throw new Error("Azure OpenAI request requires a tenant host pinned by KANBANOS_AZURE_TENANT_HOST or a trusted expectedBaseUrl; the login credential tenantHost is not a pin source — refusing to send the request body to an unpinned tenant");
     }
     if (tenantPin !== undefined) {
       let expected: URL;
@@ -365,7 +365,7 @@ export function createAzureOpenAIResponsesFetch(
         parsed.hostname !== expected.hostname
       ) {
         throw new Error(
-          `Azure OpenAI api-key is only sent to the login-pinned tenant host ${expected.hostname}; refusing ${parsed.origin}`,
+          `Azure OpenAI api-key is only sent to the pinned tenant host ${expected.hostname}; refusing ${parsed.origin}`,
         );
       }
     }

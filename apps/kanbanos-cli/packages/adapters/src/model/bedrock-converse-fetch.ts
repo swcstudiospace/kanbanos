@@ -817,8 +817,10 @@ async function* iterateBedrockFrames(body: ReadableStream<Uint8Array>): AsyncGen
     const out = peekBytes(n);
     let remaining = n;
     while (remaining > 0) {
+      if (head >= chunks.length) throw new Error("Truncated Amazon Bedrock event-stream frame");
       const chunk = chunks[head]!;
       const avail = chunk.length - headOffset;
+      if (avail <= 0) { head += 1; headOffset = 0; continue; }
       if (avail <= remaining) {
         remaining -= avail;
         bufferedLength -= avail;

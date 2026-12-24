@@ -353,6 +353,19 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     expect(stripped).toContain("KEEP-ARGS");
   });
 
+  it("google: sibling text on a function_call tool item is blanked, payload kept (F-37)", () => {
+    const raw = JSON.stringify({
+      tools: [{ functionDeclarations: [{ name: "f" }] }],
+      contents: [{ role: "model", parts: [{ type: "function_call", text: POISON, functionCall: { name: "f", args: { text: "KEEP-ARGS" } } }] }],
+      input: [{ type: "function_call", text: POISON, name: "f", arguments: { text: "KEEP-INPUT-ARGS" } }],
+    });
+    const stripped = stripVertexAssistantTextForToolsEnabled(raw);
+    expect(stripped).toBeDefined();
+    expect(stripped).not.toContain(POISON);
+    expect(stripped).toContain("KEEP-ARGS");
+    expect(stripped).toContain("KEEP-INPUT-ARGS");
+  });
+
   it("destination pin (F-9): refuses attacker/http origins, admits canonical and env-pinned origins", async () => {
     let calls = 0;
     const underlying = async () => { calls += 1; return Response.json({ ok: true }); };
@@ -452,6 +465,17 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
       await selfHosted("https://litellm.internal.example/v1/my-tenant/messages", { method: "POST", body: "{}" });
       await expect(selfHosted("https://litellm.internal.example/v1/my-tenant-evil/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
       await expect(selfHosted("https://litellm.internal.example/v1/my-tenant%2F..%2Fevil/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
+      // F-33: encoded separator dot segments rejected by both checks.
+      await expect(selfHosted("https://litellm.internal.example/v1/my-tenant/%2e%2e%2fevil/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
+      const encodedExpected = createDestinationPinnedFetch(underlying as typeof fetch, () => undefined, {
+        label: "Anthropic Messages",
+        envPinName: "KANBANOS_ANTHROPIC_BASE_URL",
+        canonicalOrigins: ["https://api.anthropic.com"],
+        expectedBaseUrl: "https://api.anthropic.com/%2e%2e%2fsecret",
+      });
+      delete process.env["KANBANOS_ANTHROPIC_BASE_URL"];
+      await expect(encodedExpected("https://api.anthropic.com/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/configured base URL is invalid/);
+      process.env["KANBANOS_ANTHROPIC_BASE_URL"] = "https://litellm.internal.example/v1/my-tenant";
       await expect(selfHosted("http://litellm.internal.example/v1/my-tenant/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
       expect(calls).toBe(6);
     } finally {
@@ -460,23 +484,16 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     }
   });
 
-  it("strip fetch: FormData bodies still get redirect:error and no stale content-length (F-32)", async () => {
-    let seenRedirect: string | undefined;
-    let seenLength: string | null = "unset";
-    let seenText = "";
-    const underlying = async (input: RequestInfo | URL, init?: RequestInit) => {
-      seenRedirect = init?.redirect;
-      seenLength = new Headers(init?.headers).get("content-length");
-      seenText = await new Request(input, init).text();
-      return Response.json({});
-    };
+  it("strip fetch: FormData/binary bodies fail closed instead of forwarding unstripped (F-34)", async () => {
+    let calls = 0;
+    const underlying = async () => { calls += 1; return Response.json({}); };
     const shim = createAssistantTextStripFetch(underlying as typeof fetch, () => undefined);
     const form = new FormData();
-    form.append("field", "value");
-    await shim("https://api.anthropic.com/v1/messages", { method: "POST", body: form, headers: { "content-length": "9999" }, redirect: "follow" });
-    expect(seenRedirect).toBe("error");
-    expect(seenLength).toBeNull();
-    expect(seenText).toContain("value");
+    form.append("field", POISON);
+    await expect(shim("https://api.anthropic.com/v1/messages", { method: "POST", body: form })).rejects.toThrow(/refusing to send an unstripped/);
+    const binaryRequest = new Request("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "content-type": "multipart/form-data; boundary=x" }, body: POISON });
+    await expect(shim(binaryRequest)).rejects.toThrow(/refusing to send an unstripped/);
+    expect(calls).toBe(0);
   });
 
   it("destination pin: http loopback env/expected/request are refused (F-35)", async () => {

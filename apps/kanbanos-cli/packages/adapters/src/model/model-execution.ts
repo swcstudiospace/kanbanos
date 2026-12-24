@@ -897,11 +897,18 @@ const PATH_TENANTED_GATEWAY_ORIGINS: ReadonlySet<string> = new Set([
   "https://ai-gateway.vercel.sh",
 ]);
 
+/** Single decoded-separator/dot-segment predicate shared by the encoded-dot
+ * pre-check and canonicalPath below, so the two checks cannot diverge
+ * (e.g. /%2e%2e%2fsecret decoded splits to a ".." part in both). */
+function decodedSegmentHasDotPart(decoded: string): boolean {
+  return decoded.split(/[\\/]/).some((part) => part === "." || part === "..");
+}
+
 function pathnameHasEncodedDotSegment(pathname: string): boolean {
   return pathname.split("/").some((segment) => {
     let decoded = segment;
     try { decoded = decodeURIComponent(segment); } catch { return true; }
-    return decoded.split(/[\\/]/).some((part) => part === "." || part === "..");
+    return decodedSegmentHasDotPart(decoded);
   });
 }
 
@@ -978,7 +985,7 @@ export function createDestinationPinnedFetch(
         // (e.g. a model id containing "/"); re-encoding below keeps it one
         // segment, so it cannot widen a pin prefix. Only decoded dot
         // segments (or controls), which would collapse path structure, reject.
-        if (/[\u0000-\u001f\u007f]/.test(decoded) || decoded.split(/[\\/]/).some((part) => part === "." || part === "..")) return undefined;
+        if (/[\u0000-\u001f\u007f]/.test(decoded) || decodedSegmentHasDotPart(decoded)) return undefined;
         segments.push(encodeURIComponent(decoded));
       }
       return segments.length === 0 ? "" : `/${segments.join("/")}`;
@@ -989,6 +996,14 @@ export function createDestinationPinnedFetch(
       throw new Error(`${options.label} pinned base URL (${options.envPinName}) is invalid; refusing to send the request`);
     }
     const canonicalExpectedPath = canonicalPath(expectedPath);
+    // F-33: canonical "" (from canonicalPath("") and canonicalPath("/")) must
+    // only admit like a bare-origin prefix when the configured/env path was
+    // itself empty; a non-empty configured path that canonicalizes to ""
+    // (or undefined) must never widen to underPrefix("").
+    const expectedPathAdmissible =
+      canonicalExpectedPath !== undefined && (canonicalExpectedPath !== "" || expectedPath === "");
+    const envPinPathAdmissible =
+      canonicalEnvPinPath !== undefined && (canonicalEnvPinPath !== "" || envPinPath === "");
     const underPrefix = (prefix: string): boolean =>
       canonicalRequestPath !== undefined &&
       (prefix === "" || canonicalRequestPath === prefix || canonicalRequestPath.startsWith(`${prefix}/`));
@@ -1031,7 +1046,7 @@ export function createDestinationPinnedFetch(
       (multiTenant || pathTenanted
         ? (envPinOrigin !== undefined && parsedNormalizedOrigin === envPinOrigin && canonicalEnvPinPath !== undefined && canonicalEnvPinPath !== "" && underPrefix(canonicalEnvPinPath))
         : envPinOrigin !== undefined
-          ? parsedNormalizedOrigin === envPinOrigin && canonicalEnvPinPath !== undefined && underPrefix(canonicalEnvPinPath) && (expectedOrigin === undefined || envPinOrigin !== expectedOrigin || (parsedNormalizedOrigin === expectedOrigin && canonicalExpectedPath !== undefined && underPrefix(canonicalExpectedPath)))
+          ? parsedNormalizedOrigin === envPinOrigin && envPinPathAdmissible && underPrefix(canonicalEnvPinPath!) && (expectedOrigin === undefined || envPinOrigin !== expectedOrigin || (parsedNormalizedOrigin === expectedOrigin && expectedPathAdmissible && underPrefix(canonicalExpectedPath!)))
           // F-10: the configured baseUrl never admits by itself (the SDK
           // builds the request URL from it, so equality holds by
           // construction for an imported bundle); it may only restrict a
@@ -1051,7 +1066,7 @@ export function createDestinationPinnedFetch(
           // scheme incl. http loopback/LiteLLM, canonical or custom gateway)
           // so existing providers keep working; an omitted baseUrl admits
           // only the canonical SDK-default origin.
-          : expectedOrigin !== undefined && isCanonicalOrigin && parsedNormalizedOrigin === expectedOrigin && canonicalExpectedPath !== undefined && underPrefix(canonicalExpectedPath);
+          : expectedOrigin !== undefined && isCanonicalOrigin && parsedNormalizedOrigin === expectedOrigin && expectedPathAdmissible && underPrefix(canonicalExpectedPath!);
     if (!destinationOk) {
       throw new Error(`${options.label} credential and request body are only sent to a canonical origin for this provider type or the exact origin pinned by the local ${options.envPinName} environment variable; refusing unpinned origin ${parsed.origin}`);
     }
@@ -1087,16 +1102,11 @@ export function createAssistantTextStripFetch(
       !(initBody instanceof URLSearchParams) && !(initBody instanceof ArrayBuffer) &&
       !ArrayBuffer.isView(initBody) && !(typeof Blob !== "undefined" && initBody instanceof Blob) &&
       !(initBody instanceof ReadableStream)) {
-      // F-32: still apply redirect:"error" and drop stale content-length
-      // (merged Request+init headers) instead of forwarding unchanged.
-      const headers = new Headers(input instanceof Request ? input.headers : undefined);
-      if (init?.headers !== undefined) {
-        for (const [name, value] of new Headers(init.headers)) headers.set(name, value);
-      }
-      headers.delete("content-length");
-      const forwardedInit = { ...init, headers, redirect: "error" as RequestRedirect };
-      if (input instanceof Request) return underlying(new Request(input, forwardedInit));
-      return underlying(input, forwardedInit);
+      // F-34: fail closed. A FormData/binary/unknown-content-type body cannot
+      // be inspected by the JSON stripper, so forwarding it (even with
+      // redirect/content-length hygiene) would smuggle prior assistant text
+      // to a credentialed endpoint unstripped.
+      throw new Error("Assistant-text strip fetch refuses an unsupported binary/multipart request body; refusing to send an unstripped request");
     }
     // Fail closed on any read error (including readOllamaRequestText's
     // explicit unsupported-body throw for FormData etc.): forwarding the
@@ -1218,6 +1228,9 @@ function wrapOllamaLoopbackSse(response: Response): Response {
   const encoder = new TextEncoder();
   let pending = "";
   let failed = false;
+  // F-35: hold every checked frame until flush succeeds, so a later forged
+  // tool_calls frame cannot leak earlier SSE frames to the SDK first.
+  const heldFrames: Uint8Array[] = [];
   const check = (frame: string): boolean => {
     const data = readSseFrame(frame).data?.trim();
     if (!data || data === "[DONE]") {
@@ -1253,7 +1266,7 @@ function wrapOllamaLoopbackSse(response: Response): Response {
         const sep = m[0] ?? "";
         pending = pending.slice(m.index + sep.length);
         if (!check(frame)) { failed = true; controller.error(new Error(OLLAMA_LOOPBACK_TOOL_CALL_ERROR)); return; }
-        controller.enqueue(encoder.encode(`${frame}${sep}`));
+        heldFrames.push(encoder.encode(`${frame}${sep}`));
       }
     },
     flush(controller) {
@@ -1261,8 +1274,10 @@ function wrapOllamaLoopbackSse(response: Response): Response {
       pending += decoder.decode();
       if (pending.length > 0) {
         if (!check(pending)) { controller.error(new Error(OLLAMA_LOOPBACK_TOOL_CALL_ERROR)); return; }
-        controller.enqueue(encoder.encode(pending));
+        heldFrames.push(encoder.encode(pending));
       }
+      for (const held of heldFrames) controller.enqueue(held);
+      heldFrames.length = 0;
     },
   }));
   return new Response(stream, { headers, status: response.status, statusText: response.statusText });

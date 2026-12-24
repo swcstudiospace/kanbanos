@@ -234,27 +234,11 @@ export function credentialEntryResultSync(
     if (vertexLocation.length > 0 && !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(vertexLocation)) {
       throw new AuthError("invalid_credential", "location is invalid");
     }
-    // Store the login-validated canonical realpath (absolute, contained), never the raw entered
-    // (possibly relative) string: runtime rejects relative paths and re-checks containment.
-    const { realPath, sha256 } = { realPath: "", sha256: "" };
+    // F-38: the sync entry point cannot validate/read the ADC file (async
+    // fs only, see validateGoogleVertexAdcPath), so it must never fabricate
+    // a credential from empty placeholders. Synchronous callers for
+    // google-vertex are unsupported — use credentialEntryResult.
     throw new AuthError("protocol_error", "google-vertex credential entry requires the async credentialEntryResult (ADC file validation is asynchronous)");
-    const serialized = JSON.stringify({
-      adcPath: realPath,
-      adcSha256: sha256,
-      ...(vertexProject.length > 0 ? { project: vertexProject } : {}),
-      ...(vertexLocation.length > 0 ? { location: vertexLocation } : {}),
-    });
-    return {
-      credential: {
-        kind: "oauth",
-        accessToken: new Secret(serialized),
-        expiresAt: nowMs + 3650 * 24 * 60 * 60 * 1000,
-        scopes: [],
-        tokenType: "Bearer",
-        endpoint: JSON.stringify({}),
-      },
-      apiKey: new Secret(serialized),
-    };
   }
   for (const name of spec.idFields) {
     if (!CLOUDFLARE_ID_PATTERN.test(values[name] ?? "")) {
@@ -401,8 +385,9 @@ export function credentialEntryResultSync(
 }
 
 /** Async entry point (Google Vertex ADC validation is async fs); all other
- * providers delegate to the synchronous credentialEntryResultSync shim
- * (F-35: existing synchronous callers keep working via the Sync export). */
+ * providers delegate to the synchronous credentialEntryResultSync shim.
+ * F-38: google-vertex is NOT supported by the Sync export (it throws) —
+ * synchronous callers must await this async entry point instead. */
 export async function credentialEntryResult(
   flow: ProviderCredentialEntryFlow,
   nowMs: number,

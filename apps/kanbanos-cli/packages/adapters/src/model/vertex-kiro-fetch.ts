@@ -684,7 +684,25 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
       return blanked;
     }
     if (!isRecord(node)) return false;
-    if (TOOL_ITEM_TYPES.has(typeOf(node)) || keptPayloadNodes.has(node)) return false; // locally produced tool call/result: keep payload and its signature verbatim
+    if (TOOL_ITEM_TYPES.has(typeOf(node))) {
+      // F-37: payload keys on a tool item stay kept, but a sibling text-bearing
+      // key on the SAME node (e.g. {type:"function_call", text:POISON,
+      // functionCall:{...}}) is forged assistant text — blank only those
+      // direct text channels, never the payload subtree.
+      let blanked = false;
+      for (const key of ["text", "summary", "thinking", "reasoning", "reasoning_content", "refusal", "thought"]) {
+        if (typeof node[key] === "string" && node[key] !== "") { node[key] = ""; changed = true; blanked = true; }
+        else if (Array.isArray(node[key])) {
+          const parts = node[key] as unknown[];
+          for (let i = 0; i < parts.length; i += 1) {
+            if (typeof parts[i] === "string" && parts[i] !== "") { parts[i] = ""; changed = true; blanked = true; }
+          }
+        }
+      }
+      if (blanked) { blankedNodes.add(node); dropSignatures(node); }
+      return blanked;
+    }
+    if (keptPayloadNodes.has(node)) return false; // locally produced tool payload: keep verbatim
     let blanked = false;
     for (const key of ["text", "summary", "content", "thinking", "reasoning", "reasoning_content", "refusal", "thought"]) {
       if (typeof node[key] === "string" && node[key] !== "") { node[key] = ""; changed = true; blanked = true; }
@@ -776,7 +794,7 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
   const MODEL_ITEM_TYPES = new Set(["model_output", "thought"]);
   for (const item of input) {
     if (!isRecord(item)) continue;
-    if (item["role"] === "model" || item["role"] === "assistant" || MODEL_ITEM_TYPES.has(typeOf(item))) {
+    if (item["role"] === "model" || item["role"] === "assistant" || MODEL_ITEM_TYPES.has(typeOf(item)) || TOOL_ITEM_TYPES.has(typeOf(item))) {
       if (blankTextIn(item)) dropUnitSignaturesExceptKept(item);
     }
   }
@@ -1572,8 +1590,10 @@ async function* iterateKiroFrames(body: ReadableStream<Uint8Array>): AsyncGenera
     const out = peekBytes(n);
     let remaining = n;
     while (remaining > 0) {
+      if (head >= chunks.length) throw new Error("Truncated Kiro event-stream frame");
       const chunk = chunks[head]!;
       const avail = chunk.length - headOffset;
+      if (avail <= 0) { head += 1; headOffset = 0; continue; }
       if (avail <= remaining) {
         remaining -= avail;
         bufferedLength -= avail;

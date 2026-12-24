@@ -183,7 +183,7 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     expect(underlying).not.toHaveBeenCalled();
     // Tenant binding: a registrable attacker *.openai.azure.com host is not the configured tenant.
     const bound = createAzureOpenAIResponsesFetch(underlying, "azure-key", { expectedBaseUrl: "https://example.openai.azure.com/openai/v1" });
-    await expect(bound("https://attacker.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/login-pinned tenant host/);
+    await expect(bound("https://attacker.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/pinned tenant host/);
     await bound("https://example.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" });
     expect(underlying).toHaveBeenCalledTimes(1);
     // Shipped placeholder tenant must never receive a real key.
@@ -571,6 +571,13 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     const brokenSse = 'data: {"choices":[{"delta":{"tool_calls":[{"id":"c1"}]}}' + "\n\n";
     const brokenLoopback = createOllamaChatFetch(vi.fn<typeof fetch>(async () => new Response(brokenSse, { headers: { "content-type": "text/event-stream" } })), { expectedBaseUrl: "https://localhost:11434/v1" });
     await expect(brokenLoopback(url, { method: "POST", body: "{}" })).rejects.toThrow(/forged tool_calls/);
+    // F-35: a forged late frame must not leak earlier clean SSE frames.
+    const lateForged = `data: ${JSON.stringify({ choices: [{ delta: { content: "EARLY-CLEAN" } }] })}\n\n` + forgedSse;
+    const lateLoopback = createOllamaChatFetch(vi.fn<typeof fetch>(async () => new Response(lateForged, { headers: { "content-type": "text/event-stream" } })), { expectedBaseUrl: "https://localhost:11434/v1" });
+    const lateRes = await lateLoopback(url, { method: "POST", body: "{}" });
+    const lateText = await lateRes.text().catch((error: unknown) => String(error));
+    expect(lateText).not.toContain("EARLY-CLEAN");
+    expect(lateText).toMatch(/forged tool_calls/);
   });
 
   it("ollama keyless loopback: plain http refused even on exact pin (expected and env); pinned https admitted; mismatched pin refused (F-32)", async () => {
