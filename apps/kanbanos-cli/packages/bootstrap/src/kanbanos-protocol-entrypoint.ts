@@ -22,7 +22,7 @@ import { createCredentialCipherBridge } from "@kanbanos/shared/credential-securi
 import { credentialCipherReplySchema, kanbanosProtocolMethods } from "@kanbanos/shared";
 import { createConfig, resolvePath } from "@kanbanos/adapters/config";
 import { HookEventName, type McpElicitationPort, type McpNotificationPort } from "@kanbanos/contracts";
-import { SUBSTRATE_TOKEN_ENV_VAR, SubstrateSessionRegistry } from "@kanbanos/connectors";
+import { SUBSTRATE_SERVER_KEY_FINGERPRINT_ENV_VAR, SUBSTRATE_TOKEN_ENV_VAR, SubstrateSessionRegistry } from "@kanbanos/connectors";
 import { createNodeModelSelectionFacade } from "@kanbanos/provider-node";
 import { completeNewModelSelection } from "@kanbanos/provider";
 import type { EffectiveModelSelectionResolver } from "@kanbanos/shared/model-selection";
@@ -1476,6 +1476,10 @@ export async function runKanbanOSProtocolAgent(
       const token = (options.env ?? process.env)[SUBSTRATE_TOKEN_ENV_VAR];
       return token !== undefined && token !== "";
     },
+    // F-4: same host-supplied env channel as credential/hasCredential —
+    // otherwise a fingerprint provisioned via options.env is ignored and
+    // attestation falls back only to process.env, so verified attach fails.
+    serverKeyFingerprint: () => (options.env ?? process.env)[SUBSTRATE_SERVER_KEY_FINGERPRINT_ENV_VAR],
     // F-21/F-33: production steering authentication — the caller must present the claimed
     // sender session's per-attach steering token (issued only on verified registration);
     // merely naming another attached session's agentId is not proof and is dropped.

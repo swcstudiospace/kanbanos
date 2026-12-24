@@ -298,10 +298,14 @@ export function resolveEffectiveMcpConfiguration(input: {
     const existingSubstrate = configured["substrate"] as Record<string, unknown> | undefined;
     const existingUrl = [existingSubstrate?.["url"], existingSubstrate?.["serverUrl"], existingSubstrate?.["endpoint"], existingSubstrate?.["urlPath"]].find((v): v is string => typeof v === "string" && v.trim() !== "");
     const existingTransport = (typeof existingSubstrate?.["type"] === "string" ? existingSubstrate["type"] : typeof existingSubstrate?.["transport"] === "string" ? existingSubstrate["transport"] : undefined)?.toLowerCase();
-    // F-1: mergeSubstrateMcpEntry has no direct-7410 default (non-conforming);
-    // substrateEnabled alone merges nothing until the §7 proxy entry exists.
-    void existingSubstrate; void existingUrl; void existingTransport;
-    const merged = mergeSubstrateMcpEntry(configured);
+    // F-1: install the explicit bearer-less default 7410 entry; a URL-less
+    // non-stdio same-name entry would only reach 7410 by client defaulting
+    // (and mergeSubstrateMcpEntry would keep it and install nothing), so
+    // drop it first — the merge then installs {type:'http',url:7410/}.
+    if (existingSubstrate !== undefined && existingUrl === undefined && existingTransport !== "stdio" && !(typeof existingSubstrate["command"] === "string" && existingSubstrate["command"].trim() !== "")) {
+      delete configured["substrate"];
+    }
+    const merged = mergeSubstrateMcpEntry(configured, { type: "http", url: "http://127.0.0.1:7410/" } as never);
     for (const key of Object.keys(configured)) {
       if (!(key in merged)) delete configured[key];
     }
@@ -378,19 +382,19 @@ export function resolveEffectiveMcpConfiguration(input: {
   };
   const tokenStrippedNames: string[] = [];
   for (const name of Object.keys(configured)) {
-    // F-7: provably distinct non-7410 URLs keep their credential/entry intact.
-    const entryRec = configured[name] as Record<string, unknown> | undefined;
-    const entryUrls = [entryRec?.["url"], entryRec?.["serverUrl"], entryRec?.["endpoint"], entryRec?.["urlPath"]].filter((v): v is string => typeof v === "string" && v.trim() !== "");
-    const hasDistinctUrl = entryUrls.some((u) => { try { return new URL(u).port !== "7410"; } catch { return false; } });
-    if (hasDistinctUrl) continue;
+    // F-2: scrub EVERY entry — a distinct-port entry still must not receive
+    // the long-lived SUBSTRATE_TOKEN in any field/header/env/arg shape.
     const r = scrubValue(configured[name], new Set());
     if (r.keep && r.changed) {
       configured[name] = r.value as typeof configured[name];
       tokenStrippedNames.push(name);
     }
   }
-  // F-97: survivor eviction applies to ANY entry name, not only `substrate`.
-  for (const name of tokenStrippedNames) {
+  // F-97/F-3: survivor eviction applies to ANY entry name, not only
+  // `substrate`; on toggle-off it applies to every entry, so a URL-less
+  // remote entry with no bearer at all (nothing for the scrub to change)
+  // is still evicted instead of reaching the client-defaulted 7410 target.
+  for (const name of input.substrateEnabled === false ? Object.keys(configured) : tokenStrippedNames) {
     // Stripping the bearer from a URL-less explicit-remote entry leaves a
     // {type:'http'} survivor that defaults to 7410; unless substrate is
     // verified-enabled (which merged an explicit 7410 URL above), evict it.

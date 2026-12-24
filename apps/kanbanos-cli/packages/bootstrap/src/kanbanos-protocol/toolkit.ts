@@ -111,10 +111,24 @@ export async function receiveSubstrateSteering(
  * terminal statuses, prove unreachable and return false.
  */
 export function isLiveSubstrateMcpEntryStillPresent(entry: unknown): boolean {
-  // F-9: only a provably-live 7410/bearer entry counts — a URL-less connected
-  // projection may be transient reconcile lag after a successful reload and
-  // must not destroy the session or report the (successful) toggle unapplied.
-  return isProvablyLiveSubstrateMcpEntry(entry);
+  if (isProvablyLiveSubstrateMcpEntry(entry)) return true;
+  // F-6: fail closed for the real URL-less listMcpServers() projection
+  // ({status:'connected'|'connecting',transport:'http'}): no URL proves a
+  // distinct target, so it cannot be distinguished from a still-live pooled
+  // entry whose disconnect/reload failed — count it still-live so the
+  // toggle/refresh retries or evicts instead of reporting applied=true.
+  // No live status, a terminal status, a supplied distinct URL, stdio, or a
+  // command target still proves unreachable/distinct.
+  if (entry === null || typeof entry !== "object") return false;
+  const rec = entry as Record<string, unknown>;
+  const status = typeof rec["status"] === "string" ? rec["status"].trim().toLowerCase() : undefined;
+  if (status !== "connected" && status !== "connecting") return false;
+  const urls = [rec["url"], rec["serverUrl"], rec["endpoint"], rec["urlPath"]].filter((v): v is string => typeof v === "string" && v.trim() !== "");
+  if (urls.length > 0) return false;
+  const transport = (typeof rec["type"] === "string" ? rec["type"] : typeof rec["transport"] === "string" ? rec["transport"] : undefined)?.toLowerCase();
+  if (transport === undefined || transport === "stdio") return false;
+  if (typeof rec["command"] === "string" && rec["command"].trim() !== "") return false;
+  return ["http", "https", "sse", "ws", "wss", "websocket", "streamable-http", "streamable_http", "streamablehttp"].includes(transport);
 }
 
 export async function toggleToolkitTool(

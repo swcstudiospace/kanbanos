@@ -257,9 +257,14 @@ function assertBinaryArgsClean(args: readonly string[], bearerToken?: string): v
     // F-30: single-dash combined flags are checked too when the flag name is
     // longer than one letter (bare -p/-h/-t stay allowed).
     if (rawFlag.startsWith("-") && rawFlag.replace(/^-+/, "").length > 1) {
+      // F-5: split camelCase/acronym boundaries BEFORE lowercasing, then
+      // lowercase before the separator split — otherwise uppercase letters
+      // act as separators (or glue acronyms like APIToken into one token)
+      // and lowercase markers (--TOKEN/--apiToken/--envFile) never match.
       const flagTokens = rawFlag
         .replace(/^-+/, "")
         .replace(/([a-z0-9])([A-Z])/g, "$1-$2")
+        .replace(/([A-Z]+)([A-Z][a-z])/g, "$1-$2")
         .toLowerCase()
         .split(/[^a-z0-9]+/)
         .filter(Boolean);
@@ -268,7 +273,7 @@ function assertBinaryArgsClean(args: readonly string[], bearerToken?: string): v
       }
       // F-13: env-FILE loading flags (--envfile / --env-file / --env_file) rejected.
       const compactFlag = flagTokens.join("");
-      if (compactFlag.includes("envfile")) reject();
+      if (compactFlag.includes("envfile") || rawFlag.toLowerCase().replace(/[^a-z0-9]/g, "").includes("envfile")) reject();
     }
     // F-11: at launch time also reject any 16-char window of the live bearer
     // (or its encodings) in this arg. 8 chars false-positived on benign long
