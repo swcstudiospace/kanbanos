@@ -7,6 +7,7 @@ import type {
   McpServerConfig,
 } from "@kanbanos/contracts";
 import { mcpConfigKey } from "@kanbanos/contracts";
+import { isBuiltInSubstrateMcpEntry } from "@kanbanos/shared/substrate-mcp-entry";
 import {
   createMcpConfigurationLoader,
   type McpConfigurationLoaderOptions,
@@ -154,11 +155,12 @@ function isProvablyBuiltInSubstrateEntry(entry: Record<string, unknown> | undefi
   // Canonical mirror of connectors isBuiltInSubstrateMcpEntry: parseable
   // distinct-port URLs are kept even with a SUBSTRATE_TOKEN bearer (user
   // entry wins); loopback:7410, or bearer on port 7410 (any host), strips.
-  if (url === undefined) return bearer;
+  if (url === undefined) return bearer || transport?.toLowerCase() === "http";
   try {
     const parsed = new URL(url);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
-    return (parsed.port === "7410" && isLoopback7410Hostname(parsed.hostname)) || (bearer && parsed.port === "7410");
+    void bearer; void isLoopback7410Hostname;
+    return parsed.port === "7410";
   } catch {
     return /(127\.0\.0\.1\.?|127\.\d+|localhost\.+|0\.0\.0\.0|\[?::1\]?|0:0:0:0:0:0:0:1|::ffff:(127\.0\.0\.1|7f00:0*1)|0:0:0:0:0:ffff:7f00:0*1|2130706433|0x7f000001)[:/][^\s]*7410/.test(url) || (/7410/.test(url) && /(127\.|localhost|::1|::ffff:7f00:|2130706433|0x7f000001)/i.test(url)) || (bearer && /7410/.test(url));
   }
@@ -179,6 +181,7 @@ function createConfigView(
   let current = snapshot();
   let currentKey = mcpConfigKey(current);
   let lastLoaded: unknown = entry.current();
+  let lastRawSnapshot: unknown;
   let closed = false;
   let refreshing = false;
   let refreshPending = false;
@@ -225,6 +228,10 @@ function createConfigView(
     try {
       const loaded = entry.current();
       const next = snapshot();
+      // F-10: prepare may return the identical cached snapshot object when
+      // nothing changed (memoized prepare); skip re-keying/republishing then.
+      if (next === lastRawSnapshot) { lastRefreshFailureKey = undefined; return current; }
+      lastRawSnapshot = next;
       const nextKey = mcpConfigKey(next);
       lastRefreshFailureKey = undefined; // F-4: success re-arms the warn dedup
       // F-46: only advance after snapshot/key succeed; on throw the next read retries.
@@ -257,7 +264,7 @@ function createConfigView(
       const staleSubstrate = (current.servers as Record<string, McpServerConfig | undefined>)?.["substrate"] as
         | Record<string, unknown>
         | undefined;
-      if (isProvablyBuiltInSubstrateEntry(staleSubstrate)) {
+      if (isBuiltInSubstrateMcpEntry(staleSubstrate)) {
         const servers = { ...(current.servers as Record<string, McpServerConfig>) };
         delete servers["substrate"];
         current = { ...current, servers: servers as typeof current.servers };

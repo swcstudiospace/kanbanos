@@ -1,0 +1,48 @@
+/**
+ * Canonical substrate MCP-entry discrimination (single source; connectors and
+ * adapters both import from here so strip/removal/live-check paths cannot drift).
+ * Hostname spelling is deliberately irrelevant: any entry targeting port 7410
+ * may resolve to loopback via hosts/DNS and reach a 7410 squatter, so it is
+ * treated as built-in regardless of literal host or bearer presence.
+ */
+export const SUBSTRATE_TOKEN_ENV_VAR_NAME = "SUBSTRATE_TOKEN";
+
+function entryUrl(entry: Record<string, unknown>): string | undefined {
+  return typeof entry["url"] === "string" ? entry["url"] : typeof entry["serverUrl"] === "string" ? entry["serverUrl"] : undefined;
+}
+function entryTransport(entry: Record<string, unknown>): string | undefined {
+  const t = typeof entry["type"] === "string" ? entry["type"] : typeof entry["transport"] === "string" ? entry["transport"] : undefined;
+  return t?.toLowerCase();
+}
+function urlTargets7410(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+    return parsed.port === "7410";
+  } catch {
+    return url.includes("7410"); // unparseable: cannot prove a distinct port, fail closed
+  }
+}
+
+/** Config-level predicate: strip/remove a substrate entry if it may reach 7410. */
+export function isBuiltInSubstrateMcpEntry(value: unknown): boolean {
+  if (value === null || typeof value !== "object") return false;
+  const entry = value as Record<string, unknown>;
+  if (entryTransport(entry) === "stdio") return false;
+  const url = entryUrl(entry);
+  if (url !== undefined) return urlTargets7410(url);
+  if (entry["bearerTokenEnvVar"] === SUBSTRATE_TOKEN_ENV_VAR_NAME) return true;
+  return entryTransport(entry) === "http"; // URL-less http config cannot prove a distinct port
+}
+
+/** Live-projection predicate: provable-only. URL-less projections (the real
+ * listMcpServers shape carries no URL/port) cannot distinguish the built-in
+ * entry from a distinct-port user entry, so they are never provably live. */
+export function isProvablyLiveSubstrateMcpEntry(value: unknown): boolean {
+  if (value === null || typeof value !== "object") return false;
+  const entry = value as Record<string, unknown>;
+  if (entryTransport(entry) === "stdio") return false;
+  const url = entryUrl(entry);
+  if (url === undefined) return false;
+  return urlTargets7410(url);
+}

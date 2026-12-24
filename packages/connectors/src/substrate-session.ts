@@ -16,6 +16,7 @@ import {
   type SubstrateAttachState,
   type SubstrateMcpEntry,
 } from "./substrate-attach.js";
+// Canonical predicate parity: @kanbanos/shared/substrate-mcp-entry (adapters import it; logic below mirrors it exactly — any-host 7410, URL-less http config evictable, provable-only live check).
 
 export const SUBSTRATE_DEFAULT_URL = "http://127.0.0.1:7410/";
 /** Responder-identity header/value a genuine Substrate must present before any bearer is sent (F-11). */
@@ -25,6 +26,8 @@ export const SUBSTRATE_SERVICE_ID = "kanbanos-substrate";
 export const SUBSTRATE_CHALLENGE_HEADER = "x-kanbanos-substrate-challenge";
 export const SUBSTRATE_PROOF_HEADER = "x-kanbanos-substrate-proof";
 export const SUBSTRATE_MAX_PENDING_STEERING_REQUESTS = 16;
+/** F-8: cap responder bodies so a squatting loopback responder cannot exhaust host memory. */
+export const SUBSTRATE_MAX_RESPONSE_BYTES = 64 * 1024;
 /** F-45: bound steering message size so pending (≤16) cannot exhaust memory/context. */
 export const SUBSTRATE_MAX_STEERING_MESSAGE_LENGTH = 8192;
 export const SUBSTRATE_TOKEN_ENV_VAR = "SUBSTRATE_TOKEN";
@@ -285,7 +288,12 @@ function substrateHttpRoundTrip(
       (res) => {
         socket = (res.socket as Socket | undefined) ?? socket;
         const chunks: Buffer[] = [];
-        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        let received = 0;
+        res.on("data", (chunk: Buffer) => {
+          received += chunk.length;
+          if (received > SUBSTRATE_MAX_RESPONSE_BYTES) { fail(new SubstrateUnverifiedResponderError()); req.destroy(); return; }
+          chunks.push(chunk);
+        });
         res.on("end", () =>
           succeed({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks).toString("utf8"), socket }),
         );
@@ -1054,25 +1062,35 @@ export function isBuiltInSubstrateMcpEntry(value: unknown): boolean {
       // entry on the substrate port itself (any host, e.g. a DNS/hosts name
       // resolving to 127.0.0.1:7410), which must not present the token to a
       // 7410 squatter after toggle-off.
-      return (isLoopback7410Hostname(parsed.hostname) && parsed.port === "7410") || (bearer && parsed.port === "7410");
+      void bearer; void isLoopback7410Hostname;
+      return parsed.port === "7410"; // F-5: any host on 7410 may resolve to loopback
     } catch {
       // F-3: mirror adapters config-source fallback exactly, incl. IPv4-mapped forms.
       // Unparseable + bearer on a 7410-looking string cannot prove distinctness.
       return /(127\.0\.0\.1\.?|127\.\d+|localhost\.+|0\.0\.0\.0|\[?::1\]?|0:0:0:0:0:0:0:1|::ffff:(127\.0\.0\.1|7f00:0*1)|0:0:0:0:0:ffff:7f00:0*1|2130706433|0x7f000001)[:/][^\s]*7410/.test(url) || (/7410/.test(url) && /(127\.|localhost|::1|::ffff:7f00:|2130706433|0x7f000001)/i.test(url)) || (bearer && /7410/.test(url));
     }
   }
-  // URL-less: a SUBSTRATE_TOKEN-bearing config entry cannot prove a distinct
-  // port, so it is evictable; URL-less without bearer is kept at config level
-  // (the toolkit live-check separately fail-closes on the live projection).
+  // URL-less config (F-5): bearer or http transport cannot prove a distinct port, so evictable at config level.
   if (bearer) return true;
+  if (transport !== undefined && transport.toLowerCase() === "http") return true;
   // F-3: URL-less entries (the real listMcpServers() McpServerStatus projection
   // {status,transport,toolCount} and {type:'http'} without url) prove nothing: a
   // user-defined substrate entry on a distinct non-7410 port is indistinguishable
   // from the built-in entry in that projection. Treating URL-less as provably
   // built-in tagged such user entries provablyLive and evicted whole sessions on
-  // toggle-off even when the built-in entry was revoked. Provable-only here;
-  // config removal already keeps URL-less entries (hasUrl guard below).
+  // toggle-off even when the built-in entry was revoked. Provable-only here.
   return false;
+}
+
+/** F-4: provable-only live check — URL-less projections are never provably live. */
+export function isProvablyLiveSubstrateMcpEntry(value: unknown): boolean {
+  if (value === null || typeof value !== "object") return false;
+  const entry = value as Record<string, unknown>;
+  const t = typeof entry["type"] === "string" ? entry["type"] : typeof entry["transport"] === "string" ? entry["transport"] : undefined;
+  if (t !== undefined && t.toLowerCase() === "stdio") return false;
+  const url = typeof entry["url"] === "string" ? entry["url"] : typeof entry["serverUrl"] === "string" ? entry["serverUrl"] : undefined;
+  if (url === undefined) return false;
+  try { const p = new URL(url); return (p.protocol === "http:" || p.protocol === "https:") && p.port === "7410"; } catch { return url.includes("7410"); }
 }
 
 export function removeSubstrateMcpEntry<T extends { readonly type: string }>(

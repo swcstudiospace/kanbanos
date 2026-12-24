@@ -1,7 +1,7 @@
 // 五个内置工具的状态快照与开关（specs/five-tools-boot-runtime.md）。
 // 工具 id 就是内置 connector id，状态唯一来源是 ConnectorBootHandle 的快照；这里只做映射与严格校验，
 // 不持有状态、不持久化（持久化归 Host 偏好，Host 启动时用 toolkit/toggle 重放）。
-import { isBuiltInSubstrateMcpEntry, SubstrateUnknownSessionError, toolkitEntriesFromSnapshot } from "@kanbanos/connectors";
+import { isProvablyLiveSubstrateMcpEntry, SubstrateUnknownSessionError, toolkitEntriesFromSnapshot } from "@kanbanos/connectors";
 import {
   kanbanosProtocolErrorCodes,
   kanbanosSteeringPauseParamsSchema,
@@ -108,21 +108,10 @@ export async function receiveSubstrateSteering(
  * provably targeting loopback 7410 — `isBuiltInSubstrateMcpEntry` — evicts.
  */
 export function isLiveSubstrateMcpEntryStillPresent(entry: unknown): boolean {
-  if (entry === undefined || entry === null || typeof entry !== "object") return false;
-  const record = entry as Record<string, unknown>;
-  const transport = typeof record["type"] === "string" ? record["type"] : typeof record["transport"] === "string" ? record["transport"] : undefined;
-  if (transport !== undefined && transport.toLowerCase() === "stdio") return false;
-  if (isBuiltInSubstrateMcpEntry(entry)) return true;
-  const url = typeof record["url"] === "string" ? record["url"] : typeof record["serverUrl"] === "string" ? record["serverUrl"] : undefined;
-  if (url !== undefined) return false; // parseable/unparseable distinct URL already decided by predicate
-  // URL-less live projection ({status,transport,toolCount}): fail closed.
-  // A connected/connecting (or status-less) non-stdio entry after a
-  // revocation reload proves nothing about distinctness, so removal is
-  // NOT proved — treat as still present (caller retries/evicts). Only a
-  // terminal non-live status proves the entry is unreachable.
-  const status = typeof record["status"] === "string" ? record["status"].toLowerCase() : undefined;
-  if (status === "disconnected" || status === "disabled" || status === "failed" || status === "untrusted") return false;
-  return status === "connected" || status === "connecting" || status === undefined;
+  // Provable-only (F-4): URL-less listMcpServers projections carry no port, so
+  // a distinct-port user entry is indistinguishable from the built-in one and
+  // must never evict the whole session. Only a URL provably targeting 7410 counts.
+  return isProvablyLiveSubstrateMcpEntry(entry);
 }
 
 export async function toggleToolkitTool(
@@ -174,7 +163,31 @@ export async function toggleToolkitTool(
           // F-7: transient verification failures (reload/list unavailable or throwing)
           // report applied=false via allSettled but must NOT evict/destroy the session.
           // Only a provably-still-live built-in entry (tagged above) evicts.
-          if (!(error instanceof Error) || (error as { provablyLive?: boolean }).provablyLive !== true) throw error;
+          if (!(error instanceof Error) || (error as { provablyLive?: boolean }).provablyLive !== true) {
+            // F-3: unverified revocation must not strand the session reachable
+            // to a 7410 squatter — retry reload/list with backoff, then evict.
+            void (async () => {
+              for (const delayMs of [25, 50, 100]) {
+                await new Promise((r) => setTimeout(r, delayMs));
+                if (!context.sessions.has(sessionId)) return;
+                try {
+                  if (record.app.reloadWorkspaceMcpTrust === undefined || typeof record.app.listMcpServers !== "function") continue;
+                  await record.app.reloadWorkspaceMcpTrust();
+                  const live2 = await record.app.listMcpServers();
+                  const e2 = live2 !== null && typeof live2 === "object" ? (live2 as Record<string, unknown>)["substrate"] : undefined;
+                  if (!isLiveSubstrateMcpEntryStillPresent(e2)) return; // revocation proved
+                } catch { /* keep retrying */ }
+              }
+              if (!context.sessions.has(sessionId)) return;
+              try { context.substrate?.endSession?.(sessionId); } catch { /* eviction continues */ }
+              context.sessions.delete(sessionId);
+              try { abortMcpUiToolCallsForSession(sessionId); clearMcpUiAppToolsForSession(context, sessionId); } catch { /* eviction continues */ }
+              try { await context.v4Gateway?.releaseSessionProjection(sessionId); } catch { /* eviction continues */ }
+              try { await context.v4Gateway?.finishSessionRelease(sessionId); } catch { /* eviction continues */ }
+              try { await record.app.close?.(); } catch { /* eviction already dropped the record */ }
+            })();
+            throw error;
+          }
           // F-76/F-2: deregister substrate and drop the record synchronously
           // (single delete) before any await, mirroring server
           // evictSessionForFailedMcpRevocation — a hanging gateway release must

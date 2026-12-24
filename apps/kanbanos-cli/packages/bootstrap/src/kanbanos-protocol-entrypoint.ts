@@ -1537,7 +1537,12 @@ export async function runKanbanOSProtocolAgent(
               // suppresses publishing in #runAttach. Keep the trusted marker
               // and retry on a timer until it succeeds or the epoch ends
               // (transition/endSession deletes the epoch, stopping the retry).
+              // F-9: exponential backoff (1s→30s) with consecutive-failure log dedup.
+              let retryAttempt = 0;
+              let lastRetryFailureKey: string | undefined;
               const retryTrustedRefresh = (): void => {
+                const delayMs = Math.min(1_000 * 2 ** retryAttempt, 30_000);
+                retryAttempt += 1;
                 const timer = setTimeout(() => {
                   if (substrateMcpEpochBySession.get(status.sessionId) !== epoch) return;
                   void (async () => {
@@ -1545,15 +1550,19 @@ export async function runKanbanOSProtocolAgent(
                       await serverForCleanup?.refreshSessionMcpTrust(status.sessionId);
                     } catch (retryError) {
                       if (substrateMcpEpochBySession.get(status.sessionId) !== epoch) return;
-                      logger.warn("Substrate session MCP trust refresh retry failed; rescheduling", {
-                        event: "kanbanos_protocol.substrate.mcp_trust_refresh_retry_failed",
-                        sessionId: status.sessionId,
-                        errorType: retryError instanceof Error ? retryError.name : typeof retryError,
-                      });
+                      const failureKey = `${retryError instanceof Error ? retryError.name : typeof retryError}:${retryError instanceof Error ? retryError.message : String(retryError)}`;
+                      if (failureKey !== lastRetryFailureKey) {
+                        lastRetryFailureKey = failureKey;
+                        logger.warn("Substrate session MCP trust refresh retry failed; rescheduling", {
+                          event: "kanbanos_protocol.substrate.mcp_trust_refresh_retry_failed",
+                          sessionId: status.sessionId,
+                          errorType: retryError instanceof Error ? retryError.name : typeof retryError,
+                        });
+                      }
                       retryTrustedRefresh();
                     }
                   })();
-                }, 1_000);
+                }, delayMs);
                 timer.unref?.();
               };
               retryTrustedRefresh();

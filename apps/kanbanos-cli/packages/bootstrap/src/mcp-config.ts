@@ -221,7 +221,7 @@ export function resolveEffectiveMcpConfiguration(input: {
   explicit?: Partial<McpConfigurationSnapshot>;
   builtInServers?: Record<string, McpServerConfig>;
   computerUse?: boolean;
-  /** Substrate 就绪时合并内置 substrate http 入口（最低优先级：用户/插件同名服务器优先），缺省不合并。 */
+  /** F-11: no built-in substrate entry is auto-merged (spec §7); `false` only removes 7410 entries, `true`/absent merges nothing. */
   substrateEnabled?: boolean;
 }): { configuredServers: Record<string, McpServerConfig>; mcp: McpConfigurationSnapshot } {
   // F-51: JS callers may pass null/non-object server maps; `"substrate" in null` and

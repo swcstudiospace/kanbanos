@@ -57,23 +57,29 @@ export async function createAppMcpConfigurationSource(input: {
     defaultEnabledPlugins: new Set(DEFAULT_ENABLED_OFFICIAL_PLUGIN_IDS),
     logger: input.logger,
     prepare(servers, pluginServers, enabled) {
-      const effective = resolveEffectiveMcpConfiguration({
-        enabled,
-        servers,
-        pluginServers,
-        explicit: options.runtimeConfig?.mcp,
-        builtInServers: input.builtInMcpServers,
-        computerUse: input.runtimeFeatures?.computerUse === true,
-        // 协议入口在会话创建时按 Substrate 注册表开关写入 KANBANOS_SUBSTRATE_ENABLED
-        // （kanbanos-protocol-entrypoint.ts，字面量勿单方改名）：启用才合并内置
-        // substrate http 入口（最低优先级、同名不重复），非协议入口缺省不合并。
-        // F-34: tri-state — absent env (non-protocol embedding) stays undefined (never evicts);
-        // only an explicit "0" from the protocol getter counts as toggle-off.
-        substrateEnabled:
-          options.env?.["KANBANOS_SUBSTRATE_ENABLED"] === undefined
-            ? undefined
-            : options.env["KANBANOS_SUBSTRATE_ENABLED"] === "1",
-      });
+      // F-10: memoize on input identity + cheap getter values so frequent
+      // getSnapshot reads do not redo full assembly when nothing changed.
+      // F-11: substrateEnabled only drives toggle-off removal; no built-in
+      // substrate entry is auto-merged when enabled (phoenix-supervision §7).
+      const substrateEnabled =
+        options.env?.["KANBANOS_SUBSTRATE_ENABLED"] === undefined
+          ? undefined
+          : options.env["KANBANOS_SUBSTRATE_ENABLED"] === "1";
+      const computerUse = input.runtimeFeatures?.computerUse === true;
+      const explicit = options.runtimeConfig?.mcp;
+      const cache = (prepare as unknown as { _cache?: unknown })._cache as
+        | { servers: unknown; pluginServers: unknown; enabled: unknown; substrateEnabled: unknown; computerUse: unknown; explicit: unknown; result: ReturnType<typeof resolveEffectiveMcpConfiguration> }
+        | undefined;
+      let effective: ReturnType<typeof resolveEffectiveMcpConfiguration>;
+      if (cache && cache.servers === servers && cache.pluginServers === pluginServers && cache.enabled === enabled && cache.substrateEnabled === substrateEnabled && cache.computerUse === computerUse && cache.explicit === explicit) {
+        effective = cache.result;
+      } else {
+        effective = resolveEffectiveMcpConfiguration({
+          enabled, servers, pluginServers, explicit,
+          builtInServers: input.builtInMcpServers, computerUse, substrateEnabled,
+        });
+        (prepare as unknown as { _cache?: unknown })._cache = { servers, pluginServers, enabled, substrateEnabled, computerUse, explicit, result: effective };
+      }
       const broker =
         effective.mcp.servers.node_repl?.type === "stdio"
           ? input.getNodeReplBrowserBroker?.()

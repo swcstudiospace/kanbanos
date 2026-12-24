@@ -246,6 +246,14 @@ function assertBinaryArgsClean(args: readonly string[], bearerToken?: string): v
     }
     void PHOENIX_ARGS_SECRET_FLAG_PATTERN;
   }
+  // F-7: a bearer split across argv entries (even sub-12-char chunks, with
+  // separators) is still visible in listings and reassemblable by the child.
+  if (bearer !== "") {
+    const joined = args.join("");
+    const joinedAlnum = joined.replace(/[^a-z0-9]/gi, "");
+    const needles = [bearer, ...encoded];
+    if (needles.some((n) => n !== "" && (joined.includes(n) || joinedAlnum.toLowerCase().includes(n.toLowerCase()) || joinedAlnum.toLowerCase().includes(Buffer.from(n).toString("hex"))))) reject();
+  }
 }
 function scrubbedBaseEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
@@ -871,7 +879,8 @@ export class PhoenixSupervisor {
         (response) => {
           socket = (response.socket as Socket | undefined) ?? socket;
           const chunks: Buffer[] = [];
-          response.on("data", (chunk: Buffer) => chunks.push(chunk));
+          let received = 0;
+          response.on("data", (chunk: Buffer) => { received += chunk.length; if (received > 64 * 1024) { fail(new Error("phoenix readiness probe response too large")); request.destroy(); return; } chunks.push(chunk); });
           response.on("end", () =>
             succeed({ status: response.statusCode ?? 0, headers: response.headers, socket }),
           );

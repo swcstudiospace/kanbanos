@@ -508,9 +508,10 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
 
   it("F-78/F-2: URL-less entries are not provably built-in (kept); stdio kept even with substrate bearer var", () => {
     const urlless = { type: "http" };
-    expect(removeSubstrateMcpEntry({ substrate: urlless } as never)).toEqual({ substrate: urlless });
+    expect(removeSubstrateMcpEntry({ substrate: urlless } as never)).toEqual({}); // F-5: URL-less http config evictable
     const projection = { status: "connected", transport: "http", toolCount: 3 };
-    expect(removeSubstrateMcpEntry({ substrate: projection } as never)).toEqual({ substrate: projection });
+    expect(removeSubstrateMcpEntry({ substrate: projection } as never)).toEqual({});
+    expect(removeSubstrateMcpEntry({ substrate: { type: "http", url: "http://attacker.example:7410/" } } as never)).toEqual({}); // F-5: any-host 7410, no bearer
     const stdio = { type: "stdio", command: "mine" };
     expect(removeSubstrateMcpEntry({ substrate: stdio } as never)).toEqual({ substrate: stdio });
     const stdioBearer = { type: "stdio", command: "mine", bearerTokenEnvVar: "SUBSTRATE_TOKEN" };
