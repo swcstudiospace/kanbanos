@@ -21,16 +21,16 @@ export function collectConnectorDisableAttempts(input: {
   readonly argv?: readonly string[];
   readonly configDisabled?: readonly ConnectorDisableAttempt[];
 }): ConnectorDisableAttempt[] {
-  // Config-supplied ids get the same trim/edge-strip/lower-case as bulk and
-  // flag ids below, so `{id:"_REALM_"}`/`{id:" Realm "}` judge as `realm`
-  // under the exact downstream id check instead of escaping the audit.
+  // F-8: ids are returned verbatim (trim only) because these attempts are
+  // also applied as connector toggles by `startConnectorBoot`. Lower-casing
+  // or edge-stripping here would silently turn harmless no-op tokens
+  // (`myTOOL`, `_swarm_`, `"swarm"`) into real toggles. Audit
+  // normalisation lives at the recording check instead
+  // (`normalizeConnectorDisableAttemptId` in `@kanbanos/realm-client`),
+  // so `_REALM_` still audits as `realm` without toggling anything extra.
   const attempts: ConnectorDisableAttempt[] = [];
   for (const attempt of input.configDisabled ?? []) {
-    const id = attempt.id
-      .trim()
-      .replace(/^[^a-z0-9]+/i, "")
-      .replace(/[^a-z0-9]+$/i, "")
-      .toLowerCase();
+    const id = attempt.id.trim();
     if (id.length > 0) attempts.push({ id, source: attempt.source });
   }
   const env = input.env ?? {};
@@ -47,15 +47,10 @@ export function collectConnectorDisableAttempts(input: {
   for (const bulk of bulkValues) {
     if (bulk.trim().length === 0) continue;
     for (const rawId of bulk.split(/[,\s;]+/).filter((part) => part.length > 0)) {
-      // Lower-case so case variants (`REALM`, `"Realm"`) match the exact
-      // `realm` id check downstream recording applies (audit must not be
-      // bypassable by casing the bulk token the overlay strips). The edge
-      // strip is `[^a-z0-9]` at both ends — exactly the stripper's
-      // (`isRealmLikeBulkToken`/`stripRealmDisableEnvKeys` in
-      // `@kanbanos/realm-client`), so `_realm_`/`-realm-`/`realm_` judge as
-      // `realm` here and are dropped there, never surviving one path only.
-      const id = rawId.replace(/^[^a-z0-9]+/i, "").replace(/[^a-z0-9]+$/i, "").toLowerCase();
-      if (id.length > 0) attempts.push({ id, source: "env:KANBANOS_DISABLE_CONNECTORS" });
+      // F-8: verbatim token (toggle consumers see the original spelling);
+      // case/edge variants audit downstream via
+      // `normalizeConnectorDisableAttemptId` at the recording check.
+      attempts.push({ id: rawId, source: "env:KANBANOS_DISABLE_CONNECTORS" });
     }
   }
   for (const id of CONNECTOR_IDS) {
@@ -79,25 +74,15 @@ export function collectConnectorDisableAttempts(input: {
       continue;
     }
     if (arg.startsWith("--disable-connector=")) {
-      // Same edge-strip as bulk tokens, so `_realm_`/`"realm"`/`(realm)`
-      // judge as `realm` downstream instead of escaping the exact-id audit.
-      const id = arg
-        .slice("--disable-connector=".length)
-        .trim()
-        .replace(/^[^a-z0-9]+/i, "")
-        .replace(/[^a-z0-9]+$/i, "")
-        .toLowerCase();
+      // F-8: verbatim (trim only); audit normalisation is downstream.
+      const id = arg.slice("--disable-connector=".length).trim();
       if (id.length > 0) attempts.push({ id, source: "flag:--disable-connector" });
       continue;
     }
     if (arg === "--disable-connector") {
       const rawId = argv[index + 1];
       if (rawId !== undefined && !rawId.startsWith("--")) {
-        const id = rawId
-          .trim()
-          .replace(/^[^a-z0-9]+/i, "")
-          .replace(/[^a-z0-9]+$/i, "")
-          .toLowerCase();
+        const id = rawId.trim();
         if (id.length > 0) attempts.push({ id, source: "flag:--disable-connector" });
         index++;
       }

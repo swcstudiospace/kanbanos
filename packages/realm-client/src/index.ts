@@ -10,6 +10,7 @@ export {
   RUNTIME_ENV_KEY,
   applyRealmEnvOverlay,
   assertRealmPortsAllowed,
+  normalizeConnectorDisableAttemptId,
   normalizeRuntimeEnv,
   parseRealmModeEnv,
   realmModeEnvValue,

@@ -123,7 +123,10 @@ export class RealmPlugin {
         ...(options.realmCliPath === undefined ? {} : { realmCliPath: options.realmCliPath }),
         ...(options.realmCommand === undefined ? {} : { realmCommand: options.realmCommand }),
         ...(options.nodeCommand === undefined ? {} : { nodeCommand: options.nodeCommand }),
-        ...(options.env === undefined ? {} : { env: options.env }),
+        // F-6: spawn from the same snapshot mode() resolves from, so a
+        // later mutation of the caller's env / process.env cannot make
+        // transport and mode() describe different envs.
+        env: this.#realmEnv as NodeJS.ProcessEnv,
         ...(options.settleTimeoutMs === undefined
           ? {}
           : { settleTimeoutMs: options.settleTimeoutMs }),
@@ -164,6 +167,9 @@ export class RealmPlugin {
     );
     if (!negotiated.ok) {
       this.#lifecycle = "DISABLED";
+      // F-6: a DISABLED plugin will never probe, so give mode() a defined
+      // fail-closed value instead of `undefined` forever.
+      this.#mode = "read_only";
       this.#health = "DISABLED";
       this.#healthReason = negotiated.reason;
       this.#disabledReason = negotiated.reason;
@@ -255,6 +261,13 @@ export class RealmPlugin {
 
   async close(): Promise<void> {
     this.#closed = true;
+    // F-6: closing before the first probe settles must still leave a
+    // defined (fail-closed, env-aware) mode, not `undefined` forever.
+    this.#mode ??= resolveRealmMode(
+      this.#realmEnv,
+      { kind: "creation_failed", reason: "plugin closed before first probe" },
+      { honourExplicitReadOnly: this.#honourExplicitReadOnly },
+    ).mode;
     if (this.#ownsTransport && this.#transport.close !== undefined) await this.#transport.close();
   }
 
@@ -323,10 +336,16 @@ export class RealmPlugin {
     const provision: ProvisionOutcome =
       probe.kind === "active"
         ? { kind: "active" }
-        : { kind: "creation_failed", reason: probe.detail ?? "daemon status unavailable" };
+        : {
+            kind: "creation_failed",
+            reason: `${probe.kind}: ${probe.detail ?? "daemon status unavailable"}`,
+          };
     this.#mode = resolveRealmMode(this.#realmEnv, provision, {
       honourExplicitReadOnly: this.#honourExplicitReadOnly,
     }).mode;
+    // F-6: closed/disabled while the probe was in flight — mode above is
+    // the defined outcome; do not discover into a terminal lifecycle.
+    if (this.#closed || this.#lifecycle === "DISABLED") return;
     if (probe.kind === "absent" || probe.kind === "unreachable") {
       const detail = `${probe.kind}: ${probe.detail ?? "daemon status unavailable"}`;
       this.#lastBootFailure = { code: probe.kind.toUpperCase(), detail };

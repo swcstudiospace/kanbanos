@@ -770,13 +770,21 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
     expect(resolveRealmMode({ ...env, kanbanos_runtime_env: undefined }, failed).mode).toBe("off");
   });
 
-  it("F-7: an undefined-only bulk key is preserved present-but-empty, not deleted to unset", () => {
+  it("F-7: an undefined-only bulk key is deleted to unset, uniformly with realm-only/punctuation-only lists", () => {
     const plan = resolveRealmEnvOverlay({});
     const variant = applyRealmEnvOverlay({ kanbanos_disable_connectors: undefined }, plan);
-    expect(REALM_DISABLE_CONNECTORS_ENV_KEY in variant).toBe(true);
-    expect(variant[REALM_DISABLE_CONNECTORS_ENV_KEY]).toBe("");
+    expect(REALM_DISABLE_CONNECTORS_ENV_KEY in variant).toBe(false);
+    expect("kanbanos_disable_connectors" in variant).toBe(false);
     const canonical = applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: undefined }, plan);
-    expect(canonical[REALM_DISABLE_CONNECTORS_ENV_KEY]).toBe("");
+    expect(REALM_DISABLE_CONNECTORS_ENV_KEY in canonical).toBe(false);
+    for (const bulk of ["", "  ", ";; ,,", "realm", "_REALM_"]) {
+      expect(REALM_DISABLE_CONNECTORS_ENV_KEY in applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: bulk }, plan)).toBe(false);
+    }
+    // Realm-only with an undefined sibling: same deleted outcome.
+    expect(
+      REALM_DISABLE_CONNECTORS_ENV_KEY in
+        applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "realm", kanbanos_disable_connectors: undefined }, plan),
+    ).toBe(false);
     // A defined sibling still canonicalises and drops the undefined variant.
     const mixed = applyRealmEnvOverlay(
       { KANBANOS_DISABLE_CONNECTORS: "swarm", kanbanos_disable_connectors: undefined },

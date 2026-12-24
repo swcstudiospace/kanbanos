@@ -320,6 +320,31 @@ describe("RealmPlugin registration, discovery and health", () => {
     expect(h.plugin.mode()).toBe("on");
   });
 
+  it("F-6: mode() is defined for a DISABLED plugin and after close-before-probe, and omitted-env snapshot ignores later process.env mutation", async () => {
+    const disabled = harness({
+      autoDiscover: true,
+      hostContract: { version: "2.0.0", supportedMajors: [2] },
+    });
+    expect(disabled.plugin.state().lifecycle).toBe("DISABLED");
+    expect(disabled.plugin.mode()).toBe("read_only");
+    const closedEarly = harness({ env: { KANBANOS_REALM: "on" } });
+    await closedEarly.plugin.close();
+    expect(closedEarly.plugin.mode()).toBe("read_only");
+    const saved = process.env.KANBANOS_REALM;
+    process.env.KANBANOS_REALM = "on";
+    try {
+      const omitted = harness();
+      process.env.KANBANOS_REALM = "off";
+      process.env.KANBANOS_RUNTIME_ENV = "development";
+      await omitted.plugin.refresh();
+      expect(omitted.plugin.mode()).toBe("on");
+    } finally {
+      if (saved === undefined) delete process.env.KANBANOS_REALM;
+      else process.env.KANBANOS_REALM = saved;
+      delete process.env.KANBANOS_RUNTIME_ENV;
+    }
+  });
+
   it("registers synchronously, refuses invocations while discovery is pending, then discovers and records fingerprint", async () => {
     const h = harness();
     expect(h.plugin.state()).toMatchObject({ lifecycle: "REGISTERED", health: "REGISTERED" });

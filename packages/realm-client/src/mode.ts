@@ -106,9 +106,9 @@ export function stripRealmDisableEnvKeys(result: Record<string, string | undefin
       delete result[key];
     } else if (lower === REALM_DISABLE_CONNECTORS_ENV_KEY.toLowerCase()) {
       if (result[key] === undefined) {
-        // F-7: a present-but-undefined bulk key carries no tokens; defer
-        // deletion so present-but-empty semantics survive when it is the
-        // only bulk key instead of collapsing to unset.
+        // F-7: a present-but-undefined bulk key carries no tokens and is
+        // indistinguishable from unset for consumers; delete it uniformly
+        // (never resurrect it as a canonical present-but-empty key).
         undefinedBulkKeys.push(key);
         continue;
       }
@@ -181,16 +181,24 @@ export function stripRealmDisableEnvKeys(result: Record<string, string | undefin
     // remove the just-assigned kept tokens.
     for (const key of undefinedBulkKeys) delete result[key];
     result[REALM_DISABLE_CONNECTORS_ENV_KEY] = bulkValue.replace(/[,\s;]+$/, "");
-  } else if (sawRealmLikeBulkToken && undefinedBulkKeys.length === 0) {
-    // Realm-only: every token dropped, key deleted (never present-but-empty).
-    // An undefined sibling falls through and preserves present-but-empty.
-  } else if (sawBulkDisableList || undefinedBulkKeys.length > 0) {
-    // No kept token and no realm token (empty/whitespace/punctuation-only
-    // or undefined-only): preserve present-but-empty on the canonical key.
-    // Keyed on the kept/realm outcome, never on raw content.
+  } else {
+    // F-7: no kept token (realm-only, empty/whitespace/punctuation-only,
+    // or undefined-only): delete every bulk key uniformly. `''` is not
+    // equivalent to unset downstream, and assigning it would resurrect a
+    // canonical key the input never carried under that name.
     for (const key of undefinedBulkKeys) delete result[key];
-    result[REALM_DISABLE_CONNECTORS_ENV_KEY] = "";
   }
+}
+
+/**
+ * Audit normalisation for one disable-attempt id: trim, edge-strip
+ * `[^a-z0-9]` at both ends, then lower-case — exactly the stripper's realm
+ * judgement (`isRealmLikeBulkToken`). Applied only at recording checks
+ * (F-8), never to ids returned to toggle consumers, so `_REALM_` audits
+ * as `realm` while remaining a harmless no-op toggle verbatim.
+ */
+export function normalizeConnectorDisableAttemptId(id: string): string {
+  return id.trim().replace(/^[^a-z0-9]+/i, "").replace(/[^a-z0-9]+$/i, "").toLowerCase();
 }
 
 /**
@@ -616,7 +624,9 @@ export function recordRealmDisableAttempts(
   // it, so a throwing sink does not consume it.
   const seenRealmSources = new Set<string>();
   for (const attempt of attempts) {
-    if (attempt.id.toLowerCase() !== "realm") continue;
+    // F-8: audit normalisation (edge-strip + lower-case) lives here, not
+    // in the collector, so verbatim toggle ids cannot escape the audit.
+    if (normalizeConnectorDisableAttemptId(attempt.id) !== "realm") continue;
     if (seenRealmSources.has(attempt.source)) continue;
     sink.record(attempt.source);
     seenRealmSources.add(attempt.source);

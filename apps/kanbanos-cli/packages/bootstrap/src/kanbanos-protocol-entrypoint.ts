@@ -6,9 +6,11 @@ import {
   parseRealmModeEnv,
   realmModeEnvValue,
   realmModeClaimFromEnv,
+  normalizeConnectorDisableAttemptId,
   recordRealmDisableAttempts,
   resolveRealmEnvOverlay,
   type RealmEnvOverlayResolution,
+  type RealmMode,
 } from "@kanbanos/realm-client";
 import { createRealmPlugin } from "@kanbanos/realm-client/plugin";
 import { createOfficialPluginPreparation } from "./app/bundled-plugins.js";
@@ -245,7 +247,7 @@ export function recordProtocolRealmDisableAttemptsOnFailure(input: {
     // recorded before the throw are filtered (Realm attempts only, as
     // before, so a non-Realm attempt sharing a source cannot consume it).
     const attempts = (input.attempts ?? input.collectAttempts?.() ?? []).filter((attempt) => {
-      if (attempt.id.toLowerCase() !== "realm") return true;
+      if (normalizeConnectorDisableAttemptId(attempt.id) !== "realm") return true;
       return !alreadyRecorded.has(attempt.source);
     });
     const recorded = recordProtocolRealmDisableAttempts({
@@ -368,19 +370,34 @@ export function buildPerSessionRealmEnv(input: {
   );
 }
 
-/** F-4: copies `sessionEnv` with the effective mode from the env the per-session plugin was built from, so plugin and session env cannot disagree. An unset plugin env stays unset (provision-derived), never relabelled `read_only`. */
+/**
+ * F-4/F-5: copies `sessionEnv` with the effective mode for the session.
+ * When `options.resolvedMode` is supplied (the per-session plugin's actual
+ * `mode()`), it wins over the plugin-built env's claim: a provision
+ * failure that downgraded the plugin `on` -> `read_only` must be written
+ * to the session env, and a not-yet-probed (`undefined`) mode fails
+ * closed to `read_only` instead of forwarding a claimed `on`. Without
+ * options (legacy callers/tests), the plugin-built env's canonical claim
+ * is used and an unset claim stays unset (provision-derived).
+ */
 export function narrowSessionEnvToRealmEnv(
   sessionEnv: Readonly<Record<string, string | undefined>>,
   narrowedRealmEnv: Readonly<Record<string, string | undefined>>,
+  options?: { readonly resolvedMode?: RealmMode },
 ): Record<string, string | undefined> {
-  const effective = parseRealmModeEnv(narrowedRealmEnv[REALM_ENV_KEY]);
+  const hasResolved = options !== undefined && "resolvedMode" in options;
+  const effective = hasResolved
+    ? options.resolvedMode
+    : parseRealmModeEnv(narrowedRealmEnv[REALM_ENV_KEY]);
   const result: Record<string, string | undefined> = { ...sessionEnv };
   for (const key of Object.keys(result)) {
     if (key.toLowerCase() === REALM_ENV_KEY.toLowerCase()) delete result[key];
   }
-  // Keep unset unset (provision-derived), matching the doc above; only a
-  // missing plan already pinned `read_only` in the plugin env itself.
-  if (effective !== undefined) result[REALM_ENV_KEY] = realmModeEnvValue(effective);
+  if (hasResolved) {
+    result[REALM_ENV_KEY] = realmModeEnvValue(effective ?? "read_only");
+  } else if (effective !== undefined) {
+    result[REALM_ENV_KEY] = realmModeEnvValue(effective);
+  }
   return result;
 }
 
@@ -398,6 +415,8 @@ export function narrowSessionEnvToRealmEnv(
  */
 const inFlightPerSessionDisposals = new WeakMap<object, Promise<void>>();
 const pendingPerSessionCloses = new WeakMap<object, Promise<void>>();
+/** F-4: resolves only after the settlement handler has run, so shared waiters reading the WeakSets after awaiting it observe the actual close outcome, not timing-dependent state. */
+const settledPerSessionCloses = new WeakMap<object, Promise<void>>();
 const successfullyDisposedPerSessionPlugins = new WeakSet<object>();
 /** Close succeeded but registry removal may still be pending (e.g. frozen array): retry removal without re-closing. */
 const closedPerSessionPlugins = new WeakSet<object>();
@@ -468,30 +487,40 @@ export async function disposePerSessionRealmPlugin(
   // still closing.
   const inFlight = inFlightPerSessionDisposals.get(plugin);
   if (inFlight !== undefined) {
-    // Resolve through the pending close with THIS caller's bound, never
-    // the owner's bounded attempt: an unbounded caller sharing a timed-out
-    // owner must wait for the close itself, and a bounded caller sharing
-    // an unbounded owner must time out at its own bound instead of hanging.
-    const sharedPendingClose = pendingPerSessionCloses.get(plugin);
-    if (sharedPendingClose !== undefined) {
+    // F-4: resolve through the settlement promise (which completes only
+    // after the settlement handler has marked the WeakSets) with THIS
+    // caller's bound, never the owner's bounded attempt: a timed-out
+    // owner's attempt rejects while its close is still pending, and
+    // reading the WeakSets then would return timing-dependent state.
+    const sharedSettled =
+      settledPerSessionCloses.get(plugin) ?? pendingPerSessionCloses.get(plugin);
+    if (sharedSettled !== undefined) {
       try {
-        await awaitBounded(sharedPendingClose);
+        await awaitBounded(sharedSettled);
       } catch (error) {
         report(error);
         return false;
       }
       return successfullyDisposedPerSessionPlugins.has(plugin);
     }
-    // No pending close: settlement already ran, so the outcome is in the
-    // WeakSets. Never race the owner's (possibly already-rejected or
-    // timed-out) attempt as this caller's result or report it again
-    // (the owner owns reporting, incl. any frozen-registry error from
-    // settlement); swallow and re-read state so the shared result cannot
-    // depend on arrival timing versus a close succeeding in a later sweep.
+    // No settlement/pending captured: await the owner's attempt (owner
+    // owns reporting), then re-check for a retained pending/settled close
+    // (owner timed out before settlement) and await that before reading
+    // state, so the returned boolean is the actual close outcome.
     try {
       await inFlight;
     } catch {
       // Owner reports the attempt failure; this caller only observes state.
+    }
+    const lateSettled =
+      settledPerSessionCloses.get(plugin) ?? pendingPerSessionCloses.get(plugin);
+    if (lateSettled !== undefined) {
+      try {
+        await awaitBounded(lateSettled);
+      } catch (error) {
+        report(error);
+        return false;
+      }
     }
     return successfullyDisposedPerSessionPlugins.has(plugin);
   }
@@ -501,7 +530,8 @@ export async function disposePerSessionRealmPlugin(
   // `finally` sweep can retry.
   // A timed-out close may still be running (F-4): await that same pending
   // close instead of invoking `close()` a second time concurrently.
-  const pendingClose = pendingPerSessionCloses.get(plugin);
+  const pendingClose =
+    settledPerSessionCloses.get(plugin) ?? pendingPerSessionCloses.get(plugin);
   if (pendingClose !== undefined) {
     try {
       await awaitBounded(pendingClose);
@@ -559,10 +589,15 @@ export async function disposePerSessionRealmPlugin(
   // registry here too, so a close completing after a caller's timeout
   // does not linger until the startup sweep; on failure clear the attempt
   // so a later sweep can retry, keeping the entry registered meanwhile.
-  closing.then(
+  // F-4: `settled` resolves after this handler completes; shared waiters
+  // await it (not raw `closing`) so their WeakSet read is post-settlement.
+  const settled = closing.then(
     () => {
       if (pendingPerSessionCloses.get(plugin) === closing) {
         pendingPerSessionCloses.delete(plugin);
+      }
+      if (settledPerSessionCloses.get(plugin) === settled) {
+        settledPerSessionCloses.delete(plugin);
       }
       attemptedPerSessionDisposals.delete(plugin);
       closedPerSessionPlugins.add(plugin);
@@ -572,6 +607,9 @@ export async function disposePerSessionRealmPlugin(
       if (pendingPerSessionCloses.get(plugin) === closing) {
         pendingPerSessionCloses.delete(plugin);
       }
+      if (settledPerSessionCloses.get(plugin) === settled) {
+        settledPerSessionCloses.delete(plugin);
+      }
       // Always clear the attempted mark once the close has settled
       // (rejected), even if it timed out first: the pending close is gone,
       // so a later retry cannot run concurrently with it and stays safe.
@@ -579,6 +617,7 @@ export async function disposePerSessionRealmPlugin(
       attemptedPerSessionDisposals.delete(plugin);
     },
   );
+  settledPerSessionCloses.set(plugin, settled);
   const attempt = (async () => {
     const timeoutMs = options?.closeTimeoutMs;
     if (timeoutMs === undefined) {
@@ -1439,7 +1478,11 @@ export async function runKanbanOSProtocolAgent(
           collectMergedPerSessionDisableAttempts(telemetryEnv, appOptions.env);
         try {
           perSessionDisableAttempts = collectPerSessionDisableAttempts();
-          if (perSessionDisableAttempts.some((attempt) => attempt.id.toLowerCase() === "realm")) {
+          if (
+            perSessionDisableAttempts.some(
+              (attempt) => normalizeConnectorDisableAttemptId(attempt.id) === "realm",
+            )
+          ) {
             recordProtocolRealmDisableAttempts({
               attempts: perSessionDisableAttempts,
               realmPlugin,
@@ -1512,7 +1555,7 @@ export async function runKanbanOSProtocolAgent(
             sessionEnv,
             plan: appRealmEnvPlan,
           });
-          const effectiveRealmMode = perSessionRealmClaim(narrowedRealmEnv);
+          let effectiveRealmMode = perSessionRealmClaim(narrowedRealmEnv);
           // Guard: never provision concurrently with the cleared startup
           // plugin's close. Awaiting its bounded disposal (then a bounded
           // re-dispose that awaits any retained pending close) serializes
@@ -1545,7 +1588,9 @@ export async function runKanbanOSProtocolAgent(
           // Replay them through the new plugin — the natural audit owner
           // for this session — so they reach its recordDisableAttempt seam.
           if (
-            perSessionDisableAttempts?.some((attempt) => attempt.id.toLowerCase() === "realm")
+            perSessionDisableAttempts?.some(
+              (attempt) => normalizeConnectorDisableAttemptId(attempt.id) === "realm",
+            )
           ) {
             const replayed: string[] = [];
             try {
@@ -1556,7 +1601,18 @@ export async function runKanbanOSProtocolAgent(
                 warn: warnPerSessionRealmDisableAttempt,
                 onRecorded: (source) => replayed.push(source),
               });
-            } catch {
+            } catch (failure) {
+              // F-9: log the original plugin-seam failure before the warn
+              // retry, or a broken seam looks healthy when the retry lands.
+              try {
+                logger.warn("Per-session Realm plugin disable-attempt replay failed", {
+                  event: "kanbanos_protocol.realm_env.disable_attempt.record_failed",
+                  module: "bootstrap.kanbanos_protocol",
+                  errorType: failure instanceof Error ? failure.name : typeof failure,
+                });
+              } catch {
+                // Best-effort reporting; warn-sink retry below still runs.
+              }
               recordProtocolRealmDisableAttemptsOnFailure({
                 attempts: perSessionDisableAttempts,
                 alreadyRecorded: replayed,
@@ -1581,7 +1637,25 @@ export async function runKanbanOSProtocolAgent(
           // it cannot advertise `on`/unset while backed by a different-mode
           // plugin. F-5: do not mutate `appOptions`; the plugin is passed
           // through the new options object below instead.
-          sessionEnv = narrowSessionEnvToRealmEnv(sessionEnv, narrowedRealmEnv);
+          // F-5: narrow from the plugin's actual resolved mode() when it
+          // exposes one (provision failure on->read_only, or not-yet-probed
+          // fail-closed read_only), never the env claim alone.
+          const pluginModeFn = (
+            perSessionRealmPlugin as { mode?: unknown }
+          ).mode;
+          const hasPluginModeFn = typeof pluginModeFn === "function";
+          sessionEnv = narrowSessionEnvToRealmEnv(
+            sessionEnv,
+            narrowedRealmEnv,
+            hasPluginModeFn
+              ? {
+                  resolvedMode: (
+                    pluginModeFn as () => RealmMode | undefined
+                  ).call(perSessionRealmPlugin),
+                }
+              : undefined,
+          );
+          effectiveRealmMode = perSessionRealmClaim(sessionEnv);
           appOptionsWithPerSessionRealmPlugin = withPerSessionRealmPlugin(
             appOptionsWithPerSessionRealmPlugin,
             perSessionRealmPlugin,

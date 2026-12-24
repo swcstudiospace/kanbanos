@@ -49,23 +49,23 @@ import {
 import { applyRealmEnvOverlay, resolveRealmEnvOverlay } from "@kanbanos/realm-client";
 
 describe("collectConnectorDisableAttempts (F-8 case variants)", () => {
-  it("lower-cases bulk and flag ids so REALM variants audit as realm", () => {
+  it("F-8: collector returns verbatim bulk/flag ids (toggle semantics unchanged); audit normalisation is downstream", () => {
     expect(
       collectConnectorDisableAttempts({
         env: { KANBANOS_DISABLE_CONNECTORS: 'REALM, "Realm", SWARM' },
         argv: ["--disable-connector=REALM"],
-      }).filter((attempt) => attempt.id === "realm"),
-    ).toHaveLength(3);
+      }).map((attempt) => attempt.id),
+    ).toEqual(["REALM", '"Realm"', "SWARM", "REALM"]);
   });
 
   it("F-3: `_`/`-`-edge bulk tokens judge as their stripped id, matching the realm-client stripper", () => {
     const ids = (bulk: string) =>
       collectConnectorDisableAttempts({ env: { KANBANOS_DISABLE_CONNECTORS: bulk } }).map((a) => a.id);
-    expect(ids("_realm_")).toEqual(["realm"]);
-    expect(ids("-realm-")).toEqual(["realm"]);
-    expect(ids("realm_")).toEqual(["realm"]);
-    expect(ids("_swarm_")).toEqual(["swarm"]);
-    expect(ids("(swarm);(realm)")).toEqual(["swarm", "realm"]);
+    expect(ids("_realm_")).toEqual(["_realm_"]);
+    expect(ids("-realm-")).toEqual(["-realm-"]);
+    expect(ids("realm_")).toEqual(["realm_"]);
+    expect(ids("_swarm_")).toEqual(["_swarm_"]);
+    expect(ids("(swarm);(realm)")).toEqual(["(swarm)", "(realm)"]);
     // F-5: internal-punctuation tokens judge identically in collector and
     // stripper (edge-strip only) — `re-alm` is not the realm id either side.
     expect(ids("re-alm")).toEqual(["re-alm"]);
@@ -82,7 +82,9 @@ describe("collectConnectorDisableAttempts (F-8 case variants)", () => {
       "re-alm,swarm",
       "realm",
     ]) {
-      const parent = ids({ KANBANOS_DISABLE_CONNECTORS: bulk }).filter((id) => id !== "realm");
+      const parent = ids({ KANBANOS_DISABLE_CONNECTORS: bulk }).filter(
+        (id) => id.replace(/^[^a-z0-9]+/i, "").replace(/[^a-z0-9]+$/i, "").toLowerCase() !== "realm",
+      );
       const stripped = resolveUltrathinkHostEnv({ KANBANOS_DISABLE_CONNECTORS: bulk }, false);
       expect(ids(stripped as Record<string, string>)).toEqual(parent);
     }
@@ -95,13 +97,13 @@ describe("collectConnectorDisableAttempts (F-8 case variants)", () => {
   it("uppercase bulk/flag tokens are not stripped to empty or truncated, and punctuation flag ids judge as realm", () => {
     const bulkIds = (bulk: string) =>
       collectConnectorDisableAttempts({ env: { KANBANOS_DISABLE_CONNECTORS: bulk } }).map((a) => a.id);
-    expect(bulkIds("REALM,SWARM,ULTRATHINK,myTOOL")).toEqual(["realm", "swarm", "ultrathink", "mytool"]);
+    expect(bulkIds("REALM,SWARM,ULTRATHINK,myTOOL")).toEqual(["REALM", "SWARM", "ULTRATHINK", "myTOOL"]);
     const flagIds = (argv: string[]) => collectConnectorDisableAttempts({ argv }).map((a) => a.id);
-    expect(flagIds(["--disable-connector=_realm_"])).toEqual(["realm"]);
-    expect(flagIds(['--disable-connector="realm"'])).toEqual(["realm"]);
-    expect(flagIds(["--disable-connector=(realm)"])).toEqual(["realm"]);
-    expect(flagIds(["--disable-connector", "_REALM_"])).toEqual(["realm"]);
-    expect(flagIds(["--disable-connector=SWARM"])).toEqual(["swarm"]);
+    expect(flagIds(["--disable-connector=_realm_"])).toEqual(["_realm_"]);
+    expect(flagIds(['--disable-connector="realm"'])).toEqual(['"realm"']);
+    expect(flagIds(["--disable-connector=(realm)"])).toEqual(["(realm)"]);
+    expect(flagIds(["--disable-connector", "_REALM_"])).toEqual(["_REALM_"]);
+    expect(flagIds(["--disable-connector=SWARM"])).toEqual(["SWARM"]);
   });
 
   it("F-8: per-connector env attempts carry the canonical lower-case realm id", () => {
@@ -120,7 +122,7 @@ describe("collectConnectorDisableAttempts (F-8 case variants)", () => {
       collectConnectorDisableAttempts({
         env: { Kanbanos_Disable_Connectors: "swarm", kanbanos_disable_connectors: "REALM" },
       }).map((a) => a.id),
-    ).toEqual(["swarm", "realm"]);
+    ).toEqual(["swarm", "REALM"]);
     expect(
       collectConnectorDisableAttempts({ env: { kanbanos_disable_realm: "1" } }).filter(
         (a) => a.id === "realm",
@@ -128,7 +130,7 @@ describe("collectConnectorDisableAttempts (F-8 case variants)", () => {
     ).toHaveLength(1);
   });
 
-  it("round-2 F-3: configDisabled ids are trim/edge-strip/lower-cased like bulk/flag ids", () => {
+  it("F-8: configDisabled ids are trim-only verbatim (audit normalisation downstream)", () => {
     const attempts = collectConnectorDisableAttempts({
       configDisabled: [
         { id: "_REALM_", source: "config:a" },
@@ -138,9 +140,10 @@ describe("collectConnectorDisableAttempts (F-8 case variants)", () => {
       ],
     });
     expect(attempts).toEqual([
-      { id: "realm", source: "config:a" },
-      { id: "realm", source: "config:b" },
-      { id: "swarm", source: "config:c" },
+      { id: "_REALM_", source: "config:a" },
+      { id: "Realm", source: "config:b" },
+      { id: "_SWARM_", source: "config:c" },
+      { id: "___", source: "config:d" },
     ]);
   });
 });
@@ -1116,6 +1119,18 @@ describe("per-session Realm plugin env/options binding (F-4/F-5)", () => {
     // F-6 round: narrow keeps an unset plugin env unset (provision-derived).
     expect(narrowSessionEnvToRealmEnv({ KANBANOS_REALM: "on" }, {}).KANBANOS_REALM).toBeUndefined();
     expect(narrowSessionEnvToRealmEnv({ KANBANOS_REALM: "read_only" }, { KANBANOS_REALM: "on" }).KANBANOS_REALM).toBe("on");
+    // F-5: the plugin's actual resolved mode() wins over the env claim —
+    // a provision downgrade on->read_only is written, and a not-yet-probed
+    // mode fails closed instead of forwarding claimed `on`.
+    expect(
+      narrowSessionEnvToRealmEnv({ KANBANOS_REALM: "on" }, { KANBANOS_REALM: "on" }, { resolvedMode: "read_only" }).KANBANOS_REALM,
+    ).toBe("read_only");
+    expect(
+      narrowSessionEnvToRealmEnv({ KANBANOS_REALM: "on" }, { KANBANOS_REALM: "on" }, { resolvedMode: undefined }).KANBANOS_REALM,
+    ).toBe("read_only");
+    expect(
+      narrowSessionEnvToRealmEnv({ KANBANOS_REALM: "read_only" }, { KANBANOS_REALM: "read_only" }, { resolvedMode: "on" }).KANBANOS_REALM,
+    ).toBe("on");
   });
 
   it("F-11: off+on cross-variant through needs->build->overlay never widens to on", () => {
