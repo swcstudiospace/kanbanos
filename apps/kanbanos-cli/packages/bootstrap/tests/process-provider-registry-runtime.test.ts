@@ -246,11 +246,11 @@ describe("process provider registry runtime", () => {
               { cause: loopError instanceof Error ? loopError : undefined },
             );
           }
-          // 未观察到本轮写入：下一轮递增 revision 重写；末轮失败由下方收尾追平窗（单独 4s waitFor）再等。
+          // 未观察到本轮写入：下一轮递增 revision 重写；末轮失败由下方收尾追平窗（单独 6s waitFor，timeout: 6_000）再等。
         }
       }
       // 收尾追平窗对两种结局都执行：已观察时立即通过，未观察时先补一次写入再给额外
-      // 4s waitFor 窗（合计至多 2×1.5s 循环观察 + 4s 收尾 ≈7s）才判定失败——不得在此先抛 !observed，否则该窗永不可达。
+      // 6s waitFor 窗（合计至多 2×1.5s 循环观察 + 6s 收尾 ≈9s）才判定失败——不得在此先抛 !observed，否则该窗永不可达。
       // F-3 (round-1) + F-12 (round-2): the final assertion must enforce the same
       // exact contract as the loop, not >= on a snapshot read once. Re-read the
       // file on every poll and require snapshot revision == on-disk revision at
@@ -342,11 +342,13 @@ describe("process provider registry runtime", () => {
         expect(provider).toBeUndefined();
       };
       try {
-        // F-20 (round-2): interval must exceed one poll's two sequential
-        // disk reads on a loaded Windows runner, and the window must fit a
-        // full snapshot->disk->provider->disk sequence — 50ms/4s expired
-        // mid-poll and surfaced only the diagnostics error.
-        await vi.waitFor(assertObservedMatchesDisk, { timeout: 1_500, interval: 100 });
+        // F-20 (round-2) + F-13 (review): interval must exceed one poll's
+        // two sequential disk reads on a loaded Windows runner, and the
+        // window must fit a full snapshot->disk->provider->disk sequence —
+        // the prior 1.5s timeout expired mid-poll (two disk reads plus
+        // getProvider per poll can exceed 1.5s) and masked the diagnostic
+        // behind the waitFor timeout. Use the intended separate 6s window.
+        await vi.waitFor(assertObservedMatchesDisk, { timeout: 6_000, interval: 100 });
       } catch (error) {
         throw new Error(
           // F-20 (round-2): derive issued writes from the pinned revision
@@ -362,7 +364,9 @@ describe("process provider registry runtime", () => {
     } finally {
       runtime.dispose();
     }
-  });
+    // F-13 (review): explicit 20s test budget (2×1.5s loop + 6s catch-up ≈9s
+    // plus dispose/cleanup) so the default 5s timeout cannot mask the diagnostic.
+  }, 20_000);
   it("真实 Built-in 下完整状态跨协议往返；仅切 current 即更新 Worker 的有效选择", async () => {
     const root = await temporaryDirectory();
     const runtime = await startProcessProviderRegistryRuntime({

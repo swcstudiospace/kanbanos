@@ -25,9 +25,10 @@
 // generic-feed wire coverage lives in the
 // behavioral smoke's unpackaged generic path and in
 // auto-update-rollback-pending-smoke.mjs; neither covers the packaged
-// GitHub provider wire). Legacy --appimage/--nsis flags
-// assert only their own branch instead of re-running identical checks under
-// a variant name; the package script runs this once. Assertions are
+// GitHub provider wire). Legacy --appimage/--nsis flags on this file
+// FAIL LOUD (F-12) — this source-text smoke executes no platform leg and
+// must never PASS as AppImage/NSIS evidence; use the behavioral
+// :appimage/:nsis scripts. Assertions are
 // code-shaped (assignments/instanceof/function body), never bare mentions.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -40,6 +41,15 @@ const variant = process.argv.includes("--nsis")
   : process.argv.includes("--appimage")
     ? "appimage"
     : "default";
+// F-12 (review): --appimage/--nsis on THIS source-text file must fail loud,
+// never PASS: it executes no platform leg (only instanceof/source text), so
+// a legacy direct caller would get a misleading platform PASS on any host.
+// Use the behavioral fixture via the :appimage/:nsis package scripts.
+if (variant !== "default") {
+  assert.fail(
+    `--${variant} is not a platform leg for auto-update-source-security-smoke.mjs (source-text only, no ${variant} updater executed here); run test:auto-update-source-security-smoke:${variant} (auto-update-source-security-behavioral-smoke.mjs --${variant}) on its ${variant === "nsis" ? "win32" : "Linux"} runner instead`,
+  );
+}
 assert.match(
   src,
   /app\.isPackaged\s*\?\s*undefined\s*:\s*options\.updateFeedSource/,

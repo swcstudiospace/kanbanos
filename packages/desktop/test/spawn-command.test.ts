@@ -644,14 +644,19 @@ describe("trusted Windows pnpm path (F-11)", () => {
       trustedWindowsComSpecPath({ SystemRoot: "C:\\Windows", SystemDrive: "C:" }, identity),
     ).toBe("c:\\windows\\system32\\cmd.exe");
     expect(trustedWindowsComSpecPath({}, identity)).toBeNull();
-    // F-16 (review): explicit canonical ComSpec realpath-verifies even
-    // without corroborated SystemRoot/SystemDrive; junction target fails.
+    // F-11 (review): without a corroborated root, a ComSpec-named canonical
+    // spelling trusts nothing — the expected set must not be built from
+    // ComSpec's own drive (a planted cmd.exe on a writable non-system
+    // drive, e.g. D:\Windows\System32\cmd.exe, would otherwise pass).
     expect(
       trustedWindowsComSpecPath({ ComSpec: "C:\\Windows\\System32\\cmd.exe" }, identity),
-    ).toBe("c:\\windows\\system32\\cmd.exe");
+    ).toBeNull();
+    expect(
+      trustedWindowsComSpecPath({ ComSpec: "D:\\Windows\\System32\\cmd.exe" }, identity),
+    ).toBeNull();
     expect(
       trustedWindowsComSpecPath({ SystemRoot: "C:\\Windows", ComSpec: "C:\\Windows\\System32\\cmd.exe" }, identity),
-    ).toBe("c:\\windows\\system32\\cmd.exe");
+    ).toBeNull();
     // F-15 (review): PF node dir on a non-system drive is not canonical.
     expect(
       isTrustedWindowsPnpmPath(

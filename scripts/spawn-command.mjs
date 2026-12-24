@@ -437,25 +437,13 @@ export function trustedWindowsWhereExePath(env = process.env, resolveRealPath = 
 
 export function trustedWindowsComSpecPath(env = process.env, resolveRealPath = realpathSync) {
   const root = resolveTrustedWindowsSystemRoot(env);
-  if (!root) {
-    // F-16 (review): no corroborated root must not refuse every shell spawn
-    // when ComSpec explicitly names the canonical System32/SysWOW64 cmd.exe
-    // and realpath resolves into that exact canonical set on its drive.
-    // A bare/no-ComSpec env still fails closed (null) — never synthesize a
-    // root from SystemDrive or a guessed C:\Windows tree here.
-    const given = normalizeWindowsAbsolutePath(env.ComSpec);
-    const m = given && /^([a-z]:)\\windows\\(system32|syswow64)\\cmd\.exe$/.test(given) ? given : null;
-    if (!m || !resolveRealPath) return null;
-    const expected = ["System32", "SysWOW64"]
-      .map((d) => normalizeWindowsAbsolutePath(`${given.slice(0, 2)}\\Windows\\${d}\\cmd.exe`))
-      .filter(Boolean);
-    try {
-      const resolved = normalizeWindowsAbsolutePath(resolveRealPath(given));
-      return resolved && expected.includes(resolved) ? resolved : null;
-    } catch {
-      return null;
-    }
-  }
+  // F-11 (review): no corroborated root trusts nothing — including a
+  // ComSpec-named canonical spelling. Building the expected set from
+  // ComSpec's own drive would trust a planted cmd.exe under a writable
+  // non-system drive's Windows\System32 when SystemRoot/windir/SystemDrive
+  // corroboration is absent, defeating the invariant enforced by
+  // resolveTrustedWindowsSystemRoot/isTrustedWindowsCscCandidate. Fail closed.
+  if (!root) return null;
   const expected = ["System32", "SysWOW64"]
     .map((d) => normalizeWindowsAbsolutePath(`${root}\\${d}\\cmd.exe`))
     .filter(Boolean);
@@ -1420,24 +1408,6 @@ export function resolveWindowsShellSpawn(command, options = {}) {
 // isTrustedWindowsCscCandidate), or when it passes the trusted-root
 // checks inside resolveWindowsShellSpawn on its own merits.
 function resolveWindowsSpawnForRunCommand(command, options) {
-  // F-13 (review): an absolute path is caller-named by construction — the
-  // calling code spelled that exact file, so no cwd/PATH search is
-  // involved. Default it to the explicit-path contract for absolute
-  // non-tool paths (e.g. C:\Tools\node.exe, absolute repo/CI tools,
-  // extensionless absolute tools, the vetted csc.exe) instead of
-  // requiring every existing caller to pass allowCallerNamedPath:true;
-  // routing every win32 command through the trusted-root gate broke
-  // those legitimate callers. pnpm/npm basenames keep their trusted-root
-  // check even here (the resolver never honors the opt-in for them),
-  // bare/relative spellings stay gated, and an explicit caller option
-  // (true or false) always wins.
-  const stem =
-    typeof command === "string"
-      ? (command.split(/[\\/]/).pop() ?? "").replace(/\.[^.\\]*$/, "").toLowerCase()
-      : "";
-  const isToolBasename = stem === "pnpm" || stem === "npm";
-  const isAbsoluteWindowsPath =
-    typeof command === "string" && /^[a-zA-Z]:[\\/]/.test(command);
   // F-15 (review): never auto-enable allowCallerNamedPath — an absolute
   // path is not provenance. Callers that vet a path (e.g. the csc build via
   // isTrustedWindowsCscCandidate) pass the opt-in explicitly; everyone else
