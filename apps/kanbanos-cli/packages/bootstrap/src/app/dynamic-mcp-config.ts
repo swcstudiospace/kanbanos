@@ -7,6 +7,7 @@ import { resolvePath, type ConfigResult } from "@kanbanos/adapters/config";
 import { discoverWorkspaceHookConfigPathsAsync } from "@kanbanos/shared/workspace-hook-discovery";
 import type { AgentRuntimeConfig } from "@kanbanos/core";
 import type { Logger, McpServerConfig, PluginLoadOutcome } from "@kanbanos/contracts";
+import { mcpConfigKey } from "@kanbanos/contracts";
 import type { KanbanOSAppOptions } from "./types.js";
 import { getPluginStorageRoot } from "./paths.js";
 import { DEFAULT_ENABLED_OFFICIAL_PLUGIN_IDS } from "./official-plugin-definitions.js";
@@ -36,7 +37,7 @@ export async function createAppMcpConfigurationSource(input: {
   });
   const userPath = options.skipUserConfig ? undefined : configResult.sources.user.path;
   let prepareCache:
-    | { servers: unknown; pluginServers: unknown; enabled: unknown; substrateEnabled: unknown; computerUse: unknown; explicit: unknown; result: ReturnType<typeof resolveEffectiveMcpConfiguration> }
+    | { servers: unknown; pluginServers: unknown; enabled: unknown; substrateEnabled: unknown; computerUse: unknown; explicit: unknown; builtInServers: unknown; builtInKey: string; result: ReturnType<typeof resolveEffectiveMcpConfiguration> }
     | undefined;
   const paths = projectPaths.map((ref) => ref.path);
   // MCP 的既有专用优先级是 user 覆盖 project，与配置来源标记无关。
@@ -70,16 +71,17 @@ export async function createAppMcpConfigurationSource(input: {
           : options.env["KANBANOS_SUBSTRATE_ENABLED"] === "1";
       const computerUse = input.runtimeFeatures?.computerUse === true;
       const explicit = options.runtimeConfig?.mcp;
+      const builtInKey = mcpConfigKey(input.builtInMcpServers);
       const cache = prepareCache;
       let effective: ReturnType<typeof resolveEffectiveMcpConfiguration>;
-      if (cache && cache.servers === servers && cache.pluginServers === pluginServers && cache.enabled === enabled && cache.substrateEnabled === substrateEnabled && cache.computerUse === computerUse && cache.explicit === explicit) {
+      if (cache && cache.servers === servers && cache.pluginServers === pluginServers && cache.enabled === enabled && cache.substrateEnabled === substrateEnabled && cache.computerUse === computerUse && cache.explicit === explicit && cache.builtInServers === input.builtInMcpServers && cache.builtInKey === builtInKey) {
         effective = cache.result;
       } else {
         effective = resolveEffectiveMcpConfiguration({
           enabled, servers, pluginServers, explicit,
           builtInServers: input.builtInMcpServers, computerUse, substrateEnabled,
         });
-        prepareCache = { servers, pluginServers, enabled, substrateEnabled, computerUse, explicit, result: effective };
+        prepareCache = { servers, pluginServers, enabled, substrateEnabled, computerUse, explicit, builtInServers: input.builtInMcpServers, builtInKey, result: effective };
       }
       const broker =
         effective.mcp.servers.node_repl?.type === "stdio"

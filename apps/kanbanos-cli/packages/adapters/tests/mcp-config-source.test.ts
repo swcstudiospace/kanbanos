@@ -153,6 +153,36 @@ it("F-3/F-4: prepare failure strips a stale non-stdio substrate entry from the l
   }
 });
 
+it("F-3: same memoized prepare object is republished after a prepare-failure strip", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mcp-memo-strip-"));
+  const config = join(root, "config.json");
+  await writeFile(config, JSON.stringify({ mcp: { servers: {} } }));
+  let broken = false;
+  const memoized = { enabled: true, servers: { substrate: { type: "http", url: "http://127.0.0.1:7410/" } as never } };
+  const source = await createDynamicMcpConfigSource({
+    configPaths: [config],
+    userConfigPath: config,
+    pluginStorageRoot: join(root, "plugins"),
+    pluginRoots: [],
+    workingDirectory: root,
+    prepare: (_servers, _pluginServers, _enabled) => {
+      if (broken) throw new Error("prepare boom");
+      return memoized as never;
+    },
+  });
+  try {
+    expect(source.getSnapshot().servers.substrate).toBeDefined();
+    broken = true;
+    expect(source.getSnapshot().servers.substrate).toBeUndefined();
+    broken = false;
+    expect(source.getSnapshot().servers.substrate).toBeDefined();
+  } finally {
+    source.close();
+    await rm(root, { recursive: true, force: true });
+    watchers.length = 0;
+  }
+});
+
 it.each([
   "http://[::ffff:127.0.0.1]:7410/",
   "http://[::ffff:7f00:1]:7410/",

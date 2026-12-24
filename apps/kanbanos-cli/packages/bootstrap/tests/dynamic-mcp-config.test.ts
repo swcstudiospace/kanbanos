@@ -210,6 +210,32 @@ it("produces the same first snapshot as the startup configuration path", async (
   }
 });
 
+it("F-5: mutating builtInMcpServers is reflected despite memoized prepare inputs", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mcp-builtin-mutate-"));
+  const user = join(root, "user.json");
+  await writeFile(user, JSON.stringify({ mcp: { servers: {} } }));
+  const builtInMcpServers: Record<string, { type: "stdio"; command: string }> = { host: { type: "stdio", command: "host" } };
+  const source = await createAppMcpConfigurationSource({
+    options: { pluginStorageRoot: join(root, "plugins") },
+    configResult: { sources: { user: { path: user } } } as ConfigResult,
+    runtimeFeatures: {} as AgentRuntimeConfig["runtimeFeatures"],
+    pluginOutcome: { plugins: [] } as unknown as PluginLoadOutcome,
+    builtInMcpServers: builtInMcpServers as never,
+    cliStorageRoot: root,
+    workingDirectory: root,
+    logger: { warn: vi.fn(), debug: vi.fn() } as unknown as Logger,
+  });
+  try {
+    expect(source!.getSnapshot().servers.host).toMatchObject({ command: "host" });
+    expect(source!.getSnapshot().servers.extra).toBeUndefined();
+    builtInMcpServers.extra = { type: "stdio", command: "extra" };
+    expect(source!.getSnapshot().servers.extra).toMatchObject({ command: "extra" });
+  } finally {
+    source?.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it("sessions in one process share the injected configuration source registry", async () => {
   const root = await mkdtemp(join(tmpdir(), "mcp-app-shared-"));
   const workspace = join(root, "workspace");

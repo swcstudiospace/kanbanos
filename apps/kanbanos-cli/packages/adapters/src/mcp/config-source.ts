@@ -104,42 +104,8 @@ export function createMcpConfigSourceRegistry(
   });
 }
 
-/** F-2: provable-only built-in substrate discrimination, mirroring
- * `isBuiltInSubstrateMcpEntry`/`removeSubstrateMcpEntry` in
- * `@kanbanos/connectors` (this package has no connectors dependency): only an
- * entry provably targeting loopback 7410 or bearing `SUBSTRATE_TOKEN` is
- * stripped on prepare failure. Distinct-port (e.g. 9999) and URL-less
- * user-defined entries are kept, matching the provable-only removal policy. */
-function isProvablyBuiltInSubstrateEntry(entry: Record<string, unknown> | undefined): boolean {
-  return isBuiltInSubstrateMcpEntry(entry);
-  if (entry === undefined) return false;
-  const transport =
-    typeof entry["type"] === "string"
-      ? entry["type"]
-      : typeof entry["transport"] === "string"
-        ? entry["transport"]
-        : undefined;
-  if (transport !== undefined && transport.toLowerCase() === "stdio") return false;
-  const bearer = entry["bearerTokenEnvVar"] === "SUBSTRATE_TOKEN";
-  const url =
-    typeof entry["url"] === "string"
-      ? entry["url"]
-      : typeof entry["serverUrl"] === "string"
-        ? entry["serverUrl"]
-        : undefined;
-  // Canonical mirror of connectors isBuiltInSubstrateMcpEntry: parseable
-  // distinct-port URLs are kept even with a SUBSTRATE_TOKEN bearer (user
-  // entry wins); loopback:7410, or bearer on port 7410 (any host), strips.
-  if (url === undefined) return bearer;
-  try {
-    const parsed = new URL(url);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
-    void bearer;
-    return parsed.port === "7410";
-  } catch {
-    return url.includes("7410") || /(127\.0\.0\.1\.?|127\.\d+|localhost\.+|0\.0\.0\.0|\[?::1\]?|0:0:0:0:0:0:0:1|::ffff:(127\.0\.0\.1|7f00:0*1)|0:0:0:0:0:ffff:7f00:0*1|2130706433|0x7f000001)[:/][^\s]*7410/.test(url) || (/7410/.test(url) && /(127\.|localhost|::1|::ffff:7f00:|2130706433|0x7f000001)/i.test(url)) || (bearer && /7410/.test(url));
-  }
-}
+// Canonical predicate: `isBuiltInSubstrateMcpEntry` from @kanbanos/shared/substrate-mcp-entry.
+
 
 function createConfigView(
   entry: SharedConfigEntry,
@@ -205,11 +171,13 @@ function createConfigView(
       const next = snapshot();
       // F-10: prepare may return the identical cached snapshot object when
       // nothing changed (memoized prepare); skip re-keying/republishing then.
-      if (next === lastRawSnapshot) { lastRefreshFailureKey = undefined; return current; }
-      lastRawSnapshot = next;
+      if (next === lastRawSnapshot) {
+        lastRefreshFailureKey = undefined;
+      } else {
       const nextKey = mcpConfigKey(next);
+      // F-46: only advance lastRawSnapshot after snapshot/key succeed; on throw the next read retries.
+      lastRawSnapshot = next;
       lastRefreshFailureKey = undefined; // F-4: success re-arms the warn dedup
-      // F-46: only advance after snapshot/key succeed; on throw the next read retries.
       lastLoaded = loaded;
       void lastLoaded;
       if (nextKey !== currentKey) {
@@ -228,6 +196,7 @@ function createConfigView(
           });
         }
       }
+      }
     } catch (error) {
       // F-4/F-2 (provable-only revocation): on prepare failure, strip the
       // `substrate` entry from the last-good snapshot only when it is provably
@@ -239,7 +208,8 @@ function createConfigView(
       const staleSubstrate = (current.servers as Record<string, McpServerConfig | undefined>)?.["substrate"] as
         | Record<string, unknown>
         | undefined;
-      if (isProvablyBuiltInSubstrateEntry(staleSubstrate)) {
+      if (isBuiltInSubstrateMcpEntry(staleSubstrate)) {
+        lastRawSnapshot = undefined;
         const servers = { ...(current.servers as Record<string, McpServerConfig>) };
         delete servers["substrate"];
         current = { ...current, servers: servers as typeof current.servers };

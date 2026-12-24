@@ -108,19 +108,7 @@ export async function receiveSubstrateSteering(
  * provably targeting loopback 7410 — `isBuiltInSubstrateMcpEntry` — evicts.
  */
 export function isLiveSubstrateMcpEntryStillPresent(entry: unknown): boolean {
-  if (isProvablyLiveSubstrateMcpEntry(entry)) return true;
-  if (entry === null || typeof entry !== "object") return false;
-  const e = entry as Record<string, unknown>;
-  const transport = (typeof e["type"] === "string" ? e["type"] : typeof e["transport"] === "string" ? e["transport"] : undefined)?.toLowerCase();
-  if (transport === "stdio") return false;
-  if (typeof e["url"] === "string" || typeof e["serverUrl"] === "string") return false;
-  // Real listMcpServers() projection is URL-less ({status,transport,toolCount}):
-  // a still-connected http entry after a revocation reload cannot prove
-  // revocation, so fail closed (retry/evict, applied=false) instead of the
-  // vacuous provable-only false. Terminal statuses prove it is not live.
-  const status = typeof e["status"] === "string" ? e["status"] : undefined;
-  if (status === "disconnected" || status === "failed" || status === "disabled" || status === "untrusted") return false;
-  return transport === "http" || status === "connected" || status === "connecting";
+  return isProvablyLiveSubstrateMcpEntry(entry);
 }
 
 export async function toggleToolkitTool(
@@ -202,6 +190,10 @@ export async function toggleToolkitTool(
           // evictSessionForFailedMcpRevocation — a hanging gateway release must
           // not leave the token/attach live, and a reused sessionId must not be
           // destroyed by a late endSession/delete.
+          if (context.sessions.get(sessionId) !== record) {
+            try { await record.app.close?.(); } catch { /* old app only */ }
+            throw error;
+          }
           try { context.substrate?.endSession?.(sessionId); } catch { /* eviction continues */ }
           context.sessions.delete(sessionId);
           try {
