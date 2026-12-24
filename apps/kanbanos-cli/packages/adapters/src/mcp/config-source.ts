@@ -126,7 +126,8 @@ function createConfigView(
   // caller mutates the handed-out object and prepare returns that same
   // mutated object (no fresh snapshot available from prepare).
   let pristineClone: typeof current | undefined;
-  try { pristineClone = structuredClone(current); } catch { pristineClone = undefined; }
+  const refreshPristineClone = () => { try { pristineClone = structuredClone(current); } catch { pristineClone = undefined; } };
+  refreshPristineClone();
   let lastRawSnapshot: unknown;
   let closed = false;
   let refreshing = false;
@@ -227,6 +228,7 @@ function createConfigView(
                 current = fresh; currentKey = freshKey; notifyGen += 1;
                 if (!notifyQueued) { notifyQueued = true; queueMicrotask(() => { notifyQueued = false; if (closed) return; notifyListeners(); }); }
               } else current = fresh;
+              refreshPristineClone();
             } else if (mutatedKey !== null && pristineClone !== undefined) {
               // F-6: fresh snapshot is the same caller-mutated object — do
               // NOT legitimize it as trusted current. Restore a fresh clone
@@ -250,6 +252,7 @@ function createConfigView(
               current = restored ?? ({ enabled: false, servers: {}, trustedOfficialCuaServerNames: [] } as typeof current);
               try { currentKey = mcpConfigKey(current); } catch { currentKey = ""; }
             } catch { current = { enabled: false, servers: {}, trustedOfficialCuaServerNames: [] } as typeof current; currentKey = ""; }
+            refreshPristineClone();
             lastRawSnapshot = undefined;
             notifyGen += 1;
             if (!notifyQueued) { notifyQueued = true; queueMicrotask(() => { notifyQueued = false; if (closed) return; notifyListeners(); }); }
@@ -285,7 +288,7 @@ function createConfigView(
         // published content key is unchanged.
         let currentContentKey: string | null = null;
         try { currentContentKey = mcpConfigKey(current); } catch { currentContentKey = null; }
-        if (currentContentKey !== nextKey) current = next;
+        if (currentContentKey !== nextKey) { current = next; refreshPristineClone(); }
       }
       }
     } catch (error) {
@@ -337,6 +340,7 @@ function createConfigView(
         // circular/unkeyable shape; never let re-keying throw out of the
         // never-break-reads catch — sentinel forces re-key/publish next read.
         try { currentKey = mcpConfigKey(current); } catch { currentKey = ""; }
+        refreshPristineClone();
         notifyGen += 1;
         if (!notifyQueued) {
           notifyQueued = true;

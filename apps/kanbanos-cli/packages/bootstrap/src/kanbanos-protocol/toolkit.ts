@@ -222,12 +222,12 @@ export async function toggleToolkitTool(
           }
           await boundedApp(() => record.app.reloadWorkspaceMcpTrust!(), 25_000, "reloadWorkspaceMcpTrust timed out");
           // F-11: reuse during the await is a revocation failure, not silent success.
-          if (context.sessions.get(sessionId) !== record) throw new Error("substrate session reused during reload; revocation unproven");
+          if (context.sessions.get(sessionId) !== record) throw Object.assign(new Error("substrate session reused during reload; revocation unproven"), { provablyLive: true as const });
           if (typeof record.app.listMcpServers !== "function") {
             throw new Error("listMcpServers unavailable; cannot verify substrate eviction");
           }
           const live = await boundedApp(() => record.app.listMcpServers!(), 5_000, "listMcpServers timed out");
-          if (context.sessions.get(sessionId) !== record) throw new Error("substrate session reused during list; revocation unproven"); // F-11
+          if (context.sessions.get(sessionId) !== record) throw Object.assign(new Error("substrate session reused during list; revocation unproven"), { provablyLive: true as const }); // F-11
           // F-4: scan every key — a renamed 7410/token-bearing entry is live too.
           if (hasLiveSubstrateMcpEntry(live)) {
             throw Object.assign(new Error("substrate MCP entry still live after toggle-off reload"), {

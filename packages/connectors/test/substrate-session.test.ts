@@ -528,6 +528,9 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     expect(isProvablyLiveSubstrateMcpEntry({ transport: "http", status: "connected" })).toBe(true);
     expect(isProvablyLiveSubstrateMcpEntry({ transport: "http", status: "connecting" })).toBe(true);
     expect(isProvablyLiveSubstrateMcpEntry({ type: "http" })).toBe(false);
+    // F-2: URL-less terminal/stdio bearer entries are not provably live.
+    expect(isProvablyLiveSubstrateMcpEntry({ status: "disabled", bearerTokenEnvVar: "SUBSTRATE_TOKEN" })).toBe(false);
+    expect(isProvablyLiveSubstrateMcpEntry({ type: "stdio", bearerTokenEnvVar: "SUBSTRATE_TOKEN" })).toBe(false);
   });
 
   it("F-74: verified proof expires at the re-verify deadline (not sticky)", async () => {

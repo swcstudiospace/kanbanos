@@ -576,14 +576,26 @@ export class KanbanOSProtocolAgentServer {
     };
     if (!reused()) await boundedGateway(() => (reused() ? undefined : this.context.v4Gateway?.releaseSessionProjection(sessionId)));
     if (!reused()) await boundedGateway(() => (reused() ? undefined : this.context.v4Gateway?.finishSessionRelease(sessionId)));
-    try {
-      await record.app.close?.();
-    } catch (error) {
+    // F-4: bound close (5s, toolkit boundedClose parity) so a hanging close
+    // cannot outlive the caller's 30s race and wedge marker cleanup.
+    {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          Promise.resolve().then(() => record.app.close?.()),
+          new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(() => reject(new Error("substrate revocation session close timed out")), 5_000);
+          }),
+        ]);
+      } catch (error) {
       this.logger?.warn("Substrate revocation eviction: session close failed", {
         event: "kanbanos_protocol.substrate.evict_close_failed",
         sessionId,
         errorType: error instanceof Error ? error.name : typeof error,
       });
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
     }
   }
 

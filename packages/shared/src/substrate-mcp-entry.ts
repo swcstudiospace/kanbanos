@@ -200,7 +200,6 @@ export function isProvablyLiveSubstrateMcpEntry(value: unknown, opts?: Substrate
     if (status !== undefined && status !== "connected" && status !== "connecting") return false;
     return urls.some(urlTargetsLoopback7410) || isSubstrateBearer(entry, opts);
   }
-  if (isSubstrateBearer(entry, opts)) return true;
   if (status !== undefined && status !== "connected" && status !== "connecting") return false;
   if (transport === "stdio") return false;
   if (isSubstrateBearer(entry, opts)) return true;

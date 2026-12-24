@@ -1552,7 +1552,10 @@ export async function runKanbanOSProtocolAgent(
                 }
               } catch (evictError) {
                 if (!isCurrent()) return;
-                substrateMcpTrustedBySession.set(status.sessionId, true);
+                // Keep untrusted (false): flipping back to true would make the
+                // next genuine `attached` publish hit the early-return guard
+                // and never re-trigger refreshSessionMcpTrust.
+                substrateMcpTrustedBySession.set(status.sessionId, false);
                 logger.warn("Substrate session eviction after failed MCP revocation failed", {
                   event: "kanbanos_protocol.substrate.evict_failed",
                   sessionId: status.sessionId,
