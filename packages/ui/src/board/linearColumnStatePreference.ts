@@ -92,14 +92,13 @@ function readRawAll(): Record<string, unknown> {
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return empty();
     const result = empty();
     for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
-      // F-7 (review round 2): never carry attacker-planted invalid/
-      // non-string seeds in OTHER scopes forward verbatim forever — a
-      // write sanitizes every preserved scope to its valid normalized
-      // entries (dropping scopes that become empty), so pollution cannot
-      // permanently block later saves. The scope being written is
-      // overwritten/deleted by the caller right after this read.
-      const sanitized = normalizeLinearColumnStateOverrides(value);
-      if (Object.keys(sanitized).length > 0) result[key] = sanitized;
+      // F-2: preserve every OTHER scope verbatim, including scopes whose
+      // only entries are invalid-but-intended seeds. Sanitizing here
+      // would silently delete another workspace's invalid seed (and its
+      // warning/save-block) when this workspace writes; its owner must
+      // surface and clear it. The scope being written is overwritten/
+      // deleted by the caller right after this read.
+      result[key] = value;
     }
     return result;
   } catch {
@@ -261,19 +260,19 @@ function hookSnapshotFor(
   workspacePath: string,
   workspaceIdentity?: string,
 ): LinearColumnStateOverrides {
-  // F-5 (review round 2): getSnapshot must be stable within a commit —
-  // do NOT re-read/reparse storage here (that mutates the module cache
-  // during render and can tear between the overrides/invalid hooks).
-  // The cache is refreshed before notify (writer/storage event); only
-  // the very first snapshot parses. Imperative readers still re-read.
-  if (cachedAll === undefined) ensureCurrentSnapshot();
+  // F-4: re-read storage on every snapshot call exactly like the
+  // imperative readers — ensureCurrentSnapshot reparses only when the
+  // raw string changed (stable refs otherwise, no getSnapshot loop), so
+  // a same-tab direct setItem bypassing the writer is picked up instead
+  // of serving a permanently stale cached snapshot.
+  ensureCurrentSnapshot();
   return cachedAll![workspaceKey(workspacePath, workspaceIdentity)] ?? EMPTY_OVERRIDES;
 }
 function hookSnapshotInvalidFor(
   workspacePath: string,
   workspaceIdentity?: string,
 ): Readonly<Record<string, unknown>> {
-  if (cachedInvalidAll === undefined) ensureCurrentSnapshot();
+  ensureCurrentSnapshot();
   return cachedInvalidAll![workspaceKey(workspacePath, workspaceIdentity)] ?? EMPTY_INVALID;
 }
 export function useLinearColumnStateOverrides(

@@ -281,9 +281,9 @@ describe("linearMoveTrust", () => {
     );
     expect(writeSafeLocalStorage("k", "v")).toBe(false);
     vi.unstubAllGlobals();
-    // F-4: no storage at all (SSR/no-window) is the legacy no-op success;
-    // only an existing-but-unusable storage (missing setItem below) fails.
-    expect(writeSafeLocalStorage("k", "v")).toBe(true);
+    // F-3: no storage at all (SSR/no-window) persisted nothing — failure,
+    // so persistence-requiring callers never claim saved state.
+    expect(writeSafeLocalStorage("k", "v")).toBe(false);
     // F-6 (round 2): the persistence-required writer fails with no storage.
     expect(writeLinearColumnStateOverrides("/a", undefined, { done: "Shipped" })).toBe(false);
     vi.stubGlobal("window", { localStorage: { getItem: () => null } });

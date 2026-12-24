@@ -171,6 +171,12 @@ export function LinearMoveControl({
     if (committedScopeKeyRef.current !== scopeKey) {
       committedScopeKeyRef.current = scopeKey;
       committedSerializedPropRef.current = serializedProp;
+      // F-1: clear the dirty mirror in this committed scope effect (which
+      // runs after the dirty-sync effect above), so a stale dirty=true
+      // sync from the old scope cannot survive the queued setDirty(false)
+      // and preserve the old scope's trust/retention on the next
+      // external prop change under keyless reuse.
+      dirtyRef.current = false;
       // F-26: only bump when the in-flight move (if any) belongs to the OLD
       // scope; a move already started under the new scope stays valid.
       if (activeMoveScopeRef.current !== scopeKey) {

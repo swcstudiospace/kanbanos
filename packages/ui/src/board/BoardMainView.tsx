@@ -73,6 +73,11 @@ export const BoardMainView = memo(function BoardMainView({
   // 用同一用户 token 并发发出。generation 只让最新一次移动的结算写反馈，
   // 陈旧结算不得清掉/覆盖新移动的反馈。
   const moveInFlightRef = useRef<number | null>(null);
+  // F-5: generation whose settle handler has already queued its real
+  // feedback (incl. cancelled→null) but whose finally has not freed the
+  // slot yet. A second attempt in that window must not overwrite the
+  // just-settled message with the phantom inFlight message.
+  const moveSettledRef = useRef<number | null>(null);
   const moveGenerationRef = useRef(0);
   const moveCard = useCallback(
     (task: KanbanOSTaskMeta, column: BoardColumnId) => {
@@ -83,11 +88,16 @@ export const BoardMainView = memo(function BoardMainView({
         // with no feedback. Show inFlight now; the original settle still
         // overwrites it with its real outcome (its finally only clears a
         // still-phantom inFlight message when freeing the slot).
-        setMoveFeedback({ ok: false, messageId: "board.move.inFlight" });
+        // F-5: unless that move already settled (its feedback is queued
+        // but unpainted and the slot not yet freed) — then preserve it.
+        if (moveSettledRef.current !== moveInFlightRef.current) {
+          setMoveFeedback({ ok: false, messageId: "board.move.inFlight" });
+        }
         return;
       }
       const generation = ++moveGenerationRef.current;
       moveInFlightRef.current = generation;
+      moveSettledRef.current = null;
       setMoveFeedback(null);
       // 用 Promise 链包住调用：同步抛错也转成拒绝，不会把任务留在在途集合里。
       void Promise.resolve()
@@ -95,18 +105,23 @@ export const BoardMainView = memo(function BoardMainView({
         .then(
           (result) => {
             if (generation !== moveGenerationRef.current) return;
+            // F-5: mark settled before queueing feedback, so a second
+            // attempt racing this settle cannot overwrite it (above).
+            moveSettledRef.current = generation;
             // cancelled（零写入）静默清反馈；partial（部分写入）必须展示。
             setMoveFeedback(result.cancelled ? null : result);
             if (result.ok || result.partial) setIssueRefreshTick((tick) => tick + 1);
           },
           () => {
             if (generation !== moveGenerationRef.current) return;
+            moveSettledRef.current = generation;
             setMoveFeedback({ ok: false, messageId: "board.move.failed" });
           },
         )
         .finally(() => {
           if (moveInFlightRef.current === generation) {
             moveInFlightRef.current = null;
+            if (moveSettledRef.current === generation) moveSettledRef.current = null;
             // A second attempt bumped the generation and left only the
             // inFlight message (no move owns it); now that the slot is
             // free, clear that phantom message instead of stranding it.
