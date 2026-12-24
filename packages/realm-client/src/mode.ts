@@ -561,19 +561,20 @@ export function applyRealmEnvOverlay(
     }
   }
   stripRealmDisableEnvKeys(result);
-  // F-6 coupling: a caller narrowing survives every plan EXCEPT a
-  // honoured-off plan when a startup plugin already exists — then the
-  // session must keep the off routing its startup plugin was built with,
+  // F-6/F-7 coupling: a caller narrowing survives every plan EXCEPT when
+  // a startup plugin already exists (`hasStartupRealmPlugin: true`, the
+  // only suppressing case) — then the session must keep the routed value
+  // its startup plugin was built with (honoured-off `off` or routed `on`),
   // not diverge to a plugin-less `read_only` claim. With no startup
   // plugin the entrypoint provisions a per-session plugin for the
   // narrowing, so `read_only` stands.
-  // F-7: with a shared startup plugin the session env must not claim a
-  // narrowing the startup plugin (built from the routed env) does not have;
-  // the routed plan value below already agrees with that plugin.
-  // F-4: fail-closed — absence (`undefined`) is not proof of no-plugin
-  // provisioning; only an explicit `hasStartupRealmPlugin: false` (the
-  // entrypoint path that provisions a per-session plugin) may narrow.
-  if (callerNarrowedToReadOnly && options?.hasStartupRealmPlugin === false) {
+  // F-4: absence (`undefined`, the direct-caller/test default) is NOT the
+  // startup-plugin case: only an explicit `hasStartupRealmPlugin: true`
+  // suppresses the narrowing. Requiring explicit `false` would ignore
+  // caller `read_only` for every omitted-options caller (unset plan
+  // deletes it, routed-on yields `on`, honoured dev-off yields `off`),
+  // contradicting the documented narrowing-wins contract above.
+  if (callerNarrowedToReadOnly && options?.hasStartupRealmPlugin !== true) {
     result[REALM_ENV_KEY] = realmModeEnvValue("read_only");
     if (plan !== undefined) result[RUNTIME_ENV_KEY] = plan.runtimeEnv;
     return result;
@@ -592,7 +593,7 @@ export function applyRealmEnvOverlay(
   if (routed === "read_only") effective = "read_only";
   else if (plan.offHonoured || routed === "off") effective = "off";
   else if (routed === "on")
-    effective = callerClaim === "off" && options?.hasStartupRealmPlugin === false ? "read_only" : "on";
+    effective = callerClaim === "off" && options?.hasStartupRealmPlugin !== true ? "read_only" : "on";
   if (effective === undefined) delete result[REALM_ENV_KEY];
   else result[REALM_ENV_KEY] = realmModeEnvValue(effective);
   return result;

@@ -426,7 +426,7 @@ export async function disposePerSessionRealmPlugin(
   sessionRealmPlugins: readonly { close(): Promise<void> }[],
   plugin: { close(): Promise<void> },
   onError?: (error: unknown) => void,
-  options?: { readonly closeTimeoutMs?: number },
+  options?: { readonly closeTimeoutMs?: number; readonly awaitPendingOnly?: boolean },
 ): Promise<boolean> {
   const report = (error: unknown): void => {
     try {
@@ -476,14 +476,14 @@ export async function disposePerSessionRealmPlugin(
     return false;
   }
   if (closedPerSessionPlugins.has(plugin)) {
-    // F-7: `attempted` retained after a terminal removal failure (see the
-    // pending-close branch) — surface it without re-splicing a permanently
-    // frozen registry on every retry.
-    if (attemptedPerSessionDisposals.has(plugin)) {
-      report(new Error("Realm plugin registry removal failed permanently (closed plugin could not be removed from registry)"));
-      return false;
-    }
+    // F-5: retry removal on every call, even if a prior removal attempt
+    // was recorded: a transiently failing/frozen registry may later
+    // succeed, and short-circuiting on `attempted` would leak the entry
+    // forever behind a fabricated permanent-failure error. Removal is
+    // only terminal once it actually succeeds (`removeFromRegistry`
+    // reports the real error on each failure).
     if (removeFromRegistry()) {
+      attemptedPerSessionDisposals.delete(plugin);
       successfullyDisposedPerSessionPlugins.add(plugin);
       return true;
     }
@@ -556,12 +556,13 @@ export async function disposePerSessionRealmPlugin(
     // failure in THIS call and retain `attempted` as terminal so later calls
     // fail without re-splicing a frozen registry forever.
     if (successfullyDisposedPerSessionPlugins.has(plugin)) return true;
-    if (closedPerSessionPlugins.has(plugin)) {
-      attemptedPerSessionDisposals.add(plugin);
-      report(new Error("Realm plugin registry removal failed permanently (closed plugin could not be removed from registry)"));
-    }
+    // F-5: do not retain `attempted` as terminal or fabricate a permanent
+    // failure; the next call retries removal via the closed branch.
     return false;
   }
+  // Background completion for a timed-out bound app close: share only
+  // already-started state above; never invoke a fresh `close()` here.
+  if (options?.awaitPendingOnly === true) return false;
   let closeFn: unknown;
   try {
     closeFn = (plugin as { close?: unknown } | null | undefined)?.close;
@@ -726,6 +727,23 @@ export function bindPerSessionRealmPluginToAppClose(input: {
   } catch {
     originalDescriptor = undefined;
   }
+  // F-6: on a bounded-timeout disposal the app close still returns, but
+  // disposal must not be abandoned to a possible startup sweep/second
+  // app.close: keep awaiting the already-pending close in the
+  // background (never invoking a fresh close) and complete the binding
+  // flags when it settles successfully.
+  const schedulePendingPluginDisposal = (): void => {
+    void disposePerSessionRealmPlugin(input.sessionRealmPlugins, input.plugin, input.onError, {
+      awaitPendingOnly: true,
+    })
+      .then((ok) => {
+        if (ok) {
+          pluginDisposed = true;
+          disposed = true;
+        }
+      })
+      .catch(() => undefined);
+  };
   const boundClose = () => {
     if (disposed) return Promise.resolve();
     // F-4: concurrent callers share the in-flight close instead of returning
@@ -764,6 +782,7 @@ export function bindPerSessionRealmPluginToAppClose(input: {
           );
           if (!pluginDisposedOk) {
             inFlight = undefined;
+            schedulePendingPluginDisposal();
             return;
           }
           pluginDisposed = true;
@@ -782,6 +801,7 @@ export function bindPerSessionRealmPluginToAppClose(input: {
               input.onError,
               { closeTimeoutMs: input.closeTimeoutMs ?? 1000 },
             );
+            if (!pluginDisposedOk) schedulePendingPluginDisposal();
             if (pluginDisposedOk) {
               pluginDisposed = true;
               // Symmetric with the success path: when the original close

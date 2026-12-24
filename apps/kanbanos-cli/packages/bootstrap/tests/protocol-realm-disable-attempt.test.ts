@@ -647,6 +647,45 @@ describe("recordProtocolRealmDisableAttemptsOnFailure (F-3 catch path)", () => {
     expect(plugins).toEqual([]);
   });
 
+  it("F-5/F-6: pending waiter does not terminally block later removal; timed-out bound close completes without re-close", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let closes = 0;
+    const plugin = { close: async () => { closes++; await gate; } };
+    const plugins: { close(): Promise<void> }[] = [plugin];
+    let spliceFails = true;
+    const realSplice = plugins.splice.bind(plugins);
+    plugins.splice = ((index: number, count: number) => {
+      if (spliceFails) throw new Error("transient registry failure");
+      return realSplice(index, count);
+    }) as typeof plugins.splice;
+    const errors: unknown[] = [];
+    expect(await disposePerSessionRealmPlugin(plugins, plugin, (e) => errors.push(e), { closeTimeoutMs: 20 })).toBe(false);
+    const waiter = disposePerSessionRealmPlugin(plugins, plugin, (e) => errors.push(e));
+    release();
+    expect(await waiter).toBe(false);
+    expect(closes).toBe(1);
+    expect(plugins).toEqual([plugin]);
+    spliceFails = false;
+    expect(await disposePerSessionRealmPlugin(plugins, plugin)).toBe(true);
+    expect(closes).toBe(1);
+    expect(plugins).toEqual([]);
+    let release2!: () => void;
+    const gate2 = new Promise<void>((resolve) => { release2 = resolve; });
+    let closes2 = 0;
+    const plugin2 = { close: async () => { closes2++; await gate2; } };
+    const plugins2: { close(): Promise<void> }[] = [plugin2];
+    const app: { close?: () => Promise<void> } = { close: async () => undefined };
+    bindPerSessionRealmPluginToAppClose({ app, sessionRealmPlugins: plugins2, plugin: plugin2, closeTimeoutMs: 20 });
+    await app.close?.();
+    expect(plugins2).toEqual([plugin2]);
+    release2();
+    for (let i = 0; i < 50 && plugins2.length > 0; i++) await new Promise((r) => setTimeout(r, 5));
+    expect(plugins2).toEqual([]);
+    await app.close?.();
+    expect(closes2).toBe(1);
+  });
+
   it("round-3 F-5/F-6: dispose does not re-close a removed plugin, and closes even when registry mutation throws", async () => {
     let closes = 0;
     const plugin = {
