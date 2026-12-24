@@ -1612,12 +1612,10 @@ export async function runKanbanOSProtocolAgent(
       }
       return {
         hookSpecificOutput: {
-          additionalContext: applied
-            .map(
-              (entry) =>
-                `[Steering from agent ${entry.timeline.fromAgentId} (request ${entry.timeline.requestId})] ${entry.timeline.message}\n${entry.additionalContext}`,
-            )
-            .join("\n\n"),
+          // F-1: never prepend the raw untrusted message — it would sit outside the
+          // fenced <<<STEERING>>> untrusted-data frame in additionalContext and could
+          // forge attribution/instructions. The fenced text (with its own header) only.
+          additionalContext: applied.map((entry) => entry.additionalContext).join("\n\n"),
           hookEventName: HookEventName.UserPromptSubmit,
         },
       };

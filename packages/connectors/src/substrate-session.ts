@@ -250,6 +250,14 @@ const defaultRegister: SubstrateRegister = async ({ sessionId, url, token, timeo
   // forge every sibling's token). It is sent only now — after the HMAC responder proof
   // above — so genuine Substrate can present it when relaying this sender's steering,
   // while a token-knower learns only this session's token, not siblings'.
+  // F-5: never send the raw per-session steering token to the responder — a genuine-but-
+  // compromised (or later-squatting) responder learns it and can forge this session's
+  // steering, and the registry's local verifier timing-compares the raw token. Send only
+  // a session-bound HMAC of it; the responder stores/compares the hash, not a credential.
+  const steeringTokenHash =
+    steeringToken === undefined
+      ? undefined
+      : createHmac("sha256", steeringToken).update(sessionId).digest("hex");
   const response = await fetch(url, {
     method: "POST",
     headers: {
@@ -259,7 +267,7 @@ const defaultRegister: SubstrateRegister = async ({ sessionId, url, token, timeo
     redirect: "error", // F-9: never follow a redirect carrying the Bearer to another host
     body: JSON.stringify({
       sessionId,
-      ...(steeringToken === undefined ? {} : { steeringToken }),
+      ...(steeringTokenHash === undefined ? {} : { steeringTokenHash }),
     }),
     signal: AbortSignal.timeout(timeoutMs),
   });
@@ -760,11 +768,12 @@ export class SubstrateSessionRegistry {
     // no raw steering token on the wire for a 7410 squatter to harvest.
     // F-4: fresh random per-session secret, never HMAC(sharedCredential, sessionId)
     // which any shared-token holder (incl. the 7410 responder receiving the Bearer)
-    // could derive for siblings. Reuse on re-verify; exact sent value is stored.
+    // could derive for siblings.
+    // F-5: rotate on every (re-)register, including periodic re-verification — a token
+    // harvested by a compromised/later-squatting responder goes stale at the next cycle
+    // instead of remaining valid for the session's lifetime. Exact sent value is stored.
     const steeringTokenToSend =
-      registerToken === undefined || registerToken === ""
-        ? undefined
-        : (previousSteeringToken ?? randomBytes(32).toString("hex"));
+      registerToken === undefined || registerToken === "" ? undefined : randomBytes(32).toString("hex");
     if (registerToken === undefined || registerToken === "") {
       if (wasAttached) clearVerifiedAttach();
       record.pending = []; // F-2: credential loss discards pending steering
@@ -899,11 +908,13 @@ export function isBuiltInSubstrateMcpEntry(value: unknown): boolean {
       return /(127\.0\.0\.1\.?|127\.\d+|localhost\.+|0\.0\.0\.0|\[?::1\]?|0:0:0:0:0:0:0:1|2130706433|0x7f000001)[:/][^\s]*7410/.test(url) || /7410/.test(url) && /(127\.|localhost|::1|2130706433|0x7f000001)/.test(url);
     }
   }
-  // F-2/F-7: URL-less entries (listMcpServers projections, {type:'http'} without url)
-  // cannot prove they target 7410 — not provably built-in, so never evict on this
-  // predicate alone. The real built-in config entry always carries the 7410 URL and
-  // is removed on the config path at re-prepare.
-  return false;
+  // F-2: URL-less entries (the real listMcpServers() McpServerStatus projection
+  // {status,transport,toolCount} and {type:'http'} without url) cannot prove a distinct
+  // non-7410 address, so a non-stdio remote transport fails closed as evictable. Only
+  // stdio (never the built-in http entry) or a URL-bearing distinct address is kept.
+  // The auto-merged built-in entry has no bearerTokenEnvVar and the projection has no
+  // URL, so transport is the only signal — returning false here was fail-open.
+  return transport !== undefined && transport.toLowerCase() !== "stdio";
 }
 
 export function removeSubstrateMcpEntry<T extends { readonly type: string }>(

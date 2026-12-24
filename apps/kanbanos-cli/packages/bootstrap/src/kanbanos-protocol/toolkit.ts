@@ -130,22 +130,12 @@ export async function toggleToolkitTool(
             live !== null && typeof live === "object"
               ? (live as Record<string, unknown>)["substrate"]
               : undefined;
-          // F-3 (this round): listMcpServers() is a status projection with no URL, and
-          // isBuiltInSubstrateMcpEntry() fails closed (true) for every URL-less non-stdio
-          // entry — using it here evicted live sessions whose user-defined substrate
-          // entry on a distinct port was correctly kept by the config-path removal.
-          // Only a URL-bearing entry can prove it is the built-in 7410 entry here.
-          const entryRecord =
-            entry !== null && typeof entry === "object" ? (entry as Record<string, unknown>) : undefined;
-          const hasUrl =
-            entryRecord !== undefined &&
-            (typeof entryRecord["url"] === "string" || typeof entryRecord["serverUrl"] === "string");
-          // F-2/F-7: one unified predicate. URL-less projections cannot prove the
-          // built-in 7410 entry (config-path re-prepare already removed the real
-          // URL-bearing entry), so they never evict; only a provably-live built-in
-          // entry (tagged below) may evict the session.
-          void hasUrl;
-          void entryRecord;
+          // F-2: the real listMcpServers() projection is McpServerStatus
+          // {status,transport,toolCount,updatedAt} — no URL, and the auto-merged built-in
+          // entry carries no bearerTokenEnvVar. isBuiltInSubstrateMcpEntry now fails
+          // closed for URL-less non-stdio transports (stdio or a URL-bearing distinct
+          // address is kept), so a still-live built-in entry is provablyLive here and a
+          // surviving entry can no longer report applied=true.
           if (entry !== undefined && entry !== null && isBuiltInSubstrateMcpEntry(entry)) {
             throw Object.assign(new Error("substrate MCP entry still live after toggle-off reload"), {
               provablyLive: true as const,

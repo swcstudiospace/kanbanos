@@ -325,6 +325,12 @@ describe("PhoenixSupervisor", () => {
     ).toThrow(/binaryArgs/);
   });
 
+  it("F-6: secret-carrying argv flags are rejected at construction (--env/--token/--bearer/key=value)", () => {
+    for (const binaryArgs of [["--env", "KANBANOS_SWARM_BEARER_TOKEN=x"], ["--token", "abc"], ["--bearer=abc"], ["token=abc"], ["--header", "Authorization: Bearer x"]]) {
+      expect(() => new PhoenixSupervisor({ binaryPath: process.execPath, binaryArgs })).toThrow(/binaryArgs/);
+    }
+  });
+
   it("restart after stop generates a fresh bearer and resets the launch cap", async () => {
     const stub = makeStub();
     const supervisor = supervisorFor(stub, "good", { preferredPort: await freePort() });

@@ -126,6 +126,9 @@ function createConfigView(
   // two coalesced changes is notified of the later change but not the earlier one.
   const listeners = new Map<() => void, number>();
   let notifyGen = 0;
+  // F-4: deduplicate persistent refresh failures so frequent external-store reads
+  // do not flood logs; cleared on the next successful refresh.
+  let lastRefreshFailureKey: string | undefined;
   // F-35: never notify synchronously during a read; listener notification is deferred
   // to a microtask after the read returns.
   // F-56: prepare must re-run on each read even when the loaded entry reference is
@@ -147,6 +150,7 @@ function createConfigView(
       const loaded = entry.current();
       const next = snapshot();
       const nextKey = mcpConfigKey(next);
+      lastRefreshFailureKey = undefined; // F-4: success re-arms the warn dedup
       // F-46: only advance after snapshot/key succeed; on throw the next read retries.
       lastLoaded = loaded;
       void lastLoaded;
@@ -174,10 +178,15 @@ function createConfigView(
     } catch (error) {
       // F-83: a failing prepare/key must not break external-store reads or the
       // entry.listen callback — serve the last good snapshot and retry next read.
-      logger?.warn("MCP configuration snapshot refresh failed; serving last good snapshot", {
-        event: "kanbanos_protocol.mcp_config.refresh_failed",
-        errorType: error instanceof Error ? error.name : typeof error,
-      });
+      // F-4: log once per distinct persistent failure, not on every read.
+      const failureKey = `${error instanceof Error ? error.name : typeof error}:${error instanceof Error ? error.message : String(error)}`;
+      if (failureKey !== lastRefreshFailureKey) {
+        lastRefreshFailureKey = failureKey;
+        logger?.warn("MCP configuration snapshot refresh failed; serving last good snapshot", {
+          event: "kanbanos_protocol.mcp_config.refresh_failed",
+          errorType: error instanceof Error ? error.name : typeof error,
+        });
+      }
     } finally {
       refreshing = false;
     }

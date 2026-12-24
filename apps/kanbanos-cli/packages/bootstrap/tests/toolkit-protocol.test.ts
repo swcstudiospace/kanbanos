@@ -130,6 +130,33 @@ describe("toolkit/toggle", () => {
     expect((context as unknown as { sessions: Map<string, unknown> }).sessions.has("s1")).toBe(false);
   });
 
+  it("toggle-off F-2: real URL-less listMcpServers() projection (http transport, no url/bearer env) still evicts", async () => {
+    const close = vi.fn(async () => undefined);
+    const endSession = vi.fn();
+    const record = {
+      app: {
+        close,
+        reloadWorkspaceMcpTrust: async () => undefined,
+        // Real McpServerStatus shape: no url/serverUrl, no bearerTokenEnvVar.
+        listMcpServers: async () => ({ substrate: { status: "connected", transport: "http", toolCount: 3, updatedAt: CHECKED_AT } }),
+      },
+    };
+    const context = {
+      toolkit: {
+        snapshot: async () => snapshotWith(),
+        toggle: async (_id: string, _next: boolean, source: string) =>
+          snapshotWith({ substrate: status("disabled", { code: "disabled", toggleSource: source }) }),
+      },
+      sessions: new Map([["s1", record]]),
+      substrate: { attachStatus: () => [], steeringPause: () => { throw new Error("unused"); }, endSession },
+      v4Gateway: { releaseSessionProjection: async () => undefined, finishSessionRelease: async () => undefined },
+    } as unknown as KanbanOSProtocolAgentServerContext;
+    const result = await toggleToolkitTool(context, { tool: "substrate", enabled: false, source: "ui:settings" });
+    expect(result.applied).toBe(false);
+    expect(close).toHaveBeenCalledTimes(1);
+    expect((context as unknown as { sessions: Map<string, unknown> }).sessions.has("s1")).toBe(false);
+  });
+
   it("toggle-off: a throwing session close() during eviction still deregisters and drops the record", async () => {
     const close = vi.fn(async () => { throw new Error("close blew up"); });
     const endSession = vi.fn();

@@ -185,13 +185,66 @@ function sleep(ms: number): Promise<void> {
  *  `*_KEY`/`*_AUTH`/`*_BEARER`/`*_SESSION`/`*_COOKIE`-suffixed key (e.g. OPENAI_KEY). */
 const PHOENIX_ENV_SECRET_PATTERN =
   /token|secret|password|passwd|credential|api[_-]?key|private[_-]?key|access[_-]?key|aws_|(^|_)(key|auth|bearer|session|cookie)(_|$)/i;
-/** F-10: bearer material must never travel in argv (spec forbids); reject at construction/spawn. */
+/** F-10/F-6: bearer material must never travel in argv (spec forbids); reject at construction/spawn. */
 const PHOENIX_ARGS_BEARER_PATTERN = /bearer|authorization|KANBANOS_SWARM_BEARER_TOKEN/i;
+/** Secret-carrying flags (--env/-e/--token/--header/…): argv is world-visible in process listings. */
+const PHOENIX_ARGS_SECRET_FLAG_PATTERN =
+  /(?:^|[\s,;])(--?[a-z][a-z0-9-]*|[a-z][a-z0-9_-]*\s*[:=]\s*[^=\s]+.*)$/i;
 function assertBinaryArgsClean(args: readonly string[], bearerToken?: string): void {
+  const bearer = bearerToken?.trim() ?? "";
+  // F-6: check every encoding a caller might smuggle the bearer through — split fragments,
+  // separator-stripped, percent-decoded, base64/base64url/hex, reversed. The constructor call
+  // has no live bearer yet, so pattern/flag checks run there; #launchOnce re-runs with the
+  // live bearer before spawn, which is what catches split/encoded token copies.
+  const fragments =
+    bearer.length >= 16
+      ? [bearer, bearer.slice(0, 12), bearer.slice(-12), bearer.slice(0, bearer.length >> 1), bearer.slice(bearer.length >> 1)]
+      : bearer === ""
+        ? []
+        : [bearer];
+  const encoded =
+    bearer === ""
+      ? []
+      : [
+          Buffer.from(bearer).toString("base64"),
+          Buffer.from(bearer).toString("base64url"),
+          Buffer.from(bearer).toString("hex"),
+          [...bearer].reverse().join(""),
+        ];
+  const reject = (): never => {
+    throw new Error("phoenix binaryArgs must not contain bearer/header material; the bearer travels by env only");
+  };
   for (const arg of args) {
-    if (PHOENIX_ARGS_BEARER_PATTERN.test(arg) || (bearerToken !== undefined && bearerToken !== "" && arg.includes(bearerToken))) {
-      throw new Error("phoenix binaryArgs must not contain bearer/header material; the bearer travels by env only");
+    let decoded = arg;
+    try {
+      decoded = decodeURIComponent(arg);
+    } catch {
+      decoded = arg;
     }
+    const forms = [arg, decoded, arg.replace(/[^a-z0-9]/gi, ""), decoded.replace(/[^a-z0-9]/gi, "")];
+    const compact = forms[3]!.toLowerCase();
+    if (
+      PHOENIX_ARGS_BEARER_PATTERN.test(arg) ||
+      PHOENIX_ARGS_BEARER_PATTERN.test(decoded) ||
+      compact.includes("bearertoken") ||
+      compact.includes("authorization") ||
+      compact.includes("kanbanoswarmbearertoken")
+    ) {
+      reject();
+    }
+    // Any --flag/-e/--env style secret carrier, or key=value with a secret-shaped key.
+    const flagMatch = /^\s*--?([a-z][a-z0-9-]*)/i.exec(decoded) ?? /^\s*-([a-z])\S*/i.exec(decoded);
+    const flagName = (flagMatch?.[1] ?? "").toLowerCase();
+    if (["env", "e", "bearer", "token", "auth", "authorization", "header", "secret", "credential", "password"].includes(flagName)) {
+      reject();
+    }
+    if (/^[a-z0-9_-]*(bearer|token|authorization|secret|credential)[a-z0-9_-]*\s*=/i.test(decoded)) reject();
+    for (const needle of [...fragments, ...encoded]) {
+      if (needle !== "" && forms.some((form) => form.includes(needle) || form.toLowerCase().includes(needle.toLowerCase()))) {
+        reject();
+      }
+    }
+    void PHOENIX_ARGS_SECRET_FLAG_PATTERN;
   }
 }
 function scrubbedBaseEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {

@@ -81,3 +81,40 @@ it("refreshedSnapshot: prepare re-runs on read when live state flips, without a 
     watchers.length = 0;
   }
 });
+
+it("F-4: persistent prepare failure warns once per distinct failure, then re-arms after success", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mcp-refreshed-warn-"));
+  const config = join(root, "config.json");
+  await writeFile(config, JSON.stringify({ mcp: { servers: {} } }));
+  const warn = vi.fn();
+  let broken = false;
+  const source = await createDynamicMcpConfigSource({
+    configPaths: [config],
+    userConfigPath: config,
+    pluginStorageRoot: join(root, "plugins"),
+    pluginRoots: [],
+    workingDirectory: root,
+    logger: { debug: vi.fn(), info: vi.fn(), warn, error: vi.fn() } as never,
+    prepare: (servers, _pluginServers, enabled) => {
+      if (broken) throw new Error("prepare boom");
+      return { enabled, servers };
+    },
+  });
+  try {
+    broken = true;
+    source.getSnapshot();
+    source.getSnapshot();
+    source.getSnapshot();
+    expect(warn).toHaveBeenCalledTimes(1);
+    broken = false;
+    source.getSnapshot();
+    broken = true;
+    source.getSnapshot();
+    source.getSnapshot();
+    expect(warn).toHaveBeenCalledTimes(2);
+  } finally {
+    source.close();
+    await rm(root, { recursive: true, force: true });
+    watchers.length = 0;
+  }
+});
