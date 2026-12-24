@@ -342,22 +342,31 @@ export class KanbanOSProtocolAgentServer {
   async refreshSessionMcpTrust(sessionId: string): Promise<void> {
     // F-18: dedupe per session — concurrent callers (timeout retry) share one
     // attempt; the entry clears only when that attempt actually settles.
+    // F-2: dedupe by incarnation (record identity), not sessionId alone —
+    // a released/recreated id must start its own refresh, not join the old.
+    const recordAtCall = this.context.sessions.get(sessionId);
     const inFlight = this.substrateRefreshInFlight.get(sessionId);
-    if (inFlight !== undefined) return inFlight;
-    const pending = this.#refreshSessionMcpTrustOnce(sessionId);
-    this.substrateRefreshInFlight.set(sessionId, pending);
+    if (inFlight !== undefined && recordAtCall !== undefined && inFlight.record === recordAtCall) return inFlight.promise;
+    const pending = this.#refreshSessionMcpTrustOnce(sessionId, recordAtCall);
+    const entry = { record: recordAtCall, promise: pending };
+    this.substrateRefreshInFlight.set(sessionId, entry);
     const clear = () => {
-      if (this.substrateRefreshInFlight.get(sessionId) === pending) this.substrateRefreshInFlight.delete(sessionId);
+      if (this.substrateRefreshInFlight.get(sessionId) === entry) this.substrateRefreshInFlight.delete(sessionId);
     };
     void pending.then(clear, clear);
     return pending;
   }
 
-  async #refreshSessionMcpTrustOnce(sessionId: string): Promise<void> {
+  async #refreshSessionMcpTrustOnce(sessionId: string, expectedRecord?: KanbanOSProtocolSessionRecord): Promise<void> {
     // F-79: fail loudly (caller logs/retries) instead of optional-chaining away a
     // missing session/reload and silently leaving stale MCP trust.
     const record = this.context.sessions.get(sessionId);
-    if (record === undefined) throw new Error(`refreshSessionMcpTrust: unknown session ${sessionId}`);
+    if (record === undefined || (expectedRecord !== undefined && record !== expectedRecord)) throw new Error(`refreshSessionMcpTrust: unknown session ${sessionId}`);
+    // F-2: re-check incarnation before acting after every await; a reused
+    // id must throw (retry) instead of reporting success on the old record.
+    const assertCurrent = () => {
+      if (this.context.sessions.get(sessionId) !== record) throw new Error(`refreshSessionMcpTrust: session ${sessionId} released or recreated; retry`);
+    };
     if (typeof record.app.reloadWorkspaceMcpTrust !== "function") {
       throw new Error(`refreshSessionMcpTrust: reloadWorkspaceMcpTrust unavailable for session ${sessionId}`);
     }
@@ -402,6 +411,7 @@ export class KanbanOSProtocolAgentServer {
     // this promise unsettled, wedging the substrateRefreshInFlight dedupe
     // entry forever and never reaching the final revocation proof.
     const boundedApp = async <T>(op: () => Promise<T> | T | undefined, label: string): Promise<T> => {
+      assertCurrent();
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         return await Promise.race([
@@ -435,15 +445,18 @@ export class KanbanOSProtocolAgentServer {
     // F-37: bound the reload at this layer so a hung reload cannot wedge the
     // dedup map entry forever (caller timeout races keep stacking otherwise).
     const reloadBounded = async () => {
+      assertCurrent();
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        return await Promise.race([
+        const result = await Promise.race([
           record.app.reloadWorkspaceMcpTrust(),
           new Promise<never>((_resolve, reject) => {
             timer = setTimeout(() => reject(new Error(`refreshSessionMcpTrust: reloadWorkspaceMcpTrust timed out for session ${sessionId}`)), 25_000);
             timer.unref?.();
           }),
         ]);
+        assertCurrent();
+        return result;
       } finally {
         if (timer !== undefined) clearTimeout(timer);
       }
@@ -493,6 +506,7 @@ export class KanbanOSProtocolAgentServer {
       throw new Error(`refreshSessionMcpTrust: listMcpServers unavailable; cannot verify substrate revocation for session ${sessionId}`);
     }
     const live = await boundedApp(() => record.app.listMcpServers!(), "listMcpServers");
+    assertCurrent();
     // F-4: scan every key — a renamed 7410/token-bearing entry still live fails proof.
     if (hasLiveSubstrateMcpEntry(live)) {
       // F-8: a re-verify may have started/flipped trust to attached after the
@@ -618,7 +632,7 @@ export class KanbanOSProtocolAgentServer {
   private nextClientRequestId = 1;
   /** F-18: in-flight substrate MCP-trust refresh per session — a retry after a
    *  caller-side timeout reuses the same attempt instead of racing a second reload. */
-  private readonly substrateRefreshInFlight = new Map<string, Promise<void>>();
+  private readonly substrateRefreshInFlight = new Map<string, { record: KanbanOSProtocolSessionRecord | undefined; promise: Promise<void> }>();
 
   constructor(deps: KanbanOSProtocolAgentDependencies) {
     this.runtimeResources = new ProtocolRuntimeResources((options) =>

@@ -1187,7 +1187,11 @@ export class SubstrateSessionRegistry {
         record.cancelExpiry = this.#schedule(() => {
           record.cancelExpiry = undefined;
           if (stale() || record.reverifyGeneration !== generation || record.state !== "attached") return;
-          if (this.#isStrictlyFreshlyVerified(record)) return;
+          // F-4: match the attempt-start boundary — firing at exactly
+          // verifiedAt+interval must publish, not return on the gate's
+          // `age <= interval` admission and strand the stale entry.
+          const proofAge = record.verifiedAt === undefined ? undefined : Date.now() - record.verifiedAt;
+          if (this.#isStrictlyFreshlyVerified(record) && !(proofAge !== undefined && intervalMs > 0 && proofAge >= intervalMs)) return;
           expiryRevoked = true;
           record.reachable = undefined;
           this.#transition(record); // attaching — entrypoint evicts pooled MCP entry now

@@ -224,10 +224,20 @@ function isPlainData(value: unknown, seen = new Set<object>()): boolean {
   // F-2: ancestor-only `seen` (pruned on exit) so shared DAG nodes are
   // re-checked on every branch instead of inheriting an earlier verdict.
   try {
-    if (Array.isArray(value)) return value.every((v) => isPlainData(v, seen));
+    if (Array.isArray(value)) {
+      if (Reflect.ownKeys(value).some((k) => k !== "length" && !(typeof k === "string" && /^(0|[1-9]\d*)$/.test(k)))) return false;
+      return value.every((v) => isPlainData(v, seen));
+    }
     const proto = Object.getPrototypeOf(value);
     if (proto !== Object.prototype && proto !== null) return false;
-    return Object.values(value as Record<string, unknown>).every((v) => isPlainData(v, seen));
+    // Symbol-keyed, non-enumerable, or accessor props are dropped/altered
+    // by structuredClone — not plain-cloneable even if values look plain.
+    return Reflect.ownKeys(value).every((k) => {
+      if (typeof k === "symbol") return false;
+      const desc = Object.getOwnPropertyDescriptor(value, k);
+      if (desc === undefined || !desc.enumerable || !("value" in desc)) return false;
+      return isPlainData(desc.value, seen);
+    });
   } finally { seen.delete(value); }
 }
 
@@ -351,10 +361,9 @@ export function resolveEffectiveMcpConfiguration(input: {
   const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const aliasReferenced = (s: string): boolean => substrateAliasNames.some((n) => {
     if (s === n || s.includes(`\${${n}}`)) return true;
-    // F-7: bare $NAME expansion only for long alias names; short aliases
-    // (e.g. "A") in legitimate text like "$A" must not drop the field.
-    // The braced ${NAME} form above still counts for every alias length.
-    if (n.length < 4) return false;
+    // Bare $NAME counts at any length in credential contexts: the client
+    // expands it to the token, so "Bearer $TK" must be scrubbed even for
+    // 1-3 char aliases.
     return new RegExp(`\\$\\{?${escapeRe(n)}(?![A-Za-z0-9_])`).test(s);
   });
   // F-8/F-10: the bare word substrate_token / an alias word only counts in a
@@ -366,7 +375,7 @@ export function resolveEffectiveMcpConfiguration(input: {
   // word still counts only in a credential context (prose is kept).
   const expansionReferenced = (s: string): boolean =>
     /\$\{?SUBSTRATE_TOKEN(?![A-Za-z0-9_])/i.test(s) ||
-    substrateAliasNames.some((n) => s.includes(`\${${n}}`) || (n.length >= 4 && new RegExp(`\\$\\{?${escapeRe(n)}(?![A-Za-z0-9_])`).test(s)));
+    substrateAliasNames.some((n) => s.includes(`\${${n}}`) || new RegExp(`\\$\\{?${escapeRe(n)}(?![A-Za-z0-9_])`).test(s));
   const basicTokenRef = (s: string, credential = false): boolean =>
     substrateTokenValues.some((t) => s.includes(t)) ||
     encodedTokenForms.some((f) => s.includes(f)) ||

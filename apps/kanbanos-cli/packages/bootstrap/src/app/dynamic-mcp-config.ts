@@ -29,10 +29,22 @@ function isPlainData(value: unknown, seen = new Set<object>()): boolean {
   if (seen.has(value)) return true;
   seen.add(value);
   try {
-    if (Array.isArray(value)) return value.every((v) => isPlainData(v, seen));
+    if (Array.isArray(value)) {
+      // Extra own keys (symbol/non-enumerable/non-index) are dropped by
+      // structuredClone, so such arrays are not plain-cloneable.
+      if (Reflect.ownKeys(value).some((k) => k !== "length" && !(typeof k === "string" && /^(0|[1-9]\d*)$/.test(k)))) return false;
+      return value.every((v) => isPlainData(v, seen));
+    }
     const proto = Object.getPrototypeOf(value);
     if (proto !== Object.prototype && proto !== null) return false;
-    return Object.values(value as Record<string, unknown>).every((v) => isPlainData(v, seen));
+    // Symbol-keyed, non-enumerable, or accessor props are dropped/altered
+    // by structuredClone — not plain-cloneable even if values look plain.
+    return Reflect.ownKeys(value).every((k) => {
+      if (typeof k === "symbol") return false;
+      const desc = Object.getOwnPropertyDescriptor(value, k);
+      if (desc === undefined || !desc.enumerable || !("value" in desc)) return false;
+      return isPlainData(desc.value, seen);
+    });
   } finally { seen.delete(value); }
 }
 
@@ -45,10 +57,10 @@ function containsNonPlain(value: unknown, seen = new Set<object>()): boolean {
   if (seen.has(value)) return false;
   seen.add(value);
   try {
-    if (Array.isArray(value)) return value.some((v) => containsNonPlain(v, seen));
+    if (Array.isArray(value)) return value.some((v) => containsNonPlain(v, seen)) || Reflect.ownKeys(value).some((k) => typeof k === "symbol" ? true : k !== "length" && !/^(0|[1-9]\d*)$/.test(k) && containsNonPlain((value as unknown as Record<PropertyKey, unknown>)[k], seen));
     const proto = Object.getPrototypeOf(value);
     if (proto !== Object.prototype && proto !== null) return true;
-    return Object.values(value as Record<string, unknown>).some((v) => containsNonPlain(v, seen));
+    return Reflect.ownKeys(value).some((k) => { try { return containsNonPlain((value as unknown as Record<PropertyKey, unknown>)[k], seen); } catch { return true; } });
   } finally { seen.delete(value); }
 }
 

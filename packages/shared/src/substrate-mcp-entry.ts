@@ -58,9 +58,11 @@ function tokenValueMatches(value: string, opts?: SubstrateTokenMatchOptions): bo
     for (const [name, v] of Object.entries(opts.envVarValues)) {
       if (!v || !(opts.tokenValues && [...opts.tokenValues].includes(v))) continue;
       // F-4: alias names match only as exact values or $NAME/${NAME}
-      // expansions — never whole-identifier words in prose.
+      // expansions — never whole-identifier words in prose. Bare $NAME
+      // counts at any length: the $ prefix marks an expansion the MCP
+      // client will expand to the token, even for 1-3 char aliases.
       if (value === name || value.includes(`\${${name}}`)) return true;
-      if (name.length >= 4 && new RegExp(`\\$\\{?${escapeRe(name)}(?![A-Za-z0-9_])`).test(value)) return true; // F-7: bare $NAME only for long aliases; ${NAME} above counts at any length
+      if (new RegExp(`\\$\\{?${escapeRe(name)}(?![A-Za-z0-9_])`).test(value)) return true;
     }
   }
   return false;
