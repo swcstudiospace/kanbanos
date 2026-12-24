@@ -532,8 +532,15 @@ export function resolveTrustedWindowsPnpmPath(
   // Only the admin-writable System32/SysWOW64 dirs are trusted.
   const windowsRoot = resolveTrustedWindowsSystemRoot(env);
   if (windowsRoot) {
-    addRoot(`${windowsRoot}\\System32`);
-    addRoot(`${windowsRoot}\\SysWOW64`);
+    // F-11 (this round): generic where-resolved tools nest deeper under
+    // System32/SysWOW64 (e.g. WindowsPowerShell\v1.0\powershell.exe at
+    // depth 3), so depth-1-only roots rejected them outright. Generic
+    // tools get the same deeper allowance as Program Files (max 6);
+    // pnpm/npm shims stay at depth 1. The Temp/Tasks guards below and
+    // the realpath re-checks still exclude user-writable subtrees.
+    const systemDirMaxExtra = isPnpmNpmTool ? 1 : 6;
+    addRoot(`${windowsRoot}\\System32`, 1, systemDirMaxExtra);
+    addRoot(`${windowsRoot}\\SysWOW64`, 1, systemDirMaxExtra);
     // Explicit fail-closed guard for user-writable subtrees under Windows.
     const winSegs = segmentsOf(windowsRoot);
     const candSegs = segmentsOf(normalized);
@@ -541,7 +548,8 @@ export function resolveTrustedWindowsPnpmPath(
       winSegs.length > 0 &&
       candSegs.length > winSegs.length &&
       winSegs.every((s, i) => candSegs[i] === s) &&
-      (candSegs[winSegs.length] === "temp" || candSegs[winSegs.length] === "tasks")
+      (candSegs[winSegs.length] === "temp" ||
+        candSegs.slice(winSegs.length).includes("tasks"))
     ) {
       return null;
     }
@@ -646,7 +654,7 @@ export function resolveTrustedWindowsPnpmPath(
     if (
       resSegs.length > winSegs2.length &&
       winSegs2.every((s, i) => resSegs[i] === s) &&
-      (resSegs[winSegs2.length] === "temp" || resSegs[winSegs2.length] === "tasks")
+      (resSegs[winSegs2.length] === "temp" || resSegs.slice(winSegs2.length).includes("tasks"))
     ) {
       return null;
     }

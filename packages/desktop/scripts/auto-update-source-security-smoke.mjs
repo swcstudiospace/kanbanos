@@ -288,6 +288,28 @@ assert.match(
 // raw text — needle strings left in comments or dead code no longer pass.
 function stripComments(s) {
   let out = "";
+  // F-12: track the previous significant token exactly like
+  // findMatchingBrace so a '/' opening a regex literal is consumed as a
+  // unit (quotes/comment openers inside it must not start a fake string
+  // or comment and desync stripping), while division stays division.
+  let lastSig = "";
+  let lastWord = "";
+  const regexAllowed = () =>
+    lastSig === "" ||
+    "(,=:[!&|?{;*%<>^~".includes(lastSig) ||
+    [
+      "return",
+      "typeof",
+      "case",
+      "delete",
+      "void",
+      "in",
+      "of",
+      "instanceof",
+      "new",
+      "yield",
+      "await",
+    ].includes(lastWord);
   for (let i = 0; i < s.length; i++) {
     const c = s[i];
     const n = s[i + 1] ?? "";
@@ -311,9 +333,44 @@ function stripComments(s) {
         if (i < s.length) out += s[i++];
       }
       if (i < s.length) out += s[i];
+      lastSig = c;
+      lastWord = "";
+      continue;
+    }
+    if (c === "/" && n !== "/" && n !== "*" && regexAllowed()) {
+      out += c;
+      i++;
+      let inClass = false;
+      while (i < s.length) {
+        const rc = s[i];
+        if (rc === "\\") {
+          out += rc;
+          if (i + 1 < s.length) out += s[i + 1];
+          i += 2;
+          continue;
+        }
+        if (rc === "[") inClass = true;
+        else if (rc === "]") inClass = false;
+        else if (rc === "/" && !inClass) break;
+        else if (rc === "\n") break;
+        out += rc;
+        i++;
+      }
+      if (s[i] === "/") {
+        out += s[i];
+        i++;
+        while (i < s.length && /[a-z]/i.test(s[i])) out += s[i++];
+      }
+      i--;
+      lastSig = "/";
+      lastWord = "";
       continue;
     }
     out += c;
+    if (!/\s/.test(c)) {
+      lastSig = c;
+      lastWord = /[A-Za-z0-9_$]/.test(c) ? lastWord + c : "";
+    }
   }
   return out;
 }
@@ -382,8 +439,8 @@ assert.equal(
 );
 assert.doesNotMatch(
   strippedSrc,
-  /\[\s*["']resolveKanbanOSJwtToken["']\s*\]|["']?Authorization["']?\s*:|["']Bearer["']|requestHeaders\s*:/,
-  "F-12: no bracket resolver access or Authorization/Bearer/requestHeaders header anywhere",
+  /\[\s*["'`]resolveKanbanOSJwtToken["'`]\s*\]|["'`]Authorization["'`]|\.Authorization\b|\bAuthorization\s*(?::|=(?![=>])|[,}\])])|["'`]Bearer["'`]|\bBearer\s*:|requestHeaders\s*(?::|=(?![=>])|\()/i,
+  "F-12/F-13: no bracket resolver access or Authorization/Bearer/requestHeaders header anywhere (incl. headers.set(\"Authorization\",...), property assignment, and shorthand forms outside applyGitHubUpdateProvider)",
 );
 assert.equal(
   (strippedSrc.match(/verifyUpdateCodeSignature\s*=/g) ?? []).length,
