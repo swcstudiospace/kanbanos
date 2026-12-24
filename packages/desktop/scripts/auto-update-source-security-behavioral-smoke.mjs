@@ -258,7 +258,7 @@ async function settle(predicate) {
     // of sequential settles into the outer 480s timer on loaded runners.
     else if (!held) predicateHeldSince = null;
     if (now - since >= WINDOW && held && predicateHeldSince !== null && now - predicateHeldSince >= WINDOW) break;
-    if (now > deadline) throw new Error('settle timed out after 10s; state=' + last);
+    if (now > deadline) { try { app.exit(1); } catch {} throw new Error('settle timed out after 10s; state=' + last); }
     await new Promise((d) => setTimeout(d, 50));
   }
 }
@@ -734,7 +734,8 @@ try {
     });
   });
 } finally {
-  await electronApp.close().catch(() => {});
+  // F-13: bound close so a hung Electron cannot hang CI past the outer timer.
+  await Promise.race([electronApp.close().catch(() => {}), new Promise((r) => setTimeout(r, 10_000))]);
   await writeFile(resolve(root, "runtime.log"), output);
 }
 const result = JSON.parse(await readFile(resolve(root, "result.json"), "utf8"));

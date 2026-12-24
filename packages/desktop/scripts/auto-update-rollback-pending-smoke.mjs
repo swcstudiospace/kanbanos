@@ -228,10 +228,10 @@ async function clickInstall() {
     // F-19 (round-2): settle a full window before snapshotting tokenCalls —
     // a lazy resolver call landing after the pending-notes wait (but before
     // exit) must be counted, not missed by the phase-A snapshot.
-    await settleStartupCheck();
+    await settleStartupCheck(() => requests.length >= 1);
     // F-19 (review): second full window before snapshotting tokenCalls, so a
     // lazy resolver call landing just after the first window is not missed.
-    await settleStartupCheck();
+    await settleStartupCheck(() => requests.length >= 1);
     installStubs();
     result = { phaseA: getAutoUpdaterState().kind, pendingPersisted: settings.pendingPostUpdateReleaseNotes?.version ?? null, tokenCalls: globalThis.__smokeTokenCalls || 0 };
   } else {
@@ -276,7 +276,7 @@ async function clickInstall() {
     }
     if (installAdmitted) return;
     // 未被接管：等在途检查/下载收口后读终态。
-    await settleStartupCheck();
+    await settleStartupCheck(() => requests.length >= 1);
     const after = getAutoUpdaterState();
     result = snapshot(after.kind, after.version);
   }

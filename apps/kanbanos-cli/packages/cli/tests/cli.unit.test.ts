@@ -1378,8 +1378,11 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
       if (knownOptionalMembers.has(prop)) {
         return mutatingOptionalMembers.has(prop) ? recordingStub(prop) : undefined;
       }
+      // F-14: unknown members read as undefined (like the real app lacking
+      // them) — only the get is recorded, so `app?.unknown?.()` probes no-op
+      // without a spurious call record; a later call attempt fails naturally.
       recordAccess(prop);
-      return recordingStub(prop);
+      return undefined;
     },
     has(target, prop) {
       if (Object.prototype.hasOwnProperty.call(target, prop)) return true;
@@ -1544,16 +1547,19 @@ test("pre-login dummy records a mutating member once, on call (F-22)", () => {
   assert.deepEqual(unexpected, []);
   // Unknown members: recording stub on get, recorded `in` probe, and a
   // later call through a stored reference records at call time too.
-  assert.equal(typeof app.totallyUnknownMember, "function");
+  // F-14: unknown members read as undefined (recorded once on get), so an
+  // optional-chaining probe `app?.unknown?.()` no-ops without a spurious
+  // call record — pass/fail no longer depends on probe style.
+  assert.equal(app.totallyUnknownMember, undefined);
   assert.deepEqual(unexpected, ["totallyUnknownMember"]);
   unexpected.length = 0;
   // F-20 (review): an `in` capability probe of an unknown member is
-  // absent but records nothing (only direct get/call records).
+  // absent but records nothing (only direct get records).
   assert.equal("totallyUnknownMember" in app, false);
   assert.deepEqual(unexpected, []);
   unexpected.length = 0;
   app.totallyUnknownMember?.();
-  assert.deepEqual(unexpected, ["totallyUnknownMember", "totallyUnknownMember"]);
+  assert.deepEqual(unexpected, ["totallyUnknownMember"]);
   unexpected.length = 0;
   app.setModel?.("openai/gpt-test");
   // F-20 (review): get + call records exactly once (on call).

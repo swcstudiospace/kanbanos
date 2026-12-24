@@ -114,47 +114,17 @@ const hasWindowsShellExpansion = (value, joinedLine = false) => {
       // (%%x / %%* / %%~...); %%<digit> (legit "100%%5") is literal, and
       // a bare %% at end-of-string passes.
       if (inner === "" && delimiter === "%" && /[A-Za-z_*~]/.test(value[close + 1] ?? "")) return true;
-      // F-12 (review round): reject every paired form whose inner does NOT
-      // start with a digit. cmd.exe attempts expansion for names starting
-      // with a space or punctuation too (e.g. "% path%" names " path"),
-      // not only letter/underscore names, so the former letter-only rule
-      // missed space-start pairs on the joined line. Digit-start pairs
-      // stay benign (URL escapes %20, percentages) except the batch
-      // positionals %1..%9/%*/%~ rejected above; overlapping pairs are
-      // still seen at every delimiter position.
-      // F-14 (round-2): a paired digit-start form is a batch positional
-      // expansion (%1foo%, %2x%, %12% = %1 + literal "2") on .cmd shims,
-      // so reject every paired inner starting with 1-9 — not only when the
-      // tail after the digit is non-numeric. A solitary %20 (no closing %)
-      // still passes via the positional regex above.
-      // F-12 (review): on the JOINED line only a real var-name expansion
-      // (letter/underscore-start inner, incl. cross-arg `%PATH`+`x%`)
-      // rejects; digit/space-start pairs formed across args (`100%`+
-      // `50%`, two `%20` URL escapes) are benign literals and pass.
-      // Per-arg checks below stay strict (incl. %0-start pairs, F-13).
-      if (joinedLine) {
-        // F-13 (review): reject every cross-token pair whose inner does NOT
-        // start with a digit — incl. space-start ("% path%") / punctuation-
-        // start pairs cmd.exe attempts to expand — not only letter-start.
-        // Digit-start pairs stay benign (two %20 URL escapes).
-        if (inner !== "" && !/^[0-9]/.test(inner)) return true;
-        // F-14 (review): a digit-start pair whose inner is only digits and
-        // whitespace is a %1..%9 batch positional formed across a token
-        // boundary ('%12','%' -> "%12 %": %1 + literal "2"), which the
-        // (?![0-9]) positional regex above and the digit-skip both miss.
-        // The loop still visits the overlapping pair at the closing
-        // delimiter next iteration; URL escapes (%20a) carry non-digit
-        // inner text and still pass.
-        if (inner !== "" && /^[0-9]/.test(inner) && /^[\d\s]+$/.test(inner)) return true;
-        continue;
-      }
-      // F-13 (review): per-arg must match the joined-line contract — benign
-      // digit-start pairs (two %20 escapes, 'a%20b%20c') are not expansions
-      // cmd.exe performs and pass. Only an all-digit paired inner (%12%)
-      // is a %<digit> positional form and rejects; %1-style positionals
-      // (%1x) already reject via the positional regex above.
+      // F-12 (this round): ONE contract for per-arg, command, and joined
+      // line (joinedLine no longer changes the rule): reject only paired
+      // forms cmd.exe actually expands — letter/underscore-start var names
+      // (incl. cross-arg `%PATH`+`x%`) and all-digit pairs (%12% positional).
+      // Digit/space/punct-start pairs are benign literals everywhere:
+      // solitary "100%", URL escapes (two %20, a%20b%20c), `100%`+`50%`,
+      // and `% path%` all pass; batch positionals %1/%0/%*/%~ are rejected
+      // by the regex above regardless of pairing. Overlapping pairs are
+      // still scanned at every delimiter position (%20%PATH% -> %PATH%).
       if (inner !== "" && /^[0-9]+$/.test(inner)) return true;
-      if (inner !== "" && !/^[0-9]/.test(inner)) return true;
+      if (inner !== "" && /^[A-Za-z_]/.test(inner)) return true;
     }
   }
   return false;
@@ -1293,7 +1263,7 @@ export function resolveWindowsShellSpawn(command, options = {}) {
       // the explicit allowCallerNamedPath opt-in (same rule as relative
       // .cmd/.bat); otherwise fail closed like absolute spellings.
       if (/[\\/]/.test(command) && !isRootedWindowsPath(command) && options.allowCallerNamedPath)
-        return { command };
+        return directExe(command);
       throw new Error(
         `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
       );
@@ -1409,7 +1379,7 @@ export function resolveWindowsShellSpawn(command, options = {}) {
         /^[a-zA-Z]:[\\/]/.test(command)
       )
         return directExe(command);
-      else if (!isAbsolute && options.allowCallerNamedPath) return { command }; // F-13 (review round): relative extensionless spawns only under the explicit opt-in; otherwise fail closed
+      else if (!isAbsolute && options.allowCallerNamedPath) return directExe(command); // F-13 (review round): relative extensionless spawns only under the explicit opt-in; otherwise fail closed. F-11: marked direct (never a bare {command} fallthrough).
       else
         throw new Error(
           `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
@@ -1486,6 +1456,16 @@ function resolveWindowsSpawnForRunCommand(command, options) {
     // resolver refuses for .cmd/absolute spellings).
     throw e;
   }
+  // F-11 (this round): enforce the invariant at this layer — every win32
+  // spawn is either a pinned-ComSpec shell spawn (string path, never
+  // shell:true) or an explicitly direct trusted/caller-named resolution.
+  // A bare {command} fallthrough (no shell, no direct marker) must never
+  // reach spawnSync as a raw relative/bare OS-searched command.
+  if (resolved.shell === true || (!resolved.shell && !resolved.direct)) {
+    throw new Error(
+      `refusing Windows spawn without a trusted ComSpec or direct resolution for: ${command}`,
+    );
+  }
   return resolved;
 }
 
@@ -1542,7 +1522,8 @@ export function runCommand(command, args, options = {}) {
   // (shell undefined) must receive raw args or Node re-escapes the quotes.
   let spawnArgs = args;
   if (windowsShell) {
-    const resolved = resolveWindowsSpawnForRunCommand(command, options);
+    // F-11: pass sanitized spawnOptions (shell/legacy opt-ins stripped), not raw options.
+    const resolved = resolveWindowsSpawnForRunCommand(command, { ...spawnOptions, allowCallerNamedPath: _optIn });
     spawnCommand = resolved.command;
     shellOptions = resolved.shell ? { shell: resolved.shell } : {};
     // F-16: legacy opt-in rejected explicitly; not threaded as a no-op.
@@ -1600,7 +1581,8 @@ export function runCommandAndReadStdout(command, args, options = {}) {
   // F-9: resolve first; cmd quoting only on the shell path (see runCommand).
   let spawnArgs = args;
   if (windowsShell) {
-    const resolved = resolveWindowsSpawnForRunCommand(command, options);
+    // F-11: pass sanitized spawnOptions (shell/legacy opt-ins stripped), not raw options.
+    const resolved = resolveWindowsSpawnForRunCommand(command, { ...spawnOptions, allowCallerNamedPath: _optIn });
     spawnCommand = resolved.command;
     shellOptions = resolved.shell ? { shell: resolved.shell } : {};
     // F-16: legacy opt-in rejected explicitly; not threaded as a no-op.

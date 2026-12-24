@@ -271,20 +271,10 @@ describe("process provider registry runtime", () => {
       // F-17: pin the last revision actually issued this attempt; only
       // issue a third write when the snapshot has not already caught up
       // to it (a loop write landing just after its window counts).
+      // F-15: no third-write / snapNow catch-up fallback — the final window
+      // pins the last revision actually issued in the loop above; a snapshot
+      // that only caught up via an extra write must fail, not pass.
       let expectedDiskRevision = lastIssuedRevision;
-      if (!observed) {
-        const snapNow = runtime.runtime.registryService.getSnapshot();
-        const snapRevNow = snapNow ? parseBuiltinRevision(snapNow.config.kanbanosBuiltinRevision) : null;
-        if (snapRevNow && snapRevNow === String(lastIssuedRevision)) {
-          observed = true;
-        } else {
-          attempts += 1;
-          expectedDiskRevision = initialRevision + attempts;
-          builtin.revision = expectedDiskRevision;
-          await writeAtomically();
-          issuedWrites += 1;
-        }
-      }
       const assertObservedMatchesDisk = async () => {
         // F-13: snapshot -> disk -> snapshot again; if the snapshot moved
         // during the async disk read the pair is not atomic, so retry the
@@ -356,7 +346,7 @@ describe("process provider registry runtime", () => {
         // disk reads on a loaded Windows runner, and the window must fit a
         // full snapshot->disk->provider->disk sequence — 50ms/4s expired
         // mid-poll and surfaced only the diagnostics error.
-        await vi.waitFor(assertObservedMatchesDisk, { timeout: 6_000, interval: 250 });
+        await vi.waitFor(assertObservedMatchesDisk, { timeout: 1_500, interval: 100 });
       } catch (error) {
         throw new Error(
           // F-20 (round-2): derive issued writes from the pinned revision
@@ -372,7 +362,7 @@ describe("process provider registry runtime", () => {
     } finally {
       runtime.dispose();
     }
-  }, 20_000);
+  });
   it("真实 Built-in 下完整状态跨协议往返；仅切 current 即更新 Worker 的有效选择", async () => {
     const root = await temporaryDirectory();
     const runtime = await startProcessProviderRegistryRuntime({

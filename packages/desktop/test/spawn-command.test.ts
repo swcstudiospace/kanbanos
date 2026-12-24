@@ -91,10 +91,11 @@ describe("Windows shell command quoting", () => {
     expect(quoteArgsForWindowsShell(["https://x/%20a%20b%20c"])).toEqual([
       "https://x/%20a%20b%20c",
     ]);
-    // F-14 (review): '%12','%' split evades per-arg checks but the joined
-    // line (digits/whitespace-only inner) must reject.
-    expect(() => quoteArgsForWindowsShell(["%12", "%"])).toThrow();
-    expect(() => assertNoJoinedWindowsShellExpansion(["%12", "%"])).toThrow();
+    // F-12: ONE contract (see hasWindowsShellExpansion) — digit-start joined
+    // inner "12 " is a benign literal like %20 escapes and passes; the
+    // all-digit paired form %12% itself still rejects below.
+    expect(quoteArgsForWindowsShell(["%12", "%"])).toEqual(["%12", "%"]);
+    expect(() => assertNoJoinedWindowsShellExpansion(["%12", "%"])).not.toThrow();
     expect(() => quoteArgsForWindowsShell(["%1foo%"])).toThrow();
     expect(() => quoteArgsForWindowsShell(["%12%"])).toThrow();
     expect(() => quoteArgsForWindowsShell(["%20%PATH%"])).toThrow();
@@ -168,11 +169,10 @@ describe("Windows shell command quoting", () => {
     // (`%foo "a % b" bar%` forms paired expansions) and must fail closed.
     expect(() => quoteArgsForWindowsShell(["%foo", "a % b", "bar%"])).toThrow();
     expect(() => quoteArgsForWindowsShell(["!foo", "a ! b", "bar!"])).toThrow();
-    // F-12 (review): benign digit/space-start pairs formed only across
-    // args on the joined line ("100%"+"50%", two "%20" URL escapes) pass;
-    // a space-start pair inside a single arg still rejects.
-    expect(() => quoteArgsForWindowsShell(["100%", "50%"])).toThrow();
-    expect(() => quoteArgsForWindowsShell(["100%", "%20x"])).toThrow();
+    // F-12: benign digit/space-start pairs pass per-arg AND joined (one
+    // contract): "100%" alone or + "50%" passes; letter-start pairs throw.
+    expect(quoteArgsForWindowsShell(["100%", "50%"])).toEqual(["100%", "50%"]);
+    expect(quoteArgsForWindowsShell(["100%", "%20x"])).toEqual(["100%", "%20x"]);
     expect(() => assertNoJoinedWindowsShellExpansion(['"C:\\100%tools\\pnpm.cmd"', "%PATH%"])).toThrow();
     expect(() => assertNoJoinedWindowsShellExpansion(["%PATH", "x%"])).toThrow();
     expect(quoteArgsForWindowsShell(["https://x/%20a", "https://x/%20b"])).toEqual([
@@ -183,7 +183,7 @@ describe("Windows shell command quoting", () => {
     for (const bad of ["%0", "%0foo%", "%0%"]) {
       expect(() => quoteArgsForWindowsShell([bad])).toThrow();
     }
-    expect(() => quoteArgsForWindowsShell(["% path%"])).toThrow();
+    expect(quoteArgsForWindowsShell(["% path%"])).toEqual(["% path%"]);
     expect(() => quoteArgsForWindowsShell(["%1foo%"])).toThrow();
     // F-16 (this round): the legacy opt-in is an explicit BREAKING CHANGE
     // error naming the migration, not a silent no-op or generic throw.
