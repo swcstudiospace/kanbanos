@@ -36,9 +36,20 @@ import { resolve } from "node:path";
 
 const desktopDir = resolve(import.meta.dirname, "..");
 const src = readFileSync(resolve(desktopDir, "src/main/autoUpdater.ts"), "utf8");
-const variant = process.argv.includes("--nsis")
+// F-13 (review round-2): legacy --appimage-if-linux/--nsis-if-windows must
+// delegate like --appimage/--nsis, never fall through to the default PASS.
+const delegateFlag = process.argv.includes("--nsis")
+  ? "--nsis"
+  : process.argv.includes("--nsis-if-windows")
+    ? "--nsis-if-windows"
+    : process.argv.includes("--appimage")
+      ? "--appimage"
+      : process.argv.includes("--appimage-if-linux")
+        ? "--appimage-if-linux"
+        : null;
+const variant = delegateFlag?.includes("nsis")
   ? "nsis"
-  : process.argv.includes("--appimage")
+  : delegateFlag?.includes("appimage")
     ? "appimage"
     : "default";
 // F-12 (review): --appimage/--nsis on THIS source-text file must fail loud,
@@ -51,10 +62,12 @@ if (variant !== "default") {
   // the form the old package script chained): delegate to the behavioral
   // fixture's fail-loud platform leg and propagate its exit code, instead
   // of exiting non-zero with no platform evidence (or PASSing as evidence).
+  // F-13: pass the original if-* flag through so its SKIP+exit-0
+  // off-platform contract is preserved, never a default PASS.
   const { spawnSync } = await import("node:child_process");
   const result = spawnSync(
     process.execPath,
-    [resolve(desktopDir, "scripts/auto-update-source-security-behavioral-smoke.mjs"), `--${variant}`],
+    [resolve(desktopDir, "scripts/auto-update-source-security-behavioral-smoke.mjs"), delegateFlag],
     { stdio: "inherit" },
   );
   process.exit(result.status ?? 1);

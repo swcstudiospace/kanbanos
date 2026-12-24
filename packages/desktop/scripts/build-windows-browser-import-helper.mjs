@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { arch, platform } from "node:os";
 import { dirname, resolve } from "node:path";
@@ -95,6 +96,10 @@ if (!cscPath) {
   );
 }
 
+// F-14 (review round-2): pin csc.exe content at vet time; the pre-spawn
+// re-check compares hashes, so a same-path in-place content swap between
+// vetting and re-check is also refused (path equality alone cannot see it).
+const cscHash = createHash("sha256").update(readFileSync(cscPath)).digest("hex");
 mkdirSync(outputDir, { recursive: true });
 rmSync(outputPath, { force: true });
 const numericVersion = appVersion.split("-", 1)[0].split(".");
@@ -122,11 +127,18 @@ try {
   // check-to-spawn TOCTOU window (no handle pinning is available here).
   // F-12 (review): spawn the re-vetted resolved path itself, never the
   // earlier cscPath spelling — both come from isTrustedWindowsCscCandidate
-  // (lowercased realpath on the corroborated drive), so any disagreement
-  // is a TOCTOU swap, and no fallback-vetted candidate reaches the spawn.
+  // (lowercased realpath on the corroborated drive), so any path
+  // disagreement is a swap, and no fallback-vetted candidate reaches spawn.
+  // F-14 (review round-2): path equality alone misses a same-path in-place
+  // content swap, so also compare the sha256 pinned at vet time. Residual
+  // race between this re-check and exec inside runCommand remains (no
+  // handle pinning without admin-protected tree); it narrows, not closes.
   const recheckedCsc = isTrustedCscCandidate(cscPath);
   if (!recheckedCsc || recheckedCsc !== cscPath) {
-    throw new Error(`browser-import helper: csc candidate ${cscPath} failed pre-spawn re-vet by isTrustedWindowsCscCandidate (possible TOCTOU swap); refusing to spawn`);
+    throw new Error(`browser-import helper: csc candidate ${cscPath} failed pre-spawn re-vet by isTrustedWindowsCscCandidate (possible TOCTOU path swap); refusing to spawn`);
+  }
+  if (createHash("sha256").update(readFileSync(recheckedCsc)).digest("hex") !== cscHash) {
+    throw new Error(`browser-import helper: csc candidate ${cscPath} content changed since vetting (possible same-path TOCTOU swap); refusing to spawn`);
   }
   runCommand(
     recheckedCsc,

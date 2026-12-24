@@ -1384,6 +1384,18 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
     const csc32 = "C:\\Windows\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe";
     expect(isTrustedWindowsCscCandidate(csc64, envC, id)).toBe(csc64.toLowerCase());
     expect(isTrustedWindowsCscCandidate(csc32, envC, id)).toBe(csc32.toLowerCase());
+    // F-11 (review round-2): a corroborated renamed root (D:\winnt) trusts
+    // only its own tree — a planted same-drive D:\windows\...\csc.exe rejects.
+    const envWinnt = { SystemRoot: "D:\\winnt", SystemDrive: "D:" };
+    const cscWinnt = "D:\\winnt\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe";
+    expect(isTrustedWindowsCscCandidate(cscWinnt, envWinnt, id)).toBe(cscWinnt.toLowerCase());
+    expect(
+      isTrustedWindowsCscCandidate(
+        "D:\\windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe",
+        envWinnt,
+        id,
+      ),
+    ).toBeNull();
     // Wrong version dir / non-canonical leaf.
     expect(
       isTrustedWindowsCscCandidate(

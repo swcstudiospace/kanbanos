@@ -370,10 +370,13 @@ export function isTrustedWindowsCscCandidate(
   if (/(?:^|\\)(?:temp|tmp)(?:\\|$)/.test(resolved)) return null;
   // F-19: derive the Windows dir name from the corroborated root (renamed/
   // localized WINNT etc.) instead of literal \windows\.
+  // F-11 (review round-2): no literal-\windows fallback — with a corroborated
+  // renamed root (e.g. D:\winnt) a planted D:\windows\...\csc.exe on the same
+  // drive must not pass; anchor solely to trustedWindowsRoot.
   const rootEsc = trustedWindowsRoot.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const m =
-    new RegExp(`^([a-z]:)${rootEsc.slice(2)}\\\\microsoft\\.net\\\\framework(64)?\\\\v4\\.0\\.30319\\\\csc\\.exe$`).exec(resolved) ??
-    /^([a-z]:)\\windows\\microsoft\.net\\framework(64)?\\v4\.0\.30319\\csc\.exe$/.exec(resolved);
+  const m = new RegExp(
+    `^([a-z]:)${rootEsc.slice(2)}\\\\microsoft\\.net\\\\framework(64)?\\\\v4\\.0\\.30319\\\\csc\\.exe$`,
+  ).exec(resolved);
   if (!m) return null;
   if (trustedWindowsRoot) {
     const allowedDrive = trustedWindowsRoot.slice(0, 3).toLowerCase();
