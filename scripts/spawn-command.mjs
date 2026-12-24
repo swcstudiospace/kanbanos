@@ -89,7 +89,9 @@ const hasWindowsShellExpansion = (value) => {
   // F-13: batched positional modifiers (%~dp0, %~f1, %~n0...) — ~ then
   // optional modifier letters then digit/* — expand batch-style on the
   // joined cmd line just like %1..%9, so reject them too.
-  if (/%(?:[1-9](?![0-9])|\*|~[0-9*]|~[A-Za-z]*[0-9*])/.test(value)) return true;
+  // F-12: (?<!%) — the second % of a %% pair is not a positional (%5 in
+  // the literal "100%%5" must not reject); %%<letter> rejects below.
+  if (/(?<!%)%(?:[1-9](?![0-9])|\*|~[0-9*]|~[A-Za-z]*[0-9*])/.test(value)) return true;
   // F-11: scan every delimiter position for overlapping pairs. A global
   // non-overlapping matchAll consumes `%20%` in `%20%path%` (benign digit
   // inner) and never sees the overlapping `%path%` starting at the 2nd %.
@@ -105,9 +107,10 @@ const hasWindowsShellExpansion = (value) => {
       // inner starts with a digit/space (`a%20b%20c`, `100% 50%`) are
       // URL escapes / percentages, not variable expansions, and pass;
       // overlapping pairs are still seen (`%20%PATH%` -> `%PATH%`).
-      // F-11 (this round): empty inner (%%, e.g. legit "100%%5") is not a
-      // cmd /c variable expansion — only letter/underscore-started paired
-      // names (%PATH%) reject, so legitimate percents are not broken.
+      // F-11/F-12: empty inner %% rejects only as a for-variable form
+      // (%%x / %%* / %%~...); %%<digit> (legit "100%%5") is literal, and
+      // a bare %% at end-of-string passes.
+      if (inner === "" && delimiter === "%" && /[A-Za-z_*~]/.test(value[close + 1] ?? "")) return true;
       if (/^[A-Za-z_]/.test(inner)) return true;
     }
   }
@@ -483,11 +486,12 @@ export function resolveTrustedWindowsPnpmPath(
   // PF child/depth rules below exist for unsigned pnpm/npm shims; generic
   // tools under PF (admin-writable only) may sit deeper under any child.
   const isPnpmNpmTool = allowedBasenames.every((b) => /^(?:pnpm|npm)\./i.test(b));
-  // F-14: generic tools get only a tight depth under Program Files (known
-  // layouts: <child>\<file>, <child>\cmd\<file> at most), never an arbitrary
-  // planted subtree up to depth 6; the child allowlist below applies to
-  // generic tools too (expanded known set).
-  const programFilesMaxExtra = isPnpmNpmTool ? 2 : 3;
+  // F-14/F-13: generic tools get only a tight depth under Program Files
+  // (known layouts: <child>\<file>, <child>\cmd\<file>, and Git's
+  // <child>\mingw64\bin\<file> at depth 4 at most), never an arbitrary
+  // planted subtree; the child allowlist below applies to generic tools
+  // too (expanded known set).
+  const programFilesMaxExtra = isPnpmNpmTool ? 2 : 4;
   const segmentCount = (p) => p.slice(3).split("\\").filter(Boolean).length;
   const segmentsOf = (p) => p.slice(3).split("\\").filter(Boolean);
   // Roots are {path, minExtra}: candidate must sit at least minExtra segments
@@ -687,7 +691,7 @@ export function resolveTrustedWindowsPnpmPath(
     // F-11 (this round): generic where-resolved tools nest deeper under
     // System32/SysWOW64 (e.g. WindowsPowerShell\v1.0\powershell.exe at
     // depth 3), so depth-1-only roots rejected them outright. Generic
-    // tools get the same deeper allowance as Program Files (max 6);
+    // tools get depth up to 3 here (Program Files generic cap is 4, F-13);
     // pnpm/npm shims stay at depth 1. The Temp/Tasks guards below and
     // the realpath re-checks still exclude user-writable subtrees.
     const systemDirMaxExtra = isPnpmNpmTool ? 1 : 3;

@@ -68,7 +68,7 @@ const cscCandidates = (
       ]
     : // F-12 (review round): no corroborated root trusts no candidate,
       // including an explicitly env-named one.
-      []);
+      [])
   .map(([candidate, envNamed]) => isTrustedCscCandidate(candidate, envNamed))
   .filter(Boolean);
 const cscPath = cscCandidates.find((candidate) => existsSync(candidate));
