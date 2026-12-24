@@ -1568,6 +1568,9 @@ export async function runKanbanOSProtocolAgent(
     // F-1: production intake feeding the registry pending queue drained at turn boundaries.
     receiveSteering: (request: Parameters<typeof substrateRegistry.receiveSteering>[0]) =>
       substrateRegistry.receiveSteering(request),
+    // F-5: expose the freshness-aware gate so refreshSessionMcpTrust does not
+    // trust a stale `attached` state past the re-verify deadline.
+    hasVerifiedAttach: (id: string) => substrateRegistry.hasVerifiedAttach(id),
     endSession: (id: string) => {
       substrateMcpTrustedBySession.delete(id);
       substrateMcpEpochBySession.delete(id);

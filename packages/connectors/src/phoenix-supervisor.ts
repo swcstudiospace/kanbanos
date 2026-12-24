@@ -15,8 +15,7 @@
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { Agent, request as httpRequest, type IncomingMessage } from "node:http";
-import { createServer, type Socket } from "node:net";
+import { connect, createServer, type Socket } from "node:net";
 
 import type { SwarmQuarantinedEntry, SwarmRoster } from "./swarm-roster.js";
 import type { ToolkitToolState } from "./toolkit-state.js";
@@ -764,7 +763,8 @@ export class PhoenixSupervisor {
       try {
         // Spec obligations only: an unauthenticated probe must be 401 (bearer
         // enforced on every route), then an authenticated 2xx is ready and an
-        // authenticated 401 is terminal bearer_rejected. No invented headers.
+        // authenticated 401 is terminal bearer_rejected. Obligation (4) headers
+        // (challenge/proof/pid) are normative in specs/phoenix-supervision.md, not invented.
         if (!childStillOurs()) return { kind: "exited" };
         // F-1: bind the responder before any bearer is sent — fresh-nonce HMAC proof + spawned-child pid required on the unauthenticated 401, and again (fresh nonce) on the authenticated response. A port squatter answering 401/200 to any bearer fails proof/pid, is never marked ready, and never receives the bearer.
         const token = header !== null && header.startsWith("Bearer ") ? header.slice("Bearer ".length) : null;
@@ -777,7 +777,7 @@ export class PhoenixSupervisor {
         const agent = new Agent({ keepAlive: true, maxSockets: 1 });
         try {
         const unauthenticated = await this.#probeOnce(port, null, budget(), { [PHOENIX_CHALLENGE_HEADER]: nonce }, agent);
-        if (unauthenticated.status === 401 && header !== null && token !== null && unauthenticated.socket !== undefined && !this.#forbidsReuse(unauthenticated.headers) && this.#isBoundResponder(unauthenticated.headers, nonce, token, expectedChild)) {
+        if (unauthenticated.status === 401 && header !== null && token !== null && unauthenticated.socket !== undefined && !unauthenticated.socket.destroyed && !this.#forbidsReuse(unauthenticated.headers) && this.#isBoundResponder(unauthenticated.headers, nonce, token, expectedChild)) {
           if (!childStillOurs()) return { kind: "exited" };
           const authNonce = randomBytes(32).toString("hex");
           const authenticated = await this.#probeOnce(port, header, budget(), { [PHOENIX_CHALLENGE_HEADER]: authNonce }, agent, unauthenticated.socket);
@@ -862,7 +862,10 @@ export class PhoenixSupervisor {
           port,
           path: "/",
           method: "GET",
-          headers: authorization === null ? { ...extraHeaders } : { ...extraHeaders, authorization },
+          // F-2: Authorization is NOT passed at construction — it is set via
+          // setHeader in send() only after the assigned socket is proven to be
+          // the pinned socket, so no bearer bytes can flush on a fresh/swapped conn.
+          headers: { ...extraHeaders },
         },
         (response) => {
           socket = (response.socket as Socket | undefined) ?? socket;
@@ -881,11 +884,19 @@ export class PhoenixSupervisor {
       const send = () => {
         if (sent || settled) return;
         sent = true;
-        if (expectedSocket !== undefined && socket !== expectedSocket) {
+        if (
+          expectedSocket !== undefined &&
+          (socket !== expectedSocket ||
+            socket.destroyed ||
+            (socket.remoteAddress !== PHOENIX_LOOPBACK_HOST && socket.remoteAddress !== "::ffff:127.0.0.1"))
+        ) {
           fail(new Error("phoenix readiness probe socket changed"));
           request.destroy();
           return;
         }
+        // F-2: bearer enters the request only here — synchronously after the
+        // pinned-socket identity check, on the socket that returned the proof.
+        if (authorization !== null) request.setHeader("authorization", authorization);
         request.end();
       };
       request.on("socket", (assigned: Socket) => {

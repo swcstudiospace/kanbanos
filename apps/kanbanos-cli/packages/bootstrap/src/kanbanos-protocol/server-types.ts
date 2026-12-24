@@ -224,6 +224,8 @@ export interface KanbanOSProtocolSubstratePort {
   /**
    * 会话 runtime 释放时摘除注册表记录（ghost session 清理）；缺席时记录随进程存活。
    */
+  /** F-5: freshness-aware verified-attach check (HMAC proof within the re-verify window), not bare `attached` state. */
+  hasVerifiedAttach?(sessionId: string): boolean;
   endSession?(sessionId: string): void;
 }
 

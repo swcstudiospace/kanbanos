@@ -15,7 +15,7 @@ import {
   KANBANOS_CUA_PLUGIN_AUTHORITY_ENV_KEY,
   KANBANOS_PLUGIN_ID_ENV_KEY,
 } from "@kanbanos/shared";
-import { mergeSubstrateMcpEntry, removeSubstrateMcpEntry } from "@kanbanos/connectors";
+import { removeSubstrateMcpEntry } from "@kanbanos/connectors";
 
 export { KANBANOS_CUA_BROKER_SOCKET_ENV_KEY as KANBANOS_CUA_BROKER_SOCKET_ENV } from "@kanbanos/shared";
 // 保留环境变量名供旧诊断脚本读取；迁移后的配置路径不会据此启动独立 CUA MCP。
@@ -250,7 +250,8 @@ export function resolveEffectiveMcpConfiguration(input: {
   const builtInServers = asRecord(input.builtInServers);
   const configured: Record<string, McpServerConfig> = {
     // 内置 substrate 条目在最底层：用户或插件已定义同名服务器时胜出，重复装配不产生第二份。
-    ...(input.substrateEnabled ? mergeSubstrateMcpEntry(pluginServers ?? {}) : {}),
+    // F-3: no auto-merged unauthenticated 7410 entry (see mergeSubstrateMcpEntry);
+    // substrateEnabled now only drives toggle-off removal below.
     ...pluginServers,
     ...explicitServers,
     ...builtInServers,

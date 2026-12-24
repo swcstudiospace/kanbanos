@@ -410,20 +410,18 @@ describe("steering consumer", () => {
 });
 
 describe("merged Substrate MCP entry (scenario 16)", () => {
-  it("assembling twice yields exactly one substrate http entry with the env-var name and no token value", () => {
+  it("F-3: assembling twice auto-merges no substrate entry; only an explicit entry merges, once", () => {
     const once = mergeSubstrateMcpEntry({});
     const twice = mergeSubstrateMcpEntry(once);
-    expect(Object.keys(twice)).toEqual(["substrate"]);
-    // F-31: auto-merged entry must not send the long-lived token to an unverified responder.
-    expect(twice.substrate).toEqual({
-      type: "http",
-      url: SUBSTRATE_DEFAULT_URL,
-    });
+    expect(Object.keys(twice)).toEqual([]);
     expect(JSON.stringify(twice)).not.toContain("test-token");
+    const explicit = mergeSubstrateMcpEntry({}, { type: "http", url: SUBSTRATE_DEFAULT_URL });
+    expect(mergeSubstrateMcpEntry(explicit, { type: "http", url: SUBSTRATE_DEFAULT_URL })).toEqual(explicit);
+    expect(Object.keys(explicit)).toEqual(["substrate"]);
   });
 
   it("F-14: removal evicts only the built-in entry, keeping a user-defined substrate server", () => {
-    expect(removeSubstrateMcpEntry(mergeSubstrateMcpEntry({}))).toEqual({});
+    expect(removeSubstrateMcpEntry(mergeSubstrateMcpEntry({}, { type: "http", url: SUBSTRATE_DEFAULT_URL }))).toEqual({});
     const userEntry = { type: "http", url: "http://127.0.0.1:9999/custom" };
     expect(removeSubstrateMcpEntry({ substrate: userEntry }).substrate).toBe(userEntry);
   });
@@ -436,7 +434,7 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
 
   it("F-51: null server maps do not throw on merge or removal", () => {
     const merged = mergeSubstrateMcpEntry(null as unknown as Record<string, never>);
-    expect(merged.substrate).toEqual({ type: "http", url: SUBSTRATE_DEFAULT_URL });
+    expect(merged.substrate).toBeUndefined(); // F-3: no auto-merged entry on null maps either
     expect(removeSubstrateMcpEntry(null as unknown as Record<string, never>)).toEqual({});
   });
 

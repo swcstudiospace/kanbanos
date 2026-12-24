@@ -962,15 +962,20 @@ export class SubstrateSessionRegistry {
  */
 export function mergeSubstrateMcpEntry<T extends { readonly type: string }>(
   servers: Record<string, T>,
-  // F-31: the auto-merged entry carries NO bearer env var — the MCP client would send the
-  // long-lived token to whatever squats 7410, bypassing register's HMAC responder proof.
-  // Registration authenticates the responder first; a bearer-bearing entry is opt-in only
-  // via an explicit user-defined `substrate` server (user-wins) or an explicit `entry` arg.
-  entry: SubstrateMcpEntry = { type: "http", url: SUBSTRATE_DEFAULT_URL },
+  // F-3: NO default auto-merged entry. An unauthenticated http://127.0.0.1:7410/
+  // entry behind a wall-clock freshness window still lets a squatter that takes
+  // 7410 after the genuine Substrate exits serve forged tool schemas/results to
+  // an already-prepared session until periodic re-verification detaches it —
+  // shortening the window bounds but never closes that gap, and there is no
+  // per-MCP-call responder re-authentication for a live MCP connection.
+  // Substrate access therefore stays on the supervisor-mediated register/
+  // steering path (HMAC proof before any bearer, pinned socket). An entry is
+  // merged only when a caller passes one explicitly (user opt-in).
+  entry?: SubstrateMcpEntry,
 ): Record<string, T | SubstrateMcpEntry> {
   const safeServers =
     servers !== null && typeof servers === "object" && !Array.isArray(servers) ? servers : ({} as Record<string, T>);
-  if (SUBSTRATE_MCP_SERVER_NAME in safeServers) return { ...safeServers };
+  if (entry === undefined || SUBSTRATE_MCP_SERVER_NAME in safeServers) return { ...safeServers };
   return { [SUBSTRATE_MCP_SERVER_NAME]: entry, ...safeServers };
 }
 

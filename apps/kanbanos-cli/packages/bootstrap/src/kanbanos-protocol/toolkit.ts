@@ -102,12 +102,14 @@ export async function receiveSubstrateSteering(
  * and server `refreshSessionMcpTrust`.
  */
 /**
- * F-2: a still-present `substrate` entry in the live projection that cannot be
- * *proven* distinct from the built-in 7410 entry counts as still live. The real
- * `listMcpServers()` projection is URL-less ({status,transport,toolCount}), so
- * `isBuiltInSubstrateMcpEntry` (URL-provable only) returns false for it and a
- * stale last-good entry passed revocation silently. Only an explicitly stdio
- * entry — which can never be the built-in http entry — proves revocation here.
+ * F-4: provably-live ONLY. The real `listMcpServers()` projection is URL-less
+ * ({status,transport,toolCount}), so a legitimate user-defined http substrate
+ * entry on a distinct port (e.g. 9999) is indistinguishable there from the
+ * built-in 7410 entry. Treating URL-less as provably live evicted whole
+ * sessions on toggle-off, contradicting removeSubstrateMcpEntry/mcp-config
+ * (which keep provably distinct non-7410 entries). URL-less therefore does
+ * NOT count as still-live here; revocation of the built-in is proven by the
+ * URL-aware config path (reloadWorkspaceMcpTrust re-prepare).
  */
 export function isLiveSubstrateMcpEntryStillPresent(entry: unknown): boolean {
   if (entry === undefined || entry === null || typeof entry !== "object") return false;
@@ -125,10 +127,11 @@ export function isLiveSubstrateMcpEntryStillPresent(entry: unknown): boolean {
       : typeof entry["serverUrl"] === "string"
         ? entry["serverUrl"]
         : undefined;
-  // F-3: a parseable URL that isBuiltInSubstrateMcpEntry already cleared is
-  // provably distinct from loopback 7410 (e.g. a user server on 9999) — that
-  // proves revocation of the built-in entry. Only URL-less projections and
-  // unparseable URLs cannot prove distinctness — fail closed for those.
+  // F-4: a parseable URL cleared by isBuiltInSubstrateMcpEntry is provably
+  // distinct (e.g. user server on 9999). URL-less entries are likewise NOT
+  // provably the built-in (see header) — never evict a session for them.
+  // Only an unparseable URL string, which claims an address it cannot prove
+  // distinct, fails closed.
   if (url !== undefined) {
     try {
       new URL(url);
@@ -137,7 +140,7 @@ export function isLiveSubstrateMcpEntryStillPresent(entry: unknown): boolean {
       return true;
     }
   }
-  return true;
+  return false;
 }
 
 export async function verifySubstrateMcpEntryRevoked(app: {
@@ -191,12 +194,10 @@ export async function toggleToolkitTool(
             live !== null && typeof live === "object"
               ? (live as Record<string, unknown>)["substrate"]
               : undefined;
-          // F-2: the real listMcpServers() projection is URL-less
-          // {status,transport,toolCount,updatedAt}, so a stale last-good 7410
-          // entry that the reload failed to evict is indistinguishable there
-          // from a distinct user entry. Revocation must fail closed: any
-          // non-stdio still-present entry is provablyLive/evictable here
-          // (only an explicitly stdio entry proves it is not the built-in).
+          // F-4: URL-less projections cannot prove the built-in 7410 entry
+          // (a distinct user entry on 9999 looks identical there), so they
+          // are not provablyLive and never evict the session; URL-provable
+          // 7410 entries (isBuiltInSubstrateMcpEntry) still evict below.
           if (isLiveSubstrateMcpEntryStillPresent(entry)) {
             throw Object.assign(new Error("substrate MCP entry still live after toggle-off reload"), {
               provablyLive: true as const,

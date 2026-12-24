@@ -18,7 +18,7 @@ import {
 } from "../src/index.js";
 
 /**
- * Stub Phoenix honouring exactly the three obligations in specs/phoenix-supervision.md:
+ * Stub Phoenix honouring exactly the four obligations in specs/phoenix-supervision.md (incl. (4) HMAC proof+pid on both probes):
  * bind `127.0.0.1:$KANBANOS_SWARM_PORT`, require `Authorization: Bearer $KANBANOS_SWARM_BEARER_TOKEN`
  * on every route, and answer the probe path with an authenticated 200. Each launch appends the
  * bound port and a hash of the bearer it received (never the bearer itself) to the record file.

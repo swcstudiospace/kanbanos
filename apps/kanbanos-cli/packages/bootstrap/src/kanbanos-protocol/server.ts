@@ -353,9 +353,13 @@ export class KanbanOSProtocolAgentServer {
     // the live entry is gone; a provably live entry (or unverifiable
     // liveness) throws so the entrypoint retry/evict branch fires.
     if (this.context.substrate !== undefined) {
-      const trusted = (this.context.substrate.attachStatus(sessionId) ?? []).some(
-        (status) => status.state === "attached",
-      );
+      // F-5: bare `attached` state is stale trust once the HMAC proof passes
+      // SUBSTRATE_REVERIFY_INTERVAL_MS (re-verification hanging/not yet
+      // published). Require BOTH attached AND a currently-fresh proof;
+      // a port without hasVerifiedAttach fails closed (untrusted).
+      const trusted =
+        (this.context.substrate.attachStatus(sessionId) ?? []).some((status) => status.state === "attached") &&
+        this.context.substrate.hasVerifiedAttach?.(sessionId) === true;
       if (!trusted) await verifySubstrateMcpEntryRevoked(record.app);
     }
   }
