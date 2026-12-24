@@ -14,34 +14,13 @@ import type { ExpertWorkflowRetryOptions } from "./types.js";
 export function resetAttemptBudgets(
   snapshot: ExpertWorkflowRunSnapshot,
 ): ExpertWorkflowRunSnapshot {
-  // Drop fail critic evidence (a zeroed entry would keep a stale verdict no
-  // judgement produced), but keep a pass verdict on a completed critic phase:
-  // the run-loop skip check requires it, so dropping it would re-judge (and
-  // could flip) an already-passed critic phase on a non-interrupted resume.
-  const critics = snapshot.critics
-    ? Object.fromEntries(
-        Object.entries(snapshot.critics).filter(
-          ([phase, entry]) =>
-            entry.verdict === "pass" &&
-            snapshot.phases.some((item) => item.phase === phase && item.status === "completed"),
-        ),
-      )
-    : undefined;
+  // Drop critic evidence entirely: a zeroed entry would keep a stale verdict
+  // (e.g. "fail" with 0 iterations) that no judgement produced.
   return {
     ...snapshot,
-    critics: critics && Object.keys(critics).length > 0 ? critics : undefined,
+    critics: undefined,
     errorStreaks: undefined,
   };
-}
-
-/** Budgets survive an interrupted hold and an unheld in-flight snapshot (crash
- * after the scheduler persisted streaks but before the paused snapshot). */
-export function shouldPreserveAttemptBudgets(snapshot: ExpertWorkflowRunSnapshot): boolean {
-  return (
-    snapshot.failure?.code === "interrupted" ||
-    snapshot.status === "running" ||
-    snapshot.status === "pending"
-  );
 }
 
 export function prepareSnapshotForRetry(
@@ -143,17 +122,7 @@ export async function holdInterruptedWorkflowRuns(input: {
     const snapshot = await store.readRun(run.runId);
     if (snapshot?.sessionId !== input.sessionId) continue;
 
-    // TOCTOU: a live peer process may have updated the run since listRuns;
-    // only hold the exact snapshot we read.
-    const fresh = await store.readRun(run.runId);
-    if (!fresh || fresh.sessionId !== input.sessionId || fresh.updatedAt !== snapshot.updatedAt) continue;
-    if (fresh.status !== "running" && fresh.status !== "pending") continue;
     const timestamp = (input.now?.() ?? new Date()).toISOString();
-    const holdId = `${run.runId}:${snapshot.updatedAt}`;
-    const prior = await store.readEvents(run.runId).catch(() => []);
-    const alreadyAudited = prior.some(
-      (e) => e.type === "workflow_paused" && (e.payload as { holdId?: string } | undefined)?.holdId === holdId,
-    );
     const repair = reconcileWorkflowSnapshotForResume(snapshot, { timestamp });
     const failure: WorkflowFailure = {
       code: "interrupted",
@@ -175,29 +144,26 @@ export async function holdInterruptedWorkflowRuns(input: {
     // in between leaves the run running/pending, so the next startup re-holds
     // it (repairing any missing records) instead of skipping a paused run
     // with its pause records lost. The snapshot write is the commit point.
+    for (const change of repair.nodeChanges) {
+      await store.appendGraphRecord(run.runId, {
+        nodeId: change.nodeId,
+        phase: change.phase,
+        recordType: "op",
+        runId: run.runId,
+        status: change.status,
+        timestamp,
+        type: "update_status",
+      });
+    }
     const event: WorkflowEvent = {
       kind: snapshot.kind,
       message: failure.message,
-      payload: { code: "interrupted", holdId },
       phase: snapshot.currentPhase,
       runId: run.runId,
       timestamp,
       type: "workflow_paused",
     };
-    if (!alreadyAudited) {
-      for (const change of repair.nodeChanges) {
-        await store.appendGraphRecord(run.runId, {
-          nodeId: change.nodeId,
-          phase: change.phase,
-          recordType: "op",
-          runId: run.runId,
-          status: change.status,
-          timestamp,
-          type: "update_status",
-        });
-      }
-      await store.appendEvent(event);
-    }
+    await store.appendEvent(event);
     await store.writeSnapshot(held);
     await input.onWorkflowEvent?.(event);
     heldRunIds.push(run.runId);

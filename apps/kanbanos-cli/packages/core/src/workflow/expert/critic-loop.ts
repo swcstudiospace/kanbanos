@@ -80,7 +80,6 @@ export async function runFinalCriticLoop(
         definition.phase,
         "Final critic failed without proposing any node to reopen.",
         options.abortSignal,
-        { acceptanceGaps: critic.acceptanceGaps, reasoning: critic.reasoning, verdict: critic.verdict },
       );
     }
 
@@ -96,17 +95,6 @@ export async function runFinalCriticLoop(
       );
       if (!reopen) continue;
       current = reopen.snapshot;
-      // Audit before the snapshot commit: a crash after these appends but
-      // before writeSnapshot leaves the reopen unpersisted (retryable),
-      // never persisted-but-untraced.
-      await appendGraphReopen(ctx, current, proposal, iteration, reopen.reopenAttempts, definition.phase, options.abortSignal);
-      await ctx.appendEvent(current.runId, "node_reopened", {
-        message: `Node reopened by final critic: ${proposal.nodeId}`,
-        nodeId: proposal.nodeId,
-        payload: { iteration, reason: proposal.reason, reopenAttempts: reopen.reopenAttempts, severity: proposal.severity },
-        phase: definition.phase,
-        signal: options.abortSignal,
-      });
       await ctx.store.writeSnapshot(current, { signal: options.abortSignal });
       reopened.push({ proposal, reopenAttempts: reopen.reopenAttempts });
     }
@@ -118,16 +106,38 @@ export async function runFinalCriticLoop(
         definition.phase,
         "Final critic failed and none of its proposed nodes can be reopened.",
         options.abortSignal,
-        { acceptanceGaps: critic.acceptanceGaps, reasoning: critic.reasoning, verdict: critic.verdict },
       );
     }
 
     const retryReason = `Final critic reopened node(s): ${reopened.map((entry) => entry.proposal.nodeId).join(", ")}`;
     current = resetPhaseForRetry(ctx, current, execDefinition.phase, retryReason);
     current = resetPhaseForRetry(ctx, current, definition.phase, retryReason);
+    await ctx.store.writeSnapshot(current, { signal: options.abortSignal });
+    for (const { proposal, reopenAttempts } of reopened) {
+      await appendGraphReopen(
+        ctx,
+        current,
+        proposal,
+        iteration,
+        reopenAttempts,
+        definition.phase,
+        options.abortSignal,
+      );
+      await ctx.appendEvent(current.runId, "node_reopened", {
+        message: `Node reopened by final critic: ${proposal.nodeId}`,
+        nodeId: proposal.nodeId,
+        payload: {
+          iteration,
+          reason: proposal.reason,
+          reopenAttempts,
+          severity: proposal.severity,
+        },
+        phase: definition.phase,
+        signal: options.abortSignal,
+      });
+    }
     await ctx.appendGraphStatus(current, execDefinition.phase, "pending", options.abortSignal);
     await ctx.appendGraphStatus(current, definition.phase, "pending", options.abortSignal);
-    await ctx.store.writeSnapshot(current, { signal: options.abortSignal });
     current = await runScheduledPhase(ctx, current, execDefinition, options);
   }
 
@@ -165,25 +175,15 @@ async function holdCriticPhase(
   phase: string,
   reason: string,
   signal?: AbortSignal,
-  detail?: { acceptanceGaps?: string[]; reasoning?: string; verdict?: string },
 ): Promise<never> {
-  const gaps = detail?.acceptanceGaps?.length ? ` Acceptance gaps: ${detail.acceptanceGaps.join("; ")}` : "";
-  const reasoning = detail?.reasoning ? ` Reasoning: ${detail.reasoning}` : "";
-  const message = `${reason}${reasoning}${gaps}`;
   const held = ctx.updatePhase(snapshot, phase, {
     completedAt: ctx.timestamp(),
-    error: message,
+    error: reason,
     status: "failed",
   });
   await ctx.store.writeSnapshot(held, { signal });
   await ctx.appendGraphStatus(held, phase, "failed", signal);
-  throw Object.assign(new Error(message), {
-    acceptanceGaps: detail?.acceptanceGaps,
-    code: "final_critic_not_passed",
-    phase,
-    reasoning: detail?.reasoning,
-    verdict: detail?.verdict,
-  });
+  throw Object.assign(new Error(reason), { code: "final_critic_not_passed" });
 }
 
 async function tryReopenCriticNode(

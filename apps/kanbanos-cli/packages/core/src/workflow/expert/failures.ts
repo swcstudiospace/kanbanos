@@ -28,16 +28,13 @@ export function workflowFailureFromError(
 ): WorkflowFailure {
   const kind = workflowFailureKind(error);
   const code = workflowFailureCode(error);
-  // An explicit phase on the error (e.g. final_critic) wins over activity.
-  const explicitPhase = rawStringValue(asRecord(errorChain(error)[0]).phase);
-  const phase = explicitPhase || activity?.phase;
   return {
     ...(activity?.activityId ? { activityId: activity.activityId } : {}),
     ...(code ? { code } : {}),
     kind,
     message,
     ...(activity?.nodeId ? { nodeId: activity.nodeId } : {}),
-    ...(phase ? { phase } : {}),
+    ...(activity?.phase ? { phase: activity.phase } : {}),
     recoverable: kind !== "cancelled",
     retryable: workflowFailureRetryable(kind, error),
     ...(activity?.sessionId ? { sessionId: activity.sessionId } : {}),

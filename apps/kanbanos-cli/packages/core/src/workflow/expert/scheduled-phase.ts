@@ -99,7 +99,7 @@ export async function runScheduledPhase(
     // run-loop catch, whose own snapshot predates the scheduler run.
     throw Object.assign(
       new Error(`Workflow ${definition.phase} scheduler paused: ${result.reason}`),
-      { code: "scheduler_paused", phase: definition.phase, reason: result.reason, snapshot: result.snapshot },
+      { snapshot: result.snapshot },
     );
   }
 

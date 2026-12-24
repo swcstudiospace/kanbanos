@@ -94,14 +94,14 @@ export async function continueRun(
     // streaks it persisted on the error so this write cannot clobber them
     // with the pre-scheduler snapshot's stale/undefined value.
     const schedulerSnapshot = (error as { snapshot?: ExpertWorkflowRunSnapshot } | null)?.snapshot;
-    // Merge (not replace) budgets from the persisted snapshot and any
-    // scheduler snapshot on the error: a crash between the scheduler's
-    // writeSnapshot and this catch is recovered from `stored`.
-    const latest = {
-      ...stored,
-      critics: { ...stored.critics, ...schedulerSnapshot?.critics },
-      errorStreaks: { ...stored.errorStreaks, ...schedulerSnapshot?.errorStreaks },
-    };
+    const latest =
+      schedulerSnapshot?.runId === stored.runId
+        ? {
+            ...stored,
+            critics: schedulerSnapshot.critics ?? stored.critics,
+            errorStreaks: schedulerSnapshot.errorStreaks ?? stored.errorStreaks,
+          }
+        : stored;
     const errorMessage = error instanceof Error ? error.message : String(error);
     if (options.abortSignal?.aborted) {
       if (latest.status === "cancelled") {

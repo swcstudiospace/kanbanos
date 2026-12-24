@@ -111,9 +111,7 @@ export class WorkflowGraphScheduler {
       if (consecutiveErrors >= maxConsecutiveErrors) {
         if (active.size > 0) {
           const settled = await Promise.all(active.values());
-          snapshot = mergeSettledOutcomes(snapshot, settled, options.phase, consecutiveErrors);
-          consecutiveErrors = snapshot.errorStreaks?.[options.phase] ?? consecutiveErrors;
-          await this.writeSnapshot(snapshot, { signal: options.abortSignal });
+          for (const outcome of settled) snapshot = outcome.snapshot;
           active.clear();
         }
         await this.eventLog.emitEvent(snapshot, "executor_paused", {
@@ -221,38 +219,6 @@ export class WorkflowGraphScheduler {
     });
     return nextKey;
   }
-}
-
-/** Fold concurrently-settled outcomes into one snapshot instead of letting
- * the last stale outcome clobber earlier nodes/activities/artifacts. */
-function mergeSettledOutcomes(
-  base: WorkflowGraphSchedulerRunResult["snapshot"],
-  settled: Array<{ nodeId: string; ok: boolean; snapshot: WorkflowGraphSchedulerRunResult["snapshot"] }>,
-  phase: string,
-  streak: number,
-): WorkflowGraphSchedulerRunResult["snapshot"] {
-  let merged = base;
-  for (const outcome of settled) {
-    const s = outcome.snapshot;
-    const nodeById = new Map(merged.graph.nodes.map((n) => [n.id, n]));
-    for (const n of s.graph.nodes) if (n.id === outcome.nodeId) nodeById.set(n.id, n);
-    const actById = new Map(merged.activities.map((a) => [a.activityId, a]));
-    for (const a of s.activities) actById.set(a.activityId, a);
-    const artByPath = new Map(merged.artifacts.map((a) => [a.path, a]));
-    for (const a of s.artifacts) artByPath.set(a.path, a);
-    const streaks: Record<string, number> = { ...merged.errorStreaks };
-    for (const [k, v] of Object.entries(s.errorStreaks ?? {})) streaks[k] = Math.max(streaks[k] ?? 0, v);
-    merged = {
-      ...s,
-      activities: [...actById.values()],
-      artifacts: [...artByPath.values()],
-      critics: { ...merged.critics, ...s.critics },
-      errorStreaks: streaks,
-      graph: { ...merged.graph, collections: s.graph.collections ?? merged.graph.collections, edges: s.graph.edges.length ? s.graph.edges : merged.graph.edges, nodes: [...nodeById.values()] },
-    };
-    streak = outcome.ok ? 0 : streak + 1;
-  }
-  return { ...merged, errorStreaks: { ...merged.errorStreaks, [phase]: streak }, updatedAt: merged.updatedAt };
 }
 
 function throwIfAborted(signal: AbortSignal | undefined): void {
