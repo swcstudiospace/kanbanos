@@ -54,7 +54,7 @@ assert.ok(providerStart >= 0, "applyGitHubUpdateProvider must exist");
 // F-18: bound the body by brace-matching from the function's opening brace,
 // not by the next named function — an intervening function or a rename of
 // the following function must not shrink/exclude this body's checks.
-const bodyOpen = src.indexOf("{", providerStart);
+const bodyOpen = findFunctionBodyOpen(src, providerStart);
 assert.ok(bodyOpen > providerStart, "applyGitHubUpdateProvider body must open");
 // F-14: brace-match skipping strings/template literals (incl. ${} nesting),
 // regex literals and comments, so '{'/'}' inside them cannot truncate/extend the body.
@@ -156,6 +156,107 @@ function findMatchingBrace(s, open) {
       lastSig = c;
       lastWord = /[A-Za-z0-9_$]/.test(c) ? lastWord + c : "";
     }
+  }
+  return -1;
+}
+// F-11 (this round): locate a function body's opening brace by matching
+// the parameter-list parens first (nested parens / default values and
+// object-literal parameter annotations included), then — if a return-type
+// annotation follows — consuming that type (object-literal types are
+// balanced groups, not the body) until a '{' at type depth 0 that follows
+// a completed type primary. The old /\)(?::[^{]*)?\{/ regex stopped at the
+// first '{' inside a return annotation and bounded the wrong slice.
+function skipWsComments(s, i) {
+  for (;;) {
+    while (i < s.length && /\s/.test(s[i])) i++;
+    if (s[i] === "/" && s[i + 1] === "/") { const e = s.indexOf("\n", i); i = e < 0 ? s.length : e; continue; }
+    if (s[i] === "/" && s[i + 1] === "*") { const e = s.indexOf("*/", i + 2); i = e < 0 ? s.length : e + 2; continue; }
+    return i;
+  }
+}
+function skipQuoted(s, i) {
+  const q = s[i];
+  if (q === "`") {
+    i++;
+    while (i < s.length && s[i] !== q) {
+      if (s[i] === "\\") { i += 2; continue; }
+      if (s[i] === "$" && s[i + 1] === "{") { const e = findMatchingBrace(s, i + 1); i = e > 0 ? e : s.length; continue; }
+      i++;
+    }
+    return Math.min(i + 1, s.length);
+  }
+  i++;
+  while (i < s.length && s[i] !== q && s[i] !== "\n") { if (s[i] === "\\") i++; i++; }
+  return Math.min(i + 1, s.length);
+}
+function findMatchingParen(s, open) {
+  let depth = 0, lastSig = "", lastWord = "";
+  const regexAllowed = () => lastSig === "" || "(,=:[!&|?{;*%<>^~".includes(lastSig) || ["return", "typeof", "case", "delete", "void", "in", "of", "instanceof", "new", "yield", "await"].includes(lastWord);
+  for (let i = open; i < s.length; i++) {
+    const c = s[i], n = s[i + 1] ?? "";
+    if (c === "/" && (n === "/" || n === "*")) { i = skipWsComments(s, i) - 1; continue; }
+    if (c === "'" || c === '"' || c === "`") { i = skipQuoted(s, i) - 1; lastSig = c; lastWord = ""; continue; }
+    if (c === "/" && regexAllowed()) {
+      i++;
+      let inClass = false;
+      while (i < s.length) {
+        if (s[i] === "\\") { i += 2; continue; }
+        if (s[i] === "[") inClass = true; else if (s[i] === "]") inClass = false;
+        else if (s[i] === "/" && !inClass) break; else if (s[i] === "\n") break;
+        i++;
+      }
+      while (i < s.length && /[a-z]/i.test(s[i])) i++;
+      i--; lastSig = "/"; lastWord = ""; continue;
+    }
+    if (c === "(") depth++;
+    else if (c === ")") { depth--; if (depth === 0) return i + 1; }
+    if (!/\s/.test(c)) { lastSig = c; lastWord = /[A-Za-z0-9_$]/.test(c) ? lastWord + c : ""; }
+  }
+  return -1;
+}
+function findFunctionBodyOpen(s, start) {
+  let openParen = -1;
+  for (let i = start; i < s.length; i++) {
+    if (s[i] === "/" && (s[i + 1] === "/" || s[i + 1] === "*")) { i = skipWsComments(s, i) - 1; continue; }
+    if (s[i] === "'" || s[i] === '"' || s[i] === "`") { i = skipQuoted(s, i) - 1; continue; }
+    if (s[i] === "(") { openParen = i; break; }
+    if (s[i] === "{" || s[i] === ";") break;
+  }
+  if (openParen < 0) return -1;
+  const close = findMatchingParen(s, openParen);
+  if (close < 0) return -1;
+  let i = skipWsComments(s, close);
+  if (s[i] === ";") return -1;
+  if (s[i] !== ":") {
+    for (; i < s.length; i++) {
+      if (s[i] === "/" && (s[i + 1] === "/" || s[i + 1] === "*")) { i = skipWsComments(s, i) - 1; continue; }
+      if (s[i] === "'" || s[i] === '"' || s[i] === "`") { i = skipQuoted(s, i) - 1; continue; }
+      if (s[i] === "{") return i;
+    }
+    return -1;
+  }
+  i++;
+  let prev = ":", angle = 0, paren = 0, bracket = 0;
+  const expectingType = () => [":", "|", "&", "(", "<", ",", "?", "="].includes(prev);
+  while (i < s.length) {
+    i = skipWsComments(s, i);
+    const c = s[i];
+    if (c === undefined) return -1;
+    if (c === "'" || c === '"' || c === "`") { i = skipQuoted(s, i); prev = '"'; continue; }
+    if (c === "{" && angle === 0 && paren === 0 && bracket === 0) {
+      if (expectingType()) { const e = findMatchingBrace(s, i); if (e < 0) return -1; i = e; prev = "}"; continue; }
+      return i;
+    }
+    if (c === "(") paren++;
+    else if (c === ")") paren--;
+    else if (c === "[") bracket++;
+    else if (c === "]") bracket--;
+    else if (c === "<" && prev !== "=") angle++;
+    else if (c === ">" && prev === "=") { prev = "="; i++; continue; } // '=>' of a function type: still expecting a type
+    else if (c === ">" && angle > 0) angle--;
+    if (c === ";" && angle === 0 && paren === 0 && bracket === 0) return -1;
+    prev = c;
+    i++;
   }
   return -1;
 }
@@ -284,15 +385,23 @@ if (variant === "nsis") {
 // F-35: brace-bounded startup-config resolver — packaged must return before
 // argv/env are read, the "--" break must live in readSwitchValue's own body,
 // and the isPackaged ternary must feed the generic setFeedURL in providerBody.
-function boundedBody(name) {
-  const start = src.indexOf(name);
+function boundedBody(name, source = src) {
+  const start = source.indexOf(name);
   assert.ok(start >= 0, `${name} must exist`);
-  const openMatch = /\)(?:\s*:\s*[^{]*?)?\{/.exec(src.slice(start));
-  assert.ok(openMatch, `${name} signature must be found`);
-  const open = start + openMatch.index + openMatch[0].length - 1;
-  const end = findMatchingBrace(src, open);
+  const open = findFunctionBodyOpen(source, start);
+  assert.ok(open > start, `${name} signature must be found`);
+  const end = findMatchingBrace(source, open);
   assert.ok(end > open, `${name} body must be bounded`);
-  return src.slice(start, end);
+  return source.slice(start, end);
+}
+// F-11 self-check: nested-paren defaults, regex defaults, and
+// object-literal parameter/return annotations must bound the real body.
+for (const synthetic of [
+  "function f(a = g(1, { x: 2 }), b: { y: string } = /)/): { ok: true } | null { return null; }",
+  "function f(): Promise<{ ok: true }> { return null; }",
+  "function f(a: string): void { return; }",
+]) {
+  assert.equal(boundedBody("function f", synthetic), synthetic, "boundedBody must bound the real body, not a type-annotation brace");
 }
 const resolverBody = boundedBody("function resolveUpdateFeedSourceFromStartupConfig");
 assert.ok(
@@ -322,7 +431,7 @@ assert.match(
 // F-14 (this round): checks run on comment-stripped bodies and require the
 // executable control-flow shapes (if/return/ternary), not includes() over
 // raw text — needle strings left in comments or dead code no longer pass.
-function stripComments(s) {
+function stripComments(s, preserveTemplateRaw = false) {
   let out = "";
   // F-12: track the previous significant token exactly like
   // findMatchingBrace so a '/' opening a regex literal is consumed as a
@@ -370,7 +479,7 @@ function stripComments(s) {
       i++;
       while (i < s.length && s[i] !== c) {
         if (s[i] === "\\") {
-          out += "  ";
+          out += preserveTemplateRaw ? s.slice(i, i + 2) : "  ";
           i += 2;
           continue;
         }
@@ -382,7 +491,7 @@ function stripComments(s) {
           i = end > i ? end - 1 : i + 1;
           continue;
         }
-        out += s[i] === "\n" ? "\n" : " ";
+        out += preserveTemplateRaw ? s[i] : s[i] === "\n" ? "\n" : " ";
         i++;
       }
       if (i < s.length) out += s[i];
@@ -496,7 +605,33 @@ assert.match(
 // the asserted snippets above are preserved verbatim. The install-time
 // verification must also stay gated on win32+packaged inside
 // quitAndInstallUpdate, not merely mentioned.
-const strippedSrc = stripComments(src);
+// F-12 (this round): whole-file evasion checks run on template-PRESERVED
+// stripped source — blanking template raw text hid credential/header
+// spellings placed there (or split across ${} interpolations). The
+// behavioral fixture does not execute the packaged GitHub wire, so it is
+// not a backstop for template-built headers on that path.
+const strippedSrc = stripComments(src, true);
+const templateJoinedSrc = (() => {
+  let out = "", i = 0;
+  for (;;) {
+    const t = strippedSrc.indexOf("${", i);
+    if (t < 0) { out += strippedSrc.slice(i); break; }
+    out += strippedSrc.slice(i, t);
+    const e = findMatchingBrace(strippedSrc, t + 1);
+    i = e > 0 ? e : strippedSrc.length;
+  }
+  return out;
+})();
+assert.doesNotMatch(
+  templateJoinedSrc,
+  /\bAuthorization\b|\bBearer\b|\brequestHeaders\b/,
+  "F-12: no Authorization/Bearer/requestHeaders in template raw text, incl. spellings split across ${} interpolations",
+);
+assert.equal(
+  (templateJoinedSrc.match(/resolveKanbanOSJwtToken/g) ?? []).length,
+  1,
+  "F-12: resolver identifier (incl. interpolation-split spellings in templates) must appear only in its type declaration",
+);
 assert.equal(
   (strippedSrc.match(/resolveKanbanOSJwtToken/g) ?? []).length,
   1,
@@ -510,8 +645,9 @@ assert.doesNotMatch(
 // F-13 (this round): split/computed spellings must not evade the checks
 // above — quoted fragments of Authorization/resolver names (e.g.
 // ["Author","ization"].join("")), concatenation, or bracket access whose
-// key is built from fragments are rejected anywhere in the file. The
-// behavioral smoke's executed packaged-feed capture is the backstop.
+// key is built from fragments are rejected anywhere in the file, on
+// template-preserved source (F-12). The behavioral smoke's executed
+// packaged-feed capture is NOT a backstop for the packaged GitHub wire.
 assert.doesNotMatch(
   strippedSrc,
   /["'`](?:Author|ization|Authori|zation|Bearer|resolveKanbanOS|KanbanOSJwt|JwtToken)["'`]/i,

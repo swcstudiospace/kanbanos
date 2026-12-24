@@ -603,10 +603,17 @@ if (variant === "nsis") {
     // identity with the pre-init native method (and non-override source);
     // the packaged override is proven by the source-text smoke gate and
     // packaged-win32 acceptance, not by this fixture.
+    // F-15 (this round): electron-updater's native verifier may resolve an
+    // error string OR reject when its helper is unavailable/absent
+    // unpackaged. Either is acceptable here (argument-shape rejections are
+    // already excluded above) provided the unsigned fixture is NOT accepted
+    // as valid (resolved:null); the signature-invalid proof for the
+    // unsigned fixture is the nsisRuntime PowerShell leg below, so a
+    // rejecting-helper environment cannot mask as a signature regression.
     assert.match(
       String(result.nsisVerifyCallOutcome),
-      /^resolved:(?!null$)/,
-      `--nsis on win32: native verification of the unsigned fixture must resolve with a publisher/signature error string, not null/rejected (outcome=${result.nsisVerifyCallOutcome})`,
+      /^(?:resolved:(?!null$)|rejected:)/,
+      `--nsis on win32: native verification of the unsigned fixture must not resolve null (valid); resolve-error-string or reject-on-unavailable-helper both accepted (outcome=${result.nsisVerifyCallOutcome})`,
     );
     assert.equal(
       result.verifyUpdateCodeSignatureIsNative,

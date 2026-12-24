@@ -193,12 +193,12 @@ describe("process provider registry runtime", () => {
             lastStaleDiskRevision = (JSON.parse(await readFile(filePath, "utf8")) as { revision: number }).revision;
           } catch { /* diagnostic only; the loop error below carries the cause */ }
           const expectedRev = initialRevision + attempts;
-          // F-15: fatality from the catch-time parse (mm) of the same
-          // snapshot recorded above — no settle re-read, so pass/fail is
-          // decided by the polled predicate's snapshot, not wall-clock
-          // luck. Unparseable shape is fatal on any attempt (diagnostic
-          // preserved, no silent rewrite); caught-up (rev==expected) with
-          // account mismatch is fatal; a parseable stale rev retries.
+          // F-13 (this round): a null snapshot or unparseable revision at
+          // catch time (mm === null, incl. mid-republish) is NEVER fatal in
+          // the loop — it is retried (next write) or decided by the bounded
+          // catch-up waitFor below; fatality in the loop is only a
+          // caught-up (rev==expected) account mismatch. A genuine shape
+          // regression still fails, in the catch-up window.
           const snapRev = mm ? Number(mm[1]) : null;
           const snapMismatch =
             !!snap &&
@@ -208,7 +208,7 @@ describe("process provider registry runtime", () => {
             // timed out) — count it observed instead of discarding it and
             // forcing another revision write + catch-up window.
             observed = true;
-          } else if (!mm || (snapMismatch && snapRev === expectedRev)) {
+          } else if (snapMismatch && snapRev === expectedRev) {
             throw new Error(
               `builtin snapshot shape regression after ${attempts} attempts (latest on disk=${String(lastStaleDiskRevision ?? "unknown")}, snapshot=${String(lastStaleSnapshotRevision ?? polledSnapshotRevision ?? "none")})`,
               { cause: loopError instanceof Error ? loopError : undefined },
