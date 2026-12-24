@@ -707,7 +707,7 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
       // correlation fields live inside kept tool payloads (skipped above /
       // early-returned), so they are not affected.
       if (typeof value === "string") {
-        const PRESERVE_BARE_KEYS = new Set(["type", "role", "id", "call_id", "tool_call_id", "name", "language", "mimeType", "mime_type"]);
+        const PRESERVE_BARE_KEYS = new Set(["type", "role", "id", "call_id", "tool_call_id", "name", "language", "mimeType", "mime_type", "thoughtSignature", "signature", "thought_signature"]);
         if (!PRESERVE_BARE_KEYS.has(key) && value !== "") { node[key] = ""; changed = true; blanked = true; }
         continue;
       }
