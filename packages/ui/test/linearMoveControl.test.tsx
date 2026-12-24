@@ -733,4 +733,80 @@ describe("LinearMoveControl wiring (F-8)", () => {
       globalThis.fetch = originalFetch;
     }
   });
+
+  it("F-22: old-scope move in flight keeps new-scope Move disabled and blocks a concurrent move", async () => {
+    const originalFetch = globalThis.fetch;
+    let resolveState: (() => void) | undefined;
+    globalThis.fetch = (async (_url: string, init?: { body?: string }) => {
+      const body = JSON.parse(init?.body ?? "{}") as {
+        query?: string;
+        variables?: { stateId?: string };
+      };
+      const isMutation = body.query?.includes("issueUpdate");
+      if (isMutation) mutations.push(body.variables?.stateId ?? "");
+      if (!isMutation) {
+        return new Promise<Response>((resolve) => {
+          resolveState = () =>
+            resolve({
+              ok: true,
+              json: async () => ({
+                data: {
+                  issue: {
+                    id: "issue-1",
+                    team: {
+                      states: {
+                        nodes: [
+                          { id: "s-done", name: "Done" },
+                          { id: "s-shipped", name: "Shipped" },
+                        ],
+                      },
+                    },
+                  },
+                },
+              }),
+            } as Response);
+        });
+      }
+      return { ok: true, json: async () => ({ data: { issueUpdate: { success: true } } }) } as Response;
+    }) as typeof fetch;
+    try {
+      const container = document.createElement("div");
+      document.body.appendChild(container);
+      root = createRoot(container);
+      const render = (t: KanbanOSTaskMeta) =>
+        act(() => {
+          root?.render(
+            <KanbanOSIntlProvider initialLocale="en-US">
+              <ServiceProvider services={{ credentialService: { load: async () => "tok" } } as never}>
+                <LinearMoveControl
+                  task={t}
+                  onMoved={vi.fn()}
+                  columnStateOverrides={{}}
+                  onSaveColumnStateOverrides={() => true}
+                />
+              </ServiceProvider>
+            </KanbanOSIntlProvider>,
+          );
+        });
+      await render(task("t1"));
+      const moveButton = () =>
+        container.querySelector<HTMLButtonElement>(
+          '[data-testid="board-linear-move"] button[type="submit"]',
+        );
+      await act(async () => moveButton()?.click());
+      expect(moveButton()?.disabled).toBe(true);
+      await render(task("t2"));
+      // busy survives the scope change while the t1 move is still settling.
+      expect(moveButton()?.disabled).toBe(true);
+      await act(async () => moveButton()?.click());
+      await act(async () => resolveState?.());
+      expect(mutations).toEqual([]);
+      expect(moveButton()?.disabled).toBe(false);
+      await act(async () => moveButton()?.click());
+      await act(async () => resolveState?.());
+      expect(mutations).toEqual(["s-done"]);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
 });

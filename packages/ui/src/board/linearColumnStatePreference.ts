@@ -3,11 +3,7 @@ import {
   type LinearColumnStateOverrides,
 } from "@kanbanos/shared";
 import { useSyncExternalStore } from "react";
-import {
-  getSafeReadableLocalStorage,
-  readSafeLocalStorage,
-  writeSafeLocalStorage,
-} from "@/lib/browserEnvironment.js";
+import { readSafeLocalStorage, writeSafeLocalStorage } from "@/lib/browserEnvironment.js";
 import { isInvalidOverrideValue, MOVABLE_LINEAR_COLUMNS } from "@/board/linearMoveTrust.js";
 
 /** 看板列→Linear 状态名覆盖表（按 workspace 存于 localStorage；渲染端本地偏好，非服务端事实）。 */
@@ -52,10 +48,6 @@ function parseAllDetailed(raw: string | null): {
   }
 }
 
-function parseAll(raw: string | null): Record<string, LinearColumnStateOverrides> {
-  return parseAllDetailed(raw).all;
-}
-
 /**
  * Scope key (F-7): BOTH the trimmed identity and the path, JSON-encoded as a
  * pair. Identity alone (the previous key) let distinct paths sharing a
@@ -79,8 +71,25 @@ export function linearColumnStateScopeKey(
   return workspaceKey(workspacePath, workspaceIdentity);
 }
 
-function readAll(): Record<string, LinearColumnStateOverrides> {
-  return parseAll(readSafeLocalStorage(STORAGE_KEY));
+/** Raw stored record verbatim (null-prototype): a write rewrites only its
+ * own scope key, preserving every other scope's raw value — including
+ * invalid-but-intended seeds that parseAll would normalize away. */
+function readRawAll(): Record<string, unknown> {
+  const empty = (): Record<string, unknown> =>
+    Object.create(null) as Record<string, unknown>;
+  const raw = readSafeLocalStorage(STORAGE_KEY);
+  if (!raw) return empty();
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return empty();
+    const result = empty();
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      result[key] = value;
+    }
+    return result;
+  } catch {
+    return empty();
+  }
 }
 
 // F-23: frozen — this singleton is handed to every scope/consumers via
@@ -114,7 +123,7 @@ export function writeLinearColumnStateOverrides(
     const v = (overrides as Record<string, unknown>)[column];
     if (v !== undefined && (typeof v !== "string" || isInvalidOverrideValue(v))) return false;
   }
-  const all = readAll();
+  const all = readRawAll();
   const key = workspaceKey(workspacePath, workspaceIdentity);
   const normalized = normalizeLinearColumnStateOverrides(overrides);
   if (Object.keys(normalized).length === 0) delete all[key];
@@ -137,7 +146,6 @@ const listeners = new Set<() => void>();
 let cachedRaw: string | null | undefined;
 let cachedAll: Record<string, LinearColumnStateOverrides> | undefined;
 let cachedInvalidAll: Record<string, LinearColumnStateOverrides> | undefined;
-let cachedStorage: unknown;
 function ensureParsed(raw: string | null): void {
   if (raw !== cachedRaw || cachedAll === undefined || cachedInvalidAll === undefined) {
     cachedRaw = raw;
@@ -145,17 +153,14 @@ function ensureParsed(raw: string | null): void {
     cachedAll = detailed.all;
     cachedInvalidAll = detailed.invalidAll;
   }
-  cachedStorage = getSafeReadableLocalStorage();
 }
-/** F-27: stable getSnapshot — re-read storage only when the storage object
- * itself changed (initial/test env) or via notify paths (own write /
- * cross-tab storage event), never on every snapshot call. Same-tab direct
- * setItem bypassing writeLinearColumnStateOverrides is therefore not
- * observed mid-render (no tearing/loop); the next notified write picks it up. */
+/** Re-read the raw value on every snapshot call: ensureParsed reparses
+ * only when the raw string changed, so unchanged reads return the stable
+ * cached references (no getSnapshot loop), while a same-tab direct
+ * setItem (or storage-object swap) bypassing the writer is picked up by
+ * the next read instead of serving a permanently stale cached snapshot. */
 function ensureCurrentSnapshot(): void {
-  if (cachedAll === undefined || getSafeReadableLocalStorage() !== cachedStorage) {
-    ensureParsed(readSafeLocalStorage(STORAGE_KEY));
-  }
+  ensureParsed(readSafeLocalStorage(STORAGE_KEY));
 }
 function refreshSnapshotFromStorage(): void {
   ensureParsed(readSafeLocalStorage(STORAGE_KEY));

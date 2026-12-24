@@ -142,6 +142,11 @@ export function LinearMoveControl({
   };
   const committedMoveInputsRef = useRef<MoveInputsSnapshot | null>(null);
   const activeMoveInputsRef = useRef<MoveInputsSnapshot | null>(null);
+  // In-flight owner generation, cleared only by that move's finally. Unlike
+  // activeMoveScopeRef it survives a scope-change layout effect, so a new
+  // scope can neither start a concurrent move nor overwrite the old move's
+  // refs while it is still settling; busy likewise stays set across scope.
+  const inFlightMoveGenerationRef = useRef<number | null>(null);
   useIsomorphicLayoutEffect(() => {
     committedMoveInputsRef.current = { scopeKey, column, taskLinkKey, trustedSerialized };
   }, [scopeKey, column, taskLinkKey, trustedSerialized]);
@@ -183,7 +188,10 @@ export function LinearMoveControl({
     setMappingSaveFailed(false);
     setFeedback(null);
     setColumn("done");
-    setBusy(false);
+    // Keep busy while a move from the old scope is still in flight: that
+    // move's finally clears it, so Move stays disabled on the new scope
+    // instead of becoming clickable against a settling stale move.
+    if (inFlightMoveGenerationRef.current === null) setBusy(false);
   } else if (prevSerializedProp !== serializedProp) {
     setPrevSerializedProp(serializedProp);
     // F-25: own-save state is primary, but fall back to the synchronous ref
@@ -221,7 +229,7 @@ export function LinearMoveControl({
   const saveMapping = () => {
     // F-22: never change executed trust under an in-flight move (the Save
     // button/inputs are also disabled while busy; this guards Enter paths).
-    if (activeMoveScopeRef.current !== null) return;
+    if (activeMoveScopeRef.current !== null || inFlightMoveGenerationRef.current !== null) return;
     if (!onSaveColumnStateOverrides) return;
     // 落盘写「编辑列取草稿值、未编辑列保留已持久化种子/先前可信基底」：
     // 无编辑保存原样保留已存映射、不再误删 workspace 键，保存无关列也不
@@ -280,8 +288,9 @@ export function LinearMoveControl({
     // F-22: an unsaved mapping edit is pending — Move stays disabled until
     // the edit is saved (or the scope/external reseed clears dirty), so the
     // executed target can never diverge behind a draft the user is editing.
-    if (busy || dirty) return;
+    if (busy || dirty || inFlightMoveGenerationRef.current !== null) return;
     const generation = ++moveGenerationRef.current;
+    inFlightMoveGenerationRef.current = generation;
     activeMoveScopeRef.current = scopeKey;
     const moveInputs: MoveInputsSnapshot = { scopeKey, column, taskLinkKey, trustedSerialized };
     activeMoveInputsRef.current = moveInputs;
@@ -304,13 +313,15 @@ export function LinearMoveControl({
         isCancelled: () => {
           if (generation !== moveGenerationRef.current) return true;
           const committed = committedMoveInputsRef.current;
-          const active = activeMoveInputsRef.current;
-          if (!committed || !active) return false;
+          if (!committed) return false;
+          // Compare against this move's own captured inputs, never
+          // activeMoveInputsRef (a newer move could overwrite it and make
+          // a stale move look uncancelled against the new scope's inputs).
           return (
-            committed.scopeKey !== active.scopeKey ||
-            committed.column !== active.column ||
-            committed.taskLinkKey !== active.taskLinkKey ||
-            committed.trustedSerialized !== active.trustedSerialized
+            committed.scopeKey !== moveInputs.scopeKey ||
+            committed.column !== moveInputs.column ||
+            committed.taskLinkKey !== moveInputs.taskLinkKey ||
+            committed.trustedSerialized !== moveInputs.trustedSerialized
           );
         },
         getToken: () => load(TRACKER_CREDENTIALS.linear),
@@ -341,7 +352,13 @@ export function LinearMoveControl({
         activeMoveScopeRef.current = null;
         if (activeMoveInputsRef.current === moveInputs) activeMoveInputsRef.current = null;
       }
-      if (generation === moveGenerationRef.current) setBusy(false);
+      // Clear the in-flight token/busy even when generation went stale from
+      // a scope change (busy was kept set across scope for this move); the
+      // token check ensures only the owning move clears them.
+      if (inFlightMoveGenerationRef.current === generation) {
+        inFlightMoveGenerationRef.current = null;
+        setBusy(false);
+      } else if (generation === moveGenerationRef.current) setBusy(false);
     }
     // F-18/F-21: onMoved (TaskWindow retry) runs outside the move try/catch,
     // guarded separately. A synchronous throw or a rejected promise must be

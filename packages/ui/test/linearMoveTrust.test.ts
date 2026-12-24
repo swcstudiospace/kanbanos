@@ -456,4 +456,33 @@ describe("linearColumnStatePreference (F-9)", () => {
     );
     expect(writeLinearColumnStateOverrides("/a", undefined, { done: "Shipped" })).toBe(false);
   });
+  it("F-23: writing one scope preserves invalid seeds in other scopes verbatim", () => {
+    const { store } = installStorage({
+      [KEY]: JSON.stringify({
+        [linearColumnStateScopeKey("/a")]: { done: "x".repeat(101), running: 42 },
+        [linearColumnStateScopeKey("/b")]: { done: "Shipped" },
+      }),
+    });
+    expect(writeLinearColumnStateOverrides("/b", undefined, { done: "Closed" })).toBe(true);
+    expect(readInvalidLinearColumnStateOverrides("/a")).toMatchObject({
+      done: "x".repeat(101),
+      running: 42,
+    });
+    const raw = JSON.parse(store.get(KEY) ?? "{}") as Record<string, unknown>;
+    expect(raw[linearColumnStateScopeKey("/a")]).toEqual({
+      done: "x".repeat(101),
+      running: 42,
+    });
+    expect(readLinearColumnStateOverrides("/b")).toEqual({ done: "Closed" });
+  });
+  it("F-24: same-tab direct setItem on the same storage object is picked up on next read", () => {
+    const { storage } = installStorage();
+    expect(writeLinearColumnStateOverrides("/a", undefined, { done: "Shipped" })).toBe(true);
+    expect(readLinearColumnStateOverrides("/a")).toEqual({ done: "Shipped" });
+    storage.setItem(
+      KEY,
+      JSON.stringify({ [linearColumnStateScopeKey("/a")]: { done: "Closed" } }),
+    );
+    expect(readLinearColumnStateOverrides("/a")).toEqual({ done: "Closed" });
+  });
 });
