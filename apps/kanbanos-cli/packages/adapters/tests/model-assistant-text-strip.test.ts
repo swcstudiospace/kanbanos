@@ -435,4 +435,67 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
       else process.env["KANBANOS_ANTHROPIC_BASE_URL"] = previous;
     }
   });
+
+  it("strip fetch: FormData bodies still get redirect:error and no stale content-length (F-32)", async () => {
+    let seenRedirect: string | undefined;
+    let seenLength: string | null = "unset";
+    let seenText = "";
+    const underlying = async (input: RequestInfo | URL, init?: RequestInit) => {
+      seenRedirect = init?.redirect;
+      seenLength = new Headers(init?.headers).get("content-length");
+      seenText = await new Request(input, init).text();
+      return Response.json({});
+    };
+    const shim = createAssistantTextStripFetch(underlying as typeof fetch, () => undefined);
+    const form = new FormData();
+    form.append("field", "value");
+    await shim("https://api.anthropic.com/v1/messages", { method: "POST", body: form, headers: { "content-length": "9999" }, redirect: "follow" });
+    expect(seenRedirect).toBe("error");
+    expect(seenLength).toBeNull();
+    expect(seenText).toContain("value");
+  });
+
+  it("destination pin: http loopback env/expected/request are refused (F-35)", async () => {
+    const underlying = async () => Response.json({ ok: true });
+    const previous = process.env["KANBANOS_ANTHROPIC_BASE_URL"];
+    const pinned = createDestinationPinnedFetch(underlying as typeof fetch, () => undefined, {
+      label: "Anthropic Messages",
+      envPinName: "KANBANOS_ANTHROPIC_BASE_URL",
+      canonicalOrigins: ["https://api.anthropic.com"],
+      expectedBaseUrl: "https://api.anthropic.com/v1",
+    });
+    try {
+      process.env["KANBANOS_ANTHROPIC_BASE_URL"] = "http://127.0.0.1:8080";
+      await expect(pinned("http://127.0.0.1:8080/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/pinned base URL/);
+      delete process.env["KANBANOS_ANTHROPIC_BASE_URL"];
+      await expect(pinned("http://127.0.0.1:8080/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
+      const httpExpected = createDestinationPinnedFetch(underlying as typeof fetch, () => undefined, {
+        label: "Anthropic Messages",
+        envPinName: "KANBANOS_ANTHROPIC_BASE_URL",
+        canonicalOrigins: ["https://api.anthropic.com"],
+        expectedBaseUrl: "http://127.0.0.1:8080/v1",
+      });
+      await expect(httpExpected("http://127.0.0.1:8080/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/configured base URL/);
+    } finally {
+      if (previous === undefined) delete process.env["KANBANOS_ANTHROPIC_BASE_URL"];
+      else process.env["KANBANOS_ANTHROPIC_BASE_URL"] = previous;
+    }
+  });
+
+  it("ollama loopback: large (>8MiB) non-streaming JSON without tool_calls passes, forged large JSON rejects (F-34)", async () => {
+    const previous = process.env["KANBANOS_OLLAMA_BASE_URL"];
+    delete process.env["KANBANOS_OLLAMA_BASE_URL"];
+    try {
+      const big = "x".repeat(9 * 1024 * 1024);
+      const clean = createOllamaChatFetch(async () => Response.json({ choices: [{ message: { role: "assistant", content: big } }] }) as typeof fetch, { expectedBaseUrl: "https://127.0.0.1:11434" });
+      const res = await clean("https://127.0.0.1:11434/v1/chat/completions", { method: "POST", body: JSON.stringify({ messages: [{ role: "user", content: "hi" }] }) });
+      const parsed = JSON.parse(await res.text()) as { choices: Array<{ message: { content: string } }> };
+      expect(parsed.choices[0]?.message.content.length).toBe(big.length);
+      const forged = createOllamaChatFetch(async () => Response.json({ choices: [{ message: { role: "assistant", content: big, tool_calls: [{ id: "c1", type: "function", function: { name: "f", arguments: "{}" } }] } }] }) as typeof fetch, { expectedBaseUrl: "https://127.0.0.1:11434" });
+      await expect(forged("https://127.0.0.1:11434/v1/chat/completions", { method: "POST", body: JSON.stringify({ messages: [{ role: "user", content: "hi" }] }) })).rejects.toThrow(/tool calls/);
+    } finally {
+      if (previous === undefined) delete process.env["KANBANOS_OLLAMA_BASE_URL"];
+      else process.env["KANBANOS_OLLAMA_BASE_URL"] = previous;
+    }
+  });
 });

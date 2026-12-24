@@ -856,7 +856,10 @@ export function createGoogleVertexFetch(
     const rawBodyText = await readVertexRequestText(input, init);
     const strippedBody = rawBodyText !== undefined ? stripVertexAssistantTextForToolsEnabled(rawBodyText) : undefined;
     // F-32/F-33: replay a consumed ReadableStream body as text when unstripped.
-    const forwardedBody = strippedBody ?? (init?.body instanceof ReadableStream ? rawBodyText : undefined);
+    const requestStreamBody =
+      init?.body == null && input instanceof Request && input.body instanceof ReadableStream;
+    const forwardedBody =
+      strippedBody ?? (init?.body instanceof ReadableStream || requestStreamBody ? rawBodyText : undefined);
     const accessToken = await accessTokenForAdc(options.tokenFetch, adcCredential);
     const headers = new Headers(input instanceof Request ? input.headers : undefined);
     if (init?.headers !== undefined) {

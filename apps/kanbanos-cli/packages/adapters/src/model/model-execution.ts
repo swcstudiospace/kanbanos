@@ -634,7 +634,11 @@ async function assertOllamaLoopbackJsonHasNoToolCalls(response: Response): Promi
       const { done, value } = await reader.read();
       if (done) break;
       total += value.length;
-      if (total > 8 * 1024 * 1024) throw new Error(OLLAMA_LOOPBACK_TOOL_CALL_ERROR);
+      // F-34: no total-size rejection here — a legitimate large
+      // non-streaming JSON completion must not fail closed as forged
+      // tool_calls merely for exceeding 8MiB (the streaming wrap below
+      // allows >8MiB totals frame-by-frame). The whole JSON body is
+      // parsed and judged on its actual tool_calls below.
       chunks.push(value);
     }
   } finally { reader.releaseLock(); }
@@ -891,7 +895,7 @@ export function createDestinationPinnedFetch(
     if (rawPin) {
       let pin: URL;
       try { pin = new URL(rawPin); } catch { throw new Error(`${options.label} pinned base URL (${options.envPinName}) is invalid; refusing to send the request`); }
-      if ((pin.protocol !== "https:" && !(pin.protocol === "http:" && isOllamaLoopbackHost(pin.hostname))) || pin.username !== "" || pin.password !== "" || pin.search !== "" || pin.hash !== "" || pathnameHasEncodedDotSegment(pin.pathname)) {
+      if (pin.protocol !== "https:" || pin.username !== "" || pin.password !== "" || pin.search !== "" || pin.hash !== "" || pathnameHasEncodedDotSegment(pin.pathname)) {
         throw new Error(`${options.label} pinned base URL (${options.envPinName}) is invalid; refusing to send the request`);
       }
       envPinOrigin = pin.origin;
@@ -924,7 +928,7 @@ export function createDestinationPinnedFetch(
     if (options.expectedBaseUrl !== undefined) {
       let expected: URL;
       try { expected = new URL(options.expectedBaseUrl); } catch { throw new Error(`${options.label} configured base URL is invalid; refusing to send the request`); }
-      if ((expected.protocol !== "https:" && !(expected.protocol === "http:" && isOllamaLoopbackHost(expected.hostname))) || expected.username !== "" || expected.password !== "" || expected.search !== "" || expected.hash !== "" || pathnameHasEncodedDotSegment(expected.pathname)) {
+      if (expected.protocol !== "https:" || expected.username !== "" || expected.password !== "" || expected.search !== "" || expected.hash !== "" || pathnameHasEncodedDotSegment(expected.pathname)) {
         throw new Error(`${options.label} configured base URL is invalid; refusing to send the request`);
       }
       expectedOrigin = normalizedOrigin(expected);
@@ -976,7 +980,7 @@ export function createDestinationPinnedFetch(
     // Plain http is refused outright (no TLS peer authentication); a
     // configured http loopback endpoint no longer admits by construction
     // (F-20) — operators pin such endpoints via the https env pin.
-    const schemeOk = parsed.protocol === "https:" || (parsed.protocol === "http:" && isOllamaLoopbackHost(parsed.hostname));
+    const schemeOk = parsed.protocol === "https:";
     // F-14: when an env pin is set it is EXCLUSIVE — canonical membership
     // no longer admits a different origin beside the pin — and the
     // request must stay under the pin's canonical path prefix.
@@ -1035,7 +1039,16 @@ export function createAssistantTextStripFetch(
       !(initBody instanceof URLSearchParams) && !(initBody instanceof ArrayBuffer) &&
       !ArrayBuffer.isView(initBody) && !(typeof Blob !== "undefined" && initBody instanceof Blob) &&
       !(initBody instanceof ReadableStream)) {
-      return underlying(input, init);
+      // F-32: still apply redirect:"error" and drop stale content-length
+      // (merged Request+init headers) instead of forwarding unchanged.
+      const headers = new Headers(input instanceof Request ? input.headers : undefined);
+      if (init?.headers !== undefined) {
+        for (const [name, value] of new Headers(init.headers)) headers.set(name, value);
+      }
+      headers.delete("content-length");
+      const forwardedInit = { ...init, headers, redirect: "error" as RequestRedirect };
+      if (input instanceof Request) return underlying(new Request(input, forwardedInit));
+      return underlying(input, forwardedInit);
     }
     // Fail closed on any read error (including readOllamaRequestText's
     // explicit unsupported-body throw for FormData etc.): forwarding the
@@ -1175,7 +1188,11 @@ function wrapOllamaLoopbackSse(response: Response): Response {
     transform(chunk, controller) {
       if (failed) return;
       pending += decoder.decode(chunk, { stream: true });
-      if (pending.length > 8 * 1024 * 1024) { failed = true; controller.error(new Error("Ollama loopback SSE frame exceeds the 8MiB size limit; refusing to buffer an unbounded frame from the unauthenticated loopback origin")); return; }
+      // F-34: JSON-shaped bodies are a single frame already fully
+      // pre-checked by assertOllamaLoopbackJsonHasNoToolCalls in guard;
+      // exempt them from the per-frame cap so a large non-streaming
+      // JSON completion is judged at flush instead of rejected on size.
+      if (pending.length > 8 * 1024 * 1024 && !pending.trimStart().startsWith("{") && !pending.trimStart().startsWith("[")) { failed = true; controller.error(new Error("Ollama loopback SSE frame exceeds the 8MiB size limit; refusing to buffer an unbounded frame from the unauthenticated loopback origin")); return; }
       for (;;) {
         const m = SSE_FRAME_SEPARATOR_PATTERN.exec(pending);
         if (!m) break;

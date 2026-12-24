@@ -3,7 +3,8 @@
 // 首次 poll 即完成：credential.accessToken 为序列化 JSON（凭据库口径）,poll.apiKey 为原始 token
 // （materialize 用）,credential.endpoint 为 {accountId, gatewayId} JSON（端点 token 替换用）。
 import { createHash } from "node:crypto";
-import { closeSync, constants, openSync, readSync, realpathSync, statSync } from "node:fs";
+import { constants } from "node:fs";
+import { open, realpath, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { OAuthCredential } from "#auth/credential";
@@ -99,9 +100,9 @@ function isUnderRoot(filePath: string, root: string): boolean {
  * the SHA-256 of the validated file contents; the runtime requires this
  * login fingerprint to still match, so a bare/imported path pointing at an
  * ambient ADC file is not honored. */
-function validateGoogleVertexAdcPath(
+async function validateGoogleVertexAdcPath(
   adcPath: string,
-): { realPath: string; sha256: string } {
+): Promise<{ realPath: string; sha256: string }> {
   if (/[\u0000-\u001f\u007f]/.test(adcPath) || adcPath === "~") invalidAdc();
   let text: string;
   let realPath: string;
@@ -113,15 +114,17 @@ function validateGoogleVertexAdcPath(
           ? join(homedir(), adcPath.slice(2))
           : adcPath;
     const resolved = resolve(expanded);
-    const real = realpathSync(resolved);
+    const real = await realpath(resolved);
     realPath = real;
-    const roots = [homedir(), tmpdir()].map((root) => {
-      try {
-        return realpathSync(root);
-      } catch {
-        return resolve(root);
-      }
-    });
+    const roots = await Promise.all(
+      [homedir(), tmpdir()].map(async (root) => {
+        try {
+          return await realpath(root);
+        } catch {
+          return resolve(root);
+        }
+      }),
+    );
     if (!roots.some((root) => isUnderRoot(real, root))) invalidAdc();
     // Bounded read: enforce 1MiB during the read itself, not only via stat,
     // so a file grown/swapped after stat is never loaded unbounded.
@@ -129,17 +132,17 @@ function validateGoogleVertexAdcPath(
     // appears, so the isFile guard would never run. O_NONBLOCK on the open
     // closes the stat->open swap race the same way (no effect on regular
     // files); the post-open handle.stat() re-check below is retained.
-    const preStat = statSync(real);
+    const preStat = await stat(real);
     if (!preStat.isFile() || preStat.size > 1024 * 1024) invalidAdc();
-    const fd = openSync(real, constants.O_RDONLY | constants.O_NONBLOCK);
+    const handle = await open(real, constants.O_RDONLY | constants.O_NONBLOCK);
     try {
-      const fileStat = statSync(real);
+      const fileStat = await handle.stat();
       if (!fileStat.isFile() || fileStat.size > 1024 * 1024) invalidAdc();
       const chunks: Buffer[] = [];
       let total = 0;
       for (;;) {
         const buf = Buffer.alloc(64 * 1024);
-        const bytesRead = readSync(fd, buf, 0, buf.length, null);
+        const { bytesRead } = await handle.read(buf, 0, buf.length, null);
         if (bytesRead === 0) break;
         total += bytesRead;
         if (total > 1024 * 1024) invalidAdc();
@@ -147,7 +150,7 @@ function validateGoogleVertexAdcPath(
       }
       text = Buffer.concat(chunks, total).toString("utf8");
     } finally {
-      try { closeSync(fd); } catch { /* ignore */ }
+      await handle.close().catch(() => undefined);
     }
   } catch (error) {
     if (error instanceof AuthError) throw error;
@@ -230,7 +233,7 @@ export async function credentialEntryResult(
     }
     // Store the login-validated canonical realpath (absolute, contained), never the raw entered
     // (possibly relative) string: runtime rejects relative paths and re-checks containment.
-    const { realPath, sha256 } = validateGoogleVertexAdcPath(values["adcPath"]!);
+    const { realPath, sha256 } = await validateGoogleVertexAdcPath(values["adcPath"]!);
     const serialized = JSON.stringify({
       adcPath: realPath,
       adcSha256: sha256,

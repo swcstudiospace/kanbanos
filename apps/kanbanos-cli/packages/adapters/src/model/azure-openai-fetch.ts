@@ -258,7 +258,10 @@ export function createAzureOpenAIResponsesFetch(
     const strippedBody = rawBodyText !== undefined ? stripAzureAssistantTextForToolsEnabled(rawBodyText) : undefined;
     // F-32/F-33: a consumed ReadableStream body is replayed as text when no
     // stripper changed it; either replayed form needs stale headers dropped.
-    const forwardedBody = strippedBody ?? (init?.body instanceof ReadableStream ? rawBodyText : undefined);
+    const requestStreamBody =
+      init?.body == null && input instanceof Request && input.body instanceof ReadableStream;
+    const forwardedBody =
+      strippedBody ?? (init?.body instanceof ReadableStream || requestStreamBody ? rawBodyText : undefined);
     const effectiveApiKey = credential.apiKey;
     // Pin provenance: the materialized credential's tenantHost is NOT a pin
     // source. bindModel/providerConfig supplies both baseURL and
