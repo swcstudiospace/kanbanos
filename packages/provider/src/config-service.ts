@@ -637,6 +637,11 @@ async function dispatchFetch(
       } catch {
         // Read-only accessor; withInitOverrides already attached it.
       }
+      // F-4: fail closed unless the expando verifiably stuck — otherwise
+      // pinnedFetch would run without the dispatcher and re-resolve DNS unpinned.
+      if ((init as RequestInit & { dispatcher?: unknown }).dispatcher !== dispatcher) {
+        throw new Error(`供应商请求 dispatcher 无法兑现 DNS 钉住: ${url}`);
+      }
       if (!options.pinnedFetch) throw new Error(`供应商请求 dispatcher 无法兑现 DNS 钉住: ${url}`);
       return options.pinnedFetch(url, init as unknown as RequestInit);
     }
@@ -659,7 +664,14 @@ function normalizeProviderInit(
   if (typeof Request === "undefined" || !(init instanceof Request)) {
     const plain = init as RequestInit;
     const method = plain.method?.toUpperCase();
-    if (plain.body instanceof ReadableStream && method !== "GET" && method !== "HEAD") {
+    // F-5: only tee for redirect replay when following is actually possible;
+    // error/manual fetches must not buffer an unread copy of a long-lived stream.
+    if (
+      (plain.redirect ?? "follow") === "follow" &&
+      plain.body instanceof ReadableStream &&
+      method !== "GET" &&
+      method !== "HEAD"
+    ) {
       if (plain.body.locked) throw new Error("供应商请求 body 已被消费");
       const [first, second] = plain.body.tee() as [
         ReadableStream<Uint8Array>,
@@ -677,7 +689,12 @@ function normalizeProviderInit(
   let reusableBody: ReadableStream<Uint8Array> | undefined;
   let request: Request = merged;
   const body: unknown = merged.body ?? undefined;
-  if (body instanceof ReadableStream && merged.method !== "GET" && merged.method !== "HEAD") {
+  if (
+    (merged.redirect ?? "follow") === "follow" &&
+    body instanceof ReadableStream &&
+    merged.method !== "GET" &&
+    merged.method !== "HEAD"
+  ) {
     // F-9: a locked Request body makes tee() throw an opaque TypeError.
     if ((body as ReadableStream<Uint8Array>).locked) throw new Error("供应商请求 body 已被消费");
     const [first, second] = (body as ReadableStream<Uint8Array>).tee();
@@ -1083,8 +1100,16 @@ async function pinFetchTargetUnchecked(
     signal: hopSignal,
   });
   if (addresses === undefined || addresses.length === 0) {
-    // Validate-only void/empty hook: no addresses to pin, so it cannot
-    // fail closed-safe — plain fetch would re-resolve unpinned.
+    // F-2: a validate-only (void/empty) hook with no dispatcher trio is a
+    // validated plain fetch for ordinary public DNS names, not a hard
+    // failure; a partly supplied pinning trio still fails closed.
+    if (
+      !options.createPinnedDispatcher &&
+      !options.pinnedFetch &&
+      pinOptions.requirePublicAddresses
+    ) {
+      return { url: rawUrl, init };
+    }
     throw new Error(`供应商请求 DNS 未钉住校验地址: ${rawUrl}`);
   }
   // F-82: re-validate every pinned address itself with the literal
@@ -1809,46 +1834,27 @@ export class ProviderConfigService implements ProviderSource<ProviderConfigSnaps
           membership?.inheritedModelIds,
         ),
       );
-      // Validate based on the rule actually being written, not only caller metadata:
-      // include the persisted rule's current templateId, any templateId carried on
-      // the supplied config object, and the built-in rule merged under this overlay.
-      const carriedTemplateId = (
-        next as unknown as { templateId?: unknown }
-      ).templateId;
-      const candidateTemplateIds = [
-        metadata?.templateId,
-        current.providers.getRule(providerId)?.templateId,
-        kanbanosBuiltin.providers.getRule(providerId)?.templateId,
-        typeof carriedTemplateId === "string" ? carriedTemplateId : undefined,
-      ];
-      const persistedTemplateId =
-        current.providers.getRule(providerId)?.templateId ??
-        kanbanosBuiltin.providers.getRule(providerId)?.templateId;
-      // Fail closed only on a disagreement involving the local template:
-      // caller metadata, the persisted rule, the built-in rule and any
-      // templateId carried on the config must not mix `local` with another
-      // template (deriving the effective template from caller metadata
-      // alone let a non-local label skip local validation while the
-      // persisted local rule's baseUrl won at fetch time). A builtin-vs-
-      // personal mismatch between two non-local templates is legitimate
-      // persisted state and must not block saving an unrelated overlay.
-      const declaredTemplateIds = new Set(
-        candidateTemplateIds.filter((id): id is string => typeof id === "string" && id !== ""),
-      );
+      // F-3: reject only an actual templateId change on the personal rule
+      // being written (persisted personal rule is local, caller metadata
+      // changes it away). Cross-source disagreement — built-in vs personal
+      // rule, or a templateId carried on the config object (never written
+      // to the rule) — is legitimate persisted state and must not block an
+      // unrelated overlay save.
+      const personalRuleTemplateId = current.providers.getRule(providerId)?.templateId;
       if (
-        declaredTemplateIds.size > 1 &&
-        declaredTemplateIds.has(LOCAL_TEMPLATE_ID)
-      ) {
-        throw new Error(`本地供应商不能改为其他模板: ${providerId}`);
-      }
-      if (
-        persistedTemplateId === LOCAL_TEMPLATE_ID &&
+        personalRuleTemplateId === LOCAL_TEMPLATE_ID &&
         metadata?.templateId !== undefined &&
         metadata.templateId !== LOCAL_TEMPLATE_ID
       ) {
         throw new Error(`本地供应商不能改为其他模板: ${providerId}`);
       }
-      if (candidateTemplateIds.includes(LOCAL_TEMPLATE_ID)) {
+      const validationTemplateId =
+        metadata?.templateId === LOCAL_TEMPLATE_ID
+          ? LOCAL_TEMPLATE_ID
+          : (personalRuleTemplateId ??
+            kanbanosBuiltin.providers.getRule(providerId)?.templateId ??
+            metadata?.templateId);
+      if (validationTemplateId === LOCAL_TEMPLATE_ID) {
         const localTemplate =
           kanbanosBuiltin.providerTemplates?.get(LOCAL_TEMPLATE_ID) ??
           current.providerTemplates?.get(LOCAL_TEMPLATE_ID);
