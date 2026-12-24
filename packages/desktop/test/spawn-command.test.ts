@@ -84,8 +84,22 @@ describe("Windows shell command quoting", () => {
     for (const bad of ["C:\\Tools%PATH%\\x", "%TEMP%\\x", "!PATH!\\x", "%VAR:~0,1%\\x", "a`b"]) {
       expect(() => quoteArgsForWindowsShell([bad])).toThrow();
     }
+    // F-11 (round-2): parenthesised var names and space-bearing
+    // substring/replacement tails are paired expansions cmd.exe performs.
+    for (const bad of [
+      "%ProgramFiles(x86)%\\x",
+      "C:\\%ProgramFiles(x86)%\\pnpm.cmd",
+      "%PATH: =%",
+      "!PATH: =!",
+      "%PATH:~0,1%\\x",
+    ]) {
+      expect(() => quoteArgsForWindowsShell([bad])).toThrow();
+    }
     expect(() => quoteWindowsShellCommand("C:\\Tools%PATH%\\pnpm.cmd")).toThrow();
     expect(() => quoteWindowsShellCommand("C:\\Tools!PATH!\\pnpm.cmd")).toThrow();
+    expect(() => quoteWindowsShellCommand("C:\\%ProgramFiles(x86)%\\pnpm.cmd")).toThrow();
+    expect(() => quoteWindowsShellCommand("C:\\Tools%PATH: =%\\pnpm.cmd")).toThrow();
+    expect(() => quoteWindowsShellCommand("C:\\Tools!PATH: =!\\pnpm.cmd")).toThrow();
     // F-51: no allowEnvExpansionChars opt-in remains — paired expansion is
     // rejected even when a caller passes the old option object, because
     // cmd.exe expands %VAR% inside quotes and could swap the executable.
@@ -659,6 +673,36 @@ describe("F-9/F-10/F-11 regression", () => {
         nodeExe,
       ),
     ).toBe(true);
+    // F-12 (round-2): both AppData vars agreeing under a world-writable
+    // Temp base is not corroboration — rejected with USERPROFILE unset
+    // and when USERPROFILE points at the real profile.
+    const tempSpoofEnv = {
+      LOCALAPPDATA: "C:\\Temp\\evil\\AppData\\Local",
+      APPDATA: "C:\\Temp\\evil\\AppData\\Roaming",
+    };
+    expect(
+      isTrustedWindowsPnpmPath(
+        "C:\\Temp\\evil\\AppData\\Local\\pnpm\\pnpm.cmd",
+        tempSpoofEnv,
+        nodeExe,
+      ),
+    ).toBe(false);
+    expect(
+      isTrustedWindowsPnpmPath(
+        "C:\\Temp\\evil\\AppData\\Local\\pnpm\\pnpm.cmd",
+        { ...tempSpoofEnv, USERPROFILE: "C:\\Users\\dev" },
+        nodeExe,
+      ),
+    ).toBe(false);
+    // F-12 (round-2): a present USERPROFILE disagreeing with the
+    // both-agree prefix vetoes the derived profile.
+    expect(
+      isTrustedWindowsPnpmPath(
+        "D:\\Profiles\\dev\\AppData\\Local\\pnpm\\pnpm.cmd",
+        { ...bothAgreeEnv, USERPROFILE: "C:\\Users\\dev" },
+        nodeExe,
+      ),
+    ).toBe(false);
   });
 });
 

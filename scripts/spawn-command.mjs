@@ -58,8 +58,13 @@ const windowsShellUnsafePattern = /[\u0000-\u0008\u000a-\u001f"`]/;
 // An unterminated %VAR (trailing bare fragment or mid-string with no closing
 // %) is not an expansion cmd.exe performs, and a generic %...% match over-
 // matched legitimate %-containing args (e.g. a%20b%20c); both now pass.
+// F-11 (round-2): variable names may contain parentheses
+// (%ProgramFiles(x86)%) and substring/replacement tails after ':' may
+// contain spaces (%PATH: =%, !PATH: =!), all of which cmd.exe expands even
+// inside quotes — so the name class admits '(' / ')' and the ':' tail
+// admits spaces (anything except the closing delimiter).
 const windowsShellExpansionPattern =
-  /%%|%[1-9](?!\d)|%[*~]|%[A-Za-z_][A-Za-z0-9_]*(?::[^%\s]*)?%|![A-Za-z_][A-Za-z0-9_]*(?::[^!\s]*)?!/;
+  /%%|%[1-9](?!\d)|%[*~]|%[A-Za-z_][A-Za-z0-9_()]*(?::[^%]*)?%|![A-Za-z_][A-Za-z0-9_()]*(?::[^!]*)?!/;
 const hasWindowsShellExpansion = (value) => windowsShellExpansionPattern.test(value);
 // Quote (don't reject) only what cmd.exe tokenizes/interprets bare:
 // whitespace and & | < > ^. ';' ',' '(' ')' and a leading '-' need no quoting
@@ -341,12 +346,23 @@ export function resolveTrustedWindowsPnpmPath(
         return null;
       const profileSegs = segs.slice(0, segs.length - tail.length);
       if (!profileSegs.length || sharedProfileLeaf(profileSegs)) return null;
+      // F-12 (round-2): a profile under a known world-writable base (Temp/
+      // Tmp at any depth, e.g. C:\Temp\evil\AppData\Local) is never a trust
+      // anchor, however many env vars agree on it.
+      if (profileSegs.some((s) => s === "temp" || s === "tmp")) return null;
       return `${n.slice(0, 2)}\\${profileSegs.join("\\")}`;
     };
     const fromLocal = strip(env.LOCALAPPDATA, "appdata\\local");
     const fromRoaming = strip(env.APPDATA, "appdata\\roaming");
-    if (fromLocal && fromRoaming && fromLocal === fromRoaming) return fromLocal;
     const up = normalize(env.USERPROFILE);
+    // F-12 (round-2): both AppData vars agreeing is not corroboration when a
+    // present USERPROFILE disagrees with that prefix — two attacker-set
+    // vars (e.g. both under an evil dir, USERPROFILE at the real
+    // C:\Users\dev) must not outvote USERPROFILE and anchor trust there.
+    if (fromLocal && fromRoaming && fromLocal === fromRoaming) {
+      if (up && fromLocal !== up && !fromLocal.startsWith(`${up}\\`)) return null;
+      return fromLocal;
+    }
     if (up && !sharedProfileLeaf(segmentsOf(up))) {
       if (
         (fromLocal && (fromLocal === up || fromLocal.startsWith(`${up}\\`))) ||

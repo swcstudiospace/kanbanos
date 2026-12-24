@@ -231,6 +231,10 @@ async function clickInstall() {
   }
   result.requests = requests;
   result.wireHeaders = wireHeaders;
+  // F-13: restore tokenCalls after the snapshot reassignment (snapshot
+  // predates the counter), read fresh so a resolver call on this path is
+  // recorded rather than dropped and coerced to 0 by the assertion.
+  result.tokenCalls = globalThis.__smokeTokenCalls || 0;
   result.packageDownloads = requests.filter((url) => url === '/KanbanOS-3.19.1.AppImage').length;
   await writeFileSync(resolve(root, 'result-' + phase + '.json'), JSON.stringify(result, null, 2));
   console.log('UPDATE_ROLLBACK_RESULT=' + JSON.stringify(result));
@@ -355,13 +359,25 @@ for (const scenario of scenarios) {
         `${scenario.name}: configured credential never on the wire`,
       );
     }
+    // F-13: presence asserted first, so a dropped field fails here instead
+    // of being coerced to 0 and passing the never-called assertion vacuously.
     assert.equal(
-      B.tokenCalls ?? 0,
+      typeof B.tokenCalls,
+      "number",
+      `${scenario.name}: phase B result must carry tokenCalls`,
+    );
+    assert.equal(
+      B.tokenCalls,
       0,
       `${scenario.name}: credential resolver never called on the generic-feed real-wire path`,
     );
     assert.equal(
-      A.tokenCalls ?? 0,
+      typeof A.tokenCalls,
+      "number",
+      `${scenario.name}: phase A result must carry tokenCalls`,
+    );
+    assert.equal(
+      A.tokenCalls,
       0,
       `${scenario.name}: credential resolver never called during generic-feed initial download phase A`,
     );

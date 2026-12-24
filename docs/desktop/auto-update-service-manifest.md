@@ -60,10 +60,10 @@ GET /api/v1/releases/electron/manifest
 
 打包态更新走公开 GitHub Releases（`swcstudiospace/kanbanos` 的 `github` provider，见 `electron-builder.config.js` 的 `publish`），该打包 GitHub 路径不向任何更新端点发送 KanbanOS JWT 或其他 Authorization 头，也不解析凭据。未打包开发态的 generic feed 是另一条路径（见下）：当前代码中 generic provider 直接拉取 `latest.yml`、不设置 `requestHeaders`、也不解析凭据（旧 manifest provider 已移除），故其线缆同样不携带 Authorization；但回滚夹具只证明 generic 路径，不得读作打包 GitHub provider 的真实线缆证据。
 
-- 打包 GitHub 路径：检查请求与安装包/blockmap 下载请求都不携带 `Authorization`/`Bearer`，token 不进入 URL、全局请求头或 updater 的 `requestHeaders`，凭据 resolver 在该路径上从不被调用；下载仅受清单文件哈希约束，与验签是两道独立关口（见「兼容与迁移」）。
+- 打包 GitHub 路径：检查请求与安装包/blockmap 下载请求都不携带 `Authorization`/`Bearer`，token 不进入 URL、全局请求头或 updater 的 `requestHeaders`，凭据 resolver 在该路径上从不被调用；下载仅受清单文件哈希约束，与验签是两道独立关口（见「兼容与迁移」）。注意：打包 GitHub 路径目前没有可执行夹具覆盖上述不变式（源安全 smoke 已删除，回滚夹具只证明 generic 路径），这些结论仅由 `autoUpdater.ts` 源码与工程测试支撑，属未在打包路径上实测的声明。
 - 打包态忽略 `KANBANOS_UPDATE_FEED_URL`、`--kanbanos-update-feed-url`、内部传入的自定义 feed URL，以及后端 endpoint origin / deep-link 风格的启动参数覆盖；`--` 后的参数不作为更新器开关解析。未打包开发态才可通过 `updateFeedSource` 使用 generic feed（见「本地调试启动」）。
 - generic dev feed 路径（未打包）：当前实现以 electron-updater generic provider 直接拉取 feed 的 `latest.yml`，不设置 `requestHeaders`、从不解析 KanbanOS JWT，检查与下载请求都不携带 `Authorization: Bearer`，也不把凭据写入 URL（回滚夹具的 `tokenCalls===0` 与无 Authorization 线缆断言只 scoped 到此 generic 路径）。旧 manifest provider「逐请求新鲜读取并仅 manifest 携带 Bearer」规则随该 provider 移除而失效；若未来重新引入 manifest provider，必须同步恢复该契约并更新本节与夹具，不得与当前 generic/GitHub 两条无凭据路径混述。
-- 凭据场景夹具在打包 GitHub 路径上断言 present/switch/logout/illegal/throw 各阶段的 resolver 均不被调用（`tokenCalls` 不变）、请求与日志均不含阶段凭据；GitHub 路径从不调用 resolver，故 throw/illegal 只由夹具的直接 resolver 对照调用证明桩会抛错/返回非法值，不断言 GitHub 路径曾经历读取失败或其失败处理。
+- 凭据场景夹具（present/switch/logout/illegal/throw 各阶段断言 resolver 不被调用、请求与日志不含阶段凭据）已随源安全 smoke 一并删除，当前无替代夹具：打包 GitHub 路径的「resolver 从不调用、检查/下载不带 Authorization、凭据不进日志」不变式目前未经可执行夹具验证，仅由源码与工程测试支撑；回滚夹具的 `tokenCalls===0` 只覆盖 generic 本地 feed，不得引用为打包 GitHub 路径证据。若恢复该夹具（或等价覆盖），须同步改回本节表述。
 - 若未来重新引入需要凭据的打包更新源，必须恢复逐请求新鲜读取、可见 ASCII 校验、仅 manifest 请求携带、下载不携带、失败仅记脱敏 warn 的契约，并同步更新本节与夹具场景；在此之前不得把 JWT 接入 GitHub provider 路径。
 
 响应体保持 electron-builder 生成的 `latest*.yml` 格式，例如：
