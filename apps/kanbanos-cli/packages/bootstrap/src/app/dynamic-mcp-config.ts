@@ -43,6 +43,35 @@ function containsNonPlain(value: unknown, seen = new Set<object>()): boolean {
   return Object.values(value as Record<string, unknown>).some((v) => containsNonPlain(v, seen));
 }
 
+// F-62: identity+fingerprint key cache for loader-owned server maps.
+const memoRefIds = new WeakMap<object, number>();
+let memoRefSeq = 0;
+const memoRefId = (o: object): number => {
+  let id = memoRefIds.get(o);
+  if (id === undefined) { id = ++memoRefSeq; memoRefIds.set(o, id); }
+  return id;
+};
+const memoKeyCache = new WeakMap<object, { fp: string; key: string }>();
+function identityMemoKey(value: unknown): string | null {
+  if (value === null || typeof value !== "object") return null;
+  let fp: string;
+  try {
+    fp = Array.isArray(value)
+      ? value.map((v) => (v !== null && typeof v === "object" ? `#${memoRefId(v)}` : JSON.stringify(v) ?? "null")).join(",")
+      : Object.entries(value as Record<string, unknown>)
+          .toSorted(([a], [b]) => (a < b ? -1 : 1))
+          .map(([k, v]) => `${k}=${v !== null && typeof v === "object" ? `#${memoRefId(v)}` : JSON.stringify(v) ?? "null"}`)
+          .join(",");
+  } catch { return null; }
+  const hit = memoKeyCache.get(value);
+  if (hit !== undefined && hit.fp === fp) return hit.key;
+  try {
+    const key = mcpConfigKey(value);
+    memoKeyCache.set(value, { fp, key });
+    return key;
+  } catch { return null; }
+}
+
 function safeClone<T>(value: T): T {
   try {
     return structuredClone(value);
@@ -114,8 +143,14 @@ export async function createAppMcpConfigurationSource(input: {
       // the memo instead of freezing config via the last-good fallback.
       const hasNonPlainInput = [servers, pluginServers, explicit, input.builtInMcpServers].some((v) => containsNonPlain(v));
       const safeKey = (v: unknown): string | null => { try { return mcpConfigKey(v); } catch { return null; } };
-      const serversKey = safeKey(servers);
-      const pluginServersKey = safeKey(pluginServers);
+      // F-62: servers/pluginServers come from the config-source loader, which
+      // replaces the parsed maps wholesale on reload (never mutates them in
+      // place), so their content keys are cached by identity + a shallow
+      // entry-reference fingerprint — the dominant per-read serialization
+      // cost disappears on the hot getSnapshot path. Caller-owned mutable
+      // inputs (explicit/builtInMcpServers) keep full content keys (F-5).
+      const serversKey = identityMemoKey(servers) ?? safeKey(servers);
+      const pluginServersKey = identityMemoKey(pluginServers) ?? safeKey(pluginServers);
       const explicitKey = safeKey(explicit);
       const builtInKey = safeKey(input.builtInMcpServers);
       const memoBypass = hasNonPlainInput || serversKey === null || pluginServersKey === null || explicitKey === null || builtInKey === null;

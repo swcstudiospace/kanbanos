@@ -154,11 +154,17 @@ export async function toggleToolkitTool(
   if (params.tool === "substrate" && !params.enabled) {
     const results = await Promise.allSettled(
       [...context.sessions.entries()].map(async ([sessionId, record]) => {
+        // F-65: identity guard BEFORE any side effect on the snapshotted
+        // record — a session released/reused after the entries snapshot must
+        // not have reload/list executed against its old app. Re-checked
+        // after every await below before the next side effect.
+        if (context.sessions.get(sessionId) !== record) return;
         try {
           if (record.app.reloadWorkspaceMcpTrust === undefined) {
             throw new Error("reloadWorkspaceMcpTrust unavailable; cannot verify substrate eviction");
           }
           await record.app.reloadWorkspaceMcpTrust();
+          if (context.sessions.get(sessionId) !== record) return;
           if (typeof record.app.listMcpServers !== "function") {
             throw new Error("listMcpServers unavailable; cannot verify substrate eviction");
           }

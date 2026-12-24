@@ -49,15 +49,20 @@ function urlTargets7410(url: string): boolean {
     const parsed = new URL(url);
     return parsed.port === "7410";
   } catch {
-    // Unparseable: only an authority-introduced port (`host:7410`, `]:7410`,
-    // `//host:7410`) proves a 7410 target. The port must end the authority
-    // (followed by /, ?, #, whitespace, or end) — `user7410:`, a path/query
-    // `/7410`, and `host:7410.evil` do not prove it.
-    return /(?:^|[^\w.])(?:[^\s:\/?#\[\]]+|\[[^\]]*\])(?::[^\s:\/?#]*?)?(?::|\]):7410(?:$|[\/?#\s])/.test(url) || /(?:^|\/\/)[^\s\/?#]*:7410(?:$|[\/?#\s])/.test(url);
+    // Unparseable (F-74): only the authority segment proves a 7410 target.
+    // Strip query/fragment first so `:7410` appearing there (redirect
+    // params etc.) of an otherwise distinct URL cannot misclassify it, then
+    // require the port to terminate the authority (followed by whitespace
+    // or end) — `user7410:`, `user:7410@host:9999`, and `host:7410.evil`
+    // do not prove it.
+    const noQuery = url.split(/[?#]/, 1)[0]!;
+    const afterSlashes = noQuery.includes("//") ? noQuery.slice(noQuery.indexOf("//") + 2) : noQuery;
+    const authority = afterSlashes.split("/", 1)[0] ?? "";
+    return /(?:\]:7410|:7410)(?:$|\s)/.test(authority);
   }
 }
 
-/** Config-level predicate: strip/remove a substrate entry when targeting 7410, bearing the substrate token, or URL-less non-stdio/no-command (defaults to 7410). */
+/** Config-level predicate: strip/remove a substrate entry when targeting 7410 or bearing the substrate token. F-73: a URL-less entry with no substrate bearer is NOT built-in — its URL may be supplied by the MCP client outside the entry object, so it is a provably distinct user entry and is kept. (Live connected projections are still handled fail-closed by isLiveSubstrateMcpEntryStillPresent in the bootstrap toolkit.) */
 export function isBuiltInSubstrateMcpEntry(value: unknown): boolean {
   if (value === null || typeof value !== "object") return false;
   const entry = value as Record<string, unknown>;
@@ -66,7 +71,7 @@ export function isBuiltInSubstrateMcpEntry(value: unknown): boolean {
   if (hasCommand(entry)) return false;
   const url = entryUrl(entry);
   if (url !== undefined) return urlTargets7410(url);
-  return true;
+  return isSubstrateBearer(entry);
 }
 
 /** Live-projection predicate: true only when provably a live substrate entry

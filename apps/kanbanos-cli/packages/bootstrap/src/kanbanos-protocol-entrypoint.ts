@@ -2199,7 +2199,10 @@ export async function runKanbanOSProtocolAgent(
         // reads the app's eventual (real SessionStart) id live. Until then it
         // fails closed ("0") — explicitly, not deferred to a synthetic UUID
         // that no registry session will ever match.
-        let liveSessionId: string | undefined = appOptions.sessionId;
+        // F-67: start unresolved — never seed from a caller-supplied
+        // appOptions.sessionId, which createKanbanOSApp may remap to a
+        // different real id; the getter fails closed until creation resolves.
+        let liveSessionId: string | undefined;
         const createdApp = await createKanbanOSApp({
           ...applyProtocolProviderRegistry(
             applyProtocolPresentationSurface(appOptionsWithPerSessionRealmPlugin, presentationSurface),
@@ -2251,7 +2254,7 @@ export async function runKanbanOSProtocolAgent(
                 if (!substrateEnabledFlag) return "0";
                 // Live read of the created app's eventual sessionId (F-2);
                 // unresolved yet => fail closed.
-                const sid = liveSessionId ?? appOptions.sessionId;
+                const sid = liveSessionId;
                 if (sid === undefined || substrateRegistry.getStatus(sid) === undefined) return "0";
                 return substrateRegistry.hasVerifiedAttach(sid) ? "1" : "0";
               },

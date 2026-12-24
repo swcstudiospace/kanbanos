@@ -929,14 +929,15 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
       // can relay this sender by presenting it to the local raw-token verifier;
       // never HMAC(sharedToken, sessionId).
       const token = registry.steeringTokenFor("s1")!;
-      // F-6: raw token never on the wire; the HMAC-verified responder holding
-      // the credential can decrypt steeringTokenCiphertext with
-      // sha256(token:nonce) from its own challenge.
+      // F-6/F-70: raw token never on the wire; the credential-holding
+      // responder can decrypt steeringTokenCiphertext with sha256(token)
+      // only — the challenge nonce is deliberately not in the key.
       expect(body).not.toContain(token);
       const parsed = JSON.parse(body) as { steeringTokenCiphertext: string };
       expect(parsed.steeringTokenCiphertext).toBeTruthy();
       const [ivB64, tagB64, ctB64] = parsed.steeringTokenCiphertext.split(".");
-      const key = createHash("sha256").update(`test-token:${seenNonce}`).digest();
+      expect(seenNonce).toBeTruthy(); // challenge still issued/proved; nonce is not a key ingredient
+      const key = createHash("sha256").update("test-token").digest();
       const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(ivB64!, "base64url"));
       decipher.setAuthTag(Buffer.from(tagB64!, "base64url"));
       const decrypted = Buffer.concat([decipher.update(Buffer.from(ctB64!, "base64url")), decipher.final()]).toString("utf8");

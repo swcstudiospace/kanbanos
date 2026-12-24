@@ -194,7 +194,7 @@ const PHOENIX_ENV_ALLOWLIST = new Set([
   "PROCESSOR_IDENTIFIER", "OS", "SSL_CERT_FILE", "SSL_CERT_DIR",
 ]);
 /** F-10/F-6: bearer material must never travel in argv (spec forbids); reject at construction/spawn. */
-const PHOENIX_ARGS_BEARER_PATTERN = /bearer|authorization|KANBANOS_SWARM_BEARER_TOKEN/i;
+const PHOENIX_ARGS_BEARER_PATTERN = /bearer|authorization|KANBANOS_SWARM_BEARER_TOKEN|substrate[\s_-]*token/i;
 /** Secret-carrying long-flag names, matched as whole tokens (split on
  *  separators/camelCase, `=value` stripped): argv is world-visible in process
  *  listings. `--header-value`/`--auth_token`/`--api-token-value` are rejected,
@@ -240,7 +240,8 @@ function assertBinaryArgsClean(args: readonly string[], bearerToken?: string): v
       PHOENIX_ARGS_BEARER_PATTERN.test(decoded) ||
       compact.includes("bearertoken") ||
       compact.includes("authorization") ||
-      compact.includes("kanbanoswarmbearertoken")
+      compact.includes("kanbanoswarmbearertoken") ||
+      compact.includes("substratetoken")
     ) {
       reject();
     }
@@ -724,6 +725,9 @@ export class PhoenixSupervisor {
     const childSettled = new Promise<void>((resolve) => {
       settle = resolve;
     });
+    // F-69: 'close' fires after both 'error' and 'exit'; awaiting it before
+    // the absent/exited decision ensures a late ENOENT 'error' is observed.
+    const childClosed = new Promise<void>((resolve) => child.once("close", () => resolve()));
     child.once("error", (error: NodeJS.ErrnoException) => {
       spawnCode = error.code;
       exited = true;
@@ -770,8 +774,10 @@ export class PhoenixSupervisor {
       }),
     ]);
     if (outcome.kind !== "ready") {
-      // F-41: exit may win the race before error sets spawnCode — re-check so
-      // ENOENT consumes no attempt regardless of event ordering.
+      // F-41/F-69: exit may win the race before error sets spawnCode — for an
+      // exited child await 'close' (after 'error') so ENOENT is observed and
+      // consumes no attempt regardless of event ordering.
+      if (outcome.kind === "exited") await childClosed;
       if (outcome.kind === "exited" && spawnCode === "ENOENT") {
         this.#launchAttempts -= 1;
         this.#child = null;
@@ -952,6 +958,9 @@ export class PhoenixSupervisor {
       // swapped socket.
       const send = () => {
         if (sent || settled) return;
+        // F-68: re-validate at send time — a timeout/destroy racing socket
+        // assignment must not setHeader/end on a destroyed request.
+        if (request.destroyed) { fail(new Error("phoenix readiness probe timed out")); return; }
         sent = true;
         if (
           expectedSocket !== undefined &&

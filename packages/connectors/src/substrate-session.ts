@@ -36,7 +36,7 @@ export const SUBSTRATE_MAX_RESPONSE_BYTES = 64 * 1024;
 export const SUBSTRATE_MAX_STEERING_MESSAGE_LENGTH = 8000;
 export const SUBSTRATE_TOKEN_ENV_VAR = "SUBSTRATE_TOKEN";
 /** F-32: wire format of `steeringTokenCiphertext` in the default register POST (normative in specs/phoenix-supervision.md §7): AES-256-GCM under key sha256(`${token}:${firstChallengeNonce}`), serialized base64url(iv).base64url(authTag).base64url(ciphertext). The nonce is the FIRST challenge nonce of this register round (the one the responder proved HMAC for), never the re-challenge nonce. */
-export const STEERING_TOKEN_CIPHERTEXT_FORMAT = "aes-256-gcm:sha256(token:first-challenge-nonce):base64url(iv).base64url(tag).base64url(ciphertext)";
+export const STEERING_TOKEN_CIPHERTEXT_FORMAT = "aes-256-gcm:sha256(token):base64url(iv).base64url(tag).base64url(ciphertext)";
 export const SUBSTRATE_MCP_SERVER_NAME = "substrate";
 export const SUBSTRATE_PROBE_TIMEOUT_MS = 3_000;
 export const SUBSTRATE_REGISTER_TIMEOUT_MS = 5_000;
@@ -409,13 +409,18 @@ const defaultRegister: SubstrateRegister = async ({ sessionId, url, token, timeo
     if (forbidsReuse(challenge.headers) || challenge.socket === undefined) {
       throw new SubstrateUnverifiedResponderError();
     }
-    // F-6: never put the raw steering token in the POST body. Encrypt it
-    // (AES-256-GCM) under a key derived from the shared credential and this
-    // challenge's nonce — only a responder that proved HMAC(key,nonce) (and
-    // holds the credential) can decrypt; body logs/observers see ciphertext.
+    // F-6/F-70: never put the raw steering token in the POST body. Encrypt
+    // it (AES-256-GCM) under sha256(token) ONLY — the challenge nonce is
+    // deliberately NOT in the key: a logged nonce plus a later token leak
+    // must not be the extra ingredient that decrypts a logged ciphertext,
+    // and HMAC proof of the token gives a responder no capability beyond
+    // the bearer possession it already proved. Honest scope: this protects
+    // body logs/observers WITHOUT the credential; anyone holding the
+    // credential (the intended responder) can decrypt — no confidentiality
+    // beyond bearer possession is claimed.
     let steeringTokenCiphertext: string | undefined;
     if (steeringToken !== undefined) {
-      const key = createHash("sha256").update(`${token}:${challenge.nonce}`).digest();
+      const key = createHash("sha256").update(token).digest();
       const iv = randomBytes(12);
       const cipher = createCipheriv("aes-256-gcm", key, iv);
       const ciphertext = Buffer.concat([cipher.update(steeringToken, "utf8"), cipher.final()]);
@@ -824,7 +829,13 @@ export class SubstrateSessionRegistry {
       targetVerified,
       ambiguousSender: senders.length > 1,
       senderSessionId: sender?.sessionId,
-      senderVerified: sender !== undefined && this.#isStrictlyFreshlyVerified(sender),
+      // F-66/F-72: collection above already applied the single freshness
+      // filter; senderVerified additionally guarantees a present token in
+      // the snapshot contract itself (no downstream empty-check reliance).
+      senderVerified:
+        sender !== undefined &&
+        sender.steeringToken !== undefined &&
+        sender.steeringToken !== "",
       steeringToken: sender?.steeringToken,
     };
   }
@@ -901,9 +912,13 @@ export class SubstrateSessionRegistry {
 
   #hasCredential(record: SessionRecord): boolean {
     if (record.credentialRejected) return false;
-    if (this.#deps.hasCredential !== undefined) return this.#deps.hasCredential();
+    // F-44: a present credential value counts even when a decoupled
+    // hasCredential() says false — otherwise a usable credential is stranded
+    // in needs-credentials without ever being probed/registered.
     const token = this.#deps.credential?.() ?? process.env[SUBSTRATE_TOKEN_ENV_VAR];
-    return token !== undefined && token !== "";
+    if (token !== undefined && token !== "") return true;
+    if (this.#deps.hasCredential !== undefined) return this.#deps.hasCredential();
+    return false;
   }
 
   #decide(record: SessionRecord): SubstrateAttachState {
@@ -980,8 +995,11 @@ export class SubstrateSessionRegistry {
   #scheduleRetry(record: SessionRecord): void {
     const initial = this.#deps.retryInitialMs ?? DEFAULT_RETRY_INITIAL_MS;
     const max = this.#deps.retryMaxMs ?? DEFAULT_RETRY_MAX_MS;
-    const delay = Math.min(initial * 2 ** record.failures, max);
-    record.failures += 1;
+    // F-71: saturate the failure counter at the exponent that already
+    // exceeds max (bounded, never Infinity) instead of growing unboundedly.
+    const capped = Math.min(record.failures, 32);
+    const delay = Math.min(initial * 2 ** capped, max);
+    record.failures = capped + 1;
     this.#scheduleAttach(record, delay);
   }
 

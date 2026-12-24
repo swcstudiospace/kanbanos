@@ -378,10 +378,19 @@ export class KanbanOSProtocolAgentServer {
       (substrate.attachStatus(sessionId) ?? []).some((status) => status.state === "attached") &&
       substrate.hasVerifiedAttach?.(sessionId) === true;
     const trustedAtEntry = isTrustedNow();
+    // F-63: await the disconnect before the reload and surface its failure —
+    // fire-and-forget could leave the pooled connection usable through the
+    // reload window with the error discarded. The reload/live-check below
+    // still prove (or fail) revocation; a stored disconnect error is thrown
+    // after that proof so the caller retry/evict path fires instead of
+    // reporting success over a connection that was never dropped.
+    let disconnectError: unknown;
     if (substrate !== undefined && !trustedAtEntry) {
       try {
-        void record.app.disconnectMcpServer?.("substrate")?.catch(() => undefined);
-      } catch { /* reload/live-check below still prove (or fail) revocation */ }
+        await record.app.disconnectMcpServer?.("substrate");
+      } catch (error) {
+        disconnectError = error;
+      }
     }
     // F-37: bound the reload at this layer so a hung reload cannot wedge the
     // dedup map entry forever (caller timeout races keep stacking otherwise).
@@ -415,7 +424,9 @@ export class KanbanOSProtocolAgentServer {
       const deadline = Date.now() + 10_000;
       while (substrate.isReverifyInFlight?.(sessionId) === true && Date.now() < deadline) {
         if (isTrustedNow()) { await reloadBounded(); return; } // F-46: re-trust needs a fresh reload
-        await new Promise((resolve) => setTimeout(resolve, 25));
+        // F-64: unref the poll timer so a stalled re-verification cannot
+        // keep an otherwise-idle shutting-down process alive for the wait.
+        await new Promise((resolve) => { const t = setTimeout(resolve, 25); t.unref?.(); });
       }
       if (isTrustedNow()) { await reloadBounded(); return; } // F-38: re-trust needs a fresh reload so the entry is re-prepared, not absent/stale
     }
@@ -426,6 +437,10 @@ export class KanbanOSProtocolAgentServer {
     const entry = live !== null && typeof live === "object" ? (live as Record<string, unknown>)["substrate"] : undefined;
     if (isLiveSubstrateMcpEntryStillPresent(entry)) {
       throw new Error(`refreshSessionMcpTrust: substrate MCP entry still live after revocation reload for session ${sessionId}`);
+    }
+    // F-63: surface the disconnect failure instead of reporting success.
+    if (disconnectError !== undefined && !isTrustedNow()) {
+      throw disconnectError instanceof Error ? disconnectError : new Error(`refreshSessionMcpTrust: disconnectMcpServer failed for session ${sessionId}`);
     }
     // F-46: trust flipped back during the live check — reload trusted snapshot.
     if (!trustedAtEntry && isTrustedNow()) await reloadBounded();

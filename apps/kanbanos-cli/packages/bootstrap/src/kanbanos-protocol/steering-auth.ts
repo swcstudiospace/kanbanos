@@ -58,7 +58,11 @@ export function verifyProductionSteeringSender(
     if (!snap.targetFound || !snap.targetAttached || snap.targetPaused) return false;
     if (snap.targetAgentId !== undefined && snap.targetAgentId === request.fromAgentId) return false;
     if (snap.ambiguousSender || snap.senderSessionId === undefined) return false;
+    // F-66: the snapshot contract itself guarantees senderVerified implies a
+    // present token — require it explicitly here instead of relying on
+    // tokenMatches' downstream empty check.
     if (!snap.targetVerified || !snap.senderVerified) return false;
+    if (snap.steeringToken === undefined || snap.steeringToken === "") return false;
     if (request.fromAgentToken === undefined || request.fromAgentToken === "") return false;
     return tokenMatches(request.fromAgentToken, snap.steeringToken);
   }
