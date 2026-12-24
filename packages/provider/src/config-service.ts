@@ -345,10 +345,11 @@ function hasEncodedPathTraversal(pathname: string): boolean {
   // inside a segment (e.g. a model name with %2e, %2f, %5c, %20, ;) stay
   // legitimate because the decoded path is what is allowlist-checked.
   const decoded = decodePathFully(pathname);
-  // F-12: a decoded backslash (%5c) would be normalized to "/" by the
-  // URL pathname setter for special schemes, diverging from the checked
-  // decoded path — fail closed instead of reassigning it.
-  if (decoded === null || decoded.includes("\\") || /[\u0000-\u001f\u007f]/.test(decoded)) return true;
+  // A decoded backslash (%5c) inside a segment is legitimate (e.g. a
+  // model name): the segment check below treats "\" as a separator, so
+  // only a "." / ".." segment it creates is traversal — mirroring the
+  // guardedFetch pin layer.
+  if (decoded === null || /[\u0000-\u001f\u007f]/.test(decoded)) return true;
   return decoded
     .replace(/\\/g, "/")
     .split("/")
@@ -1698,13 +1699,14 @@ function inferencePrefixForPath(pathname: string): string | null {
 }
 
 /**
- * A root/empty configured base has no configured path to pin to: deriving
- * the pin from the initial request's first segment would be tautological
- * for that request (any SDK-chosen path passes). Instead the pin is the
- * explicit inference-prefix allowlist entry matching the reference path,
- * or "/" (which only matches a root path, failing closed) when the
- * reference is outside the allowlist. Non-root configured bases pin to
- * themselves unchanged.
+ * A root/empty configured base has no configured path to pin to, so the
+ * pin is derived from the reference path's first segment (an inference
+ * prefix when it matches the allowlist, otherwise the segment itself —
+ * e.g. `/custom`, `/tenantA`, or `/chat` for a root base whose SDK
+ * appends `/chat/completions`). Derivation fails closed to "/" (which
+ * only matches a root path) for an empty/dot reference segment and for
+ * the generic `/api` family, which a root/undefined base must not pin
+ * to. Non-root configured bases pin to themselves unchanged.
  */
 function resolveConfiguredBasePathPin(
   configuredBasePath: string,
@@ -1714,7 +1716,15 @@ function resolveConfiguredBasePathPin(
   if (decodedBase === null) return "/";
   const base = decodedBase.replace(/\/+$/, "");
   if (base !== "") return base;
-  return inferencePrefixForPath(referencePathname) ?? "/";
+  const decodedRef = decodePathFully(referencePathname);
+  if (decodedRef === null) return "/";
+  const firstSegment =
+    decodedRef.replace(/\\/g, "/").split("/").find((segment) => segment !== "") ?? "";
+  const bareFirstSegment = firstSegment.split(";")[0] ?? firstSegment;
+  if (firstSegment === "" || bareFirstSegment === "api" || bareFirstSegment === "." || bareFirstSegment === "..") {
+    return "/";
+  }
+  return inferencePrefixForPath(referencePathname) ?? `/${firstSegment}`;
 }
 
 function isPathUnderConfiguredBasePin(targetPathname: string, pin: string): boolean {
@@ -2125,9 +2135,14 @@ export async function fetchProviderUrl(
       // path-changing same-origin hop may be a sibling service on a
       // shared origin — treat it as a credential crossing so sensitive
       // headers are stripped and the spooled body is not replayed.
+      // A same-origin 303 downgrades to GET/HEAD and drops the body, so
+      // it is not a credential crossing: retain Authorization like the
+      // Request-preservation behaviour, unlike a method-preserving
+      // 307/308 that replays the body to the sibling path.
       const credentialCrossing =
         crossOrigin ||
-        (isDerivedBasePathPin(options.configuredBasePath) &&
+        (response.status !== 303 &&
+          isDerivedBasePathPin(options.configuredBasePath) &&
           (normalizedPathnameForPin(resolved.pathname) !==
             normalizedPathnameForPin(new URL(current).pathname) ||
             resolved.search !== new URL(current).search));
