@@ -221,10 +221,14 @@ function isPlainData(value: unknown, seen = new Set<object>()): boolean {
   // recursing unboundedly (RangeError).
   if (seen.has(value)) return true;
   seen.add(value);
-  if (Array.isArray(value)) return value.every((v) => isPlainData(v, seen));
-  const proto = Object.getPrototypeOf(value);
-  if (proto !== Object.prototype && proto !== null) return false;
-  return Object.values(value as Record<string, unknown>).every((v) => isPlainData(v, seen));
+  // F-2: ancestor-only `seen` (pruned on exit) so shared DAG nodes are
+  // re-checked on every branch instead of inheriting an earlier verdict.
+  try {
+    if (Array.isArray(value)) return value.every((v) => isPlainData(v, seen));
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) return false;
+    return Object.values(value as Record<string, unknown>).every((v) => isPlainData(v, seen));
+  } finally { seen.delete(value); }
 }
 
 /** 用户覆盖插件，宿主身份最后合并；首次加载和热更新共用。 */
@@ -410,11 +414,25 @@ export function resolveEffectiveMcpConfiguration(input: {
       /* keep the original reference */
     }
   }
+  // F-1: mcp.servers must not share plain entry objects with
+  // configuredServers — give each side its own clone (non-plain entries
+  // stay by reference), so mutating one returned side cannot leak into
+  // the other or into later snapshots built from it.
+  const mcpServers = omitMcpServers(configured, new Set(), bridgeNames);
+  for (const name of Object.keys(mcpServers)) {
+    const entry = mcpServers[name]!;
+    if (!isPlainData(entry)) continue;
+    try {
+      mcpServers[name] = structuredClone(entry);
+    } catch {
+      /* keep the original reference */
+    }
+  }
   return {
     configuredServers: configured,
     mcp: {
       enabled: input.explicit?.enabled ?? input.enabled,
-      servers: omitMcpServers(configured, new Set(), bridgeNames),
+      servers: mcpServers,
       trustedOfficialCuaServerNames: [...trusted],
     },
   };

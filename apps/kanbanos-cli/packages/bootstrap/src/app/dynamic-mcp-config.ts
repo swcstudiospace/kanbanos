@@ -23,24 +23,33 @@ function isPlainData(value: unknown, seen = new Set<object>()): boolean {
   // F-47: cycle guard (like containsNonPlain) — a circular plain entry is
   // still plain data; structuredClone handles cycles, so treat revisits as
   // plain instead of recursing unboundedly.
+  // F-2: `seen` holds only ancestors (pruned on exit), so a shared DAG node
+  // reached again via a sibling branch is re-checked (prototype/children)
+  // instead of inheriting an earlier branch's verdict.
   if (seen.has(value)) return true;
   seen.add(value);
-  if (Array.isArray(value)) return value.every((v) => isPlainData(v, seen));
-  const proto = Object.getPrototypeOf(value);
-  if (proto !== Object.prototype && proto !== null) return false;
-  return Object.values(value as Record<string, unknown>).every((v) => isPlainData(v, seen));
+  try {
+    if (Array.isArray(value)) return value.every((v) => isPlainData(v, seen));
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) return false;
+    return Object.values(value as Record<string, unknown>).every((v) => isPlainData(v, seen));
+  } finally { seen.delete(value); }
 }
 
 /** True when any nested value is non-plain (function/class/live handle). Such inputs bypass the prepare memo (F-9): mcpConfigKey is JSON-content only, so a same-JSON handler swap must not serve the cached result. */
 function containsNonPlain(value: unknown, seen = new Set<object>()): boolean {
   if (typeof value === "function") return true;
   if (value === null || typeof value !== "object") return false;
+  // F-2: ancestor-only `seen` (pruned on exit) so shared DAG nodes are
+  // re-checked on every branch instead of inheriting an earlier verdict.
   if (seen.has(value)) return false;
   seen.add(value);
-  if (Array.isArray(value)) return value.some((v) => containsNonPlain(v, seen));
-  const proto = Object.getPrototypeOf(value);
-  if (proto !== Object.prototype && proto !== null) return true;
-  return Object.values(value as Record<string, unknown>).some((v) => containsNonPlain(v, seen));
+  try {
+    if (Array.isArray(value)) return value.some((v) => containsNonPlain(v, seen));
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) return true;
+    return Object.values(value as Record<string, unknown>).some((v) => containsNonPlain(v, seen));
+  } finally { seen.delete(value); }
 }
 
 // F-62: identity+fingerprint key cache for loader-owned server maps.
@@ -239,6 +248,14 @@ export async function createAppMcpConfigurationSource(input: {
       const servers: Record<string, McpServerConfig> = {};
       for (const [name, entry] of Object.entries(mcp.servers)) {
         servers[name] = isPlainData(entry) ? safeClone(entry) : entry;
+      }
+      // F-1: `effective` (the prepare-cache result) must not keep referencing
+      // the un-cloned scrubbed entries via configuredServers — replace each
+      // plain configured entry with its own distinct clone, so neither the
+      // returned snapshot nor configuredServers shares a plain entry object
+      // with the cached mcp servers (or with each other).
+      for (const [name, entry] of Object.entries(effective.configuredServers)) {
+        if (isPlainData(entry)) effective.configuredServers[name] = safeClone(entry);
       }
       return { ...mcp, servers, trustedOfficialCuaServerNames: [...mcp.trustedOfficialCuaServerNames] };
     },

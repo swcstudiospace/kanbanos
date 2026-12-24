@@ -552,3 +552,31 @@ it("F-47/F-48: circular plain entry does not RangeError in resolve or prepare", 
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it("F-1: configuredServers and mcp.servers plain entries are distinct clones", () => {
+  const entry = { type: "http", url: "http://127.0.0.1:9999/", headers: { x: "1" } } as never;
+  const effective = resolveEffectiveMcpConfiguration({ enabled: true, servers: { custom: entry } });
+  expect(effective.configuredServers.custom).toEqual(entry);
+  expect(effective.mcp.servers.custom).toEqual(entry);
+  expect(effective.mcp.servers.custom).not.toBe(effective.configuredServers.custom);
+  expect(effective.mcp.servers.custom).not.toBe(entry);
+  ((effective.mcp.servers.custom as unknown as { headers: { x: string } }).headers).x = "leaked";
+  expect((effective.configuredServers.custom as unknown as { headers: { x: string } }).headers.x).toBe("1");
+  expect((entry as unknown as { headers: { x: string } }).headers.x).toBe("1");
+});
+
+it("F-2: DAG shared branches are re-checked (plain shared cloned, shared class kept by reference)", () => {
+  const sharedPlain = { token: "a" };
+  const plainEntry = { type: "http", url: "http://127.0.0.1:9999/", a: sharedPlain, b: { c: sharedPlain } } as never;
+  const plain = resolveEffectiveMcpConfiguration({ enabled: true, servers: { custom: plainEntry } });
+  expect(plain.configuredServers.custom).not.toBe(plainEntry);
+  (plain.configuredServers.custom as unknown as { a: { token: string } }).a.token = "leaked";
+  expect(sharedPlain.token).toBe("a");
+
+  class Handler { handle() { return 1; } }
+  const sharedClass = new Handler();
+  const nonPlainEntry = { type: "http", url: "http://127.0.0.1:9999/", a: { wrapped: sharedClass }, b: sharedClass } as never;
+  const nonPlain = resolveEffectiveMcpConfiguration({ enabled: true, servers: { custom: nonPlainEntry } });
+  expect(nonPlain.configuredServers.custom).toBe(nonPlainEntry);
+  expect((nonPlain.configuredServers.custom as unknown as { b: Handler }).b).toBe(sharedClass);
+});

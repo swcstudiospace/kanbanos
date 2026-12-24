@@ -208,6 +208,14 @@ function createConfigView(
             notifyListeners();
           });
         }
+      } else {
+        // F-1: a caller may have mutated the handed-out `current` snapshot
+        // in place; its stored key no longer matches its content. Adopt the
+        // fresh (equal-content) snapshot without notifying, since the
+        // published content key is unchanged.
+        let currentContentKey: string | null = null;
+        try { currentContentKey = mcpConfigKey(current); } catch { currentContentKey = null; }
+        if (currentContentKey !== nextKey) current = next;
       }
       }
     } catch (error) {
