@@ -49,6 +49,21 @@ export function resolveUltrathinkHostEnv(
     }
   }
   stripRealmDisableEnvKeys(result);
+  // F-7: realm-owning keys are not passed through verbatim. Non-canonical
+  // case variants (`kanbanos_realm=off` + `kanbanos_runtime_env=development`)
+  // are deleted here so a direct caller reusing this helper as a generic
+  // sanitiser cannot resurrect `off` on case-insensitive envs. The
+  // canonical spellings are left untouched: in the entrypoint pipeline
+  // they only ever arrive already rewritten by `applyRealmEnvOverlay`.
+  for (const key of Object.keys(result)) {
+    const lower = key.toLowerCase();
+    if (
+      (lower === "kanbanos_realm" && key !== "KANBANOS_REALM") ||
+      (lower === "kanbanos_runtime_env" && key !== "KANBANOS_RUNTIME_ENV")
+    ) {
+      delete result[key];
+    }
+  }
   if (ultrathinkEnabled) {
     result[ULTRATHINK_HOST_ENV_KEY] = ULTRATHINK_HOST_ID;
   }

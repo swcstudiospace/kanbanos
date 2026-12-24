@@ -79,16 +79,15 @@ function isRealmLikeBulkToken(token: string): boolean {
  * (case-insensitively, like the neighbouring Realm/ULTRATHINK_HOST keys)
  * instead of passing every non-owned key through.
  */
+// F-13: only keys whose assignment via `Object.assign`/spread-merge can
+// actually mutate a prototype. `constructor`/`prototype` as own env keys
+// merely shadow on the target object and never pollute it, so deleting
+// them was overbroad (it silently dropped legitimate env vars of those
+// names from unrelated passthrough envs).
 const PROTOTYPE_MUTATOR_ENV_KEYS = new Set(
-  [
-    "__proto__",
-    "constructor",
-    "prototype",
-    "__defineGetter__",
-    "__defineSetter__",
-    "__lookupGetter__",
-    "__lookupSetter__",
-  ].map((key) => key.toLowerCase()),
+  ["__proto__", "__defineGetter__", "__defineSetter__", "__lookupGetter__", "__lookupSetter__"].map(
+    (key) => key.toLowerCase(),
+  ),
 );
 
 export function stripPrototypeMutatorEnvKeys(result: Record<string, string | undefined>): void {
@@ -280,6 +279,25 @@ function hasOnRealmClaim(env: Readonly<Record<string, string | undefined>>): boo
   return false;
 }
 
+/**
+ * F-4: true when any `KANBANOS_REALM` variant carries a non-empty value that
+ * parses to no recognised mode. Like an unknown runtime variant (which
+ * fails closed to production), an unknown realm variant may be an intended
+ * widening under a spelling this build does not know, so it must block
+ * honouring a sibling `off` claim — otherwise `KANBANOS_REALM=off` +
+ * `kanbanos_realm=bogus` + development honours off despite the conflict.
+ */
+function hasUnknownRealmClaim(env: Readonly<Record<string, string | undefined>>): boolean {
+  for (const key of Object.keys(env)) {
+    if (key.toLowerCase() !== REALM_ENV_KEY.toLowerCase()) continue;
+    const raw = env[key];
+    if (raw !== undefined && raw.trim().length > 0 && parseRealmModeEnv(raw) === undefined) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** The canonical `KANBANOS_REALM` env value for a mode; callers never spell the literals. */
 export function realmModeEnvValue(mode: RealmMode): string {
   return mode;
@@ -367,9 +385,9 @@ export function resolveRealmMode(
     // least-isolating value must not win: never honour the dev-only `off`
     // here. Fail closed to `read_only`, matching the overlay's off+on
     // mapping for routed-on plans, instead of widening past a canonical `on`.
-    if (hasOnRealmClaim(env)) {
+    if (hasOnRealmClaim(env) || hasUnknownRealmClaim(env)) {
       notes.push(
-        "KANBANOS_REALM conflicting on/off claims across case variants: staying read-only (fail closed)",
+        "KANBANOS_REALM conflicting on/off/unknown claims across case variants: staying read-only (fail closed)",
       );
       return { mode: "read_only", offHonoured: false, notes };
     }
@@ -482,9 +500,9 @@ export function resolveRealmEnvOverlay(
   // F-4: same alsoOn fail-closed guard as `resolveRealmMode`: conflicting
   // on+off variants must not honour the dev-only off through the overlay
   // (the main entrypoint path), so emit canonical read_only instead.
-  if (requested === "off" && hasOnRealmClaim(env)) {
+  if (requested === "off" && (hasOnRealmClaim(env) || hasUnknownRealmClaim(env))) {
     notes.push(
-      "KANBANOS_REALM conflicting on/off claims across case variants: staying read-only (fail closed)",
+      "KANBANOS_REALM conflicting on/off/unknown claims across case variants: staying read-only (fail closed)",
     );
     return {
       envOverlay: { [REALM_ENV_KEY]: realmModeEnvValue("read_only") },

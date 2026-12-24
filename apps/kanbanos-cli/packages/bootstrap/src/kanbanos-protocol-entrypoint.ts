@@ -430,10 +430,13 @@ export function narrowSessionEnvToRealmEnv(
  * afterwards (probe threw / no `mode` function) lets the caller fail
  * closed via `narrowSessionEnvToRealmEnv`.
  */
-export async function resolvePerSessionRealmPluginMode(plugin: {
-  readonly mode?: unknown;
-  readonly ready?: unknown;
-}): Promise<RealmMode | undefined> {
+export async function resolvePerSessionRealmPluginMode(
+  plugin: {
+    readonly mode?: unknown;
+    readonly ready?: unknown;
+  },
+  options?: { readonly timeoutMs?: number },
+): Promise<RealmMode | undefined> {
   const modeFn = plugin.mode;
   if (typeof modeFn !== "function") return undefined;
   const readMode = (): RealmMode | undefined =>
@@ -447,10 +450,28 @@ export async function resolvePerSessionRealmPluginMode(plugin: {
     typeof (ready as { then?: unknown }).then === "function"
   ) {
     try {
-      await ready;
+      // F-11: bound the wait like every other close/provision path (1s
+      // default): a hanging transport must not hang session creation
+      // forever. On timeout fall through to the re-read, which fails
+      // closed via the caller when still undefined.
+      const timeoutMs = options?.timeoutMs ?? 1000;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          ready,
+          new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(
+              () => reject(new Error(`Realm plugin ready timed out after ${timeoutMs}ms`)),
+              timeoutMs,
+            );
+          }),
+        ]);
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
     } catch {
-      // A rejecting ready (fake/foreign plugin) still falls through to
-      // the re-read below, which fails closed when still undefined.
+      // A rejecting/timing-out ready (fake/foreign plugin) still falls
+      // through to the re-read below, which fails closed when undefined.
     }
     mode = readMode();
   }
@@ -528,16 +549,45 @@ export async function disposePerSessionRealmPlugin(
   // Registry removal is best-effort but only a successful removal (or
   // confirmed absence) counts as disposed: a frozen registry must not be
   // masked by the WeakSet short-circuit while the entry leaks.
-  const removeFromRegistry = (): boolean => {
+  const removeFromRegistry = (reportFailure = true): boolean => {
     try {
       const index = sessionRealmPlugins.indexOf(plugin);
       if (index < 0) return true;
       (sessionRealmPlugins as { close(): Promise<void> }[]).splice(index, 1);
       return sessionRealmPlugins.indexOf(plugin) < 0;
     } catch (error) {
-      report(error);
+      if (reportFailure) report(error);
       return false;
     }
+  };
+  // F-5: silent post-close removal retry. The settlement handler owns the
+  // first (reported) attempt; if it fails transiently, a single-shot caller
+  // must not leak the entry forever with no retry scheduled. Retries are
+  // silent (the failure was already reported once) and bounded.
+  const retryRemoveAfterClose = (): boolean => {
+    if (successfullyDisposedPerSessionPlugins.has(plugin)) return true;
+    if (!closedPerSessionPlugins.has(plugin)) return false;
+    if (removeFromRegistry(false)) {
+      attemptedPerSessionDisposals.delete(plugin);
+      successfullyDisposedPerSessionPlugins.add(plugin);
+      notifyPerSessionPluginDisposed(plugin);
+      return true;
+    }
+    return false;
+  };
+  const scheduleRemoveRetry = (): void => {
+    let attempts = 0;
+    const retry = (): void => {
+      if (successfullyDisposedPerSessionPlugins.has(plugin)) return;
+      attempts++;
+      if (retryRemoveAfterClose()) return;
+      if (attempts < 5) {
+        const timer = setTimeout(retry, 10);
+        timer.unref?.();
+      }
+    };
+    const timer = setTimeout(retry, 10);
+    timer.unref?.();
   };
   // WeakMap/WeakSet keys must be objects: a primitive/null plugin would
   // throw TypeError on the tracking calls below. Fail closed (report,
@@ -713,6 +763,8 @@ export async function disposePerSessionRealmPlugin(
       if (removeFromRegistry()) {
         successfullyDisposedPerSessionPlugins.add(plugin);
         notifyPerSessionPluginDisposed(plugin);
+      } else {
+        scheduleRemoveRetry();
       }
     },
     (error: unknown) => {
@@ -772,9 +824,11 @@ export async function disposePerSessionRealmPlugin(
   }
   try {
     await attempt;
-    // Settlement handler (registered before `attempt`) solely owns
-    // removal/reporting for this close; do not remove/report again here.
-    return successfullyDisposedPerSessionPlugins.has(plugin);
+    // Settlement handler already made the reported removal attempt;
+    // retry silently here so a transient failure does not leak for
+    // single-shot callers (F-5), then report the actual outcome.
+    if (successfullyDisposedPerSessionPlugins.has(plugin)) return true;
+    return retryRemoveAfterClose();
   } catch (error) {
     // Keep the entry registered (F-4): the settlement handler clears the
     // attempt (or retains the pending close on timeout) so the startup
@@ -846,6 +900,35 @@ export function bindPerSessionRealmPluginToAppClose(input: {
   // close). A secondary `app.close()` shares `pendingDisposal` instead
   // of starting a second in-flight close while it is still running.
   let pendingDisposal: Promise<void> | undefined;
+  const boundHolder: { fn?: () => Promise<void> } = {};
+  // F-6: resolve the app's close as it is NOW, skipping our own installed
+  // boundClose. Own accessor (if any) is re-invoked fresh; otherwise walk
+  // the chain (an own replacement assignment is found first, else the
+  // current prototype descriptor/getter). Falls back to the bind-time
+  // capture when no descriptor survives installation.
+  const resolveCurrentOriginalClose = (): (() => Promise<void>) | undefined => {
+    if (originalDescriptor?.get !== undefined) {
+      const resolved = originalDescriptor.get.call(input.app) as unknown;
+      return resolved === (boundHolder.fn as unknown) ? originalClose : (resolved as (() => Promise<void>) | undefined);
+    }
+    let level: object | null = input.app;
+    while (level !== null) {
+      const desc = Object.getOwnPropertyDescriptor(level, "close");
+      if (desc !== undefined) {
+        if (desc.get !== undefined) {
+          const resolved = desc.get.call(input.app) as unknown;
+          return resolved === (boundHolder.fn as unknown) ? originalClose : (resolved as (() => Promise<void>) | undefined);
+        }
+        if (typeof desc.value === "function" && desc.value !== boundHolder.fn) {
+          return desc.value as () => Promise<void>;
+        }
+        if (desc.value !== undefined && desc.value !== boundHolder.fn) return desc.value as () => Promise<void>;
+        // own boundClose: keep walking to the prototype chain.
+      }
+      level = Object.getPrototypeOf(level);
+    }
+    return originalClose;
+  };
   // F-8 round-2: the registered `beforeExit` fallback (if any), removable
   // once this plugin is disposed by any path (app close, startup sweep,
   // or the fallback itself) via the disposal hooks in `disposePerSessionRealmPlugin`.
@@ -901,6 +984,7 @@ export function bindPerSessionRealmPluginToAppClose(input: {
     pendingDisposal = scheduled;
   };
   const boundClose = () => {
+    boundHolder.fn = boundClose;
     if (disposed) return Promise.resolve();
     // F-4: concurrent callers share the in-flight close instead of returning
     // success while disposal is still running; only a completed close marks
@@ -935,15 +1019,12 @@ export function bindPerSessionRealmPluginToAppClose(input: {
     inFlight = Promise.resolve().then(async () => {
       try {
         if (!originalClosed) {
-          // Use the close captured once at bind time for BOTH the own-
-          // and inherited-descriptor cases: re-resolving an inherited
-          // close through the prototype chain on each call would invoke
-          // a later prototype replacement (or a getter's next function)
-          // instead of the close the app was created with, and
-          // `originalClosed` would then suppress re-running it — able
-          // to skip the app's real teardown if the prototype was swapped
-          // between bind and close.
-          await originalClose?.call(input.app);
+          // F-6: re-resolve the app's current close at call time (skipping
+          // our installed boundClose) so a prototype replacement, an own
+          // replacement, or a getter that returns a fresh function is
+          // honoured instead of silently calling the bind-time snapshot
+          // and suppressing the real teardown via `originalClosed`.
+          await resolveCurrentOriginalClose()?.call(input.app);
           originalClosed = true;
         }
         if (!pluginDisposed) {

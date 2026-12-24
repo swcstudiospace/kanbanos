@@ -46,7 +46,16 @@ export function collectConnectorDisableAttempts(input: {
     canonicalLower: string,
     canonicalExact: string,
   ): void => {
-    const dedupKey = `${canonicalLower}\0${id}`;
+    // F-8: dedupe on the audit-normalised id (edge-strip + lower-case), not
+    // the verbatim token: bulk `realm` (canonical key) and `REALM` (variant
+    // key) are one logical attempt and must not double-count in the audit,
+    // matching the per-connector path whose ids are already canonical.
+    // The returned attempt keeps the verbatim id (see above).
+    const auditId = id
+      .replace(/^[^a-z0-9]+/i, "")
+      .replace(/[^a-z0-9]+$/i, "")
+      .toLowerCase();
+    const dedupKey = `${canonicalLower}\0${auditId}`;
     const firstKey = seenEnvVariant.get(dedupKey);
     if (firstKey !== undefined && firstKey !== key) return;
     if (firstKey === undefined) seenEnvVariant.set(dedupKey, key);
@@ -57,15 +66,15 @@ export function collectConnectorDisableAttempts(input: {
     });
   };
   for (const attempt of input.configDisabled ?? []) {
-    const id = attempt.id.trim();
+    // F-15: verbatim (no trim, no empty-drop) as pre-PR: trimming ` realm `
+    // into `realm` widened toggle scope vs the registry's exact match.
     // F-6: preserve auditOnly so an audit-only attempt fed back through
     // configDisabled does not become toggle-capable in startConnectorBoot.
-    if (id.length > 0)
-      attempts.push({
-        id,
-        source: attempt.source,
-        ...(attempt.auditOnly === true ? { auditOnly: true } : {}),
-      });
+    attempts.push({
+      id: attempt.id,
+      source: attempt.source,
+      ...(attempt.auditOnly === true ? { auditOnly: true } : {}),
+    });
   }
   const env = input.env ?? {};
   // Read every case-variant bulk key (not only the canonical spelling):
@@ -133,16 +142,16 @@ export function collectConnectorDisableAttempts(input: {
       continue;
     }
     if (arg.startsWith("--disable-connector=")) {
-      // F-8: verbatim (trim only); audit normalisation is downstream.
-      const id = arg.slice("--disable-connector=".length).trim();
+      // F-8/F-15: verbatim (no trim); audit normalisation is downstream, and
+      // trimming would widen a whitespace-padded id into a real toggle.
+      const id = arg.slice("--disable-connector=".length);
       if (id.length > 0) attempts.push({ id, source: "flag:--disable-connector" });
       continue;
     }
     if (arg === "--disable-connector") {
       const rawId = argv[index + 1];
       if (rawId !== undefined && !rawId.startsWith("--")) {
-        const id = rawId.trim();
-        if (id.length > 0) attempts.push({ id, source: "flag:--disable-connector" });
+        if (rawId.length > 0) attempts.push({ id: rawId, source: "flag:--disable-connector" });
         index++;
       }
     }

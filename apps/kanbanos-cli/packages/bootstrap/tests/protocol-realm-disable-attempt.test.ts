@@ -183,7 +183,7 @@ describe("collectConnectorDisableAttempts (F-8 case variants)", () => {
     });
     expect(attempts).toEqual([
       { id: "_REALM_", source: "config:a" },
-      { id: "Realm", source: "config:b" },
+      { id: " Realm ", source: "config:b" },
       { id: "_SWARM_", source: "config:c" },
       { id: "___", source: "config:d" },
     ]);
@@ -642,7 +642,7 @@ describe("recordProtocolRealmDisableAttemptsOnFailure (F-3 catch path)", () => {
     expect(errors).toEqual([]);
   });
 
-  it("round-2 F-7: inherited app close captured at bind time runs even if the prototype close is replaced afterwards", async () => {
+  it("round-2 F-7/F-6: inherited app close re-resolved at close time honours a prototype replacement", async () => {
     let originalCalls = 0;
     let replacementCalls = 0;
     const proto: { close?: () => Promise<void> } = {
@@ -663,8 +663,8 @@ describe("recordProtocolRealmDisableAttemptsOnFailure (F-3 catch path)", () => {
       replacementCalls++;
     };
     await app.close?.();
-    expect(originalCalls).toBe(1);
-    expect(replacementCalls).toBe(0);
+    expect(originalCalls).toBe(0);
+    expect(replacementCalls).toBe(1);
     expect(pluginCloses).toBe(1);
     expect(plugins).toEqual([]);
   });
@@ -1270,9 +1270,12 @@ describe("resolveUltrathinkHostEnv (F-3)", () => {
       '{"__proto__":{"polluted":true},"constructor":"x","prototype":"y","__defineGetter__":"z","OTHER":"kept"}',
     );
     const sanitised = resolveUltrathinkHostEnv(hostile, false);
-    for (const key of ["__proto__", "constructor", "prototype", "__defineGetter__"]) {
+    for (const key of ["__proto__", "__defineGetter__"]) {
       expect(Object.hasOwn(sanitised, key)).toBe(false);
     }
+    // F-13: constructor/prototype own keys cannot pollute via assignment and are kept.
+    expect(sanitised.constructor).toBe("x");
+    expect(sanitised.prototype).toBe("y");
     expect(sanitised.OTHER).toBe("kept");
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
   });
