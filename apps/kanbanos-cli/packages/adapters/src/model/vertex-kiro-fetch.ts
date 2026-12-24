@@ -674,12 +674,13 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
       // branch (parent loops skip KEEP_PAYLOAD_KEYS and kept records
       // early-return below), so legitimate tool argument/result strings
       // inside functionCall/functionResponse/etc. still survive.
-      // F-36: bare strings in arrays are structured data (ids, string-array
-      // metadata), not a text channel — preserve them. Text channels are
-      // blanked via text-key handling above and the bare-parts loop; nested
-      // text objects in arrays are still blanked by recursing into objects.
+      // F-33: bare strings in nested arrays under non-text keys are not
+      // provably structured data — blank them like other unprovenanced
+      // text. Kept tool payloads never reach here.
       for (let i = 0; i < node.length; i += 1) {
-        if (typeof node[i] !== "string" && blankTextIn(node[i])) blanked = true;
+        if (typeof node[i] === "string") {
+          if (node[i] !== "") { node[i] = ""; changed = true; blanked = true; }
+        } else if (blankTextIn(node[i])) blanked = true;
       }
       return blanked;
     }
@@ -697,7 +698,7 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
       const TEXT_KEYS = ["text", "summary", "content", "thinking", "reasoning", "reasoning_content", "refusal", "thought"];
       const PRESERVE_TOOL_KEYS = new Set(["type", "role", "id", "call_id", "tool_call_id", "name", "language", "mimeType", "mime_type", "result", "thoughtSignature", "signature", "thought_signature"]);
       const walkNonPayload = (value: unknown): boolean => {
-        if (Array.isArray(value)) { let b = false; for (const v of value) if (walkNonPayload(v)) b = true; return b; }
+        if (Array.isArray(value)) { let b = false; for (let i = 0; i < value.length; i += 1) { if (typeof value[i] === "string") { if (value[i] !== "") { value[i] = ""; changed = true; b = true; } } else if (walkNonPayload(value[i])) b = true; } return b; }
         if (!isRecord(value)) return false;
         if (TOOL_ITEM_TYPES.has(typeOf(value))) return blankTextIn(value);
         let b = false;

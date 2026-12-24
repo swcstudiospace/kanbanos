@@ -405,14 +405,14 @@ async function credentialEntryFlow(
   }
   const idPattern = /^[A-Za-z0-9_-]+$/;
   for (const name of ["accountId", "gatewayId", "region"]) {
-    // F-39: amazon-bedrock values above preserve rawValue, so test the
-    // trimmed id here — surrounding whitespace must reach the auth layer's
-    // raw-whitespace check (which names the field) instead of failing this
-    // generic pattern first. Still fail-closed at both layers.
+    // F-35: amazon-bedrock region/accountId have provider-specific auth
+    // validation (known region / 12-digit account, raw-whitespace checks);
+    // skip this Cloudflare-shaped pattern so failures name the real field.
+    if (providerId === "amazon-bedrock") continue;
     if (values[name] !== undefined && !idPattern.test(values[name].trim())) {
       throw new ProtocolRequestError(
         -32602,
-        "Cloudflare account id and gateway id may only contain letters, digits, '-' and '_'",
+        `${name} may only contain letters, digits, '-' and '_'`,
       );
     }
   }

@@ -240,7 +240,9 @@ export function credentialEntryResultSync(
     // google-vertex are unsupported — use credentialEntryResult.
     throw new AuthError("protocol_error", "google-vertex credential entry requires the async credentialEntryResult (ADC file validation is asynchronous)");
   }
-  for (const name of spec.idFields) {
+  // F-35: amazon-bedrock region/accountId are validated below with
+  // provider-specific messages; skip the generic id pattern for them.
+  for (const name of flow.providerId === "amazon-bedrock" ? [] : spec.idFields) {
     if (!CLOUDFLARE_ID_PATTERN.test(values[name] ?? "")) {
       throw new AuthError(
         "invalid_credential",
@@ -429,18 +431,12 @@ export function credentialEntryResult(
     return credentialEntryResultAsync(flow, nowMs) as CredentialEntryResult & Promise<CredentialEntryResult>;
   }
   const result = credentialEntryResultSync(flow, nowMs);
-  const plain: CredentialEntryResult = { credential: result.credential, apiKey: result.apiKey };
-  const hybrid = {
-    ...plain,
-    then: (
-      onFulfilled?: ((value: CredentialEntryResult) => unknown) | null,
-      onRejected?: ((reason: unknown) => unknown) | null,
-    ) => Promise.resolve(plain).then(onFulfilled ?? undefined, onRejected ?? undefined),
-    catch: (onRejected?: ((reason: unknown) => unknown) | null) =>
-      Promise.resolve(plain).catch(onRejected ?? undefined),
-    finally: (onFinally?: (() => void) | null) => Promise.resolve(plain).finally(onFinally ?? undefined),
-    [Symbol.toStringTag]: "Promise",
-  };
+  // F-36: a real Promise augmented with the result fields, so instanceof,
+  // enumeration, and serialization match the plain result plus await.
+  const hybrid = Object.assign(Promise.resolve(result), {
+    credential: result.credential,
+    apiKey: result.apiKey,
+  });
   return hybrid as CredentialEntryResult & Promise<CredentialEntryResult>;
 }
 

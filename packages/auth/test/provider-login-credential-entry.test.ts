@@ -175,7 +175,7 @@ describe("credentialEntryResult — amazon-bedrock validation", () => {
   });
 
   it("rejects an unknown (syntactically valid) AWS region, including non-region mex-central-1", () => {
-    for (const region of ["xx-moon-1", "mex-central-1"]) {
+    for (const region of ["xx-moon-1", "mex-central-1", "us east 1"]) {
       expect(() =>
         credentialEntryResult(bedrockFlow({ ...validFields, region }), NOW_MS),
       ).toThrow(/region is invalid/);
@@ -237,6 +237,9 @@ describe("credentialEntryResult — sync back-compat (F-35)", () => {
     const syncResult = credentialEntryResultSync(bedrockFlow(validFields), NOW_MS);
     expect(syncResult.credential.kind).toBe("oauth");
     const hybrid = credentialEntryResult(bedrockFlow(validFields), NOW_MS);
+    // F-36: a real Promise with enumerable result fields only.
+    expect(hybrid).toBeInstanceOf(Promise);
+    expect(Object.keys(hybrid).sort()).toEqual(["apiKey", "credential"]);
     expect(hybrid.credential).toBeDefined();
     expect(hybrid.apiKey).toBeDefined();
     expect((await hybrid).credential).toBeDefined();

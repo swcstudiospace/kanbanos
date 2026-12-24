@@ -983,7 +983,8 @@ export function createDestinationPinnedFetch(
     if (rawPin) {
       let pin: URL;
       try { pin = new URL(rawPin); } catch { throw new Error(`${options.label} pinned base URL (${options.envPinName}) is invalid; refusing to send the request`); }
-      if (pin.protocol !== "https:" || pin.username !== "" || pin.password !== "" || pin.search !== "" || pin.hash !== "" || pathnameHasEncodedDotSegment(pin.pathname)) {
+      // F-32: http is admitted only via this exact env pin (below); other schemes fail closed.
+      if (!(pin.protocol === "https:" || pin.protocol === "http:") || pin.username !== "" || pin.password !== "" || pin.search !== "" || pin.hash !== "" || pathnameHasEncodedDotSegment(pin.pathname)) {
         throw new Error(`${options.label} pinned base URL (${options.envPinName}) is invalid; refusing to send the request`);
       }
       envPinOrigin = pin.origin;
@@ -1016,7 +1017,8 @@ export function createDestinationPinnedFetch(
     if (options.expectedBaseUrl !== undefined) {
       let expected: URL;
       try { expected = new URL(options.expectedBaseUrl); } catch { throw new Error(`${options.label} configured base URL is invalid; refusing to send the request`); }
-      if (expected.protocol !== "https:" || expected.username !== "" || expected.password !== "" || expected.search !== "" || expected.hash !== "" || pathnameHasEncodedDotSegment(expected.pathname)) {
+      // F-32: http configured baseUrl is only a path restriction; admission still requires canonical https or the exact env pin.
+      if (!(expected.protocol === "https:" || expected.protocol === "http:") || expected.username !== "" || expected.password !== "" || expected.search !== "" || expected.hash !== "" || pathnameHasEncodedDotSegment(expected.pathname)) {
         throw new Error(`${options.label} configured base URL is invalid; refusing to send the request`);
       }
       expectedOrigin = normalizedOrigin(expected);
@@ -1077,13 +1079,10 @@ export function createDestinationPinnedFetch(
       try { canonicalOriginSet.add(normalizedOrigin(new URL(origin))); } catch { /* skip invalid canonical entry */ }
     }
     const isCanonicalOrigin = canonicalOriginSet.has(parsedNormalizedOrigin);
-    // Plain http is refused outright (no TLS peer authentication); a
-    // configured http loopback endpoint no longer admits by construction
-    // (F-20) — operators pin such endpoints via the https env pin.
-    // F-34: http is admitted only via the branches below that bind it to
-    // the configured baseUrl origin (canonical/env-pin origins are https,
-    // so a plain-http request can only match the configured-baseUrl branch).
-    const schemeOk = parsed.protocol === "https:";
+    // F-32: https, or http only when the exact env pin below matches
+    // (canonical/multi-tenant origins are https, so an http request can
+    // only pass via the env-pin branch; http without a pin never admits).
+    const schemeOk = parsed.protocol === "https:" || parsed.protocol === "http:";
     // F-14: when an env pin is set it is EXCLUSIVE — canonical membership
     // no longer admits a different origin beside the pin — and the
     // request must stay under the pin's canonical path prefix.
@@ -1124,10 +1123,9 @@ export function createDestinationPinnedFetch(
           // admits — a configured baseUrl (origin + path prefix) must be
           // present and match exactly, so an omitted baseUrl (SDK default
           // or imported config) cannot admit a canonical-looking origin.
-          // F-34: configured baseUrl alone admits its exact origin (any
-          // scheme incl. http loopback/LiteLLM, canonical or custom gateway)
-          // so existing providers keep working; an omitted baseUrl admits
-          // only the canonical SDK-default origin.
+          // F-32: configured baseUrl alone admits only its exact canonical
+          // https origin; http loopback/LiteLLM endpoints admit only via
+          // the exact env pin branch above.
           : expectedOrigin !== undefined && isCanonicalOrigin && parsedNormalizedOrigin === expectedOrigin && expectedPathAdmissible && underPrefix(canonicalExpectedPath!);
     if (!destinationOk) {
       throw new Error(`${options.label} credential and request body are only sent to a canonical origin for this provider type or the exact origin pinned by the local ${options.envPinName} environment variable; refusing unpinned origin ${parsed.origin}`);
@@ -1493,8 +1491,12 @@ export function createOllamaChatFetch(
       try {
         builtRequest = new Request(new Request(rawUrl, input), overrides as RequestInit);
       } catch (error) {
-        if (strippedBody === undefined) throw error;
-        builtRequest = new Request(rawUrl, { ...overrides, method: init?.method ?? input.method, signal: init?.signal ?? input.signal, mode: init?.mode ?? input.mode, credentials: init?.credentials ?? input.credentials, cache: init?.cache ?? input.cache, referrer: init?.referrer ?? input.referrer, referrerPolicy: init?.referrerPolicy ?? input.referrerPolicy, integrity: init?.integrity ?? input.integrity, keepalive: init?.keepalive ?? input.keepalive } as RequestInit);
+        // F-34: rebuild when the body was already read (cloudRawBody) even
+        // if the stripper made no change, like the Azure/Vertex shims.
+        if (strippedBody === undefined && cloudRawBody === undefined) throw error;
+        const rebuildInit: RequestInit & { duplex?: string } = { ...overrides, body: strippedBody ?? cloudRawBody, method: init?.method ?? input.method, signal: init?.signal ?? input.signal, mode: init?.mode ?? input.mode, credentials: init?.credentials ?? input.credentials, cache: init?.cache ?? input.cache, referrer: init?.referrer ?? input.referrer, referrerPolicy: init?.referrerPolicy ?? input.referrerPolicy, integrity: init?.integrity ?? input.integrity, keepalive: init?.keepalive ?? input.keepalive } as RequestInit;
+        delete (rebuildInit as Record<string, unknown>)["duplex"];
+        builtRequest = new Request(rawUrl, rebuildInit);
       }
       const reqResponse = await underlying(builtRequest);
       if (!isKeylessLoopback || !reqResponse.ok || !reqResponse.body) return reqResponse;

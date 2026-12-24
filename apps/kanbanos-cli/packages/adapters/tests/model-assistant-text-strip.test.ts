@@ -347,7 +347,8 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     const stripped = stripVertexAssistantTextForToolsEnabled(raw);
     expect(stripped).toBeDefined();
     expect(stripped).not.toContain(POISON);
-    expect(stripped).toContain("KEEP-ME");
+    // F-33: bare strings in nested arrays under non-text keys are blanked.
+    expect(stripped).not.toContain("KEEP-ME");
     expect(stripped).toContain("part-id");
   });
 
@@ -433,7 +434,8 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
       process.env["KANBANOS_ANTHROPIC_BASE_URL"] = "https://gateway.example.test";
       await pinned("https://gateway.example.test/v1/messages", { method: "POST", body: "{}" });
       process.env["KANBANOS_ANTHROPIC_BASE_URL"] = "http://gateway.example.test";
-      await expect(pinned("https://gateway.example.test/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/pinned base URL/);
+      // F-32: an http env pin is valid but only admits the matching http origin.
+      await expect(pinned("https://gateway.example.test/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
       expect(calls).toBe(3);
       // F-5: multi-tenant gateway origins are never admitted on canonical
       // origin alone; they require the local env pin, and path-tenanted
@@ -545,7 +547,7 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     expect(calls).toBe(0);
   });
 
-  it("destination pin: http loopback env/expected/request are refused (F-35)", async () => {
+  it("destination pin: http loopback admitted only via exact env pin (F-32)", async () => {
     const underlying = async () => Response.json({ ok: true });
     const previous = process.env["KANBANOS_ANTHROPIC_BASE_URL"];
     const pinned = createDestinationPinnedFetch(underlying as typeof fetch, () => undefined, {
@@ -556,7 +558,7 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     });
     try {
       process.env["KANBANOS_ANTHROPIC_BASE_URL"] = "http://127.0.0.1:8080";
-      await expect(pinned("http://127.0.0.1:8080/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/pinned base URL/);
+      await pinned("http://127.0.0.1:8080/v1/messages", { method: "POST", body: "{}" });
       delete process.env["KANBANOS_ANTHROPIC_BASE_URL"];
       await expect(pinned("http://127.0.0.1:8080/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
       const httpExpected = createDestinationPinnedFetch(underlying as typeof fetch, () => undefined, {
@@ -565,7 +567,7 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
         canonicalOrigins: ["https://api.anthropic.com"],
         expectedBaseUrl: "http://127.0.0.1:8080/v1",
       });
-      await expect(httpExpected("http://127.0.0.1:8080/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/configured base URL/);
+      await expect(httpExpected("http://127.0.0.1:8080/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
     } finally {
       if (previous === undefined) delete process.env["KANBANOS_ANTHROPIC_BASE_URL"];
       else process.env["KANBANOS_ANTHROPIC_BASE_URL"] = previous;
