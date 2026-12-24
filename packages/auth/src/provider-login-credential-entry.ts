@@ -200,10 +200,10 @@ function requireField(fields: Readonly<Record<string, string>>, name: string): s
  * 组装凭据录入结果（序列化同 oh-my-pi serializeCloudflareCredential：{token, accountId?, gatewayId?}）；
  * endpoint 只放 id 字段（网关 {accountId, gatewayId} / Workers {accountId}）。
  */
-export function credentialEntryResult(
+export async function credentialEntryResult(
   flow: ProviderCredentialEntryFlow,
   nowMs: number,
-): CredentialEntryResult {
+): Promise<CredentialEntryResult> {
   const spec = CREDENTIAL_ENTRY_SPECS[flow.providerId];
   if (spec === undefined) {
     throw new AuthError(
