@@ -74,6 +74,8 @@ export async function moveLinkedLinearIssues(
   if (params.isCancelled?.()) return { status: "cancelled" };
   if (!plan.ok) return { status: "illegal", reason: plan.reason };
   const token = (await params.getToken())?.trim();
+  // Cancellation during token load: zero writes so far, so cancelled (never partial).
+  if (params.isCancelled?.()) return { status: "cancelled" };
   if (!token) throw new TrackerNotConfiguredError("linear");
   const fetchImpl = params.fetchImpl ?? fetch;
   const headers = { "Content-Type": "application/json", Authorization: token };
@@ -87,6 +89,8 @@ export async function moveLinkedLinearIssues(
     });
     if (!response.ok) throw new Error(`Linear request failed with status ${response.status}`);
     const parsed = parseIssueStates(await response.json());
+    // Cancellation landed during the state query: still zero writes.
+    if (params.isCancelled?.()) return { status: "cancelled" };
     if (!parsed) return { status: "illegal", reason: "state-not-available" };
     const stateId = pickLinearStateId(parsed.states, plan.targetState);
     if (!stateId) return { status: "illegal", reason: "state-not-available" };
@@ -117,6 +121,11 @@ export async function moveLinkedLinearIssues(
       throw new Error("Linear issueUpdate did not succeed");
     }
     written += 1;
+    // Re-check immediately after the write lands: if cancelled now and
+    // writes remain, report partial instead of issuing another mutation
+    // (the loop-head check alone would only catch this one iteration later,
+    // and a cancelled-after-final-write correctly stays "moved").
+    if (params.isCancelled?.() && written < targets.length) return { status: "partial" };
   }
   return { status: "moved" };
 }

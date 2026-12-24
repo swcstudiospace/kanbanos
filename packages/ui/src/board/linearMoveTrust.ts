@@ -129,10 +129,10 @@ export function overridesFromDraft(
 export function initialTrustedOverrides(
   persisted?: LinearColumnStateOverrides,
 ): LinearColumnStateOverrides {
-  // F-27: persisted localStorage is attacker-writable; never trust it for
-  // execution on mount. Only an in-session explicit Save establishes trust.
-  void persisted;
-  return {};
+  // Persisted mapping is what the inputs display on mount, so it is also
+  // the executed target — otherwise the label would show the saved name
+  // while Move silently used the column default until re-edited.
+  return normalizeLinearColumnStateOverrides(persisted ?? {});
 }
 
 /** Persisted seed for draft display/save-retention only (never execution trust, F-27). */
@@ -156,24 +156,14 @@ export function trustedOverridesAfterExternalChange(params: {
   persisted: LinearColumnStateOverrides | undefined;
   currentTrusted: LinearColumnStateOverrides;
 }): LinearColumnStateOverrides {
-  // F-27/F-25: external/persisted values are never adopted as execution
-  // trust; only an in-session explicit Save establishes trust. But an
-  // external change must not silently discard trust already confirmed in
-  // this session: a scope change discards it (new scope, fresh seed), a
-  // dirty draft preserves it (target label keeps showing the confirmed
-  // value beside the still-edited inputs), and a clean draft keeps only
-  // entries the external map left unchanged. Draft/save-retention seeding
-  // is handled separately via seededPersistedOverrides.
-  if (params.scopeChanged) return {};
-  const current = normalizeLinearColumnStateOverrides(params.currentTrusted);
-  if (params.dirty) return current;
+  // Adopt the external/persisted map as execution trust (scope change
+  // or clean draft) so the executed target matches the displayed
+  // inputs; a dirty draft keeps in-session trust so the target label
+  // does not flip under the user's edits.
   const persisted = normalizeLinearColumnStateOverrides(params.persisted ?? {});
-  const kept: Record<string, string> = {};
-  for (const column of MOVABLE_LINEAR_COLUMNS) {
-    const value = current[column];
-    if (value !== undefined && persisted[column] === value) kept[column] = value;
-  }
-  return normalizeLinearColumnStateOverrides(kept);
+  if (params.scopeChanged) return persisted;
+  if (params.dirty) return normalizeLinearColumnStateOverrides(params.currentTrusted);
+  return persisted;
 }
 
 /**

@@ -141,7 +141,10 @@ export function writeLinearColumnStateOverrides(
 // useSyncExternalStore (cached snapshot per raw value) instead of reading
 // it impurely in render. Same-tab writes notify directly; other tabs
 // arrive via the window "storage" event.
-const listeners = new Set<() => void>();
+// Refcounted by subscription, not by distinct callback: the same
+// callback subscribed twice (StrictMode/harness) must keep the store
+// attached until BOTH subscriptions unsubscribe.
+const listeners = new Map<() => void, number>();
 let cachedRaw: string | null | undefined;
 let cachedAll: Record<string, LinearColumnStateOverrides> | undefined;
 let cachedInvalidAll: Record<string, LinearColumnStateOverrides> | undefined;
@@ -165,7 +168,7 @@ function refreshSnapshotFromStorage(): void {
   ensureParsed(readSafeLocalStorage(STORAGE_KEY));
 }
 function notifyLinearColumnStateOverridesListeners(): void {
-  for (const listener of [...listeners]) listener();
+  for (const listener of [...listeners.keys()]) listener();
 }
 // F-22: one shared window "storage" listener, refcounted by the subscriber
 // set — attached on the first subscription, detached (by its stable module
@@ -200,10 +203,12 @@ function detachStorageListener(): void {
   }
 }
 export function subscribeLinearColumnStateOverrides(onStoreChange: () => void): () => void {
-  listeners.add(onStoreChange);
+  listeners.set(onStoreChange, (listeners.get(onStoreChange) ?? 0) + 1);
   attachStorageListener();
   return () => {
-    listeners.delete(onStoreChange);
+    const remaining = (listeners.get(onStoreChange) ?? 0) - 1;
+    if (remaining <= 0) listeners.delete(onStoreChange);
+    else listeners.set(onStoreChange, remaining);
     if (listeners.size === 0) detachStorageListener();
   };
 }
@@ -221,13 +226,37 @@ function snapshotInvalidFor(
   ensureCurrentSnapshot();
   return cachedInvalidAll![workspaceKey(workspacePath, workspaceIdentity)] ?? EMPTY_OVERRIDES;
 }
+// Hook snapshots must NOT re-read storage: getSnapshot has to return a
+// stable reference until a subscription notification (writer/storage
+// event) refreshes the cache, otherwise a same-tab direct setItem
+// between renders tears the snapshot without notification. Imperative
+// readers above (snapshotFor) keep the re-read behaviour.
+function ensureHookSnapshotInitialized(): void {
+  if (cachedAll === undefined || cachedInvalidAll === undefined) {
+    ensureParsed(readSafeLocalStorage(STORAGE_KEY));
+  }
+}
+function hookSnapshotFor(
+  workspacePath: string,
+  workspaceIdentity?: string,
+): LinearColumnStateOverrides {
+  ensureHookSnapshotInitialized();
+  return cachedAll![workspaceKey(workspacePath, workspaceIdentity)] ?? EMPTY_OVERRIDES;
+}
+function hookSnapshotInvalidFor(
+  workspacePath: string,
+  workspaceIdentity?: string,
+): LinearColumnStateOverrides {
+  ensureHookSnapshotInitialized();
+  return cachedInvalidAll![workspaceKey(workspacePath, workspaceIdentity)] ?? EMPTY_OVERRIDES;
+}
 export function useLinearColumnStateOverrides(
   workspacePath: string,
   workspaceIdentity?: string,
 ): LinearColumnStateOverrides {
   return useSyncExternalStore(
     subscribeLinearColumnStateOverrides,
-    () => snapshotFor(workspacePath, workspaceIdentity),
+    () => hookSnapshotFor(workspacePath, workspaceIdentity),
     () => EMPTY_OVERRIDES,
   );
 }
@@ -237,7 +266,7 @@ export function useInvalidLinearColumnStateOverrides(
 ): LinearColumnStateOverrides {
   return useSyncExternalStore(
     subscribeLinearColumnStateOverrides,
-    () => snapshotInvalidFor(workspacePath, workspaceIdentity),
+    () => hookSnapshotInvalidFor(workspacePath, workspaceIdentity),
     () => EMPTY_OVERRIDES,
   );
 }

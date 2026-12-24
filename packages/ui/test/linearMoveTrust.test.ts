@@ -19,7 +19,7 @@ import {
   writeLinearColumnStateOverrides,
 } from "@/board/linearColumnStatePreference.js";
 import { serializeLinearColumnStateOverrides } from "@/board/linearMoveTrust.js";
-import { planLinearColumnMove } from "@kanbanos/shared";
+import { pickLinearStateId, planLinearColumnMove } from "@kanbanos/shared";
 import { writeSafeLocalStorage } from "@/lib/browserEnvironment.js";
 
 function installStorage(initial: Record<string, string> = {}) {
@@ -34,10 +34,13 @@ function installStorage(initial: Record<string, string> = {}) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("linearMoveTrust", () => {
-  it("F-27: fresh mount does NOT trust persisted overrides (attacker-writable localStorage)", () => {
-    expect(initialTrustedOverrides({ done: "Duplicate" })).toEqual({});
-    expect(initialTrustedOverrides({ done: "Shipped" })).toEqual({});
-    expect(initialTrustedOverrides({ done: "Canceled", failed: "Done" })).toEqual({});
+  it("fresh mount adopts persisted overrides as execution trust (display == executed)", () => {
+    expect(initialTrustedOverrides({ done: "Duplicate" })).toEqual({ done: "Duplicate" });
+    expect(initialTrustedOverrides({ done: "Shipped" })).toEqual({ done: "Shipped" });
+    expect(initialTrustedOverrides({ done: "Canceled", failed: "Done" })).toEqual({
+      done: "Canceled",
+      failed: "Done",
+    });
     expect(initialTrustedOverrides(undefined)).toEqual({});
   });
   it("F-1: save trusts only edited columns; unedited seeded entries are discarded, prior trusted base kept", () => {
@@ -103,7 +106,7 @@ describe("linearMoveTrust", () => {
       done: "Shipped",
     });
   });
-  it("F-27: external change never adopts persisted map as execution trust", () => {
+  it("external change adopts persisted map as execution trust when clean/scope-changed", () => {
     expect(
       trustedOverridesAfterExternalChange({
         scopeChanged: false,
@@ -111,7 +114,7 @@ describe("linearMoveTrust", () => {
         persisted: { done: "Duplicate" },
         currentTrusted: {},
       }),
-    ).toEqual({});
+    ).toEqual({ done: "Duplicate" });
     expect(
       trustedOverridesAfterExternalChange({
         scopeChanged: false,
@@ -119,7 +122,7 @@ describe("linearMoveTrust", () => {
         persisted: { done: "Other" },
         currentTrusted: { done: "Shipped" },
       }),
-    ).toEqual({});
+    ).toEqual({ done: "Other" });
     // F-25: a dirty draft preserves in-session confirmed trust (no silent reversion).
     expect(
       trustedOverridesAfterExternalChange({
@@ -129,7 +132,7 @@ describe("linearMoveTrust", () => {
         currentTrusted: { done: "Shipped" },
       }),
     ).toEqual({ done: "Shipped" });
-    // F-25: a clean change keeps only entries the external map left unchanged.
+    // A clean change adopts the external map wholesale.
     expect(
       trustedOverridesAfterExternalChange({
         scopeChanged: false,
@@ -137,7 +140,7 @@ describe("linearMoveTrust", () => {
         persisted: { done: "Shipped", running: "Other" },
         currentTrusted: { done: "Shipped", running: "Shipping" },
       }),
-    ).toEqual({ done: "Shipped" });
+    ).toEqual({ done: "Shipped", running: "Other" });
     expect(
       trustedOverridesAfterExternalChange({
         scopeChanged: true,
@@ -145,7 +148,7 @@ describe("linearMoveTrust", () => {
         persisted: { done: "Other" },
         currentTrusted: { done: "Shipped" },
       }),
-    ).toEqual({});
+    ).toEqual({ done: "Other" });
     // F-24: invalid override on a non-target column does not block an unrelated move.
     const linearF24 = [{ source: "linear" as const, id: "SPE-1", identifier: "SPE-1" }];
     expect(
@@ -215,13 +218,12 @@ describe("linearMoveTrust", () => {
     ).toMatchObject({ targetState: "Shipped" });
     // F-23: without the explicit opt-in the shared planner ignores overrides.
     expect(planLinearColumnMove("done", linear, trusted)).toMatchObject({ targetState: "Done" });
-    // Reload (F-27): fresh mount trusts nothing; only explicit save with the
-    // persisted seed as retention base re-establishes trust.
+    // Reload: fresh mount adopts the persisted mapping as trust.
     expect(
       planLinearColumnMove("done", linear, initialTrustedOverrides(saved), {
         allowColumnStateOverrides: true,
       }),
-    ).toMatchObject({ targetState: "Done" });
+    ).toMatchObject({ targetState: "Shipped" });
     const reconfirmed = persistedOverridesAfterSave({ done: "Shipped" }, new Set(), saved);
     expect(reconfirmed).toEqual({ done: "Shipped" });
     expect(
@@ -242,7 +244,7 @@ describe("linearMoveTrust", () => {
     });
     expect(
       planLinearColumnMove("done", linear, afterSwitch, { allowColumnStateOverrides: true }),
-    ).toMatchObject({ targetState: "Done" });
+    ).toMatchObject({ targetState: "Shipped" });
     // Switching to a scope with no saved mapping falls back to the column default.
     const afterSwitchToUnmapped = trustedOverridesAfterExternalChange({
       scopeChanged: true,
@@ -279,12 +281,12 @@ describe("linearMoveTrust", () => {
     );
     expect(writeSafeLocalStorage("k", "v")).toBe(false);
     vi.unstubAllGlobals();
-    // F-22: no usable storage (SSR/no-window) reports failure — nothing persisted.
-    expect(writeSafeLocalStorage("k", "v")).toBe(false);
-    expect(writeLinearColumnStateOverrides("/a", undefined, { done: "Shipped" })).toBe(false);
-    // F-22: storage object missing setItem also reports failure.
+    // Storage absence (SSR/no-window, missing setItem) is best-effort
+    // no-op success; only access/write throws report failure.
+    expect(writeSafeLocalStorage("k", "v")).toBe(true);
+    expect(writeLinearColumnStateOverrides("/a", undefined, { done: "Shipped" })).toBe(true);
     vi.stubGlobal("window", { localStorage: { getItem: () => null } });
-    expect(writeSafeLocalStorage("k", "v")).toBe(false);
+    expect(writeSafeLocalStorage("k", "v")).toBe(true);
   });
   it("F-22: invalid edited name (>100/control) is not a clear — prior trusted override preserved", () => {
     const long = "x".repeat(101);
@@ -350,6 +352,18 @@ describe("linearMoveTrust", () => {
     installStorage();
     expect(writeLinearColumnStateOverrides("/a", undefined, { done: "x".repeat(101) })).toBe(false);
     expect(readLinearColumnStateOverrides("/a")).toEqual({});
+  });
+  it("pickLinearStateId does not widen NFC/NFD variants into a match", () => {
+    const nfd = "Cafe\u0301";
+    const states = [{ id: "s-nfd", name: nfd }];
+    expect(pickLinearStateId(states, "Café")).toBeNull();
+    expect(pickLinearStateId(states, nfd)).toBe("s-nfd");
+    expect(pickLinearStateId([{ id: "s1", name: "Done" }], " done ")).toBe("s1");
+    // Cross-column case-variant intent fails closed in the planner.
+    const linear = [{ source: "linear" as const, id: "SPE-1", identifier: "SPE-1" }];
+    expect(
+      planLinearColumnMove("done", linear, { done: "canceled" }, { allowColumnStateOverrides: true }),
+    ).toEqual({ ok: false, reason: "state-conflict" });
   });
   it("Enter saves mapping, other keys do not; IME composing Enter does not (F-7)", () => {
     expect(shouldSaveMappingOnKey("Enter")).toBe(true);

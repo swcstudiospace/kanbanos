@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import type { KanbanOSTaskMeta } from "@kanbanos/shared";
 import { KanbanOSIntlProvider } from "@/i18n/IntlProvider.js";
 import { ServiceProvider } from "@/hooks/useServices.js";
@@ -71,7 +71,13 @@ function setInputValue(input: HTMLInputElement, value: string) {
 }
 
 let root: ReturnType<typeof createRoot> | undefined;
+afterAll(() => vi.unstubAllGlobals());
 afterEach(async () => {
+  // Unstub between tests (no leak/order dependence), then re-stub the
+  // fetch this file needs; afterAll above unstubs for good.
+  const stubbedFetch = globalThis.fetch;
+  vi.unstubAllGlobals();
+  vi.stubGlobal("fetch", stubbedFetch);
   if (root) await act(async () => root?.unmount());
   root = undefined;
   mutations.length = 0;
@@ -239,26 +245,24 @@ describe("LinearMoveControl wiring (F-8)", () => {
         </KanbanOSIntlProvider>,
       );
     });
-    // F-27: persisted mapping shows in inputs but is NOT execution-trusted
-    // until re-saved in this session; target shows the default until then.
+    // Persisted mapping shows in inputs and IS the executed target on
+    // mount, so display and execution agree across reloads.
     expect(
       container.querySelector<HTMLInputElement>('[data-testid="board-linear-mapping-done"]')?.value,
     ).toBe("Shipped");
     expect(
       container.querySelector('[data-testid="board-linear-move-target"]')?.textContent,
-    ).toContain("Done");
+    ).toContain("Shipped");
     await act(async () =>
       container
         .querySelector<HTMLButtonElement>('[data-testid="board-linear-mapping-save"]')
         ?.click(),
     );
-    // F-23: a no-edit Save retains the seed in storage but does NOT adopt it
-    // as execution trust; the warning surfaces the displayed-but-untrusted value.
     expect(onSave).toHaveBeenCalledWith({ done: "Shipped", running: "Shipping" });
     expect(
       container.querySelector('[data-testid="board-linear-move-target"]')?.textContent,
-    ).toContain("Done");
-    expect(container.textContent).toContain("not trusted for moves yet");
+    ).toContain("Shipped");
+    expect(container.textContent).not.toContain("not trusted for moves yet");
     // Editing the done column itself and saving establishes trust.
     const doneInputF6 = container.querySelector<HTMLInputElement>(
       '[data-testid="board-linear-mapping-done"]',
@@ -323,20 +327,19 @@ describe("LinearMoveControl wiring (F-8)", () => {
     expect(
       container.querySelector<HTMLInputElement>('[data-testid="board-linear-mapping-done"]')?.value,
     ).toBe("Shipped");
-    // F-27: external persisted value is shown but not execution-trusted yet.
+    // External persisted value is adopted as the executed target.
     expect(
       container.querySelector('[data-testid="board-linear-move-target"]')?.textContent,
-    ).toContain("Done");
+    ).toContain("Shipped");
     const saveButton = container.querySelector<HTMLButtonElement>(
       '[data-testid="board-linear-mapping-save"]',
     );
     await act(async () => saveButton?.click());
-    // F-23: persisted retention (onSave) without adopting the unedited seed as trust.
     expect(onSave).toHaveBeenCalledWith({ done: "Shipped" });
     expect(
       container.querySelector('[data-testid="board-linear-move-target"]')?.textContent,
-    ).toContain("Done");
-    expect(container.textContent).toContain("not trusted for moves yet");
+    ).toContain("Shipped");
+    expect(container.textContent).not.toContain("not trusted for moves yet");
   });
 
   it("F-25/F-22: state-conflict is shown before Move; invalid mapping name fails save without calling onSave", async () => {

@@ -74,6 +74,12 @@ export function LinearMoveControl({
   // useEffect+ref 双通道同步，saveMapping 也不预写 ref 压制父组件回声。
   // 落盘值挂载即采信为 trusted（F-6）：重开窗口目标展示与 move() 一致用已保存映射。
   const [dirty, setDirty] = useState(false);
+  // Synchronous dirty mirror for the render-phase adjustment: event
+  // handlers update it before the state batch flushes, so a same-commit
+  // dirty+external change reads the handler's value instead of the
+  // render closure's (which can lag the queued setDirty). Committed
+  // layout effect below re-syncs it from state after every commit.
+  const dirtyRef = useRef(false);
   const [editedColumns, setEditedColumns] = useState<ReadonlySet<string>>(new Set());
   const [trustedOverrides, setTrustedOverrides] = useState<LinearColumnStateOverrides>(() =>
     initialTrustedOverrides(columnStateOverrides),
@@ -151,6 +157,9 @@ export function LinearMoveControl({
   useIsomorphicLayoutEffect(() => {
     committedMoveInputsRef.current = { scopeKey, column, taskLinkKey, trustedSerialized };
   }, [scopeKey, column, taskLinkKey, trustedSerialized]);
+  useIsomorphicLayoutEffect(() => {
+    dirtyRef.current = dirty;
+  }, [dirty]);
   // F-25: ALL ref invalidation lives here in the committed layout effect.
   // The render-phase branches below must not write refs: a discarded render
   // rolls back state but not ref mutations, so render-phase writes would
@@ -202,11 +211,16 @@ export function LinearMoveControl({
     // receives any queued trust from that same batch.
     const isOwnSave =
       serializedProp === ownSavedSerialized || serializedProp === ownSavedSerializedRef.current;
+    // Read dirty from the synchronous mirror, not only the render
+    // closure: a handler-queued setDirty in the same batch as this
+    // external prop change is already reflected in dirtyRef, whereas
+    // the closure-state of the in-flight render can still lag it.
+    const effectiveDirty = dirtyRef.current;
     if (!isOwnSave) {
       setTrustedOverrides((prev) =>
         trustedOverridesAfterExternalChange({
           scopeChanged: false,
-          dirty,
+          dirty: effectiveDirty,
           persisted: columnStateOverrides,
           currentTrusted: prev,
         }),
@@ -214,7 +228,10 @@ export function LinearMoveControl({
       setOwnSavedSerialized(null);
       // F-25: the ref mirror is cleared in the committed layout effect
       // above, not here in render — a discarded render must not clear it.
-      if (!dirty) {
+      // The layout effect clears it whenever the committed prop differs
+      // from the mirror, so a stale mirror cannot survive a commit and
+      // misclassify a later genuine external change as an own-save.
+      if (!effectiveDirty) {
         setPersistedSeedOverrides(seededPersistedOverrides(columnStateOverrides));
         setEditedColumns(new Set());
         setMappingDraft({ ...normalizeLinearColumnStateOverrides(columnStateOverrides ?? {}) });
@@ -272,6 +289,7 @@ export function LinearMoveControl({
       setMappingSaveFailed(true);
       return;
     }
+    dirtyRef.current = false;
     setDirty(false);
     setEditedColumns(new Set());
     // F-23: execution trust only for columns edited in this session (plus
@@ -331,8 +349,12 @@ export function LinearMoveControl({
       // return here (F-30): if writes already landed (ok/partial), onMoved
       // below must still fire so the board refreshes instead of going stale.
       if (generation === moveGenerationRef.current) {
-        if (result.cancelled) return; // F-23: silent, not a failure
-        setFeedback(result);
+        // cancelled = zero writes: clear feedback silently and fall
+        // through (no early return) so finally settles busy/token for
+        // this generation; onMoved below fires only for ok/partial
+        // (writes landed), never for cancelled.
+        if (result.cancelled) setFeedback(null);
+        else setFeedback(result);
       }
     } catch (error) {
       // attemptLinearColumnMove normally converts failures (including a
@@ -545,6 +567,7 @@ export function LinearMoveControl({
                     saveMapping();
                   }}
                   onChange={(event) => {
+                    dirtyRef.current = true;
                     setDirty(true);
                     setEditedColumns((prev) => new Set(prev).add(option));
                     setMappingSaved(false);

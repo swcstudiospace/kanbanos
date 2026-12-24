@@ -356,6 +356,25 @@ export function planLinearColumnMove(
   if (options?.allowColumnStateOverrides === true && columnStateOverrides) {
     const raw = columnStateOverrides as Record<string, unknown>;
     if (isInvalidRawOverride(raw[column])) return { ok: false, reason: "state-conflict" };
+    // Fail closed on raw cross-column intent: a target raw value whose
+    // canonical key matches another column's RAW intended key (or its
+    // default when it has no raw value) is a conflict even when
+    // normalization would drop that other raw value as a case variant
+    // of its own default. A valid remap of the other column frees its
+    // default name (other raw key is then the remapped name, no clash).
+    const rawTarget = raw[column];
+    if (typeof rawTarget === "string" && rawTarget.trim() !== "") {
+      const targetKey = linearStateNameKey(rawTarget);
+      for (const movable of MOVABLE_LINEAR_COLUMNS) {
+        if (movable === column) continue;
+        const otherRaw = raw[movable];
+        const otherKey =
+          typeof otherRaw === "string" && otherRaw.trim() !== ""
+            ? linearStateNameKey(otherRaw)
+            : linearStateNameKey(LINEAR_COLUMN_STATE[movable]);
+        if (otherKey === targetKey) return { ok: false, reason: "state-conflict" };
+      }
+    }
   }
   const normalized =
     options?.allowColumnStateOverrides === true
@@ -389,13 +408,17 @@ export interface LinearWorkflowState {
   readonly name: string;
 }
 
-/** 在线性团队的 workflow states 里按名字（不区分大小写）找目标状态 id；找不到返回 null。 */
+/** 在线性团队的 workflow states 里按名字（不区分大小写）找目标状态 id；找不到返回 null。
+ * Matching is trim+case-insensitive only (no NFC): a Linear state stored
+ * in a different Unicode normalization form is a distinct state and must
+ * not be widened into a match for a visually identical target. */
 export function pickLinearStateId(
   states: readonly LinearWorkflowState[],
   targetName: string,
 ): string | null {
-  const wanted = linearStateNameKey(targetName);
-  const match = states.find((state) => linearStateNameKey(state.name) === wanted);
+  const key = (value: string): string => value.trim().toLocaleLowerCase();
+  const wanted = key(targetName);
+  const match = states.find((state) => key(state.name) === wanted);
   return match ? match.id : null;
 }
 

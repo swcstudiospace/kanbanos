@@ -18,7 +18,12 @@ export interface BoardMainViewProps {
   readonly onMoveTask?: (
     task: KanbanOSTaskMeta,
     column: BoardColumnId,
-  ) => Promise<{ readonly ok: boolean; readonly messageId: string; readonly cancelled?: boolean }>;
+  ) => Promise<{
+    readonly ok: boolean;
+    readonly messageId: string;
+    readonly cancelled?: boolean;
+    readonly partial?: boolean;
+  }>;
 }
 
 function useNowMs(): number {
@@ -58,26 +63,39 @@ export const BoardMainView = memo(function BoardMainView({
   const [dragTaskId, setDragTaskId] = useState<string | null>(null);
   const [dragOverColumn, setDragOverColumn] = useState<BoardColumnId | null>(null);
   const [moveFeedback, setMoveFeedback] = useState<{ ok: boolean; messageId: string } | null>(null);
-  // 每个任务同一时刻只允许一个移动请求在途（按任务记录，不用单一槽位）：按住按键不会用陈旧的列重复发起移动。
-  const moveInFlightRef = useRef<Set<string>>(new Set());
+  // 同一时刻只允许一个移动请求在途（不限任务）：拖拽/键盘路径绕过
+  // LinearMoveControl 的 scope guard，若按任务放行，两个不同任务的移动会
+  // 用同一用户 token 并发发出。generation 只让最新一次移动的结算写反馈，
+  // 陈旧结算不得清掉/覆盖新移动的反馈。
+  const moveInFlightRef = useRef<number | null>(null);
+  const moveGenerationRef = useRef(0);
   const moveCard = useCallback(
     (task: KanbanOSTaskMeta, column: BoardColumnId) => {
       if (onMoveTask === undefined) return;
-      const inFlight = moveInFlightRef.current;
-      if (inFlight.has(task.taskId)) {
+      if (moveInFlightRef.current !== null) {
         setMoveFeedback({ ok: false, messageId: "board.move.inFlight" });
         return;
       }
-      inFlight.add(task.taskId);
+      const generation = ++moveGenerationRef.current;
+      moveInFlightRef.current = generation;
       setMoveFeedback(null);
       // 用 Promise 链包住调用：同步抛错也转成拒绝，不会把任务留在在途集合里。
       void Promise.resolve()
         .then(() => onMoveTask(task, column))
         .then(
-          (result) => setMoveFeedback(result.cancelled ? null : result),
-          () => setMoveFeedback({ ok: false, messageId: "board.move.failed" }),
+          (result) => {
+            if (generation !== moveGenerationRef.current) return;
+            // cancelled（零写入）静默清反馈；partial（部分写入）必须展示。
+            setMoveFeedback(result.cancelled ? null : result);
+          },
+          () => {
+            if (generation !== moveGenerationRef.current) return;
+            setMoveFeedback({ ok: false, messageId: "board.move.failed" });
+          },
         )
-        .finally(() => inFlight.delete(task.taskId));
+        .finally(() => {
+          if (moveInFlightRef.current === generation) moveInFlightRef.current = null;
+        });
     },
     [onMoveTask],
   );

@@ -78,10 +78,11 @@ export function writeSafeLocalStorage(key: string, value: string): boolean {
   if (threw) return false;
   if (!isBrowserStorageLike(candidate)) {
     // No usable storage object (SSR/no-window/stripped embed or an object
-    // missing setItem): nothing was persisted, so report failure (F-22).
-    // Callers that check the result must not claim "saved"/trust values
-    // that silently vanish on reload; fire-and-forget callers ignore it.
-    return false;
+    // missing setItem): storage absence is best-effort — the previous
+    // silent no-op contract. Report success so in-session-only embeds
+    // keep working; only an actual access/write failure (threw above,
+    // setItem throwing below) reports false.
+    return true;
   }
   const storage: BrowserStorageLike = candidate;
   try {
