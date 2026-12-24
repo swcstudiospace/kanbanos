@@ -103,6 +103,50 @@ export function createMcpConfigSourceRegistry(
   });
 }
 
+/** F-2: provable-only built-in substrate discrimination, mirroring
+ * `isBuiltInSubstrateMcpEntry`/`removeSubstrateMcpEntry` in
+ * `@kanbanos/connectors` (this package has no connectors dependency): only an
+ * entry provably targeting loopback 7410 or bearing `SUBSTRATE_TOKEN` is
+ * stripped on prepare failure. Distinct-port (e.g. 9999) and URL-less
+ * user-defined entries are kept, matching the provable-only removal policy. */
+function isProvablyBuiltInSubstrateEntry(entry: Record<string, unknown> | undefined): boolean {
+  if (entry === undefined) return false;
+  const transport =
+    typeof entry["type"] === "string"
+      ? entry["type"]
+      : typeof entry["transport"] === "string"
+        ? entry["transport"]
+        : undefined;
+  if (transport !== undefined && transport.toLowerCase() === "stdio") return false;
+  if (entry["bearerTokenEnvVar"] === "SUBSTRATE_TOKEN") return true;
+  const url =
+    typeof entry["url"] === "string"
+      ? entry["url"]
+      : typeof entry["serverUrl"] === "string"
+        ? entry["serverUrl"]
+        : undefined;
+  if (url === undefined) return false;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+    if (parsed.port !== "7410") return false;
+    const host = parsed.hostname.replace(/^\[(.*)\]$/, "$1").replace(/\.$/, "").toLowerCase();
+    return (
+      host === "127.0.0.1" ||
+      host.startsWith("127.") ||
+      host === "localhost" ||
+      host.endsWith(".localhost") ||
+      host === "::1" ||
+      host === "0.0.0.0" ||
+      host === "::ffff:127.0.0.1" ||
+      host === "2130706433" ||
+      host === "0x7f000001"
+    );
+  } catch {
+    return /7410/.test(url) && /(127\.|localhost|::1|2130706433|0x7f000001|0\.0\.0\.0)/i.test(url);
+  }
+}
+
 function createConfigView(
   entry: SharedConfigEntry,
   prepare: McpConfigurationSourceOptions["prepare"],
@@ -126,6 +170,21 @@ function createConfigView(
   // two coalesced changes is notified of the later change but not the earlier one.
   const listeners = new Map<() => void, number>();
   let notifyGen = 0;
+  // F-4: snapshot-copy iteration with per-listener isolation: one throwing
+  // listener neither aborts notification of the remaining listeners nor
+  // surfaces as an uncaught microtask exception, and it is marked seen only
+  // after a successful call so a later change re-notifies it for that generation.
+  const notifyListeners = () => {
+    for (const [listener, seenGen] of Array.from(listeners)) {
+      if (seenGen >= notifyGen) continue;
+      try {
+        listener();
+      } catch {
+        continue;
+      }
+      if (listeners.has(listener)) listeners.set(listener, notifyGen);
+    }
+  };
   // F-4: deduplicate persistent refresh failures so frequent external-store reads
   // do not flood logs; cleared on the next successful refresh.
   let lastRefreshFailureKey: string | undefined;
@@ -166,26 +225,22 @@ function createConfigView(
           queueMicrotask(() => {
             notifyQueued = false;
             if (closed) return;
-            for (const [listener, seenGen] of listeners) {
-              if (seenGen < notifyGen) {
-                listeners.set(listener, notifyGen);
-                listener();
-              }
-            }
+            notifyListeners();
           });
         }
       }
     } catch (error) {
-      // F-4 (fail-closed revocation): on prepare failure, never keep serving a
-      // non-stdio `substrate` entry from the last-good snapshot — it may target
-      // 7410 (genuine Substrate exited / toggle-off retire path) and a squatter
-      // binding that window would receive the prepared session. Strip it now.
+      // F-4/F-2 (provable-only revocation): on prepare failure, strip the
+      // `substrate` entry from the last-good snapshot only when it is provably
+      // the built-in loopback-7410/token-bearing entry — it may target 7410
+      // (genuine Substrate exited / toggle-off) and a squatter binding that
+      // window would receive the prepared session. Provably distinct
+      // (non-7410) or URL-less user entries are kept, per
+      // removeSubstrateMcpEntry's policy.
       const staleSubstrate = (current.servers as Record<string, McpServerConfig | undefined>)?.["substrate"] as
         | Record<string, unknown>
         | undefined;
-      const staleTransport =
-        typeof staleSubstrate?.["type"] === "string" ? staleSubstrate["type"] : typeof staleSubstrate?.["transport"] === "string" ? staleSubstrate["transport"] : undefined;
-      if (staleSubstrate !== undefined && staleTransport?.toLowerCase() !== "stdio") {
+      if (isProvablyBuiltInSubstrateEntry(staleSubstrate)) {
         const servers = { ...(current.servers as Record<string, McpServerConfig>) };
         delete servers["substrate"];
         current = { ...current, servers: servers as typeof current.servers };
@@ -196,12 +251,7 @@ function createConfigView(
           queueMicrotask(() => {
             notifyQueued = false;
             if (closed) return;
-            for (const [listener, seenGen] of listeners) {
-              if (seenGen < notifyGen) {
-                listeners.set(listener, notifyGen);
-                listener();
-              }
-            }
+            notifyListeners();
           });
         }
       }

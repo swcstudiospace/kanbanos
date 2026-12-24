@@ -129,9 +129,10 @@ export function isLiveSubstrateMcpEntryStillPresent(entry: unknown): boolean {
         : undefined;
   // F-3/F-5: a parseable URL cleared by isBuiltInSubstrateMcpEntry is provably
   // distinct (e.g. user server on 9999). A URL-less entry (the real
-  // listMcpServers() projection) cannot prove revocation — it may be the
-  // built-in 7410 entry served from a stale last-good snapshot — so it fails
-  // closed as still-present/unverifiable instead of passing verification.
+  // listMcpServers() projection) is likewise not provably the built-in 7410
+  // entry: a distinct user entry looks identical there, so URL-less does NOT
+  // count as still-live (provable-only); revocation of the built-in is proven
+  // by the URL-aware config path (removeSubstrateMcpEntry / re-prepare).
   if (url !== undefined) {
     try {
       new URL(url);
@@ -140,7 +141,7 @@ export function isLiveSubstrateMcpEntryStillPresent(entry: unknown): boolean {
       return true;
     }
   }
-  return true;
+  return false;
 }
 
 export async function verifySubstrateMcpEntryRevoked(app: {

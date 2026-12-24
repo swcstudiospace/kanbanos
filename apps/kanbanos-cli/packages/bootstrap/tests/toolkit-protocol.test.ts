@@ -60,11 +60,11 @@ describe("toolkit/snapshot", () => {
 });
 
 describe("isLiveSubstrateMcpEntryStillPresent (F-3)", () => {
-  it("provably distinct parseable URL proves revocation; built-in/URL-less still fail closed", () => {
+  it("provably distinct parseable URL proves revocation; URL-less is not provably live", () => {
     expect(isLiveSubstrateMcpEntryStillPresent({ type: "http", url: "http://127.0.0.1:9999/" })).toBe(false);
     expect(isLiveSubstrateMcpEntryStillPresent({ type: "http", url: "http://127.0.0.1:7410/" })).toBe(true);
-    expect(isLiveSubstrateMcpEntryStillPresent({ type: "http" })).toBe(true); // F-3/F-5: URL-less cannot prove revocation (fail closed)
-    expect(isLiveSubstrateMcpEntryStillPresent({ transport: "http", status: "connected" })).toBe(true); // F-3/F-5: real URL-less projection fails closed
+    expect(isLiveSubstrateMcpEntryStillPresent({ type: "http" })).toBe(false); // F-3: URL-less cannot prove the built-in entry
+    expect(isLiveSubstrateMcpEntryStillPresent({ transport: "http", status: "connected" })).toBe(false); // F-3: real URL-less projection is not provably live
     expect(isLiveSubstrateMcpEntryStillPresent({ type: "stdio", command: "mine" })).toBe(false);
     expect(isLiveSubstrateMcpEntryStillPresent(undefined)).toBe(false);
   });

@@ -15,7 +15,8 @@
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { connect, createServer, type Socket } from "node:net";
+import { Agent, request as httpRequest } from "node:http";
+import { createServer, type Socket } from "node:net";
 
 import type { SwarmQuarantinedEntry, SwarmRoster } from "./swarm-roster.js";
 import type { ToolkitToolState } from "./toolkit-state.js";

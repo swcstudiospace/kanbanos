@@ -189,3 +189,80 @@ it("F-4: persistent prepare failure warns once per distinct failure, then re-arm
     watchers.length = 0;
   }
 });
+
+it.each([
+  { type: "http", url: "http://127.0.0.1:9999/" } as never,
+  { type: "http" } as never,
+])("F-2: prepare failure keeps a provably distinct/URL-less substrate entry %s", async (entry) => {
+  const root = await mkdtemp(join(tmpdir(), "mcp-distinct-substrate-"));
+  const config = join(root, "config.json");
+  await writeFile(config, JSON.stringify({ mcp: { servers: {} } }));
+  let broken = false;
+  const source = await createDynamicMcpConfigSource({
+    configPaths: [config],
+    userConfigPath: config,
+    pluginStorageRoot: join(root, "plugins"),
+    pluginRoots: [],
+    workingDirectory: root,
+    prepare: (servers, _pluginServers, enabled) => {
+      if (broken) throw new Error("prepare boom");
+      return { enabled, servers: { ...servers, substrate: entry } };
+    },
+  });
+  try {
+    expect(source.getSnapshot().servers.substrate).toBeDefined();
+    broken = true;
+    expect(source.getSnapshot().servers.substrate).toBeDefined();
+  } finally {
+    source.close();
+    await rm(root, { recursive: true, force: true });
+    watchers.length = 0;
+  }
+});
+
+it("F-4: a throwing listener neither blocks others nor is marked seen; a later change re-notifies it", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mcp-throwing-listener-"));
+  const config = join(root, "config.json");
+  await writeFile(config, JSON.stringify({ mcp: { servers: {} } }));
+  let path = "/none";
+  const source = await createDynamicMcpConfigSource({
+    configPaths: [config],
+    userConfigPath: config,
+    pluginStorageRoot: join(root, "plugins"),
+    pluginRoots: [],
+    workingDirectory: root,
+    prepare: (servers, _pluginServers, enabled) => ({
+      enabled,
+      servers:
+        path === "/none"
+          ? servers
+          : { ...servers, substrate: { type: "http", url: `http://127.0.0.1:7410${path}` } as never },
+    }),
+  });
+  try {
+    let throwerCalls = 0;
+    let goodCalls = 0;
+    source.subscribe(() => {
+      throwerCalls += 1;
+      throw new Error("listener boom");
+    });
+    source.subscribe(() => {
+      goodCalls += 1;
+    });
+    source.getSnapshot(); // no change yet: nobody notified
+    path = "/";
+    source.getSnapshot(); // first distinct snapshot (substrate appears)
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(throwerCalls).toBe(1);
+    expect(goodCalls).toBe(1);
+    path = "/v2";
+    source.getSnapshot(); // second distinct snapshot re-notifies the thrower
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(throwerCalls).toBe(2);
+    expect(goodCalls).toBe(2);
+  } finally {
+    source.close();
+    await rm(root, { recursive: true, force: true });
+    watchers.length = 0;
+  }
+});
