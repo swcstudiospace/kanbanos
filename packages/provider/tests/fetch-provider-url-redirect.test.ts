@@ -55,6 +55,27 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     expect(bodies).toEqual(["payload", "payload", "payload"]);
   });
 
+  it("cancels redirect response bodies before the next hop (F-5)", async () => {
+    let cancelled = false;
+    let hop = 0;
+    globalThis.fetch = (async () => {
+      hop += 1;
+      if (hop === 1) {
+        const body = new ReadableStream<Uint8Array>({
+          pull() {},
+          cancel() {
+            cancelled = true;
+          },
+        });
+        return new Response(body, { status: 307, headers: { location: "/v1/next" } });
+      }
+      return new Response("ok", { status: 200 });
+    }) as typeof fetch;
+    const response = await fetchLocalProviderUrl("http://127.0.0.1:11434/v1", { method: "GET" });
+    expect(response.status).toBe(200);
+    expect(cancelled).toBe(true);
+  });
+
   it("rejects a literal private-IP public target (F-1)", async () => {
     globalThis.fetch = vi.fn() as typeof fetch;
     await expect(
@@ -160,6 +181,7 @@ describe("fetchProviderUrl streaming redirect replay", () => {
       "https://[0100::5efe:808:808]/v1",
       "https://[fd00::5efe:808:808]/v1",
       "https://[fd00:ec2::254]/v1",
+      "https://[2001:db8::1]/v1",
       "https://[2001:0:a9fe:a9fe::]/v1",
       "https://[2001:0:808:808:0:0:5601:5601]/v1",
     ]) {

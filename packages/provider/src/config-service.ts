@@ -202,6 +202,7 @@ function classifyIpv6Groups(groups: readonly number[]): "blocked" | "local" | "o
       (g0 & 0xffc0) === 0xfec0 ||
       (g0 & 0xff00) === 0xff00 ||
       (g0 & 0xff00) === 0x0100 ||
+      (g0 === 0x2001 && g1 === 0x0db8) ||
       isEc2Metadata
     ) {
       classifications.push("blocked");
@@ -757,6 +758,15 @@ function withInitOverrides(
  * here — awaiting before returning the Response would deadlock streaming
  * callers that cannot read the body yet.
  */
+/** A manual redirect hop must free its socket before the next pinned hop reuses the per-request dispatcher pool; best-effort so it never masks the redirect. */
+async function cancelRedirectResponseBody(response: Response): Promise<void> {
+  try {
+    await response.body?.cancel();
+  } catch {
+    // Best-effort disposal.
+  }
+}
+
 function closePinnedDispatchers(cache: Map<string, unknown> | undefined): void {
   if (!cache) return;
   for (const dispatcher of new Set(cache.values())) {
@@ -1396,6 +1406,7 @@ export async function fetchLocalProviderUrl(
       if (![301, 302, 303, 307, 308].includes(response.status)) return finish(response);
       const location = response.headers.get("location");
       if (!location) return finish(response);
+      await cancelRedirectResponseBody(response);
       if (hop === 5) throw new Error("本地供应商重定向过多");
       const previousUrl = current;
       current = assertValidLocalRedirectTarget(current, location, options.configuredBasePath);
@@ -1480,6 +1491,7 @@ export async function fetchProviderUrl(
       if (![301, 302, 303, 307, 308].includes(response.status)) return finish(response);
       const location = response.headers.get("location");
       if (!location) return finish(response);
+      await cancelRedirectResponseBody(response);
       if (hop === 5) throw new Error("供应商重定向过多");
       const resolved = new URL(location, current);
       if (resolved.username || resolved.password) throw new Error(`供应商重定向无效: ${resolved}`);

@@ -528,7 +528,11 @@ export class AiSdkModelExecution {
                 { address: "::1", family: 6 },
               ];
             }
-            return dns.lookup(target.hostname, {
+            const lookupHost =
+              target.hostname.startsWith("[") && target.hostname.endsWith("]")
+                ? target.hostname.slice(1, -1)
+                : target.hostname;
+            return dns.lookup(lookupHost, {
               all: true,
               verbatim: true,
               signal: hopSignal,
@@ -557,9 +561,8 @@ export class AiSdkModelExecution {
         }>);
       return fetchProviderUrl(isLocal ? "local" : undefined, url, effectiveInit, {
         assertDestination,
-        ...(isLocal
-          ? { configuredBasePath: configuredBasePathValue ?? "" }
-          : {
+        ...(isLocal ? { configuredBasePath: configuredBasePathValue ?? "" } : {}),
+        ...({
               // F-79: pin via an undici dispatcher whose lookup returns only
               // the validated addresses, keeping the original hostname for
               // TLS SNI/certificate verification and virtual-host routing.

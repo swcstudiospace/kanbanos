@@ -25,6 +25,7 @@ describe("public egress IP classifier", () => {
     ["192.0.2.1", "documentation IPv4 address"],
     ["198.51.100.1", "documentation IPv4 address"],
     ["203.0.113.1", "documentation IPv4 address"],
+    ["2001:db8::1", "documentation IPv6 address"],
     ["240.0.0.1", "reserved IPv4 address"],
     ["255.255.255.255", "reserved IPv4 address"],
   ])("blocks non-public address %s", (address, reason) => {
