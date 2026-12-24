@@ -146,7 +146,7 @@ function parseIpv6Groups(hostnameRaw: string): readonly number[] | null {
   if (!left || (halves.length === 2 && !right)) return null;
   if (halves.length === 1) return left.length === 8 ? left : null;
   const missing = 8 - left.length - (right?.length ?? 0);
-  return missing >= 0 ? [...left, ...Array<number>(missing).fill(0), ...(right ?? [])] : null;
+  return missing >= 1 ? [...left, ...Array<number>(missing).fill(0), ...(right ?? [])] : null;
 }
 
 function classifyIpv4Octets(octets: readonly number[]): "blocked" | "local" | "other" {

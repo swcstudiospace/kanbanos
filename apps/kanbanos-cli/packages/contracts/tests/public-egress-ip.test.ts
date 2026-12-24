@@ -93,6 +93,18 @@ describe("public egress IP classifier", () => {
     expect(getPublicEgressIpBlockReason("8.8.8.8%eth0")).toMatchObject({ reason: "zone-id IP address" });
     expect(getPublicEgressIpBlockReason("2606:4700:4700::1111%eth0")).toMatchObject({ reason: "zone-id IP address" });
     expect(getPublicEgressIpBlockReason("fe80::1%25eth0")).toMatchObject({ reason: "zone-id IP address" });
+    // Bare trailing % is still zone-id syntax (fail closed, F-2).
+    expect(getPublicEgressIpBlockReason("8.8.8.8%")).toMatchObject({ reason: "zone-id IP address" });
+    expect(getPublicEgressIpBlockReason("2606:4700:4700::1111%")).toMatchObject({ reason: "zone-id IP address" });
+  });
+
+  it("rejects :: compressing zero groups", () => {
+    expect(getPublicEgressIpBlockReason("1:2:3:4:5:6:7:8::")).toMatchObject({
+      reason: "unparseable IPv6 address",
+    });
+    expect(getPublicEgressIpBlockReason("::1:2:3:4:5:6:7:8")).toMatchObject({
+      reason: "unparseable IPv6 address",
+    });
   });
 
   it("keeps trailing dots on IPv6 literals and shorthand grammar strict (F-1/F-5)", () => {

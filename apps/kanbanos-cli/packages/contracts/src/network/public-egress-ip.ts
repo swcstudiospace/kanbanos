@@ -156,7 +156,7 @@ export function getPublicEgressIpBlockReason(value: string): PublicEgressIpBlock
   // F-7: any zone-id literal blocks at this layer, even a public bare
   // address — dialing via a zone interface bypasses pinned egress.
   const rawForZone = normalizeIpAddressLiteral(value);
-  if (/%(?:25)?[^\s]/.test(rawForZone) && rawForZone.includes("%")) {
+  if (rawForZone.includes("%")) {
     return { reason: "zone-id IP address", version };
   }
 
@@ -239,7 +239,7 @@ function parseIpv6Groups(value: string): readonly number[] | null {
   if (!left || (halves.length === 2 && !right)) return null;
   if (halves.length === 1) return left.length === 8 ? left : null;
   const missing = 8 - left.length - (right?.length ?? 0);
-  return missing >= 0 ? [...left, ...Array<number>(missing).fill(0), ...(right ?? [])] : null;
+  return missing >= 1 ? [...left, ...Array<number>(missing).fill(0), ...(right ?? [])] : null;
 }
 
 /**

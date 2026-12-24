@@ -395,7 +395,9 @@ export class AiSdkModelExecution {
           // F-3: never copy arbitrary/forged init expandos (dispatcher);
           // only allowlisted extension fields ride along.
           for (const key of ["scheduler", "priority", "window", "proxy"] as const) {
-            const value = (init as unknown as Record<string, unknown>)[key];
+            const value =
+              (init as unknown as Record<string, unknown>)[key] ??
+              (input as unknown as Record<string, unknown>)[key];
             if (value !== undefined && !(key in mergedInit)) mergedInit[key] = value;
           }
           delete mergedInit.dispatcher;
