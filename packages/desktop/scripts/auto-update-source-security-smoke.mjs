@@ -684,11 +684,30 @@ assert.doesNotMatch(
   /\bReflect\s*\.\s*get\s*\([^)]*(?:resolveKanbanOS|Authorization|options)/i,
   "F-20: no Reflect.get resolver/Authorization access",
 );
+// F-13 (this round): narrow destructuring guard — the name must be followed
+// by `,`/`}`/`:`/`=` (shorthand, rename, or default), never by `?:` (the
+// legitimate type/interface field declaration). The old /[^}]*name/ shape
+// spanned preceding fields/newlines and conflated that declaration with an
+// executable destructure.
+const resolverDestructurePattern = /\{[^}]*\bresolveKanbanOSJwtToken\b\s*(?:[,}:]|=(?!=))/;
 assert.doesNotMatch(
   strippedSrc,
-  /\{\s*[^}]*\bresolveKanbanOSJwtToken\b/,
-  "F-20: no destructuring of the credential resolver (incl. rename)",
+  resolverDestructurePattern,
+  "F-20/F-13: no destructuring of the credential resolver (incl. rename)",
 );
+for (const synthetic of [
+  "interface Opts { other: string; resolveKanbanOSJwtToken?: Resolver; }",
+  "type Opts = { resolveKanbanOSJwtToken?: Resolver };",
+]) {
+  assert.doesNotMatch(synthetic, resolverDestructurePattern, "F-13: type declaration must not match the destructuring guard");
+}
+for (const synthetic of [
+  "const { resolveKanbanOSJwtToken } = options;",
+  "const { resolveKanbanOSJwtToken: r } = options;",
+  "function f({ resolveKanbanOSJwtToken: r }) {}",
+]) {
+  assert.match(synthetic, resolverDestructurePattern, "F-13: executable destructure (incl. rename) must match the guard");
+}
 assert.doesNotMatch(
   strippedSrc,
   /\[\s*["'`][^"'`]*["'`]\s*\+\s*["'`]/,

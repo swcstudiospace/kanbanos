@@ -95,14 +95,14 @@ const hasWindowsShellExpansion = (value) => {
       const close = value.indexOf(delimiter, i + 1);
       if (close < 0) continue;
       const inner = value.slice(i + 1, close);
-      // F-12: cmd.exe pairs delimiters sequentially on the joined line and
-      // expands %...% regardless of the inner text's first character, so
-      // the nearest-pair scan must not whitelist digit/space/other-start
-      // inners (the actual cmd pairing may differ from any single pair
-      // examined here). Any paired non-empty inner fails closed; a single
-      // solitary delimiter (no closing pair) still passes.
-      if (inner !== "") return true;
-      if (inner === "") return true;
+      // F-15 (this round): scan every delimiter position for overlapping
+      // pairs, but reject only expansions cmd.exe actually performs:
+      // %% / ! (empty inner, for-loop form) and paired %VAR% / !VAR!
+      // whose name starts with a letter/underscore. Benign pairs whose
+      // inner starts with a digit/space (`a%20b%20c`, `100% 50%`) are
+      // URL escapes / percentages, not variable expansions, and pass;
+      // overlapping pairs are still seen (`%20%PATH%` -> `%PATH%`).
+      if (inner === "" || /^[A-Za-z_]/.test(inner)) return true;
     }
   }
   return false;
@@ -113,11 +113,22 @@ const hasWindowsShellExpansion = (value) => {
 const windowsShellNeedsQuotePattern = /[\s&|<>^]/;
 const hasUnsafeWindowsShellChars = (value) =>
   windowsShellUnsafePattern.test(value) || hasWindowsShellExpansion(value);
+// F-16 (this round): BREAKING CHANGE — the legacy allowWindowsEnvExpansion /
+// allowEnvExpansionChars opt-in is removed, not silently ignored. Passing it
+// now fails with an explicit migration error instead of a generic paired-%
+// throw or a silent no-op. Migration: do not pass paired %VAR% / !VAR! args
+// through cmd.exe; percent-encode literals (benign digit/space-start pairs
+// such as %20 pass), resolve the value in Node, or spawn the executable
+// directly without a shell.
+function throwIfLegacyEnvExpansionOptIn(options) {
+  if (options?.allowWindowsEnvExpansion || options?.allowEnvExpansionChars) {
+    throw new Error(
+      "BREAKING CHANGE: allowWindowsEnvExpansion/allowEnvExpansionChars opt-in removed — paired %VAR% args are always refused for cmd.exe; migrate by percent-encoding literals, resolving values in Node, or spawning without a shell",
+    );
+  }
+}
 export function quoteArgsForWindowsShell(args, options = {}) {
-  // F-15: no allowWindowsEnvExpansion opt-in remains for args either —
-  // cmd.exe expands paired %VAR% even inside quotes, so forwarding any
-  // caller opt-in silently reintroduces executable substitution.
-  void options;
+  throwIfLegacyEnvExpansionOptIn(options);
   const allowEnvExpansion = false;
   const quotedArgs = args.map((arg) => {
     // F-15: the declared contract is string args; a numeric/boolean (or any
@@ -1235,10 +1246,11 @@ export function resolveWindowsShellSpawn(command, options = {}) {
 }
 
 export function runCommand(command, args, options = {}) {
-  // F-11: strip caller `shell`/`allowCallerNamedPath`/`allowWindowsEnvExpansion`
+  // F-11/F-16: strip caller `shell`/`allowCallerNamedPath`/`allowWindowsEnvExpansion`
   // before spreading into spawnSync — the resolved shell (or its absence for a
   // direct .exe) is authoritative, `shell: undefined` must never be emitted,
-  // and the env-expansion opt-in is consumed only by quoteArgsForWindowsShell.
+  // and the legacy env-expansion opt-in is rejected explicitly (BREAKING
+  // CHANGE, see throwIfLegacyEnvExpansionOptIn) instead of threaded silently.
   const {
     shell: _callerShell,
     allowCallerNamedPath: _optIn,
@@ -1269,9 +1281,9 @@ export function runCommand(command, args, options = {}) {
     const resolved = resolveWindowsShellSpawn(command, options);
     spawnCommand = resolved.command;
     shellOptions = resolved.shell ? { shell: resolved.shell } : {};
-    spawnArgs = resolved.shell
-      ? quoteArgsForWindowsShell(args, { allowWindowsEnvExpansion: _allowWindowsEnvExpansion })
-      : args;
+    // F-16: legacy opt-in rejected explicitly; not threaded as a no-op.
+    if (resolved.shell) throwIfLegacyEnvExpansionOptIn({ allowWindowsEnvExpansion: _allowWindowsEnvExpansion });
+    spawnArgs = resolved.shell ? quoteArgsForWindowsShell(args) : args;
     // F-15: a lone % in the command can pair with a % in the first arg on
     // the joined cmd line — check command+args together, not args alone.
     if (resolved.shell && hasWindowsShellExpansion(`${spawnCommand} ${spawnArgs.join(" ")}`)) {
@@ -1324,9 +1336,9 @@ export function runCommandAndReadStdout(command, args, options = {}) {
     const resolved = resolveWindowsShellSpawn(command, options);
     spawnCommand = resolved.command;
     shellOptions = resolved.shell ? { shell: resolved.shell } : {};
-    spawnArgs = resolved.shell
-      ? quoteArgsForWindowsShell(args, { allowWindowsEnvExpansion: _allowWindowsEnvExpansion })
-      : args;
+    // F-16: legacy opt-in rejected explicitly; not threaded as a no-op.
+    if (resolved.shell) throwIfLegacyEnvExpansionOptIn({ allowWindowsEnvExpansion: _allowWindowsEnvExpansion });
+    spawnArgs = resolved.shell ? quoteArgsForWindowsShell(args) : args;
     // F-15: joined command+args pairing check (see runCommand).
     if (resolved.shell && hasWindowsShellExpansion(`${spawnCommand} ${spawnArgs.join(" ")}`)) {
       throw new Error(

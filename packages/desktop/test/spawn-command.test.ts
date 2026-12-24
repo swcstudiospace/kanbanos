@@ -78,8 +78,13 @@ describe("Windows shell command quoting", () => {
     for (const ok of ["100%", "a!b", "C:\\dir!tools\\x", "%PATH", "%20", "https://x/%20y"]) {
       expect(quoteArgsForWindowsShell([ok])).toEqual([ok]);
     }
-    // F-12: ANY paired %...% (digit/space-start inner included) fails closed.
-    expect(() => quoteArgsForWindowsShell(["a%20b%20c"])).toThrow();
+    // F-15 (this round): benign digit/space-start pairs (two %20 URL
+    // escapes) are not variable expansions and pass; overlapping pairs
+    // forming a real %VAR% (%20%PATH% -> %PATH%) still throw below.
+    expect(quoteArgsForWindowsShell(["a%20b%20c"])).toEqual(["a%20b%20c"]);
+    expect(quoteArgsForWindowsShell(["https://x/%20a%20b%20c"])).toEqual([
+      "https://x/%20a%20b%20c",
+    ]);
     expect(() => quoteArgsForWindowsShell(["%20%PATH%"])).toThrow();
     expect(() => quoteArgsForWindowsShell(["%a/b%"])).toThrow();
     // F-15: batch positionals reject even as the sole % on the line.
@@ -151,8 +156,17 @@ describe("Windows shell command quoting", () => {
     // (`%foo "a % b" bar%` forms paired expansions) and must fail closed.
     expect(() => quoteArgsForWindowsShell(["%foo", "a % b", "bar%"])).toThrow();
     expect(() => quoteArgsForWindowsShell(["!foo", "a ! b", "bar!"])).toThrow();
-    // F-12: joined pairs fail closed regardless of inner start char.
-    expect(() => quoteArgsForWindowsShell(["100%", "50%"])).toThrow();
+    // F-15 (this round): joined benign pairs (digit/space-start inner:
+    // "100% 50%", trailing-% arg + leading-% arg whose joined inner starts
+    // with a space) are not expansions and pass; letter-start joined
+    // pairs (%PATH + x%) still throw above.
+    expect(quoteArgsForWindowsShell(["100%", "50%"])).toEqual(["100%", "50%"]);
+    expect(quoteArgsForWindowsShell(["100%", "%20x"])).toEqual(["100%", "%20x"]);
+    // F-16 (this round): the legacy opt-in is an explicit BREAKING CHANGE
+    // error naming the migration, not a silent no-op or generic throw.
+    expect(() => quoteArgsForWindowsShell(["%PATH%"], { allowWindowsEnvExpansion: true })).toThrow(
+      /BREAKING CHANGE.*allowWindowsEnvExpansion/,
+    );
     // F-13 (this round): non-string commands fail closed, never coerced raw.
     expect(() => quoteWindowsShellCommand(42 as never)).toThrow();
     expect(() => quoteWindowsShellCommand({} as never)).toThrow();

@@ -34,14 +34,16 @@ if (process.argv.includes("--platform-leg")) {
   if (process.platform === "linux") process.argv.push("--appimage");
   else if (process.platform === "win32") process.argv.push("--nsis");
   else {
-    // F-12: platform-scoped SKIP (reported separately), never a hard FAIL —
-    // macOS has no AppImage/NSIS packaging, so the headline gate must be
-    // able to pass there on the legs it can run. Standalone
-    // --appimage/--nsis remain fail-loud off-platform.
+    // F-12 (this round): FAIL LOUD, never SKIP+pass — a green headline gate
+    // with no AppImage/NSIS evidence is exactly the false-green this leg
+    // exists to prevent. On macOS run the default generic leg directly;
+    // cite AppImage/NSIS evidence only from a Linux/win32 --platform-leg
+    // (or standalone :appimage/:nsis) run. Legacy --*-if-* flags keep
+    // their restored SKIP+pass contract and are never platform evidence.
     console.log(
-      `SKIP auto-update-source-security-behavioral-smoke (platform-leg): no AppImage/NSIS leg on ${process.platform}`,
+      `FAIL auto-update-source-security-behavioral-smoke (platform-leg): no AppImage/NSIS leg on ${process.platform} — headline gate requires a linux or win32 runner for platform evidence`,
     );
-    process.exit(0);
+    process.exit(1);
   }
 }
 const variant =
@@ -184,7 +186,10 @@ async function settle(predicate) {
   // Require BOTH the signature stable AND the predicate continuously held
   // for a full 1500ms window (predicateHeldSince resets on any drop, and
   // dropping the predicate also resets the stability clock).
-  const WINDOW = 1000;
+  // F-14 (this round): WINDOW/deadline/comment must agree (1500ms / 5s) —
+  // the previous 1000ms/4000ms code under a 1500ms/5s comment both misled
+  // tuning and shrank the stability window the late-call race needs.
+  const WINDOW = 1500;
   const signature = () => JSON.stringify(getAutoUpdaterState()) + '|' + wire.length + '|' + globalThis.__smokeLogs.length + '|' + tokenCalls;
   let last = signature(); let since = Date.now();
   // F-14: 5s per-settle budget (window 1.5s); predicate held at entry
@@ -194,7 +199,7 @@ async function settle(predicate) {
   // condition and body and reset both clocks on a predicate rise, so a
   // flapping updater could loop to the deadline even once the final state
   // was correct.
-  const deadline = Date.now() + 4000;
+  const deadline = Date.now() + 5000;
   let predicateHeldSince = predicate ? (predicate() ? Date.now() : null) : Date.now();
   for (;;) {
     const now = Date.now();
@@ -206,7 +211,7 @@ async function settle(predicate) {
       else if (!held) { predicateHeldSince = null; since = now; }
     }
     if (now - since >= WINDOW && (!predicate || (held && predicateHeldSince !== null && now - predicateHeldSince >= WINDOW))) break;
-    if (now > deadline) throw new Error('settle timed out after 4s; state=' + last);
+    if (now > deadline) throw new Error('settle timed out after 5s; state=' + last);
     await new Promise((d) => setTimeout(d, 50));
   }
 }
@@ -262,10 +267,16 @@ try {
   const feedsAfterFirstSettle = capturedFeeds.length;
   const tokenCallsAfterFirstSettle = tokenCalls;
   await settle();
+  // F-14 (this round): third full-window quiescence check — counts are
+  // re-read only after it, so a background resolver/feed call landing
+  // just after the second window cannot be missed by the snapshot.
+  const feedsAfterSecondSettle = capturedFeeds.length;
+  const tokenCallsAfterSecondSettle = tokenCalls;
+  await settle();
   packagedTokenCalls = tokenCalls - packagedBefore;
   packagedGitHubFeed = capturedFeeds[0] ?? null;
   packagedFeedCount = capturedFeeds.length;
-  if (packagedFeedCount !== feedsAfterFirstSettle || tokenCalls !== tokenCallsAfterFirstSettle) {
+  if (packagedFeedCount !== feedsAfterFirstSettle || packagedFeedCount !== feedsAfterSecondSettle || tokenCalls !== tokenCallsAfterFirstSettle || tokenCalls !== tokenCallsAfterSecondSettle) {
     packagedGitHubFeed = { ...(packagedGitHubFeed ?? {}), error: 'late feed/token call after first settle window' };
   }
   packagedAutoDownload = autoUpdater.autoDownload;
@@ -303,22 +314,52 @@ if (process.env.KANBANOS_BEHAVIORAL_VARIANT === 'nsis' && process.platform === '
   const setInstallerPath = (p) => { try { Object.defineProperty(autoUpdater, 'installerPath', { value: p, configurable: true, writable: true }); } catch { autoUpdater.installerPath = p; } };
   const clickInstall = async () => { const h = globalThis.__smokeInstallHandlers.get('kanbanos:quit-and-install-update'); if (!h) return 'no-install-handler'; try { await h(); return null; } catch (e) { return String((e && e.message) || e); } };
   const refreshDownloaded = async () => { mode = 'present'; try { await autoUpdater.checkForUpdates(); } catch {} await settle(); if (getAutoUpdaterState().kind === 'update-available') { try { await downloadAvailableUpdate('smoke-nsis-runtime'); } catch {} await settle(); } };
-  await refreshDownloaded();
+  // F-11 (this round): behavioral native/PS verdict scenarios through the
+  // real verifyWindowsUpdateInstaller (banner mock verdicts, same path).
+  // Failure scenarios first (each preceded by refreshDownloaded); the
+  // single success flow is last: retryable-unavailable -> PS error
+  // (unavailable, retryable state retained) -> retry click with NO
+  // intervening refresh/download -> native valid -> prepare -> install.
   const setPackaged = (v) => { try { Object.defineProperty(app, 'isPackaged', { value: v, configurable: true }); } catch {} };
+  const runScenario = async (native, ps) => {
+    await refreshDownloaded();
+    setPackaged(true);
+    setInstallerPath(resolve(root, 'update.exe'));
+    globalThis.__mockNativeVerdict = native;
+    globalThis.__mockPsVerdict = ps;
+    const nativeBefore = globalThis.__mockVerifyCalls?.native.length ?? 0;
+    const psBefore = globalThis.__mockVerifyCalls?.ps.length ?? 0;
+    runtimeOrder.length = 0; globalThis.__smokeLogs.length = 0;
+    const rejected = await clickInstall();
+    await settle();
+    return { installOrder: runtimeOrder.join(','), rejected, verificationKind: getAutoUpdaterState().installVerification?.kind ?? null, logs: [...globalThis.__smokeLogs], nativeCalls: (globalThis.__mockVerifyCalls?.native.length ?? 0) - nativeBefore, psCalls: (globalThis.__mockVerifyCalls?.ps.length ?? 0) - psBefore, psSawInstaller: (globalThis.__mockVerifyCalls?.ps.slice(psBefore).join('\n') ?? '').includes('update.exe') };
+  };
+  nsisRuntime.invalid = await runScenario({ error: 'native helper absent' }, { value: { status: 2, subject: '' } });
+  const emptySigner = await runScenario({ value: { result: 'valid', subject: '  ' } }, { value: { status: 0, subject: 'CN=PS' } });
+  const nativeInvalid = await runScenario({ value: { result: 'invalid', code: 0x800b0100 } }, { value: { status: 0, subject: 'CN=PS' } });
+  const retryablePsInvalid = await runScenario({ value: { result: 'unavailable', code: 0x800b010e } }, { value: { status: 3, subject: '' } });
+  const nonRetryable = await runScenario({ value: { result: 'unavailable', code: 0x800b0004 } }, { value: { status: 0, subject: 'CN=PS' } });
+  const psUnknownStatus = await runScenario({ value: { result: 'unavailable', code: 0x80092013 } }, { value: { status: 1, subject: '' } });
+  // Retry-without-redownload flow (retryable 0x80092013 -> PS error ->
+  // unavailable; second click, no refresh/wire, native valid -> install).
   setPackaged(true);
   setInstallerPath(resolve(root, 'update.exe'));
+  globalThis.__mockNativeVerdict = { value: { result: 'unavailable', code: 0x80092013 } };
+  globalThis.__mockPsVerdict = { error: 'powershell query failed' };
+  const retryNativeBefore = globalThis.__mockVerifyCalls?.native.length ?? 0;
+  const retryPsBefore = globalThis.__mockVerifyCalls?.ps.length ?? 0;
   runtimeOrder.length = 0; globalThis.__smokeLogs.length = 0;
-  const invalidRejected = await clickInstall();
+  await clickInstall();
   await settle();
-  nsisRuntime.invalid = { installOrder: runtimeOrder.join(','), rejected: invalidRejected, verificationKind: getAutoUpdaterState().installVerification?.kind ?? null, logs: [...globalThis.__smokeLogs] };
-  setPackaged(false);
-  await refreshDownloaded();
-  setPackaged(true);
-  setInstallerPath('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe');
-  runtimeOrder.length = 0; globalThis.__smokeLogs.length = 0;
-  const validRejected = await clickInstall();
+  const retryFirstKind = getAutoUpdaterState().installVerification?.kind ?? null;
+  const retryFirstPsSawInstaller = (globalThis.__mockVerifyCalls?.ps.slice(retryPsBefore).join('\n') ?? '').includes('update.exe');
+  const wireBeforeRetry = wire.length;
+  globalThis.__mockNativeVerdict = { value: { result: 'valid', subject: 'CN=KanbanOS' } };
+  runtimeOrder.length = 0;
+  const retryRejected = await clickInstall();
   await settle();
-  nsisRuntime.valid = { installOrder: runtimeOrder.join(','), rejected: validRejected, verificationKind: getAutoUpdaterState().installVerification?.kind ?? null, logs: [...globalThis.__smokeLogs] };
+  nsisRuntime.valid = { installOrder: runtimeOrder.join(','), rejected: retryRejected, verificationKind: getAutoUpdaterState().installVerification?.kind ?? null, logs: [...globalThis.__smokeLogs] };
+  nsisRuntime.detailed = { emptySigner, nativeInvalid, retryablePsInvalid, nonRetryable, psUnknownStatus, retryFirstKind, retryFirstPsSawInstaller, retryNativeCalls: (globalThis.__mockVerifyCalls?.native.length ?? 0) - retryNativeBefore, retryWireDelta: wire.length - wireBeforeRetry };
   setPackaged(false);
 }
 const result = {
@@ -347,7 +388,54 @@ writeFileSync(resolve(root, 'result.json'), JSON.stringify(result, null, 2));
 server.close(); app.exit(0);
 `;
 
+// F-11 (this round): banner-installed execFile mock (same pattern as the
+// update-window-background-download e2e fixture) driving the REAL
+// verifyWindowsUpdateInstaller code path: native helper verdicts
+// (valid/invalid/unavailable+trust-code, helper error) and PowerShell
+// fallback verdicts (status/subject, PS error) — never invoked unless a
+// scenario sets globalThis.__mockNativeVerdict/__mockPsVerdict.
+function mockNativeAndPowerShellVerify() {
+  const cp = require("node:child_process");
+  const fs = require("node:fs");
+  globalThis.__mockVerifyCalls = { native: [], ps: [] };
+  const orig = cp.execFile;
+  cp.execFile = new Proxy(orig, {
+    apply(target, receiver, invocation) {
+      const [file, args, , callback] = invocation;
+      const base = String(file);
+      if (base.endsWith("kanbanos-update-signature.exe")) {
+        globalThis.__mockVerifyCalls.native.push(args[0]);
+        const v = globalThis.__mockNativeVerdict;
+        if (!v) return Reflect.apply(target, receiver, invocation);
+        setImmediate(() => {
+          if (v.error) callback(new Error(v.error));
+          else callback(null, JSON.stringify(v.value), "");
+        });
+        return;
+      }
+      if (base === "powershell.exe" || base.endsWith("powershell.exe")) {
+        const v = globalThis.__mockPsVerdict;
+        if (!v) return Reflect.apply(target, receiver, invocation);
+        const ei = args.indexOf("-EncodedCommand");
+        const script = ei >= 0 ? Buffer.from(String(args[ei + 1]), "base64").toString("utf16le") : "";
+        globalThis.__mockVerifyCalls.ps.push(script);
+        setImmediate(() => {
+          if (v.error) { callback(new Error(v.error)); return; }
+          const m = script.match(/\$kanbanosSignatureOutput='((?:[^']|'')*)'/);
+          if (m) {
+            try { fs.writeFileSync(m[1].replace(/''/g, "'"), JSON.stringify(v.value)); }
+            catch (e) { callback(e); return; }
+          }
+          callback(null, "", "");
+        });
+        return;
+      }
+      return Reflect.apply(target, receiver, invocation);
+    },
+  });
+}
 await build({
+  banner: { js: variant === "nsis" ? `(${mockNativeAndPowerShellVerify.toString()})();` : "" },
   stdin: {
     resolveDir: desktopDir,
     sourcefile: "update-source-security-fixture.mjs",
@@ -448,10 +536,10 @@ child.stderr?.on("data", (c) => {
 });
 try {
   await new Promise((resolveExit, reject) => {
-    // F-17: per-leg budgets are enforced by settle() (4s deadline each);
-    // this outer timer is only a backstop covering settle worst-cases
-    // (~25 × 4s ≈ 100s) plus downloads/checks on a loaded CI runner, so
-    // a hung updater fails in 240s instead of burning 600s.
+    // F-17/F-14: per-leg budgets are enforced by settle() (5s deadline,
+    // 1500ms window each); this outer timer is only a backstop covering
+    // settle worst-cases (~25 × 5s ≈ 125s) plus downloads/checks on a
+    // loaded CI runner, so a hung updater fails in 240s instead of 600s.
     const timer = setTimeout(() => {
       child.kill();
       reject(new Error("behavioral smoke timed out"));
@@ -740,5 +828,30 @@ if (variant === "nsis" && result.platform === "win32") {
     /trying Windows PowerShell signature verification once/,
     "--nsis runtime: PowerShell fallback must run on the signed fixture",
   );
+  // F-11 (this round): behavioral verdict-matrix assertions — codes and
+  // mappings are exercised through the real verify code path, so a wrong
+  // RETRYABLE_NATIVE_TRUST_CODES membership, inverted invalid/unavailable
+  // mapping, or broken checkedSigner cannot hide behind source snippets.
+  const d = result.nsisRuntime.detailed;
+  assert.ok(d, "--nsis runtime: detailed verdict scenarios must run");
+  assert.equal(d.emptySigner.installOrder, "", "F-11: native valid with empty signer must be invalid (checkedSigner), no install");
+  assert.equal(d.emptySigner.verificationKind, "invalid", "F-11: empty signer kind must be invalid");
+  assert.equal(d.emptySigner.psCalls, 0, "F-11: native valid (even empty-signer) must not fall through to PowerShell");
+  assert.equal(d.nativeInvalid.installOrder, "", "F-11: native invalid must block install");
+  assert.equal(d.nativeInvalid.verificationKind, "invalid", "F-11: native invalid kind must be invalid");
+  assert.equal(d.nativeInvalid.psCalls, 0, "F-11: native invalid must not fall through to PowerShell");
+  assert.equal(d.retryablePsInvalid.installOrder, "", "F-11: retryable 0x800B010E -> PS status 3 must block install");
+  assert.equal(d.retryablePsInvalid.verificationKind, "invalid", "F-11: PS status 3 must map to invalid");
+  assert.equal(d.retryablePsInvalid.psCalls, 1, "F-11: retryable 0x800B010E must fall through to PowerShell once");
+  assert.equal(d.retryablePsInvalid.psSawInstaller, true, "F-11: PowerShell fallback must verify the same installer path");
+  assert.equal(d.nonRetryable.installOrder, "", "F-11: non-retryable 0x800B0004 must block install");
+  assert.equal(d.nonRetryable.verificationKind, "unavailable", "F-11: non-retryable unavailable must map to unavailable, not invalid");
+  assert.equal(d.nonRetryable.psCalls, 0, "F-11: non-retryable 0x800B0004 must NOT fall through to PowerShell");
+  assert.equal(d.psUnknownStatus.verificationKind, "unavailable", "F-11: PS status 1 (outside invalid set) must map to unavailable");
+  assert.equal(d.psUnknownStatus.psCalls, 1, "F-11: retryable 0x80092013 must fall through to PowerShell once");
+  assert.equal(d.retryFirstKind, "unavailable", "F-11: PS query failure after retryable native unavailable must be unavailable (retryable state)");
+  assert.equal(d.retryFirstPsSawInstaller, true, "F-11: retry-flow PowerShell attempt must use the same installer path");
+  assert.equal(d.retryNativeCalls >= 2, true, "F-11: retry click must re-run native verification without redownload");
+  assert.equal(d.retryWireDelta, 0, "F-11: retry verification must not trigger any wire download");
 }
 console.log(`PASS auto-update-source-security-behavioral-smoke (${variant})`);
