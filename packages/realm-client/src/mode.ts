@@ -93,9 +93,7 @@ const PROTOTYPE_MUTATOR_ENV_KEYS = new Set(
     "__lookupSetter__",
     "constructor",
     "prototype",
-  ].map(
-    (key) => key.toLowerCase(),
-  ),
+  ].map((key) => key.toLowerCase()),
 );
 
 export function stripPrototypeMutatorEnvKeys(result: Record<string, string | undefined>): void {
@@ -204,7 +202,9 @@ export function stripRealmDisableEnvKeys(result: Record<string, string | undefin
             bulkValue.endsWith(";") || rebuilt.startsWith(";")
               ? ","
               : keptClusters[0]!.leadingSeparator ||
-                (bulkTrailingSeparator && bulkTrailingSeparator !== ";" ? bulkTrailingSeparator : ",");
+                (bulkTrailingSeparator && bulkTrailingSeparator !== ";"
+                  ? bulkTrailingSeparator
+                  : ",");
           bulkValue += joinSeparator + rebuilt;
         } else {
           bulkValue = rebuilt;
@@ -707,7 +707,11 @@ export interface RealmDisableAttemptSink {
  * callback error never masquerades as a sink failure.
  */
 export function recordRealmDisableAttempts(
-  attempts: readonly { readonly id: string; readonly source: string; readonly auditOnly?: boolean }[],
+  attempts: readonly {
+    readonly id: string;
+    readonly source: string;
+    readonly auditOnly?: boolean;
+  }[],
   sink: RealmDisableAttemptSink,
   options?: { readonly onRecorded?: (source: string, id: string) => void },
 ): string[] {
