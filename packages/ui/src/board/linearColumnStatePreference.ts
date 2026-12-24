@@ -80,11 +80,15 @@ export function linearColumnStateScopeKey(
   return workspaceKey(workspacePath, workspaceIdentity);
 }
 
-/** Raw stored record verbatim (null-prototype): a write rewrites only its
- * own scope key, preserving every other scope's raw value — including
- * invalid-but-intended seeds that parseAll would normalize away. */
-function readRawAll(): Record<string, unknown> {
-  const empty = (): Record<string, unknown> => Object.create(null) as Record<string, unknown>;
+/** Stored record sanitized on write (null-prototype): every scope is
+ * rewritten through normalizeLinearColumnStateOverrides, so invalid-but-
+ * intended seeds (which parseAllDetailed normalizes away of the valid
+ * map) are dropped instead of preserved forever; a scope left with no
+ * valid entries is deleted. The scope being written is then overwritten/
+ * deleted by the caller. */
+function readRawAll(): Record<string, LinearColumnStateOverrides> {
+  const empty = (): Record<string, LinearColumnStateOverrides> =>
+    Object.create(null) as Record<string, LinearColumnStateOverrides>;
   const raw = readSafeLocalStorage(STORAGE_KEY);
   if (!raw) return empty();
   try {
@@ -92,13 +96,8 @@ function readRawAll(): Record<string, unknown> {
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return empty();
     const result = empty();
     for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
-      // F-2: preserve every OTHER scope verbatim, including scopes whose
-      // only entries are invalid-but-intended seeds. Sanitizing here
-      // would silently delete another workspace's invalid seed (and its
-      // warning/save-block) when this workspace writes; its owner must
-      // surface and clear it. The scope being written is overwritten/
-      // deleted by the caller right after this read.
-      result[key] = value;
+      const normalized = normalizeLinearColumnStateOverrides(value);
+      if (Object.keys(normalized).length > 0) result[key] = normalized;
     }
     return result;
   } catch {
