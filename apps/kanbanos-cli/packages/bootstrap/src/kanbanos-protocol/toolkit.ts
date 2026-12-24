@@ -25,6 +25,7 @@ import {
   ProtocolRequestError,
   type KanbanOSProtocolAgentServerContext,
 } from "./server-types.js";
+import { abortMcpUiToolCallsForSession, clearMcpUiAppToolsForSession } from "./mcp-ui/index.js";
 
 export async function getToolkitSnapshot(
   context: KanbanOSProtocolAgentServerContext,
@@ -139,9 +140,17 @@ export async function toggleToolkitTool(
           // F-7: close before dropping the record; a close failure propagates
           // (record retained for retry) instead of orphaning the app.
           await record.app.close?.();
-          try { context.v4Gateway?.disposeSession(sessionId); } catch { /* eviction continues */ }
+          // F-5: mirror server evictSessionForFailedMcpRevocation/releaseSessionRecord —
+          // release+finish the gateway projection and abort MCP UI calls so no
+          // gateway/MCP-UI residue survives reuse of this sessionId.
+          try { await context.v4Gateway?.releaseSessionProjection(sessionId); } catch { /* eviction continues */ }
+          try {
+            abortMcpUiToolCallsForSession(sessionId);
+            clearMcpUiAppToolsForSession(context, sessionId);
+          } catch { /* eviction continues */ }
           try { context.substrate?.endSession?.(sessionId); } catch { /* eviction continues */ }
           context.sessions.delete(sessionId);
+          try { await context.v4Gateway?.finishSessionRelease(sessionId); } catch { /* eviction continues */ }
           throw error;
         }
       }),

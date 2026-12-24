@@ -1,4 +1,3 @@
-import { timingSafeEqual } from "node:crypto";
 import { createNodePluginAdapter } from "@kanbanos/adapters/plugins";
 import {
   REALM_ENV_KEY,
@@ -87,6 +86,7 @@ import {
   resolveRuntimeKanbanOSEndpointOrigin,
 } from "@kanbanos/shared";
 import { KanbanOSProtocolAgentServer } from "./kanbanos-protocol/server.js";
+import { createProductionVerifySteeringSender } from "./kanbanos-protocol/steering-auth.js";
 import { KanbanOSProtocolNdjsonConnection } from "./kanbanos-protocol/transport.js";
 import { cleanupProtocolRuntime } from "./kanbanos-protocol/runtime-cleanup.js";
 import { startProtocolResourceSampler } from "./kanbanos-protocol/resource-sampler.js";
@@ -1455,37 +1455,9 @@ export async function runKanbanOSProtocolAgent(
     // F-21/F-33: production steering authentication — the caller must present the claimed
     // sender session's per-attach steering token (issued only on verified registration);
     // merely naming another attached session's agentId is not proof and is dropped.
-    verifySteeringSender: (request) => {
-      const registry = substrateRegistryRef.current;
-      if (registry === undefined || request.fromAgentToken === undefined || request.fromAgentToken === "") {
-        return false;
-      }
-      // F-52: reject self-steering by agentId (not only sessionId), require a unique
-      // attached sender match (duplicates are ambiguous), and compare constant-time.
-      const statuses = registry.listStatuses();
-      const target = statuses.find((status) => status.sessionId === request.targetSessionId);
-      if (target?.agentId !== undefined && target.agentId === request.fromAgentId) return false;
-      // F-57: relationship gate beyond sender uniqueness — the target must itself be
-      // an attached, unpaused session; a token alone does not authorize steering an
-      // arbitrary or non-attached target.
-      if (target === undefined || target.state !== "attached" || target.steeringPaused) return false;
-      const senders = statuses.filter(
-        (status) =>
-          status.state === "attached" &&
-          status.agentId === request.fromAgentId &&
-          status.sessionId !== request.targetSessionId,
-      );
-      if (senders.length > 1) return false;
-      // F-1: an external agent (no local attached record) arrives relayed by Substrate over
-      // the trusted Host protocol channel; claiming a LOCAL agent's id without its token
-      // is rejected below, but a genuinely external sender is not impersonating anyone.
-      if (senders.length === 0) return true;
-      const expected = registry.steeringTokenFor(senders[0]!.sessionId);
-      if (expected === undefined || expected === "") return false;
-      const actualBuf = Buffer.from(request.fromAgentToken);
-      const expectedBuf = Buffer.from(expected);
-      return actualBuf.length === expectedBuf.length && timingSafeEqual(actualBuf, expectedBuf);
-    },
+    // F-1/F-52/F-57 (extracted to steering-auth.ts for direct tests): fail closed for
+    // unknown/external senders; a unique attached local sender must present its token.
+    verifySteeringSender: createProductionVerifySteeringSender(() => substrateRegistryRef.current),
     onStatus: (status) => {
       logger.debug("Substrate session attach status changed", {
         event: "kanbanos_protocol.substrate.attach_status",

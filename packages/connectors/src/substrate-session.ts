@@ -222,7 +222,10 @@ const defaultRegister: SubstrateRegister = async ({ sessionId, url, token, timeo
     ) {
       throw new SubstrateUnverifiedResponderError();
     }
-  } else if (!(await defaultProbe(url, timeoutMs))) {
+  } else {
+    // F-4: a tokenless register can never establish the HMAC responder proof, so it must
+    // never set verifiedAt / pass hasVerifiedAttach — a static-header squatter's agentId
+    // is not proof. Fail closed even if hasCredential and credential() decouple.
     throw new SubstrateUnverifiedResponderError();
   }
   const response = await fetch(url, {
@@ -388,6 +391,9 @@ export class SubstrateSessionRegistry {
       record.state = this.#decide(record);
       this.#publish(record);
       if (record.state === "attaching") this.#scheduleAttach(record, 0);
+      // F-3: a retained registered record deciding `attached` must re-verify on schedule,
+      // not publish stale verifiedAt as fresh trust with no expiry timer (setEnabled parity).
+      else if (record.state === "attached") this.#scheduleAttach(record, this.#reverifyDelayMs(record));
     }
   }
 
@@ -403,6 +409,7 @@ export class SubstrateSessionRegistry {
       record.state = this.#decide(record);
       this.#publish(record);
       if (record.state === "attaching") this.#scheduleAttach(record, 0);
+      else if (record.state === "attached") this.#scheduleAttach(record, this.#reverifyDelayMs(record)); // F-3: see notifyCredentialAvailable
     }
     return this.#statusOf(record);
   }
@@ -636,6 +643,13 @@ export class SubstrateSessionRegistry {
       return;
     }
     if (!this.#hasCredential(record)) {
+      // F-3: clear retained verified attach so a later notify/retry cannot decide
+      // `attached` (and publish trusted) on stale verifiedAt without a fresh proof.
+      record.registered = false;
+      record.agentId = undefined;
+      record.verifiedAt = undefined;
+      record.steeringToken = undefined;
+      record.reverifyInFlight = false;
       this.#transition(record); // needs-credentials; re-triggered by notifyCredentialAvailable
       return;
     }
@@ -683,11 +697,20 @@ export class SubstrateSessionRegistry {
     // F-1: send the per-attach steering secret to Substrate at first attach so a
     // locally-originated steering request relayed by Substrate can authenticate.
     const steeringTokenToSend = wasAttached ? previousSteeringToken : randomBytes(32).toString("hex");
+    // F-4: re-read the credential value at register time; an empty/absent token (race or
+    // decoupled hasCredential/credential deps) fails closed instead of tokenless register.
+    const registerToken = this.#deps.credential?.() ?? process.env[SUBSTRATE_TOKEN_ENV_VAR];
+    if (registerToken === undefined || registerToken === "") {
+      if (wasAttached) clearVerifiedAttach();
+      record.reachable = undefined;
+      this.#transition(record); // needs-credentials
+      return;
+    }
     try {
       const { agentId } = await this.#register({
         sessionId: record.sessionId,
         url,
-        token: this.#deps.credential?.() ?? process.env[SUBSTRATE_TOKEN_ENV_VAR],
+        token: registerToken,
         timeoutMs: SUBSTRATE_REGISTER_TIMEOUT_MS,
         ...(steeringTokenToSend === undefined ? {} : { steeringToken: steeringTokenToSend }),
       });

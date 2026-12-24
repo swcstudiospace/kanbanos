@@ -616,6 +616,14 @@ export class PhoenixSupervisor {
     ]);
     if (outcome.kind !== "ready") {
       await probe.catch(() => undefined);
+      // F-2: probe may win the race with bearer_rejected just as the child exits on a
+      // collision — re-check liveness so the loop takes the exited+collision fallback.
+      if (
+        outcome.kind === "bearer_rejected" &&
+        (exited || child.exitCode !== null || child.signalCode !== null)
+      ) {
+        return { kind: "exited" };
+      }
       return outcome;
     }
     // Already exited before the ready flag flips: report exited so #launchLoop
@@ -648,7 +656,13 @@ export class PhoenixSupervisor {
         const unauthenticated = await this.#probeOnce(port, null, budget());
         if (unauthenticated === 401 && header !== null) {
           const authenticated = await this.#probeOnce(port, header, budget());
-          if (authenticated === 401) return { kind: "bearer_rejected" };
+          // F-2: a 401 from a port our child no longer owns (it exited on a bind
+          // collision; a squatter now answers) is exited+collision, not terminal
+          // bearer_rejected — check child liveness before deciding.
+          if (authenticated === 401) {
+            if (isExited() || this.#child?.exitCode !== null && this.#child?.exitCode !== undefined) return { kind: "exited" };
+            return { kind: "bearer_rejected" };
+          }
           if (authenticated >= 200 && authenticated < 300 && !isExited() && this.#child !== null && this.#child.exitCode === null) {
             return { kind: "ready" };
           }

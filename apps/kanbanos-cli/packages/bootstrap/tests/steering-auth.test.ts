@@ -1,0 +1,53 @@
+import { SubstrateSessionRegistry } from "@kanbanos/connectors";
+import { describe, expect, it } from "vitest";
+import { verifyProductionSteeringSender } from "../src/kanbanos-protocol/steering-auth.js";
+
+const tasks: { run: () => void; cancelled: boolean }[] = [];
+const schedule = (run: () => void) => {
+  const t = { run, cancelled: false };
+  tasks.push(t);
+  return () => { t.cancelled = true; };
+};
+async function settle() { for (let i = 0; i < 20; i++) await Promise.resolve(); }
+async function flushAttach(registry: SubstrateSessionRegistry, id: string) {
+  registry.handleSessionStart(id);
+  for (const t of tasks.splice(0)) if (!t.cancelled) t.run();
+  await settle();
+}
+
+describe("production verifySteeringSender (F-1/F-7)", () => {
+  it("rejects invented external senders, accepts only the unique local sender's token", async () => {
+    const registry = new SubstrateSessionRegistry({
+      hasCredential: () => true,
+      credential: () => "test-token",
+      probe: async () => true,
+      register: async ({ sessionId }) => ({ agentId: `agent:${sessionId}` }),
+      schedule: schedule as never,
+    });
+    await flushAttach(registry, "s1");
+    await flushAttach(registry, "s2");
+    const token = registry.steeringTokenFor("s2");
+    const base = { targetSessionId: "s1", message: "hi" } as const;
+    // F-1: invented external agentId + arbitrary token must fail closed.
+    expect(verifyProductionSteeringSender(registry, { ...base, requestId: "r1", fromAgentId: "agent:evil", fromAgentToken: "any" })).toBe(false);
+    expect(verifyProductionSteeringSender(registry, { ...base, requestId: "r2", fromAgentId: "agent:evil" })).toBe(false);
+    // Claim an external id instead of a local session id, no token:
+    expect(verifyProductionSteeringSender(registry, { ...base, requestId: "r3", fromAgentId: "agent:s2" })).toBe(false);
+    // Local sender with wrong / correct token (constant-time):
+    expect(verifyProductionSteeringSender(registry, { ...base, requestId: "r4", fromAgentId: "agent:s2", fromAgentToken: "wrong" })).toBe(false);
+    expect(verifyProductionSteeringSender(registry, { ...base, requestId: "r5", fromAgentId: "agent:s2", fromAgentToken: token })).toBe(true);
+    // Self-steering and missing registry fail closed:
+    expect(verifyProductionSteeringSender(registry, { ...base, requestId: "r6", fromAgentId: "agent:s1", fromAgentToken: token })).toBe(false);
+    expect(verifyProductionSteeringSender(undefined, { ...base, requestId: "r7", fromAgentId: "agent:s2", fromAgentToken: token })).toBe(false);
+    // End-to-end through the registry intake with the production verifier wired in:
+    const wired = new SubstrateSessionRegistry({
+      hasCredential: () => true, credential: () => "test-token", probe: async () => true,
+      register: async ({ sessionId }) => ({ agentId: `agent:${sessionId}` }),
+      schedule: schedule as never,
+      verifySteeringSender: (r) => verifyProductionSteeringSender(wired, r),
+    });
+    await flushAttach(wired, "s1"); await flushAttach(wired, "s2");
+    expect(wired.receiveSteering({ ...base, requestId: "rx", fromAgentId: "agent:evil", fromAgentToken: "any" })).toMatchObject({ status: "dropped", reason: "unauthenticated" });
+    expect(wired.receiveSteering({ ...base, requestId: "ry", fromAgentId: "agent:s2", fromAgentToken: wired.steeringTokenFor("s2") })).toMatchObject({ status: "accepted" });
+  });
+});

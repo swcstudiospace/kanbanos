@@ -100,6 +100,8 @@ describe("toolkit/toggle", () => {
     const close = vi.fn(async () => undefined);
     const endSession = vi.fn();
     const disposeSession = vi.fn();
+    const releaseSessionProjection = vi.fn(async () => undefined);
+    const finishSessionRelease = vi.fn(async () => undefined);
     const record = {
       app: {
         close,
@@ -115,13 +117,16 @@ describe("toolkit/toggle", () => {
       },
       sessions: new Map([["s1", record]]),
       substrate: { attachStatus: () => [], steeringPause: () => { throw new Error("unused"); }, endSession },
-      v4Gateway: { disposeSession },
+      v4Gateway: { disposeSession, releaseSessionProjection, finishSessionRelease },
     } as unknown as KanbanOSProtocolAgentServerContext;
     const result = await toggleToolkitTool(context, { tool: "substrate", enabled: false, source: "ui:settings" });
     expect(result.applied).toBe(false);
     expect(close).toHaveBeenCalledTimes(1);
     expect(endSession).toHaveBeenCalledWith("s1");
-    expect(disposeSession).toHaveBeenCalledWith("s1");
+    // F-5: eviction releases+finishes the gateway projection (server parity), not disposeSession only.
+    expect(releaseSessionProjection).toHaveBeenCalledWith("s1");
+    expect(finishSessionRelease).toHaveBeenCalledWith("s1");
+    expect(disposeSession).not.toHaveBeenCalled();
     expect((context as unknown as { sessions: Map<string, unknown> }).sessions.has("s1")).toBe(false);
   });
 

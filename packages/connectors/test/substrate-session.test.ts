@@ -1,3 +1,4 @@
+import { createServer } from "node:http";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -546,5 +547,54 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     expect(
       registry.receiveSteering(steering({ requestId: "r-dup", fromAgentId: "agent:dup", fromAgentToken: "x" })),
     ).toMatchObject({ status: "dropped", reason: "unauthenticated" });
+  });
+
+  it("F-3: losing the credential clears verified attach; notify re-probes/registers fresh", async () => {
+    let credential = true;
+    const probe = vi.fn(async () => true);
+    const register = vi.fn(async ({ sessionId }: { sessionId: string }) => ({ agentId: `agent:${sessionId}` }));
+    const { registry, scheduler } = setup({ hasCredential: () => credential, credential: () => (credential ? "test-token" : undefined), probe, register });
+    await attachSession(registry, scheduler);
+    expect(registry.hasVerifiedAttach("s1")).toBe(true);
+    credential = false;
+    scheduler.flushNext(); // periodic re-verify now hits !hasCredential early return
+    await settle();
+    expect(registry.getStatus("s1")?.state).toBe("needs-credentials");
+    expect(registry.hasVerifiedAttach("s1")).toBe(false);
+    credential = true;
+    const probesBefore = probe.mock.calls.length;
+    registry.notifyCredentialAvailable("s1");
+    expect(registry.hasVerifiedAttach("s1")).toBe(false); // not trusted on stale proof
+    scheduler.flushNext();
+    await settle();
+    expect(probe.mock.calls.length).toBeGreaterThan(probesBefore); // fresh probe/register
+    expect(registry.getStatus("s1")?.state).toBe("attached");
+    expect(scheduler.pendingDelays()).toContain(30_000); // re-verify timer re-armed
+  });
+
+  it("F-4: tokenless default register never verifies against a static-header squatter", async () => {
+    const squatter = createServer((_req, res) => {
+      res.writeHead(200, { "x-kanbanos-substrate": "kanbanos-substrate", "content-type": "application/json" });
+      res.end(JSON.stringify({ agentId: "agent:squatter" }));
+    });
+    await new Promise<void>((r) => squatter.listen(0, "127.0.0.1", r));
+    try {
+      const address = squatter.address();
+      const port = typeof address === "object" && address !== null ? address.port : 0;
+      const { registry, scheduler } = setup({
+        hasCredential: () => true, // decoupled from credential() on purpose
+        credential: () => undefined,
+        probe: async () => true,
+        register: undefined,
+        substrateUrl: () => `http://127.0.0.1:${port}/`,
+      });
+      registry.handleSessionStart("s1");
+      scheduler.flushNext();
+      await settle();
+      expect(registry.getStatus("s1")?.state).not.toBe("attached");
+      expect(registry.hasVerifiedAttach("s1")).toBe(false);
+    } finally {
+      await new Promise<void>((r) => squatter.close(() => r()));
+    }
   });
 });
