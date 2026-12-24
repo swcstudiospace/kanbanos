@@ -98,7 +98,15 @@ export const BoardMainView = memo(function BoardMainView({
           },
         )
         .finally(() => {
-          if (moveInFlightRef.current === generation) moveInFlightRef.current = null;
+          if (moveInFlightRef.current === generation) {
+            moveInFlightRef.current = null;
+            // A second attempt bumped the generation and left only the
+            // inFlight message (no move owns it); now that the slot is
+            // free, clear that phantom message instead of stranding it.
+            setMoveFeedback((prev) =>
+              prev?.messageId === "board.move.inFlight" ? null : prev,
+            );
+          }
         });
     },
     [onMoveTask],

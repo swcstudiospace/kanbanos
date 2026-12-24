@@ -105,20 +105,32 @@ export async function moveLinkedLinearIssues(
   for (const target of targets) {
     if (params.isCancelled?.())
       return written === 0 ? { status: "cancelled" } : { status: "partial" };
-    const response = await fetchImpl(LINEAR_API_URL, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        query: UPDATE_MUTATION,
-        variables: { id: target.id, stateId: target.stateId },
-      }),
-    });
-    if (!response.ok) throw new Error(`Linear request failed with status ${response.status}`);
-    const json: unknown = await response.json();
-    const payload = isRecord(json) && isRecord(json.data) ? json.data : undefined;
-    const update = payload !== undefined ? payload.issueUpdate : undefined;
-    if (!isRecord(update) || update.success !== true) {
-      throw new Error("Linear issueUpdate did not succeed");
+    try {
+      const response = await fetchImpl(LINEAR_API_URL, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          query: UPDATE_MUTATION,
+          variables: { id: target.id, stateId: target.stateId },
+        }),
+      });
+      if (!response.ok) throw new Error(`Linear request failed with status ${response.status}`);
+      const json: unknown = await response.json();
+      const payload = isRecord(json) && isRecord(json.data) ? json.data : undefined;
+      const update = payload !== undefined ? payload.issueUpdate : undefined;
+      if (!isRecord(update) || update.success !== true) {
+        throw new Error("Linear issueUpdate did not succeed");
+      }
+    } catch (error) {
+      // Mid-write failure after ≥1 confirmed write is partial, not a plain
+      // failure: callers must refresh/surface it instead of going stale.
+      if (written > 0) {
+        logger.warn("[board] Linear move partially applied before failure", {
+          error: String(error),
+        });
+        return { status: "partial" };
+      }
+      throw error;
     }
     written += 1;
     // Re-check immediately after the write lands: if cancelled now and

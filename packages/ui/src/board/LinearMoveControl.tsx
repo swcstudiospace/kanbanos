@@ -488,7 +488,11 @@ export function LinearMoveControl({
                   { id: "board.mapping.seedNotTrusted" },
                   {
                     state: untrustedSeed,
-                    defaultState: LINEAR_COLUMN_STATE[column as keyof typeof LINEAR_COLUMN_STATE],
+                    // Effective target Move will actually use: the trusted
+                    // override when one exists, else the column default
+                    // (plan.targetState) — never claim the default when a
+                    // trusted override is kept.
+                    effectiveState: plan.targetState,
                   },
                 )}
               </span>

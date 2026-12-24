@@ -3202,7 +3202,7 @@ const enUS: Record<string, string> = {
   "board.mapping.saved": "Mapping saved",
   "board.mapping.saveFailed": "Could not save the mapping; it will not persist after reload.",
   "board.mapping.seedNotTrusted":
-    "Saved value “{state}” is shown above but is not trusted for moves yet — Move will use {defaultState} until you edit that column and save.",
+    "Saved value “{state}” is shown above but is not trusted for moves yet — Move will use {effectiveState} until you edit that column and save.",
   "board.timeline.error": "Could not load the session timeline.",
   "board.window.interruptFailed":
     "Could not interrupt this session. Open the session to stop it there.",
@@ -3244,7 +3244,7 @@ const enUS: Record<string, string> = {
   "board.move.refreshFailed":
     "The Linear issue moved, but the board could not refresh. Reopen the task to see the updated state.",
   "board.move.partial":
-    "Only some linked Linear issues were moved before cancellation. Reopen the task to see the updated state.",
+    "Only some linked Linear issues were moved. Reopen the task to see the updated state.",
   "board.mapping.invalidSeed":
     "An invalid saved value for {columns} is blocking saves. Edit that column to a valid name or clear it, then save.",
   "board.move.inFlight": "A move for this task is already in progress.",
