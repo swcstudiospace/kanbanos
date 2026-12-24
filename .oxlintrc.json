@@ -183,6 +183,17 @@
       "rules": {
         "max-lines": "off"
       }
+    },
+    {
+      // 单文件烟测 harness 与共享 spawn 基础设施按设计单文件超限（判定逻辑、平台腿与转义规则内聚），
+      // 机械拆分会切断 harness 的自包含运行；降为 warn 而非放宽业务代码上限，新增逻辑仍优先拆分。
+      "files": [
+        "scripts/spawn-command.mjs",
+        "packages/desktop/scripts/auto-update-source-security-behavioral-smoke.mjs"
+      ],
+      "rules": {
+        "max-lines": ["warn", { "max": 800, "skipBlankLines": true, "skipComments": true }]
+      }
     }
   ],
   "settings": {
