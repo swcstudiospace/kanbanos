@@ -115,8 +115,19 @@ export async function loadPersistentCommandFacts(
     }
     let terminalStatus = record.status;
     let terminalReason = record.statusReason;
-    // 后台通知保持 admitted：core resume 认领后随下一轮投递。
-    if (record.kind === "backgroundNotification" && record.status === "admitted") continue;
+    // 后台通知保持 admitted：core resume 认领后随下一轮投递。只跳过 discard/settle，
+    // 事实仍须登记为 accepted，否则按 commandId 查询不到这条已入账通知。
+    if (record.kind === "backgroundNotification" && record.status === "admitted") {
+      const backgroundCommandId = sourceCommandId ?? record.id;
+      if (!facts.transcript.has(backgroundCommandId) && !facts.timeline.has(backgroundCommandId)) {
+        facts.transcript.set(backgroundCommandId, {
+          commandId: backgroundCommandId,
+          status: "accepted",
+          revisionAtDecision: 0,
+        });
+      }
+      continue;
+    }
     if (record.status === "admitted" && options.discardAdmittedOnLoad) {
       await store.settleSessionInput?.({
         id: record.id,

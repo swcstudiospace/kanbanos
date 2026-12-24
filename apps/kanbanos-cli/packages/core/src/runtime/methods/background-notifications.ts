@@ -395,13 +395,21 @@ export function shouldSuppressTaskNotificationRuntimeCommand(
   return true;
 }
 
-/** 上一代进程入账但未投递的通知：从账本记录还原成命令，branchGeneration 缺省视为当前分支。 */
+/** 上一代进程入账但未投递的通知：从账本记录还原成命令，branchGeneration 缺省视为当前分支。
+ * 账本记录可能来自旧版本或已损坏：text 不是字符串或 originMeta 不是普通对象时返回
+ * undefined，调用方须结算该记录而不是投递一条正文缺失的命令。 */
 export function heldBackgroundNotificationCommand(
   record: SessionInputRecord,
   currentBranchGeneration: number,
   traceContext: TraceContext,
-): TaskNotificationRuntimeCommand {
+): TaskNotificationRuntimeCommand | undefined {
   const { branchGeneration, originMeta, taskId, text, toolName } = record.payload;
+  if (typeof text !== "string") return undefined;
+  if (
+    originMeta !== undefined &&
+    (originMeta === null || typeof originMeta !== "object" || Array.isArray(originMeta))
+  )
+    return undefined;
   return {
     branchGeneration:
       typeof branchGeneration === "number" ? branchGeneration : currentBranchGeneration,
@@ -429,11 +437,30 @@ export async function deliverHeldBackgroundNotifications(
   const entries: RuntimeMessageEntry[] = [];
   while (held?.length) {
     const command = held[0]!;
-    if (!shouldSuppressTaskNotificationRuntimeCommand.call(this, command)) {
-      await persistBackgroundTaskNotificationCommand.call(this, command);
-      entries.push(
-        createRuntimeUserEntry(command.text, runtimeInputMetadata("task_notification_steer")),
-      );
+    if (typeof command.text !== "string") {
+      settleDroppedBackgroundNotification(this, command, "malformed_background_notification");
+      held.shift();
+      continue;
+    }
+    try {
+      if (!shouldSuppressTaskNotificationRuntimeCommand.call(this, command)) {
+        await persistBackgroundTaskNotificationCommand.call(this, command);
+        entries.push(
+          createRuntimeUserEntry(command.text, runtimeInputMetadata("task_notification_steer")),
+        );
+      }
+    } catch (error) {
+      // 单条持久化失败不能中断本轮用户输入准备：已收集的条目照常返回，
+      // 失败项留在队首等待下一轮重试，账本保持 admitted。
+      this.logger?.warn("Failed to deliver held background notification", {
+        ...traceContextToLogContext(command.traceContext),
+        commandId: command.id,
+        errorMessage: error instanceof Error ? error.message : String(error),
+        event: "session_input.held_background_delivery_failed",
+        module: "core.runtime",
+        status: "failed",
+      });
+      break;
     }
     held.shift();
   }

@@ -1617,11 +1617,29 @@ export async function discardPersistedPendingSteerInputs(
     const queuedIds = new Set(
       this.runtimeCommandQueue.snapshot().map((command) => String(command.id)),
     );
-    const held: TaskNotificationRuntimeCommand[] = [];
+    // 与上一批尚未投递的 held 合并去重：resume 重入时不能无条件覆盖，
+    // 否则账本瞬时少返回的记录会从内存里丢失。
+    const heldById = new Map(
+      (this.heldBackgroundNotifications ?? []).map((command) => [String(command.id), command]),
+    );
     for (const record of admitted) {
       if (record.kind === "backgroundNotification") {
-        if (!queuedIds.has(record.id)) {
-          held.push(heldBackgroundNotificationCommand(record, this.branchGeneration, traceContext));
+        if (!queuedIds.has(record.id) && !heldById.has(record.id)) {
+          const command = heldBackgroundNotificationCommand(
+            record,
+            this.branchGeneration,
+            traceContext,
+          );
+          if (command) {
+            heldById.set(record.id, command);
+          } else {
+            await this.sessionStore?.settleSessionInput?.({
+              id: record.id,
+              sessionID: this.sessionId,
+              status: "discarded",
+              reason: "malformed_background_notification",
+            });
+          }
         }
         continue;
       }
@@ -1632,7 +1650,7 @@ export async function discardPersistedPendingSteerInputs(
         reason: "session_resumed",
       });
     }
-    this.heldBackgroundNotifications = held;
+    this.heldBackgroundNotifications = [...heldById.values()];
   } catch (error) {
     this.logger?.warn("Failed to sweep admitted session inputs on resume", {
       ...traceContextToLogContext(traceContext),

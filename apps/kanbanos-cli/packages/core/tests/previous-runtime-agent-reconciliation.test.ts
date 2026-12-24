@@ -744,4 +744,16 @@ describe("undelivered background notifications after restart", () => {
     await second.executeTurn("second turn");
     expect(requestText(requests.at(-1)!).match(/<task-id>task-held<\/task-id>/g)).toHaveLength(1);
   });
+
+  it("settles a malformed held record instead of delivering undefined text", async () => {
+    const { store, status } = await storeWithAdmittedInputs([
+      { id: "bad", kind: "backgroundNotification", text: undefined as unknown as string },
+    ]);
+    const requests: ModelInputMessage[][] = [];
+    const runtime = buildRuntime(store, requests);
+    await runtime.resumeFromStore();
+    expect(status.get("bad")).toBe("discarded");
+    await runtime.executeTurn("turn after malformed held record");
+    expect(requests).toHaveLength(1);
+  });
 });

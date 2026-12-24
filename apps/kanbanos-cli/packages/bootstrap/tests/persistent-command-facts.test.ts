@@ -198,9 +198,16 @@ describe("persistent command facts", () => {
       },
     ]);
 
-    await loadPersistentCommandFacts(store, sessionId, { discardAdmittedOnLoad: true });
+    const facts = await loadPersistentCommandFacts(store, sessionId, {
+      discardAdmittedOnLoad: true,
+    });
 
     expect(store.settleSessionInput).not.toHaveBeenCalled();
+    expect(facts.transcript).toContainEqual({
+      commandId: "runtime_command_wake",
+      status: "accepted",
+      revisionAtDecision: 0,
+    });
   });
 
   it("keeps a user-removed input queryable after the in-memory LRU is gone", async () => {
