@@ -295,6 +295,13 @@ const MOVABLE_LINEAR_COLUMNS: readonly Exclude<BoardColumnId, "unclassified">[] 
  * values stay untouched. */
 const linearStateNameKey = (value: string): string => value.normalize("NFC").trim().toLowerCase();
 
+/** Conflict key (F-2): also collapses internal whitespace runs. Linear
+ * cannot hold two states differing only by whitespace runs in practice, so
+ * "In  Progress" vs another column's "In Progress" is a plan-time
+ * state-conflict, not a silent state-not-available at move time. */
+const linearStateNameConflictKey = (value: string): string =>
+  linearStateNameKey(value).replace(/\s+/g, " ");
+
 export function normalizeLinearColumnStateOverrides(input: unknown): LinearColumnStateOverrides {
   if (typeof input !== "object" || input === null || Array.isArray(input)) return {};
   const record = input as Record<string, unknown>;
@@ -364,7 +371,7 @@ export function planLinearColumnMove(
     // default name (other raw key is then the remapped name, no clash).
     const rawTarget = raw[column];
     if (typeof rawTarget === "string" && rawTarget.trim() !== "") {
-      const targetKey = linearStateNameKey(rawTarget);
+      const targetKey = linearStateNameConflictKey(rawTarget);
       for (const movable of MOVABLE_LINEAR_COLUMNS) {
         if (movable === column) continue;
         const otherRaw = raw[movable];
@@ -380,8 +387,8 @@ export function planLinearColumnMove(
           typeof otherRaw === "string" &&
           otherRaw.trim() !== "" &&
           !isInvalidRawOverride(otherRaw)
-            ? linearStateNameKey(otherRaw)
-            : linearStateNameKey(LINEAR_COLUMN_STATE[movable]);
+            ? linearStateNameConflictKey(otherRaw)
+            : linearStateNameConflictKey(LINEAR_COLUMN_STATE[movable]);
         if (otherKey === targetKey) return { ok: false, reason: "state-conflict" };
       }
     }
@@ -400,13 +407,15 @@ export function planLinearColumnMove(
   // previously usable persisted mappings stay usable for unrelated columns
   // (F-24). A column remapped away frees its default name: failed→'Closed'
   // lets done→'Canceled' proceed (F-8).
-  const targetEffective = linearStateNameKey(targetState);
+  const targetEffective = linearStateNameConflictKey(targetState);
   for (const movable of MOVABLE_LINEAR_COLUMNS) {
     if (movable === column) continue;
     // No variant skip: a dropped case/NFC-variant raw value resolves to its
     // column default via `normalized[movable] ?? LINEAR_COLUMN_STATE[movable]`
     // below, so it still occupies that default name against the target.
-    const effective = linearStateNameKey(normalized[movable] ?? LINEAR_COLUMN_STATE[movable]);
+    const effective = linearStateNameConflictKey(
+      normalized[movable] ?? LINEAR_COLUMN_STATE[movable],
+    );
     if (effective === targetEffective) return { ok: false, reason: "state-conflict" };
   }
   return {

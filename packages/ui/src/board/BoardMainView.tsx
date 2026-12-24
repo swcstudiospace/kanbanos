@@ -78,6 +78,9 @@ export const BoardMainView = memo(function BoardMainView({
   // slot yet. A second attempt in that window must not overwrite the
   // just-settled message with the phantom inFlight message.
   const moveSettledRef = useRef<number | null>(null);
+  // F-4: generation that owns the visible inFlight phantom (if any), so a
+  // cancelled settle / old finally never leaves or clears another move's phantom.
+  const movePhantomGenerationRef = useRef<number | null>(null);
   const moveGenerationRef = useRef(0);
   const moveCard = useCallback(
     (task: KanbanOSTaskMeta, column: BoardColumnId) => {
@@ -91,6 +94,7 @@ export const BoardMainView = memo(function BoardMainView({
         // F-5: unless that move already settled (its feedback is queued
         // but unpainted and the slot not yet freed) — then preserve it.
         if (moveSettledRef.current !== moveInFlightRef.current) {
+          movePhantomGenerationRef.current = moveInFlightRef.current;
           setMoveFeedback({ ok: false, messageId: "board.move.inFlight" });
         }
         return;
@@ -108,6 +112,7 @@ export const BoardMainView = memo(function BoardMainView({
             // F-5: mark settled before queueing feedback, so a second
             // attempt racing this settle cannot overwrite it (above).
             moveSettledRef.current = generation;
+            if (movePhantomGenerationRef.current === generation) movePhantomGenerationRef.current = null;
             // cancelled（零写入）静默清反馈；partial（部分写入）必须展示。
             setMoveFeedback(result.cancelled ? null : result);
             if (result.ok || result.partial) setIssueRefreshTick((tick) => tick + 1);
@@ -125,8 +130,12 @@ export const BoardMainView = memo(function BoardMainView({
             // A second attempt bumped the generation and left only the
             // inFlight message (no move owns it); now that the slot is
             // free, clear that phantom message instead of stranding it.
+            // F-4: only clear a phantom owned by this generation.
+            if (movePhantomGenerationRef.current === generation) movePhantomGenerationRef.current = null;
             setMoveFeedback((prev) =>
-              prev?.messageId === "board.move.inFlight" ? null : prev,
+              prev?.messageId === "board.move.inFlight" && movePhantomGenerationRef.current === generation
+                ? null
+                : prev,
             );
           }
         });

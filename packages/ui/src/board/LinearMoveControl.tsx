@@ -157,6 +157,11 @@ export function LinearMoveControl({
   // scope can neither start a concurrent move nor overwrite the old move's
   // refs while it is still settling; busy likewise stays set across scope.
   const inFlightMoveGenerationRef = useRef<number | null>(null);
+  // F-1: latest onMoved (current scope's callback), refreshed each commit.
+  const latestOnMovedRef = useRef(onMoved);
+  useIsomorphicLayoutEffect(() => {
+    latestOnMovedRef.current = onMoved;
+  }, [onMoved]);
   useIsomorphicLayoutEffect(() => {
     committedMoveInputsRef.current = { scopeKey, column, taskLinkKey, trustedSerialized };
   }, [scopeKey, column, taskLinkKey, trustedSerialized]);
@@ -330,6 +335,7 @@ export function LinearMoveControl({
     // executed target can never diverge behind a draft the user is editing.
     if (busy || dirty || inFlightMoveGenerationRef.current !== null) return;
     const generation = ++moveGenerationRef.current;
+    const capturedOnMoved = onMoved;
     inFlightMoveGenerationRef.current = generation;
     activeMoveScopeRef.current = scopeKey;
     const moveInputs: MoveInputsSnapshot = { scopeKey, column, taskLinkKey, trustedSerialized };
@@ -415,7 +421,10 @@ export function LinearMoveControl({
     // mid-move (writes landed; board must refresh). Feedback stays guarded.
     if (result?.ok || result?.partial) {
       try {
-        await onMoved();
+        // F-1: never fire stale captured onMoved after scope change; refresh
+        // via current scope's latest onMoved when still mounted/reused.
+        const refresh = committedScopeKeyRef.current === scopeKey ? capturedOnMoved : latestOnMovedRef.current;
+        await refresh();
       } catch (error) {
         console.error("LinearMoveControl: board refresh after a successful move failed", error);
         if (generation === moveGenerationRef.current) {

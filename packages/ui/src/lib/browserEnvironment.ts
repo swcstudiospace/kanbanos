@@ -77,11 +77,12 @@ export function writeSafeLocalStorage(key: string, value: string): boolean {
   // Accessing storage threw (blocked/denied): a real write failure.
   if (threw) return false;
   if (!isBrowserStorageLike(candidate)) {
-    // F-3: no storage at all (SSR/no-window/jsdom-without-storage) means
-    // nothing was persisted — report failure so persistence-requiring
-    // callers never claim saved state. Fire-and-forget callers ignore
-    // the boolean, so this stays a no-op for them.
-    return false;
+    // F-3: no storage at all (SSR/no-window/jsdom-without-storage) keeps the
+    // legacy silent no-op success, so pre-existing fire-and-forget callers
+    // (incl. void-typed wrappers/mocks returning undefined) are unaffected.
+    // Persistence-requiring callers fail closed via getSafeLocalStorage()
+    // === null themselves (writeLinearColumnStateOverrides).
+    return candidate === undefined;
   }
   const storage: BrowserStorageLike = candidate;
   try {

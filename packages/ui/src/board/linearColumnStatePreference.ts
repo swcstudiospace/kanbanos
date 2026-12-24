@@ -148,7 +148,10 @@ export function writeLinearColumnStateOverrides(
   if (Object.keys(normalized).length === 0) delete all[key];
   else all[key] = normalized;
   const raw = JSON.stringify(all);
-  const ok = writeSafeLocalStorage(STORAGE_KEY, raw);
+  // F-3: only an explicit false is failure; undefined (legacy void
+  // fire-and-forget mocks/wrappers) keeps the pre-existing no-op success.
+  // No-storage already failed closed above via getSafeLocalStorage().
+  const ok = writeSafeLocalStorage(STORAGE_KEY, raw) !== false;
   if (ok) {
     // F-29: refresh cached snapshot before notifying so listeners observe it.
     ensureParsed(raw);
