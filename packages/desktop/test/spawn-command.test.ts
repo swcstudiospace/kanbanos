@@ -661,8 +661,9 @@ describe("F-9/F-10/F-11 regression", () => {
         "C:\\Program Files\\nodejs\\node.exe",
       ),
     ).toBe(false);
-    // Both AppData variables agreeing on one profile corroborate each other
-    // even without USERPROFILE (redirected-profile case).
+    // F-15: both AppData vars agreeing alone is NOT corroboration without
+    // USERPROFILE — a non-Users prefix (D:\Profiles\dev) must not anchor
+    // trust; only a canonical Users profile may be derived that way.
     const bothAgreeEnv = {
       LOCALAPPDATA: "D:\\Profiles\\dev\\AppData\\Local",
       APPDATA: "D:\\Profiles\\dev\\AppData\\Roaming",
@@ -671,6 +672,26 @@ describe("F-9/F-10/F-11 regression", () => {
       isTrustedWindowsPnpmPath(
         "D:\\Profiles\\dev\\AppData\\Local\\pnpm\\pnpm.cmd",
         bothAgreeEnv,
+        nodeExe,
+      ),
+    ).toBe(false);
+    expect(
+      isTrustedWindowsPnpmPath(
+        "C:\\evil\\.local\\bin\\pnpm.cmd",
+        {
+          LOCALAPPDATA: "C:\\evil\\AppData\\Local",
+          APPDATA: "C:\\evil\\AppData\\Roaming",
+        },
+        nodeExe,
+      ),
+    ).toBe(false);
+    expect(
+      isTrustedWindowsPnpmPath(
+        "C:\\Users\\dev\\AppData\\Local\\pnpm\\pnpm.cmd",
+        {
+          LOCALAPPDATA: "C:\\Users\\dev\\AppData\\Local",
+          APPDATA: "C:\\Users\\dev\\AppData\\Roaming",
+        },
         nodeExe,
       ),
     ).toBe(true);
@@ -731,8 +752,9 @@ describe("F-15: generic bare commands keep their pre-trust spawn contract", () =
     ]) {
       expect(() => resolveWindowsShellSpawn(bad, { env: {} })).toThrow(/untrusted|refusing/);
     }
+    // F-14: absolute non-tool .cmd gets no lexical pass — untrusted root throws.
     expect(() => resolveWindowsShellSpawn("C:\\Temp\\evil\\evil.cmd", { env: {} })).toThrow(
-      /ComSpec/,
+      /untrusted|refusing/,
     );
   });
 });
@@ -751,8 +773,9 @@ describe("spawn failure exit code", () => {
     expect(
       spawnFailureExitCode({ status: 0, signal: null, error: new Error("maxBuffer exceeded") }),
     ).toBe(1);
-    // F-21: 非零 status 即使与 error 共存也原样保留（2 不得塌缩为 1）。
-    expect(spawnFailureExitCode({ status: 2, signal: null, error: new Error("timeout") })).toBe(2);
+    // F-12: error takes precedence over any status (2+error -> 1); callers
+    // rethrow the raw error instead of wrapping it as cause.
+    expect(spawnFailureExitCode({ status: 2, signal: null, error: new Error("timeout") })).toBe(1);
     expect(spawnFailureExitCode({ status: 0, signal: "SIGTERM", error: undefined })).toBe(1);
   });
 });

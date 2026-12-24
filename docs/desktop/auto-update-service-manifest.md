@@ -54,7 +54,7 @@ GET /api/v1/releases/electron/manifest
 | `channel`    | `X-Release-Channel` | 标准通道 `1`；抢先体验/preview 通道 `3`                                          |
 | `device_mid` | `X-Device-Mid`      | 桌面端 telemetry 复用的 uuidv4 风格设备 ID                                       |
 
-源码检查（非安全门禁）：`auto-update-source-security-smoke` 仅是源码文本检查（`pnpm --filter @kanbanos/desktop test:auto-update-source-check` 单次运行），断言打包态忽略 feed 覆盖、恒走 GitHub provider、`applyGitHubUpdateProvider` 函数体内无 resolver 调用/`requestHeaders`/`Authorization` 且全文件无 resolver 调用点、`autoDownload`/`autoInstallOnAppQuit=false`、AppImage/NSIS 分支与 `--` 处理。它不是打包线缆/行为证据、不是安全门禁：登录态 present/switch/logout/illegal/throw、下载不带 token、日志不泄漏、NSIS 运行时验签行为均无可执行覆盖（见下「Authorization 与凭据契约」），不得引用其通过作为这些行为已验证。
+行为安全门禁（F-11 恢复）：`pnpm --filter @kanbanos/desktop test:auto-update-source-security-smoke` 以真实 Electron + 真实 updater 运行（含 `--appimage`/`--nsis`），覆盖登录态 present/switch/logout/illegal/throw、线缆与下载不带 token、日志不泄漏，NSIS our runtime 验签面在 win32 运行时断言。源码检查仅作补充：`auto-update-source-security-smoke` 仅是源码文本检查（`pnpm --filter @kanbanos/desktop test:auto-update-source-check` 单次运行），断言打包态忽略 feed 覆盖、恒走 GitHub provider、`applyGitHubUpdateProvider` 函数体内无 resolver 调用/`requestHeaders`/`Authorization` 且全文件无 resolver 调用点、`autoDownload`/`autoInstallOnAppQuit=false`、AppImage/NSIS 分支与 `--` 处理。它不是打包线缆/行为证据、不是安全门禁：登录态 present/switch/logout/illegal/throw、下载不带 token、日志不泄漏、NSIS 运行时验签行为均无可执行覆盖（见下「Authorization 与凭据契约」），不得引用其通过作为这些行为已验证。
 
 ## Authorization 与凭据契约
 

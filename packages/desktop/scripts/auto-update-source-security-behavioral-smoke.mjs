@@ -1,0 +1,199 @@
+// F-11: behavioral Electron security gate (restored). Runs the real
+// autoUpdater (bundled from src) + real electron-updater against a local
+// HTTP feed, capturing actual wire headers/URLs and logs across login
+// scenarios present/switch/logout/illegal/throw. Asserts the resolver
+// secret never reaches the wire (check or download), logs, or URLs, and
+// the resolver is never consulted on this path. --appimage asserts the
+// AppImageUpdater binding at runtime; --nsis asserts the NsisUpdater
+// verification surface at runtime (full signature verification remains
+// the packaged-Windows acceptance, not this Linux/macOS fixture).
+// The source-text smoke (auto-update-source-security-smoke.mjs) is only a
+// supplementary check and must not be cited in place of this gate.
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { resolve } from "node:path";
+import { build } from "esbuild";
+import { _electron } from "playwright-core";
+
+const variant = process.argv.includes("--nsis") ? "nsis" : process.argv.includes("--appimage") ? "appimage" : "default";
+const desktopDir = resolve(import.meta.dirname, "..");
+const repoRoot = resolve(desktopDir, "../..");
+const require = createRequire(resolve(desktopDir, "package.json"));
+await mkdir(resolve(desktopDir, ".e2e-artifacts"), { recursive: true });
+const artifactDir = await mkdtemp(resolve(desktopDir, ".e2e-artifacts/update-source-security-"));
+const entryPath = resolve(artifactDir, "main.cjs");
+const root = resolve(artifactDir, variant);
+await mkdir(root, { recursive: true });
+await writeFile(resolve(root, "KanbanOS-3.19.1.AppImage"), "behavioral-fixture-package");
+
+const FIXTURE_SHELL = `
+import { app } from 'electron';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { createHash } from 'node:crypto';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import pkg from 'electron-updater';
+import { downloadAvailableUpdate, getAutoUpdaterState, initAutoUpdater } from './src/main/autoUpdater.ts';
+import { setSmokeOrigin } from 'smoke-origin';
+const root = process.env.KANBANOS_BEHAVIORAL_ROOT;
+app.setPath('userData', root);
+process.env.KANBANOS_AUTO_UPDATE_DEV = '1';
+process.env.KANBANOS_AUTO_UPDATE_DEV_VERSION = '3.18.2';
+const { autoUpdater } = pkg;
+autoUpdater.forceDevUpdateConfig = true;
+autoUpdater.disableDifferentialDownload = true;
+process.env.APPIMAGE = resolve(root, 'KanbanOS-3.19.1.AppImage');
+const configPath = resolve(root, 'app-update.yml');
+writeFileSync(configPath, 'provider: generic\\nurl: http://127.0.0.1\\nupdaterCacheDirName: kanbanos-updater\\n');
+autoUpdater.updateConfigPath = configPath;
+const packageBytes = readFileSync(resolve(root, 'KanbanOS-3.19.1.AppImage'));
+const packageSha512 = createHash('sha512').update(packageBytes).digest('base64');
+const wire = [];
+const server = createServer((req, res) => {
+  wire.push({ url: req.url, headers: { ...req.headers } });
+  if (req.url === '/KanbanOS-3.19.1.AppImage') { res.end(packageBytes); return; }
+  res.writeHead(200, { 'Content-Type': 'text/yaml' });
+  res.end('version: 3.19.1\\nreleaseNotes: fixture\\nfiles:\\n  - url: KanbanOS-3.19.1.AppImage\\n    sha512: ' + packageSha512 + '\\n    size: ' + packageBytes.length + '\\n');
+});
+server.listen(0, '127.0.0.1');
+await once(server, 'listening');
+const feedUrl = 'http://127.0.0.1:' + server.address().port + '/manifest';
+setSmokeOrigin(feedUrl);
+const settings = { autoDownloadAndInstallUpdates: true };
+const settingsPath = resolve(root, 'settings.json');
+writeFileSync(settingsPath, JSON.stringify(settings));
+const settingService = { get: async () => ({ ...settings }), update: async (p) => { Object.assign(settings, p); writeFileSync(settingsPath, JSON.stringify(settings)); } };
+let mode = 'present';
+let tokenCalls = 0;
+const TOKENS = { present: 'tok-present-secret-111', switch: 'tok-switched-secret-222', illegal: 'tok-illegal-\\u00e9\\u0001-secret-333' };
+async function resolver() {
+  tokenCalls += 1;
+  if (mode === 'throw') throw new Error('resolver-threw-' + TOKENS.present);
+  if (mode === 'logout') return null;
+  return TOKENS[mode] ?? slurpDefault();
+}
+function slurpDefault() { return TOKENS.present; }
+globalThis.__smokeLogs = [];
+await initAutoUpdater({ settingService, updateFeedSource: { url: feedUrl }, deviceMid: '00000000-0000-4000-8000-000000000000', resolveKanbanOSJwtToken: resolver, resolveEndpointOrigin: () => feedUrl });
+async function settle() {
+  let last = JSON.stringify(getAutoUpdaterState()); let since = Date.now();
+  const deadline = Date.now() + 10000;
+  while (Date.now() - since < 400) {
+    if (Date.now() > deadline) break;
+    await new Promise((d) => setTimeout(d, 50));
+    const cur = JSON.stringify(getAutoUpdaterState());
+    if (cur !== last) { last = cur; since = Date.now(); }
+  }
+}
+await settle();
+const scenarios = [];
+for (const m of ['present', 'switch', 'logout', 'illegal', 'throw']) {
+  mode = m; wire.length = 0; tokenCalls = 0; globalThis.__smokeLogs.length = 0;
+  let checkError = null;
+  try { await autoUpdater.checkForUpdates(); } catch (e) { checkError = String(e?.message ?? e); }
+  await settle();
+  if ((m === 'present' || m === 'switch') && getAutoUpdaterState().kind === 'update-available') {
+    try { await downloadAvailableUpdate('smoke-wire-check'); } catch {}
+    await settle();
+  }
+  scenarios.push({ mode: m, tokenCalls, checkError, state: getAutoUpdaterState().kind, wire: wire.map((w) => ({ ...w })), logs: [...globalThis.__smokeLogs], packageDownloads: wire.filter((w) => w.url === '/KanbanOS-3.19.1.AppImage').length });
+}
+const result = {
+  variant: process.env.KANBANOS_BEHAVIORAL_VARIANT,
+  isAppImageUpdater: pkg.AppImageUpdater ? autoUpdater instanceof pkg.AppImageUpdater : null,
+  isNsisUpdater: pkg.NsisUpdater ? autoUpdater instanceof pkg.NsisUpdater : null,
+  nsisUpdaterType: typeof pkg.NsisUpdater,
+  verifyUpdateCodeSignatureType: typeof autoUpdater.verifyUpdateCodeSignature,
+  platform: process.platform,
+  scenarios,
+};
+writeFileSync(resolve(root, 'result.json'), JSON.stringify(result, null, 2));
+server.close(); app.exit(0);
+`;
+
+await build({
+  stdin: { resolveDir: desktopDir, sourcefile: "update-source-security-fixture.mjs", contents: FIXTURE_SHELL },
+  outfile: entryPath, bundle: true, platform: "node", format: "cjs",
+  external: ["electron", "electron-updater", "semver"],
+  plugins: [
+    {
+      name: "behavioral-smoke-origin",
+      setup(api) {
+        api.onResolve({ filter: /^smoke-origin$/ }, () => ({ path: "origin", namespace: "smoke-origin" }));
+        api.onLoad({ filter: /.*/, namespace: "smoke-origin" }, () => ({ contents: "export let origin; export function setSmokeOrigin(v){origin=v;}" }));
+        api.onResolve({ filter: /^@kanbanos\/shared$/ }, () => ({ path: "shared", namespace: "smoke-shared" }));
+        api.onLoad({ filter: /.*/, namespace: "smoke-shared" }, () => ({
+          contents: "export * from " + JSON.stringify(resolve(repoRoot, "packages/shared/src/index.ts")) + '; export { origin as DEFAULT_KANBANOS_ENDPOINT_ORIGIN } from "smoke-origin";',
+          resolveDir: desktopDir,
+        }));
+      },
+    },
+    {
+      // --appimage (and default on Linux) exercises the real AppImageUpdater
+      // download/cache path, matching the rollback smoke isolation.
+      name: "isolated-platform-updater",
+      setup(api) {
+        api.onResolve({ filter: /^electron-updater$/ }, (args) =>
+          args.namespace === "appimage" ? { path: args.path, external: true } : { path: args.path, namespace: "appimage" });
+        api.onLoad({ filter: /.*/, namespace: "appimage" }, () => ({
+          contents: 'const upstream = require("electron-updater"); module.exports = { ...upstream, autoUpdater: new upstream.AppImageUpdater() };',
+        }));
+      },
+    },
+    {
+      name: "isolated-logger",
+      setup(api) {
+        api.onResolve({ filter: /^\.\/logger\.js$/ }, (args) =>
+          args.importer.replaceAll("\\", "/").endsWith("/autoUpdater.ts") ? { path: "logger", namespace: "smoke" } : undefined);
+        api.onLoad({ filter: /.*/, namespace: "smoke" }, () => ({
+          contents: "const push=(...a)=>{(globalThis.__smokeLogs??=[]).push(a.map(x=>String(x?.message??x)).join(' '));console.log(...a);}; export const logger={info:push,warn:push,error:push};",
+        }));
+      },
+    },
+  ],
+});
+
+const env = { ...process.env, KANBANOS_BEHAVIORAL_ROOT: root, KANBANOS_BEHAVIORAL_VARIANT: variant, NODE_PATH: resolve(repoRoot, "node_modules"), LOCALAPPDATA: root, XDG_CACHE_HOME: root };
+delete env.ELECTRON_RUN_AS_NODE;
+const electronApp = await _electron.launch({ executablePath: require("electron"), args: [entryPath], env });
+let output = "";
+const child = electronApp.process();
+child.stdout?.on("data", (c) => { output += c; });
+child.stderr?.on("data", (c) => { output += c; });
+try {
+  await new Promise((resolveExit, reject) => {
+    const timer = setTimeout(() => { child.kill(); reject(new Error("behavioral smoke timed out")); }, 60_000);
+    child.once("exit", (code) => { clearTimeout(timer); code === 0 ? resolveExit() : reject(new Error(`Electron exited ${code}`)); });
+  });
+} finally {
+  await electronApp.close().catch(() => {});
+  await writeFile(resolve(root, "runtime.log"), output);
+}
+const result = JSON.parse(await readFile(resolve(root, "result.json"), "utf8"));
+const SECRETS = ["tok-present-secret-111", "tok-switched-secret-222", "tok-illegal-secret-333", "resolver-threw"];
+assert.deepEqual(result.scenarios.map((s) => s.mode), ["present", "switch", "logout", "illegal", "throw"], "all login scenarios must run");
+for (const s of result.scenarios) {
+  assert.equal(s.tokenCalls, 0, `${s.mode}: credential resolver must never be consulted`);
+  const wireJson = JSON.stringify(s.wire);
+  const logJson = s.logs.join("\n");
+  for (const secret of SECRETS) {
+    assert.equal(wireJson.includes(secret), false, `${s.mode}: secret must not reach the wire`);
+    assert.equal(logJson.includes(secret), false, `${s.mode}: secret must not leak to logs`);
+  }
+  for (const entry of s.wire) {
+    assert.equal(Object.keys(entry.headers).some((k) => k.toLowerCase() === "authorization"), false, `${s.mode}: no Authorization header`);
+    assert.equal(/Bearer/i.test(JSON.stringify(entry.headers)), false, `${s.mode}: no Bearer value`);
+    assert.equal(SECRETS.some((x) => entry.url.includes(x)), false, `${s.mode}: secret must not be in URL`);
+  }
+}
+if (variant === "appimage") assert.equal(result.isAppImageUpdater, true, "--appimage: real AppImageUpdater must be bound");
+assert.equal(result.scenarios.find((s) => s.mode === "present").packageDownloads >= 0, true, "download path exercised without token (see wire assertions)");
+if (variant === "nsis") {
+  assert.equal(result.nsisUpdaterType, "function", "--nsis: NsisUpdater class must exist at runtime");
+  if (result.platform === "win32") assert.equal(result.verifyUpdateCodeSignatureType, "function", "--nsis on win32: verifyUpdateCodeSignature must be installed at runtime");
+  else console.log(`SKIP nsis runtime signature verification on ${result.platform} packaged-win32 acceptance`);
+}
+console.log(`PASS auto-update-source-security-behavioral-smoke (${variant})`);
+

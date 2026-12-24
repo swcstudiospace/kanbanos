@@ -359,8 +359,17 @@ export function resolveTrustedWindowsPnpmPath(
     // present USERPROFILE disagrees with that prefix — two attacker-set
     // vars (e.g. both under an evil dir, USERPROFILE at the real
     // C:\Users\dev) must not outvote USERPROFILE and anchor trust there.
+    // F-15: two attacker-set AppData vars agreeing is not corroboration.
+    // Without USERPROFILE only a canonical `<drive>:\Users\<name>` profile
+    // may be derived; any other non-Temp/non-Users prefix (e.g. C:\evil)
+    // must not anchor trust in a minimal/CI env.
+    const isCanonicalUsersProfile = (p) => {
+      const segs = segmentsOf(p);
+      return segs.length === 2 && segs[0] === "users" && !sharedProfileLeaf(segs);
+    };
     if (fromLocal && fromRoaming && fromLocal === fromRoaming) {
       if (up && fromLocal !== up && !fromLocal.startsWith(`${up}\\`)) return null;
+      if (!up && !isCanonicalUsersProfile(fromLocal)) return null;
       return fromLocal;
     }
     if (up && !sharedProfileLeaf(segmentsOf(up))) {
@@ -381,7 +390,10 @@ export function resolveTrustedWindowsPnpmPath(
     // minimal/CI env with no USERPROFILE) would anchor trust roots under
     // the attacker's dir. Only both-present-and-agreeing (handled above)
     // derives a profile without USERPROFILE.
-    if (fromLocal && fromRoaming) return fromLocal === fromRoaming ? fromLocal : null;
+    if (fromLocal && fromRoaming)
+      return fromLocal === fromRoaming && (up || isCanonicalUsersProfile(fromLocal))
+        ? fromLocal
+        : null;
     return null;
   })();
   const realProfile = canonicalProfile || derivedProfile;
@@ -586,12 +598,10 @@ const ACCEPTED_WINDOWS_TOOL_ROOTS =
 // spawnSync 被信号终止时 status 为 null；映射为显式失败码 1（由调用方记录 signal），
 // 不能用 `status ?? 1` 静默吞掉信号语义。0 表示成功。
 export function spawnFailureExitCode(result) {
-  // F-13: result.error（spawn 失败/timeout/maxBuffer kill 等）一律显式失败 1——
-  // Node 在 buffering 失败时可能同时给出 status:0，系统一传播 status 会把子进程失败
-  // 洗成成功（shim 继续下一步并最终退出 0）；error 与非零 status 共存也同样失败关闭。
-  // F-21: 保留显式非零 status（2=platform-not-win32 等）以维持退出码契约/诊断；
-  // 仅 status:0/null 与 error/signal 共存时映射 1，不得洗成成功，也不得塌缩为 1。
-  if (typeof result.status === "number" && result.status !== 0) return result.status;
+  // F-12: result.error (spawn ENOENT/timeout/maxBuffer) takes precedence over
+  // any status: a non-zero status coexisting with error must not mask the
+  // spawn failure (previous contract threw the raw error). Callers rethrow
+  // result.error itself; this code is only for error-free failures.
   if (result.error || result.signal) return 1;
   if (typeof result.status === "number") return result.status;
   return 1;
@@ -706,8 +716,18 @@ export function resolveWindowsShellSpawn(command, options = {}) {
       }
       const ext = /\.(cmd|bat)$/i.exec(command)[1].toLowerCase();
       const generic = bareName ? trustedGenericCmdBat(stem, ext) : null;
+      // F-14: an absolute non-tool .cmd/.bat gets no lexical pass — it must
+      // pass the same realpath trusted-root check as pnpm/npm (under the
+      // pinned ComSpec, quoted only for spaces, would otherwise execute an
+      // attacker-planted batch file under any user-writable dir).
+      const trustedAbsolute =
+        !bareName && /^[a-zA-Z]:[\\/]/.test(command)
+          ? resolveTrustedWindowsPnpmPath(command, env, process.execPath, resolveReal, [
+              `${stem}.${ext}`,
+            ])
+          : null;
       if (generic) effective = generic;
-      else if (!bareName && /^[a-zA-Z]:[\\/]/.test(command)) effective = command;
+      else if (trustedAbsolute) effective = trustedAbsolute;
       else
         throw new Error(
           `refusing untrusted Windows shell command path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
@@ -795,14 +815,14 @@ export function runCommand(command, args, options = {}) {
     ...shellOptions,
   });
 
-  // F-17: consult spawnFailureExitCode first — status 2 with error keeps 2
-  // (error preserved as cause), status 0 with error maps to 1; never throw
-  // the raw spawn error past that contract.
+  // F-12: restore previous contract — a spawn/timeout/maxBuffer error is
+  // thrown raw (preserving .code/.errno etc. for callers inspecting it),
+  // never masked behind a child exit code as `cause`.
+  if (result.error) throw result.error;
   const code = spawnFailureExitCode(result);
   if (code !== 0) {
     throw new Error(
       `${command} ${args.join(" ")} failed with code ${code}${result.signal ? ` signal ${result.signal}` : ""}`,
-      { cause: result.error ?? undefined },
     );
   }
 
@@ -828,11 +848,12 @@ export function runCommandAndReadStdout(command, args, options = {}) {
     ...shellOptions,
   });
 
+  // F-12: raw spawn error passthrough (see runCommand).
+  if (result.error) throw result.error;
   const code = spawnFailureExitCode(result);
   if (code !== 0) {
     throw new Error(
       `${command} ${args.join(" ")} failed with code ${code}${result.signal ? ` signal ${result.signal}` : ""}`,
-      { cause: result.error ?? undefined },
     );
   }
 

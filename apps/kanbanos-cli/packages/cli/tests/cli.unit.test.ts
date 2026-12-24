@@ -1272,6 +1272,23 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
   const _optionalMembersExhaustive: [_ListKeys] extends [_ExpectedOptional] ? ([_ExpectedOptional] extends [_ListKeys] ? true : never) : never = true;
   void _optionalMembersExhaustive;
   const optionalMembers = new Set<string>(optionalMemberList);
+  // F-16: runtime (not just compile-time) exhaustiveness — Vitest strips types,
+  // so _providedExhaustive/_optionalMembersExhaustive are vacuously true at
+  // runtime. Fail loudly here if the hand lists drift from dummyTarget/required.
+  const requiredMemberList = ["sessionId", "traceId", "resume", "submitPrompt"];
+  assert.deepEqual(
+    Object.keys(dummyTarget).sort(),
+    [...providedOptionalList, ...requiredMemberList].sort(),
+    "pre-login dummyTarget keys must equal provided-optional + required members",
+  );
+  for (const key of [...optionalMemberList, ...providedOptionalList]) {
+    assert.equal(requiredMemberList.includes(key), false, `${key} must not be both optional and required`);
+  }
+  assert.equal(
+    optionalMemberList.filter((key) => providedOptionalList.includes(key as never)).length,
+    0,
+    "optional and provided lists must be disjoint",
+  );
   // F-14 (round-3): mutating optional members must not read as plain
   // undefined — `app?.setModel?.()` would no-op and pass vacuously. They
   // return a recording stub (recorded on call, not on read, so capability
@@ -1283,38 +1300,32 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
     "resumeExpertWorkflow", "runExpertWorkflow", "sendInput",
     "setModel", "setThoughtLevel", "setLocale", "stopExpertWorkflow",
   ]);
+  // F-16: record EVERY non-own access (string or symbol) — the dummy exists
+  // only to catch a pre-login getApp() regression (appCreated already fails
+  // such a call), so capability probes on it are themselves unexpected.
+  // Previously optionalMembers keys and all symbols returned undefined
+  // silently, swallowing required-member accesses via listed/dynamic keys.
+  const passiveSymbols = new Set([Symbol.toPrimitive, Symbol.toStringTag, Symbol.for("nodejs.util.inspect.custom")]);
+  const recordAccess = (prop: string | symbol) => {
+    unexpectedAccesses.push(String(prop));
+  };
   return new Proxy(dummyTarget, {
     get(target, prop) {
-      // F-19: own-property check only — `in` also matches Object.prototype
-      // (toString/constructor/…) and would silently swallow those accesses.
       if (Object.prototype.hasOwnProperty.call(target, prop)) return Reflect.get(target, prop);
-      if (typeof prop === "symbol" || prop === "then") return undefined;
-      // F-19: known CommandCenterApp keys still read as undefined but ARE
-      // recorded (prefixed, distinguishing them from unrelated probes), so
-      // production accesses — incl. computed/dynamic keys — surface in the
-      // deepEqual(unexpected, []) assertions instead of passing vacuously.
-      // F-18 (round-2): known optional members absent on the dummy read as
-      // undefined WITHOUT recording — legitimate capability probes
-      // (`app?.getMode?.()`) in correct code must not fail the test. Only
-      // truly unknown members (and calls to provided dangerous methods,
-      // recorded in dummyTarget above) are unexpected.
-      if (typeof prop === "string" && optionalMembers.has(prop)) {
-        // F-16: mutating members return a recording stub — a pre-login
-        // `app.setModel?.()` / `app.sendInput?.()` must surface in
-        // unexpectedAccesses (recorded on call, not on read, so mere
-        // capability probes still pass) instead of no-op passing vacuously.
-        // Read-only optional members keep reading as undefined (like the
-        // real app lacking them).
-        if (mutatingOptionalMembers.has(prop)) {
-          return () => {
-            unexpectedAccesses.push(String(prop));
-            return undefined;
-          };
-        }
-        return undefined;
+      if (prop === "then" || (typeof prop === "symbol" && passiveSymbols.has(prop))) return undefined;
+      recordAccess(prop);
+      if (typeof prop === "string" && mutatingOptionalMembers.has(prop)) {
+        return () => {
+          recordAccess(prop);
+          return undefined;
+        };
       }
-      unexpectedAccesses.push(String(prop));
       return undefined;
+    },
+    has(target, prop) {
+      if (Object.prototype.hasOwnProperty.call(target, prop)) return true;
+      if (prop !== "then" && !(typeof prop === "symbol" && passiveSymbols.has(prop))) recordAccess(prop);
+      return false;
     },
   }) as never;
 }

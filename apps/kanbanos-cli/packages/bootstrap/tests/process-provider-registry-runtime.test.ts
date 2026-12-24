@@ -229,10 +229,21 @@ describe("process provider registry runtime", () => {
       // F-11: snapshot revision last seen inside the poll; the diagnostic must
       // not re-read getSnapshot() once outside the poll (it may have moved).
       let lastPolledSnapshotRevision: string | undefined;
+      // F-13: no new write was issued between loop and catch-up, so a watcher
+      // that coalesced/lagged past both 1.5s windows needs a fresh write to
+      // observe; issue one and pin its revision as the fixed target instead
+      // of re-reading disk as the moving target on every poll.
+      if (!observed) {
+        attempts += 1;
+        builtin.revision = initialRevision + attempts;
+        await writeAtomically();
+      }
+      const expectedDiskRevision = builtin.revision as number;
       const assertObservedMatchesDisk = async () => {
-        // F-31/F-7: record transient read failures (e.g. ENOENT in the Windows
-        // rename window) and clear any stale disk revision, so the diagnostic
-        // never falls back to a revision the disk may not currently hold.
+        // F-13: snapshot -> disk -> snapshot again; if the snapshot moved
+        // during the async disk read the pair is not atomic, so retry the
+        // poll instead of failing a correct snapshot as stale (or vice versa).
+        const beforeRead = runtime.runtime.registryService.getSnapshot()!;
         let diskRevision: number;
         try {
           diskRevision = (JSON.parse(await readFile(filePath, "utf8")) as { revision: number }).revision;
@@ -241,9 +252,15 @@ describe("process provider registry runtime", () => {
           lastDiskReadError = readError instanceof Error ? `${readError.name}: ${readError.message}` : String(readError);
           throw readError;
         }
+        const afterRead = runtime.runtime.registryService.getSnapshot()!;
+        if (afterRead.config.kanbanosBuiltinRevision !== beforeRead.config.kanbanosBuiltinRevision) {
+          lastPolledSnapshotRevision = afterRead.config.kanbanosBuiltinRevision;
+          throw new Error("snapshot changed during disk read; retrying poll");
+        }
         lastDiskReadError = undefined;
         lastObservedDiskRevision = diskRevision;
-        const next = runtime.runtime.registryService.getSnapshot()!;
+        expect(diskRevision).toBe(expectedDiskRevision);
+        const next = afterRead;
         lastPolledSnapshotRevision = next.config.kanbanosBuiltinRevision;
         const m = /^kanbanos-builtin:(\d+):/.exec(next.config.kanbanosBuiltinRevision);
         expect(m).toBeTruthy();
@@ -261,7 +278,7 @@ describe("process provider registry runtime", () => {
         expect(provider).toBeUndefined();
       };
       try {
-        await vi.waitFor(assertObservedMatchesDisk, { timeout: 1_000, interval: 50 });
+        await vi.waitFor(assertObservedMatchesDisk, { timeout: 4_000, interval: 50 });
       } catch (error) {
         throw new Error(
           `builtin snapshot did not catch up after ${attempts} attempts (latest on disk=${String(lastObservedDiskRevision ?? lastStaleDiskRevision ?? "unknown")}${lastDiskReadError ? `, last disk read error=${lastDiskReadError}` : ""}, snapshot=${String(lastPolledSnapshotRevision ?? lastStaleSnapshotRevision ?? "none")})`,
@@ -271,7 +288,7 @@ describe("process provider registry runtime", () => {
     } finally {
       runtime.dispose();
     }
-  }, 10_000);
+  }, 15_000);
   it("真实 Built-in 下完整状态跨协议往返；仅切 current 即更新 Worker 的有效选择", async () => {
     const root = await temporaryDirectory();
     const runtime = await startProcessProviderRegistryRuntime({

@@ -1,5 +1,7 @@
-// Packaged auto-update SOURCE invariants only (F-12): this is a source-text
-// check, NOT a behavioral/wire security gate and must not be cited as one.
+// F-11: supplementary source-text invariants only. The behavioral gate is
+// auto-update-source-security-behavioral-smoke.mjs (package script
+// test:auto-update-source-security-smoke, incl. --appimage/--nsis runs);
+// this file must not be cited in its place.
 // Login-state scenarios (present/switch/logout/illegal/throw), download-
 // carries-no-token, log-leak, and NSIS runtime signature verification have
 // NO executable coverage here (generic-feed wire coverage lives only in
