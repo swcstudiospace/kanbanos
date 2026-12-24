@@ -1123,11 +1123,20 @@ function deferPinnedDispatcherCloseUntilBodyDone(
       }
     },
   });
-  return new Response(body, {
+  const wrapped = new Response(body, {
     status: response.status,
     statusText: response.statusText,
     headers: response.headers,
   });
+  // A constructed Response cannot carry these via init (url is ""); shadow
+  // the prototype getters with the original values so manual-redirect
+  // callers still see the final url/redirected/type.
+  Object.defineProperties(wrapped, {
+    url: { value: response.url, enumerable: true, configurable: true },
+    redirected: { value: response.redirected, enumerable: true, configurable: true },
+    type: { value: response.type, enumerable: true, configurable: true },
+  });
+  return wrapped;
 }
 
 /** Host-only label for errors: never interpolates credentials, query, or a path that may embed a path-style credential (F-1/F-2). */
@@ -2087,13 +2096,15 @@ function isLoopbackHost(hostnameRaw: string): boolean {
     number,
     number,
   ];
+  // IPv4-compatible ::/96 and IPv4-mapped ::ffff:0:0/96 embed in g6/g7
+  // with g4=0; IPv4-translated ::ffff:0:0/96 SIIT has g4=0xffff, g5=0
+  // (mirrors classifyIpv6Groups/contracts, so guards agree).
   return (
     g0 === 0 &&
     g1 === 0 &&
     g2 === 0 &&
     g3 === 0 &&
-    g4 === 0 &&
-    (g5 === 0xffff || g5 === 0) &&
+    ((g4 === 0 && (g5 === 0xffff || g5 === 0)) || (g4 === 0xffff && g5 === 0)) &&
     g6 >> 8 === 127
   );
 }

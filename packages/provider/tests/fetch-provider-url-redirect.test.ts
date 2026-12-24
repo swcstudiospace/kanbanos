@@ -5,6 +5,7 @@ import {
   assertValidPersistedLocalBaseUrl,
   fetchLocalProviderUrl,
   fetchProviderUrl,
+  isLoopbackLocalBaseUrl,
   isPublicProviderBaseUrl,
   normalizeLocalBaseUrl,
 } from "../src/config-service.js";
@@ -662,7 +663,26 @@ describe("fetchProviderUrl streaming redirect replay", () => {
   });
 
   it("closes pinned dispatcher on body cancel (F-3)", async () => {
+    // F-1: IPv4-translated SIIT loopback form is loopback here too.
+    expect(isLoopbackLocalBaseUrl("http://[::ffff:0:127.0.0.1]:11434/v1")).toBe(true);
+    expect(isLoopbackLocalBaseUrl("http://[::ffff:0:8.8.8.8]:11434/v1")).toBe(false);
     const close = vi.fn(() => Promise.resolve());
+    // Still-streaming multi-chunk body: pull enqueues one chunk per pull
+    // and never closes, so completion cannot fire the close eagerly.
+    let pulled = 0;
+    const streamingBody = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled += 1;
+        controller.enqueue(new TextEncoder().encode(`chunk-${pulled}`));
+      },
+    });
+    const upstream = new Response(streamingBody, { status: 200 });
+    // F-2: final url/redirected/type that a constructed Response drops.
+    Object.defineProperties(upstream, {
+      url: { value: "https://provider.example.com/v1/final", configurable: true },
+      redirected: { value: true, configurable: true },
+      type: { value: "basic", configurable: true },
+    });
     const response = await fetchProviderUrl(
       undefined,
       "https://provider.example.com/v1",
@@ -670,10 +690,13 @@ describe("fetchProviderUrl streaming redirect replay", () => {
       {
         assertDestination: async () => [{ address: "8.8.8.8", family: 4 }],
         createPinnedDispatcher: async () => ({ close }),
-        pinnedFetch: vi.fn(async () => new Response("ok")),
+        pinnedFetch: vi.fn(async () => upstream),
       },
     );
-    expect(close).toHaveBeenCalledTimes(1);
+    expect(response.url).toBe("https://provider.example.com/v1/final");
+    expect(response.redirected).toBe(true);
+    expect(response.type).toBe("basic");
+    expect(close).not.toHaveBeenCalled();
     await response.body?.cancel();
     expect(close).toHaveBeenCalledTimes(1);
   });
