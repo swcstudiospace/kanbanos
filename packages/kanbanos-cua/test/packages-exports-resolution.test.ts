@@ -49,7 +49,7 @@ function exportsTarget(pkgRoot: string, subpath: string): string {
   if (typeof entry === "string") return entry;
   if (entry !== null && typeof entry === "object") {
     const record = entry as Record<string, unknown>;
-    for (const key of ["import", "default", "types"]) {
+    for (const key of ["import", "default"]) {
       const value = record[key];
       if (typeof value === "string") return value;
     }

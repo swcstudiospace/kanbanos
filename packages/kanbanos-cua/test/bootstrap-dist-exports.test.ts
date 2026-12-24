@@ -148,6 +148,13 @@ describe("@kanbanos/bootstrap dist subpath exports", () => {
         connected: true,
         endpoint: "https://local.example.test/bridge",
       });
+      // F-35: 单个尾随点是同一回环主机，localhost./127.0.0.1. 明文 http 应被接受。
+      for (const loopbackEndpoint of ["http://localhost./bridge", "http://127.0.0.1./bridge"]) {
+        const loopbackPort = makeDistPort(async () => new Response(null, { status: 200 }));
+        await expect(loopbackPort.port.connect({ token: "tok", endpoint: loopbackEndpoint })).resolves.toMatchObject({
+          ok: true,
+        });
+      }
       const endpoint = "https://local.example.test/bridge";
       const failureCases: Array<{
         name: string;

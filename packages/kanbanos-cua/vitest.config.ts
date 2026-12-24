@@ -47,22 +47,8 @@ export default defineConfig({
         find: /^@kanbanos\/ui\/board\/linearIssueMove$/,
         replacement: resolve(uiSrc, "board/linearIssueMove.ts"),
       },
-      // 只改写 linearIssueMove 实际传递依赖的 "@/…/*.js" 模块到同名 .ts；
-      // 不做 ".js" 通配改写，避免把引用 .tsx 组件的导入误指向不存在的 .ts。
-      // F-18: 其余 "@/…" 一律不设别名；未列出的传递依赖响亮失败，不再被通配别名误载到 ui/src。
-      {
-        find: /^@\/board\/linearIssueSource\.js$/,
-        replacement: resolve(uiSrc, "board/linearIssueSource.ts"),
-      },
-      {
-        find: /^@\/board\/trackers\.js$/,
-        replacement: resolve(uiSrc, "board/trackers.ts"),
-      },
-      {
-        find: /^@\/board\/taskIssueSource\.js$/,
-        replacement: resolve(uiSrc, "board/taskIssueSource.ts"),
-      },
-      { find: /^@\/logger\.js$/, replacement: resolve(uiSrc, "logger.ts") },
+      // linearIssueMove 及其传递依赖已改用相对导入（F-32）：包导出不再依赖 "@/"
+      // 应用别名，故此处不设任何 "@/…" 别名，非 vite 消费者同样可解析。
     ],
   },
   test: {

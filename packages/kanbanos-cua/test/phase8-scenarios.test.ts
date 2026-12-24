@@ -1,7 +1,9 @@
 // Phase 8 / H1（SPE-52305）场景证据：onboarding endpoint 保存、toolkit 开关快照、看板列移动的 Linear 状态意图。
 // 本包是 Computer Use 占位包，没有 onboarding 表单 / 设置页 / 看板的 UI 表面；以下场景对准这些表面背后的
 // 既有接缝（与现有 toolkit-protocol / muse-bridge-port 测试同款 fake 端口与 stub fetch），
-// orchestrator 在 CI（test job 先 build contracts）下以 cua-placeholder 项目运行本文件。
+// cua-placeholder 项目不在 PR CI 的 test job 内（ci.yml test 只跑 architecture+engineering），
+// 故本文件与 bootstrap-dist-exports.test.ts 是本地/聚合运行覆盖，而非 CI 门禁覆盖；
+// dist 导出断言在 PR CI 中不执行，缺失/损坏的 dist 靠本地运行发现。
 import { describe, expect, it } from "vitest";
 import { classifyProviderLoginRule } from "@kanbanos/shared/providerLoginRules";
 import {
