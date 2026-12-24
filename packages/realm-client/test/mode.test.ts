@@ -655,6 +655,11 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
         REALM_DISABLE_CONNECTORS_ENV_KEY
       ],
     ).toBe(";swarm;");
+    expect(
+      applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "swarm;" }, plan)[
+        REALM_DISABLE_CONNECTORS_ENV_KEY
+      ],
+    ).toBe("swarm;");
     for (const bulk of ["_realm_,swarm", "-realm-,swarm", ":realm:,swarm"]) {
       expect(
         applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: bulk }, plan)[

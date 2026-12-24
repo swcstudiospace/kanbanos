@@ -219,14 +219,20 @@ export function stripRealmDisableEnvKeys(result: Record<string, string | undefin
       delete result[key];
     }
   }
-  if (sawBulkDisableList && bulkValue.replace(/[,\s;]+$/, "").length > 0) {
+  if (sawBulkDisableList && bulkValue.length > 0) {
     // Delete undefined bulk keys (incl. a present-but-undefined canonical
     // key) BEFORE assigning the canonical value, else the delete would
     // remove the just-assigned kept tokens.
     for (const key of undefinedBulkKeys) delete result[key];
-    result[REALM_DISABLE_CONNECTORS_ENV_KEY] = bulkValue.replace(/[,\s;]+$/, "");
+    // Verbatim (F-4): never strip trailing `[,\s;]` from the rebuilt
+    // value — `;` is not a separator, so a trailing `;` belongs to the
+    // last kept token (`;swarm;`, `swarm;`); stripping it would mutate
+    // that token and could turn it into a real connector id downstream.
+    // Rebuilt values never end in a `[,\s]` separator (separators are
+    // only emitted between kept tokens), so no trailing strip is needed.
+    result[REALM_DISABLE_CONNECTORS_ENV_KEY] = bulkValue;
   } else {
-    // F-7: no kept token (realm-only, empty/whitespace/punctuation-only,
+    // F-7: no kept token (realm-only, empty/whitespace/separator-only,
     // or undefined-only): delete every bulk key uniformly. `''` is not
     // equivalent to unset downstream, and assigning it would resurrect a
     // canonical key the input never carried under that name.

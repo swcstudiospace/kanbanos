@@ -67,7 +67,10 @@ describe("collectConnectorDisableAttempts (F-8 case variants)", () => {
     expect(ids("-realm-")).toEqual(["-realm-"]);
     expect(ids("realm_")).toEqual(["realm_"]);
     expect(ids("_swarm_")).toEqual(["_swarm_"]);
-    expect(ids("(swarm);(realm)")).toEqual(["(swarm)", "(realm)"]);
+    // F-4/F-5: `;` is not a separator (collector splits only on `[,\s]+`),
+    // so `(swarm);(realm)` is one verbatim token, matching the whole-`;`
+    // tokens asserted in the realm-client mode tests.
+    expect(ids("(swarm);(realm)")).toEqual(["(swarm);(realm)"]);
     // F-5: internal-punctuation tokens judge identically in collector and
     // stripper (edge-strip only) — `re-alm` is not the realm id either side.
     expect(ids("re-alm")).toEqual(["re-alm"]);
