@@ -524,8 +524,10 @@ interface AiSdkModelSnapshot {
 
 /** Azure tenant pin 不再从 providerConfig.headers 或 baseUrl 派生：同一导入 bundle
  * 可同时伪造 baseUrl 与 x-kanbanos-azure-tenant-host 使 hostname 检查恒真（SDK 从
- * baseUrl 拼请求 URL，以它为 pin 恒真）。pin 只来自登录凭据本身的 tenantHost 或
- * 本机环境变量，见 azure-openai-fetch resolveAzureCredential。 */
+ * baseUrl 拼请求 URL，以它为 pin 恒真）。pin 只来自本机操作者环境变量
+ * KANBANOS_AZURE_TENANT_HOST 或受信代码调用方的显式 options（此处不传 options
+ * pin）；登录凭据内的 tenantHost 不是 pin 来源，只作形状校验且须与 pin 一致，
+ * 见 azure-openai-fetch.ts createAzureOpenAIResponsesFetch。 */
 
 /** Loopback for keyless Ollama: localhost + *.localhost (RFC 6761, trailing dot
  * tolerated), the whole 127.0.0.0/8, IPv4-mapped IPv6 (::ffff:127.x untangled
