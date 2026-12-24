@@ -93,8 +93,14 @@ const wireHeaders = [];
 // 这样点击一定发生在检查在途期间，不靠延时赌时序。
 let releaseManifest = () => {};
 const manifestHeld = new Promise((done) => { releaseManifest = done; });
+// F-19: in-flight response count (see behavioral smoke settle()).
+let serverInFlight = 0;
 async function listen(version) {
   const server = createServer((req, res) => {
+    serverInFlight += 1;
+    let settledInFlight = false;
+    const settleInFlight = () => { if (!settledInFlight) { settledInFlight = true; serverInFlight -= 1; } };
+    res.once('finish', settleInFlight); res.once('close', settleInFlight);
     requests.push(req.url);
     // F-16: snapshot headers by value at capture time; Node may reuse/mutate req.headers.
     wireHeaders.push({ url: req.url, headers: { ...req.headers } });
@@ -130,7 +136,7 @@ async function settleStartupCheck(predicate) {
   // response still being processed (new wire entries, state churn) resets
   // the window; predicate must hold CONTINUOUSLY for the full window
   // (dropping it resets both clocks), not merely be true at exit.
-  const signature = () => JSON.stringify(getAutoUpdaterState()) + '|' + requests.length + '|' + wireHeaders.length + '|' + (globalThis.__smokeTokenCalls || 0);
+  const signature = () => JSON.stringify(getAutoUpdaterState()) + '|' + requests.length + '|' + wireHeaders.length + '|' + (globalThis.__smokeTokenCalls || 0) + '|' + serverInFlight;
   let last = signature();
   let stableSince = Date.now();
   const deadline = Date.now() + 15000;
@@ -139,12 +145,13 @@ async function settleStartupCheck(predicate) {
   // behavioral smoke settle()) — repeated predicate() calls plus resetting
   // stableSince on a predicate rise looped flapping states to the deadline
   // even once the final state was correct.
-  let predicateHeldSince = predicate ? (predicate() ? Date.now() : null) : Date.now();
+  let predicateHeldSince = ((!predicate || predicate()) && serverInFlight === 0) ? Date.now() : null;
+  if (!predicate && serverInFlight > 0) predicateHeldSince = null;
   for (;;) {
     const now = Date.now();
     const current = signature();
     if (current !== last) { last = current; stableSince = now; }
-    const held = !predicate || predicate();
+    const held = ((!predicate || predicate()) && serverInFlight === 0);
     if (predicate) {
       if (held && predicateHeldSince === null) predicateHeldSince = now;
       // F-19: a predicate drop resets BOTH clocks, so exit requires

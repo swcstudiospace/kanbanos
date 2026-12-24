@@ -117,7 +117,14 @@ autoUpdater.updateConfigPath = configPath;
 const packageBytes = readFileSync(resolve(root, 'KanbanOS-3.19.1.AppImage'));
 const packageSha512 = createHash('sha512').update(packageBytes).digest('base64');
 const wire = [];
+// F-19: in-flight response count — a slow (>window) response with no
+// intermediate state change is not quiescence while it is still in flight.
+let serverInFlight = 0;
 const server = createServer((req, res) => {
+  serverInFlight += 1;
+  let settledInFlight = false;
+  const settleInFlight = () => { if (!settledInFlight) { settledInFlight = true; serverInFlight -= 1; } };
+  res.once('finish', settleInFlight); res.once('close', settleInFlight);
   wire.push({ url: req.url, headers: { ...req.headers } });
   if (req.url.endsWith('/KanbanOS-3.19.1.AppImage')) { res.end(packageBytes); return; }
   res.writeHead(200, { 'Content-Type': 'text/yaml' });
@@ -191,7 +198,7 @@ async function settle(predicate) {
   // the previous 1000ms/4000ms code under a 1500ms/5s comment both misled
   // tuning and shrank the stability window the late-call race needs.
   const WINDOW = 1500;
-  const signature = () => JSON.stringify(getAutoUpdaterState()) + '|' + wire.length + '|' + globalThis.__smokeLogs.length + '|' + tokenCalls;
+  const signature = () => JSON.stringify(getAutoUpdaterState()) + '|' + wire.length + '|' + globalThis.__smokeLogs.length + '|' + tokenCalls + '|' + serverInFlight;
   let last = signature(); let since = Date.now();
   // F-14: 5s per-settle budget (window 1.5s); predicate held at entry
   // starts its clock now. F-17 (this round): evaluate signature/predicate
@@ -201,12 +208,15 @@ async function settle(predicate) {
   // flapping updater could loop to the deadline even once the final state
   // was correct.
   const deadline = Date.now() + 5000;
-  let predicateHeldSince = predicate ? (predicate() ? Date.now() : null) : Date.now();
+  // F-19: held also requires no response in flight, so a predicate that
+  // is already true at entry cannot snapshot over a slow late response.
+  let predicateHeldSince = ((!predicate || predicate()) && serverInFlight === 0) ? Date.now() : null;
+  if (!predicate && serverInFlight > 0) predicateHeldSince = null;
   for (;;) {
     const now = Date.now();
     const cur = signature();
     if (cur !== last) { last = cur; since = now; }
-    const held = !predicate || predicate();
+    const held = ((!predicate || predicate()) && serverInFlight === 0);
     if (predicate) {
       if (held && predicateHeldSince === null) predicateHeldSince = now;
       else if (!held) { predicateHeldSince = null; since = now; }
@@ -249,6 +259,7 @@ let packagedAutoInstallOnAppQuit = null;
 let packagedTokenCalls = null;
 let packagedVerifyIsOverride = false;
 let packagedVerifyCallOutcome = 'not-run';
+let packagedVerifyRestoreError = null;
 const origSetFeedURL = autoUpdater.setFeedURL.bind(autoUpdater);
 try {
   Object.defineProperty(app, 'isPackaged', { value: true, configurable: true });
@@ -298,7 +309,19 @@ try {
   // prototype verifier is visible again) — otherwise the later same-process
   // nsisRuntime leg runs with the packaged null override still installed,
   // and a throw during packaged init would leak it the same way.
-  try { delete autoUpdater.verifyUpdateCodeSignature; } catch {}
+  // F-18: restore is asserted, not swallowed — after deleting the own
+  // override the native prototype verifier must be visible again before
+  // the nsisRuntime leg runs; failure is recorded and asserted by the
+  // outer gate instead of leaving a null override installed vacuously.
+  try {
+    delete autoUpdater.verifyUpdateCodeSignature;
+    if (autoUpdater.verifyUpdateCodeSignature !== nativeVerifyUpdateCodeSignature) {
+      Object.defineProperty(autoUpdater, 'verifyUpdateCodeSignature', { value: nativeVerifyUpdateCodeSignature, configurable: true, writable: true });
+    }
+    if (autoUpdater.verifyUpdateCodeSignature !== nativeVerifyUpdateCodeSignature) {
+      packagedVerifyRestoreError = 'native verifyUpdateCodeSignature not restored after packaged leg';
+    }
+  } catch (e) { packagedVerifyRestoreError = String(e?.message ?? e).slice(0, 200); }
   try { Object.defineProperty(app, 'isPackaged', { value: false, configurable: true }); } catch {}
 }
 // F-13: runtime NSIS scenarios through the real IPC install entry
@@ -388,6 +411,7 @@ const result = {
   packagedTokenCalls,
   packagedVerifyIsOverride,
   packagedVerifyCallOutcome,
+  packagedVerifyRestoreError,
   platform: process.platform,
   scenarios,
 };
@@ -589,6 +613,7 @@ if (variant === "nsis") {
   );
 }
 // F-13: executed packaged GitHub feed selection (setFeedURL boundary).
+assert.equal(result.packagedVerifyRestoreError ?? null, null, `packaged: native verifyUpdateCodeSignature must be restored before runtime legs (error=${result.packagedVerifyRestoreError})`);
 assert.equal(result.packagedTokenCalls, 0, "packaged: credential resolver must never be consulted during packaged init");
 // F-11: runtime packaged-init state, regardless of source spelling/aliasing.
 assert.equal(result.packagedFeedCount, 1, `packaged: exactly one feed must be applied during packaged init (count=${result.packagedFeedCount})`);

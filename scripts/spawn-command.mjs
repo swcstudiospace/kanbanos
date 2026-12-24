@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { realpathSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
 
 const windowsShellCommandPattern = /\.(cmd|bat)$/i;
 const windowsShellCommandNames = new Set(["npm", "pnpm"]);
@@ -86,7 +86,10 @@ const windowsShellUnsafePattern = /[\u0000-\u0008\u000a-\u001f\u007f"`]/;
 // text starts with a space/digit — `100% ... 50%`, two `%20` escapes —
 // are not variable expansions and pass.
 const hasWindowsShellExpansion = (value) => {
-  if (/%(?:[1-9](?![0-9])|\*|~[0-9*])/.test(value)) return true;
+  // F-13: batched positional modifiers (%~dp0, %~f1, %~n0...) — ~ then
+  // optional modifier letters then digit/* — expand batch-style on the
+  // joined cmd line just like %1..%9, so reject them too.
+  if (/%(?:[1-9](?![0-9])|\*|~[0-9*]|~[A-Za-z]*[0-9*])/.test(value)) return true;
   // F-11: scan every delimiter position for overlapping pairs. A global
   // non-overlapping matchAll consumes `%20%` in `%20%path%` (benign digit
   // inner) and never sees the overlapping `%path%` starting at the 2nd %.
@@ -289,8 +292,14 @@ export function resolveTrustedWindowsSystemRoot(env = process.env) {
     // corroborate it; without one, fail closed (null).
     return fromRoot ?? fromWindir;
   }
-  if (fromRoot && fromWindir && fromRoot !== fromWindir) return null;
-  return fromRoot ?? fromWindir;
+  // F-14: a lone canonical SystemRoot/windir with no corroborating
+  // SystemDrive is a single attacker-controlled env var (repo .npmrc/CI
+  // env) — equally single-source as bare SystemDrive, which is rejected
+  // above. Without SystemDrive only BOTH SystemRoot and windir agreeing
+  // on the same canonical root corroborate each other; anything less
+  // (one alone, or disagreeing) fails closed.
+  if (fromRoot && fromWindir && fromRoot === fromWindir) return fromRoot;
+  return null;
 }
 
 // F-15: trusted csc.exe candidate gate for the Windows browser-import
@@ -304,11 +313,15 @@ export function isTrustedWindowsCscCandidate(
   candidate,
   env = process.env,
   resolveRealPath = realpathSync,
+  // F-24: an explicitly env-named (KANBANOS_CSC_PATH) candidate may be
+  // trusted on its canonical Framework shape alone when no corroborated
+  // SystemRoot exists (minimal CI envs) — the caller explicitly named it.
+  options = {},
 ) {
   if (typeof candidate !== "string") return null;
   if (!resolveRealPath) return null;
   const trustedWindowsRoot = resolveTrustedWindowsSystemRoot(env);
-  if (!trustedWindowsRoot) return null;
+  if (!trustedWindowsRoot && !options.allowUncorroboratedCanonicalEnvNamed) return null;
   // Never expand %VAR% from the (attacker-settable) process env — any %
   // spelling fails closed; pass the absolute canonical path instead.
   if (candidate.includes("%")) return null;
@@ -325,8 +338,24 @@ export function isTrustedWindowsCscCandidate(
   const m =
     /^([a-z]:)\\windows\\microsoft\.net\\framework(64)?\\v4\.0\.30319\\csc\.exe$/.exec(resolved);
   if (!m) return null;
-  const allowedDrive = trustedWindowsRoot.slice(0, 3).toLowerCase();
-  if (`${m[1]}\\` !== allowedDrive) return null;
+  if (trustedWindowsRoot) {
+    const allowedDrive = trustedWindowsRoot.slice(0, 3).toLowerCase();
+    if (`${m[1]}\\` !== allowedDrive) return null;
+  }
+  // F-25: refuse a reparse point (symlink/junction) at the final canonical
+  // component itself — realpath equality alone would bless a planted
+  // junction at the canonical csc.exe location. Only enforced with the
+  // real fs resolver (injected test resolvers use fake paths lstat cannot
+  // see); a missing/unstat-able canonical entry fails closed there.
+  // Residual: replacement of the canonical file itself needs admin write
+  // to that tree, so the returned canonical spelling is the residual risk.
+  if (resolveRealPath === realpathSync) {
+    try {
+      if (lstatSync(resolved).isSymbolicLink()) return null;
+    } catch {
+      return null;
+    }
+  }
   return resolved;
 }
 
@@ -1118,13 +1147,13 @@ export function resolveWindowsShellSpawn(command, options = {}) {
         // PATH-spawning the bare spelling when no where candidate passes
         // the trusted-root check (a planted earlier-PATH .exe would run).
         if (!trustedExe) {
-          // F-12 (this round): no trusted where.exe at all (no corroborated
-          // SystemRoot — minimal/CI envs) also fails closed: bare generic
-          // .exe must never PATH-spawn unchecked (cwd / earlier writable
-          // PATH entry could plant the binary).
-          throw new Error(
-            `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
-          );
+          // F-15: preserve the pre-routing PATH contract for bare generic
+          // .exe tools (node.exe/git.exe in minimal/CI envs without a
+          // corroborated SystemRoot, or installs outside the enumerated
+          // roots): spawnSync PATH-resolves the bare name directly, no
+          // shell interprets it. Tool basenames and absolute paths above
+          // stay fail-closed; only the bare spelling falls back.
+          return { command };
         }
         return directExe(trustedExe);
       }
@@ -1173,14 +1202,12 @@ export function resolveWindowsShellSpawn(command, options = {}) {
     // F-12 (this round): no trusted where.exe candidate (or where found
     // nothing) — never fall back to PATH-spawning the bare name unchecked.
     if (!genericCandidates.length) {
-      // F-12 (this round): no trusted where.exe (no corroborated
-      // SystemRoot — minimal/CI envs) also fails closed: bare generic
-      // names (git/node/tar) must never PATH-spawn unchecked, or a
-      // planted binary in cwd / an earlier writable PATH entry runs
-      // exactly where the trusted-where.exe invariant was meant to hold.
-      throw new Error(
-        `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
-      );
+      // F-15: no trusted where.exe (minimal/CI envs without a corroborated
+      // SystemRoot) — preserve the previous PATH-resolved contract for
+      // bare generic names (git/node/tar/7z): resolveSpawnRuntimeOptions
+      // returned {} and spawnSync PATH-resolved them. No shell is involved
+      // on this fallback (direct spawn of the bare name).
+      return { command };
     }
     // F-13 (this round): trust-check every where candidate in order (exe
     // preferred, see matchGenericBare) — an untrusted first shim/alias must
@@ -1207,11 +1234,12 @@ export function resolveWindowsShellSpawn(command, options = {}) {
     // The no-trusted-where.exe case likewise has no legacy bare-name
     // fallback: it collapsed to [] and already threw above.
     if (!trustedGenericHit) {
-      // F-12 (this round): no legacy PATH fallback — omit-extension bare
-      // names (git/node) must not bypass the .exe trust check above.
-      throw new Error(
-        `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
-      );
+      // F-15: where.exe ran but no candidate sits under a trusted root
+      // (ProgramData/custom tool dirs) — preserve the previous PATH
+      // contract for bare generic names instead of throwing: spawnSync
+      // PATH-resolves the bare name (direct, no shell). Bare .cmd/.bat
+      // shell spellings above remain fail-closed.
+      return { command };
     }
     effective = trustedGenericHit;
   } else if (

@@ -1356,15 +1356,17 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
     }
     return stub;
   };
-  return new Proxy(dummyTarget, {
+  const proxyApp = new Proxy(dummyTarget, {
     get(target, prop) {
       if (Object.prototype.hasOwnProperty.call(target, prop)) return Reflect.get(target, prop);
       if (prop === "then") return undefined;
       if (typeof prop === "symbol") return undefined;
       if (mutatingOptionalMembers.has(prop)) return recordingStub(prop);
       if (knownOptionalMembers.has(prop)) return undefined;
-      recordAccess(prop);
-      return recordingStub(prop);
+      // F-22/F-23: a truly unknown member models the real app's absent
+      // member — reads undefined and records nothing on a mere capability
+      // probe (`app?.future?.()` is a legitimate no-op on the real app).
+      return undefined;
     },
     has(target, prop) {
       if (Object.prototype.hasOwnProperty.call(target, prop)) return true;
@@ -1375,8 +1377,9 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
       // checks cannot believe the full optional surface exists; a direct
       // get of a mutating member still reaches its recording stub.
       if (knownOptionalMembers.has(prop)) return false;
-      recordAccess(prop);
-      return true;
+      // F-23: unknown members are absent on the real app too — `in` must
+      // be false (not true-while-get-stubs), and a probe records nothing.
+      return false;
     },
     // F-18: enumeration must expose the known optional surface, not only
     // the 11 own keys, with descriptors matching the `get` values.
@@ -1393,6 +1396,17 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
       return undefined;
     },
   }) as unknown as CommandCenterApp;
+  // F-22: runtimes strip types, so prove through the Proxy itself (not
+  // only dummyTarget's own keys) that required members resolve to the
+  // implemented values via plain access, destructuring, and bind.
+  const destructured = proxyApp as unknown as Record<string, unknown>;
+  assert.equal(proxyApp.getLocale(), locale, "proxy getLocale must return implemented value");
+  assert.equal(proxyApp.sessionId, dummyTarget.sessionId);
+  assert.equal(destructured.submitPrompt, dummyTarget.submitPrompt, "destructured submitPrompt must be the implemented member");
+  assert.equal(destructured.getLocale, dummyTarget.getLocale, "destructured getLocale must be the implemented member");
+  const boundLocale = (destructured.getLocale as () => string).bind(null);
+  assert.equal(boundLocale(), locale, "bound getLocale must return implemented value");
+  return proxyApp;
 }
 
 test("command center keeps local commands usable before login", async () => {
@@ -1494,17 +1508,12 @@ test("pre-login dummy records a mutating member once, on call (F-22)", () => {
   assert.equal(Object.getOwnPropertyDescriptor(app, "getMode"), undefined);
   app.getMode?.();
   assert.deepEqual(unexpected, []);
-  void app.totallyUnknownMember;
-  assert.deepEqual(unexpected, ["totallyUnknownMember"]);
-  unexpected.length = 0;
-  const storedUnknown = app.totallyUnknownMember; // get: records (1)
-  assert.equal(storedUnknown, app.totallyUnknownMember); // get in assert: records (2)
-  storedUnknown?.(); // call of stored stub: records (3)
-  assert.deepEqual(unexpected, [
-    "totallyUnknownMember",
-    "totallyUnknownMember",
-    "totallyUnknownMember",
-  ]);
+  // F-22/F-23: unknown members model genuine absence — undefined on get,
+  // false on `in`, no recording for capability probes or optional calls.
+  assert.equal(app.totallyUnknownMember, undefined);
+  assert.equal("totallyUnknownMember" in app, false);
+  app.totallyUnknownMember?.();
+  assert.deepEqual(unexpected, []);
   unexpected.length = 0;
   app.setModel?.("openai/gpt-test");
   assert.deepEqual(unexpected, ["setModel"]);

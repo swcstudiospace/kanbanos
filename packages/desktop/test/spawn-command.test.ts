@@ -90,7 +90,7 @@ describe("Windows shell command quoting", () => {
     expect(() => quoteArgsForWindowsShell(["%20%PATH%"])).toThrow();
     expect(() => quoteArgsForWindowsShell(["%a/b%"])).toThrow();
     // F-15: batch positionals reject even as the sole % on the line.
-    for (const bad of ["%1", "%9", "%*", "x%2y", "%~1"]) {
+    for (const bad of ["%1", "%9", "%*", "x%2y", "%~1", "%~dp0", "%~f1", "%~n0", "x%~dp0y"]) {
       expect(() => quoteArgsForWindowsShell([bad])).toThrow();
     }
     for (const bad of [
@@ -588,9 +588,18 @@ describe("trusted Windows pnpm path (F-11)", () => {
     const throwing = () => {
       throw new Error("ENOENT");
     };
-    expect(trustedWindowsWhereExePath({ SystemRoot: "C:\\Windows" }, identity)).toBe(
-      "c:\\windows\\system32\\where.exe",
-    );
+    // F-14: lone SystemRoot (no SystemDrive, no agreeing windir) fails closed.
+    expect(trustedWindowsWhereExePath({ SystemRoot: "C:\\Windows" }, identity)).toBeNull();
+    expect(trustedWindowsComSpecPath({ windir: "C:\\Windows" }, identity)).toBeNull();
+    expect(
+      trustedWindowsComSpecPath(
+        { SystemRoot: "C:\\Windows", windir: "C:\\Windows" },
+        identity,
+      ),
+    ).toBe("c:\\windows\\system32\\cmd.exe");
+    expect(
+      trustedWindowsWhereExePath({ SystemRoot: "C:\\Windows", SystemDrive: "C:" }, identity),
+    ).toBe("c:\\windows\\system32\\where.exe");
     // F-12 (round-2): explicit null resolver -> unverified -> fail closed.
     // (Omitted resolver defaults to fs.realpathSync per contract and is
     // platform-dependent, so it is not asserted here.)
@@ -604,9 +613,9 @@ describe("trusted Windows pnpm path (F-11)", () => {
     ).toBeNull();
     expect(trustedWindowsWhereExePath({ SystemRoot: "C:\\Windows" }, throwing)).toBeNull();
     expect(trustedWindowsWhereExePath({}, identity)).toBeNull();
-    expect(trustedWindowsComSpecPath({ SystemRoot: "C:\\Windows" }, identity)).toBe(
-      "c:\\windows\\system32\\cmd.exe",
-    );
+    expect(
+      trustedWindowsComSpecPath({ SystemRoot: "C:\\Windows", SystemDrive: "C:" }, identity),
+    ).toBe("c:\\windows\\system32\\cmd.exe");
     expect(trustedWindowsComSpecPath({}, identity)).toBeNull();
     // F-11 (this round): SystemDrive alone no longer synthesizes a root.
     expect(trustedWindowsComSpecPath({ SystemDrive: "C:" }, identity)).toBeNull();
@@ -616,7 +625,7 @@ describe("trusted Windows pnpm path (F-11)", () => {
     ).toBe("c:\\windows\\system32\\cmd.exe");
     expect(
       trustedWindowsComSpecPath(
-        { SystemRoot: "C:\\Windows", ComSpec: "C:\\Temp\\evil\\cmd.exe" },
+        { SystemRoot: "C:\\Windows", SystemDrive: "C:", ComSpec: "C:\\Temp\\evil\\cmd.exe" },
         identity,
       ),
     ).toBeNull();
@@ -624,17 +633,19 @@ describe("trusted Windows pnpm path (F-11)", () => {
     // SystemRoot-derived trusted path instead of failing every shell spawn.
     expect(
       trustedWindowsComSpecPath(
-        { SystemRoot: "C:\\Windows", ComSpec: "%SystemRoot%\\System32\\cmd.exe" },
+        { SystemRoot: "C:\\Windows", SystemDrive: "C:", ComSpec: "%SystemRoot%\\System32\\cmd.exe" },
         identity,
       ),
     ).toBe("c:\\windows\\system32\\cmd.exe");
     expect(
       trustedWindowsComSpecPath(
-        { SystemRoot: "C:\\Windows", ComSpec: "C:\\Windows\\System32\\cmd.exe" },
+        { SystemRoot: "C:\\Windows", SystemDrive: "C:", ComSpec: "C:\\Windows\\System32\\cmd.exe" },
         identity,
       ),
     ).toBe("c:\\windows\\system32\\cmd.exe");
-    expect(trustedWindowsComSpecPath({ SystemRoot: "C:\\Windows" }, throwing)).toBeNull();
+    expect(
+      trustedWindowsComSpecPath({ SystemRoot: "C:\\Windows", SystemDrive: "C:" }, throwing),
+    ).toBeNull();
     // F-1 (round-2): a System32 junction to an evil target must not pass —
     // the resolved target is checked against the lexical expected set, not
     // against realpaths of the expected candidates themselves.
@@ -647,11 +658,13 @@ describe("trusted Windows pnpm path (F-11)", () => {
     expect(trustedWindowsWhereExePath({ SystemRoot: "C:\\Windows" }, junctionToEvil)).toBeNull();
     expect(
       trustedWindowsComSpecPath(
-        { SystemRoot: "C:\\Windows", ComSpec: "C:\\Windows\\System32\\cmd.exe" },
+        { SystemRoot: "C:\\Windows", SystemDrive: "C:", ComSpec: "C:\\Windows\\System32\\cmd.exe" },
         junctionToEvil,
       ),
     ).toBeNull();
-    expect(trustedWindowsComSpecPath({ SystemRoot: "C:\\Windows" }, junctionToEvil)).toBeNull();
+    expect(
+      trustedWindowsComSpecPath({ SystemRoot: "C:\\Windows", SystemDrive: "C:" }, junctionToEvil),
+    ).toBeNull();
   });
 
   it("rejects UNC, device, relative, traversal and writable-PATH candidates", () => {
@@ -849,12 +862,10 @@ describe("F-9/F-10/F-11 regression", () => {
 });
 
 describe("F-11/F-12: generic bare/absolute commands fail closed without a trusted candidate", () => {
-  it("F-12: bare/absolute generic .exe fails closed when no trusted candidate passes", () => {
-    // F-12 (this round): bare generic .exe with no trusted where.exe (no
-    // corroborated SystemRoot) fails closed instead of PATH-spawning.
-    expect(() => resolveWindowsShellSpawn("node.exe", { env: {} })).toThrow(
-      /refusing untrusted/,
-    );
+  it("F-15: bare generic .exe falls back to PATH; absolute generic .exe fails closed", () => {
+    // F-15: bare generic .exe with no trusted where.exe (no corroborated
+    // SystemRoot, minimal/CI env) preserves the previous PATH contract.
+    expect(resolveWindowsShellSpawn("node.exe", { env: {} })).toEqual({ command: "node.exe" });
     expect(() => resolveWindowsShellSpawn("C:\\Tools\\node.exe", { env: {} })).toThrow(
       /refusing untrusted/,
     );
@@ -889,15 +900,16 @@ describe("F-11/F-12: generic bare/absolute commands fail closed without a truste
       false,
     );
   });
-  it("F-11: bare generic .cmd/.bat and bare names fail closed without a trusted candidate", () => {
-    // F-12 (this round): bare generic .cmd/bare names with no trusted
-    // where.exe fail closed instead of legacy shell:true/PATH spawning.
+  it("F-15: bare generic .cmd fails closed; bare extensionless names fall back to PATH", () => {
+    // Bare .cmd/.bat shell spellings stay fail-closed without a trusted
+    // candidate; bare generic extensionless names (git/tar/node) preserve
+    // the previous PATH-resolved contract (direct, no shell).
     expect(() => resolveWindowsShellSpawn("electron-rebuild.cmd", { env: {} })).toThrow(
       /refusing/,
     );
-    expect(() => resolveWindowsShellSpawn("git", { env: {} })).toThrow(/refusing untrusted/);
-    expect(() => resolveWindowsShellSpawn("tar", { env: {} })).toThrow(/refusing untrusted/);
-    expect(() => resolveWindowsShellSpawn("node", { env: {} })).toThrow(/refusing untrusted/);
+    expect(resolveWindowsShellSpawn("git", { env: {} })).toEqual({ command: "git" });
+    expect(resolveWindowsShellSpawn("tar", { env: {} })).toEqual({ command: "tar" });
+    expect(resolveWindowsShellSpawn("node", { env: {} })).toEqual({ command: "node" });
   });
   // F-11/F-13/F-14: absolute untrusted tool paths fail closed (never the
   // absolute fallback / directExe); absolute NON-tool .cmd is the caller's
@@ -1162,9 +1174,9 @@ describe("F-14/F-15 (this round): trailing dot/space spellings and POSIX caller 
     expect(() => resolveWindowsShellSpawn("C:\\Tools\\tsc.exe.", { env: {} })).toThrow(
       /refusing/,
     );
-    // F-12 (this round): bare generic trailing-dot fails closed with no
-    // trusted where.exe, exactly like its normalized bare spelling.
-    expect(() => resolveWindowsShellSpawn("git.exe.", { env: {} })).toThrow(/refusing/);
+    // F-15: bare generic trailing-dot resolves like its normalized bare
+    // spelling — the PATH fallback, not a throw.
+    expect(resolveWindowsShellSpawn("git.exe.", { env: {} }).command).toBe("git.exe");
     // F-11 (this round): trailing dot/space in an INTERNAL segment fails
     // closed — Win32 would strip it and spawn a path the caller never
     // literally named, even under allowCallerNamedPath or on relative paths.
@@ -1203,9 +1215,9 @@ describe("F-14/F-15 (this round): trailing dot/space spellings and POSIX caller 
 });
 
 describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", () => {
-  it("F-11: digit/plus/underscore-start bare names take the same trusted-resolution refusal as git/node without a trusted where.exe", () => {
+  it("F-15: digit/plus/underscore-start bare names take the same PATH fallback as git/node without a trusted where.exe", () => {
     for (const bare of ["7z", "7z.exe", "g++", "g++.exe", "_tool", "_tool.exe"]) {
-      expect(() => resolveWindowsShellSpawn(bare, { env: {} })).toThrow(/refusing untrusted/);
+      expect(resolveWindowsShellSpawn(bare, { env: {} })).toEqual({ command: bare });
     }
     // A leading '-' still never reaches where.exe as a bare query.
     expect(() => resolveWindowsShellSpawn("-tool", { env: {} })).toThrow(/refusing/);
@@ -1249,6 +1261,10 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
     ).toBe(cscD.toLowerCase());
     // No corroboration (absent or drive-mismatched SystemRoot) trusts nothing.
     expect(isTrustedWindowsCscCandidate(csc64, {}, id)).toBeNull();
+    // F-24: an explicitly env-named canonical csc is trusted without a root.
+    expect(
+      isTrustedWindowsCscCandidate(csc64, {}, id, { allowUncorroboratedCanonicalEnvNamed: true }),
+    ).toBe(csc64.toLowerCase());
     expect(
       isTrustedWindowsCscCandidate(csc64, { SystemRoot: "C:\\Windows", SystemDrive: "D:" }, id),
     ).toBeNull();

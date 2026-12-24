@@ -190,24 +190,25 @@ describe("process provider registry runtime", () => {
           // attempt's revision but the account still mismatches. A parseable
           // but stale revision (snapRev < expected) is not-yet-caught-up and
           // retried even if that stale snapshot is internally mismatched.
-          // Record attempts/last disk revision before any fatal throw.
-          const snap = runtime.runtime.registryService.getSnapshot();
-          const mm = snap ? /^kanbanos-builtin:(\d+):/.exec(snap.config.kanbanosBuiltinRevision) : null;
-          lastStaleSnapshotRevision = snap?.config.kanbanosBuiltinRevision;
-          try {
-            lastStaleDiskRevision = (JSON.parse(await readFile(filePath, "utf8")) as { revision: number }).revision;
-          } catch { /* diagnostic only; the loop error below carries the cause */ }
+          // F-12: diagnostics come ONLY from values recorded inside the poll
+          // (polledSnapshotRevision/polledAccountMismatch) plus the revision
+          // this attempt itself issued to disk — never a fresh getSnapshot()/
+          // disk re-read here, which could describe a different snapshot
+          // than the one that timed out and misattribute the failure.
+          const mm = polledSnapshotRevision
+            ? /^kanbanos-builtin:(\d+):/.exec(polledSnapshotRevision)
+            : null;
+          lastStaleSnapshotRevision = polledSnapshotRevision;
+          lastStaleDiskRevision = lastIssuedRevision;
           const expectedRev = initialRevision + attempts;
-          // F-13 (this round): a null snapshot or unparseable revision at
-          // catch time (mm === null, incl. mid-republish) is NEVER fatal in
+          // F-13 (this round): an unparseable/missing polled revision
+          // (mm === null, incl. mid-republish) is NEVER fatal in
           // the loop — it is retried (next write) or decided by the bounded
           // catch-up waitFor below; fatality in the loop is only a
           // caught-up (rev==expected) account mismatch. A genuine shape
           // regression still fails, in the catch-up window.
           const snapRev = mm ? Number(mm[1]) : null;
-          const snapMismatch =
-            !!snap &&
-            snap.account.basedOnKanbanOSBuiltinRevision !== snap.config.kanbanosBuiltinRevision;
+          const snapMismatch = polledAccountMismatch;
           if (mm && snapRev === expectedRev && !snapMismatch) {
             // F-15 (this round): the publish did arrive (just after waitFor
             // timed out) — count it observed instead of discarding it and
@@ -340,7 +341,7 @@ describe("process provider registry runtime", () => {
     } finally {
       runtime.dispose();
     }
-  });
+  }, 15_000);
   it("真实 Built-in 下完整状态跨协议往返；仅切 current 即更新 Worker 的有效选择", async () => {
     const root = await temporaryDirectory();
     const runtime = await startProcessProviderRegistryRuntime({

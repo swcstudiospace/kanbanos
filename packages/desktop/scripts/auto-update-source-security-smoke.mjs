@@ -746,4 +746,32 @@ assert.doesNotMatch(
 );
 assert.equal((strippedSrc.match(/\.autoDownload\s*=(?![=>])/g) ?? []).length, 1, "F-11: autoDownload assigned exactly once");
 assert.equal((strippedSrc.match(/\.autoInstallOnAppQuit\s*=(?![=>])/g) ?? []).length, 1, "F-11: autoInstallOnAppQuit assigned exactly once");
+// F-20: the assignments above must live in initAutoUpdater's brace-bounded
+// executable body (not dead/unreachable code elsewhere in the file), in
+// order before applyGitHubUpdateProvider(options) is applied there.
+const initBody = stripComments(boundedBody("function initAutoUpdater"));
+assert.match(initBody, /autoUpdater\.autoDownload = false;/, "F-20: autoDownload=false must be inside initAutoUpdater body");
+assert.match(initBody, /autoUpdater\.autoInstallOnAppQuit = false;/, "F-20: autoInstallOnAppQuit=false must be inside initAutoUpdater body");
+assert.ok(
+  initBody.indexOf("autoUpdater.autoDownload = false;") < initBody.indexOf("applyGitHubUpdateProvider(options);"),
+  "F-20: autoDownload=false must precede provider application inside initAutoUpdater",
+);
+// F-21: computed-code building of credential names evades fragment regexes
+// (String.fromCharCode(...), atob, base64) — fail closed on those builders
+// anywhere, plus two-step aliasing of the resolver off options.
+assert.doesNotMatch(
+  strippedSrc,
+  /fromCharCode|fromCodePoint|\batob\s*\(|Buffer\.from\s*\([^)]*["'`]base64["'`]/,
+  "F-21: no char-code/base64 decoding building credential or header names",
+);
+assert.doesNotMatch(
+  strippedSrc,
+  /\b\w+\s*=\s*(?:options|opts)\.resolveKanbanOSJwtToken\b/,
+  "F-21: no two-step alias of the credential resolver off options",
+);
+assert.doesNotMatch(
+  providerBody,
+  /\b\w+\s*\[\s*\w+\s*\]\s*=(?!=)/,
+  "F-21: no computed-key assignment (headers[k]=...) in the provider body",
+);
 console.log(`PASS auto-update-source-security-smoke (${variant})`);
