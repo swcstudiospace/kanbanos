@@ -863,7 +863,11 @@ export function runCommand(command, args, options = {}) {
   // F-5 (round-2): Windows quoting rules (cmd.exe %/! expansion, trailing
   // backslash) must never apply on POSIX, where a shell is not in play and
   // legitimate %20 URLs / paths with ! previously worked.
-  const windowsShell = runtimeOptions.shell && process.platform === "win32";
+  // F-31: route EVERY win32 command through resolveWindowsShellSpawn, not
+  // only shell:true spellings — generic bare git/node and generic .exe
+  // paths otherwise spawn via cwd/PATH search without the trusted
+  // where.exe, realpath-resolved path, and trusted-root checks.
+  const windowsShell = process.platform === "win32";
   let spawnCommand = command;
   let shellOptions = runtimeOptions;
   // F-9: resolve first; cmd quoting only on the shell path — a direct .exe
@@ -897,7 +901,8 @@ export function runCommand(command, args, options = {}) {
 
 export function runCommandAndReadStdout(command, args, options = {}) {
   const runtimeOptions = resolveSpawnRuntimeOptions(command);
-  const windowsShell = runtimeOptions.shell && process.platform === "win32";
+  // F-31: see runCommand — all win32 commands go through the resolver.
+  const windowsShell = process.platform === "win32";
   let spawnCommand = command;
   let shellOptions = runtimeOptions;
   // F-9: resolve first; cmd quoting only on the shell path (see runCommand).

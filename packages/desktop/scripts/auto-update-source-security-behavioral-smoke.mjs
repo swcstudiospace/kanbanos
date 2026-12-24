@@ -34,7 +34,7 @@ const root = resolve(artifactDir, variant);
 await mkdir(root, { recursive: true });
 await writeFile(resolve(root, "KanbanOS-3.19.1.AppImage"), "behavioral-fixture-package");
 
-const FIXTURE_SHELL = `
+const FIXTURE_SHELL = String.raw`
 import { app } from 'electron';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
@@ -54,7 +54,7 @@ autoUpdater.forceDevUpdateConfig = true;
 autoUpdater.disableDifferentialDownload = true;
 process.env.APPIMAGE = resolve(root, 'KanbanOS-3.19.1.AppImage');
 const configPath = resolve(root, 'app-update.yml');
-writeFileSync(configPath, 'provider: generic\\nurl: http://127.0.0.1\\nupdaterCacheDirName: kanbanos-updater\\n');
+writeFileSync(configPath, 'provider: generic\nurl: http://127.0.0.1\nupdaterCacheDirName: kanbanos-updater\n');
 autoUpdater.updateConfigPath = configPath;
 const packageBytes = readFileSync(resolve(root, 'KanbanOS-3.19.1.AppImage'));
 const packageSha512 = createHash('sha512').update(packageBytes).digest('base64');
@@ -63,7 +63,7 @@ const server = createServer((req, res) => {
   wire.push({ url: req.url, headers: { ...req.headers } });
   if (req.url.endsWith('/KanbanOS-3.19.1.AppImage')) { res.end(packageBytes); return; }
   res.writeHead(200, { 'Content-Type': 'text/yaml' });
-  res.end('version: 3.19.1\\nreleaseNotes: fixture\\nfiles:\\n  - url: KanbanOS-3.19.1.AppImage\\n    sha512: ' + packageSha512 + '\\n    size: ' + packageBytes.length + '\\n');
+  res.end('version: 3.19.1\nreleaseNotes: fixture\nfiles:\n  - url: KanbanOS-3.19.1.AppImage\n    sha512: ' + packageSha512 + '\n    size: ' + packageBytes.length + '\n');
 });
 server.listen(0, '127.0.0.1');
 await once(server, 'listening');
@@ -75,7 +75,7 @@ writeFileSync(settingsPath, JSON.stringify(settings));
 const settingService = { get: async () => ({ ...settings }), update: async (p) => { Object.assign(settings, p); writeFileSync(settingsPath, JSON.stringify(settings)); } };
 let mode = 'present';
 let tokenCalls = 0;
-const TOKENS = { present: 'tok-present-secret-111', switch: 'tok-switched-secret-222', illegal: 'tok-illegal-\\u00e9\\u0001-secret-333' };
+const TOKENS = { present: 'tok-present-secret-111', switch: 'tok-switched-secret-222', illegal: 'tok-illegal-\u00e9\u0001-secret-333' };
 async function resolver() {
   tokenCalls += 1;
   if (mode === 'throw') throw new Error('resolver-threw-' + TOKENS.present);
