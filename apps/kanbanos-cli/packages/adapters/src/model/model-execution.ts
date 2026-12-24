@@ -865,6 +865,14 @@ function stripOllamaAssistantTextForToolsEnabled(raw: string): string | undefine
         // reasoning channels); blank them so forged loopback refusal text
         // is not replayed verbatim to credentialed endpoints.
         if (piece && piece["type"] === "refusal" && typeof piece["refusal"] === "string" && piece["refusal"] !== "") { piece["refusal"] = ""; changed = true; }
+        // F-33: part-level reasoning channels are likewise forged provenance
+        // (ollamaBodyHasToolCalls treats them as such on any content part);
+        // blank them regardless of part type so they are not replayed.
+        if (piece) {
+          for (const key of ["reasoning_content", "reasoning", "thinking", "refusal"]) {
+            if (typeof piece[key] === "string" && piece[key] !== "") { piece[key] = ""; changed = true; }
+          }
+        }
       }
     }
     // F-11/F-19: reasoning_content/reasoning/thinking are prior-reasoning
@@ -1300,7 +1308,9 @@ export function stripAnthropicAssistantTextForToolsEnabled(raw: string): string 
         }
         // F-11: thinking/redacted_thinking are reasoning channels — blank
         // them (and drop the signature attesting to the original) like text.
-        else if (piece?.["type"] === "thinking") {
+        // Blanked independently of any citations array above: a part carrying
+        // citations (even []) must not skip thinking/signature stripping.
+        if (piece?.["type"] === "thinking") {
           if (typeof piece["thinking"] === "string" && piece["thinking"] !== "") { piece["thinking"] = ""; changed = true; }
           if ("signature" in piece) { delete piece["signature"]; changed = true; }
         } else if (piece?.["type"] === "redacted_thinking") {

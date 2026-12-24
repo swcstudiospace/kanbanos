@@ -104,6 +104,17 @@ async function validateGoogleVertexAdcPath(
   adcPath: string,
 ): Promise<{ realPath: string; sha256: string }> {
   if (/[\u0000-\u001f\u007f]/.test(adcPath) || adcPath === "~") invalidAdc();
+  // Absolute or ~/ only (same shape as bootstrap
+  // validateGoogleVertexCredentialEntry and runtime isAdcPathLike): a
+  // relative path resolves against cwd, so a file in a home-located
+  // workspace could pass home containment and be stored as the canonical
+  // realpath, weakening the cwd-containment policy.
+  const pathLike =
+    adcPath.startsWith("/") ||
+    adcPath.startsWith("\\\\") ||
+    /^[A-Za-z]:[\\/]/.test(adcPath) ||
+    /^~[\\/]/.test(adcPath);
+  if (!pathLike) invalidAdc();
   let text: string;
   let realPath: string;
   try {

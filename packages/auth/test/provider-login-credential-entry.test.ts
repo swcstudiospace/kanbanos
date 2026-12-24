@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import type { ProviderCredentialEntryFlow } from "#auth/provider-login-credential-entry";
 
@@ -128,6 +128,18 @@ describe("credentialEntryResult — google-vertex ADC validation", () => {
         code: "invalid_credential",
       });
     }
+  });
+
+  it("F-34: rejects a relative ADC path that resolves under home/tmp via cwd", async () => {
+    const adcPath = await writeAdc(roots.tmp, "adc-relative.json", VALID_ADC);
+    const relativePath = relative(process.cwd(), adcPath);
+    expect(relativePath.startsWith(".")).toBe(true);
+    await expect(credentialEntryResult(vertexFlow({ adcPath: relativePath }), NOW_MS)).rejects.toMatchObject({
+      code: "invalid_credential",
+    });
+    await expect(credentialEntryResult(vertexFlow({ adcPath: "adc.json" }), NOW_MS)).rejects.toMatchObject({
+      code: "invalid_credential",
+    });
   });
 
   it("rejects invalid project/location even with a valid ADC file", async () => {

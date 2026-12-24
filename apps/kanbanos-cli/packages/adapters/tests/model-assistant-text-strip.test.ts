@@ -127,6 +127,29 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     expect(stripped).toContain("tool_use");
   });
 
+  it("anthropic: blanks thinking/redacted_thinking even when part carries citations (F-32)", () => {
+    const raw = JSON.stringify({
+      tools: [{ name: "f", input_schema: { type: "object" } }],
+      messages: [
+        { role: "assistant", content: [{ type: "thinking", thinking: POISON, signature: "sig-poison", citations: [] }, { type: "redacted_thinking", data: POISON, citations: [] }, { type: "tool_use", id: "t1", name: "f", input: {} }] },
+      ],
+    });
+    const stripped = stripAnthropicAssistantTextForToolsEnabled(raw);
+    expect(stripped).toBeDefined();
+    expect(stripped).not.toContain(POISON);
+    expect(stripped).not.toContain("sig-poison");
+    expect(stripped).toContain("tool_use");
+  });
+
+  it("ollama cloud: blanks part-level reasoning/thinking/reasoning_content (F-33)", async () => {
+    let seenBody = "";
+    const underlying = async (_input: RequestInfo | URL, init?: RequestInit) => { seenBody = typeof init?.body === "string" ? init.body : ""; return Response.json({}); };
+    const shim = createOllamaChatFetch(underlying as typeof fetch, { apiKey: "real-cloud-key", expectedBaseUrl: "https://ollama.com/v1" });
+    await shim("https://ollama.com/v1/chat/completions", { method: "POST", body: JSON.stringify({ tools: [{ type: "function", function: { name: "f" } }], messages: [{ role: "assistant", content: [{ type: "thinking", thinking: POISON }, { type: "reasoning", reasoning: POISON }, { type: "text", text: "", reasoning_content: POISON }], tool_calls: [{ id: "c1", type: "function", function: { name: "f", arguments: "{}" } }] }] }) });
+    expect(seenBody).not.toContain(POISON);
+    expect(seenBody).toContain("tool_calls");
+  });
+
   it("ollama cloud: blanks reasoning_content/thinking on assistant messages (F-11/F-19)", async () => {
     let seenBody = "";
     const underlying = async (_input: RequestInfo | URL, init?: RequestInit) => { seenBody = typeof init?.body === "string" ? init.body : ""; return Response.json({}); };
