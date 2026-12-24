@@ -3201,6 +3201,8 @@ const enUS: Record<string, string> = {
   "board.mapping.save": "Save mapping",
   "board.mapping.saved": "Mapping saved",
   "board.mapping.saveFailed": "Could not save the mapping; it will not persist after reload.",
+  "board.mapping.seedNotTrusted":
+    "Saved value “{state}” is shown above but is not trusted for moves yet — Move will use {defaultState} until you edit that column and save.",
   "board.timeline.error": "Could not load the session timeline.",
   "board.window.interruptFailed":
     "Could not interrupt this session. Open the session to stop it there.",

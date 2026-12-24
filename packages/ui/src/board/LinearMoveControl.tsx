@@ -22,6 +22,8 @@ import {
   seededPersistedOverrides,
   shouldSaveMappingOnKey,
   trustedOverridesAfterExternalChange,
+  trustedOverridesAfterSave,
+  untrustedSeededOverride,
 } from "@/board/linearMoveTrust.js";
 import { linearColumnStateScopeKey } from "@/board/linearColumnStatePreference.js";
 import { TRACKER_CREDENTIALS, TrackerNotConfiguredError } from "@/board/trackers.js";
@@ -212,8 +214,11 @@ export function LinearMoveControl({
     }
     setDirty(false);
     setEditedColumns(new Set());
-    // 本次保存值即本会话唯一可信值；草稿同步收敛到它（未编辑种子已含在内，F-6）。
-    setTrustedOverrides(persisted);
+    // F-23: execution trust only for columns edited in this session (plus
+    // prior trusted base); unedited persisted seeds stay persisted/draft-
+    // displayed for retention but are NOT adopted as the executed target
+    // by an unrelated/no-edit Save. The seed warning below surfaces this.
+    setTrustedOverrides(trustedOverridesAfterSave(persisted, editedColumns, trustedOverrides));
     setPersistedSeedOverrides(persisted);
     setMappingDraft({ ...persisted });
     setMappingSaveFailed(false);
@@ -329,20 +334,34 @@ export function LinearMoveControl({
           column in LINEAR_COLUMN_STATE
             ? trustedOverrides[column as keyof typeof LINEAR_COLUMN_STATE]
             : undefined;
-        return savedState !== undefined ? (
-          <span className="text-xs text-muted-foreground" data-testid="board-linear-move-target">
-            {intl.formatMessage(
-              { id: "board.move.targetStateSaved" },
-              {
-                state: plan.targetState,
-                defaultState: LINEAR_COLUMN_STATE[column as keyof typeof LINEAR_COLUMN_STATE],
-              },
-            )}
-          </span>
-        ) : (
-          <span className="text-xs text-muted-foreground" data-testid="board-linear-move-target">
-            {intl.formatMessage({ id: "board.move.targetState" }, { state: plan.targetState })}
-          </span>
+        // F-23/F-25: surface a displayed-but-untrusted seed (incl. trust
+        // dropped by an external change) instead of silently reverting.
+        const untrustedSeed = untrustedSeededOverride(persistedSeedOverrides, trustedOverrides, column);
+        return (
+          <>
+            <span className="text-xs text-muted-foreground" data-testid="board-linear-move-target">
+              {savedState !== undefined
+                ? intl.formatMessage(
+                    { id: "board.move.targetStateSaved" },
+                    {
+                      state: plan.targetState,
+                      defaultState: LINEAR_COLUMN_STATE[column as keyof typeof LINEAR_COLUMN_STATE],
+                    },
+                  )
+                : intl.formatMessage({ id: "board.move.targetState" }, { state: plan.targetState })}
+            </span>
+            {untrustedSeed !== undefined ? (
+              <span role="status" className="text-xs text-destructive" data-testid="board-linear-move-seed-warning">
+                {intl.formatMessage(
+                  { id: "board.mapping.seedNotTrusted" },
+                  {
+                    state: untrustedSeed,
+                    defaultState: LINEAR_COLUMN_STATE[column as keyof typeof LINEAR_COLUMN_STATE],
+                  },
+                )}
+              </span>
+            ) : null}
+          </>
         );
       })()}
       {feedback ? (

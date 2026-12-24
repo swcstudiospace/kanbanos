@@ -106,12 +106,22 @@ describe("linearMoveTrust", () => {
     expect(
       trustedOverridesAfterExternalChange({ scopeChanged: false, dirty: false, persisted: { done: "Other" }, currentTrusted: { done: "Shipped" } }),
     ).toEqual({});
+    // F-25: a dirty draft preserves in-session confirmed trust (no silent reversion).
     expect(
       trustedOverridesAfterExternalChange({ scopeChanged: false, dirty: true, persisted: { done: "Other" }, currentTrusted: { done: "Shipped" } }),
-    ).toEqual({});
+    ).toEqual({ done: "Shipped" });
+    // F-25: a clean change keeps only entries the external map left unchanged.
+    expect(
+      trustedOverridesAfterExternalChange({ scopeChanged: false, dirty: false, persisted: { done: "Shipped", running: "Other" }, currentTrusted: { done: "Shipped", running: "Shipping" } }),
+    ).toEqual({ done: "Shipped" });
     expect(
       trustedOverridesAfterExternalChange({ scopeChanged: true, dirty: true, persisted: { done: "Other" }, currentTrusted: { done: "Shipped" } }),
     ).toEqual({});
+    // F-24: invalid override on a non-target column does not block an unrelated move.
+    const linearF24 = [{ source: "linear" as const, id: "SPE-1", identifier: "SPE-1" }];
+    expect(
+      planLinearColumnMove("backlog", linearF24, { running: "x".repeat(101) }, { allowColumnStateOverrides: true }),
+    ).toMatchObject({ ok: true, targetState: "Backlog" });
   });
   it("external change preserves edited columns only alongside a preserved dirty draft (F-9)", () => {
     const draft = { done: "Duplicate", running: "Shipping" };
@@ -230,9 +240,12 @@ describe("linearMoveTrust", () => {
     );
     expect(writeSafeLocalStorage("k", "v")).toBe(false);
     vi.unstubAllGlobals();
-    // F-24: no window/storage at all (SSR) is the legacy harmless no-op.
-    expect(writeSafeLocalStorage("k", "v")).toBe(true);
-    expect(writeLinearColumnStateOverrides("/a", undefined, { done: "Shipped" })).toBe(true);
+    // F-22: no usable storage (SSR/no-window) reports failure — nothing persisted.
+    expect(writeSafeLocalStorage("k", "v")).toBe(false);
+    expect(writeLinearColumnStateOverrides("/a", undefined, { done: "Shipped" })).toBe(false);
+    // F-22: storage object missing setItem also reports failure.
+    vi.stubGlobal("window", { localStorage: { getItem: () => null } });
+    expect(writeSafeLocalStorage("k", "v")).toBe(false);
   });
   it("F-22: invalid edited name (>100/control) is not a clear — prior trusted override preserved", () => {
     const long = "x".repeat(101);

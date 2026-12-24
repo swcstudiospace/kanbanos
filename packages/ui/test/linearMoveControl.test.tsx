@@ -231,6 +231,21 @@ describe("LinearMoveControl wiring (F-8)", () => {
     await act(async () =>
       container.querySelector<HTMLButtonElement>('[data-testid="board-linear-mapping-save"]')?.click(),
     );
+    // F-23: a no-edit Save retains the seed in storage but does NOT adopt it
+    // as execution trust; the warning surfaces the displayed-but-untrusted value.
+    expect(onSave).toHaveBeenCalledWith({ done: "Shipped", running: "Shipping" });
+    expect(
+      container.querySelector('[data-testid="board-linear-move-target"]')?.textContent,
+    ).toContain("Done");
+    expect(container.textContent).toContain("not trusted for moves yet");
+    // Editing the done column itself and saving establishes trust.
+    const doneInputF6 = container.querySelector<HTMLInputElement>(
+      '[data-testid="board-linear-mapping-done"]',
+    );
+    await act(async () => setInputValue(doneInputF6!, "Shipped"));
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[data-testid="board-linear-mapping-save"]')?.click(),
+    );
     expect(
       container.querySelector('[data-testid="board-linear-move-target"]')?.textContent,
     ).toContain("Shipped");
@@ -293,10 +308,12 @@ describe("LinearMoveControl wiring (F-8)", () => {
       '[data-testid="board-linear-mapping-save"]',
     );
     await act(async () => saveButton?.click());
+    // F-23: persisted retention (onSave) without adopting the unedited seed as trust.
     expect(onSave).toHaveBeenCalledWith({ done: "Shipped" });
     expect(
       container.querySelector('[data-testid="board-linear-move-target"]')?.textContent,
-    ).toContain("Shipped");
+    ).toContain("Done");
+    expect(container.textContent).toContain("not trusted for moves yet");
   });
 
   it("F-25/F-22: state-conflict is shown before Move; invalid mapping name fails save without calling onSave", async () => {
@@ -321,7 +338,14 @@ describe("LinearMoveControl wiring (F-8)", () => {
         );
       });
     await render();
-    // F-27: persisted conflict is not execution-trusted until re-saved here.
+    // F-27/F-23: persisted conflict is not execution-trusted until the column
+    // is edited and re-saved here (a no-edit Save no longer adopts the seed).
+    await act(async () =>
+      setInputValue(
+        container.querySelector<HTMLInputElement>('[data-testid="board-linear-mapping-done"]')!,
+        "Canceled",
+      ),
+    );
     await act(async () =>
       container.querySelector<HTMLButtonElement>('[data-testid="board-linear-mapping-save"]')?.click(),
     );

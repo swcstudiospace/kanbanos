@@ -499,6 +499,14 @@ describe("planLinearColumnMove / pickLinearStateId / groupTaskIssuesByState", ()
         { allowColumnStateOverrides: true },
       ),
     ).toEqual({ ok: false, reason: "state-conflict" });
+    // F-24: invalid override on a non-target column does not block an unrelated move...
+    expect(
+      planLinearColumnMove("backlog", [linear], { running: "x".repeat(101) }, { allowColumnStateOverrides: true }),
+    ).toMatchObject({ ok: true, targetState: "Backlog" });
+    // ...but an invalid override on the target column still fails closed.
+    expect(
+      planLinearColumnMove("running", [linear], { running: "x".repeat(101) }, { allowColumnStateOverrides: true }),
+    ).toEqual({ ok: false, reason: "state-conflict" });
     // 本列默认名的大小写变体等同于未覆盖，走本列默认（F-5）。
     expect(planLinearColumnMove("done", [linear], { done: "DONE" })).toMatchObject({
       ok: true,

@@ -348,13 +348,14 @@ export function planLinearColumnMove(
   const linear = linkedIssues.filter((issue) => issue.source === "linear");
   if (linear.length === 0) return { ok: false, reason: "no-linear-link" };
   if (column === "unclassified") return { ok: false, reason: "column-not-mappable" };
-  // F-25: fail closed on invalid intended overrides instead of silently
-  // falling back to the column default (wrong-target move).
+  // F-25/F-24: fail closed on an invalid intended override for the TARGET
+  // column only, instead of silently falling back to its column default
+  // (wrong-target move). Invalid overrides for unrelated columns do not
+  // block this move — consistently with the target-only conflict rule
+  // below, backlog still moves on its default when only running is invalid.
   if (options?.allowColumnStateOverrides === true && columnStateOverrides) {
     const raw = columnStateOverrides as Record<string, unknown>;
-    for (const movable of MOVABLE_LINEAR_COLUMNS) {
-      if (isInvalidRawOverride(raw[movable])) return { ok: false, reason: "state-conflict" };
-    }
+    if (isInvalidRawOverride(raw[column])) return { ok: false, reason: "state-conflict" };
   }
   const normalized =
     options?.allowColumnStateOverrides === true

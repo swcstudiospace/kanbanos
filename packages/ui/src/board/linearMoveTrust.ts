@@ -122,11 +122,44 @@ export function trustedOverridesAfterExternalChange(params: {
   persisted: LinearColumnStateOverrides | undefined;
   currentTrusted: LinearColumnStateOverrides;
 }): LinearColumnStateOverrides {
-  // F-27: external/persisted values are never adopted as execution trust;
-  // only an in-session explicit Save establishes trust. Draft/save-retention
-  // seeding is handled separately via seededPersistedOverrides.
-  void params;
-  return {};
+  // F-27/F-25: external/persisted values are never adopted as execution
+  // trust; only an in-session explicit Save establishes trust. But an
+  // external change must not silently discard trust already confirmed in
+  // this session: a scope change discards it (new scope, fresh seed), a
+  // dirty draft preserves it (target label keeps showing the confirmed
+  // value beside the still-edited inputs), and a clean draft keeps only
+  // entries the external map left unchanged. Draft/save-retention seeding
+  // is handled separately via seededPersistedOverrides.
+  if (params.scopeChanged) return {};
+  const current = normalizeLinearColumnStateOverrides(params.currentTrusted);
+  if (params.dirty) return current;
+  const persisted = normalizeLinearColumnStateOverrides(params.persisted ?? {});
+  const kept: Record<string, string> = {};
+  for (const column of MOVABLE_LINEAR_COLUMNS) {
+    const value = current[column];
+    if (value !== undefined && persisted[column] === value) kept[column] = value;
+  }
+  return normalizeLinearColumnStateOverrides(kept);
+}
+
+/**
+ * F-23: the persisted seed displayed for `column` when execution trust does
+ * not (yet) cover it — the value shown in the input but not what Move will
+ * use. Undefined when the seed is trusted or there is no seed.
+ */
+export function untrustedSeededOverride(
+  seeded: LinearColumnStateOverrides,
+  trusted: LinearColumnStateOverrides,
+  column: string,
+): string | undefined {
+  const seedValue = normalizeLinearColumnStateOverrides(seeded)[
+    column as keyof LinearColumnStateOverrides
+  ];
+  if (seedValue === undefined) return undefined;
+  const trustedValue = normalizeLinearColumnStateOverrides(trusted)[
+    column as keyof LinearColumnStateOverrides
+  ];
+  return trustedValue === seedValue ? undefined : seedValue;
 }
 
 /**
