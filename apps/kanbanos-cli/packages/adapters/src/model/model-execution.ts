@@ -697,42 +697,11 @@ export class AiSdkModelExecution {
               // F-5: undici fetch honors `dispatcher`; global spec fetch may drop it.
               pinnedFetch: async (pinnedUrl: string, pinnedInit: RequestInit) => {
                 const undici = await loadUndici();
-                // Round-2 F-4: never forward a Request as init — undici
-                // treats it as a RequestInit dictionary and copies/tees
-                // the body. Flatten to a plain init (spool body +
-                // dispatcher + extension expandos) first.
-                const plainInit: RequestInit & Record<string, unknown> =
-                  pinnedInit instanceof Request
-                    ? (() => {
-                        const src = pinnedInit as Request & Record<string, unknown>;
-                        const plain: RequestInit & Record<string, unknown> = {
-                          method: src.method,
-                          headers: src.headers,
-                          signal: src.signal ?? undefined,
-                          redirect: src.redirect,
-                          credentials: src.credentials,
-                          cache: src.cache,
-                          mode: src.mode,
-                          referrer: src.referrer,
-                          referrerPolicy: src.referrerPolicy,
-                          integrity: src.integrity,
-                          keepalive: src.keepalive,
-                        };
-                        const bodyValue = src.body ?? undefined;
-                        if (bodyValue != null) plain.body = bodyValue;
-                        for (const key of Object.keys(src)) {
-                          // F-6: never preserve a caller-forged dispatcher/duplex expando.
-                          if (key === "dispatcher" || key === "duplex") continue;
-                          if (!(key in plain)) plain[key] = src[key];
-                        }
-                        if (src.dispatcher !== undefined) plain.dispatcher = src.dispatcher;
-                        if (bodyValue instanceof ReadableStream && plain.duplex === undefined) {
-                          plain.duplex = "half";
-                        }
-                        return plain;
-                      })()
-                    : (pinnedInit as RequestInit & Record<string, unknown>);
-                return undici.fetch(pinnedUrl, plainInit);
+                // dispatchFetch supplies a plain init carrying the pinned
+                // dispatcher (never a Request), so forward it as-is: a
+                // Request-flattening branch here could only restore a
+                // caller-forged dispatcher expando over the pinned one.
+                return undici.fetch(pinnedUrl, pinnedInit);
               },
             }),
       });
