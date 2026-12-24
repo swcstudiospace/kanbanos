@@ -65,5 +65,11 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.27.1"
   },
+  "devDependencies": {
+    "@kanbanos/bootstrap": "workspace:*",
+    "@kanbanos/connectors": "workspace:*",
+    "@kanbanos/shared": "workspace:*",
+    "@kanbanos/ui": "workspace:*"
+  },
   "kanbanosCuaPlaceholder": true
 }
