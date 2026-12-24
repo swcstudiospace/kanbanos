@@ -395,6 +395,15 @@ export function resolveRealmMode(
   // expand the dev-only off switch. Variants still fail-close below via
   // the on/unknown conflict checks. The overlay claim remains variant-aware.
   const requested = parseRealmModeEnv(env[REALM_ENV_KEY]);
+  // F-5: conflict check on the variant-aware claim, not only canonical-off:
+  // canonical on + variant off must also fail closed (canonical on alone
+  // would otherwise fall through to the provision-derived mode).
+  if (realmModeClaimFromEnv(env) === "off" && (hasOnRealmClaim(env) || hasUnknownRealmClaim(env))) {
+    notes.push(
+      "KANBANOS_REALM conflicting on/off/unknown claims across case variants: staying read-only (fail closed)",
+    );
+    return { mode: "read_only", offHonoured: false, notes };
+  }
   if (requested === "off") {
     // F-5: an `off` claim beside any `on` variant is a conflict, and the
     // least-isolating value must not win: never honour the dev-only `off`
