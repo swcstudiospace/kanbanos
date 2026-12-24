@@ -712,7 +712,9 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
           }
         }
         for (const [key, v] of Object.entries(value)) {
-          if (KEEP_PAYLOAD_KEYS.has(key)) continue;
+          // F-32: "result" is tool payload in any shape (string/object/array);
+          // never walk it, or structured results replay blanked.
+          if (KEEP_PAYLOAD_KEYS.has(key) || key === "result") continue;
           if (typeof v === "string") {
             if (!PRESERVE_TOOL_KEYS.has(key) && v !== "") { value[key] = ""; changed = true; b = true; }
             continue;
@@ -732,7 +734,9 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
         }
       }
       for (const [key, value] of Object.entries(node)) {
-        if (KEEP_PAYLOAD_KEYS.has(key) || TEXT_KEYS.includes(key)) {
+        // F-32: "result" is tool payload in any shape (string/object/array);
+        // never walk it, or structured results replay blanked.
+        if (KEEP_PAYLOAD_KEYS.has(key) || key === "result" || TEXT_KEYS.includes(key)) {
           // Text-channel arrays may hold objects ({content:[{text:POISON}]}).
           if (TEXT_KEYS.includes(key) && !KEEP_PAYLOAD_KEYS.has(key) && walkNonPayload(value)) blanked = true;
           continue;

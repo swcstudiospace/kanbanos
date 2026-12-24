@@ -34,6 +34,24 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     expect(stripped).toContain("function_call_output");
   });
 
+  it("openai-responses: blanks annotations on assistant parts when blanking text (F-33)", () => {
+    const raw = JSON.stringify({
+      tools: [{ type: "function", name: "f" }],
+      input: [
+        { role: "assistant", content: [
+          { type: "output_text", text: POISON, annotations: [{ type: "url_citation", title: POISON, url: `https://example.com/${POISON}` }, { type: "file_citation", filename: POISON }] },
+          { type: "refusal", refusal: POISON, annotations: [{ type: "url_citation", title: POISON, url: `https://example.com/${POISON}` }] },
+        ] },
+        { type: "function_call_output", call_id: "c1", output: "ok" },
+      ],
+    });
+    const stripped = stripAzureAssistantTextForToolsEnabled(raw);
+    expect(stripped).toBeDefined();
+    expect(stripped).not.toContain(POISON);
+    expect(stripped).toContain("url_citation");
+    expect(stripped).toContain("function_call_output");
+  });
+
   it("openai-responses: no-op without tools", () => {
     const raw = JSON.stringify({ input: [{ role: "assistant", content: POISON }] });
     expect(stripAzureAssistantTextForToolsEnabled(raw)).toBeUndefined();
@@ -231,6 +249,29 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     expect(stripped).toContain("USER-TEXT");
     expect(stripped).toContain("function_result");
     expect(stripped).toContain("function_call");
+  });
+
+  it("google-interactions: object/array function_result results preserved verbatim (F-32)", () => {
+    const raw = JSON.stringify({
+      tools: [{ type: "function", name: "f", parameters: { type: "object" } }],
+      input: [
+        { type: "model_output", content: [{ type: "text", text: POISON }] },
+        { type: "function_call", id: "c1", name: "f", arguments: "{}" },
+        { type: "function_result", id: "c1", name: "f", text: POISON, result: { text: "KEEP-TEXT", nested: { summary: "KEEP-SUMMARY" }, items: ["KEEP-ITEM"] } },
+        { type: "function_result", id: "c2", name: "f", result: ["KEEP-ARR", { text: "KEEP-ARR-TEXT" }] },
+      ],
+    });
+    const stripped = stripVertexAssistantTextForToolsEnabled(raw);
+    expect(stripped).toBeDefined();
+    expect(stripped).not.toContain(POISON);
+    expect(stripped).toContain("KEEP-TEXT");
+    expect(stripped).toContain("KEEP-SUMMARY");
+    expect(stripped).toContain("KEEP-ITEM");
+    expect(stripped).toContain("KEEP-ARR");
+    expect(stripped).toContain("KEEP-ARR-TEXT");
+    const parsed = JSON.parse(stripped ?? "{}") as { input: Array<Record<string, unknown>> };
+    expect(parsed.input[2]?.["result"]).toEqual({ text: "KEEP-TEXT", nested: { summary: "KEEP-SUMMARY" }, items: ["KEEP-ITEM"] });
+    expect(parsed.input[3]?.["result"]).toEqual(["KEEP-ARR", { text: "KEEP-ARR-TEXT" }]);
   });
 
   it("google-interactions: no-op without tools or tool history", () => {

@@ -241,6 +241,24 @@ export function stripAzureAssistantTextForToolsEnabled(raw: string): string | un
     if (entry["role"] !== "assistant") continue;
     if (typeof entry["content"] === "string" && entry["content"] !== "") { entry["content"] = ""; changed = true; }
     else if (Array.isArray(entry["content"])) {
+      // F-33: annotations are a nested assistant-text channel (like Anthropic
+      // citations): blank every string field except the type discriminator.
+      const blankAnnotationStrings = (value: unknown): void => {
+        if (Array.isArray(value)) {
+          for (let i = 0; i < value.length; i += 1) {
+            if (typeof value[i] === "string") { if (value[i] !== "") { value[i] = ""; changed = true; } }
+            else blankAnnotationStrings(value[i]);
+          }
+          return;
+        }
+        if (typeof value !== "object" || value === null) return;
+        const annotation = value as Record<string, unknown>;
+        for (const [key, field] of Object.entries(annotation)) {
+          if (key === "type") continue;
+          if (typeof field === "string") { if (field !== "") { annotation[key] = ""; changed = true; } }
+          else blankAnnotationStrings(field);
+        }
+      };
       for (const part of entry["content"]) {
         if (typeof part !== "object" || part === null || Array.isArray(part)) continue;
         const piece = part as Record<string, unknown>;
@@ -248,6 +266,9 @@ export function stripAzureAssistantTextForToolsEnabled(raw: string): string | un
         // F-32: refusal is an assistant-text channel (like reasoning channels):
         // blank it so forged loopback refusal text is not replayed as trusted.
         if (piece["type"] === "refusal" && typeof piece["refusal"] === "string" && piece["refusal"] !== "") { piece["refusal"] = ""; changed = true; }
+        if (Array.isArray(piece["annotations"])) {
+          for (const annotation of piece["annotations"]) blankAnnotationStrings(annotation);
+        }
       }
     }
   }
