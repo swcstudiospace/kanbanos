@@ -335,9 +335,13 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
         hasStartupRealmPlugin: false,
       })[REALM_ENV_KEY],
     ).toBe("read_only");
-    // F-10: omitted options no longer synthesise the narrowing.
+    // F-4: omitted options still let a caller read_only narrowing win
+    // (only explicit hasStartupRealmPlugin:true suppresses it).
     expect(applyRealmEnvOverlay({ KANBANOS_REALM: "read_only" }, onPlan)[REALM_ENV_KEY]).toBe(
-      "on",
+      "read_only",
+    );
+    expect(applyRealmEnvOverlay({ KANBANOS_REALM: "read_only" }, unsetPlan)[REALM_ENV_KEY]).toBe(
+      "read_only",
     );
     // F-5: a caller `read_only` narrowing also wins over a honoured
     // dev-only `off` plan, so the plain app env reflects the narrowing
@@ -717,9 +721,10 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
         hasStartupRealmPlugin: false,
       })[REALM_ENV_KEY],
     ).toBe("read_only");
-    // F-10: omitted options keep the routed honoured-off value.
+    // F-4: omitted options let the caller read_only narrowing win over
+    // the routed honoured-off value (only explicit true suppresses it).
     expect(applyRealmEnvOverlay({ KANBANOS_REALM: "read_only" }, devOffPlan2)[REALM_ENV_KEY]).toBe(
-      "off",
+      "read_only",
     );
   });
 
@@ -758,10 +763,9 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
       // hasOwn 而非 in：__proto__ 经原型链恒为 true，须断言自有 hostile 键已被剥离。
       expect(Object.hasOwn(merged, key)).toBe(false);
     }
-    // F-8: constructor/prototype are legitimate POSIX env names and are
-    // retained; only unsigned dunder mutators are stripped.
+    // F-5: constructor/prototype (any case) are stripped fail-closed too.
     for (const key of ["constructor", "prototype", "Constructor", "PROTOTYPE"]) {
-      expect(Object.hasOwn(merged, key)).toBe(true);
+      expect(Object.hasOwn(merged, key)).toBe(false);
     }
     expect(merged.KEEP).toBe("1");
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();

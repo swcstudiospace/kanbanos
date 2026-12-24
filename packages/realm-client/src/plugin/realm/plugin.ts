@@ -171,9 +171,14 @@ export class RealmPlugin {
     );
     if (!negotiated.ok) {
       this.#lifecycle = "DISABLED";
-      // F-6: a DISABLED plugin will never probe, so give mode() a defined
-      // fail-closed value instead of `undefined` forever.
-      this.#mode = "read_only";
+      // F-6/F-8: a DISABLED plugin will never probe, so resolve mode() from
+      // the env snapshot exactly like close()/#runRefresh do, instead of
+      // hardcoding read_only (a honoured dev-off env must report off).
+      this.#mode = resolveRealmMode(
+        this.#realmEnv,
+        { kind: "creation_failed", reason: negotiated.reason },
+        { honourExplicitReadOnly: this.#honourExplicitReadOnly },
+      ).mode;
       this.#health = "DISABLED";
       this.#healthReason = negotiated.reason;
       this.#disabledReason = negotiated.reason;

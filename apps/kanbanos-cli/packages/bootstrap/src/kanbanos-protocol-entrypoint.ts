@@ -447,7 +447,12 @@ export async function resolvePerSessionRealmPluginMode(
   },
   options?: { readonly timeoutMs?: number },
 ): Promise<RealmMode | undefined> {
-  const modeFn = plugin.mode;
+  let modeFn: unknown;
+  try {
+    modeFn = plugin.mode;
+  } catch {
+    return undefined;
+  }
   if (typeof modeFn !== "function") return undefined;
   const readMode = (): RealmMode | undefined => {
     try {
@@ -460,12 +465,22 @@ export async function resolvePerSessionRealmPluginMode(
   };
   let mode = readMode();
   if (mode !== undefined) return mode;
-  const ready: unknown = plugin.ready;
-  if (
-    ready !== null &&
-    (typeof ready === "object" || typeof ready === "function") &&
-    typeof (ready as { then?: unknown }).then === "function"
-  ) {
+  let ready: unknown;
+  try {
+    ready = plugin.ready;
+  } catch {
+    return mode;
+  }
+  let readyThen: unknown;
+  try {
+    readyThen =
+      ready !== null && (typeof ready === "object" || typeof ready === "function")
+        ? (ready as { then?: unknown }).then
+        : undefined;
+  } catch {
+    return mode;
+  }
+  if (typeof readyThen === "function") {
     try {
       // F-11: bound the wait like every other close/provision path (1s
       // default): a hanging transport must not hang session creation
@@ -1967,57 +1982,11 @@ export async function runKanbanOSProtocolAgent(
             honourExplicitReadOnly: true,
           });
           sessionRealmPlugins.push(perSessionRealmPlugin);
-          // F-6: this session's disable attempts were recorded above before
-          // this plugin existed (warn sink only, since no startup plugin).
-          // Replay them through the new plugin — the natural audit owner
-          // for this session — so they reach its recordDisableAttempt seam.
-          if (
-            perSessionDisableAttempts?.some(
-              (attempt) => normalizeConnectorDisableAttemptId(attempt.id) === "realm",
-            )
-          ) {
-            const replayed: string[] = [];
-            try {
-              recordProtocolRealmDisableAttempts({
-                attempts: perSessionDisableAttempts,
-                realmPlugin: perSessionRealmPlugin,
-                offHonoured: appRealmEnvPlan?.offHonoured ?? false,
-                warn: warnPerSessionRealmDisableAttempt,
-                onRecorded: (source, id) =>
-                  replayed.push(`${source}\0${normalizeConnectorDisableAttemptId(id)}`),
-              });
-            } catch (failure) {
-              // F-9: log the original plugin-seam failure before the warn
-              // retry, or a broken seam looks healthy when the retry lands.
-              try {
-                logger.warn("Per-session Realm plugin disable-attempt replay failed", {
-                  event: "kanbanos_protocol.realm_env.disable_attempt.record_failed",
-                  module: "bootstrap.kanbanos_protocol",
-                  errorType: failure instanceof Error ? failure.name : typeof failure,
-                });
-              } catch {
-                // Best-effort reporting; warn-sink retry below still runs.
-              }
-              recordProtocolRealmDisableAttemptsOnFailure({
-                attempts: perSessionDisableAttempts,
-                alreadyRecorded: replayed,
-                offHonoured: appRealmEnvPlan?.offHonoured ?? false,
-                warn: warnPerSessionRealmDisableAttempt,
-                onFailure: (failure) => {
-                  try {
-                    logger.warn("Per-session Realm plugin disable-attempt replay failed", {
-                      event: "kanbanos_protocol.realm_env.disable_attempt.record_failed",
-                      module: "bootstrap.kanbanos_protocol",
-                      errorType:
-                        failure instanceof Error ? failure.name : typeof failure,
-                    });
-                  } catch {
-                    // Best-effort reporting; provisioning continues.
-                  }
-                },
-              });
-            }
-          }
+          // F-7: do NOT replay per-session disable attempts through this
+          // plugin's recordDisableAttempt seam — they were already recorded
+          // above through the warn sink (no startup plugin in this branch).
+          // Replaying would land the same source in both audit channels and
+          // double-count attempts meant to count once.
           // F-4: write the plugin's effective mode into the session env so
           // it cannot advertise `on`/unset while backed by a different-mode
           // plugin. F-5: do not mutate `appOptions`; the plugin is passed
@@ -2025,9 +1994,12 @@ export async function runKanbanOSProtocolAgent(
           // F-5: narrow from the plugin's actual resolved mode() when it
           // exposes one (provision failure on->read_only, or not-yet-probed
           // fail-closed read_only), never the env claim alone.
-          const pluginModeFn = (
-            perSessionRealmPlugin as { mode?: unknown }
-          ).mode;
+          let pluginModeFn: unknown;
+          try {
+            pluginModeFn = (perSessionRealmPlugin as { mode?: unknown }).mode;
+          } catch {
+            pluginModeFn = undefined;
+          }
           const hasPluginModeFn = typeof pluginModeFn === "function";
           // F-5: await the first probe (`ready`) before reading `mode()`:
           // synchronously after creation a non-DISABLED plugin's mode is

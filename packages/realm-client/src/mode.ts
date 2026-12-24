@@ -85,7 +85,15 @@ function isRealmLikeBulkToken(token: string): boolean {
 // lower-case keys into a prototype chain, even though a plain own
 // assignment would only shadow.
 const PROTOTYPE_MUTATOR_ENV_KEYS = new Set(
-  ["__proto__", "__defineGetter__", "__defineSetter__", "__lookupGetter__", "__lookupSetter__"].map(
+  [
+    "__proto__",
+    "__defineGetter__",
+    "__defineSetter__",
+    "__lookupGetter__",
+    "__lookupSetter__",
+    "constructor",
+    "prototype",
+  ].map(
     (key) => key.toLowerCase(),
   ),
 );
@@ -637,7 +645,7 @@ export function applyRealmEnvOverlay(
   // caller `read_only` for every omitted-options caller (unset plan
   // deletes it, routed-on yields `on`, honoured dev-off yields `off`),
   // contradicting the documented narrowing-wins contract above.
-  if (callerNarrowedToReadOnly && options?.hasStartupRealmPlugin === false) {
+  if (callerNarrowedToReadOnly && options?.hasStartupRealmPlugin !== true) {
     result[REALM_ENV_KEY] = realmModeEnvValue("read_only");
     // F-5: pin production fail-closed when there is no plan (never leave
     // unset, which non-normalizeRuntimeEnv readers could read differently).

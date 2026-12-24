@@ -860,6 +860,25 @@ describe("recordProtocolRealmDisableAttemptsOnFailure (F-3 catch path)", () => {
         ready: Promise.resolve(),
       }),
     ).resolves.toBeUndefined();
+    // F-6: throwing mode/ready getters fail closed instead of escaping.
+    await expect(
+      resolvePerSessionRealmPluginMode(
+        Object.defineProperty({}, "mode", {
+          get(): never {
+            throw new Error("mode getter boom");
+          },
+        }),
+      ),
+    ).resolves.toBeUndefined();
+    await expect(
+      resolvePerSessionRealmPluginMode(
+        Object.defineProperty({ mode: () => undefined }, "ready", {
+          get(): never {
+            throw new Error("ready getter boom");
+          },
+        }),
+      ),
+    ).resolves.toBeUndefined();
   });
 
   it("boundClose bounds a never-settling plugin close instead of hanging app.close", async () => {
@@ -1311,8 +1330,8 @@ describe("resolveUltrathinkHostEnv (F-3)", () => {
       expect(Object.hasOwn(sanitised, key)).toBe(false);
     }
     expect(sanitised.Constructor).toBeUndefined();
-    expect(Object.hasOwn(sanitised, "constructor")).toBe(true);
-    expect(Object.hasOwn(sanitised, "prototype")).toBe(true);
+    expect(Object.hasOwn(sanitised, "constructor")).toBe(false);
+    expect(Object.hasOwn(sanitised, "prototype")).toBe(false);
     expect(sanitised.OTHER).toBe("kept");
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
   });
