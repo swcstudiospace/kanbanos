@@ -93,6 +93,16 @@ interface CachedToken {
 }
 const tokenCache = new Map<string, CachedToken>();
 const tokenInFlight = new Map<string, Promise<string>>();
+const vertexTokenTransportIds = new WeakMap<object, number>();
+let nextVertexTokenTransportId = 0;
+function vertexTokenTransportId(transport: typeof fetch): number {
+  let id = vertexTokenTransportIds.get(transport);
+  if (id === undefined) {
+    id = ++nextVertexTokenTransportId;
+    vertexTokenTransportIds.set(transport, id);
+  }
+  return id;
+}
 const MAX_TOKEN_CACHE_ENTRIES = 8;
 function pruneTokenCache(nowMs: number): void {
   for (const [key, entry] of tokenCache) {
@@ -402,7 +412,7 @@ async function accessTokenForAdc(
   // Cache key includes the content fingerprint; prune expired entries on
   // every lookup and cap size so bearer tokens neither accumulate unbounded
   // across distinct ADC paths nor linger past expiry in memory.
-  const cacheKey = `${realAdcPath}\0${fingerprint}`;
+  const cacheKey = `${realAdcPath}\0${fingerprint}\0${vertexTokenTransportId(underlying)}`;
   pruneTokenCache(Date.now());
   const cached = tokenCache.get(cacheKey);
   if (cached !== undefined && cached.expiresAtMs - TOKEN_REFRESH_SKEW_MS > Date.now()) {
@@ -1175,6 +1185,9 @@ function parseEventStreamFrame(frame: Uint8Array): KiroFrame | undefined {
   const payloadBytes = frame.subarray(headersEnd, frame.length - 4);
   try {
     const parsed: unknown = JSON.parse(new TextDecoder().decode(payloadBytes));
+    if (Array.isArray(parsed)) {
+      throw new Error("Malformed Kiro event-stream frame: payload is not a JSON object");
+    }
     if (typeof parsed === "object" && parsed !== null) {
       const payload = parsed as Record<string, unknown>;
       if (exceptionType.length > 0 && payload["__type"] === undefined) payload["__type"] = exceptionType;

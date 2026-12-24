@@ -388,7 +388,7 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     expect(underlying).toHaveBeenCalledTimes(1);
   });
 
-  it("ollama keyless loopback: unpinned refused; pinned exact origin covers 127/8, IPv6 ::1, v4-mapped, 0.0.0.0 and *.localhost; lookalikes refused", async () => {
+  it("ollama keyless loopback: unpinned refused; pinned exact origin covers 127/8, IPv6 ::1, v4-mapped and *.localhost; unspecified/lookalikes refused", async () => {
     const underlying = vi.fn<typeof fetch>(async () => Response.json({}));
     const previousOllamaPin = process.env["KANBANOS_OLLAMA_BASE_URL"];
     delete process.env["KANBANOS_OLLAMA_BASE_URL"];
@@ -408,7 +408,6 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
         "https://[::1]:11434/v1/chat/completions",
         "https://[0:0:0:0:0:0:0:1]:11434/v1/chat/completions",
         "https://[::ffff:127.0.0.1]:11434/v1/chat/completions",
-        "https://0.0.0.0:11434/v1/chat/completions",
         "https://foo.localhost:11434/v1/chat/completions",
         "https://localhost.:11434/v1/chat/completions",
       ];
@@ -418,6 +417,9 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
       }
       expect(underlying).toHaveBeenCalledTimes(loopbackUrls.length);
       for (const url of [
+        "https://0.0.0.0:11434/v1/chat/completions",
+        "https://[::]:11434/v1/chat/completions",
+        "https://user:pass@ollama.com/v1/chat/completions",
         "https://128.0.0.1:11434/v1/chat/completions",
         "https://localhost.evil.com/v1/chat/completions",
         "https://evil-localhost.com/v1/chat/completions",

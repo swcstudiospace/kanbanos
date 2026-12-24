@@ -69,6 +69,11 @@ export function decodeBedrockCredentials(apiKey: string | undefined): BedrockCre
   if (rawSessionToken !== undefined && typeof rawSessionToken !== "string") {
     throw new Error("Amazon Bedrock credential sessionToken is invalid; sign in again");
   }
+  // F-37: a present-but-blank (whitespace-only) sessionToken is invalid key
+  // material, not absent: dropping it would silently sign with long-term keys.
+  if (typeof rawSessionToken === "string" && rawSessionToken.trim().length === 0) {
+    throw new Error("Amazon Bedrock credential sessionToken is invalid; sign in again");
+  }
   const sessionToken =
     typeof rawSessionToken === "string" && rawSessionToken.trim().length > 0 ? rawSessionToken : undefined;
   // Region is checked on its RAW value like sessionToken/key material above:
@@ -570,6 +575,9 @@ function parseEventStreamFrame(frame: Uint8Array): BedrockFrame | undefined {
   const payloadBytes = frame.subarray(headersEnd, frame.length - 4);
   try {
     const parsed: unknown = JSON.parse(new TextDecoder().decode(payloadBytes));
+    if (Array.isArray(parsed)) {
+      throw new Error("Malformed Amazon Bedrock event-stream frame: payload is not a JSON object");
+    }
     if (typeof parsed === "object" && parsed !== null) {
       const payload = parsed as Record<string, unknown>;
       if (exceptionType.length > 0 && payload["__type"] === undefined) payload["__type"] = exceptionType;
@@ -1002,8 +1010,16 @@ function verifyBedrockCallerIdentity(
       const body = "Action=GetCallerIdentity&Version=2011-06-15";
       const { longDate, shortDate } = formatAmzDate(now());
       const payloadHash = sha256Hex(body);
-      const signedHeadersStr = "content-type;host;x-amz-content-sha256;x-amz-date";
-      const canonicalRequest = ["POST", "/", "", `content-type:application/x-www-form-urlencoded\nhost:${host}\nx-amz-content-sha256:${payloadHash}\nx-amz-date:${longDate}\n`, signedHeadersStr, payloadHash].join("\n");
+      // F-34: when a session token is sent it must be signed too, or SigV4
+      // verification of temporary credentials fails.
+      const hasSessionToken = credentials.sessionToken !== undefined;
+      const signedHeadersStr = hasSessionToken
+        ? "content-type;host;x-amz-content-sha256;x-amz-date;x-amz-security-token"
+        : "content-type;host;x-amz-content-sha256;x-amz-date";
+      const canonicalHeaders =
+        `content-type:application/x-www-form-urlencoded\nhost:${host}\nx-amz-content-sha256:${payloadHash}\nx-amz-date:${longDate}\n` +
+        (hasSessionToken ? `x-amz-security-token:${credentials.sessionToken}\n` : "");
+      const canonicalRequest = ["POST", "/", "", canonicalHeaders, signedHeadersStr, payloadHash].join("\n");
       const scope = `${shortDate}/${credentials.region}/sts/${KEY_TYPE}`;
       const stringToSign = [ALGORITHM, longDate, scope, sha256Hex(canonicalRequest)].join("\n");
       const signature = hmacHex(getSigningKey(credentials.secretAccessKey, shortDate, credentials.region, "sts"), stringToSign);

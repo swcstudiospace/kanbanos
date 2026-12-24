@@ -529,15 +529,16 @@ interface AiSdkModelSnapshot {
 
 /** Loopback for keyless Ollama: localhost + *.localhost (RFC 6761, trailing dot
  * tolerated), the whole 127.0.0.0/8, IPv4-mapped IPv6 (::ffff:127.x untangled
- * from URL's hex normalization e.g. [::ffff:7f00:1]), ::1, and the unspecified
- * 0.0.0.0/:: which routes to local on Linux. URL hostname lowercases and
- * bracket-wraps IPv6, so normalize first. */
+ * from URL's hex normalization e.g. [::ffff:7f00:1]), and ::1. The unspecified
+ * addresses 0.0.0.0/:: are NOT loopback here: they admit any local interface
+ * routing to them, widening the keyless fallback beyond the pinned origin.
+ * URL hostname lowercases and bracket-wraps IPv6, so normalize first. */
 function isOllamaLoopbackHost(hostname: string): boolean {
   let host = hostname.toLowerCase();
   if (host.startsWith("[") && host.endsWith("]")) host = host.slice(1, -1);
   if (host.endsWith(".")) host = host.slice(0, -1);
   if (host === "localhost" || host.endsWith(".localhost")) return true;
-  if (host === "::1" || host === "0:0:0:0:0:0:0:1" || host === "::" || host === "0.0.0.0") return true;
+  if (host === "::1" || host === "0:0:0:0:0:0:0:1") return true;
   const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
   if (ipv4 !== null) {
     return Number(ipv4[1]) === 127 && [ipv4[2], ipv4[3], ipv4[4]].every((p) => Number(p) <= 255);
@@ -747,9 +748,10 @@ async function ollamaRequestIsToolsEnabled(input: RequestInfo | URL, init?: Requ
 }
 
 async function readOllamaRequestText(input: RequestInfo | URL, init?: RequestInit): Promise<string | undefined> {
-  // Fail closed (like Bedrock/Kiro): unsupported shapes (FormData,
-  // ReadableStream, ...) or read errors refuse the send instead of
-  // forwarding the original unstripped body.
+  // Fail closed (like Bedrock/Kiro): unsupported shapes (FormData, ...)
+  // or read errors refuse the send instead of forwarding the original
+  // unstripped body. ReadableStream bodies are read (like the
+  // Bedrock/Kiro readers) so SDK streaming paths are not rejected outright.
   try {
     const body = init?.body;
     if (body !== undefined && body !== null) {
@@ -759,6 +761,7 @@ async function readOllamaRequestText(input: RequestInfo | URL, init?: RequestIni
       if (body instanceof ArrayBuffer) return new TextDecoder().decode(body);
       if (ArrayBuffer.isView(body)) return new TextDecoder().decode(body as Uint8Array);
       if (typeof Blob !== "undefined" && body instanceof Blob) return await body.text();
+      if (body instanceof ReadableStream) return await new Response(body).text();
       throw new Error("request body type is unsupported; refusing to send an unstripped request");
     }
     if (input instanceof Request) return await input.clone().text();
@@ -1012,8 +1015,20 @@ export function createAssistantTextStripFetch(
   strip: (raw: string) => string | undefined,
 ): typeof fetch {
   return async (input, init) => {
-    const rawBody = await readOllamaRequestText(input, init);
-    const strippedBody = rawBody !== undefined ? strip(rawBody) : undefined;
+    // F-32/F-33: non-JSON/unsupported bodies (images, file uploads, other
+    // binary payloads) carry no assistant text to strip, so forward the
+    // original body instead of failing the send. ReadableStream bodies are
+    // read above; when no stripper changes them, replay the read text
+    // because the stream has been consumed.
+    let rawBody: string | undefined;
+    let strippedBody: string | undefined;
+    let readFailed = false;
+    try {
+      rawBody = await readOllamaRequestText(input, init);
+      strippedBody = rawBody !== undefined ? strip(rawBody) : undefined;
+    } catch { readFailed = true; }
+    const forwardedBody =
+      strippedBody ?? (!readFailed && init?.body instanceof ReadableStream ? rawBody : undefined);
     // redirect:"error" on every branch (same discipline as Azure/Bedrock/
     // Kiro/Vertex/Ollama shims): these paths carry credentials, and a
     // trusted endpoint or a TLS-terminating proxy on its path returning
@@ -1024,9 +1039,9 @@ export function createAssistantTextStripFetch(
     // init redirect is invisible to a Request-only consumer and would be
     // lost), string/URL inputs get it via init.
     if (input instanceof Request) {
-      return underlying(new Request(input, { ...init, ...(strippedBody !== undefined ? { body: strippedBody } : {}), redirect: "error" }));
+      return underlying(new Request(input, { ...init, ...(forwardedBody !== undefined ? { body: forwardedBody } : {}), redirect: "error" }));
     }
-    return underlying(input, { ...init, ...(strippedBody !== undefined ? { body: strippedBody } : {}), redirect: "error" });
+    return underlying(input, { ...init, ...(forwardedBody !== undefined ? { body: forwardedBody } : {}), redirect: "error" });
   };
 }
 
@@ -1152,7 +1167,7 @@ export function createOllamaChatFetch(
     }
     const isLoopbackHost = isOllamaLoopbackHost(parsed.hostname);
     const isCloudOrigin =
-      parsed.protocol === "https:" && parsed.port === "" && parsed.hostname === "ollama.com" && (expectedOrigin === undefined || parsed.origin === expectedOrigin);
+      parsed.protocol === "https:" && parsed.port === "" && parsed.hostname === "ollama.com" && parsed.username === "" && parsed.password === "" && (expectedOrigin === undefined || parsed.origin === expectedOrigin);
     // Keyless loopback requires a provenance pin: a trusted caller's explicit
     // expectedBaseUrl, else the local KANBANOS_OLLAMA_BASE_URL env var; the
     // request origin must equal that pin exactly (and stay on Ollama's
@@ -1162,7 +1177,7 @@ export function createOllamaChatFetch(
     // body. An imported config pinned to https://ollama.com likewise must
     // not silently send the prompt to a rogue loopback server.
     const isKeylessLoopbackCandidate =
-      !options.apiKey && isLoopbackHost && parsed.port === "11434" && parsed.protocol === "https:";
+      !options.apiKey && isLoopbackHost && parsed.port === "11434" && parsed.protocol === "https:" && parsed.username === "" && parsed.password === "";
     const loopbackPinOrigin = expectedOrigin ?? (isKeylessLoopbackCandidate ? envOllamaBaseUrlPinOrigin() : undefined);
     // Exact-pin loopback over https only (F-10): plain http loopback is
     // refused even when the origin string matches the pin — a co-resident
@@ -1198,10 +1213,13 @@ export function createOllamaChatFetch(
       throw new Error("Ollama keyless loopback origin is unauthenticated (origin-string pin only, no TLS/process peer authentication); refusing to send a tools-enabled request to it — use credentialed https://ollama.com for tool turns");
     }
     let strippedBody: string | undefined;
+    let cloudRawBody: string | undefined;
     if (isCloudOrigin) {
-      const rawBody = await readOllamaRequestText(input, init);
-      if (rawBody !== undefined) strippedBody = stripOllamaAssistantTextForToolsEnabled(rawBody);
+      cloudRawBody = await readOllamaRequestText(input, init);
+      if (cloudRawBody !== undefined) strippedBody = stripOllamaAssistantTextForToolsEnabled(cloudRawBody);
     }
+    // Replay a consumed ReadableStream body when no stripper changed it.
+    if (strippedBody === undefined && init?.body instanceof ReadableStream) strippedBody = cloudRawBody;
     // redirect:"error" 同 Azure/Bedrock/Kiro/Vertex shim：host 校验挡不住可信端点
     // 返回 307/308（或该路径上的 MITM/代理）时 underlying 跟随重定向并把
     // POST body（prompt+history）重发到重定向目标——fetch 对 Authorization 的
