@@ -207,25 +207,25 @@ export async function createAppMcpConfigurationSource(input: {
       // substrateEnabled===true (live env getter: fresh verified attach for
       // this session) merges the bearer-less 7410 entry in
       // resolveEffectiveMcpConfiguration; false only removes it (§7).
+      // F-2: prefer the live callback — an env getter is frozen when any
+      // downstream plumbing spreads/clones `env`, losing a later attach flip.
       const substrateEnabled =
-        options.env?.["KANBANOS_SUBSTRATE_ENABLED"] === undefined
-          ? undefined
-          : options.env["KANBANOS_SUBSTRATE_ENABLED"] === "1";
-      // F-1: resolveEffectiveMcpConfiguration uses the token value and the
-      // env alias names holding it (toggle-off removal + bearer scrubbing),
-      // so both must be part of the memo key — a rotation/alias change with
-      // otherwise identical inputs must not serve the cached result.
+        typeof options.substrateEnabled === "function"
+          ? options.substrateEnabled()
+          : options.env?.["KANBANOS_SUBSTRATE_ENABLED"] === undefined
+            ? undefined
+            : options.env["KANBANOS_SUBSTRATE_ENABLED"] === "1";
+      // F-1/F-3: memo key must cover BOTH host-env and process-env token
+      // values (union, matching resolveEffectiveMcpConfiguration) plus the
+      // alias names holding either — a rotation in either channel must not
+      // serve the cached result, and neither value may be dropped by `??`.
       const substrateEnvMap = options.env ?? process.env;
-      const substrateTokenResolved =
-        options.env?.["SUBSTRATE_TOKEN"] ?? process.env["SUBSTRATE_TOKEN"] ?? substrateEnvMap["SUBSTRATE_TOKEN"];
-      const substrateAliasNames =
-        substrateTokenResolved === undefined
-          ? []
-          : Object.entries(substrateEnvMap)
-              .filter(([, v]) => v !== undefined && v === substrateTokenResolved)
-              .map(([k]) => k)
-              .toSorted();
-      const substrateKey = JSON.stringify([substrateTokenResolved ?? null, substrateAliasNames]);
+      const substrateTokenValues = [...new Set([options.env?.["SUBSTRATE_TOKEN"], process.env["SUBSTRATE_TOKEN"], substrateEnvMap["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""))].toSorted();
+      const substrateAliasNames = Object.entries({ ...process.env, ...substrateEnvMap })
+        .filter(([, v]) => v !== undefined && substrateTokenValues.includes(v))
+        .map(([k]) => k)
+        .toSorted();
+      const substrateKey = JSON.stringify([substrateTokenValues, substrateAliasNames]);
       const computerUse = input.runtimeFeatures?.computerUse === true;
       const explicit = options.runtimeConfig?.mcp;
       // F-5: key every input by content (mcpConfigKey recomputed per read),

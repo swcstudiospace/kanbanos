@@ -185,13 +185,16 @@ function createConfigView(
       // F-10: prepare may return the identical cached snapshot object when
       // nothing changed (memoized prepare); skip re-keying/republishing then.
       if (next === lastRawSnapshot) {
-        lastRefreshFailureKey = undefined;
+        // F-5: do NOT clear lastRefreshFailureKey here — if the mutation
+        // handling below forces a fresh snapshot() that throws, clearing
+        // would re-arm the warn dedup for the same persistent failure.
+        // Cleared only on the proven-success branches below.
         // F-5: a caller may have mutated the handed-out current snapshot in
         // place (it is also lastRawSnapshot). Re-key it; on mismatch force a
         // fresh snapshot() and adopt it, instead of serving the mutation forever.
         let mutatedKey: string | null = null;
         try { mutatedKey = mcpConfigKey(current); } catch { mutatedKey = null; }
-        if (mutatedKey !== currentKey) {
+        if (mutatedKey === currentKey) { lastRefreshFailureKey = undefined; } else if (mutatedKey !== currentKey) {
           let handled = false;
           try {
             const fresh = snapshot();
@@ -219,7 +222,7 @@ function createConfigView(
             lastRawSnapshot = undefined;
             notifyGen += 1;
             if (!notifyQueued) { notifyQueued = true; queueMicrotask(() => { notifyQueued = false; if (closed) return; notifyListeners(); }); }
-          }
+          } else { lastRefreshFailureKey = undefined; }
         }
       } else {
       const nextKey = mcpConfigKey(next);

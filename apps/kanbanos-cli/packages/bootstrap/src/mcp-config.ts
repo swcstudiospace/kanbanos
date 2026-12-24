@@ -303,7 +303,10 @@ export function resolveEffectiveMcpConfiguration(input: {
   // entry the bearer is the only eviction signal, so stripping first would
   // make isBuiltInSubstrateMcpEntry return false and keep the entry.
   if (input.substrateEnabled !== undefined) {
-    const cleaned = removeSubstrateMcpEntry(configured, { tokenValues: [input.substrateToken ?? (input.substrateEnv ?? process.env)["SUBSTRATE_TOKEN"] ?? process.env["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""), envVarValues: input.substrateEnv ?? process.env });
+    // F-3: union of host-env and process-env token values — a single `??`
+    // chain dropped the rotated/host value whenever the other channel was set.
+    const removalEnv = { ...process.env, ...(input.substrateEnv ?? {}) };
+    const cleaned = removeSubstrateMcpEntry(configured, { tokenValues: [...new Set([input.substrateToken, removalEnv["SUBSTRATE_TOKEN"], process.env["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""))], envVarValues: removalEnv });
     for (const key of Object.keys(configured)) {
       if (!(key in cleaned)) delete configured[key];
     }
@@ -328,8 +331,10 @@ export function resolveEffectiveMcpConfiguration(input: {
   // referencing substrate_token is dropped; a header pair losing its value
   // is dropped whole. Plain data is rebuilt (caller objects never mutated);
   // non-plain/cyclic nodes are kept by reference.
-  const substrateEnvMap = input.substrateEnv ?? process.env;
-  const substrateTokenValues = [input.substrateToken ?? substrateEnvMap["SUBSTRATE_TOKEN"] ?? process.env["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== "");
+  // F-3: union host + process env (values and alias names) — never a single
+  // `??` winner, so a bearer bearing either channel's token is scrubbed.
+  const substrateEnvMap = { ...process.env, ...(input.substrateEnv ?? {}) };
+  const substrateTokenValues = [...new Set([input.substrateToken, substrateEnvMap["SUBSTRATE_TOKEN"], process.env["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""))];
   const substrateAliasNames = Object.entries(substrateEnvMap).filter(([, v]) => v !== undefined && substrateTokenValues.includes(v)).map(([k]) => k);
   // F-10: encoded forms of the token (base64/base64url/hex/url-encoded) count
   // as references; alias names count only as $NAME/${NAME} expansions or
@@ -433,15 +438,19 @@ export function resolveEffectiveMcpConfiguration(input: {
       const out: Record<string, unknown> = {};
       let changed = false;
       let lost = false;
-      for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
-        // F-2: no documentation-field exemption — a doc-named field carrying
-        // the token value or a ${SUBSTRATE_TOKEN} reference must be scrubbed
-        // like any other field, or it survives into configuredServers/mcp.servers.
-        if (referencesSubstrateToken(key)) { changed = true; lost = true; continue; }
-        const childInCredential = inCredentialMap || key.toLowerCase() === "headers" || key.toLowerCase() === "env";
+      // F-8: walk OWN keys (incl. non-enumerable/symbol), not Object.entries —
+      // a non-enumerable token-bearing property must be scrubbed, not survive
+      // by reference when enumerable fields are unchanged. Throwing getters
+      // fail closed (dropped).
+      for (const key of Reflect.ownKeys(value as Record<PropertyKey, unknown>)) {
+        if (typeof key === "string" && referencesSubstrateToken(key)) { changed = true; lost = true; continue; }
+        let val: unknown;
+        try { val = (value as Record<PropertyKey, unknown>)[key]; } catch { changed = true; lost = true; continue; }
+        const desc = Object.getOwnPropertyDescriptor(value, key);
+        const childInCredential = inCredentialMap || (typeof key === "string" && (key.toLowerCase() === "headers" || key.toLowerCase() === "env"));
         const r = scrubValue(val, seen, childInCredential);
         if (!r.keep) { changed = true; lost = true; continue; }
-        Object.defineProperty(out, key, { value: r.value, writable: true, enumerable: true, configurable: true });
+        Object.defineProperty(out, key, { value: r.value, writable: true, enumerable: desc?.enumerable ?? true, configurable: true });
         changed ||= r.changed;
         lost ||= r.lost;
       }

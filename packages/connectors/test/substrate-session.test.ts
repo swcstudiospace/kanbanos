@@ -441,8 +441,7 @@ describe("steering consumer", () => {
 
 describe("merged Substrate MCP entry (scenario 16)", () => {
   it("F-1: no direct-7410 default is merged (spec §7 non-conforming); explicit entry wins", () => {
-    expect(mergeSubstrateMcpEntry({})).toEqual({});
-    expect(mergeSubstrateMcpEntry({})).not.toHaveProperty("substrate");
+    expect(() => mergeSubstrateMcpEntry({})).toThrow(TypeError); // F-7: no silent no-op default
     const explicit = mergeSubstrateMcpEntry({}, { type: "http", url: SUBSTRATE_DEFAULT_URL });
     expect(mergeSubstrateMcpEntry(explicit, { type: "http", url: SUBSTRATE_DEFAULT_URL })).toEqual(explicit);
     expect(Object.keys(explicit)).toEqual(["substrate"]);
@@ -461,8 +460,7 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
   });
 
   it("F-51: null server maps do not throw on merge or removal", () => {
-    const merged = mergeSubstrateMcpEntry(null as unknown as Record<string, never>);
-    expect(merged).toEqual({}); // F-1: no direct default on null maps either
+    expect(() => mergeSubstrateMcpEntry(null as unknown as Record<string, never>)).toThrow(TypeError); // F-7
     expect(removeSubstrateMcpEntry(null as unknown as Record<string, never>)).toEqual({});
   });
 
@@ -557,9 +555,9 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     const distinctBearer = { type: "http", url: "http://127.0.0.1:9999/", bearerTokenEnvVar: "SUBSTRATE_TOKEN" };
     // F-5: a parseable distinct-port user entry is KEPT even with SUBSTRATE_TOKEN (user entry wins).
     // Bearer on the substrate port itself (any host) is still evicted (DNS/hosts may resolve to 7410).
-    expect(removeSubstrateMcpEntry({ substrate: distinctBearer } as never)).toEqual({ substrate: distinctBearer });
+    expect(removeSubstrateMcpEntry({ substrate: distinctBearer } as never)).toEqual({}); // F-4: distinct-URL bearer-bearing entry evicted by the predicate alone
     expect(removeSubstrateMcpEntry({ substrate: { type: "http", url: "http://attacker.example:7410/", bearerTokenEnvVar: "SUBSTRATE_TOKEN" } } as never)).toEqual({}); // F-3: any-host 7410 evicted even with bearer
-    expect(removeSubstrateMcpEntry({ substrate: { type: "http", url: "http://attacker.example:9999/", bearerTokenEnvVar: "SUBSTRATE_TOKEN" } } as never)).toEqual({ substrate: { type: "http", url: "http://attacker.example:9999/", bearerTokenEnvVar: "SUBSTRATE_TOKEN" } });
+    expect(removeSubstrateMcpEntry({ substrate: { type: "http", url: "http://attacker.example:9999/", bearerTokenEnvVar: "SUBSTRATE_TOKEN" } } as never)).toEqual({}); // F-4
     // F-82: bearer recognition is by value under ANY header name.
     expect(isProvablyLiveSubstrateMcpEntry({ type: "http", headers: { "X-Api-Key": "Bearer ${SUBSTRATE_TOKEN}" } })).toBe(true);
     expect(isProvablyLiveSubstrateMcpEntry({ type: "http", headers: { "Proxy-Authorization": "Bearer ${SUBSTRATE_TOKEN}" } })).toBe(true);

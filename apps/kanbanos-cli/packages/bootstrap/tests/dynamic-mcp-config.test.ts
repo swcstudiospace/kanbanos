@@ -484,7 +484,62 @@ it("F-97: renamed 7410 entry is evicted on toggle-off and url-less token-bearing
     servers: { renamed: { type: "http" as const, url: "http://127.0.0.1:9999/", bearerTokenEnvVar: "SUBSTRATE_TOKEN" } as never },
     substrateEnabled: false,
   });
-  expect(distinctOff.configuredServers["renamed"]).toEqual({ type: "http", url: "http://127.0.0.1:9999/" });
+  expect(distinctOff.configuredServers["renamed"]).toBeUndefined(); // F-4: bearer-bearing distinct entry evicted on toggle-off
+});
+
+it("F-8: non-enumerable token-bearing property is scrubbed, not handed out by reference", () => {
+  const entry = { type: "http" as const, url: "http://127.0.0.1:9999/custom" } as Record<string, unknown>;
+  Object.defineProperty(entry, "xApiKey", { value: "Bearer ${SUBSTRATE_TOKEN}", enumerable: false });
+  const effective = resolveEffectiveMcpConfiguration({ enabled: true, servers: { renamed: entry as never } });
+  expect(JSON.stringify(effective.configuredServers)).not.toMatch(/SUBSTRATE_TOKEN/);
+  expect(Reflect.ownKeys(effective.configuredServers["renamed"] as object)).not.toContain("xApiKey");
+});
+
+it("F-3: process-env token value is scrubbed even when host env supplies a rotated token", () => {
+  const prev = process.env["SUBSTRATE_TOKEN"];
+  process.env["SUBSTRATE_TOKEN"] = "proc-token-value";
+  try {
+    const effective = resolveEffectiveMcpConfiguration({
+      enabled: true,
+      servers: { renamed: { type: "http" as const, url: "http://127.0.0.1:9999/", headers: { "X-Api-Key": "Bearer proc-token-value" } } as never },
+      substrateToken: "host-token-value",
+      substrateEnv: { SUBSTRATE_TOKEN: "host-token-value" },
+    });
+    expect(JSON.stringify(effective.configuredServers)).not.toContain("proc-token");
+  } finally {
+    if (prev === undefined) delete process.env["SUBSTRATE_TOKEN"]; else process.env["SUBSTRATE_TOKEN"] = prev;
+  }
+});
+
+it("F-2: live substrateEnabled callback flips preparation after env is cloned/frozen", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mcp-substrate-live-"));
+  const user = join(root, "user.json");
+  await writeFile(user, JSON.stringify({ mcp: { servers: {} } }));
+  let live: boolean | undefined = undefined;
+  const frozenEnv = { ...{ KANBANOS_SUBSTRATE_ENABLED: "0" } };
+  const source = await createAppMcpConfigurationSource({
+    options: {
+      pluginStorageRoot: join(root, "plugins"),
+      env: frozenEnv,
+      substrateEnabled: () => live,
+      runtimeConfig: { mcp: { enabled: true, servers: { substrate: { type: "http", url: "http://127.0.0.1:7410/" } } } } as never,
+    },
+    configResult: { sources: { user: { path: user } } } as ConfigResult,
+    runtimeFeatures: {} as AgentRuntimeConfig["runtimeFeatures"],
+    pluginOutcome: { plugins: [] } as unknown as PluginLoadOutcome,
+    builtInMcpServers: {},
+    cliStorageRoot: root,
+    workingDirectory: root,
+    logger: { warn: vi.fn(), debug: vi.fn() } as unknown as Logger,
+  });
+  try {
+    expect(source!.getSnapshot().servers.substrate).toBeDefined();
+    live = true;
+    expect(source!.getSnapshot().servers.substrate).toBeUndefined();
+  } finally {
+    source?.close();
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 it("non-plain substrate entry is kept by reference instead of structuredClone throwing/stripping", () => {

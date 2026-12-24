@@ -2241,6 +2241,14 @@ export async function runKanbanOSProtocolAgent(
           // dynamic-mcp-config.prepare 据此合并内置 substrate 入口。必须是 live getter：
           // 会话存活期间 toolkit/toggle 改 substrateEnabledFlag 后，prepare 重跑时读到新值。
           // 字面量与 app/dynamic-mcp-config.ts 对齐，勿单方改名。
+          // F-2: live callback (survives env cloning/freezing that would
+          // snapshot the getter's pre-attach "0"); mirrors the env getter below.
+          substrateEnabled: () => {
+            if (!substrateEnabledFlag) return false;
+            const sid = liveSessionId;
+            if (sid === undefined || substrateRegistry.getStatus(sid) === undefined) return false;
+            return substrateRegistry.hasVerifiedAttach(sid);
+          },
           env: (() => {
             const env = {
               ...telemetryEnv,

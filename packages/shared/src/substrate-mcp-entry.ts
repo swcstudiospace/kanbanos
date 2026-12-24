@@ -136,7 +136,11 @@ export function isBuiltInSubstrateMcpEntry(value: unknown, opts?: SubstrateToken
   const urls = entryUrls(entry);
   if (urls.length > 0) {
     if (urls.some(urlTargetsBuiltIn7410)) return true;
-    return false; // F-4/F-7: any other (incl. any-host :7410 / non-7410) URL is a distinct user target
+    if (transport === "stdio") return false;
+    // F-4: a distinct non-7410 URL bearing the substrate token is still a
+    // token-bearing substrate entry — callers using this predicate alone
+    // (removeSubstrateMcpEntry) must evict it, not hand it to the client.
+    return isSubstrateBearer(entry, opts);
   }
   if (transport === "stdio") return false;
   if (isSubstrateBearer(entry, opts)) return true;

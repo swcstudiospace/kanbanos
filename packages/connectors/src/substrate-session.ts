@@ -704,6 +704,7 @@ export class SubstrateSessionRegistry {
     const tokenOk =
       senderRecord !== undefined &&
       (senderRecord.steeringToken ?? "") !== "" &&
+      (request.fromAgentToken ?? "") !== "" &&
       timingSafeEqual(
         createHash("sha256").update(request.fromAgentToken ?? "").digest(),
         createHash("sha256").update(senderRecord.steeringToken ?? "").digest(),
@@ -1284,7 +1285,11 @@ export function mergeSubstrateMcpEntry<T extends { readonly type: string }>(
 ): Record<string, T | SubstrateMcpEntry> {
   const safeServers =
     servers !== null && typeof servers === "object" && !Array.isArray(servers) ? servers : ({} as Record<string, T>);
-  if (entry === undefined || SUBSTRATE_MCP_SERVER_NAME in safeServers) return { ...safeServers };
+  if (SUBSTRATE_MCP_SERVER_NAME in safeServers) return { ...safeServers };
+  // F-7 (breaking): no default direct-7410 entry is merged — omitting the
+  // explicit entry is a typed failure, not a silent no-op that disables
+  // Substrate MCP for callers on the old implicit-default path.
+  if (entry === undefined) throw new TypeError("mergeSubstrateMcpEntry requires an explicit entry (no direct-7410 default, spec §7): pass the future Main proxy entry explicitly");
   return { [SUBSTRATE_MCP_SERVER_NAME]: entry, ...safeServers };
 }
 

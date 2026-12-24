@@ -1033,11 +1033,23 @@ export class PhoenixSupervisor {
         // assignment must not setHeader/end on a destroyed request.
         if (request.destroyed) { fail(new Error("phoenix readiness probe timed out")); return; }
         sent = true;
+        // F-6: verify the assigned socket is loopback on every send, including
+        // the unauthenticated probe (expectedSocket === undefined) — never
+        // write on a socket that did not dial our loopback target.
+        if (
+          socket === undefined ||
+          socket.destroyed ||
+          (socket.remoteAddress !== undefined &&
+            socket.remoteAddress !== PHOENIX_LOOPBACK_HOST &&
+            socket.remoteAddress !== "::ffff:127.0.0.1")
+        ) {
+          fail(new Error("phoenix readiness probe socket changed"));
+          request.destroy();
+          return;
+        }
         if (
           expectedSocket !== undefined &&
-          (socket !== expectedSocket ||
-            socket.destroyed ||
-            (socket.remoteAddress !== PHOENIX_LOOPBACK_HOST && socket.remoteAddress !== "::ffff:127.0.0.1"))
+          (socket !== expectedSocket || socket.destroyed)
         ) {
           fail(new Error("phoenix readiness probe socket changed"));
           request.destroy();
