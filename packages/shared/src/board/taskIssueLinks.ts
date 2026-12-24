@@ -287,6 +287,12 @@ const MOVABLE_LINEAR_COLUMNS: readonly Exclude<BoardColumnId, "unclassified">[] 
  * 与本列默认名仅大小写不同的值视同未覆盖，不落冗余覆盖（F-5/F-25）：生效名即列默认名，
  * 大小写变体不会成为目标状态名，避免存下的映射与默认大小写不一致。
  */
+/** Canonical comparison key for Linear state names (F-14): NFC-normalized,
+ * trimmed, whitespace-collapsed, lowercased — so "In  Progress" / NFD ==
+ * "in progress" NFC for equivalence checks. Display values stay untouched. */
+const linearStateNameKey = (value: string): string =>
+  value.normalize("NFC").trim().replace(/\s+/g, " ").toLowerCase();
+
 export function normalizeLinearColumnStateOverrides(input: unknown): LinearColumnStateOverrides {
   if (typeof input !== "object" || input === null || Array.isArray(input)) return {};
   const record = input as Record<string, unknown>;
@@ -302,7 +308,7 @@ export function normalizeLinearColumnStateOverrides(input: unknown): LinearColum
     // state via pickLinearStateId's trim+lowercase comparison anyway.
     if (/[\u0000-\u001F\u007F-\u009F]/.test(trimmed)) continue;
     if (trimmed.length > 100) continue;
-    if (trimmed.toLowerCase() === LINEAR_COLUMN_STATE[column].toLowerCase()) continue;
+    if (linearStateNameKey(trimmed) === linearStateNameKey(LINEAR_COLUMN_STATE[column])) continue;
     overrides[column] = trimmed;
   }
   return overrides;
@@ -339,16 +345,16 @@ export function planLinearColumnMove(
   const targetState = override ?? LINEAR_COLUMN_STATE[column];
   // Only a clash involving the target column blocks this move: the target's
   // effective name (saved override or column default) must not equal any
-  // other movable column's effective name (case-insensitive). Two unrelated
+  // other movable column's effective name (canonical-key equivalent, F-14). Two unrelated
   // non-target columns sharing a name (e.g. {done:'Shipped',
   // running:'SHIPPED'} while moving to backlog) do not block this move —
   // previously usable persisted mappings stay usable for unrelated columns
   // (F-24). A column remapped away frees its default name: failed→'Closed'
   // lets done→'Canceled' proceed (F-8).
-  const targetEffective = targetState.toLowerCase();
+  const targetEffective = linearStateNameKey(targetState);
   for (const movable of MOVABLE_LINEAR_COLUMNS) {
     if (movable === column) continue;
-    const effective = (normalized[movable] ?? LINEAR_COLUMN_STATE[movable]).toLowerCase();
+    const effective = linearStateNameKey(normalized[movable] ?? LINEAR_COLUMN_STATE[movable]);
     if (effective === targetEffective) return { ok: false, reason: "state-conflict" };
   }
   return {
@@ -368,8 +374,8 @@ export function pickLinearStateId(
   states: readonly LinearWorkflowState[],
   targetName: string,
 ): string | null {
-  const wanted = targetName.trim().toLowerCase();
-  const match = states.find((state) => state.name.trim().toLowerCase() === wanted);
+  const wanted = linearStateNameKey(targetName);
+  const match = states.find((state) => linearStateNameKey(state.name) === wanted);
   return match ? match.id : null;
 }
 
