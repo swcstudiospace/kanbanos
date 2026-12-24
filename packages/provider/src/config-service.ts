@@ -626,40 +626,19 @@ async function dispatchFetch(
     // F-9: undici fetch reads dispatcher from a plain init object, not an
     // expando on a Request; flatten Request inputs so pinning is not lost.
     if (typeof Request !== "undefined" && init instanceof Request) {
-      const plain: RequestInit & { dispatcher?: unknown } = {
-        method: init.method,
-        headers: init.headers,
-        signal: init.signal,
-        redirect: init.redirect,
-        credentials: init.credentials,
-        cache: init.cache,
-        mode: init.mode,
-        referrer: init.referrer,
-        referrerPolicy: init.referrerPolicy,
-        integrity: init.integrity,
-        keepalive: init.keepalive,
-        dispatcher,
-      };
-      if (init.body) plain.body = init.body;
-      if (init.body instanceof ReadableStream) (plain as { duplex?: string }).duplex = "half";
-      // Preserve extension fields normalizeProviderInit/withInitOverrides
-      // carry on a Request (scheduler/priority/window/duplex/proxy and any
-      // own enumerable expandos) instead of whitelisting them away; undici
-      // pinnedFetch reads them from this plain init.
-      const plainExt = plain as unknown as Record<string, unknown>;
-      const initExt = init as unknown as Record<string, unknown>;
-      for (const key of ["scheduler", "priority", "window", "duplex", "proxy"]) {
-        try {
-          if (initExt[key] !== undefined && plainExt[key] === undefined) plainExt[key] = initExt[key];
-        } catch {
-          // Read-only accessor; skip.
-        }
-      }
-      for (const [key, value] of Object.entries(initExt)) {
-        if (value !== undefined && !(key in plainExt)) plainExt[key] = value;
+      // F-4: pass the Request itself (dispatcher attached as expando) to
+      // pinnedFetch. Flattening it with plain.body = init.body hands over
+      // a stream locked/disturbed by this Request, which undici cannot
+      // read; undici fetch extracts the body from a Request input/init
+      // through its internal state instead. Extension expandos
+      // (scheduler/priority/window/duplex/proxy) ride along on the object.
+      try {
+        (init as RequestInit & { dispatcher?: unknown }).dispatcher = dispatcher;
+      } catch {
+        // Read-only accessor; withInitOverrides already attached it.
       }
       if (!options.pinnedFetch) throw new Error(`供应商请求 dispatcher 无法兑现 DNS 钉住: ${url}`);
-      return options.pinnedFetch(url, plain);
+      return options.pinnedFetch(url, init as unknown as RequestInit);
     }
     if (options.pinnedFetch) return options.pinnedFetch(url, init);
     throw new Error(`供应商请求 dispatcher 无法兑现 DNS 钉住: ${url}`);
@@ -1084,10 +1063,20 @@ async function pinFetchTargetUnchecked(
   }
   const hookPresent = typeof options.assertDestination === "function";
   if (!hookPresent) {
-    // Fail closed: with no destination hook no resolution is validated,
-    // and a plain fetch would re-resolve DNS at connect time (TOCTOU
-    // rebinding to loopback/private addresses). Direct callers passing
-    // no options get the same fetch-time revalidation as hooked ones.
+    // F-1: callers supplying no pinning options at all (direct provider
+    // fetches e.g. credential validation) fall back to validated plain
+    // fetch — assertNotBlockedBaseUrl already rejected blocked/local/
+    // single-label DNS names before pinning. A partial pinning attempt
+    // (dispatcher/pinnedFetch without a hook) still fails closed so the
+    // dispatcher can never be silently dropped, as do local DNS names,
+    // which need loopback-only pinning rather than plain re-resolution.
+    if (
+      !options.createPinnedDispatcher &&
+      !options.pinnedFetch &&
+      pinOptions.requirePublicAddresses
+    ) {
+      return { url: rawUrl, init };
+    }
     throw new Error(`供应商请求 DNS 未钉住校验地址: ${rawUrl}`);
   }
   const addresses = await options.assertDestination!(new URL(rawUrl), {
@@ -1213,6 +1202,11 @@ function nextInitAfterRedirect(
   return next;
 }
 
+/** F-3: cancel a tee branch that will never be read, so it stops buffering copies of every chunk (unbounded for long/infinite streams). */
+function discardReusableBody(body: ReadableStream<Uint8Array> | undefined): void {
+  if (body) void body.cancel().catch(() => undefined);
+}
+
 /** F-80: tee a not-yet-consumed streaming body so a redirect hop can replay the untouched branch. */
 function teeReusableStreamBody(
   init: RequestInit,
@@ -1256,8 +1250,12 @@ function initAfterRedirectWithReplay(
   const method = currentInit.method?.toUpperCase();
   const downgradedToGet =
     status === 303 || ((status === 301 || status === 302) && method === "POST");
-  if (downgradedToGet) return { init: next, reusableBody: undefined };
+  if (downgradedToGet) {
+    discardReusableBody(reusableBody);
+    return { init: next, reusableBody: undefined };
+  }
   if (crossOrigin && [301, 302, 303, 307, 308].includes(status)) {
+    discardReusableBody(reusableBody);
     return { init: next, reusableBody: undefined };
   }
   if (reusableBody) {
@@ -1421,6 +1419,9 @@ export async function fetchLocalProviderUrl(
     closeTransferred = true;
     return deferPinnedDispatcherCloseUntilBodyDone(response, dispatcherCache);
   };
+  // F-3: outer-scoped so the finally below cancels the unread tee branch
+  // on success, error, and every early return.
+  let reusableBody = normalized.reusableBody;
   try {
     const redirectMode = normalized.init.redirect ?? "follow";
     if (redirectMode === "error" || redirectMode === "manual") {
@@ -1440,7 +1441,6 @@ export async function fetchLocalProviderUrl(
     let current = url;
     // F-1: never spread a Request into a plain object (loses method/headers/body/signal).
     let currentInit: RequestInit = normalized.init;
-    let reusableBody = normalized.reusableBody;
     for (let hop = 0; hop <= 5; hop += 1) {
       // F-11: honor cancellation between hops, not only inside assertDestination.
       if (currentInit.signal?.aborted) {
@@ -1486,6 +1486,7 @@ export async function fetchLocalProviderUrl(
     }
     throw new Error("本地供应商重定向过多");
   } finally {
+    discardReusableBody(reusableBody);
     if (!closeTransferred) closePinnedDispatchers(dispatcherCache);
   }
 }
@@ -1547,8 +1548,10 @@ export async function fetchProviderUrl(
     closeTransferred = true;
     return deferPinnedDispatcherCloseUntilBodyDone(response, dispatcherCache);
   };
+  // F-3: outer-scoped so the finally below cancels the unread tee branch
+  // on success, error, and every early return.
+  let reusableBody = normalized.reusableBody;
   try {
-    let reusableBody = normalized.reusableBody;
     if ((normalized.init.redirect ?? "follow") !== "follow") {
       const pinned = await pinFetchTarget(url, normalized.init, options, {
         requirePublicAddresses: true,
@@ -1615,6 +1618,7 @@ export async function fetchProviderUrl(
     }
     throw new Error("供应商重定向过多");
   } finally {
+    discardReusableBody(reusableBody);
     if (!closeTransferred) closePinnedDispatchers(dispatcherCache);
   }
 }
@@ -1820,15 +1824,21 @@ export class ProviderConfigService implements ProviderSource<ProviderConfigSnaps
       const persistedTemplateId =
         current.providers.getRule(providerId)?.templateId ??
         kanbanosBuiltin.providers.getRule(providerId)?.templateId;
-      // Fail closed on any template disagreement: caller metadata, the
-      // persisted rule, the built-in rule and any templateId carried on the
-      // config must agree. Deriving the effective template from caller
-      // metadata alone let a non-local label skip local validation while
-      // the persisted local rule's baseUrl won at fetch time.
+      // Fail closed only on a disagreement involving the local template:
+      // caller metadata, the persisted rule, the built-in rule and any
+      // templateId carried on the config must not mix `local` with another
+      // template (deriving the effective template from caller metadata
+      // alone let a non-local label skip local validation while the
+      // persisted local rule's baseUrl won at fetch time). A builtin-vs-
+      // personal mismatch between two non-local templates is legitimate
+      // persisted state and must not block saving an unrelated overlay.
       const declaredTemplateIds = new Set(
         candidateTemplateIds.filter((id): id is string => typeof id === "string" && id !== ""),
       );
-      if (declaredTemplateIds.size > 1) {
+      if (
+        declaredTemplateIds.size > 1 &&
+        declaredTemplateIds.has(LOCAL_TEMPLATE_ID)
+      ) {
         throw new Error(`本地供应商不能改为其他模板: ${providerId}`);
       }
       if (

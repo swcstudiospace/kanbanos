@@ -78,7 +78,11 @@ describe("fetchProviderUrl streaming redirect replay", () => {
   it("scrubs query secrets from pin/DNS errors, keeping host+path (F-1)", async () => {
     let caught = "";
     try {
-      await fetchProviderUrl(undefined, "https://example.com/v1?key=SECRET", { method: "GET" });
+      await fetchProviderUrl(undefined, "https://example.com/v1?key=SECRET", { method: "GET" }, {
+        assertDestination: async (url) => {
+          throw new Error(`dns failed for ${url}`);
+        },
+      });
     } catch (error) {
       caught = (error as Error).message;
     }
@@ -484,12 +488,14 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     expect(seen.bodies).toEqual(["payload", "payload"]);
   });
 
-  it("fails closed for a non-local DNS name with no assertDestination, even with a dispatcher factory", async () => {
+  it("falls back to validated plain fetch for a non-local DNS name with no pinning options, but fails closed with a dispatcher factory and no assertDestination (F-1)", async () => {
     globalThis.fetch = vi.fn(async () => new Response("ok", { status: 200 })) as typeof fetch;
-    await expect(
-      fetchProviderUrl(undefined, "https://api.example.com/v1", { method: "GET" }),
-    ).rejects.toThrow();
-    expect(globalThis.fetch).not.toHaveBeenCalled();
+    const plain = await fetchProviderUrl(undefined, "https://api.example.com/v1", {
+      method: "GET",
+    });
+    expect(plain.status).toBe(200);
+    expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+    globalThis.fetch = vi.fn(async () => new Response("ok", { status: 200 })) as typeof fetch;
     const createPinnedDispatcher = vi.fn(async () => ({}));
     await expect(
       fetchProviderUrl(
@@ -916,5 +922,66 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     expect(captured?.scheduler).toBe(scheduler);
     expect(captured?.priority).toBe("high");
     expect(captured?.window).toBe(windowValue);
+  });
+
+  it("cancels the unread tee branch when a streaming request succeeds without a redirect (F-3)", async () => {
+    let sourceCancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(new TextEncoder().encode("chunk"));
+      },
+      cancel() {
+        sourceCancelled = true;
+      },
+    });
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      const reader = (init?.body as ReadableStream<Uint8Array>).getReader();
+      await reader.read();
+      await reader.cancel();
+      return new Response("ok", { status: 200 });
+    }) as typeof fetch;
+    const response = await fetchProviderUrl(undefined, "https://8.8.8.8/v1", {
+      method: "POST",
+      body: stream,
+      duplex: "half",
+    } as RequestInit & { duplex: "half" });
+    expect(response.status).toBe(200);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(sourceCancelled).toBe(true);
+  });
+
+  it("passes the pinned streaming Request itself to pinnedFetch so its body survives (F-4)", async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("payload"));
+        controller.close();
+      },
+    });
+    const request = new Request("https://provider.example.com/v1", {
+      method: "POST",
+      body: stream,
+      duplex: "half",
+    } as RequestInit & { duplex: "half" });
+    const dispatcher = { close: () => Promise.resolve() };
+    let seenDispatcher: unknown;
+    let seenIsRequest = false;
+    const pinnedFetch = vi.fn(async (url: string, init: RequestInit) => {
+      seenIsRequest = init instanceof Request;
+      seenDispatcher = (init as RequestInit & { dispatcher?: unknown }).dispatcher;
+      return new Response(await new Request(url, init).text(), { status: 200 });
+    });
+    const response = await fetchProviderUrl(
+      undefined,
+      "https://provider.example.com/v1",
+      request,
+      {
+        assertDestination: async () => [{ address: "8.8.8.8", family: 4 }],
+        createPinnedDispatcher: async () => dispatcher,
+        pinnedFetch,
+      },
+    );
+    expect(seenIsRequest).toBe(true);
+    expect(seenDispatcher).toBe(dispatcher);
+    await expect(response.text()).resolves.toBe("payload");
   });
 });
