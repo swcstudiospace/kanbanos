@@ -363,34 +363,49 @@ export function planLinearColumnMove(
   if (options?.allowColumnStateOverrides === true && columnStateOverrides) {
     const raw = columnStateOverrides as Record<string, unknown>;
     if (isInvalidRawOverride(raw[column])) return { ok: false, reason: "state-conflict" };
-    // Fail closed on raw cross-column intent: a target raw value whose
-    // canonical key matches another column's RAW intended key (or its
-    // default when it has no raw value) is a conflict even when
-    // normalization would drop that other raw value as a case variant
-    // of its own default. A valid remap of the other column frees its
-    // default name (other raw key is then the remapped name, no clash).
+    // Fail closed on raw cross-column intent: the target's raw value (or
+    // its column default when the raw value is absent/blank — an invalid
+    // target raw already returned above) whose canonical key matches
+    // another column's RAW intended key (or its default when it has no
+    // raw value) is a conflict even when normalization would drop that
+    // other raw value as a case variant of its own default. A valid
+    // remap of the other column frees its default name (other raw key is
+    // then the remapped name, no clash).
     const rawTarget = raw[column];
-    if (typeof rawTarget === "string" && rawTarget.trim() !== "") {
-      const targetKey = linearStateNameConflictKey(rawTarget);
-      for (const movable of MOVABLE_LINEAR_COLUMNS) {
-        if (movable === column) continue;
-        const otherRaw = raw[movable];
-        // Only a VALID raw other-column value occupies its raw name. An
-        // invalid raw value (>100/control/non-string) is dropped by
-        // normalization to that column's default, so it occupies the
-        // DEFAULT name here — using its raw key instead could falsely
-        // conflict (raw key ≠ default) or miss the real conflict with the
-        // effective default (the effective check below). A raw case/NFC
-        // variant of its own default is likewise dropped to the default,
-        // whose key the variant shares, so both paths agree.
-        const otherKey =
-          typeof otherRaw === "string" &&
-          otherRaw.trim() !== "" &&
-          !isInvalidRawOverride(otherRaw)
-            ? linearStateNameConflictKey(otherRaw)
-            : linearStateNameConflictKey(LINEAR_COLUMN_STATE[movable]);
-        if (otherKey === targetKey) return { ok: false, reason: "state-conflict" };
-      }
+    const targetKey =
+      typeof rawTarget === "string" && rawTarget.trim() !== ""
+        ? linearStateNameConflictKey(rawTarget)
+        : linearStateNameConflictKey(LINEAR_COLUMN_STATE[column]);
+    for (const movable of MOVABLE_LINEAR_COLUMNS) {
+      if (movable === column) continue;
+      const otherRaw = raw[movable];
+      // A VALID raw other-column value occupies its raw name. An invalid
+      // raw value (>100/control/non-string) is dropped by normalization
+      // to that column's default, so it occupies the DEFAULT name here
+      // (the effective check below agrees). A raw case/NFC variant of
+      // its own default is likewise dropped to the default, whose key
+      // the variant shares, so both paths agree.
+      const otherKey =
+        typeof otherRaw === "string" &&
+        otherRaw.trim() !== "" &&
+        !isInvalidRawOverride(otherRaw)
+          ? linearStateNameConflictKey(otherRaw)
+          : linearStateNameConflictKey(LINEAR_COLUMN_STATE[movable]);
+      if (otherKey === targetKey) return { ok: false, reason: "state-conflict" };
+      // F-1: fail closed symmetrically for an invalid STRING other-column
+      // raw value: normalization drops it to its default (checked above
+      // and by the effective check), but its raw intended name can
+      // canonicalize to the target key despite the invalidity (e.g.
+      // "In\u0009Progress" — control char, canonical key "in progress").
+      // The target-only invalid check must not let that intent slip
+      // through while the other column executes its default.
+      if (
+        typeof otherRaw === "string" &&
+        otherRaw.trim() !== "" &&
+        isInvalidRawOverride(otherRaw) &&
+        linearStateNameConflictKey(otherRaw) === targetKey
+      )
+        return { ok: false, reason: "state-conflict" };
     }
   }
   const normalized =
