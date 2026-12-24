@@ -267,8 +267,14 @@ export function resolveEffectiveMcpConfiguration(input: {
   const builtInServers = asRecord(input.builtInServers);
   const configured: Record<string, McpServerConfig> = {
     // 内置 substrate 条目在最底层：用户或插件已定义同名服务器时胜出，重复装配不产生第二份。
-    // F-3: no auto-merged unauthenticated 7410 entry (see mergeSubstrateMcpEntry);
-    // substrateEnabled now only drives toggle-off removal below.
+    // F-4: restore the historical default entry (no bearer) when substrate is
+    // enabled — the entrypoint only reports substrateEnabled===true on a
+    // fresh HMAC-verified attach — so existing sessions keep substrate MCP
+    // access instead of silently losing it on upgrade. Migration: supply an
+    // explicit same-name entry to override; substrateEnabled===false removes.
+    ...(input.substrateEnabled === true
+      ? { substrate: { type: "http" as const, url: "http://127.0.0.1:7410/" } }
+      : {}),
     ...pluginServers,
     ...explicitServers,
     ...builtInServers,
@@ -277,7 +283,8 @@ export function resolveEffectiveMcpConfiguration(input: {
   // clone it so downstream mutation cannot leak a stale built-in entry into a
   // later (e.g. non-protocol, substrateEnabled===undefined) configuration.
   if (configured["substrate"] !== undefined) {
-    configured["substrate"] = { ...configured["substrate"] };
+    // F-5: deep-clone so downstream nested mutation cannot leak into a later read.
+    configured["substrate"] = structuredClone(configured["substrate"]);
   }
   // F-4: never present the long-lived SUBSTRATE_TOKEN via the MCP transport.
   // An explicit/file substrate entry bearing it (loopback-7410 while enabled

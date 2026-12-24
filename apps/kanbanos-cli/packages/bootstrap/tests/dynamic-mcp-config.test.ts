@@ -230,6 +230,9 @@ it("F-5: mutating builtInMcpServers is reflected despite memoized prepare inputs
     expect(source!.getSnapshot().servers.extra).toBeUndefined();
     builtInMcpServers.extra = { type: "stdio", command: "extra" };
     expect(source!.getSnapshot().servers.extra).toMatchObject({ command: "extra" });
+    // F-5: in-place nested mutation under the same map reference must also invalidate.
+    builtInMcpServers.host.command = "host2";
+    expect(source!.getSnapshot().servers.host).toMatchObject({ command: "host2" });
   } finally {
     source?.close();
     await rm(root, { recursive: true, force: true });

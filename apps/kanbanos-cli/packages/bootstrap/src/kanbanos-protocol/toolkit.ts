@@ -111,15 +111,14 @@ export async function receiveSubstrateSteering(
  * terminal statuses, prove unreachable and return false.
  */
 export function isLiveSubstrateMcpEntryStillPresent(entry: unknown): boolean {
-  if (isProvablyLiveSubstrateMcpEntry(entry)) return true;
-  if (entry === null || typeof entry !== "object") return false;
-  const e = entry as Record<string, unknown>;
-  const transport = (typeof e["type"] === "string" ? e["type"] : typeof e["transport"] === "string" ? e["transport"] : undefined)?.toLowerCase();
-  if (transport === "stdio") return false;
-  const url = typeof e["url"] === "string" ? e["url"] : typeof e["serverUrl"] === "string" ? e["serverUrl"] : undefined;
-  if (url !== undefined) return false; // parseable non-7410 target proved distinct above
-  const status = typeof e["status"] === "string" ? e["status"].toLowerCase() : undefined;
-  return status !== undefined && ["connected", "connecting", "ready", "starting"].includes(status);
+  // F-2 (provable-only): the real listMcpServers projection
+  // {status:'connected',transport:'http',toolCount} carries no URL, so a
+  // URL-less live entry cannot be distinguished from a legitimate
+  // distinct-port user entry that removeSubstrateMcpEntry deliberately
+  // keeps. Only entries provably targeting 7410 or bearing SUBSTRATE_TOKEN
+  // count as still-live; treating URL-less live status as proof destroyed
+  // legitimate sessions on every toggle-off/failed revocation.
+  return isProvablyLiveSubstrateMcpEntry(entry);
 }
 
 export async function toggleToolkitTool(

@@ -792,18 +792,12 @@ export class SubstrateSessionRegistry {
     const age = Date.now() - record.verifiedAt;
     // F-3: a future verifiedAt (clock skew) is not trustworthy proof — fail closed.
     if (!(interval > 0) || age < 0) return false;
-    if (age <= interval) return true;
-    // F-2 (re-verify gap): the next re-verification fires at the deadline but
-    // still needs probe+register time before it lands, so retaining the last
-    // proof only while that attempt is genuinely in flight — bounded by the
-    // probe+register timeouts, after which a hanging re-verify fails closed —
-    // avoids dropping steering / flapping the MCP entry every cycle.
-    if (!record.reverifyInFlight) return false;
-    // F-2: worst-case legitimate re-verification is probe + register's THREE
-    // round trips (challenge, POST, re-challenge), each bounded by the
-    // register timeout — the retention bound must cover all of them or trust
-    // flaps mid-flight on a slow-but-honest responder.
-    return age <= interval + SUBSTRATE_PROBE_TIMEOUT_MS + 3 * SUBSTRATE_REGISTER_TIMEOUT_MS;
+    // F-3: no retention while reverifyInFlight. A responder that accepts
+    // the probe and stalls after a squatter takes 7410 must not keep
+    // verified trust (hasVerifiedAttach / MCP gate / steering) open for
+    // interval + probe + 3*register timeouts (~19s). Expiry is exactly
+    // the interval; a late re-verification simply re-attaches on landing.
+    return age <= interval;
   }
 
   /** F-5: re-verify deadline anchored to verifiedAt, not to schedule time. */
@@ -1073,20 +1067,17 @@ export class SubstrateSessionRegistry {
  */
 export function mergeSubstrateMcpEntry<T extends { readonly type: string }>(
   servers: Record<string, T>,
-  // F-3: NO default auto-merged entry. An unauthenticated http://127.0.0.1:7410/
-  // entry behind a wall-clock freshness window still lets a squatter that takes
-  // 7410 after the genuine Substrate exits serve forged tool schemas/results to
-  // an already-prepared session until periodic re-verification detaches it —
-  // shortening the window bounds but never closes that gap, and there is no
-  // per-MCP-call responder re-authentication for a live MCP connection.
-  // Substrate access therefore stays on the supervisor-mediated register/
-  // steering path (HMAC proof before any bearer, pinned socket). An entry is
-  // merged only when a caller passes one explicitly (user opt-in).
-  entry?: SubstrateMcpEntry,
+  // F-4: restore the historical default entry so existing callers/sessions
+  // relying on http://127.0.0.1:7410/ keep working (migration path: pass an
+  // explicit entry to override; an existing same-name server always wins).
+  // The default carries no bearerTokenEnvVar, and resolveEffectiveMcpConfiguration
+  // only surfaces it when substrateEnabled===true (the entrypoint sets that
+  // only on a fresh HMAC-verified attach, expiring strictly at the interval).
+  entry: SubstrateMcpEntry = { type: "http", url: SUBSTRATE_DEFAULT_URL },
 ): Record<string, T | SubstrateMcpEntry> {
   const safeServers =
     servers !== null && typeof servers === "object" && !Array.isArray(servers) ? servers : ({} as Record<string, T>);
-  if (entry === undefined || SUBSTRATE_MCP_SERVER_NAME in safeServers) return { ...safeServers };
+  if (SUBSTRATE_MCP_SERVER_NAME in safeServers) return { ...safeServers };
   return { [SUBSTRATE_MCP_SERVER_NAME]: entry, ...safeServers };
 }
 

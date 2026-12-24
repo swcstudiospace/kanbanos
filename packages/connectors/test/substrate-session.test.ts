@@ -430,11 +430,13 @@ describe("steering consumer", () => {
 });
 
 describe("merged Substrate MCP entry (scenario 16)", () => {
-  it("F-3: assembling twice auto-merges no substrate entry; only an explicit entry merges, once", () => {
+  it("F-4: assembling twice auto-merges the historical default substrate entry once, no bearer; explicit entry wins", () => {
     const once = mergeSubstrateMcpEntry({});
     const twice = mergeSubstrateMcpEntry(once);
-    expect(Object.keys(twice)).toEqual([]);
+    expect(Object.keys(twice)).toEqual(["substrate"]);
+    expect(twice.substrate).toEqual({ type: "http", url: SUBSTRATE_DEFAULT_URL });
     expect(JSON.stringify(twice)).not.toContain("test-token");
+    expect(JSON.stringify(twice)).not.toContain("bearerTokenEnvVar");
     const explicit = mergeSubstrateMcpEntry({}, { type: "http", url: SUBSTRATE_DEFAULT_URL });
     expect(mergeSubstrateMcpEntry(explicit, { type: "http", url: SUBSTRATE_DEFAULT_URL })).toEqual(explicit);
     expect(Object.keys(explicit)).toEqual(["substrate"]);
@@ -454,7 +456,7 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
 
   it("F-51: null server maps do not throw on merge or removal", () => {
     const merged = mergeSubstrateMcpEntry(null as unknown as Record<string, never>);
-    expect(merged.substrate).toBeUndefined(); // F-3: no auto-merged entry on null maps either
+    expect(merged.substrate).toEqual({ type: "http", url: SUBSTRATE_DEFAULT_URL }); // F-4: historical default restored on null maps too
     expect(removeSubstrateMcpEntry(null as unknown as Record<string, never>)).toEqual({});
   });
 

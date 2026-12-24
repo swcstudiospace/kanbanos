@@ -37,7 +37,7 @@ export async function createAppMcpConfigurationSource(input: {
   });
   const userPath = options.skipUserConfig ? undefined : configResult.sources.user.path;
   let prepareCache:
-    | { servers: unknown; pluginServers: unknown; enabled: unknown; substrateEnabled: unknown; computerUse: unknown; explicit: unknown; builtInServers: unknown; builtInKey: string; result: ReturnType<typeof resolveEffectiveMcpConfiguration> }
+    | { serversKey: string; pluginServersKey: string; enabled: unknown; substrateEnabled: unknown; computerUse: unknown; explicitKey: string; builtInKey: string; result: ReturnType<typeof resolveEffectiveMcpConfiguration> }
     | undefined;
   const paths = projectPaths.map((ref) => ref.path);
   // MCP 的既有专用优先级是 user 覆盖 project，与配置来源标记无关。
@@ -71,25 +71,38 @@ export async function createAppMcpConfigurationSource(input: {
           : options.env["KANBANOS_SUBSTRATE_ENABLED"] === "1";
       const computerUse = input.runtimeFeatures?.computerUse === true;
       const explicit = options.runtimeConfig?.mcp;
+      // F-5: key every input by content (mcpConfigKey recomputed per read),
+      // not by reference — in-place nested mutation under the same map
+      // reference must invalidate, not serve the stale cached result.
+      const serversKey = mcpConfigKey(servers);
+      const pluginServersKey = mcpConfigKey(pluginServers);
+      const explicitKey = mcpConfigKey(explicit);
       const builtInKey = mcpConfigKey(input.builtInMcpServers);
       const cache = prepareCache;
       let effective: ReturnType<typeof resolveEffectiveMcpConfiguration>;
-      if (cache && cache.servers === servers && cache.pluginServers === pluginServers && cache.enabled === enabled && cache.substrateEnabled === substrateEnabled && cache.computerUse === computerUse && cache.explicit === explicit && cache.builtInServers === input.builtInMcpServers && cache.builtInKey === builtInKey) {
+      if (cache && cache.serversKey === serversKey && cache.pluginServersKey === pluginServersKey && cache.enabled === enabled && cache.substrateEnabled === substrateEnabled && cache.computerUse === computerUse && cache.explicitKey === explicitKey && cache.builtInKey === builtInKey) {
         effective = cache.result;
       } else {
         effective = resolveEffectiveMcpConfiguration({
           enabled, servers, pluginServers, explicit,
           builtInServers: input.builtInMcpServers, computerUse, substrateEnabled,
         });
-        prepareCache = { servers, pluginServers, enabled, substrateEnabled, computerUse, explicit, builtInServers: input.builtInMcpServers, builtInKey, result: effective };
+        // F-5: cache holds its own deep-cloned copy of the substrate entry;
+        // the returned snapshot is cloned again below so downstream mutation
+        // of the returned entry cannot leak into later reads.
+        prepareCache = { serversKey, pluginServersKey, enabled, substrateEnabled, computerUse, explicitKey, builtInKey, result: effective };
       }
       const broker =
         effective.mcp.servers.node_repl?.type === "stdio"
           ? input.getNodeReplBrowserBroker?.()
           : undefined;
-      return broker
+      const mcp = broker
         ? { ...effective.mcp, servers: injectNodeReplBrowserBroker(effective.mcp.servers, broker) }
         : effective.mcp;
+      const substrate = (mcp.servers as Record<string, unknown>)["substrate"];
+      return substrate !== null && typeof substrate === "object"
+        ? { ...mcp, servers: { ...mcp.servers, substrate: structuredClone(substrate) } as typeof mcp.servers }
+        : mcp;
     },
   };
   // 同一进程内输入相同的会话共用一组 watcher 与读盘结果；prepare 仍按会话执行。
