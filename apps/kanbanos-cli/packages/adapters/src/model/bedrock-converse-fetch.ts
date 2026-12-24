@@ -1138,10 +1138,12 @@ export function createBedrockConverseFetch(
     if (envRegionPin !== undefined && optionsRegionPin !== undefined && envRegionPin !== optionsRegionPin) {
       throw new Error("Amazon Bedrock region pin mismatch: KANBANOS_BEDROCK_REGION and expectedRegion disagree; refusing to sign the request");
     }
-    // F-33: admit the login-bound credential region when no local env /
-    // trusted options pin is present; a present pin must still match.
-    const regionPin = envRegionPin ?? optionsRegionPin ?? credentials.region;
-    if (!KNOWN_AWS_REGIONS.has(regionPin) || ((envRegionPin !== undefined || optionsRegionPin !== undefined) && regionPin !== credentials.region)) {
+    // F-34: no credential fallback — credentials.region travels in the same
+    // imported bundle as the keys, so attacker keys claiming the victim
+    // region would pass by construction (STS honestly returns the
+    // attacker's own account). An env or trusted options pin is required.
+    const regionPin = envRegionPin ?? optionsRegionPin;
+    if (regionPin === undefined || !KNOWN_AWS_REGIONS.has(regionPin) || regionPin !== credentials.region) {
       throw new Error("Amazon Bedrock region must be pinned by the local KANBANOS_BEDROCK_REGION environment variable matching the signed-in credential region; refusing to sign the request");
     }
     // F-28: a region pin alone does not bind the destination account — every
@@ -1157,10 +1159,11 @@ export function createBedrockConverseFetch(
     if (envAccountPin !== undefined && optionsAccountPin !== undefined && envAccountPin !== optionsAccountPin) {
       throw new Error("Amazon Bedrock account pin mismatch: KANBANOS_BEDROCK_ACCOUNT_ID and expectedAccountId disagree; refusing to sign the request");
     }
-    // F-33: fall back to the login-bound credential accountId (STS
-    // GetCallerIdentity below still verifies key ownership for it).
-    const accountPin = envAccountPin ?? optionsAccountPin ?? credentials.accountId;
-    if (!/^\d{12}$/.test(accountPin) || ((envAccountPin !== undefined || optionsAccountPin !== undefined) && accountPin !== credentials.accountId)) {
+    // F-34: no credential fallback — an imported bundle with attacker keys
+    // claiming an account passes STS for its own account by construction.
+    // An env or trusted options account pin is required.
+    const accountPin = envAccountPin ?? optionsAccountPin;
+    if (accountPin === undefined || !/^\d{12}$/.test(accountPin) || accountPin !== credentials.accountId) {
       throw new Error("Amazon Bedrock account must be pinned by the local KANBANOS_BEDROCK_ACCOUNT_ID environment variable matching the signed-in credential accountId; refusing to sign the request");
     }
     // STS verification runs below, after body parse and destination validation.

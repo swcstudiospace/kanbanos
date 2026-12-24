@@ -1016,15 +1016,16 @@ describe("google-vertex / kiro-api wire mapping", () => {
     const url = "https://aiplatform.googleapis.com/v1/models/m:generateContent";
     delete process.env["KANBANOS_VERTEX_PROJECT"];
     delete process.env["KANBANOS_VERTEX_LOCATION"];
-    // F-33: login-bound credential project/location admit without env pins.
-    await shim(url, { method: "POST", body: "{}" });
-    expect(tokenFetch).toHaveBeenCalledTimes(1);
-    expect(underlying).toHaveBeenCalledTimes(1);
+    // F-35: credential project/location never substitute for env pins.
+    await expect(shim(url, { method: "POST", body: "{}" })).rejects.toThrow(/KANBANOS_VERTEX_PROJECT/);
+    expect(tokenFetch).not.toHaveBeenCalled();
+    expect(underlying).not.toHaveBeenCalled();
     // A present env pin that disagrees with the credential still fails closed.
     process.env["KANBANOS_VERTEX_PROJECT"] = "other-proj";
+    process.env["KANBANOS_VERTEX_LOCATION"] = "us-central1";
     await expect(shim(url, { method: "POST", body: "{}" })).rejects.toThrow(/does not match/);
-    expect(tokenFetch).toHaveBeenCalledTimes(1);
-    expect(underlying).toHaveBeenCalledTimes(1);
+    expect(tokenFetch).not.toHaveBeenCalled();
+    expect(underlying).not.toHaveBeenCalled();
   });
 
   it("vertex rejects project/location with path separators or traversal before minting", async () => {

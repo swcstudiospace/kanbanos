@@ -308,11 +308,12 @@ export function createAzureOpenAIResponsesFetch(
     ) {
       throw new Error("Azure OpenAI pinned tenant host does not match the login credential tenantHost; refusing to send the api-key");
     }
-    // F-32: fall back to the login-bound credential tenantHost when no
-    // local-operator env/trusted options pin is present, so existing
-    // credential-entry logins keep working; a present env/options pin
-    // still must agree with the credential (checked above).
-    const tenantPin = envPin ?? optionsPin ?? credential.tenantHost;
+    // F-33: no credential-topic fallback — credential.tenantHost travels in
+    // the same imported/shared bundle as baseURL/apiKey, so it would satisfy
+    // the pin by construction for an attacker tenant. Only the local env
+    // pin or a trusted in-code options pin counts; a present credential
+    // tenantHost must still agree with it (checked above).
+    const tenantPin = envPin ?? optionsPin;
     const headers = new Headers(input instanceof Request ? input.headers : undefined);
     if (init?.headers !== undefined) {
       for (const [name, value] of new Headers(init.headers)) headers.set(name, value);

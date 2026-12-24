@@ -270,11 +270,12 @@ describe("bedrock-converse-stream wire mapping", () => {
     const url = "https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions";
     const init = { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) };
     delete process.env["KANBANOS_BEDROCK_REGION"];
-    // F-33: login-bound credential region admits without an env pin (fails later at the dedicated stsFetch gate in this harness); ambient AWS_REGION is likewise ignored in favour of the credential region.
-    await expect(shim(url, init)).rejects.toThrow(/stsFetch/);
+    // F-34: credential region is not a pin; without the env pin the shim
+    // fails closed before signing (ambient AWS_REGION likewise ignored).
+    await expect(shim(url, init)).rejects.toThrow(/KANBANOS_BEDROCK_REGION/);
     process.env["AWS_REGION"] = "us-east-1";
     process.env["AWS_DEFAULT_REGION"] = "us-east-1";
-    await expect(shim(url, init)).rejects.toThrow(/stsFetch/);
+    await expect(shim(url, init)).rejects.toThrow(/KANBANOS_BEDROCK_REGION/);
     delete process.env["AWS_REGION"];
     delete process.env["AWS_DEFAULT_REGION"];
     process.env["KANBANOS_BEDROCK_REGION"] = "us-east-1";
@@ -293,8 +294,9 @@ describe("bedrock-converse-stream wire mapping", () => {
     delete process.env["KANBANOS_BEDROCK_ACCOUNT_ID"];
     process.env["AWS_ACCOUNT_ID"] = "123456789012";
     const victimShim = createBedrockConverseFetch(underlying, { apiKey: TEST_CREDENTIALS });
-    // F-33: credential accountId admits without an env pin (fails later at stsFetch gate).
-    await expect(victimShim(url, init)).rejects.toThrow(/stsFetch/);
+    // F-34: credential accountId is not a pin; without the env pin the
+    // shim fails closed before signing.
+    await expect(victimShim(url, init)).rejects.toThrow(/KANBANOS_BEDROCK_ACCOUNT_ID/);
     delete process.env["AWS_ACCOUNT_ID"];
     expect(underlying).not.toHaveBeenCalled();
     // Decode: missing/malformed accountId fails closed.

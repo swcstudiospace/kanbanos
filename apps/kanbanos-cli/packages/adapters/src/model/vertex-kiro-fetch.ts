@@ -476,14 +476,15 @@ function resolveVertexProjectLocation(
   // bundle with an attacker-selected project would satisfy destination
   // binding by construction. The local-operator env pin is REQUIRED; a
   // credential project, when present, must additionally match it exactly.
-  // F-33: fall back to the login-bound credential project when no local
-  // env pin is present; a present pin must still match (checked below).
-  if (envProject === undefined && credential?.project === undefined) {
+  // F-35: no credential fallback — credential.project travels in the same
+  // bundle as adcPath/baseURL, so an attacker project would pass by
+  // construction. The local env pin is REQUIRED.
+  if (envProject === undefined) {
     throw new Error(
-      "Google Vertex project is required: set KANBANOS_VERTEX_PROJECT or sign in with a credential project; refusing to send the request without a destination project",
+      "Google Vertex project is required: set KANBANOS_VERTEX_PROJECT; refusing to send the request without a destination project",
     );
   }
-  const project = envProject ?? credential!.project!;
+  const project = envProject;
   if (envProject !== undefined && credential?.project !== undefined && credential.project !== envProject) {
     throw new Error(
       "Google Vertex credential project is invalid: it does not match the local KANBANOS_VERTEX_PROJECT environment pin; refusing to send the request to the unpinned project",
@@ -499,8 +500,13 @@ function resolveVertexProjectLocation(
   // F-32: no credential or "global" fallback (same same-bundle tautology as
   // project above). The env pin is REQUIRED; a credential location, when
   // present, must additionally match it exactly.
-  // F-33: fall back to the login-bound credential location, then global.
-  const location = envLocation ?? credential?.location ?? "global";
+  // F-35: no credential or "global" fallback (same same-bundle tautology).
+  if (envLocation === undefined) {
+    throw new Error(
+      "Google Vertex location is required: set KANBANOS_VERTEX_LOCATION; refusing to send the request without a destination location",
+    );
+  }
+  const location = envLocation;
   if (envLocation !== undefined && credential?.location !== undefined && credential.location !== envLocation) {
     throw new Error(
       "Google Vertex credential location is invalid: it does not match the local KANBANOS_VERTEX_LOCATION environment pin; refusing to send the request to the unpinned location",
@@ -668,12 +674,12 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
       // branch (parent loops skip KEEP_PAYLOAD_KEYS and kept records
       // early-return below), so legitimate tool argument/result strings
       // inside functionCall/functionResponse/etc. still survive.
+      // F-36: bare strings in arrays are structured data (ids, string-array
+      // metadata), not a text channel — preserve them. Text channels are
+      // blanked via text-key handling above and the bare-parts loop; nested
+      // text objects in arrays are still blanked by recursing into objects.
       for (let i = 0; i < node.length; i += 1) {
-        // F-36: bare strings in arrays under non-kept keys of a model unit
-        // are forged assistant text until proven otherwise — blank them.
-        // Kept tool payloads never reach here (see collectKeptPayloads).
-        if (typeof node[i] === "string" && node[i] !== "") { node[i] = ""; changed = true; blanked = true; }
-        else if (typeof node[i] !== "string" && blankTextIn(node[i])) blanked = true;
+        if (typeof node[i] !== "string" && blankTextIn(node[i])) blanked = true;
       }
       return blanked;
     }

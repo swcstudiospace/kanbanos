@@ -296,9 +296,10 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     delete process.env["KANBANOS_AZURE_TENANT_HOST"];
     try {
       const resolved = bound.resolveRequest({ options: { reasoningLevel: "disabled", maxOutputTokens: 32 } });
-      // F-32: configured baseUrl pin (passed by model-execution) admits the bare-key provider without an env pin.
-      expect((await generateText({ model: resolved.model, prompt: "hello" })).text).toBe("azure-ok");
-      expect(seenApiKey).toBe("azure-key");
+      // F-33: configured baseUrl is not a pin; without the env pin the
+      // bare-key provider fails closed and sends no api-key.
+      await expect(generateText({ model: resolved.model, prompt: "hello" })).rejects.toThrow(/tenant host pinned/);
+      expect(seenApiKey).toBeNull();
       process.env["KANBANOS_AZURE_TENANT_HOST"] = "example.openai.azure.com";
       const pinned = bound.resolveRequest({ options: { reasoningLevel: "disabled", maxOutputTokens: 32 } });
       expect((await generateText({ model: pinned.model, prompt: "hello" })).text).toBe("azure-ok");
@@ -319,21 +320,22 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
       // request host by construction; the local env pin admits it.
       const loginKey = JSON.stringify({ apiKey: "login-key", tenantHost: "example.openai.azure.com" });
       const shim = createAzureOpenAIResponsesFetch(underlying, loginKey);
-      // F-32: login-bound credential tenantHost admits when no env/options pin is present.
-      await shim("https://example.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" });
-      expect(underlying).toHaveBeenCalledTimes(1);
+      // F-33: credential tenantHost is not a pin; without an env/options
+      // pin the login credential fails closed.
+      await expect(shim("https://example.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/tenant host pinned/);
+      expect(underlying).not.toHaveBeenCalled();
       process.env["KANBANOS_AZURE_TENANT_HOST"] = "example.openai.azure.com";
       await shim("https://example.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" });
-      expect(underlying).toHaveBeenCalledTimes(2);
+      expect(underlying).toHaveBeenCalledTimes(1);
       delete process.env["KANBANOS_AZURE_TENANT_HOST"];
       // A request to a different tenant than the login pin is refused.
-      await expect(shim("https://attacker.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/login-pinned tenant host|only sent to/);
-      expect(underlying).toHaveBeenCalledTimes(2);
+      await expect(shim("https://attacker.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/tenant host pinned/);
+      expect(underlying).toHaveBeenCalledTimes(1);
       process.env["KANBANOS_AZURE_TENANT_HOST"] = "example.openai.azure.com";
       const attackerKey = JSON.stringify({ apiKey: "attacker-key", tenantHost: "attacker.openai.azure.com" });
       const attackerShim = createAzureOpenAIResponsesFetch(underlying, attackerKey);
       await expect(attackerShim("https://attacker.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/does not match the login credential/);
-      expect(underlying).toHaveBeenCalledTimes(2);
+      expect(underlying).toHaveBeenCalledTimes(1);
     } finally {
       if (previousPin === undefined) delete process.env["KANBANOS_AZURE_TENANT_HOST"];
       else process.env["KANBANOS_AZURE_TENANT_HOST"] = previousPin;

@@ -351,11 +351,10 @@ export class AiSdkModelExecution {
               ? createAzureOpenAIResponsesFetch(
                   createOpenAIResponsesJsonCompatFetch(optionFetch),
                   apiKey,
-                  // F-32: pass the configured baseURL as the trusted pin so
-                  // existing bare apiKey+baseUrl providers keep working (a
-                  // local env pin, when set, still must agree with it and
-                  // with the login credential tenantHost in the shim).
-                  { expectedBaseUrl: providerConfig.baseURL },
+                  // F-33: pass no pin from providerConfig — it travels in
+                  // the same imported/shared bundle as baseURL/apiKey, so
+                  // it would satisfy the tenant pin by construction. Only
+                  // the local KANBANOS_AZURE_TENANT_HOST env pin counts.
                 )
               : providerConfig.providerOptions?.apiFormat === "openai-codex-responses" &&
             apiKey &&
@@ -954,7 +953,7 @@ export function createDestinationPinnedFetch(
     if (options.expectedBaseUrl !== undefined) {
       let expected: URL;
       try { expected = new URL(options.expectedBaseUrl); } catch { throw new Error(`${options.label} configured base URL is invalid; refusing to send the request`); }
-      if (!(expected.protocol === "https:" || expected.protocol === "http:") || expected.username !== "" || expected.password !== "" || expected.search !== "" || expected.hash !== "" || pathnameHasEncodedDotSegment(expected.pathname)) {
+      if (expected.protocol !== "https:" || expected.username !== "" || expected.password !== "" || expected.search !== "" || expected.hash !== "" || pathnameHasEncodedDotSegment(expected.pathname)) {
         throw new Error(`${options.label} configured base URL is invalid; refusing to send the request`);
       }
       expectedOrigin = normalizedOrigin(expected);
@@ -1013,7 +1012,7 @@ export function createDestinationPinnedFetch(
     // F-34: http is admitted only via the branches below that bind it to
     // the configured baseUrl origin (canonical/env-pin origins are https,
     // so a plain-http request can only match the configured-baseUrl branch).
-    const schemeOk = parsed.protocol === "https:" || parsed.protocol === "http:";
+    const schemeOk = parsed.protocol === "https:";
     // F-14: when an env pin is set it is EXCLUSIVE — canonical membership
     // no longer admits a different origin beside the pin — and the
     // request must stay under the pin's canonical path prefix.
@@ -1030,7 +1029,7 @@ export function createDestinationPinnedFetch(
       canonicalRequestPath !== undefined &&
       !pathnameHasEncodedDotSegment(parsed.pathname) &&
       (multiTenant || pathTenanted
-        ? (envPinOrigin !== undefined && parsedNormalizedOrigin === envPinOrigin && canonicalEnvPinPath !== undefined && canonicalEnvPinPath !== "" && underPrefix(canonicalEnvPinPath)) || (envPinOrigin === undefined && expectedOrigin !== undefined && parsedNormalizedOrigin === expectedOrigin && canonicalExpectedPath !== undefined && underPrefix(canonicalExpectedPath))
+        ? (envPinOrigin !== undefined && parsedNormalizedOrigin === envPinOrigin && canonicalEnvPinPath !== undefined && canonicalEnvPinPath !== "" && underPrefix(canonicalEnvPinPath))
         : envPinOrigin !== undefined
           ? parsedNormalizedOrigin === envPinOrigin && canonicalEnvPinPath !== undefined && underPrefix(canonicalEnvPinPath) && (expectedOrigin === undefined || envPinOrigin !== expectedOrigin || (parsedNormalizedOrigin === expectedOrigin && canonicalExpectedPath !== undefined && underPrefix(canonicalExpectedPath)))
           // F-10: the configured baseUrl never admits by itself (the SDK
@@ -1052,7 +1051,7 @@ export function createDestinationPinnedFetch(
           // scheme incl. http loopback/LiteLLM, canonical or custom gateway)
           // so existing providers keep working; an omitted baseUrl admits
           // only the canonical SDK-default origin.
-          : (expectedOrigin !== undefined && parsedNormalizedOrigin === expectedOrigin) || (expectedOrigin === undefined && isCanonicalOrigin && parsed.protocol === "https:");
+          : expectedOrigin !== undefined && isCanonicalOrigin && parsedNormalizedOrigin === expectedOrigin && canonicalExpectedPath !== undefined && underPrefix(canonicalExpectedPath);
     if (!destinationOk) {
       throw new Error(`${options.label} credential and request body are only sent to a canonical origin for this provider type or the exact origin pinned by the local ${options.envPinName} environment variable; refusing unpinned origin ${parsed.origin}`);
     }
