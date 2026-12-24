@@ -1,4 +1,18 @@
 import { createNodePluginAdapter } from "@kanbanos/adapters/plugins";
+import {
+  REALM_ENV_KEY,
+  REALM_OFF_BANNER,
+  applyRealmEnvOverlay,
+  parseRealmModeEnv,
+  realmModeEnvValue,
+  realmModeClaimFromEnv,
+  stripPrototypeMutatorEnvKeys,
+  normalizeConnectorDisableAttemptId,
+  recordRealmDisableAttempts,
+  resolveRealmEnvOverlay,
+  type RealmEnvOverlayResolution,
+  type RealmMode,
+} from "@kanbanos/realm-client";
 import { createRealmPlugin } from "@kanbanos/realm-client/plugin";
 import { createOfficialPluginPreparation } from "./app/bundled-plugins.js";
 import { resolveKanbanOSPlugins } from "./plugins.js";
@@ -77,6 +91,7 @@ import { startProtocolResourceSampler } from "./kanbanos-protocol/resource-sampl
 import { acquireProtocolStartupResource } from "./kanbanos-protocol/startup-resource.js";
 import {
   collectConnectorDisableAttempts,
+  resolveUltrathinkHostEnv,
   startConnectorBoot,
   type ConnectorBootHandle,
 } from "./connectors-boot/index.js";
@@ -147,6 +162,1197 @@ export function createProtocolEffectiveModelSelectionResolver(
   };
 }
 
+/**
+ * Records collected Realm disable attempts for one startup, selecting the
+ * sink exactly as the protocol entrypoint must: through the registered
+ * Realm plugin's `recordDisableAttempt` seam when a plugin exists, otherwise
+ * through the warn audit log (a honoured-off session has no plugin — host
+ * ports own it — and still needs the audit trail). Callers must invoke this
+ * unconditionally for every startup, never only inside the plugin branch;
+ * exported so tests exercise this selection itself, not just the sink helper.
+ */
+export function recordProtocolRealmDisableAttempts(input: {
+  readonly attempts: readonly { readonly id: string; readonly source: string; readonly auditOnly?: boolean }[];
+  readonly realmPlugin: { recordDisableAttempt(source: string): void } | undefined;
+  readonly offHonoured: boolean;
+  readonly warn: (source: string, offHonoured: boolean) => void;
+  /**
+   * Fired after each successful recording, before the next attempt. The
+   * startup caller collects its partial progress here so a sink throw
+   * mid-loop cannot lose already-recorded sources from the catch-path retry.
+   */
+  readonly onRecorded?: (source: string, id: string) => void;
+}): string[] {
+  return recordRealmDisableAttempts(
+    input.attempts,
+    {
+      record: (source) => {
+        if (input.realmPlugin !== undefined) {
+          input.realmPlugin.recordDisableAttempt(source);
+        } else {
+          input.warn(source, input.offHonoured);
+        }
+      },
+    },
+    { onRecorded: input.onRecorded },
+  );
+}
+
+/**
+ * Failure-path counterpart to `recordProtocolRealmDisableAttempts`, invoked
+ * from the Realm routing catch block. The caller clears any pre-created
+ * Realm plugin before invoking this helper — a plugin whose creation path
+ * did not complete cleanly, or whose `recordDisableAttempt` just threw, may
+ * be inconsistent, so it is neither retried through its own seam nor
+ * registered downstream. Remaining attempts therefore always go to the warn
+ * sink here; there is no plugin branch on this path. Sources in
+ * `alreadyRecorded` (recorded before the throw) are skipped, so a partial
+ * recording is not duplicated; only Realm attempts may consume them, so a
+ * non-Realm attempt sharing the same source string cannot splice/drop the
+ * Realm attempt. On a throw mid-recording the sources recorded before it
+ * are returned (and forwarded to `onRecorded` as they land) instead of being
+ * lost. Best-effort by construction: a collection/recording failure here is
+ * reported via `onFailure` and swallowed, so it can never escape the catch
+ * block and abort startup. Exported so tests exercise this failure path
+ * itself (through the warn sink the production catch block actually uses).
+ */
+export function recordProtocolRealmDisableAttemptsOnFailure(input: {
+  readonly collectAttempts?: () => readonly { readonly id: string; readonly source: string; readonly auditOnly?: boolean }[];
+  /** Attempts collected once by the caller (preferred; deterministic dedup vs alreadyRecorded). */
+  readonly attempts?: readonly { readonly id: string; readonly source: string; readonly auditOnly?: boolean }[];
+  readonly alreadyRecorded?: readonly string[];
+  readonly offHonoured: boolean;
+  readonly warn: (source: string, offHonoured: boolean) => void;
+  readonly onFailure: (error: unknown) => void;
+  readonly onRecorded?: (source: string, id: string) => void;
+}): string[] {
+  const partialRecorded: string[] = [];
+  // F-9: keep every callback error, not just the first, so no distinct
+  // onRecorded failure is silently dropped from diagnostics.
+  const callbackErrors: unknown[] = [];
+  const report = (error: unknown) => {
+    try {
+      input.onFailure(error);
+    } catch {
+      // Reporting shares the (possibly failed) warn logger; swallow so this
+      // helper can never escape the caller's catch block.
+    }
+  };
+  try {
+    // Count-aware consumption: `alreadyRecorded` holds one entry per
+    // attempt that actually landed before the throw, so skip exactly
+    // that many occurrences of each Realm source. Duplicate Realm
+    // attempts sharing one source (e.g. `--disable-connector` used
+    // twice) beyond the landed count are still recorded here; a
+    // non-Realm attempt sharing a source never consumes a count.
+    const alreadyRecordedCounts = new Map<string, number>();
+    const alreadyRecordedSourceCounts = new Map<string, number>();
+    for (const entry of input.alreadyRecorded ?? []) {
+      const sep = entry.indexOf("\0");
+      if (sep >= 0) {
+        alreadyRecordedCounts.set(entry, (alreadyRecordedCounts.get(entry) ?? 0) + 1);
+      } else {
+        alreadyRecordedSourceCounts.set(entry, (alreadyRecordedSourceCounts.get(entry) ?? 0) + 1);
+      }
+    }
+    const attempts = (input.attempts ?? input.collectAttempts?.() ?? []).filter((attempt) => {
+      // Audit-only (case-variant-key) attempts still audit here; `auditOnly`
+      // only bars toggle application, never recording (see mode.ts).
+      const normalisedId = normalizeConnectorDisableAttemptId(attempt.id);
+      if (normalisedId !== "realm") return true;
+      const pairKey = `${attempt.source}\0${normalisedId}`;
+      const pairRemaining = alreadyRecordedCounts.get(pairKey) ?? 0;
+      if (pairRemaining > 0) {
+        alreadyRecordedCounts.set(pairKey, pairRemaining - 1);
+        return false;
+      }
+      const sourceRemaining = alreadyRecordedSourceCounts.get(attempt.source) ?? 0;
+      if (sourceRemaining <= 0) return true;
+      alreadyRecordedSourceCounts.set(attempt.source, sourceRemaining - 1);
+      return false;
+    });
+    const recorded = recordProtocolRealmDisableAttempts({
+      attempts,
+      realmPlugin: undefined,
+      offHonoured: input.offHonoured,
+      warn: input.warn,
+      onRecorded: (source, id) => {
+        try {
+          input.onRecorded?.(source, id);
+        } catch (error) {
+          callbackErrors.push(error);
+        } finally {
+          partialRecorded.push(source);
+        }
+      },
+    });
+    for (const callbackError of callbackErrors) report(callbackError);
+    return recorded;
+  } catch (error) {
+    // Deferred callback errors must not be lost when the sink itself
+    // throws mid-loop: report each (in occurrence order) before the sink
+    // error, through the swallowing `report` helper.
+    for (const callbackError of callbackErrors) report(callbackError);
+    report(error);
+    return partialRecorded;
+  }
+}
+
+/**
+ * True when a per-session app must provision its own Realm plugin: no
+ * startup-global plugin exists, yet the session env claims Realm
+ * semantics (`read_only`/`on`, or — when the startup plan was not
+ * honoured-off — an unset value that downstream would provision-derive).
+ * This covers caller `read_only` narrowing of a honoured-off startup, the
+ * routing-failure path (no plan: the overlay forces `read_only`), and the
+ * post-routing plugin-creation-failure path (a kept plan still claims
+ * `on`/`read_only` while the startup plugin was cleared). Env semantics
+ * alone would claim a Realm session with no plugin/provision behind it,
+ * so the entrypoint creates a per-session plugin for exactly these cases
+ * (and fails session creation if that throws, rather than silently
+ * handing out a plugin-less session). A honoured-off `off` session needs
+ * none: host ports own it.
+ */
+export function needsPerSessionRealmPlugin(input: {
+  readonly sessionEnv: Readonly<Record<string, string | undefined>>;
+  readonly offHonoured: boolean;
+  readonly hasStartupRealmPlugin: boolean;
+}): boolean {
+  if (input.hasStartupRealmPlugin) return false;
+  // Shared safest-mode precedence (`read_only > off > on`) over all case
+  // variants — identical to `perSessionRealmClaim`, so an `off`+`on`
+  // session claims `off` here too. But the claim alone does not settle
+  // plugin need: `applyRealmEnvOverlay` maps that same off+on mix (and a
+  // plain `off`) to `read_only` (routed `on`/`read_only` or missing plan)
+  // or unset (unset plan) under every non-honoured-off plan, and only a
+  // honoured-off plan keeps it `off`. So an `off` claim behind a
+  // non-honoured-off startup still needs a per-session plugin —
+  // otherwise the session would carry the overlay's `read_only` env
+  // claiming Realm isolation with no plugin behind it (the dangling
+  // claim this helper exists to prevent).
+  const claimedMode = perSessionRealmClaim(input.sessionEnv);
+  if (claimedMode === "read_only" || claimedMode === "on") return true;
+  if (claimedMode === "off") return !input.offHonoured;
+  // Unset: behind a honoured-off startup the host ports own the session,
+  // so no plugin is needed. Otherwise (no startup plugin, not
+  // honoured-off) this session reached here only on a routing/plugin-
+  // creation failure path: a routing failure's missing plan already pins
+  // `read_only` in the overlay (claimed `read_only` above), while a
+  // plugin-creation failure behind a kept unset plan leaves the claim
+  // unset — downstream would then provision-derive `on` with no plugin
+  // behind it (the dangling claim this helper exists to prevent).
+  // Provisioning here lets `buildPerSessionRealmEnv` pin the unset claim
+  // to `read_only` fail-closed with a backing plugin, so env and plugin
+  // always agree.
+  return !input.offHonoured;
+}
+
+/**
+ * F-4: the mode a session env claims (case-insensitive), or `undefined` when
+ * unset/unknown. This claim — not a forced `read_only` — seeds the per-session
+ * plugin env, so an `on`/unset claim on the routing/plugin-creation-failure
+ * path keeps its intended semantics instead of being silently downgraded.
+ */
+export function perSessionRealmClaim(
+  sessionEnv: Readonly<Record<string, string | undefined>>,
+): string | undefined {
+  // Deterministic safest-mode precedence over ALL case-variant keys, never
+  // first-in-Object.keys-order: read_only > off > on. Duplicate variants
+  // holding different modes must claim the same result regardless of
+  // insertion order.
+  return realmModeClaimFromEnv(sessionEnv);
+}
+
+/**
+ * F-4: builds the env a per-session plugin is provisioned from. The session's
+ * claimed mode (when present) passes through the startup plan overlay: a honoured-off `read_only` narrowing
+ * stays `read_only`, a routed `on` stays `on` (downstream still fail-closes
+ * without a proven-active provision), and unset stays unset (provision-derived).
+ * Only a missing plan (routing itself threw) forces `read_only` fail-closed,
+ * which callers must log as a downgrade, never as a honoured-off narrowing.
+ */
+export function buildPerSessionRealmEnv(input: {
+  readonly sessionEnv: Readonly<Record<string, string | undefined>>;
+  readonly plan: RealmEnvOverlayResolution | undefined;
+  /**
+   * F-5: the pre-ultrathink app env (already plan-overlaid). `resolveUltrathinkHostEnv`
+   * deletes a routed `on` (only a `read_only` pin survives it), so on the
+   * startup-plugin-creation-failure path the claim must be recovered from
+   * this env or `buildPerSessionRealmEnv` would pin `read_only` over a
+   * routed `on`. Consulted only when `sessionEnv` claims nothing.
+   */
+  readonly preUltrathinkEnv?: Readonly<Record<string, string | undefined>>;
+}): Record<string, string | undefined> {
+  const claimed =
+    perSessionRealmClaim(input.sessionEnv) ??
+    (input.preUltrathinkEnv !== undefined
+      ? perSessionRealmClaim(input.preUltrathinkEnv)
+      : undefined);
+  // F-4: an unset claim reaching here is provisioned only on the
+  // routing/plugin-creation failure path (no startup plugin), so pin it
+  // fail-closed to `read_only` instead of layering unset over the raw
+  // startup env. The resulting plugin env and (via
+  // `narrowSessionEnvToRealmEnv`) the session env then agree on an
+  // explicit mode rather than the plugin resolving provision-derived
+  // while the session env advertises unset.
+  return applyRealmEnvOverlay(
+    {
+      ...input.sessionEnv,
+      [REALM_ENV_KEY]: claimed ?? "read_only",
+    },
+    input.plan,
+    // Only reached when no startup plugin exists (`needsPerSessionRealmPlugin`),
+    // so a caller narrowing must survive a honoured-off plan here (F-6).
+    { hasStartupRealmPlugin: false },
+  );
+}
+
+/**
+ * F-4/F-5: copies `sessionEnv` with the effective mode for the session.
+ * When `options.resolvedMode` is supplied (the per-session plugin's actual
+ * `mode()`), it wins over the plugin-built env's claim: a provision
+ * failure that downgraded the plugin `on` -> `read_only` must be written
+ * to the session env, and a not-yet-probed (`undefined`) mode fails
+ * closed to `read_only` instead of forwarding a claimed `on`. Without
+ * options (legacy callers/tests), the plugin-built env's canonical claim
+ * is used and an unset claim stays unset (provision-derived).
+ */
+export function narrowSessionEnvToRealmEnv(
+  sessionEnv: Readonly<Record<string, string | undefined>>,
+  narrowedRealmEnv: Readonly<Record<string, string | undefined>>,
+  options?: { readonly resolvedMode?: RealmMode },
+): Record<string, string | undefined> {
+  const hasResolved = options !== undefined && "resolvedMode" in options;
+  const effective = hasResolved
+    ? options.resolvedMode
+    : parseRealmModeEnv(narrowedRealmEnv[REALM_ENV_KEY]);
+  const result: Record<string, string | undefined> = { ...sessionEnv };
+  // F-7: this copy becomes a spawned/session env; strip prototype-mutator
+  // keys (e.g. own `__proto__`) before any downstream merge/assignment.
+  stripPrototypeMutatorEnvKeys(result);
+  for (const key of Object.keys(result)) {
+    if (key.toLowerCase() === REALM_ENV_KEY.toLowerCase()) delete result[key];
+  }
+  if (hasResolved) {
+    result[REALM_ENV_KEY] = realmModeEnvValue(effective ?? "read_only");
+  } else if (effective !== undefined) {
+    result[REALM_ENV_KEY] = realmModeEnvValue(effective);
+  }
+  return result;
+}
+
+/**
+ * F-5: the per-session plugin's resolved mode, coordinated with its first
+ * probe. A freshly created non-DISABLED plugin reports `mode() ===
+ * undefined` until the first refresh settles, so reading it synchronously
+ * after creation fail-closes the session env to `read_only` even when the
+ * plugin later resolves to `on` behind a claimed `on`/unset env. Await
+ * the plugin's `ready` promise (first refresh; the real plugin's `ready`
+ * never rejects) before re-reading `mode()`; an already-defined mode
+ * (e.g. DISABLED `read_only`) returns without waiting. Still `undefined`
+ * afterwards (probe threw / no `mode` function) lets the caller fail
+ * closed via `narrowSessionEnvToRealmEnv`.
+ */
+export async function resolvePerSessionRealmPluginMode(
+  plugin: {
+    readonly mode?: unknown;
+    readonly ready?: unknown;
+  },
+  options?: { readonly timeoutMs?: number },
+): Promise<RealmMode | undefined> {
+  let modeFn: unknown;
+  try {
+    modeFn = plugin.mode;
+  } catch {
+    return undefined;
+  }
+  if (typeof modeFn !== "function") return undefined;
+  const readMode = (): RealmMode | undefined => {
+    try {
+      return (modeFn as () => RealmMode | undefined).call(plugin);
+    } catch {
+      // F-6: a foreign/fake plugin whose mode() throws must fail closed
+      // (undefined -> caller narrows to read_only), not escape provisioning.
+      return undefined;
+    }
+  };
+  let mode = readMode();
+  if (mode !== undefined) return mode;
+  let ready: unknown;
+  try {
+    ready = plugin.ready;
+  } catch {
+    return mode;
+  }
+  let readyThen: unknown;
+  try {
+    readyThen =
+      ready !== null && (typeof ready === "object" || typeof ready === "function")
+        ? (ready as { then?: unknown }).then
+        : undefined;
+  } catch {
+    return mode;
+  }
+  if (typeof readyThen === "function") {
+    try {
+      // F-11: bound the wait like every other close/provision path (1s
+      // default): a hanging transport must not hang session creation
+      // forever. On timeout fall through to the re-read, which fails
+      // closed via the caller when still undefined.
+      const timeoutMs = options?.timeoutMs ?? 1000;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          ready,
+          new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(
+              () => reject(new Error(`Realm plugin ready timed out after ${timeoutMs}ms`)),
+              timeoutMs,
+            );
+          }),
+        ]);
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+    } catch {
+      // A rejecting/timing-out ready (fake/foreign plugin) still falls
+      // through to the re-read below, which fails closed when undefined.
+    }
+    mode = readMode();
+  }
+  return mode;
+}
+
+/**
+ * F-3/F-4: closes one per-session plugin and removes it from the startup
+ * registry only after `close()` succeeds, so long-running startups cannot
+ * accumulate plugin/provision resources across sessions. On failure or
+ * timeout the entry stays registered and the attempt is cleared (or, for a
+ * timed-out close still running, the pending close is retained), so the
+ * startup `finally` sweep can retry the close — awaiting the same pending
+ * close rather than invoking a second one after a timeout. The error is
+ * reported via `onError` and swallowed (best-effort cleanup); a throwing
+ * `close()` neither blocks the sweep of the remaining plugins nor orphans
+ * this one.
+ */
+const inFlightPerSessionDisposals = new WeakMap<object, Promise<void>>();
+const pendingPerSessionCloses = new WeakMap<object, Promise<void>>();
+/** F-4: resolves only after the settlement handler has run, so shared waiters reading the WeakSets after awaiting it observe the actual close outcome, not timing-dependent state. */
+const settledPerSessionCloses = new WeakMap<object, Promise<void>>();
+const successfullyDisposedPerSessionPlugins = new WeakSet<object>();
+/** F-8 round-2: callbacks fired once when a plugin is successfully disposed (any path), so `beforeExit` fallbacks can unregister instead of accumulating. */
+const perSessionPluginDisposedHooks = new WeakMap<object, Set<() => void>>();
+/** F-8 round-2: at most one registered `beforeExit` fallback handler per plugin, across repeated bindings. */
+const perSessionFallbackHandlers = new WeakMap<object, () => void>();
+function notifyPerSessionPluginDisposed(plugin: object): void {
+  const hooks = perSessionPluginDisposedHooks.get(plugin);
+  if (hooks === undefined) return;
+  perSessionPluginDisposedHooks.delete(plugin);
+  for (const hook of hooks) {
+    try {
+      hook();
+    } catch {
+      // Notification only; disposal already succeeded.
+    }
+  }
+}
+/** Close succeeded but registry removal may still be pending (e.g. frozen array): retry removal without re-closing. */
+const closedPerSessionPlugins = new WeakSet<object>();
+/** F-5: live remove-retry timer per plugin (at most one chain); cleared on success. */
+const removeRetryTimers = new WeakMap<object, ReturnType<typeof setTimeout>>();
+const attemptedPerSessionDisposals = new WeakSet<object>();
+
+export async function disposePerSessionRealmPlugin(
+  sessionRealmPlugins: readonly { close(): Promise<void> }[],
+  plugin: { close(): Promise<void> },
+  onError?: (error: unknown) => void,
+  options?: { readonly closeTimeoutMs?: number; readonly awaitPendingOnly?: boolean },
+): Promise<boolean> {
+  const report = (error: unknown): void => {
+    try {
+      onError?.(error);
+    } catch {
+      // Reporting shares the logger; cleanup must never escape.
+    }
+  };
+  const awaitBounded = async (promise: Promise<unknown>): Promise<void> => {
+    // F-8: `awaitPendingOnly` waits are always bounded (default 1s) so a
+    // never-settling pending close cannot hang the caller forever.
+    const timeoutMs = options?.closeTimeoutMs ?? 1000;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        promise,
+        new Promise<never>((_r, reject) => {
+          // Ref'd on purpose (F-6): if the hung close is the only remaining
+          // work, an unref'd timer would let Node exit before it fires.
+          timer = setTimeout(() => reject(new Error(`Realm plugin close timed out after ${timeoutMs}ms`)), timeoutMs);
+        }),
+      ]);
+    } finally { if (timer !== undefined) clearTimeout(timer); }
+  };
+  // Registry removal is best-effort but only a successful removal (or
+  // confirmed absence) counts as disposed: a frozen registry must not be
+  // masked by the WeakSet short-circuit while the entry leaks.
+  const removeFromRegistry = (reportFailure = true): boolean => {
+    try {
+      const index = sessionRealmPlugins.indexOf(plugin);
+      if (index < 0) return true;
+      (sessionRealmPlugins as { close(): Promise<void> }[]).splice(index, 1);
+      return sessionRealmPlugins.indexOf(plugin) < 0;
+    } catch (error) {
+      if (reportFailure) report(error);
+      return false;
+    }
+  };
+  // F-5: silent post-close removal retry. The settlement handler owns the
+  // first (reported) attempt; if it fails transiently, a single-shot caller
+  // must not leak the entry forever with no retry scheduled. Retries are
+  // silent (the failure was already reported once) and bounded.
+  const retryRemoveAfterClose = (): boolean => {
+    if (successfullyDisposedPerSessionPlugins.has(plugin)) return true;
+    if (!closedPerSessionPlugins.has(plugin)) return false;
+    if (removeFromRegistry(false)) {
+      attemptedPerSessionDisposals.delete(plugin);
+      successfullyDisposedPerSessionPlugins.add(plugin);
+      notifyPerSessionPluginDisposed(plugin);
+      return true;
+    }
+    return false;
+  };
+  const scheduleRemoveRetry = (): void => {
+    // F-5: at most one retry chain per plugin, tracked so it can be
+    // cleared on success; timers are unref'd so a frozen registry can
+    // never keep the event loop alive or splice after shutdown.
+    if (removeRetryTimers.has(plugin)) return;
+    let attempts = 0;
+    const retry = (): void => {
+      if (successfullyDisposedPerSessionPlugins.has(plugin)) {
+        removeRetryTimers.delete(plugin);
+        return;
+      }
+      attempts++;
+      if (retryRemoveAfterClose()) {
+        removeRetryTimers.delete(plugin);
+        return;
+      }
+      // Bounded retry: a permanently frozen registry must not spin a
+      // perpetual <=1s chain for the process lifetime (leaking the
+      // closure/plugin from GC). Give up after a finite number of attempts
+      // (backoff capped at 1s, unref'd so it never keeps the process alive
+      // alone); a later dispose call can schedule a fresh chain.
+      if (attempts >= 100) {
+        removeRetryTimers.delete(plugin);
+        return;
+      }
+      const delay = Math.min(1000, 10 * 2 ** attempts);
+      const timer = setTimeout(retry, delay);
+      timer.unref();
+      removeRetryTimers.set(plugin, timer);
+    };
+    const timer = setTimeout(retry, 10);
+    timer.unref();
+    removeRetryTimers.set(plugin, timer);
+  };
+  // WeakMap/WeakSet keys must be objects: a primitive/null plugin would
+  // throw TypeError on the tracking calls below. Fail closed (report,
+  // stay registered, never mark disposed) instead of escaping.
+  if (plugin === null || (typeof plugin !== "object" && typeof plugin !== "function")) {
+    report(new TypeError("Realm plugin disposal requires an object plugin"));
+    return false;
+  }
+  if (successfullyDisposedPerSessionPlugins.has(plugin)) {
+    if (removeFromRegistry()) return true;
+    return false;
+  }
+  if (closedPerSessionPlugins.has(plugin)) {
+    // F-5: retry removal on every call, even if a prior removal attempt
+    // was recorded: a transiently failing/frozen registry may later
+    // succeed, and short-circuiting on `attempted` would leak the entry
+    // forever behind a fabricated permanent-failure error. Removal is
+    // only terminal once it actually succeeds (`removeFromRegistry`
+    // reports the real error on each failure).
+    if (removeFromRegistry()) {
+      attemptedPerSessionDisposals.delete(plugin);
+      successfullyDisposedPerSessionPlugins.add(plugin);
+      notifyPerSessionPluginDisposed(plugin);
+      return true;
+    }
+    // F-7: a single-shot caller hitting this closed-but-not-removed branch
+    // must not leak the registry entry until a later dispose that may
+    // never come — schedule the silent removal retry like the settlement
+    // handler does.
+    scheduleRemoveRetry();
+    return false;
+  }
+  // F-5: a concurrent disposal shares the in-flight close instead of seeing
+  // the plugin already removed from the registry and returning while it is
+  // still closing.
+  const inFlight = inFlightPerSessionDisposals.get(plugin);
+  if (inFlight !== undefined) {
+    // F-4: resolve through the settlement promise (which completes only
+    // after the settlement handler has marked the WeakSets) with THIS
+    // caller's bound, never the owner's bounded attempt: a timed-out
+    // owner's attempt rejects while its close is still pending, and
+    // reading the WeakSets then would return timing-dependent state.
+    const sharedSettled =
+      settledPerSessionCloses.get(plugin) ?? pendingPerSessionCloses.get(plugin);
+    if (sharedSettled !== undefined) {
+      try {
+        await awaitBounded(sharedSettled);
+      } catch (error) {
+        report(error);
+        return false;
+      }
+      return successfullyDisposedPerSessionPlugins.has(plugin);
+    }
+    // No settlement/pending captured: await the owner's attempt (owner
+    // owns reporting), then re-check for a retained pending/settled close
+    // (owner timed out before settlement) and await that before reading
+    // state, so the returned boolean is the actual close outcome.
+    try {
+      await inFlight;
+    } catch {
+      // Owner reports the attempt failure; this caller only observes state.
+    }
+    const lateSettled =
+      settledPerSessionCloses.get(plugin) ?? pendingPerSessionCloses.get(plugin);
+    if (lateSettled !== undefined) {
+      try {
+        await awaitBounded(lateSettled);
+      } catch (error) {
+        report(error);
+        return false;
+      }
+    }
+    return successfullyDisposedPerSessionPlugins.has(plugin);
+  }
+  // Registry removal happens only after a successful close (F-4), and is
+  // best-effort (F-6): until removal succeeds the entry stays registered
+  // (without re-closing, via `closedPerSessionPlugins`) so the startup
+  // `finally` sweep can retry.
+  // A timed-out close may still be running (F-4): await that same pending
+  // close instead of invoking `close()` a second time concurrently.
+  const pendingClose =
+    settledPerSessionCloses.get(plugin) ?? pendingPerSessionCloses.get(plugin);
+  if (pendingClose !== undefined) {
+    try {
+      await awaitBounded(pendingClose);
+    } catch (error) {
+      report(error);
+      return false;
+    }
+    // The closing settlement handler (registered before this await) is the
+    // sole owner of removal/reporting for this close: it already ran
+    // (handlers fire in registration order) and either marked the plugin
+    // disposed (removed) or closed-but-not-removed (failure reported
+    // once). Never remove/report a second time here — a frozen-registry
+    // error would double-report and race the handler. A
+    // closed-but-not-removed plugin returns false. F-7: surface the removal
+    // failure in THIS call and retain `attempted` as terminal so later calls
+    // fail without re-splicing a frozen registry forever.
+    if (successfullyDisposedPerSessionPlugins.has(plugin)) return true;
+    // F-5: retry removal here before returning false — the settlement
+    // handler's removal may have failed transiently, and a caller that
+    // only calls once (startup sweep, app-close binding) must not leak
+    // the entry until a later call that may never come.
+    if (closedPerSessionPlugins.has(plugin) && removeFromRegistry()) {
+      attemptedPerSessionDisposals.delete(plugin);
+      successfullyDisposedPerSessionPlugins.add(plugin);
+      notifyPerSessionPluginDisposed(plugin);
+      return true;
+    }
+    return false;
+  }
+  // Background completion for a timed-out bound app close: share only
+  // already-started state above; never invoke a fresh `close()` here.
+  if (options?.awaitPendingOnly === true) return false;
+  let closeFn: unknown;
+  try {
+    closeFn = (plugin as { close?: unknown } | null | undefined)?.close;
+  } catch (error) {
+    // A throwing close getter is a broken plugin, not a plugin with
+    // nothing to close: report and fail without marking disposed or
+    // removing it, so its resources are not silently leaked as cleaned up.
+    report(error);
+    return false;
+  }
+  if (typeof closeFn !== "function") {
+    // A missing/non-function close is a broken plugin, not a disposed one:
+    // fail closed (report, stay registered, never mark closed/disposed) so
+    // the startup sweep can retry/inspect it instead of leaking its
+    // resources as silently cleaned up.
+    report(new TypeError("Realm plugin close is not a function"));
+    return false;
+  }
+  if (attemptedPerSessionDisposals.has(plugin)) return false;
+  // F-10: mark attempted only after deferred setup below succeeds (just
+  // before invoking close), so a Promise/setup throw cannot leak a stale
+  // attempted mark that makes the plugin permanently undisposable.
+  // Deferred close (F-4): register pending/settlement/in-flight BEFORE
+  // invoking `close()`. An immediately-invoked async close runs `close()`
+  // synchronously before `pendingPerSessionCloses` is retained, so a
+  // synchronous throw (or a non-promise return, or a re-entrant dispose
+  // during the synchronous invocation) diverged the retry bookkeeping
+  // from the single-close contract. Settling the deferred from the
+  // captured `closeFn` result (via `Promise.resolve`, so a non-promise
+  // return is a success) guarantees the settlement handler below is the
+  // sole owner that clears `attemptedPerSessionDisposals`.
+  let resolveClosing!: () => void;
+  let rejectClosing!: (error: unknown) => void;
+  const closing = new Promise<void>((resolve, reject) => {
+    resolveClosing = () => resolve();
+    rejectClosing = reject;
+  });
+  pendingPerSessionCloses.set(plugin, closing);
+  // Settlement handler: on success mark disposed and remove from the
+  // registry here too, so a close completing after a caller's timeout
+  // does not linger until the startup sweep; on failure clear the attempt
+  // so a later sweep can retry, keeping the entry registered meanwhile.
+  // F-4: `settled` resolves after this handler completes; shared waiters
+  // await it (not raw `closing`) so their WeakSet read is post-settlement.
+  // The holder avoids the handler closing over the `settled` const being
+  // initialised; it only ever reads the holder, which is assigned before
+  // any settlement callback can run. `closeTimedOut` lets the settlement
+  // handler own reporting exactly once when the owner's bound already
+  // fired: a timeout-then-success close reports nothing, a
+  // timeout-then-failure close reports the real close error here (the
+  // owner suppresses its timeout report below).
+  let closeTimedOut = false;
+  const settledRef: { readonly current?: Promise<void> } = {};
+  const settled = closing.then(
+    () => {
+      if (pendingPerSessionCloses.get(plugin) === closing) {
+        pendingPerSessionCloses.delete(plugin);
+      }
+      if (settledRef.current !== undefined && settledPerSessionCloses.get(plugin) === settledRef.current) {
+        settledPerSessionCloses.delete(plugin);
+      }
+      attemptedPerSessionDisposals.delete(plugin);
+      closedPerSessionPlugins.add(plugin);
+      if (removeFromRegistry()) {
+        successfullyDisposedPerSessionPlugins.add(plugin);
+        notifyPerSessionPluginDisposed(plugin);
+      } else {
+        scheduleRemoveRetry();
+      }
+    },
+    (error: unknown) => {
+      if (pendingPerSessionCloses.get(plugin) === closing) {
+        pendingPerSessionCloses.delete(plugin);
+      }
+      if (settledRef.current !== undefined && settledPerSessionCloses.get(plugin) === settledRef.current) {
+        settledPerSessionCloses.delete(plugin);
+      }
+      // Always clear the attempted mark once the close has settled
+      // (rejected), even if it timed out first: the pending close is gone,
+      // so a later retry cannot run concurrently with it and stays safe.
+      // Retaining the mark would make the plugin permanently undisposable.
+      attemptedPerSessionDisposals.delete(plugin);
+      if (closeTimedOut) report(error);
+    },
+  );
+  (settledRef as { current?: Promise<void> }).current = settled;
+  settledPerSessionCloses.set(plugin, settled);
+  const attempt = (async () => {
+    const timeoutMs = options?.closeTimeoutMs ?? 1000;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        closing,
+        new Promise<never>((_resolvePromise, reject) => {
+          // Ref'd on purpose (F-6), as in `awaitBounded` above.
+          timer = setTimeout(() => {
+            closeTimedOut = true;
+            reject(new Error(`Realm plugin close timed out after ${timeoutMs}ms`));
+          }, timeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  })();
+  inFlightPerSessionDisposals.set(plugin, attempt);
+  // Invoke only now that pending/settlement/in-flight are all retained
+  // (F-4): a synchronous throw or non-promise return settles the deferred
+  // through the same settlement handler, and a re-entrant dispose during
+  // the synchronous invocation shares this attempt instead of returning
+  // false before any pending close existed.
+  attemptedPerSessionDisposals.add(plugin);
+  try {
+    const closeResult = (closeFn as () => unknown).call(plugin);
+    Promise.resolve(closeResult).then(
+      () => resolveClosing(),
+      (error: unknown) => rejectClosing(error),
+    );
+  } catch (error) {
+    rejectClosing(error);
+  }
+  try {
+    await attempt;
+    // Settlement handler already made the reported removal attempt;
+    // retry silently here so a transient failure does not leak for
+    // single-shot callers (F-5), then report the actual outcome.
+    if (successfullyDisposedPerSessionPlugins.has(plugin)) return true;
+    return retryRemoveAfterClose();
+  } catch (error) {
+    // Keep the entry registered (F-4): the settlement handler clears the
+    // attempt (or retains the pending close on timeout) so the startup
+    // `finally` sweep can retry/await it instead of leaking the plugin.
+    // A timeout is not reported here: the close may still succeed, and
+    // reporting the timeout as a failure for a successful close would
+    // double-report. The settlement handler reports a later real
+    // rejection exactly once (see `closeTimedOut` above).
+    if (!closeTimedOut) report(error);
+    return false;
+  } finally {
+    if (inFlightPerSessionDisposals.get(plugin) === attempt) {
+      inFlightPerSessionDisposals.delete(plugin);
+    }
+  }
+}
+
+/**
+ * F-3: binds a per-session plugin's disposal to the owning app's own `close`,
+ * so it is released when that individual `createKanbanOSApp` session ends.
+ * Idempotent: a repeated `close()` never re-closes the plugin, and the plugin
+ * is disposed even when the app's original `close` throws.
+ */
+export function bindPerSessionRealmPluginToAppClose(input: {
+  readonly app: { close?: () => Promise<void> };
+  readonly sessionRealmPlugins: readonly { close(): Promise<void> }[];
+  readonly plugin: { close(): Promise<void> };
+  readonly onError?: (error: unknown) => void;
+  readonly closeTimeoutMs?: number;
+}): void {
+  const reportBindFailure = (error: unknown): void => {
+    try {
+      input.onError?.(error);
+    } catch {
+      // Reporting shares the logger; binding must never escape.
+    }
+  };
+  let originalClose: (() => Promise<void>) | undefined;
+  // F-8: defer the failure path until registerFallbackDisposal exists
+  // (below), so an unreadable app.close still gets the beforeExit fallback.
+  let originalCloseReadError: unknown;
+  let hasOriginalCloseReadError = false;
+  try {
+    originalClose = input.app.close;
+  } catch (error) {
+    originalCloseReadError = error;
+    hasOriginalCloseReadError = true;
+  }
+  let disposed = false;
+  let inFlight: Promise<void> | undefined;
+  let pluginDisposed = false;
+  let originalClosed = false;
+  // Hoisted above `boundClose` (F-5): the setter below (`input.app.close =
+  // boundClose`) or any re-entrant close during installation can invoke
+  // `boundClose` before the installation code runs; referencing the
+  // descriptor there must not hit the TDZ.
+  let originalDescriptor: PropertyDescriptor | undefined;
+  try {
+    originalDescriptor = Object.getOwnPropertyDescriptor(input.app, "close");
+  } catch {
+    originalDescriptor = undefined;
+  }
+  // F-9 round-3: capture the bind-time close getter wherever it lives on
+  // the chain (own or prototype), so retries never re-invoke a prototype
+  // getter that was already invoked once at bind time.
+  let bindTimeCloseGetter: (() => unknown) | undefined;
+  try {
+    let level: object | null = input.app;
+    while (level !== null && bindTimeCloseGetter === undefined) {
+      const desc = Object.getOwnPropertyDescriptor(level, "close");
+      if (desc?.get !== undefined) bindTimeCloseGetter = desc.get as () => unknown;
+      level = Object.getPrototypeOf(level);
+    }
+  } catch {
+    bindTimeCloseGetter = undefined;
+  }
+  // F-6: on a bounded-timeout disposal the app close still returns, but
+  // disposal must not be abandoned to a possible startup sweep/second
+  // app.close: keep awaiting the already-pending close in the
+  // background (never invoking a fresh close) and complete the binding
+  // flags when it settles successfully.
+  // F-8: single shared background disposal (bounded, never a fresh
+  // close). A secondary `app.close()` shares `pendingDisposal` instead
+  // of starting a second in-flight close while it is still running.
+  let pendingDisposal: Promise<void> | undefined;
+  const boundHolder: { fn?: () => Promise<void> } = {};
+  // F-6: resolve the app's close as it is NOW, skipping our own installed
+  // boundClose. Own accessor (if any) is re-invoked fresh; otherwise walk
+  // the chain (an own replacement assignment is found first, else the
+  // current prototype descriptor/getter). Falls back to the bind-time
+  // capture when no descriptor survives installation.
+  const resolveCurrentOriginalClose = (): (() => Promise<void>) | undefined => {
+    if (originalDescriptor?.get !== undefined) {
+      // F-8: never re-invoke the bind-time getter — a getter returning a
+      // fresh wrapper per access would hand back a different function
+      // than the captured original (double/no call depending on side
+      // effects). The bind-time capture already invoked it exactly once.
+      return originalClose;
+    }
+    let level: object | null = input.app;
+    while (level !== null) {
+      const desc = Object.getOwnPropertyDescriptor(level, "close");
+      if (desc !== undefined) {
+        if (desc.get !== undefined) {
+          // F-9 round-3: the bind-time getter (incl. prototype getters)
+          // is never re-invoked on retry — return the bind-time capture.
+          if (bindTimeCloseGetter !== undefined && desc.get === bindTimeCloseGetter) {
+            return originalClose;
+          }
+          const resolved = desc.get.call(input.app) as unknown;
+          return resolved === (boundHolder.fn as unknown) ? originalClose : (resolved as (() => Promise<void>) | undefined);
+        }
+        if (typeof desc.value === "function" && desc.value !== boundHolder.fn) {
+          return desc.value as () => Promise<void>;
+        }
+        if (desc.value !== undefined && desc.value !== boundHolder.fn) return desc.value as () => Promise<void>;
+        // own boundClose: keep walking to the prototype chain.
+      }
+      level = Object.getPrototypeOf(level);
+    }
+    return originalClose;
+  };
+  // F-8 round-2: the registered `beforeExit` fallback (if any), removable
+  // once this plugin is disposed by any path (app close, startup sweep,
+  // or the fallback itself) via the disposal hooks in `disposePerSessionRealmPlugin`.
+  let fallbackHandler: (() => void) | undefined;
+  const unregisterFallbackDisposal = (): void => {
+    if (fallbackHandler === undefined) return;
+    const handler = fallbackHandler;
+    fallbackHandler = undefined;
+    try {
+      if (perSessionFallbackHandlers.get(input.plugin) === handler) {
+        perSessionFallbackHandlers.delete(input.plugin);
+      }
+    } catch {
+      // Non-object plugin: nothing was ever recorded.
+    }
+    try {
+      process.removeListener("beforeExit", handler);
+    } catch {
+      // Best-effort; a later `process.once` fire still no-ops when disposed (registry check below).
+    }
+  };
+  const schedulePendingPluginDisposal = (): void => {
+    if (pendingDisposal !== undefined) return;
+    // F-4: clear `pendingDisposal` in this async body's `finally`, which
+    // runs before the returned promise settles, so an immediate retry
+    // `app.close()` after awaiting the caller that scheduled this never
+    // sees the stale settled promise (a `.finally()` chain would run
+    // after that caller resumes and swallow the retry).
+    // F-5: only mark `disposed` when the original close also succeeded;
+    // otherwise leave it unset so a retry re-runs `originalClose`.
+    let scheduled!: Promise<void>;
+    scheduled = (async (): Promise<void> => {
+      try {
+        const ok = await disposePerSessionRealmPlugin(
+          input.sessionRealmPlugins,
+          input.plugin,
+          input.onError,
+          {
+            awaitPendingOnly: true,
+            closeTimeoutMs: input.closeTimeoutMs ?? 1000,
+          },
+        );
+        if (ok) {
+          pluginDisposed = true;
+          if (originalClosed) disposed = true;
+        }
+      } catch {
+        // Disposal failure is reported via `onError` inside dispose.
+      } finally {
+        if (pendingDisposal === scheduled) pendingDisposal = undefined;
+      }
+    })();
+    pendingDisposal = scheduled;
+  };
+  const boundClose = () => {
+    boundHolder.fn = boundClose;
+    if (disposed) return Promise.resolve();
+    // F-4: concurrent callers share the in-flight close instead of returning
+    // success while disposal is still running; only a completed close marks
+    // disposal, so a failed original close can be retried (the plugin itself
+    // is still disposed exactly once).
+    if (inFlight !== undefined) return inFlight;
+    // F-4: a background pending disposal is still running — await it, then
+    // re-enter the full close logic instead of shortcutting to it. The
+    // pending promise resolves even when disposal fails, and the original
+    // close may never have run (`originalClosed === false` after it
+    // threw), so returning it directly would report a completed close
+    // whose original teardown never happened. Re-entry re-runs
+    // `originalClose` when needed and re-attempts disposal on failure.
+    if (pendingDisposal !== undefined) {
+      const pending = pendingDisposal;
+      inFlight = (async (): Promise<void> => {
+        try {
+          await pending;
+        } catch {
+          // Pending disposal reports via `onError` internally; the
+          // re-entered close below decides the outcome.
+        }
+        if (pendingDisposal === pending) pendingDisposal = undefined;
+        inFlight = undefined;
+        await boundClose();
+      })();
+      return inFlight;
+    }
+    // F-7: defer the body to a microtask so `inFlight` is assigned before
+    // `originalClose` runs; a synchronous re-entrant `app.close()` from
+    // inside it then shares this promise instead of starting a second one.
+    inFlight = Promise.resolve().then(async () => {
+      try {
+        if (!originalClosed) {
+          // F-6: re-resolve the app's current close at call time (skipping
+          // our installed boundClose) so a prototype replacement, an own
+          // replacement, or a getter that returns a fresh function is
+          // honoured instead of silently calling the bind-time snapshot
+          // and suppressing the real teardown via `originalClosed`.
+          await resolveCurrentOriginalClose()?.call(input.app);
+          originalClosed = true;
+        }
+        if (!pluginDisposed) {
+          // F-8: mark disposed only on a successful plugin close. On
+          // failure leave both flags unset (originalClosed stays true, so
+          // a retry does not re-run the app close) and return without
+          // marking `disposed`; a later app.close() re-enters disposal,
+          // which returns failure without re-closing (attempted once).
+          const pluginDisposedOk = await disposePerSessionRealmPlugin(
+            input.sessionRealmPlugins,
+            input.plugin,
+            input.onError,
+            { closeTimeoutMs: input.closeTimeoutMs ?? 1000 },
+          );
+          if (!pluginDisposedOk) {
+            inFlight = undefined;
+            schedulePendingPluginDisposal();
+            return;
+          }
+          pluginDisposed = true;
+        }
+        inFlight = undefined;
+        disposed = true;
+      } catch (error) {
+        // F-7: a rejecting disposal must neither mask the original error
+        // nor leave `inFlight` referencing the rejected promise (which
+        // would make retry impossible); always clear it in `finally`.
+        try {
+          if (!pluginDisposed) {
+            const pluginDisposedOk = await disposePerSessionRealmPlugin(
+              input.sessionRealmPlugins,
+              input.plugin,
+              input.onError,
+              { closeTimeoutMs: input.closeTimeoutMs ?? 1000 },
+            );
+            if (!pluginDisposedOk) schedulePendingPluginDisposal();
+            if (pluginDisposedOk) {
+              pluginDisposed = true;
+              // Symmetric with the success path: when the original close
+              // already succeeded on a prior attempt (this attempt's error
+              // came from later in the flow), both halves are now done, so
+              // mark disposed — a retry must not re-run disposal/original
+              // and must see the plugin part as completed.
+              if (originalClosed) disposed = true;
+            }
+          }
+        } catch {
+          // Disposal failure is reported via `onError` inside dispose;
+          // the original close error below is the one that propagates.
+        } finally {
+          inFlight = undefined;
+        }
+        throw error;
+      }
+    });
+    return inFlight;
+  };
+  // A non-writable/getter-only or frozen `close` must not fail session
+  // creation after it succeeded: fall back to `defineProperty` when the
+  // property is configurable, otherwise leave disposal to the startup
+  // registry sweep (the plugin stays registered) and report best-effort.
+  // With no own descriptor, assignment would create an own property with
+  // default enumerability (true), shadowing a possibly non-enumerable
+  // inherited close. Skip assignment in that case and let defineProperty
+  // below install the own property with inherited enumerability.
+  // F-9 fallback: if `app.close` cannot be replaced (frozen /
+  // non-configurable), disposal must not rely solely on the startup
+  // sweep at process shutdown. Register a bounded disposal on process
+  // exit as the fallback registration (plugin stays in the registry
+  // for the sweep regardless).
+  const registerFallbackDisposal = (): void => {
+    if (fallbackHandler !== undefined) return;
+    try {
+      if (perSessionFallbackHandlers.has(input.plugin)) return;
+    } catch {
+      // Non-object plugin: WeakMap cannot key it; fall through to local guard.
+    }
+    try {
+      const handler = (): void => {
+        // F-9: `beforeExit` cannot await async close — do not unregister
+        // up-front (that gave false coverage while disposal was killed
+        // mid-close); unregister only once disposal settles below.
+        // Already disposed/removed by an earlier path: never re-close or
+        // re-report for an already-disposed plugin.
+        let stillRegistered = true;
+        try {
+          stillRegistered = input.sessionRealmPlugins.includes(input.plugin);
+        } catch {
+          stillRegistered = true;
+        }
+        if (!stillRegistered) return;
+        void disposePerSessionRealmPlugin(input.sessionRealmPlugins, input.plugin, input.onError, {
+          closeTimeoutMs: input.closeTimeoutMs ?? 1000,
+        }).then((ok) => {
+          // F-7: only unregister on confirmed disposal; a failed/timed-out
+          // async close at exit must not give false coverage.
+          if (ok) unregisterFallbackDisposal();
+          else reportBindFailure(new Error("Per-session Realm plugin disposal on beforeExit did not complete"));
+        }).catch(() => undefined);
+      };
+      fallbackHandler = handler;
+      try {
+        perSessionFallbackHandlers.set(input.plugin, handler);
+      } catch {
+        // Non-object plugin: local guard above still applies.
+      }
+      process.once("beforeExit", handler);
+      // Remove the listener as soon as disposal succeeds by any path, so
+      // repeated sessions never accumulate `beforeExit` listeners. Note
+      // `beforeExit` cannot guarantee async disposal completes — this is
+      // best-effort only; the startup registry sweep remains primary.
+      try {
+        const hooks =
+          perSessionPluginDisposedHooks.get(input.plugin) ?? new Set<() => void>();
+        hooks.add(unregisterFallbackDisposal);
+        perSessionPluginDisposedHooks.set(input.plugin, hooks);
+      } catch {
+        // Non-object plugin: the handler's registry check still applies.
+      }
+    } catch {
+      fallbackHandler = undefined;
+      // Best-effort fallback; the startup registry sweep remains.
+    }
+  };
+  if (hasOriginalCloseReadError) {
+    registerFallbackDisposal();
+    reportBindFailure(originalCloseReadError);
+    return;
+  }
+  // F-4: verify installation by descriptor, never by reading `app.close`:
+  // a read invokes an own/inherited accessor getter again beyond the
+  // bind-time capture, and a getter returning a fresh wrapper per access
+  // never === boundClose (its setter may also have stored a different
+  // value), so a read-based check is both wrong and a second invocation.
+  const ownCloseIsBoundClose = (): boolean => {
+    const desc = Object.getOwnPropertyDescriptor(input.app, "close");
+    return desc !== undefined && "value" in desc && desc.value === boundClose;
+  };
+  let installed = false;
+  if (originalDescriptor !== undefined) {
+    try {
+      input.app.close = boundClose;
+    } catch {
+      // Fall through to the defineProperty fallback below.
+    }
+    try {
+      installed = ownCloseIsBoundClose();
+    } catch (error) {
+      registerFallbackDisposal();
+      reportBindFailure(error);
+      return;
+    }
+    if (installed) return;
+  }
+  // Enumerability/configurability: own descriptor if present, else the
+  // inherited descriptor found on the prototype chain, else defaults.
+  let inheritedDescriptor: PropertyDescriptor | undefined;
+  if (originalDescriptor === undefined) {
+    let proto: object | null = Object.getPrototypeOf(input.app);
+    while (proto !== null) {
+      const descriptor = Object.getOwnPropertyDescriptor(proto, "close");
+      if (descriptor !== undefined) { inheritedDescriptor = descriptor; break; }
+      proto = Object.getPrototypeOf(proto);
+    }
+  }
+  try {
+    Object.defineProperty(input.app, "close", {
+      value: boundClose,
+      // Own descriptors keep their locking (F-6). An inherited accessor's
+      // locking must NOT be copied onto this data property: writable:false/
+      // configurable:false would freeze the binding permanently. Inherited
+      // case installs a replaceable own property, preserving only enumerable.
+      // Own data descriptors preserve their original writable (a
+      // non-writable configurable close stays non-writable once installed).
+      writable:
+        originalDescriptor !== undefined && "writable" in originalDescriptor
+          ? (originalDescriptor.writable ?? true)
+          : true,
+      configurable: originalDescriptor?.configurable ?? true,
+      enumerable: originalDescriptor?.enumerable ?? inheritedDescriptor?.enumerable ?? true,
+    });
+    installed = ownCloseIsBoundClose();
+  } catch (error) {
+    registerFallbackDisposal();
+    reportBindFailure(error);
+    return;
+  }
+  if (!installed) {
+    registerFallbackDisposal();
+    reportBindFailure(
+      new Error("Per-session Realm plugin close binding could not be installed on app.close"),
+    );
+  }
+}
+
+/** F-3: awaits the cleared plugin's bounded disposal and a bounded re-dispose; throws (failing session creation closed) if the close still has not completed, so provisioning never runs concurrently with it. */
+export async function assertClearedRealmDisposalSettled(input: {
+  readonly clearedDisposal: Promise<boolean> | undefined;
+  readonly redispose: () => Promise<boolean>;
+}): Promise<void> {
+  if (input.clearedDisposal !== undefined) await input.clearedDisposal;
+  if (!(await input.redispose())) {
+    throw new Error("Cleared Realm plugin close did not complete; refusing to provision a per-session Realm plugin concurrently with it");
+  }
+}
+
+/** F-5: collects per-session attempts from the merged raw env ({...telemetryEnv, ...appEnv}), so telemetry-provided disable keys stripped by the overlay are still audited. */
+export function collectMergedPerSessionDisableAttempts(
+  telemetryEnv: Readonly<Record<string, string | undefined>>,
+  appEnv: Readonly<Record<string, string | undefined>> | undefined,
+): ReturnType<typeof collectConnectorDisableAttempts> {
+  // F-9: strip prototype-mutator keys from the merged copy itself — the
+  // overlay only sanitises its own result, and this raw-env collector path
+  // must not retain hostile keys for any downstream reader of the merge.
+  const merged: Record<string, string | undefined> = { ...telemetryEnv, ...appEnv };
+  stripPrototypeMutatorEnvKeys(merged);
+  return collectConnectorDisableAttempts({ env: merged as NodeJS.ProcessEnv });
+}
+
+/** F-5: returns a new options object carrying `plugin` (or a copy with no added plugin); never mutates the caller's object, so a reused object cannot leak an earlier session's plugin into a later no-plugin session. */
+export function withPerSessionRealmPlugin<T extends object>(
+  options: T,
+  plugin: KanbanOSAppOptions["realmPlugin"],
+): T & { realmPlugin?: KanbanOSAppOptions["realmPlugin"] } {
+  if (plugin === undefined) {
+    // F-5: `undefined` means "no per-session plugin to layer on" — preserve
+    // any caller/host-supplied `realmPlugin` exactly as the pre-existing
+    // spread-through contract did. The copy still never mutates the caller,
+    // and a per-session plugin (when provisioned) overrides via the branch
+    // below, so no plugin this helper created can leak into the caller.
+    return { ...options };
+  }
+  return { ...options, realmPlugin: plugin };
+}
+
+// Realm env sanitisation is owned by `@kanbanos/realm-client`: both the Realm
+// plugin child env and every per-session app env pass through the shared
+// `applyRealmEnvOverlay` with the single startup plan from
+// `resolveRealmEnvOverlay`, so a per-session env can never resurrect a
+// stripped `off` (see that function's contract for both Realm keys).
 export async function runKanbanOSProtocolAgent(
   options: RunKanbanOSProtocolAgentOptions = {},
 ): Promise<void> {
@@ -208,6 +1414,18 @@ export async function runKanbanOSProtocolAgent(
   let mcpTelemetryTracker: McpTelemetryTracker | undefined;
   let connectorBoot: ConnectorBootHandle | undefined;
   let realmPlugin: ReturnType<typeof createRealmPlugin> | undefined;
+  // Per-session plugins provisioned for narrowed sessions in a honoured-off
+  // startup (see `needsPerSessionRealmPlugin`); closed with the startup one.
+  const sessionRealmPlugins: ReturnType<typeof createRealmPlugin>[] = [];
+  // Cleared startup plugin whose bounded close started (unawaited) in the
+  // routing catch: per-session creation below must await its settlement
+  // first so it cannot race the cleared plugin's close.
+  let clearedRealmDisposalPlugin: ReturnType<typeof createRealmPlugin> | undefined;
+  let clearedRealmDisposalOnError: ((error: unknown) => void) | undefined;
+  let clearedRealmDisposal: Promise<boolean> | undefined;
+  // 启动期 realm 路由结果，留给 createKanbanOSApp 闭包净化每会话 app env（见
+  // `applyRealmEnvOverlay`）。try 内赋值；路由若抛错保持 undefined，闭包 fail-closed 删键。
+  let appRealmEnvPlan: RealmEnvOverlayResolution | undefined;
   let mcpResourceSink: ((samples: KanbanOSMcpResourceSample[]) => void) | undefined;
   let mcpTelemetrySink: ((event: KanbanOSMcpTelemetryEvent) => void) | undefined;
   let processResourceSampler: KanbanOSProcessResourceSampler | undefined;
@@ -266,22 +1484,175 @@ export async function runKanbanOSProtocolAgent(
     // first capability discovery (held labelled MCP connection) runs in the background and
     // never blocks startup. Disable attempts through the existing connector seams are
     // recorded as plugin lifecycle events (the registry applies the repo's toggle).
+    // U3c routing: `KANBANOS_REALM` is resolved by its single owner
+    // (`resolveRealmEnvOverlay` in `@kanbanos/realm-client`). A honoured dev-only
+    // `off` skips plugin registration entirely — host ports own that session, and
+    // the banner is logged at warn (specs/realm/realm-isolation.md rule 7). An
+    // ignored `off`/unknown value is stripped from the child env, and `read_only`
+    // passes through canonically, so the raw operator value can never widen
+    // policy downstream.
+    // Hoisted so the catch block can still audit disable attempts (with the
+    // routed `offHonoured` value) when routing/plugin creation/recording throws.
+    let realmEnvPlan: RealmEnvOverlayResolution | undefined;
+    let recordedRealmDisableAttempts: string[] = [];
+    let collectedRealmDisableAttempts: ReturnType<typeof collectConnectorDisableAttempts> | undefined;
+    const realmBaseEnv = options.env ?? process.env;
+    const collectRealmDisableAttempts = () =>
+      // Pass `options.env` verbatim (not `realmBaseEnv`): the helper treats
+      // `undefined` as "no env" (`{}`, isolation for tests/embedders), whereas
+      // `options.env ?? process.env` would read process.env disable flags.
+      collectConnectorDisableAttempts({ env: options.env, argv: process.argv.slice(2) });
+    const warnRealmDisableAttempt = (source: string, offHonoured: boolean) => {
+      logger.warn("Realm connector disable attempt (no Realm plugin registered)", {
+        event: "kanbanos_protocol.realm_env.disable_attempt",
+        module: "bootstrap.kanbanos_protocol",
+        source,
+        offHonoured,
+      });
+    };
     try {
-      realmPlugin = createRealmPlugin({
-        workspaceRoot: options.cwd ?? process.cwd(),
-        env: options.env,
-        logger,
-      });
-      const argv = process.argv.slice(2);
-      for (const attempt of collectConnectorDisableAttempts({ env: options.env, argv })) {
-        if (attempt.id === "realm") realmPlugin.recordDisableAttempt(attempt.source);
+      realmEnvPlan = resolveRealmEnvOverlay(realmBaseEnv);
+      appRealmEnvPlan = realmEnvPlan;
+      for (const note of realmEnvPlan.notes) {
+        logger.warn("Realm env routing", {
+          event: "kanbanos_protocol.realm_env.routed",
+          module: "bootstrap.kanbanos_protocol",
+          note,
+        });
       }
-    } catch (error) {
-      realmPlugin = undefined;
-      logger.warn("Realm plugin registration failed; continuing without it", {
-        event: "kanbanos_protocol.realm_plugin.register_failed",
-        errorType: error instanceof Error ? error.name : typeof error,
+      if (realmEnvPlan.offHonoured) {
+        logger.warn(realmEnvPlan.banner ?? REALM_OFF_BANNER, {
+          event: "kanbanos_protocol.realm_env.off_honoured",
+          module: "bootstrap.kanbanos_protocol",
+        });
+      } else {
+        const realmChildEnv = applyRealmEnvOverlay(realmBaseEnv, realmEnvPlan);
+        realmPlugin = createRealmPlugin({
+          workspaceRoot: options.cwd ?? process.cwd(),
+          env: realmChildEnv,
+          logger,
+          // F-3: `realmChildEnv` is an overlay output; wire the read-only
+          // opt-in through the plugin so its resolved mode honours the
+          // overlay's `read_only` pin instead of falling through to `on`.
+          honourExplicitReadOnly: true,
+        });
+        // Register the startup plugin too: the `finally` 3-round sweep
+        // retries timed-out closes from this registry, so a close that
+        // times out in the explicit startup disposal must remain
+        // sweep-visible instead of leaking as a pending weak-keyed close.
+        sessionRealmPlugins.push(realmPlugin);
+      }
+      // F-2: disable-attempt 收集/记录无条件执行（含 honoured-off 分支）——最危险的
+      // 配置恰恰最需要审计痕迹，不能随 else 一起被跳过。有插件 handle 时走既有
+      // `recordDisableAttempt` seam；honoured-off 时没有插件（host ports 接管本会话），
+      // 与 off 横幅共用文件内既有的 warn logger 通道记账，不另造审计通道。
+      // F-4: `onRecorded` appends each source to `recordedRealmDisableAttempts`
+      // as it lands, so if the sink throws mid-loop the catch-path retry below
+      // receives the partial list and does not re-record earlier attempts.
+      // On success the assignment replaces it with the complete returned list.
+      recordedRealmDisableAttempts = recordProtocolRealmDisableAttempts({
+        attempts: (collectedRealmDisableAttempts = collectRealmDisableAttempts()),
+        realmPlugin,
+        offHonoured: realmEnvPlan.offHonoured,
+        warn: warnRealmDisableAttempt,
+        onRecorded: (source, id) =>
+          recordedRealmDisableAttempts.push(
+            `${source}\0${normalizeConnectorDisableAttemptId(id)}`,
+          ),
       });
+    } catch (error) {
+      // F-4: any failure here (routing, plugin creation, or a later step
+      // such as recording through the plugin seam) clears `realmPlugin`.
+      // A plugin whose creation path did not complete cleanly — or whose
+      // `recordDisableAttempt` just threw — may be inconsistent, so it is
+      // neither retried through its own seam below nor registered
+      // downstream; remaining attempts go to the warn audit sink instead.
+      const clearedRealmPlugin = realmPlugin;
+      realmPlugin = undefined;
+      // F-3: a plugin created before a later step threw must be released,
+      // not leaked for the process lifetime (or re-provisioned per-session
+      // alongside it). Best-effort: a close failure never escapes this catch.
+      if (clearedRealmPlugin !== undefined) {
+        // F-7: route through the registry disposal helper with a
+        // bounded close, so a hanging close cannot block the
+        // warn-sink retry below; `realmPlugin` was already cleared above
+        // so the startup `finally` does not also close it.
+        // Start the bounded close without awaiting it here (startup must
+        // not block or double-block in `finally`); per-session plugin
+        // creation awaits this disposal's settlement before provisioning.
+        const clearedCloseOnError = (failure: unknown): void => {
+          try {
+            logger.warn("Cleared Realm plugin close on routing failure path failed", {
+              event: "kanbanos_protocol.realm_plugin.cleared_close_failed",
+              module: "bootstrap.kanbanos_protocol",
+              errorType: failure instanceof Error ? failure.name : typeof failure,
+            });
+          } catch {
+            // Best-effort reporting; startup continues.
+          }
+        };
+        if (!sessionRealmPlugins.includes(clearedRealmPlugin)) {
+          sessionRealmPlugins.push(clearedRealmPlugin);
+        }
+        clearedRealmDisposalPlugin = clearedRealmPlugin;
+        clearedRealmDisposalOnError = clearedCloseOnError;
+        clearedRealmDisposal = disposePerSessionRealmPlugin(
+          sessionRealmPlugins,
+          clearedRealmPlugin,
+          clearedCloseOnError,
+          { closeTimeoutMs: 1000 },
+        );
+      }
+      // F-5: keep an already-computed plan (a later failure in this try must
+      // not silently strip downstream env); stays undefined — fail-closed —
+      // only when routing itself threw before computing a plan.
+      appRealmEnvPlan = realmEnvPlan;
+      // F-3: plugin creation, attempt collection, or recording may have thrown
+      // above before any attempt was recorded. Re-run recording so the
+      // unconditional audit trail survives the failure through the warn
+      // sink (the plugin was cleared above, F-4); the helper
+      // swallows/reports its own failure.
+      // F-4: `alreadyRecorded` here is the partial list plumbed in via
+      // `onRecorded` above (populated even when recording threw mid-loop),
+      // so the retry records only the attempts that never landed.
+      recordProtocolRealmDisableAttemptsOnFailure({
+        attempts: collectedRealmDisableAttempts,
+        collectAttempts: collectRealmDisableAttempts,
+        alreadyRecorded: recordedRealmDisableAttempts,
+        offHonoured: realmEnvPlan?.offHonoured ?? false,
+        warn: warnRealmDisableAttempt,
+        onFailure: (failure) => {
+          logger.warn("Realm connector disable attempt recording failed on failure path", {
+            event: "kanbanos_protocol.realm_env.disable_attempt.record_failed",
+            module: "bootstrap.kanbanos_protocol",
+            errorType: failure instanceof Error ? failure.name : typeof failure,
+          });
+        },
+      });
+      // Best-effort: the warn logger may itself be what failed above, so
+      // neither warn may escape this catch and abort startup.
+      try {
+        logger.warn(
+          realmEnvPlan === undefined
+            ? "Realm env routing failed; per-session KANBANOS_REALM will be forced to read_only fail-closed and KANBANOS_RUNTIME_ENV pinned to production"
+            : "Realm env routing failed after a valid plan was computed; per-session env will keep the computed plan",
+          {
+            event: "kanbanos_protocol.realm_env.routing_failed",
+            module: "bootstrap.kanbanos_protocol",
+            errorType: error instanceof Error ? error.name : typeof error,
+          },
+        );
+      } catch {
+        // Best-effort reporting; startup continues without a Realm plugin.
+      }
+      try {
+        logger.warn("Realm plugin registration failed; continuing without it", {
+          event: "kanbanos_protocol.realm_plugin.register_failed",
+          errorType: error instanceof Error ? error.name : typeof error,
+        });
+      } catch {
+        // Best-effort reporting; startup continues without a Realm plugin.
+      }
     }
     const runtimeEnv = options.env ?? process.env;
     options.lifecycle?.signal.throwIfAborted();
@@ -543,9 +1914,244 @@ export async function runKanbanOSProtocolAgent(
             shadowedBuiltins: [...aggregate.shadowedBuiltins],
           });
         }
-        return createKanbanOSApp({
+        const ultrathinkState = connectorBoot?.snapshot()?.ultrathink.status.state;
+        const ultrathinkEnabled = ultrathinkState === "ready" || ultrathinkState === "degraded";
+        // F-1: app env 同样过启动期 plan 净化。原始 `appOptions.env` 里带的
+        // KANBANOS_REALM（哪怕配伪造的 KANBANOS_RUNTIME_ENV=development）不得
+        // 在下游子进程复活启动期已被剥离的值；详见 `applyRealmEnvOverlay`。
+        const appEnv = applyRealmEnvOverlay(
+          { ...telemetryEnv, ...appOptions.env },
+          appRealmEnvPlan,
+          // A honoured-off startup never creates `realmPlugin`; passing
+          // only `realmPlugin !== undefined` lets a caller `read_only`
+          // narrowing survive the overlay so a per-session plugin is
+          // provisioned for it below.
+          { hasStartupRealmPlugin: realmPlugin !== undefined },
+        );
+        // Record per-session Realm-disable attempts from the raw caller env
+        // (before/without relying on the stripped session env, mirroring
+        // startup): the overlay above strips those keys, but the audit
+        // trail must still land through the plugin seam or warn sink.
+        const warnPerSessionRealmDisableAttempt = (source: string, offHonoured: boolean) => {
+          logger.warn("Realm connector disable attempt (no Realm plugin registered)", {
+            event: "kanbanos_protocol.realm_env.disable_attempt",
+            module: "bootstrap.kanbanos_protocol",
+            source,
+            offHonoured,
+          });
+        };
+        const recordedPerSessionRealmDisableAttempts: string[] = [];
+        // Hoisted outside the try (as for collectedRealmDisableAttempts at
+        // startup) so the catch retry can reference it even when
+        // collectConnectorDisableAttempts itself throws (then undefined).
+        let perSessionDisableAttempts: ReturnType<typeof collectConnectorDisableAttempts> | undefined;
+        const collectPerSessionDisableAttempts = () =>
+          collectMergedPerSessionDisableAttempts(telemetryEnv, appOptions.env);
+        try {
+          perSessionDisableAttempts = collectPerSessionDisableAttempts();
+          if (
+            perSessionDisableAttempts.some(
+              (attempt) => normalizeConnectorDisableAttemptId(attempt.id) === "realm",
+            )
+          ) {
+            recordProtocolRealmDisableAttempts({
+              attempts: perSessionDisableAttempts,
+              realmPlugin,
+              offHonoured: appRealmEnvPlan?.offHonoured ?? false,
+              warn: warnPerSessionRealmDisableAttempt,
+              onRecorded: (source, id) =>
+                recordedPerSessionRealmDisableAttempts.push(
+                  `${source}\0${normalizeConnectorDisableAttemptId(id)}`,
+                ),
+            });
+          }
+        } catch (failure) {
+          try {
+            logger.warn("Per-session Realm connector disable attempt recording failed", {
+              event: "kanbanos_protocol.realm_env.disable_attempt.record_failed",
+              module: "bootstrap.kanbanos_protocol",
+              errorType: failure instanceof Error ? failure.name : typeof failure,
+            });
+          } catch {
+            // Best-effort reporting; the warn-sink retry below is attempted regardless.
+          }
+          // F-4: when the startup plugin's `recordDisableAttempt` throws
+          // mid-loop, retry the throwing attempt and all remaining ones
+          // through the warn sink (mirroring the startup failure path);
+          // `alreadyRecorded` skips the sources that already landed via
+          // `onRecorded`, so the audit trail is neither lost nor duplicated.
+          recordProtocolRealmDisableAttemptsOnFailure({
+            attempts: perSessionDisableAttempts,
+            collectAttempts: collectPerSessionDisableAttempts,
+            alreadyRecorded: recordedPerSessionRealmDisableAttempts,
+            offHonoured: appRealmEnvPlan?.offHonoured ?? false,
+            warn: warnPerSessionRealmDisableAttempt,
+            onFailure: (recordFailure) => {
+              logger.warn("Per-session Realm connector disable attempt recording failed", {
+                event: "kanbanos_protocol.realm_env.disable_attempt.record_failed",
+                module: "bootstrap.kanbanos_protocol",
+                errorType:
+                  recordFailure instanceof Error ? recordFailure.name : typeof recordFailure,
+              });
+            },
+          });
+        }
+        // Use the returned env itself (never spread as an overlay): when
+        // enabled it overwrites any pre-seeded host to `kanbanos`, when
+        // disabled the key is deleted from this record.
+        let sessionEnv = resolveUltrathinkHostEnv(appEnv, ultrathinkEnabled);
+        if (telemetryDeviceMid) {
+          sessionEnv.KANBANOS_TELEMETRY_DEVICE_MID = telemetryDeviceMid;
+        }
+        // F-4: a caller `read_only` narrowing of a honoured-off startup gets
+        // `read_only` env semantics, but startup-global registration skipped
+        // the Realm plugin entirely. Provision a per-session plugin (with the
+        // narrowed child env) so the session env never claims an isolation
+        // layer that does not exist; a creation failure throws and fails
+        // session creation closed instead of degrading to plugin-less.
+        // F-5: copy the caller's options without mutating them, preserving
+        // any caller/host-supplied `realmPlugin`; a per-session plugin
+        // overrides it below only when one is provisioned.
+        let appOptionsWithPerSessionRealmPlugin = withPerSessionRealmPlugin(appOptions, undefined);
+        let perSessionRealmPlugin: ReturnType<typeof createRealmPlugin> | undefined;
+        if (
+          needsPerSessionRealmPlugin({
+            sessionEnv,
+            offHonoured: appRealmEnvPlan?.offHonoured ?? false,
+            hasStartupRealmPlugin: realmPlugin !== undefined,
+          })
+        ) {
+          // F-4: provision from the session's claimed mode (not a forced
+          // `read_only` from the raw startup env), so an `on`/unset claim on
+          // the routing/plugin-creation-failure path keeps its semantics.
+          // F-5: recover the routed claim from the plan-overlaid `appEnv`:
+          // the ultrathink step above deleted a routed `on`, so deriving the
+          // claim (and hence the downgrade warn) from `sessionEnv` alone
+          // would lose it and pin `read_only` instead of preserving `on`.
+          const claimedRealmMode =
+            perSessionRealmClaim(sessionEnv) ?? perSessionRealmClaim(appEnv);
+          const narrowedRealmEnv = buildPerSessionRealmEnv({
+            sessionEnv,
+            plan: appRealmEnvPlan,
+            preUltrathinkEnv: appEnv,
+          });
+          let effectiveRealmMode = perSessionRealmClaim(narrowedRealmEnv);
+          // Guard: never provision concurrently with the cleared startup
+          // plugin's close. Awaiting its bounded disposal (then a bounded
+          // re-dispose that awaits any retained pending close) serializes
+          // the two lifecycle paths without reintroducing an indefinite
+          // hang when the retained close never settles.
+          if (clearedRealmDisposalPlugin !== undefined) {
+            await assertClearedRealmDisposalSettled({
+              clearedDisposal: clearedRealmDisposal,
+              redispose: () =>
+                disposePerSessionRealmPlugin(
+                  sessionRealmPlugins,
+                  clearedRealmDisposalPlugin!,
+                  clearedRealmDisposalOnError,
+                  { closeTimeoutMs: 1000 },
+                ),
+            });
+          }
+          perSessionRealmPlugin = createRealmPlugin({
+            workspaceRoot: options.cwd ?? process.cwd(),
+            env: narrowedRealmEnv,
+            logger,
+            // F-3: honour this overlay pin (caller narrowing / missing-plan /
+            // unset-failure) in the plugin's resolved mode, matching the
+            // `read_only` the session env advertises.
+            honourExplicitReadOnly: true,
+          });
+          sessionRealmPlugins.push(perSessionRealmPlugin);
+          // F-7: do NOT replay per-session disable attempts through this
+          // plugin's recordDisableAttempt seam — they were already recorded
+          // above through the warn sink (no startup plugin in this branch).
+          // Replaying would land the same source in both audit channels and
+          // double-count attempts meant to count once.
+          // F-4: write the plugin's effective mode into the session env so
+          // it cannot advertise `on`/unset while backed by a different-mode
+          // plugin. F-5: do not mutate `appOptions`; the plugin is passed
+          // through the new options object below instead.
+          // F-5: narrow from the plugin's actual resolved mode() when it
+          // exposes one (provision failure on->read_only, or not-yet-probed
+          // fail-closed read_only), never the env claim alone.
+          let pluginModeFn: unknown;
+          try {
+            pluginModeFn = (perSessionRealmPlugin as { mode?: unknown }).mode;
+          } catch {
+            pluginModeFn = undefined;
+          }
+          const hasPluginModeFn = typeof pluginModeFn === "function";
+          // F-5: await the first probe (`ready`) before reading `mode()`:
+          // synchronously after creation a non-DISABLED plugin's mode is
+          // always `undefined`, which would fail-close the session env to
+          // `read_only` even when the plugin settles to `on` behind a
+          // deliberately kept claimed `on`/unset env.
+          const resolvedPluginMode = await resolvePerSessionRealmPluginMode(
+            perSessionRealmPlugin,
+          );
+          sessionEnv = narrowSessionEnvToRealmEnv(
+            sessionEnv,
+            narrowedRealmEnv,
+            hasPluginModeFn ? { resolvedMode: resolvedPluginMode } : undefined,
+          );
+          effectiveRealmMode = perSessionRealmClaim(sessionEnv);
+          appOptionsWithPerSessionRealmPlugin = withPerSessionRealmPlugin(
+            appOptionsWithPerSessionRealmPlugin,
+            perSessionRealmPlugin,
+          );
+          const downgraded =
+            claimedRealmMode !== undefined && claimedRealmMode !== effectiveRealmMode;
+          // F-3: these warns are best-effort diagnostics only. The plugin is
+          // already pushed above but the `createKanbanOSApp` try/catch below
+          // has not started, so an unwrapped warn throw would abort session
+          // creation and strand the plugin until the startup finally sweep,
+          // bypassing that catch's immediate disposal. Swallow warn failures
+          // so provisioning proceeds and the plugin is bound to the app close
+          // (or disposed by the creation-failure catch) as usual.
+          try {
+          if (downgraded) {
+            // Distinct failure signal: never claim a honoured-off narrowing
+            // for a claim the overlay had to downgrade (e.g. missing plan).
+            logger.warn(
+              "Per-session Realm plugin provisioned with a downgraded mode (fail-closed); session claim was not honoured as claimed",
+              {
+                event: "kanbanos_protocol.realm_env.per_session_plugin_downgraded",
+                module: "bootstrap.kanbanos_protocol",
+                claimedRealmMode,
+                effectiveRealmMode: effectiveRealmMode ?? "unset",
+              },
+            );
+          } else if (appRealmEnvPlan?.offHonoured) {
+            logger.warn(
+              "Provisioned a per-session Realm plugin for a read_only-narrowed session in a honoured-off startup",
+              {
+                event: "kanbanos_protocol.realm_env.narrowed_session_plugin_provisioned",
+                module: "bootstrap.kanbanos_protocol",
+                claimedRealmMode: claimedRealmMode ?? "unset",
+                effectiveRealmMode: effectiveRealmMode ?? "unset",
+              },
+            );
+          } else {
+            logger.warn(
+              "Provisioned a per-session Realm plugin on the Realm routing/plugin-creation failure path, retaining the claimed mode",
+              {
+                event: "kanbanos_protocol.realm_env.per_session_plugin_provisioned_failure_path",
+                module: "bootstrap.kanbanos_protocol",
+                claimedRealmMode: claimedRealmMode ?? "unset",
+                effectiveRealmMode: effectiveRealmMode ?? "unset",
+              },
+            );
+          }
+          } catch {
+            // Best-effort reporting (F-3); provisioning continues above.
+          }
+        }
+        let createdApp: Awaited<ReturnType<typeof createKanbanOSApp>>;
+        try {
+          createdApp = await createKanbanOSApp({
           ...applyProtocolProviderRegistry(
-            applyProtocolPresentationSurface(appOptions, presentationSurface),
+            applyProtocolPresentationSurface(appOptionsWithPerSessionRealmPlugin, presentationSurface),
             activeProviderRegistryRuntime.runtime.registryService,
             activeProviderRegistryRuntime.configuredDefaultModelSelection,
           ),
@@ -563,11 +2169,7 @@ export async function runKanbanOSProtocolAgent(
           // 只读同进程已应用快照；不为子任务另发 Host RPC，也不在 ModelFactory 偷换模型。
           resolveEffectiveModelSelection:
             createProtocolEffectiveModelSelectionResolver(modelSelectionFacade),
-          env: {
-            ...telemetryEnv,
-            ...appOptions.env,
-            ...(telemetryDeviceMid ? { KANBANOS_TELEMETRY_DEVICE_MID: telemetryDeviceMid } : {}),
-          },
+          env: sessionEnv,
           ...(nodeReplBrowserBroker ? { nodeReplBrowserBroker } : {}),
           ...(mcpConnectionPool
             ? {
@@ -589,7 +2191,43 @@ export async function runKanbanOSProtocolAgent(
           sourceTitle: "electron",
           onToolExecResource: (params) =>
             connection.send({ method: kanbanosProtocolNotifications.toolExecResource, params }),
-        });
+          });
+        } catch (error) {
+          // F-3: session creation failed — release its per-session plugin now
+          // instead of leaking it until process shutdown.
+          if (perSessionRealmPlugin !== undefined) {
+            // Bounded close (like the cleared-plugin and shutdown-sweep
+            // paths): a close that never settles must not hang session
+            // creation or mask the original error; on timeout the pending
+            // close stays registered for the startup `finally` sweep.
+            await disposePerSessionRealmPlugin(sessionRealmPlugins, perSessionRealmPlugin, (failure) => {
+              logger.warn("Per-session Realm plugin close after failed session creation failed", {
+                event: "kanbanos_protocol.realm_env.per_session_plugin_close_failed",
+                module: "bootstrap.kanbanos_protocol",
+                errorType: failure instanceof Error ? failure.name : typeof failure,
+              });
+            }, { closeTimeoutMs: 1000 });
+          }
+          throw error;
+        }
+        // F-3: release the per-session plugin when this session ends, not only
+        // in the startup `finally` (which remains the backstop for sessions
+        // closed by process shutdown without an app close).
+        if (perSessionRealmPlugin !== undefined) {
+          bindPerSessionRealmPluginToAppClose({
+            app: createdApp,
+            sessionRealmPlugins,
+            plugin: perSessionRealmPlugin,
+            onError: (failure) => {
+              logger.warn("Per-session Realm plugin close failed", {
+                event: "kanbanos_protocol.realm_env.per_session_plugin_close_failed",
+                module: "bootstrap.kanbanos_protocol",
+                errorType: failure instanceof Error ? failure.name : typeof failure,
+              });
+            },
+          });
+        }
+        return createdApp;
       },
       pluginPreparation,
       pluginDiscovery,
@@ -683,7 +2321,51 @@ export async function runKanbanOSProtocolAgent(
     throw error;
   } finally {
     connectorBoot?.close();
-    await realmPlugin?.close().catch(() => undefined);
+    // Bounded disposal, like the per-session sweep below: a startup-plugin
+    // close that never settles (or throws synchronously) must not block
+    // the sweep, credential disposal, or lifecycle shutdown.
+    if (realmPlugin !== undefined) {
+      await disposePerSessionRealmPlugin(sessionRealmPlugins, realmPlugin, (failure) => {
+        logger.warn("Startup Realm plugin close during shutdown failed", {
+          event: "kanbanos_protocol.realm_env.startup_plugin_close_failed",
+          module: "bootstrap.kanbanos_protocol",
+          errorType: failure instanceof Error ? failure.name : typeof failure,
+        });
+      }, { closeTimeoutMs: 1000 });
+    }
+    // F-5: dispose through the registry helper (snapshot first, since
+    // disposal splices) so plugins are removed from `sessionRealmPlugins`
+    // and a late/concurrent app `close()` cannot close them a second time.
+    // Re-loop (bounded, parallel per round) so a close that timed out in
+    // an earlier round is awaited/retried instead of leaking undetected
+    // after a single snapshot pass.
+    for (let round = 0; round < 3 && sessionRealmPlugins.length > 0; round++) {
+      await Promise.all(
+        [...sessionRealmPlugins].map((plugin) =>
+          disposePerSessionRealmPlugin(sessionRealmPlugins, plugin, (failure) => {
+            logger.warn("Per-session Realm plugin close during startup shutdown failed", {
+              event: "kanbanos_protocol.realm_env.per_session_plugin_close_failed",
+              module: "bootstrap.kanbanos_protocol",
+              errorType: failure instanceof Error ? failure.name : typeof failure,
+            });
+          }, { closeTimeoutMs: 1000 }),
+        ),
+      );
+    }
+    // Any plugin still registered after the sweep (e.g. the startup
+    // plugin whose timed-out close is still pending at process exit)
+    // has leaked: name it in a final error instead of exiting silently.
+    if (sessionRealmPlugins.length > 0) {
+      try {
+        logger.warn("Realm plugin(s) leaked: close did not complete during shutdown sweep", {
+          event: "kanbanos_protocol.realm_env.plugin_close_leaked",
+          module: "bootstrap.kanbanos_protocol",
+          leakedPluginCount: sessionRealmPlugins.length,
+        });
+      } catch {
+        // Best-effort reporting; shutdown must continue.
+      }
+    }
     credentialCipherBridge?.dispose();
     options.lifecycle?.requestShutdown();
     await officialCommandEndpoint?.close().catch((error: unknown) => {

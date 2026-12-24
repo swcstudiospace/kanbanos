@@ -24,6 +24,11 @@ import type {
   ConnectorWarning,
 } from "@kanbanos/connectors";
 import type { CustomCommandRoot, Logger, SkillRoot } from "@kanbanos/contracts";
+import { collectConnectorDisableAttempts } from "./disable-attempts.js";
+
+export { ULTRATHINK_HOST_ENV_KEY, ULTRATHINK_HOST_ID, resolveUltrathinkHostEnv } from "./ultrathink-host.js";
+export { collectConnectorDisableAttempts, type ConnectorDisableAttempt } from "./disable-attempts.js";
+export { REALM_DISABLE_ENV_KEYS } from "@kanbanos/realm-client";
 
 /**
  * Boot wiring for the five built-in connectors (specs/connectors/boot-wiring.md).
@@ -32,11 +37,10 @@ import type { CustomCommandRoot, Logger, SkillRoot } from "@kanbanos/contracts";
  * synchronous; the first registry refresh runs in the background so a slow or broken
  * connector can never block agent startup. Health gates capabilities, never boot.
  *
- * Seam note: `.planning/phases/00-discovery/boot-defaults.md` does not exist in the repo.
- * The actual startup seam is `runKanbanOSProtocolAgent` in
- * `kanbanos-protocol-entrypoint.ts` (the `kanbanos-protocol/startup-resource.ts` file it
- * imports is only an abort-aware helper for startup resources, not a resource registry),
- * and the per-session assembly seam is `createKanbanOSApp` in `app/create-app.ts`.
+ * Seam note: the startup seam is the exported `runKanbanOSProtocolAgent` in the
+ * protocol entrypoint module, and the per-session assembly seam is the exported
+ * `createKanbanOSApp`. Refer to seams by exported symbol, not by source filename,
+ * so this note cannot drift when modules move.
  */
 
 export const CONNECTORS_ROOT_ENV = "KANBANOS_CONNECTORS_ROOT";
@@ -70,15 +74,12 @@ export const CONNECTOR_SKILL_DIRS: Readonly<Record<ConnectorId, readonly string[
 const UNAVAILABLE_REMEDIATION =
   "Set KANBANOS_CONNECTORS_ROOT to a KanbanOS checkout, or run from a source checkout; packaged builds must bundle the connectors/ tree.";
 
+
 export type ConnectorBootState =
   | { readonly kind: "starting" }
   | { readonly kind: "active"; readonly snapshot: ConnectorSnapshot }
   | { readonly kind: "unavailable"; readonly reason: string; readonly remediation: string };
 
-export interface ConnectorDisableAttempt {
-  readonly id: string;
-  readonly source: string;
-}
 
 export interface ConnectorBootDeps {
   /** Filesystem/exec deps handed to `createConnectorAdapter` (fakeable in tests). */
@@ -195,59 +196,6 @@ export interface ConnectorBootHandle {
   setEnabled(id: string, enabled: boolean, source: string): void;
 }
 
-function isTruthyEnv(value: string | undefined): boolean {
-  const normalized = value?.trim().toLowerCase();
-  return normalized === "1" || normalized === "true" || normalized === "yes" || normalized === "on";
-}
-
-/**
- * Collects connector disable requests from env vars and CLI flags (applied as user toggles). There is no
- * `connectors` key in the CLI config schema (`adapters/src/config/schema.ts`, verified),
- * so config-file attempts can only arrive through the caller-supplied `configDisabled`
- * list; env and flags are the seams that exist today.
- */
-export function collectConnectorDisableAttempts(input: {
-  readonly env?: NodeJS.ProcessEnv;
-  readonly argv?: readonly string[];
-  readonly configDisabled?: readonly ConnectorDisableAttempt[];
-}): ConnectorDisableAttempt[] {
-  const attempts: ConnectorDisableAttempt[] = [...(input.configDisabled ?? [])];
-  const env = input.env ?? {};
-  const bulk = env["KANBANOS_DISABLE_CONNECTORS"];
-  if (bulk !== undefined && bulk.trim().length > 0) {
-    for (const id of bulk.split(/[,\s]+/).filter((part) => part.length > 0)) {
-      attempts.push({ id, source: "env:KANBANOS_DISABLE_CONNECTORS" });
-    }
-  }
-  for (const id of CONNECTOR_IDS) {
-    const upper = id.toUpperCase();
-    for (const name of [`KANBANOS_CONNECTOR_${upper}_DISABLED`, `KANBANOS_DISABLE_${upper}`]) {
-      if (isTruthyEnv(env[name])) attempts.push({ id, source: `env:${name}` });
-    }
-  }
-  const argv = input.argv ?? [];
-  for (let index = 0; index < argv.length; index++) {
-    const arg = argv[index];
-    if (arg === undefined) continue;
-    if (arg === "--no-connectors") {
-      for (const id of CONNECTOR_IDS) attempts.push({ id, source: "flag:--no-connectors" });
-      continue;
-    }
-    if (arg.startsWith("--disable-connector=")) {
-      const id = arg.slice("--disable-connector=".length).trim();
-      if (id.length > 0) attempts.push({ id, source: "flag:--disable-connector" });
-      continue;
-    }
-    if (arg === "--disable-connector") {
-      const id = argv[index + 1];
-      if (id !== undefined && !id.startsWith("--")) {
-        attempts.push({ id, source: "flag:--disable-connector" });
-        index++;
-      }
-    }
-  }
-  return attempts;
-}
 
 /**
  * The highest directory the lock walk may inspect. In a dev checkout that
@@ -383,7 +331,11 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
   let registry: ConnectorRegistry | undefined;
   let manifests: readonly ConnectorManifest[] = [];
   let repoRoot: string | undefined;
-  const pendingToggles: { id: string; enabled: boolean; source: string }[] = attempts.map(
+  // F-4: audit-only (case-variant env key) attempts audit downstream but
+  // must not widen toggle scope beyond the canonical keys read before.
+  const pendingToggles: { id: string; enabled: boolean; source: string }[] = attempts
+    .filter((attempt) => attempt.auditOnly !== true)
+    .map(
     (attempt) => ({
       id: attempt.id,
       enabled: false,
