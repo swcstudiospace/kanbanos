@@ -1565,6 +1565,12 @@ export async function runKanbanOSProtocolAgent(
                     substrateMcpTrustedBySession.delete(status.sessionId);
                     substrateMcpEpochBySession.delete(status.sessionId);
                     substrateEvictionPendingBySession.delete(status.sessionId);
+                  } else if (currentEpoch === undefined) {
+                    // F-9: endSession already deleted the epoch (this
+                    // incarnation ended, no reuse owns markers) — clear the
+                    // pending-eviction marker so later detached publishes
+                    // do not re-enter eviction for a dead session.
+                    substrateEvictionPendingBySession.delete(status.sessionId);
                   }
                 }
               } catch (evictError) {

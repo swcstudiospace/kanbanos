@@ -450,9 +450,10 @@ export function resolveEffectiveMcpConfiguration(input: {
     if (typeof value === "string") return referencesSubstrateToken(value, inCredentialMap) ? { keep: false, changed: true, lost: true } : { keep: true, value, changed: false, lost: false };
     if (value === null || (typeof value !== "object" && typeof value !== "function")) return { keep: true, value, changed: false, lost: false };
     if (typeof value === "function") {
-      return containsTokenReference(value, new Set())
-        ? { keep: false, changed: true, lost: true }
-        : { keep: true, value, changed: false, lost: false };
+      // F-4: never hand a function/enby-reference value to the client — a
+      // clean-at-scrub getter/closure can yield the token when later
+      // invoked (TOCTOU). Fail closed by dropping it.
+      return { keep: false, changed: true, lost: true };
     }
     // F-1: a cycle back-edge must not return the original (unscrubbed) ancestor — dropping it fail-closed prevents a token reachable via the cycle from surviving into the cloned snapshot.
     if (seen.has(value)) return { keep: false, changed: true, lost: true };
@@ -477,9 +478,27 @@ export function resolveEffectiveMcpConfiguration(input: {
       }
       const proto = Object.getPrototypeOf(value);
       if (proto !== Object.prototype && proto !== null) {
-        return containsTokenReference(value, new Set())
-          ? { keep: false, changed: true, lost: true }
-          : { keep: true, value, changed: false, lost: false };
+        // F-4: detach non-plain values — materialize own fields once into a
+        // same-prototype copy (accessor/throwing => drop fail-closed) so a
+        // getter/Proxy clean now cannot yield the token later by reference.
+        if (containsTokenReference(value, new Set())) return { keep: false, changed: true, lost: true };
+        if (value instanceof Date) return { keep: true, value: new Date(value.getTime()), changed: true, lost: false };
+        if (value instanceof RegExp) return { keep: true, value: new RegExp(value.source, value.flags), changed: true, lost: false };
+        if (value instanceof Map || value instanceof Set) {
+          const outMap = new Map<unknown, unknown>(); const outSet = new Set<unknown>(); let lostM = false;
+          if (value instanceof Map) for (const [k, v] of value) { const rk = scrubValue(k, seen, inCredentialMap); const rv = scrubValue(v, seen, inCredentialMap); if (!rk.keep || !rv.keep) { lostM = true; continue; } outMap.set(rk.value, rv.value); }
+          else for (const v of value) { const rv = scrubValue(v, seen, inCredentialMap); if (!rv.keep) { lostM = true; continue; } outSet.add(rv.value); }
+          return { keep: true, value: value instanceof Map ? outMap : outSet, changed: true, lost: lostM };
+        }
+        const detached: Record<string, unknown> = Object.create(proto) as Record<string, unknown>;
+        for (const k of Reflect.ownKeys(value)) {
+          const desc = Object.getOwnPropertyDescriptor(value, k);
+          if (desc === undefined || !("value" in desc)) return { keep: false, changed: true, lost: true };
+          const r = scrubValue(desc.value, seen, inCredentialMap || (typeof k === "string" && /(?:bearer|auth|token|credential|secret|^headers$|^env$)/i.test(k)));
+          if (!r.keep) return { keep: false, changed: true, lost: true };
+          Object.defineProperty(detached, k, { value: r.value, writable: true, enumerable: desc.enumerable, configurable: true });
+        }
+        return { keep: true, value: detached, changed: true, lost: false };
       }
       const out: Record<string, unknown> = {};
       let changed = false;

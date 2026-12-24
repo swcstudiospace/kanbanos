@@ -985,17 +985,24 @@ export class PhoenixSupervisor {
               const present = text.split(/\r?\n/).some((line) => line.trim().split(/\s+/).includes(String(pid)));
               return present ? { state: "R", startTime: "" } : null;
             }
-            const stat = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8", timeout: 2_000 });
-            const state = typeof stat.stdout === "string" ? stat.stdout.trim().split(/\s+/)[0] ?? "" : "";
+            // F-7: one `ps` (stat+lstart together, short timeout) instead of
+            // two synchronous 2s spawns per pidAlive call on the send path.
+            const stat = spawnSync("ps", ["-o", "stat=,lstart=", "-p", String(pid)], { encoding: "utf8", timeout: 500 });
+            const text = typeof stat.stdout === "string" ? stat.stdout.trim() : "";
+            const state = text.split(/\s+/)[0] ?? "";
             if (stat.status !== 0 || state === "") return null;
-            const started = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", timeout: 2_000 });
-            const startTime = typeof started.stdout === "string" ? started.stdout.trim() : "";
-            return { state, startTime };
+            return { state, startTime: text.slice(state.length).trim() };
           } catch { return null; }
         };
         const childPid = expectedChild.pid;
         const childStartTime = childPid !== undefined ? procStat(childPid)?.startTime : undefined;
+        // F-7: cache the synchronous liveness result briefly so a slow
+        // `ps` cannot stall every send; the spawn is still re-checked
+        // by childStillOurs()/exit state on each call.
+        let pidAliveCache: { at: number; pid: number; ok: boolean } | undefined;
         const pidAlive = (): boolean => {
+          if (childStillOurs() && pidAliveCache?.pid === expectedChild.pid && Date.now() - pidAliveCache.at < 100) return pidAliveCache.ok;
+          const ok = ((): boolean => {
           const pid = expectedChild.pid;
           if (pid === undefined) return false;
           try { process.kill(pid, 0); } catch (e) { if ((e as NodeJS.ErrnoException).code !== "EPERM") return false; }
@@ -1007,6 +1014,9 @@ export class PhoenixSupervisor {
             return false; // OS-readable now but start-time capture missed: fail closed (reuse/zombie indistinguishable)
           }
           return true;
+          })();
+          pidAliveCache = { at: Date.now(), pid: expectedChild.pid ?? -1, ok };
+          return ok;
         };
         const childSendable = (): boolean => childStillOurs() && pidAlive();
         const unauthenticated = await this.#probeOnce(port, null, budget(), { [PHOENIX_CHALLENGE_HEADER]: nonce }, agent);

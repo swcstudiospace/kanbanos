@@ -325,7 +325,13 @@ export async function createAppMcpConfigurationSource(input: {
       const builtInSnap = snapshotCallerInput(input.builtInMcpServers);
       const explicitInput = explicitSnap.value as typeof explicit;
       const builtInInput = builtInSnap.value as typeof input.builtInMcpServers;
-      const hasNonPlainInput = [servers, pluginServers].some((v) => containsNonPlain(v)) || explicitSnap.nonPlain || builtInSnap.nonPlain;
+      // F-3: single-read snapshot loader-owned maps too — fingerprint/keying/
+      // resolve all read the detached copy, never a getter twice.
+      const serversSnap = snapshotCallerInput(servers);
+      const pluginServersSnap = snapshotCallerInput(pluginServers);
+      const serversInput = serversSnap.value as typeof servers;
+      const pluginServersInput = pluginServersSnap.value as typeof pluginServers;
+      const hasNonPlainInput = serversSnap.nonPlain || pluginServersSnap.nonPlain || explicitSnap.nonPlain || builtInSnap.nonPlain;
       const safeKey = (v: unknown): string | null => { try { return mcpConfigKey(v); } catch { return null; } };
       // F-62/F-81: servers/pluginServers come from the config-source loader,
       // which replaces the parsed maps wholesale on reload, so their content
@@ -333,8 +339,8 @@ export async function createAppMcpConfigurationSource(input: {
       // in-place mutation under the same references still invalidates, F-5).
       // Caller-owned mutable inputs (explicit/builtInMcpServers) keep full
       // content keys (F-5).
-      const serversKey = identityMemoKey(servers) ?? safeKey(servers);
-      const pluginServersKey = identityMemoKey(pluginServers) ?? safeKey(pluginServers);
+      const serversKey = identityMemoKey(serversInput) ?? safeKey(serversInput);
+      const pluginServersKey = identityMemoKey(pluginServersInput) ?? safeKey(pluginServersInput);
       const explicitKey = safeKey(explicitInput);
       const builtInKey = safeKey(builtInInput);
       const memoBypass = hasNonPlainInput || serversKey === null || pluginServersKey === null || explicitKey === null || builtInKey === null;
@@ -344,11 +350,16 @@ export async function createAppMcpConfigurationSource(input: {
         effective = cache.result;
       } else {
         effective = resolveEffectiveMcpConfiguration({
-          enabled, servers, pluginServers, explicit: explicitInput,
+          enabled, servers: serversInput, pluginServers: pluginServersInput, explicit: explicitInput,
           builtInServers: builtInInput, computerUse, substrateEnabled,
           substrateToken: options.env?.["SUBSTRATE_TOKEN"] ?? process.env["SUBSTRATE_TOKEN"],
           substrateEnv: options.env ?? process.env,
         });
+        // F-8/F-1: clone configured entries ONCE on miss so cached result
+        // never shares plain entries with handed-out snapshots.
+        for (const [name, entry] of Object.entries(effective.configuredServers)) {
+          if (isPlainData(entry)) Object.defineProperty(effective.configuredServers, name, { value: safeClone(entry), writable: true, enumerable: true, configurable: true });
+        }
         if (!memoBypass) prepareCache = { serversKey: serversKey!, pluginServersKey: pluginServersKey!, enabled, substrateEnabled, computerUse, explicitKey: explicitKey!, builtInKey: builtInKey!, substrateKey, result: effective };
       }
       const broker =
@@ -367,14 +378,9 @@ export async function createAppMcpConfigurationSource(input: {
       for (const [name, entry] of Object.entries(mcp.servers)) {
         Object.defineProperty(servers, name, { value: isPlainData(entry) ? safeClone(entry) : entry, writable: true, enumerable: true, configurable: true });
       }
-      // F-1: `effective` (the prepare-cache result) must not keep referencing
-      // the un-cloned scrubbed entries via configuredServers — replace each
-      // plain configured entry with its own distinct clone, so neither the
-      // returned snapshot nor configuredServers shares a plain entry object
-      // with the cached mcp servers (or with each other).
-      for (const [name, entry] of Object.entries(effective.configuredServers)) {
-        if (isPlainData(entry)) Object.defineProperty(effective.configuredServers, name, { value: safeClone(entry), writable: true, enumerable: true, configurable: true });
-      }
+      // F-8: never mutate the cached `effective` on memo hits — configured
+      // entries were cloned once when the cache entry was created (below,
+      // on miss only); mutating per read broke entry identity for holders.
       return { ...mcp, servers, trustedOfficialCuaServerNames: [...mcp.trustedOfficialCuaServerNames] };
     },
     prepareRevision() {

@@ -250,17 +250,35 @@ function assertLoopbackHttpUrl(url: string): URL {
   return parsed;
 }
 
-/** F-2/F-3: the pin must carry explicit key material (`raw:` 32-byte Ed25519 key, `spki:` DER key, or PEM). Bare values — including a bare 64-hex SHA-256 fingerprint — are ambiguous (hash vs raw key) and fail closed instead of being silently reinterpreted as key bytes. A `sha256:` hash pin is likewise rejected: trust is never derived from key material the 7410 responder presents first. */
+/** F-2: the normative pin channel is named ..._FINGERPRINT, so a bare
+ * 64-hex value and a `sha256:<64-hex>` hash pin must both work: bare
+ * 64-hex is tried as the raw 32-byte key, and a sha256 pin binds the
+ * key the responder presents (its SHA-256 must equal the pin) before
+ * that key's signature is trusted — trust never derives from an
+ * unpinned presented key. `raw:`/`spki:`/PEM carry key material directly. */
+function presentedKeyFromHeader(material: string): KeyObject | null {
+  const m = material.trim(); if (m === "") return null;
+  try {
+    if (m.includes("BEGIN")) return createPublicKey(m);
+    const body = m.includes(":") ? m.slice(m.indexOf(":") + 1) : m;
+    const bytes = /^[0-9a-fA-F]+$/.test(body) && body.length % 2 === 0 ? Buffer.from(body, "hex") : Buffer.from(body, "base64url");
+    if (bytes.length === 32) return createPublicKey({ key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), bytes]), format: "der", type: "spki" });
+    return createPublicKey({ key: bytes, format: "der", type: "spki" });
+  } catch { return null; }
+}
 function pinnedEd25519Key(fingerprint: string | undefined): KeyObject | null {
   const fp = fingerprint?.trim() ?? "";
   if (fp === "") return null;
   try {
     if (fp.includes("BEGIN")) return createPublicKey(fp);
-    const prefix = /^(raw|spki):/i.exec(fp)?.[1]?.toLowerCase();
-    // F-4: bare values (incl. bare 64-hex) are ambiguous hash-vs-key and fail
-    // closed; use raw:/spki:/PEM only. sha256: hash pins are rejected too —
-    // trust must never derive from key material the responder presents first.
-    if (prefix === undefined) return null;
+    const prefix = /^(raw|spki|sha256):/i.exec(fp)?.[1]?.toLowerCase();
+    if (prefix === "sha256") return null; // hash-only pin: handled via presented key in verifyAttestation
+    if (prefix === undefined) {
+      // Bare pin: 64-hex (or 32-byte base64url) is the raw key itself.
+      if (/^[0-9a-fA-F]{64}$/.test(fp)) return presentedKeyFromHeader(fp);
+      const raw = Buffer.from(fp, "base64url"); if (raw.length === 32) return presentedKeyFromHeader(fp);
+      return null;
+    }
     const body = fp.slice(fp.indexOf(":") + 1);
     if (prefix === "raw") {
       const raw = /^[0-9a-fA-F]+$/.test(body) && body.length % 2 === 0 ? Buffer.from(body, "hex") : Buffer.from(body, "base64url");
@@ -281,11 +299,24 @@ function verifyAttestation(headers: IncomingMessage["headers"], nonce: string, e
   // F-2: fail closed on the caller-supplied fingerprint channel only; never
   // fall back to process.env, which may belong to a different host/env channel.
   const pinned = pinnedEd25519Key(fingerprint);
-  // F-1: fail closed unless the pin itself carries key material (raw:/spki:/PEM).
-  // sha256: hash pins and bare values are rejected — never trust a key the
-  // responder merely presents first, hash-checked or not.
-  if (pinned === null) return false;
-  const keys = [pinned];
+  const keys: KeyObject[] = pinned !== null ? [pinned] : [];
+  // F-2: sha256:<hash> (and bare 64-hex-as-hash) pins bind the responder-
+  // presented key: accept it only when its SHA-256 (raw/SPKI both tried)
+  // equals the pin, then verify the signature with that bound key.
+  const fpTrim = fingerprint?.trim() ?? "";
+  const hashPin = /^sha256:([0-9a-fA-F]{64})$/i.exec(fpTrim)?.[1] ?? (/^[0-9a-fA-F]{64}$/.test(fpTrim) ? fpTrim : undefined);
+  if (hashPin !== undefined) {
+    const presented = presentedKeyFromHeader(headerValue(headers, SUBSTRATE_PUBLIC_KEY_HEADER));
+    if (presented !== null) {
+      try {
+        const raw = presented.export({ format: "der", type: "spki" });
+        const rawKey = raw.subarray(raw.length - 32);
+        const digests = [createHash("sha256").update(raw).digest("hex"), createHash("sha256").update(rawKey).digest("hex")];
+        if (digests.some((d) => d.toLowerCase() === hashPin.toLowerCase()) && !keys.includes(presented)) keys.push(presented);
+      } catch { /* fall through: pinned-only keys may still verify */ }
+    }
+  }
+  if (keys.length === 0) return false;
   const actual = headerValue(headers, SUBSTRATE_ACTUAL_ENDPOINT_HEADER);
   if (actual !== expectedEndpoint) return false;
   const sigB64 = headerValue(headers, SUBSTRATE_PROOF_HEADER);

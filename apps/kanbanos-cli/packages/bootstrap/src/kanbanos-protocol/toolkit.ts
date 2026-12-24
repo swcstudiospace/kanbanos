@@ -148,7 +148,14 @@ export function isLiveSubstrateMcpEntryStillPresent(entry: unknown): boolean {
  * connected HTTP server must not fail revocation/evict the session.
  */
 function has7410OrSubstrateBearer(entry: unknown, seen = new Set<object>()): boolean {
-  if (typeof entry === "string") return /substrate_token/i.test(entry) || /(?:\]:7410|:7410)(?:[/\s?#]|$)/.test(entry);
+  if (typeof entry === "string") {
+    const s = entry.replace(/\u0000/g, "");
+    if (/substrate_token/i.test(s)) return true;
+    // F-1: parse URLs (credentials, any path/query/fragment, bare host:port)
+    // and accept :7410 before any non-digit — never only at a delimiter.
+    for (const cand of [s, `http://${s}`]) { try { if (new URL(cand).port === "7410") return true; } catch { /* try next */ } }
+    return /[:\]]7410(?![0-9])/.test(s) || /(?:^|[/\s])7410(?![0-9])/.test(s);
+  }
   if (entry === null || typeof entry !== "object" || seen.has(entry)) return false;
   seen.add(entry);
   try {

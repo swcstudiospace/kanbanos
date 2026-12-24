@@ -51,7 +51,25 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
     const hitFn = seen.get(value);
     if (hitFn !== undefined) return hitFn;
     const src = value as (this: unknown, ...args: unknown[]) => unknown;
-    const wrapper = function (this: unknown, ...args: unknown[]) { return src.apply(this, args); } as unknown as Record<string, unknown>;
+    // F-5: preserve callable shape — carry the (cloned) `prototype` and the
+    // original static-prototype chain so `instanceof`/prototype methods and
+    // constructor use survive a pristine restore; class constructors wrap
+    // via a real subclass instead of a plain delegating function.
+    const isClass = /^\s*class[\s{]/.test(Function.prototype.toString.call(value));
+    let wrapper: Record<string, unknown>;
+    if (isClass) {
+      const Base = value as abstract new (...args: never[]) => object;
+      wrapper = class extends (Base as new (...a: unknown[]) => object) {
+        constructor(...args: unknown[]) { super(...args); for (const k of Reflect.ownKeys(value)) { if (["length", "name", "prototype", "arguments", "caller"].includes(k as string)) continue; const d = Object.getOwnPropertyDescriptor(value, k); const raw = d !== undefined && "value" in d ? d.value : undefined; if (raw !== undefined) { try { Object.defineProperty(this, k, { value: cloneSnapshotWithFallback(raw, seen), writable: true, enumerable: d?.enumerable ?? true, configurable: true }); } catch { /* keep subclass shape */ } } } }
+      } as unknown as Record<string, unknown>;
+    } else {
+      wrapper = function (this: unknown, ...args: unknown[]) { return src.apply(this, args); } as unknown as Record<string, unknown>;
+      try { Object.setPrototypeOf(wrapper, Object.getPrototypeOf(value)); } catch { /* keep Function.prototype */ }
+      const protoDesc = Object.getOwnPropertyDescriptor(value, "prototype");
+      if (protoDesc !== undefined && "value" in protoDesc && protoDesc.value !== null && typeof protoDesc.value === "object") {
+        try { Object.defineProperty(wrapper, "prototype", { value: cloneSnapshotWithFallback(protoDesc.value, seen), writable: true, enumerable: false, configurable: true }); } catch { /* functions without writable prototype */ }
+      }
+    }
     seen.set(value, wrapper);
     for (const k of Reflect.ownKeys(value)) {
       // F-6: copy symbol-keyed state too (only intrinsic function slots skipped)
@@ -390,6 +408,11 @@ function createConfigView(
                   handled = true;
                   current = restored; notifyGen += 1;
                   if (!notifyQueued) { notifyQueued = true; queueMicrotask(() => { notifyQueued = false; if (closed) return; notifyListeners(); }); }
+                } else {
+                  // F-6: no pristine restore possible — adopt the mutated
+                  // content key so later reads serve stably instead of
+                  // re-running prepare + queueing a notification per read.
+                  currentKey = mutatedKey; handled = true;
                 }
               } else {
                 handled = true;
