@@ -166,7 +166,10 @@ async function clickInstall() {
     onBeforeQuitAndInstall: async () => { installOrder.push('prepare'); },
     updateFeedSource: { url: feed.url },
     deviceMid: '00000000-0000-4000-8000-000000000000',
-    resolveKanbanOSJwtToken: async () => null,
+    // F-9 (round-2): a configured credential resolver returning a secret —
+    // the real-wire assertions below now prove it never reaches the wire
+    // (previously null meant a resolver-based leak passed vacuously).
+    resolveKanbanOSJwtToken: async () => { globalThis.__smokeTokenCalls = (globalThis.__smokeTokenCalls || 0) + 1; return 'tok-secret-wire-rollback'; },
     resolveEndpointOrigin: () => feed.url,
   });
   let result = {};
@@ -194,6 +197,7 @@ async function clickInstall() {
       pendingPersisted: settings.pendingPostUpdateReleaseNotes?.version ?? null,
       requests,
       wireHeaders,
+      tokenCalls: globalThis.__smokeTokenCalls || 0,
       packageDownloads: requests.filter((url) => url === '/KanbanOS-3.19.1.AppImage').length,
     });
     persistResult = () => {
@@ -331,7 +335,12 @@ for (const scenario of scenarios) {
           assert.equal(/Bearer/i.test(String(v)), false, `${scenario.name}: no Bearer value on the wire`);
         }
       }
+      // F-9 (round-2): with a credential resolver configured and returning a
+      // secret, the secret must appear nowhere on the wire and the resolver
+      // must never have been consulted by the update path.
+      assert.equal(JSON.stringify(phaseResult.wireHeaders ?? []).includes("tok-secret-wire-rollback"), false, `${scenario.name}: configured credential never on the wire`);
     }
+    assert.equal(B.tokenCalls ?? 0, 0, `${scenario.name}: credential resolver never called on the real-wire path`);
     assert.equal(B.packageDownloads, 0, `${scenario.name}: restart must reuse the cached package`);
     assert.equal(
       B.hydrated,

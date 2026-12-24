@@ -127,7 +127,11 @@ function normalizeWindowsAbsolutePath(value) {
     // never literally wrote as trusted; fail closed instead (also rejects
     // ".. " / "..." parent spellings outright).
     if (rawSeg.includes(":")) return null;
-    if (/^[^\\]{1,8}~\d/i.test(rawSeg)) return null;
+    // F-16 (round-2): do not lexically reject 8.3-style segments (PROGRA~1,
+    // Tools~1): a short-name spelling resolves via realpath to its long form
+    // before trust matching, so rejecting it lexically broke legitimate
+    // `where` output on short-path systems while realpath already vets the
+    // actual target. Legit names containing ~<digit> are likewise kept.
     if (/[. ]$/.test(rawSeg)) return null;
     const seg = rawSeg;
     if (seg === "" || seg === "." || seg === "..") return null;
@@ -312,7 +316,11 @@ export function resolveTrustedWindowsPnpmPath(
     if (up && !sharedProfileLeaf(segmentsOf(up))) {
       if ((fromLocal && (fromLocal === up || fromLocal.startsWith(`${up}\\`))) || (fromRoaming && (fromRoaming === up || fromRoaming.startsWith(`${up}\\`)))) return up;
     }
-    return fromLocal || fromRoaming ? (fromLocal === fromRoaming ? fromLocal : null) : null;
+    // F-14 (round-2): a single present source (only LOCALAPPDATA or only
+    // APPDATA set, common in CI/minimal envs) is a coherent profile on its
+    // own; only both-present-and-disagreeing is incoherent.
+    if (fromLocal && fromRoaming) return fromLocal === fromRoaming ? fromLocal : null;
+    return fromLocal || fromRoaming || null;
   })();
   const realProfile = canonicalProfile || derivedProfile;
   if (derivedProfile && derivedProfile !== canonicalProfile) {
@@ -420,10 +428,14 @@ export function resolveTrustedWindowsPnpmPath(
     ];
     const isVersionManagerNodeDir =
       rest !== null && vmPrefixes.some((p) => p.every((s, i) => rest[i] === s));
+    // F-11 (round-2): ProgramData\chocolatey\...\nodejs is NOT canonical —
+    // standard users can create missing subdirs under C:\ProgramData and
+    // plant node.exe+pnpm.cmd there for an elevated process, the same
+    // escalation the ProgramData manager-root rejection (F-2) exists to
+    // prevent. hostedtoolcache is pinned to its canonical windows shape.
     const isCanonicalNodeDir =
       ((nodeSegs[0] === "program files" || nodeSegs[0] === "program files (x86)") && nodeSegs[1] === "nodejs") ||
-      (nodeSegs[0] === "hostedtoolcache" && nodeSegs.includes("node")) ||
-      (nodeSegs[0] === "programdata" && nodeSegs[1] === "chocolatey" && nodeSegs.includes("nodejs")) ||
+      (nodeSegs[0] === "hostedtoolcache" && nodeSegs[1] === "windows" && nodeSegs[2] === "node") ||
       isVersionManagerNodeDir;
     if (isCanonicalNodeDir) roots.push({ path: nodeDir, minExtra: 1, maxExtra: 1 });
   }
@@ -488,14 +500,11 @@ export function spawnFailureExitCode(result) {
 // verified); the command itself is quoted via quoteWindowsShellCommand, an
 // absolute pnpm path must pass isTrustedWindowsPnpmPath, and a bare pnpm is
 // resolved through the trusted where.exe and likewise trust-checked.
-function resolveWindowsShellSpawn(command, options = {}) {
+export function resolveWindowsShellSpawn(command, options = {}) {
   const env = options.env ?? process.env;
   const resolveReal = (p) => realpathSync(p);
-  const shell = trustedWindowsComSpecPath(env, resolveReal);
-  if (!shell) {
-    throw new Error(`refusing Windows shell spawn without a trusted ComSpec cmd.exe for: ${command}`);
-  }
   let effective = command;
+  const directExe = (p) => ({ shell: undefined, command: p, direct: true });
   // F-1 (round-3): cmd.exe searches cwd before PATH, so NO bare or relative
   // shell name may pass through unresolved — a planted npm.cmd/other .cmd in
   // the working dir would run instead of the toolchain tool. Bare pnpm/npm
@@ -512,6 +521,9 @@ function resolveWindowsShellSpawn(command, options = {}) {
     // F-16: execute the verified resolved path, not the lexical candidate.
     const trusted = candidates.map((c) => resolveTrustedWindowsPnpmPath(c, env, process.execPath, resolveReal, toolBasenames(stemOf))).find(Boolean);
     if (!trusted) throw new Error(`refusing untrusted Windows ${stemOf} resolution for ${command}: ${candidates.join(", ")}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`);
+    // F-17 (round-2): a trusted native .exe needs no cmd.exe shim — spawn it
+    // directly so missing ComSpec/SystemRoot environments still work.
+    if (/\.exe$/i.test(trusted)) return directExe(trusted);
     effective = trusted;
   } else if (/\.(cmd|bat)$/i.test(command)) {
     const stem = command.split(/[\\/]/).pop().replace(/\.(cmd|bat|exe)$/i, "").toLowerCase();
@@ -521,8 +533,24 @@ function resolveWindowsShellSpawn(command, options = {}) {
       throw new Error(`refusing untrusted Windows shell command path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`);
     }
     effective = resolvedPath;
+  } else if (/\.exe$/i.test(command)) {
+    // F-13/F-17 (round-2): absolute .exe tools are trust-resolved and spawned
+    // directly (no shell); relative/non-tool .exe paths fail closed.
+    const stem = command.split(/[\\/]/).pop().replace(/\.exe$/i, "").toLowerCase();
+    const basenames = toolBasenames(stem);
+    const resolvedPath = basenames && /^[a-zA-Z]:[\\/]/.test(command) ? resolveTrustedWindowsPnpmPath(command, env, process.execPath, resolveReal, basenames) : null;
+    if (!resolvedPath) throw new Error(`refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`);
+    return directExe(resolvedPath);
   } else if (bareName) {
     throw new Error(`refusing bare Windows shell command without trust resolution: ${command}`);
+  } else {
+    // F-13 (round-2): any remaining path-bearing command (relative .exe/.cmd
+    // spellings, device paths) must never fall through to the pinned shell.
+    throw new Error(`refusing untrusted Windows shell command path: ${command}`);
+  }
+  const shell = trustedWindowsComSpecPath(env, resolveReal);
+  if (!shell) {
+    throw new Error(`refusing Windows shell spawn without a trusted ComSpec cmd.exe for: ${command}`);
   }
   return { shell, command: quoteWindowsShellCommand(effective) };
 }

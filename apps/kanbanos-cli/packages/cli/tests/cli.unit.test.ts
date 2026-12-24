@@ -1224,6 +1224,7 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
     runtime: {} as never,
     sessionId: "should-not-be-created",
     submitPrompt: async () => {
+      unexpectedAccesses.push("CommandCenterApp.submitPrompt");
       throw new Error("submitPrompt should not be called before login");
     },
     traceId: "should-not-be-created",
@@ -1246,10 +1247,17 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
   // one) is a type error here, not a spurious runtime failure/missed access.
   // Members implemented on dummyTarget above are the _ProvidedKeys exclusion.
   type _OptionalKeys = { [K in keyof CommandCenterApp]: {} extends Pick<CommandCenterApp, K> ? K : never }[keyof CommandCenterApp];
-  // F-8: derive provided keys from the dummy target itself instead of a
-  // hand-maintained list that silently lags members becoming optional.
-  type _ProvidedKeys = keyof typeof dummyTarget;
-  type _ExpectedOptional = Exclude<_OptionalKeys, _ProvidedKeys>;
+  // F-18 (round-2): provided optional keys are a hand list checked against
+  // the dummy target at compile time — deriving them from the target alone
+  // let a new optional member added to both interface and dummy silently
+  // vanish from the expected-optional set (never flagged). Now either side
+  // drifting without the other is a type error.
+  type _ProvidedOptionalKeys = Extract<keyof typeof dummyTarget, _OptionalKeys>;
+  const providedOptionalList = ["getLocale", "getModel", "getTheme", "getThoughtLevel", "listModels", "listThoughtLevels"] satisfies readonly _ProvidedOptionalKeys[];
+  type _ProvidedListKeys = (typeof providedOptionalList)[number];
+  const _providedExhaustive: [_ProvidedListKeys] extends [_ProvidedOptionalKeys] ? ([_ProvidedOptionalKeys] extends [_ProvidedListKeys] ? true : never) : never = true;
+  void _providedExhaustive;
+  type _ExpectedOptional = Exclude<_OptionalKeys, _ProvidedListKeys>;
   const optionalMemberList = [
     "getMode", "getCurrentModelOption", "loadSessionTranscript", "readSubagents",
     "readSubagentTranscript", "readTarget", "setTarget", "updateTargetStatus", "clearTarget",
@@ -1274,8 +1282,12 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
       // recorded (prefixed, distinguishing them from unrelated probes), so
       // production accesses — incl. computed/dynamic keys — surface in the
       // deepEqual(unexpected, []) assertions instead of passing vacuously.
+      // F-18 (round-2): known optional members absent on the dummy read as
+      // undefined WITHOUT recording — legitimate capability probes
+      // (`app?.getMode?.()`) in correct code must not fail the test. Only
+      // truly unknown members (and calls to provided dangerous methods,
+      // recorded in dummyTarget above) are unexpected.
       if (typeof prop === "string" && optionalMembers.has(prop)) {
-        unexpectedAccesses.push(`CommandCenterApp.${prop}`);
         return undefined;
       }
       unexpectedAccesses.push(String(prop));

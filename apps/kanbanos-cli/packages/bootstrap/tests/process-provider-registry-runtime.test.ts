@@ -198,8 +198,15 @@ describe("process provider registry runtime", () => {
           // snapshot has caught up to this attempt's revision; a transiently
           // mismatched stale snapshot during watcher reload is retried.
           const accountMismatch = polledAccountMismatch || (!!snap && snap.account.basedOnKanbanOSBuiltinRevision !== snap.config.kanbanosBuiltinRevision);
-          if (polledSnapshotRevision) lastStaleSnapshotRevision = polledSnapshotRevision;
-          if (!mm || (accountMismatch && snapRev === expectedRev)) {
+          // F-15 (round-2): the polled snapshot is the one the poll actually
+          // judged; a later catch-time snap may have moved past expectedRev.
+          // Fatal when either the polled or catch-time revision is exactly
+          // expectedRev with a mismatch. Keep the catch-time snapshot as the
+          // diagnostic (only fall back to the polled one when snap is absent).
+          const polledMm = polledSnapshotRevision ? /^kanbanos-builtin:(\d+):/.exec(polledSnapshotRevision) : null;
+          const polledRev = polledMm ? Number(polledMm[1]) : null;
+          if (!snap && polledSnapshotRevision) lastStaleSnapshotRevision = polledSnapshotRevision;
+          if (!mm || (accountMismatch && (snapRev === expectedRev || polledRev === expectedRev))) {
             throw new Error(
               `builtin snapshot shape regression after ${attempts} attempts (latest on disk=${String(lastStaleDiskRevision ?? "unknown")}, snapshot=${String(lastStaleSnapshotRevision ?? "none")})`,
               { cause: loopError instanceof Error ? loopError : undefined },

@@ -165,6 +165,18 @@ describe("trusted Windows pnpm path (F-11)", () => {
     // Canonical hostedtoolcache node dir still trusted.
     const hostedNode = "C:\\hostedtoolcache\\windows\\node\\20\\x64\\node.exe";
     expect(isTrustedWindowsPnpmPath("C:\\hostedtoolcache\\windows\\node\\20\\x64\\pnpm.cmd", env, hostedNode)).toBe(true);
+    // F-11 (round-2): ProgramData chocolatey nodejs dir is NOT canonical —
+    // a standard user can plant node.exe+pnpm.cmd under C:\ProgramData.
+    const pdNode = "C:\\ProgramData\\chocolatey\\lib\\nodejs\\node.exe";
+    expect(isTrustedWindowsPnpmPath("C:\\ProgramData\\chocolatey\\lib\\nodejs\\pnpm.cmd", env, pdNode)).toBe(false);
+    // F-14 (round-2): only LOCALAPPDATA set (no APPDATA/USERPROFILE coherence
+    // beyond the profile itself) still derives the profile.
+    const localOnlyEnv = { LOCALAPPDATA: "D:\\Profiles\\dev\\AppData\\Local", USERPROFILE: "D:\\Profiles\\dev" };
+    expect(isTrustedWindowsPnpmPath("D:\\Profiles\\dev\\AppData\\Local\\pnpm\\pnpm.cmd", localOnlyEnv, nodeExe)).toBe(true);
+    // F-16 (round-2): an 8.3 short-name candidate whose realpath resolves to
+    // the long trusted form is trusted via the resolved path.
+    const shortExpand = (p: string) => p.toLowerCase().startsWith("c:\\progra~1\\") ? p.replace(/progra~1/i, "Program Files") : p;
+    expect(isTrustedWindowsPnpmPath("C:\\PROGRA~1\\nodejs\\pnpm.cmd", env, nodeExe, shortExpand)).toBe(true);
   });
 
   it("F-39/F-42: ProgramData fallbacks only trusted when resolver proves installed dir exists", () => {
@@ -215,10 +227,12 @@ describe("trusted Windows pnpm path (F-11)", () => {
     const identity = (p: string) => p;
     const throwing = () => { throw new Error("ENOENT"); };
     expect(trustedWindowsWhereExePath({ SystemRoot: "C:\\Windows" }, identity)).toBe("c:\\windows\\system32\\where.exe");
-    // F-7: no resolver -> unverified lexical path -> fail closed (null).
-    expect(trustedWindowsWhereExePath({ SystemRoot: "C:\\Windows" })).toBeNull();
-    expect(trustedWindowsComSpecPath({ SystemRoot: "C:\\Windows" })).toBeNull();
-    expect(trustedWindowsComSpecPath({ SystemRoot: "C:\\Windows", ComSpec: "C:\\Windows\\System32\\cmd.exe" })).toBeNull();
+    // F-12 (round-2): explicit null resolver -> unverified -> fail closed.
+    // (Omitted resolver defaults to fs.realpathSync per contract and is
+    // platform-dependent, so it is not asserted here.)
+    expect(trustedWindowsWhereExePath({ SystemRoot: "C:\\Windows" }, null)).toBeNull();
+    expect(trustedWindowsComSpecPath({ SystemRoot: "C:\\Windows" }, null)).toBeNull();
+    expect(trustedWindowsComSpecPath({ SystemRoot: "C:\\Windows", ComSpec: "C:\\Windows\\System32\\cmd.exe" }, null)).toBeNull();
     expect(trustedWindowsWhereExePath({ SystemRoot: "C:\\Windows" }, throwing)).toBeNull();
     expect(trustedWindowsWhereExePath({}, identity)).toBeNull();
     expect(trustedWindowsComSpecPath({ SystemRoot: "C:\\Windows" }, identity)).toBe("c:\\windows\\system32\\cmd.exe");

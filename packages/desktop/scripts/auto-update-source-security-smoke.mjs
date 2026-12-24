@@ -85,6 +85,11 @@ const headerLeaks = (reqs) => reqs.flatMap((r) => Object.entries(r.headers || {}
   setPackaged(true);
   assert.equal(resolveUpdateFeedSourceFromStartupConfig({ argv: ["app", "--kanbanos-update-feed-url", evil], env: { KANBANOS_UPDATE_FEED_URL: evil } }), undefined, "packaged argv/env ignored");
   assert.equal(resolveUpdateFeedSourceFromStartupConfig({ argv: ["app", "--", "--kanbanos-update-feed-url", evil], env: {} }), undefined, "packaged after -- ignored");
+  // F-10 (round-2): restored packaged backend-override / deep-link and
+  // environment deep-link cases — none may select a feed while packaged.
+  assert.equal(resolveUpdateFeedSourceFromStartupConfig({ argv: ["app", "kanbanos://open?updateFeed=" + evil], env: {} }), undefined, "packaged deep-link ignored");
+  assert.equal(resolveUpdateFeedSourceFromStartupConfig({ argv: ["app"], env: { KANBANOS_UPDATE_FEED_URL: evil } }), undefined, "packaged env-only override ignored");
+  assert.equal(resolveUpdateFeedSourceFromStartupConfig({ argv: ["app", "--kanbanos-update-feed-url=" + evil], env: { KANBANOS_UPDATE_FEED_URL: evil } }), undefined, "packaged backend-override argv+env ignored");
   setPackaged(false);
   assert.deepEqual(resolveUpdateFeedSourceFromStartupConfig({ argv: ["app", "--kanbanos-update-feed-url", evil], env: {} }), { url: evil }, "dev argv control");
   assert.equal(resolveUpdateFeedSourceFromStartupConfig({ argv: ["app", "--", "--kanbanos-update-feed-url", evil], env: {} }), undefined, "dev after -- ignored");
@@ -92,6 +97,7 @@ const headerLeaks = (reqs) => reqs.flatMap((r) => Object.entries(r.headers || {}
   // F-3: updater class selection per mode.
   if (${JSON.stringify(m)} === "appimage") { assert.ok(fake instanceof pkg.AppImageUpdater, "appimage mode must select AppImageUpdater"); assert.equal(fake.kind, "appimage"); }
   if (${JSON.stringify(m)} === "nsis") { assert.ok(fake instanceof pkg.NsisUpdater, "nsis mode must select NsisUpdater"); assert.equal(fake.kind, "nsis"); }
+  if (${JSON.stringify(m)} === "default") { assert.ok(fake instanceof pkg.NsisUpdater, "default mode must select NsisUpdater singleton"); assert.equal(fake.kind, "nsis"); }
   const order = [];
   const settingService = { get: async () => ({}), update: async () => {} };
   await initAutoUpdater({
@@ -120,6 +126,11 @@ const headerLeaks = (reqs) => reqs.flatMap((r) => Object.entries(r.headers || {}
   await new Promise((r) => setTimeout(r, 100));
   const requests = globalThis.__smokeRequests;
   assert.deepEqual(headerLeaks(requests), [], "no Authorization/Bearer header on check or download requests");
+  // F-10 (round-2): the feed actually used for every recorded request must
+  // be the GitHub feed — a backend-origin override honoured only inside
+  // request construction (invisible in `feeds`) still fails here.
+  for (const r of requests) assert.deepEqual({ provider: r.feed?.provider, owner: r.feed?.owner, repo: r.feed?.repo }, expected, "request constructed against GitHub feed, never backend-origin override");
+  assert.deepEqual(fake.requestHeaders ?? {}, {}, "no requestHeaders set on updater");
   assert.equal(JSON.stringify(requests).includes("evil.example"), false, "evil origin never requested");
   if (secret) {
     assert.equal(JSON.stringify({ feeds, requests }).includes(secret), false, "credential never reaches feed/request");
@@ -380,28 +391,31 @@ async function runOne(entryPath, extraEnv, label) {
   }
 }
 
+// F-10 (round-2): build and run only the selected variant(s). A bare
+// invocation runs every variant (default, appimage, nsis) so AppImage
+// selection is actually exercised; --appimage/--nsis run exactly that class.
+const variants = mode === "default" ? ["default", "appimage", "nsis"] : [mode];
 const entries = {};
-for (const m of ["default", "appimage", "nsis"]) entries[m] = await buildFor(m);
+for (const m of variants) entries[m] = await buildFor(m);
 
-if (mode === "default" || mode === "appimage") {
-  // Token scenarios: present (trim), account switch (new launch, new token),
-  // logout (null), illegal chars, credential-read failure. Each is a fresh
-  // Electron process whose startup + download requests are inspected.
-  for (const kind of ["present", "switch", "logout", "illegal", "throw"]) {
-    const r = await runOne(entries[mode], { KANBANOS_SMOKE_TOKEN_SCENARIO: kind }, mode + "-token-" + kind);
-    // F-11: run every token scenario under AppImageUpdater too (no break).
-    if (mode === "appimage") assert.equal(r.fakeKind, "appimage", "appimage updater class");
-  }
-} else {
-  for (const scenario of ["recover", "invalid-native", "nonretryable", "invalid-ps", "ps-unavailable"]) {
-    const r = await runOne(entries.nsis, { KANBANOS_SMOKE_TOKEN_SCENARIO: "present", KANBANOS_SMOKE_SIG_SCENARIO: scenario }, "nsis-" + scenario);
-    assert.equal(r.fakeKind, "nsis", "nsis updater class");
-    const ev = r.events;
-    if (scenario === "recover") {
-      assert.ok(ev.indexOf("ps") >= 0 && ev.indexOf("ps") < ev.indexOf("prepare") && ev.indexOf("prepare") < ev.indexOf("quitAndInstall"), "nsis host ordering verify<prepare<quit");
-    } else {
-      assert.equal(ev.includes("quitAndInstall"), false, "nsis " + scenario + ": never installs");
-      assert.equal(ev.includes("prepare"), false, "nsis " + scenario + ": never prepares");
+for (const variant of variants) {
+  if (variant === "nsis") {
+    for (const scenario of ["recover", "invalid-native", "nonretryable", "invalid-ps", "ps-unavailable"]) {
+      const r = await runOne(entries.nsis, { KANBANOS_SMOKE_TOKEN_SCENARIO: "present", KANBANOS_SMOKE_SIG_SCENARIO: scenario }, "nsis-" + scenario);
+      assert.equal(r.fakeKind, "nsis", "nsis updater class");
+      const ev = r.events;
+      if (scenario === "recover") {
+        assert.ok(ev.indexOf("ps") >= 0 && ev.indexOf("ps") < ev.indexOf("prepare") && ev.indexOf("prepare") < ev.indexOf("quitAndInstall"), "nsis host ordering verify<prepare<quit");
+      } else {
+        assert.equal(ev.includes("quitAndInstall"), false, "nsis " + scenario + ": never installs");
+        assert.equal(ev.includes("prepare"), false, "nsis " + scenario + ": never prepares");
+      }
+    }
+  } else {
+    const expectedKind = variant === "appimage" ? "appimage" : "nsis";
+    for (const kind of ["present", "switch", "logout", "illegal", "throw"]) {
+      const r = await runOne(entries[variant], { KANBANOS_SMOKE_TOKEN_SCENARIO: kind }, variant + "-token-" + kind);
+      assert.equal(r.fakeKind, expectedKind, variant + " updater class");
     }
   }
 }
