@@ -453,7 +453,7 @@ export class AiSdkModelExecution {
                 firstSegment = decoded;
               }
             } catch {
-              throw new Error(`供应商请求 path 无效: ${parsed.pathname}`);
+              throw new Error(`供应商请求 path 无效: ${parsed.protocol}//${parsed.host}`);
             }
             if (
               firstSegment === "." ||
@@ -461,7 +461,7 @@ export class AiSdkModelExecution {
               firstSegment.includes("/") ||
               firstSegment.includes("\\")
             ) {
-              throw new Error(`供应商请求 path 无效: ${parsed.pathname}`);
+              throw new Error(`供应商请求 path 无效: ${parsed.protocol}//${parsed.host}`);
             }
             configuredBasePathValue = "";
           }

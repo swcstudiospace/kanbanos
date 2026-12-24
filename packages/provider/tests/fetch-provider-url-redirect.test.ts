@@ -209,8 +209,9 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     );
     expect(createPinnedDispatcher).toHaveBeenCalledTimes(1);
     expect(pinnedFetch.mock.calls[0]?.[0]).toBe("https://provider.example.com/v1");
-    // F-10: dispatcher is not closed until the streaming body is read.
-    expect(close).toHaveBeenCalledTimes(0);
+    // Eager close (single contract, matching the body-cancel/bodyUsed
+    // tests): graceful close drains the body, so it runs before reading.
+    expect(close).toHaveBeenCalledTimes(1);
     await expect(response.text()).resolves.toBe("ok");
     expect(response.bodyUsed).toBe(true);
     expect(close).toHaveBeenCalledTimes(1);
@@ -1128,11 +1129,18 @@ describe("fetchProviderUrl streaming redirect replay", () => {
       return new Response(null, { status: 307, headers: { location: "/v1/2" } });
     }) as typeof fetch;
     await expect(
-      fetchProviderUrl(undefined, "https://8.8.8.8/v1", {
-        method: "POST",
-        body: stream,
-        duplex: "half",
-      } as RequestInit & { duplex: "half" }),
+      fetchProviderUrl(
+        undefined,
+        "https://8.8.8.8/v1",
+        {
+          method: "POST",
+          body: stream,
+          duplex: "half",
+        } as RequestInit & { duplex: "half" },
+        // A defined non-root pin keeps this a same-service replay (not a
+        // derived-pin credential crossing), so spool overflow must throw.
+        { configuredBasePath: "/v1" },
+      ),
     ).rejects.toThrow("无法重放");
     expect(calls).toBe(1);
   });
@@ -1175,6 +1183,7 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     }
     expect(caught).not.toContain("hunter2");
     expect(caught).not.toContain("SECRET");
-    expect(caught).toContain("127.0.0.1:11434/v1");
+    expect(caught).toContain("http://127.0.0.1:11434");
+    expect(caught).not.toContain("/v1");
   });
 });

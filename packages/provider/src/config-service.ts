@@ -346,7 +346,7 @@ function assertValidLocalHost(
   try {
     parsed = new URL(value);
   } catch {
-    throw new Error(`本地供应商 baseUrl 无效: ${value}`);
+    throw new Error(`本地供应商 baseUrl 无效: ${urlLabelForError(value)}`);
   }
   const hostname = stripHostDecorations(parsed.hostname);
   const ipv4 = parseIpv4Groups(hostname);
@@ -379,7 +379,7 @@ function assertValidLocalHost(
     classification === "blocked" ||
     !(isLocalName || classification === "local")
   ) {
-    throw new Error(`本地供应商 baseUrl 无效: ${value}`);
+    throw new Error(`本地供应商 baseUrl 无效: ${urlLabelForError(value)}`);
   }
   // F-53/F-4: a literal private/loopback host alone is not enough — any
   // port/path would let a guided/imported endpoint aim the backend at
@@ -397,10 +397,10 @@ function assertValidLocalHost(
       ? 443
       : 80;
   if (!options.allowAnyPort && !LOCAL_INFERENCE_PORTS.has(effectivePort)) {
-    throw new Error(`本地供应商 baseUrl 无效: ${value}`);
+    throw new Error(`本地供应商 baseUrl 无效: ${urlLabelForError(value)}`);
   }
   if (hasEncodedPathTraversal(parsed.pathname)) {
-    throw new Error(`本地供应商 baseUrl 无效: ${value}`);
+    throw new Error(`本地供应商 baseUrl 无效: ${urlLabelForError(value)}`);
   }
   // Match the allowlist against the fully decoded path, not the raw
   // encoded pathname, so encoded traversal cannot hide outside it.
@@ -416,7 +416,7 @@ function assertValidLocalHost(
     !/^(\/(v1|v1beta|anthropic|openai))(\/.*)?$/.test(localPath) &&
     localPath !== "/api"
   ) {
-    throw new Error(`本地供应商 baseUrl 无效: ${value}`);
+    throw new Error(`本地供应商 baseUrl 无效: ${urlLabelForError(value)}`);
   }
   // F-8: normalize the returned URL to the fully decoded path the
   // allowlist was checked against, so a saved base's persisted
@@ -466,9 +466,11 @@ export function assertValidPersistedLocalBaseUrl(value: string): URL {
 /** Canonical form shared with the UI: origin + pathname with trailing slashes stripped. */
 export function normalizeLocalBaseUrl(value: string): string | null {
   try {
-    // F-8: prefill must not silently drop a grandfathered persisted template
-    // (root, /api/*, or default port); host class/traversal still enforced.
-    const parsed = assertValidPersistedLocalBaseUrl(value);
+    // Strict save-time validation (inference ports + versioned prefixes):
+    // this is the guided-save/onboarding path, so grandfathered persisted
+    // forms (custom/default port, root, /api/*) return null here while
+    // fetch-time persisted validation still allows them.
+    const parsed = assertValidLocalHost(value);
     if (parsed.search || parsed.hash) return null;
     const pathname = parsed.pathname.replace(/\/+$/, "");
     return `${parsed.origin}${pathname === "" ? "/" : pathname}`;
@@ -1044,45 +1046,12 @@ function deferPinnedDispatcherCloseUntilBodyDone(
   response: Response,
   cache: Map<string, unknown> | undefined,
 ): Response {
-  // F-10: do not close the dispatcher pool while the caller still has to read
-  // a streaming body; close when the wrapped body finishes/errors/cancels.
-  if (!cache || cache.size === 0 || !response.body) {
-    closePinnedDispatchers(cache);
-    return response;
-  }
-  const reader = response.body.getReader();
-  let closed = false;
-  const done = () => {
-    if (!closed) {
-      closed = true;
-      closePinnedDispatchers(cache);
-    }
-  };
-  const stream = new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      try {
-        const result = await reader.read();
-        if (result.done) {
-          done();
-          controller.close();
-        } else {
-          controller.enqueue(result.value);
-        }
-      } catch (error) {
-        done();
-        controller.error(error);
-      }
-    },
-    async cancel(reason) {
-      done();
-      await reader.cancel(reason).catch(() => undefined);
-    },
-  });
-  return new Response(stream, {
-    status: response.status,
-    statusText: response.statusText,
-    headers: response.headers,
-  });
+  // Eager close (single contract): graceful undici close() drains
+  // in-flight streaming bodies, so close now and return the native
+  // Response untouched — no wrapping, and no leak if the body is
+  // never read or cancelled.
+  closePinnedDispatchers(cache);
+  return response;
 }
 
 /** Host-only label for errors: never interpolates credentials, query, or a path that may embed a path-style credential (F-1/F-2). */
@@ -1302,11 +1271,10 @@ async function pinFetchTargetUnchecked(
   }
   const hookPresent = typeof options.assertDestination === "function";
   if (!hookPresent) {
-    // F-7: legacy callers that supply no pinning hooks at all keep the
-    // pre-pinning plain-fetch contract (hostname already validated by
-    // assertNotBlockedBaseUrl upstream/per-hop). Callers that do supply
-    // hooks fail closed below when they return no usable addresses.
-    return { url: rawUrl, init };
+    // Fail closed: omitting assertDestination must never fall back to a
+    // plain fetch for DNS names, which re-resolves at connect time
+    // (TOCTOU rebinding to blocked addresses) past the hostname check.
+    throw new Error(`供应商请求 DNS 未钉住校验地址: ${urlLabelForError(rawUrl)}`);
   }
   const addresses = await options.assertDestination!(new URL(rawUrl), {
     signal: hopSignal,
@@ -1392,21 +1360,16 @@ export function isPublicProviderBaseUrl(value: string): boolean {
   }
 }
 
-// F-2/F-3: anchored credential matcher. Cross-origin hops strip any header
-// that carries credentials — exact names plus suffix/keyword forms
-// (x-api-key, PRIVATE-TOKEN, X-Amz-Security-Token, x-auth-token, session…).
-// The old unanchored alternation missed those and matched substrings blindly.
-const SENSITIVE_HEADER =
-  /^(?:x[-_]?authorization|authorization|proxy-authorization|x[-_]?api[-_]?key|apikey|api[-_]?key|cookie2?|x-amz-security-token|private-token|auth|token|key|signature|(?:.*[-_]?)?(?:api[-_]?key|access[-_]?key|secret[-_]?key|internal[-_]?key|signing[-_]?key|api[-_]?secret(?:[-_]?key)?|access[-_]?token|auth[-_]?token|refresh[-_]?token|security[-_]?token|session(?:[-_]?id)?|cookie2?|credentials?|secret|password|passwd|signature|auth|token|key))$/i;
-function isSensitiveHeader(name: string): boolean {
-  return SENSITIVE_HEADER.test(name.trim());
-}
+// F-4: a credential crossing strips every non-allowlisted header. A
+// denylist keyed on credential keywords misses custom credential headers
+// (e.g. X-Access-Key-Id), so only negotiation headers survive a crossing.
+const CROSSING_ALLOWED_HEADERS = new Set(["accept", "accept-language"]);
 
 function stripSensitiveHeaders(init: RequestInit): RequestInit {
   if (!init.headers) return init;
   const headers = new Headers(init.headers);
   for (const name of [...headers.keys()]) {
-    if (isSensitiveHeader(name)) headers.delete(name);
+    if (!CROSSING_ALLOWED_HEADERS.has(name.toLowerCase())) headers.delete(name);
   }
   return withInitOverrides(init, { headers });
 }
@@ -1821,7 +1784,7 @@ export async function fetchProviderUrl(
   const decodedConfiguredBasePath =
     options.configuredBasePath === undefined ? undefined : decodePathFully(options.configuredBasePath);
   if (options.configuredBasePath !== undefined && decodedConfiguredBasePath === null) {
-    throw new Error(`供应商 configuredBasePath 无效: ${options.configuredBasePath}`);
+    throw new Error("供应商 configuredBasePath 无效");
   }
   // F-2: a defined root/empty public base must not skip the path pin.
   // Mirror the local path: resolveConfiguredBasePathPin substitutes the
@@ -1838,7 +1801,7 @@ export async function fetchProviderUrl(
     publicBasePathPin !== undefined &&
     !isPathUnderConfiguredBasePin(parsed.pathname, publicBasePathPin)
   ) {
-    throw new Error(`供应商请求 path 与配置不一致: ${parsed.pathname}`);
+    throw new Error(`供应商请求 path 与配置不一致: ${urlLabelForError(url)}`);
   }
   if (
     options.configuredOrigin &&
@@ -1972,9 +1935,11 @@ function assertValidLocalProviderConfig(config: ProviderConfig): void {
   if (typeof baseUrl !== "string" || !baseUrl) {
     throw new Error(`本地供应商 baseUrl 无效: ${urlLabelForError(String(baseUrl ?? ""))}`);
   }
-  // F-8: grandfather persisted bases (root, /api/*, default ports) on re-save;
-  // strict save-time allowlist remains in assertValidLocalBaseUrl for new imports.
-  assertValidPersistedLocalBaseUrl(baseUrl);
+  // Strict save-time validation on every production save path
+  // (replacePersonalConfig/createPersonalProvider/savePersonalProviderOverlay):
+  // inference-port allowlist + versioned-prefix rules. Grandfathered
+  // persisted bases remain fetchable via assertValidPersistedLocalBaseUrl.
+  assertValidLocalBaseUrl(baseUrl);
   // An optional API key synthesised for a keyless local template is only
   // persisted/sent to loopback endpoints; a guided/imported private-LAN
   // endpoint must not be able to harvest a reused key.
