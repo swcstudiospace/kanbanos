@@ -272,6 +272,8 @@ for (const synthetic of [
   // be swallowed, and nested braces inside ${...} must not truncate body.
   "function f(){ let q = `${a}` / 2; return { resolveKanbanOSJwtToken: 1 }; }",
   "function f(){ let s = `${ {k:1} }`; return { resolveKanbanOSJwtToken: 1 }; }",
+  "function f(){ let r = /}/; return { resolveKanbanOSJwtToken: 1 }; }",
+  "function f(){ let q = `${a}` / 2; let r = /[/]/; return { resolveKanbanOSJwtToken: 1 }; }",
 ]) {
   const synEnd = findMatchingBrace(synthetic, synthetic.indexOf("{"));
   assert.equal(
@@ -637,15 +639,19 @@ assert.doesNotMatch(
   /\bAuthorization\b|\bBearer\b|\brequestHeaders\b/,
   "F-12: no Authorization/Bearer/requestHeaders in template raw text, incl. spellings split across ${} interpolations",
 );
-assert.equal(
-  (templateJoinedSrc.match(/resolveKanbanOSJwtToken/g) ?? []).length,
-  1,
-  "F-12: resolver identifier (incl. interpolation-split spellings in templates) must appear only in its type declaration",
+// F-20: a plain mention inside template raw text (e.g. a log string
+// naming the resolver) is not executable access — count only
+// comment-stripped code with template raw blanked, and separately
+// reject executable shapes in the template-joined view.
+assert.doesNotMatch(
+  templateJoinedSrc,
+  /resolveKanbanOSJwtToken\s*\(|\.resolveKanbanOSJwtToken\b|\[\s*["'`]resolveKanbanOSJwtToken["'`]\s*\]/,
+  "F-20: no executable resolver access in template raw/interpolation-joined spellings",
 );
 assert.equal(
-  (strippedSrc.match(/resolveKanbanOSJwtToken/g) ?? []).length,
+  (stripComments(src).match(/resolveKanbanOSJwtToken/g) ?? []).length,
   1,
-  "F-12: resolver identifier must appear only in its type declaration (no destructured/bracket/aliased access anywhere)",
+  "F-20: resolver identifier must appear only in its type declaration in executable code (comments/template raw text excluded)",
 );
 assert.doesNotMatch(
   strippedSrc,
@@ -672,6 +678,22 @@ assert.doesNotMatch(
   strippedSrc,
   /(?:Author|ization|resolveKanbanOS|KanbanOSJwt|JwtToken)["'`]\s*(?:\+|,|\))\s*(?:\.join\s*\(|\+)?|\.join\s*\([^)]*(?:Author|ization)/i,
   "F-13: no fragment concatenation/join building a credential name",
+);
+// F-20: computed/Reflect/destructuring evasions the regexes above miss.
+assert.doesNotMatch(
+  strippedSrc,
+  /\bReflect\s*\.\s*get\s*\([^)]*(?:resolveKanbanOS|Authorization|options)/i,
+  "F-20: no Reflect.get resolver/Authorization access",
+);
+assert.doesNotMatch(
+  strippedSrc,
+  /\{\s*[^}]*\bresolveKanbanOSJwtToken\b/,
+  "F-20: no destructuring of the credential resolver (incl. rename)",
+);
+assert.doesNotMatch(
+  strippedSrc,
+  /\[\s*["'`][^"'`]*["'`]\s*\+\s*["'`]/,
+  "F-20: no computed bracket key built by string concatenation",
 );
 assert.equal(
   (strippedSrc.match(/verifyUpdateCodeSignature\s*=/g) ?? []).length,

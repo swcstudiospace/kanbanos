@@ -69,16 +69,16 @@ const windowsShellUnsafePattern = /[\u0000-\u0008\u000a-\u001f\u007f"`]/;
 // paired %...% whose content cannot be proven non-expanding: a leading digit
 // is the %1-%9 positional form, so %(?![0-9])[^%]+% covers every other
 // paired form regardless of name characters.
-// F-13 (this round): reject only expansion forms cmd.exe actually performs
-// in a token — paired %VAR%/%VAR:~n,m% (name may include (), -, ., / and a
-// ':' tail with spaces), paired !VAR! (delayed expansion), %% , %* / %~
-// forms, and %1-%9 (F-12: also when followed by a digit, e.g. %20 = %2 + "0").
-// A solitary '%' or '!' ("100%", "a!b", "C:\dir!tools\x")
-// is not an expansion sequence; rejecting it broke previously-working
-// win32 callers passing URLs/encoded args. Trust-path matching
-// (normalizeWindowsAbsolutePath) remains stricter (any %/!).
-const windowsShellExpansionPattern =
-  /%%|%[*~]|%[1-9]|%(?![0-9])[^%\s][^%]*%|![^\s!][^!]*!/;
+// F-13/F-14: reject paired %...% / !...! in ANY form (content may start
+// with a space or digit and may span quoted text — cmd.exe expands even
+// inside quotes), because on the joined cmd /c line two solitary
+// fragments pair across args/quotes. A SINGLE %/! per line is not a
+// paired expansion on this interactive cmd /c path (no batch %1
+// expansion), so solitary fragments pass — including %20 URL encoding
+// (previously rejected via %[1-9], a regression for URL args). Two
+// %HH encodings in one arg still pair (%20b%) and reject.
+// Trust-path matching (normalizeWindowsAbsolutePath) remains stricter.
+const windowsShellExpansionPattern = /%[^%]*%|![^!]*!/;
 const hasWindowsShellExpansion = (value) => windowsShellExpansionPattern.test(value);
 // Quote (don't reject) only what cmd.exe tokenizes/interprets bare:
 // whitespace and & | < > ^. ';' ',' '(' ')' and a leading '-' need no quoting
@@ -123,13 +123,11 @@ export function quoteArgsForWindowsShell(args, options = {}) {
   // F-12 (this round): cmd.exe expands on the joined command line, so a
   // solitary %/! in one arg can pair with a later arg (" %PATH" + "x%" ->
   // "%PATH x%"). Re-check the joined quoted line, not only each arg.
-  // F-20 (this round): check only the unquoted fragments of the joined
-  // line — a pair whose closing %/! sits inside a quoted arg (which needed
-  // quoting for spaces) must not be consumed across the quote boundary,
-  // or a legitimate solitary fragment in one arg plus a solitary % inside
-  // a later quoted arg falsely reads as one expansion. Paired forms inside
-  // a single arg were already rejected per-arg above.
-  if (quotedArgs.join(" ").split(/"[^"]*"/).some((part) => hasWindowsShellExpansion(part))) {
+  // F-13/F-14: check the WHOLE joined line including quoted fragments —
+  // cmd.exe expands %...% inside quotes too, so `%foo "a % b" bar%`
+  // pairs across the quoted segment on a real cmd.exe line. Stripping
+  // quoted fragments under-detected exactly that cross-arg pairing.
+  if (hasWindowsShellExpansion(quotedArgs.join(" "))) {
     throw new Error(
       `refusing to quote arguments forming a paired %VAR% cmd expansion on the joined command line for cmd.exe: ${JSON.stringify(quotedArgs)}`,
     );
@@ -656,10 +654,14 @@ export function resolveTrustedWindowsPnpmPath(
     if (isCanonicalNodeDir)
       roots.push({ path: nodeDir, minExtra: 1, maxExtra: isPnpmNpmTool ? 1 : 3 });
   }
-  // F-4/F-14: an explicit null resolver fails closed; omitted defaults to
-  // realpathSync above.
-  if (!resolveRealPath) return null;
+  // F-18: when the resolver throws (not-yet-installed tool, e.g. pnpm
+  // under %LOCALAPPDATA%\pnpm before first install) or is explicitly
+  // null, fall back to the lexical trusted-root check on the normalized
+  // candidate instead of failing closed — existence was only being used
+  // to reject junctions, and a not-yet-existing path has none to escape
+  // through. Installed paths still go through the realpath checks below.
   const resolveOne = (p) => {
+    if (!resolveRealPath) return null;
     try {
       const r = resolveRealPath(p);
       return typeof r === "string" ? normalize(r) : null;
@@ -668,7 +670,24 @@ export function resolveTrustedWindowsPnpmPath(
     }
   };
   const resolvedCandidate = resolveOne(normalized);
-  if (!resolvedCandidate) return null;
+  if (!resolvedCandidate) {
+    const trustedLexical = roots.some(({ path, minExtra, maxExtra }) => {
+      if (!normalized.startsWith(`${path}\\`)) return false;
+      const depth = segmentCount(normalized) - segmentCount(path);
+      if (depth < minExtra || depth > maxExtra) return false;
+      const rootSegs = segmentsOf(path);
+      if (
+        isPnpmNpmTool &&
+        rootSegs.length === 1 &&
+        (rootSegs[0] === "program files" || rootSegs[0] === "program files (x86)")
+      ) {
+        const child = segmentsOf(normalized)[1];
+        if (!["nodejs", "pnpm"].includes(child)) return false;
+      }
+      return true;
+    });
+    return trustedLexical ? normalized : null;
+  }
   // F-16: re-apply the Windows Temp/Tasks guard to the realpath-resolved
   // candidate — a trusted-root junction into Windows\Temp/Tasks (or vice
   // versa) must not bypass the lexical guard checked above.

@@ -34,10 +34,12 @@ if (process.argv.includes("--platform-leg")) {
   if (process.platform === "linux") process.argv.push("--appimage");
   else if (process.platform === "win32") process.argv.push("--nsis");
   else {
+    // F-15: fail loud on the main gate too — never SKIP+pass with zero
+    // AppImage/NSIS evidence on macOS/other runners.
     console.log(
-      `SKIP auto-update-source-security-behavioral-smoke (platform-leg): no AppImage/NSIS evidence on ${process.platform}`,
+      `FAIL auto-update-source-security-behavioral-smoke (platform-leg): no AppImage/NSIS evidence on ${process.platform} — run this gate on a Linux or win32 runner`,
     );
-    process.exit(0);
+    process.exit(1);
   }
 }
 const variant =
@@ -199,7 +201,7 @@ async function settle(predicate) {
     const held = !predicate || predicate();
     if (predicate) {
       if (held && predicateHeldSince === null) predicateHeldSince = now;
-      else if (!held) predicateHeldSince = null;
+      else if (!held) { predicateHeldSince = null; since = now; }
     }
     if (now - since >= WINDOW && (!predicate || (held && predicateHeldSince !== null && now - predicateHeldSince >= WINDOW))) break;
     if (now > deadline) throw new Error('settle timed out after 4s; state=' + last);

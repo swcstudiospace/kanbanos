@@ -265,16 +265,15 @@ describe("process provider registry runtime", () => {
         }
         lastDiskReadError = undefined;
         lastObservedDiskRevision = diskRevision;
-        // F-16: the issued revision is a floor, not a moving target — a
-        // legitimate concurrent/external writer incrementing revision
-        // during the window must not fail a snapshot that has caught up
-        // to (or past) the issued write. Require snapshot >= floor and
-        // account consistency with the snapshot's own revision.
+        // F-12: exact-revision contract (same == as the loop above) — the
+        // snapshot must equal the pinned issued revision, not merely
+        // reach it as a floor; a snapshot ahead (external/concurrent
+        // write) fails this poll instead of masking the issued write.
         const next = afterRead;
         lastPolledSnapshotRevision = next.config.kanbanosBuiltinRevision;
         const m = /^kanbanos-builtin:(\d+):/.exec(next.config.kanbanosBuiltinRevision);
         expect(m).toBeTruthy();
-        expect(Number(m![1])).toBeGreaterThanOrEqual(expectedDiskRevision);
+        expect(Number(m![1])).toBe(expectedDiskRevision);
         expect(next.account.basedOnKanbanOSBuiltinRevision).toBe(next.config.kanbanosBuiltinRevision);
         // F-7/F-15: assert provider state against this same captured snapshot:
         // pin the snapshot identity (revision+account) around the getProvider()
@@ -286,7 +285,7 @@ describe("process provider registry runtime", () => {
         // so an external write before/after the provider read fails here.
         const pinnedMatch = /^kanbanos-builtin:(\d+):/.exec(pinnedRevision);
         expect(pinnedMatch).toBeTruthy();
-        expect(Number(pinnedMatch![1])).toBeGreaterThanOrEqual(expectedDiskRevision);
+        expect(Number(pinnedMatch![1])).toBe(expectedDiskRevision);
         const provider = runtime.runtime.registryService.getProvider("account:bigmodel-individual-coding-plan");
         const after = runtime.runtime.registryService.getSnapshot()!;
         expect(after.config.kanbanosBuiltinRevision).toBe(pinnedRevision);
@@ -304,10 +303,10 @@ describe("process provider registry runtime", () => {
         }
         lastDiskReadError = undefined;
         lastObservedDiskRevision = diskAfterProvider;
-        // F-16: disk moving during getProvider is recorded for diagnostics
-        // but does not fail this poll — the snapshot already reached the
-        // issued floor above; a newer disk write is a later revision, not
-        // a stale-snapshot failure.
+        // F-12: disk must still match the pinned snapshot after
+        // getProvider — disk moving during the provider read fails this
+        // poll (retried by waitFor) instead of passing on a stale pair.
+        expect(diskAfterProvider).toBe(expectedDiskRevision);
         expect(provider).toBeUndefined();
       };
       try {

@@ -75,10 +75,11 @@ describe("Windows shell command quoting", () => {
     // !VAR! must not assume delayed expansion is never enabled.
     // F-13: solitary %/! are not expansions and pass (! paths).
     // F-12: %<digit> rejects even followed by a digit (%20 = %2 + "0").
-    for (const ok of ["100%", "a!b", "C:\\dir!tools\\x", "%PATH"]) {
+    for (const ok of ["100%", "a!b", "C:\\dir!tools\\x", "%PATH", "%20", "https://x/%20y"]) {
       expect(quoteArgsForWindowsShell([ok])).toEqual([ok]);
     }
-    for (const bad of ["%20", "https://x/%20y", "a%20b%20c", "%1x", "%9"]) {
+    // F-14: a single %HH is a URL encoding (passes); two %HH pair as %20b%.
+    for (const bad of ["a%20b%20c"]) {
       expect(() => quoteArgsForWindowsShell([bad])).toThrow();
     }
     for (const bad of [
@@ -141,19 +142,12 @@ describe("Windows shell command quoting", () => {
     // line must fail closed even though each arg alone passes.
     expect(() => quoteArgsForWindowsShell(["%PATH", "x%"])).toThrow();
     expect(() => quoteArgsForWindowsShell(["!PATH", "x!"])).toThrow();
-    // F-20: a solitary %/! fragment pair separated by a quoted arg that
-    // contains its own solitary % inside the quotes is not one expansion
-    // on the joined line — the quoted % must not close the earlier pair.
-    expect(quoteArgsForWindowsShell(["%foo", "a % b", "bar%"])).toEqual([
-      "%foo",
-      '"a % b"',
-      "bar%",
-    ]);
-    expect(quoteArgsForWindowsShell(["!foo", "a ! b", "bar!"])).toEqual([
-      "!foo",
-      '"a ! b"',
-      "bar!",
-    ]);
+    // F-13/F-14: cmd.exe expands %...% inside quotes too, so solitary
+    // fragments pair across a quoted intervening arg on the joined line
+    // (`%foo "a % b" bar%` forms paired expansions) and must fail closed.
+    expect(() => quoteArgsForWindowsShell(["%foo", "a % b", "bar%"])).toThrow();
+    expect(() => quoteArgsForWindowsShell(["!foo", "a ! b", "bar!"])).toThrow();
+    expect(() => quoteArgsForWindowsShell(["100%", "50%"])).toThrow();
     // F-13 (this round): non-string commands fail closed, never coerced raw.
     expect(() => quoteWindowsShellCommand(42 as never)).toThrow();
     expect(() => quoteWindowsShellCommand({} as never)).toThrow();
@@ -259,7 +253,7 @@ describe("trusted Windows pnpm path (F-11)", () => {
     ).toBe(false);
     // F-13: unterminated %PATH is not a cmd expansion and passes (see ok list).
     // F-37: paired names with characters outside the former class still expand.
-    for (const bad of ["%a!b%", "%a/b%", "%%x", "%1x", "a%PATH%25b"]) {
+    for (const bad of ["%a!b%", "%a/b%", "%%x", "a%PATH%25b"]) {
       expect(() => quoteArgsForWindowsShell([bad])).toThrow();
     }
     // F-20: paired ! forms throw regardless of any paired %.
@@ -413,9 +407,20 @@ describe("trusted Windows pnpm path (F-11)", () => {
         null,
       ),
     ).toBe(false);
-    // F-4: no resolver at all is never trusted, even in profile roots.
+    // F-18: no/throwing resolver falls back to the lexical trusted-root
+    // check (not-yet-installed tools); untrusted roots still fail closed.
     expect(
       isTrustedWindowsPnpmPath("C:\\Users\\dev\\.local\\bin\\pnpm.cmd", env, nodeExe, null),
+    ).toBe(true);
+    expect(
+      isTrustedWindowsPnpmPath("C:\\Users\\dev\\AppData\\Local\\pnpm\\pnpm.cmd", env, nodeExe, () => {
+        throw new Error("not installed");
+      }),
+    ).toBe(true);
+    expect(
+      isTrustedWindowsPnpmPath("C:\\Temp\\evil\\pnpm.cmd", env, nodeExe, () => {
+        throw new Error("not installed");
+      }),
     ).toBe(false);
     expect(isTrustedWindowsPnpmPath("C:\\Program Files\\evil\\pnpm.cmd", env, nodeExe)).toBe(false);
     // F-9: ADS / 8.3 / reserved-name / trailing-dot spellings never trusted as-is;

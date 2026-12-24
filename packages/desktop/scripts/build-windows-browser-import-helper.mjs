@@ -48,7 +48,19 @@ const trustedWindowsRoot = resolveTrustedWindowsSystemRoot(process.env);
 const isTrustedCscCandidate = (p, envNamed = false) => {
   void envNamed;
   if (typeof p !== "string") return null;
-  if (/[%!]/.test(p)) return null;
+  // F-17: do not reject %/! in the spelling before realpath — expand
+  // %VAR% spellings (e.g. %SystemRoot%\...csc.exe) first, then judge the
+  // RESOLVED path below (spawned path is always the resolved one). An
+  // 8.3 alias whose leaf contains %/! resolves to the canonical long
+  // form and passes; a resolved path still containing %/! cannot match
+  // the canonical regex and fails closed without a misleading error.
+  const spelled = p.includes("%")
+    ? p.replace(/%([^%]+)%/g, (_m, name) => {
+        const v = process.env[name];
+        return v === undefined ? "\0" : v;
+      })
+    : p;
+  if (spelled.includes("\0")) return null;
   // F-14 (this round): judge the RESOLVED path, not lexical equality with
   // the env-named spelling — an 8.3 short-name (…\WINDOW~1\…) or junction
   // spelling whose realpath is the canonical long form must pass (the old
@@ -56,10 +68,11 @@ const isTrustedCscCandidate = (p, envNamed = false) => {
   // set), and callers spawn the returned resolved path, never the alias.
   let resolved;
   try {
-    resolved = realpathSync(p).replace(/\//g, "\\").toLowerCase();
+    resolved = realpathSync(spelled).replace(/\//g, "\\").toLowerCase();
   } catch {
     return null;
   }
+  if (/[%!]/.test(resolved)) return null;
   if (/(?:^|\\)(?:temp|tmp)(?:\\|$)/.test(resolved)) return null;
   const m = /^([a-z]:)\\windows\\microsoft\.net\\framework(64)?\\v4\.0\.30319\\csc\.exe$/.exec(resolved);
   if (!m) return null;

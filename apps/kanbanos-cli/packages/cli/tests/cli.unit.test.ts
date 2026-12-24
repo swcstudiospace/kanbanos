@@ -1263,7 +1263,7 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
   // makes its keyof every CommandCenterApp key, so Extract would yield all
   // optional keys and _providedExhaustive would collapse to never. List-to-
   // dummy drift is still caught by the runtime Object.keys assertion below.
-  const providedOptionalList = ["getLocale", "getModel", "getTheme", "getThoughtLevel", "listModels", "listThoughtLevels"] satisfies readonly _OptionalKeys[];
+  const providedOptionalList = ["getLocale", "getModel", "getTheme", "getThoughtLevel", "listModels", "listThoughtLevels"] as const satisfies readonly _OptionalKeys[];
   type _ProvidedListKeys = (typeof providedOptionalList)[number];
   type _ProvidedOptionalKeys = _ProvidedListKeys;
   const _providedExhaustive: [_ProvidedListKeys] extends [_ProvidedOptionalKeys] ? ([_ProvidedOptionalKeys] extends [_ProvidedListKeys] ? true : never) : never = true;
@@ -1278,7 +1278,7 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
     "cancelBackgroundTask", "resumeWorkflowRun", "forkFromCheckpoint",
     "recallPreviousInputHistory", "resumeExpertWorkflow", "runExpertWorkflow", "sendInput",
     "setModel", "setThoughtLevel", "setLocale", "stopExpertWorkflow",
-  ] satisfies readonly _ExpectedOptional[];
+  ] as const satisfies readonly _ExpectedOptional[];
   type _ListKeys = (typeof optionalMemberList)[number];
   const _optionalMembersExhaustive: [_ListKeys] extends [_ExpectedOptional] ? ([_ExpectedOptional] extends [_ListKeys] ? true : never) : never = true;
   void _optionalMembersExhaustive;
@@ -1289,7 +1289,7 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
   // exhaustiveness is a compile-time check here, and the runtime key
   // assertion below then proves the dummy actually implements every listed
   // required member (`runtime` stays a dummy-only extra, checked separately).
-  const requiredMemberList = ["sessionId", "traceId", "resume", "submitPrompt"] satisfies readonly _RequiredKeys[];
+  const requiredMemberList = ["sessionId", "traceId", "resume", "submitPrompt"] as const satisfies readonly _RequiredKeys[];
   type _RequiredListKeys = (typeof requiredMemberList)[number];
   const _requiredExhaustive: [_RequiredListKeys] extends [_RequiredKeys] ? ([_RequiredKeys] extends [_RequiredListKeys] ? true : never) : never = true;
   void _requiredExhaustive;
@@ -1299,7 +1299,7 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
     "pre-login dummyTarget keys must equal provided-optional + required members",
   );
   for (const key of [...optionalMemberList, ...providedOptionalList]) {
-    assert.equal(requiredMemberList.includes(key), false, `${key} must not be both optional and required`);
+    assert.equal(requiredMemberList.includes(key as never), false, `${key} must not be both optional and required`);
   }
   assert.equal(
     optionalMemberList.filter((key) => providedOptionalList.includes(key as never)).length,

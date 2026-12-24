@@ -147,7 +147,9 @@ async function settleStartupCheck(predicate) {
     const held = !predicate || predicate();
     if (predicate) {
       if (held && predicateHeldSince === null) predicateHeldSince = now;
-      else if (!held) predicateHeldSince = null;
+      // F-19: a predicate drop resets BOTH clocks, so exit requires
+      // continuous predicate hold AND continuous stability for 1500ms.
+      else if (!held) { predicateHeldSince = null; stableSince = now; }
     }
     if (now - stableSince >= 1500 && (!predicate || (held && predicateHeldSince !== null && now - predicateHeldSince >= 1500))) break;
     if (now > deadline) throw new Error('updater state never settled; last=' + last);
