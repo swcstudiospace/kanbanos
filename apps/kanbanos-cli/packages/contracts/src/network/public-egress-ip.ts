@@ -84,28 +84,22 @@ function parseIpLiteral(value: string): {
   // serializes them to a dotted quad (F-3). Restrict to the shorthand
   // alphabet so ordinary DNS names are never rewritten.
   let bare = zoneless;
-  let canonicalized = false;
   if (/^[0-9a-fx.]+$/i.test(bare)) {
     try {
       const canonical = new URL(`http://${bare}`).hostname.toLowerCase().replace(/\.+$/, "");
       if (isIP(canonical) === 4) {
-        canonicalized = canonical !== zoneless.replace(/\.+$/, "");
         bare = canonical;
       }
     } catch {
       // Keep the bare value; its version stays 0 below.
     }
   }
-  // A dotless numeric label (`12345`, `0x08080808`, `2130706433`) is a
-  // single-label DNS name for version-keyed callers (single-label
-  // hostname checks must block it), even though the URL parser
-  // canonicalizes it to a dotted quad. Report version 0 here; the block
-  // reason below still classifies the canonicalized bare address, so an
-  // integer-form loopback stays blocked defense-in-depth.
-  const version =
-    canonicalized && !zoneless.includes(".")
-      ? (0 as IpAddressVersion)
-      : (isIP(bare) as IpAddressVersion);
+  // F-3: agree with config-service parseIpv4Groups, which canonicalizes
+  // dotless numeric forms (`2130706433`, `0x08080808`) to a dotted quad.
+  // Reporting version 0 here made version-keyed callers classify the same
+  // host differently (single-label vs public IPv4) than config-service.
+  // A dotless loopback still blocks via the canonical quad below.
+  const version = isIP(bare) as IpAddressVersion;
   return { bare, version, ipv6Groups: null };
 }
 
@@ -167,7 +161,7 @@ function parseDottedTailOctets(tail: string): readonly number[] | null {
 /** Parse an IPv6 literal (incl. dotted tail) into 8 groups, or null. */
 function parseIpv6Groups(value: string): readonly number[] | null {
   let hostname = value;
-  const dottedTail = hostname.match(/([0-9a-fA-Fx]+(?:\.[0-9a-fA-Fx]+){3,})$/);
+  const dottedTail = hostname.match(/([0-9a-fA-Fx]+(?:\.[0-9a-fA-Fx]+){3})$/);
   if (dottedTail) {
     const octets = parseDottedTailOctets(dottedTail[1]);
     if (!octets) return null;

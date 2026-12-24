@@ -127,7 +127,7 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     expect(seen.bodies).toEqual(["payload", ""]);
   });
 
-  it("pins a DNS name through createPinnedDispatcher/pinnedFetch and defers close until the body is read", async () => {
+  it("pins a DNS name through createPinnedDispatcher/pinnedFetch and closes the dispatcher eagerly (F-10)", async () => {
     const close = vi.fn(() => Promise.resolve());
     const destroy = vi.fn(() => Promise.resolve());
     const dispatcher = { close, destroy };
@@ -496,22 +496,27 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     expect(response.status).toBe(200);
   });
 
-  it("does not recurse on bodyUsed when the native Response bodyUsed getter is absent (F-6)", async () => {
+  it("fetches and closes the dispatcher when the native Response bodyUsed getter is absent (F-13)", async () => {
     const descriptor = Object.getOwnPropertyDescriptor(Response.prototype, "bodyUsed");
     if (!descriptor) return;
+    const close = vi.fn(() => Promise.resolve());
     Reflect.deleteProperty(Response.prototype, "bodyUsed");
     try {
+      const pinnedFetch = vi.fn(async () => new Response("ok"));
       const response = await fetchProviderUrl(
         undefined,
         "https://provider.example.com/v1",
         { method: "GET" },
         {
           assertDestination: async () => [{ address: "8.8.8.8", family: 4 }],
-          createPinnedDispatcher: async () => ({ close: () => Promise.resolve() }),
-          pinnedFetch: vi.fn(async () => new Response("ok")),
+          createPinnedDispatcher: async () => ({ close }),
+          pinnedFetch,
         },
       );
-      expect(() => response.bodyUsed).not.toThrow();
+      // Meaningful assertions (not a vacuous bodyUsed read): the pinned
+      // path ran, dispatcher closed eagerly, and the body still reads.
+      expect(pinnedFetch).toHaveBeenCalledTimes(1);
+      expect(close).toHaveBeenCalledTimes(1);
       await expect(response.text()).resolves.toBe("ok");
     } finally {
       Object.defineProperty(Response.prototype, "bodyUsed", descriptor);

@@ -62,15 +62,18 @@ describe("public egress IP classifier", () => {
         reason: "loopback IPv4 address",
       });
     }
-    // Dotless integer form: version-keyed callers see a single-label DNS
-    // name (version 0), but the canonical quad still blocks here.
-    expect(getIpAddressVersion("2130706433")).toBe(0);
+    // F-3: dotless integer form now agrees with config-service (version 4);
+    // a non-public canonical quad still blocks, a public one does not.
+    expect(getIpAddressVersion("2130706433")).toBe(4);
     expect(getPublicEgressIpBlockReason("2130706433")).toMatchObject({
       reason: "loopback IPv4 address",
     });
-    expect(getIpAddressVersion("12345")).toBe(0);
-    expect(getIpAddressVersion("0x08080808")).toBe(0);
+    expect(getIpAddressVersion("12345")).toBe(4);
+    expect(getIpAddressVersion("0x08080808")).toBe(4);
     expect(getPublicEgressIpBlockReason("0x08080808")).toBeUndefined();
+    expect(getPublicEgressIpBlockReason("100.64.0.1")).toMatchObject({
+      reason: "carrier-grade NAT IPv4 address",
+    });
   });
 
   it("allows public IPv4 shorthand and trailing-dot forms (F-3/F-24)", () => {
@@ -99,6 +102,14 @@ describe("public egress IP classifier", () => {
       reason: "unparseable IPv6 address",
     });
     expect(getPublicEgressIpBlockReason("::ffff:999.1.1.1")).toMatchObject({
+      reason: "unparseable IPv6 address",
+    });
+    // F-2: fail-closed (not a canonicalized loopback) for hex-integer and
+    // out-of-range dotted tails.
+    expect(getPublicEgressIpBlockReason("::ffff:0x7f000001")).toMatchObject({
+      reason: "unparseable IPv6 address",
+    });
+    expect(getPublicEgressIpBlockReason("::ffff:0177.0.0.256")).toMatchObject({
       reason: "unparseable IPv6 address",
     });
   });

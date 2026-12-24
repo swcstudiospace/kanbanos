@@ -119,7 +119,10 @@ async function resolvePublicEgressAddresses(
 }
 
 function normalizeHostname(hostname: string): string {
-  return normalizeIpAddressLiteral(hostname);
+  // F-12: normalizeIpAddressLiteral lowercases and strips trailing FQDN
+  // dots (so METADATA.GOOGLE.INTERNAL. hits the exact-name block); also
+  // fold %25 to % so zone-id detection is encoding-independent.
+  return normalizeIpAddressLiteral(hostname).replace(/%25/gi, "%");
 }
 
 function getBlockedHostnameReason(hostname: string): string | undefined {

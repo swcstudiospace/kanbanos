@@ -378,9 +378,10 @@ export class AiSdkModelExecution {
           // port/path (host class/traversal still checked, origin +
           // configured base path pinned below). Strict port/path
           // allowlists apply at config-save time, not here.
-          assertValidPersistedLocalBaseUrl(trimmedBaseUrl);
+          // F-4: pin from the validator-normalized (decoded-path) URL, not
+          // a second un-normalized parse of the raw persisted string.
+          const configured = assertValidPersistedLocalBaseUrl(trimmedBaseUrl);
           isLocal = true;
-          const configured = new URL(trimmedBaseUrl);
           // URL.origin normalizes explicit default ports, so :80 vs
           // implicit compare equal here.
           configuredOrigin = configured.origin;
@@ -446,6 +447,12 @@ export class AiSdkModelExecution {
           try {
             configured = new URL(trimmedBaseUrl);
           } catch {
+            throw new Error(`供应商 baseURL 无效: ${trimmedBaseUrl}`);
+          }
+          // F-4: a base carrying query/fragment/credentials failed local
+          // validation for those parts; never fall through as a public base
+          // (downstream origin+pathname checks would silently strip them).
+          if (configured.search || configured.hash || configured.username || configured.password) {
             throw new Error(`供应商 baseURL 无效: ${trimmedBaseUrl}`);
           }
           // F-7: fail closed for local-looking bases that failed the local
@@ -524,6 +531,10 @@ export class AiSdkModelExecution {
         duoDecodedPath !== null &&
         !hasEncodedTraversalForPin(parsed.pathname) &&
         duoDecodedPath.replace(/\\/g, "/").startsWith("/ai/v1/proxy/anthropic/") &&
+        // F-5: an empty segment (//) lets a downstream normalizer collapse
+        // the path past the pin; require no empty segment past the prefix.
+        !duoDecodedPath.replace(/\\/g, "/").split("/").slice(4).includes("") &&
+        duoDecodedPath.replace(/\\/g, "/").length > "/ai/v1/proxy/anthropic/".length &&
         pinnedOrigin !== undefined &&
         pinnedOrigin === "https://gitlab.com";
       if (!isLocal && pinnedOrigin && parsedOrigin !== pinnedOrigin && !isGitLabDuoRewrite) {
@@ -904,7 +915,8 @@ function isChatGptBaseUrl(baseURL: string | undefined): boolean {
 function isGitLabComBaseUrl(baseURL: string | undefined): boolean {
   if (!baseURL) return false;
   try {
-    return normalizeProviderOrigin(new URL(baseURL).origin) === "https://gitlab.com";
+    // F-5: exact hostname only (no trailing-dot alias) for the PAT exchange.
+    return new URL(baseURL).hostname === "gitlab.com" && new URL(baseURL).origin === "https://gitlab.com";
   } catch {
     return false;
   }

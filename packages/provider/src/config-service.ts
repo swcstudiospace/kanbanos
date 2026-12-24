@@ -116,7 +116,7 @@ function parseIpv4Groups(hostname: string): readonly number[] | null {
 
 function parseIpv6Groups(hostnameRaw: string): readonly number[] | null {
   let hostname = hostnameRaw;
-  const dottedTail = hostname.match(/([0-9a-fA-Fx]+(?:\.[0-9a-fA-Fx]+){3,})$/);
+  const dottedTail = hostname.match(/([0-9a-fA-Fx]+(?:\.[0-9a-fA-Fx]+){3})$/);
   if (dottedTail) {
     const octets = parseIpv4Groups(dottedTail[1]);
     if (!octets || dottedTail.index === 0 || hostname[dottedTail.index - 1] !== ":") return null;
@@ -618,6 +618,28 @@ async function dispatchFetch(
 ): Promise<Response> {
   const dispatcher = (init as RequestInit & { dispatcher?: unknown }).dispatcher;
   if (dispatcher !== undefined) {
+    // F-9: undici fetch reads dispatcher from a plain init object, not an
+    // expando on a Request; flatten Request inputs so pinning is not lost.
+    if (typeof Request !== "undefined" && init instanceof Request) {
+      const plain: RequestInit & { dispatcher?: unknown } = {
+        method: init.method,
+        headers: init.headers,
+        signal: init.signal,
+        redirect: init.redirect,
+        credentials: init.credentials,
+        cache: init.cache,
+        mode: init.mode,
+        referrer: init.referrer,
+        referrerPolicy: init.referrerPolicy,
+        integrity: init.integrity,
+        keepalive: init.keepalive,
+        dispatcher,
+      };
+      if (init.body) plain.body = init.body;
+      if (init.body instanceof ReadableStream) (plain as { duplex?: string }).duplex = "half";
+      if (!options.pinnedFetch) throw new Error(`供应商请求 dispatcher 无法兑现 DNS 钉住: ${url}`);
+      return options.pinnedFetch(url, plain);
+    }
     if (options.pinnedFetch) return options.pinnedFetch(url, init);
     throw new Error(`供应商请求 dispatcher 无法兑现 DNS 钉住: ${url}`);
   }
@@ -656,6 +678,8 @@ function normalizeProviderInit(
   let request: Request = merged;
   const body: unknown = merged.body ?? undefined;
   if (body instanceof ReadableStream && merged.method !== "GET" && merged.method !== "HEAD") {
+    // F-9: a locked Request body makes tee() throw an opaque TypeError.
+    if ((body as ReadableStream<Uint8Array>).locked) throw new Error("供应商请求 body 已被消费");
     const [first, second] = (body as ReadableStream<Uint8Array>).tee();
     reusableBody = second;
     request = new Request(merged, {
@@ -814,12 +838,10 @@ function closePinnedDispatchers(cache: Map<string, unknown> | undefined): void {
   }
 }
 
-/** Close pinned dispatchers eagerly and return the native Response
- * untouched. Wrapping the body in a new ReadableStream/Response leaked
- * dispatchers when a caller abandoned the response without reading or
- * cancelling, and dropped native Response behaviours. Graceful undici
- * close() drains in-flight streaming bodies instead of aborting them,
- * so eager (unawaited) close is safe and needs no deferral. */
+/** F-10: close pinned dispatchers eagerly (despite the defer* name kept
+ * for call-site stability) and return the native Response untouched.
+ * Graceful undici close() drains in-flight streaming bodies, so eager
+ * unawaited close is safe; wrapping/leaking on abandonment is avoided. */
 function deferPinnedDispatcherCloseUntilBodyDone(
   response: Response,
   cache: Map<string, unknown> | undefined,
@@ -1652,7 +1674,9 @@ export class ProviderConfigService implements ProviderSource<ProviderConfigSnaps
           );
         } else {
           assertNotBlockedBaseUrl(rule.config.api?.baseUrl);
-          if (template) assertNotBlockedBaseUrl(template.config.api?.baseUrl);
+          // F-7: only the effective (template-overlaid) baseUrl is authoritative;
+          // a template default the rule overrides with a public baseUrl must
+          // not reject the whole import.
           assertNotBlockedBaseUrl(effective.api?.baseUrl);
         }
       }
