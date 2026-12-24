@@ -98,7 +98,6 @@ import {
   getSubstrateAttachStatus,
   getToolkitSnapshot,
   hasLiveSubstrateMcpEntry,
-  isLiveSubstrateMcpEntryStillPresent,
   liveSubstrateMcpEntryNames,
   pauseSubstrateSteering,
   receiveSubstrateSteering,

@@ -353,18 +353,25 @@ export function resolveEffectiveMcpConfiguration(input: {
       const decoded = decodeURIComponent(s);
       if (decoded !== s && basicTokenRef(decoded)) return true;
     } catch { /* not url-encoded */ }
-    // base64/hex-encoded whole values
-    const trimmed = s.trim();
-    if (/^[A-Za-z0-9+/=_-]+$/.test(trimmed) && trimmed.length >= 8) {
-      try {
-        const asText = Buffer.from(trimmed, "base64url").toString("utf8");
-        if (basicTokenRef(asText)) return true;
-      } catch { /* ignore */ }
+    // F-4: decode every embedded base64/hex run, not only whole values — a
+    // labelled/shifted encoding (e.g. Bearer <base64('x:'+token)> or JSON-
+    // embedded base64 with a 1-2 byte prefix) is misaligned vs the standalone
+    // encoding, but decoding the run itself yields text containing the token.
+    for (const match of s.matchAll(/[A-Za-z0-9+/=_-]{8,}/g)) {
+      const cand = match[0];
+      for (let off = 0; off < Math.min(4, cand.length); off += 1) {
+        const slice = cand.slice(off);
+        if (slice.length < 8) continue;
+        try {
+          if (basicTokenRef(Buffer.from(slice, "base64url").toString("utf8"))) return true;
+        } catch { /* ignore */ }
+        if (off > 0) break; // offset 0 (exact run) plus one shifted retry bounds cost/false positives
+      }
     }
-    if (/^[0-9a-fA-F]+$/.test(trimmed) && trimmed.length >= 16 && trimmed.length % 2 === 0) {
+    for (const match of s.matchAll(/[0-9a-fA-F]{16,}/g)) {
+      const cand = match[0].length % 2 === 0 ? match[0] : match[0].slice(1);
       try {
-        const asText = Buffer.from(trimmed, "hex").toString("utf8");
-        if (basicTokenRef(asText)) return true;
+        if (basicTokenRef(Buffer.from(cand, "hex").toString("utf8"))) return true;
       } catch { /* ignore */ }
     }
     return false;

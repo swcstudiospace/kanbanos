@@ -274,7 +274,7 @@ const defaultProbe: SubstrateProbe = async (url, timeoutMs, token, serverKeyFing
     const parsed = assertLoopbackHttpUrl(url);
     if (token === undefined || token === "") return false;
     agent = new Agent({ keepAlive: true, maxSockets: 1 });
-    const nonce = randomBytes(32).toString("hex");
+    const nonce = randomBytes(32).toString("base64url");
     const response = await substrateHttpRoundTrip(
       agent,
       parsed,
@@ -411,7 +411,7 @@ const defaultRegister: SubstrateRegister = async ({ sessionId, url, token, timeo
   const agent = new Agent({ keepAlive: true, maxSockets: 1 });
   try {
     const verifyResponder = async (expectedSocket?: Socket): Promise<SubstrateHttpResponse & { readonly nonce: string }> => {
-      const nonce = randomBytes(32).toString("hex");
+      const nonce = randomBytes(32).toString("base64url");
       const challenge = await substrateHttpRoundTrip(
         agent,
         parsed,
@@ -936,12 +936,17 @@ export class SubstrateSessionRegistry {
     return this.#toggleEnabled && (this.#deps.enabled?.() ?? true);
   }
 
+  /** F-6: a supplied credential dep is authoritative — its undefined (host env omitted the token) must not resurrect process.env. Only an absent dep falls back to process.env. */
+  #credentialToken(): string | undefined {
+    return this.#deps.credential !== undefined ? this.#deps.credential() : process.env[SUBSTRATE_TOKEN_ENV_VAR];
+  }
+
   #hasCredential(record: SessionRecord): boolean {
     if (record.credentialRejected) return false;
     // F-44: a present credential value counts even when a decoupled
     // hasCredential() says false — otherwise a usable credential is stranded
     // in needs-credentials without ever being probed/registered.
-    const token = this.#deps.credential?.() ?? process.env[SUBSTRATE_TOKEN_ENV_VAR];
+    const token = this.#credentialToken();
     if (token !== undefined && token !== "") return true;
     if (this.#deps.hasCredential !== undefined) return this.#deps.hasCredential();
     return false;
@@ -1042,7 +1047,7 @@ export class SubstrateSessionRegistry {
     // F-3: a scheduled retry (empty-token path below) may recover once the credential
     // value appears, even though credentialRejected made #hasCredential() false.
     if (record.credentialRejected) {
-      const rawToken = this.#deps.credential?.() ?? process.env[SUBSTRATE_TOKEN_ENV_VAR];
+      const rawToken = this.#credentialToken();
       if (rawToken !== undefined && rawToken !== "") record.credentialRejected = false;
     }
     if (!this.#hasCredential(record)) {
@@ -1134,7 +1139,7 @@ export class SubstrateSessionRegistry {
     // F-4: re-read the credential value at attach time; an empty/absent token (race or
     // decoupled hasCredential/credential deps) fails closed instead of tokenless register.
     // F-2: the token also feeds the probe's HMAC responder proof (never the bearer itself).
-    const registerToken = this.#deps.credential?.() ?? process.env[SUBSTRATE_TOKEN_ENV_VAR];
+    const registerToken = this.#credentialToken();
     // F-44: empty/absent token at register time is needs-credentials regardless
     // of the injected probe (the default probe also returns false for it,
     // which previously misclassified this as offline).

@@ -259,7 +259,10 @@ function createConfigView(
       // window would receive the prepared session. Provably distinct
       // (non-7410) or URL-less user entries are kept, per
       // removeSubstrateMcpEntry's policy.
-      const staleServers = (current.servers as Record<string, McpServerConfig | undefined>) ?? {};
+      // F-5: the whole revocation scan below walks a possibly caller-mutated
+      // snapshot; guard it so a throwing getter/proxy serves last-good instead of throwing out of getSnapshot/listen.
+      let staleServers: Record<string, McpServerConfig | undefined> = {};
+      try { staleServers = (current.servers as Record<string, McpServerConfig | undefined>) ?? {}; } catch { staleServers = {}; }
       // Gate strictly on the canonical predicate: it already covers a
       // URL-less bearer-bearing survivor and a URL-less explicit-remote
       // ({type:'http'}) entry that defaults to 7410. A transport-undefined
@@ -270,15 +273,25 @@ function createConfigView(
       // aliases, matching resolveEffectiveMcpConfiguration, so a stale entry
       // bearing the token (or an alias holding it) under a renamed header
       // with no literal 'SUBSTRATE_TOKEN' string is still stripped.
-      const substrateOpts = {
-        tokenValues: [env["SUBSTRATE_TOKEN"], process.env["SUBSTRATE_TOKEN"]].filter(
-          (v): v is string => typeof v === "string" && v !== "",
-        ),
-        envVarValues: env === process.env ? env : { ...process.env, ...env },
-      };
+      let substrateOpts: { tokenValues: string[]; envVarValues: Record<string, string | undefined> };
+      try {
+        substrateOpts = {
+          tokenValues: [env["SUBSTRATE_TOKEN"], process.env["SUBSTRATE_TOKEN"]].filter(
+            (v): v is string => typeof v === "string" && v !== "",
+          ),
+          envVarValues: env === process.env ? env : { ...process.env, ...env },
+        };
+      } catch { substrateOpts = { tokenValues: [], envVarValues: {} }; }
       // F-3: strip EVERY built-in-shaped entry (any name), not only 'substrate'.
-      const strippedNames = Object.keys(staleServers).filter((name) => isBuiltInSubstrateMcpEntry(staleServers[name], substrateOpts));
+      // F-5: per-name/key guards — a throwing getter/proxy on the mutated snapshot must not escape this catch.
+      let strippedNames: string[] = [];
+      try {
+        strippedNames = Object.keys(staleServers).filter((name) => {
+          try { return isBuiltInSubstrateMcpEntry(staleServers[name], substrateOpts); } catch { return false; }
+        });
+      } catch { strippedNames = []; }
       if (strippedNames.length > 0) {
+        try {
         lastRawSnapshot = undefined;
         const servers = { ...(current.servers as Record<string, McpServerConfig>) };
         for (const name of strippedNames) delete servers[name];
@@ -296,17 +309,21 @@ function createConfigView(
             notifyListeners();
           });
         }
+        } catch { /* F-5: serve last-good if the mutated snapshot cannot be rebuilt */ }
       }
       // F-83: a failing prepare/key must not break external-store reads or the
       // entry.listen callback — serve the last good snapshot and retry next read.
       // F-4: log once per distinct persistent failure, not on every read.
-      const failureKey = `${error instanceof Error ? error.name : typeof error}:${error instanceof Error ? error.message : String(error)}`;
+      let failureKey = "";
+      try { failureKey = `${error instanceof Error ? error.name : typeof error}:${error instanceof Error ? error.message : String(error)}`; } catch { failureKey = "unknown"; }
       if (failureKey !== lastRefreshFailureKey) {
         lastRefreshFailureKey = failureKey;
-        logger?.warn("MCP configuration snapshot refresh failed; serving last good snapshot", {
-          event: "kanbanos_protocol.mcp_config.refresh_failed",
-          errorType: error instanceof Error ? error.name : typeof error,
-        });
+        try {
+          logger?.warn("MCP configuration snapshot refresh failed; serving last good snapshot", {
+            event: "kanbanos_protocol.mcp_config.refresh_failed",
+            errorType: error instanceof Error ? error.name : typeof error,
+          });
+        } catch { /* F-5: a throwing logger must not escape getSnapshot/listen */ }
       }
     } finally {
       refreshing = false;

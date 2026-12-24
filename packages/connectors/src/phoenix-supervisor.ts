@@ -323,9 +323,17 @@ function scrubbedBaseEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
     if (upper === "HOME") continue;
     if (upper === "PATH") {
       if (value === undefined || /[\u0000-\u001F\u007F]/.test(value)) continue;
-      const SAFE_PATH_DIRS = new Set(["/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin", "/opt/homebrew/bin", "/opt/local/bin"]);
-      const safe = value.split(/[:;]/).map((e) => e.trim()).filter((e) => SAFE_PATH_DIRS.has(e));
-      if (safe.length > 0) env[key] = safe.join(":");
+      // F-2: Windows PATH entries are ';'-separated drive paths — a POSIX-only allowlist/split dropped every entry on win32, leaving no PATH.
+      const winLike = process.platform === "win32" || /[A-Za-z]:\\/.test(value);
+      if (winLike) {
+        const WIN_SAFE = /^[a-z]:\\windows(?:\\system32(?:\\wbem|\\windowspowershell\\v1\.0)?|\\syswow64)?$|^c:\\program files(?: \(x86\))?\\nodejs$/;
+        const safe = value.split(";").map((e) => e.trim().replace(/\\+$/, "")).filter((e) => WIN_SAFE.test(e.toLowerCase()));
+        if (safe.length > 0) env[key] = safe.join(";");
+      } else {
+        const SAFE_PATH_DIRS = new Set(["/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin", "/opt/homebrew/bin", "/opt/local/bin"]);
+        const safe = value.split(":").map((e) => e.trim()).filter((e) => SAFE_PATH_DIRS.has(e));
+        if (safe.length > 0) env[key] = safe.join(":");
+      }
       continue;
     }
     const isLc = PHOENIX_LC_ALLOWLIST.has(upper);
@@ -716,6 +724,13 @@ export class PhoenixSupervisor {
         if (await portInUse(this.#preferredPort)) {
           port = await this.#ephemeralPort();
           source = "fallback";
+          this.#portSource = source;
+          this.#chosenPort = port;
+        }
+      } else if ((outcome.kind === "exited" || outcome.kind === "timeout" || outcome.kind === "squatted") && source === "fallback") {
+        // F-3: the pre-flight ephemeral port may be squatted in the gap before the child binds it; re-pick a fresh ephemeral port instead of rebinding the squatted one every attempt.
+        if (await portInUse(port)) {
+          port = await this.#ephemeralPort();
           this.#portSource = source;
           this.#chosenPort = port;
         }
