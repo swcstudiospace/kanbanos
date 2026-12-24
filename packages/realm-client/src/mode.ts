@@ -98,10 +98,25 @@ export function stripPrototypeMutatorEnvKeys(result: Record<string, string | und
 export function stripRealmDisableEnvKeys(result: Record<string, string | undefined>): void {
   stripPrototypeMutatorEnvKeys(result);
   let bulkValue = "";
+  // F-6 round-2: cross-key state — normalised tokens contributed by earlier
+  // bulk keys (deduped against later variants) and the separator that
+  // followed the last kept token of the accumulated value (join separator
+  // for the next key, instead of a hardcoded ",").
+  const seenFromPreviousBulkKeys = new Set<string>();
+  let bulkTrailingSeparator = "";
   let sawBulkDisableList = false;
   let sawRealmLikeBulkToken = false;
   const undefinedBulkKeys: string[] = [];
-  for (const key of Object.keys(result)) {
+  // F-6 round-2: deterministic merge order independent of Object.keys
+  // insertion order — canonical bulk key first, then variants sorted by
+  // (lower-cased, exact) key spelling.
+  const orderedKeys = Object.keys(result).sort((a, b) => {
+    const rank = (k: string): number => (k === REALM_DISABLE_CONNECTORS_ENV_KEY ? 0 : 1);
+    const la = a.toLowerCase();
+    const lb = b.toLowerCase();
+    return rank(a) - rank(b) || (la < lb ? -1 : la > lb ? 1 : a < b ? -1 : a > b ? 1 : 0);
+  });
+  for (const key of orderedKeys) {
     const lower = key.toLowerCase();
     if (REALM_DISABLE_ENV_KEY_SET.has(lower)) {
       delete result[key];
@@ -128,10 +143,14 @@ export function stripRealmDisableEnvKeys(result: Record<string, string | undefin
         cluster: number;
         intraSeparator: string;
         clusterSeparator: string;
+        leadingSeparator: string;
       }[] = [];
+      let previousSeparator = "";
       for (let index = 0, cluster = 0; index < parts.length; index += 2, cluster++) {
         const token = parts[index] ?? "";
         const separator = parts[index + 1] ?? "";
+        const leadingSeparator = previousSeparator;
+        previousSeparator = separator;
         if (token.length === 0) continue;
         // `;` is not a separator (F-4): judge the whole token, so
         // `swarm;realm` stays one verbatim non-Realm token exactly as the
@@ -155,9 +174,21 @@ export function stripRealmDisableEnvKeys(result: Record<string, string | undefin
           // F-6: punctuation-only tokens (`___`, `---`) are non-Realm tokens
           // preserved verbatim (collector returns them verbatim); only empty
           // separator artifacts above drop.
-          kept.push({ text: subToken, cluster, intraSeparator, clusterSeparator: separator });
+          kept.push({ text: subToken, cluster, intraSeparator, clusterSeparator: separator, leadingSeparator });
         }
       }
+      // F-6 round-2: drop tokens already contributed by an earlier bulk
+      // key (normalised comparison, so canonical "swarm" suppresses a
+      // later variant "SWARM"); duplicates within this single key are
+      // preserved exactly as before.
+      const keptAfterCrossKeyDedup = kept.filter(
+        (entry) => !seenFromPreviousBulkKeys.has(normalizeConnectorDisableAttemptId(entry.text)),
+      );
+      for (const entry of kept) {
+        seenFromPreviousBulkKeys.add(normalizeConnectorDisableAttemptId(entry.text));
+      }
+      kept.length = 0;
+      kept.push(...keptAfterCrossKeyDedup);
       let rebuilt = "";
       for (let keptIndex = 0; keptIndex < kept.length; keptIndex++) {
         const entry = kept[keptIndex]!;
@@ -170,10 +201,21 @@ export function stripRealmDisableEnvKeys(result: Record<string, string | undefin
         }
         rebuilt += entry.text;
       }
-      bulkValue =
-        bulkValue.length > 0 && rebuilt.length > 0
-          ? `${bulkValue.replace(/[,\s;]+$/, "")},${rebuilt}`
-          : bulkValue + rebuilt;
+      if (rebuilt.length > 0) {
+        const lastKept = kept[kept.length - 1]!;
+        if (bulkValue.length > 0) {
+          // F-6 round-2: join with an original separator (the one leading
+          // this key's first kept token, else the separator that followed
+          // the accumulated value's last kept token), never a hardcoded
+          // "," regardless of the originals.
+          const joinSeparator =
+            kept[0]!.leadingSeparator || bulkTrailingSeparator || ",";
+          bulkValue += joinSeparator + rebuilt;
+        } else {
+          bulkValue = rebuilt;
+        }
+        bulkTrailingSeparator = lastKept.clusterSeparator || lastKept.intraSeparator || "";
+      }
       delete result[key];
     }
   }
@@ -593,7 +635,15 @@ export function applyRealmEnvOverlay(
   if (routed === "read_only") effective = "read_only";
   else if (plan.offHonoured || routed === "off") effective = "off";
   else if (routed === "on")
-    effective = callerClaim === "off" && options?.hasStartupRealmPlugin !== true ? "read_only" : "on";
+    // F-5 round-2: a caller `off` synthesises a `read_only` claim here only
+    // when the caller explicitly has no startup plugin (`=== false`, which
+    // makes the entrypoint provision a backing per-session plugin). With a
+    // startup plugin — explicit `true`, or omitted by a direct caller that
+    // shares that plugin — the routed `on` stands, so the env never
+    // advertises `read_only` backed by a plugin built with routed `on`
+    // (mirrors the read_only-narrowing suppression above).
+    effective =
+      callerClaim === "off" && options?.hasStartupRealmPlugin === false ? "read_only" : "on";
   if (effective === undefined) delete result[REALM_ENV_KEY];
   else result[REALM_ENV_KEY] = realmModeEnvValue(effective);
   return result;

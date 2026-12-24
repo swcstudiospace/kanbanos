@@ -389,11 +389,14 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
         applyRealmEnvOverlay({ kanbanos_realm: "on", Kanbanos_Realm: "" }, unsetPlan),
     ).toBe(false);
 
-    // F-4: off+on mixed variants claim off (read_only > off > on), and
-    // the overlay agrees per plan: routed on/missing -> read_only,
-    // honoured dev off -> off, unset -> stripped.
+    // F-4/F-5 round-2: off+on mixed variants claim off (read_only > off >
+    // on). The overlay synthesises read_only for a routed-on plan only
+    // with an explicit no-startup-plugin caller; omitted/true keeps the
+    // routed `on` the shared startup plugin was built with.
     const mixedOffOn = { KANBANOS_REALM: "on", kanbanos_realm: "off" };
-    expect(applyRealmEnvOverlay(mixedOffOn, onPlan)[REALM_ENV_KEY]).toBe("read_only");
+    expect(applyRealmEnvOverlay(mixedOffOn, onPlan, { hasStartupRealmPlugin: false })[REALM_ENV_KEY]).toBe("read_only");
+    expect(applyRealmEnvOverlay(mixedOffOn, onPlan)[REALM_ENV_KEY]).toBe("on");
+    expect(applyRealmEnvOverlay(mixedOffOn, onPlan, { hasStartupRealmPlugin: true })[REALM_ENV_KEY]).toBe("on");
     expect(applyRealmEnvOverlay(mixedOffOn, undefined)[REALM_ENV_KEY]).toBe("read_only");
     expect(applyRealmEnvOverlay(mixedOffOn, devOffPlan)[REALM_ENV_KEY]).toBe("off");
     expect(REALM_ENV_KEY in applyRealmEnvOverlay(mixedOffOn, unsetPlan)).toBe(false);
@@ -472,6 +475,14 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
     );
     expect("kanbanos_disable_connectors" in variantBulk).toBe(false);
     expect(REALM_DISABLE_CONNECTORS_ENV_KEY in variantBulk).toBe(false);
+    // F-6 round-2: overlapping tokens across case-variant bulk keys are
+    // deduped (canonical first, deterministic order regardless of
+    // insertion order); within-key duplicates above stay preserved.
+    const crossKey = applyRealmEnvOverlay(
+      { kanbanos_disable_connectors: "SWARM,core", KANBANOS_DISABLE_CONNECTORS: "swarm" },
+      unsetPlan,
+    );
+    expect(crossKey[REALM_DISABLE_CONNECTORS_ENV_KEY]).toBe("swarm,core");
     // F-4: strip-before-lowercase (collector order) — U+0130 lowercases to
     // `i` + combining dot, so lower-casing first would keep these tokens.
     expect(

@@ -65,7 +65,10 @@ export function collectConnectorDisableAttempts(input: {
       const truthy = Object.keys(env).some(
         (key) => key.toLowerCase() === lowerName && isTruthyEnv(env[key]),
       );
-      if (truthy) attempts.push({ id: id.toLowerCase(), source: `env:${name}` });
+      // F-4 round-2: verbatim CONNECTOR_IDS element (F-8 invariant) — toggle
+      // consumers must see the same casing as every other source; audit
+      // normalisation happens downstream, not here.
+      if (truthy) attempts.push({ id, source: `env:${name}` });
     }
   }
   const argv = input.argv ?? [];

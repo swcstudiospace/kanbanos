@@ -1072,9 +1072,12 @@ describe("needsPerSessionRealmPlugin (F-4)", () => {
       needsPerSessionRealmPlugin({ sessionEnv: { KANBANOS_REALM: "on" }, offHonoured: false, hasStartupRealmPlugin: false }),
     ).toBe(true);
     expect(
-      // F-10: unset alone never provisions (degrade instead of bricking).
+      // F-7 round-2: unset behind a non-honoured-off, plugin-less startup
+      // (plugin-creation failure behind a kept unset plan) provisions, so
+      // buildPerSessionRealmEnv pins it read_only with a backing plugin
+      // instead of leaving a dangling provision-derived claim.
       needsPerSessionRealmPlugin({ sessionEnv: {}, offHonoured: false, hasStartupRealmPlugin: false }),
-    ).toBe(false);
+    ).toBe(true);
     expect(
       needsPerSessionRealmPlugin({ sessionEnv: {}, offHonoured: true, hasStartupRealmPlugin: false }),
     ).toBe(false);
@@ -1251,6 +1254,29 @@ describe("per-session Realm plugin env/options binding (F-4/F-5)", () => {
     await disposePerSessionRealmPlugin(plugins2, plugin2);
     expect(plugins2).toEqual([]);
     expect(closes).toBe(2);
+  });
+
+  it("F-8 round-2: frozen app.close beforeExit fallback is removed once the plugin is disposed, with no re-close", async () => {
+    let closes = 0;
+    const plugin = { close: async () => { closes++; } };
+    const plugins: { close(): Promise<void> }[] = [plugin];
+    const app: { close?: () => Promise<void> } = {};
+    Object.defineProperty(app, "close", {
+      value: async () => undefined,
+      writable: false,
+      configurable: false,
+      enumerable: true,
+    });
+    const beforeCount = process.listenerCount("beforeExit");
+    bindPerSessionRealmPluginToAppClose({ app, sessionRealmPlugins: plugins, plugin });
+    expect(process.listenerCount("beforeExit")).toBe(beforeCount + 1);
+    // Repeated failed bindings for the same plugin do not accumulate.
+    bindPerSessionRealmPluginToAppClose({ app, sessionRealmPlugins: plugins, plugin });
+    expect(process.listenerCount("beforeExit")).toBe(beforeCount + 1);
+    expect(await disposePerSessionRealmPlugin(plugins, plugin)).toBe(true);
+    expect(process.listenerCount("beforeExit")).toBe(beforeCount);
+    expect(closes).toBe(1);
+    expect(plugins).toEqual([]);
   });
 
   it("F-3: cleared-disposal guard throws when re-dispose still reports incomplete, and passes when it completes", async () => {

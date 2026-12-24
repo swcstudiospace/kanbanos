@@ -316,14 +316,18 @@ export function needsPerSessionRealmPlugin(input: {
   const claimedMode = perSessionRealmClaim(input.sessionEnv);
   if (claimedMode === "read_only" || claimedMode === "on") return true;
   if (claimedMode === "off") return !input.offHonoured;
-  // Unset (F-10): never provision for an unset claim alone. Behind a
-  // honoured-off startup the host ports own the session; on a
-  // routing/plugin-creation failure path the overlay already pins the
-  // session to `read_only` (claimed above) or leaves it unset, and
-  // re-attempting per-session provisioning for every unset session
-  // would brick all sessions on a transient plugin-creation throw
-  // instead of degrading to a plugin-less session. Degrade, don't throw.
-  return false;
+  // Unset: behind a honoured-off startup the host ports own the session,
+  // so no plugin is needed. Otherwise (no startup plugin, not
+  // honoured-off) this session reached here only on a routing/plugin-
+  // creation failure path: a routing failure's missing plan already pins
+  // `read_only` in the overlay (claimed `read_only` above), while a
+  // plugin-creation failure behind a kept unset plan leaves the claim
+  // unset — downstream would then provision-derive `on` with no plugin
+  // behind it (the dangling claim this helper exists to prevent).
+  // Provisioning here lets `buildPerSessionRealmEnv` pin the unset claim
+  // to `read_only` fail-closed with a backing plugin, so env and plugin
+  // always agree.
+  return !input.offHonoured;
 }
 
 /**
@@ -422,6 +426,22 @@ const pendingPerSessionCloses = new WeakMap<object, Promise<void>>();
 /** F-4: resolves only after the settlement handler has run, so shared waiters reading the WeakSets after awaiting it observe the actual close outcome, not timing-dependent state. */
 const settledPerSessionCloses = new WeakMap<object, Promise<void>>();
 const successfullyDisposedPerSessionPlugins = new WeakSet<object>();
+/** F-8 round-2: callbacks fired once when a plugin is successfully disposed (any path), so `beforeExit` fallbacks can unregister instead of accumulating. */
+const perSessionPluginDisposedHooks = new WeakMap<object, Set<() => void>>();
+/** F-8 round-2: at most one registered `beforeExit` fallback handler per plugin, across repeated bindings. */
+const perSessionFallbackHandlers = new WeakMap<object, () => void>();
+function notifyPerSessionPluginDisposed(plugin: object): void {
+  const hooks = perSessionPluginDisposedHooks.get(plugin);
+  if (hooks === undefined) return;
+  perSessionPluginDisposedHooks.delete(plugin);
+  for (const hook of hooks) {
+    try {
+      hook();
+    } catch {
+      // Notification only; disposal already succeeded.
+    }
+  }
+}
 /** Close succeeded but registry removal may still be pending (e.g. frozen array): retry removal without re-closing. */
 const closedPerSessionPlugins = new WeakSet<object>();
 const attemptedPerSessionDisposals = new WeakSet<object>();
@@ -492,6 +512,7 @@ export async function disposePerSessionRealmPlugin(
     if (removeFromRegistry()) {
       attemptedPerSessionDisposals.delete(plugin);
       successfullyDisposedPerSessionPlugins.add(plugin);
+      notifyPerSessionPluginDisposed(plugin);
       return true;
     }
     return false;
@@ -622,7 +643,10 @@ export async function disposePerSessionRealmPlugin(
       }
       attemptedPerSessionDisposals.delete(plugin);
       closedPerSessionPlugins.add(plugin);
-      if (removeFromRegistry()) successfullyDisposedPerSessionPlugins.add(plugin);
+      if (removeFromRegistry()) {
+        successfullyDisposedPerSessionPlugins.add(plugin);
+        notifyPerSessionPluginDisposed(plugin);
+      }
     },
     () => {
       if (pendingPerSessionCloses.get(plugin) === closing) {
@@ -743,6 +767,27 @@ export function bindPerSessionRealmPluginToAppClose(input: {
   // close). A secondary `app.close()` shares `pendingDisposal` instead
   // of starting a second in-flight close while it is still running.
   let pendingDisposal: Promise<void> | undefined;
+  // F-8 round-2: the registered `beforeExit` fallback (if any), removable
+  // once this plugin is disposed by any path (app close, startup sweep,
+  // or the fallback itself) via the disposal hooks in `disposePerSessionRealmPlugin`.
+  let fallbackHandler: (() => void) | undefined;
+  const unregisterFallbackDisposal = (): void => {
+    if (fallbackHandler === undefined) return;
+    const handler = fallbackHandler;
+    fallbackHandler = undefined;
+    try {
+      if (perSessionFallbackHandlers.get(input.plugin) === handler) {
+        perSessionFallbackHandlers.delete(input.plugin);
+      }
+    } catch {
+      // Non-object plugin: nothing was ever recorded.
+    }
+    try {
+      process.removeListener("beforeExit", handler);
+    } catch {
+      // Best-effort; a later `process.once` fire still no-ops when disposed (registry check below).
+    }
+  };
   const schedulePendingPluginDisposal = (): void => {
     if (pendingDisposal !== undefined) return;
     pendingDisposal = disposePerSessionRealmPlugin(input.sessionRealmPlugins, input.plugin, input.onError, {
@@ -856,13 +901,49 @@ export function bindPerSessionRealmPluginToAppClose(input: {
   // exit as the fallback registration (plugin stays in the registry
   // for the sweep regardless).
   const registerFallbackDisposal = (): void => {
+    if (fallbackHandler !== undefined) return;
     try {
-      process.once("beforeExit", () => {
+      if (perSessionFallbackHandlers.has(input.plugin)) return;
+    } catch {
+      // Non-object plugin: WeakMap cannot key it; fall through to local guard.
+    }
+    try {
+      const handler = (): void => {
+        unregisterFallbackDisposal();
+        // Already disposed/removed by an earlier path: never re-close or
+        // re-report for an already-disposed plugin.
+        let stillRegistered = true;
+        try {
+          stillRegistered = input.sessionRealmPlugins.includes(input.plugin);
+        } catch {
+          stillRegistered = true;
+        }
+        if (!stillRegistered) return;
         void disposePerSessionRealmPlugin(input.sessionRealmPlugins, input.plugin, input.onError, {
           closeTimeoutMs: input.closeTimeoutMs ?? 1000,
         }).catch(() => undefined);
-      });
+      };
+      fallbackHandler = handler;
+      try {
+        perSessionFallbackHandlers.set(input.plugin, handler);
+      } catch {
+        // Non-object plugin: local guard above still applies.
+      }
+      process.once("beforeExit", handler);
+      // Remove the listener as soon as disposal succeeds by any path, so
+      // repeated sessions never accumulate `beforeExit` listeners. Note
+      // `beforeExit` cannot guarantee async disposal completes — this is
+      // best-effort only; the startup registry sweep remains primary.
+      try {
+        const hooks =
+          perSessionPluginDisposedHooks.get(input.plugin) ?? new Set<() => void>();
+        hooks.add(unregisterFallbackDisposal);
+        perSessionPluginDisposedHooks.set(input.plugin, hooks);
+      } catch {
+        // Non-object plugin: the handler's registry check still applies.
+      }
     } catch {
+      fallbackHandler = undefined;
       // Best-effort fallback; the startup registry sweep remains.
     }
   };
