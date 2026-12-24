@@ -319,6 +319,12 @@ describe("PhoenixSupervisor", () => {
     }
   }, 15_000);
 
+  it("F-10: binaryArgs carrying bearer/header material are rejected at construction", () => {
+    expect(
+      () => new PhoenixSupervisor({ binaryPath: process.execPath, binaryArgs: ["--authorization=Bearer x"] }),
+    ).toThrow(/binaryArgs/);
+  });
+
   it("restart after stop generates a fresh bearer and resets the launch cap", async () => {
     const stub = makeStub();
     const supervisor = supervisorFor(stub, "good", { preferredPort: await freePort() });

@@ -181,8 +181,19 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-/** F-6: host secret-shaped env keys never enter the Phoenix child (tokens must not mix). */
-const PHOENIX_ENV_SECRET_PATTERN = /token|secret|password|passwd|credential|api[_-]?key|private[_-]?key/i;
+/** F-6/F-10: secret-shaped keys never enter the Phoenix child. Denylist plus any
+ *  `*_KEY`/`*_AUTH`/`*_BEARER`/`*_SESSION`/`*_COOKIE`-suffixed key (e.g. OPENAI_KEY). */
+const PHOENIX_ENV_SECRET_PATTERN =
+  /token|secret|password|passwd|credential|api[_-]?key|private[_-]?key|access[_-]?key|aws_|(^|_)(key|auth|bearer|session|cookie)(_|$)/i;
+/** F-10: bearer material must never travel in argv (spec forbids); reject at construction/spawn. */
+const PHOENIX_ARGS_BEARER_PATTERN = /bearer|authorization|KANBANOS_SWARM_BEARER_TOKEN/i;
+function assertBinaryArgsClean(args: readonly string[], bearerToken?: string): void {
+  for (const arg of args) {
+    if (PHOENIX_ARGS_BEARER_PATTERN.test(arg) || (bearerToken !== undefined && bearerToken !== "" && arg.includes(bearerToken))) {
+      throw new Error("phoenix binaryArgs must not contain bearer/header material; the bearer travels by env only");
+    }
+  }
+}
 function scrubbedBaseEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(base)) {
@@ -244,6 +255,8 @@ export class PhoenixSupervisor {
   #inFlightDrained: (() => void) | null = null;
   #startPromise: Promise<void> | null = null;
   #stopRequested = false;
+  /** F-1: bumped by start/drain/stop; a crash-relaunch captured under an older generation must not spawn after drain/stop settled. */
+  #lifecycleGeneration = 0;
 
   constructor(options: PhoenixSupervisorOptions) {
     const preferredPort = options.preferredPort ?? PHOENIX_PREFERRED_PORT;
@@ -252,6 +265,7 @@ export class PhoenixSupervisor {
     }
     this.#binaryPath = options.binaryPath;
     this.#binaryArgs = options.binaryArgs ?? [];
+    assertBinaryArgsClean(this.#binaryArgs);
     this.#preferredPort = preferredPort;
     this.#readyTimeoutMs = options.readyTimeoutMs ?? PHOENIX_READY_TIMEOUT_MS;
     this.#readyProbeIntervalMs = Math.min(
@@ -383,6 +397,7 @@ export class PhoenixSupervisor {
       return this.status();
     }
     this.#stopRequested = false;
+    this.#lifecycleGeneration += 1;
     this.#failureReason = null;
     this.#failureRetryable = false;
     this.#launchAttempts = 0;
@@ -413,6 +428,7 @@ export class PhoenixSupervisor {
       return;
     }
     this.#stopRequested = true;
+    this.#lifecycleGeneration += 1; // F-1: invalidate any crash-relaunch captured before drain
     this.#phase = "draining";
     if (this.#inFlight > 0) {
       await Promise.race([
@@ -441,6 +457,7 @@ export class PhoenixSupervisor {
   /** Immediate stop (app quit after drain, cleanup): terminate only the tracked child, revoke the bearer. */
   async stop(): Promise<void> {
     this.#stopRequested = true;
+    this.#lifecycleGeneration += 1; // F-1: invalidate any crash-relaunch captured before stop
     // F-4: same own-promise guard as drain() — never lose a relaunch loop's reference.
     while (this.#startPromise !== null) {
       const pending = this.#startPromise;
@@ -581,6 +598,8 @@ export class PhoenixSupervisor {
 
   async #launchOnce(port: number, bearer: BearerHandle): Promise<LaunchOutcome> {
     const header = bearer.authorizationHeader();
+    assertBinaryArgsClean(this.#binaryArgs, header?.slice("Bearer ".length)); // F-10: re-check against the live bearer
+    const generation = this.#lifecycleGeneration;
     const child = spawn(this.#binaryPath, [...this.#binaryArgs], {
       env: {
         ...this.#baseEnv,
@@ -613,7 +632,8 @@ export class PhoenixSupervisor {
     let ready = false;
     const handlePostReadyCrash = () => {
       if (!ready) return;
-      if (this.#child === child && this.#phase === "listening" && !this.#stopRequested) {
+      // F-1: only relaunch if no drain/stop/start superseded this launch generation.
+      if (this.#child === child && this.#phase === "listening" && !this.#stopRequested && this.#lifecycleGeneration === generation) {
         this.#child = null;
         this.#port = null;
         this.#bearer.revoke();
@@ -630,7 +650,7 @@ export class PhoenixSupervisor {
     };
     child.once("exit", handlePostReadyCrash);
 
-    const probe = this.#probeUntilReady(port, header, () => exited);
+    const probe = this.#probeUntilReady(port, header, () => exited, child);
     const outcome = await Promise.race([
       probe,
       childSettled.then((): LaunchOutcome => {
@@ -676,7 +696,12 @@ export class PhoenixSupervisor {
     port: number,
     header: string | null,
     isExited: () => boolean,
+    expectedChild: ChildProcess,
   ): Promise<LaunchOutcome> {
+    // F-1: pin identity to the spawned child captured at launch, never this.#child at probe time.
+    const expectedPid = expectedChild.pid === undefined ? null : String(expectedChild.pid);
+    const childStillOurs = () =>
+      expectedPid !== null && this.#child === expectedChild && !isExited() && expectedChild.exitCode === null && expectedChild.signalCode === null;
     const deadline = Date.now() + this.#readyTimeoutMs;
     while (Date.now() < deadline) {
       if (isExited() || this.#stopRequested) return { kind: "exited" };
@@ -698,21 +723,38 @@ export class PhoenixSupervisor {
           const expectedBuf = Buffer.from(expected);
           const proofOk =
             proofBuf.length === expectedBuf.length && timingSafeEqual(proofBuf, expectedBuf);
-          const pidOk = pid !== undefined && this.#child?.pid !== undefined && pid === String(this.#child.pid);
-          if (!proofOk || !pidOk || isExited()) {
+          const pidOk = pid !== undefined && pid === expectedPid;
+          if (!proofOk || !pidOk || !childStillOurs()) {
             await sleep(this.#readyProbeIntervalMs);
             continue;
           }
           const authenticated = (await this.#probeOnce(port, header, budget())).status;
-          // F-2: a 401 from a port our child no longer owns (it exited on a bind
-          // collision; a squatter now answers) is exited+collision, not terminal
-          // bearer_rejected — check child liveness before deciding.
           if (authenticated === 401) {
-            if (isExited() || this.#child?.exitCode !== null && this.#child?.exitCode !== undefined) return { kind: "exited" };
+            if (!childStillOurs()) return { kind: "exited" };
             return { kind: "bearer_rejected" };
           }
-          if (authenticated >= 200 && authenticated < 300 && !isExited() && this.#child !== null && this.#child.exitCode === null) {
-            return { kind: "ready" };
+          if (authenticated >= 200 && authenticated < 300 && childStillOurs()) {
+            // F-1 TOCTOU: re-challenge after the authenticated 200 and require the
+            // same pid-bound proof again, so a squatter that took the port in the
+            // gap (child crashed/exited) cannot be reported ready.
+            const nonce2 = randomBytes(32).toString("hex");
+            const recheck = await this.#probeOnce(port, null, budget(), { [PHOENIX_CHALLENGE_HEADER]: nonce2 });
+            const proof2Header = recheck.headers[PHOENIX_PROOF_HEADER];
+            const proof2 = Array.isArray(proof2Header) ? proof2Header[0] : proof2Header;
+            const pid2Header = recheck.headers[PHOENIX_PID_HEADER];
+            const pid2 = Array.isArray(pid2Header) ? pid2Header[0] : pid2Header;
+            const expected2 = createHmac("sha256", header.slice("Bearer ".length)).update(nonce2).digest("hex");
+            const proof2Buf = Buffer.from(typeof proof2 === "string" ? proof2.toLowerCase() : "");
+            const expected2Buf = Buffer.from(expected2);
+            if (
+              recheck.status === 401 &&
+              pid2 === expectedPid &&
+              proof2Buf.length === expected2Buf.length &&
+              timingSafeEqual(proof2Buf, expected2Buf) &&
+              childStillOurs()
+            ) {
+              return { kind: "ready" };
+            }
           }
         }
       } catch {

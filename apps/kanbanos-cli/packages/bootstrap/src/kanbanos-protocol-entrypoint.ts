@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { createNodePluginAdapter } from "@kanbanos/adapters/plugins";
 import {
   REALM_ENV_KEY,
@@ -1508,7 +1509,9 @@ export async function runKanbanOSProtocolAgent(
               // so publishes for the evicted session do not refresh a deleted session.
               try {
                 await serverForCleanup?.evictSessionForFailedMcpRevocation(status.sessionId);
-                if (!isCurrent()) return;
+                // F-11: eviction is terminal for this session and endSession already
+                // deleted the epoch entry, so isCurrent() is necessarily false here;
+                // clean the markers unconditionally instead of gating on it.
                 substrateMcpTrustedBySession.delete(status.sessionId);
                 substrateMcpEpochBySession.delete(status.sessionId);
               } catch (evictError) {
@@ -2117,242 +2120,11 @@ export async function runKanbanOSProtocolAgent(
             shadowedBuiltins: [...aggregate.shadowedBuiltins],
           });
         }
-        const ultrathinkState = connectorBoot?.snapshot()?.ultrathink.status.state;
-        const ultrathinkEnabled = ultrathinkState === "ready" || ultrathinkState === "degraded";
-        // F-1: app env 同样过启动期 plan 净化。原始 `appOptions.env` 里带的
-        // KANBANOS_REALM（哪怕配伪造的 KANBANOS_RUNTIME_ENV=development）不得
-        // 在下游子进程复活启动期已被剥离的值；详见 `applyRealmEnvOverlay`。
-        const appEnv = applyRealmEnvOverlay(
-          { ...telemetryEnv, ...appOptions.env },
-          appRealmEnvPlan,
-          // A honoured-off startup never creates `realmPlugin`; passing
-          // only `realmPlugin !== undefined` lets a caller `read_only`
-          // narrowing survive the overlay so a per-session plugin is
-          // provisioned for it below.
-          { hasStartupRealmPlugin: realmPlugin !== undefined },
-        );
-        // Record per-session Realm-disable attempts from the raw caller env
-        // (before/without relying on the stripped session env, mirroring
-        // startup): the overlay above strips those keys, but the audit
-        // trail must still land through the plugin seam or warn sink.
-        const warnPerSessionRealmDisableAttempt = (source: string, offHonoured: boolean) => {
-          logger.warn("Realm connector disable attempt (no Realm plugin registered)", {
-            event: "kanbanos_protocol.realm_env.disable_attempt",
-            module: "bootstrap.kanbanos_protocol",
-            source,
-            offHonoured,
-          });
-        };
-        const recordedPerSessionRealmDisableAttempts: string[] = [];
-        // Hoisted outside the try (as for collectedRealmDisableAttempts at
-        // startup) so the catch retry can reference it even when
-        // collectConnectorDisableAttempts itself throws (then undefined).
-        let perSessionDisableAttempts: ReturnType<typeof collectConnectorDisableAttempts> | undefined;
-        const collectPerSessionDisableAttempts = () =>
-          collectMergedPerSessionDisableAttempts(telemetryEnv, appOptions.env);
-        try {
-          perSessionDisableAttempts = collectPerSessionDisableAttempts();
-          if (
-            perSessionDisableAttempts.some(
-              (attempt) => normalizeConnectorDisableAttemptId(attempt.id) === "realm",
-            )
-          ) {
-            recordProtocolRealmDisableAttempts({
-              attempts: perSessionDisableAttempts,
-              realmPlugin,
-              offHonoured: appRealmEnvPlan?.offHonoured ?? false,
-              warn: warnPerSessionRealmDisableAttempt,
-              onRecorded: (source, id) =>
-                recordedPerSessionRealmDisableAttempts.push(
-                  `${source}\0${normalizeConnectorDisableAttemptId(id)}`,
-                ),
-            });
-          }
-        } catch (failure) {
-          try {
-            logger.warn("Per-session Realm connector disable attempt recording failed", {
-              event: "kanbanos_protocol.realm_env.disable_attempt.record_failed",
-              module: "bootstrap.kanbanos_protocol",
-              errorType: failure instanceof Error ? failure.name : typeof failure,
-            });
-          } catch {
-            // Best-effort reporting; the warn-sink retry below is attempted regardless.
-          }
-          // F-4: when the startup plugin's `recordDisableAttempt` throws
-          // mid-loop, retry the throwing attempt and all remaining ones
-          // through the warn sink (mirroring the startup failure path);
-          // `alreadyRecorded` skips the sources that already landed via
-          // `onRecorded`, so the audit trail is neither lost nor duplicated.
-          recordProtocolRealmDisableAttemptsOnFailure({
-            attempts: perSessionDisableAttempts,
-            collectAttempts: collectPerSessionDisableAttempts,
-            alreadyRecorded: recordedPerSessionRealmDisableAttempts,
-            offHonoured: appRealmEnvPlan?.offHonoured ?? false,
-            warn: warnPerSessionRealmDisableAttempt,
-            onFailure: (recordFailure) => {
-              logger.warn("Per-session Realm connector disable attempt recording failed", {
-                event: "kanbanos_protocol.realm_env.disable_attempt.record_failed",
-                module: "bootstrap.kanbanos_protocol",
-                errorType:
-                  recordFailure instanceof Error ? recordFailure.name : typeof recordFailure,
-              });
-            },
-          });
-        }
-        // Use the returned env itself (never spread as an overlay): when
-        // enabled it overwrites any pre-seeded host to `kanbanos`, when
-        // disabled the key is deleted from this record.
-        let sessionEnv = resolveUltrathinkHostEnv(appEnv, ultrathinkEnabled);
-        if (telemetryDeviceMid) {
-          sessionEnv.KANBANOS_TELEMETRY_DEVICE_MID = telemetryDeviceMid;
-        }
-        // F-4: a caller `read_only` narrowing of a honoured-off startup gets
-        // `read_only` env semantics, but startup-global registration skipped
-        // the Realm plugin entirely. Provision a per-session plugin (with the
-        // narrowed child env) so the session env never claims an isolation
-        // layer that does not exist; a creation failure throws and fails
-        // session creation closed instead of degrading to plugin-less.
-        // F-5: copy the caller's options without mutating them, preserving
-        // any caller/host-supplied `realmPlugin`; a per-session plugin
-        // overrides it below only when one is provisioned.
-        let appOptionsWithPerSessionRealmPlugin = withPerSessionRealmPlugin(appOptions, undefined);
-        let perSessionRealmPlugin: ReturnType<typeof createRealmPlugin> | undefined;
-        if (
-          needsPerSessionRealmPlugin({
-            sessionEnv,
-            offHonoured: appRealmEnvPlan?.offHonoured ?? false,
-            hasStartupRealmPlugin: realmPlugin !== undefined,
-          })
-        ) {
-          // F-4: provision from the session's claimed mode (not a forced
-          // `read_only` from the raw startup env), so an `on`/unset claim on
-          // the routing/plugin-creation-failure path keeps its semantics.
-          // F-5: recover the routed claim from the plan-overlaid `appEnv`:
-          // the ultrathink step above deleted a routed `on`, so deriving the
-          // claim (and hence the downgrade warn) from `sessionEnv` alone
-          // would lose it and pin `read_only` instead of preserving `on`.
-          const claimedRealmMode =
-            perSessionRealmClaim(sessionEnv) ?? perSessionRealmClaim(appEnv);
-          const narrowedRealmEnv = buildPerSessionRealmEnv({
-            sessionEnv,
-            plan: appRealmEnvPlan,
-            preUltrathinkEnv: appEnv,
-          });
-          let effectiveRealmMode = perSessionRealmClaim(narrowedRealmEnv);
-          // Guard: never provision concurrently with the cleared startup
-          // plugin's close. Awaiting its bounded disposal (then a bounded
-          // re-dispose that awaits any retained pending close) serializes
-          // the two lifecycle paths without reintroducing an indefinite
-          // hang when the retained close never settles.
-          if (clearedRealmDisposalPlugin !== undefined) {
-            await assertClearedRealmDisposalSettled({
-              clearedDisposal: clearedRealmDisposal,
-              redispose: () =>
-                disposePerSessionRealmPlugin(
-                  sessionRealmPlugins,
-                  clearedRealmDisposalPlugin!,
-                  clearedRealmDisposalOnError,
-                  { closeTimeoutMs: 1000 },
-                ),
-            });
-          }
-          perSessionRealmPlugin = createRealmPlugin({
-            workspaceRoot: options.cwd ?? process.cwd(),
-            env: narrowedRealmEnv,
-            logger,
-            // F-3: honour this overlay pin (caller narrowing / missing-plan /
-            // unset-failure) in the plugin's resolved mode, matching the
-            // `read_only` the session env advertises.
-            honourExplicitReadOnly: true,
-          });
-          sessionRealmPlugins.push(perSessionRealmPlugin);
-          // F-7: do NOT replay per-session disable attempts through this
-          // plugin's recordDisableAttempt seam — they were already recorded
-          // above through the warn sink (no startup plugin in this branch).
-          // Replaying would land the same source in both audit channels and
-          // double-count attempts meant to count once.
-          // F-4: write the plugin's effective mode into the session env so
-          // it cannot advertise `on`/unset while backed by a different-mode
-          // plugin. F-5: do not mutate `appOptions`; the plugin is passed
-          // through the new options object below instead.
-          // F-5: narrow from the plugin's actual resolved mode() when it
-          // exposes one (provision failure on->read_only, or not-yet-probed
-          // fail-closed read_only), never the env claim alone.
-          let pluginModeFn: unknown;
-          try {
-            pluginModeFn = (perSessionRealmPlugin as { mode?: unknown }).mode;
-          } catch {
-            pluginModeFn = undefined;
-          }
-          const hasPluginModeFn = typeof pluginModeFn === "function";
-          // F-5: await the first probe (`ready`) before reading `mode()`:
-          // synchronously after creation a non-DISABLED plugin's mode is
-          // always `undefined`, which would fail-close the session env to
-          // `read_only` even when the plugin settles to `on` behind a
-          // deliberately kept claimed `on`/unset env.
-          const resolvedPluginMode = await resolvePerSessionRealmPluginMode(
-            perSessionRealmPlugin,
-          );
-          sessionEnv = narrowSessionEnvToRealmEnv(
-            sessionEnv,
-            narrowedRealmEnv,
-            hasPluginModeFn ? { resolvedMode: resolvedPluginMode } : undefined,
-          );
-          effectiveRealmMode = perSessionRealmClaim(sessionEnv);
-          appOptionsWithPerSessionRealmPlugin = withPerSessionRealmPlugin(
-            appOptionsWithPerSessionRealmPlugin,
-            perSessionRealmPlugin,
-          );
-          const downgraded =
-            claimedRealmMode !== undefined && claimedRealmMode !== effectiveRealmMode;
-          // F-3: these warns are best-effort diagnostics only. The plugin is
-          // already pushed above but the `createKanbanOSApp` try/catch below
-          // has not started, so an unwrapped warn throw would abort session
-          // creation and strand the plugin until the startup finally sweep,
-          // bypassing that catch's immediate disposal. Swallow warn failures
-          // so provisioning proceeds and the plugin is bound to the app close
-          // (or disposed by the creation-failure catch) as usual.
-          try {
-          if (downgraded) {
-            // Distinct failure signal: never claim a honoured-off narrowing
-            // for a claim the overlay had to downgrade (e.g. missing plan).
-            logger.warn(
-              "Per-session Realm plugin provisioned with a downgraded mode (fail-closed); session claim was not honoured as claimed",
-              {
-                event: "kanbanos_protocol.realm_env.per_session_plugin_downgraded",
-                module: "bootstrap.kanbanos_protocol",
-                claimedRealmMode,
-                effectiveRealmMode: effectiveRealmMode ?? "unset",
-              },
-            );
-          } else if (appRealmEnvPlan?.offHonoured) {
-            logger.warn(
-              "Provisioned a per-session Realm plugin for a read_only-narrowed session in a honoured-off startup",
-              {
-                event: "kanbanos_protocol.realm_env.narrowed_session_plugin_provisioned",
-                module: "bootstrap.kanbanos_protocol",
-                claimedRealmMode: claimedRealmMode ?? "unset",
-                effectiveRealmMode: effectiveRealmMode ?? "unset",
-              },
-            );
-          } else {
-            logger.warn(
-              "Provisioned a per-session Realm plugin on the Realm routing/plugin-creation failure path, retaining the claimed mode",
-              {
-                event: "kanbanos_protocol.realm_env.per_session_plugin_provisioned_failure_path",
-                module: "bootstrap.kanbanos_protocol",
-                claimedRealmMode: claimedRealmMode ?? "unset",
-                effectiveRealmMode: effectiveRealmMode ?? "unset",
-              },
-            );
-          }
-          } catch {
-            // Best-effort reporting (F-3); provisioning continues above.
-          }
-        }
-        let createdApp: Awaited<ReturnType<typeof createKanbanOSApp>>;
-        try {
-          createdApp = await createKanbanOSApp({
+        // F-5: resolve the session id here, once, so the env getter below never
+        // depends on appOptions.sessionId being assigned (or mutable) after creation.
+        const resolvedSessionId = appOptions.sessionId ?? randomUUID();
+        return createKanbanOSApp({
+          sessionId: resolvedSessionId,
           ...applyProtocolProviderRegistry(
             applyProtocolPresentationSurface(appOptionsWithPerSessionRealmPlugin, presentationSurface),
             activeProviderRegistryRuntime.runtime.registryService,
@@ -2400,7 +2172,7 @@ export async function runKanbanOSProtocolAgent(
               // (F-69) likewise gets no entry until its own session verifies.
               get: () => {
                 if (!substrateEnabledFlag) return "0";
-                const sid = appOptions.sessionId;
+                const sid = resolvedSessionId;
                 if (sid === undefined || substrateRegistry.getStatus(sid) === undefined) return "0";
                 return substrateRegistry.hasVerifiedAttach(sid) ? "1" : "0";
               },

@@ -226,10 +226,25 @@ export function resolveEffectiveMcpConfiguration(input: {
 }): { configuredServers: Record<string, McpServerConfig>; mcp: McpConfigurationSnapshot } {
   // F-51: JS callers may pass null/non-object server maps; `"substrate" in null` and
   // spreading nullish values throw. Normalize every map to a plain object (or absent) once.
-  const asRecord = (value: unknown): Record<string, McpServerConfig> | undefined =>
-    value !== null && typeof value === "object" && !Array.isArray(value)
-      ? (value as Record<string, McpServerConfig>)
-      : undefined;
+  const asRecord = (value: unknown): Record<string, McpServerConfig> | undefined => {
+    if (value === null || typeof value !== "object") return undefined;
+    // F-8: normalize array-shaped maps from JS callers ([name, config] pairs or
+    // {name|id, ...config} entries) instead of silently dropping them.
+    if (Array.isArray(value)) {
+      const out: Record<string, McpServerConfig> = {};
+      for (const item of value) {
+        if (Array.isArray(item) && typeof item[0] === "string" && item[1] !== null && typeof item[1] === "object") {
+          out[item[0]] = item[1] as McpServerConfig;
+        } else if (item !== null && typeof item === "object") {
+          const rec = item as Record<string, unknown>;
+          const name = typeof rec["name"] === "string" ? rec["name"] : typeof rec["id"] === "string" ? rec["id"] : undefined;
+          if (name !== undefined) out[name] = item as McpServerConfig;
+        }
+      }
+      return out;
+    }
+    return value as Record<string, McpServerConfig>;
+  };
   const pluginServers = asRecord(input.pluginServers);
   const explicitServers = asRecord(input.explicit?.servers ?? input.servers);
   const builtInServers = asRecord(input.builtInServers);
@@ -240,6 +255,12 @@ export function resolveEffectiveMcpConfiguration(input: {
     ...explicitServers,
     ...builtInServers,
   };
+  // F-8: never hand out a shared/cached entry object for the substrate server —
+  // clone it so downstream mutation cannot leak a stale built-in entry into a
+  // later (e.g. non-protocol, substrateEnabled===undefined) configuration.
+  if (configured["substrate"] !== undefined) {
+    configured["substrate"] = { ...configured["substrate"] };
+  }
   // F-14/F-67/F-70: toggle-off eviction is shape/address-based, never provenance-based.
   // removeSubstrateMcpEntry's unified predicate evicts any same-address (7410) or
   // SUBSTRATE_TOKEN-bearing substrate entry regardless of plugin/built-in/explicit

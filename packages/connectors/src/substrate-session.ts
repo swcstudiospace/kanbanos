@@ -193,6 +193,7 @@ const defaultProbe: SubstrateProbe = async (url, timeoutMs, token) => {
     const nonce = randomBytes(32).toString("hex");
     const response = await fetch(url, {
       headers: { [SUBSTRATE_CHALLENGE_HEADER]: nonce },
+      redirect: "error", // F-9: a loopback responder must not 3xx the probe (or bearer) off-loopback
       signal: AbortSignal.timeout(timeoutMs),
     });
     const proof = response.headers.get(SUBSTRATE_PROOF_HEADER)?.toLowerCase() ?? "";
@@ -223,6 +224,7 @@ const defaultRegister: SubstrateRegister = async ({ sessionId, url, token, timeo
     const nonce = randomBytes(32).toString("hex");
     const challenge = await fetch(url, {
       headers: { [SUBSTRATE_CHALLENGE_HEADER]: nonce },
+      redirect: "error", // F-9
       signal: AbortSignal.timeout(timeoutMs),
     }).catch(() => undefined);
     const proof = challenge?.headers.get(SUBSTRATE_PROOF_HEADER)?.toLowerCase() ?? "";
@@ -243,20 +245,22 @@ const defaultRegister: SubstrateRegister = async ({ sessionId, url, token, timeo
     // is not proof. Fail closed even if hasCredential and credential() decouple.
     throw new SubstrateUnverifiedResponderError();
   }
-  // F-7 (this round): never send the raw per-session steeringToken to the responder.
-  // HMAC proof of the shared token is not responder identity against a token-knower
-  // squatting 7410; harvesting raw steering tokens would let it impersonate sibling
-  // senders. The registry derives the steering token from the shared credential +
-  // sessionId (both known to genuine Substrate from this request), so Substrate can
-  // derive the same secret itself when relaying steering, and this wire carries none.
-  void steeringToken;
+  // F-4: the per-session steering token is a fresh random secret (never derived from the
+  // shared credential, which the responder learns from the Bearer header and could use to
+  // forge every sibling's token). It is sent only now — after the HMAC responder proof
+  // above — so genuine Substrate can present it when relaying this sender's steering,
+  // while a token-knower learns only this session's token, not siblings'.
   const response = await fetch(url, {
     method: "POST",
     headers: {
       "content-type": "application/json",
       ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
     },
-    body: JSON.stringify({ sessionId }),
+    redirect: "error", // F-9: never follow a redirect carrying the Bearer to another host
+    body: JSON.stringify({
+      sessionId,
+      ...(steeringToken === undefined ? {} : { steeringToken }),
+    }),
     signal: AbortSignal.timeout(timeoutMs),
   });
   if (response.status === 401) throw new SubstrateCredentialRejectedError();
@@ -370,17 +374,14 @@ export class SubstrateSessionRegistry {
       } else {
         // F-42: a manual re-enable must not strand an offline session (reachable===false retained).
         if (record.reachable === false) record.reachable = undefined;
+        const previousState = record.state;
         record.state = this.#decide(record);
-        this.#publish(record);
+        // F-3: republishing an unchanged attached status drives spurious entrypoint
+        // refreshes/races; publish only on an actual transition.
+        if (record.state !== previousState) this.#publish(record);
         if (record.state === "attaching") this.#scheduleAttach(record, 0);
-        // F-84: the generation bump + cancel above dropped the re-verify timer for
-        // already-attached records (decide() returns attached, never attaching).
-        // Reschedule it — immediately if the proof already expired — so an
-        // idempotent re-enable cannot permanently stop periodic re-verification.
         else if (record.state === "attached") {
-          // F-5: anchor to verifiedAt so repeated setEnabled(true) replays
-          // cannot push the re-verify deadline out indefinitely.
-          this.#scheduleAttach(record, this.#reverifyDelayMs(record));
+          this.#scheduleReverify(record);
         }
         // F-9: re-enable into needs-credentials must keep polling for a credential.
         else if (record.state === "needs-credentials") this.#scheduleRetry(record);
@@ -575,14 +576,18 @@ export class SubstrateSessionRegistry {
     // wall-clock-driven — expiry only applies once that attempt settles.
     if (record.reverifyInFlight) return true;
     const interval = this.#deps.reverifyIntervalMs ?? SUBSTRATE_REVERIFY_INTERVAL_MS;
-    return interval > 0 && Date.now() - record.verifiedAt <= interval;
+    const age = Date.now() - record.verifiedAt;
+    // F-3: a future verifiedAt (clock skew) is not trustworthy proof — fail closed.
+    return interval > 0 && age >= 0 && age <= interval;
   }
 
   /** F-5: re-verify deadline anchored to verifiedAt, not to schedule time. */
   #reverifyDelayMs(record: SessionRecord): number {
     const interval = this.#deps.reverifyIntervalMs ?? SUBSTRATE_REVERIFY_INTERVAL_MS;
     if (record.verifiedAt === undefined || interval <= 0) return 0;
-    return Math.max(0, interval - (Date.now() - record.verifiedAt));
+    const age = Date.now() - record.verifiedAt;
+    if (age < 0) return 0; // F-3: future-dated proof re-verifies immediately
+    return Math.max(0, interval - age);
   }
 
   /** Session end: drop the record, its seen requestIds and any pending steering. */
@@ -640,8 +645,16 @@ export class SubstrateSessionRegistry {
     this.#publish(record);
   }
 
+  /** F-3: schedule the periodic re-verify anchored to verifiedAt, unless one is already pending/in flight. */
+  #scheduleReverify(record: SessionRecord): void {
+    if (record.cancelScheduled !== undefined || record.reverifyInFlight) return;
+    this.#scheduleAttach(record, this.#reverifyDelayMs(record));
+  }
+
   #scheduleAttach(record: SessionRecord, delayMs: number): void {
-    record.reverifyInFlight = false; // F-4: scheduling the next attempt settles the previous one
+    // F-3: never clear reverifyInFlight here — scheduling a retry/replay while a
+    // re-verify is in flight must retain verified trust until that attempt settles.
+    // #runAttach clears it on outcome (success below, clearVerifiedAttach on failure).
     record.cancelScheduled?.();
     const generation = record.generation;
     record.cancelScheduled = this.#schedule(() => {
@@ -707,6 +720,7 @@ export class SubstrateSessionRegistry {
       record.agentId = undefined;
       record.verifiedAt = undefined;
       record.steeringToken = undefined;
+      record.reverifyInFlight = false;
       // F-2: detach (failed re-verify/probe/register) discards pending steering
       // accepted before the detach — never applied late after a later reattach.
       record.pending = [];
@@ -744,10 +758,13 @@ export class SubstrateSessionRegistry {
     // and changed-agent re-register alike; genuine Substrate can derive the same
     // secret from the bearer + sessionId it receives, so defaultRegister puts
     // no raw steering token on the wire for a 7410 squatter to harvest.
+    // F-4: fresh random per-session secret, never HMAC(sharedCredential, sessionId)
+    // which any shared-token holder (incl. the 7410 responder receiving the Bearer)
+    // could derive for siblings. Reuse on re-verify; exact sent value is stored.
     const steeringTokenToSend =
       registerToken === undefined || registerToken === ""
         ? undefined
-        : createHmac("sha256", registerToken).update(`kanbanos-steering:${record.sessionId}`).digest("hex");
+        : (previousSteeringToken ?? randomBytes(32).toString("hex"));
     if (registerToken === undefined || registerToken === "") {
       if (wasAttached) clearVerifiedAttach();
       record.pending = []; // F-2: credential loss discards pending steering
@@ -784,9 +801,8 @@ export class SubstrateSessionRegistry {
       void previousSteeringToken;
       record.failures = 0;
       if (!sameAgent) this.#transition(record); // attached
+      record.reverifyInFlight = false; // F-3: this attempt settled; freshness is wall-clock again
       // F-66: never trust the one-time proof forever — re-probe/re-register periodically.
-      // A failed re-verify transitions to offline/detached, hasVerifiedAttach goes false,
-      // and the entrypoint refresh (onStatus) evicts the entry from live sessions.
       this.#scheduleAttach(record, this.#deps.reverifyIntervalMs ?? SUBSTRATE_REVERIFY_INTERVAL_MS);
     } catch (error) {
       if (stale()) return;
@@ -868,26 +884,26 @@ function isLoopback7410Hostname(rawHostname: string): boolean {
 export function isBuiltInSubstrateMcpEntry(value: unknown): boolean {
   if (value === null || typeof value !== "object") return false;
   const entry = value as Record<string, unknown>;
-  const bearer = entry["bearerTokenEnvVar"] === SUBSTRATE_TOKEN_ENV_VAR;
+  // F-2 (one predicate everywhere): stdio first — a stdio entry can never be the
+  // built-in http 7410 entry, even if it names SUBSTRATE_TOKEN as its bearer env var.
+  const transport = typeof entry["type"] === "string" ? entry["type"] : typeof entry["transport"] === "string" ? entry["transport"] : undefined;
+  if (transport !== undefined && transport.toLowerCase() === "stdio") return false;
   const url = typeof entry["url"] === "string" ? entry["url"] : typeof entry["serverUrl"] === "string" ? entry["serverUrl"] : undefined;
   if (url !== undefined) {
     try {
       const parsed = new URL(url);
-      // F-2: any http/https spelling resolving to loopback:7410 is evictable —
-      // trailing dots (any count), 127.1/integer/hex IPv4 forms, expanded IPv6 ::1.
+      // Any http/https spelling resolving to loopback:7410 is evictable; a distinct
+      // address (e.g. a user entry on 9999) is kept even with a substrate bearer var.
       return (parsed.protocol === "http:" || parsed.protocol === "https:") && isLoopback7410Hostname(parsed.hostname) && parsed.port === "7410";
     } catch {
-      if (bearer) return true;
       return /(127\.0\.0\.1\.?|127\.\d+|localhost\.+|0\.0\.0\.0|\[?::1\]?|0:0:0:0:0:0:0:1|2130706433|0x7f000001)[:/][^\s]*7410/.test(url) || /7410/.test(url) && /(127\.|localhost|::1|2130706433|0x7f000001)/.test(url);
     }
   }
-  // F-3: URL-less projections (listMcpServers status shape carries no url/bearer)
-  // cannot prove distinctness — fail closed for every non-stdio transport.
-  // Provably-distinct stdio entries are kept unless they bear the substrate token.
-  if (bearer) return true;
-  const transport = typeof entry["type"] === "string" ? entry["type"] : typeof entry["transport"] === "string" ? entry["transport"] : undefined;
-  if (transport !== undefined && transport.toLowerCase() === "stdio") return false;
-  return true;
+  // F-2/F-7: URL-less entries (listMcpServers projections, {type:'http'} without url)
+  // cannot prove they target 7410 — not provably built-in, so never evict on this
+  // predicate alone. The real built-in config entry always carries the 7410 URL and
+  // is removed on the config path at re-prepare.
+  return false;
 }
 
 export function removeSubstrateMcpEntry<T extends { readonly type: string }>(

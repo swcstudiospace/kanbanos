@@ -122,7 +122,10 @@ function createConfigView(
   let refreshing = false;
   let refreshPending = false;
   let notifyQueued = false;
-  const listeners = new Set<() => void>();
+  // F-6: per-listener generation at subscribe time, so a listener joining between
+  // two coalesced changes is notified of the later change but not the earlier one.
+  const listeners = new Map<() => void, number>();
+  let notifyGen = 0;
   // F-35: never notify synchronously during a read; listener notification is deferred
   // to a microtask after the read returns.
   // F-56: prepare must re-run on each read even when the loaded entry reference is
@@ -153,17 +156,17 @@ function createConfigView(
         });
         current = next;
         currentKey = nextKey;
+        notifyGen += 1; // F-6: every distinct change advances the generation, even when coalesced
         if (!notifyQueued) {
           notifyQueued = true;
-          // F-60: capture listeners at queue time so a listener subscribing after the
-          // queue but before the microtask is not called spuriously for a change that
-          // predates it; still skip listeners removed (or a closed view) by then.
-          const targets = Array.from(listeners);
           queueMicrotask(() => {
             notifyQueued = false;
             if (closed) return;
-            for (const listener of targets) {
-              if (listeners.has(listener)) listener();
+            for (const [listener, seenGen] of listeners) {
+              if (seenGen < notifyGen) {
+                listeners.set(listener, notifyGen);
+                listener();
+              }
             }
           });
         }
@@ -178,12 +181,9 @@ function createConfigView(
     } finally {
       refreshing = false;
     }
-    if (refreshPending && !closed) {
-      refreshPending = false;
-      queueMicrotask(() => {
-        if (!closed) refreshedSnapshot();
-      });
-    }
+    // F-6: never republish from a microtask outside a read (getSnapshot purity);
+    // the next getSnapshot()/entry.listen read retries the pending refresh.
+    refreshPending = false;
     return current;
   };
   // 条目对每次采纳都通知；内容不变的 view 不通知会话，避免多余的 reconcile。
@@ -194,7 +194,7 @@ function createConfigView(
     getSnapshot: () => refreshedSnapshot(),
     subscribe(listener) {
       if (closed) return () => {};
-      listeners.add(listener);
+      listeners.set(listener, notifyGen);
       return () => {
         listeners.delete(listener);
       };

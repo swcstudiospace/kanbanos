@@ -140,14 +140,23 @@ export async function toggleToolkitTool(
           const hasUrl =
             entryRecord !== undefined &&
             (typeof entryRecord["url"] === "string" || typeof entryRecord["serverUrl"] === "string");
-          const provablyBuiltIn =
-            entryRecord !== undefined &&
-            (entryRecord["bearerTokenEnvVar"] === "SUBSTRATE_TOKEN" ||
-              (hasUrl && isBuiltInSubstrateMcpEntry(entry)));
-          if (entry !== undefined && entry !== null && provablyBuiltIn) {
-            throw new Error("substrate MCP entry still live after toggle-off reload");
+          // F-2/F-7: one unified predicate. URL-less projections cannot prove the
+          // built-in 7410 entry (config-path re-prepare already removed the real
+          // URL-bearing entry), so they never evict; only a provably-live built-in
+          // entry (tagged below) may evict the session.
+          void hasUrl;
+          void entryRecord;
+          if (entry !== undefined && entry !== null && isBuiltInSubstrateMcpEntry(entry)) {
+            throw Object.assign(new Error("substrate MCP entry still live after toggle-off reload"), {
+              provablyLive: true as const,
+            });
           }
         } catch (error) {
+          // F-7: transient verification failures (reload/list unavailable or throwing)
+          // report applied=false via allSettled but must NOT evict/destroy the session.
+          // Only a provably-still-live built-in entry (tagged above) evicts.
+          if (!(error instanceof Error) || (error as { provablyLive?: boolean }).provablyLive !== true) throw error;
+          context.sessions.delete(sessionId); // F-11: drop record synchronously before any await (double-close race)
           // F-76: revocation failure must not leave a live session trusting 7410.
           // Evict the session (substrate deregister + app close + map removal) so it
           // cannot reach the unauthenticated/token-bearing entry again this boot.

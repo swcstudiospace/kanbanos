@@ -439,11 +439,17 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     }
   });
 
-  it("F-78/F-3: URL-less non-stdio entries are evictable (status projections omit url/bearer); provably-distinct stdio kept", () => {
-    expect(removeSubstrateMcpEntry({ substrate: { type: "http" } } as never)).toEqual({});
-    expect(removeSubstrateMcpEntry({ substrate: { status: "connected", transport: "http", toolCount: 3 } } as never)).toEqual({});
+  it("F-78/F-2: URL-less entries are not provably built-in (kept); stdio kept even with substrate bearer var", () => {
+    const urlless = { type: "http" };
+    expect(removeSubstrateMcpEntry({ substrate: urlless } as never)).toEqual({ substrate: urlless });
+    const projection = { status: "connected", transport: "http", toolCount: 3 };
+    expect(removeSubstrateMcpEntry({ substrate: projection } as never)).toEqual({ substrate: projection });
     const stdio = { type: "stdio", command: "mine" };
     expect(removeSubstrateMcpEntry({ substrate: stdio } as never)).toEqual({ substrate: stdio });
+    const stdioBearer = { type: "stdio", command: "mine", bearerTokenEnvVar: "SUBSTRATE_TOKEN" };
+    expect(removeSubstrateMcpEntry({ substrate: stdioBearer } as never)).toEqual({ substrate: stdioBearer });
+    const distinctBearer = { type: "http", url: "http://127.0.0.1:9999/", bearerTokenEnvVar: "SUBSTRATE_TOKEN" };
+    expect(removeSubstrateMcpEntry({ substrate: distinctBearer } as never)).toEqual({ substrate: distinctBearer });
     expect(removeSubstrateMcpEntry({ substrate: { type: "http", url: "127.0.0.1:7410 substrate" } } as never)).toEqual({});
   });
 
@@ -725,7 +731,11 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
       });
       await attachSession(registry, scheduler);
       expect(registry.getStatus("s1")?.state).toBe("attached");
-      expect(body).not.toContain(registry.steeringTokenFor("s1")!);
+      // F-4: token is a fresh random per-session secret sent only after HMAC proof,
+      // so genuine Substrate can relay this sender; never HMAC(sharedToken, sessionId).
+      const token = registry.steeringTokenFor("s1")!;
+      expect(body).toContain(token);
+      expect(token).not.toBe(createHmac("sha256", "test-token").update("kanbanos-steering:s1").digest("hex"));
     } finally {
       await new Promise<void>((r) => server.close(() => r()));
     }
