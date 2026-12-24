@@ -830,20 +830,36 @@ export function bindPerSessionRealmPluginToAppClose(input: {
   };
   const schedulePendingPluginDisposal = (): void => {
     if (pendingDisposal !== undefined) return;
-    pendingDisposal = disposePerSessionRealmPlugin(input.sessionRealmPlugins, input.plugin, input.onError, {
-      awaitPendingOnly: true,
-      closeTimeoutMs: input.closeTimeoutMs ?? 1000,
-    })
-      .then((ok) => {
+    // F-4: clear `pendingDisposal` in this async body's `finally`, which
+    // runs before the returned promise settles, so an immediate retry
+    // `app.close()` after awaiting the caller that scheduled this never
+    // sees the stale settled promise (a `.finally()` chain would run
+    // after that caller resumes and swallow the retry).
+    // F-5: only mark `disposed` when the original close also succeeded;
+    // otherwise leave it unset so a retry re-runs `originalClose`.
+    let scheduled!: Promise<void>;
+    scheduled = (async (): Promise<void> => {
+      try {
+        const ok = await disposePerSessionRealmPlugin(
+          input.sessionRealmPlugins,
+          input.plugin,
+          input.onError,
+          {
+            awaitPendingOnly: true,
+            closeTimeoutMs: input.closeTimeoutMs ?? 1000,
+          },
+        );
         if (ok) {
           pluginDisposed = true;
-          disposed = true;
+          if (originalClosed) disposed = true;
         }
-      })
-      .catch(() => undefined)
-      .finally(() => {
-        if (!disposed && !pluginDisposed) pendingDisposal = undefined;
-      });
+      } catch {
+        // Disposal failure is reported via `onError` inside dispose.
+      } finally {
+        if (pendingDisposal === scheduled) pendingDisposal = undefined;
+      }
+    })();
+    pendingDisposal = scheduled;
   };
   const boundClose = () => {
     if (disposed) return Promise.resolve();

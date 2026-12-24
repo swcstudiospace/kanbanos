@@ -187,6 +187,20 @@ describe("collectConnectorDisableAttempts (F-8 case variants)", () => {
       { id: "___", source: "config:d" },
     ]);
   });
+
+  it("F-6: configDisabled forwarding preserves auditOnly (no toggle widening)", () => {
+    expect(
+      collectConnectorDisableAttempts({
+        configDisabled: [
+          { id: "realm", source: "env:kanbanos_disable_realm", auditOnly: true },
+          { id: "swarm", source: "config:swarm" },
+        ],
+      }),
+    ).toEqual([
+      { id: "realm", source: "env:kanbanos_disable_realm", auditOnly: true },
+      { id: "swarm", source: "config:swarm" },
+    ]);
+  });
 });
 
 describe("recordProtocolRealmDisableAttempts (entrypoint sink selection)", () => {
@@ -738,6 +752,47 @@ describe("recordProtocolRealmDisableAttemptsOnFailure (F-3 catch path)", () => {
     await app2.close!();
     expect(attempts).toBe(2);
     expect(plugin2Closes).toBe(1);
+  });
+
+  it("round-9 F-5: background pending success after failed original close still retries originalClose", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let appCloses = 0;
+    const app: { close?: () => Promise<void> } = {
+      close: async () => {
+        appCloses++;
+        if (appCloses === 1) throw new Error("original close failed");
+      },
+    };
+    let pluginCloses = 0;
+    const plugin = {
+      close: async () => {
+        pluginCloses++;
+        await gate;
+      },
+    };
+    const plugins: { close(): Promise<void> }[] = [plugin];
+    bindPerSessionRealmPluginToAppClose({
+      app,
+      sessionRealmPlugins: plugins,
+      plugin,
+      closeTimeoutMs: 200,
+    });
+    await expect(app.close!()).rejects.toThrow("original close failed");
+    expect(appCloses).toBe(1);
+    expect(pluginCloses).toBe(1);
+    // Pending close now succeeds in the background (schedulePendingPluginDisposal).
+    release();
+    for (let i = 0; i < 50 && plugins.length > 0; i++)
+      await new Promise((r) => setTimeout(r, 5));
+    expect(plugins).toEqual([]);
+    await new Promise((r) => setTimeout(r, 0));
+    // F-5: originalClosed is still false, so the retry must re-run it.
+    await app.close!();
+    expect(appCloses).toBe(2);
+    expect(pluginCloses).toBe(1);
   });
 
   it("boundClose bounds a never-settling plugin close instead of hanging app.close", async () => {

@@ -58,7 +58,14 @@ export function collectConnectorDisableAttempts(input: {
   };
   for (const attempt of input.configDisabled ?? []) {
     const id = attempt.id.trim();
-    if (id.length > 0) attempts.push({ id, source: attempt.source });
+    // F-6: preserve auditOnly so an audit-only attempt fed back through
+    // configDisabled does not become toggle-capable in startConnectorBoot.
+    if (id.length > 0)
+      attempts.push({
+        id,
+        source: attempt.source,
+        ...(attempt.auditOnly === true ? { auditOnly: true } : {}),
+      });
   }
   const env = input.env ?? {};
   // Read every case-variant bulk key (not only the canonical spelling):
