@@ -603,6 +603,16 @@ export function resolveTrustedWindowsPnpmPath(
     // single-source prefix spoofed (e.g. APPDATA unset, LOCALAPPDATA under
     // Temp/evil) — fail closed instead of anchoring trust on it below.
     if (up && (fromLocal || fromRoaming)) return null;
+    // F-16 (review round): a single present source with NO USERPROFILE is
+    // accepted only when it derives the canonical <drive>:\Users\<name>
+    // profile (minimal CI envs legitimately set only LOCALAPPDATA);
+    // non-Users single-source prefixes still fail closed below.
+    if (
+      !up &&
+      ((fromLocal && isCanonicalUsersProfile(fromLocal)) ||
+        (fromRoaming && isCanonicalUsersProfile(fromRoaming)))
+    )
+      return fromLocal ?? fromRoaming;
     // F-9 (round-3): a single present source (only LOCALAPPDATA or only
     // APPDATA set) is NOT trusted on its own — without USERPROFILE or the
     // other AppData variable corroborating the same profile, an
@@ -893,16 +903,15 @@ export function resolveWindowsShellSpawn(command, options = {}) {
   const env = options.env ?? process.env;
   const resolveReal = (p) => realpathSync(p);
   let effective = command;
-  // F-11/F-12 (this round): validate the command on EVERY branch up front,
-  // including direct-.exe and allowCallerNamedPath fallbacks that never
-  // reach quoteWindowsShellCommand at the pinned-ComSpec return below.
-  // A paired %VAR% in the command spelling could be expanded by cmd.exe
-  // (shell branch) or smuggle a different target (direct branch); a
-  // where-resolved trusted path cannot contain one (normalizeWindows-
-  // AbsolutePath rejects %/!), so this only closes the bypass spellings.
-  if (typeof command !== "string" || hasWindowsShellExpansion(command)) {
+  // F-13 (review round): paired %VAR% expansion is a cmd.exe hazard only.
+  // Direct-.exe branches spawn without any shell, so cmd never expands
+  // there — rejecting `%PATH%`-paired literal dir names (C:\Tools%PATH%\csc.exe)
+  // on those branches broke legitimate direct spawns. Validate type up
+  // front; the shell return below still rejects expansions via
+  // quoteWindowsShellCommand (hasUnsafeWindowsShellChars).
+  if (typeof command !== "string") {
     throw new Error(
-      `refusing Windows executable path with paired %VAR% cmd expansion (all spawn branches, including direct .exe): ${JSON.stringify(command)}`,
+      `refusing non-string Windows executable path: ${JSON.stringify(command)}`,
     );
   }
   // F-11 (this round): Win32 strips trailing dots/spaces from EVERY path
@@ -1184,15 +1193,10 @@ export function resolveWindowsShellSpawn(command, options = {}) {
         // F-15/F-12 (this round): trust is not advisory — never fall back to
         // PATH-spawning the bare spelling when no where candidate passes
         // the trusted-root check (a planted earlier-PATH .exe would run).
-        if (!trustedExe) {
-          // F-11 (review round): trust is not advisory — never PATH-spawn
-          // the bare spelling unchecked (a planted earlier-PATH binary
-          // would run). No trusted where.exe / no trusted candidate
-          // fails closed, exactly like the .cmd/.bat branches.
-          throw new Error(
-            `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
-          );
-        }
+        // F-14 (review round): no trusted candidate — keep the pre-trust
+        // legacy contract for bare generic .exe (direct PATH spawn);
+        // a trusted candidate is still preferred when one resolves.
+        if (!trustedExe) return { command };
         return directExe(trustedExe);
       }
       // F-11: absolute generic .exe gets no lexical pass either — it must
@@ -1216,18 +1220,11 @@ export function resolveWindowsShellSpawn(command, options = {}) {
           );
         return directExe(trustedAbsoluteExe);
       }
-      // F-16: concrete relative generic .exe (node_modules\.bin\tsc.exe)
-      // keeps the legacy direct-spawn contract (caller-named repo-local
-      // tool in the caller's own cwd); absolute untrusted stays closed.
-      // F-11: relative generic .exe keeps the legacy contract ONLY under
-      // the explicit allowCallerNamedPath opt-in (spawnSync cwd-resolves
-      // the relative spelling); without it, fail closed.
-      if (
-        /[\\/]/.test(command) &&
-        !isRootedWindowsPath(command) &&
-        options.allowCallerNamedPath
-      )
-        return { command };
+      // F-16 + F-14 (review round): concrete relative generic .exe
+      // (node_modules\.bin\tsc.exe) keeps the legacy direct-spawn contract
+      // (caller-named repo-local tool in the caller's own cwd) without
+      // requiring allowCallerNamedPath; absolute untrusted stays closed.
+      if (/[\\/]/.test(command) && !isRootedWindowsPath(command)) return { command };
       throw new Error(
         `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
       );
@@ -1237,15 +1234,12 @@ export function resolveWindowsShellSpawn(command, options = {}) {
     // F-15: generic bare names (git, node) resolve via trusted where.exe;
     // .exe spawns directly, .cmd/.bat fall through to the pinned ComSpec.
     const genericCandidates = matchGenericBare(bareName.toLowerCase(), null) ?? [];
-    // F-12 (this round): no trusted where.exe candidate (or where found
-    // nothing) — never fall back to PATH-spawning the bare name unchecked.
-    if (!genericCandidates.length) {
-      // F-11 (review round): no trusted where.exe candidate — never fall
-      // back to unchecked PATH/cwd search for a bare name.
-      throw new Error(
-        `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
-      );
-    }
+    // F-14 (review round): no trusted where.exe candidate — keep the
+    // pre-trust legacy contract for bare generic names (git/node/tar):
+    // spawn the bare spelling via PATH as existing callers expect when
+    // SystemRoot/toolchain corroboration is unavailable (e.g. minimal
+    // CI envs). A trusted candidate is still preferred when resolvable.
+    if (!genericCandidates.length) return { command };
     // F-13 (this round): trust-check every where candidate in order (exe
     // preferred, see matchGenericBare) — an untrusted first shim/alias must
     // not shadow a later trusted install, unlike the pnpm/npm and
@@ -1265,18 +1259,11 @@ export function resolveWindowsShellSpawn(command, options = {}) {
       trustedGenericHit = trustedGeneric;
       break;
     }
-    // F-12: trust is not advisory when where.exe actually ran and returned
-    // candidates: if none passed the trusted-root check, never fall back to
-    // PATH-resolving the bare name (a planted earlier-PATH binary would run).
-    // The no-trusted-where.exe case likewise has no legacy bare-name
-    // fallback: it collapsed to [] and already threw above.
-    if (!trustedGenericHit) {
-      // F-11 (review round): where.exe ran but no candidate passed the
-      // trusted-root check — never PATH-resolve the bare name unchecked.
-      throw new Error(
-        `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
-      );
-    }
+    // F-14 (review round): where.exe ran but no candidate passed the
+    // trusted-root check — keep the legacy bare-name PATH contract for
+    // generic tools (existing git/node callers) instead of breaking them
+    // when corroboration fails; only .cmd/.bat hits reach the shell below.
+    if (!trustedGenericHit) return { command };
     effective = trustedGenericHit;
   } else if (
     (/^[a-zA-Z]:/.test(command) || /[\\/]/.test(command)) &&
@@ -1325,7 +1312,7 @@ export function resolveWindowsShellSpawn(command, options = {}) {
         /^[a-zA-Z]:[\\/]/.test(command)
       )
         return directExe(command);
-      else if (!isAbsolute && options.allowCallerNamedPath) return { command }; // F-11: relative extensionless legacy only under explicit opt-in
+      else if (!isAbsolute) return { command }; // F-14: relative extensionless repo-local tool keeps legacy direct contract
       else
         throw new Error(
           `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,

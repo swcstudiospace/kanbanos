@@ -211,8 +211,10 @@ describe("process provider registry runtime", () => {
           const currentSnapshot = runtime.runtime.registryService.getSnapshot();
           const currentRevision = currentSnapshot?.config.kanbanosBuiltinRevision;
           const mm = parseBuiltinRevision(currentRevision);
-          polledSnapshotRevision = currentRevision;
-          polledAccountMismatch =
+          // F-20 (review round): keep polled diagnostics untouched — decide
+          // from the fresh snapshot (currentMismatch below) but never
+          // overwrite the timed-out poll's recorded values with it.
+          const currentMismatch =
             currentSnapshot?.account.basedOnKanbanOSBuiltinRevision !== currentRevision;
           lastStaleSnapshotRevision = polledSnapshotRevision;
           lastStaleDiskRevision = lastIssuedRevision;
@@ -224,7 +226,7 @@ describe("process provider registry runtime", () => {
           // poll (polledSnapshotRevision undefined, mid-republish) is
           // retried; a caught-up account mismatch also fails here.
           const snapRev = mm;
-          const snapMismatch = polledAccountMismatch;
+          const snapMismatch = currentMismatch;
           if (!mm && polledSnapshotRevision !== undefined) {
             throw new Error(
               `builtin snapshot revision shape regression after ${attempts} attempts (snapshot=${String(polledSnapshotRevision)}, latest on disk=${String(lastStaleDiskRevision ?? "unknown")})`,

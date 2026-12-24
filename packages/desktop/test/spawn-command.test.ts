@@ -409,6 +409,12 @@ describe("trusted Windows pnpm path (F-11)", () => {
         nodeExe,
       ),
     ).toBe(true);
+    // F-16 (review round): only LOCALAPPDATA set (canonical Users profile, no USERPROFILE/APPDATA) derives the profile.
+    expect(
+      isTrustedWindowsPnpmPath("C:\\Users\\dev\\AppData\\Local\\pnpm\\pnpm.cmd", {
+        LOCALAPPDATA: "C:\\Users\\dev\\AppData\\Local",
+      }, nodeExe),
+    ).toBe(true);
     // F-16 (round-2): an 8.3 short-name candidate whose realpath resolves to
     // the long trusted form is trusted via the resolved path.
     const shortExpand = (p: string) =>
@@ -879,7 +885,8 @@ describe("F-9/F-10/F-11 regression", () => {
 
 describe("F-11/F-12: generic bare/absolute commands fail closed without a trusted candidate", () => {
   it("F-11 (review round): bare generic .exe fails closed without a trusted candidate; absolute generic .exe fails closed", () => {
-    expect(() => resolveWindowsShellSpawn("node.exe", { env: {} })).toThrow(/refusing untrusted/);
+    // F-14 (review round): bare generic .exe keeps legacy PATH contract when no trusted candidate resolves.
+    expect(resolveWindowsShellSpawn("node.exe", { env: {} }).command).toBe("node.exe");
     expect(() => resolveWindowsShellSpawn("C:\\Tools\\node.exe", { env: {} })).toThrow(
       /refusing untrusted/,
     );
@@ -918,8 +925,9 @@ describe("F-11/F-12: generic bare/absolute commands fail closed without a truste
     expect(() => resolveWindowsShellSpawn("electron-rebuild.cmd", { env: {} })).toThrow(
       /refusing/,
     );
+    // F-14 (review round): bare generic names keep legacy PATH contract without a trusted candidate.
     for (const bare of ["git", "tar", "node"]) {
-      expect(() => resolveWindowsShellSpawn(bare, { env: {} })).toThrow(/refusing untrusted/);
+      expect(resolveWindowsShellSpawn(bare, { env: {} }).command).toBe(bare);
     }
   });
   // F-11/F-13/F-14: absolute untrusted tool paths fail closed (never the
@@ -968,8 +976,8 @@ describe("F-11/F-12: generic bare/absolute commands fail closed without a truste
     ]) {
       expect(() => resolveWindowsShellSpawn(bad, { env: {} })).toThrow(/refusing untrusted/);
     }
-    // F-11: relative extensionless without opt-in fails closed.
-    expect(() => resolveWindowsShellSpawn(".\\tools\\node", { env: {} })).toThrow(/refusing/);
+    // F-14 (review round): relative extensionless repo-local tool keeps legacy direct contract without opt-in.
+    expect(resolveWindowsShellSpawn(".\\tools\\node", { env: {} }).command).toBe(".\\tools\\node");
     // Tool basenames never bypass the trusted-root check via the opt-in.
     expect(() =>
       resolveWindowsShellSpawn("C:\\Temp\\evil\\pnpm", {
@@ -1141,8 +1149,10 @@ describe("F-11/F-12 (this round): system-drive pinning and explicit caller-named
         resolveWindowsShellSpawn(tool, { env: {}, allowCallerNamedPath: true } as never),
       ).toThrow(/refusing/);
     }
-    // F-11: relative generic .exe without opt-in fails closed.
-    expect(() => resolveWindowsShellSpawn(".\\node_modules\\.bin\\tsc.exe", { env: {} })).toThrow(/refusing/);
+    // F-14 (review round): relative generic .exe without opt-in keeps legacy direct contract.
+    expect(resolveWindowsShellSpawn(".\\node_modules\\.bin\\tsc.exe", { env: {} }).command).toBe(
+      ".\\node_modules\\.bin\\tsc.exe",
+    );
   });
 });
 
@@ -1171,13 +1181,13 @@ describe("F-14/F-15 (this round): trailing dot/space spellings and POSIX caller 
         allowCallerNamedPath: true,
       } as never),
     ).toThrow(/refusing/);
-    // F-13: relative trailing-dot generic fails closed even with opt-in.
-    expect(() =>
+    // F-13/F-14 (review round): relative trailing-dot generic resolves to its normalized legacy direct spelling.
+    expect(
       resolveWindowsShellSpawn(".\\node_modules\\.bin\\tsc.exe.", {
         env: {},
         allowCallerNamedPath: true,
-      } as never),
-    ).toThrow(/refusing/);
+      } as never).command,
+    ).toBe(".\\node_modules\\.bin\\tsc.exe");
     // F-11 (this round): without the opt-in a trailing-dot absolute .exe
     // fails closed even though its normalized form is an absolute path;
     // a bare trailing-dot generic name likewise never inherits the
@@ -1185,9 +1195,8 @@ describe("F-14/F-15 (this round): trailing dot/space spellings and POSIX caller 
     expect(() => resolveWindowsShellSpawn("C:\\Tools\\tsc.exe.", { env: {} })).toThrow(
       /refusing/,
     );
-    // F-11 (review round): bare generic trailing-dot fails closed like
-    // its normalized bare spelling (no unchecked PATH fallback).
-    expect(() => resolveWindowsShellSpawn("git.exe.", { env: {} })).toThrow(/refusing/);
+    // F-13/F-14 (review round): bare generic trailing-dot resolves like its normalized bare spelling.
+    expect(resolveWindowsShellSpawn("git.exe.", { env: {} }).command).toBe("git.exe");
     // F-11 (this round): trailing dot/space in an INTERNAL segment fails
     // closed — Win32 would strip it and spawn a path the caller never
     // literally named, even under allowCallerNamedPath or on relative paths.
@@ -1231,15 +1240,14 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
     for (const bad of [
       "C:\\Temp\\evil\\node.exe",
       "C:\\Tools\\evil.cmd",
-      ".\\tools\\run.exe",
       ".\\tools\\run.cmd",
     ]) {
       expect(() => runCommand(bad, [], { env: {} } as never)).toThrow(/refusing/);
     }
   });
-  it("F-11 (review round): digit/plus/underscore-start bare names fail closed without a trusted where.exe candidate", () => {
+  it("F-11/F-14 (review round): digit/plus/underscore-start bare names keep legacy PATH contract without a trusted candidate", () => {
     for (const bare of ["7z", "7z.exe", "g++", "g++.exe", "_tool", "_tool.exe"]) {
-      expect(() => resolveWindowsShellSpawn(bare, { env: {} })).toThrow(/refusing/);
+      expect(resolveWindowsShellSpawn(bare, { env: {} }).command).toBe(bare);
     }
     // A leading '-' still never reaches where.exe as a bare query.
     expect(() => resolveWindowsShellSpawn("-tool", { env: {} })).toThrow(/refusing/);
@@ -1312,11 +1320,17 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
 
   it("F-11/F-12/F-21: legitimate percents pass, direct %VAR% command refuses, broad Program Files trees untrusted", () => {
     expect(quoteArgsForWindowsShell(["100%%5", "a%20b%20c"])).toEqual(["100%%5", "a%20b%20c"]);
-    // Direct-.exe / allowCallerNamedPath branches must not bypass the
-    // paired-expansion check on the command spelling.
+    // F-13 (review round): direct-.exe branches spawn without cmd.exe, so a
+    // paired-% literal dir name passes there; the shell (.cmd) branch still rejects it.
+    const directPct = resolveWindowsShellSpawn("C:\\Tools%PATH%\\csc.exe", {
+      env: {},
+      allowCallerNamedPath: true,
+    } as never);
+    expect(directPct.command).toBe("C:\\Tools%PATH%\\csc.exe");
+    expect(directPct.direct).toBe(true);
     expect(() =>
-      resolveWindowsShellSpawn("C:\\Tools%PATH%\\csc.exe", {
-        env: {},
+      resolveWindowsShellSpawn("C:\\Tools%PATH%\\evil.cmd", {
+        env: { SystemRoot: "C:\\Windows", SystemDrive: "C:" },
         allowCallerNamedPath: true,
       } as never),
     ).toThrow(/refusing/);

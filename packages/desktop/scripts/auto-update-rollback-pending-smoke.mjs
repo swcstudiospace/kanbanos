@@ -95,11 +95,17 @@ let releaseManifest = () => {};
 const manifestHeld = new Promise((done) => { releaseManifest = done; });
 // F-19: in-flight response count (see behavioral smoke settle()).
 let serverInFlight = 0;
+// F-11 (review round): track finished responses — wire length is pushed at
+// request receipt, so stability must also reset on response finish and
+// require a full window since the last finish (client-side YAML/state
+// processing after server 'finish' is not proven by wire counts alone).
+let responsesFinished = 0;
+let lastResponseFinishedAt = 0;
 async function listen(version) {
   const server = createServer((req, res) => {
     serverInFlight += 1;
     let settledInFlight = false;
-    const settleInFlight = () => { if (!settledInFlight) { settledInFlight = true; serverInFlight -= 1; } };
+    const settleInFlight = () => { if (!settledInFlight) { settledInFlight = true; serverInFlight -= 1; responsesFinished += 1; lastResponseFinishedAt = Date.now(); } };
     res.once('finish', settleInFlight); res.once('close', settleInFlight);
     requests.push(req.url);
     // F-16: snapshot headers by value at capture time; Node may reuse/mutate req.headers.
@@ -138,7 +144,7 @@ async function settleStartupCheck(predicate) {
   // (dropping it resets both clocks), not merely be true at exit.
   // F-16: serverInFlight excluded from the signature (held check below
   // already requires it to be 0 continuously).
-  const signature = () => JSON.stringify(getAutoUpdaterState()) + '|' + requests.length + '|' + wireHeaders.length + '|' + (globalThis.__smokeTokenCalls || 0);
+  const signature = () => JSON.stringify(getAutoUpdaterState()) + '|' + requests.length + '|' + wireHeaders.length + '|' + responsesFinished + '|' + lastResponseFinishedAt + '|' + (globalThis.__smokeTokenCalls || 0);
   let last = null;
   let stableSince = Date.now();
   const deadline = Date.now() + 15000;
@@ -161,7 +167,7 @@ async function settleStartupCheck(predicate) {
     // F-19: a held drop resets BOTH clocks, so exit requires continuous
     // hold AND continuous stability for 1500ms.
     else if (!held) { predicateHeldSince = null; stableSince = now; }
-    if (now - stableSince >= 1500 && held && predicateHeldSince !== null && now - predicateHeldSince >= 1500) break;
+    if (now - stableSince >= 1500 && held && predicateHeldSince !== null && now - predicateHeldSince >= 1500 && (lastResponseFinishedAt === 0 || now - lastResponseFinishedAt >= 1500)) break;
     if (now > deadline) throw new Error('updater state never settled; last=' + last);
     await new Promise((done) => setTimeout(done, 50));
   }

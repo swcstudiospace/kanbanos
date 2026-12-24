@@ -844,10 +844,17 @@ assert.ok(
 // F-21: computed-code building of credential names evades fragment regexes
 // (String.fromCharCode(...), atob, base64) — fail closed on those builders
 // anywhere, plus two-step aliasing of the resolver off options.
+// F-18 (review round): scope the builder ban to credential-context lines
+// only — a whole-file ban would false-positive on legitimate unrelated
+// fromCharCode/atob uses elsewhere in autoUpdater.ts.
+const credentialBuilderLines = strippedSrc
+  .split("\n")
+  .filter((l) => /resolveKanbanOS|Authorization|Bearer|requestHeaders|JwtToken/i.test(l))
+  .join("\n");
 assert.doesNotMatch(
-  strippedSrc,
+  credentialBuilderLines,
   /fromCharCode|fromCodePoint|\batob\s*\(|Buffer\.from\s*\([^)]*["'`]base64["'`]/,
-  "F-21: no char-code/base64 decoding building credential or header names",
+  "F-21/F-18: no char-code/base64 decoding building credential or header names (credential-context lines only)",
 );
 assert.doesNotMatch(
   strippedSrc,
@@ -886,9 +893,13 @@ assert.doesNotMatch(
   /\b(?:const|let|var)\s+\w+\s*=\s*\w+\s*\[\s*["'`][^"'`]*["'`]\s*\]\s*;[^}]*\b\w+\s*\(/,
   "F-17: no bracket-read alias invoked as a function anywhere",
 );
+// F-18 (review round): template-joined exact-count==1 false-positives on a
+// resolver name used as string data inside an interpolation (log text);
+// the executable-access shapes above are the real invariant here.
 assert.equal(
-  (templateJoinedSrc.match(/resolveKanbanOSJwtToken/g) ?? []).length,
-  1,
-  "F-17: resolver identifier appears exactly once even in template-joined code",
+  (templateJoinedSrc.match(/resolveKanbanOSJwtToken\s*\(|\.resolveKanbanOSJwtToken\b/g) ?? [])
+    .length,
+  0,
+  "F-17/F-18: no executable resolver access in template-joined code (string-data mentions allowed)",
 );
 console.log(`PASS auto-update-source-security-smoke (${variant})`);

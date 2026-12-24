@@ -121,10 +121,16 @@ const wire = [];
 // F-19: in-flight response count — a slow (>window) response with no
 // intermediate state change is not quiescence while it is still in flight.
 let serverInFlight = 0;
+// F-11 (review round): finished-response count/time — wire is pushed at
+// request receipt, so stability must reset on response finish and require
+// a full window since the last finish (server 'finish' precedes client
+// YAML/state processing; wire counts alone do not prove it processed).
+let responsesFinished = 0;
+let lastResponseFinishedAt = 0;
 const server = createServer((req, res) => {
   serverInFlight += 1;
   let settledInFlight = false;
-  const settleInFlight = () => { if (!settledInFlight) { settledInFlight = true; serverInFlight -= 1; } };
+  const settleInFlight = () => { if (!settledInFlight) { settledInFlight = true; serverInFlight -= 1; responsesFinished += 1; lastResponseFinishedAt = Date.now(); } };
   res.once('finish', settleInFlight); res.once('close', settleInFlight);
   wire.push({ url: req.url, headers: { ...req.headers } });
   if (req.url.endsWith('/KanbanOS-3.19.1.AppImage')) { res.end(packageBytes); return; }
@@ -203,7 +209,7 @@ async function settle(predicate) {
   // the separate held check already requires serverInFlight === 0
   // continuously, and including the count made settle spin on
   // finish/close lifecycle noise instead of state quiescence.
-  const signature = () => JSON.stringify(getAutoUpdaterState()) + '|' + wire.length + '|' + globalThis.__smokeLogs.length + '|' + tokenCalls;
+  const signature = () => JSON.stringify(getAutoUpdaterState()) + '|' + wire.length + '|' + responsesFinished + '|' + lastResponseFinishedAt + '|' + globalThis.__smokeLogs.length + '|' + tokenCalls;
   let last = null; let since = Date.now();
   // F-14: 5s per-settle budget (window 1.5s); predicate held at entry
   // starts its clock now. F-17 (this round): evaluate signature/predicate
@@ -229,7 +235,7 @@ async function settle(predicate) {
     // in-flight response (constant signature) cannot satisfy the window.
     if (held && predicateHeldSince === null) predicateHeldSince = now;
     else if (!held) { predicateHeldSince = null; since = now; }
-    if (now - since >= WINDOW && held && predicateHeldSince !== null && now - predicateHeldSince >= WINDOW) break;
+    if (now - since >= WINDOW && held && predicateHeldSince !== null && now - predicateHeldSince >= WINDOW && (lastResponseFinishedAt === 0 || now - lastResponseFinishedAt >= WINDOW)) break;
     if (now > deadline) throw new Error('settle timed out after 5s; state=' + last);
     await new Promise((d) => setTimeout(d, 50));
   }
@@ -455,7 +461,7 @@ function mockNativeAndPowerShellVerify() {
     cp.__kanbanosMockExecFile = true;
     globalThis.__mockExecFilePatchedSpecs.push(spec);
   const orig = cp.execFile;
-  cp.execFile = new Proxy(orig, {
+  const execFileProxy = new Proxy(orig, {
     apply(target, receiver, invocation) {
       // F-14: execFile overloads — (file, args, options, callback) and
       // (file, args, callback) (util.promisify may pass either arity);
@@ -495,6 +501,10 @@ function mockNativeAndPowerShellVerify() {
       return Reflect.apply(target, receiver, invocation);
     },
   });
+  // F-12 (review round): install an accessor so every later property read
+  // (destructured require or esbuild ESM-interop snapshot taken after this
+  // banner) resolves to the Proxy, not a stale plain assignment value.
+  Object.defineProperty(cp, "execFile", { configurable: true, enumerable: true, get: () => execFileProxy });
   }
 }
 await build({
