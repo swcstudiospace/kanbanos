@@ -66,6 +66,22 @@ const tokenBody = {
   scope: "api",
 };
 
+describe("boundedFetch", () => {
+  it("preserves statusText on the buffered response", async () => {
+    const fetchFn = async () =>
+      new Response("ok", { status: 201, statusText: "Custom Created" });
+    const response = await boundedFetch(
+      fetchFn as never,
+      "https://idp.test/x",
+      { method: "GET" },
+      { timeoutMs: 1000 },
+    );
+    expect(response.status).toBe(201);
+    expect(response.statusText).toBe("Custom Created");
+    await expect(response.text()).resolves.toBe("ok");
+  });
+});
+
 describe("ProviderLoginEngine — device-code", () => {
   it("begins, reports pending and slow_down, completes and drops the session", async () => {
     const clock = fakeClock();

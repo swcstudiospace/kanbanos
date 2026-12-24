@@ -372,6 +372,15 @@ describe("provider login port", () => {
       scopes: ["api", "read"],
       tokenType: "Bearer",
     };
+    await sink(
+      "demo-oauth",
+      credential,
+      { clientId: "cid", tokenEndpoint: "https://idp.test/token" },
+      "minted-key",
+    );
+    // login_access_token marks the materialized provider key, not the raw OAuth token.
+    expect(changes[0]?.["provider:demo-oauth:login_access_token"]).toBe("minted-key");
+    changes.length = 0;
     await sink("demo-oauth", credential, { clientId: "cid", tokenEndpoint: "https://idp.test/token" });
     expect(changes[0]).toEqual({
       "provider:demo-oauth:access_token": "at-2",
