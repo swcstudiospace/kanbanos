@@ -823,4 +823,60 @@ describe("fetchProviderUrl streaming redirect replay", () => {
       fetchLocalProviderUrl("http://127.0.0.1:11434/v1", { method: "POST", headers: { Authorization: "Bearer [REDACTED]" }, body: "payload" }),
     ).rejects.toThrow();
   });
+
+  it("retains credentials/body when a redirect only drops the trailing FQDN dot (F-2)", async () => {
+    const seen: { auth: (string | null)[]; bodies: string[] } = { auth: [], bodies: [] };
+    let hop = 0;
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      seen.auth.push(new Headers(init?.headers).get("authorization"));
+      seen.bodies.push(await readStreamBody(init?.body));
+      hop += 1;
+      if (hop === 1) {
+        return new Response(null, {
+          status: 307,
+          headers: { location: "https://8.8.8.8/v1/next" },
+        });
+      }
+      return new Response("ok", { status: 200 });
+    }) as typeof fetch;
+    const response = await fetchProviderUrl(
+      undefined,
+      "https://8.8.8.8./v1",
+      { method: "POST", headers: { Authorization: "Bearer [REDACTED]" }, body: "payload" },
+    );
+    expect(response.status).toBe(200);
+    expect(seen.auth).toEqual(["Bearer [REDACTED]", "Bearer [REDACTED]"]);
+    expect(seen.bodies).toEqual(["payload", "payload"]);
+  });
+
+  it("preserves scheduler/priority/window through pinned dispatch (F-3)", async () => {
+    const scheduler = { postTask: () => Promise.resolve() };
+    const windowValue = { name: "sentinel-window" };
+    const request = new Request("https://provider.example.com/v1", {
+      method: "GET",
+    }) as Request & Record<string, unknown>;
+    request.scheduler = scheduler;
+    request.priority = "high";
+    request.window = windowValue;
+    let captured: (RequestInit & Record<string, unknown>) | undefined;
+    const pinnedFetch = vi.fn(async (_url: string, init: RequestInit) => {
+      captured = init as RequestInit & Record<string, unknown>;
+      return new Response("ok", { status: 200 });
+    });
+    const response = await fetchProviderUrl(
+      undefined,
+      "https://provider.example.com/v1",
+      request as unknown as RequestInit,
+      {
+        assertDestination: async () => [{ address: "8.8.8.8", family: 4 }],
+        createPinnedDispatcher: async () => ({ close: () => Promise.resolve() }),
+        pinnedFetch,
+      },
+    );
+    expect(response.status).toBe(200);
+    expect(pinnedFetch).toHaveBeenCalledTimes(1);
+    expect(captured?.scheduler).toBe(scheduler);
+    expect(captured?.priority).toBe("high");
+    expect(captured?.window).toBe(windowValue);
+  });
 });

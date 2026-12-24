@@ -637,6 +637,22 @@ async function dispatchFetch(
       };
       if (init.body) plain.body = init.body;
       if (init.body instanceof ReadableStream) (plain as { duplex?: string }).duplex = "half";
+      // Preserve extension fields normalizeProviderInit/withInitOverrides
+      // carry on a Request (scheduler/priority/window/duplex/proxy and any
+      // own enumerable expandos) instead of whitelisting them away; undici
+      // pinnedFetch reads them from this plain init.
+      const plainExt = plain as unknown as Record<string, unknown>;
+      const initExt = init as unknown as Record<string, unknown>;
+      for (const key of ["scheduler", "priority", "window", "duplex", "proxy"]) {
+        try {
+          if (initExt[key] !== undefined && plainExt[key] === undefined) plainExt[key] = initExt[key];
+        } catch {
+          // Read-only accessor; skip.
+        }
+      }
+      for (const [key, value] of Object.entries(initExt)) {
+        if (value !== undefined && !(key in plainExt)) plainExt[key] = value;
+      }
       if (!options.pinnedFetch) throw new Error(`供应商请求 dispatcher 无法兑现 DNS 钉住: ${url}`);
       return options.pinnedFetch(url, plain);
     }
@@ -693,6 +709,18 @@ function normalizeProviderInit(
   const extra = merged as Request & { scheduler?: unknown; duplex?: unknown };
   const target = request as Request & { scheduler?: unknown; duplex?: unknown };
   if (extra.scheduler !== undefined) target.scheduler = extra.scheduler;
+  // Fall back to the source Request: a constructor merge may drop expandos.
+  for (const key of ["scheduler", "priority", "window", "proxy"] as const) {
+    try {
+      const value = (init as unknown as Record<string, unknown>)[key];
+      const current = (target as unknown as Record<string, unknown>)[key];
+      if (value !== undefined && current === undefined) {
+        (target as unknown as Record<string, unknown>)[key] = value;
+      }
+    } catch {
+      // Read-only accessor; skip.
+    }
+  }
   if (reusableBody) target.duplex = "half";
   else if (extra.duplex !== undefined) target.duplex = extra.duplex;
   return { init: request as unknown as RequestInit, reusableBody };
@@ -787,6 +815,16 @@ function withInitOverrides(
   };
   const source = init as Request & { scheduler?: unknown; duplex?: unknown };
   if (source.scheduler !== undefined) request.scheduler = source.scheduler;
+  for (const key of ["priority", "window", "proxy"] as const) {
+    try {
+      const value =
+        (overrides as unknown as Record<string, unknown>)[key] ??
+        (source as unknown as Record<string, unknown>)[key];
+      if (value !== undefined) (request as unknown as Record<string, unknown>)[key] = value;
+    } catch {
+      // Read-only accessor; skip.
+    }
+  }
   if (requestInit.duplex) request.duplex = requestInit.duplex;
   else if (source.duplex !== undefined) request.duplex = source.duplex;
   if (dispatcher !== undefined) request.dispatcher = dispatcher;
@@ -1411,7 +1449,9 @@ export async function fetchLocalProviderUrl(
       // F-10: assertValidLocalRedirectTarget pins origin and configured base
       // path, so same-origin path/query changes are not credential crossings.
       void normalizedPath;
-      const credentialCrossing = new URL(current).origin !== new URL(previousUrl).origin;
+      const credentialCrossing =
+        normalizeOriginForPin(new URL(current).origin) !==
+        normalizeOriginForPin(new URL(previousUrl).origin);
       const replay = initAfterRedirectWithReplay(currentInit, response.status, credentialCrossing, reusableBody);
       currentInit = replay.init;
       reusableBody = replay.reusableBody;
@@ -1538,7 +1578,8 @@ export async function fetchProviderUrl(
       ) {
         throw new Error(`供应商重定向无效: ${resolved}`);
       }
-      const crossOrigin = resolved.origin !== new URL(current).origin;
+      const crossOrigin =
+        normalizeOriginForPin(resolved.origin) !== normalizeOriginForPin(new URL(current).origin);
       current = resolved.toString();
       const replay = initAfterRedirectWithReplay(currentInit, response.status, crossOrigin, reusableBody);
       currentInit = replay.init;

@@ -364,7 +364,7 @@ export class AiSdkModelExecution {
         url = typeof input === "string" ? input : input instanceof URL ? input.href : String(input);
       }
       const parsed = new URL(url);
-      if (parsed.username || parsed.password) throw new Error(`供应商请求 URL 无效: ${url}`);
+      if (parsed.username || parsed.password) throw new Error("供应商请求 URL 无效");
       let isLocal = false;
       let configuredOrigin: string | undefined;
       let configuredBasePathValue: string | undefined;
@@ -447,13 +447,13 @@ export class AiSdkModelExecution {
           try {
             configured = new URL(trimmedBaseUrl);
           } catch {
-            throw new Error(`供应商 baseURL 无效: ${trimmedBaseUrl}`);
+            throw new Error("供应商 baseURL 无效");
           }
           // F-4: a base carrying query/fragment/credentials failed local
           // validation for those parts; never fall through as a public base
           // (downstream origin+pathname checks would silently strip them).
           if (configured.search || configured.hash || configured.username || configured.password) {
-            throw new Error(`供应商 baseURL 无效: ${trimmedBaseUrl}`);
+            throw new Error("供应商 baseURL 无效");
           }
           // F-7: fail closed for local-looking bases that failed the local
           // allowlist — literal private/loopback IPs, localhost, metadata
@@ -502,7 +502,7 @@ export class AiSdkModelExecution {
               // loopback forms (::ffff:7f00:1, 0:0:0:0:0:ffff:7f00:1, …)
               // that a bare string-prefix regex misses.
               (isIpv6 && getPublicEgressIpBlockReason(host) !== undefined);
-            if (looksLocal) throw new Error(`供应商 baseURL 无效: ${trimmedBaseUrl}`);
+            if (looksLocal) throw new Error("供应商 baseURL 无效");
           }
           configuredOrigin = configured.origin;
           configuredBasePathValue = configured.pathname.replace(/\/+$/, "");
