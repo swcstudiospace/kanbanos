@@ -261,7 +261,9 @@ async function clickInstall() {
     });
     persistResult = () => {
       installAdmitted = true;
-      writeFileSync(resolve(root, 'result-B.json'), JSON.stringify(snapshot('installing', getAutoUpdaterState().version), null, 2));
+      const admitted = snapshot('installing', getAutoUpdaterState().version);
+      admitted.tokenCalls = globalThis.__smokeTokenCalls || 0;
+      writeFileSync(resolve(root, 'result-B.json'), JSON.stringify(admitted, null, 2));
     };
     installStubs();
     let beforeInstall;

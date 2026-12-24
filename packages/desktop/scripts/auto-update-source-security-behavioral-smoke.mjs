@@ -263,7 +263,7 @@ async function settle(predicate) {
     // of sequential settles into the outer 480s timer on loaded runners.
     else if (!held) predicateHeldSince = null;
     if (now - since >= WINDOW && held && predicateHeldSince !== null && now - predicateHeldSince >= WINDOW) break;
-    if (now > deadline) { const msg = 'settle timed out after 10s; state=' + last; console.error(msg); try { app.exit(1); } catch {} throw new Error(msg); }
+    if (now > deadline) { const msg = 'settle timed out after 10s; state=' + last; console.error(msg); try { writeFileSync(resolve(root, 'result.json'), JSON.stringify({ error: msg }, null, 2)); } catch {} try { app.exit(1); } catch {} throw new Error(msg); }
     await new Promise((d) => setTimeout(d, 50));
   }
 }
@@ -761,7 +761,13 @@ try {
   await Promise.race([electronApp.close().catch(() => {}), new Promise((r) => setTimeout(r, 10_000))]);
   await writeFile(resolve(root, "runtime.log"), output);
 }
-const result = JSON.parse(await readFile(resolve(root, "result.json"), "utf8"));
+const result = await readFile(resolve(root, "result.json"), "utf8").then(
+  (text) => JSON.parse(text),
+  (readError) => {
+    throw new Error(`behavioral smoke result.json missing (${readError?.message ?? readError}); runtime.log tail:\n${output.slice(-4000)}`);
+  },
+);
+if (result.error) throw new Error(`behavioral smoke fixture failed: ${result.error}; runtime.log tail:\n${output.slice(-4000)}`);
 const SECRETS = [
   "tok-present-secret-111",
   "tok-switched-secret-222",

@@ -178,6 +178,8 @@ describe("process provider registry runtime", () => {
         return m ? m[1].replace(/^0+(?=\d)/, "") : null;
       };
       const assertObservedExact = (expectedRevision: number) => {
+        polledSnapshotRevision = undefined;
+        polledAccountMismatch = false;
         const next = runtime.runtime.registryService.getSnapshot()!;
         polledSnapshotRevision = next.config.kanbanosBuiltinRevision;
         polledAccountMismatch = next.account.basedOnKanbanOSBuiltinRevision !== next.config.kanbanosBuiltinRevision;
@@ -276,8 +278,9 @@ describe("process provider registry runtime", () => {
         // timed out but before this point; issuing another write would
         // bump the revision and weaken the exact-revision intent. The
         // dead in-poll branch that claimed this case is removed above.
-        const freshSnap = runtime.runtime.registryService.getSnapshot()!;
+        const freshSnap = runtime.runtime.registryService.getSnapshot();
         const freshMatches =
+          freshSnap !== undefined &&
           parseBuiltinRevision(freshSnap.config.kanbanosBuiltinRevision) ===
             String(lastIssuedRevision) &&
           freshSnap.account.basedOnKanbanOSBuiltinRevision ===
