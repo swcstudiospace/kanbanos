@@ -12,10 +12,11 @@
  * entry reaches the client-defaulted 7410 target, so removal is fail-closed.
  * A URL-less entry with unspecified/custom transport (headers-only, or a
  * stdio-like entry omitting `type`) proves no remote target and is substrate
- * only via its bearer. `isProvablyLiveSubstrateMcpEntry` deliberately does NOT
- * apply the URL-less rule: a URL-less connected projection may be transient
- * reconcile lag after a successful revocation reload, so it is not provably
- * live and must not trigger eviction (callers treat it as safe). A stdio command, a command-based
+ * only via its bearer. `isProvablyLiveSubstrateMcpEntry` is fail-closed for
+ * revocation proof: a URL-less connected/connecting projection over an
+ * explicit remote transport counts as still live (it cannot be distinguished
+ * from the pooled 7410 connection during reconcile lag), as does any
+ * bearer-bearing entry regardless of a distinct URL. A stdio command, a command-based
  * local proxy, or a non-7410 URL under any alternate field name proves a
  * distinct target only when NO alternate URL field (url/serverUrl/endpoint/
  * urlPath — blank fields skipped) targets 7410.
@@ -138,12 +139,10 @@ export function isBuiltInSubstrateMcpEntry(value: unknown, opts?: SubstrateToken
   return hasExplicitRemoteTransport(entry);
 }
 
-/** Live-projection predicate: true only when provably a live substrate entry
- * (7410 target or substrate bearer). A URL-less connected/connecting
- * projection alone does not prove the built-in entry survived a revocation
- * reload — the pooled connection may still report connected transiently
- * during reconcile after the config entry was removed — so it must not
- * trigger session eviction/destruction. */
+/** Live-projection predicate (fail-closed revocation proof): true when a
+ * live substrate entry cannot be ruled out — 7410 loopback target, any
+ * substrate bearer (even under a distinct URL), or a URL-less
+ * connected/connecting projection over an explicit remote transport. */
 export function isProvablyLiveSubstrateMcpEntry(value: unknown, opts?: SubstrateTokenMatchOptions): boolean {
   if (value === null || typeof value !== "object") return false;
   const entry = value as Record<string, unknown>;
@@ -151,11 +150,14 @@ export function isProvablyLiveSubstrateMcpEntry(value: unknown, opts?: Substrate
   if (status !== undefined && status !== "connected" && status !== "connecting") return false;
   const transport = entryTransport(entry);
   const urls = entryUrls(entry);
-  if (urls.length > 0) return urls.some(urlTargetsBuiltIn7410);
+  if (urls.length > 0) {
+    if (transport === "stdio") return false;
+    // F-2: a substrate bearer on a distinct URL is still token-bearing live.
+    return urls.some(urlTargetsBuiltIn7410) || isSubstrateBearer(entry, opts);
+  }
   if (transport === "stdio") return false;
   if (isSubstrateBearer(entry, opts)) return true;
   if (hasCommand(entry)) return false;
-  // F-9: URL-less connected/connecting projections may be transient reconcile
-  // lag after a successful revocation reload — not provably live.
-  return false;
+  // F-5: URL-less connected/connecting remote projections fail closed.
+  return (status === "connected" || status === "connecting") && hasExplicitRemoteTransport(entry);
 }

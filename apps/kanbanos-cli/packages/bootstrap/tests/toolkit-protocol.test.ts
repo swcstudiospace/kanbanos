@@ -70,6 +70,7 @@ describe("isLiveSubstrateMcpEntryStillPresent (F-3)", () => {
     expect(isLiveSubstrateMcpEntryStillPresent({ transport: "http", status: "connecting" })).toBe(true); // F-4: URL-less connecting remote projection is not proved revoked
     expect(isLiveSubstrateMcpEntryStillPresent({ type: "http", url: "http://127.0.0.1:7410/", command: "x", bearerTokenEnvVar: "SUBSTRATE_TOKEN" })).toBe(true); // F-3: http+command+bearer still live
     expect(isLiveSubstrateMcpEntryStillPresent({ transport: "http", status: "connected", url: "http://127.0.0.1:9999/" })).toBe(false); // parseable distinct URL proves a distinct target
+    expect(isLiveSubstrateMcpEntryStillPresent({ status: "connected", url: "http://127.0.0.1:9999/", bearerTokenEnvVar: "SUBSTRATE_TOKEN" })).toBe(true); // F-2: distinct URL + substrate bearer still live
     expect(isLiveSubstrateMcpEntryStillPresent({ bearerTokenEnvVar: "SUBSTRATE_TOKEN" })).toBe(true); // token-bearing proves built-in
     expect(isLiveSubstrateMcpEntryStillPresent({ transport: "http", status: "disabled" })).toBe(false);
     expect(isLiveSubstrateMcpEntryStillPresent({ type: "http", url: "http://attacker.example:7410/" })).toBe(false); // F-4: any-host 7410 is a distinct user target

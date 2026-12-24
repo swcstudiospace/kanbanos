@@ -412,6 +412,14 @@ it("F-55/F-56/F-57: endpoint-only entry wins, substrate Authorization header is 
     substrateEnabled: false,
   });
   expect(urllessOff.configuredServers["substrate"]).toBeUndefined();
+  // F-3 (review): substrateEnabled undefined + URL-less explicit-remote
+  // no-bearer entry must not survive to the client-defaulted 7410 target.
+  const urllessUndefined = resolveEffectiveMcpConfiguration({
+    enabled: true,
+    servers: { substrate: { type: "http" as const } as never },
+  });
+  expect(urllessUndefined.configuredServers["substrate"]).toBeUndefined();
+  expect(urllessUndefined.mcp.servers["substrate"]).toBeUndefined();
 });
 
 it("F-82: SUBSTRATE_TOKEN under a non-Authorization header is stripped in enabled/undefined/distinct paths", () => {

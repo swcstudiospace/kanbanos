@@ -505,12 +505,25 @@ export class KanbanOSProtocolAgentServer {
       const current = this.context.sessions.get(sessionId);
       return current !== undefined && current !== record;
     };
-    if (!reused()) {
-      try { await this.context.v4Gateway?.releaseSessionProjection(sessionId); } catch { /* eviction continues */ }
-    }
-    if (!reused()) {
-      try { await this.context.v4Gateway?.finishSessionRelease(sessionId); } catch { /* eviction continues */ }
-    }
+    // F-6: bound each gateway await so a hanging release cannot wedge the
+    // eviction (and the entrypoint marker cleanup gated on it) forever;
+    // two 5s bounds settle well inside the caller's 30s race. Identity is
+    // re-checked before each call (above) and after each bounded settle.
+    const boundedGateway = async (op: () => Promise<unknown> | undefined): Promise<void> => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          Promise.resolve().then(op),
+          new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(() => reject(new Error("substrate revocation gateway release timed out")), 5_000);
+          }),
+        ]);
+      } catch { /* eviction continues */ } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+    };
+    if (!reused()) await boundedGateway(() => this.context.v4Gateway?.releaseSessionProjection(sessionId));
+    if (!reused()) await boundedGateway(() => this.context.v4Gateway?.finishSessionRelease(sessionId));
     try {
       await record.app.close?.();
     } catch (error) {

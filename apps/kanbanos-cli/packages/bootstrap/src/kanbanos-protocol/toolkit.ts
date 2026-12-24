@@ -216,8 +216,23 @@ export async function toggleToolkitTool(
           // F-3: identity re-check before each awaited gateway call so a
           // sessionId reused during a prior await is never released/finished.
           const reused = () => { const c = context.sessions.get(sessionId); return c !== undefined && c !== record; };
-          if (!reused()) { try { await context.v4Gateway?.releaseSessionProjection(sessionId); } catch { /* eviction continues */ } }
-          if (!reused()) { try { await context.v4Gateway?.finishSessionRelease(sessionId); } catch { /* eviction continues */ } }
+          // F-6: bound gateway awaits (mirrors server evictSessionForFailedMcpRevocation)
+          // so a hanging release cannot wedge toggle-off eviction indefinitely.
+          const boundedGateway = async (op: () => Promise<unknown> | undefined): Promise<void> => {
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            try {
+              await Promise.race([
+                Promise.resolve().then(op),
+                new Promise<never>((_resolve, reject) => {
+                  timer = setTimeout(() => reject(new Error("substrate revocation gateway release timed out")), 5_000);
+                }),
+              ]);
+            } catch { /* eviction continues */ } finally {
+              if (timer !== undefined) clearTimeout(timer);
+            }
+          };
+          if (!reused()) await boundedGateway(() => context.v4Gateway?.releaseSessionProjection(sessionId));
+          if (!reused()) await boundedGateway(() => context.v4Gateway?.finishSessionRelease(sessionId));
           try { await record.app.close?.(); } catch { /* eviction already dropped the record */ }
           throw error;
         }

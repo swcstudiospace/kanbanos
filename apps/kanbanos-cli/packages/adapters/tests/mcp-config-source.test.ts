@@ -285,6 +285,37 @@ it("prepare failure strips a URL-less http substrate entry (bearer-stripped surv
   }
 });
 
+it.each([
+  { type: "http", headers: { "X-Api-Key": "Bearer revocation-secret-value" } } as never,
+  { type: "http", headers: { "X-Api-Key": "Bearer ${MY_TOKEN_ALIAS}" } } as never,
+])("F-4 (review): prepare failure strips URL-less substrate entry bearing the token value/alias %s", async (entry) => {
+  const root = await mkdtemp(join(tmpdir(), "mcp-stale-token-value-"));
+  const config = join(root, "config.json");
+  await writeFile(config, JSON.stringify({ mcp: { servers: {} } }));
+  let broken = false;
+  const source = await createDynamicMcpConfigSource({
+    configPaths: [config],
+    userConfigPath: config,
+    pluginStorageRoot: join(root, "plugins"),
+    pluginRoots: [],
+    workingDirectory: root,
+    env: { SUBSTRATE_TOKEN: "revocation-secret-value", MY_TOKEN_ALIAS: "revocation-secret-value" },
+    prepare: (servers, _pluginServers, enabled) => {
+      if (broken) throw new Error("prepare boom");
+      return { enabled, servers: { ...servers, substrate: entry } };
+    },
+  });
+  try {
+    expect(source.getSnapshot().servers.substrate).toBeDefined();
+    broken = true;
+    expect(source.getSnapshot().servers.substrate).toBeUndefined();
+  } finally {
+    source.close();
+    await rm(root, { recursive: true, force: true });
+    watchers.length = 0;
+  }
+});
+
 it("F-4: persistent prepare failure warns once per distinct failure, then re-arms after success", async () => {
   const root = await mkdtemp(join(tmpdir(), "mcp-refreshed-warn-"));
   const config = join(root, "config.json");

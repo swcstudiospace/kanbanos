@@ -798,7 +798,15 @@ export class PhoenixSupervisor {
       // F-41/F-69: exit may win the race before error sets spawnCode — for an
       // exited child await 'close' (after 'error') so ENOENT is observed and
       // consumes no attempt regardless of event ordering.
-      if (outcome.kind === "exited") await childClosed;
+      if (outcome.kind === "exited") {
+        // F-1: a synthetic 'exited' from #probeUntilReady on stopRequested
+        // leaves the live child running; terminate it here or awaiting
+        // childClosed wedges against drain()/stop() awaiting this start.
+        if (!exited && child.exitCode === null && child.signalCode === null && this.#stopRequested && this.#child === child) {
+          await this.#terminateChild();
+        }
+        await childClosed;
+      }
       if (outcome.kind === "exited" && spawnCode === "ENOENT") {
         this.#launchAttempts -= 1;
         this.#child = null;

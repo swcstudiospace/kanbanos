@@ -423,7 +423,10 @@ export function resolveEffectiveMcpConfiguration(input: {
   // `substrate`; on toggle-off it applies to every entry, so a URL-less
   // remote entry with no bearer at all (nothing for the scrub to change)
   // is still evicted instead of reaching the client-defaulted 7410 target.
-  for (const name of input.substrateEnabled === false ? Object.keys(configured) : tokenStrippedNames) {
+  // F-3: substrateEnabled===undefined (non-entrypoint callers) must also
+  // fail closed — a URL-less explicit-remote no-bearer entry is not in
+  // tokenStrippedNames, so scan every entry unless verified-enabled.
+  for (const name of input.substrateEnabled === true ? tokenStrippedNames : Object.keys(configured)) {
     // Stripping the bearer from a URL-less explicit-remote entry leaves a
     // {type:'http'} survivor that defaults to 7410; unless substrate is
     // verified-enabled (which merged an explicit 7410 URL above), evict it.

@@ -438,6 +438,19 @@ describe("PhoenixSupervisor", () => {
     }
   }, 15_000);
 
+  it("F-1 (review): stop() during starting terminates the live child instead of deadlocking on childClosed", async () => {
+    const stub = makeStub();
+    const supervisor = supervisorFor(stub, "impostor", { preferredPort: await freePort(), readyTimeoutMs: 10_000 });
+    const starting = supervisor.start();
+    // Give the launch a moment to spawn the (never-ready) child.
+    await new Promise((r) => setTimeout(r, 150));
+    await supervisor.stop();
+    await starting;
+    expect(supervisor.status().phase).toBe("stopped");
+    expect(supervisor.record().bearer.present()).toBe(false);
+    if (stub.records()[0]) await expect(getBody(stub.records()[0]!.port)).rejects.toThrow();
+  }, 15_000);
+
   it("spec obligations: bearer-on-every-route stub (401 unauthenticated, 2xx authenticated) becomes ready", async () => {
     const stub = makeStub();
     const supervisor = supervisorFor(stub, "good", { preferredPort: await freePort(), readyTimeoutMs: 600 });

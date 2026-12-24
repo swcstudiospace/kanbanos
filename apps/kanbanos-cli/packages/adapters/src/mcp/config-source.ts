@@ -100,7 +100,7 @@ export function createMcpConfigSourceRegistry(
         logger: registryOptions.logger ?? loaderOptions.logger,
       }),
     view: (entry, options, release) =>
-      createConfigView(entry, options.prepare, release, options.logger),
+      createConfigView(entry, options.prepare, release, options.logger, options.env ?? process.env),
   });
 }
 
@@ -112,6 +112,7 @@ function createConfigView(
   prepare: McpConfigurationSourceOptions["prepare"],
   release: () => void,
   logger: Logger | undefined,
+  env: Record<string, string | undefined> = process.env,
 ): McpConfigurationSource {
   const snapshot = () => {
     const loaded = entry.current();
@@ -253,7 +254,16 @@ function createConfigView(
       // URL-less entry ({}, headers-only without a bearer) proves no remote
       // target, so it is kept — over-stripping would silently drop user config
       // on a transient prepare error.
-      const stripStale = isBuiltInSubstrateMcpEntry(staleSubstrate);
+      // F-4: provable revocation by VALUE — supply the actual token + env
+      // aliases, matching resolveEffectiveMcpConfiguration, so a stale entry
+      // bearing the token (or an alias holding it) under a renamed header
+      // with no literal 'SUBSTRATE_TOKEN' string is still stripped.
+      const stripStale = isBuiltInSubstrateMcpEntry(staleSubstrate, {
+        tokenValues: [env["SUBSTRATE_TOKEN"], process.env["SUBSTRATE_TOKEN"]].filter(
+          (v): v is string => typeof v === "string" && v !== "",
+        ),
+        envVarValues: env === process.env ? env : { ...process.env, ...env },
+      });
       if (stripStale) {
         lastRawSnapshot = undefined;
         const servers = { ...(current.servers as Record<string, McpServerConfig>) };

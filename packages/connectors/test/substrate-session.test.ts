@@ -514,6 +514,12 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     expect(isProvablyLiveSubstrateMcpEntry({ type: "http", url: "http://127.0.0.1:7410/", status: "disconnected" })).toBe(false);
     expect(isProvablyLiveSubstrateMcpEntry({ type: "http", url: "http://127.0.0.1:7410/", status: "disabled" })).toBe(false);
     expect(isProvablyLiveSubstrateMcpEntry({ type: "http", url: "http://127.0.0.1:7410/", status: "connected" })).toBe(true);
+    // F-2: distinct URL carrying the substrate bearer is still live.
+    expect(isProvablyLiveSubstrateMcpEntry({ status: "connected", url: "http://127.0.0.1:9999/", bearerTokenEnvVar: "SUBSTRATE_TOKEN" })).toBe(true);
+    // F-5: URL-less connected/connecting remote projections fail closed.
+    expect(isProvablyLiveSubstrateMcpEntry({ transport: "http", status: "connected" })).toBe(true);
+    expect(isProvablyLiveSubstrateMcpEntry({ transport: "http", status: "connecting" })).toBe(true);
+    expect(isProvablyLiveSubstrateMcpEntry({ type: "http" })).toBe(false);
   });
 
   it("F-74: verified proof expires at the re-verify deadline (not sticky)", async () => {
