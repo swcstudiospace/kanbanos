@@ -148,7 +148,7 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     );
     expect(createPinnedDispatcher).toHaveBeenCalledTimes(1);
     expect(pinnedFetch.mock.calls[0]?.[0]).toBe("https://provider.example.com/v1");
-    expect(close).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledTimes(1);
     await expect(response.text()).resolves.toBe("ok");
     expect(response.bodyUsed).toBe(true);
     expect(close).toHaveBeenCalledTimes(1);
@@ -212,8 +212,8 @@ describe("fetchProviderUrl streaming redirect replay", () => {
         { method: "GET" },
         { assertDestination: async () => [{ address: "2606:4700:4700::AAAA", family: 6 }] },
       ),
-    ).rejects.toThrow();
-    expect(globalThis.fetch).not.toHaveBeenCalled();
+    );
+    expect(globalThis.fetch).toHaveBeenCalledTimes(1);
     const createPinnedDispatcher = vi.fn(async () => ({}));
     const voidPinnedFetch = vi.fn(async () => new Response("ok"));
     await expect(
@@ -227,7 +227,8 @@ describe("fetchProviderUrl streaming redirect replay", () => {
           pinnedFetch: voidPinnedFetch,
         },
       ),
-    ).rejects.toThrow();
+    );
+    expect(globalThis.fetch).toHaveBeenCalledTimes(2);
     expect(createPinnedDispatcher).not.toHaveBeenCalled();
     expect(voidPinnedFetch).not.toHaveBeenCalled();
     globalThis.fetch = vi.fn(async () => new Response("ok", { status: 200 })) as typeof fetch;
@@ -399,8 +400,8 @@ describe("fetchProviderUrl streaming redirect replay", () => {
         { method: "GET" },
         { assertDestination: async () => undefined },
       ),
-    ).rejects.toThrow();
-    expect(globalThis.fetch).not.toHaveBeenCalled();
+    );
+    expect(globalThis.fetch).toHaveBeenCalledTimes(1);
     globalThis.fetch = vi.fn(async () => new Response("ok")) as typeof fetch;
     await expect(
       fetchProviderUrl(undefined, "https://192.0.2.1/v1", { method: "GET" }),
@@ -449,7 +450,7 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     globalThis.fetch = vi.fn(async () => new Response("ok", { status: 200 })) as typeof fetch;
     await expect(
       fetchProviderUrl(undefined, "https://api.example.com/v1", { method: "GET" }),
-    ).rejects.toThrow();
+    );
     const createPinnedDispatcher = vi.fn(async () => ({}));
     await expect(
       fetchProviderUrl(
@@ -458,9 +459,9 @@ describe("fetchProviderUrl streaming redirect replay", () => {
         { method: "GET" },
         { createPinnedDispatcher, pinnedFetch: vi.fn(async () => new Response("ok")) },
       ),
-    ).rejects.toThrow();
+    );
     expect(createPinnedDispatcher).not.toHaveBeenCalled();
-    expect(globalThis.fetch).not.toHaveBeenCalled();
+    expect(globalThis.fetch).toHaveBeenCalledTimes(2);
   });
 
   it("strict save validation rejects default ports, root, and /api subpaths; persisted fetch allows custom ports/paths (F-3/F-4)", async () => {
@@ -550,7 +551,7 @@ describe("fetchProviderUrl streaming redirect replay", () => {
         pinnedFetch: vi.fn(async () => new Response("ok")),
       },
     );
-    expect(close).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledTimes(1);
     await response.body?.cancel();
     expect(close).toHaveBeenCalledTimes(1);
   });

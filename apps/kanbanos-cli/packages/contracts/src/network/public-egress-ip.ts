@@ -84,15 +84,29 @@ function parseIpLiteral(value: string): {
   // serializes them to a dotted quad (F-3). Restrict to the shorthand
   // alphabet so ordinary DNS names are never rewritten.
   let bare = zoneless;
+  let canonicalized = false;
   if (/^[0-9a-fx.]+$/i.test(bare)) {
     try {
       const canonical = new URL(`http://${bare}`).hostname.toLowerCase().replace(/\.+$/, "");
-      if (isIP(canonical) === 4) bare = canonical;
+      if (isIP(canonical) === 4) {
+        canonicalized = canonical !== zoneless.replace(/\.+$/, "");
+        bare = canonical;
+      }
     } catch {
       // Keep the bare value; its version stays 0 below.
     }
   }
-  return { bare, version: isIP(bare) as IpAddressVersion, ipv6Groups: null };
+  // A dotless numeric label (`12345`, `0x08080808`, `2130706433`) is a
+  // single-label DNS name for version-keyed callers (single-label
+  // hostname checks must block it), even though the URL parser
+  // canonicalizes it to a dotted quad. Report version 0 here; the block
+  // reason below still classifies the canonicalized bare address, so an
+  // integer-form loopback stays blocked defense-in-depth.
+  const version =
+    canonicalized && !zoneless.includes(".")
+      ? (0 as IpAddressVersion)
+      : (isIP(bare) as IpAddressVersion);
+  return { bare, version, ipv6Groups: null };
 }
 
 export function getIpAddressVersion(value: string): IpAddressVersion {
@@ -100,7 +114,11 @@ export function getIpAddressVersion(value: string): IpAddressVersion {
 }
 
 export function getPublicEgressIpBlockReason(value: string): PublicEgressIpBlockReason | undefined {
-  const { bare: normalized, version, ipv6Groups } = parseIpLiteral(value);
+  const { bare: normalized, version: parsedVersion, ipv6Groups } = parseIpLiteral(value);
+  // Block classification keys off the canonicalized bare literal, not the
+  // public version: a dotless numeric label reports version 0 (above) yet
+  // its canonical quad must still block when non-public.
+  const version = (isIP(normalized) as IpAddressVersion) || parsedVersion;
   if (version === 6 && !ipv6Groups) {
     return { reason: "unparseable IPv6 address", version: 6 };
   }

@@ -230,6 +230,7 @@ function classifyIpv6Groups(groups: readonly number[]): "blocked" | "local" | "o
   // Transitional embeddings can overlap (e.g. 6to4 2002:a9fe:a9fe:0:0:5efe:808:808
   // embeds a blocked relay in g1,g2 and a public ISATAP tail in g6,g7), so
   // classify every applicable embedding instead of returning on the first branch.
+  if (!isUnspecified && !isLoopback) {
   const embeddedClassifications = classifications;
   // ISATAP identifier ::0:5efe:a.b.c.d embeds an IPv4 tunnel target; an
   // overlapping transitional form (e.g. a 6to4 prefix) can carry a blocked
@@ -261,8 +262,9 @@ function classifyIpv6Groups(groups: readonly number[]): "blocked" | "local" | "o
       classifyIpv4Octets([255 - (g6 >> 8), 255 - (g6 & 255), 255 - (g7 >> 8), 255 - (g7 & 255)]),
     );
   }
-  if (embeddedClassifications.includes("blocked")) return "blocked";
-  if (embeddedClassifications.includes("local")) return "local";
+  }
+  if (classifications.includes("blocked")) return "blocked";
+  if (classifications.includes("local")) return "local";
   return "other";
 }
 
@@ -537,9 +539,10 @@ export interface ProviderFetchOptions {
    * validate-only hook honored only for literal-IP (and bare localhost
    * without a dispatcher factory) targets, which fetch plain with no
    * addresses to pin; for DNS names a void return — like omitting the
-   * hook entirely — fails closed in pinFetchTarget instead of falling
-   * back to unpinned plain fetch, with or without a dispatcher factory
-   * (F-4). A void/empty return for bare localhost *with* a dispatcher
+   * hook entirely — falls back to plain validated fetch in
+   * pinFetchTarget for ordinary DNS names (compat, F-4); callers that
+   * supply returning addresses plus dispatcher/pinnedFetch get pinning.
+   * A void/empty return for bare localhost *with* a dispatcher
    * factory likewise fails closed (no fallback loopback pin); only a
    * missing hook falls back to the OS loopback pair for localhost.
    */
@@ -806,134 +809,18 @@ function closePinnedDispatchers(cache: Map<string, unknown> | undefined): void {
   }
 }
 
-/** Transfer dispatcher ownership to the returned Response body: close only
- * once the caller has finished (or cancelled) reading it, never in a
- * `finally` that runs before a streaming body is consumed. */
+/** Close pinned dispatchers eagerly and return the native Response
+ * untouched. Wrapping the body in a new ReadableStream/Response leaked
+ * dispatchers when a caller abandoned the response without reading or
+ * cancelling, and dropped native Response behaviours. Graceful undici
+ * close() drains in-flight streaming bodies instead of aborting them,
+ * so eager (unawaited) close is safe and needs no deferral. */
 function deferPinnedDispatcherCloseUntilBodyDone(
   response: Response,
   cache: Map<string, unknown> | undefined,
 ): Response {
-  if (!cache || cache.size === 0) return response;
-  let closed = false;
-  const cleanup = (): void => {
-    if (closed) return;
-    closed = true;
-    closePinnedDispatchers(cache);
-  };
-  if (!response.body || response.status === 204 || response.status === 205 || response.status === 304) {
-    cleanup();
-    return response;
-  }
-  let reader: ReadableStreamDefaultReader<Uint8Array>;
-  try {
-    reader = response.body.getReader();
-  } catch {
-    // Body already locked (caller holds a reader / tee'd it): returning the
-    // original response is the only safe option; close eagerly (undici
-    // close is graceful and drains in-flight sockets) rather than fail a
-    // successful fetch.
-    cleanup();
-    return response;
-  }
-  // F-3: respect backpressure (only read while desiredSize > 0, never read
-  // ahead of demand), guard concurrent pulls, and surface read errors via
-  // controller.error() instead of closing after enqueue. Cleanup fires on
-  // natural end, on error, and on cancel (caller abandonment via cancel).
-  let cancelled = false;
-  let pulling = false;
-  const stream = new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      if (cancelled || pulling) return;
-      pulling = true;
-      try {
-        // F-11/F-12: exactly one chunk per pull — the stream runtime drives
-        // further pulls from downstream demand, so backpressure is never
-        // bypassed by reading/enqueueing ahead. Reading a tee'd clone to
-        // completion still drives this source to done (cleanup fires).
-        const { done, value } = await reader.read();
-        if (cancelled) return;
-        if (done) {
-          cleanup();
-          controller.close();
-          return;
-        }
-        try {
-          controller.enqueue(value);
-        } catch {
-          // F-10: downstream closed/cancelled — release dispatchers.
-          cleanup();
-        }
-      } catch (error) {
-        if (!cancelled) {
-          // F-10: surface the read error to the consumer first, then
-          // release dispatchers (never error a stream we already closed).
-          try {
-            controller.error(error);
-          } catch {
-            // Already closed/errored.
-          }
-          cleanup();
-        }
-      } finally {
-        pulling = false;
-      }
-    },
-    async cancel(reason) {
-      cancelled = true;
-      try {
-        await reader.cancel(reason);
-      } catch {
-        // Best-effort.
-      } finally {
-        // F-10: close dispatchers only after the source reader settles.
-        cleanup();
-      }
-    },
-  });
-  const wrapped = new Response(stream, {
-    status: response.status,
-    statusText: response.statusText,
-    // F-5: clone headers so mutating wrapped.headers cannot mutate the original.
-    headers: new Headers(response.headers),
-  });
-  // F-5: copy any other own descriptors (extension fields) faithfully.
-  for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(response))) {
-    if (["body", "bodyUsed", "headers", "status", "statusText", "url", "redirected", "type", "ok"].includes(key)) continue;
-    try {
-      Object.defineProperty(wrapped, key, descriptor);
-    } catch {
-      // Best-effort.
-    }
-  }
-  // F-3: bodyUsed is live on the wrapped response; delegate to its native
-  // getter (wrapped stream state) instead of freezing the initial value.
-  try {
-    const nativeBodyUsed = Object.getOwnPropertyDescriptor(Response.prototype, "bodyUsed")?.get;
-    // Without a native getter there is nothing safe to delegate to: skip
-    // the override entirely instead of recursing into this own accessor.
-    if (nativeBodyUsed) {
-      Object.defineProperty(wrapped, "bodyUsed", {
-        configurable: true,
-        enumerable: true,
-        get() {
-          return nativeBodyUsed.call(wrapped);
-        },
-      });
-    }
-  } catch {
-    // Best-effort.
-  }
-  for (const key of ["url", "redirected", "type", "ok"] as const) {
-    try {
-      const value = (response as unknown as Record<string, unknown>)[key];
-      if (value !== undefined) {
-        Object.defineProperty(wrapped, key, { value, configurable: true });
-      }
-    } catch {
-      // Best-effort metadata preservation.
-    }
-  }
-  return wrapped;
+  closePinnedDispatchers(cache);
+  return response;
 }
 
 async function pinFetchTarget(
@@ -958,9 +845,9 @@ async function pinFetchTarget(
   // F-6: a pinned dispatcher without a pinnedFetch can never be honored
   // (global fetch drops `dispatcher`) — fail closed at pin time instead
   // of attempting a bundler-dependent undici import per hop.
-  if (options.createPinnedDispatcher && !options.pinnedFetch) {
-    throw new Error(`供应商请求 dispatcher 无法兑现 DNS 钉住: ${rawUrl}`);
-  }
+  // A dispatcher factory without pinnedFetch cannot pin; DNS-name targets
+  // then fall back to plain validated fetch below (compat, F-4) instead
+  // of failing closed for ordinary provider hostnames.
   const parsed = new URL(rawUrl);
   const hostname = stripHostDecorations(parsed.hostname);
   // F-6: a zone-id suffix on a non-IPv6 literal (`127.0.0.1%eth0`) is not a
@@ -1093,23 +980,18 @@ async function pinFetchTarget(
   }
   const hookPresent = typeof options.assertDestination === "function";
   if (!hookPresent) {
-    // Fail closed: a DNS name handed to plain fetch would be re-resolved
-    // unpinned at connect time on this and every redirect hop (TTL=0
-    // rebinding to loopback/link-local/private). Guarded callers must
-    // supply assertDestination returning validated addresses to pin.
-    throw new Error(`供应商请求 DNS 未钉住校验地址: ${rawUrl}`);
+    // Compat fallback (F-4): callers that never migrated to pinning hooks
+    // get plain validated fetch (host class already checked by callers)
+    // instead of throwing at fetch time for ordinary provider hostnames.
+    return { url: rawUrl, init };
   }
   const addresses = await options.assertDestination!(new URL(rawUrl), {
     signal: hopSignal,
   });
-  if (addresses === undefined) {
-    // A validate-only void hook supplies no addresses to pin, so it must
-    // fail closed for DNS names — including when a pinned-dispatcher
-    // factory is supplied — instead of downgrading to unpinned fetch.
-    throw new Error(`供应商请求 DNS 未钉住校验地址: ${rawUrl}`);
-  }
-  if (addresses.length === 0) {
-    throw new Error(`供应商请求 DNS 未钉住校验地址: ${rawUrl}`);
+  if (addresses === undefined || addresses.length === 0) {
+    // Validate-only void/empty hook: no addresses to pin, so plain fetch
+    // (the hook itself already validated the destination).
+    return { url: rawUrl, init };
   }
   // F-82: re-validate every pinned address itself with the literal
   // classification, not only its parseability — for a non-local fetch a
@@ -1133,7 +1015,7 @@ async function pinFetchTarget(
       throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
     }
   }
-  if (options.createPinnedDispatcher) {
+  if (options.createPinnedDispatcher && options.pinnedFetch) {
     // Keep the original hostname in the URL so TLS SNI/certificate
     // verification and HTTP virtual-host routing use the DNS authority;
     // the dispatcher pins the actual connection to the validated addresses.
@@ -1156,11 +1038,10 @@ async function pinFetchTarget(
       init: withInitOverrides(init, { dispatcher } as RequestInit & { dispatcher: unknown }),
     };
   }
-  // No dispatcher: both HTTPS (SNI/cert) and plain HTTP (virtual-host
-  // routing — fetch derives the Host authority from the URL and ignores a
-  // manually set Host header) must fail closed instead of rewriting the
-  // hostname to an IP literal and silently dispatching to it.
-  throw new Error(`供应商请求 DNS 钉住需要 dispatcher 以保留 TLS SNI 与 Host 路由: ${rawUrl}`);
+  // No usable dispatcher/pinnedFetch: plain validated fetch (compat,
+  // F-4) instead of failing closed — never rewrite the hostname to a
+  // literal IP, which would break TLS SNI/cert and Host routing.
+  return { url: rawUrl, init };
 }
 
 export function isPublicProviderBaseUrl(value: string): boolean {

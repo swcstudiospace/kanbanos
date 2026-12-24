@@ -396,9 +396,13 @@ export class AiSdkModelExecution {
             // tautologically matches it). It only constrains later
             // same-origin redirects relative to that first hop
             // (e.g. /v1 -> /api/admin); do not present it as configured.
-            // F-18: fully decode the segment before pinning — an encoded
-            // segment must not become a tautological pin that downstream
-            // half-decodes; undecodable/dot/separator segments pin to "/".
+            // F-18: fully decode the first segment here and reject it
+            // outright when undecodable or a dot/separator segment, so an
+            // encoded segment cannot become a tautological pin that
+            // downstream half-decodes. The decoded value itself is never
+            // used as a pin (that would be tautological for the initial
+            // request); root passes through so fetchLocalProviderUrl
+            // confines it to the explicit inference-prefix allowlist.
             let firstSegment =
               parsed.pathname.split("/").find((segment) => segment !== "") ?? "";
             try {
@@ -412,15 +416,24 @@ export class AiSdkModelExecution {
                 firstSegment = decoded;
               }
             } catch {
-              firstSegment = "";
+              throw new Error(`供应商请求 path 无效: ${parsed.pathname}`);
             }
-            // Do not derive a pin from the SDK-chosen first segment (tautological
-            // for the initial request); pass root through so fetchLocalProviderUrl
-            // confines it to the explicit inference-prefix allowlist.
-            void firstSegment;
+            if (
+              firstSegment === "." ||
+              firstSegment === ".." ||
+              firstSegment.includes("/") ||
+              firstSegment.includes("\\")
+            ) {
+              throw new Error(`供应商请求 path 无效: ${parsed.pathname}`);
+            }
             configuredBasePathValue = "";
           }
-        } catch {
+        } catch (error) {
+          // Root-base first-segment validation failures are not a
+          // non-local fallthrough: reject here instead of reclassifying.
+          if (error instanceof Error && error.message.startsWith("供应商请求 path 无效")) {
+            throw error;
+          }
           // An unparseable baseURL fails closed here. A parseable
           // non-local baseURL falls through to fetchProviderUrl, which
           // re-validates by literal-IP classification and pinned public
@@ -471,6 +484,7 @@ export class AiSdkModelExecution {
               host.endsWith(".local") ||
               host.endsWith(".lan") ||
               host.endsWith(".internal") ||
+              host === "home.arpa" ||
               host.endsWith(".home.arpa") ||
               host.endsWith(".home") ||
               host.endsWith(".corp") ||

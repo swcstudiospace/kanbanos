@@ -56,12 +56,21 @@ describe("public egress IP classifier", () => {
   );
 
   it("blocks IPv4 shorthand loopback forms (F-3)", () => {
-    for (const address of ["0177.0.0.1", "0x7f.1", "2130706433", "127.1", "127.0.0.1."]) {
+    for (const address of ["0177.0.0.1", "0x7f.1", "127.1", "127.0.0.1."]) {
       expect(getIpAddressVersion(address), address).toBe(4);
       expect(getPublicEgressIpBlockReason(address), address).toMatchObject({
         reason: "loopback IPv4 address",
       });
     }
+    // Dotless integer form: version-keyed callers see a single-label DNS
+    // name (version 0), but the canonical quad still blocks here.
+    expect(getIpAddressVersion("2130706433")).toBe(0);
+    expect(getPublicEgressIpBlockReason("2130706433")).toMatchObject({
+      reason: "loopback IPv4 address",
+    });
+    expect(getIpAddressVersion("12345")).toBe(0);
+    expect(getIpAddressVersion("0x08080808")).toBe(0);
+    expect(getPublicEgressIpBlockReason("0x08080808")).toBeUndefined();
   });
 
   it("allows public IPv4 shorthand and trailing-dot forms (F-3/F-24)", () => {
