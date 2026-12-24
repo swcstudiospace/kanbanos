@@ -245,6 +245,26 @@ describe("google-vertex / kiro-api wire mapping", () => {
     expect(seen.tokenBody).toBe("");
   });
 
+  it("vertex: blank/empty trimmed ADC credential fields fail closed before token exchange", async () => {
+    const cases: Array<Record<string, unknown>> = [
+      { type: "authorized_user", client_id: "cid", client_secret: "   ", refresh_token: "rt" },
+      { type: "authorized_user", client_id: "cid", client_secret: "", refresh_token: "rt" },
+      { type: "authorized_user", client_id: "cid", client_secret: "cs", refresh_token: " \t\n" },
+      { type: "service_account", client_email: "a@b.c", private_key: "   " },
+      { type: "service_account", client_email: "a@b.c", private_key: "" },
+    ];
+    for (const credentials of cases) {
+      const tokenFetch = vi.fn<typeof fetch>(async () => Response.json({ access_token: "ya29.x", expires_in: 3600 }));
+      const underlying = vi.fn<typeof fetch>(async () => Response.json({}));
+      const shim = createGoogleVertexFetch(underlying, { apiKey: writeAdcFile(credentials), tokenFetch });
+      await expect(
+        shim("https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent", { method: "POST", body: "{}" }),
+      ).rejects.toThrow(/must be authorized_user or service_account/);
+      expect(tokenFetch).not.toHaveBeenCalled();
+      expect(underlying).not.toHaveBeenCalled();
+    }
+  });
+
   it("vertex token exchange: oversized success body is rejected past the 1MiB cap", async () => {
     const adcPath = writeAdcFile({ type: "authorized_user", client_id: "cid", client_secret: "cs", refresh_token: "rt" });
     const big = JSON.stringify({ access_token: "ya29.big", expires_in: 3600, pad: "x".repeat(1024 * 1024) });

@@ -172,13 +172,13 @@ async function validateGoogleVertexAdcPath(
       ? ["client_id", "client_secret", "refresh_token"]
       : ["client_email", "private_key"];
   const missing = requiredFields!.filter(
-    (name) => typeof record?.[name] !== "string" || (record[name] as string).length === 0,
+    (name) => typeof record?.[name] !== "string" || (record[name] as string).trim().length === 0,
   );
   if (missing.length > 0) invalidAdc();
   if (
     type === "service_account" &&
     record["private_key_id"] !== undefined &&
-    typeof record["private_key_id"] !== "string"
+    (typeof record["private_key_id"] !== "string" || record["private_key_id"].trim().length === 0)
   )
     invalidAdc();
   return { realPath: realPath!, sha256: createHash("sha256").update(text!).digest("hex") };

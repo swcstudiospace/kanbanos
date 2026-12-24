@@ -379,6 +379,10 @@ describe("bedrock-converse-stream wire mapping", () => {
         decodeBedrockCredentials(JSON.stringify({ accessKeyId: "AKIA", secretAccessKey: "s", region, accountId: "123456789012" })).region,
       ).toBe(region);
     }
+    // mx-central-1 is not an AWS region code (Mexico (Central) is mex-central-1).
+    expect(() =>
+      decodeBedrockCredentials(JSON.stringify({ accessKeyId: "AKIA", secretAccessKey: "s", region: "mx-central-1", accountId: "123456789012" })),
+    ).toThrow(/region is invalid/);
   });
 
   it("decodeBedrockCredentials 拒绝缺失/非 JSON 凭据，不静默裸奔", () => {

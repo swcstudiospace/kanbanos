@@ -118,18 +118,16 @@ function pruneTokenCache(nowMs: number): void {
 function isAdcCredentials(value: unknown): value is AdcCredentials {
   if (typeof value !== "object" || value === null) return false;
   const record = value as Record<string, unknown>;
+  const nonBlank = (field: string): boolean =>
+    typeof record[field] === "string" && record[field].trim().length > 0;
   if (record["type"] === "authorized_user") {
-    return (
-      typeof record["client_id"] === "string" &&
-      typeof record["client_secret"] === "string" &&
-      typeof record["refresh_token"] === "string"
-    );
+    return nonBlank("client_id") && nonBlank("client_secret") && nonBlank("refresh_token");
   }
   if (record["type"] === "service_account") {
     return (
-      typeof record["client_email"] === "string" &&
-      typeof record["private_key"] === "string" &&
-      (record["private_key_id"] === undefined || typeof record["private_key_id"] === "string")
+      nonBlank("client_email") &&
+      nonBlank("private_key") &&
+      (record["private_key_id"] === undefined || nonBlank("private_key_id"))
     );
   }
   return false;

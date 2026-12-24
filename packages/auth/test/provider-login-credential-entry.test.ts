@@ -116,6 +116,11 @@ describe("credentialEntryResult — google-vertex ADC validation", () => {
         JSON.stringify({ type: "authorized_user", client_id: "cid", client_secret: "cs" }),
       ],
       ["wrong-sa.json", JSON.stringify({ type: "service_account", client_email: "a@b.c" })],
+      ["blank-secret.json", JSON.stringify({ type: "authorized_user", client_id: "cid", client_secret: "   ", refresh_token: "rt" })],
+      ["blank-refresh.json", JSON.stringify({ type: "authorized_user", client_id: "cid", client_secret: "cs", refresh_token: "\t\n" })],
+      ["empty-secret.json", JSON.stringify({ type: "authorized_user", client_id: "cid", client_secret: "", refresh_token: "rt" })],
+      ["blank-private-key.json", JSON.stringify({ type: "service_account", client_email: "a@b.c", private_key: "   " })],
+      ["blank-private-key-id.json", JSON.stringify({ type: "service_account", client_email: "a@b.c", private_key: "key", private_key_id: " " })],
     ];
     for (const [name, contents] of cases) {
       const adcPath = await writeAdc(roots.tmp, name, contents);
@@ -169,13 +174,15 @@ describe("credentialEntryResult — amazon-bedrock validation", () => {
     }
   });
 
-  it("rejects an unknown (syntactically valid) AWS region", async () => {
-    await expect(
-      credentialEntryResult(bedrockFlow({ ...validFields, region: "xx-moon-1" }), NOW_MS),
-    ).rejects.toMatchObject({ code: "invalid_credential" });
-    await expect(
-      credentialEntryResult(bedrockFlow({ ...validFields, region: "xx-moon-1" }), NOW_MS),
-    ).rejects.toThrow(/region is invalid/);
+  it("rejects an unknown (syntactically valid) AWS region, including non-region mx-central-1", async () => {
+    for (const region of ["xx-moon-1", "mx-central-1"]) {
+      await expect(
+        credentialEntryResult(bedrockFlow({ ...validFields, region }), NOW_MS),
+      ).rejects.toMatchObject({ code: "invalid_credential" });
+      await expect(
+        credentialEntryResult(bedrockFlow({ ...validFields, region }), NOW_MS),
+      ).rejects.toThrow(/region is invalid/);
+    }
   });
 
   it("F-28: rejects a malformed AWS accountId", async () => {

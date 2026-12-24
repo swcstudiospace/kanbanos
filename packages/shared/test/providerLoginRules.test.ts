@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
+  KNOWN_AWS_REGIONS,
   classifyProviderLoginRule,
   collectLoginRuleHooks,
   declarativeProviderLoginFlow,
@@ -73,6 +74,11 @@ describe("provider login rules (generated)", () => {
     expect(classify("local")).toEqual({ flow: "keyless", hooks: [] });
     expect(classify("web")).toEqual({ flow: "keyless", hooks: [] });
     // bedrock-mantle 移出 keyless（凭据录入登录），见上方 declarative 断言。
+  });
+
+  it("KNOWN_AWS_REGIONS contains mex-central-1 but not the non-region mx-central-1", () => {
+    expect(KNOWN_AWS_REGIONS.has("mex-central-1")).toBe(true);
+    expect(KNOWN_AWS_REGIONS.has("mx-central-1")).toBe(false);
   });
 
   it("collectLoginRuleHooks ignores empty strings and non-object endpoint blocks", () => {
