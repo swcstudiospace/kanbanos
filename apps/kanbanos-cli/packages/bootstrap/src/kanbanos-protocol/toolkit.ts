@@ -95,48 +95,21 @@ export async function receiveSubstrateSteering(
 }
 
 /**
- * F-2: throw (tagged `provablyLive`) when the built-in 7410 substrate entry is
- * still live in `app` after a revocation reload, and when liveness cannot be
- * verified at all — a resolved reload over a stale last-good snapshot must
- * never be treated as successful revocation. Shared by toolkit toggle-off
- * and server `refreshSessionMcpTrust`.
+ * F-2/F-1: throw (tagged `provablyLive`) only when the built-in 7410 substrate
+ * entry is provably still live in `app` after a revocation reload. Shared by
+ * toolkit toggle-off and server `refreshSessionMcpTrust`.
  */
 /**
- * Fail-closed live check: the real `listMcpServers()` projection is URL-less
+ * Provable-only live check: the real `listMcpServers()` projection is URL-less
  * ({status,transport,toolCount}), so it cannot distinguish the built-in 7410
- * entry from a distinct user entry. URL-less non-stdio presence therefore
- * counts as still-live here (revocation unproven -> throw/evict), unlike the
- * URL-aware config-removal path which keeps provably distinct entries.
+ * entry from a legit user-defined substrate entry on a distinct non-7410 port
+ * (kept by `removeSubstrateMcpEntry` after reload). URL-less entries are
+ * therefore NOT provablyLive and never evict; only a URL (or bearer var)
+ * provably targeting loopback 7410 — `isBuiltInSubstrateMcpEntry` — evicts.
  */
 export function isLiveSubstrateMcpEntryStillPresent(entry: unknown): boolean {
   if (entry === undefined || entry === null || typeof entry !== "object") return false;
-  if (isBuiltInSubstrateMcpEntry(entry)) return true;
-  const transport =
-    typeof entry["transport"] === "string"
-      ? entry["transport"]
-      : typeof entry["type"] === "string"
-        ? entry["type"]
-        : undefined;
-  if (transport !== undefined && transport.toLowerCase() === "stdio") return false;
-  const url =
-    typeof entry["url"] === "string"
-      ? entry["url"]
-      : typeof entry["serverUrl"] === "string"
-        ? entry["serverUrl"]
-        : undefined;
-  // A parseable URL cleared by isBuiltInSubstrateMcpEntry is provably
-  // distinct (e.g. user server on 9999). A URL-less entry (the real
-  // listMcpServers() projection) cannot distinguish built-in 7410 from a
-  // distinct user entry, so revocation is unproven: fail closed.
-  if (url !== undefined) {
-    try {
-      new URL(url);
-      return false;
-    } catch {
-      return true;
-    }
-  }
-  return true;
+  return isBuiltInSubstrateMcpEntry(entry);
 }
 
 export async function verifySubstrateMcpEntryRevoked(app: {

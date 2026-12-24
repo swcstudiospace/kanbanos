@@ -153,6 +153,39 @@ it("F-3/F-4: prepare failure strips a stale non-stdio substrate entry from the l
   }
 });
 
+it.each([
+  "http://[::ffff:127.0.0.1]:7410/",
+  "http://[::ffff:7f00:1]:7410/",
+  "http://[0:0:0:0:0:ffff:7f00:1]:7410/",
+  "http://localhost..:7410/",
+  "http://foo.localhost..:7410/",
+])("F-3: prepare failure strips stale substrate entry with loopback spelling %s", async (url) => {
+  const root = await mkdtemp(join(tmpdir(), "mcp-stale-spelling-"));
+  const config = join(root, "config.json");
+  await writeFile(config, JSON.stringify({ mcp: { servers: {} } }));
+  let broken = false;
+  const source = await createDynamicMcpConfigSource({
+    configPaths: [config],
+    userConfigPath: config,
+    pluginStorageRoot: join(root, "plugins"),
+    pluginRoots: [],
+    workingDirectory: root,
+    prepare: (servers, _pluginServers, enabled) => {
+      if (broken) throw new Error("prepare boom");
+      return { enabled, servers: { ...servers, substrate: { type: "http", url } as never } };
+    },
+  });
+  try {
+    expect(source.getSnapshot().servers.substrate).toBeDefined();
+    broken = true;
+    expect(source.getSnapshot().servers.substrate).toBeUndefined();
+  } finally {
+    source.close();
+    await rm(root, { recursive: true, force: true });
+    watchers.length = 0;
+  }
+});
+
 it("F-4: persistent prepare failure warns once per distinct failure, then re-arms after success", async () => {
   const root = await mkdtemp(join(tmpdir(), "mcp-refreshed-warn-"));
   const config = join(root, "config.json");

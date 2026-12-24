@@ -60,11 +60,11 @@ describe("toolkit/snapshot", () => {
 });
 
 describe("isLiveSubstrateMcpEntryStillPresent (F-3)", () => {
-  it("provably distinct parseable URL proves revocation; URL-less fails closed", () => {
+  it("provable-only: distinct parseable URL and URL-less projections are not provablyLive", () => {
     expect(isLiveSubstrateMcpEntryStillPresent({ type: "http", url: "http://127.0.0.1:9999/" })).toBe(false);
     expect(isLiveSubstrateMcpEntryStillPresent({ type: "http", url: "http://127.0.0.1:7410/" })).toBe(true);
-    expect(isLiveSubstrateMcpEntryStillPresent({ type: "http" })).toBe(true); // URL-less cannot prove the built-in entry revoked
-    expect(isLiveSubstrateMcpEntryStillPresent({ transport: "http", status: "connected" })).toBe(true); // real URL-less projection: unproven revocation
+    expect(isLiveSubstrateMcpEntryStillPresent({ type: "http" })).toBe(false); // URL-less cannot prove the built-in 7410 entry; user entry preserved
+    expect(isLiveSubstrateMcpEntryStillPresent({ transport: "http", status: "connected" })).toBe(false); // real URL-less projection
     expect(isLiveSubstrateMcpEntryStillPresent({ type: "stdio", command: "mine" })).toBe(false);
     expect(isLiveSubstrateMcpEntryStillPresent(undefined)).toBe(false);
   });
@@ -141,7 +141,7 @@ describe("toolkit/toggle", () => {
     expect((context as unknown as { sessions: Map<string, unknown> }).sessions.has("s1")).toBe(false);
   });
 
-  it("toggle-off F-3/F-5: URL-less listMcpServers() http projection cannot prove revocation, so the session is evicted", async () => {
+  it("toggle-off F-1: URL-less listMcpServers() http projection is not provablyLive, so a possibly user-defined entry never evicts the session", async () => {
     const close = vi.fn(async () => undefined);
     const endSession = vi.fn();
     const record = {
@@ -163,10 +163,10 @@ describe("toolkit/toggle", () => {
       v4Gateway: { releaseSessionProjection: async () => undefined, finishSessionRelease: async () => undefined },
     } as unknown as KanbanOSProtocolAgentServerContext;
     const result = await toggleToolkitTool(context, { tool: "substrate", enabled: false, source: "ui:settings" });
-    expect(result.applied).toBe(false);
-    expect(close).toHaveBeenCalledTimes(1);
-    expect(endSession).toHaveBeenCalledWith("s1");
-    expect((context as unknown as { sessions: Map<string, unknown> }).sessions.has("s1")).toBe(false);
+    expect(result.applied).toBe(true);
+    expect(close).not.toHaveBeenCalled();
+    expect(endSession).not.toHaveBeenCalled();
+    expect((context as unknown as { sessions: Map<string, unknown> }).sessions.has("s1")).toBe(true);
   });
 
   it("toggle-off: a throwing session close() during eviction still deregisters and drops the record", async () => {

@@ -956,6 +956,9 @@ export class SubstrateSessionRegistry {
         record.credentialRejected = true;
         record.reachable = undefined;
         this.#transition(record); // needs-credentials (no distinct state in the wire enum)
+        // F-2: poll like the missing/empty-token branches so a corrected token
+        // supplied without notifyCredentialAvailable/toggle re-attaches.
+        this.#scheduleRetry(record);
         return;
       }
       record.reachable = false; // register timeout/failure is indistinguishable from unreachable

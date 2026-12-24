@@ -157,9 +157,29 @@ describe("Substrate SessionStart hook (specs/phoenix-supervision.md U3b)", () =>
     scheduler.flushNext();
     await settle();
     expect(registry.getStatus("s1")?.state).toBe("needs-credentials");
+    expect(scheduler.pendingDelays()).toEqual([10]); // F-2: retry poll scheduled, like missing/empty-token branches
 
     registry.notifyCredentialAvailable("s1");
     scheduler.flushNext();
+    await settle();
+    expect(registry.getStatus("s1")).toMatchObject({ state: "attached", agentId: "agent:s1" });
+    expect(register).toHaveBeenCalledTimes(2);
+  });
+
+  it("F-2: 401 schedules a retry poll that re-attaches on a corrected credential without notify/toggle", async () => {
+    let registerCalls = 0;
+    const register = vi.fn(async ({ sessionId }: { sessionId: string }) => {
+      registerCalls += 1;
+      if (registerCalls === 1) throw new SubstrateCredentialRejectedError();
+      return { agentId: `agent:${sessionId}` };
+    });
+    const { registry, scheduler } = setup({ register });
+    registry.handleSessionStart("s1");
+    scheduler.flushNext();
+    await settle();
+    expect(registry.getStatus("s1")?.state).toBe("needs-credentials");
+    expect(scheduler.pendingDelays()).toEqual([10]);
+    scheduler.flushNext(); // corrected token supplied silently; poll alone recovers
     await settle();
     expect(registry.getStatus("s1")).toMatchObject({ state: "attached", agentId: "agent:s1" });
     expect(register).toHaveBeenCalledTimes(2);
