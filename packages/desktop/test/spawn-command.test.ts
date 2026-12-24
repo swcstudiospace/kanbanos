@@ -1,3 +1,6 @@
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   assertNoJoinedWindowsShellExpansion,
@@ -892,6 +895,40 @@ describe("F-9/F-10/F-11 regression", () => {
         nodeExe,
       ),
     ).toBe(false);
+    // F-13: shared segment non-final (Public\sub) and single-segment
+    // USERPROFILE (D:\evil, USERPROFILE-return path) must not derive trust.
+    expect(
+      isTrustedWindowsPnpmPath(
+        "C:\\Users\\Public\\sub\\AppData\\Local\\pnpm\\pnpm.cmd",
+        {
+          USERPROFILE: "C:\\Users\\Public",
+          LOCALAPPDATA: "C:\\Users\\Public\\sub\\AppData\\Local",
+          APPDATA: "C:\\Users\\Public\\sub\\AppData\\Roaming",
+        },
+        nodeExe,
+      ),
+    ).toBe(false);
+    expect(
+      isTrustedWindowsPnpmPath(
+        "D:\\evil\\AppData\\Local\\pnpm\\pnpm.cmd",
+        {
+          USERPROFILE: "D:\\evil",
+          LOCALAPPDATA: "D:\\evil\\sub\\AppData\\Local",
+        },
+        nodeExe,
+      ),
+    ).toBe(false);
+    expect(
+      isTrustedWindowsPnpmPath(
+        "D:\\evil\\sub\\AppData\\Local\\pnpm\\pnpm.cmd",
+        {
+          USERPROFILE: "D:\\evil",
+          LOCALAPPDATA: "D:\\evil\\sub\\AppData\\Local",
+          APPDATA: "D:\\evil\\sub\\AppData\\Roaming",
+        },
+        nodeExe,
+      ),
+    ).toBe(false);
     expect(
       isTrustedWindowsPnpmPath(
         "C:\\Users\\dev\\AppData\\Local\\pnpm\\pnpm.cmd",
@@ -1353,6 +1390,24 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
     for (const bad of [".\\tools\\run.cmd"]) {
       expect(() => runCommand(bad, [], { env: {} } as never)).toThrow(/refusing/);
     }
+  });
+  it("F-12: runCommand bare generic fallback does not PATH-spawn when where.exe found only untrusted candidates (win32)", () => {
+    if (process.platform !== "win32") return;
+    const plantedDir = mkdtempSync(join(tmpdir(), "kanbanos-planted-"));
+    writeFileSync(join(plantedDir, "kanbanos-planted-probe.exe"), "");
+    const env = {
+      SystemRoot: "C:\\Windows",
+      SystemDrive: "C:",
+      PATH: `${plantedDir};C:\\Windows\\System32`,
+    };
+    for (const bare of ["kanbanos-planted-probe", "kanbanos-planted-probe.exe"]) {
+      expect(() => runCommand(bare, [], { env } as never)).toThrow(/refusing untrusted/);
+    }
+    // No matching where candidate: legacy fallback still applies (spawn
+    // ENOENT, not a trust refusal).
+    expect(() =>
+      runCommand("kanbanos-missing-probe-xyz", [], { env } as never),
+    ).toThrow(/ENOENT/);
   });
   it("F-11/F-14 (review round): digit/plus/underscore-start bare names keep legacy PATH contract without a trusted candidate", () => {
     for (const bare of ["7z", "g++", "_tool"]) {

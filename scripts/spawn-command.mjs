@@ -626,7 +626,13 @@ export function resolveTrustedWindowsPnpmPath(
       // point at it — env coherence alone cannot anchor trust at a
       // single-segment planted prefix; a derived profile needs >= 2
       // segments (canonical Users\<name> or a redirected Profiles\<name>).
-      if (profileSegs.length < 2 || sharedProfileLeaf(profileSegs)) return null;
+      // F-13: reject a shared profile anywhere in the prefix (e.g.
+      // C:\Users\Public\sub), not only as the final segment.
+      if (
+        profileSegs.length < 2 ||
+        profileSegs.some((s) => ["public", "default", "default user", "all users"].includes(s))
+      )
+        return null;
       // F-12 (round-2): a profile under a known world-writable base (Temp/
       // Tmp at any depth, e.g. C:\Temp\evil\AppData\Local) is never a trust
       // anchor, however many env vars agree on it.
@@ -636,6 +642,19 @@ export function resolveTrustedWindowsPnpmPath(
     const fromLocal = strip(env.LOCALAPPDATA, "appdata\\local");
     const fromRoaming = strip(env.APPDATA, "appdata\\roaming");
     const up = normalize(env.USERPROFILE);
+    // F-13: a present USERPROFILE that is a single segment or contains a
+    // shared-profile segment anywhere (e.g. C:\Users\Public\sub,
+    // D:\evil) vetoes derivation — both the both-agree path and the
+    // USERPROFILE-return path below must recheck the >=2-segment,
+    // non-shared invariant instead of anchoring roots under it.
+    if (up) {
+      const upSegs = segmentsOf(up);
+      if (
+        upSegs.length < 2 ||
+        upSegs.some((s) => ["public", "default", "default user", "all users"].includes(s))
+      )
+        return null;
+    }
     // F-12 (round-2): both AppData vars agreeing is not corroboration when a
     // present USERPROFILE disagrees with that prefix — two attacker-set
     // vars (e.g. both under an evil dir, USERPROFILE at the real
@@ -1120,20 +1139,31 @@ export function resolveWindowsShellSpawn(command, options = {}) {
   // (realpath-verified) as pnpm/npm before ComSpec runs it. Generic .exe
   // keeps the direct PATH-resolved contract (no shell interpretation).
   const trustedGenericCmdBat = (wantStem, wantExt) => {
-    if (!validBareName) return null;
+    // F-12: return matching candidates alongside the trusted hit so callers
+    // can distinguish "where.exe found candidates but none trusted" (fail
+    // closed, no legacy bare-PATH fallback) from "no candidate / no trusted
+    // where.exe" (legacy fallback at the runCommand layer only).
+    if (!validBareName) return { trusted: null, candidates: [] };
     const whereExe = trustedWindowsWhereExePath(env, resolveReal);
-    if (!whereExe) return null;
+    if (!whereExe) return { trusted: null, candidates: [] };
     const found = spawnSync(whereExe, [bareName], { encoding: "utf8", env });
     const candidates = String(found.stdout ?? "")
       .split(/\r?\n/)
       .map((s) => s.trim())
       .filter(Boolean);
     const allowed = wantExt ? [`${wantStem}.${wantExt}`] : [`${wantStem}.cmd`, `${wantStem}.bat`];
-    return (
-      candidates
-        .map((c) => resolveTrustedWindowsPnpmPath(c, env, process.execPath, resolveReal, allowed))
-        .find(Boolean) ?? null
+    const matching = candidates.filter((c) =>
+      allowed.includes((c.split(/[\\/]/).pop() ?? "").toLowerCase()),
     );
+    return {
+      trusted:
+        candidates
+          .map((c) =>
+            resolveTrustedWindowsPnpmPath(c, env, process.execPath, resolveReal, allowed),
+          )
+          .find(Boolean) ?? null,
+      candidates: matching,
+    };
   };
   if (bareName && toolBasenames(stemOf)) {
     const whereExe = trustedWindowsWhereExePath(env, resolveReal);
@@ -1193,7 +1223,7 @@ export function resolveWindowsShellSpawn(command, options = {}) {
         );
       } else {
         const ext = /\.(cmd|bat)$/i.exec(command)[1].toLowerCase();
-        const generic = bareName ? trustedGenericCmdBat(stem, ext) : null;
+        const generic = bareName ? (trustedGenericCmdBat(stem, ext)?.trusted ?? null) : null;
         // F-14: an absolute non-tool .cmd/.bat gets no lexical pass — it must
         // pass the same realpath trusted-root check as pnpm/npm (under the
         // pinned ComSpec, quoted only for spaces, would otherwise execute an
@@ -1271,7 +1301,8 @@ export function resolveWindowsShellSpawn(command, options = {}) {
       // exe ext) — PATH presence alone (writable earlier PATH dir) is not
       // provenance.
       if (bareName) {
-        const trustedExe = trustedGenericCmdBat(stem, "exe");
+        const genericExe = trustedGenericCmdBat(stem, "exe");
+        const trustedExe = genericExe?.trusted ?? null;
         // F-15/F-12 (this round): trust is not advisory — never fall back to
         // PATH-spawning the bare spelling when no where candidate passes
         // the trusted-root check (a planted earlier-PATH .exe would run).
@@ -1279,10 +1310,17 @@ export function resolveWindowsShellSpawn(command, options = {}) {
         // PATH-spawning the bare spelling (a planted earlier-PATH
         // node.exe/git.exe would run unchecked, unlike absolute .exe
         // below which already threw).
-        if (!trustedExe)
-          throw new Error(
+        // F-12: only a refusal with NO matching where candidate (or no
+        // trusted where.exe) may use the legacy bare-PATH fallback in
+        // resolveWindowsSpawnForRunCommand; candidates-found-but-untrusted
+        // stays fail-closed there.
+        if (!trustedExe) {
+          const refusal = new Error(
             `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
           );
+          if (!genericExe?.candidates?.length) refusal.allowLegacyBarePathFallback = true;
+          throw refusal;
+        }
         return directExe(trustedExe);
       }
       // F-11: absolute generic .exe gets no lexical pass either — it must
@@ -1341,10 +1379,16 @@ export function resolveWindowsShellSpawn(command, options = {}) {
     // would run unchecked). runCommand restores the legacy bare-name direct
     // contract at its own layer (see resolveForRunCommand); this resolver
     // API stays fail-closed.
-    if (!genericCandidates.length)
-      throw new Error(
+    if (!genericCandidates.length) {
+      // F-12: no matching where candidate (or no trusted where.exe) — the
+      // only bare-generic refusal eligible for the legacy PATH fallback in
+      // resolveWindowsSpawnForRunCommand.
+      const refusal = new Error(
         `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
       );
+      refusal.allowLegacyBarePathFallback = true;
+      throw refusal;
+    }
     // F-13 (this round): trust-check every where candidate in order (exe
     // preferred, see matchGenericBare) — an untrusted first shim/alias must
     // not shadow a later trusted install, unlike the pnpm/npm and
@@ -1489,10 +1533,21 @@ function resolveWindowsSpawnForRunCommand(command, options) {
     // separator, no shell interpretation) spawn via PATH when no trusted
     // where candidate exists (e.g. minimal CI envs without corroborated
     // SystemRoot/SystemDrive). Bare .cmd/.bat and pnpm/npm keep failing.
+    // F-12: the fallback applies ONLY to refusals the resolver marked
+    // allowLegacyBarePathFallback (no matching where candidate / no trusted
+    // where.exe). When where.exe found candidates but none passed the
+    // trusted-root check the refusal propagates — otherwise a planted
+    // earlier-PATH git/node binary would execute unchecked.
     const bareGeneric = /^([a-z0-9_+][a-z0-9_+-]*)(?:\.exe)?$/i.test(command)
       ? command.toLowerCase().replace(/\.exe$/, "")
       : null;
-    if (bareGeneric && bareGeneric !== "pnpm" && bareGeneric !== "npm" && !/[\\/]/.test(command)) {
+    if (
+      bareGeneric &&
+      bareGeneric !== "pnpm" &&
+      bareGeneric !== "npm" &&
+      !/[\\/]/.test(command) &&
+      error?.allowLegacyBarePathFallback
+    ) {
       return { command, direct: true };
     }
     throw error;
