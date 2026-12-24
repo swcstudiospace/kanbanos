@@ -172,6 +172,9 @@ function createConfigView(
       // F-10: prepare may return the identical cached snapshot object when
       // nothing changed (memoized prepare); skip re-keying/republishing then.
       if (next === lastRawSnapshot) {
+        // F-6: do not return here — fall through past try/finally so a
+        // re-entrant refresh queued during snapshot() (refreshPending) still
+        // schedules its microtask retry below instead of being dropped.
         lastRefreshFailureKey = undefined;
       } else {
       const nextKey = mcpConfigKey(next);

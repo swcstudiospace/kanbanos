@@ -38,6 +38,7 @@ appendFileSync(recordPath, JSON.stringify({
   tokenLength: token.length,
   substrateTokenPresent: "SUBSTRATE_TOKEN" in process.env,
   hostSecretPresent: "MY_HOST_SECRET" in process.env,
+  credentialEnvPresent: ["HTTPS_PROXY", "http_proxy", "POSTGRES_URL", "REDIS_URL", "SOME_CONNECTION_URI", "SOME_URI"].some((k) => k in process.env),
 }) + "\\n");
 if (mode === "crash") process.exit(1);
 const expected = mode === "reject" ? "a-different-bearer-token" : token;
@@ -335,13 +336,13 @@ describe("PhoenixSupervisor", () => {
     const stub = makeStub();
     const supervisor = supervisorFor(stub, "good", {
       preferredPort: await freePort(),
-      baseEnv: { ...process.env, SUBSTRATE_TOKEN: "substrate-secret", MY_HOST_SECRET: "host-secret" },
+      baseEnv: { ...process.env, SUBSTRATE_TOKEN: "substrate-secret", MY_HOST_SECRET: "host-secret", HTTPS_PROXY: "http://user:pass@proxy.example:8080", http_proxy: "http://user:pass@proxy.example:8080", POSTGRES_URL: "postgres://user:pass@db.example/app", REDIS_URL: "redis://user:pass@redis.example/0", SOME_CONNECTION_URI: "db://user:pass@db.example/app", SOME_URI: "svc://user:pass@svc.example" },
     });
     try {
       const started = await supervisor.start();
       expect(started.phase).toBe("listening");
       const [launch] = stub.records();
-      expect(launch).toMatchObject({ substrateTokenPresent: false, hostSecretPresent: false });
+      expect(launch).toMatchObject({ substrateTokenPresent: false, hostSecretPresent: false, credentialEnvPresent: false });
     } finally {
       await supervisor.stop();
     }

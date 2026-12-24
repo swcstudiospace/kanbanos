@@ -181,10 +181,17 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-/** F-6/F-10: secret-shaped keys never enter the Phoenix child. Denylist plus any
- *  `*_KEY`/`*_AUTH`/`*_BEARER`/`*_SESSION`/`*_COOKIE`-suffixed key (e.g. OPENAI_KEY). */
-const PHOENIX_ENV_SECRET_PATTERN =
-  /token|secret|password|passwd|passphrase|credential|api[_-]?key|private[_-]?key|access[_-]?key|database[_-]?url|dsn|connection[_-]?string|kubeconfig|node_options|ld_preload|dyld_insert_libraries|aws_|(^|_)(key|auth|bearer|session|cookie|pwd|pass|dsn)(_|$)/i;
+/** F-6/F-10/F-4: allowlist (fail closed) — a denylist on key names misses
+ *  credential-bearing values under innocent names (HTTPS_PROXY/http_proxy
+ *  URLs with embedded credentials, POSTGRES_URL/REDIS_URL, *_CONNECTION_URI /
+ *  *_URI), so only known-benign runtime keys (paths, locale, temp) pass. */
+const PHOENIX_ENV_ALLOWLIST = new Set([
+  "PATH", "HOME", "USER", "LOGNAME", "LANG", "LANGUAGE", "TZ", "TERM", "COLORTERM",
+  "TMPDIR", "TEMP", "TMP", "SHELL", "HOSTNAME", "NODE_ENV",
+  "SYSTEMROOT", "WINDIR", "PATHEXT", "COMSPEC", "USERPROFILE", "HOMEDRIVE", "HOMEPATH",
+  "APPDATA", "LOCALAPPDATA", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE",
+  "PROCESSOR_IDENTIFIER", "OS", "SSL_CERT_FILE", "SSL_CERT_DIR",
+]);
 /** F-10/F-6: bearer material must never travel in argv (spec forbids); reject at construction/spawn. */
 const PHOENIX_ARGS_BEARER_PATTERN = /bearer|authorization|KANBANOS_SWARM_BEARER_TOKEN/i;
 /** Secret-carrying flags (--env/-e/--token/--header/…): argv is world-visible in process listings. */
@@ -258,7 +265,8 @@ function assertBinaryArgsClean(args: readonly string[], bearerToken?: string): v
 function scrubbedBaseEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(base)) {
-    if (!PHOENIX_ENV_SECRET_PATTERN.test(key)) env[key] = value;
+    const upper = key.toUpperCase();
+    if (PHOENIX_ENV_ALLOWLIST.has(upper) || upper.startsWith("LC_")) env[key] = value;
   }
   return env;
 }

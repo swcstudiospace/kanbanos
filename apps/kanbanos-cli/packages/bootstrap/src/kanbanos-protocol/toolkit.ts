@@ -179,8 +179,11 @@ export async function toggleToolkitTool(
               try { context.substrate?.endSession?.(sessionId); } catch { /* eviction continues */ }
               context.sessions.delete(sessionId);
               try { abortMcpUiToolCallsForSession(sessionId); clearMcpUiAppToolsForSession(context, sessionId); } catch { /* eviction continues */ }
-              try { await context.v4Gateway?.releaseSessionProjection(sessionId); } catch { /* eviction continues */ }
-              try { await context.v4Gateway?.finishSessionRelease(sessionId); } catch { /* eviction continues */ }
+              // F-3: identity re-check before each awaited gateway call so a
+              // sessionId reused during a prior await is never released/finished.
+              const reusedRetry = () => { const c = context.sessions.get(sessionId); return c !== undefined && c !== record; };
+              if (!reusedRetry()) { try { await context.v4Gateway?.releaseSessionProjection(sessionId); } catch { /* eviction continues */ } }
+              if (!reusedRetry()) { try { await context.v4Gateway?.finishSessionRelease(sessionId); } catch { /* eviction continues */ } }
               try { await record.app.close?.(); } catch { /* eviction already dropped the record */ }
             })();
             throw error;
@@ -202,8 +205,11 @@ export async function toggleToolkitTool(
           } catch { /* eviction continues */ }
           // F-5: mirror server evictSessionForFailedMcpRevocation/releaseSessionRecord —
           // release+finish the gateway projection so no residue survives reuse.
-          try { await context.v4Gateway?.releaseSessionProjection(sessionId); } catch { /* eviction continues */ }
-          try { await context.v4Gateway?.finishSessionRelease(sessionId); } catch { /* eviction continues */ }
+          // F-3: identity re-check before each awaited gateway call so a
+          // sessionId reused during a prior await is never released/finished.
+          const reused = () => { const c = context.sessions.get(sessionId); return c !== undefined && c !== record; };
+          if (!reused()) { try { await context.v4Gateway?.releaseSessionProjection(sessionId); } catch { /* eviction continues */ } }
+          if (!reused()) { try { await context.v4Gateway?.finishSessionRelease(sessionId); } catch { /* eviction continues */ } }
           try { await record.app.close?.(); } catch { /* eviction already dropped the record */ }
           throw error;
         }

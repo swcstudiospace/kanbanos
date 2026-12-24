@@ -388,9 +388,19 @@ export class KanbanOSProtocolAgentServer {
       clearMcpUiAppToolsForSession(this.context, sessionId);
     } catch { /* eviction continues */ }
     // Release the v4 gateway projection like releaseSessionRecord, so no
-    // gateway residue keyed by sessionId survives eviction/reuse.
-    try { await this.context.v4Gateway?.releaseSessionProjection(sessionId); } catch { /* eviction continues */ }
-    try { await this.context.v4Gateway?.finishSessionRelease(sessionId); } catch { /* eviction continues */ }
+    // gateway residue keyed by sessionId survives eviction/reuse. F-3: re-check
+    // identity before each awaited gateway call — if the id was released and
+    // reused during a prior await, the call must not touch the new record.
+    const reused = () => {
+      const current = this.context.sessions.get(sessionId);
+      return current !== undefined && current !== record;
+    };
+    if (!reused()) {
+      try { await this.context.v4Gateway?.releaseSessionProjection(sessionId); } catch { /* eviction continues */ }
+    }
+    if (!reused()) {
+      try { await this.context.v4Gateway?.finishSessionRelease(sessionId); } catch { /* eviction continues */ }
+    }
     try {
       await record.app.close?.();
     } catch (error) {

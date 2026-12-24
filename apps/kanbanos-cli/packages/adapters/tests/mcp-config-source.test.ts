@@ -126,6 +126,48 @@ it("F-4: re-entrant refresh during snapshot() retries on a microtask and notifie
   }
 });
 
+it("F-6: re-entrant refresh returning the cached snapshot still schedules the pending retry", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mcp-reentrant-cached-"));
+  const config = join(root, "config.json");
+  await writeFile(config, JSON.stringify({ mcp: { servers: {} } }));
+  let substrateOn = false;
+  let armed = false;
+  let source: Awaited<ReturnType<typeof createDynamicMcpConfigSource>>;
+  const cached = { enabled: true, servers: {} } as never;
+  source = await createDynamicMcpConfigSource({
+    configPaths: [config],
+    userConfigPath: config,
+    pluginStorageRoot: join(root, "plugins"),
+    pluginRoots: [],
+    workingDirectory: root,
+    prepare: (servers, _pluginServers, enabled) => {
+      if (armed) {
+        armed = false;
+        source.getSnapshot(); // re-entrant: sets refreshPending
+        substrateOn = true;
+        return cached; // identical to lastRawSnapshot: must not bypass the retry
+      }
+      return substrateOn
+        ? { enabled, servers: { ...servers, substrate: { type: "http", url: "http://127.0.0.1:7410/" } as never } }
+        : cached;
+    },
+  });
+  try {
+    const notified = Promise.withResolvers<void>();
+    source.subscribe(() => {
+      if (source.getSnapshot().servers.substrate) notified.resolve();
+    });
+    armed = true;
+    source.getSnapshot();
+    await notified.promise;
+    expect(source.getSnapshot().servers.substrate).toBeDefined();
+  } finally {
+    source.close();
+    await rm(root, { recursive: true, force: true });
+    watchers.length = 0;
+  }
+});
+
 it("F-3/F-4: prepare failure strips a stale non-stdio substrate entry from the last-good snapshot", async () => {
   const root = await mkdtemp(join(tmpdir(), "mcp-stale-substrate-"));
   const config = join(root, "config.json");

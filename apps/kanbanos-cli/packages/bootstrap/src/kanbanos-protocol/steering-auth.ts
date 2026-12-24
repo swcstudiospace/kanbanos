@@ -13,10 +13,11 @@ export interface SteeringSenderRegistry {
  * Production `verifySteeringSender` (extracted from kanbanos-protocol-entrypoint.ts so the
  * security decision is directly testable): fail closed unless the claimed sender is a unique
  * attached local session presenting that session's per-attach steering token (constant-time).
- * An external Substrate-relayed sender (no local attached record) omits the
- * token per the wire schema and is eligible when the target is freshly
- * attached (message is framed untrusted data downstream); presenting any
- * token for a non-local sender, or omitting it for a known local sender, fails.
+ * A sender with no local attached record is never eligible: an invented
+ * external `fromAgentId` carries no credential to check, so accepting it
+ * token-less would let anyone able to call `substrate/steering` forge
+ * external attribution and inject instructions into the target session.
+ * Omitting the token for a known local sender also fails.
  */
 export function verifyProductionSteeringSender(
   registry: SteeringSenderRegistry | undefined,
@@ -37,10 +38,10 @@ export function verifyProductionSteeringSender(
   );
   if (senders.length > 1) return false;
   if (senders.length === 0) {
-    // External relayed sender: token-less per schema; a token presented for a
-    // non-local claimed sender is unauthenticated. Target freshness still required.
-    if (typeof registry.hasVerifiedAttach !== "function" || !registry.hasVerifiedAttach(request.targetSessionId)) return false;
-    return request.fromAgentToken === undefined || request.fromAgentToken === "";
+    // No local attached record for the claimed sender: there is no sender
+    // credential to verify against, so fail closed regardless of any token
+    // presented (or omitted). Never accept invented external attribution.
+    return false;
   }
   if (request.fromAgentToken === undefined || request.fromAgentToken === "") return false;
   // F-5: expired HMAC proof (target or sender) fails closed even while state is still `attached`.

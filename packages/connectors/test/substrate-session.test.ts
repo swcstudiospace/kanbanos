@@ -554,7 +554,7 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     expect(removeSubstrateMcpEntry({ substrate: distinct } as never)).toEqual({ substrate: distinct });
   });
 
-  it("F-4: verified proof expires at the interval even while a re-verification is still in flight (not sticky)", async () => {
+  it("F-2: verified proof is retained only while a re-verification is in flight, bounded by probe+register timeouts", async () => {
     const gate = deferred<boolean>();
     let probeCalls = 0;
     const probe = vi.fn(() => {
@@ -567,7 +567,11 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     scheduler.flushNext(); // re-verify now hanging on gate
     const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 5_000);
     try {
-      // F-4: past the interval a hanging re-verify no longer extends trust.
+      // F-2: past the interval but within the in-flight probe+register bound,
+      // the last proof is retained so steering/MCP trust does not flap.
+      expect(registry.hasVerifiedAttach("s1")).toBe(true);
+      // Beyond interval+probe+register timeouts a hanging re-verify fails closed.
+      now.mockReturnValue(Date.now() + 5_000);
       expect(registry.hasVerifiedAttach("s1")).toBe(false);
     } finally {
       now.mockRestore();

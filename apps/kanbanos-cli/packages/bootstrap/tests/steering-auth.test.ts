@@ -30,7 +30,7 @@ describe("production verifySteeringSender (F-1/F-7)", () => {
     const base = { targetSessionId: "s1", message: "hi" } as const;
     // F-1: invented external agentId + arbitrary token must fail closed.
     expect(verifyProductionSteeringSender(registry, { ...base, requestId: "r1", fromAgentId: "agent:evil", fromAgentToken: "any" })).toBe(false);
-    expect(verifyProductionSteeringSender(registry, { ...base, requestId: "r2", fromAgentId: "agent:evil" })).toBe(true); // external relayed sender omits token
+    expect(verifyProductionSteeringSender(registry, { ...base, requestId: "r2", fromAgentId: "agent:evil" })).toBe(false); // external token-less sender has no credential to verify: fail closed
     // Claim an external id instead of a local session id, no token:
     expect(verifyProductionSteeringSender(registry, { ...base, requestId: "r3", fromAgentId: "agent:s2" })).toBe(false);
     // Local sender with wrong / correct token (constant-time):
@@ -48,7 +48,7 @@ describe("production verifySteeringSender (F-1/F-7)", () => {
     });
     await flushAttach(wired, "s1"); await flushAttach(wired, "s2");
     expect(wired.receiveSteering({ ...base, requestId: "rx", fromAgentId: "agent:evil", fromAgentToken: "any" })).toMatchObject({ status: "dropped", reason: "unauthenticated" });
-    expect(wired.receiveSteering({ ...base, requestId: "rext", fromAgentId: "agent:external" })).toMatchObject({ status: "accepted" }); // external relayed, token-less
+    expect(wired.receiveSteering({ ...base, requestId: "rext", fromAgentId: "agent:external" })).toMatchObject({ status: "dropped", reason: "unauthenticated" }); // external token-less: no sender credential, fail closed
     expect(wired.receiveSteering({ ...base, requestId: "ry", fromAgentId: "agent:s2", fromAgentToken: wired.steeringTokenFor("s2") })).toMatchObject({ status: "accepted" });
   });
 });

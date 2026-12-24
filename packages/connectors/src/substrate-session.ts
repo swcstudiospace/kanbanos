@@ -714,12 +714,18 @@ export class SubstrateSessionRegistry {
    *  closed instead of trusting the last proof indefinitely. */
   #isFreshlyVerified(record: SessionRecord): boolean {
     if (record.state !== "attached" || !record.registered || record.verifiedAt === undefined) return false;
-    // F-4: expiry is wall-clock even while a re-verification is in flight — a
-    // hanging re-verify must fail closed at the deadline, never extend trust.
     const interval = this.#deps.reverifyIntervalMs ?? SUBSTRATE_REVERIFY_INTERVAL_MS;
     const age = Date.now() - record.verifiedAt;
     // F-3: a future verifiedAt (clock skew) is not trustworthy proof — fail closed.
-    return interval > 0 && age >= 0 && age <= interval;
+    if (!(interval > 0) || age < 0) return false;
+    if (age <= interval) return true;
+    // F-2 (re-verify gap): the next re-verification fires at the deadline but
+    // still needs probe+register time before it lands, so retaining the last
+    // proof only while that attempt is genuinely in flight — bounded by the
+    // probe+register timeouts, after which a hanging re-verify fails closed —
+    // avoids dropping steering / flapping the MCP entry every cycle.
+    if (!record.reverifyInFlight) return false;
+    return age <= interval + SUBSTRATE_PROBE_TIMEOUT_MS + SUBSTRATE_REGISTER_TIMEOUT_MS;
   }
 
   /** F-5: re-verify deadline anchored to verifiedAt, not to schedule time. */
@@ -959,8 +965,10 @@ export class SubstrateSessionRegistry {
       record.failures = 0;
       if (!sameAgent) this.#transition(record); // attached
       this.#clearReverifyInFlight(record); // F-3: this attempt settled; freshness is wall-clock again
-      // F-66: never trust the one-time proof forever — re-probe/re-register periodically.
-      this.#scheduleAttach(record, this.#deps.reverifyIntervalMs ?? SUBSTRATE_REVERIFY_INTERVAL_MS);
+      // F-66/F-2: never trust the one-time proof forever — re-probe/re-register
+      // periodically, anchored to verifiedAt (not a full interval after the
+      // register completed) so the next attempt starts at the deadline.
+      this.#scheduleReverify(record);
     } catch (error) {
       if (stale()) { this.#handleStaleReverify(record, generation); return; }
       if (wasAttached) clearVerifiedAttach(); // F-85: failed re-verify evicts only now
