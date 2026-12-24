@@ -101,6 +101,21 @@ export function createWorkflowFacade(deps: CreateWorkflowFacadeDeps): WorkflowFa
   // createStartInput / listWorkflowRuns (and resolveWorkflowDefinition below),
   // each of which awaits this promise before touching runs.
   interruptedRunsHeld.catch(() => {});
+  // Enforcement, not just funneling: every store op handed to a runtime waits
+  // for reconciliation, so any direct/bypass path fails closed instead of
+  // operating on a run about to be held. holdInterruptedWorkflowRuns above
+  // intentionally uses the raw store.
+  const guardedWorkflowStore: typeof workflowStore = {
+    appendEvent: async (...args) => { await interruptedRunsHeld; return workflowStore.appendEvent(...args); },
+    appendGraphRecord: async (...args) => { await interruptedRunsHeld; return workflowStore.appendGraphRecord(...args); },
+    listRuns: async (...args) => { await interruptedRunsHeld; return workflowStore.listRuns(...args); },
+    readEvents: async (...args) => { await interruptedRunsHeld; return workflowStore.readEvents(...args); },
+    readLatestRun: async (...args) => { await interruptedRunsHeld; return workflowStore.readLatestRun(...args); },
+    readRun: async (...args) => { await interruptedRunsHeld; return workflowStore.readRun(...args); },
+    writeArtifact: async (...args) => { await interruptedRunsHeld; return workflowStore.writeArtifact(...args); },
+    writeReport: async (...args) => { await interruptedRunsHeld; return workflowStore.writeReport(...args); },
+    writeSnapshot: async (...args) => { await interruptedRunsHeld; return workflowStore.writeSnapshot(...args); },
+  };
   const workflowAgentRunner: WorkflowAgentRunner = {
     run: async (request) => {
       await deps.prepareUserExecutionBoundary({ traceContext: request.traceContext });
@@ -191,7 +206,7 @@ export function createWorkflowFacade(deps: CreateWorkflowFacadeDeps): WorkflowFa
       agentRunner: workflowAgentRunner,
       definition,
       onWorkflowEvent: deps.appOptions.onWorkflowEvent,
-      store: workflowStore,
+      store: guardedWorkflowStore,
     });
     workflowRuntimeCache.set(cacheKey, runtimeForDefinition);
     return runtimeForDefinition;
