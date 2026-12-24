@@ -54,7 +54,8 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
     const wrapper = function (this: unknown, ...args: unknown[]) { return src.apply(this, args); } as unknown as Record<string, unknown>;
     seen.set(value, wrapper);
     for (const k of Reflect.ownKeys(value)) {
-      if (typeof k === "symbol" || k === "length" || k === "name" || k === "prototype" || k === "arguments" || k === "caller") continue;
+      // F-6: copy symbol-keyed state too (only intrinsic function slots skipped)
+      if (k === "length" || k === "name" || k === "prototype" || k === "arguments" || k === "caller") continue;
       const desc = Object.getOwnPropertyDescriptor(value, k);
       const raw = desc !== undefined && "value" in desc ? desc.value : (value as Record<string, unknown>)[k];
       try { Object.defineProperty(wrapper, k, { value: cloneSnapshotWithFallback(raw, seen), writable: true, enumerable: desc?.enumerable ?? true, configurable: true }); } catch { /* wrapper keeps its own shape for non-configurable fields */ }
@@ -76,7 +77,7 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
       try { const cloned = structuredClone(value); seen.set(value, cloned); return cloned; } catch { /* manual detach below — never return the original by reference */ }
       const copyOwn = (target: object): object => {
         for (const k of Reflect.ownKeys(value)) {
-          if (typeof k === "symbol") continue;
+          // F-6: symbol-keyed state is copied, not silently dropped
           const desc = Object.getOwnPropertyDescriptor(value, k);
           const raw = desc !== undefined && "value" in desc ? desc.value : (value as Record<string, unknown>)[k as string];
           try { Object.defineProperty(target, k, { value: cloneSnapshotWithFallback(raw, seen), writable: true, enumerable: desc?.enumerable ?? true, configurable: true }); } catch { /* keep target shape */ }
@@ -113,9 +114,9 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
     const detached: Record<string, unknown> = Object.create(proto) as Record<string, unknown>;
     seen.set(value, detached);
     for (const k of Reflect.ownKeys(value)) {
-      if (typeof k === "symbol") continue;
+      // F-6: symbol-keyed state is copied, not silently dropped
       const desc = Object.getOwnPropertyDescriptor(value, k);
-      const raw = desc !== undefined && "value" in desc ? desc.value : (value as Record<string, unknown>)[k];
+      const raw = desc !== undefined && "value" in desc ? desc.value : (value as Record<PropertyKey, unknown>)[k];
       try { Object.defineProperty(detached, k, { value: cloneSnapshotWithFallback(raw, seen), writable: true, enumerable: desc?.enumerable ?? true, configurable: true }); } catch { /* keep prototype behavior for non-configurable fields */ }
     }
     return detached;
@@ -123,9 +124,9 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
   const out: Record<string, unknown> = {};
   seen.set(value, out);
   for (const k of Reflect.ownKeys(value)) {
-    if (typeof k === "symbol") continue;
+    // F-6: symbol-keyed state is copied, not silently dropped
     const desc = Object.getOwnPropertyDescriptor(value, k);
-    const raw = desc !== undefined && "value" in desc ? desc.value : (value as Record<string, unknown>)[k];
+    const raw = desc !== undefined && "value" in desc ? desc.value : (value as Record<PropertyKey, unknown>)[k];
     Object.defineProperty(out, k, { value: cloneSnapshotWithFallback(raw, seen), writable: true, enumerable: desc?.enumerable ?? true, configurable: true });
   }
   return out;
@@ -266,6 +267,12 @@ function createConfigView(
   // after a successful call so a later change re-notifies it for that generation.
   let notifying = false; // F-5: true while notifyListeners iterates its snapshot
   let joinDuringNotify = false; // F-5: a subscribe landed during the in-flight iteration
+  // F-8: bound consecutive join-triggered re-queue passes per generation —
+  // listeners subscribing inside callbacks of every pass must not chain
+  // microtasks unboundedly and starve the loop.
+  const MAX_JOIN_NOTIFY_PASSES = 16;
+  let joinPasses = 0;
+  let joinPassGen = -1;
   const notifyListeners = () => {
     notifying = true;
     try {
@@ -287,7 +294,9 @@ function createConfigView(
     // leaving the flag set re-queued a spurious pass on every later notify.
     const joined = joinDuringNotify;
     joinDuringNotify = false;
-    if (!closed && joined && !notifyQueued) {
+    if (joinPassGen !== notifyGen) { joinPassGen = notifyGen; joinPasses = 0; }
+    if (!closed && joined && joinPasses < MAX_JOIN_NOTIFY_PASSES && !notifyQueued) {
+      joinPasses += 1;
       notifying = false;
       notifyQueued = true;
       queueMicrotask(() => { notifyQueued = false; if (closed) return; notifyListeners(); });

@@ -507,19 +507,13 @@ const defaultRegister: SubstrateRegister = async ({ sessionId, url, token, timeo
         ? body.agentId
         : undefined;
     if (agentId === undefined) throw new SubstrateUnverifiedResponderError();
-    // F-8: the keep-open obligation ends once the bearer-bearing POST has
-    // been answered — a `Connection: close` POST response (or a socket that
-    // is already gone) must not force a further attestation round-trip on
-    // the pinned socket. The POST was written only on the socket attested
-    // immediately before (preSend above, plus the expectedSocket send
-    // guard), so its response on that connection is trusted as-is; only a
-    // still-reusable socket gets the post-POST re-challenge.
+    // F-9: the POST response must itself survive a post-POST attestation
+    // re-challenge on the pinned socket. A `Connection: close` response (or a
+    // destroyed/missing socket) cannot be re-challenged, so fail closed rather
+    // than trusting a forgeable 200{agentId} from a socket swap after preSend.
     if (response.socket !== undefined && response.socket !== challenge.socket) throw new SubstrateUnverifiedResponderError();
-    const reuseForbidden = forbidsReuse(response.headers) || response.socket?.destroyed === true;
-    if (!reuseForbidden) {
-      if (response.socket === undefined) throw new SubstrateUnverifiedResponderError();
-      await verifyResponder(response.socket);
-    }
+    if (forbidsReuse(response.headers) || response.socket === undefined || response.socket.destroyed === true) throw new SubstrateUnverifiedResponderError();
+    await verifyResponder(response.socket);
     return { agentId };
   } finally {
     agent.destroy();
@@ -872,7 +866,10 @@ export class SubstrateSessionRegistry {
 
   /** The sender's steering token for a session (local transport only; never in status/wire). */
   steeringTokenFor(sessionId: string): string | undefined {
-    return this.#sessions.get(sessionId)?.steeringToken;
+    // F-2: retained token must not be disclosed after strict expiry/state
+    // transition — only a currently strictly-freshly-verified attach exposes it.
+    const record = this.#sessions.get(sessionId);
+    return record !== undefined && this.#isStrictlyFreshlyVerified(record) ? record.steeringToken : undefined;
   }
 
   /**

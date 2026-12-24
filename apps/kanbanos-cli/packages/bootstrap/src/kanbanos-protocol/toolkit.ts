@@ -158,10 +158,13 @@ function has7410OrSubstrateBearer(entry: unknown, seen = new Set<object>()): boo
 }
 export function liveSubstrateMcpEntryNames(live: unknown): string[] {
   if (live === null || typeof live !== "object" || Array.isArray(live)) return [];
+  // F-3/F-4: a URL-less connected/connecting projection under `substrate`
+  // alone proves no 7410 target — a legitimate distinct-port user entry's
+  // projection is likewise URL-less. Require provable 7410/bearer evidence
+  // for every key; the canonical `substrate` key is not evidence by itself.
   return Object.entries(live as Record<string, unknown>)
     .filter(([name, entry]) =>
-      isLiveSubstrateMcpEntryStillPresent(entry) &&
-      (name === "substrate" || has7410OrSubstrateBearer(entry)))
+      isLiveSubstrateMcpEntryStillPresent(entry) && has7410OrSubstrateBearer(entry))
     .map(([name]) => name);
 }
 

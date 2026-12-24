@@ -535,10 +535,14 @@ export function resolveEffectiveMcpConfiguration(input: {
     const strippedUrl = [stripped?.["url"], stripped?.["serverUrl"], stripped?.["endpoint"], stripped?.["urlPath"], stripped?.["href"], conn !== null && typeof conn === "object" ? (conn as Record<string, unknown>)["url"] : undefined, conn !== null && typeof conn === "object" ? (conn as Record<string, unknown>)["href"] : undefined, conn !== null && typeof conn === "object" ? (conn as Record<string, unknown>)["serverUrl"] : undefined, conn !== null && typeof conn === "object" ? (conn as Record<string, unknown>)["endpoint"] : undefined, conn !== null && typeof conn === "object" ? (conn as Record<string, unknown>)["urlPath"] : undefined].find((v): v is string => typeof v === "string" && v.trim() !== "");
     const strippedTransport = [stripped?.["type"], stripped?.["transport"], conn !== null && typeof conn === "object" ? (conn as Record<string, unknown>)["type"] : undefined, conn !== null && typeof conn === "object" ? (conn as Record<string, unknown>)["transport"] : undefined].find((v): v is string => typeof v === "string" && v.trim() !== "")?.trim().toLowerCase();
     const remote = strippedTransport !== undefined && ["http", "https", "sse", "ws", "wss", "websocket", "streamable-http", "streamable_http", "streamablehttp"].includes(strippedTransport);
-    // F-27: fail closed unconditionally — every URL-less remote survivor
-    // defaults to the 7410 target, including when substrateEnabled is
-    // undefined and no bearer was stripped from the entry.
-    if (stripped !== undefined && strippedUrl === undefined && remote && !(typeof stripped["command"] === "string" && stripped["command"].trim() !== "")) {
+    // F-4: evict a URL-less remote survivor only when (a) substrateEnabled
+    // is defined (entrypoint context: built-in 7410 removal applies), or
+    // (b) this entry actually bore a stripped substrate token (leaving a
+    // {type:'http'} shell). For substrateEnabled===undefined non-entrypoint
+    // callers, a never-token-bearing URL-less {type:'http'} user entry may
+    // target a non-7410 default elsewhere — silently dropping it is a
+    // regression beyond the 7410 squatter threat.
+    if (stripped !== undefined && strippedUrl === undefined && remote && (input.substrateEnabled !== undefined || tokenStrippedNames.includes(name)) && !(typeof stripped["command"] === "string" && stripped["command"].trim() !== "")) {
       delete configured[name];
     }
   }

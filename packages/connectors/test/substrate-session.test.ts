@@ -1003,7 +1003,7 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     }
   });
 
-  it("F-8: register POST answered with Connection: close still attaches (keep-open ends at the POST answer)", async () => {
+  it("F-9: register POST answered with Connection: close fails closed (POST response is not re-attestation-checked on a non-reusable socket)", async () => {
     let port = 0;
     const { publicKey, privateKey } = generateKeyPairSync("ed25519");
     const spki = publicKey.export({ format: "der", type: "spki" }) as Buffer;
@@ -1041,7 +1041,7 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
         substrateUrl: () => `http://127.0.0.1:${port}/`,
       });
       await attachSession(registry, scheduler);
-      expect(registry.getStatus("s1")?.state).toBe("attached");
+      expect(registry.getStatus("s1")?.state).not.toBe("attached");
     } finally {
       await new Promise<void>((r) => server.close(() => r()));
     }

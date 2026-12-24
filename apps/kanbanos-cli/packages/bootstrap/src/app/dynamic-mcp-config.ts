@@ -209,12 +209,15 @@ function snapshotCallerInput(value: unknown, seen = new Map<object, { value: unk
     seen.set(value, entry);
     let nonPlain = false;
     for (const k of Reflect.ownKeys(value)) {
-      if (typeof k === "symbol") { nonPlain = true; entry.nonPlain = true; continue; }
+      // F-5: preserve enumerability (and copy symbol keys, flagged nonPlain
+      // for memo purposes) — forcing enumerable:true exposed deliberately
+      // non-enumerable fields in mcpConfigKey/JSON and the handed-out copy.
+      if (typeof k === "symbol") { nonPlain = true; entry.nonPlain = true; }
       const desc = Object.getOwnPropertyDescriptor(value, k);
-      const raw = desc !== undefined && "value" in desc ? desc.value : (value as Record<string, unknown>)[k];
+      const raw = desc !== undefined && "value" in desc ? desc.value : (value as Record<PropertyKey, unknown>)[k];
       if (desc === undefined || !("value" in desc)) nonPlain = true;
       const r = snapshotCallerInput(raw, seen);
-      Object.defineProperty(out, k, { value: r.value, writable: true, enumerable: true, configurable: true });
+      Object.defineProperty(out, k, { value: r.value, writable: true, enumerable: desc?.enumerable ?? true, configurable: true });
       nonPlain ||= r.nonPlain;
       entry.nonPlain = nonPlain;
     }

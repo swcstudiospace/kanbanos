@@ -2375,21 +2375,22 @@ export async function runKanbanOSProtocolAgent(
           | undefined;
         const recordedPerSessionAttempts: string[] = [];
         try {
-          recordedPerSessionAttempts.push(
-            ...recordProtocolRealmDisableAttempts({
-              attempts: (collectedPerSessionAttempts = collectMergedPerSessionDisableAttempts(
-                telemetryEnv,
-                appOptions.env,
-              )),
-              realmPlugin,
-              offHonoured: appRealmEnvPlan?.offHonoured ?? false,
-              warn: perSessionWarn,
-              onRecorded: (source, id) =>
-                recordedPerSessionAttempts.push(
-                  `${source}\0${normalizeConnectorDisableAttemptId(id)}`,
-                ),
-            }),
-          );
+          // F-1: onRecorded already appends each landed source; also pushing
+          // the returned list double-counted every source on success, breaking
+          // alreadyRecorded de-duplication on the failure retry.
+          recordProtocolRealmDisableAttempts({
+            attempts: (collectedPerSessionAttempts = collectMergedPerSessionDisableAttempts(
+              telemetryEnv,
+              appOptions.env,
+            )),
+            realmPlugin,
+            offHonoured: appRealmEnvPlan?.offHonoured ?? false,
+            warn: perSessionWarn,
+            onRecorded: (source, id) =>
+              recordedPerSessionAttempts.push(
+                `${source}\0${normalizeConnectorDisableAttemptId(id)}`,
+              ),
+          });
         } catch (error) {
           // F-2: never silently lose remaining attempts — log the failure
           // and retry the throwing + remaining attempts via the warn sink.

@@ -85,7 +85,7 @@ describe("isLiveSubstrateMcpEntryStillPresent (F-3)", () => {
   it("F-4: URL-less connected projection under an unrelated key is not a live substrate entry; under 'substrate' it is", () => {
     const unrelated = { other: { status: "connected", transport: "http", toolCount: 3 } };
     expect(hasLiveSubstrateMcpEntry(unrelated)).toBe(false);
-    expect(hasLiveSubstrateMcpEntry({ substrate: { status: "connected", transport: "http", toolCount: 3 } })).toBe(true);
+    expect(hasLiveSubstrateMcpEntry({ substrate: { status: "connected", transport: "http", toolCount: 3 } })).toBe(false); // F-3/F-4: URL-less projection under `substrate` alone proves no 7410 target (distinct-port user entries project identically)
     expect(hasLiveSubstrateMcpEntry({ renamed: { type: "http", url: "http://127.0.0.1:7410/" } })).toBe(true);
   });
 });

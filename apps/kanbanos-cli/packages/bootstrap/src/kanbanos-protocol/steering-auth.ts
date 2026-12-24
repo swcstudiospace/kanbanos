@@ -64,19 +64,24 @@ export function verifyProductionSteeringSender(
     // present token — require it explicitly here instead of relying on
     // tokenMatches' downstream empty check.
     if (!snap.targetVerified || !snap.senderVerified) return false;
-    // F-12: independent freshness re-check — never trust snapshot booleans alone.
-    if (typeof registry.hasVerifiedAttach !== "function") return false;
-    if (!registry.hasVerifiedAttach(request.targetSessionId)) return false;
-    if (snap.senderSessionId !== undefined && !registry.hasVerifiedAttach(snap.senderSessionId)) return false;
+    // F-10: no separate hasVerifiedAttach reads — wall-clock freshness
+    // re-reads between snapshot and token compare reintroduce the TOCTOU
+    // (expiry between calls) the atomic snapshot eliminated and make the
+    // boundary verdict clock-dependent. Freshness is decided inside the
+    // single synchronous snapshot pass; the optional second pass below only
+    // re-validates that same atomic verdict (generations + verified flags).
+    let trustedToken = snap.steeringToken;
     // F-17: incarnation re-check — a second snapshot must name the same
-    // sender/target generations, or the sessionId was reused between passes.
+    // sender/target generations and still verify, or the session was reused.
     if (snap.senderGeneration !== undefined || snap.targetGeneration !== undefined) {
       const again = registry.steeringSenderSnapshot(request.fromAgentId, request.targetSessionId);
       if (again.senderGeneration !== snap.senderGeneration || again.targetGeneration !== snap.targetGeneration || again.senderSessionId !== snap.senderSessionId || again.steeringToken !== snap.steeringToken) return false;
+      if (!again.targetFound || !again.targetAttached || again.targetPaused || again.ambiguousSender || !again.targetVerified || !again.senderVerified) return false;
+      trustedToken = again.steeringToken;
     }
-    if (snap.steeringToken === undefined || snap.steeringToken === "") return false;
+    if (trustedToken === undefined || trustedToken === "") return false;
     if (request.fromAgentToken === undefined || request.fromAgentToken === "") return false;
-    return tokenMatches(request.fromAgentToken, snap.steeringToken);
+    return tokenMatches(request.fromAgentToken, trustedToken);
   }
   // F-50: no atomic snapshot => fail closed. Separate list/token/freshness
   // reads are TOCTOU-prone and retained hasVerifiedAttach proof alone must
