@@ -61,7 +61,7 @@ Real endpoint: `wss://vps.hedgehog-mooneye.ts.net:8443/bridge/v1` (OpenClaw gate
 
 ## Bridge-53033 dispatch evidence (2026-12-22, Lane E)
 
-**Verdict: one listener timeout defect evidenced at pin `15b0b2b7e2ae00c5a35e3dfb8b7a3f15439d2e35`; this PR bumps the adopted pin to `5b24dd717522044d318aeccc6e1366d02c6011dd` (submodule and `connectors/connectors.lock.json`). No adopted-pin evidence is included in this PR — it contains only the submodule pointer bump, with no `standby.py` diff, test output, or substrate PR link — so any external claims about the adopted pin (review, `py_compile`, test counts, PR merge) are not verifiable from this diff and are not relied on here. Pre-fix-pin evidence below does not transfer to the adopted pin; schema still Muse-side (§8 unpublished). Zero `link.sync` queue mutation: no sync frame was ever sent by KanbanOS.**
+**Verdict: one listener timeout defect evidenced at pin `15b0b2b7e2ae00c5a35e3dfb8b7a3f15439d2e35`, which remains the pinned pin (submodule and `connectors/connectors.lock.json` reverted to it in this PR: the candidate-pin bump carried no in-diff `standby.py` review/test evidence, so it is not adopted here). Candidate pin `5b24dd717522044d318aeccc6e1366d02c6011dd` (substrate timeout fix, PR #460) is NOT adopted; adoption requires its own PR recording the `standby.py` review and listener test-suite evidence in-diff. Schema still Muse-side (§8 unpublished). Zero `link.sync` queue mutation: no sync frame was ever sent by KanbanOS.**
 
 ### What was tried (all live Hello World, no reply ever received)
 
@@ -76,7 +76,7 @@ Injector machinery itself is proven against a fake bridge (12/12 dispatch tests;
 
 ### Listener code inspected
 
-`connectors/substrate/infra/vps/embed-standby/standby.py` **as inspected at pin `15b0b2b7e2ae00c5a35e3dfb8b7a3f15439d2e35`** (pre-fix pin; adopted pin `5b24dd717522044d318aeccc6e1366d02c6011dd` not inspected in this PR — see Verdict): at `15b0b2b`, `_bridge_dispatch` (sends flat frame, waits `BRIDGE_DISPATCH_TIMEOUT_S`, default 30 s, clamped ≤120 s), `_bridge_reply_valid` (fail-closed: keys ⊆ `{type,id,text,ok}`, non-empty `text`, boolean `ok`), reader loop in `_handle_bridge_ws` (acks every non-result frame `link.received`; correlates only well-typed `link.dispatch.result` on the originating connection).
+`connectors/substrate/infra/vps/embed-standby/standby.py` **as inspected at pin `15b0b2b7e2ae00c5a35e3dfb8b7a3f15439d2e35`** (the pinned pin; candidate `5b24dd717522044d318aeccc6e1366d02c6011dd` not adopted — see Verdict): at `15b0b2b`, `_bridge_dispatch` (sends flat frame, waits `BRIDGE_DISPATCH_TIMEOUT_S`, default 30 s, clamped ≤120 s), `_bridge_reply_valid` (fail-closed: keys ⊆ `{type,id,text,ok}`, non-empty `text`, boolean `ok`), reader loop in `_handle_bridge_ws` (acks every non-result frame `link.received`; correlates only well-typed `link.dispatch.result` on the originating connection).
 
 ### Defect found at `15b0b2b`: 30 s socket timeout == 30 s dispatch timeout
 
