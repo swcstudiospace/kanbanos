@@ -463,7 +463,11 @@ function buildConverseRequest(body: {
       else if (record["type"] === "required") toolChoice = { any: {} };
       else {
         const fn = record["function"];
-        const name = typeof fn === "object" && fn !== null ? (fn as Record<string, unknown>)["name"] : undefined;
+        const fnName = typeof fn === "object" && fn !== null ? (fn as Record<string, unknown>)["name"] : undefined;
+        // OpenAI documented direct form {type:"function",name} (no nested
+        // function object) maps to the same specific-tool choice (F-34).
+        const directName = record["type"] === "function" && typeof record["name"] === "string" ? record["name"] : undefined;
+        const name = directName ?? fnName;
         if (typeof name === "string" && name.length > 0) toolChoice = { tool: { name } };
       }
     }

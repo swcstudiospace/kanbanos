@@ -595,6 +595,24 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     }
   });
 
+  it("ollama env pin is exclusive for keyless loopback (F-35)", async () => {
+    const underlying = vi.fn<typeof fetch>(async () => Response.json({ choices: [{ message: { role: "assistant", content: "ok" }, finish_reason: "stop" }] }));
+    const previousOllamaPin = process.env["KANBANOS_OLLAMA_BASE_URL"];
+    try {
+      process.env["KANBANOS_OLLAMA_BASE_URL"] = "https://localhost:11434/v1";
+      const envLoopback = createOllamaChatFetch(underlying, { expectedBaseUrl: "https://ollama.com/v1" });
+      await envLoopback("https://localhost:11434/v1/chat/completions", { method: "POST", body: "{}" });
+      expect(underlying).toHaveBeenCalledTimes(1);
+      process.env["KANBANOS_OLLAMA_BASE_URL"] = "https://ollama.com/v1";
+      const envCloud = createOllamaChatFetch(underlying, { expectedBaseUrl: "https://localhost:11434/v1" });
+      await expect(envCloud("https://localhost:11434/v1/chat/completions", { method: "POST", body: "{}" })).rejects.toThrow(/loopback/);
+      expect(underlying).toHaveBeenCalledTimes(1);
+    } finally {
+      if (previousOllamaPin === undefined) delete process.env["KANBANOS_OLLAMA_BASE_URL"];
+      else process.env["KANBANOS_OLLAMA_BASE_URL"] = previousOllamaPin;
+    }
+  });
+
   it("repo hygiene: no tracked .muse-review-artifacts shadow verdicts", async () => {
     // CI regenerates these verdicts into the working tree (gitignored), so
     // existence on disk is not the failure: being tracked in source is.

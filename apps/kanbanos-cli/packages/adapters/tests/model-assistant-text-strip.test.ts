@@ -314,6 +314,21 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     expect(stripped).toContain("KEEP-ME");
   });
 
+  it("google: kept tool payload nested text keys survive blanking (F-33)", () => {
+    const raw = JSON.stringify({
+      tools: [{ functionDeclarations: [{ name: "f" }] }],
+      contents: [{ role: "model", parts: [{ text: POISON, functionCall: { name: "f", args: { text: "KEEP-TEXT", nested: { summary: "KEEP-SUMMARY", content: "KEEP-CONTENT" } } } }] }],
+      input: [{ type: "model_output", content: [{ type: "text", text: POISON }], function_call: { name: "f", arguments: { text: "KEEP-ARGS" } } }],
+    });
+    const stripped = stripVertexAssistantTextForToolsEnabled(raw);
+    expect(stripped).toBeDefined();
+    expect(stripped).not.toContain(POISON);
+    expect(stripped).toContain("KEEP-TEXT");
+    expect(stripped).toContain("KEEP-SUMMARY");
+    expect(stripped).toContain("KEEP-CONTENT");
+    expect(stripped).toContain("KEEP-ARGS");
+  });
+
   it("destination pin (F-9): refuses attacker/http origins, admits canonical and env-pinned origins", async () => {
     let calls = 0;
     const underlying = async () => { calls += 1; return Response.json({ ok: true }); };
@@ -400,6 +415,15 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
       // without the env pin it fails closed like any non-canonical origin.
       await expect(selfHosted("https://litellm.internal.example/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
       await expect(selfHosted("https://attacker.example/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
+      // F-32: expectedBaseUrl pointing at a non-canonical origin must
+      // not admit it by construction (SDK builds URL from that config).
+      const attackerPinned = createDestinationPinnedFetch(underlying as typeof fetch, () => undefined, {
+        label: "Anthropic Messages",
+        envPinName: "KANBANOS_ANTHROPIC_BASE_URL",
+        canonicalOrigins: ["https://api.anthropic.com"],
+        expectedBaseUrl: "https://attacker.example/v1",
+      });
+      await expect(attackerPinned("https://attacker.example/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
       process.env["KANBANOS_ANTHROPIC_BASE_URL"] = "https://litellm.internal.example/v1/my-tenant";
       await selfHosted("https://litellm.internal.example/v1/my-tenant/messages", { method: "POST", body: "{}" });
       await expect(selfHosted("https://litellm.internal.example/v1/my-tenant-evil/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);

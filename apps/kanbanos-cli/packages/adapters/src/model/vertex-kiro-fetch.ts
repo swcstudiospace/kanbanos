@@ -627,7 +627,31 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
       (TOOL_ITEM_TYPES.has(typeOf(item)) || isRecord(item["functionCall"]) || isRecord(item["function_result"]) || isRecord(item["functionResult"])));
   if (choiceNone || (!hasAdvertisedTools && !hasToolHistory)) return undefined;
   let changed = false;
-  const KEEP_PAYLOAD_KEYS = new Set(["functionCall", "functionResponse", "functionRequest", "function_result", "functionResult"]);
+  const KEEP_PAYLOAD_KEYS = new Set(["functionCall", "function_call", "functionResponse", "function_response", "functionRequest", "function_request", "function_result", "functionResult", "toolCall", "tool_call", "toolUse", "tool_use", "toolResult", "tool_result", "args", "arguments"]);
+  // F-33: collect kept tool-payload subtrees BEFORE any blanking (the
+  // post-blanking unit collection cannot protect them). A payload value
+  // under a KEEP_PAYLOAD_KEYS key — or a whole TOOL_ITEM_TYPES node — is
+  // marked with all its descendants, so blankTextIn never walks into
+  // legitimate tool arguments/results (e.g. a "text" key inside
+  // functionCall.args or function_call.arguments), while a carrier
+  // node's own sibling text keys still blank.
+  const keptPayloadNodes = new Set<Record<string, unknown>>();
+  const markKeptSubtree = (node: unknown): void => {
+    if (Array.isArray(node)) { for (const value of node) markKeptSubtree(value); return; }
+    if (!isRecord(node) || keptPayloadNodes.has(node)) return;
+    keptPayloadNodes.add(node);
+    for (const value of Object.values(node)) markKeptSubtree(value);
+  };
+  const collectKeptPayloads = (node: unknown): void => {
+    if (Array.isArray(node)) { for (const value of node) collectKeptPayloads(value); return; }
+    if (!isRecord(node)) return;
+    if (TOOL_ITEM_TYPES.has(typeOf(node))) { markKeptSubtree(node); return; }
+    for (const [key, value] of Object.entries(node)) {
+      if (KEEP_PAYLOAD_KEYS.has(key)) markKeptSubtree(value);
+      else collectKeptPayloads(value);
+    }
+  };
+  collectKeptPayloads(record);
   const dropSignatures = (node: Record<string, unknown>): void => {
     for (const key of ["thoughtSignature", "signature", "thought_signature"]) {
       if (key in node) { delete node[key]; changed = true; }
@@ -651,7 +675,7 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
       return blanked;
     }
     if (!isRecord(node)) return false;
-    if (TOOL_ITEM_TYPES.has(typeOf(node))) return false; // locally produced tool call/result: keep payload and its signature verbatim
+    if (TOOL_ITEM_TYPES.has(typeOf(node)) || keptPayloadNodes.has(node)) return false; // locally produced tool call/result: keep payload and its signature verbatim
     let blanked = false;
     for (const key of ["text", "summary", "content"]) {
       if (typeof node[key] === "string" && node[key] !== "") { node[key] = ""; changed = true; blanked = true; }
@@ -686,7 +710,7 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
       // F-36: only an actual tool-payload key (or tool item type) marks a kept
       // node — a stray "arguments"/"result"/"output" key on a text part must
       // not preserve its signature over blanked text.
-      if ((TOOL_ITEM_TYPES.has(typeOf(node)) || ["functionCall", "functionResponse", "functionRequest", "function_result", "functionResult"].some((key) => isRecord(node[key]))) && !blankedNodes.has(node)) kept.add(node);
+      if ((TOOL_ITEM_TYPES.has(typeOf(node)) || keptPayloadNodes.has(node) || ["functionCall", "function_call", "functionResponse", "function_response", "functionRequest", "function_request", "function_result", "functionResult", "toolCall", "tool_call", "toolUse", "tool_use", "toolResult", "tool_result"].some((key) => isRecord(node[key]))) && !blankedNodes.has(node)) kept.add(node);
       for (const value of Object.values(node)) collectKept(value);
     };
     const dropExceptKept = (node: unknown): void => {

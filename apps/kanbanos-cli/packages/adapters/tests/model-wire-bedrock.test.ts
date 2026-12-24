@@ -579,6 +579,7 @@ describe("bedrock-converse-stream wire mapping", () => {
       ["none", { tools: [], toolChoice: { none: {} } }],
       ["required", { tools: [], toolChoice: { any: {} } }],
       [{ type: "function", function: { name: "f" } }, { tools: [], toolChoice: { tool: { name: "f" } } }],
+      [{ type: "function", name: "f" }, { tools: [], toolChoice: { tool: { name: "f" } } }],
       [{ type: "none" }, { tools: [], toolChoice: { none: {} } }],
       [{ type: "auto" }, { tools: [], toolChoice: { auto: {} } }],
       [{ type: "required" }, { tools: [], toolChoice: { any: {} } }],

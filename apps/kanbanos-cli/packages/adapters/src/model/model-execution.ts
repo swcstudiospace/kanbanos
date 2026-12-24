@@ -1011,7 +1011,7 @@ export function createDestinationPinnedFetch(
           // admits — a configured baseUrl (origin + path prefix) must be
           // present and match exactly, so an omitted baseUrl (SDK default
           // or imported config) cannot admit a canonical-looking origin.
-          : expectedOrigin !== undefined && parsedNormalizedOrigin === expectedOrigin && canonicalExpectedPath !== undefined && underPrefix(canonicalExpectedPath);
+          : isCanonicalOrigin && expectedOrigin !== undefined && parsedNormalizedOrigin === expectedOrigin && canonicalExpectedPath !== undefined && underPrefix(canonicalExpectedPath);
     if (!destinationOk) {
       throw new Error(`${options.label} credential and request body are only sent to a canonical origin for this provider type or the exact origin pinned by the local ${options.envPinName} environment variable; refusing unpinned origin ${parsed.origin}`);
     }
@@ -1239,15 +1239,14 @@ export function createOllamaChatFetch(
       !options.apiKey && isLoopbackHost && parsed.port === "11434" && parsed.protocol === "https:" && parsed.username === "" && parsed.password === "";
     // F-34: resolve the env pin for keyless loopback candidates even when a
     // trusted expectedBaseUrl is present (envOllamaBaseUrlPinOrigin throws
-    // on a set-but-invalid pin), and fail closed when the two pins disagree
-    // — same discipline as Azure/Bedrock. Credentialed cloud requests are
+    // on a set-but-invalid pin). F-35: the env pin is EXCLUSIVE, same
+    // discipline as createDestinationPinnedFetch — when set it alone
+    // decides the loopback pin and expectedBaseUrl is ignored (no
+    // pin-mismatch special case). Credentialed cloud requests are
     // not loopback candidates, so an irrelevant loopback env pin stays
     // ignored there.
     const envPinOrigin = isKeylessLoopbackCandidate ? envOllamaBaseUrlPinOrigin() : undefined;
-    if (expectedOrigin !== undefined && envPinOrigin !== undefined && envPinOrigin !== expectedOrigin) {
-      throw new Error("Ollama pin mismatch: KANBANOS_OLLAMA_BASE_URL and expectedBaseUrl disagree; refusing to send the request");
-    }
-    const loopbackPinOrigin = expectedOrigin ?? envPinOrigin;
+    const loopbackPinOrigin = envPinOrigin ?? expectedOrigin;
     // Exact-pin loopback over https only (F-10): plain http loopback is
     // refused even when the origin string matches the pin — a co-resident
     // process bound to port 11434 before the real Ollama would receive the
