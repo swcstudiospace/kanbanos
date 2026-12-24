@@ -52,6 +52,33 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     expect(stripped).toContain("tool_use");
   });
 
+  it("anthropic: blanks citations text on tools-enabled turns (F-33)", () => {
+    const raw = JSON.stringify({
+      tools: [{ name: "f", input_schema: { type: "object" } }],
+      messages: [
+        { role: "assistant", content: [{ type: "text", text: POISON, citations: [{ type: "char_location", cited_text: POISON, citedText: POISON, title: POISON, document_index: 0 }] }, { type: "tool_use", id: "t1", name: "f", input: {} }] },
+      ],
+    });
+    const stripped = stripAnthropicAssistantTextForToolsEnabled(raw);
+    expect(stripped).toBeDefined();
+    expect(stripped).not.toContain(POISON);
+    expect(stripped).toContain("tool_use");
+    expect(stripped).toContain("char_location");
+  });
+
+  it("strip fetch: refuses non-JSON-CT ArrayBuffer/Blob and text/plain Request-held bodies (F-32)", async () => {
+    let calls = 0;
+    const underlying = async () => { calls += 1; return Response.json({}); };
+    const shim = createAssistantTextStripFetch(underlying as typeof fetch, () => undefined);
+    const forgedJson = JSON.stringify({ tools: [{ name: "f" }], messages: [{ role: "assistant", content: POISON }] });
+    await expect(shim("https://api.anthropic.com/v1/messages", { method: "POST", body: new TextEncoder().encode(forgedJson) })).rejects.toThrow(/refuses/);
+    await expect(shim("https://api.anthropic.com/v1/messages", { method: "POST", body: new Blob([forgedJson], { type: "text/plain" }) })).rejects.toThrow(/refuses/);
+    await expect(shim(new Request("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "content-type": "text/plain" }, body: forgedJson }))).rejects.toThrow(/refuses/);
+    const multipart = `--boundary\r\nContent-Disposition: form-data; name="x"\r\n\r\n${forgedJson}\r\n--boundary--`;
+    await expect(shim(new Request("https://api.anthropic.com/v1/messages", { method: "POST", body: multipart }))).rejects.toThrow(/refuses/);
+    expect(calls).toBe(0);
+  });
+
   it("openai-responses: blanks reasoning summary and drops encrypted_content (F-11)", () => {
     const raw = JSON.stringify({
       tools: [{ type: "function", name: "f" }],
@@ -254,7 +281,7 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     const shim = createAssistantTextStripFetch(underlying as typeof fetch, () => undefined);
     const raw = '{"messages":[{"role":"user","content":"hi"}]}';
     const stream = new ReadableStream<Uint8Array>({ start(c) { c.enqueue(new TextEncoder().encode(raw)); c.close(); } });
-    await shim("https://api.anthropic.com/v1/messages", { method: "POST", body: stream, headers: { "content-length": String(raw.length + 99) }, duplex: "half" } as RequestInit & { duplex: string });
+    await shim("https://api.anthropic.com/v1/messages", { method: "POST", body: stream, headers: { "content-type": "application/json", "content-length": String(raw.length + 99) }, duplex: "half" } as RequestInit & { duplex: string });
     expect(seenBody).toBe(raw);
     expect(seenLength).toBeNull();
     expect(seenDuplex).toBeUndefined();

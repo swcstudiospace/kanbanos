@@ -1161,7 +1161,13 @@ export function createAssistantTextStripFetch(
       initBody !== undefined && initBody !== null && typeof Blob !== "undefined" && initBody instanceof Blob &&
       initBody.type !== "" && isBinaryContentType(initBody.type.toLowerCase().split(";")[0]?.trim() ?? "");
     // Binary/multipart by effective content-type fails closed for every body shape (string/Blob/ArrayBuffer/view/ReadableStream/Request-held), not only Request-held or unknown init types: those shapes are otherwise lossy UTF-8 decoded or forwarded byte-identical unstripped.
-    const requestBinaryBody = hasBody && (isBinaryContentType(effectiveContentType) || blobBinaryBody);
+    // F-32: an explicit non-string init body (ArrayBuffer/Blob/view/stream/URLSearchParams) with a non-JSON effective content-type (empty or text/plain included) fails closed: it is text-decoded for inspection but its original bytes must never be forwarded unstripped.
+    const blobIsJsonBody =
+      initBody !== undefined && initBody !== null && typeof Blob !== "undefined" && initBody instanceof Blob &&
+      initBody.type.toLowerCase().includes("json");
+    const isJsonContentType = effectiveContentType.includes("json") || blobIsJsonBody;
+    const explicitNonStringBody = initBody !== undefined && initBody !== null && typeof initBody !== "string";
+    const requestBinaryBody = hasBody && (isBinaryContentType(effectiveContentType) || blobBinaryBody || (explicitNonStringBody && !isJsonContentType));
     if (requestBinaryBody || (initBody !== undefined && initBody !== null && typeof initBody !== "string" &&
       !(initBody instanceof URLSearchParams) && !(initBody instanceof ArrayBuffer) &&
       !ArrayBuffer.isView(initBody) && !(typeof Blob !== "undefined" && initBody instanceof Blob) &&
@@ -1184,6 +1190,15 @@ export function createAssistantTextStripFetch(
       rawBody = await readOllamaRequestText(input, init);
       strippedBody = rawBody !== undefined ? strip(rawBody) : undefined;
     } catch (error) { throw error; }
+    // F-32: a Request-held (or explicit non-string) body with a non-JSON content-type — empty or text/plain — whose decoded text is not a JSON object/array is a forged multipart/binary payload the JSON stripper cannot inspect; fail closed instead of forwarding it (replayed or byte-identical). Explicit text/* on a Request-held body likewise fails closed even when parseable, since the endpoint may interpret it under that content-type rather than as examined JSON. String init bodies with a JSON-shaped payload and no content-type keep the existing passthrough.
+    if (rawBody !== undefined && rawBody !== "" && !effectiveContentType.includes("json")) {
+      const requestHeldBody = init?.body == null && input instanceof Request && input.body !== null;
+      let parseableObject = false;
+      try { const parsedBody: unknown = JSON.parse(rawBody); parseableObject = parsedBody !== null && typeof parsedBody === "object"; } catch { parseableObject = false; }
+      if ((requestHeldBody && effectiveContentType.startsWith("text/")) || ((requestHeldBody || explicitNonStringBody) && !parseableObject) || (initBody !== undefined && initBody !== null && typeof initBody === "string" && !parseableObject && (effectiveContentType === "" || effectiveContentType.startsWith("text/") || effectiveContentType.includes("multipart") || effectiveContentType.includes("form")))) {
+        throw new Error("Assistant-text strip fetch refuses a non-JSON binary/multipart request body; refusing to send an unstripped request");
+      }
+    }
     // No-op (strippedBody === undefined) still flows through the merged
     // headers / redirect:"error" / content-length deletion below.
     // F-32: the consumed stream may live on the Request itself (read via
@@ -1191,8 +1206,9 @@ export function createAssistantTextStripFetch(
     // in both cases instead of forwarding the original stream.
     const requestStreamBody =
       init?.body == null && input instanceof Request && input.body instanceof ReadableStream;
+    // F-32: replay the examined text for every non-string/Request-held body, never the original bytes, so a no-op stripper cannot forward a binary body byte-identical past the (lossy) decode the stripper saw.
     const forwardedBody =
-      strippedBody ?? (init?.body instanceof ReadableStream || requestStreamBody ? rawBody : undefined);
+      strippedBody ?? ((init?.body instanceof ReadableStream || requestStreamBody || explicitNonStringBody || (input instanceof Request && init?.body == null && input.body !== null)) ? rawBody : undefined);
     // F-34/F-32: a replayed body is sent as text (stripped JSON, or a consumed
     // ReadableStream re-read above — including when the stripper found
     // nothing to change / parsing failed): its byte length can differ
@@ -1272,6 +1288,16 @@ export function stripAnthropicAssistantTextForToolsEnabled(raw: string): string 
       for (const part of entry["content"]) {
         const piece = asRecord(part);
         if (piece?.["type"] === "text" && typeof piece["text"] === "string" && piece["text"] !== "") { piece["text"] = ""; changed = true; }
+        // F-33: citations[] carry quoted/cited text (citedText/title/...) that must not survive as trusted assistant content on a tools-enabled replay; blank every string field except the discriminating type.
+        if (Array.isArray(piece?.["citations"])) {
+          for (const citation of piece["citations"] as unknown[]) {
+            const entry = asRecord(citation);
+            if (!entry) continue;
+            for (const key of Object.keys(entry)) {
+              if (key !== "type" && typeof entry[key] === "string" && entry[key] !== "") { entry[key] = ""; changed = true; }
+            }
+          }
+        }
         // F-11: thinking/redacted_thinking are reasoning channels — blank
         // them (and drop the signature attesting to the original) like text.
         else if (piece?.["type"] === "thinking") {

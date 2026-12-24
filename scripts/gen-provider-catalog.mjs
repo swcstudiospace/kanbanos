@@ -1134,7 +1134,16 @@ function loadPreviousFragmentOrder(baseRelease) {
       "templateModelRules present in both modelConfigRules and providerConfigRules with differing order; refusing ambiguous previous-order oracle",
     );
   }
-  const templateModelRules = canonicalRules.length > 0 ? canonicalRules : legacyRules;
+  // F-34: legacy-only layout is ambiguous (canonical list empty/absent while
+  // providerConfigRules carries the rules) — fail instead of silently
+  // switching the oracle source, so --check never depends on which location
+  // happened to be populated.
+  if (legacyRules.length > 0 && canonicalRules.length === 0) {
+    throw new Error(
+      "templateModelRules present only in providerConfigRules (canonical modelConfigRules.templateModelRules absent/empty); refusing ambiguous previous-order oracle",
+    );
+  }
+  const templateModelRules = canonicalRules;
   return fragmentOrderOf({
     templateRules: providerConfigRules.templateRules,
     templateModelRules,
