@@ -18,7 +18,7 @@ export interface BoardMainViewProps {
   readonly onMoveTask?: (
     task: KanbanOSTaskMeta,
     column: BoardColumnId,
-  ) => Promise<{ readonly ok: boolean; readonly messageId: string }>;
+  ) => Promise<{ readonly ok: boolean; readonly messageId: string; readonly cancelled?: boolean }>;
 }
 
 function useNowMs(): number {
@@ -73,7 +73,10 @@ export const BoardMainView = memo(function BoardMainView({
       // 用 Promise 链包住调用：同步抛错也转成拒绝，不会把任务留在在途集合里。
       void Promise.resolve()
         .then(() => onMoveTask(task, column))
-        .then(setMoveFeedback, () => setMoveFeedback({ ok: false, messageId: "board.move.failed" }))
+        .then(
+          (result) => setMoveFeedback(result.cancelled ? null : result),
+          () => setMoveFeedback({ ok: false, messageId: "board.move.failed" }),
+        )
         .finally(() => inFlight.delete(task.taskId));
     },
     [onMoveTask],

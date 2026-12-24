@@ -84,7 +84,8 @@ export function readLinearColumnStateOverrides(
   workspacePath: string,
   workspaceIdentity?: string,
 ): LinearColumnStateOverrides {
-  return readAll()[workspaceKey(workspacePath, workspaceIdentity)] ?? EMPTY_OVERRIDES;
+  // F-29: cached snapshot (stable reference) instead of fresh parse per call.
+  return snapshotFor(workspacePath, workspaceIdentity);
 }
 
 /** F-22: invalid-but-intended persisted values for a scope (normalized away from the valid map). */
@@ -92,11 +93,7 @@ export function readInvalidLinearColumnStateOverrides(
   workspacePath: string,
   workspaceIdentity?: string,
 ): LinearColumnStateOverrides {
-  return (
-    parseAllDetailed(readSafeLocalStorage(STORAGE_KEY)).invalidAll[
-      workspaceKey(workspacePath, workspaceIdentity)
-    ] ?? EMPTY_OVERRIDES
-  );
+  return snapshotInvalidFor(workspacePath, workspaceIdentity);
 }
 
 export function writeLinearColumnStateOverrides(
@@ -104,13 +101,23 @@ export function writeLinearColumnStateOverrides(
   workspaceIdentity: string | undefined,
   overrides: LinearColumnStateOverrides,
 ): boolean {
+  // F-28: fail closed on invalid intended values bypassing LinearMoveControl.
+  for (const column of MOVABLE_LINEAR_COLUMNS) {
+    const v = (overrides as Record<string, unknown>)[column];
+    if (v !== undefined && (typeof v !== "string" || isInvalidOverrideValue(v))) return false;
+  }
   const all = readAll();
   const key = workspaceKey(workspacePath, workspaceIdentity);
   const normalized = normalizeLinearColumnStateOverrides(overrides);
   if (Object.keys(normalized).length === 0) delete all[key];
   else all[key] = normalized;
-  const ok = writeSafeLocalStorage(STORAGE_KEY, JSON.stringify(all));
-  if (ok) notifyLinearColumnStateOverridesListeners();
+  const raw = JSON.stringify(all);
+  const ok = writeSafeLocalStorage(STORAGE_KEY, raw);
+  if (ok) {
+    // F-29: refresh cached snapshot before notifying so listeners observe it.
+    ensureParsed(raw);
+    notifyLinearColumnStateOverridesListeners();
+  }
   return ok;
 }
 

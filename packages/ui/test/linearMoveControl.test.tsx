@@ -220,11 +220,17 @@ describe("LinearMoveControl wiring (F-8)", () => {
         </KanbanOSIntlProvider>,
       );
     });
-    // F-6: persisted mapping is trusted on mount, so target display and the
-    // executed move both use the saved 'Shipped' state after reopening.
+    // F-27: persisted mapping shows in inputs but is NOT execution-trusted
+    // until re-saved in this session; target shows the default until then.
     expect(
       container.querySelector<HTMLInputElement>('[data-testid="board-linear-mapping-done"]')?.value,
     ).toBe("Shipped");
+    expect(
+      container.querySelector('[data-testid="board-linear-move-target"]')?.textContent,
+    ).toContain("Done");
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[data-testid="board-linear-mapping-save"]')?.click(),
+    );
     expect(
       container.querySelector('[data-testid="board-linear-move-target"]')?.textContent,
     ).toContain("Shipped");
@@ -279,14 +285,18 @@ describe("LinearMoveControl wiring (F-8)", () => {
     expect(
       container.querySelector<HTMLInputElement>('[data-testid="board-linear-mapping-done"]')?.value,
     ).toBe("Shipped");
+    // F-27: external persisted value is shown but not execution-trusted yet.
     expect(
       container.querySelector('[data-testid="board-linear-move-target"]')?.textContent,
-    ).toContain("Shipped");
+    ).toContain("Done");
     const saveButton = container.querySelector<HTMLButtonElement>(
       '[data-testid="board-linear-mapping-save"]',
     );
     await act(async () => saveButton?.click());
     expect(onSave).toHaveBeenCalledWith({ done: "Shipped" });
+    expect(
+      container.querySelector('[data-testid="board-linear-move-target"]')?.textContent,
+    ).toContain("Shipped");
   });
 
   it("F-25/F-22: state-conflict is shown before Move; invalid mapping name fails save without calling onSave", async () => {
@@ -311,6 +321,10 @@ describe("LinearMoveControl wiring (F-8)", () => {
         );
       });
     await render();
+    // F-27: persisted conflict is not execution-trusted until re-saved here.
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[data-testid="board-linear-mapping-save"]')?.click(),
+    );
     expect(
       container.querySelector('[data-testid="board-linear-move-target"]')?.textContent,
     ).toContain("conflicts with another column");

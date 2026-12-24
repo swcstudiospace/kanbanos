@@ -19,6 +19,7 @@ import {
   initialTrustedOverrides,
   persistedOverridesAfterSave,
   serializeLinearColumnStateOverrides,
+  seededPersistedOverrides,
   shouldSaveMappingOnKey,
   trustedOverridesAfterExternalChange,
 } from "@/board/linearMoveTrust.js";
@@ -71,6 +72,9 @@ export function LinearMoveControl({
   const [trustedOverrides, setTrustedOverrides] = useState<LinearColumnStateOverrides>(() =>
     initialTrustedOverrides(columnStateOverrides),
   );
+  // F-27: persisted seed for draft display/save-retention only, never execution.
+  const [persistedSeedOverrides, setPersistedSeedOverrides] =
+    useState<LinearColumnStateOverrides>(() => seededPersistedOverrides(columnStateOverrides));
   // 本会话 saveMapping 落盘值的序列化：父组件回声与之相同即自家保存（信任
   // 已由 saveMapping 确立，无需再采纳）；不同则为真正的外部变化（或父组件
   // 规范化出不同值）：草稿干净时 trusted 与草稿种子一并采纳外部值（否则无编辑
@@ -134,6 +138,7 @@ export function LinearMoveControl({
     setPrevSerializedProp(serializedProp);
     setOwnSavedSerialized(null);
     setTrustedOverrides(initialTrustedOverrides(columnStateOverrides));
+    setPersistedSeedOverrides(seededPersistedOverrides(columnStateOverrides));
     setEditedColumns(new Set());
     setDirty(false);
     setMappingDraft({ ...normalizeLinearColumnStateOverrides(columnStateOverrides ?? {}) });
@@ -144,7 +149,9 @@ export function LinearMoveControl({
     setBusy(false);
   } else if (prevSerializedProp !== serializedProp) {
     setPrevSerializedProp(serializedProp);
-    if (serializedProp !== (ownSavedSerializedRef.current ?? ownSavedSerialized)) {
+    // F-26: never read refs during render; own-save state (queued synchronously
+    // in saveMapping before onSave) is the render-phase source of truth.
+    if (serializedProp !== ownSavedSerialized) {
       setTrustedOverrides(
         trustedOverridesAfterExternalChange({
           scopeChanged: false,
@@ -157,6 +164,7 @@ export function LinearMoveControl({
       // F-25: the ref mirror is cleared in the committed layout effect
       // above, not here in render — a discarded render must not clear it.
       if (!dirty) {
+        setPersistedSeedOverrides(seededPersistedOverrides(columnStateOverrides));
         setEditedColumns(new Set());
         setMappingDraft({ ...normalizeLinearColumnStateOverrides(columnStateOverrides ?? {}) });
         setMappingSaved(false);
@@ -188,7 +196,7 @@ export function LinearMoveControl({
       setMappingSaveFailed(true);
       return;
     }
-    const next = persistedOverridesAfterSave(mappingDraft, editedColumns, trustedOverrides);
+    const next = persistedOverridesAfterSave(mappingDraft, editedColumns, persistedSeedOverrides);
     const persisted = normalizeLinearColumnStateOverrides(next);
     const ownSaved = serializeLinearColumnStateOverrides(persisted);
     // F-21: record the own-save marker synchronously BEFORE onSave, so a
@@ -206,6 +214,7 @@ export function LinearMoveControl({
     setEditedColumns(new Set());
     // 本次保存值即本会话唯一可信值；草稿同步收敛到它（未编辑种子已含在内，F-6）。
     setTrustedOverrides(persisted);
+    setPersistedSeedOverrides(persisted);
     setMappingDraft({ ...persisted });
     setMappingSaveFailed(false);
     setMappingSaved(true);
@@ -236,6 +245,7 @@ export function LinearMoveControl({
       // in flight): apply nothing — no feedback, no onMoved, and the finally
       // below must not clear the new scope's busy state (F-5).
       if (generation !== moveGenerationRef.current) return;
+      if (result.cancelled) return; // F-23: silent, not a failure
       setFeedback(result);
     } catch (error) {
       // attemptLinearColumnMove normally converts failures (including a

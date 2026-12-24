@@ -330,6 +330,15 @@ export type LinearMovePlan =
  * 已存覆盖静默执行。任务窗口路径传 trusted 覆盖并显式启用；拖拽/键盘路径根本不传覆盖
  * （且 moveLinkedLinearIssues 未启用时不转发覆盖），一律按列默认规划。
  */
+/** Invalid-but-intended raw override (F-25): present yet normalization would silently drop it. */
+function isInvalidRawOverride(value: unknown): boolean {
+  if (value === undefined) return false;
+  if (typeof value !== "string") return true;
+  const trimmed = value.trim();
+  if (trimmed === "") return false;
+  return trimmed.length > 100 || /[\u0000-\u001F\u007F-\u009F]/.test(trimmed);
+}
+
 export function planLinearColumnMove(
   column: BoardColumnId,
   linkedIssues: readonly KanbanOSTaskLinkedIssue[] = [],
@@ -339,6 +348,14 @@ export function planLinearColumnMove(
   const linear = linkedIssues.filter((issue) => issue.source === "linear");
   if (linear.length === 0) return { ok: false, reason: "no-linear-link" };
   if (column === "unclassified") return { ok: false, reason: "column-not-mappable" };
+  // F-25: fail closed on invalid intended overrides instead of silently
+  // falling back to the column default (wrong-target move).
+  if (options?.allowColumnStateOverrides === true && columnStateOverrides) {
+    const raw = columnStateOverrides as Record<string, unknown>;
+    for (const movable of MOVABLE_LINEAR_COLUMNS) {
+      if (isInvalidRawOverride(raw[movable])) return { ok: false, reason: "state-conflict" };
+    }
+  }
   const normalized =
     options?.allowColumnStateOverrides === true
       ? normalizeLinearColumnStateOverrides(columnStateOverrides)

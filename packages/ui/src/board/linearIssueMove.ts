@@ -90,10 +90,12 @@ export async function moveLinkedLinearIssues(
     if (!stateId) return { status: "illegal", reason: "state-not-available" };
     targets.push({ id: parsed.id, stateId });
   }
+  // F-22: atomic commit gate — single check immediately before the write
+  // loop (no await between check and first fetch start). If cancelled
+  // here, zero writes. Once passed, all writes run to completion so a
+  // late flip cannot leave a partially moved task reported as cancelled.
+  if (params.isCancelled?.()) return { status: "cancelled" };
   for (const target of targets) {
-    // F-21: re-check immediately before each write — a scope switch/newer
-    // move during state resolution must not let this stale move race it.
-    if (params.isCancelled?.()) return { status: "cancelled" };
     const response = await fetchImpl(LINEAR_API_URL, {
       method: "POST",
       headers,
@@ -116,6 +118,8 @@ export async function moveLinkedLinearIssues(
 export interface LinearMoveFeedback {
   readonly ok: boolean;
   readonly messageId: string;
+  /** F-23: intentionally cancelled (zero writes) — must not surface as failure. */
+  readonly cancelled?: boolean;
 }
 
 export async function attemptLinearColumnMove(params: {
@@ -130,7 +134,8 @@ export async function attemptLinearColumnMove(params: {
   try {
     const { task, ...rest } = params;
     const result = await moveLinkedLinearIssues({ ...rest, linkedIssues: task.linkedIssues });
-    if (result.status === "cancelled") return { ok: false, messageId: "board.move.failed" };
+    if (result.status === "cancelled")
+      return { ok: false, cancelled: true, messageId: "board.move.cancelled" };
     return result.status === "moved"
       ? { ok: true, messageId: "board.move.moved" }
       : { ok: false, messageId: `board.move.illegal.${result.reason}` };

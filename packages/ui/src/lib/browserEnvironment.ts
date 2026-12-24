@@ -77,11 +77,11 @@ export function writeSafeLocalStorage(key: string, value: string): boolean {
   // Accessing storage threw (blocked/denied): a real write failure.
   if (threw) return false;
   if (!isBrowserStorageLike(candidate)) {
-    // No usable storage object (SSR/no-window, null/undefined, or an
-    // invalid object): no write occurred, so report failure. Fire-and-
-    // forget callers ignore the boolean; a branching caller (F-4) must
-    // not show "saved" or adopt the value as trusted.
-    return false;
+    // No usable storage object (SSR/no-window/stripped embed): legacy
+    // fire-and-forget no-op (F-24) — do not surface a save failure for
+    // storage-less environments. Real failures (access/setItem throwing
+    // above/below) still return false.
+    return true;
   }
   const storage: BrowserStorageLike = candidate;
   try {

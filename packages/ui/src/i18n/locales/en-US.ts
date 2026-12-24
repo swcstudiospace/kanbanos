@@ -3238,6 +3238,7 @@ const enUS: Record<string, string> = {
     "The Linear state mapping conflicts with another column's state, so nothing was moved.",
   "board.move.notConfigured": "Save a Linear API key first; nothing was moved.",
   "board.move.failed": "The move failed.",
+  "board.move.cancelled": "The move was cancelled; nothing was moved.",
   "board.move.refreshFailed":
     "The Linear issue moved, but the board could not refresh. Reopen the task to see the updated state.",
   "board.move.inFlight": "A move for this task is already in progress.",

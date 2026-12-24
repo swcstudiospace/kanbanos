@@ -95,6 +95,16 @@ export function overridesFromDraft(
 export function initialTrustedOverrides(
   persisted?: LinearColumnStateOverrides,
 ): LinearColumnStateOverrides {
+  // F-27: persisted localStorage is attacker-writable; never trust it for
+  // execution on mount. Only an in-session explicit Save establishes trust.
+  void persisted;
+  return {};
+}
+
+/** Persisted seed for draft display/save-retention only (never execution trust, F-27). */
+export function seededPersistedOverrides(
+  persisted?: LinearColumnStateOverrides,
+): LinearColumnStateOverrides {
   return normalizeLinearColumnStateOverrides(persisted ?? {});
 }
 
@@ -112,9 +122,11 @@ export function trustedOverridesAfterExternalChange(params: {
   persisted: LinearColumnStateOverrides | undefined;
   currentTrusted: LinearColumnStateOverrides;
 }): LinearColumnStateOverrides {
-  if (params.scopeChanged || !params.dirty)
-    return normalizeLinearColumnStateOverrides(params.persisted ?? {});
-  return normalizeLinearColumnStateOverrides(params.currentTrusted);
+  // F-27: external/persisted values are never adopted as execution trust;
+  // only an in-session explicit Save establishes trust. Draft/save-retention
+  // seeding is handled separately via seededPersistedOverrides.
+  void params;
+  return {};
 }
 
 /**
