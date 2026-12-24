@@ -218,6 +218,7 @@ export async function toggleToolkitTool(
               raw,
               new Promise<never>((_resolve, reject) => {
                 timer = setTimeout(() => { timedOut = true; reject(new Error(`substrate revocation ${label} timed out`)); }, ms);
+                timer.unref?.();
               }),
             ]);
           } finally { if (timer !== undefined) clearTimeout(timer); }
@@ -260,6 +261,7 @@ export async function toggleToolkitTool(
                 Promise.resolve().then(op),
                 new Promise<never>((_resolve, reject) => {
                   timer = setTimeout(() => reject(new Error("substrate revocation gateway release timed out")), 5_000);
+                  timer.unref?.();
                 }),
               ]);
             } catch { /* eviction continues */ } finally {
@@ -343,6 +345,7 @@ export async function toggleToolkitTool(
                 Promise.resolve().then(op),
                 new Promise<never>((_resolve, reject) => {
                   timer = setTimeout(() => reject(new Error("substrate revocation gateway release timed out")), 5_000);
+                  timer.unref?.();
                 }),
               ]);
             } catch { /* eviction continues */ } finally {

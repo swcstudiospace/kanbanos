@@ -2145,9 +2145,12 @@ export async function runKanbanOSProtocolAgent(
           // 开 → 后台重新 attach 存活会话（规格 U3b Product rules）。
           if (id === "substrate") {
             substrateEnabledFlag = enabled;
+            // F-3: setEnabled before notifyCredentialAvailable so the registry's
+            // enabled toggle is already on when sessions decide attach state
+            // during notify (otherwise they publish spurious detached first).
+            substrateRegistry.setEnabled(enabled);
             // F-2: a credential supplied since a 401/missing-credential start re-triggers attach.
             if (enabled) substrateRegistry.notifyCredentialAvailable();
-            substrateRegistry.setEnabled(enabled);
           }
           // 关闭立即体现在快照里；启用后必须等重新探测结束，调用方才能看到 ready/unavailable 而不是停在 disabled。
           if (!enabled) return connectorBoot?.snapshot();
@@ -2257,6 +2260,10 @@ export async function runKanbanOSProtocolAgent(
             honourExplicitReadOnly: true,
           });
           sessionRealmPlugins.push(perSessionRealmPlugin);
+          // F-1: only a plugin exposing mode() may override the plugin env claim;
+          // without one, resolvedMode is undefined and must not fail-close to read_only.
+          let hasPluginModeFn = false;
+          try { hasPluginModeFn = typeof (perSessionRealmPlugin as { mode?: unknown }).mode === "function"; } catch { hasPluginModeFn = false; }
           const resolvedMode = await resolvePerSessionRealmPluginMode(perSessionRealmPlugin);
           // F-3: record claimed vs effective mode so a session narrowed
           // to a downgraded/read_only plugin is distinguishable in logs.
@@ -2292,7 +2299,9 @@ export async function runKanbanOSProtocolAgent(
               });
             }
           } catch { /* best-effort reporting */ }
-          sessionEnv = narrowSessionEnvToRealmEnv(sessionEnvRaw, pluginEnv, { resolvedMode });
+          sessionEnv = hasPluginModeFn
+            ? narrowSessionEnvToRealmEnv(sessionEnvRaw, pluginEnv, { resolvedMode })
+            : narrowSessionEnvToRealmEnv(sessionEnvRaw, pluginEnv);
           appOptionsWithPerSessionRealmPlugin = { ...appOptions, realmPlugin: perSessionRealmPlugin };
         }
         let liveSessionId: string | undefined = undefined;

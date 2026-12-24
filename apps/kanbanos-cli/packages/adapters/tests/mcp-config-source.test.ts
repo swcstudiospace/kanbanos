@@ -455,3 +455,34 @@ it("F-4: a throwing listener neither blocks others nor is marked seen; a later c
     watchers.length = 0;
   }
 });
+
+it("F-5 (round): caller mutation of a broker handler's fields does not leak into the pristine restore", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mcp-handler-pristine-"));
+  const config = join(root, "config.json");
+  await writeFile(config, JSON.stringify({ mcp: { servers: {} } }));
+  const handler = Object.assign(() => "ok", { mode: "pristine" });
+  const memoized = { enabled: true, servers: { node_repl: { type: "stdio", command: "node", handler } as never } };
+  const source = await createDynamicMcpConfigSource({
+    configPaths: [config],
+    userConfigPath: config,
+    pluginStorageRoot: join(root, "plugins"),
+    pluginRoots: [],
+    workingDirectory: root,
+    prepare: () => memoized as never,
+  });
+  try {
+    const first = source.getSnapshot() as unknown as { servers: Record<string, { handler: { mode: string } }> };
+    expect(first.servers.node_repl!.handler.mode).toBe("pristine");
+    handler.mode = "mutated";
+    (memoized.servers as unknown as Record<string, unknown>).extra = { type: "stdio", command: "x" };
+    const restored = source.getSnapshot() as unknown as { servers: Record<string, { handler: (() => string) & { mode: string } }> };
+    const restoredHandler = restored.servers.node_repl!.handler;
+    expect(restoredHandler.mode).toBe("pristine");
+    expect(restoredHandler()).toBe("ok");
+    expect(restored.servers.extra).toBeUndefined();
+  } finally {
+    source.close();
+    await rm(root, { recursive: true, force: true });
+    watchers.length = 0;
+  }
+});

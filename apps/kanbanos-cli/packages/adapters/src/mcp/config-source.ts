@@ -37,12 +37,30 @@ export interface McpConfigurationSourceOptions extends McpConfigurationLoaderOpt
   prepareRevision?: () => string;
 }
 
-/** F-1: clone for pristine restore points. structuredClone throws when the
+/** F-1/F-5: clone for pristine restore points. structuredClone throws when the
  * snapshot holds any non-plain entry (e.g. a broker-injected node_repl
  * handler); fall back to copying plain containers (own `__proto__` keys via
- * defineProperty) while keeping non-plain nodes by reference, so a pristine
- * clone still exists for such snapshots. */
+ * defineProperty) and detaching non-plain nodes instead of keeping them by
+ * reference: functions become delegating wrappers carrying cloned own fields,
+ * class instances become same-prototype copies with cloned own fields, and
+ * builtins structuredClone handles (Date/Map/...) are cloned directly — so
+ * caller mutation of a handed-out handler cannot leak into the pristine
+ * clone, and a pristine clone always exists for such snapshots. */
 function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknown>()): unknown {
+  if (typeof value === "function") {
+    const hitFn = seen.get(value);
+    if (hitFn !== undefined) return hitFn;
+    const src = value as (this: unknown, ...args: unknown[]) => unknown;
+    const wrapper = function (this: unknown, ...args: unknown[]) { return src.apply(this, args); } as unknown as Record<string, unknown>;
+    seen.set(value, wrapper);
+    for (const k of Reflect.ownKeys(value)) {
+      if (typeof k === "symbol" || k === "length" || k === "name" || k === "prototype" || k === "arguments" || k === "caller") continue;
+      const desc = Object.getOwnPropertyDescriptor(value, k);
+      const raw = desc !== undefined && "value" in desc ? desc.value : (value as Record<string, unknown>)[k];
+      try { Object.defineProperty(wrapper, k, { value: cloneSnapshotWithFallback(raw, seen), writable: true, enumerable: desc?.enumerable ?? true, configurable: true }); } catch { /* wrapper keeps its own shape for non-configurable fields */ }
+    }
+    return wrapper;
+  }
   if (value === null || typeof value !== "object") return value;
   const hit = seen.get(value);
   if (hit !== undefined) return hit;
@@ -53,7 +71,20 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
     return out;
   }
   const proto = Object.getPrototypeOf(value);
-  if (proto !== Object.prototype && proto !== null) return value;
+  if (proto !== Object.prototype && proto !== null) {
+    if (value instanceof Date || value instanceof RegExp || value instanceof Map || value instanceof Set || value instanceof ArrayBuffer || ArrayBuffer.isView(value)) {
+      try { const cloned = structuredClone(value); seen.set(value, cloned); return cloned; } catch { return value; }
+    }
+    const detached: Record<string, unknown> = Object.create(proto) as Record<string, unknown>;
+    seen.set(value, detached);
+    for (const k of Reflect.ownKeys(value)) {
+      if (typeof k === "symbol") continue;
+      const desc = Object.getOwnPropertyDescriptor(value, k);
+      const raw = desc !== undefined && "value" in desc ? desc.value : (value as Record<string, unknown>)[k];
+      try { Object.defineProperty(detached, k, { value: cloneSnapshotWithFallback(raw, seen), writable: true, enumerable: desc?.enumerable ?? true, configurable: true }); } catch { /* keep prototype behavior for non-configurable fields */ }
+    }
+    return detached;
+  }
   const out: Record<string, unknown> = {};
   seen.set(value, out);
   for (const k of Reflect.ownKeys(value)) {
@@ -310,7 +341,7 @@ function createConfigView(
               // keeps later reads on the pristine clone).
               if (freshKey === mutatedKey) {
                 let restored: typeof current | undefined;
-                try { restored = pristineClone !== undefined ? structuredClone(pristineClone) : undefined; } catch { restored = undefined; }
+                try { restored = pristineClone !== undefined ? stableSnapshotClone(pristineClone) : undefined; } catch { restored = undefined; }
                 if (restored !== undefined) {
                   handled = true;
                   current = restored; notifyGen += 1;
@@ -332,7 +363,7 @@ function createConfigView(
               // prepare result so later reads stay on the pristine clone),
               // then advance+notify visibly.
               let restored: typeof current | undefined;
-              try { restored = structuredClone(pristineClone); } catch { restored = undefined; }
+              try { restored = stableSnapshotClone(pristineClone); } catch { restored = undefined; }
               if (restored !== undefined) {
                 handled = true;
                 current = restored; notifyGen += 1;
