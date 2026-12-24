@@ -5,8 +5,9 @@
 // win32; SKIP-logged elsewhere), incl. its mocked-isPackaged setFeedURL
 // packaged-feed-selection execution — so on Linux/win32 it does carry that
 // platform leg's evidence; the separate fail-loud :appimage (Linux) /
-// :nsis (win32) scripts remain, and the legacy --*-if-* flags fail loud off-platform, never
-// SKIP+pass. Real packaged GitHub HTTP wire coverage remains absent —
+// :nsis (win32) scripts remain, and the legacy --*-if-* flags SKIP+exit 0
+// off-platform (restored contract), which is never platform-leg evidence.
+// Real packaged GitHub HTTP wire coverage remains absent —
 // see docs/desktop/auto-update-service-manifest.md);
 // this file must not be cited in its place. F-13 (round-2):
 // neither fixture proves the packaged win32 verifyUpdateCodeSignature

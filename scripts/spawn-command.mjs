@@ -87,9 +87,16 @@ const windowsShellUnsafePattern = /[\u0000-\u0008\u000a-\u001f\u007f"`]/;
 // are not variable expansions and pass.
 const hasWindowsShellExpansion = (value) => {
   if (/%(?:[1-9](?![0-9])|\*|~[0-9*])/.test(value)) return true;
-  for (const m of value.matchAll(/%([^%]*?)%|!([^!]*?)!/g)) {
-    const inner = m[1] ?? m[2] ?? "";
-    if (inner === "" || /^[A-Za-z_]/.test(inner)) return true;
+  // F-11: scan every delimiter position for overlapping pairs. A global
+  // non-overlapping matchAll consumes `%20%` in `%20%path%` (benign digit
+  // inner) and never sees the overlapping `%path%` starting at the 2nd %.
+  for (const delimiter of ["%", "!"]) {
+    for (let i = value.indexOf(delimiter); i >= 0; i = value.indexOf(delimiter, i + 1)) {
+      const close = value.indexOf(delimiter, i + 1);
+      if (close < 0) continue;
+      const inner = value.slice(i + 1, close);
+      if (inner === "" || /^[A-Za-z_]/.test(inner)) return true;
+    }
   }
   return false;
 };

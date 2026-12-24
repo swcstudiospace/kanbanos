@@ -55,10 +55,10 @@ const variant =
 // default leg + --platform-leg — so it carries AppImage evidence on Linux
 // and NSIS evidence on win32 (SKIP-logged elsewhere). The standalone
 // legs remain separate fail-loud scripts (:appimage on Linux, :nsis on
-// win32). The legacy --*-if-* chained flags now FAIL (exit 1) off their
-// platform instead of SKIP+exit 0, so no caller can report a full gate
-// passing with zero AppImage/NSIS evidence. Standalone --nsis/--appimage
-// also fail loud (assertions below) off-platform.
+// win32). The legacy --*-if-* chained flags SKIP + exit 0 off their
+// platform (restored contract, below), so a chained SKIP+pass is never
+// AppImage/NSIS evidence — cite only the on-platform leg. Standalone
+// --nsis/--appimage also fail loud (assertions below) off-platform.
 if (process.argv.includes("--nsis-if-windows") && process.platform !== "win32") {
   // F-12: legacy -if- chained legs SKIP+pass off-platform (restored
   // contract); the standalone :nsis (--nsis) script stays fail-loud.
