@@ -126,6 +126,15 @@ describe("Windows shell command quoting", () => {
     expect(() =>
       quoteArgsForWindowsShell(["C:\\Tools%PATH%\\x"], { allowEnvExpansionChars: true }),
     ).toThrow();
+    // F-16 (round-2): explicit migration opt-in for args whose paired-% was
+    // previously working — default still throws above; opt-in passes the
+    // arg through (cmd.exe expansion is then the caller's stated intent).
+    expect(
+      quoteArgsForWindowsShell(["%PATH%"], { allowWindowsEnvExpansion: true }),
+    ).toEqual(["%PATH%"]);
+    expect(
+      quoteArgsForWindowsShell(["https://x/%20%path%"], { allowWindowsEnvExpansion: true }),
+    ).toEqual(["https://x/%20%path%"]);
     // F-14: paired !...! passes literally (no delayed expansion on pinned ComSpec).
     expect(quoteArgsForWindowsShell(["!PATH!\\x"], { allowEnvExpansionChars: true })).toEqual([
       "!PATH!\\x",
@@ -319,11 +328,26 @@ describe("trusted Windows pnpm path (F-11)", () => {
         "C:\\Program Files\\evil\\node.exe",
       ),
     ).toBe(false);
-    // F-8: Program Files on the actual (non-C) system drive is trusted.
+    // F-8/F-18 (round-2): Program Files on the actual (non-C) system drive
+    // is trusted only when a canonical SystemRoot pins that drive.
+    // SystemDrive+ProgramFiles agreeing alone (no SystemRoot) is a paired
+    // spoof and must not trust D:\Program Files.
     expect(
       isTrustedWindowsPnpmPath(
         "D:\\Program Files\\nodejs\\pnpm.cmd",
         { ...env, SystemDrive: "D:", ProgramFiles: "D:\\Program Files" },
+        "C:\\Program Files\\nodejs\\node.exe",
+      ),
+    ).toBe(false);
+    expect(
+      isTrustedWindowsPnpmPath(
+        "D:\\Program Files\\nodejs\\pnpm.cmd",
+        {
+          ...env,
+          SystemDrive: "D:",
+          ProgramFiles: "D:\\Program Files",
+          SystemRoot: "D:\\Windows",
+        },
         "C:\\Program Files\\nodejs\\node.exe",
       ),
     ).toBe(true);

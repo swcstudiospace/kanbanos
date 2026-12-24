@@ -24,12 +24,14 @@ const buildCommit = (
     encoding: "utf8",
   })
 ).trim();
-// F-11: only an absolute, non-Temp csc.exe may take the allowCallerNamedPath
-// opt-in below — a relative/env-planted spelling must never direct-spawn.
+// F-11/F-17 (round-2): only the canonical .NET Framework csc.exe locations
+// may take the allowCallerNamedPath opt-in below. KANBANOS_CSC_PATH naming
+// any other absolute csc.exe (e.g. a writable Tools/Downloads dir) is NOT
+// trusted input and is ignored — the previous any-absolute-non-Temp rule
+// let an attacker-chosen compiler path bypass the trusted-root check.
 const isTrustedCscCandidate = (p) =>
   typeof p === "string" &&
-  /^[a-zA-Z]:[\\/]/.test(p) &&
-  /(?:^|[\\/])csc\.exe$/i.test(p) &&
+  /^[a-zA-Z]:[\\/]windows[\\/]microsoft\.net[\\/]framework64?[\\/][^\\/]+[\\/]csc\.exe$/i.test(p) &&
   !/(?:^|[\\/])(?:temp|tmp)(?:[\\/]|$)/i.test(p) &&
   !/[%!]/.test(p);
 const cscCandidates = [

@@ -129,13 +129,21 @@ async function settleStartupCheck(predicate) {
   let last = JSON.stringify(getAutoUpdaterState());
   let stableSince = Date.now();
   const deadline = Date.now() + 15000;
-  // F-32: stable state alone can precede the startup check's first request;
-  // when predicate is given, also wait until it holds (first wire request).
+  let predicateHeldSince = predicate ? null : Date.now();
+  // F-32/F-12 (round-2): stable state alone can precede the startup check's
+  // first request; when predicate is given, require it to hold AND the
+  // state to stay stable for a full window measured from when the
+  // predicate first held (not exit the moment it turns true mid-processing).
   while (Date.now() - stableSince < 1500 || (predicate && !predicate())) {
     if (Date.now() > deadline) throw new Error('updater state never settled; last=' + last);
     await new Promise((done) => setTimeout(done, 50));
     const current = JSON.stringify(getAutoUpdaterState());
     if (current !== last) { last = current; stableSince = Date.now(); }
+    if (predicate) {
+      if (predicate()) {
+        if (predicateHeldSince === null) { predicateHeldSince = Date.now(); stableSince = Date.now(); }
+      } else predicateHeldSince = null;
+    }
   }
 }
 async function waitForState(predicate) {

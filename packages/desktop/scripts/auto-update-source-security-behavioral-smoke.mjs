@@ -1,4 +1,6 @@
-// F-11: behavioral Electron security gate (restored). Runs the real
+// F-11/F-13 (round-2): behavioral Electron gate scoped to the unpackaged
+// generic path (not a restored packaged-path security gate — the packaged
+// win32 verifyUpdateCodeSignature override is never installed here). Runs the real
 // autoUpdater (bundled from src) + real electron-updater against a local
 // generic dev feed (unpackaged path only — NOT the packaged GitHub
 // provider wire), capturing actual wire headers/URLs and logs across
@@ -19,11 +21,19 @@ import { resolve } from "node:path";
 import { build } from "esbuild";
 import { _electron } from "playwright-core";
 
-const variant = process.argv.includes("--nsis")
+const variant = process.argv.includes("--nsis") || process.argv.includes("--nsis-if-windows")
   ? "nsis"
   : process.argv.includes("--appimage")
     ? "appimage"
     : "default";
+// F-11 (round-2): the default gate chains --nsis-if-windows so a Windows CI
+// runner running the default script always gets NSIS coverage; on a
+// non-win32 host this leg is an explicit SKIP (no NSIS evidence), never a
+// silent pass under the full-gate name. Standalone --nsis still fails loud.
+if (process.argv.includes("--nsis-if-windows") && process.platform !== "win32") {
+  console.log("SKIP auto-update-source-security-behavioral-smoke (nsis): requires win32 host; no NSIS evidence on this platform");
+  process.exit(0);
+}
 const desktopDir = resolve(import.meta.dirname, "..");
 const repoRoot = resolve(desktopDir, "../..");
 const require = createRequire(resolve(desktopDir, "package.json"));
@@ -88,14 +98,24 @@ await initAutoUpdater({ settingService, updateFeedSource: { url: feedUrl }, devi
 async function settle(predicate) {
   let last = JSON.stringify(getAutoUpdaterState()); let since = Date.now();
   const deadline = Date.now() + 10000;
-  // F-18: when predicate is given, a merely stable state is not enough — the
-  // init check may not have started yet (state still idle), which would take
-  // the init snapshot with an empty wire. Wait for the predicate too.
+  let predicateHeldSince = predicate ? null : Date.now();
+  // F-18/F-12 (round-2): when predicate is given, a merely stable state is
+  // not enough — the init check may not have started yet (state still
+  // idle), which would take the init snapshot with an empty wire. Require
+  // the predicate to hold AND the state to stay stable for a full window
+  // measured from when the predicate first held: exiting the moment the
+  // predicate turns true can snapshot while the updater is still
+  // processing the first response (logs/wire incomplete).
   while (Date.now() - since < 400 || (predicate && !predicate())) {
     if (Date.now() > deadline) throw new Error('settle timed out after 10s; state=' + last);
     await new Promise((d) => setTimeout(d, 50));
     const cur = JSON.stringify(getAutoUpdaterState());
     if (cur !== last) { last = cur; since = Date.now(); }
+    if (predicate) {
+      if (predicate()) {
+        if (predicateHeldSince === null) { predicateHeldSince = Date.now(); since = Date.now(); }
+      } else predicateHeldSince = null;
+    }
   }
 }
 await settle(() => wire.length >= 1);

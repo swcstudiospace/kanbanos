@@ -1,7 +1,12 @@
 // F-11: supplementary source-text invariants only. The behavioral gate is
 // auto-update-source-security-behavioral-smoke.mjs (package script
-// test:auto-update-source-security-smoke, incl. --appimage/--nsis runs);
-// this file must not be cited in its place.
+// test:auto-update-source-security-smoke, incl. --appimage and a
+// win32-only --nsis leg; on non-win32 hosts that leg SKIPs with no NSIS
+// evidence); this file must not be cited in its place. F-13 (round-2):
+// neither fixture proves the packaged win32 verifyUpdateCodeSignature
+// override is installed/performs verification at install time in the
+// packaged app — that remains packaged-Windows acceptance, so do not
+// call either run a restored packaged-path security gate.
 // Login-state scenarios (present/switch/logout/illegal/throw), download-
 // carries-no-token, log-leak, and NSIS runtime signature verification have
 // NO executable coverage here (generic-feed wire coverage lives in the
@@ -102,7 +107,15 @@ function findMatchingBrace(s, open) {
         }
         if (s[i] === "`") break;
         if (s[i] === "$" && s[i + 1] === "{") {
-          i = findMatchingBrace(s, i + 1);
+          // F-14 (round-2): recursive call returns AFTER the matching '}',
+          // and the for-loop i++ would then skip the FOLLOWING char (e.g.
+          // '/' of a division/regex right after the interpolation),
+          // desyncing lastSig/lastWord and regexAllowed(). Step back one
+          // so i++ lands exactly past '}'. Record '}' as lastSig so a '/'
+          // after the interpolation is division, not a regex start.
+          i = findMatchingBrace(s, i + 1) - 1;
+          lastSig = "}";
+          lastWord = "";
           continue;
         }
         i++;
@@ -148,6 +161,10 @@ function findMatchingBrace(s, open) {
 for (const synthetic of [
   "function f(){ let q = count++ / total; return { resolveKanbanOSJwtToken: 1 }; }",
   "function f(){ let q = {k:1} / 2; return {}; }",
+  // F-14: char immediately after a template interpolation's '}' must not
+  // be swallowed, and nested braces inside ${...} must not truncate body.
+  "function f(){ let q = `${a}` / 2; return { resolveKanbanOSJwtToken: 1 }; }",
+  "function f(){ let s = `${ {k:1} }`; return { resolveKanbanOSJwtToken: 1 }; }",
 ]) {
   const synEnd = findMatchingBrace(synthetic, synthetic.indexOf("{"));
   assert.equal(
@@ -325,7 +342,30 @@ function stripComments(s) {
       out += " ";
       continue;
     }
-    if (c === "'" || c === '"' || c === "`") {
+    if (c === "`") {
+      // F-15 (round-2): blank raw template text (keep newlines) but retain
+      // ${...} expressions verbatim, so '=' / letter text in literal
+      // template contents cannot trip whole-file checks while a real
+      // reference inside an interpolation still can.
+      out += c;
+      i++;
+      while (i < s.length && s[i] !== c) {
+        if (s[i] === "\\") { out += "  "; i += 2; continue; }
+        if (s[i] === "$" && s[i + 1] === "{") {
+          const end = findMatchingBrace(s, i + 1);
+          out += s.slice(i, end);
+          i = end;
+          continue;
+        }
+        out += s[i] === "\n" ? "\n" : " ";
+        i++;
+      }
+      if (i < s.length) out += s[i];
+      lastSig = c;
+      lastWord = "";
+      continue;
+    }
+    if (c === "'" || c === '"') {
       out += c;
       i++;
       while (i < s.length && s[i] !== c) {
@@ -439,7 +479,7 @@ assert.equal(
 );
 assert.doesNotMatch(
   strippedSrc,
-  /\[\s*["'`]resolveKanbanOSJwtToken["'`]\s*\]|["'`]Authorization["'`]|\.Authorization\b|\bAuthorization\s*(?::|=(?![=>])|[,}\])])|["'`]Bearer["'`]|\bBearer\s*:|requestHeaders\s*(?::|=(?![=>])|\()/i,
+  /\[\s*["'`]resolveKanbanOSJwtToken["'`]\s*\]|["'`]Authorization["'`]|\.Authorization\b|\bAuthorization\s*(?::|=(?![=>])|[,}\])])|["'`]Bearer["'`]|\bBearer\s*:|requestHeaders\s*(?::|=(?![=>])|\()|\.setHeader\s*\(|\bheaders\s*\[|Author["'`]\s*\+|\+[^\n]{0,20}["'`]ization|["'`]Author["'`]\s*\+/i,
   "F-12/F-13: no bracket resolver access or Authorization/Bearer/requestHeaders header anywhere (incl. headers.set(\"Authorization\",...), property assignment, and shorthand forms outside applyGitHubUpdateProvider)",
 );
 assert.equal(

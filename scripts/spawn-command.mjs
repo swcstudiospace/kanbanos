@@ -81,7 +81,13 @@ const hasWindowsShellExpansion = (value) => windowsShellExpansionPattern.test(va
 const windowsShellNeedsQuotePattern = /[\s&|<>^]/;
 const hasUnsafeWindowsShellChars = (value) =>
   windowsShellUnsafePattern.test(value) || hasWindowsShellExpansion(value);
-export function quoteArgsForWindowsShell(args) {
+export function quoteArgsForWindowsShell(args, options = {}) {
+  // F-16 (round-2): paired %VAR% args previously worked on win32 shell
+  // spawns and cmd.exe still expands them even inside quotes, so the
+  // default stays fail-closed; a caller that intentionally passes a
+  // literal/expansion-bearing arg must opt in explicitly (args only —
+  // quoteWindowsShellCommand keeps no opt-out for the command path).
+  const allowEnvExpansion = options?.allowWindowsEnvExpansion === true;
   return args.map((arg) => {
     // F-15: the declared contract is string args; a numeric/boolean (or any
     // non-string) arg must fail closed here instead of reaching spawnSync
@@ -91,7 +97,10 @@ export function quoteArgsForWindowsShell(args) {
         `refusing non-string Windows shell argument of type ${typeof arg}: ${String(arg)}`,
       );
     }
-    if (hasUnsafeWindowsShellChars(arg)) {
+    if (
+      windowsShellUnsafePattern.test(arg) ||
+      (!allowEnvExpansion && hasWindowsShellExpansion(arg))
+    ) {
       throw new Error(
         `refusing to quote argument containing a double quote, backtick, control character (other than tab), or paired %VAR% cmd expansion for cmd.exe: ${JSON.stringify(arg)}`,
       );
@@ -488,20 +497,13 @@ export function resolveTrustedWindowsPnpmPath(
   // F-8 (round-2): Program Files roots derive from the actual system drive
   // (trusted Windows root / SystemDrive), never a hardcoded C: drive.
   const systemDriveLetter = (() => {
+    // F-18 (round-2): only a canonical SystemRoot/windir pins the system
+    // drive. SystemDrive+ProgramFiles agreeing with each other is two
+    // attacker-controlled vars corroborating each other — with no
+    // SystemRoot to pin the drive, a paired spoof (SystemDrive=D:,
+    // ProgramFiles=D:\Program Files) must not make D:\Program Files trusted.
     const wr = resolveTrustedWindowsSystemRoot(env);
-    if (wr) return wr.slice(0, 2);
-    // F-11 (this round): a bare SystemDrive alone never pins the drive —
-    // it must agree with the canonical ProgramFiles env drive, so a lone
-    // spoofed SystemDrive (or lone spoofed ProgramFiles) cannot move the
-    // trusted Program Files roots to a writable alternate drive. With a
-    // corroborated SystemRoot/windir, wr above is the pin.
-    const sd = typeof env.SystemDrive === "string" ? env.SystemDrive.trim() : "";
-    if (!/^[a-zA-Z]:$/.test(sd)) return null;
-    const pf = normalize(env.ProgramFiles);
-    return pf && segmentsOf(pf).length === 1 && segmentsOf(pf)[0] === "program files" &&
-      pf.slice(0, 2) === sd.toLowerCase()
-      ? sd.toLowerCase()
-      : null;
+    return wr ? wr.slice(0, 2) : null;
   })();
   if (systemDriveLetter) {
     addRoot(`${systemDriveLetter}\\Program Files`, 2, programFilesMaxExtra);
