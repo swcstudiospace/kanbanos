@@ -87,16 +87,38 @@ function urlTargets7410(url: string): boolean {
 }
 
 /** Config-level predicate: strip/remove a substrate entry when targeting 7410 or bearing the substrate token. F-75/F-87: a URL-less entry with an explicit remote transport and no command defaults to the 7410 target, so it is fail-closed built-in (bearer or not) and evicted on toggle-off; a URL-less entry with unspecified/custom transport or headers only is built-in only via its bearer. Only a stdio/command entry or a supplied non-7410 URL proves a distinct target and is kept. */
+function urlHostIsLoopback(url: string): boolean {
+  try {
+    const h = new URL(url).hostname.toLowerCase().replace(/^\[(.*)\]$/, "$1").replace(/\.$/, "").replace(/\.\.$/, "");
+    return h === "localhost" || h.endsWith(".localhost") || h === "::1" || h.startsWith("::ffff:") || /^127\./.test(h) || h === "0:0:0:0:0:0:0:1" || h === "0:0:0:0:0:ffff:7f00:1";
+  } catch {
+    const noQuery = url.split(/[?#]/, 1)[0]!;
+    const afterSlashes = noQuery.includes("//") ? noQuery.slice(noQuery.indexOf("//") + 2) : noQuery;
+    const authority = (afterSlashes.split("/", 1)[0] ?? "").split("@").pop() ?? "";
+    return /(?:^|\[)(?:127\.|localhost|::1|::ffff:)/i.test(authority) || /0:0:0:0:0:(?:0:0:1|ffff:7f00:1)/i.test(authority);
+  }
+}
+function urlTargetsBuiltIn7410(url: string): boolean {
+  return urlTargets7410(url) && urlHostIsLoopback(url);
+}
+
 export function isBuiltInSubstrateMcpEntry(value: unknown): boolean {
   if (value === null || typeof value !== "object") return false;
   const entry = value as Record<string, unknown>;
   const transport = entryTransport(entry);
-  if (transport === "stdio") return false;
-  if (hasCommand(entry)) return false;
+  // F-3: URL/bearer take precedence over a spurious `command` on http-shaped
+  // entries — only a genuine stdio transport proves a distinct local target.
   const urls = entryUrls(entry);
-  if (urls.length > 0) return urls.some((url) => urlTargets7410(url));
-  if (hasExplicitRemoteTransport(entry)) return true;
-  return isSubstrateBearer(entry);
+  if (urls.length > 0) {
+    if (urls.some(urlTargetsBuiltIn7410)) return true;
+    return false; // F-4/F-7: any other (incl. any-host :7410 / non-7410) URL is a distinct user target
+  }
+  if (transport === "stdio") return false;
+  if (isSubstrateBearer(entry)) return true;
+  if (hasCommand(entry)) return false;
+  // F-4: URL-less remote entries without a substrate bearer are NOT built-in
+  // (a user server relying on client defaulting must survive toggle-off).
+  return false;
 }
 
 /** Live-projection predicate: true only when provably a live substrate entry
@@ -111,13 +133,12 @@ export function isProvablyLiveSubstrateMcpEntry(value: unknown): boolean {
   const status = typeof entry["status"] === "string" ? entry["status"].trim().toLowerCase() : undefined;
   if (status !== undefined && status !== "connected" && status !== "connecting") return false;
   const transport = entryTransport(entry);
-  if (transport === "stdio") return false;
-  if (hasCommand(entry)) return false;
   const urls = entryUrls(entry);
-  if (urls.length > 0) return urls.some((url) => urlTargets7410(url));
-  // F-87: same URL-less rule as the config predicate — an explicit remote
-  // transport with no URL/command reaches the defaulted 7410 target, so
-  // direct callers must not report it not-live while removal evicts it.
-  if (hasExplicitRemoteTransport(entry)) return true;
-  return isSubstrateBearer(entry);
+  if (urls.length > 0) return urls.some(urlTargetsBuiltIn7410);
+  if (transport === "stdio") return false;
+  if (isSubstrateBearer(entry)) return true;
+  if (hasCommand(entry)) return false;
+  // F-9: URL-less connected/connecting projections may be transient reconcile
+  // lag after a successful revocation reload — not provably live.
+  return false;
 }

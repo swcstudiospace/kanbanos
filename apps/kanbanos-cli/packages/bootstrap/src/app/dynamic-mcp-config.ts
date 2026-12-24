@@ -79,7 +79,7 @@ function identityMemoKey(value: unknown): string | null {
     if (typeof v === "function") {
       const hitFn = completed.get(v as object);
       if (hitFn !== undefined) return hitFn;
-      if (seen.has(v as object)) return `#${memoRefId(v as object)}`;
+      if (seen.has(v as object)) throw new Error("cyclic fingerprint"); // F-6: bypass memo instead of caching a truncated fp
       seen.add(v as object);
       try {
         const props = Object.entries(v as Record<string, unknown>)
@@ -94,20 +94,24 @@ function identityMemoKey(value: unknown): string | null {
     if (v === null || typeof v !== "object") return JSON.stringify(v) ?? "undefined";
     const hit = completed.get(v);
     if (hit !== undefined && !seen.has(v)) return hit;
-    if (seen.has(v)) return `#${memoRefId(v)}`;
+    if (seen.has(v)) throw new Error("cyclic fingerprint"); // F-6: bypass memo instead of caching a truncated fp
     seen.add(v);
     try {
       let fp: string;
       if (Array.isArray(v)) {
         fp = `[${v.map((item) => fingerprint(item, seen)).join(",")}]`;
       } else if (v instanceof Date) {
-        fp = `#date(${v.getTime()})`;
+        const props = Object.entries(v as Record<string, unknown>).toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, val]) => `${JSON.stringify(k)}=${fingerprint(val, seen)}`).join(",");
+        fp = `#date(${v.getTime()}){${props}}`;
       } else if (v instanceof RegExp) {
-        fp = `#regexp(${v.source}/${v.flags})`;
+        const props = Object.entries(v as Record<string, unknown>).toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, val]) => `${JSON.stringify(k)}=${fingerprint(val, seen)}`).join(",");
+        fp = `#regexp(${v.source}/${v.flags}){${props}}`;
       } else if (v instanceof Map) {
-        fp = `#map{${[...v.entries()].map(([k, val]) => `${fingerprint(k, seen)}=${fingerprint(val, seen)}`).join(",")}}`;
+        const parts = [...v.entries()].map(([k, val]) => `${fingerprint(k, seen)}=${fingerprint(val, seen)}`).toSorted();
+        fp = `#map{${parts.join(",")}}`;
       } else if (v instanceof Set) {
-        fp = `#set[${[...v.values()].map((item) => fingerprint(item, seen)).join(",")}]`;
+        const parts = [...v.values()].map((item) => fingerprint(item, seen)).toSorted();
+        fp = `#set[${parts.join(",")}]`;
       } else {
         // F-89: non-plain objects fingerprint by reference identity PLUS their
         // own enumerable fields — in-place mutation of a class instance's

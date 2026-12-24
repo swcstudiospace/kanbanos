@@ -415,7 +415,10 @@ export class KanbanOSProtocolAgentServer {
     // the reload just completed ran with the untrusted snapshot and the
     // substrate entry is absent. Reload again with the trusted snapshot
     // before returning instead of leaving it absent until a later read.
-    if (isTrustedNow()) {
+    // F-8: a trust flip whose re-verify is still in flight must not early-return
+    // success on a reload taken with the pre-flip snapshot — fall through to the
+    // re-verify wait below, which reloads again once the attempt settles.
+    if (isTrustedNow() && substrate.isReverifyInFlight?.(sessionId) !== true) {
       if (!trustedAtEntry) await reloadBounded();
       return;
     }

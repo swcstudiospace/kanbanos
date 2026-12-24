@@ -1626,6 +1626,9 @@ export async function runKanbanOSProtocolAgent(
   // SessionStart 内置 hook：runtime 在会话创建边界同步派发，handler 只做本地登记
   // （≤50ms 预算、不等网络），probe/register 由注册表后台完成。重复派发由注册表
   // 按 sessionId 幂等吞掉（resume/重放不会二次注册）。
+  // F-10: executionType "process" is the display descriptor every in-process
+  // callback hook uses (session-mailbox, core-prompt-router, runner default);
+  // HookRunner dispatches `callback` in-process regardless — it never spawns.
   const substrateSessionStartHook: HookRegistration = {
     event: HookEventName.SessionStart,
     sourceKind: "internal",

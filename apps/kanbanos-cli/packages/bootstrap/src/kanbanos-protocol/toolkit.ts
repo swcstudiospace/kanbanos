@@ -111,25 +111,10 @@ export async function receiveSubstrateSteering(
  * terminal statuses, prove unreachable and return false.
  */
 export function isLiveSubstrateMcpEntryStillPresent(entry: unknown): boolean {
-  if (isProvablyLiveSubstrateMcpEntry(entry)) return true;
-  // F-49/F-75: fail closed — the provable-only predicate above returns false for
-  // a URL-less {status:'connected',transport:'http'} projection, yet such an
-  // entry reaches the defaulted 7410 target and revocation is unproved.
-  // Count it (and connecting, and a status-less URL-less config entry such as
-  // {type:'http'} still present after a toggle-off reload) as still live when
-  // no distinct target is proved (no URL, no stdio command); only terminal
-  // statuses prove unreachable and return false via the status check.
-  if (entry === null || typeof entry !== "object") return false;
-  const rec = entry as Record<string, unknown>;
-  const status = typeof rec["status"] === "string" ? rec["status"].toLowerCase() : undefined;
-  if (status !== undefined && status !== "connected" && status !== "connecting") return false;
-  const transport = (typeof rec["type"] === "string" ? rec["type"] : typeof rec["transport"] === "string" ? rec["transport"] : undefined)?.toLowerCase();
-  if (transport === "stdio") return false;
-  if (typeof rec["command"] === "string" && rec["command"].trim() !== "") return false;
-  const hasDistinctUrl = ["url", "serverUrl", "endpoint", "urlPath"].some(
-    (field) => typeof rec[field] === "string" && (rec[field] as string).trim() !== "",
-  );
-  return !hasDistinctUrl;
+  // F-9: only a provably-live 7410/bearer entry counts — a URL-less connected
+  // projection may be transient reconcile lag after a successful reload and
+  // must not destroy the session or report the (successful) toggle unapplied.
+  return isProvablyLiveSubstrateMcpEntry(entry);
 }
 
 export async function toggleToolkitTool(

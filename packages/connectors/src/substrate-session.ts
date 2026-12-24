@@ -8,7 +8,7 @@
  * settle after a toggle-off, dispose, or newer attach attempt. All transport is injectable; the defaults
  * talk only to the loopback Substrate URL and never surface the credential value anywhere.
  */
-import { createCipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createCipheriv, createHash, createHmac, createPublicKey, randomBytes, timingSafeEqual, verify, type KeyObject } from "node:crypto";
 import { Agent, request as httpRequest, type IncomingMessage } from "node:http";
 import type { Socket } from "node:net";
 import {
@@ -26,9 +26,12 @@ export const SUBSTRATE_DEFAULT_URL = "http://127.0.0.1:7410/";
 /** Responder-identity header/value a genuine Substrate must present before any bearer is sent (F-11). */
 export const SUBSTRATE_SERVICE_HEADER = "x-kanbanos-substrate";
 export const SUBSTRATE_SERVICE_ID = "kanbanos-substrate";
-/** Challenge-response headers (F-19): the responder must prove knowledge of the token via HMAC(nonce) before any bearer is sent; a static header alone is spoofable. */
+/** Challenge-response headers (spec §7): the responder must present an Ed25519 signature (proof header, base64url) over domain-tag+nonce+expected+actual endpoint, verified against the pinned SUBSTRATE_SERVER_KEY_FINGERPRINT, before any bearer is sent. HMAC(token,nonce) is NOT accepted — any token holder could forge it. */
 export const SUBSTRATE_CHALLENGE_HEADER = "x-kanbanos-substrate-challenge";
 export const SUBSTRATE_PROOF_HEADER = "x-kanbanos-substrate-proof";
+export const SUBSTRATE_ACTUAL_ENDPOINT_HEADER = "x-kanbanos-substrate-actual-endpoint";
+export const SUBSTRATE_SERVER_KEY_FINGERPRINT_ENV_VAR = "SUBSTRATE_SERVER_KEY_FINGERPRINT";
+export const SUBSTRATE_ATTESTATION_DOMAIN_TAG = "kanbanos-substrate-attestation/v1";
 export const SUBSTRATE_MAX_PENDING_STEERING_REQUESTS = 16;
 /** F-8: cap responder bodies so a squatting loopback responder cannot exhaust host memory. */
 export const SUBSTRATE_MAX_RESPONSE_BYTES = 64 * 1024;
@@ -138,7 +141,7 @@ export class SubstrateUnknownSessionError extends Error {
   }
 }
 
-export type SubstrateProbe = (url: string, timeoutMs: number, token?: string) => Promise<boolean>;
+export type SubstrateProbe = (url: string, timeoutMs: number, token?: string, serverKeyFingerprint?: string) => Promise<boolean>;
 export type SubstrateRegister = (args: {
   readonly sessionId: string;
   readonly url: string;
@@ -146,6 +149,7 @@ export type SubstrateRegister = (args: {
   readonly timeoutMs: number;
   /** Per-attach steering secret sent to Substrate at first attach so it can present it when relaying this session's steering. */
   readonly steeringToken?: string;
+  readonly serverKeyFingerprint?: string;
 }) => Promise<{ readonly agentId: string }>;
 
 /** Returns a cancel function. */
@@ -169,6 +173,8 @@ export interface SubstrateSessionDeps {
   readonly reverifyIntervalMs?: number;
   readonly retryInitialMs?: number;
   readonly retryMaxMs?: number;
+  /** Pinned Ed25519 server key (raw 32B hex/base64url or SPKI/PEM). Default: SUBSTRATE_SERVER_KEY_FINGERPRINT env. Absent = fail closed (server-unverified). */
+  readonly serverKeyFingerprint?: () => string | undefined;
   /** Extra self-identity source for steering eligibility beyond the registered `agentId`. */
   readonly ownAgentId?: (sessionId: string) => string | undefined;
   /** Per-agent steering authentication (F-13): when set, requests failing it are dropped. */
@@ -233,7 +239,31 @@ function assertLoopbackHttpUrl(url: string): URL {
   return parsed;
 }
 
-const defaultProbe: SubstrateProbe = async (url, timeoutMs, token) => {
+function ed25519PublicKey(fingerprint: string | undefined): KeyObject | null {
+  const fp = fingerprint?.trim() ?? "";
+  if (fp === "") return null;
+  try {
+    if (fp.includes("BEGIN")) return createPublicKey(fp);
+    const raw = /^[0-9a-fA-F]+$/.test(fp) && fp.length % 2 === 0 ? Buffer.from(fp, "hex") : Buffer.from(fp, "base64url");
+    if (raw.length === 32) return createPublicKey({ key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), raw]), format: "der", type: "spki" });
+    return createPublicKey({ key: raw, format: "der", type: "spki" });
+  } catch { return null; }
+}
+function expectedEndpointOf(parsed: URL): string {
+  return `${parsed.hostname.replace(/^\[(.*)\]$/, "$1")}:${parsed.port}`;
+}
+function verifyAttestation(headers: IncomingMessage["headers"], nonce: string, expectedEndpoint: string, fingerprint: string | undefined): boolean {
+  const key = ed25519PublicKey(fingerprint ?? process.env[SUBSTRATE_SERVER_KEY_FINGERPRINT_ENV_VAR]);
+  if (key === null) return false;
+  const actual = headerValue(headers, SUBSTRATE_ACTUAL_ENDPOINT_HEADER);
+  if (actual !== expectedEndpoint) return false;
+  const sigB64 = headerValue(headers, SUBSTRATE_PROOF_HEADER);
+  if (sigB64 === "") return false;
+  const payload = [SUBSTRATE_ATTESTATION_DOMAIN_TAG, nonce, expectedEndpoint, actual].map((f) => `${Buffer.byteLength(f, "utf8")}:${f}`).join("");
+  try { return verify(null, Buffer.from(payload, "utf8"), key, Buffer.from(sigB64, "base64url")); } catch { return false; }
+}
+
+const defaultProbe: SubstrateProbe = async (url, timeoutMs, token, serverKeyFingerprint) => {
   // F-3: probe on the same pinned single-socket transport as register (no
   // fetch): proof is bound to one connection, non-2xx and Connection:close
   // fail closed, so a responder cannot answer here and swap the listener.
@@ -250,14 +280,9 @@ const defaultProbe: SubstrateProbe = async (url, timeoutMs, token) => {
       timeoutMs,
     );
     if (response.status < 200 || response.status >= 300 || forbidsReuse(response.headers)) return false;
-    const proof = headerValue(response.headers, SUBSTRATE_PROOF_HEADER).toLowerCase();
-    const expected = createHmac("sha256", token).update(nonce).digest("hex");
-    const proofBuf = Buffer.from(proof);
-    const expectedBuf = Buffer.from(expected);
     return (
       headerValue(response.headers, SUBSTRATE_SERVICE_HEADER).toLowerCase() === SUBSTRATE_SERVICE_ID &&
-      proofBuf.length === expectedBuf.length &&
-      timingSafeEqual(proofBuf, expectedBuf)
+      verifyAttestation(response.headers, nonce, expectedEndpointOf(parsed), serverKeyFingerprint)
     );
   } catch {
     return false;
@@ -308,7 +333,8 @@ function substrateHttpRoundTrip(
       fail(new SubstrateUnverifiedResponderError());
       req.destroy();
     }, timeoutMs);
-    timer.unref?.();
+    // F-12: timer stays ref'd (Phoenix F-31 parity) — an unref'd timer may
+    // never fire if the loopback responder stalls on an otherwise-idle loop.
     const hostname = url.hostname.replace(/^\[(.*)\]$/, "$1");
     // Defer Authorization out of constructor headers (phoenix pattern): set
     // via setHeader only after pinned-socket proof in send(), so it cannot
@@ -377,7 +403,7 @@ function forbidsReuse(headers: IncomingMessage["headers"]): boolean {
  * challenge fails closed, and the re-challenge reuses the same socket — so a
  * squatter binding 7410 between fetches never receives the secrets.
  */
-const defaultRegister: SubstrateRegister = async ({ sessionId, url, token, timeoutMs, steeringToken }) => {
+const defaultRegister: SubstrateRegister = async ({ sessionId, url, token, timeoutMs, steeringToken, serverKeyFingerprint }) => {
   const parsed = assertLoopbackHttpUrl(url);
   if (token === undefined || token === "") throw new SubstrateUnverifiedResponderError();
   const agent = new Agent({ keepAlive: true, maxSockets: 1 });
@@ -392,14 +418,9 @@ const defaultRegister: SubstrateRegister = async ({ sessionId, url, token, timeo
         expectedSocket,
       ).catch(() => undefined);
       if (challenge === undefined) throw new SubstrateUnverifiedResponderError();
-      const proof = headerValue(challenge.headers, SUBSTRATE_PROOF_HEADER).toLowerCase();
-      const expected = createHmac("sha256", token).update(nonce).digest("hex");
-      const proofBuf = Buffer.from(proof);
-      const expectedBuf = Buffer.from(expected);
       if (
         headerValue(challenge.headers, SUBSTRATE_SERVICE_HEADER).toLowerCase() !== SUBSTRATE_SERVICE_ID ||
-        proofBuf.length !== expectedBuf.length ||
-        !timingSafeEqual(proofBuf, expectedBuf)
+        !verifyAttestation(challenge.headers, nonce, expectedEndpointOf(parsed), serverKeyFingerprint)
       ) {
         throw new SubstrateUnverifiedResponderError();
       }
@@ -1123,7 +1144,7 @@ export class SubstrateSessionRegistry {
     }
     let reachable: boolean;
     try {
-      reachable = await this.#probe(url, SUBSTRATE_PROBE_TIMEOUT_MS, registerToken);
+      reachable = await this.#probe(url, SUBSTRATE_PROBE_TIMEOUT_MS, registerToken, this.#deps.serverKeyFingerprint?.());
     } catch {
       reachable = false;
     }
@@ -1177,12 +1198,16 @@ export class SubstrateSessionRegistry {
         token: registerToken,
         timeoutMs: SUBSTRATE_REGISTER_TIMEOUT_MS,
         ...(steeringTokenToSend === undefined ? {} : { steeringToken: steeringTokenToSend }),
+        ...(this.#deps.serverKeyFingerprint?.() === undefined ? {} : { serverKeyFingerprint: this.#deps.serverKeyFingerprint() }),
       });
       if (stale()) { this.#handleStaleReverify(record, generation); return; }
       // F-85: an identical re-registration keeps the existing steering token and
       // publishes nothing (no transition, no MCP-trust refresh / tool flap);
       // only a genuinely new attach (or a changed agentId) rotates + publishes.
       const sameAgent = wasAttached && agentId === previousAgentId;
+      // F-11: a genuine new attach under a changed agentId resets the seen-id
+      // set, so a session that hit the 512 cap is not permanently deaf.
+      if (previousAgentId !== undefined && agentId !== previousAgentId) { record.seenRequestIds.clear(); record.pending = []; }
       record.registered = true;
       record.verifiedAt = Date.now();
       record.agentId = agentId;
@@ -1227,17 +1252,15 @@ export class SubstrateSessionRegistry {
  */
 export function mergeSubstrateMcpEntry<T extends { readonly type: string }>(
   servers: Record<string, T>,
-  // F-4: restore the historical default entry so existing callers/sessions
-  // relying on http://127.0.0.1:7410/ keep working (migration path: pass an
-  // explicit entry to override; an existing same-name server always wins).
-  // The default carries no bearerTokenEnvVar, and resolveEffectiveMcpConfiguration
-  // only surfaces it when substrateEnabled===true (the entrypoint sets that
-  // only on a fresh HMAC-verified attach, expiring strictly at the interval).
-  entry: SubstrateMcpEntry = { type: "http", url: SUBSTRATE_DEFAULT_URL },
+  // F-1 (spec §7): a direct {type:'http',url:'http://127.0.0.1:7410/'} entry
+  // is NON-CONFORMING (no Main proxy/FD/peer-cred/per-call attestation), so
+  // there is NO default entry: callers must pass an explicit entry (the
+  // future local-socket proxy entry). An existing same-name server wins.
+  entry?: SubstrateMcpEntry,
 ): Record<string, T | SubstrateMcpEntry> {
   const safeServers =
     servers !== null && typeof servers === "object" && !Array.isArray(servers) ? servers : ({} as Record<string, T>);
-  if (SUBSTRATE_MCP_SERVER_NAME in safeServers) return { ...safeServers };
+  if (entry === undefined || SUBSTRATE_MCP_SERVER_NAME in safeServers) return { ...safeServers };
   return { [SUBSTRATE_MCP_SERVER_NAME]: entry, ...safeServers };
 }
 

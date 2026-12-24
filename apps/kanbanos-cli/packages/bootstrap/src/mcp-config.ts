@@ -298,9 +298,9 @@ export function resolveEffectiveMcpConfiguration(input: {
     const existingSubstrate = configured["substrate"] as Record<string, unknown> | undefined;
     const existingUrl = [existingSubstrate?.["url"], existingSubstrate?.["serverUrl"], existingSubstrate?.["endpoint"], existingSubstrate?.["urlPath"]].find((v): v is string => typeof v === "string" && v.trim() !== "");
     const existingTransport = (typeof existingSubstrate?.["type"] === "string" ? existingSubstrate["type"] : typeof existingSubstrate?.["transport"] === "string" ? existingSubstrate["transport"] : undefined)?.toLowerCase();
-    if (existingSubstrate !== undefined && existingUrl === undefined && existingTransport !== "stdio" && !(typeof existingSubstrate["command"] === "string" && existingSubstrate["command"].trim() !== "")) {
-      delete configured["substrate"];
-    }
+    // F-1: mergeSubstrateMcpEntry has no direct-7410 default (non-conforming);
+    // substrateEnabled alone merges nothing until the §7 proxy entry exists.
+    void existingSubstrate; void existingUrl; void existingTransport;
     const merged = mergeSubstrateMcpEntry(configured);
     for (const key of Object.keys(configured)) {
       if (!(key in merged)) delete configured[key];
@@ -378,6 +378,11 @@ export function resolveEffectiveMcpConfiguration(input: {
   };
   const tokenStrippedNames: string[] = [];
   for (const name of Object.keys(configured)) {
+    // F-7: provably distinct non-7410 URLs keep their credential/entry intact.
+    const entryRec = configured[name] as Record<string, unknown> | undefined;
+    const entryUrls = [entryRec?.["url"], entryRec?.["serverUrl"], entryRec?.["endpoint"], entryRec?.["urlPath"]].filter((v): v is string => typeof v === "string" && v.trim() !== "");
+    const hasDistinctUrl = entryUrls.some((u) => { try { return new URL(u).port !== "7410"; } catch { return false; } });
+    if (hasDistinctUrl) continue;
     const r = scrubValue(configured[name], new Set());
     if (r.keep && r.changed) {
       configured[name] = r.value as typeof configured[name];

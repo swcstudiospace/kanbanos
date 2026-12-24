@@ -201,7 +201,11 @@ const PHOENIX_ARGS_BEARER_PATTERN = /bearer|authorization|KANBANOS_SWARM_BEARER_
  *  but benign `--environment`/`--help` and single-dash flags (`-p`, `-h`, `-a`)
  *  are not — single-dash rejection is conditioned on actual bearer material
  *  (pattern/fragments/windows below), never on a flag letter. */
-const PHOENIX_ARGS_SECRET_FLAG_MARKERS = ["bearer", "token", "auth", "header", "secret", "credential", "password", "env"];
+// F-13: "env" alone is NOT a marker (benign --environment flags); env-FILE
+// loading flags are rejected explicitly below. Note: argv screening cannot
+// stop a child that itself reads files/env — it only keeps bearer/header
+// material and known secret-file flags out of world-visible listings.
+const PHOENIX_ARGS_SECRET_FLAG_MARKERS = ["bearer", "token", "auth", "header", "secret", "credential", "password"];
 function assertBinaryArgsClean(args: readonly string[], bearerToken?: string): void {
   const bearer = bearerToken?.trim() ?? "";
   // F-6: check every encoding a caller might smuggle the bearer through — split fragments,
@@ -262,6 +266,9 @@ function assertBinaryArgsClean(args: readonly string[], bearerToken?: string): v
       if (flagTokens.some((token) => PHOENIX_ARGS_SECRET_FLAG_MARKERS.includes(token))) {
         reject();
       }
+      // F-13: env-FILE loading flags (--envfile / --env-file / --env_file) rejected.
+      const compactFlag = flagTokens.join("");
+      if (compactFlag.includes("envfile")) reject();
     }
     // F-11: at launch time also reject any 16-char window of the live bearer
     // (or its encodings) in this arg. 8 chars false-positived on benign long

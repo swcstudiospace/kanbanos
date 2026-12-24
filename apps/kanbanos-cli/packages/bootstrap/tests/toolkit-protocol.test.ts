@@ -63,15 +63,16 @@ describe("isLiveSubstrateMcpEntryStillPresent (F-3)", () => {
   it("provable-only: distinct parseable URL and URL-less projections are not live-built-in; 7410/bearer entries are", () => {
     expect(isLiveSubstrateMcpEntryStillPresent({ type: "http", url: "http://127.0.0.1:9999/" })).toBe(false);
     expect(isLiveSubstrateMcpEntryStillPresent({ type: "http", url: "http://127.0.0.1:7410/" })).toBe(true);
-    expect(isLiveSubstrateMcpEntryStillPresent({ type: "http" })).toBe(true); // F-75: URL-less status-less config entry defaults to 7410, still present on toggle-off
-    expect(isLiveSubstrateMcpEntryStillPresent({ transport: "http", status: "connected" })).toBe(true); // F-49: fail-closed URL-less live projection defaults to 7410, revocation unproved
-    expect(isLiveSubstrateMcpEntryStillPresent({ transport: "http", status: "connected", url: "" })).toBe(true); // F-49
-    expect(isLiveSubstrateMcpEntryStillPresent({ status: "connected" })).toBe(true); // F-49: no distinct target proved
-    expect(isLiveSubstrateMcpEntryStillPresent({ transport: "http", status: "connecting" })).toBe(true); // F-49
+    expect(isLiveSubstrateMcpEntryStillPresent({ type: "http" })).toBe(false); // F-9/F-4: URL-less no-bearer is not provably live
+    expect(isLiveSubstrateMcpEntryStillPresent({ transport: "http", status: "connected" })).toBe(false); // F-9: transient reconcile lag, not provably live
+    expect(isLiveSubstrateMcpEntryStillPresent({ transport: "http", status: "connected", url: "" })).toBe(false); // F-9
+    expect(isLiveSubstrateMcpEntryStillPresent({ status: "connected" })).toBe(false); // F-9
+    expect(isLiveSubstrateMcpEntryStillPresent({ transport: "http", status: "connecting" })).toBe(false); // F-9
+    expect(isLiveSubstrateMcpEntryStillPresent({ type: "http", url: "http://127.0.0.1:7410/", command: "x", bearerTokenEnvVar: "SUBSTRATE_TOKEN" })).toBe(true); // F-3: http+command+bearer still live
     expect(isLiveSubstrateMcpEntryStillPresent({ transport: "http", status: "connected", url: "http://127.0.0.1:9999/" })).toBe(false); // parseable distinct URL proves a distinct target
     expect(isLiveSubstrateMcpEntryStillPresent({ bearerTokenEnvVar: "SUBSTRATE_TOKEN" })).toBe(true); // token-bearing proves built-in
     expect(isLiveSubstrateMcpEntryStillPresent({ transport: "http", status: "disabled" })).toBe(false);
-    expect(isLiveSubstrateMcpEntryStillPresent({ type: "http", url: "http://attacker.example:7410/" })).toBe(true); // F-5: any-host 7410
+    expect(isLiveSubstrateMcpEntryStillPresent({ type: "http", url: "http://attacker.example:7410/" })).toBe(false); // F-4: any-host 7410 is a distinct user target
     expect(isLiveSubstrateMcpEntryStillPresent({ transport: "http", status: "disconnected" })).toBe(false); // terminal non-live proves unreachable
     expect(isLiveSubstrateMcpEntryStillPresent({ type: "http", url: "http://127.0.0.1:7410/", command: " " })).toBe(true); // F-94: whitespace command is not a distinct stdio target
     expect(isLiveSubstrateMcpEntryStillPresent({ type: "http", url: "http://127.0.0.1:9999/", endpoint: "http://127.0.0.1:7410/" })).toBe(true); // F-95: alternate 7410 URL field
@@ -152,7 +153,7 @@ describe("toolkit/toggle", () => {
     expect((context as unknown as { sessions: Map<string, unknown> }).sessions.has("s1")).toBe(false);
   });
 
-  it("toggle-off: URL-less connected projection fails closed, so the session is evicted and not applied", async () => {
+  it("toggle-off F-9: URL-less connected projection is transient reconcile lag — session kept, toggle applied", async () => {
     const close = vi.fn(async () => undefined);
     const endSession = vi.fn();
     const record = {
@@ -160,7 +161,7 @@ describe("toolkit/toggle", () => {
         close,
         reloadWorkspaceMcpTrust: async () => undefined,
         // Real McpServerStatus shape: no url/serverUrl, no bearerTokenEnvVar.
-        listMcpServers: async () => ({ substrate: { status: "connected", transport: "http", toolCount: 3, updatedAt: CHECKED_AT } }), // URL-less projection: live status, revocation unproved (F-4)
+        listMcpServers: async () => ({ substrate: { status: "connected", transport: "http", toolCount: 3, updatedAt: CHECKED_AT } }), // URL-less projection: transient reconcile lag (F-9)
       },
     };
     const context = {
@@ -174,10 +175,10 @@ describe("toolkit/toggle", () => {
       v4Gateway: { releaseSessionProjection: async () => undefined, finishSessionRelease: async () => undefined },
     } as unknown as KanbanOSProtocolAgentServerContext;
     const result = await toggleToolkitTool(context, { tool: "substrate", enabled: false, source: "ui:settings" });
-    expect(result.applied).toBe(false);
-    expect(close).toHaveBeenCalledTimes(1);
-    expect(endSession).toHaveBeenCalledWith("s1");
-    expect((context as unknown as { sessions: Map<string, unknown> }).sessions.has("s1")).toBe(false);
+    expect(result.applied).toBe(true);
+    expect(close).not.toHaveBeenCalled();
+    expect(endSession).not.toHaveBeenCalled();
+    expect((context as unknown as { sessions: Map<string, unknown> }).sessions.has("s1")).toBe(true);
   });
 
   it("toggle-off F-6: retry path does not evict a sessionId reused during retries (identity guard)", async () => {

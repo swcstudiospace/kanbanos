@@ -184,10 +184,23 @@ function createConfigView(
       // F-10: prepare may return the identical cached snapshot object when
       // nothing changed (memoized prepare); skip re-keying/republishing then.
       if (next === lastRawSnapshot) {
-        // F-6: do not return here — fall through past try/finally so a
-        // re-entrant refresh queued during snapshot() (refreshPending) still
-        // schedules its microtask retry below instead of being dropped.
         lastRefreshFailureKey = undefined;
+        // F-5: a caller may have mutated the handed-out current snapshot in
+        // place (it is also lastRawSnapshot). Re-key it; on mismatch force a
+        // fresh snapshot() and adopt it, instead of serving the mutation forever.
+        let mutatedKey: string | null = null;
+        try { mutatedKey = mcpConfigKey(current); } catch { mutatedKey = null; }
+        if (mutatedKey !== currentKey) {
+          const fresh = snapshot();
+          if (fresh !== next) {
+            const freshKey = mcpConfigKey(fresh);
+            lastRawSnapshot = fresh;
+            if (freshKey !== currentKey) {
+              current = fresh; currentKey = freshKey; notifyGen += 1;
+              if (!notifyQueued) { notifyQueued = true; queueMicrotask(() => { notifyQueued = false; if (closed) return; notifyListeners(); }); }
+            } else current = fresh;
+          } else if (mutatedKey !== null) currentKey = mutatedKey;
+        }
       } else {
       const nextKey = mcpConfigKey(next);
       // F-46: only advance lastRawSnapshot after snapshot/key succeed; on throw the next read retries.

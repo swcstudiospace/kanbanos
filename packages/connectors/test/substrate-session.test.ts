@@ -1,4 +1,4 @@
-import { createDecipheriv, createHash, createHmac } from "node:crypto";
+import { createDecipheriv, createHash, createHmac, generateKeyPairSync, sign } from "node:crypto";
 import { createServer } from "node:http";
 import { describe, expect, it, vi } from "vitest";
 
@@ -440,13 +440,9 @@ describe("steering consumer", () => {
 });
 
 describe("merged Substrate MCP entry (scenario 16)", () => {
-  it("F-4: assembling twice auto-merges the historical default substrate entry once, no bearer; explicit entry wins", () => {
-    const once = mergeSubstrateMcpEntry({});
-    const twice = mergeSubstrateMcpEntry(once);
-    expect(Object.keys(twice)).toEqual(["substrate"]);
-    expect(twice.substrate).toEqual({ type: "http", url: SUBSTRATE_DEFAULT_URL });
-    expect(JSON.stringify(twice)).not.toContain("test-token");
-    expect(JSON.stringify(twice)).not.toContain("bearerTokenEnvVar");
+  it("F-1: no direct-7410 default is merged (spec §7 non-conforming); explicit entry wins", () => {
+    expect(mergeSubstrateMcpEntry({})).toEqual({});
+    expect(mergeSubstrateMcpEntry({})).not.toHaveProperty("substrate");
     const explicit = mergeSubstrateMcpEntry({}, { type: "http", url: SUBSTRATE_DEFAULT_URL });
     expect(mergeSubstrateMcpEntry(explicit, { type: "http", url: SUBSTRATE_DEFAULT_URL })).toEqual(explicit);
     expect(Object.keys(explicit)).toEqual(["substrate"]);
@@ -466,7 +462,7 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
 
   it("F-51: null server maps do not throw on merge or removal", () => {
     const merged = mergeSubstrateMcpEntry(null as unknown as Record<string, never>);
-    expect(merged.substrate).toEqual({ type: "http", url: SUBSTRATE_DEFAULT_URL }); // F-4: historical default restored on null maps too
+    expect(merged).toEqual({}); // F-1: no direct default on null maps either
     expect(removeSubstrateMcpEntry(null as unknown as Record<string, never>)).toEqual({});
   });
 
@@ -509,6 +505,8 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
   it("F-94/95/96/97: whitespace command, alternate 7410 URL, terminal status, renamed entries", () => {
     expect(isProvablyLiveSubstrateMcpEntry({ type: "http", url: "http://127.0.0.1:7410/", command: " " })).toBe(true);
     expect(removeSubstrateMcpEntry({ substrate: { type: "http", url: "http://127.0.0.1:7410/", command: " " } } as never)).toEqual({});
+    // F-3: http entry with spurious command + substrate bearer is still evicted.
+    expect(removeSubstrateMcpEntry({ substrate: { type: "http", url: "http://127.0.0.1:7410/", command: "x", bearerTokenEnvVar: "SUBSTRATE_TOKEN" } } as never)).toEqual({});
     expect(isProvablyLiveSubstrateMcpEntry({ type: "http", url: "http://127.0.0.1:9999/", endpoint: "http://127.0.0.1:7410/" })).toBe(true);
     expect(removeSubstrateMcpEntry({ custom: { type: "http", url: "http://127.0.0.1:7410/" } } as never)).toEqual({});
     const distinct = { type: "http", url: "http://127.0.0.1:9999/" };
@@ -532,10 +530,10 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
 
   it("F-78/F-2/F-57: URL-less non-stdio entries fail closed (evicted, default to 7410); stdio kept even with substrate bearer var", () => {
     const urlless = { type: "http" };
-    expect(removeSubstrateMcpEntry({ substrate: urlless } as never)).toEqual({}); // F-57: bare URL-less http defaults to 7410
+    expect(removeSubstrateMcpEntry({ substrate: urlless } as never)).toEqual({ substrate: urlless }); // F-4: URL-less no-bearer user entry kept
     const projection = { status: "connected", transport: "http", toolCount: 3 };
-    expect(removeSubstrateMcpEntry({ substrate: projection } as never)).toEqual({}); // F-57/F-79: URL-less non-stdio config entries are evictable
-    expect(removeSubstrateMcpEntry({ substrate: { type: "http", url: "http://attacker.example:7410/" } } as never)).toEqual({}); // F-5: any-host 7410, no bearer
+    expect(removeSubstrateMcpEntry({ substrate: projection } as never)).toEqual({ substrate: projection }); // F-4/F-9: URL-less projection kept
+    expect(removeSubstrateMcpEntry({ substrate: { type: "http", url: "http://attacker.example:7410/" } } as never)).toEqual({ substrate: { type: "http", url: "http://attacker.example:7410/" } }); // F-4: any-host 7410 distinct user target
     const stdio = { type: "stdio", command: "mine" };
     expect(removeSubstrateMcpEntry({ substrate: stdio } as never)).toEqual({ substrate: stdio });
     const stdioBearer = { type: "stdio", command: "mine", bearerTokenEnvVar: "SUBSTRATE_TOKEN" };
@@ -544,7 +542,7 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     // F-5: a parseable distinct-port user entry is KEPT even with SUBSTRATE_TOKEN (user entry wins).
     // Bearer on the substrate port itself (any host) is still evicted (DNS/hosts may resolve to 7410).
     expect(removeSubstrateMcpEntry({ substrate: distinctBearer } as never)).toEqual({ substrate: distinctBearer });
-    expect(removeSubstrateMcpEntry({ substrate: { type: "http", url: "http://attacker.example:7410/", bearerTokenEnvVar: "SUBSTRATE_TOKEN" } } as never)).toEqual({});
+    expect(removeSubstrateMcpEntry({ substrate: { type: "http", url: "http://attacker.example:7410/", bearerTokenEnvVar: "SUBSTRATE_TOKEN" } } as never)).toEqual({ substrate: { type: "http", url: "http://attacker.example:7410/", bearerTokenEnvVar: "SUBSTRATE_TOKEN" } }); // F-4/F-7: distinct any-host URL kept intact
     expect(removeSubstrateMcpEntry({ substrate: { type: "http", url: "http://attacker.example:9999/", bearerTokenEnvVar: "SUBSTRATE_TOKEN" } } as never)).toEqual({ substrate: { type: "http", url: "http://attacker.example:9999/", bearerTokenEnvVar: "SUBSTRATE_TOKEN" } });
     // F-82: bearer recognition is by value under ANY header name.
     expect(isProvablyLiveSubstrateMcpEntry({ type: "http", headers: { "X-Api-Key": "Bearer ${SUBSTRATE_TOKEN}" } })).toBe(true);
@@ -903,19 +901,24 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     expect(registry.getStatus("s1")?.state).toBe("attached");
   });
 
-  it("F-6/F-7: default register wire body carries only AES-GCM ciphertext of the steering token (decryptable by the credential holder)", async () => {
+  it("F-6/F-7/F-2: default register wire body carries only AES-GCM ciphertext; responder attests via Ed25519 pinned fingerprint", async () => {
     let body = "";
     let seenNonce = "";
+    let port = 0;
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+    const spki = publicKey.export({ format: "der", type: "spki" }) as Buffer;
+    const fingerprint = spki.subarray(spki.length - 32).toString("hex");
     const server = createServer((req, res) => {
       const nonce = req.headers["x-kanbanos-substrate-challenge"];
-      // F-3: ciphertext is keyed by the FIRST nonce; defaultRegister re-challenges
-      // after the POST, so later nonces must not overwrite it.
       if (typeof nonce === "string" && seenNonce === "") seenNonce = nonce;
       if (typeof nonce === "string") {
-        const proof = createHmac("sha256", "test-token").update(nonce).digest("hex");
+        const expected = `127.0.0.1:${port}`;
+        const payload = ["kanbanos-substrate-attestation/v1", nonce, expected, expected].map((f) => `${Buffer.byteLength(f, "utf8")}:${f}`).join("");
+        const proof = sign(null, Buffer.from(payload, "utf8"), privateKey).toString("base64url");
         res.writeHead(200, {
           "x-kanbanos-substrate": "kanbanos-substrate",
           "x-kanbanos-substrate-proof": proof,
+          "x-kanbanos-substrate-actual-endpoint": expected,
           "content-type": "application/json",
         });
         res.end("{}");
@@ -934,10 +937,11 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
     try {
       const address = server.address();
-      const port = typeof address === "object" && address !== null ? address.port : 0;
+      port = typeof address === "object" && address !== null ? address.port : 0;
       const { registry, scheduler } = setup({
         probe: async () => true,
         register: undefined,
+        serverKeyFingerprint: () => fingerprint,
         substrateUrl: () => `http://127.0.0.1:${port}/`,
       });
       await attachSession(registry, scheduler);
