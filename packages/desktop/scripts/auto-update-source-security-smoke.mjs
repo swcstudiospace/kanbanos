@@ -13,14 +13,103 @@ const source = readFileSync(
   resolve(import.meta.dirname, "../src/main/autoUpdater.ts"),
   "utf8",
 );
+// F-16 (review): extract the body with a scanner that skips braces inside
+// strings, template literals, comments and regexes, and finds the body
+// opening brace after the closing paren of the parameter list (so
+// destructuring/default braces in parameters cannot truncate the body).
 const bodyOf = (name) => {
   const start = source.indexOf(`function ${name}(`);
   assert.notEqual(start, -1, `${name} must exist`);
-  const brace = source.indexOf("{", start);
-  let depth = 0;
-  for (let i = brace; i < source.length; i += 1) {
-    if (source[i] === "{") depth += 1;
-    else if (source[i] === "}" && --depth === 0) return source.slice(start, i + 1);
+  let mode = "code"; // code | string | template | line-comment | block-comment | regex
+  let quote = "";
+  let inClass = false;
+  let prevSignificant = "(";
+  let parenDepth = 0;
+  let seenParen = false;
+  let braceDepth = 0;
+  let bodyStart = -1;
+  const interpDepths = [];
+  for (let i = start; i < source.length; i += 1) {
+    const ch = source[i];
+    const next = source[i + 1] ?? "";
+    if (mode === "line-comment") {
+      if (ch === "\n") mode = "code";
+      continue;
+    }
+    if (mode === "block-comment") {
+      if (ch === "*" && next === "/") { mode = "code"; i += 1; }
+      continue;
+    }
+    if (mode === "string") {
+      if (ch === "\\") i += 1;
+      else if (ch === quote) { mode = "code"; prevSignificant = quote; }
+      continue;
+    }
+    if (mode === "template") {
+      if (ch === "\\") i += 1;
+      else if (ch === "`") { mode = "code"; prevSignificant = "`"; }
+      else if (ch === "$" && next === "{") {
+        interpDepths.push(braceDepth);
+        braceDepth += 1;
+        mode = "code";
+        prevSignificant = "{";
+        i += 1;
+      }
+      continue;
+    }
+    if (mode === "regex") {
+      if (ch === "\\") i += 1;
+      else if (ch === "[") inClass = true;
+      else if (ch === "]") inClass = false;
+      else if (ch === "/" && !inClass) {
+        mode = "code";
+        prevSignificant = "/";
+        while (/[A-Za-z]/.test(source[i + 1] ?? "")) i += 1;
+      }
+      continue;
+    }
+    // code mode
+    if (ch === "/" && next === "/") { mode = "line-comment"; i += 1; continue; }
+    if (ch === "/" && next === "*") { mode = "block-comment"; i += 1; continue; }
+    if (ch === "'" || ch === '"') { mode = "string"; quote = ch; continue; }
+    if (ch === "`") { mode = "template"; continue; }
+    if (ch === "/" && !seenParen || (ch === "/" && bodyStart < 0 && parenDepth === 0)) {
+      // params region: a slash here cannot be a regex before the body brace
+      // except in defaults; fall through to regex handling below by depth.
+    }
+    if (
+      ch === "/" &&
+      (bodyStart >= 0 || parenDepth > 0) &&
+      !/[A-Za-z0-9_$\])}]/.test(prevSignificant)
+    ) {
+      mode = "regex";
+      inClass = false;
+      continue;
+    }
+    if (!seenParen) {
+      if (ch === "(") { seenParen = true; parenDepth = 1; }
+      continue;
+    }
+    if (bodyStart < 0) {
+      if (ch === "(") parenDepth += 1;
+      else if (ch === ")" && --parenDepth === 0) prevSignificant = ch;
+      else if (ch === "{" && parenDepth === 0) { bodyStart = i; braceDepth = 1; prevSignificant = ch; }
+      else if (!/\s/.test(ch)) prevSignificant = ch;
+      continue;
+    }
+    if (ch === "{") { braceDepth += 1; prevSignificant = ch; continue; }
+    if (ch === "}") {
+      braceDepth -= 1;
+      if (interpDepths.length && braceDepth === interpDepths[interpDepths.length - 1]) {
+        interpDepths.pop();
+        mode = "template";
+        continue;
+      }
+      if (braceDepth === 0) return source.slice(start, i + 1);
+      prevSignificant = ch;
+      continue;
+    }
+    if (!/\s/.test(ch)) prevSignificant = ch;
   }
   throw new Error(`${name} body not terminated`);
 };
@@ -31,7 +120,11 @@ const providerBody = bodyOf("applyGitHubUpdateProvider");
 assert.match(providerBody, /app\.isPackaged \? undefined : options\.updateFeedSource\?\.url\.trim\(\)/);
 assert.match(providerBody, /provider: "github",\s*owner: "swcstudiospace",\s*repo: "kanbanos"/);
 assert.doesNotMatch(providerBody, /resolveKanbanOSJwtToken|requestHeaders|Authorization|Bearer/);
-assert.doesNotMatch(source.match(/applyGitHubUpdateProvider\(options\);\n/)?.[0] ?? "", /resolveKanbanOSJwtToken/);
+// F-16 (review): the call-site match must exist — a formatting change
+// must fail loudly here instead of silently passing against "".
+const providerCallSite = source.match(/applyGitHubUpdateProvider\(\s*options\s*\);\n/);
+assert.ok(providerCallSite, "applyGitHubUpdateProvider(options); call site must exist");
+assert.doesNotMatch(providerCallSite[0], /resolveKanbanOSJwtToken/);
 
 // Packaged startup config ignores argv switch, env and post-"--" deep-link
 // values before any of them are read.

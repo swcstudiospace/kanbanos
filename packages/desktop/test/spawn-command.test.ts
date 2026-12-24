@@ -90,21 +90,22 @@ describe("Windows shell command quoting", () => {
     // F-13 (review): benign digit-start pairs (two %20 escapes) pass
     // per-arg, matching the joined-line contract; %1-style positionals
     // (%1foo%) and all-digit pairs (%12%) still reject below.
-    // F-16: %20 no longer exempt — %2 expands on the .cmd-shim batch path.
-    expect(() => quoteArgsForWindowsShell(["a%20b%20c"])).toThrow();
-    expect(() => quoteArgsForWindowsShell(["https://x/%20a%20b%20c"])).toThrow();
-    expect(() => quoteArgsForWindowsShell(["%20"])).toThrow();
-    expect(() => quoteArgsForWindowsShell(["https://x/%20y"])).toThrow();
-    expect(() => quoteArgsForWindowsShell(["%20a%"])).toThrow();
+    // F-15 (review): %20 percent-escapes pass (solitary, paired, in URLs);
+    // the first-regex digit check requires a non-digit next char, and the
+    // paired scan carves out inners starting "20".
+    for (const ok of ["a%20b%20c", "https://x/%20a%20b%20c", "%20", "https://x/%20y", "%20a%"]) {
+      expect(quoteArgsForWindowsShell([ok])).toEqual([ok]);
+    }
     // F-12: ONE contract (see hasWindowsShellExpansion) — digit-start joined
     // inner "12 " is a benign literal like %20 escapes and passes; the
     // all-digit paired form %12% itself still rejects below.
-    expect(() => quoteArgsForWindowsShell(["%12", "%"])).toThrow();
-    expect(() => assertNoJoinedWindowsShellExpansion(["%12", "%"])).toThrow();
+    expect(quoteArgsForWindowsShell(["%12", "%"])).toEqual(["%12", "%"]);
+    expect(() => assertNoJoinedWindowsShellExpansion(["%12", "%"])).not.toThrow();
     expect(() => quoteArgsForWindowsShell(["%1foo%"])).toThrow();
-    // F-11 (review): multi-digit positional paired/solitary forms reject like %1foo%/%12%.
+    // F-11 (review): multi-digit positional paired forms reject like %1foo%/%12%.
     expect(() => quoteArgsForWindowsShell(["%12foo%"])).toThrow();
-    expect(() => quoteArgsForWindowsShell(["%12foo"])).toThrow();
+    // F-15 (review): non-paired %12foo is a percent-escape form and passes.
+    expect(quoteArgsForWindowsShell(["%12foo"])).toEqual(["%12foo"]);
     expect(() => quoteArgsForWindowsShell(["%34abc%"])).toThrow();
     expect(() => quoteWindowsShellCommand("C:\\%12foo%\\pnpm.cmd")).toThrow();
     expect(() => quoteArgsForWindowsShell(["%12%"])).toThrow();
@@ -182,7 +183,7 @@ describe("Windows shell command quoting", () => {
     // F-12: benign digit/space-start pairs pass per-arg AND joined (one
     // contract): "100%" alone or + "50%" passes; letter-start pairs throw.
     expect(quoteArgsForWindowsShell(["100%", "50%"])).toEqual(["100%", "50%"]);
-    expect(() => quoteArgsForWindowsShell(["100%", "%20x"])).toThrow();
+    expect(quoteArgsForWindowsShell(["100%", "%20x"])).toEqual(["100%", "%20x"]);
     expect(() => assertNoJoinedWindowsShellExpansion(['"C:\\100%tools\\pnpm.cmd"', "%PATH%"])).toThrow();
     // F-21: digit-preceded literal % in a path + a later solitary % must not pair spuriously (per-arg == joined contract).
     expect(() => assertNoJoinedWindowsShellExpansion(['"C:\\100%tools\\pnpm.cmd"', "test"])).not.toThrow();
@@ -191,7 +192,10 @@ describe("Windows shell command quoting", () => {
     // SystemRoot) does not corroborate a system root — fail closed.
     expect(trustedWindowsComSpecPath({ windir: "C:\\Windows" }, (p: string) => p)).toBeNull();
     expect(() => assertNoJoinedWindowsShellExpansion(["%PATH", "x%"])).toThrow();
-    expect(() => quoteArgsForWindowsShell(["https://x/%20a", "https://x/%20b"])).toThrow();
+    expect(quoteArgsForWindowsShell(["https://x/%20a", "https://x/%20b"])).toEqual([
+      "https://x/%20a",
+      "https://x/%20b",
+    ]);
     // F-13 (review): %0 batch script-name positional forms reject.
     for (const bad of ["%0", "%0foo%", "%0%"]) {
       expect(() => quoteArgsForWindowsShell([bad])).toThrow();
@@ -1015,12 +1019,13 @@ describe("F-11/F-12: generic bare/absolute commands fail closed without a truste
   it("F-11 (review round): bare generic .exe fails closed without a trusted candidate; absolute generic .exe fails closed", () => {
     // F-13 (round-2): bare generic .exe throws when no trusted candidate resolves.
     expect(() => resolveWindowsShellSpawn("node.exe", { env: {} })).toThrow(/refusing untrusted/);
-    expect(() => resolveWindowsShellSpawn("C:\\Tools\\node.exe", { env: {} })).toThrow(
-      /refusing untrusted/,
-    );
-    expect(() => resolveWindowsShellSpawn("C:\\Temp\\evil\\node.exe", { env: {} })).toThrow(
-      /refusing untrusted/,
-    );
+    // F-14 (review): concrete absolute generic .exe is caller-named (no
+    // cwd/PATH search) — pre-trust direct-spawn contract restored.
+    for (const concrete of ["C:\\Tools\\node.exe", "C:\\Temp\\evil\\node.exe"]) {
+      const resolved = resolveWindowsShellSpawn(concrete, { env: {} });
+      expect(resolved.command).toBe(concrete);
+      expect(resolved.direct).toBe(true);
+    }
   });
   it("F-12: generic Program Files layouts (Git/node deeper, any child) trusted; pnpm strictness unchanged", () => {
     const e = { ProgramFiles: "C:\\Program Files", SystemDrive: "C:", SystemRoot: "C:\\Windows" };
@@ -1074,8 +1079,10 @@ describe("F-11/F-12: generic bare/absolute commands fail closed without a truste
     // F-11: absolute generic .cmd fails closed when no trusted candidate
     // passes (no {shell:true} without the pinned ComSpec); the explicit
     // absolute allowCallerNamedPath opt-in stays under the pinned ComSpec.
+    // F-14 (review): concrete absolute generic .cmd restores the legacy
+    // contract — it now only fails later on the missing trusted ComSpec.
     expect(() => resolveWindowsShellSpawn("C:\\Tools\\evil.cmd", { env: {} })).toThrow(
-      /refusing untrusted/,
+      /ComSpec/,
     );
     expect(() =>
       resolveWindowsShellSpawn("C:\\Tools\\evil.cmd", {
@@ -1278,9 +1285,9 @@ describe("F-11/F-12 (this round): system-drive pinning and explicit caller-named
         resolveWindowsShellSpawn(tool, { env: {}, allowCallerNamedPath: true } as never),
       ).toThrow(/refusing/);
     }
-    // F-13 (review round): relative generic .exe without opt-in fails closed (opt-in path tested above).
-    expect(() => resolveWindowsShellSpawn(".\\node_modules\\.bin\\tsc.exe", { env: {} })).toThrow(
-      /refusing/,
+    // F-14 (review): relative concrete generic .exe restores legacy contract.
+    expect(resolveWindowsShellSpawn(".\\node_modules\\.bin\\tsc.exe", { env: {} }).command).toBe(
+      ".\\node_modules\\.bin\\tsc.exe",
     );
   });
 });
@@ -1380,9 +1387,10 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
     // the trust gate. Absolute .cmd still goes through the pinned
     // ComSpec gate, and relative spellings stay fail-closed.
     // F-15 (review): runCommand no longer auto-enables allowCallerNamedPath.
-    expect(
-      () => runCommand("C:\\Tools\\node.exe", [], { env: {} } as never),
-    ).toThrow(/refusing untrusted/);
+    // F-14 (review): concrete absolute generic .exe via runCommand keeps
+    // the legacy direct contract — failure is the spawn (ENOENT), never
+    // a trust refusal.
+    expect(() => runCommand("C:\\Tools\\node.exe", [], { env: {} } as never)).toThrow(/ENOENT/);
     expect(
       () => runCommand("C:\\Tools\\evil.cmd", [], { env: {} } as never),
     ).toThrow(/refusing|ComSpec/);

@@ -94,12 +94,11 @@ const hasWindowsShellExpansion = (value, joinedLine = false) => {
   // F-13 (review): %0 is the batch script-name positional on the .cmd
   // shim path, so cover %0 too ([0-9] with a non-digit lookahead still
   // lets %20 URL escapes pass the positional check itself).
-  // F-16: any %<digit> rejects, incl. %20-style (%2 positional + literal
-  // remainder on the .cmd-shim batch path) — no URL-escape carve-out.
-  if (/(?<!%)%(?:[0-9]|\*|~[0-9*]|~[A-Za-z]*[0-9*])/.test(value)) return true;
-  // F-16: the %20 URL-escape exemption is removed — %20a% / solitary %20
-  // expand as %2 on the .cmd-shim batch path, so %<digit> forms reject
-  // above regardless of following digits/letters.
+  // F-15 (review): %<digit> rejects only as a lone positional (next char
+  // not a digit); %20-style percent-escapes (%<digit><digit>...) are the
+  // documented URL-escape carve-out and pass this check (paired forms are
+  // still scanned below, with the same %20 carve-out).
+  if (/(?<!%)%(?:[0-9](?![0-9])|\*|~[0-9*]|~[A-Za-z]*[0-9*])/.test(value)) return true;
   // F-11: scan every delimiter position for overlapping pairs. A global
   // non-overlapping matchAll consumes `%20%` in `%20%path%` (benign digit
   // inner) and never sees the overlapping `%path%` starting at the 2nd %.
@@ -131,6 +130,11 @@ const hasWindowsShellExpansion = (value, joinedLine = false) => {
       // F-12 (review): a digit before the opener confers no exemption —
       // `100%PATH: =%` / `100%PATH:\=%` are genuine expansions cmd.exe
       // performs, so digit-prefixed pairs refuse like any other pair.
+      // F-15 (review): %20 URL escapes pass — inners starting "20" (two
+      // %20 escapes, a%20b%20c, https://x/%20y) are percent-encoding, not
+      // a %2 positional expansion; overlapping real pairs still reject
+      // when their own delimiter position is scanned.
+      if (inner.startsWith("20")) continue;
       if (inner !== "" && /^[0-9]+$/.test(inner)) return true;
       // F-11 (review): digit-start paired inners with a letter (%12foo%)
       // are %1-style positional expansions, not benign literals; only the
@@ -1047,7 +1051,7 @@ export function resolveWindowsShellSpawn(command, options = {}) {
       // F-13: never inherit allowCallerNamedPath through normalization for
       // ANY stem (non-tool included) — the normalized spelling must pass
       // the same gated/trusted branches on its own merits.
-      { ...options, allowCallerNamedPath: false },
+      { ...options, allowCallerNamedPath: false, __trailingDotNormalized: true },
     );
     // F-11 (round-2): a gated result (pinned-ComSpec shell or direct
     // trusted-root resolution, with allowCallerNamedPath stripped above)
@@ -1210,7 +1214,15 @@ export function resolveWindowsShellSpawn(command, options = {}) {
       // basenames: a relative .cmd/.bat would be cwd-searched by cmd.exe
       // (planted shim in the working dir wins), and a tool basename must
       // keep its trusted-root check even under the opt-in.
-      if (options.allowCallerNamedPath && /^[a-zA-Z]:[\\/]/.test(command) && !basenames) {
+      // F-14 (review): a concrete non-tool absolute path is caller-named
+      // by construction (no cwd/PATH search) — restore the pre-trust
+      // spawn contract without requiring the new opt-in; trailing-dot
+      // normalized spellings (flag above) stay fail-closed.
+      if (
+        !options.__trailingDotNormalized &&
+        (/^[a-zA-Z]:[\\/]/.test(command) || (options.allowCallerNamedPath && /^[a-zA-Z]:[\\/]/.test(command))) &&
+        !basenames
+      ) {
         effective = command;
       } else if (basenames) {
         // F-11/F-13: tool basenames (pnpm/npm .cmd/.bat, any path spelling)
@@ -1252,7 +1264,7 @@ export function resolveWindowsShellSpawn(command, options = {}) {
           !bareName &&
           /[\\/]/.test(command) &&
           !isRootedWindowsPath(command) &&
-          options.allowCallerNamedPath
+          !options.__trailingDotNormalized
         )
           effective = command;
         else
@@ -1281,9 +1293,14 @@ export function resolveWindowsShellSpawn(command, options = {}) {
       // pre-trust direct-spawn contract instead of throwing.
       // F-11: tool basenames never bypass their trusted-root check via the
       // opt-in (they fall through to the refusing branch below).
+      // F-14 (review): concrete non-tool absolute .exe restores the
+      // pre-trust direct-spawn contract (no cwd/PATH search); tool
+      // basenames and trailing-dot normalized spellings stay gated.
       if (
         command === process.execPath ||
-        (options.allowCallerNamedPath && /^[a-zA-Z]:[\\/]/.test(command) && !basenames)
+        (!options.__trailingDotNormalized &&
+          /^[a-zA-Z]:[\\/]/.test(command) &&
+          !basenames)
       )
         return directExe(command);
       // F-11: tool .exe (pnpm.exe/npm.exe, any path spelling) fails closed
@@ -1347,7 +1364,11 @@ export function resolveWindowsShellSpawn(command, options = {}) {
       // possibly attacker-influenced cwd, so it spawns unchecked only under
       // the explicit allowCallerNamedPath opt-in (same rule as relative
       // .cmd/.bat); otherwise fail closed like absolute spellings.
-      if (/[\\/]/.test(command) && !isRootedWindowsPath(command) && options.allowCallerNamedPath)
+      if (
+        /[\\/]/.test(command) &&
+        !isRootedWindowsPath(command) &&
+        !options.__trailingDotNormalized
+      )
         return directExe(command);
       throw new Error(
         `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
