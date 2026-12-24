@@ -39,6 +39,7 @@ import {
   isScriptWorkflowStore,
   mergedSignal,
   parseStructuredResponse,
+  reconcileOrphanScriptWorkflowRuns,
   serializeError,
 } from "./script-workflow-utils.js";
 
@@ -63,6 +64,8 @@ export class ScriptWorkflowRuntime {
   private readonly running = new Set<Promise<unknown>>();
   private readonly children = new Set<AgentRuntime>();
   private closePromise?: Promise<void>;
+  /** Settles once runs left behind by an exited process are held. Never rejects. */
+  readonly ready: Promise<void>;
 
   private track<T>(work: Promise<T>): Promise<T> {
     this.running.add(work);
@@ -118,7 +121,10 @@ export class ScriptWorkflowRuntime {
     return this.track(this.resumeOwned(input, owned));
   }
 
-  constructor(private readonly deps: ScriptWorkflowRuntimeDeps) {}
+  constructor(private readonly deps: ScriptWorkflowRuntimeDeps) {
+    // Construction is the one moment this instance owns no in-flight run.
+    this.ready = this.track(reconcileOrphanScriptWorkflowRuns(deps));
+  }
 
   async validate(input: { scriptPath: string }): Promise<{ response: string; traceId: string }> {
     const document = await readWorkflowScriptDocument({
@@ -138,6 +144,7 @@ export class ScriptWorkflowRuntime {
   }
 
   async list(input: { limit?: number } = {}): Promise<{ response: string; traceId: string }> {
+    await this.ready;
     const runs = await this.store().listScriptWorkflowRuns({
       cwd: this.deps.workingDirectory,
       limit: input.limit ?? 20,
@@ -154,6 +161,7 @@ export class ScriptWorkflowRuntime {
     status?: ScriptWorkflowRunStatus;
     traceId: string;
   }> {
+    await this.ready;
     const run = input.runId
       ? await this.store().getScriptWorkflowRun(input.runId)
       : (
@@ -186,6 +194,7 @@ export class ScriptWorkflowRuntime {
     status: ScriptWorkflowRunStatus;
     traceId: string;
   }> {
+    await this.ready;
     options?.abortSignal?.throwIfAborted();
     await this.deps.prepareUserExecutionBoundary(options);
     options?.abortSignal?.throwIfAborted();
@@ -211,6 +220,9 @@ export class ScriptWorkflowRuntime {
 
     try {
       await this.store().updateScriptWorkflowRun({
+        // A resumed run must not keep the failure or completion time of its last attempt.
+        completedAt: null,
+        failure: null,
         id: run.id,
         startedAt: Date.now(),
         status: "running",

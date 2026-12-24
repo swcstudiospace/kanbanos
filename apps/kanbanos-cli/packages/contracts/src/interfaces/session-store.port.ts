@@ -27,7 +27,7 @@ import {
   type ModelToolSideEffectScope,
 } from "../model/index.js";
 import type { TodoItem } from "../tools/todo.js";
-import type { SessionGoal, GoalStatus } from "../tools/target.js";
+import type { SessionGoal, GoalStatus, GoalPauseReason } from "../tools/target.js";
 import type { PermissionRuleset } from "./permission.port.js";
 import type { CollaborationMode } from "./session.port.js";
 import type { EnvInfo } from "./context-source.port.js";
@@ -1396,6 +1396,8 @@ export interface SessionStorePort {
   updateTargetStatus(input: {
     sessionID: SessionId;
     status: GoalStatus;
+    /** Persisted with the status; omitted clears any earlier reason. */
+    pauseReason?: GoalPauseReason;
   }): Promise<SessionGoal | null>;
   startTargetRun?(input: {
     sessionID: SessionId;

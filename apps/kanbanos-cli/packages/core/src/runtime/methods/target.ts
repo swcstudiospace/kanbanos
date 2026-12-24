@@ -113,18 +113,6 @@ export async function executeTargetContinuationCommand(
     });
     return null;
   }
-  // 没有 nextAction 的失败结果来自 verifier 自身失败或无效输出，
-  // 不是模型确认的下一步工作；继续自动续跑会把内部错误变成无限目标迭代。
-  if (verificationResult && !verificationResult.verification.nextAction?.trim()) {
-    this.logger?.warn("Goal continuation skipped after verifier failed without next action", {
-      ...traceContextToLogContext(traceContext),
-      event: "target.continuation.skipped_no_next_action",
-      module: "core.runtime",
-      reason: verificationResult.verification.reason,
-      targetId: verificationResult.target.targetID,
-    });
-    return null;
-  }
   const latestTarget = await this.readSessionTargetForContext(traceContext);
   // 目标校验请求可能在用户点击 Stop 后才返回；队列会保持 stopRequested，
   // 但 verifier 拿到的是校验开始前的 active target。这里必须重读目标状态，避免用旧对象继续续跑。
@@ -141,6 +129,34 @@ export async function executeTargetContinuationCommand(
       module: "core.runtime",
       targetId: target.targetID,
     });
+    return null;
+  }
+  // 没有 nextAction 的失败结果来自 verifier 自身失败或无效输出，
+  // 不是模型确认的下一步工作；继续自动续跑会把内部错误变成无限目标迭代。
+  // 同时不能让目标停在无人驱动的 active：落库为带原因的 paused，由用户 resume。
+  if (verificationResult && !verificationResult.verification.nextAction?.trim()) {
+    this.logger?.warn("Goal held after verifier failed without next action", {
+      ...traceContextToLogContext(traceContext),
+      event: "target.continuation.held_no_next_action",
+      module: "core.runtime",
+      reason: verificationResult.verification.reason,
+      status: "waiting",
+      targetId: latestTarget.targetID,
+    });
+    const heldTarget = await this.sessionStore!.updateTargetStatus({
+      pauseReason: "verifier_unavailable",
+      sessionID: this.sessionId,
+      status: "paused",
+    });
+    if (heldTarget) {
+      await this.recordTargetChanged({
+        action: "status_updated",
+        previousTarget: latestTarget,
+        source: "runtime",
+        target: heldTarget,
+        traceContext,
+      });
+    }
     return null;
   }
   const continuationTarget = latestTarget;
