@@ -4,10 +4,7 @@ import {
 } from "@kanbanos/shared";
 import { useSyncExternalStore } from "react";
 import { readSafeLocalStorage, writeSafeLocalStorage } from "@/lib/browserEnvironment.js";
-import {
-  isInvalidOverrideValue,
-  MOVABLE_LINEAR_COLUMNS,
-} from "@/board/linearMoveTrust.js";
+import { isInvalidOverrideValue, MOVABLE_LINEAR_COLUMNS } from "@/board/linearMoveTrust.js";
 
 /** 看板列→Linear 状态名覆盖表（按 workspace 存于 localStorage；渲染端本地偏好，非服务端事实）。 */
 const STORAGE_KEY = "kanbanos-board-linear-column-states";
