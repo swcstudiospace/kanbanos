@@ -14,10 +14,11 @@ import { COLUMN_LABEL_ID } from "@/board/columnLabels.js";
 import { attemptLinearColumnMove } from "@/board/linearIssueMove.js";
 import {
   hasInvalidDraftOverrides,
-  hasInvalidEditedDraftOverrides,
   hasInvalidUneditedSeedOverrides,
   initialTrustedOverrides,
+  invalidUneditedSeedColumns,
   persistedOverridesAfterSave,
+  persistedRetentionBase,
   serializeLinearColumnStateOverrides,
   seededPersistedOverrides,
   shouldSaveMappingOnKey,
@@ -27,6 +28,9 @@ import {
 } from "@/board/linearMoveTrust.js";
 import { linearColumnStateScopeKey } from "@/board/linearColumnStatePreference.js";
 import { TRACKER_CREDENTIALS, TrackerNotConfiguredError } from "@/board/trackers.js";
+
+// F-37: client-only dialog — layout effect in browser, passive on server.
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
 const MOVABLE_COLUMNS: readonly Exclude<BoardColumnId, "unclassified">[] = [
   "backlog",
@@ -94,6 +98,10 @@ export function LinearMoveControl({
   // change/unmount bumps this; a move settling with a stale generation must
   // not touch feedback/busy or fire onMoved on the reused instance.
   const moveGenerationRef = useRef(0);
+  // F-26: scope of the in-flight move, so a late layout-effect bump for a
+  // scope change that already committed before the move started does not
+  // cancel a legitimate new-scope move.
+  const activeMoveScopeRef = useRef<string | null>(null);
   useEffect(
     () => () => {
       moveGenerationRef.current += 1;
@@ -120,11 +128,13 @@ export function LinearMoveControl({
   // The render-phase branches below must not write refs: a discarded render
   // rolls back state but not ref mutations, so render-phase writes would
   // diverge ref/state. Layout effects run only for committed renders.
-  useLayoutEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (committedScopeKeyRef.current !== scopeKey) {
       committedScopeKeyRef.current = scopeKey;
       committedSerializedPropRef.current = serializedProp;
-      moveGenerationRef.current += 1;
+      // F-26: only bump when the in-flight move (if any) belongs to the OLD
+      // scope; a move already started under the new scope stays valid.
+      if (activeMoveScopeRef.current !== scopeKey) moveGenerationRef.current += 1;
       ownSavedSerializedRef.current = null;
       return;
     }
@@ -151,15 +161,20 @@ export function LinearMoveControl({
     setBusy(false);
   } else if (prevSerializedProp !== serializedProp) {
     setPrevSerializedProp(serializedProp);
-    // F-26: never read refs during render; own-save state (queued synchronously
-    // in saveMapping before onSave) is the render-phase source of truth.
-    if (serializedProp !== ownSavedSerialized) {
-      setTrustedOverrides(
+    // F-25: own-save state is primary, but fall back to the synchronous ref
+    // mirror (set in saveMapping before onSave) when the state update has
+    // not flushed yet in the same batch — otherwise a just-saved trust can
+    // be dropped by a synchronous external render. Functional updater
+    // receives any queued trust from that same batch.
+    const isOwnSave =
+      serializedProp === ownSavedSerialized || serializedProp === ownSavedSerializedRef.current;
+    if (!isOwnSave) {
+      setTrustedOverrides((prev) =>
         trustedOverridesAfterExternalChange({
           scopeChanged: false,
           dirty,
           persisted: columnStateOverrides,
-          currentTrusted: trustedOverrides,
+          currentTrusted: prev,
         }),
       );
       setOwnSavedSerialized(null);
@@ -188,17 +203,25 @@ export function LinearMoveControl({
     // F-22: validate every draft value (not only edited ones — a clean
     // external reseed can seed an invalid name) and any invalid externally
     // seeded value for an unedited column (normalized out of the draft).
+    // F-35: only the invalid-seed prop check is live (columnStateOverrides
+    // is already normalized, so checking it was dead); hasInvalidDraftOverrides
+    // subsumes the edited-only check.
     if (
-      hasInvalidEditedDraftOverrides(mappingDraft, editedColumns) ||
       hasInvalidDraftOverrides(mappingDraft) ||
-      hasInvalidUneditedSeedOverrides(columnStateOverrides, editedColumns) ||
       hasInvalidUneditedSeedOverrides(invalidColumnStateOverrides, editedColumns)
     ) {
       setMappingSaved(false);
       setMappingSaveFailed(true);
       return;
     }
-    const next = persistedOverridesAfterSave(mappingDraft, editedColumns, persistedSeedOverrides);
+    // F-22/F-23: retention base is dirty-aware (latest prop when dirty),
+    // never the stale seed as a trusted base.
+    const retentionBase = persistedRetentionBase({
+      dirty,
+      persisted: columnStateOverrides,
+      persistedSeed: persistedSeedOverrides,
+    });
+    const next = persistedOverridesAfterSave(mappingDraft, editedColumns, retentionBase);
     const persisted = normalizeLinearColumnStateOverrides(next);
     const ownSaved = serializeLinearColumnStateOverrides(persisted);
     // F-21: record the own-save marker synchronously BEFORE onSave, so a
@@ -227,6 +250,7 @@ export function LinearMoveControl({
 
   const move = async () => {
     const generation = ++moveGenerationRef.current;
+    activeMoveScopeRef.current = scopeKey;
     setBusy(true);
     setFeedback(null);
     let result: Awaited<ReturnType<typeof attemptLinearColumnMove>> | null = null;
@@ -246,12 +270,13 @@ export function LinearMoveControl({
         isCancelled: () => generation !== moveGenerationRef.current,
         getToken: () => load(TRACKER_CREDENTIALS.linear),
       });
-      // Stale move (scope changed, a newer move started, or unmounted while
-      // in flight): apply nothing — no feedback, no onMoved, and the finally
-      // below must not clear the new scope's busy state (F-5).
-      if (generation !== moveGenerationRef.current) return;
-      if (result.cancelled) return; // F-23: silent, not a failure
-      setFeedback(result);
+      // Stale move: no feedback/busy touch on the new scope — but do NOT
+      // return here (F-30): if writes already landed (ok/partial), onMoved
+      // below must still fire so the board refreshes instead of going stale.
+      if (generation === moveGenerationRef.current) {
+        if (result.cancelled) return; // F-23: silent, not a failure
+        setFeedback(result);
+      }
     } catch (error) {
       // attemptLinearColumnMove normally converts failures (including a
       // missing token) into feedback, but never let an unexpected throw —
@@ -267,6 +292,9 @@ export function LinearMoveControl({
         messageId: notConfigured ? "board.move.notConfigured" : "board.move.failed",
       });
     } finally {
+      if (activeMoveScopeRef.current === scopeKey && generation === moveGenerationRef.current) {
+        activeMoveScopeRef.current = null;
+      }
       if (generation === moveGenerationRef.current) setBusy(false);
     }
     // F-18/F-21: onMoved (TaskWindow retry) runs outside the move try/catch,
@@ -276,7 +304,9 @@ export function LinearMoveControl({
     // issue already moved in Linear, yet the board would keep showing the
     // stale column with no signal). Log and surface a refresh failure; do
     // not claim the move itself failed.
-    if (result?.ok && generation === moveGenerationRef.current) {
+    // F-30: fire onMoved for ok AND partial even when generation went stale
+    // mid-move (writes landed; board must refresh). Feedback stays guarded.
+    if (result?.ok || result?.partial) {
       try {
         await onMoved();
       } catch (error) {
@@ -380,6 +410,30 @@ export function LinearMoveControl({
           <span className="text-xs text-muted-foreground">
             {intl.formatMessage({ id: "board.mapping.hint" })}
           </span>
+          {(() => {
+            // F-34: surface invisible invalid seeds blocking every save.
+            const invalidCols = invalidUneditedSeedColumns(
+              invalidColumnStateOverrides,
+              editedColumns,
+            );
+            if (invalidCols.length === 0) return null;
+            return (
+              <span
+                role="alert"
+                className="text-xs text-destructive"
+                data-testid="board-linear-mapping-invalid-seed"
+              >
+                {intl.formatMessage(
+                  { id: "board.mapping.invalidSeed" },
+                  {
+                    columns: invalidCols
+                      .map((c) => intl.formatMessage({ id: COLUMN_LABEL_ID[c as BoardColumnId] }))
+                      .join(", "),
+                  },
+                )}
+              </span>
+            );
+          })()}
           <div className="flex flex-wrap gap-2">
             {MOVABLE_COLUMNS.map((option) => (
               <label
@@ -392,6 +446,11 @@ export function LinearMoveControl({
                   value={mappingDraft[option] ?? ""}
                   placeholder={LINEAR_COLUMN_STATE[option]}
                   onKeyDown={(event) => {
+                    // F-33: ignore held-key repeats (still swallow Enter).
+                    if (event.repeat) {
+                      if (event.key === "Enter") event.preventDefault();
+                      return;
+                    }
                     // 输入框内按 Enter 只确认/保存映射，绝不冒泡成表单提交触发移动；
                     // IME 组词中的 Enter 只确认候选，不保存（F-7）。组词 Enter 同样
                     // 必须 preventDefault，否则浏览器会把这次 Enter 变成表单提交、

@@ -12,6 +12,8 @@ import { logger } from "@/logger.js";
 
 export type LinearMoveResult =
   | { readonly status: "moved" }
+  /** F-30/F-31: cancellation landed after ≥1 write — some issues moved. */
+  | { readonly status: "partial" }
   | { readonly status: "cancelled" }
   | {
       readonly status: "illegal";
@@ -90,12 +92,14 @@ export async function moveLinkedLinearIssues(
     if (!stateId) return { status: "illegal", reason: "state-not-available" };
     targets.push({ id: parsed.id, stateId });
   }
-  // F-22: atomic commit gate — single check immediately before the write
-  // loop (no await between check and first fetch start). If cancelled
-  // here, zero writes. Once passed, all writes run to completion so a
-  // late flip cannot leave a partially moved task reported as cancelled.
+  // F-30/F-31: check before EVERY write (not only an atomic gate) so no
+  // further issueUpdate is issued after cancellation. Cancelled before
+  // the first write => zero writes; after ≥1 write => "partial" (callers
+  // must still refresh/onMoved and surface it, never report cancelled).
   if (params.isCancelled?.()) return { status: "cancelled" };
+  let written = 0;
   for (const target of targets) {
+    if (params.isCancelled?.()) return written === 0 ? { status: "cancelled" } : { status: "partial" };
     const response = await fetchImpl(LINEAR_API_URL, {
       method: "POST",
       headers,
@@ -111,6 +115,7 @@ export async function moveLinkedLinearIssues(
     if (!isRecord(update) || update.success !== true) {
       throw new Error("Linear issueUpdate did not succeed");
     }
+    written += 1;
   }
   return { status: "moved" };
 }
@@ -120,6 +125,8 @@ export interface LinearMoveFeedback {
   readonly messageId: string;
   /** F-23: intentionally cancelled (zero writes) — must not surface as failure. */
   readonly cancelled?: boolean;
+  /** F-30: some writes landed before cancellation — refresh + surface partial. */
+  readonly partial?: boolean;
 }
 
 export async function attemptLinearColumnMove(params: {
@@ -136,6 +143,8 @@ export async function attemptLinearColumnMove(params: {
     const result = await moveLinkedLinearIssues({ ...rest, linkedIssues: task.linkedIssues });
     if (result.status === "cancelled")
       return { ok: false, cancelled: true, messageId: "board.move.cancelled" };
+    if (result.status === "partial")
+      return { ok: false, partial: true, messageId: "board.move.partial" };
     return result.status === "moved"
       ? { ok: true, messageId: "board.move.moved" }
       : { ok: false, messageId: `board.move.illegal.${result.reason}` };

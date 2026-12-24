@@ -2,14 +2,18 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   editedColumnsAfterExternalChange,
   initialTrustedOverrides,
+  invalidUneditedSeedColumns,
+  isInvalidOverrideValue,
   overridesFromDraft,
   persistedOverridesAfterSave,
+  persistedRetentionBase,
   shouldSaveMappingOnKey,
   trustedOverridesAfterExternalChange,
   trustedOverridesAfterSave,
 } from "@/board/linearMoveTrust.js";
 import {
   linearColumnStateScopeKey,
+  readInvalidLinearColumnStateOverrides,
   readLinearColumnStateOverrides,
   subscribeLinearColumnStateOverrides,
   writeLinearColumnStateOverrides,
@@ -309,6 +313,36 @@ describe("linearMoveTrust", () => {
     expect(shouldSaveMappingOnKey("Enter", { isComposing: true })).toBe(false);
     expect(shouldSaveMappingOnKey("Enter", { keyCode: 229 })).toBe(false);
     expect(shouldSaveMappingOnKey("Enter", { isComposing: false, keyCode: 13 })).toBe(true);
+    // F-33: non-composing Enter reporting 229 still saves.
+    expect(shouldSaveMappingOnKey("Enter", { isComposing: false, keyCode: 229 })).toBe(true);
+  });
+  it("F-22/F-23/F-24: dirty retention uses latest prop (no resurrection); non-string invalid aligns with shared", () => {
+    expect(
+      persistedRetentionBase({ dirty: true, persisted: {}, persistedSeed: { done: "Shipped" } }),
+    ).toEqual({});
+    expect(
+      persistedRetentionBase({
+        dirty: false,
+        persisted: { done: "Other" },
+        persistedSeed: { done: "Shipped" },
+      }),
+    ).toEqual({ done: "Shipped" });
+    expect(isInvalidOverrideValue(undefined)).toBe(false);
+    expect(isInvalidOverrideValue(42)).toBe(true);
+    expect(isInvalidOverrideValue("x".repeat(101))).toBe(true);
+    expect(invalidUneditedSeedColumns({ done: "x".repeat(101) }, new Set())).toEqual(["done"]);
+    expect(invalidUneditedSeedColumns({ done: "x".repeat(101) }, new Set(["done"]))).toEqual([]);
+    const linear = [{ source: "linear" as const, id: "SPE-1", identifier: "SPE-1" }];
+    expect(
+      planLinearColumnMove("done", linear, { done: 42 } as never, {
+        allowColumnStateOverrides: true,
+      }),
+    ).toEqual({ ok: false, reason: "state-conflict" });
+    expect(
+      planLinearColumnMove("backlog", linear, { done: 42 } as never, {
+        allowColumnStateOverrides: true,
+      }),
+    ).toMatchObject({ ok: true, targetState: "Backlog" });
   });
 });
 
@@ -342,6 +376,8 @@ describe("linearColumnStatePreference (F-9)", () => {
       }),
     });
     expect(readLinearColumnStateOverrides("/a")).toEqual({});
+    // F-24/F-28: non-string polluted value is retained as an invalid seed.
+    expect(readInvalidLinearColumnStateOverrides("/a")).toMatchObject({ running: 42 });
     installStorage({ [KEY]: "not-json{" });
     expect(readLinearColumnStateOverrides("/a")).toEqual({});
     installStorage({ [KEY]: JSON.stringify(["x"]) });

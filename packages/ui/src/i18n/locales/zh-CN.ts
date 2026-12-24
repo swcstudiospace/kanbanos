@@ -2991,6 +2991,9 @@ const zhCN: Record<string, string> = {
   "board.move.cancelled": "移动已取消，未做任何修改。",
   "board.move.refreshFailed":
     "Linear Issue 已移动，但看板无法刷新。请重新打开任务以查看更新后的状态。",
+  "board.move.partial": "取消前仅移动了部分关联的 Linear Issue。请重新打开任务以查看更新后的状态。",
+  "board.mapping.invalidSeed":
+    "已保存的值中包含无效值（涉及列：{columns}），正在阻止保存。请将该列编辑为有效名称或清空后重试保存。",
   "board.move.inFlight": "该任务已有移动请求在处理中。",
   "board.keyboardMove.hint": "可拖动卡片到列，或聚焦卡片后按 Alt+← / Alt+→ 移到相邻列。",
   "board.issues.groupedTitle": "按阶段状态",

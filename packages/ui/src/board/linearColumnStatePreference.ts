@@ -3,7 +3,11 @@ import {
   type LinearColumnStateOverrides,
 } from "@kanbanos/shared";
 import { useSyncExternalStore } from "react";
-import { readSafeLocalStorage, writeSafeLocalStorage } from "@/lib/browserEnvironment.js";
+import {
+  getSafeReadableLocalStorage,
+  readSafeLocalStorage,
+  writeSafeLocalStorage,
+} from "@/lib/browserEnvironment.js";
 import { isInvalidOverrideValue, MOVABLE_LINEAR_COLUMNS } from "@/board/linearMoveTrust.js";
 
 /** 看板列→Linear 状态名覆盖表（按 workspace 存于 localStorage；渲染端本地偏好，非服务端事实）。 */
@@ -33,7 +37,11 @@ function parseAllDetailed(raw: string | null): {
       if (typeof value === "object" && value !== null && !Array.isArray(value)) {
         for (const column of MOVABLE_LINEAR_COLUMNS) {
           const v = (value as Record<string, unknown>)[column];
-          if (typeof v === "string" && isInvalidOverrideValue(v)) invalid[column] = v;
+          // F-24/F-28: retain present non-strings too (aligned with
+          // isInvalidOverrideValue/shared); runtime value is kept verbatim
+          // so save validation fails closed instead of silently dropping it.
+          // Consumers only test invalidity / column names, never display it.
+          if (v !== undefined && isInvalidOverrideValue(v)) invalid[column] = v as string;
         }
       }
       invalidResult[key] = Object.freeze(invalid);
@@ -129,6 +137,7 @@ const listeners = new Set<() => void>();
 let cachedRaw: string | null | undefined;
 let cachedAll: Record<string, LinearColumnStateOverrides> | undefined;
 let cachedInvalidAll: Record<string, LinearColumnStateOverrides> | undefined;
+let cachedStorage: unknown;
 function ensureParsed(raw: string | null): void {
   if (raw !== cachedRaw || cachedAll === undefined || cachedInvalidAll === undefined) {
     cachedRaw = raw;
@@ -136,6 +145,20 @@ function ensureParsed(raw: string | null): void {
     cachedAll = detailed.all;
     cachedInvalidAll = detailed.invalidAll;
   }
+  cachedStorage = getSafeReadableLocalStorage();
+}
+/** F-27: stable getSnapshot — re-read storage only when the storage object
+ * itself changed (initial/test env) or via notify paths (own write /
+ * cross-tab storage event), never on every snapshot call. Same-tab direct
+ * setItem bypassing writeLinearColumnStateOverrides is therefore not
+ * observed mid-render (no tearing/loop); the next notified write picks it up. */
+function ensureCurrentSnapshot(): void {
+  if (cachedAll === undefined || getSafeReadableLocalStorage() !== cachedStorage) {
+    ensureParsed(readSafeLocalStorage(STORAGE_KEY));
+  }
+}
+function refreshSnapshotFromStorage(): void {
+  ensureParsed(readSafeLocalStorage(STORAGE_KEY));
 }
 function notifyLinearColumnStateOverridesListeners(): void {
   for (const listener of [...listeners]) listener();
@@ -146,6 +169,7 @@ function notifyLinearColumnStateOverridesListeners(): void {
 let storageListenerAttached = false;
 const onStorageEvent = (event: StorageEvent): void => {
   if (event.key === null || event.key === STORAGE_KEY) {
+    refreshSnapshotFromStorage();
     notifyLinearColumnStateOverridesListeners();
   }
 };
@@ -183,19 +207,14 @@ function snapshotFor(
   workspacePath: string,
   workspaceIdentity?: string,
 ): LinearColumnStateOverrides {
-  // F-22: parse the exact raw string used as the cache key (single storage
-  // read). Re-reading via readAll() could cache a newer write's data under
-  // this older raw, returning a stale snapshot reference afterwards.
-  const raw = readSafeLocalStorage(STORAGE_KEY);
-  ensureParsed(raw);
+  ensureCurrentSnapshot();
   return cachedAll![workspaceKey(workspacePath, workspaceIdentity)] ?? EMPTY_OVERRIDES;
 }
 function snapshotInvalidFor(
   workspacePath: string,
   workspaceIdentity?: string,
 ): LinearColumnStateOverrides {
-  const raw = readSafeLocalStorage(STORAGE_KEY);
-  ensureParsed(raw);
+  ensureCurrentSnapshot();
   return cachedInvalidAll![workspaceKey(workspacePath, workspaceIdentity)] ?? EMPTY_OVERRIDES;
 }
 export function useLinearColumnStateOverrides(

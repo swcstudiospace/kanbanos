@@ -76,6 +76,12 @@ afterEach(async () => {
   root = undefined;
   mutations.length = 0;
   document.body.textContent = "";
+  // F-32: no localStorage pollution leaks between tests.
+  try {
+    window.localStorage?.clear();
+  } catch {
+    /* storage-less env */
+  }
 });
 
 describe("LinearMoveControl wiring (F-8)", () => {
@@ -165,22 +171,35 @@ describe("LinearMoveControl wiring (F-8)", () => {
     );
     expect(doneInput).toBeTruthy();
     await act(async () => setInputValue(doneInput!, "Shipped"));
-    for (const composing of [true, false]) {
-      const event = new KeyboardEvent("keydown", {
-        key: "Enter",
-        bubbles: true,
-        cancelable: true,
-        ...(composing ? {} : { keyCode: 229 }),
-      });
-      Object.defineProperty(event, "isComposing", { value: composing });
+    // Composing Enter: blocked (F-1).
+    {
+      const event = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+      Object.defineProperty(event, "isComposing", { value: true });
       await act(async () => {
         doneInput!.dispatchEvent(event);
       });
-      // 组词 Enter 必须被拦截：不落盘映射、不冒泡成表单提交触发移动（F-1）。
       expect(event.defaultPrevented).toBe(true);
       expect(onSave).not.toHaveBeenCalled();
       expect(mutations).toEqual([]);
       expect(onMoved).not.toHaveBeenCalled();
+    }
+    // F-33: non-composing Enter with keyCode 229 now saves (no move).
+    {
+      const event = new KeyboardEvent("keydown", {
+        key: "Enter",
+        bubbles: true,
+        cancelable: true,
+        keyCode: 229,
+      });
+      Object.defineProperty(event, "isComposing", { value: false });
+      await act(async () => {
+        doneInput!.dispatchEvent(event);
+      });
+      expect(event.defaultPrevented).toBe(true);
+      expect(onSave).toHaveBeenCalledWith({ done: "Shipped" });
+      expect(mutations).toEqual([]);
+      expect(onMoved).not.toHaveBeenCalled();
+      onSave.mockClear();
     }
     // F-8: a non-Enter IME-process keydown (keyCode 229 while composing) must
     // pass through untouched so composition input is not blocked.
@@ -200,7 +219,7 @@ describe("LinearMoveControl wiring (F-8)", () => {
     expect(onMoved).not.toHaveBeenCalled();
   });
 
-  it("F-6: persisted mapping is trusted on mount and retained on unrelated save", async () => {
+  it("F-6: persisted mapping is shown but not trusted on mount; retained on unrelated save", async () => {
     const container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -368,6 +387,36 @@ describe("LinearMoveControl wiring (F-8)", () => {
     expect(
       container.querySelector<HTMLInputElement>('[data-testid="board-linear-mapping-done"]')?.value,
     ).toBe("x".repeat(101));
+  });
+
+  it("F-34: invalid seeded column is visible and blocks save with recovery hint", async () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const onSave = vi.fn(() => true);
+    await act(async () => {
+      root?.render(
+        <KanbanOSIntlProvider initialLocale="en-US">
+          <ServiceProvider services={{ credentialService: { load: async () => "tok" } } as never}>
+            <LinearMoveControl
+              task={task("t1")}
+              onMoved={vi.fn()}
+              columnStateOverrides={{}}
+              invalidColumnStateOverrides={{ done: "x".repeat(101) }}
+              onSaveColumnStateOverrides={onSave}
+            />
+          </ServiceProvider>
+        </KanbanOSIntlProvider>,
+      );
+    });
+    expect(
+      container.querySelector('[data-testid="board-linear-mapping-invalid-seed"]')?.textContent,
+    ).toContain("invalid saved value");
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[data-testid="board-linear-mapping-save"]')?.click(),
+    );
+    expect(onSave).not.toHaveBeenCalled();
+    expect(container.textContent).toContain("Could not save the mapping");
   });
 
   it("F-10: no token configured shows notConfigured feedback and moves nothing", async () => {

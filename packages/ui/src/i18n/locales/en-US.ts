@@ -3243,6 +3243,10 @@ const enUS: Record<string, string> = {
   "board.move.cancelled": "The move was cancelled; nothing was moved.",
   "board.move.refreshFailed":
     "The Linear issue moved, but the board could not refresh. Reopen the task to see the updated state.",
+  "board.move.partial":
+    "Only some linked Linear issues were moved before cancellation. Reopen the task to see the updated state.",
+  "board.mapping.invalidSeed":
+    "An invalid saved value for {columns} is blocking saves. Edit that column to a valid name or clear it, then save.",
   "board.move.inFlight": "A move for this task is already in progress.",
   "board.keyboardMove.hint":
     "Drag a card to a column, or focus a card and press Alt+← / Alt+→ to move it to the adjacent column.",

@@ -19,10 +19,44 @@ export const MOVABLE_LINEAR_COLUMNS: readonly Exclude<BoardColumnId, "unclassifi
  * default-name case variant (validly unmapped, resolves to the default).
  */
 export function isInvalidOverrideValue(value: unknown): boolean {
-  if (typeof value !== "string") return false;
+  // F-24/F-28: align with shared isInvalidRawOverride — a present non-string
+  // is an invalid intended override (fail closed), not silently absent.
+  // Undefined (column not present) is the only non-string that is not invalid.
+  if (value === undefined) return false;
+  if (typeof value !== "string") return true;
   const trimmed = value.trim();
   if (trimmed === "") return false;
   return trimmed.length > 100 || /[\u0000-\u001F\u007F-\u009F]/.test(trimmed);
+}
+
+/** F-34/F-35: movable columns whose externally seeded value is invalid (for visibility). */
+export function invalidUneditedSeedColumns(
+  seed: LinearColumnStateOverrides | undefined,
+  editedColumns: Iterable<string> | undefined,
+): string[] {
+  if (!seed) return [];
+  const edited = new Set(editedColumns ?? []);
+  return MOVABLE_LINEAR_COLUMNS.filter(
+    (column) =>
+      !edited.has(column) && isInvalidOverrideValue((seed as Record<string, unknown>)[column]),
+  );
+}
+
+/**
+ * F-22/F-23: retention base for unedited columns on Save. A clean draft
+ * retains the persisted seed (incl. own saves not yet echoed by the parent);
+ * a dirty draft must retain from the LATEST persisted prop instead — the
+ * seed is stale by definition once an external change landed under edits,
+ * and re-saving it would resurrect externally deleted mappings.
+ */
+export function persistedRetentionBase(params: {
+  dirty: boolean;
+  persisted: LinearColumnStateOverrides | undefined;
+  persistedSeed: LinearColumnStateOverrides;
+}): LinearColumnStateOverrides {
+  return params.dirty
+    ? seededPersistedOverrides(params.persisted)
+    : normalizeLinearColumnStateOverrides(params.persistedSeed);
 }
 
 /**
@@ -202,14 +236,17 @@ export function trustedOverridesAfterSave(
 export function persistedOverridesAfterSave(
   draft: Readonly<Record<string, string>>,
   editedColumns: Iterable<string> | undefined,
-  // F-20: required trusted base ({} explicitly when none) — see above.
-  currentTrusted: LinearColumnStateOverrides,
+  // F-22/F-23: RETENTION base for unedited columns ({} explicitly when
+  // none) — persisted/display data, NOT execution trust. Callers pass
+  // persistedRetentionBase(...); execution trust is computed separately
+  // via trustedOverridesAfterSave with the real trusted base.
+  retentionBase: LinearColumnStateOverrides,
 ): LinearColumnStateOverrides {
   // F-22: overridesFromDraft normalizes invalid names away, which would look
   // like a clear; exclude invalid edited columns so their prior trusted
   // override is preserved (the UI rejects such saves outright).
   if (!editedColumns)
-    return trustedOverridesAfterSave(overridesFromDraft(draft), editedColumns, currentTrusted);
+    return trustedOverridesAfterSave(overridesFromDraft(draft), editedColumns, retentionBase);
   const validEdited = [...new Set(editedColumns)].filter(
     (column) => !isInvalidOverrideValue(draft[column]),
   );
@@ -220,7 +257,7 @@ export function persistedOverridesAfterSave(
   // and a no-edit Save with an empty trusted base returns {}.
   const saved = overridesFromDraft(draft);
   const applyColumns = new Set<string>(validEdited);
-  return trustedOverridesAfterSave(saved, applyColumns, currentTrusted);
+  return trustedOverridesAfterSave(saved, applyColumns, retentionBase);
 }
 
 export function editedColumnsAfterExternalChange(params: {
@@ -237,7 +274,7 @@ export function serializeLinearColumnStateOverrides(
 ): string {
   const normalized = normalizeLinearColumnStateOverrides(overrides ?? {});
   const canonical: Record<string, string> = {};
-  for (const column of ["failed", "blocked", "running", "done", "backlog"] as const) {
+  for (const column of MOVABLE_LINEAR_COLUMNS) {
     const value = normalized[column];
     if (value !== undefined) canonical[column] = value;
   }
@@ -248,6 +285,11 @@ export function shouldSaveMappingOnKey(
   key: string,
   opts?: { readonly isComposing?: boolean; readonly keyCode?: number },
 ): boolean {
-  if (opts?.isComposing || opts?.keyCode === 229) return false;
-  return key === "Enter";
+  // F-33: keyCode 229 alone must not swallow a non-composing Enter (some
+  // IMEs report 229 on Enter confirm); block 229 only while composing or
+  // when composition state is unknown (legacy browsers without isComposing).
+  if (opts?.isComposing) return false;
+  if (key !== "Enter") return false;
+  if (opts?.keyCode === 229 && opts?.isComposing !== false) return false;
+  return true;
 }
