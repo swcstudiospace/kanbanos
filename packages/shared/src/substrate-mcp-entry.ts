@@ -62,7 +62,7 @@ function urlTargets7410(url: string): boolean {
   }
 }
 
-/** Config-level predicate: strip/remove a substrate entry when targeting 7410 or bearing the substrate token. F-73: a URL-less entry with no substrate bearer is NOT built-in — its URL may be supplied by the MCP client outside the entry object, so it is a provably distinct user entry and is kept. (Live connected projections are still handled fail-closed by isLiveSubstrateMcpEntryStillPresent in the bootstrap toolkit.) */
+/** Config-level predicate: strip/remove a substrate entry when targeting 7410 or bearing the substrate token. F-75: a URL-less non-stdio entry with no command defaults to the 7410 target in the MCP client, so it is fail-closed built-in (bearer or not) and evicted on toggle-off; only a stdio/command entry or a supplied non-7410 URL proves a distinct target and is kept. */
 export function isBuiltInSubstrateMcpEntry(value: unknown): boolean {
   if (value === null || typeof value !== "object") return false;
   const entry = value as Record<string, unknown>;
@@ -71,7 +71,7 @@ export function isBuiltInSubstrateMcpEntry(value: unknown): boolean {
   if (hasCommand(entry)) return false;
   const url = entryUrl(entry);
   if (url !== undefined) return urlTargets7410(url);
-  return isSubstrateBearer(entry);
+  return true;
 }
 
 /** Live-projection predicate: true only when provably a live substrate entry

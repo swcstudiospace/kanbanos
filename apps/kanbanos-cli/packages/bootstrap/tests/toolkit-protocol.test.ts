@@ -63,7 +63,7 @@ describe("isLiveSubstrateMcpEntryStillPresent (F-3)", () => {
   it("provable-only: distinct parseable URL and URL-less projections are not live-built-in; 7410/bearer entries are", () => {
     expect(isLiveSubstrateMcpEntryStillPresent({ type: "http", url: "http://127.0.0.1:9999/" })).toBe(false);
     expect(isLiveSubstrateMcpEntryStillPresent({ type: "http", url: "http://127.0.0.1:7410/" })).toBe(true);
-    expect(isLiveSubstrateMcpEntryStillPresent({ type: "http" })).toBe(false); // URL-less, status-less: no live status reported
+    expect(isLiveSubstrateMcpEntryStillPresent({ type: "http" })).toBe(true); // F-75: URL-less status-less config entry defaults to 7410, still present on toggle-off
     expect(isLiveSubstrateMcpEntryStillPresent({ transport: "http", status: "connected" })).toBe(true); // F-49: fail-closed URL-less live projection defaults to 7410, revocation unproved
     expect(isLiveSubstrateMcpEntryStillPresent({ transport: "http", status: "connected", url: "" })).toBe(true); // F-49
     expect(isLiveSubstrateMcpEntryStillPresent({ status: "connected" })).toBe(true); // F-49: no distinct target proved
