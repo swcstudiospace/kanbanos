@@ -638,10 +638,12 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
     if (typeof node === "string") return false; // bare strings are blanked by their parent container below
     if (Array.isArray(node)) {
       let blanked = false;
+      // Bare strings in arbitrary nested arrays are not assistant text
+      // (non-text payload strings must survive): only the record keys
+      // text/summary/content and the explicit model-parts loops below
+      // blank bare strings, where the array's meaning is known.
       for (let i = 0; i < node.length; i += 1) {
-        const value = node[i];
-        if (typeof value === "string" && value !== "") { node[i] = ""; changed = true; blanked = true; }
-        else if (blankTextIn(value, preserveSignatures)) blanked = true;
+        if (blankTextIn(node[i], preserveSignatures)) blanked = true;
       }
       return blanked;
     }
@@ -650,6 +652,12 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
     let blanked = false;
     for (const key of ["text", "summary", "content"]) {
       if (typeof node[key] === "string" && node[key] !== "") { node[key] = ""; changed = true; blanked = true; }
+      else if (Array.isArray(node[key])) {
+        const parts = node[key] as unknown[];
+        for (let i = 0; i < parts.length; i += 1) {
+          if (typeof parts[i] === "string" && parts[i] !== "") { parts[i] = ""; changed = true; blanked = true; }
+        }
+      }
     }
     for (const [key, value] of Object.entries(node)) {
       if (KEEP_PAYLOAD_KEYS.has(key)) continue;
@@ -706,7 +714,12 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
       }
     } else {
       if (typeof content["parts"] === "string" && content["parts"] !== "") { content["parts"] = ""; changed = true; contentBlanked = true; }
-      if (blankTextIn(content)) contentBlanked = true;
+      else if (isRecord(content["parts"]) && blankTextIn(content["parts"])) contentBlanked = true;
+      // Only the content record's own text-bearing keys, not a walk of its
+      // tools-adjacent siblings.
+      for (const key of ["text", "summary", "content"]) {
+        if (typeof content[key] === "string" && content[key] !== "") { content[key] = ""; changed = true; contentBlanked = true; }
+      }
     }
     if (contentBlanked) dropUnitSignaturesExceptKept(content);
   }
@@ -1592,8 +1605,9 @@ async function readFetchRequestText(
     if (body instanceof ArrayBuffer) return new TextDecoder().decode(body);
     if (ArrayBuffer.isView(body)) return new TextDecoder().decode(body as Uint8Array);
     if (typeof Blob !== "undefined" && body instanceof Blob) return await body.text();
-    // F-33: fail closed on ReadableStream like Azure/Vertex — consuming it
-    // here would lose the body if the SDK retries/reuses the same stream.
+    // ReadableStream bodies are consumed and translated below (like
+    // readOllamaRequestText), so SDK streaming callers are not rejected.
+    if (body instanceof ReadableStream) return await new Response(body).text();
     throw new Error(`${label} request body type is unsupported; refusing to send an empty request`);
   }
   if (input instanceof Request) return await input.clone().text();

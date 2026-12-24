@@ -602,12 +602,9 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     const { join } = await import("node:path");
     const { fileURLToPath } = await import("node:url");
     const repoRoot = join(fileURLToPath(new URL(".", import.meta.url)), "..", "..", "..", "..", "..");
-    let tracked = "";
-    try {
-      tracked = execFileSync("git", ["ls-files", "--", ".muse-review-artifacts"], { cwd: repoRoot, encoding: "utf8" });
-    } catch {
-      tracked = "";
-    }
+    // No swallow: without git metadata (tarball/shallow export) this must
+    // fail loudly instead of vacuously passing with tracked === "".
+    const tracked = execFileSync("git", ["ls-files", "--", ".muse-review-artifacts"], { cwd: repoRoot, encoding: "utf8" });
     const shadowFiles = tracked.split("\n").filter((name) => /^shadow-\d+\.json$/.test(name.trim().split("/").pop() ?? ""));
     expect(shadowFiles).toEqual([]);
   });

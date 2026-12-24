@@ -52,6 +52,10 @@ function normalizeAzureTenantPin(raw: string): string | undefined {
   } catch {
     return undefined;
   }
+  // A trailing-dot hostname is the same host: strip it before the
+  // allowlist/placeholder checks so the normalized pin can actually match
+  // request URLs (which the fetch check requires without the dot).
+  const hostname = parsed.hostname.endsWith(".") ? parsed.hostname.slice(0, -1) : parsed.hostname;
   if (
     parsed.protocol !== "https:" ||
     parsed.port !== "" ||
@@ -62,13 +66,13 @@ function normalizeAzureTenantPin(raw: string): string | undefined {
     (parsed.pathname !== "/" && parsed.pathname !== "") ||
     parsed.search !== "" ||
     parsed.hash !== "" ||
-    AZURE_PLACEHOLDER_HOSTS.has(parsed.hostname) ||
-    parsed.hostname.startsWith("your-resource.") ||
-    !AZURE_ALLOWED_HOST.test(parsed.hostname)
+    AZURE_PLACEHOLDER_HOSTS.has(hostname) ||
+    hostname.startsWith("your-resource.") ||
+    !AZURE_ALLOWED_HOST.test(hostname)
   ) {
     return undefined;
   }
-  return `https://${parsed.hostname}`;
+  return `https://${hostname}`;
 }
 
 /**
@@ -91,6 +95,7 @@ function normalizeAzureExpectedBaseUrl(raw: string): string | undefined {
   } catch {
     return undefined;
   }
+  const hostname = parsed.hostname.endsWith(".") ? parsed.hostname.slice(0, -1) : parsed.hostname;
   if (
     parsed.protocol !== "https:" ||
     parsed.port !== "" ||
@@ -98,14 +103,14 @@ function normalizeAzureExpectedBaseUrl(raw: string): string | undefined {
     parsed.password !== "" ||
     parsed.search !== "" ||
     parsed.hash !== "" ||
-    AZURE_PLACEHOLDER_HOSTS.has(parsed.hostname) ||
-    parsed.hostname.startsWith("your-resource.") ||
-    !AZURE_ALLOWED_HOST.test(parsed.hostname) ||
+    AZURE_PLACEHOLDER_HOSTS.has(hostname) ||
+    hostname.startsWith("your-resource.") ||
+    !AZURE_ALLOWED_HOST.test(hostname) ||
     (parsed.pathname !== "/openai/v1" && parsed.pathname !== "/openai/v1/")
   ) {
     return undefined;
   }
-  return `https://${parsed.hostname}`;
+  return `https://${hostname}`;
 }
 
 function resolveAzureCredential(apiKey: string | undefined): { apiKey: string; tenantHost?: string } {

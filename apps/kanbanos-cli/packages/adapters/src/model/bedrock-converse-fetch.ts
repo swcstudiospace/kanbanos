@@ -926,8 +926,9 @@ async function readFetchRequestText(
     if (body instanceof ArrayBuffer) return new TextDecoder().decode(body);
     if (ArrayBuffer.isView(body)) return new TextDecoder().decode(body as Uint8Array);
     if (typeof Blob !== "undefined" && body instanceof Blob) return await body.text();
-    // F-33: fail closed on ReadableStream like Azure/Vertex — consuming it
-    // here would lose the body if the SDK retries/reuses the same stream.
+    // ReadableStream bodies are consumed and translated below (like
+    // readOllamaRequestText), so SDK streaming callers are not rejected.
+    if (body instanceof ReadableStream) return await new Response(body).text();
     throw new Error(`${label} request body type is unsupported; refusing to send an empty request`);
   }
   if (input instanceof Request) return await input.clone().text();
@@ -1008,6 +1009,7 @@ function verifyBedrockCallerIdentity(
     if (cached.expiresAtMs > nowMs) return cached.promise;
     bedrockCallerIdentityCache.delete(cacheKey);
   }
+  const deadlineMs = nowMs + BEDROCK_CALLER_IDENTITY_CACHE_TTL_MS;
   const promise = (async (): Promise<boolean> => {
     try {
       const partitionSuffix = credentials.region.startsWith("cn-") ? "amazonaws.com.cn" : "amazonaws.com";
@@ -1038,6 +1040,10 @@ function verifyBedrockCallerIdentity(
       const response = await underlying(`https://${host}/`, { method: "POST", headers, body, redirect: "error" });
       if (!response.ok) return false;
       const text = await readBoundedStsCallerIdentityText(response);
+      // The TTL bounds this single verification too: a slow STS call that
+      // resolves after its deadline must not admit, even though the caller
+      // already holds this promise.
+      if (now().getTime() > deadlineMs) return false;
       const account = /<Account>(\d{12})<\/Account>/.exec(text)?.[1];
       return account !== undefined && account === credentials.accountId;
     } catch {

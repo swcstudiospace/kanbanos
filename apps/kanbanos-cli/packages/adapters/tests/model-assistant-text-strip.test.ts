@@ -237,6 +237,38 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     expect(seenDuplex).toBeUndefined();
   });
 
+  it("strip fetch: replayed body merges Request headers instead of replacing them (F-32)", async () => {
+    let seenAuth: string | null = null;
+    let seenInitHeader: string | null = null;
+    const underlying = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = new Request(input, init);
+      seenAuth = req.headers.get("authorization");
+      seenInitHeader = req.headers.get("x-init");
+      return Response.json({});
+    };
+    const shim = createAssistantTextStripFetch(underlying as typeof fetch, (raw) => raw.replace(POISON, ""));
+    const request = new Request("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: { Authorization: "Bearer req-key" },
+      body: JSON.stringify({ content: POISON }),
+    });
+    await shim(request, { headers: { "x-init": "1" } });
+    expect(seenAuth).toBe("Bearer req-key");
+    expect(seenInitHeader).toBe("1");
+  });
+
+  it("google: nested non-text string arrays survive while text/content bare strings blank (F-34)", () => {
+    const raw = JSON.stringify({
+      tools: [{ functionDeclarations: [{ name: "f" }] }],
+      contents: [{ role: "model", parts: [{ text: POISON, metadata: ["KEEP-ME"] }] }],
+      input: [{ type: "model_output", content: [POISON] }],
+    });
+    const stripped = stripVertexAssistantTextForToolsEnabled(raw);
+    expect(stripped).toBeDefined();
+    expect(stripped).not.toContain(POISON);
+    expect(stripped).toContain("KEEP-ME");
+  });
+
   it("destination pin (F-9): refuses attacker/http origins, admits canonical and env-pinned origins", async () => {
     let calls = 0;
     const underlying = async () => { calls += 1; return Response.json({ ok: true }); };

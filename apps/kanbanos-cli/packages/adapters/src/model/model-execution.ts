@@ -1048,9 +1048,13 @@ export function createAssistantTextStripFetch(
     // the replacement string body.
     const forwardedInit: RequestInit & { duplex?: string } = forwardedBody !== undefined
       ? (() => {
-          const headers = new Headers(
-            init?.headers !== undefined ? init.headers : input instanceof Request ? input.headers : undefined,
-          );
+          // Merge, never replace: headers carried on the Request itself
+          // (e.g. Authorization) must survive when init.headers is present;
+          // init entries override same-named Request headers (fetch semantics).
+          const headers = new Headers(input instanceof Request ? input.headers : undefined);
+          if (init?.headers !== undefined) {
+            for (const [name, value] of new Headers(init.headers)) headers.set(name, value);
+          }
           headers.delete("content-length");
           const next: RequestInit & { duplex?: string } = { ...init, headers, body: forwardedBody, redirect: "error" };
           delete (next as Record<string, unknown>)["duplex"];
@@ -1286,6 +1290,14 @@ export function createOllamaChatFetch(
  * admitted only to the canonical origin+path. Special shims (Azure/Vertex/
  * Ollama/Kiro/Bedrock) keep their own destination rules and get no default. */
 const GENERIC_CANONICAL_DEFAULT_BASE_URL: Readonly<Partial<Record<string, string>>> = {
+  // Fallback-routed types get their SDK defaults here too: gitlab-duo-agent
+  // falls back to the Anthropic shim when the GitLab guard fails, and
+  // openai-codex-responses falls back to the generic Responses pin when the
+  // Codex guard fails — without an entry the no-env-pin admission (which
+  // requires expectedBaseUrl) failed closed even at the SDK's own canonical
+  // default endpoint that the filled default now names exactly.
+  "gitlab-duo-agent": "https://api.anthropic.com/v1",
+  "openai-codex-responses": "https://api.openai.com/v1",
   "anthropic-messages": "https://api.anthropic.com/v1",
   "openai-responses": "https://api.openai.com/v1",
   "openai-chat-completions": "https://api.openai.com/v1",
