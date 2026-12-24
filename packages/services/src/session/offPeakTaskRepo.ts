@@ -790,7 +790,8 @@ export class OffPeakTaskRepo {
    * 进入 running 后的兜底清零：host 侧 markRunning 只迁移 queued→running 且调用方不检查
    * 其返回值，任务已在 running 时它静默 no-op，陈旧 attempt_count/retry_at/last_error
    * 会残留到后续中断恢复回 queued 并被续算。scheduler 结算迟到 ACK 时调用本方法补清；
-   * 仅 running 命中——queued（迟到 ACK 不得覆写新票等待）与终态行不动。返回是否命中。
+   * 仅 running 且确有残留时命中（常规 ACK 时列已为空，不应空写并顶高 updated_at）——
+   * queued（迟到 ACK 不得覆写新票等待）与终态行不动。返回是否命中。
    */
   async resetDispatchRetryState(
     offPeakTaskId: string,
@@ -801,7 +802,8 @@ export class OffPeakTaskRepo {
       .prepare(
         `UPDATE off_peak_tasks
         SET attempt_count = 0, retry_at = NULL, last_error = NULL, updated_at = @now
-        WHERE off_peak_task_id = @id AND status = 'running'`,
+        WHERE off_peak_task_id = @id AND status = 'running'
+          AND (attempt_count != 0 OR retry_at IS NOT NULL OR last_error IS NOT NULL)`,
       )
       .run({ id: offPeakTaskId, now: options?.now ?? Date.now() });
     return res.changes === 1;

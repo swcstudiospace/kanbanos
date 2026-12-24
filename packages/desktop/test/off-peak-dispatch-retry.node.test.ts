@@ -302,6 +302,11 @@ test(
       last_error: null,
     });
 
+    // 列已干净时再到一个迟到 ACK：不得空写行（updated_at 保持不变）。
+    const cleanedAt = (await repo.get("offpeak-lifecycle-running"))?.updatedAt;
+    await settle("offpeak-lifecycle-running", second.retryAt! + 1_000);
+    assert.equal((await repo.get("offpeak-lifecycle-running"))?.updatedAt, cleanedAt);
+
     // 仍在 queued 且有新票退避时，迟到 lifecycleManaged ACK 不得清零/覆写。
     await createSchedulableTask(repo, "offpeak-lifecycle-queued", T0);
     const failure = await claimAndFail(repo, "offpeak-lifecycle-queued", T0, "boom-queued");
