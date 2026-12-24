@@ -269,7 +269,54 @@ export const LINEAR_COLUMN_STATE: Readonly<Record<Exclude<BoardColumnId, "unclas
     backlog: "Backlog",
   };
 
-export type LinearMoveRejection = "no-linear-link" | "column-not-mappable";
+/** 用户可覆盖的「看板列 → Linear 状态名」映射（仅可移动列；未列出用 LINEAR_COLUMN_STATE 默认）。 */
+export type LinearColumnStateOverrides = Partial<
+  Record<Exclude<BoardColumnId, "unclassified">, string>
+>;
+
+const MOVABLE_LINEAR_COLUMNS: readonly Exclude<BoardColumnId, "unclassified">[] = [
+  "failed",
+  "blocked",
+  "running",
+  "done",
+  "backlog",
+];
+
+/**
+ * 清洗任意输入为合法覆盖表：只认可移动列、字符串值 trim 非空；其余（未知键/空值/非字符串）一律丢弃。
+ * 与本列默认名仅大小写不同的值视同未覆盖，不落冗余覆盖（F-5/F-25）：生效名即列默认名，
+ * 大小写变体不会成为目标状态名，避免存下的映射与默认大小写不一致。
+ */
+/** Canonical comparison key for Linear state names (F-14/F-23): NFC-normalized,
+ * trimmed, lowercased — internal whitespace is preserved exactly, so states
+ * differing only by whitespace runs ("In Progress" vs "In  Progress") stay
+ * distinct everywhere this key is used (normalization, conflict detection,
+ * and pickLinearStateId) instead of being silently conflated. Display
+ * values stay untouched. */
+const linearStateNameKey = (value: string): string => value.normalize("NFC").trim().toLowerCase();
+
+export function normalizeLinearColumnStateOverrides(input: unknown): LinearColumnStateOverrides {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) return {};
+  const record = input as Record<string, unknown>;
+  const overrides: LinearColumnStateOverrides = {};
+  for (const column of MOVABLE_LINEAR_COLUMNS) {
+    const value = record[column];
+    if (typeof value !== "string") continue;
+    const trimmed = value.trim();
+    if (trimmed === "") continue;
+    // Reject control characters (incl. embedded newlines/tabs/DEL/C1) and
+    // implausibly long names (F-14): they round-trip through storage JSON
+    // into the target-state label/log and can never match a real Linear
+    // state via pickLinearStateId's trim+lowercase comparison anyway.
+    if (/[\u0000-\u001F\u007F-\u009F]/.test(trimmed)) continue;
+    if (trimmed.length > 100) continue;
+    if (linearStateNameKey(trimmed) === linearStateNameKey(LINEAR_COLUMN_STATE[column])) continue;
+    overrides[column] = trimmed;
+  }
+  return overrides;
+}
+
+export type LinearMoveRejection = "no-linear-link" | "column-not-mappable" | "state-conflict";
 
 export type LinearMovePlan =
   | { readonly ok: true; readonly issueRefs: readonly string[]; readonly targetState: string }
@@ -278,18 +325,62 @@ export type LinearMovePlan =
 /**
  * 看板列移动 → Linear 目标状态。没有 Linear 关联或列没有映射时（含 unclassified）判为非法移动：
  * 调用方必须拒绝并什么都不写。
+ * 覆盖表默认不生效：只有调用方显式传 `{ allowColumnStateOverrides: true }` 才应用传入的
+ * 覆盖（F-23 与 moveLinkedLinearIssues 同为 opt-in 安全默认），免得未审查的调用方把未信任的
+ * 已存覆盖静默执行。任务窗口路径传 trusted 覆盖并显式启用；拖拽/键盘路径根本不传覆盖
+ * （且 moveLinkedLinearIssues 未启用时不转发覆盖），一律按列默认规划。
  */
+/** Invalid-but-intended raw override (F-25): present yet normalization would silently drop it. */
+function isInvalidRawOverride(value: unknown): boolean {
+  if (value === undefined) return false;
+  if (typeof value !== "string") return true;
+  const trimmed = value.trim();
+  if (trimmed === "") return false;
+  return trimmed.length > 100 || /[\u0000-\u001F\u007F-\u009F]/.test(trimmed);
+}
+
 export function planLinearColumnMove(
   column: BoardColumnId,
   linkedIssues: readonly KanbanOSTaskLinkedIssue[] = [],
+  columnStateOverrides?: LinearColumnStateOverrides,
+  options?: { readonly allowColumnStateOverrides?: boolean },
 ): LinearMovePlan {
   const linear = linkedIssues.filter((issue) => issue.source === "linear");
   if (linear.length === 0) return { ok: false, reason: "no-linear-link" };
   if (column === "unclassified") return { ok: false, reason: "column-not-mappable" };
+  // F-25/F-24: fail closed on an invalid intended override for the TARGET
+  // column only, instead of silently falling back to its column default
+  // (wrong-target move). Invalid overrides for unrelated columns do not
+  // block this move — consistently with the target-only conflict rule
+  // below, backlog still moves on its default when only running is invalid.
+  if (options?.allowColumnStateOverrides === true && columnStateOverrides) {
+    const raw = columnStateOverrides as Record<string, unknown>;
+    if (isInvalidRawOverride(raw[column])) return { ok: false, reason: "state-conflict" };
+  }
+  const normalized =
+    options?.allowColumnStateOverrides === true
+      ? normalizeLinearColumnStateOverrides(columnStateOverrides)
+      : {};
+  const override = normalized[column];
+  const targetState = override ?? LINEAR_COLUMN_STATE[column];
+  // Only a clash involving the target column blocks this move: the target's
+  // effective name (saved override or column default) must not equal any
+  // other movable column's effective name (canonical-key equivalent, F-14). Two unrelated
+  // non-target columns sharing a name (e.g. {done:'Shipped',
+  // running:'SHIPPED'} while moving to backlog) do not block this move —
+  // previously usable persisted mappings stay usable for unrelated columns
+  // (F-24). A column remapped away frees its default name: failed→'Closed'
+  // lets done→'Canceled' proceed (F-8).
+  const targetEffective = linearStateNameKey(targetState);
+  for (const movable of MOVABLE_LINEAR_COLUMNS) {
+    if (movable === column) continue;
+    const effective = linearStateNameKey(normalized[movable] ?? LINEAR_COLUMN_STATE[movable]);
+    if (effective === targetEffective) return { ok: false, reason: "state-conflict" };
+  }
   return {
     ok: true,
     issueRefs: linear.map((issue) => issue.identifier ?? issue.id),
-    targetState: LINEAR_COLUMN_STATE[column],
+    targetState,
   };
 }
 
@@ -303,8 +394,8 @@ export function pickLinearStateId(
   states: readonly LinearWorkflowState[],
   targetName: string,
 ): string | null {
-  const wanted = targetName.trim().toLocaleLowerCase();
-  const match = states.find((state) => state.name.trim().toLocaleLowerCase() === wanted);
+  const wanted = linearStateNameKey(targetName);
+  const match = states.find((state) => linearStateNameKey(state.name) === wanted);
   return match ? match.id : null;
 }
 

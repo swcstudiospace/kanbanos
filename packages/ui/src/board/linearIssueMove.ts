@@ -2,6 +2,7 @@ import {
   pickLinearStateId,
   planLinearColumnMove,
   type BoardColumnId,
+  type LinearColumnStateOverrides,
   type KanbanOSTaskLinkedIssue,
   type LinearWorkflowState,
 } from "@kanbanos/shared";
@@ -11,9 +12,16 @@ import { logger } from "../logger.js";
 
 export type LinearMoveResult =
   | { readonly status: "moved" }
+  /** F-30/F-31: cancellation landed after ≥1 write — some issues moved. */
+  | { readonly status: "partial" }
+  | { readonly status: "cancelled" }
   | {
       readonly status: "illegal";
-      readonly reason: "no-linear-link" | "column-not-mappable" | "state-not-available";
+      readonly reason:
+        | "no-linear-link"
+        | "column-not-mappable"
+        | "state-conflict"
+        | "state-not-available";
     };
 
 const STATE_QUERY = `query IssueWorkflowState($id: String!) {
@@ -43,27 +51,35 @@ function parseIssueStates(json: unknown): { id: string; states: LinearWorkflowSt
   return { id: issue.id, states };
 }
 
-/**
- * 把任务关联的 Linear Issue 移到看板列对应的状态（owner 裁定：全映射）。
- * 两阶段：先解析并校验每个目标的 workflow state id，任一不可用就判非法移动、什么都不写；
- * 全部通过后才发 issueUpdate。没有 Linear 关联或列不可映射同理，不发起任何请求。
- * token 只进 Authorization 头，不进日志或错误信息。
- */
 export async function moveLinkedLinearIssues(
   params: {
     readonly column: BoardColumnId;
     readonly linkedIssues?: readonly KanbanOSTaskLinkedIssue[];
+    readonly columnStateOverrides?: LinearColumnStateOverrides;
+    /** Only the TaskWindow path (target displayed, saved in-window) may set this (F-15). */
+    readonly allowColumnStateOverrides?: boolean;
+    /** F-21: checked before every request and again before every issueUpdate;
+     * when true, no further mutation is issued and the move reports cancelled. */
+    readonly isCancelled?: () => boolean;
   } & TrackerSourceDeps,
 ): Promise<LinearMoveResult> {
-  const plan = planLinearColumnMove(params.column, params.linkedIssues);
+  const plan = planLinearColumnMove(
+    params.column,
+    params.linkedIssues,
+    params.allowColumnStateOverrides ? params.columnStateOverrides : undefined,
+    {
+      allowColumnStateOverrides: params.allowColumnStateOverrides ?? false,
+    },
+  );
+  if (params.isCancelled?.()) return { status: "cancelled" };
   if (!plan.ok) return { status: "illegal", reason: plan.reason };
   const token = (await params.getToken())?.trim();
   if (!token) throw new TrackerNotConfiguredError("linear");
   const fetchImpl = params.fetchImpl ?? fetch;
   const headers = { "Content-Type": "application/json", Authorization: token };
-
   const targets: { id: string; stateId: string }[] = [];
   for (const ref of plan.issueRefs) {
+    if (params.isCancelled?.()) return { status: "cancelled" };
     const response = await fetchImpl(LINEAR_API_URL, {
       method: "POST",
       headers,
@@ -76,8 +92,15 @@ export async function moveLinkedLinearIssues(
     if (!stateId) return { status: "illegal", reason: "state-not-available" };
     targets.push({ id: parsed.id, stateId });
   }
-
+  // F-30/F-31: check before EVERY write (not only an atomic gate) so no
+  // further issueUpdate is issued after cancellation. Cancelled before
+  // the first write => zero writes; after ≥1 write => "partial" (callers
+  // must still refresh/onMoved and surface it, never report cancelled).
+  if (params.isCancelled?.()) return { status: "cancelled" };
+  let written = 0;
   for (const target of targets) {
+    if (params.isCancelled?.())
+      return written === 0 ? { status: "cancelled" } : { status: "partial" };
     const response = await fetchImpl(LINEAR_API_URL, {
       method: "POST",
       headers,
@@ -93,25 +116,36 @@ export async function moveLinkedLinearIssues(
     if (!isRecord(update) || update.success !== true) {
       throw new Error("Linear issueUpdate did not succeed");
     }
+    written += 1;
   }
   return { status: "moved" };
 }
 
 export interface LinearMoveFeedback {
   readonly ok: boolean;
-  /** 结果 / 拒绝 / 失败对应的 i18n id（board.move.*）。 */
   readonly messageId: string;
+  /** F-23: intentionally cancelled (zero writes) — must not surface as failure. */
+  readonly cancelled?: boolean;
+  /** F-30: some writes landed before cancellation — refresh + surface partial. */
+  readonly partial?: boolean;
 }
 
-/** 看板与任务窗口共用的「移动并给出提示」：非法移动或失败都不抛错，返回可显示的 messageId。 */
 export async function attemptLinearColumnMove(params: {
   readonly task: { readonly linkedIssues?: readonly KanbanOSTaskLinkedIssue[] };
   readonly column: BoardColumnId;
+  readonly columnStateOverrides?: LinearColumnStateOverrides;
+  readonly allowColumnStateOverrides?: boolean;
+  readonly isCancelled?: () => boolean;
   readonly getToken: () => Promise<string | null>;
   readonly fetchImpl?: typeof fetch;
 }): Promise<LinearMoveFeedback> {
   try {
-    const result = await moveLinkedLinearIssues(params);
+    const { task, ...rest } = params;
+    const result = await moveLinkedLinearIssues({ ...rest, linkedIssues: task.linkedIssues });
+    if (result.status === "cancelled")
+      return { ok: false, cancelled: true, messageId: "board.move.cancelled" };
+    if (result.status === "partial")
+      return { ok: false, partial: true, messageId: "board.move.partial" };
     return result.status === "moved"
       ? { ok: true, messageId: "board.move.moved" }
       : { ok: false, messageId: `board.move.illegal.${result.reason}` };
@@ -120,7 +154,8 @@ export async function attemptLinearColumnMove(params: {
     return {
       ok: false,
       messageId:
-        error instanceof TrackerNotConfiguredError
+        error instanceof TrackerNotConfiguredError ||
+        (error instanceof Error && error.name === "TrackerNotConfiguredError")
           ? "board.move.notConfigured"
           : "board.move.failed",
     };
