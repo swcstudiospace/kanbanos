@@ -316,6 +316,29 @@ test(
 );
 
 test(
+  "a failed ticket renewal that was requeued before settlement keeps counting and backs off",
+  withTempRepo(async (repo, dbPath) => {
+    await createSchedulableTask(repo, "offpeak-renewal", T0);
+    const first = await claimAndFail(repo, "offpeak-renewal", T0, "boom-1");
+
+    // host 续票投递顺序：认领 → 预落 running → 投递失败 → 回队 → scheduler 结算失败回执。
+    await repo.claimDue(first.retryAt!);
+    await repo.markRunning("offpeak-renewal", {
+      startedAt: first.retryAt!,
+      keepRetryState: true,
+    });
+    await repo.requeueForContinuation("offpeak-renewal", { now: first.retryAt! });
+    const second = await repo.recordDispatchFailure("offpeak-renewal", {
+      error: "boom-2",
+      now: first.retryAt!,
+    });
+
+    assert.deepEqual(second, { attempts: 2, retryAt: first.retryAt! + BASE_MS * 2 });
+    assert.equal(readRetryRow(dbPath, "offpeak-renewal").status, "queued");
+  }),
+);
+
+test(
   "claimDue reaps an expired claim regardless of a future retry_at or a null claimed_at",
   withTempRepo(async (repo, dbPath) => {
     // spec 固定值：认领超时 10 分钟。

@@ -636,6 +636,8 @@ export class OffPeakTaskRepo {
       conversationId?: string;
       sessionId?: string;
       serverTicketId?: string;
+      /** 投递尚未确认的预落 running：保留重试列，失败回队后退避次数继续累计。 */
+      keepRetryState?: boolean;
     },
   ): Promise<KanbanOSOffPeakTask | null> {
     await this.ensureReady();
@@ -648,8 +650,9 @@ export class OffPeakTaskRepo {
             session_id = COALESCE(@session_id, session_id),
             server_ticket_id = COALESCE(@server_ticket_id, server_ticket_id),
             claim_running = 0, claimed_at = NULL,
-            attempt_count = 0, retry_at = NULL,
-            last_error = NULL,
+            attempt_count = CASE WHEN @keep_retry THEN attempt_count ELSE 0 END,
+            retry_at = CASE WHEN @keep_retry THEN retry_at END,
+            last_error = CASE WHEN @keep_retry THEN last_error END,
             updated_at = @started_at
         WHERE off_peak_task_id = @id AND status = 'queued'`,
       )
@@ -659,6 +662,7 @@ export class OffPeakTaskRepo {
         conversation_id: options.conversationId ?? null,
         session_id: options.sessionId ?? null,
         server_ticket_id: options.serverTicketId ?? null,
+        keep_retry: options.keepRetryState ? 1 : 0,
       });
     if (res.changes !== 1) return null;
     return rowToTask(this.getRow(offPeakTaskId)!);
@@ -755,7 +759,7 @@ export class OffPeakTaskRepo {
   /**
    * transient 派发失败：原子累计连续失败次数并释放认领。未达上限时留在 queued，
    * 到 retry_at 后才可再认领；达上限转 paused 挂起，等用户 Continue（retryAt=null）。
-   * 任务已不在"queued 且认领中"时返回 null。
+   * 续票投递失败时 host 已先回队并释放认领，同样要计数；任务已不在 queued 时返回 null。
    */
   async recordDispatchFailure(
     offPeakTaskId: string,
@@ -772,7 +776,7 @@ export class OffPeakTaskRepo {
             last_error = @error,
             claim_running = 0, claimed_at = NULL,
             updated_at = @now
-        WHERE off_peak_task_id = @id AND status = 'queued' AND claim_running = 1
+        WHERE off_peak_task_id = @id AND status = 'queued'
         RETURNING attempt_count, retry_at`,
       )
       .get({
@@ -787,9 +791,9 @@ export class OffPeakTaskRepo {
   }
 
   /**
-   * 进入 running 后的兜底清零：host 侧 markRunning 只迁移 queued→running 且调用方不检查
-   * 其返回值，任务已在 running 时它静默 no-op，陈旧 attempt_count/retry_at/last_error
-   * 会残留到后续中断恢复回 queued 并被续算。scheduler 结算迟到 ACK 时调用本方法补清；
+   * 派发确认后的清零：续票投递先以 keepRetryState 落 running，成功与否要等回执；
+   * 残留的 attempt_count/retry_at/last_error 否则会在中断恢复回 queued 后被续算。
+   * scheduler 结算成功 ACK 时调用本方法补清；
    * 仅 running 且确有残留时命中（常规 ACK 时列已为空，不应空写并顶高 updated_at）——
    * queued（迟到 ACK 不得覆写新票等待）与终态行不动。返回是否命中。
    */
