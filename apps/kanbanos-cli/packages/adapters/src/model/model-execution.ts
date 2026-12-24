@@ -573,6 +573,18 @@ export class AiSdkModelExecution {
         duoDecodedPath.replace(/\\/g, "/").length > "/ai/v1/proxy/anthropic/".length &&
         pinnedOrigin !== undefined &&
         pinnedOrigin === "https://gitlab.com";
+      // F-2: the Duo token exchange (gitlab-duo-fetch) posts to the exact
+      // gitlab.com direct_access endpoint through this same guardedFetch.
+      // A root gitlab.com base would otherwise pin "" to "/" in
+      // fetchProviderUrl and reject the non-inference exchange path.
+      const isGitLabDuoExchange =
+        isGitLabDuoWrapper &&
+        pinnedOrigin !== undefined &&
+        pinnedOrigin === "https://gitlab.com" &&
+        parsedOrigin === "https://gitlab.com" &&
+        duoDecodedPath !== null &&
+        !hasEncodedTraversalForPin(parsed.pathname) &&
+        duoDecodedPath.replace(/\\/g, "/") === "/api/v4/ai/third_party_agents/direct_access";
       if (!isLocal && pinnedOrigin && parsedOrigin !== pinnedOrigin && !isGitLabDuoRewrite) {
         throw new Error(`供应商请求 origin 与配置不一致: ${parsed.origin}`);
       }
@@ -632,7 +644,9 @@ export class AiSdkModelExecution {
           : {
               configuredBasePath: isGitLabDuoRewrite
                 ? "/ai/v1/proxy/anthropic"
-                : (configuredBasePathValue ?? ""),
+                : isGitLabDuoExchange
+                  ? "/api/v4/ai/third_party_agents/direct_access"
+                  : (configuredBasePathValue ?? ""),
             }),
         ...(configuredOrigin
           ? { configuredOrigin: isGitLabDuoRewrite ? parsedOrigin : configuredOrigin }

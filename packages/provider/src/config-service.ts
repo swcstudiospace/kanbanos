@@ -485,7 +485,7 @@ function assertNotBlockedBaseUrl(value: string | undefined): void {
     parsed = new URL(value);
   } catch {
     // F-51: fail closed — an unparseable baseUrl must not silently pass.
-    throw new Error(`供应商 baseUrl 无效: ${value}`);
+    throw new Error(`供应商 baseUrl 无效: ${urlLabelForError(value)}`);
   }
   const hostname = stripHostDecorations(parsed.hostname);
   const isLocalName = hostname === "localhost" || hostname.endsWith(".localhost");
@@ -522,7 +522,7 @@ function assertNotBlockedBaseUrl(value: string | undefined): void {
     parsed.username ||
     parsed.password
   ) {
-    throw new Error(`供应商 baseUrl 无效: ${value}`);
+    throw new Error(`供应商 baseUrl 无效: ${urlLabelForError(value)}`);
   }
   const ipv4 = parseIpv4Groups(hostname);
   const classification = ipv4
@@ -534,7 +534,7 @@ function assertNotBlockedBaseUrl(value: string | undefined): void {
         })()
       : "name";
   if (classification === "blocked" || classification === "local") {
-    throw new Error(`供应商 baseUrl 无效: ${value}`);
+    throw new Error(`供应商 baseUrl 无效: ${urlLabelForError(value)}`);
   }
 }
 
