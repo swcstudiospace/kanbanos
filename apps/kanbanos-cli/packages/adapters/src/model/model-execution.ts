@@ -948,8 +948,13 @@ export function createDestinationPinnedFetch(
     const underPrefix = (prefix: string): boolean =>
       canonicalRequestPath !== undefined &&
       (prefix === "" || canonicalRequestPath === prefix || canonicalRequestPath.startsWith(`${prefix}/`));
-    const multiTenant = MULTI_TENANT_GATEWAY_ORIGINS.has(parsedNormalizedOrigin);
-    const pathTenanted = PATH_TENANTED_GATEWAY_ORIGINS.has(parsedNormalizedOrigin);
+    // F-32: multi-tenant membership is by bare origin (protocol//host):
+    // a non-default port makes the full normalized origin miss the
+    // port-less sets above, dropping path-tenanted gateways into the
+    // env-pin branch where a bare-origin pin admits any tenant path.
+    const parsedBareOrigin = parsedNormalizedOrigin.replace(/:\d+$/u, "");
+    const multiTenant = MULTI_TENANT_GATEWAY_ORIGINS.has(parsedBareOrigin);
+    const pathTenanted = PATH_TENANTED_GATEWAY_ORIGINS.has(parsedBareOrigin);
     // F-33: consult the in-code canonical list (normalized like every other
     // origin comparison) for the no-env-pin admission below.
     const canonicalOriginSet = new Set<string>();

@@ -929,7 +929,19 @@ async function readFetchRequestText(
 // equal both the claimed credential accountId and the local pin. Attacker
 // keys claiming the victim's pinned region/account fail here instead of
 // SigV4-signing the full payload into the attacker's own account.
-const bedrockCallerIdentityCache = new Map<string, Promise<boolean>>();
+const bedrockCallerIdentityCache = new Map<string, { promise: Promise<boolean>; expiresAtMs: number }>();
+const BEDROCK_CALLER_IDENTITY_CACHE_TTL_MS = 5 * 60 * 1000;
+const BEDROCK_CALLER_IDENTITY_CACHE_MAX_ENTRIES = 128;
+const bedrockStsTransportIds = new WeakMap<object, number>();
+let nextBedrockStsTransportId = 0;
+function bedrockStsTransportId(transport: typeof fetch): number {
+  let id = bedrockStsTransportIds.get(transport);
+  if (id === undefined) {
+    id = ++nextBedrockStsTransportId;
+    bedrockStsTransportIds.set(transport, id);
+  }
+  return id;
+}
 
 /** GetCallerIdentity XML is normally well under 1KiB; 64KiB is a generous
  * yet small cap. A compromised endpoint/proxy on the allowlisted STS host
@@ -971,11 +983,18 @@ function verifyBedrockCallerIdentity(
   credentials: BedrockCredentials,
   now: () => Date,
 ): Promise<boolean> {
+  // F-33: key on the session token and the STS transport identity too
+  // (temporary credentials rotate/expire; a different transport must
+  // re-verify), and expire successes instead of caching them forever.
   const cacheKey = createHash("sha256")
-    .update(`${credentials.accessKeyId}\n${credentials.secretAccessKey}\n${credentials.region}\n${credentials.accountId}`)
+    .update(`${credentials.accessKeyId}\n${credentials.secretAccessKey}\n${credentials.sessionToken ?? ""}\n${credentials.region}\n${credentials.accountId}\n${bedrockStsTransportId(underlying)}`)
     .digest("hex");
+  const nowMs = now().getTime();
   const cached = bedrockCallerIdentityCache.get(cacheKey);
-  if (cached !== undefined) return cached;
+  if (cached !== undefined) {
+    if (cached.expiresAtMs > nowMs) return cached.promise;
+    bedrockCallerIdentityCache.delete(cacheKey);
+  }
   const promise = (async (): Promise<boolean> => {
     try {
       const partitionSuffix = credentials.region.startsWith("cn-") ? "amazonaws.com.cn" : "amazonaws.com";
@@ -1004,8 +1023,15 @@ function verifyBedrockCallerIdentity(
       return false;
     }
   })();
-  bedrockCallerIdentityCache.set(cacheKey, promise);
-  void promise.then((ok) => { if (!ok) bedrockCallerIdentityCache.delete(cacheKey); });
+  while (bedrockCallerIdentityCache.size >= BEDROCK_CALLER_IDENTITY_CACHE_MAX_ENTRIES) {
+    const oldest = bedrockCallerIdentityCache.keys().next().value;
+    if (oldest === undefined) break;
+    bedrockCallerIdentityCache.delete(oldest);
+  }
+  bedrockCallerIdentityCache.set(cacheKey, { promise, expiresAtMs: nowMs + BEDROCK_CALLER_IDENTITY_CACHE_TTL_MS });
+  void promise.then((ok) => {
+    if (!ok && bedrockCallerIdentityCache.get(cacheKey)?.promise === promise) bedrockCallerIdentityCache.delete(cacheKey);
+  });
   return promise;
 }
 
