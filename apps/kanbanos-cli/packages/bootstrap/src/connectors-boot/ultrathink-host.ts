@@ -1,6 +1,5 @@
 import {
   applyRealmEnvOverlay,
-  normalizeRuntimeEnv,
   parseRealmModeEnv,
   resolveRealmEnvOverlay,
   stripPrototypeMutatorEnvKeys,
@@ -70,11 +69,19 @@ export function resolveUltrathinkHostEnv(
     if (lower !== "kanbanos_realm" && lower !== "kanbanos_runtime_env") continue;
     // Keep a canonical spelling only when its (normalised) value is exactly
     // the value the overlay honours for this env; never invent new keys.
+    // F-6: the runtime value must parse to a recognised name, not merely
+    // normalise to the honoured one (`normalizeRuntimeEnv('staging')` is
+    // `production`, which would keep the unknown verbatim value alive for
+    // downstream readers that do not normalise the same way).
+    const runtimeValue = result[key]?.trim().toLowerCase();
     const honoured =
       lower === "kanbanos_realm"
         ? parseRealmModeEnv(result[key]) !== undefined &&
           parseRealmModeEnv(result[key]) === parseRealmModeEnv(overlay["KANBANOS_REALM"])
-        : normalizeRuntimeEnv(result[key]) === overlay["KANBANOS_RUNTIME_ENV"];
+        : (runtimeValue === "development" ||
+            runtimeValue === "production" ||
+            runtimeValue === "test") &&
+          runtimeValue === overlay["KANBANOS_RUNTIME_ENV"];
     if (!(key === (lower === "kanbanos_realm" ? "KANBANOS_REALM" : "KANBANOS_RUNTIME_ENV") && honoured)) {
       delete result[key];
     }

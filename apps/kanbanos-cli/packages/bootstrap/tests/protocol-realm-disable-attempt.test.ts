@@ -117,6 +117,12 @@ describe("collectConnectorDisableAttempts (F-8 case variants)", () => {
     expect(flagIds(["--disable-connector=(realm)"])).toEqual(["(realm)"]);
     expect(flagIds(["--disable-connector", "_REALM_"])).toEqual(["_REALM_"]);
     expect(flagIds(["--disable-connector=SWARM"])).toEqual(["SWARM"]);
+    // F-5: space form is verbatim (no trim, empty pushed, as pre-PR); only
+    // the `=` form trims.
+    expect(flagIds(["--disable-connector", " realm "])).toEqual([" realm "]);
+    expect(flagIds(["--disable-connector", "realm "])).toEqual(["realm "]);
+    expect(flagIds(["--disable-connector", ""])).toEqual([""]);
+    expect(flagIds(["--disable-connector= realm "])).toEqual(["realm"]);
   });
 
   it("F-8: per-connector env attempts carry the canonical lower-case realm id", () => {
@@ -1231,6 +1237,25 @@ describe("resolveUltrathinkHostEnv (F-3)", () => {
     expect(input[ULTRATHINK_HOST_ENV_KEY]).toBe("victim-host");
   });
 
+  it("F-6: unknown canonical runtime values are deleted, recognised honoured ones kept", () => {
+    expect(
+      "KANBANOS_RUNTIME_ENV" in resolveUltrathinkHostEnv({ KANBANOS_RUNTIME_ENV: "staging" }, false),
+    ).toBe(false);
+    expect(
+      resolveUltrathinkHostEnv({ KANBANOS_RUNTIME_ENV: "production" }, false)
+        .KANBANOS_RUNTIME_ENV,
+    ).toBe("production");
+    expect(
+      resolveUltrathinkHostEnv({ KANBANOS_RUNTIME_ENV: "development" }, false)
+        .KANBANOS_RUNTIME_ENV,
+    ).toBe("development");
+    const mixed = resolveUltrathinkHostEnv(
+      { KANBANOS_RUNTIME_ENV: "development", kanbanos_runtime_env: "production" },
+      false,
+    );
+    expect("KANBANOS_RUNTIME_ENV" in mixed).toBe(false);
+  });
+
   it("removes case-variant host keys so they cannot resurrect on Windows", () => {
     const result = resolveUltrathinkHostEnv({ ultrathink_host: "victim-host", OTHER: "kept" }, false);
     expect("ultrathink_host" in result).toBe(false);
@@ -1279,12 +1304,12 @@ describe("resolveUltrathinkHostEnv (F-3)", () => {
       '{"__proto__":{"polluted":true},"constructor":"x","prototype":"y","__defineGetter__":"z","OTHER":"kept"}',
     );
     const sanitised = resolveUltrathinkHostEnv(hostile, false);
-    for (const key of ["__proto__", "__defineGetter__"]) {
+    // F-4: constructor/prototype are stripped too (shared
+    // `stripPrototypeMutatorEnvKeys` contract); hasOwn, not property access,
+    // since a deleted `constructor` falls through to Object.prototype.
+    for (const key of ["__proto__", "__defineGetter__", "constructor", "prototype"]) {
       expect(Object.hasOwn(sanitised, key)).toBe(false);
     }
-    // F-13: constructor/prototype own keys cannot pollute via assignment and are kept.
-    expect(sanitised.constructor).toBe("x");
-    expect(sanitised.prototype).toBe("y");
     expect(sanitised.OTHER).toBe("kept");
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
   });

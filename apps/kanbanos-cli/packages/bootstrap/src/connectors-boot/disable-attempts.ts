@@ -151,8 +151,11 @@ export function collectConnectorDisableAttempts(input: {
     if (arg === "--disable-connector") {
       const rawId = argv[index + 1];
       if (rawId !== undefined && !rawId.startsWith("--")) {
-        const id = rawId.trim();
-        if (id.length > 0) attempts.push({ id, source: "flag:--disable-connector" });
+        // F-5: space form pushes the next token verbatim (pre-PR contract);
+        // trimming ` realm ` into `realm` would widen toggle scope, and the
+        // empty string was pushed rather than dropped. Only the `=` form
+        // above trims (its pre-existing contract).
+        attempts.push({ id: rawId, source: "flag:--disable-connector" });
         index++;
       }
     }
