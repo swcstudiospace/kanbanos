@@ -36,8 +36,10 @@ const REALM_DISABLE_ENV_KEY_SET = new Set<string>(
  * every other token is preserved verbatim (spelling, case, duplicates and
  * surrounding punctuation) with its original separator, so a child parsing
  * the emitted value with the downstream grammar (`[,\s]+` split + edge
- * strip; `;` is not a separator, F-4) records exactly the non-Realm
- * attempts the parent recorded. A
+ * strip) records exactly the non-Realm attempts the parent recorded.
+ * `;`-separated sub-tokens are judged fail-closed (F-4): any realm-like
+ * sub-token is dropped (siblings kept), so no preserved cluster can
+ * resurrect a realm toggle in a downstream consumer that splits on `;`. A
  * bulk key whose tokens all drop is deleted (never left present-but-empty,
  * which callers distinguishing unset from empty would read differently).
  */
@@ -153,10 +155,11 @@ export function stripRealmDisableEnvKeys(result: Record<string, string | undefin
         const leadingSeparator = previousSeparator;
         previousSeparator = separator;
         if (token.length === 0) continue;
-        // `;` is not a separator (F-4): judge the whole token, so
-        // `swarm;realm` stays one verbatim non-Realm token exactly as the
-        // downstream collector (split on `[,\s]+` only) records it.
-        const subParts = [token];
+        // Fail-closed (F-4): judge `;`-separated sub-tokens individually so
+        // a realm sub-token (`swarm;realm`, `realm;other`) drops instead of
+        // round-tripping a cluster a `;`-splitting consumer could resurrect.
+        // Non-realm siblings are kept verbatim, rejoined by the `;` machinery.
+        const subParts = token.split(/(;)/);
         for (let subIndex = 0; subIndex < subParts.length; subIndex += 2) {
           const subToken = subParts[subIndex] ?? "";
           const intraSeparator = subParts[subIndex + 1] ?? "";
@@ -215,12 +218,10 @@ export function stripRealmDisableEnvKeys(result: Record<string, string | undefin
     // key) BEFORE assigning the canonical value, else the delete would
     // remove the just-assigned kept tokens.
     for (const key of undefinedBulkKeys) delete result[key];
-    // Verbatim (F-4): never strip trailing `[,\s;]` from the rebuilt
-    // value — `;` is not a separator, so a trailing `;` belongs to the
-    // last kept token (`;swarm;`, `swarm;`); stripping it would mutate
-    // that token and could turn it into a real connector id downstream.
-    // Rebuilt values never end in a `[,\s]` separator (separators are
-    // only emitted between kept tokens), so no trailing strip is needed.
+    // Rebuilt values never end in a separator (separators are only emitted
+    // between kept tokens/sub-tokens), so no trailing strip is needed; a
+    // trailing `;` from the source (`swarm;`, `;swarm;`) drops with its
+    // empty sub-token (F-4 fail-closed).
     result[REALM_DISABLE_CONNECTORS_ENV_KEY] = bulkValue;
   } else {
     // F-7: no kept token (realm-only, empty/whitespace/separator-only,
@@ -567,6 +568,10 @@ export function resolveRealmEnvOverlay(
  * runtime was never proven at startup, so no production claim is fabricated
  * and the per-session/caller value must not be trusted — a caller
  * `development` would open downstream dev-only gates keyed on runtime alone.
+ * Omitted-options asymmetry (F-11, intentional): with `hasStartupRealmPlugin`
+ * omitted, a caller `read_only` narrowing still wins (`!== true`), but a
+ * caller `off` alone does NOT synthesise `read_only` over a routed `on` —
+ * that requires explicit `hasStartupRealmPlugin: false`. Omission never honours `off`.
  * Owned keys are removed case-insensitively first (Windows env names are
  * case-insensitive), so a case-variant key cannot resurrect a stripped value.
  * Realm-disable keys (`KANBANOS_DISABLE_REALM`,
@@ -584,6 +589,9 @@ export function applyRealmEnvOverlay(
   options?: { readonly hasStartupRealmPlugin?: boolean },
 ): Record<string, string | undefined> {
   const result: Record<string, string | undefined> = { ...env };
+  // Strip prototype-mutator keys immediately after the spread (F-7), before
+  // any downstream merge of this copy can pollute a prototype.
+  stripPrototypeMutatorEnvKeys(result);
   // A caller-supplied `read_only` is a narrowing that must survive every
   // plan (see doc comment); capture it before the owned keys are stripped
   // below. Precedence is the shared safest-mode rule over ALL case

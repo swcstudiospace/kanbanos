@@ -91,13 +91,10 @@ export class RealmPlugin {
       supportedMajors: [1],
     };
     this.#now = options.now ?? (() => new Date());
-    // Mirror the transport default (`options.env ?? process.env` in
-    // HeldRealmMcpTransport): omitting `env` must resolve `mode()` from the
-    // same process env the session actually spawns with, not as unset.
-    // Snapshot (F-7): later mutation of the caller's env object (or of
-    // process.env in the omitted-env case) must not silently change
-    // mode(). Snapshot in BOTH cases so mode() and the transport (built
-    // from `#realmEnv` below) always describe the same env.
+    // Snapshot for mode() only (F-7/F-9): later mutation must not silently
+    // change mode(). When the caller omits `env`, the transport still gets
+    // the live `process.env` (below) as before, so post-creation env
+    // updates (rotated tokens) reach spawned children; only mode() is frozen.
     this.#realmEnv = { ...(options.env ?? process.env) };
     // Honour explicit `read_only` only on the explicit opt-in; the
     // default (undefined) falls through to the provision-derived mode,
@@ -130,10 +127,11 @@ export class RealmPlugin {
         ...(options.realmCliPath === undefined ? {} : { realmCliPath: options.realmCliPath }),
         ...(options.realmCommand === undefined ? {} : { realmCommand: options.realmCommand }),
         ...(options.nodeCommand === undefined ? {} : { nodeCommand: options.nodeCommand }),
-        // F-6: spawn from the same snapshot mode() resolves from, so a
-        // later mutation of the caller's env / process.env cannot make
-        // transport and mode() describe different envs.
-        env: this.#realmEnv as NodeJS.ProcessEnv,
+        // F-9: explicit env spawns from the mode snapshot; omitted env
+        // passes no `env` so the transport defaults to live process.env.
+        ...(options.env === undefined
+          ? {}
+          : { env: this.#realmEnv as NodeJS.ProcessEnv }),
         ...(options.settleTimeoutMs === undefined
           ? {}
           : { settleTimeoutMs: options.settleTimeoutMs }),

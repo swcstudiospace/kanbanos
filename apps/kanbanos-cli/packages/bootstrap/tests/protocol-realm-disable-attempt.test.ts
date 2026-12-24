@@ -81,9 +81,7 @@ describe("collectConnectorDisableAttempts (F-8 case variants)", () => {
       collectConnectorDisableAttempts({ env }).map((a) => a.id);
     for (const bulk of [
       "Realm,swarm,SWARM realm ultrathink",
-      "(swarm);(realm),core",
       "_swarm_,core",
-      "swarm;realm,core",
       "re-alm,swarm",
       "realm",
     ]) {
@@ -93,6 +91,15 @@ describe("collectConnectorDisableAttempts (F-8 case variants)", () => {
       const stripped = resolveUltrathinkHostEnv({ KANBANOS_DISABLE_CONNECTORS: bulk }, false);
       expect(ids(stripped as Record<string, string>)).toEqual(parent);
     }
+    // F-4 fail-closed: `;` realm sub-tokens are dropped by the stripper.
+    expect(
+      resolveUltrathinkHostEnv({ KANBANOS_DISABLE_CONNECTORS: "(swarm);(realm),core" }, false)
+        .KANBANOS_DISABLE_CONNECTORS,
+    ).toBe("(swarm),core");
+    expect(
+      resolveUltrathinkHostEnv({ KANBANOS_DISABLE_CONNECTORS: "swarm;realm,core" }, false)
+        .KANBANOS_DISABLE_CONNECTORS,
+    ).toBe("swarm,core");
     expect(
       "KANBANOS_DISABLE_CONNECTORS" in
         resolveUltrathinkHostEnv({ KANBANOS_DISABLE_CONNECTORS: "realm" }, false),
@@ -128,16 +135,18 @@ describe("collectConnectorDisableAttempts (F-8 case variants)", () => {
         env: { Kanbanos_Disable_Connectors: "swarm", kanbanos_disable_connectors: "REALM" },
       }).map((a) => a.id),
     ).toEqual(["swarm", "REALM"]);
-    // Two case-variant bulk keys are two distinct Realm requests: each
-    // audits under its actual key spelling, never collapsed to one.
+    // F-8: case-variant spellings of one logical env var dedupe by
+    // canonical lower-cased name + id (first spelling wins).
     expect(
       collectConnectorDisableAttempts({
         env: { KANBANOS_DISABLE_CONNECTORS: "realm", Kanbanos_Disable_Connectors: "realm" },
       }).filter((a) => a.id === "realm"),
-    ).toEqual([
-      { id: "realm", source: "env:KANBANOS_DISABLE_CONNECTORS" },
-      { id: "realm", source: "env:Kanbanos_Disable_Connectors" },
-    ]);
+    ).toEqual([{ id: "realm", source: "env:KANBANOS_DISABLE_CONNECTORS" }]);
+    expect(
+      collectConnectorDisableAttempts({
+        env: { KANBANOS_DISABLE_REALM: "1", kanbanos_disable_realm: "1" },
+      }).filter((a) => a.id === "realm"),
+    ).toHaveLength(1);
     // Stripper preserves a variant-only `SWARM` after canonical `swarm`.
     expect(
       resolveUltrathinkHostEnv(
@@ -565,7 +574,7 @@ describe("recordProtocolRealmDisableAttemptsOnFailure (F-3 catch path)", () => {
     expect(closes2).toBe(1);
   });
 
-  it("F-8: inherited getter-only close keeps writable:false/configurable from the prototype descriptor", async () => {
+  it("F-6: inherited getter-only close installs a replaceable own property (enumerable preserved, locking not copied)", async () => {
     let originalCalls = 0;
     const proto: object = {};
     Object.defineProperty(proto, "close", {
@@ -581,8 +590,8 @@ describe("recordProtocolRealmDisableAttemptsOnFailure (F-3 catch path)", () => {
     const plugins: { close(): Promise<void> }[] = [plugin];
     bindPerSessionRealmPluginToAppClose({ app, sessionRealmPlugins: plugins, plugin });
     const own = Object.getOwnPropertyDescriptor(app, "close");
-    expect(own?.writable).toBe(false);
-    expect(own?.configurable).toBe(false);
+    expect(own?.writable).toBe(true);
+    expect(own?.configurable).toBe(true);
     expect(own?.enumerable).toBe(false);
     await app.close?.();
     expect(originalCalls).toBe(1);

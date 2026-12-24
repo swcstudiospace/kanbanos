@@ -6,6 +6,7 @@ import {
   parseRealmModeEnv,
   realmModeEnvValue,
   realmModeClaimFromEnv,
+  stripPrototypeMutatorEnvKeys,
   normalizeConnectorDisableAttemptId,
   recordRealmDisableAttempts,
   resolveRealmEnvOverlay,
@@ -403,6 +404,9 @@ export function narrowSessionEnvToRealmEnv(
     ? options.resolvedMode
     : parseRealmModeEnv(narrowedRealmEnv[REALM_ENV_KEY]);
   const result: Record<string, string | undefined> = { ...sessionEnv };
+  // F-7: this copy becomes a spawned/session env; strip prototype-mutator
+  // keys (e.g. own `__proto__`) before any downstream merge/assignment.
+  stripPrototypeMutatorEnvKeys(result);
   for (const key of Object.keys(result)) {
     if (key.toLowerCase() === REALM_ENV_KEY.toLowerCase()) delete result[key];
   }
@@ -589,8 +593,16 @@ export async function disposePerSessionRealmPlugin(
     // failure in THIS call and retain `attempted` as terminal so later calls
     // fail without re-splicing a frozen registry forever.
     if (successfullyDisposedPerSessionPlugins.has(plugin)) return true;
-    // F-5: do not retain `attempted` as terminal or fabricate a permanent
-    // failure; the next call retries removal via the closed branch.
+    // F-5: retry removal here before returning false — the settlement
+    // handler's removal may have failed transiently, and a caller that
+    // only calls once (startup sweep, app-close binding) must not leak
+    // the entry until a later call that may never come.
+    if (closedPerSessionPlugins.has(plugin) && removeFromRegistry()) {
+      attemptedPerSessionDisposals.delete(plugin);
+      successfullyDisposedPerSessionPlugins.add(plugin);
+      notifyPerSessionPluginDisposed(plugin);
+      return true;
+    }
     return false;
   }
   // Background completion for a timed-out bound app close: share only
@@ -615,7 +627,9 @@ export async function disposePerSessionRealmPlugin(
     return false;
   }
   if (attemptedPerSessionDisposals.has(plugin)) return false;
-  attemptedPerSessionDisposals.add(plugin);
+  // F-10: mark attempted only after deferred setup below succeeds (just
+  // before invoking close), so a Promise/setup throw cannot leak a stale
+  // attempted mark that makes the plugin permanently undisposable.
   // Deferred close (F-4): register pending/settlement/in-flight BEFORE
   // invoking `close()`. An immediately-invoked async close runs `close()`
   // synchronously before `pendingPerSessionCloses` is retained, so a
@@ -707,6 +721,7 @@ export async function disposePerSessionRealmPlugin(
   // through the same settlement handler, and a re-entrant dispose during
   // the synchronous invocation shares this attempt instead of returning
   // false before any pending close existed.
+  attemptedPerSessionDisposals.add(plugin);
   try {
     const closeResult = (closeFn as () => unknown).call(plugin);
     Promise.resolve(closeResult).then(
@@ -997,20 +1012,12 @@ export function bindPerSessionRealmPluginToAppClose(input: {
   try {
     Object.defineProperty(input.app, "close", {
       value: boundClose,
-      // An inherited accessor (getter-only `close`) has no `writable`:
-      // installing the own data property as writable/configurable would
-      // silently upgrade the prototype's locked semantics on the
-      // instance. Preserve them: accessor => writable:false, and
-      // `configurable` falls back to the inherited descriptor too.
-      writable:
-        originalDescriptor?.writable ??
-        (inheritedDescriptor !== undefined
-          ? "writable" in inheritedDescriptor
-            ? inheritedDescriptor.writable
-            : false
-          : true),
-      configurable:
-        originalDescriptor?.configurable ?? inheritedDescriptor?.configurable ?? true,
+      // Own descriptors keep their locking (F-6). An inherited accessor's
+      // locking must NOT be copied onto this data property: writable:false/
+      // configurable:false would freeze the binding permanently. Inherited
+      // case installs a replaceable own property, preserving only enumerable.
+      writable: originalDescriptor?.writable ?? true,
+      configurable: originalDescriptor?.configurable ?? true,
       enumerable: originalDescriptor?.enumerable ?? inheritedDescriptor?.enumerable ?? true,
     });
     installed = input.app.close === boundClose;

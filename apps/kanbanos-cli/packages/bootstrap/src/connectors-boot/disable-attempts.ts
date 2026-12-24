@@ -29,6 +29,17 @@ export function collectConnectorDisableAttempts(input: {
   // (`normalizeConnectorDisableAttemptId` in `@kanbanos/realm-client`),
   // so `_REALM_` still audits as `realm` without toggling anything extra.
   const attempts: ConnectorDisableAttempt[] = [];
+  // F-8: dedupe env attempts by canonical lower-cased env name + id across
+  // case-variant spellings (first spelling wins); duplicates under the same
+  // spelling (e.g. repeated bulk tokens) are preserved.
+  const seenEnvVariant = new Map<string, string>();
+  const pushEnvAttempt = (id: string, key: string, canonicalLower: string): void => {
+    const dedupKey = `${canonicalLower}\0${id}`;
+    const firstKey = seenEnvVariant.get(dedupKey);
+    if (firstKey !== undefined && firstKey !== key) return;
+    if (firstKey === undefined) seenEnvVariant.set(dedupKey, key);
+    attempts.push({ id, source: `env:${key}` });
+  };
   for (const attempt of input.configDisabled ?? []) {
     const id = attempt.id.trim();
     if (id.length > 0) attempts.push({ id, source: attempt.source });
@@ -57,7 +68,7 @@ export function collectConnectorDisableAttempts(input: {
       // F-8: verbatim token (toggle consumers see the original spelling);
       // case/edge variants audit downstream via
       // `normalizeConnectorDisableAttemptId` at the recording check.
-      attempts.push({ id: rawId, source: `env:${key}` });
+      pushEnvAttempt(rawId, key, "kanbanos_disable_connectors");
     }
   }
   for (const id of CONNECTOR_IDS) {
@@ -74,7 +85,7 @@ export function collectConnectorDisableAttempts(input: {
         // F-4 round-2: verbatim CONNECTOR_IDS element (F-8 invariant) — toggle
         // consumers must see the same casing as every other source; audit
         // normalisation happens downstream, not here.
-        attempts.push({ id, source: `env:${key}` });
+        pushEnvAttempt(id, key, lowerName);
       }
     }
   }
