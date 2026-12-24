@@ -662,11 +662,26 @@ export class AiSdkModelExecution {
               target.hostname.startsWith("[") && target.hostname.endsWith("]")
                 ? target.hostname.slice(1, -1)
                 : target.hostname;
-            return dns.lookup(lookupHost, {
+            const answers = await dns.lookup(lookupHost, {
               all: true,
               verbatim: true,
               signal: hopSignal,
             } as Parameters<typeof dns.lookup>[1]);
+            // F-3: a DNS *name* (non-literal) for a local target must
+            // resolve loopback-only; returning private-LAN answers would
+            // let DNS rebinding aim the origin at arbitrary LAN services.
+            // Literal-IP hosts are returned as-is (pinFetchTarget
+            // re-classifies them against the configured literal).
+            const isLiteral = getIpAddressVersion(lookupHost.replace(/^\[|\]$/g, "")) !== 0;
+            if (!isLiteral) {
+              for (const a of answers) {
+                const r = getPublicEgressIpBlockReason(a.address)?.reason ?? "";
+                if (!r.startsWith("loopback")) {
+                  throw new Error(`供应商请求 DNS 地址无效: ${target.protocol}//${target.host}`);
+                }
+              }
+            }
+            return answers;
           }
         : async (target: URL, destinationOptions?: { signal?: AbortSignal }) => {
             const { assertPublicEgressDestination, defaultPublicDnsLookup } =

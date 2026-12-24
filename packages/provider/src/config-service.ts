@@ -1456,6 +1456,11 @@ async function pinFetchTargetUnchecked(
     ) {
       throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
     }
+    // F-3: a DNS-name target on the local path must pin loopback-only;
+    // 'local' includes private-LAN ranges a rebound answer could claim.
+    if (pinOptions.requireLocalAddresses && !isLoopbackHost(address.address)) {
+      throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
+    }
   }
   if (!options.createPinnedDispatcher || !options.pinnedFetch) {
     // Addresses without a dispatcher/pinnedFetch cannot be pinned:
@@ -1683,19 +1688,6 @@ function resolveConfiguredBasePathPin(
   return inferencePrefixForPath(referencePathname) ?? "/";
 }
 
-/** F-4: pin derived from a request path when no configured base path was supplied. */
-function firstSegmentBasePathPin(pathname: string): string {
-  const decoded = decodePathFully(pathname);
-  if (decoded === null) return "/";
-  const firstSegment =
-    decoded
-      .replace(/\\/g, "/")
-      .split("/")
-      .find((segment) => segment !== "") ?? "";
-  if (firstSegment === "" || firstSegment === "." || firstSegment === "..") return "/";
-  return `/${firstSegment}`;
-}
-
 function isPathUnderConfiguredBasePin(targetPathname: string, pin: string): boolean {
   const decodedTarget = decodePathFully(targetPathname);
   if (decodedTarget === null) return false;
@@ -1779,7 +1771,7 @@ export function assertValidLocalRedirectTarget(
   const pin =
     configuredBasePath !== undefined
       ? resolveConfiguredBasePathPin(configuredBasePath, current.pathname)
-      : firstSegmentBasePathPin(current.pathname);
+      : resolveConfiguredBasePathPin("", current.pathname);
   if (!isPathUnderConfiguredBasePin(resolved.pathname, pin)) {
     throw new Error("本地供应商重定向无效");
   }
@@ -1814,10 +1806,12 @@ export async function fetchLocalProviderUrl(
   // F-4: always pin local fetches — derive the pin from the initial path's
   // first segment when the caller supplied none, instead of allowing any
   // inference prefix or skipping the check (and later redirect hops).
+  // F-6: undefined derives from the inference allowlist, not the
+  // initial path's first segment (tautological for the initial request).
   const localBasePathPin =
     options.configuredBasePath !== undefined
       ? resolveConfiguredBasePathPin(options.configuredBasePath, parsed.pathname)
-      : firstSegmentBasePathPin(parsed.pathname);
+      : resolveConfiguredBasePathPin("", parsed.pathname);
   if (!isPathUnderConfiguredBasePin(parsed.pathname, localBasePathPin)) {
     throw new Error("本地供应商 baseUrl 无效");
   }
@@ -1964,9 +1958,13 @@ export async function fetchProviderUrl(
   // instead of replaying Authorization/body to any path on the origin.
   // F-4: undefined must not skip pinning (legacy callers) — derive the pin
   // from the initial path's first segment, exactly like the local path.
+  // F-6: an undefined pin must not be derived tautologically from the
+  // initial request's first segment (any same-origin path incl.
+  // /api/admin would pass with full credentials); use the inference
+  // allowlist for unconfigured/root bases exactly like configured "".
   const publicBasePathPin =
     options.configuredBasePath === undefined
-      ? firstSegmentBasePathPin(parsed.pathname)
+      ? resolveConfiguredBasePathPin("", parsed.pathname)
       : resolveConfiguredBasePathPin(options.configuredBasePath, parsed.pathname);
   if (
     publicBasePathPin !== undefined &&

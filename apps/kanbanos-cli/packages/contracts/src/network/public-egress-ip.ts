@@ -89,9 +89,12 @@ function parseIpLiteral(value: string): {
   const zoneless = normalized.replace(/%25/gi, "%").split("%")[0] ?? "";
   if (zoneless.includes(":")) {
     const ipv6Groups = parseIpv6Groups(zoneless);
-    // Colon-containing stripped values are version 6 even when unparseable,
-    // so version-based callers and the fail-closed block reason agree.
-    return { bare: zoneless, version: 6, ipv6Groups };
+    // F-5: only a parseable IPv6 literal is version 6. An unparseable
+    // colon-bearing value is not an IPv6 literal (malformed DNS-like
+    // colon labels must not be misclassified as IP literals by
+    // version-keyed callers); report version 0 and let hostname
+    // validation reject it. The block reason below still fails closed.
+    return { bare: zoneless, version: ipv6Groups ? 6 : 0, ipv6Groups };
   }
   // Canonicalize IPv4 shorthand (octal/hex/integer/short forms such as
   // `0177.0.0.1`, `0x7f.1`, `2130706433`) via the WHATWG URL parser, which
@@ -118,15 +121,14 @@ function parseIpLiteral(value: string): {
 }
 
 export function getIpAddressVersion(value: string): IpAddressVersion {
-  const { bare, version } = parseIpLiteral(value);
-  // F-6: a dotless label (no dot, no colon) is a DNS name for version-keyed
-  // callers even when WHATWG parses it as IPv4 (e.g. `12345`, `2130706433`);
+  const { version } = parseIpLiteral(value);
+  // F-1: key on the raw (pre-canonicalization) label shape. The canonical
+  // bare quad from parseIpLiteral always contains dots, so checking it
+  // made the dotless guard dead code (e.g. `2130706433`, `134744072`
+  // reported 4 instead of the documented 0 for dotless DNS labels).
   // getPublicEgressIpBlockReason still blocks by the canonical quad.
-  if (!bare.includes(".") && !bare.includes(":") && normalizeIpAddressLiteral(value).split("%")[0]?.includes(".") === false && version === 4) {
-    // Bare canonical quad has dots; key on the raw label shape instead.
-    const rawLabel = normalizeIpAddressLiteral(value).replace(/%25/gi, "%").split("%")[0] ?? "";
-    if (!rawLabel.includes(".") && !rawLabel.includes(":")) return 0;
-  }
+  const rawLabel = normalizeIpAddressLiteral(value).replace(/%25/gi, "%").split("%")[0] ?? "";
+  if (!rawLabel.includes(".") && !rawLabel.includes(":")) return 0;
   return version;
 }
 
@@ -147,17 +149,13 @@ export function getPublicEgressIpBlockReason(value: string): PublicEgressIpBlock
   // public version: a dotless numeric label reports version 0 (above) yet
   // its canonical quad must still block when non-public.
   const version = (isIP(normalized) as IpAddressVersion) || parsedVersion;
-  if (version === 6 && !ipv6Groups) {
-    return { reason: "unparseable IPv6 address", version: 6 };
+  // F-5: an unparseable colon-bearing value fails closed here (version 0
+  // agrees with getIpAddressVersion, which no longer reports 6 for it).
+  if (normalized.includes(":") && !ipv6Groups) {
+    return { reason: "unparseable IPv6 address", version: 0 };
   }
   if (version === 0) {
     return { reason: "not an IP address", version };
-  }
-  // F-7: any zone-id literal blocks at this layer, even a public bare
-  // address — dialing via a zone interface bypasses pinned egress.
-  const rawForZone = normalizeIpAddressLiteral(value);
-  if (rawForZone.includes("%")) {
-    return { reason: "zone-id IP address", version };
   }
 
   const family = version === 4 ? "ipv4" : "ipv6";
@@ -184,6 +182,12 @@ export function getPublicEgressIpBlockReason(value: string): PublicEgressIpBlock
     if (embedded) return { reason: embedded, version };
   }
 
+  // F-2: zone-id check runs AFTER range/embedded checks so a zoned
+  // blocked literal (e.g. fe80::1%eth0) reports its specific range
+  // reason; a zoned public literal still blocks as zone-id (F-7).
+  if (normalizeIpAddressLiteral(value).includes("%")) {
+    return { reason: "zone-id IP address", version };
+  }
   return undefined;
 }
 

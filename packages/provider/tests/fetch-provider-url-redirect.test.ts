@@ -959,8 +959,19 @@ describe("fetchProviderUrl streaming redirect replay", () => {
   });
 
   it("honours undefined configuredBasePath as legacy for local custom paths (F-5)", async () => {
+    // F-6: undefined no longer derives a tautological first-segment pin;
+    // a custom path needs an explicit configuredBasePath, and an
+    // unconfigured /api/admin initial request fails closed.
+    globalThis.fetch = vi.fn(async () => new Response("ok", { status: 200 })) as typeof fetch;
+    await expect(
+      fetchLocalProviderUrl("http://127.0.0.1:9000/custom", { method: "GET" }),
+    ).rejects.toThrow();
+    await expect(
+      fetchProviderUrl(undefined, "https://8.8.8.8/api/admin", { method: "GET" }),
+    ).rejects.toThrow();
+    expect(globalThis.fetch).not.toHaveBeenCalled();
     globalThis.fetch = (async () => new Response("ok", { status: 200 })) as typeof fetch;
-    const response = await fetchLocalProviderUrl("http://127.0.0.1:9000/custom", { method: "GET" });
+    const response = await fetchLocalProviderUrl("http://127.0.0.1:9000/custom", { method: "GET" }, { configuredBasePath: "/custom" });
     expect(response.status).toBe(200);
   });
 

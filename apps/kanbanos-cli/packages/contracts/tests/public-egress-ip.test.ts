@@ -43,8 +43,9 @@ describe("public egress IP classifier", () => {
     expect(getIpAddressVersion("fe80:::1%eth0")).toBe(6);
     expect(getPublicEgressIpBlockReason("fe80:::1%eth0")).toMatchObject({
       reason: "unparseable IPv6 address",
-      version: 6,
+      version: 0,
     });
+    expect(getIpAddressVersion("fe80:::1%eth0")).toBe(0);
   });
 
   it.each([
@@ -88,11 +89,12 @@ describe("public egress IP classifier", () => {
   });
 
   it("blocks zone-id literals at this layer for every family (F-7)", () => {
-    expect(getPublicEgressIpBlockReason("127.0.0.1%eth0")).toMatchObject({ reason: "zone-id IP address", version: 4 });
-    expect(getPublicEgressIpBlockReason("127.0.0.1%25eth0")).toMatchObject({ reason: "zone-id IP address" });
+    // F-2: blocked ranges win over the zone-id reason.
+    expect(getPublicEgressIpBlockReason("127.0.0.1%eth0")).toMatchObject({ reason: "loopback IPv4 address", version: 4 });
+    expect(getPublicEgressIpBlockReason("127.0.0.1%25eth0")).toMatchObject({ reason: "loopback IPv4 address" });
     expect(getPublicEgressIpBlockReason("8.8.8.8%eth0")).toMatchObject({ reason: "zone-id IP address" });
     expect(getPublicEgressIpBlockReason("2606:4700:4700::1111%eth0")).toMatchObject({ reason: "zone-id IP address" });
-    expect(getPublicEgressIpBlockReason("fe80::1%25eth0")).toMatchObject({ reason: "zone-id IP address" });
+    expect(getPublicEgressIpBlockReason("fe80::1%25eth0")).toMatchObject({ reason: "link-local IPv6 address" });
     // Bare trailing % is still zone-id syntax (fail closed, F-2).
     expect(getPublicEgressIpBlockReason("8.8.8.8%")).toMatchObject({ reason: "zone-id IP address" });
     expect(getPublicEgressIpBlockReason("2606:4700:4700::1111%")).toMatchObject({ reason: "zone-id IP address" });
@@ -112,7 +114,7 @@ describe("public egress IP classifier", () => {
     expect(getPublicEgressIpBlockReason("fe80::1.")).toMatchObject({
       reason: "unparseable IPv6 address",
     });
-    expect(getIpAddressVersion("fe80::1.")).toBe(6);
+    expect(getIpAddressVersion("fe80::1.")).toBe(0);
     // F-5: plain hex words are DNS labels, not IPv4 shorthand candidates.
     expect(getIpAddressVersion("deadbeef")).toBe(0);
     expect(getIpAddressVersion("1e2")).toBe(0);

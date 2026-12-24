@@ -174,6 +174,27 @@ export function getBlockedHostnameReason(rawHostname: string): string | undefine
   if (hostname.includes("%")) {
     return `HTTP public egress blocked zone-id hostname ${hostname}`;
   }
+  // F-4: suffix checks must not be bypassed by a trailing %zone fragment
+  // (e.g. evil.local%25): also match the pre-% prefix, and reject any
+  // decoded separator/control/semicolon character outright.
+  const preZone = hostname.split("%")[0] ?? hostname;
+  if (
+    preZone.endsWith(".local") || preZone.endsWith(".lan") || preZone.endsWith(".internal") ||
+    preZone.endsWith(".home") || preZone.endsWith(".corp") || preZone.endsWith(".localdomain") ||
+    preZone.endsWith(".home.arpa") || preZone === "home.arpa" || preZone === "localhost" ||
+    preZone.endsWith(".localhost") || preZone === "metadata.google.internal" ||
+    preZone === "metadata" || preZone === "instance-data"
+  ) {
+    return `HTTP public egress blocked local hostname ${hostname}`;
+  }
+  if (/[\u0000-\u001f\u007f/\\;]/.test(hostname)) {
+    return `HTTP public egress blocked invalid hostname ${hostname}`;
+  }
+  // F-5: a colon-bearing hostname that is not a parseable IPv6 literal
+  // is an invalid hostname, not a DNS name to resolve.
+  if (hostname.includes(":") && getIpAddressVersion(hostname) === 0) {
+    return `HTTP public egress blocked invalid hostname ${hostname}`;
+  }
   // Fail closed for single-label hostnames: they resolve via search
   // domains / the local resolver and are not public FQDNs. Dotless
   // numeric labels report IP version 4 in contracts (F-16), so key on
