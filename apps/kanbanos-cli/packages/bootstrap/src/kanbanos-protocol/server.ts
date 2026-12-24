@@ -100,6 +100,7 @@ import {
   pauseSubstrateSteering,
   receiveSubstrateSteering,
   toggleToolkitTool,
+  verifySubstrateMcpEntryRevoked,
 } from "./toolkit.js";
 import {
   beginProviderLogin,
@@ -346,6 +347,17 @@ export class KanbanOSProtocolAgentServer {
       throw new Error(`refreshSessionMcpTrust: reloadWorkspaceMcpTrust unavailable for session ${sessionId}`);
     }
     await record.app.reloadWorkspaceMcpTrust();
+    // F-2: a resolved reload is not proof of revocation — config-source may
+    // serve a stale last-good snapshot still containing the 7410 entry. When
+    // substrate verification is no longer attached for this session, verify
+    // the live entry is gone; a provably live entry (or unverifiable
+    // liveness) throws so the entrypoint retry/evict branch fires.
+    if (this.context.substrate !== undefined) {
+      const trusted = (this.context.substrate.attachStatus(sessionId) ?? []).some(
+        (status) => status.state === "attached",
+      );
+      if (!trusted) await verifySubstrateMcpEntryRevoked(record.app);
+    }
   }
 
   /** F-88: evict a live session whose substrate MCP trust could not be revoked

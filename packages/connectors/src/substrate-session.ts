@@ -9,6 +9,8 @@
  * talk only to the loopback Substrate URL and never surface the credential value anywhere.
  */
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { Agent, request as httpRequest, type IncomingMessage } from "node:http";
+import type { Socket } from "node:net";
 import {
   decideSubstrateAttachState,
   type SubstrateAttachState,
@@ -215,65 +217,162 @@ const defaultProbe: SubstrateProbe = async (url, timeoutMs, token) => {
  * DEVIATION: no register route is defined in the pinned spec/checkouts, so this transport is an
  * injectable seam — hosts with the real Substrate contract pass `deps.register`.
  */
+interface SubstrateHttpResponse {
+  readonly status: number;
+  readonly headers: IncomingMessage["headers"];
+  readonly body: string;
+  readonly socket: Socket | undefined;
+}
+
+/** One HTTP round-trip on `agent`; when `expectedSocket` is set the body is only
+ *  written after the assigned socket is proven identical, so a listener swap
+ *  between requests fails closed before any secret leaves this process. */
+function substrateHttpRoundTrip(
+  agent: Agent,
+  url: URL,
+  init: { readonly method: string; readonly headers: Record<string, string>; readonly body?: string },
+  timeoutMs: number,
+  expectedSocket?: Socket,
+): Promise<SubstrateHttpResponse> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let socket: Socket | undefined;
+    let sent = false;
+    const fail = (error: unknown) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(error);
+    };
+    const succeed = (value: SubstrateHttpResponse) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(value);
+    };
+    const timer = setTimeout(() => {
+      fail(new SubstrateUnverifiedResponderError());
+      req.destroy();
+    }, timeoutMs);
+    timer.unref?.();
+    const hostname = url.hostname.replace(/^\[(.*)\]$/, "$1");
+    const req = httpRequest(
+      { agent, hostname, port: url.port === "" ? undefined : Number(url.port), path: `${url.pathname}${url.search}`, method: init.method, headers: init.headers },
+      (res) => {
+        socket = (res.socket as Socket | undefined) ?? socket;
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("end", () =>
+          succeed({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks).toString("utf8"), socket }),
+        );
+        res.on("error", fail);
+      },
+    );
+    req.on("error", fail);
+    const send = () => {
+      if (sent || settled) return;
+      sent = true;
+      if (expectedSocket !== undefined && socket !== expectedSocket) {
+        fail(new SubstrateUnverifiedResponderError());
+        req.destroy();
+        return;
+      }
+      if (init.body !== undefined) req.write(init.body);
+      req.end();
+    };
+    req.on("socket", (assigned: Socket) => {
+      socket = assigned;
+      send();
+    });
+    if (req.socket) {
+      socket = req.socket as Socket;
+      queueMicrotask(send);
+    }
+  });
+}
+
+function headerValue(headers: IncomingMessage["headers"], name: string): string {
+  const value = headers[name.toLowerCase()];
+  return Array.isArray(value) ? (value[0] ?? "") : (value ?? "");
+}
+
+function forbidsReuse(headers: IncomingMessage["headers"]): boolean {
+  return /(?:^|,)\s*close\s*(?:,|$)/i.test(headerValue(headers, "connection"));
+}
+
+/**
+ * F-1: challenge, bearer POST and re-challenge run over ONE pinned keep-alive
+ * connection (private single-socket agent). The responder is HMAC-verified on
+ * that connection before the bearer/steering token is written, the write is
+ * aborted before sending if the socket changed, a `condition: close`
+ * challenge fails closed, and the re-challenge reuses the same socket — so a
+ * squatter binding 7410 between fetches never receives the secrets.
+ */
 const defaultRegister: SubstrateRegister = async ({ sessionId, url, token, timeoutMs, steeringToken }) => {
-  assertLoopbackHttpUrl(url);
-  // F-2: authenticated-responder check, reused before AND after the bearer POST.
-  // A tokenless register can never establish the HMAC proof and fails closed.
-  const verifyResponder = async (): Promise<void> => {
-    if (token === undefined || token === "") throw new SubstrateUnverifiedResponderError();
-    const nonce = randomBytes(32).toString("hex");
-    const challenge = await fetch(url, {
-      headers: { [SUBSTRATE_CHALLENGE_HEADER]: nonce },
-      redirect: "error", // F-9
-      signal: AbortSignal.timeout(timeoutMs),
-    }).catch(() => undefined);
-    const proof = challenge?.headers.get(SUBSTRATE_PROOF_HEADER)?.toLowerCase() ?? "";
-    const expected = createHmac("sha256", token).update(nonce).digest("hex");
-    const proofBuf = Buffer.from(proof);
-    const expectedBuf = Buffer.from(expected);
-    if (
-      challenge === undefined ||
-      !isSubstrateResponder(challenge) ||
-      proofBuf.length !== expectedBuf.length ||
-      !timingSafeEqual(proofBuf, expectedBuf)
-    ) {
+  const parsed = assertLoopbackHttpUrl(url);
+  if (token === undefined || token === "") throw new SubstrateUnverifiedResponderError();
+  const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+  try {
+    const verifyResponder = async (expectedSocket?: Socket): Promise<SubstrateHttpResponse> => {
+      const nonce = randomBytes(32).toString("hex");
+      const challenge = await substrateHttpRoundTrip(
+        agent,
+        parsed,
+        { method: "GET", headers: { [SUBSTRATE_CHALLENGE_HEADER]: nonce } },
+        timeoutMs,
+        expectedSocket,
+      ).catch(() => undefined);
+      if (challenge === undefined) throw new SubstrateUnverifiedResponderError();
+      const proof = headerValue(challenge.headers, SUBSTRATE_PROOF_HEADER).toLowerCase();
+      const expected = createHmac("sha256", token).update(nonce).digest("hex");
+      const proofBuf = Buffer.from(proof);
+      const expectedBuf = Buffer.from(expected);
+      if (
+        headerValue(challenge.headers, SUBSTRATE_SERVICE_HEADER).toLowerCase() !== SUBSTRATE_SERVICE_ID ||
+        proofBuf.length !== expectedBuf.length ||
+        !timingSafeEqual(proofBuf, expectedBuf)
+      ) {
+        throw new SubstrateUnverifiedResponderError();
+      }
+      return challenge;
+    };
+    const challenge = await verifyResponder();
+    if (forbidsReuse(challenge.headers) || challenge.socket === undefined) {
       throw new SubstrateUnverifiedResponderError();
     }
-  };
-  await verifyResponder();
-  // F-4: send the raw per-session steering token (fresh random, never derived
-  // from the shared credential) only to the HMAC-verified responder, so genuine
-  // Substrate can present it when relaying this sender's steering to the local
-  // verifier, which timing-compares the raw token. Sending only a hash left
-  // relayed steering unauthenticatable. Re-verification after the POST (below)
-  // re-checks the responder before the returned agentId is trusted.
-  const wireSteeringToken = steeringToken;
-  const response = await fetch(url, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
-    },
-    redirect: "error", // F-9: never follow a redirect carrying the Bearer to another host
-    body: JSON.stringify({
-      sessionId,
-      ...(wireSteeringToken === undefined ? {} : { steeringToken: wireSteeringToken }),
-    }),
-    signal: AbortSignal.timeout(timeoutMs),
-  });
-  if (response.status === 401) throw new SubstrateCredentialRejectedError();
-  if (!response.ok || !isSubstrateResponder(response)) throw new SubstrateUnverifiedResponderError();
-  const body: unknown = await response.json().catch(() => undefined);
-  const agentId =
-    typeof body === "object" && body !== null && "agentId" in body && typeof body.agentId === "string" && body.agentId !== ""
-      ? body.agentId
-      : undefined;
-  // Never accept a forged/absent agentId (including silently falling back to sessionId) (F-11).
-  if (agentId === undefined) throw new SubstrateUnverifiedResponderError();
-  // F-2: re-challenge after the bearer POST with a fresh nonce before trusting
-  // agentId, so a responder takeover in the gap cannot be merged as trusted.
-  await verifyResponder();
-  return { agentId };
+    const response = await substrateHttpRoundTrip(
+      agent,
+      parsed,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        body: JSON.stringify({ sessionId, ...(steeringToken === undefined ? {} : { steeringToken }) }),
+      },
+      timeoutMs,
+      challenge.socket,
+    ).catch(() => undefined);
+    if (response === undefined) throw new SubstrateUnverifiedResponderError();
+    if (response.status === 401) throw new SubstrateCredentialRejectedError();
+    if (response.status < 200 || response.status >= 300 || headerValue(response.headers, SUBSTRATE_SERVICE_HEADER).toLowerCase() !== SUBSTRATE_SERVICE_ID) {
+      throw new SubstrateUnverifiedResponderError();
+    }
+    if (response.socket === undefined || forbidsReuse(response.headers)) throw new SubstrateUnverifiedResponderError();
+    let body: unknown;
+    try {
+      body = JSON.parse(response.body) as unknown;
+    } catch {
+      body = undefined;
+    }
+    const agentId =
+      typeof body === "object" && body !== null && "agentId" in body && typeof body.agentId === "string" && body.agentId !== ""
+        ? body.agentId
+        : undefined;
+    if (agentId === undefined) throw new SubstrateUnverifiedResponderError();
+    await verifyResponder(response.socket);
+    return { agentId };
+  } finally {
+    agent.destroy();
+  }
 };
 
 export class SubstrateSessionRegistry {
@@ -573,9 +672,8 @@ export class SubstrateSessionRegistry {
    *  closed instead of trusting the last proof indefinitely. */
   #isFreshlyVerified(record: SessionRecord): boolean {
     if (record.state !== "attached" || !record.registered || record.verifiedAt === undefined) return false;
-    // F-4: while a re-verification is in flight, trust is outcome-driven, not
-    // wall-clock-driven — expiry only applies once that attempt settles.
-    if (record.reverifyInFlight) return true;
+    // F-4: expiry is wall-clock even while a re-verification is in flight — a
+    // hanging re-verify must fail closed at the deadline, never extend trust.
     const interval = this.#deps.reverifyIntervalMs ?? SUBSTRATE_REVERIFY_INTERVAL_MS;
     const age = Date.now() - record.verifiedAt;
     // F-3: a future verifiedAt (clock skew) is not trustworthy proof — fail closed.

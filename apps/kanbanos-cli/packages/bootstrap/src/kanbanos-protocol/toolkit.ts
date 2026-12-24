@@ -94,6 +94,28 @@ export async function receiveSubstrateSteering(
   return kanbanosSteeringReceiveResultSchema.parse(context.substrate.receiveSteering(params));
 }
 
+/**
+ * F-2: throw (tagged `provablyLive`) when the built-in 7410 substrate entry is
+ * still live in `app` after a revocation reload, and when liveness cannot be
+ * verified at all — a resolved reload over a stale last-good snapshot must
+ * never be treated as successful revocation. Shared by toolkit toggle-off
+ * and server `refreshSessionMcpTrust`.
+ */
+export async function verifySubstrateMcpEntryRevoked(app: {
+  listMcpServers?: () => Promise<Record<string, unknown>>;
+}): Promise<void> {
+  if (typeof app.listMcpServers !== "function") {
+    throw new Error("listMcpServers unavailable; cannot verify substrate eviction");
+  }
+  const live = await app.listMcpServers();
+  const entry = live !== null && typeof live === "object" ? live["substrate"] : undefined;
+  if (entry !== undefined && entry !== null && isBuiltInSubstrateMcpEntry(entry)) {
+    throw Object.assign(new Error("substrate MCP entry still live after revocation reload"), {
+      provablyLive: true as const,
+    });
+  }
+}
+
 export async function toggleToolkitTool(
   context: KanbanOSProtocolAgentServerContext,
   rawParams: unknown,
