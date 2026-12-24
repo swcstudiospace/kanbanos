@@ -132,75 +132,54 @@ export function stripRealmDisableEnvKeys(result: Record<string, string | undefin
       }
       sawBulkDisableList = true;
       const parts = (result[key] ?? "").split(/([,\s]+)/);
-      // Collect kept tokens first and join them afterwards: emitting a
-      // token's trailing separator eagerly leaves dangling `;`/`,` clusters
-      // when the following sub-token is dropped (`swarm;realm,core` rebuilt
-      // as `swarm;,core`, `(swarm);(realm)` as `swarm;`). The separator
-      // between two kept tokens is the one that followed the earlier kept
-      // token: its `;` cluster separator when the next kept token is in the
-      // same `;` cluster, otherwise the primary separator after that
-      // token's whole cluster.
-      const kept: {
+      // F-6: rebuild per primary token (`;` cluster), preserving the
+      // cluster structure with Realm sub-tokens removed. A cluster that
+      // contained `;` must still contain `;` after stripping whenever a
+      // non-Realm sibling survives (`swarm;realm,core` -> `swarm;,core`,
+      // `realm;other` -> `;other`, `swarm;` -> `swarm;`): the parent
+      // collector reads such clusters as single verbatim no-op toggle
+      // ids (`;` is not a separator there), so promoting a sibling to a
+      // standalone token (`swarm`) would widen disable scope in a child.
+      // Kept sub-tokens stay verbatim (no dedup/edge-strip); only
+      // Realm-like sub-tokens (and empty separator artifacts between kept
+      // sub-tokens) drop. A cluster with no kept sub-token drops whole.
+      const keptClusters: {
         text: string;
-        cluster: number;
-        intraSeparator: string;
         clusterSeparator: string;
         leadingSeparator: string;
       }[] = [];
       let previousSeparator = "";
-      for (let index = 0, cluster = 0; index < parts.length; index += 2, cluster++) {
+      for (let index = 0; index < parts.length; index += 2) {
         const token = parts[index] ?? "";
         const separator = parts[index + 1] ?? "";
         const leadingSeparator = previousSeparator;
         previousSeparator = separator;
         if (token.length === 0) continue;
-        // Fail-closed (F-4): judge `;`-separated sub-tokens individually so
-        // a realm sub-token (`swarm;realm`, `realm;other`) drops instead of
-        // round-tripping a cluster a `;`-splitting consumer could resurrect.
-        // Non-realm siblings are kept verbatim, rejoined by the `;` machinery.
-        const subParts = token.split(/(;)/);
-        for (let subIndex = 0; subIndex < subParts.length; subIndex += 2) {
-          const subToken = subParts[subIndex] ?? "";
-          const intraSeparator = subParts[subIndex + 1] ?? "";
-          // Emit kept tokens verbatim (no dedup, no edge-strip): only
-          // Realm-like tokens drop (`_realm_`/`-realm-` judge as `realm`
-          // downstream and drop here). Downstream edge-strips when it
-          // records, so `(swarm)`/`_swarm_` still record as `swarm` in a
-          // child exactly as in the parent.
-          if (subToken.length === 0) {
-            continue;
-          }
-          if (isRealmLikeBulkToken(subToken)) {
-            continue;
-          }
-          // F-6: punctuation-only tokens (`___`, `---`) are non-Realm tokens
-          // preserved verbatim (collector returns them verbatim); only empty
-          // separator artifacts above drop.
-          kept.push({
-            text: subToken,
-            cluster,
-            intraSeparator,
-            clusterSeparator: separator,
-            leadingSeparator,
-          });
+        const subParts = token.split(";");
+        const keptSubs = subParts.filter(
+          (subToken) => subToken.length > 0 && !isRealmLikeBulkToken(subToken),
+        );
+        if (keptSubs.length === 0) continue;
+        let cleaned = keptSubs.join(";");
+        if (subParts.length > 1) {
+          const firstSub = subParts[0] ?? "";
+          if (firstSub.length === 0 || isRealmLikeBulkToken(firstSub)) cleaned = `;${cleaned}`;
+          const lastSub = subParts[subParts.length - 1] ?? "";
+          if (lastSub.length === 0 || isRealmLikeBulkToken(lastSub)) cleaned += ";";
         }
+        keptClusters.push({ text: cleaned, clusterSeparator: separator, leadingSeparator });
       }
       // No cross-key dedup (see `bulkTrailingSeparator`): tokens from every
       // bulk variant are merged verbatim, duplicates included.
       let rebuilt = "";
-      for (let keptIndex = 0; keptIndex < kept.length; keptIndex++) {
-        const entry = kept[keptIndex]!;
+      for (let keptIndex = 0; keptIndex < keptClusters.length; keptIndex++) {
         if (keptIndex > 0) {
-          const previous = kept[keptIndex - 1]!;
-          rebuilt +=
-            previous.cluster === entry.cluster
-              ? previous.intraSeparator || previous.clusterSeparator || ","
-              : previous.clusterSeparator || previous.intraSeparator || ",";
+          rebuilt += keptClusters[keptIndex - 1]!.clusterSeparator || ",";
         }
-        rebuilt += entry.text;
+        rebuilt += keptClusters[keptIndex]!.text;
       }
       if (rebuilt.length > 0) {
-        const lastKept = kept[kept.length - 1]!;
+        const lastKept = keptClusters[keptClusters.length - 1]!;
         if (bulkValue.length > 0) {
           // F-6 round-2: join with an original separator (the one leading
           // this key's first kept token, else the separator that followed
@@ -209,9 +188,11 @@ export function stripRealmDisableEnvKeys(result: Record<string, string | undefin
           // is not a cross-key separator (downstream splits only on
           // `[,\s]+`): it is dropped from `bulkTrailingSeparator` below, so
           // this join falls back to "," instead of merging the next key's
-          // first token into the previous token (`swarm;core`).
+          // first token into the previous token (`swarm;core`). The next
+          // key's rebuilt cluster keeps its own leading/trailing `;`
+          // (F-6 above), so `swarm;` + `core` joins as `swarm;,core`.
           const joinSeparator =
-            kept[0]!.leadingSeparator ||
+            keptClusters[0]!.leadingSeparator ||
             (bulkTrailingSeparator && bulkTrailingSeparator !== ";" ? bulkTrailingSeparator : ",");
           bulkValue += joinSeparator + rebuilt;
         } else {

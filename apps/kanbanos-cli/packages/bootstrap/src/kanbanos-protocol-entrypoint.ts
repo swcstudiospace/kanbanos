@@ -419,6 +419,45 @@ export function narrowSessionEnvToRealmEnv(
 }
 
 /**
+ * F-5: the per-session plugin's resolved mode, coordinated with its first
+ * probe. A freshly created non-DISABLED plugin reports `mode() ===
+ * undefined` until the first refresh settles, so reading it synchronously
+ * after creation fail-closes the session env to `read_only` even when the
+ * plugin later resolves to `on` behind a claimed `on`/unset env. Await
+ * the plugin's `ready` promise (first refresh; the real plugin's `ready`
+ * never rejects) before re-reading `mode()`; an already-defined mode
+ * (e.g. DISABLED `read_only`) returns without waiting. Still `undefined`
+ * afterwards (probe threw / no `mode` function) lets the caller fail
+ * closed via `narrowSessionEnvToRealmEnv`.
+ */
+export async function resolvePerSessionRealmPluginMode(plugin: {
+  readonly mode?: unknown;
+  readonly ready?: unknown;
+}): Promise<RealmMode | undefined> {
+  const modeFn = plugin.mode;
+  if (typeof modeFn !== "function") return undefined;
+  const readMode = (): RealmMode | undefined =>
+    (modeFn as () => RealmMode | undefined).call(plugin);
+  let mode = readMode();
+  if (mode !== undefined) return mode;
+  const ready: unknown = plugin.ready;
+  if (
+    ready !== null &&
+    (typeof ready === "object" || typeof ready === "function") &&
+    typeof (ready as { then?: unknown }).then === "function"
+  ) {
+    try {
+      await ready;
+    } catch {
+      // A rejecting ready (fake/foreign plugin) still falls through to
+      // the re-read below, which fails closed when still undefined.
+    }
+    mode = readMode();
+  }
+  return mode;
+}
+
+/**
  * F-3/F-4: closes one per-session plugin and removes it from the startup
  * registry only after `close()` succeeds, so long-running startups cannot
  * accumulate plugin/provision resources across sessions. On failure or
@@ -868,9 +907,28 @@ export function bindPerSessionRealmPluginToAppClose(input: {
     // disposal, so a failed original close can be retried (the plugin itself
     // is still disposed exactly once).
     if (inFlight !== undefined) return inFlight;
-    // F-8: a background pending disposal is still running — share it
-    // instead of reporting success / starting a concurrent close.
-    if (pendingDisposal !== undefined) return pendingDisposal;
+    // F-4: a background pending disposal is still running — await it, then
+    // re-enter the full close logic instead of shortcutting to it. The
+    // pending promise resolves even when disposal fails, and the original
+    // close may never have run (`originalClosed === false` after it
+    // threw), so returning it directly would report a completed close
+    // whose original teardown never happened. Re-entry re-runs
+    // `originalClose` when needed and re-attempts disposal on failure.
+    if (pendingDisposal !== undefined) {
+      const pending = pendingDisposal;
+      inFlight = (async (): Promise<void> => {
+        try {
+          await pending;
+        } catch {
+          // Pending disposal reports via `onError` internally; the
+          // re-entered close below decides the outcome.
+        }
+        if (pendingDisposal === pending) pendingDisposal = undefined;
+        inFlight = undefined;
+        await boundClose();
+      })();
+      return inFlight;
+    }
     // F-7: defer the body to a microtask so `inFlight` is assigned before
     // `originalClose` runs; a synchronous re-entrant `app.close()` from
     // inside it then shares this promise instead of starting a second one.
@@ -1861,16 +1919,18 @@ export async function runKanbanOSProtocolAgent(
             perSessionRealmPlugin as { mode?: unknown }
           ).mode;
           const hasPluginModeFn = typeof pluginModeFn === "function";
+          // F-5: await the first probe (`ready`) before reading `mode()`:
+          // synchronously after creation a non-DISABLED plugin's mode is
+          // always `undefined`, which would fail-close the session env to
+          // `read_only` even when the plugin settles to `on` behind a
+          // deliberately kept claimed `on`/unset env.
+          const resolvedPluginMode = await resolvePerSessionRealmPluginMode(
+            perSessionRealmPlugin,
+          );
           sessionEnv = narrowSessionEnvToRealmEnv(
             sessionEnv,
             narrowedRealmEnv,
-            hasPluginModeFn
-              ? {
-                  resolvedMode: (
-                    pluginModeFn as () => RealmMode | undefined
-                  ).call(perSessionRealmPlugin),
-                }
-              : undefined,
+            hasPluginModeFn ? { resolvedMode: resolvedPluginMode } : undefined,
           );
           effectiveRealmMode = perSessionRealmClaim(sessionEnv);
           appOptionsWithPerSessionRealmPlugin = withPerSessionRealmPlugin(

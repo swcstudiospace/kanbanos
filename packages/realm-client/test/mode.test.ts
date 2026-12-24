@@ -494,7 +494,7 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
         { KANBANOS_DISABLE_CONNECTORS: "swarm;realm", kanbanos_disable_connectors: "core" },
         unsetPlan,
       )[REALM_DISABLE_CONNECTORS_ENV_KEY],
-    ).toBe("swarm,core");
+    ).toBe("swarm;,core");
     // F-4: strip-before-lowercase (collector order) — U+0130 lowercases to
     // `i` + combining dot, so lower-casing first would keep these tokens.
     expect(
@@ -597,17 +597,23 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
       const merged = applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: bulk }, plan);
       expect((merged[REALM_DISABLE_CONNECTORS_ENV_KEY] ?? "").toLowerCase()).not.toContain("realm");
     }
-    // F-4 fail-closed: `;` realm sub-tokens drop, siblings kept.
+    // F-4 fail-closed + F-6: `;` realm sub-tokens drop, siblings kept, and
+    // the `;` cluster structure is preserved (never promoted standalone).
     expect(
       applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "realm;other,swarm" }, plan)[
         REALM_DISABLE_CONNECTORS_ENV_KEY
       ],
-    ).toBe("other,swarm");
+    ).toBe(";other,swarm");
     expect(
       applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "swarm;realm" }, plan)[
         REALM_DISABLE_CONNECTORS_ENV_KEY
       ],
-    ).toBe("swarm");
+    ).toBe("swarm;");
+    expect(
+      applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "swarm;realm;core" }, plan)[
+        REALM_DISABLE_CONNECTORS_ENV_KEY
+      ],
+    ).toBe("swarm;core");
     expect(
       applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: '"realm",core' }, plan)[
         REALM_DISABLE_CONNECTORS_ENV_KEY
@@ -641,22 +647,23 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
     ).toBe('"re"alm,swarm');
     // F-3 (verbatim): kept tokens preserve punctuation/duplicates exactly;
     // only Realm-like tokens drop, and a realm-only list deletes the key.
-    // F-4 fail-closed: `;` realm sub-tokens drop, siblings kept verbatim.
+    // F-4 fail-closed + F-6: `;` realm sub-tokens drop, siblings kept
+    // verbatim inside their preserved `;` cluster.
     expect(
       applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "(swarm);(realm),core" }, plan)[
         REALM_DISABLE_CONNECTORS_ENV_KEY
       ],
-    ).toBe("(swarm),core");
+    ).toBe("(swarm);,core");
     expect(
       applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "swarm;realm,core" }, plan)[
         REALM_DISABLE_CONNECTORS_ENV_KEY
       ],
-    ).toBe("swarm,core");
+    ).toBe("swarm;,core");
     expect(
       applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "(swarm);(realm)" }, plan)[
         REALM_DISABLE_CONNECTORS_ENV_KEY
       ],
-    ).toBe("(swarm)");
+    ).toBe("(swarm);");
     expect(
       REALM_DISABLE_CONNECTORS_ENV_KEY in
         applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "realm;" }, plan),
@@ -665,12 +672,12 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
       applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: ";swarm;" }, plan)[
         REALM_DISABLE_CONNECTORS_ENV_KEY
       ],
-    ).toBe("swarm");
+    ).toBe(";swarm;");
     expect(
       applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "swarm;" }, plan)[
         REALM_DISABLE_CONNECTORS_ENV_KEY
       ],
-    ).toBe("swarm");
+    ).toBe("swarm;");
     for (const bulk of ["_realm_,swarm", "-realm-,swarm", ":realm:,swarm"]) {
       expect(
         applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: bulk }, plan)[

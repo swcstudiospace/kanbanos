@@ -43,6 +43,7 @@ import {
   disposePerSessionRealmPlugin,
   needsPerSessionRealmPlugin,
   narrowSessionEnvToRealmEnv,
+  resolvePerSessionRealmPluginMode,
   recordProtocolRealmDisableAttempts,
   recordProtocolRealmDisableAttemptsOnFailure,
   runKanbanOSProtocolAgent,
@@ -91,15 +92,15 @@ describe("collectConnectorDisableAttempts (F-8 case variants)", () => {
       const stripped = resolveUltrathinkHostEnv({ KANBANOS_DISABLE_CONNECTORS: bulk }, false);
       expect(ids(stripped as Record<string, string>)).toEqual(parent);
     }
-    // F-4 fail-closed: `;` realm sub-tokens are dropped by the stripper.
+    // F-4 fail-closed + F-6: `;` realm sub-tokens drop, cluster preserved.
     expect(
       resolveUltrathinkHostEnv({ KANBANOS_DISABLE_CONNECTORS: "(swarm);(realm),core" }, false)
         .KANBANOS_DISABLE_CONNECTORS,
-    ).toBe("(swarm),core");
+    ).toBe("(swarm);,core");
     expect(
       resolveUltrathinkHostEnv({ KANBANOS_DISABLE_CONNECTORS: "swarm;realm,core" }, false)
         .KANBANOS_DISABLE_CONNECTORS,
-    ).toBe("swarm,core");
+    ).toBe("swarm;,core");
     expect(
       "KANBANOS_DISABLE_CONNECTORS" in
         resolveUltrathinkHostEnv({ KANBANOS_DISABLE_CONNECTORS: "realm" }, false),
@@ -793,6 +794,57 @@ describe("recordProtocolRealmDisableAttemptsOnFailure (F-3 catch path)", () => {
     await app.close!();
     expect(appCloses).toBe(2);
     expect(pluginCloses).toBe(1);
+  });
+
+  it("F-4: retry close during pending disposal re-enters full close and re-runs a failed originalClose", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let appCloses = 0;
+    const app: { close?: () => Promise<void> } = {
+      close: async () => {
+        appCloses++;
+        if (appCloses === 1) throw new Error("original close failed");
+      },
+    };
+    let pluginCloses = 0;
+    const plugin = { close: async () => { pluginCloses++; await gate; } };
+    const plugins: { close(): Promise<void> }[] = [plugin];
+    bindPerSessionRealmPluginToAppClose({
+      app,
+      sessionRealmPlugins: plugins,
+      plugin,
+      closeTimeoutMs: 200,
+    });
+    await expect(app.close!()).rejects.toThrow("original close failed");
+    expect(appCloses).toBe(1);
+    // Retry while the scheduled background disposal is still pending:
+    // it must await it and re-enter, re-running originalClose (not resolve
+    // on the pending disposal alone).
+    const retry = app.close!();
+    setTimeout(release, 10);
+    await retry;
+    expect(appCloses).toBe(2);
+    expect(pluginCloses).toBe(1);
+  });
+
+  it("F-5: resolvePerSessionRealmPluginMode awaits ready before reading mode", async () => {
+    let mode: string | undefined;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const plugin = {
+      mode: (): string | undefined => mode,
+      ready: gate.then(() => { mode = "on"; }),
+    };
+    const pending = resolvePerSessionRealmPluginMode(plugin);
+    release();
+    await expect(pending).resolves.toBe("on");
+    // An already-defined mode returns without awaiting a never-settling ready.
+    await expect(
+      resolvePerSessionRealmPluginMode({
+        mode: () => "read_only",
+        ready: new Promise<void>(() => undefined),
+      }),
+    ).resolves.toBe("read_only");
   });
 
   it("boundClose bounds a never-settling plugin close instead of hanging app.close", async () => {
