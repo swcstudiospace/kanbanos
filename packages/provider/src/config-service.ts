@@ -1080,36 +1080,18 @@ async function pinFetchTargetUnchecked(
   }
   const hookPresent = typeof options.assertDestination === "function";
   if (!hookPresent) {
-    // F-1: callers supplying no pinning options at all (direct provider
-    // fetches e.g. credential validation) fall back to validated plain
-    // fetch — assertNotBlockedBaseUrl already rejected blocked/local/
-    // single-label DNS names before pinning. A partial pinning attempt
-    // (dispatcher/pinnedFetch without a hook) still fails closed so the
-    // dispatcher can never be silently dropped, as do local DNS names,
-    // which need loopback-only pinning rather than plain re-resolution.
-    if (
-      !options.createPinnedDispatcher &&
-      !options.pinnedFetch &&
-      pinOptions.requirePublicAddresses
-    ) {
-      return { url: rawUrl, init };
-    }
+    // Fail closed for DNS names: assertNotBlockedBaseUrl only checks the
+    // hostname string, so plain fetch would re-resolve DNS at connect
+    // time and an attacker-controlled name could rebind to
+    // loopback/private/link-local addresses (no plain-fetch fallback).
     throw new Error(`供应商请求 DNS 未钉住校验地址: ${rawUrl}`);
   }
   const addresses = await options.assertDestination!(new URL(rawUrl), {
     signal: hopSignal,
   });
   if (addresses === undefined || addresses.length === 0) {
-    // F-2: a validate-only (void/empty) hook with no dispatcher trio is a
-    // validated plain fetch for ordinary public DNS names, not a hard
-    // failure; a partly supplied pinning trio still fails closed.
-    if (
-      !options.createPinnedDispatcher &&
-      !options.pinnedFetch &&
-      pinOptions.requirePublicAddresses
-    ) {
-      return { url: rawUrl, init };
-    }
+    // Fail closed like the no-hook case: a void/empty hook supplies no
+    // validated addresses to pin, so plain fetch would re-resolve DNS.
     throw new Error(`供应商请求 DNS 未钉住校验地址: ${rawUrl}`);
   }
   // F-82: re-validate every pinned address itself with the literal

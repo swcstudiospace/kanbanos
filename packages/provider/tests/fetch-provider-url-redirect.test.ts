@@ -443,6 +443,14 @@ describe("fetchProviderUrl streaming redirect replay", () => {
         { assertDestination: async () => undefined },
       ),
     ).rejects.toThrow();
+    await expect(
+      fetchProviderUrl(
+        undefined,
+        "https://provider.example.com/v1",
+        { method: "GET" },
+        { assertDestination: async () => [] },
+      ),
+    ).rejects.toThrow();
     expect(globalThis.fetch).not.toHaveBeenCalled();
     globalThis.fetch = vi.fn(async () => new Response("ok")) as typeof fetch;
     await expect(
@@ -488,13 +496,14 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     expect(seen.bodies).toEqual(["payload", "payload"]);
   });
 
-  it("falls back to validated plain fetch for a non-local DNS name with no pinning options, but fails closed with a dispatcher factory and no assertDestination (F-1)", async () => {
+  it("fails closed for a non-local DNS name with no assertDestination hook, and with a dispatcher factory and no assertDestination (F-1/F-2)", async () => {
     globalThis.fetch = vi.fn(async () => new Response("ok", { status: 200 })) as typeof fetch;
-    const plain = await fetchProviderUrl(undefined, "https://api.example.com/v1", {
-      method: "GET",
-    });
-    expect(plain.status).toBe(200);
-    expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+    await expect(
+      fetchProviderUrl(undefined, "https://api.example.com/v1", {
+        method: "GET",
+      }),
+    ).rejects.toThrow();
+    expect(globalThis.fetch).not.toHaveBeenCalled();
     globalThis.fetch = vi.fn(async () => new Response("ok", { status: 200 })) as typeof fetch;
     const createPinnedDispatcher = vi.fn(async () => ({}));
     await expect(
