@@ -264,6 +264,19 @@ describe("credentialEntryResult — azure validation", () => {
     });
   });
 
+  it("strips a trailing dot from the tenantHost like the runtime pin", async () => {
+    for (const tenantHost of ["my-resource.openai.azure.com.", "https://my-resource.openai.azure.com."]) {
+      const result = await credentialEntryResult(azureFlow({ ...validFields, tenantHost }), NOW_MS);
+      expect(JSON.parse(result.apiKey.reveal())).toEqual({
+        apiKey: "azure-key-123",
+        tenantHost: "my-resource.openai.azure.com",
+      });
+      expect(JSON.parse(result.credential.endpoint)).toEqual({
+        tenantHost: "my-resource.openai.azure.com",
+      });
+    }
+  });
+
   it("rejects the your-resource placeholder tenant host", async () => {
     for (const tenantHost of [
       "your-resource.openai.azure.com",
@@ -299,7 +312,7 @@ describe("credentialEntryResult — azure validation", () => {
   });
 
   it("rejects whitespace in the apiKey", async () => {
-    for (const apiKey of ["azure key", "azure\nkey", "azure\tkey"]) {
+    for (const apiKey of ["azure key", "azure\nkey", "azure\tkey", " azure-key-123", "azure-key-123\r\n"]) {
       await expect(
         credentialEntryResult(azureFlow({ ...validFields, apiKey }), NOW_MS),
       ).rejects.toMatchObject({ code: "invalid_credential" });

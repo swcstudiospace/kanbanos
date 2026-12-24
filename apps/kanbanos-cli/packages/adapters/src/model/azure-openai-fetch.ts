@@ -142,7 +142,9 @@ function resolveAzureCredential(apiKey: string | undefined): { apiKey: string; t
     ) {
       throw new Error("Azure OpenAI credential is malformed; sign in again");
     }
-    if (EMBEDDED_WHITESPACE_OR_CONTROL.test(key.trim())) {
+    // Raw check like decodeBedrockCredentials: reject surrounding
+    // whitespace in key material instead of silently trimming it away.
+    if (key !== key.trim() || EMBEDDED_WHITESPACE_OR_CONTROL.test(key)) {
       throw new Error("Azure OpenAI credential is malformed; sign in again");
     }
     const normalizedTenantHost = normalizeAzureTenantPin(tenantHost.trim());
@@ -151,7 +153,9 @@ function resolveAzureCredential(apiKey: string | undefined): { apiKey: string; t
     }
     return { apiKey: key.trim(), tenantHost: normalizedTenantHost };
   }
-  if (EMBEDDED_WHITESPACE_OR_CONTROL.test(trimmed)) {
+  // Bare path: check the RAW apiKey like decodeBedrockCredentials, so
+  // leading/trailing whitespace (incl. CR/LF) is rejected, not trimmed away.
+  if (apiKey !== trimmed || EMBEDDED_WHITESPACE_OR_CONTROL.test(trimmed)) {
     throw new Error("Azure OpenAI credential is malformed; sign in again");
   }
   return { apiKey: trimmed };

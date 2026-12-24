@@ -368,7 +368,7 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
 
   it("azure apiKey with embedded whitespace/control fails closed on bare and JSON paths", async () => {
     const underlying = vi.fn<typeof fetch>(async () => Response.json({}));
-    for (const apiKey of ["azure key", "azure" + String.fromCharCode(10) + "key", JSON.stringify({ apiKey: "azure key", tenantHost: "example.openai.azure.com" })]) {
+    for (const apiKey of ["azure key", "azure" + String.fromCharCode(10) + "key", " azure-key", "azure-key" + String.fromCharCode(13, 10), JSON.stringify({ apiKey: "azure key", tenantHost: "example.openai.azure.com" }), JSON.stringify({ apiKey: " azure-key ", tenantHost: "example.openai.azure.com" })]) {
       const shim = createAzureOpenAIResponsesFetch(underlying, apiKey, { expectedBaseUrl: "https://example.openai.azure.com/openai/v1" });
       await expect(shim("https://example.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/credential is malformed/);
     }
@@ -569,24 +569,24 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     await expect(brokenLoopback(url, { method: "POST", body: "{}" })).rejects.toThrow(/forged tool_calls/);
   });
 
-  it("ollama keyless loopback: plain http admitted only on exact pin (expected and env); pinned https admitted; mismatched pin refused (F-33)", async () => {
+  it("ollama keyless loopback: plain http refused even on exact pin (expected and env); pinned https admitted; mismatched pin refused (F-32)", async () => {
     const underlying = vi.fn<typeof fetch>(async () => Response.json({ choices: [{ message: { role: "assistant", content: "ok" }, finish_reason: "stop" }] }));
     const httpPinned = createOllamaChatFetch(underlying, { expectedBaseUrl: "http://localhost:11434/v1" });
-    await httpPinned("http://localhost:11434/v1/chat/completions", { method: "POST", body: '{"messages":[{"role":"user","content":"hi"}]}' });
-    expect(underlying).toHaveBeenCalledTimes(1);
+    await expect(httpPinned("http://localhost:11434/v1/chat/completions", { method: "POST", body: '{"messages":[{"role":"user","content":"hi"}]}' })).rejects.toThrow(/configured base URL is invalid/);
+    expect(underlying).not.toHaveBeenCalled();
     const httpsPinned = createOllamaChatFetch(underlying, { expectedBaseUrl: "https://localhost:11434/v1" });
     await httpsPinned("https://localhost:11434/v1/chat/completions", { method: "POST", body: "{}" });
-    expect(underlying).toHaveBeenCalledTimes(2);
+    expect(underlying).toHaveBeenCalledTimes(1);
     await expect(httpsPinned("https://127.0.0.1:11434/v1/chat/completions", { method: "POST", body: "{}" })).rejects.toThrow(/loopback/);
     await expect(httpsPinned("http://localhost:11434/v1/chat/completions", { method: "POST", body: "{}" })).rejects.toThrow(/loopback/);
-    expect(underlying).toHaveBeenCalledTimes(2);
+    expect(underlying).toHaveBeenCalledTimes(1);
     const previousOllamaPin = process.env["KANBANOS_OLLAMA_BASE_URL"];
     process.env["KANBANOS_OLLAMA_BASE_URL"] = "http://localhost:11434/v1";
     try {
       const envPinned = createOllamaChatFetch(underlying, {});
-      await expect(envPinned("https://localhost:11434/v1/chat/completions", { method: "POST", body: "{}" })).rejects.toThrow(/KANBANOS_OLLAMA_BASE_URL|loopback/);
-      await envPinned("http://localhost:11434/v1/chat/completions", { method: "POST", body: "{}" });
-      expect(underlying).toHaveBeenCalledTimes(3);
+      await expect(envPinned("https://localhost:11434/v1/chat/completions", { method: "POST", body: "{}" })).rejects.toThrow(/KANBANOS_OLLAMA_BASE_URL/);
+      await expect(envPinned("http://localhost:11434/v1/chat/completions", { method: "POST", body: "{}" })).rejects.toThrow(/loopback/);
+      expect(underlying).toHaveBeenCalledTimes(1);
     } finally {
       if (previousOllamaPin === undefined) delete process.env["KANBANOS_OLLAMA_BASE_URL"];
       else process.env["KANBANOS_OLLAMA_BASE_URL"] = previousOllamaPin;

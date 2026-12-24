@@ -202,6 +202,9 @@ function requireField(fields: Readonly<Record<string, string>>, name: string): s
 /**
  * 组装凭据录入结果（序列化同 oh-my-pi serializeCloudflareCredential：{token, accountId?, gatewayId?}）；
  * endpoint 只放 id 字段（网关 {accountId, gatewayId} / Workers {accountId}）。
+ * Async because google-vertex validates the ADC file on disk: every caller
+ * must await the Promise<CredentialEntryResult> (both ProviderLoginEngine
+ * call sites in provider-login.ts do; no other in-repo caller exists).
  */
 export async function credentialEntryResult(
   flow: ProviderCredentialEntryFlow,
@@ -320,7 +323,11 @@ export async function credentialEntryResult(
   }
   if (flow.providerId === "azure") {
     const azureApiKey = values["apiKey"]!;
-    if (/[\s\u0000-\u001f\u007f]/.test(azureApiKey)) {
+    // Reject raw surrounding whitespace like the Bedrock login below and
+    // the runtime decoder: requireField trims, so testing only the trimmed
+    // value would silently canonicalize padded key material.
+    const rawAzureApiKey = flow.fields["apiKey"] ?? "";
+    if (rawAzureApiKey !== azureApiKey || /[\s\u0000-\u001f\u007f]/.test(rawAzureApiKey)) {
       throw new AuthError("invalid_credential", "apiKey is invalid");
     }
     const rawTenantHost = values["tenantHost"]!;
@@ -332,7 +339,10 @@ export async function credentialEntryResult(
     } catch {
       throw new AuthError("invalid_credential", "tenantHost is invalid");
     }
-    const tenantHost = tenantUrl.hostname;
+    // Strip a trailing dot like runtime normalizeAzureTenantPin: login,
+    // bootstrap materialization (bare-host regex), and the runtime pin
+    // must all agree on the stored host shape.
+    const tenantHost = tenantUrl.hostname.endsWith(".") ? tenantUrl.hostname.slice(0, -1) : tenantUrl.hostname;
     if (
       tenantUrl.protocol !== "https:" ||
       tenantUrl.port !== "" ||

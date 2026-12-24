@@ -571,11 +571,12 @@ function envOllamaBaseUrlPinOrigin(): string | undefined {
   } catch {
     throw new Error("Ollama pinned base URL (KANBANOS_OLLAMA_BASE_URL) is invalid; refusing to send the request");
   }
-  // Stock local Ollama serves plain http only (a self-signed https
-  // localhost cert is rejected by fetch), so an http pin is valid only
-  // for an exact loopback host; https pins remain valid for any host.
+  // Https only, even for loopback: plain http is refused even on an exact
+  // pin — with no TLS/process peer authentication a co-resident process
+  // bound to the pinned origin before real Ollama would receive the full
+  // prompt/history.
   if (
-    (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && isOllamaLoopbackHost(parsed.hostname))) ||
+    parsed.protocol !== "https:" ||
     parsed.username !== "" ||
     parsed.password !== "" ||
     parsed.search !== "" ||
@@ -1285,7 +1286,7 @@ export function createOllamaChatFetch(
     if (options.expectedBaseUrl !== undefined) {
       let expectedParsed: URL;
       try { expectedParsed = new URL(options.expectedBaseUrl); } catch { throw new Error("Ollama configured base URL is invalid; refusing to send the request"); }
-      if (expectedParsed.protocol !== "https:" && !(expectedParsed.protocol === "http:" && isOllamaLoopbackHost(expectedParsed.hostname))) throw new Error("Ollama configured base URL is invalid; refusing to send the request");
+      if (expectedParsed.protocol !== "https:") throw new Error("Ollama configured base URL is invalid; refusing to send the request");
       expectedOrigin = expectedParsed.origin;
     }
     const isLoopbackHost = isOllamaLoopbackHost(parsed.hostname);
@@ -1300,7 +1301,7 @@ export function createOllamaChatFetch(
     // body. An imported config pinned to https://ollama.com likewise must
     // not silently send the prompt to a rogue loopback server.
     const isKeylessLoopbackCandidate =
-      !options.apiKey && isLoopbackHost && parsed.port === "11434" && (parsed.protocol === "https:" || parsed.protocol === "http:") && parsed.username === "" && parsed.password === "";
+      !options.apiKey && isLoopbackHost && parsed.port === "11434" && parsed.protocol === "https:" && parsed.username === "" && parsed.password === "";
     // F-34: resolve the env pin for keyless loopback candidates even when a
     // trusted expectedBaseUrl is present (envOllamaBaseUrlPinOrigin throws
     // on a set-but-invalid pin). F-35: the env pin is EXCLUSIVE, same
