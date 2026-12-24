@@ -127,10 +127,11 @@ export class RealmPlugin {
         ...(options.realmCliPath === undefined ? {} : { realmCliPath: options.realmCliPath }),
         ...(options.realmCommand === undefined ? {} : { realmCommand: options.realmCommand }),
         ...(options.nodeCommand === undefined ? {} : { nodeCommand: options.nodeCommand }),
-        // F-10: pass the creation snapshot (same record `mode()` uses),
-        // never the caller's live record, so post-creation mutation
-        // cannot change spawned child env without `mode()` reflecting it.
-        env: { ...this.#realmEnv },
+        // F-6 round-4: `mode()` keeps its creation snapshot, but the
+        // transport receives the caller's live record (or live
+        // `process.env`), so env populated after creation but before
+        // first refresh/spawn still reaches the spawned child.
+        env: options.env ?? process.env,
         ...(options.settleTimeoutMs === undefined
           ? {}
           : { settleTimeoutMs: options.settleTimeoutMs }),

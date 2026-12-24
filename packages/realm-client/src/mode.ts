@@ -37,11 +37,14 @@ const REALM_DISABLE_ENV_KEY_SET = new Set<string>(
  * surrounding punctuation) with its original separator, so a child parsing
  * the emitted value with the downstream grammar (`[,\s]+` split + edge
  * strip) records exactly the non-Realm attempts the parent recorded.
- * `;`-separated sub-tokens are judged fail-closed (F-4): any realm-like
- * sub-token is dropped (siblings kept), so no preserved cluster can
- * resurrect a realm toggle in a downstream consumer that splits on `;`. A
- * bulk key whose tokens all drop is deleted (never left present-but-empty,
- * which callers distinguishing unset from empty would read differently).
+ * `;` is not a separator in the downstream grammar (`[,\s]+` split), so a
+ * bulk token containing `;` is judged whole (F-5 round-4): a non-Realm token
+ * such as `swarm;realm` is preserved verbatim as the same single token the
+ * parent collector recorded, never dropped whole or rewritten to a sibling
+ * sub-token. Only a whole token whose edge-stripped form is exactly `realm`
+ * (e.g. `;realm`, `realm;`) drops. A bulk key whose tokens all drop is
+ * deleted (never left present-but-empty, which callers distinguishing unset
+ * from empty would read differently).
  */
 /**
  * Realm-token test for one bulk token, aligned with the downstream parser
@@ -55,8 +58,8 @@ const REALM_DISABLE_ENV_KEY_SET = new Set<string>(
  * `collectConnectorDisableAttempts`): an alphanumeric-only normalisation
  * (`re-alm`, `r"ealm`) is NOT Realm-like here, because the downstream
  * collector does not record it as `realm` — dropping it would silently
- * lose a non-Realm token with no audit record. `;`-clusters are judged
- * per sub-token (see below), so a Realm sub-token never drops siblings.
+ * lose a non-Realm token with no audit record. A token containing `;` is
+ * judged as a whole token here, exactly as the collector records it.
  */
 function isRealmLikeBulkToken(token: string): boolean {
   // Strip edges FIRST, then lower-case — exactly the collector's order
@@ -137,17 +140,12 @@ export function stripRealmDisableEnvKeys(result: Record<string, string | undefin
       }
       sawBulkDisableList = true;
       const parts = (result[key] ?? "").split(/([,\s]+)/);
-      // F-6: rebuild per primary token (`;` cluster), preserving the
-      // cluster structure with Realm sub-tokens removed. A cluster that
-      // contained `;` must still contain `;` after stripping whenever a
-      // non-Realm sibling survives (`swarm;realm,core` -> `swarm;,core`,
-      // `realm;other` -> `;other`, `swarm;` -> `swarm;`): the parent
-      // collector reads such clusters as single verbatim no-op toggle
-      // ids (`;` is not a separator there), so promoting a sibling to a
-      // standalone token (`swarm`) would widen disable scope in a child.
-      // Kept sub-tokens stay verbatim (no dedup/edge-strip); only
-      // Realm-like sub-tokens (and empty separator artifacts between kept
-      // sub-tokens) drop. A cluster with no kept sub-token drops whole.
+      // F-5 round-4: rebuild per primary token (`[,\s]+`-delimited), kept
+      // verbatim. A token containing `;` is one token parent-side (`;` is
+      // not a separator there), so a non-Realm `;` token survives whole and
+      // verbatim (`swarm;realm,core` -> `swarm;realm,core`, `swarm;` ->
+      // `swarm;`), receiving in the child exactly the single verbatim token
+      // the parent applied; only a whole Realm-like token drops.
       const keptClusters: {
         text: string;
         clusterSeparator: string;
@@ -160,12 +158,9 @@ export function stripRealmDisableEnvKeys(result: Record<string, string | undefin
         const leadingSeparator = previousSeparator;
         previousSeparator = separator;
         if (token.length === 0) continue;
-        // F-7: drop any `;`-cluster whole. Emitting `swarm;`/`;other`
-        // verbatim promotes siblings to real toggles in downstream
-        // consumers that split/trim on `;`, widening scope vs the
-        // parent's single no-op token; the cluster was one no-op token
-        // parent-side, so dropping it loses no real toggle.
-        if (token.includes(";")) continue;
+        // F-5 round-4: judge the whole `[,\s]+` token (including any `;`)
+        // exactly as the parent collector recorded it; a non-Realm token
+        // is kept verbatim below, a whole Realm-like token drops.
         if (isRealmLikeBulkToken(token)) continue;
         keptClusters.push({ text: token, clusterSeparator: separator, leadingSeparator });
       }
@@ -219,10 +214,10 @@ export function stripRealmDisableEnvKeys(result: Record<string, string | undefin
     // key) BEFORE assigning the canonical value, else the delete would
     // remove the just-assigned kept tokens.
     for (const key of undefinedBulkKeys) delete result[key];
-    // Rebuilt values never end in a separator (separators are only emitted
-    // between kept tokens/sub-tokens), so no trailing strip is needed; a
-    // trailing `;` from the source (`swarm;`, `;swarm;`) drops with its
-    // empty sub-token (F-4 fail-closed).
+    // Rebuilt values never end in a `[,\s]` separator (separators are only
+    // emitted between kept tokens), so no trailing strip is needed; a
+    // trailing `;` is part of a kept verbatim token (`swarm;`, `;swarm;`)
+    // and stays (F-5 round-4).
     result[REALM_DISABLE_CONNECTORS_ENV_KEY] = bulkValue;
   } else {
     // F-7: no kept token (realm-only, empty/whitespace/separator-only,
@@ -427,7 +422,17 @@ export function resolveRealmMode(
       }
     }
   }
-  const runtime = runtimeEnvClaimFromEnv(env);
+  // F-4 round-4: only canonical `development` unlocks off, matching the
+  // canonical-only `requested` above. A case-variant `development` runtime
+  // alone must not honour a canonical off; non-development variant claims
+  // still fail closed via the safest-mode claim.
+  const runtimeClaim = runtimeEnvClaimFromEnv(env);
+  const runtime: RuntimeEnvName =
+    runtimeClaim === "development" && normalizeRuntimeEnv(env[RUNTIME_ENV_KEY]) === "development"
+      ? "development"
+      : runtimeClaim === "development"
+        ? "production"
+        : runtimeClaim;
 
   if (requested === undefined && rawRequested !== undefined && rawRequested.trim().length > 0) {
     notes.push(`KANBANOS_REALM=${rawRequested.trim()} ignored: expected on, read_only or off`);
@@ -519,7 +524,16 @@ export function resolveRealmEnvOverlay(
       }
     }
   }
-  const runtime = runtimeEnvClaimFromEnv(env);
+  // Canonical-only development gate (same as `resolveRealmMode`): a
+  // variant-only `development` runtime must not honour an `off` claim;
+  // non-development variant claims still fail closed via the safest claim.
+  const runtimeClaim = runtimeEnvClaimFromEnv(env);
+  const runtime: RuntimeEnvName =
+    runtimeClaim === "development" && normalizeRuntimeEnv(env[RUNTIME_ENV_KEY]) === "development"
+      ? "development"
+      : runtimeClaim === "development"
+        ? "production"
+        : runtimeClaim;
 
   // F-4: same alsoOn fail-closed guard as `resolveRealmMode`: conflicting
   // on+off variants must not honour the dev-only off through the overlay
