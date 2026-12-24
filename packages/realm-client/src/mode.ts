@@ -229,7 +229,11 @@ export function stripRealmDisableEnvKeys(result: Record<string, string | undefin
     // F-7: no kept token (realm-only, empty/whitespace/separator-only,
     // or undefined-only): delete every bulk key uniformly. `''` is not
     // equivalent to unset downstream, and assigning it would resurrect a
-    // canonical key the input never carried under that name.
+    // canonical key the input never carried under that name. Defined
+    // values (including separator-only `,,`, whose tokens are all empty
+    // so `keptClusters`/`bulkValue` stay empty despite
+    // `sawBulkDisableList`) were already deleted per-key above; only
+    // present-but-undefined keys remain for this loop.
     for (const key of undefinedBulkKeys) delete result[key];
   }
 }

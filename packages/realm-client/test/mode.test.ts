@@ -834,12 +834,24 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
     expect("kanbanos_disable_connectors" in variant).toBe(false);
     const canonical = applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: undefined }, plan);
     expect(REALM_DISABLE_CONNECTORS_ENV_KEY in canonical).toBe(false);
-    for (const bulk of ["", "  ", "realm", "_REALM_"]) {
+    for (const bulk of ["", "  ", "realm", "_REALM_", ",,", " , , ", ", realm,,"]) {
       expect(
         REALM_DISABLE_CONNECTORS_ENV_KEY in
           applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: bulk }, plan),
       ).toBe(false);
     }
+    // F-4: separator-only keys (canonical or variant) are deleted per-key,
+    // never resurrected as present-but-empty, and do not drop a kept sibling.
+    expect(
+      REALM_DISABLE_CONNECTORS_ENV_KEY in
+        applyRealmEnvOverlay({ kanbanos_disable_connectors: ",," }, plan),
+    ).toBe(false);
+    expect(
+      applyRealmEnvOverlay(
+        { KANBANOS_DISABLE_CONNECTORS: ",,", kanbanos_disable_connectors: "swarm" },
+        plan,
+      )[REALM_DISABLE_CONNECTORS_ENV_KEY],
+    ).toBe("swarm");
     // Realm-only with an undefined sibling: same deleted outcome.
     expect(
       REALM_DISABLE_CONNECTORS_ENV_KEY in
