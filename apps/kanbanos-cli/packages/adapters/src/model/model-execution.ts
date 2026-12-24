@@ -1422,8 +1422,10 @@ export function createOllamaChatFetch(
       expectedOrigin = normalizedOllamaOrigin(expectedParsed);
     }
     const isLoopbackHost = isOllamaLoopbackHost(parsed.hostname);
+    // F-34: trailing-dot hostname (https://ollama.com./v1) is the same
+    // cloud origin — normalize like normalizedOllamaOrigin/pins do.
     const isCloudOrigin =
-      parsed.protocol === "https:" && parsed.port === "" && parsed.hostname === "ollama.com" && parsed.username === "" && parsed.password === "" && (expectedOrigin === undefined || normalizedOllamaOrigin(parsed) === expectedOrigin);
+      parsed.protocol === "https:" && parsed.port === "" && (parsed.hostname.endsWith(".") ? parsed.hostname.slice(0, -1) : parsed.hostname) === "ollama.com" && parsed.username === "" && parsed.password === "" && (expectedOrigin === undefined || normalizedOllamaOrigin(parsed) === expectedOrigin);
     // Keyless loopback requires a provenance pin: a trusted caller's explicit
     // expectedBaseUrl, else the local KANBANOS_OLLAMA_BASE_URL env var; the
     // request origin must equal that pin exactly (and stay on Ollama's
@@ -1519,8 +1521,8 @@ export function createOllamaChatFetch(
       } catch (error) {
         // F-34: rebuild when the body was already read (cloudRawBody) even
         // if the stripper made no change, like the Azure/Vertex shims.
-        if (strippedBody === undefined && cloudRawBody === undefined) throw error;
-        const rebuildInit: RequestInit & { duplex?: string } = { ...overrides, body: strippedBody ?? cloudRawBody, method: init?.method ?? input.method, signal: init?.signal ?? input.signal, mode: init?.mode ?? input.mode, credentials: init?.credentials ?? input.credentials, cache: init?.cache ?? input.cache, referrer: init?.referrer ?? input.referrer, referrerPolicy: init?.referrerPolicy ?? input.referrerPolicy, integrity: init?.integrity ?? input.integrity, keepalive: init?.keepalive ?? input.keepalive } as RequestInit;
+        if (strippedBody === undefined && cloudRawBody === undefined && init?.body === undefined && init?.method === undefined) throw error;
+        const rebuildInit: RequestInit & { duplex?: string } = { ...overrides, body: strippedBody ?? cloudRawBody ?? init?.body, method: init?.method ?? input.method, signal: init?.signal ?? input.signal, mode: init?.mode ?? input.mode, credentials: init?.credentials ?? input.credentials, cache: init?.cache ?? input.cache, referrer: init?.referrer ?? input.referrer, referrerPolicy: init?.referrerPolicy ?? input.referrerPolicy, integrity: init?.integrity ?? input.integrity, keepalive: init?.keepalive ?? input.keepalive } as RequestInit;
         delete (rebuildInit as Record<string, unknown>)["duplex"];
         builtRequest = new Request(rawUrl, rebuildInit);
       }

@@ -1003,8 +1003,8 @@ export function createGoogleVertexFetch(
       } catch (error) {
         // F-32: Request body consumed via clone().text()/stream replay can
         // throw disturbed/locked; rebuild from URL with merged overrides.
-        if (forwardedBody === undefined && rawBodyText === undefined) throw error;
-        request = new Request(url, { ...overrides, body: forwardedBody ?? rawBodyText, method: init?.method ?? input.method, signal: init?.signal ?? input.signal, mode: init?.mode ?? input.mode, credentials: init?.credentials ?? input.credentials, cache: init?.cache ?? input.cache, referrer: init?.referrer ?? input.referrer, referrerPolicy: init?.referrerPolicy ?? input.referrerPolicy, integrity: init?.integrity ?? input.integrity, keepalive: init?.keepalive ?? input.keepalive } as RequestInit);
+        if (forwardedBody === undefined && rawBodyText === undefined && init?.body === undefined && init?.method === undefined) throw error;
+        request = new Request(url, { ...overrides, body: forwardedBody ?? rawBodyText ?? init?.body, method: init?.method ?? input.method, signal: init?.signal ?? input.signal, mode: init?.mode ?? input.mode, credentials: init?.credentials ?? input.credentials, cache: init?.cache ?? input.cache, referrer: init?.referrer ?? input.referrer, referrerPolicy: init?.referrerPolicy ?? input.referrerPolicy, integrity: init?.integrity ?? input.integrity, keepalive: init?.keepalive ?? input.keepalive } as RequestInit);
       }
       request.headers.delete("x-goog-api-key");
       request.headers.delete(VERTEX_PROJECT_HEADER);

@@ -325,7 +325,7 @@ describe("credentialEntryResult — azure validation", () => {
   });
 
   it("rejects whitespace in the apiKey", () => {
-    for (const apiKey of ["azure key", "azure\nkey", "azure\tkey", " azure-key-123", "azure-key-123\r\n"]) {
+    for (const apiKey of ["azure key", "azure\nkey", "azure\tkey", " azure-key-123", "azure-key-123\r\n", "azure-key-\u00e9", "azure\u0080key", "azure\u007fkey"]) {
       expect(() =>
         credentialEntryResult(azureFlow({ ...validFields, apiKey }), NOW_MS),
       ).toThrow(/apiKey is invalid/);

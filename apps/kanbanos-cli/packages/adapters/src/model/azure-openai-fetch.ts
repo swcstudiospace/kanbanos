@@ -377,7 +377,6 @@ export function createAzureOpenAIResponsesFetch(
     if (input instanceof Request) {
       // fetch(Request, init) 语义：init 中已定义的字段覆盖 Request，其余字段保留；
       // headers 传已合并表（勿直传 init，否则整表覆盖丢失 api-key 等注入头）。
-      const request = new Request(url, input);
       const overrides: RequestInit & { duplex?: string } = { headers };
       const record = init as Record<string, unknown> | undefined;
       for (const key of ["method", "body", "signal", "mode", "credentials", "cache", "redirect", "referrer", "referrerPolicy", "integrity", "keepalive", "duplex"] as const) {
@@ -390,13 +389,19 @@ export function createAzureOpenAIResponsesFetch(
       }
       let overridden: Request;
       try {
+        // F-32: first construction inside the try too (like Bedrock/Kiro/
+        // Vertex/Ollama), so a disturbed/locked Request body falls into
+        // the rebuild below instead of throwing here.
+        const request = new Request(url, input);
         overridden = new Request(request, overrides as RequestInit);
       } catch (error) {
         // F-32: original Request body consumed via clone().text()/stream
         // replay can make Request construction throw disturbed/locked;
-        // rebuild from URL with merged headers and replayed body.
-        if (forwardedBody === undefined && rawBodyText === undefined) throw error;
-        overridden = new Request(url, { ...overrides, body: forwardedBody ?? rawBodyText, method: init?.method ?? input.method, signal: init?.signal ?? input.signal, mode: init?.mode ?? input.mode, credentials: init?.credentials ?? input.credentials, cache: init?.cache ?? input.cache, referrer: init?.referrer ?? input.referrer, referrerPolicy: init?.referrerPolicy ?? input.referrerPolicy, integrity: init?.integrity ?? input.integrity, keepalive: init?.keepalive ?? input.keepalive } as RequestInit);
+        // rebuild from URL with merged headers and replayed body. Also
+        // rebuild when init supplies method/body overrides the rebuild
+        // can use even if no body was read/replayed.
+        if (forwardedBody === undefined && rawBodyText === undefined && init?.body === undefined && init?.method === undefined) throw error;
+        overridden = new Request(url, { ...overrides, body: forwardedBody ?? rawBodyText ?? init?.body, method: init?.method ?? input.method, signal: init?.signal ?? input.signal, mode: init?.mode ?? input.mode, credentials: init?.credentials ?? input.credentials, cache: init?.cache ?? input.cache, referrer: init?.referrer ?? input.referrer, referrerPolicy: init?.referrerPolicy ?? input.referrerPolicy, integrity: init?.integrity ?? input.integrity, keepalive: init?.keepalive ?? input.keepalive } as RequestInit);
       }
       overridden.headers.delete("authorization");
       return underlying(overridden);

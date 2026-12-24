@@ -314,7 +314,10 @@ export function credentialEntryResultSync(
     // the runtime decoder: requireField trims, so testing only the trimmed
     // value would silently canonicalize padded key material.
     const rawAzureApiKey = flow.fields["apiKey"] ?? "";
-    if (rawAzureApiKey !== azureApiKey || /[\s\u0000-\u001f\u007f]/.test(rawAzureApiKey)) {
+    // F-33: printable ASCII only (same charset as the runtime decoder
+    // /[^!-~]/ in azure-openai-fetch): a non-ASCII key must be rejected
+    // at login, not materialize and then fail every fetch as malformed.
+    if (rawAzureApiKey !== azureApiKey || /[^!-~]/.test(rawAzureApiKey)) {
       throw new AuthError("invalid_credential", "apiKey is invalid");
     }
     const rawTenantHost = values["tenantHost"]!;

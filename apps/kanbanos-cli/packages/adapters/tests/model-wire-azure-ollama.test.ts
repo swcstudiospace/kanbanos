@@ -387,6 +387,10 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     let seenRequest: Request | undefined;
     const shim2 = createOllamaChatFetch(vi.fn<typeof fetch>(async (input) => { seenRequest = new Request(input); return Response.json({}); }), { apiKey: "real-cloud-key", expectedBaseUrl: "https://ollama.com/v1" });
     await shim2(new Request("https://ollama.com/v1/chat/completions", { method: "POST", body: '{"prompt":"hi"}', redirect: "follow", headers: { authorization: "Bearer [REDACTED]" } }));
+    // F-34: trailing-dot cloud host is the same origin when it matches the pin.
+    const dotShim = createOllamaChatFetch(vi.fn<typeof fetch>(async (input) => { seenRequest = new Request(input); return Response.json({}); }), { apiKey: "real-cloud-key", expectedBaseUrl: "https://ollama.com./v1" });
+    await dotShim(new Request("https://ollama.com./v1/chat/completions", { method: "POST", body: '{"prompt":"hi"}' }));
+    expect(seenRequest).toBeDefined();
     expect(seenRequest?.redirect).toBe("error");
     expect(seenRequest?.headers.get("authorization")).toBe("Bearer [REDACTED]");
     expect(await seenRequest?.text()).toBe('{"prompt":"hi"}');
