@@ -2,6 +2,7 @@ import { CONNECTOR_IDS, type ConnectorId, type ConnectorSnapshot, type Connector
 import { kanbanosToolkitSnapshotSchema } from "@kanbanos/shared";
 import { describe, expect, it, vi } from "vitest";
 import { getToolkitSnapshot, hasLiveSubstrateMcpEntry, isLiveSubstrateMcpEntryStillPresent, receiveSubstrateSteering, toggleToolkitTool } from "../src/kanbanos-protocol/toolkit.js";
+import { KanbanOSProtocolAgentServer } from "../src/kanbanos-protocol/server.js";
 import type {
   KanbanOSProtocolAgentServerContext,
   KanbanOSProtocolToolkitPort,
@@ -294,5 +295,29 @@ describe("toolkit/toggle", () => {
   it("rejects an unknown tool id and a missing source", async () => {
     await expect(toggleToolkitTool(contextWith(), { tool: "poteto", enabled: true, source: "ui" })).rejects.toMatchObject({ code: -32602 });
     await expect(toggleToolkitTool(contextWith(), { tool: "core", enabled: true })).rejects.toMatchObject({ code: -32602 });
+  });
+});
+
+describe("refreshSessionMcpTrust trusted reload (F-1)", () => {
+  function trustedServer(live: unknown) {
+    const server = new KanbanOSProtocolAgentServer({ createKanbanOSApp: vi.fn() });
+    const context = (server as unknown as { context: KanbanOSProtocolAgentServerContext }).context;
+    context.substrate = {
+      attachStatus: () => [{ state: "attached" }],
+      hasVerifiedAttach: () => true,
+      isReverifyInFlight: () => false,
+    } as unknown as KanbanOSProtocolAgentServerContext["substrate"];
+    const record = { app: { reloadWorkspaceMcpTrust: async () => undefined, listMcpServers: async () => live } };
+    context.sessions.set("s1", record as never);
+    return server;
+  }
+
+  it("succeeds when the trusted reload leaves no live substrate entry (spec absent-entry state)", async () => {
+    await expect(trustedServer({}).refreshSessionMcpTrust("s1")).resolves.toBeUndefined();
+  });
+
+  it("retries when a live 7410 substrate entry survives the trusted reload", async () => {
+    const live = { substrate: { type: "http", url: "http://127.0.0.1:7410/" } };
+    await expect(trustedServer(live).refreshSessionMcpTrust("s1")).rejects.toThrow(/still live after trusted reload/);
   });
 });

@@ -423,9 +423,15 @@ export class KanbanOSProtocolAgentServer {
         ]);
       } finally { if (timer !== undefined) clearTimeout(timer); }
     };
-    // F-4: the trusted path must prove enrollment — a reload that resolves
-    // with the substrate entry absent (e.g. prepare-failure strip serving
-    // last-good) is a failure the caller retries, not a success.
+    // F-4: the trusted path must prove the spec's absent-entry state — until
+    // the §7 Main proxy entry lands, resolveEffectiveMcpConfiguration removes
+    // built-in 7410 entries whenever substrateEnabled is defined (true on
+    // verified attach) and no production code merges a replacement, so a
+    // correct trusted reload leaves NO live substrate entry. A still-live
+    // entry (e.g. prepare-failure strip serving last-good, or a stale pooled
+    // connection not yet disconnected) is a failure the caller retries,
+    // not a success; requiring a live entry here could only pass on that
+    // stale connection and would wedge the entrypoint in reload retries.
     const verifyTrustedLive = async (): Promise<void> => {
       if (typeof record.app.listMcpServers !== "function") {
         throw new Error(`refreshSessionMcpTrust: listMcpServers unavailable; cannot verify substrate enrollment for session ${sessionId}`);
@@ -433,7 +439,7 @@ export class KanbanOSProtocolAgentServer {
       const liveNow = await boundedApp(() => record.app.listMcpServers!(), "listMcpServers");
       assertCurrent();
       if (!isTrustedNow()) throw new Error(`refreshSessionMcpTrust: verified attach expired for session ${sessionId}; retry`);
-      if (!hasLiveSubstrateMcpEntry(liveNow)) throw new Error(`refreshSessionMcpTrust: substrate MCP entry absent after trusted reload for session ${sessionId}; retry`);
+      if (hasLiveSubstrateMcpEntry(liveNow)) throw new Error(`refreshSessionMcpTrust: substrate MCP entry still live after trusted reload for session ${sessionId}; retry`);
     };
     let disconnectError: unknown;
     if (substrate !== undefined && !trustedAtEntry) {

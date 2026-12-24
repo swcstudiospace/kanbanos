@@ -1591,10 +1591,17 @@ export async function runKanbanOSProtocolAgent(
                     void (async () => {
                       try {
                         await withSubstrateTimeout(serverForCleanup?.evictSessionForFailedMcpRevocation(status.sessionId, epoch));
-                        if (substrateMcpEpochBySession.get(status.sessionId) !== epoch) return;
-                        if ((substrateMcpTrustedBySession.get(status.sessionId) ?? false) === trusted) {
-                          substrateMcpTrustedBySession.delete(status.sessionId);
-                          substrateMcpEpochBySession.delete(status.sessionId);
+                        // F-2: successful eviction already deleted this epoch via
+                        // substratePort.endSession — an absent epoch is success
+                        // (main-path parity), not reuse. Only a different epoch
+                        // (reused id) means a newer incarnation owns the markers.
+                        {
+                          const currentEpoch = substrateMcpEpochBySession.get(status.sessionId);
+                          if (currentEpoch !== undefined && currentEpoch !== epoch) return;
+                          if ((substrateMcpTrustedBySession.get(status.sessionId) ?? false) === trusted) {
+                            substrateMcpTrustedBySession.delete(status.sessionId);
+                            substrateMcpEpochBySession.delete(status.sessionId);
+                          }
                         }
                         substrateEvictionPendingBySession.delete(status.sessionId);
                       } catch (retryError) {
