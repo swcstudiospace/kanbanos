@@ -502,6 +502,16 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     expect(removeSubstrateMcpEntry({ substrate: stdio } as never)).toEqual({ substrate: stdio });
   });
 
+  it("callable entries are classified like objects (7410/bearer/distinct)", () => {
+    const fn7410 = Object.assign(() => undefined, { type: "http", url: "http://127.0.0.1:7410/" });
+    expect(isProvablyLiveSubstrateMcpEntry(fn7410)).toBe(true);
+    expect(removeSubstrateMcpEntry({ substrate: fn7410 } as never)).toEqual({});
+    const fnBearer = Object.assign(() => undefined, { type: "http", url: "http://127.0.0.1:9999/", headers: { Authorization: "Bearer ${SUBSTRATE_TOKEN}" } });
+    expect(isProvablyLiveSubstrateMcpEntry(fnBearer)).toBe(true);
+    const fnDistinct = Object.assign(() => undefined, { type: "http", url: "http://127.0.0.1:9999/" });
+    expect(removeSubstrateMcpEntry({ substrate: fnDistinct } as never).substrate).toBe(fnDistinct);
+  });
+
   it("F-94/95/96/97: whitespace command, alternate 7410 URL, terminal status, renamed entries", () => {
     expect(isProvablyLiveSubstrateMcpEntry({ type: "http", url: "http://127.0.0.1:7410/", command: " " })).toBe(true);
     expect(removeSubstrateMcpEntry({ substrate: { type: "http", url: "http://127.0.0.1:7410/", command: " " } } as never)).toEqual({});

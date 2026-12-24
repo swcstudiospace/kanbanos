@@ -79,11 +79,21 @@ function isSubstrateBearer(entry: Record<string, unknown>, opts?: SubstrateToken
   // F-88: any nested shape — headers array-of-pairs, env map key/value, args.
   const visit = (value: unknown, seen: Set<object>): boolean => {
     if (typeof value === "string") return /substrate_token/i.test(value) || tokenValueMatches(value, opts);
-    if (value === null || typeof value !== "object") return false;
+    if (value === null || (typeof value !== "object" && typeof value !== "function")) return false;
     if (seen.has(value)) return false;
     seen.add(value);
     try {
       if (Array.isArray(value)) return value.some((item) => visit(item, seen));
+      if (typeof value === "function") {
+        // Callable entries: walk own properties (incl. non-enumerable), skipping intrinsic poison getters.
+        return Reflect.ownKeys(value).some((k) => {
+          if (k === "arguments" || k === "caller") return false;
+          if (typeof k === "string" && (/substrate_token/i.test(k) || tokenValueMatches(k, opts))) return true;
+          let val: unknown;
+          try { val = (value as unknown as Record<PropertyKey, unknown>)[k]; } catch { return true; }
+          return visit(val, seen);
+        });
+      }
       for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
         if (/substrate_token/i.test(key) || tokenValueMatches(key, opts) || visit(val, seen)) return true;
       }
@@ -118,7 +128,7 @@ function urlTargetsBuiltIn7410(url: string): boolean {
 }
 
 export function isBuiltInSubstrateMcpEntry(value: unknown, opts?: SubstrateTokenMatchOptions): boolean {
-  if (value === null || typeof value !== "object") return false;
+  if (value === null || (typeof value !== "object" && typeof value !== "function")) return false;
   const entry = value as Record<string, unknown>;
   const transport = entryTransport(entry);
   // F-3: URL/bearer take precedence over a spurious `command` on http-shaped
@@ -141,7 +151,7 @@ export function isBuiltInSubstrateMcpEntry(value: unknown, opts?: SubstrateToken
  * substrate bearer (even under a distinct URL), or a URL-less
  * connected/connecting projection over an explicit remote transport. */
 export function isProvablyLiveSubstrateMcpEntry(value: unknown, opts?: SubstrateTokenMatchOptions): boolean {
-  if (value === null || typeof value !== "object") return false;
+  if (value === null || (typeof value !== "object" && typeof value !== "function")) return false;
   const entry = value as Record<string, unknown>;
   const status = typeof entry["status"] === "string" ? entry["status"].trim().toLowerCase() : undefined;
   if (status !== undefined && status !== "connected" && status !== "connecting") return false;

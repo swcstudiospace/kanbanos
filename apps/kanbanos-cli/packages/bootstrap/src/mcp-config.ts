@@ -382,7 +382,7 @@ export function resolveEffectiveMcpConfiguration(input: {
   // MCP client unscrubbed by reference.
   const containsTokenReference = (value: unknown, detectionSeen: Set<object>): boolean => {
     if (typeof value === "string") return referencesSubstrateToken(value);
-    if (value === null || typeof value !== "object") return false;
+    if (value === null || (typeof value !== "object" && typeof value !== "function")) return false;
     if (detectionSeen.has(value)) return false;
     detectionSeen.add(value);
     try {
@@ -391,6 +391,7 @@ export function resolveEffectiveMcpConfiguration(input: {
       if (value instanceof Set) return [...value.values()].some((item) => containsTokenReference(item, detectionSeen));
       // F-10: walk own keys incl. non-enumerable/getter values (fail closed on throwing getters) — enumerable-only walks missed Map-key objects and getter-carried references.
       return Reflect.ownKeys(value).some((k) => {
+        if (typeof value === "function" && (k === "arguments" || k === "caller")) return false;
         if (typeof k === "string" && referencesSubstrateToken(k)) return true;
         let val: unknown;
         try { val = (value as Record<PropertyKey, unknown>)[k]; } catch { return true; }
@@ -401,7 +402,12 @@ export function resolveEffectiveMcpConfiguration(input: {
   type Scrub = { keep: true; value: unknown; changed: boolean; lost: boolean } | { keep: false; changed: true; lost: boolean };
   const scrubValue = (value: unknown, seen: Set<object>, inCredentialMap = false): Scrub => {
     if (typeof value === "string") return referencesSubstrateToken(value) ? { keep: false, changed: true, lost: true } : { keep: true, value, changed: false, lost: false };
-    if (value === null || typeof value !== "object") return { keep: true, value, changed: false, lost: false };
+    if (value === null || (typeof value !== "object" && typeof value !== "function")) return { keep: true, value, changed: false, lost: false };
+    if (typeof value === "function") {
+      return containsTokenReference(value, new Set())
+        ? { keep: false, changed: true, lost: true }
+        : { keep: true, value, changed: false, lost: false };
+    }
     if (seen.has(value)) return { keep: true, value, changed: false, lost: false };
     seen.add(value);
     try {
@@ -435,7 +441,7 @@ export function resolveEffectiveMcpConfiguration(input: {
         const childInCredential = inCredentialMap || key.toLowerCase() === "headers" || key.toLowerCase() === "env";
         const r = scrubValue(val, seen, childInCredential);
         if (!r.keep) { changed = true; lost = true; continue; }
-        out[key] = r.value;
+        Object.defineProperty(out, key, { value: r.value, writable: true, enumerable: true, configurable: true });
         changed ||= r.changed;
         lost ||= r.lost;
       }

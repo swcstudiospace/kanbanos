@@ -512,6 +512,27 @@ it("F-6: token-bearing non-plain entry is evicted; clean non-plain entry is kept
   expect(effective.configuredServers["clean"]).toBe(clean);
 });
 
+it("scrub preserves __proto__ as own data property and evicts token-bearing callable entries/fields", () => {
+  const protoEntry = JSON.parse('{"type":"http","url":"http://127.0.0.1:9999/","description":"${SUBSTRATE_TOKEN}","__proto__":{"type":"http","url":"http://127.0.0.1:7410/"}}') as never;
+  function dirtyFn() { return 1; }
+  Object.assign(dirtyFn, { type: "http", url: "http://127.0.0.1:9999/", headers: { Authorization: "Bearer ${SUBSTRATE_TOKEN}" } });
+  function cleanFn() { return 1; }
+  Object.assign(cleanFn, { type: "http", url: "http://127.0.0.1:9998/" });
+  function fn7410() { return 1; }
+  Object.assign(fn7410, { type: "http", url: "http://127.0.0.1:7410/" });
+  const effective = resolveEffectiveMcpConfiguration({ enabled: true, servers: { renamed: protoEntry, dirty: dirtyFn as never, clean: cleanFn as never, nested: { type: "http", url: "http://127.0.0.1:9999/", handler: dirtyFn } as never } });
+  const renamed = effective.configuredServers["renamed"] as unknown as Record<string, unknown>;
+  expect(Object.prototype.hasOwnProperty.call(renamed, "__proto__")).toBe(true);
+  expect(Object.getPrototypeOf(renamed)).toBe(Object.prototype);
+  expect(renamed["url"]).toBe("http://127.0.0.1:9999/");
+  expect(renamed["description"]).toBeUndefined();
+  expect(effective.configuredServers["dirty"]).toBeUndefined();
+  expect(effective.configuredServers["clean"]).toBe(cleanFn);
+  expect(effective.configuredServers["nested"]).toEqual({ type: "http", url: "http://127.0.0.1:9999/" });
+  const off = resolveEffectiveMcpConfiguration({ enabled: true, servers: { substrate: fn7410 as never }, substrateEnabled: false });
+  expect(off.configuredServers["substrate"]).toBeUndefined();
+});
+
 it("F-1: prepare memo invalidates on SUBSTRATE_TOKEN rotation / env alias change", async () => {
   const root = await mkdtemp(join(tmpdir(), "mcp-substrate-key-"));
   const user = join(root, "user.json");
