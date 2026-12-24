@@ -54,11 +54,16 @@ function readAll(): Record<string, LinearColumnStateOverrides> {
   return parseAll(readSafeLocalStorage(STORAGE_KEY));
 }
 
+// F-23: frozen — this singleton is handed to every scope/consumers via
+// snapshotFor, readLinearColumnStateOverrides and the server snapshot; a
+// mutation must never corrupt it.
+const EMPTY_OVERRIDES: LinearColumnStateOverrides = Object.freeze({});
+
 export function readLinearColumnStateOverrides(
   workspacePath: string,
   workspaceIdentity?: string,
 ): LinearColumnStateOverrides {
-  return readAll()[workspaceKey(workspacePath, workspaceIdentity)] ?? {};
+  return readAll()[workspaceKey(workspacePath, workspaceIdentity)] ?? EMPTY_OVERRIDES;
 }
 
 export function writeLinearColumnStateOverrides(
@@ -80,9 +85,6 @@ export function writeLinearColumnStateOverrides(
 // useSyncExternalStore (cached snapshot per raw value) instead of reading
 // it impurely in render. Same-tab writes notify directly; other tabs
 // arrive via the window "storage" event.
-// F-23: frozen — this singleton is handed to every scope/consumers via
-// snapshotFor and the server snapshot; a mutation must never corrupt it.
-const EMPTY_OVERRIDES: LinearColumnStateOverrides = Object.freeze({});
 const listeners = new Set<() => void>();
 let cachedRaw: string | null | undefined;
 let cachedAll: Record<string, LinearColumnStateOverrides> | undefined;

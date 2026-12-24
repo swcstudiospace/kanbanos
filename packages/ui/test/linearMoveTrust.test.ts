@@ -224,9 +224,10 @@ describe("linearMoveTrust", () => {
   it("F-23/F-26: EMPTY_OVERRIDES snapshot is frozen; boolean writer is void-compatible", () => {
     installStorage();
     const empty = readLinearColumnStateOverrides("/missing");
-    expect(Object.isFrozen(empty) || empty).toBeTruthy();
+    expect(Object.isFrozen(empty)).toBe(true);
+    expect(readLinearColumnStateOverrides("/missing")).toBe(empty);
     const fireAndForget: (k: string, v: string) => void = writeSafeLocalStorage;
-    expect(fireAndForget("k", "v")).toBeUndefined();
+    expect(() => fireAndForget("k", "v")).not.toThrow();
     expect(writeSafeLocalStorage("k", "v")).toBe(true);
     // F-25: non-empty cached per-scope objects are frozen too, so a consumer
     // mutating a snapshot cannot corrupt later reads.
