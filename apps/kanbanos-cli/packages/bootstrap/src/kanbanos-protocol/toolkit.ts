@@ -152,12 +152,12 @@ export async function toggleToolkitTool(
             live !== null && typeof live === "object"
               ? (live as Record<string, unknown>)["substrate"]
               : undefined;
-          // F-2: the real listMcpServers() projection is McpServerStatus
-          // {status,transport,toolCount,updatedAt} — no URL, and the auto-merged built-in
-          // entry carries no bearerTokenEnvVar. isBuiltInSubstrateMcpEntry now fails
-          // closed for URL-less non-stdio transports (stdio or a URL-bearing distinct
-          // address is kept), so a still-live built-in entry is provablyLive here and a
-          // surviving entry can no longer report applied=true.
+          // F-3: the real listMcpServers() projection is McpServerStatus
+          // {status,transport,toolCount,updatedAt} — no URL. A URL-less entry cannot
+          // prove built-in provenance (a user substrate entry on a distinct
+          // non-7410 port looks identical), so only a URL-provable loopback-7410
+          // entry is provablyLive/evictable here; URL-less entries are kept and
+          // never evict the whole session.
           if (entry !== undefined && entry !== null && isBuiltInSubstrateMcpEntry(entry)) {
             throw Object.assign(new Error("substrate MCP entry still live after toggle-off reload"), {
               provablyLive: true as const,

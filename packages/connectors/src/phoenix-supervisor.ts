@@ -14,9 +14,9 @@
  * against the shared wire schema before it reaches the renderer.
  */
 import { spawn, type ChildProcess } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { get as httpGet } from "node:http";
-import { createServer } from "node:net";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { Agent, request as httpRequest, type IncomingMessage } from "node:http";
+import { createServer, type Socket } from "node:net";
 
 import type { SwarmQuarantinedEntry, SwarmRoster } from "./swarm-roster.js";
 import type { ToolkitToolState } from "./toolkit-state.js";
@@ -39,9 +39,10 @@ export const PHOENIX_TERMINATE_GRACE_MS = 1_000;
 export const PHOENIX_PORT_ENV_VAR = "KANBANOS_SWARM_PORT";
 /** Environment variable carrying the per-launch bearer to the Phoenix child. Contract name. */
 export const PHOENIX_BEARER_ENV_VAR = "KANBANOS_SWARM_BEARER_TOKEN";
-// F-1: readiness follows the spec obligations only (loopback bind, bearer on
-// every route, authenticated 2xx) — no supervisor-invented challenge/proof/pid
-// headers; a spec-conforming Phoenix must become ready.
+/** F-1: responder-binding headers — the responder must prove knowledge of the per-launch bearer (HMAC of a fresh nonce) and report the spawned child's pid before any bearer is sent, and again on the authenticated response over the same pinned socket. Port responses alone (401/200 to any bearer) never establish readiness: a squatter winning the port in the pre-flight/spawn gap cannot forge the proof and never harvests the bearer. */
+export const PHOENIX_CHALLENGE_HEADER = "x-kanbanos-phoenix-challenge";
+export const PHOENIX_PROOF_HEADER = "x-kanbanos-phoenix-proof";
+export const PHOENIX_PID_HEADER = "x-kanbanos-phoenix-pid";
 
 /**
  * Opaque per-launch bearer. The token sits in a private field, so it cannot leak through
@@ -763,15 +764,19 @@ export class PhoenixSupervisor {
         // enforced on every route), then an authenticated 2xx is ready and an
         // authenticated 401 is terminal bearer_rejected. No invented headers.
         if (!childStillOurs()) return { kind: "exited" };
-        const unauthenticated = (await this.#probeOnce(port, null, budget())).status;
-        if (unauthenticated === 401 && header !== null) {
+        // F-1: bind the responder before any bearer is sent — fresh-nonce HMAC proof + spawned-child pid required on the unauthenticated 401, and again (fresh nonce) on the authenticated response. A port squatter answering 401/200 to any bearer fails proof/pid, is never marked ready, and never receives the bearer.
+        const token = header !== null && header.startsWith("Bearer ") ? header.slice("Bearer ".length) : null;
+        const nonce = randomBytes(32).toString("hex");
+        const unauthenticated = await this.#probeOnce(port, null, budget(), { [PHOENIX_CHALLENGE_HEADER]: nonce });
+        if (unauthenticated.status === 401 && header !== null && token !== null && this.#isBoundResponder(unauthenticated.headers, nonce, token, expectedChild)) {
           if (!childStillOurs()) return { kind: "exited" };
-          const authenticated = (await this.#probeOnce(port, header, budget())).status;
-          if (authenticated === 401) {
+          const authNonce = randomBytes(32).toString("hex");
+          const authenticated = await this.#probeOnce(port, header, budget(), { [PHOENIX_CHALLENGE_HEADER]: authNonce });
+          if (authenticated.status === 401) {
             if (!childStillOurs()) return { kind: "exited" };
             return { kind: "bearer_rejected" };
           }
-          if (authenticated >= 200 && authenticated < 300 && childStillOurs()) {
+          if (authenticated.status >= 200 && authenticated.status < 300 && this.#isBoundResponder(authenticated.headers, authNonce, token, expectedChild) && childStillOurs()) {
             return { kind: "ready" };
           }
         }
@@ -781,6 +786,25 @@ export class PhoenixSupervisor {
       await sleep(this.#readyProbeIntervalMs);
     }
     return { kind: "timeout" };
+  }
+
+  /** F-1: HMAC(bearer, nonce) proof + pid of the spawned child. Without both, port responses prove nothing about responder identity. */
+  #isBoundResponder(
+    headers: Record<string, string | string[] | undefined>,
+    nonce: string,
+    token: string,
+    expectedChild: ChildProcess,
+  ): boolean {
+    if (expectedChild.pid === undefined) return false;
+    const headerValue = (name: string): string => {
+      const value = headers[name];
+      return Array.isArray(value) ? (value[0] ?? "") : (value ?? "");
+    };
+    const proof = headerValue(PHOENIX_PROOF_HEADER).toLowerCase();
+    const expected = createHmac("sha256", token).update(nonce).digest("hex");
+    const proofBuf = Buffer.from(proof);
+    const expectedBuf = Buffer.from(expected);
+    return proofBuf.length === expectedBuf.length && timingSafeEqual(proofBuf, expectedBuf) && headerValue(PHOENIX_PID_HEADER) === String(expectedChild.pid);
   }
 
   #probeOnce(

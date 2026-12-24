@@ -163,6 +163,8 @@ interface SessionRecord {
   verifiedAt: number | undefined;
   /** F-4: a re-verification of an attached session is in flight; retained proof must not wall-clock-expire mid-probe/register. */
   reverifyInFlight: boolean;
+  /** F-2: generation that owns `reverifyInFlight`; a stale attempt only clears/reschedules when it still owns the flag. */
+  reverifyGeneration: number | undefined;
 }
 
 const defaultSchedule: SubstrateScheduler = (run, delayMs) => {
@@ -419,6 +421,7 @@ export class SubstrateSessionRegistry {
       state: "attaching",
       verifiedAt: undefined,
       reverifyInFlight: false,
+      reverifyGeneration: undefined,
     };
     this.#sessions.set(sessionId, record);
     record.state = this.#decide(record);
@@ -466,7 +469,7 @@ export class SubstrateSessionRegistry {
         record.agentId = undefined;
         record.steeringToken = undefined;
         record.verifiedAt = undefined;
-        record.reverifyInFlight = false;
+        this.#clearReverifyInFlight(record);
         record.reachable = undefined;
         record.pending = []; // F-25: no late application after toggle off/on
         record.state = "detached";
@@ -556,6 +559,8 @@ export class SubstrateSessionRegistry {
     const record = this.#sessions.get(request.targetSessionId);
     if (record === undefined) return dropped("unknown-session");
     if (record.state !== "attached") return dropped("detached");
+    // F-5: fail closed once the verified HMAC proof passes the re-verify deadline, even while state is still `attached` (hanging/stuck re-verification must not extend trust).
+    if (!this.#isFreshlyVerified(record)) return dropped("detached");
     if (record.steeringPaused) return dropped("paused");
     const ownAgentId = record.agentId ?? this.#deps.ownAgentId?.(record.sessionId);
     if (ownAgentId !== undefined && request.fromAgentId === ownAgentId) return dropped("self");
@@ -585,6 +590,7 @@ export class SubstrateSessionRegistry {
       (other) =>
         other.sessionId !== record.sessionId &&
         other.state === "attached" &&
+        this.#isFreshlyVerified(other) &&
         other.agentId === request.fromAgentId,
     );
     const ambiguousSender = senderRecords.length > 1;
@@ -627,7 +633,8 @@ export class SubstrateSessionRegistry {
     if (record === undefined || record.pending.length === 0) return [];
     const pending = record.pending;
     record.pending = [];
-    if (record.state !== "attached" || record.steeringPaused) return [];
+    // F-5: pending steering accepted while fresh is discarded if the proof has since expired.
+    if (record.state !== "attached" || record.steeringPaused || !this.#isFreshlyVerified(record)) return [];
     return pending.map((request) => ({
       requestId: request.requestId,
       fromAgentId: request.fromAgentId,
@@ -744,6 +751,19 @@ export class SubstrateSessionRegistry {
     this.#publish(record);
   }
 
+  #clearReverifyInFlight(record: SessionRecord): void {
+    record.reverifyInFlight = false;
+    record.reverifyGeneration = undefined;
+  }
+
+  /** F-2: a superseded in-flight re-verify (e.g. redundant setEnabled(true) bumped generation) must release the flag it owns and schedule a successor, or the session strands `attached` forever with no re-verification. No-op when a successor generation already owns the flag or is already scheduled. */
+  #handleStaleReverify(record: SessionRecord, generation: number): void {
+    if (this.#sessions.get(record.sessionId) !== record) return;
+    if (record.reverifyGeneration !== generation || !record.reverifyInFlight) return;
+    this.#clearReverifyInFlight(record);
+    if (this.#isEnabled() && record.state === "attached") this.#scheduleReverify(record);
+  }
+
   /** F-3: schedule the periodic re-verify anchored to verifiedAt, unless one is already pending/in flight. */
   #scheduleReverify(record: SessionRecord): void {
     if (record.cancelScheduled !== undefined || record.reverifyInFlight) return;
@@ -776,6 +796,7 @@ export class SubstrateSessionRegistry {
     const url = this.#deps.substrateUrl?.() ?? SUBSTRATE_DEFAULT_URL;
 
     if (!this.#isEnabled()) {
+      this.#clearReverifyInFlight(record);
       record.state = "detached";
       this.#publish(record);
       return;
@@ -793,7 +814,7 @@ export class SubstrateSessionRegistry {
       record.agentId = undefined;
       record.verifiedAt = undefined;
       record.steeringToken = undefined;
-      record.reverifyInFlight = false;
+      this.#clearReverifyInFlight(record);
       record.pending = []; // F-2: credential loss discards accepted-before-detach steering
       this.#transition(record); // needs-credentials; re-triggered by notifyCredentialAvailable
       // F-9: keep polling (bounded backoff) so a credential supplied while enabled
@@ -812,6 +833,7 @@ export class SubstrateSessionRegistry {
     const wasAttached =
       record.state === "attached" && record.registered && record.agentId !== undefined;
     record.reverifyInFlight = wasAttached; // F-4: retain verified state while this re-verify is in flight
+    record.reverifyGeneration = wasAttached ? generation : undefined; // F-2: this generation owns the flag
     const previousAgentId = record.agentId;
     const previousSteeringToken = record.steeringToken;
     const clearVerifiedAttach = () => {
@@ -819,7 +841,7 @@ export class SubstrateSessionRegistry {
       record.agentId = undefined;
       record.verifiedAt = undefined;
       record.steeringToken = undefined;
-      record.reverifyInFlight = false;
+      this.#clearReverifyInFlight(record);
       // F-2: detach (failed re-verify/probe/register) discards pending steering
       // accepted before the detach — never applied late after a later reattach.
       record.pending = [];
@@ -842,7 +864,7 @@ export class SubstrateSessionRegistry {
     } catch {
       reachable = false;
     }
-    if (stale()) return;
+    if (stale()) { this.#handleStaleReverify(record, generation); return; }
     record.reachable = reachable;
     if (!reachable) {
       if (wasAttached) clearVerifiedAttach(); // F-85: failed re-verify evicts only now
@@ -886,7 +908,7 @@ export class SubstrateSessionRegistry {
         timeoutMs: SUBSTRATE_REGISTER_TIMEOUT_MS,
         ...(steeringTokenToSend === undefined ? {} : { steeringToken: steeringTokenToSend }),
       });
-      if (stale()) return;
+      if (stale()) { this.#handleStaleReverify(record, generation); return; }
       // F-85: an identical re-registration keeps the existing steering token and
       // publishes nothing (no transition, no MCP-trust refresh / tool flap);
       // only a genuinely new attach (or a changed agentId) rotates + publishes.
@@ -901,11 +923,11 @@ export class SubstrateSessionRegistry {
       void previousSteeringToken;
       record.failures = 0;
       if (!sameAgent) this.#transition(record); // attached
-      record.reverifyInFlight = false; // F-3: this attempt settled; freshness is wall-clock again
+      this.#clearReverifyInFlight(record); // F-3: this attempt settled; freshness is wall-clock again
       // F-66: never trust the one-time proof forever — re-probe/re-register periodically.
       this.#scheduleAttach(record, this.#deps.reverifyIntervalMs ?? SUBSTRATE_REVERIFY_INTERVAL_MS);
     } catch (error) {
-      if (stale()) return;
+      if (stale()) { this.#handleStaleReverify(record, generation); return; }
       if (wasAttached) clearVerifiedAttach(); // F-85: failed re-verify evicts only now
       if (error instanceof SubstrateCredentialRejectedError) {
         record.credentialRejected = true;
@@ -999,13 +1021,14 @@ export function isBuiltInSubstrateMcpEntry(value: unknown): boolean {
       return /(127\.0\.0\.1\.?|127\.\d+|localhost\.+|0\.0\.0\.0|\[?::1\]?|0:0:0:0:0:0:0:1|2130706433|0x7f000001)[:/][^\s]*7410/.test(url) || /7410/.test(url) && /(127\.|localhost|::1|2130706433|0x7f000001)/.test(url);
     }
   }
-  // F-2: URL-less entries (the real listMcpServers() McpServerStatus projection
-  // {status,transport,toolCount} and {type:'http'} without url) cannot prove a distinct
-  // non-7410 address, so a non-stdio remote transport fails closed as evictable. Only
-  // stdio (never the built-in http entry) or a URL-bearing distinct address is kept.
-  // The auto-merged built-in entry has no bearerTokenEnvVar and the projection has no
-  // URL, so transport is the only signal — returning false here was fail-open.
-  return transport !== undefined && transport.toLowerCase() !== "stdio";
+  // F-3: URL-less entries (the real listMcpServers() McpServerStatus projection
+  // {status,transport,toolCount} and {type:'http'} without url) prove nothing: a
+  // user-defined substrate entry on a distinct non-7410 port is indistinguishable
+  // from the built-in entry in that projection. Treating URL-less as provably
+  // built-in tagged such user entries provablyLive and evicted whole sessions on
+  // toggle-off even when the built-in entry was revoked. Provable-only here;
+  // config removal already keeps URL-less entries (hasUrl guard below).
+  return false;
 }
 
 export function removeSubstrateMcpEntry<T extends { readonly type: string }>(

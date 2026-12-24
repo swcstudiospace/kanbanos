@@ -5,6 +5,8 @@ import type { SteeringRequest, SubstrateAttachStatus } from "@kanbanos/connector
 export interface SteeringSenderRegistry {
   listStatuses(): readonly SubstrateAttachStatus[];
   steeringTokenFor(sessionId: string): string | undefined;
+  /** F-5: freshness gate when the registry can report it — a sender/target whose HMAC proof passed the re-verify deadline must fail closed. */
+  hasVerifiedAttach?(sessionId: string): boolean;
 }
 
 /**
@@ -32,6 +34,8 @@ export function verifyProductionSteeringSender(
       status.sessionId !== request.targetSessionId,
   );
   if (senders.length !== 1) return false;
+  // F-5: expired HMAC proof (target or sender) fails closed even while state is still `attached`.
+  if (registry.hasVerifiedAttach !== undefined && (!registry.hasVerifiedAttach(request.targetSessionId) || !registry.hasVerifiedAttach(senders[0]!.sessionId))) return false;
   const expected = registry.steeringTokenFor(senders[0]!.sessionId);
   if (expected === undefined || expected === "") return false;
   const actualBuf = Buffer.from(request.fromAgentToken);

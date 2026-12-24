@@ -367,6 +367,44 @@ describe("steering consumer", () => {
     registry.setSteeringPaused("s1", false);
     expect(registry.drainSteeringAtTurnBoundary("s1")).toEqual([]);
   });
+
+  it("F-2: redundant setEnabled(true) during in-flight reverify schedules a successor instead of stranding attached", async () => {
+    const gate = deferred<boolean>();
+    let probeCalls = 0;
+    const probe = vi.fn(() => {
+      probeCalls += 1;
+      return probeCalls === 1 ? Promise.resolve(true) : probeCalls === 2 ? gate.promise : Promise.resolve(true);
+    });
+    const register = vi.fn(async ({ sessionId }: { sessionId: string }) => ({ agentId: `agent:${sessionId}` }));
+    const { registry, scheduler } = setup({ probe, register, reverifyIntervalMs: 1_000 });
+    await attachSession(registry, scheduler);
+    expect(registry.getStatus("s1")?.state).toBe("attached");
+    scheduler.flushNext(); // re-verify in flight on gate
+    registry.setEnabled(true); // redundant: bumps generation, scheduleReverify early-returns on in-flight flag
+    gate.resolve(true);
+    await settle(); // stale attempt must clear flag + schedule successor
+    expect(scheduler.pendingDelays().length).toBeGreaterThan(0);
+    scheduler.flushNext();
+    await settle();
+    expect(registry.getStatus("s1")).toMatchObject({ state: "attached", agentId: "agent:s1" });
+    expect(registry.hasVerifiedAttach("s1")).toBe(true);
+    expect(register.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("F-5: steering fails closed once verified proof expires, and pending accepted while fresh is discarded after expiry", async () => {
+    const { registry, scheduler } = setup({ reverifyIntervalMs: 1_000 });
+    await attachSession(registry, scheduler);
+    expect(registry.receiveSteering(steering({ requestId: "r-fresh" })).status).toBe("accepted");
+    const base = Date.now();
+    const now = vi.spyOn(Date, "now").mockReturnValue(base + 2_000);
+    try {
+      expect(registry.hasVerifiedAttach("s1")).toBe(false);
+      expect(registry.receiveSteering(steering({ requestId: "r-stale" }))).toMatchObject({ status: "dropped", reason: "detached" });
+      expect(registry.drainSteeringAtTurnBoundary("s1")).toEqual([]);
+    } finally {
+      now.mockRestore();
+    }
+  });
 });
 
 describe("merged Substrate MCP entry (scenario 16)", () => {

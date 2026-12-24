@@ -58,7 +58,8 @@ createServer((request, response) => {
     response.writeHead(401, { "x-kanbanos-phoenix-proof": proof, "x-kanbanos-phoenix-pid": String(process.pid) });
     response.end("unauthorized");
   } else if (request.headers.authorization === \`Bearer \${expected}\`) {
-    response.writeHead(200);
+    const authHeaders = typeof nonce === "string" ? { "x-kanbanos-phoenix-proof": createHmac("sha256", token).update(nonce).digest("hex"), "x-kanbanos-phoenix-pid": String(process.pid) } : {};
+    response.writeHead(200, authHeaders);
     response.end("ok");
   } else {
     response.writeHead(401);
@@ -292,9 +293,20 @@ describe("PhoenixSupervisor", () => {
     }
   }, 15_000);
 
-  // F-1: no squatter test — under the spec obligations an authenticated 2xx from
-  // the spawned child is ready by definition; only the unauthenticated-probe
-  // shape (401 required) and authenticated-401 (bearer_rejected) are testable.
+  it("F-1 squatter: 401 unauthenticated / 200 to any bearer without proof+pid is never ready", async () => {
+    const stub = makeStub();
+    const preferred = await freePort();
+    const supervisor = supervisorFor(stub, "squatter", { preferredPort: preferred, readyTimeoutMs: 600 });
+    try {
+      const settled = await supervisor.start();
+      expect(settled.phase).not.toBe("listening");
+      expect(settled.failureReason).toBe("ready-timeout");
+      expect(supervisor.healthWire(roster).status).toBe("down");
+      expect(supervisor.isAcceptingDispatches()).toBe(false);
+    } finally {
+      await supervisor.stop();
+    }
+  }, 15_000);
 
   it("F-6: child env carries no SUBSTRATE_TOKEN or host secrets from the base env", async () => {
     const stub = makeStub();
