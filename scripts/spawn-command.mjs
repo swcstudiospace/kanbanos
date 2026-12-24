@@ -111,7 +111,15 @@ const hasWindowsShellExpansion = (value) => {
       // (%%x / %%* / %%~...); %%<digit> (legit "100%%5") is literal, and
       // a bare %% at end-of-string passes.
       if (inner === "" && delimiter === "%" && /[A-Za-z_*~]/.test(value[close + 1] ?? "")) return true;
-      if (/^[A-Za-z_]/.test(inner)) return true;
+      // F-12 (review round): reject every paired form whose inner does NOT
+      // start with a digit. cmd.exe attempts expansion for names starting
+      // with a space or punctuation too (e.g. "% path%" names " path"),
+      // not only letter/underscore names, so the former letter-only rule
+      // missed space-start pairs on the joined line. Digit-start pairs
+      // stay benign (URL escapes %20, percentages) except the batch
+      // positionals %1..%9/%*/%~ rejected above; overlapping pairs are
+      // still seen at every delimiter position.
+      if (inner !== "" && !/^[0-9]/.test(inner)) return true;
     }
   }
   return false;
@@ -1346,18 +1354,21 @@ export function resolveWindowsShellSpawn(command, options = {}) {
   return { shell, command: quoteWindowsShellCommand(effective) };
 }
 
-// F-14 (review round): restore the previous runCommand contract for a
-// concrete caller-spelled path (absolute repo-local tool, e.g.
-// node_modules\.bin\tsc.exe): code that spells the full path named it, so
-// it keeps the caller-named contract without each caller needing the
-// opt-in. Bare names (no separator) get no opt-in and stay fail-closed
-// under F-11; pnpm/npm tool basenames are still excluded inside the
-// resolver. Direct resolveWindowsShellSpawn callers keep the strict
-// default and must pass allowCallerNamedPath explicitly.
+// F-11 (review round): runCommand must NOT auto-enable
+// allowCallerNamedPath for separator-bearing spellings. Doing so re-opened
+// the bypass the resolver closes: an untrusted absolute generic
+// .exe/.cmd (C:\Temp\evil\node.exe, C:\Tools\evil.cmd) or relative
+// .\tools\run.exe/.cmd spelled in full spawned unchecked, defeating the
+// trusted-root/realpath checks for every existing runCommand caller.
+// A caller-named path now runs only when the caller explicitly passes
+// allowCallerNamedPath:true (as the vetted csc.exe build in
+// build-windows-browser-import-helper.mjs does after
+// isTrustedWindowsCscCandidate), or when it passes the trusted-root
+// checks inside resolveWindowsShellSpawn on its own merits.
 function resolveWindowsSpawnForRunCommand(command, options) {
   return resolveWindowsShellSpawn(command, {
     ...options,
-    allowCallerNamedPath: options.allowCallerNamedPath ?? /[\\/]/.test(command),
+    allowCallerNamedPath: options.allowCallerNamedPath ?? false,
   });
 }
 

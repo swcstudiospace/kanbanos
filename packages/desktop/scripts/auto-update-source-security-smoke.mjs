@@ -2,8 +2,9 @@
 // The behavioral gate is auto-update-source-security-behavioral-smoke.mjs
 // (package script test:auto-update-source-security-smoke runs the source
 // check + default generic leg + --platform-leg (AppImage on Linux, NSIS on
-// win32; FAIL-loud elsewhere — non-linux/non-win32 hosts exit 1, never a
-// SKIP+pass), incl. its mocked-isPackaged setFeedURL
+// win32; SKIP+exit 0 elsewhere e.g. macOS — F-13 restored the headline
+// gate's previous green-on-macOS contract, SKIP is never platform
+// evidence), incl. its mocked-isPackaged setFeedURL
 // packaged-feed-selection execution — so on Linux/win32 it does carry that
 // platform leg's evidence; the separate fail-loud :appimage (Linux) /
 // :nsis (win32) scripts remain, and the legacy --*-if-* flags SKIP+exit 0
@@ -783,5 +784,37 @@ assert.doesNotMatch(
   providerBody,
   /\b\w+\s*\[\s*\w+\s*\]\s*=(?!=)/,
   "F-21: no computed-key assignment (headers[k]=...) in the provider body",
+);
+// F-17 (review round): close the remaining whole-file evasions the
+// fragment regexes missed — requestHeaders mutation/aliasing outside
+// applyGitHubUpdateProvider (property, bracket, Object.assign, or a
+// variable holding it), computed headers[k]=v anywhere (not only the
+// provider body), short split fragments (Auth/oriz) built via
+// array-join, and resolver reads through destructured aliases in any
+// helper (the template-blinded count==1 check cannot see those).
+assert.doesNotMatch(
+  strippedSrc,
+  /\.requestHeaders\b|["'`]requestHeaders["'`]\s*\]|\brequestHeaders\s*\[|Object\.assign\s*\([^)]*requestHeaders|\b\w+\s*=\s*\w+\.requestHeaders\b/i,
+  "F-17: no requestHeaders mutation/alias/Object.assign anywhere outside the provider gate",
+);
+assert.doesNotMatch(
+  strippedSrc,
+  /\bheaders\s*\[\s*\w+\s*\]\s*=(?!=)/,
+  "F-17: no computed headers[k]=v assignment anywhere in the file",
+);
+assert.doesNotMatch(
+  strippedSrc,
+  /\[[^\]\n]*(?:["'`]Auth["'`]|["'`]oriz["'`]|["'`]Author["'`])[^\]\n]*\]\s*\.\s*join\s*\(/i,
+  "F-17: no array-join building an Authorization name from short fragments",
+);
+assert.doesNotMatch(
+  strippedSrc,
+  /\b(?:const|let|var)\s+\w+\s*=\s*\w+\s*\[\s*["'`][^"'`]*["'`]\s*\]\s*;[^}]*\b\w+\s*\(/,
+  "F-17: no bracket-read alias invoked as a function anywhere",
+);
+assert.equal(
+  (templateJoinedSrc.match(/resolveKanbanOSJwtToken/g) ?? []).length,
+  1,
+  "F-17: resolver identifier appears exactly once even in template-joined code",
 );
 console.log(`PASS auto-update-source-security-smoke (${variant})`);

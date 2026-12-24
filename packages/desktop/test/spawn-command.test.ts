@@ -158,12 +158,14 @@ describe("Windows shell command quoting", () => {
     // (`%foo "a % b" bar%` forms paired expansions) and must fail closed.
     expect(() => quoteArgsForWindowsShell(["%foo", "a % b", "bar%"])).toThrow();
     expect(() => quoteArgsForWindowsShell(["!foo", "a ! b", "bar!"])).toThrow();
-    // F-15 (this round): joined benign pairs (digit/space-start inner:
-    // "100% 50%", trailing-% arg + leading-% arg whose joined inner starts
-    // with a space) are not expansions and pass; letter-start joined
-    // pairs (%PATH + x%) still throw above.
-    expect(quoteArgsForWindowsShell(["100%", "50%"])).toEqual(["100%", "50%"]);
-    expect(quoteArgsForWindowsShell(["100%", "%20x"])).toEqual(["100%", "%20x"]);
+    // F-12 (review round): space-start paired forms now reject — cmd.exe
+    // attempts expansion for space-prefixed names ("100% 50%" joined
+    // inner " 50", "% path%", "%1foo%" positional) on the joined line.
+    // Digit-start URL-escape pairs in a single arg still pass (above).
+    expect(() => quoteArgsForWindowsShell(["100%", "50%"])).toThrow();
+    expect(() => quoteArgsForWindowsShell(["100%", "%20x"])).toThrow();
+    expect(() => quoteArgsForWindowsShell(["% path%"])).toThrow();
+    expect(() => quoteArgsForWindowsShell(["%1foo%"])).toThrow();
     // F-16 (this round): the legacy opt-in is an explicit BREAKING CHANGE
     // error naming the migration, not a silent no-op or generic throw.
     expect(() => quoteArgsForWindowsShell(["%PATH%"], { allowWindowsEnvExpansion: true })).toThrow(
@@ -1224,6 +1226,17 @@ describe("F-14/F-15 (this round): trailing dot/space spellings and POSIX caller 
 });
 
 describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", () => {
+  it("F-11 (review round): runCommand does not auto-enable allowCallerNamedPath for full-path spellings (win32)", () => {
+    if (process.platform !== "win32") return;
+    for (const bad of [
+      "C:\\Temp\\evil\\node.exe",
+      "C:\\Tools\\evil.cmd",
+      ".\\tools\\run.exe",
+      ".\\tools\\run.cmd",
+    ]) {
+      expect(() => runCommand(bad, [], { env: {} } as never)).toThrow(/refusing/);
+    }
+  });
   it("F-11 (review round): digit/plus/underscore-start bare names fail closed without a trusted where.exe candidate", () => {
     for (const bare of ["7z", "7z.exe", "g++", "g++.exe", "_tool", "_tool.exe"]) {
       expect(() => resolveWindowsShellSpawn(bare, { env: {} })).toThrow(/refusing/);

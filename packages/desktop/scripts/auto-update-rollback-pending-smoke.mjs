@@ -136,7 +136,9 @@ async function settleStartupCheck(predicate) {
   // response still being processed (new wire entries, state churn) resets
   // the window; predicate must hold CONTINUOUSLY for the full window
   // (dropping it resets both clocks), not merely be true at exit.
-  const signature = () => JSON.stringify(getAutoUpdaterState()) + '|' + requests.length + '|' + wireHeaders.length + '|' + (globalThis.__smokeTokenCalls || 0) + '|' + serverInFlight;
+  // F-16: serverInFlight excluded from the signature (held check below
+  // already requires it to be 0 continuously).
+  const signature = () => JSON.stringify(getAutoUpdaterState()) + '|' + requests.length + '|' + wireHeaders.length + '|' + (globalThis.__smokeTokenCalls || 0);
   let last = null;
   let stableSince = Date.now();
   const deadline = Date.now() + 15000;

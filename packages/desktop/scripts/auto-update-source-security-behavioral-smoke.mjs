@@ -34,16 +34,17 @@ if (process.argv.includes("--platform-leg")) {
   if (process.platform === "linux") process.argv.push("--appimage");
   else if (process.platform === "win32") process.argv.push("--nsis");
   else {
-    // F-12 (this round): FAIL LOUD, never SKIP+pass — a green headline gate
-    // with no AppImage/NSIS evidence is exactly the false-green this leg
-    // exists to prevent. On macOS run the default generic leg directly;
-    // cite AppImage/NSIS evidence only from a Linux/win32 --platform-leg
-    // (or standalone :appimage/:nsis) run. Legacy --*-if-* flags keep
-    // their restored SKIP+pass contract and are never platform evidence.
+    // F-13 (review round): SKIP+exit 0 on hosts with no AppImage/NSIS
+    // packaging (e.g. macOS), restoring the headline gate's previous
+    // contract — `test:auto-update-source-security-smoke` must run green
+    // on the macOS runner after the source + default generic legs pass.
+    // A SKIP here is never AppImage/NSIS evidence: cite platform evidence
+    // only from a Linux/win32 --platform-leg run (where this leg really
+    // executes) or the standalone fail-loud :appimage/:nsis scripts.
     console.log(
-      `FAIL auto-update-source-security-behavioral-smoke (platform-leg): no AppImage/NSIS leg on ${process.platform} — headline gate requires a linux or win32 runner for platform evidence`,
+      `SKIP auto-update-source-security-behavioral-smoke (platform-leg): no AppImage/NSIS leg on ${process.platform} — platform evidence requires a linux or win32 runner`,
     );
-    process.exit(1);
+    process.exit(0);
   }
 }
 const variant =
@@ -55,8 +56,8 @@ const variant =
 // F-13/F-16 (this round): the default package gate
 // (test:auto-update-source-security-smoke) runs the source check + this
 // default leg + --platform-leg — so it carries AppImage evidence on Linux
-// and NSIS evidence on win32 (FAIL-loud elsewhere: non-linux/non-win32
-// hosts exit 1 with no platform evidence, never SKIP+pass). The standalone
+// and NSIS evidence on win32 (SKIP+exit 0 elsewhere, e.g. macOS, with no
+// platform evidence — F-13 restored headline-gate contract). The standalone
 // legs remain separate fail-loud scripts (:appimage on Linux, :nsis on
 // win32). The legacy --*-if-* chained flags SKIP + exit 0 off their
 // platform (restored contract, below), so a chained SKIP+pass is never
@@ -198,7 +199,11 @@ async function settle(predicate) {
   // the previous 1000ms/4000ms code under a 1500ms/5s comment both misled
   // tuning and shrank the stability window the late-call race needs.
   const WINDOW = 1500;
-  const signature = () => JSON.stringify(getAutoUpdaterState()) + '|' + wire.length + '|' + globalThis.__smokeLogs.length + '|' + tokenCalls + '|' + serverInFlight;
+  // F-16: serverInFlight is deliberately NOT in the stability signature —
+  // the separate held check already requires serverInFlight === 0
+  // continuously, and including the count made settle spin on
+  // finish/close lifecycle noise instead of state quiescence.
+  const signature = () => JSON.stringify(getAutoUpdaterState()) + '|' + wire.length + '|' + globalThis.__smokeLogs.length + '|' + tokenCalls;
   let last = null; let since = Date.now();
   // F-14: 5s per-settle budget (window 1.5s); predicate held at entry
   // starts its clock now. F-17 (this round): evaluate signature/predicate
@@ -333,7 +338,11 @@ try {
 // PowerShell fallback verifies the same file) with no prepare/install;
 // a signed system binary must then pass and reach prepare -> install.
 let nsisRuntime = null;
-if (process.env.KANBANOS_BEHAVIORAL_VARIANT === 'nsis' && process.platform === 'win32') {
+// F-15: never run the nsisRuntime leg when the packaged verify override
+// could not be restored — quitAndInstallUpdate would then skip real
+// signature verification and the signed/unsigned order assertions would
+// be vacuous. nsisRuntime stays null and the outer gate fails loud.
+if (process.env.KANBANOS_BEHAVIORAL_VARIANT === 'nsis' && process.platform === 'win32' && !packagedVerifyRestoreError) {
   nsisRuntime = { invalid: null, valid: null };
   const runtimeOrder = [];
   // F-12 (this round): init + download stay UNPACKAGED so the hermetic local
@@ -445,12 +454,18 @@ function mockNativeAndPowerShellVerify() {
   const orig = cp.execFile;
   cp.execFile = new Proxy(orig, {
     apply(target, receiver, invocation) {
-      const [file, args, , callback] = invocation;
+      // F-14: execFile overloads — (file, args, options, callback) and
+      // (file, args, callback) (util.promisify may pass either arity);
+      // callback is the last function argument, not always index 3, and
+      // may be absent (no callback => fall through to the real execFile).
+      const [file, rawArgs] = invocation;
+      const args = Array.isArray(rawArgs) ? rawArgs : [];
+      const callback = typeof invocation[invocation.length - 1] === "function" ? invocation[invocation.length - 1] : null;
       const base = String(file);
       if (base.endsWith("kanbanos-update-signature.exe")) {
         globalThis.__mockVerifyCalls.native.push(args[0]);
         const v = globalThis.__mockNativeVerdict;
-        if (!v) return Reflect.apply(target, receiver, invocation);
+        if (!v || !callback) return Reflect.apply(target, receiver, invocation);
         setImmediate(() => {
           if (v.error) callback(new Error(v.error));
           else callback(null, JSON.stringify(v.value), "");
@@ -459,7 +474,7 @@ function mockNativeAndPowerShellVerify() {
       }
       if (base === "powershell.exe" || base.endsWith("powershell.exe")) {
         const v = globalThis.__mockPsVerdict;
-        if (!v) return Reflect.apply(target, receiver, invocation);
+        if (!v || !callback) return Reflect.apply(target, receiver, invocation);
         const ei = args.indexOf("-EncodedCommand");
         const script = ei >= 0 ? Buffer.from(String(args[ei + 1]), "base64").toString("utf16le") : "";
         globalThis.__mockVerifyCalls.ps.push(script);
