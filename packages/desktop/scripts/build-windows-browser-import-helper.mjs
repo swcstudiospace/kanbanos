@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { arch, platform } from "node:os";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { runCommand } from "../../../scripts/spawn-command.mjs";
+import { resolveTrustedWindowsSystemRoot, runCommand } from "../../../scripts/spawn-command.mjs";
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const desktopRoot = resolve(scriptDir, "..");
@@ -29,8 +29,17 @@ const buildCommit = (
 // any other absolute csc.exe (e.g. a writable Tools/Downloads dir) is NOT
 // trusted input and is ignored — the previous any-absolute-non-Temp rule
 // let an attacker-chosen compiler path bypass the trusted-root check.
+// F-12: pin the candidate drive to the corroborated system drive
+// (canonical SystemRoot/windir corroborated by SystemDrive, as in
+// spawn-command); no corroborated root trusts no candidate, so a
+// planted <drive>:\Windows\... tree on a writable non-system drive
+// (e.g. D:/Windows/...) can never take the opt-in below.
+const trustedWindowsRoot = resolveTrustedWindowsSystemRoot(process.env);
+const trustedSystemDrive = trustedWindowsRoot ? trustedWindowsRoot.slice(0, 2).toLowerCase() : null;
 const isTrustedCscCandidate = (p) =>
   typeof p === "string" &&
+  trustedSystemDrive !== null &&
+  p.slice(0, 2).toLowerCase() === trustedSystemDrive &&
   /^[a-zA-Z]:[\\/]windows[\\/]microsoft\.net[\\/]framework(?:64)?[\\/][^\\/]+[\\/]csc\.exe$/i.test(p) &&
   !/(?:^|[\\/])(?:temp|tmp)(?:[\\/]|$)/i.test(p) &&
   !/[%!]/.test(p);

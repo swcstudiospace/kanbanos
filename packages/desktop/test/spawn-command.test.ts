@@ -165,6 +165,7 @@ describe("trusted Windows pnpm path (F-11)", () => {
     APPDATA: "C:\\Users\\dev\\AppData\\Roaming",
     ProgramFiles: "C:\\Program Files",
     SystemDrive: "C:",
+    SystemRoot: "C:\\Windows",
     PNPM_HOME: "C:\\Users\\dev\\pnpm-home",
     USERPROFILE: "C:\\Users\\dev",
   };
@@ -820,7 +821,7 @@ describe("F-15: generic bare commands keep their pre-trust spawn contract", () =
     );
   });
   it("F-12: generic Program Files layouts (Git/node deeper, any child) trusted; pnpm strictness unchanged", () => {
-    const e = { ProgramFiles: "C:\\Program Files", SystemDrive: "C:" };
+    const e = { ProgramFiles: "C:\\Program Files", SystemDrive: "C:", SystemRoot: "C:\\Windows" };
     const id = (p: string) => p;
     const node = "C:\\Program Files\\nodejs\\node.exe";
     expect(
