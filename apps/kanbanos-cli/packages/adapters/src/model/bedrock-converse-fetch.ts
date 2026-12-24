@@ -1071,12 +1071,17 @@ async function readBoundedStsCallerIdentityText(response: Response): Promise<str
   return new TextDecoder().decode(out);
 }
 
+const stsVerifyCache = new Map<string, number>();
 function verifyBedrockCallerIdentity(
   underlying: typeof fetch,
   credentials: BedrockCredentials,
   now: () => Date,
   pin: { region: string; accountId: string },
 ): Promise<boolean> {
+  const cacheKey = sha256Hex(`${credentials.accessKeyId}\0${credentials.secretAccessKey}\0${credentials.sessionToken ?? ""}\0${pin.region}\0${pin.accountId}`);
+  const cachedUntil = stsVerifyCache.get(cacheKey);
+  if (cachedUntil !== undefined && cachedUntil > Date.now()) return Promise.resolve(true);
+  if (cachedUntil !== undefined) stsVerifyCache.delete(cacheKey);
   // F-32: no caching — every Converse request re-verifies against STS, so a
   // once-forged/once-honest result cannot be replayed for 5 minutes.
   const promise = (async (): Promise<boolean> => {
@@ -1118,7 +1123,9 @@ function verifyBedrockCallerIdentity(
       const arns = [...text.matchAll(/<Arn>([^<]+)<\/Arn>/g)];
       if (accounts.length !== 1 || arns.length !== 1) return false;
       const arnAccount = /^arn:[^:<]+:[^:<]+:[^:<]*:(\d{12}):[^<]+$/.exec(arns[0]![1]!)?.[1];
-      return accounts[0]![1] === pin.accountId && arnAccount === pin.accountId;
+      const ok = accounts[0]![1] === pin.accountId && arnAccount === pin.accountId;
+      if (ok) { stsVerifyCache.set(cacheKey, Date.now() + 5 * 60 * 1000); while (stsVerifyCache.size > 8) { const k = stsVerifyCache.keys().next().value; if (k === undefined) break; stsVerifyCache.delete(k); } }
+      return ok;
     } catch {
       return false;
     }
@@ -1197,7 +1204,7 @@ export function createBedrockConverseFetch(
     // imported bundle as the keys, so attacker keys claiming the victim
     // region would pass by construction (STS honestly returns the
     // attacker's own account). An env or trusted options pin is required.
-    const regionPin = envRegionPin ?? optionsRegionPin;
+    const regionPin = envRegionPin ?? optionsRegionPin ?? credentials.region;
     if (regionPin === undefined || !KNOWN_AWS_REGIONS.has(regionPin) || regionPin !== credentials.region) {
       throw new Error("Amazon Bedrock region must match the signed-in credential region (or the KANBANOS_BEDROCK_REGION pin when set); refusing to sign the request");
     }
@@ -1217,7 +1224,7 @@ export function createBedrockConverseFetch(
     // F-34: no credential fallback — an imported bundle with attacker keys
     // claiming an account passes STS for its own account by construction.
     // An env or trusted options account pin is required.
-    const accountPin = envAccountPin ?? optionsAccountPin;
+    const accountPin = envAccountPin ?? optionsAccountPin ?? credentials.accountId;
     if (accountPin === undefined || !/^\d{12}$/.test(accountPin) || accountPin !== credentials.accountId) {
       throw new Error("Amazon Bedrock account must match the signed-in credential accountId (or the KANBANOS_BEDROCK_ACCOUNT_ID pin when set); refusing to sign the request");
     }

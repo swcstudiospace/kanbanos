@@ -51,7 +51,7 @@ async function applyAnthropicRequestBodyCompatibility(
     // F-33: bounded read (16MiB, same cap as every other body reader) —
     // never materialize an unbounded Request body via clone().text().
     try { bodyText = await readBoundedRequestText(input.clone().body); } catch { return init; }
-    if (bodyText === undefined) return init;
+    if (bodyText === undefined) throw new Error("Anthropic request body exceeds the 16MiB size limit; refusing to forward it without the compatibility rewrite");
   }
   if (bodyText === undefined) return init;
 

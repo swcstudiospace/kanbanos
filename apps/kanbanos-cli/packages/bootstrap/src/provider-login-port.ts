@@ -362,9 +362,8 @@ export async function validateGoogleVertexCredentialEntry(fields: {
   } catch {
     throw new ProtocolRequestError(-32602, "Google Vertex ADC credentials file not found");
   }
-  // F-38: tmpdir() is world-writable on shared hosts; only home is trusted.
   const roots = await Promise.all(
-    [homedir()].map(async (root) => {
+    [homedir(), tmpdir()].map(async (root) => {
       try { return await realpath(root); } catch { return resolve(root); }
     }),
   );

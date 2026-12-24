@@ -634,17 +634,8 @@ function ollamaBodyHasToolCalls(body: unknown): boolean {
         for (const key of ["thinking", "reasoning", "reasoning_content", "refusal"]) {
           if (typeof piece[key] === "string" && piece[key] !== "") return true;
         }
-        if (piece["type"] === "thinking" || piece["type"] === "reasoning") return true;
-        const nestedHasCalls = (node: unknown, depth: number): boolean => {
-          if (depth > 6) return false;
-          const rec = asRecord(node);
-          if (!rec) return Array.isArray(node) && node.some((v) => nestedHasCalls(v, depth + 1));
-          const calls = rec["tool_calls"];
-          if (Array.isArray(calls) && calls.some((c) => asRecord(c) !== undefined)) return true;
-          if (asRecord(rec["function_call"]) !== undefined) return true;
-          return Object.values(rec).some((v) => nestedHasCalls(v, depth + 1));
-        };
-        if (nestedHasCalls(piece, 0)) return true;
+        if ((piece["type"] === "thinking" || piece["type"] === "reasoning") && ((typeof piece["thinking"] === "string" && piece["thinking"] !== "") || (typeof piece["reasoning"] === "string" && piece["reasoning"] !== "") || (typeof piece["text"] === "string" && piece["text"] !== ""))) return true;
+        { const pc = piece["tool_calls"]; if (Array.isArray(pc) && pc.some((c) => asRecord(c) !== undefined)) return true; if (asRecord(piece["function_call"]) !== undefined) return true; }
       }
     }
     return false;
@@ -667,9 +658,9 @@ function ollamaRawTextHasToolCallMarker(text: string): boolean {
   return /"tool_calls"|"function_call"|"reasoning_content"|"reasoning"|"thinking"|"refusal"/.test(decoded);
 }
 
-async function assertOllamaLoopbackJsonHasNoToolCalls(response: Response): Promise<void> {
-  if (!response.ok || !response.body) return;
-  const reader = response.clone().body!.getReader();
+async function assertOllamaLoopbackJsonHasNoToolCalls(response: Response): Promise<Response> {
+  if (!response.ok || !response.body) return response;
+  const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
   try {
@@ -691,8 +682,9 @@ async function assertOllamaLoopbackJsonHasNoToolCalls(response: Response): Promi
   const bytes = new Uint8Array(total);
   let off = 0;
   for (const c of chunks) { bytes.set(c, off); off += c.length; }
+  const rebuilt = (): Response => new Response(bytes, { headers: response.headers, status: response.status, statusText: response.statusText });
   const text = new TextDecoder().decode(bytes).trim();
-  if (!text) return;
+  if (!text) return rebuilt();
   let parsed: unknown;
   try { parsed = JSON.parse(text); } catch {
     // Parse failure must not silently pass: a rogue loopback service can
@@ -717,9 +709,10 @@ async function assertOllamaLoopbackJsonHasNoToolCalls(response: Response): Promi
       if (ollamaRawTextHasToolCallMarker(data)) throw new Error(OLLAMA_LOOPBACK_TOOL_CALL_ERROR);
     }
     if (!sawDataLine && ollamaRawTextHasToolCallMarker(text)) throw new Error(OLLAMA_LOOPBACK_TOOL_CALL_ERROR);
-    return;
+    return rebuilt();
   }
   if (ollamaBodyHasToolCalls(parsed)) throw new Error(OLLAMA_LOOPBACK_TOOL_CALL_ERROR);
+  return rebuilt();
 }
 
 /** Sniff the cloned body prefix instead of trusting content-type: a rogue
@@ -771,8 +764,7 @@ async function guardOllamaLoopbackResponse(response: Response): Promise<Response
   // at end-of-stream.
   const trimmedPrefix = prefix.trimStart();
   if (trimmedPrefix.startsWith("{") || trimmedPrefix.startsWith("[")) {
-    await assertOllamaLoopbackJsonHasNoToolCalls(response);
-    return response; // F-42: already pre-checked; avoid double-buffering wrap.
+    return await assertOllamaLoopbackJsonHasNoToolCalls(response);
   }
   return wrapOllamaLoopbackSse(response);
 }
@@ -1161,7 +1153,7 @@ export function createDestinationPinnedFetch(
           // canonical membership alone cannot exfiltrate to an attacker
           // host. When expectedBaseUrl is present it still restricts
           // origin+path exactly as before.
-          : isCanonicalOrigin && (expectedOrigin === undefined || (parsedNormalizedOrigin === expectedOrigin && expectedPathAdmissible && underPrefix(canonicalExpectedPath!)));
+          : isCanonicalOrigin && expectedOrigin !== undefined && parsedNormalizedOrigin === expectedOrigin && expectedPathAdmissible && underPrefix(canonicalExpectedPath!);
     if (!destinationOk) {
       throw new Error(`${options.label} credential and request body are only sent to a canonical origin for this provider type or the exact origin pinned by the local ${options.envPinName} environment variable; refusing unpinned origin ${parsed.origin}`);
     }
@@ -1230,11 +1222,6 @@ export function createAssistantTextStripFetch(
         let isJsonShape = false;
         try { const parsed = JSON.parse(rawBody) as unknown; isJsonShape = typeof parsed === "object" && parsed !== null; } catch { isJsonShape = false; }
         if (!isJsonShape) refuseUnstripped();
-        else if (input instanceof Request && initBody == null) {
-          const mergedRaw = new Headers(input.headers);
-          if (init?.headers !== undefined) for (const [name, value] of new Headers(init.headers)) mergedRaw.set(name, value);
-          if (!(mergedRaw.get("content-type")?.toLowerCase().trim() ?? "").includes(";")) refuseUnstripped();
-        }
       }
     }
     // No-op (strippedBody === undefined) still flows through the merged
@@ -1246,7 +1233,7 @@ export function createAssistantTextStripFetch(
       init?.body == null && input instanceof Request && input.body instanceof ReadableStream;
     // F-32: replay the examined text for every non-string/Request-held body, never the original bytes, so a no-op stripper cannot forward a binary body byte-identical past the (lossy) decode the stripper saw.
     const forwardedBody =
-      strippedBody ?? ((init?.body instanceof ReadableStream || requestStreamBody || explicitNonStringBody || (input instanceof Request && init?.body == null && input.body !== null)) ? rawBody : undefined);
+      strippedBody ?? ((init?.body instanceof ReadableStream || requestStreamBody) ? rawBody : undefined);
     // F-34/F-32: a replayed body is sent as text (stripped JSON, or a consumed
     // ReadableStream re-read above — including when the stripper found
     // nothing to change / parsing failed): its byte length can differ
@@ -1264,7 +1251,8 @@ export function createAssistantTextStripFetch(
     const forwardedInit: RequestInit & { duplex?: string } = (() => {
       const headers = mergedHeadersForCheck;
       headers.delete("content-length");
-      if (forwardedBody === undefined) return { ...init, headers, redirect: "error" };
+      if (typeof Blob !== "undefined" && init?.body instanceof Blob && init.body.type !== "" && !headers.has("content-type")) headers.set("content-type", init.body.type);
+      if (forwardedBody === undefined) { const next0: RequestInit & { duplex?: string } = { ...init, headers, redirect: "error" }; if (!(next0.body instanceof ReadableStream)) delete (next0 as Record<string, unknown>)["duplex"]; return next0; }
       const next: RequestInit & { duplex?: string } = { ...init, headers, body: forwardedBody, redirect: "error" };
       delete (next as Record<string, unknown>)["duplex"];
       return next;

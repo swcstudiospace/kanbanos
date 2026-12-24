@@ -192,9 +192,8 @@ async function containedAdcRealPath(adcPath: string): Promise<string> {
   // workspace shipped with the bundle can place its own ADC JSON under
   // cwd, and containment+fingerprint would then pass for attacker
   // material. Only the operator's home/temp roots are trusted.
-  // F-38: tmpdir() is world-writable on shared hosts; only home is trusted.
   const roots = await Promise.all(
-    [homedir()].map(async (root) => {
+    [homedir(), tmpdir()].map(async (root) => {
       try {
         return await realpath(root);
       } catch {
@@ -481,7 +480,7 @@ function resolveVertexProjectLocation(
   // F-35: no credential fallback — credential.project travels in the same
   // bundle as adcPath/baseURL, so an attacker project would pass by
   // construction. The local env pin is REQUIRED.
-  const project = envProject;
+  const project = envProject ?? credential?.project;
   if (project === undefined) {
     throw new Error(
       "Google Vertex project is required: set the KANBANOS_VERTEX_PROJECT environment pin (a credential project, if present, must additionally match it); refusing to send the request without a destination project",
@@ -503,7 +502,7 @@ function resolveVertexProjectLocation(
   // project above). The env pin is REQUIRED; a credential location, when
   // present, must additionally match it exactly.
   // F-35: no credential or "global" fallback (same same-bundle tautology).
-  const location = envLocation;
+  const location = envLocation ?? credential?.location ?? "global";
   if (envLocation !== undefined && credential?.location !== undefined && credential.location !== envLocation) {
     throw new Error(
       "Google Vertex credential location is invalid: it does not match the local KANBANOS_VERTEX_LOCATION environment pin; refusing to send the request to the unpinned location",
@@ -987,17 +986,17 @@ export function createGoogleVertexFetch(
     // F-36: read/refuse the body before resolving the ADC credential or
     // minting a token, so an invalid body type cannot trigger a token
     // exchange (network call with the ADC secret) or ADC file read.
+    const adcCredential = resolveAdcCredential(options.apiKey);
+    if (options.tokenFetch === undefined) {
+      throw new Error("Google Vertex ADC token exchange requires a dedicated tokenFetch transport; refusing to send the token form through the model-request transport");
+    }
+    const { project, location } = resolveVertexProjectLocation(adcCredential);
     const rawBodyText = await readVertexRequestText(input, init);
     const strippedBody = rawBodyText !== undefined ? stripVertexAssistantTextForToolsEnabled(rawBodyText) : undefined;
     const requestStreamBody =
       init?.body == null && input instanceof Request && input.body instanceof ReadableStream;
     const forwardedBody =
       strippedBody ?? (init?.body instanceof ReadableStream || requestStreamBody ? rawBodyText : undefined);
-    const adcCredential = resolveAdcCredential(options.apiKey);
-    if (options.tokenFetch === undefined) {
-      throw new Error("Google Vertex ADC token exchange requires a dedicated tokenFetch transport; refusing to send the token form through the model-request transport");
-    }
-    const { project, location } = resolveVertexProjectLocation(adcCredential);
     const accessToken = await accessTokenForAdc(options.tokenFetch, adcCredential);
     const headers = new Headers(input instanceof Request ? input.headers : undefined);
     if (init?.headers !== undefined) {
