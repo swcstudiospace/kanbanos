@@ -529,6 +529,10 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     }
     const distinct = { type: "http", url: "http://[::ffff:127.0.0.1]:9999/" };
     expect(removeSubstrateMcpEntry({ substrate: distinct } as never)).toEqual({ substrate: distinct });
+    // F-3: unparseable mapped-IPv6 spellings reach the fallback regex (mirrors adapters config-source).
+    for (const url of ["::ffff:127.0.0.1:7410 substrate", "::ffff:7f00:1:7410 substrate", "0:0:0:0:0:ffff:7f00:1:7410 substrate"]) {
+      expect(removeSubstrateMcpEntry({ substrate: { type: "http", url } } as never), url).toEqual({});
+    }
   });
 
   it("F-2: https and alternate loopback spellings of 7410 are evicted", () => {

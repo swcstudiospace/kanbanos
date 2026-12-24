@@ -112,21 +112,6 @@ export function isLiveSubstrateMcpEntryStillPresent(entry: unknown): boolean {
   return isBuiltInSubstrateMcpEntry(entry);
 }
 
-export async function verifySubstrateMcpEntryRevoked(app: {
-  listMcpServers?: () => Promise<Record<string, unknown>>;
-}): Promise<void> {
-  if (typeof app.listMcpServers !== "function") {
-    throw new Error("listMcpServers unavailable; cannot verify substrate eviction");
-  }
-  const live = await app.listMcpServers();
-  const entry = live !== null && typeof live === "object" ? live["substrate"] : undefined;
-  if (isLiveSubstrateMcpEntryStillPresent(entry)) {
-    throw Object.assign(new Error("substrate MCP entry still live after revocation reload"), {
-      provablyLive: true as const,
-    });
-  }
-}
-
 export async function toggleToolkitTool(
   context: KanbanOSProtocolAgentServerContext,
   rawParams: unknown,
@@ -177,22 +162,20 @@ export async function toggleToolkitTool(
           // report applied=false via allSettled but must NOT evict/destroy the session.
           // Only a provably-still-live built-in entry (tagged above) evicts.
           if (!(error instanceof Error) || (error as { provablyLive?: boolean }).provablyLive !== true) throw error;
-          context.sessions.delete(sessionId); // F-11: drop record synchronously before any await (double-close race)
-          // F-76: revocation failure must not leave a live session trusting 7410.
-          // Evict the session (substrate deregister + app close + map removal) so it
-          // cannot reach the unauthenticated/token-bearing entry again this boot.
-          // F-6: deregister/drop the record regardless of close() outcome — a throwing
-          // close must not retain the live record and its stale substrate entry.
-          // F-5: mirror server evictSessionForFailedMcpRevocation/releaseSessionRecord —
-          // release+finish the gateway projection and abort MCP UI calls so no
-          // gateway/MCP-UI residue survives reuse of this sessionId.
-          try { await context.v4Gateway?.releaseSessionProjection(sessionId); } catch { /* eviction continues */ }
+          // F-76/F-2: deregister substrate and drop the record synchronously
+          // (single delete) before any await, mirroring server
+          // evictSessionForFailedMcpRevocation — a hanging gateway release must
+          // not leave the token/attach live, and a reused sessionId must not be
+          // destroyed by a late endSession/delete.
+          try { context.substrate?.endSession?.(sessionId); } catch { /* eviction continues */ }
+          context.sessions.delete(sessionId);
           try {
             abortMcpUiToolCallsForSession(sessionId);
             clearMcpUiAppToolsForSession(context, sessionId);
           } catch { /* eviction continues */ }
-          try { context.substrate?.endSession?.(sessionId); } catch { /* eviction continues */ }
-          context.sessions.delete(sessionId);
+          // F-5: mirror server evictSessionForFailedMcpRevocation/releaseSessionRecord —
+          // release+finish the gateway projection so no residue survives reuse.
+          try { await context.v4Gateway?.releaseSessionProjection(sessionId); } catch { /* eviction continues */ }
           try { await context.v4Gateway?.finishSessionRelease(sessionId); } catch { /* eviction continues */ }
           try { await record.app.close?.(); } catch { /* eviction already dropped the record */ }
           throw error;

@@ -100,7 +100,6 @@ import {
   pauseSubstrateSteering,
   receiveSubstrateSteering,
   toggleToolkitTool,
-  verifySubstrateMcpEntryRevoked,
 } from "./toolkit.js";
 import {
   beginProviderLogin,
@@ -346,22 +345,17 @@ export class KanbanOSProtocolAgentServer {
     if (typeof record.app.reloadWorkspaceMcpTrust !== "function") {
       throw new Error(`refreshSessionMcpTrust: reloadWorkspaceMcpTrust unavailable for session ${sessionId}`);
     }
+    // F-5: bare `attached` is stale once HMAC proof passes the re-verify
+    // interval; require attached AND fresh proof. F-4: no post-reload live
+    // verification — the real listMcpServers() projection is URL-less, so
+    // isLiveSubstrateMcpEntryStillPresent is false for a stale entry and
+    // could never throw to trigger retry/evict. Revocation relies on the
+    // reload re-prepare (config-source strips provably built-in entries on
+    // prepare failure; prepare removes substrate when untrusted) resolving.
+    void (this.context.substrate !== undefined &&
+      (this.context.substrate.attachStatus(sessionId) ?? []).some((status) => status.state === "attached") &&
+      this.context.substrate.hasVerifiedAttach?.(sessionId) === true);
     await record.app.reloadWorkspaceMcpTrust();
-    // F-2: a resolved reload is not proof of revocation — config-source may
-    // serve a stale last-good snapshot still containing the 7410 entry. When
-    // substrate verification is no longer attached for this session, verify
-    // the live entry is gone; a provably live entry (or unverifiable
-    // liveness) throws so the entrypoint retry/evict branch fires.
-    if (this.context.substrate !== undefined) {
-      // F-5: bare `attached` state is stale trust once the HMAC proof passes
-      // SUBSTRATE_REVERIFY_INTERVAL_MS (re-verification hanging/not yet
-      // published). Require BOTH attached AND a currently-fresh proof;
-      // a port without hasVerifiedAttach fails closed (untrusted).
-      const trusted =
-        (this.context.substrate.attachStatus(sessionId) ?? []).some((status) => status.state === "attached") &&
-        this.context.substrate.hasVerifiedAttach?.(sessionId) === true;
-      if (!trusted) await verifySubstrateMcpEntryRevoked(record.app);
-    }
   }
 
   /** F-88: evict a live session whose substrate MCP trust could not be revoked

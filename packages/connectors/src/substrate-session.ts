@@ -1053,7 +1053,8 @@ export function isBuiltInSubstrateMcpEntry(value: unknown): boolean {
       // address (e.g. a user entry on 9999) is kept even with a substrate bearer var.
       return (parsed.protocol === "http:" || parsed.protocol === "https:") && isLoopback7410Hostname(parsed.hostname) && parsed.port === "7410";
     } catch {
-      return /(127\.0\.0\.1\.?|127\.\d+|localhost\.+|0\.0\.0\.0|\[?::1\]?|0:0:0:0:0:0:0:1|2130706433|0x7f000001)[:/][^\s]*7410/.test(url) || /7410/.test(url) && /(127\.|localhost|::1|2130706433|0x7f000001)/.test(url);
+      // F-3: mirror adapters config-source fallback exactly, incl. IPv4-mapped forms.
+      return /(127\.0\.0\.1\.?|127\.\d+|localhost\.+|0\.0\.0\.0|\[?::1\]?|0:0:0:0:0:0:0:1|::ffff:(127\.0\.0\.1|7f00:0*1)|0:0:0:0:0:ffff:7f00:0*1|2130706433|0x7f000001)[:/][^\s]*7410/.test(url) || (/7410/.test(url) && /(127\.|localhost|::1|::ffff:7f00:|2130706433|0x7f000001)/i.test(url));
     }
   }
   // F-3: URL-less entries (the real listMcpServers() McpServerStatus projection
