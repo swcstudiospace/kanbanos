@@ -308,15 +308,13 @@ export function resolveTrustedWindowsSystemRoot(env = process.env) {
       ? n
       : null;
   };
-  // F-20: accept a lone canonical windir (legit configs set only windir)
-  // and legacy WINNT root name; fall back to process.env roots only when
-  // the caller env (e.g. sanitized spawnOptions.env) sets neither root.
-  const canonName = (n) => n && /\\(windows|winnt)$/.test(n) ? n : null;
-  const canonical2 = (raw) => { const n = normalizeWindowsAbsolutePath(raw); return n && n.slice(3).split("\\").filter(Boolean).length === 1 ? canonName(n) : null; };
-  void canonical2;
+  // Legacy WINNT root name is accepted only as part of a corroborated
+  // root below (SystemDrive-pinned or SystemRoot+windir agreeing); a lone
+  // canonical SystemRoot/windir and the process.env fallback are removed
+  // (F-12/F-14 fail-closed invariant) — neither may anchor trust alone,
+  // and a caller env that deliberately sets neither root stays sanitized.
   const fromRoot = canonical(env.SystemRoot) ?? (() => { const n = normalizeWindowsAbsolutePath(env.SystemRoot); return n && n.slice(3).split("\\").filter(Boolean).length === 1 && n.endsWith("\\winnt") ? n : null; })();
   const fromWindir = canonical(env.windir) ?? (() => { const n = normalizeWindowsAbsolutePath(env.windir); return n && n.slice(3).split("\\").filter(Boolean).length === 1 && n.endsWith("\\winnt") ? n : null; })();
-  const procRoot = (!env.SystemRoot && !env.windir) ? canonical2(process.env.SystemRoot) ?? canonical2(process.env.windir) : null;
   if (systemDrive) {
     if (fromRoot && fromRoot.slice(0, 2) !== systemDrive) return null;
     if (fromWindir && fromWindir.slice(0, 2) !== systemDrive) return null;
@@ -334,10 +332,7 @@ export function resolveTrustedWindowsSystemRoot(env = process.env) {
   // on the same canonical root corroborate each other; anything less
   // (one alone, or disagreeing) fails closed.
   if (fromRoot && fromWindir && fromRoot === fromWindir) return fromRoot;
-  // F-20: lone canonical windir/SystemRoot (no SystemDrive, no disagreement) and process.env fallback for sanitized caller envs.
-  if (fromRoot && !fromWindir) return fromRoot;
-  if (fromWindir && !fromRoot) return fromWindir;
-  return procRoot;
+  return null;
 }
 
 // F-15: trusted csc.exe candidate gate for the Windows browser-import
@@ -1442,41 +1437,14 @@ function resolveWindowsSpawnForRunCommand(command, options) {
   // path is not provenance. Callers that vet a path (e.g. the csc build via
   // isTrustedWindowsCscCandidate) pass the opt-in explicitly; everyone else
   // goes through the trusted-root checks. An explicit caller option wins.
-  let resolved;
-  try {
-    resolved = resolveWindowsShellSpawn(command, {
-      ...options,
-      allowCallerNamedPath: options.allowCallerNamedPath ?? false,
-    });
-  } catch (e) {
-    // F-13: restore the legacy runCommand contract for generic tools the
-    // resolver API refuses: bare generic names (git/node/tar/7z, direct
-    // PATH spawn, no shell) and absolute generic .exe (direct spawn).
-    // Resolver API stays fail-closed; pnpm/npm and .cmd/.bat stay closed.
-    const bareGeneric = /^([a-z0-9_+][a-z0-9_+-]*)(?:\.exe)?$/i.exec(command);
-    const stem = bareGeneric?.[1]?.toLowerCase();
-    if (bareGeneric && stem && !["pnpm", "npm"].includes(stem) && !/\.(cmd|bat)$/i.test(command)) {
-      return { command, direct: true, legacyBare: true };
-    }
-    if (/^[a-zA-Z]:[\\/]/.test(command) && /\.exe$/i.test(command) && !/(?:^|[\\/])(?:pnpm|npm)\.exe$/i.test(command) && !options.allowCallerNamedPath) {
-      return { command, direct: true, legacyAbsoluteExe: true };
-    }
-    // F-13 (remaining callers): relative generic .exe/.cmd (repo-local
-    // node_modules\.bin\*.cmd) and extensionless generic paths keep the
-    // legacy direct/shell spawn at the runCommand layer only. Scoped
-    // migration fallback: pnpm/npm basenames and rooted UNC/device paths
-    // stay closed; migrate callers to allowCallerNamedPath/trusted roots.
-    const relStem = command.split(/[\\/]/).pop()?.replace(/\.(exe|cmd|bat)$/i, "").toLowerCase() ?? "";
-    const isRelativeGeneric = /[\\/]/.test(command) && !isRootedForFallback(command) && !["pnpm", "npm"].includes(relStem);
-    function isRootedForFallback(p) { return /^[a-zA-Z]:/.test(p) || /^[\\/]/.test(p); }
-    if (isRelativeGeneric && /\.(cmd|bat)$/i.test(command)) {
-      return { command: quoteWindowsShellCommand(command), shell: true, legacyRelativeShell: true };
-    }
-    if (isRelativeGeneric && (/\.exe$/i.test(command) || !command.split(/[\\/]/).pop().includes("."))) {
-      return { command, direct: true, legacyRelative: true };
-    }
-    throw e;
-  }
+  // F-13: no legacy fallback — a resolver refusal propagates. Bare generic
+  // names, absolute/relative generic .exe and relative .cmd/.bat must not
+  // silently restore unchecked PATH/cwd/shell:true spawns; they run only
+  // via a trusted candidate or an explicit allowCallerNamedPath opt-in.
+  const resolved = resolveWindowsShellSpawn(command, {
+    ...options,
+    allowCallerNamedPath: options.allowCallerNamedPath ?? false,
+  });
   // F-11 (this round): enforce the invariant at this layer — every win32
   // spawn is either a pinned-ComSpec shell spawn (string path, never
   // shell:true) or an explicitly direct trusted/caller-named resolution.

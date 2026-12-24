@@ -1429,7 +1429,7 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
   return proxyApp;
 }
 
-test("command center keeps local commands usable before login", async () => {
+test("command center keeps local commands usable before login (en-US)", async () => {
   let appCreated = false;
   let resumeCalls = 0;
   const preLoginUnexpected: string[] = [];
