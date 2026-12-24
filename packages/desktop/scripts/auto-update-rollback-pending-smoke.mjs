@@ -98,7 +98,7 @@ async function listen(version) {
     requests.push(req.url);
     // F-16: snapshot headers by value at capture time; Node may reuse/mutate req.headers.
     wireHeaders.push({ url: req.url, headers: { ...req.headers } });
-    if (req.url === '/KanbanOS-3.19.1.AppImage') {
+    if (req.url.endsWith('/KanbanOS-3.19.1.AppImage')) {
       res.end(packageBytes);
       return;
     }
@@ -201,7 +201,7 @@ async function clickInstall() {
       requests,
       wireHeaders,
       tokenCalls: globalThis.__smokeTokenCalls || 0,
-      packageDownloads: requests.filter((url) => url === '/KanbanOS-3.19.1.AppImage').length,
+      packageDownloads: requests.filter((url) => url.endsWith('/KanbanOS-3.19.1.AppImage')).length,
     });
     persistResult = () => {
       installAdmitted = true;
@@ -236,7 +236,7 @@ async function clickInstall() {
   // predates the counter), read fresh so a resolver call on this path is
   // recorded rather than dropped and coerced to 0 by the assertion.
   result.tokenCalls = globalThis.__smokeTokenCalls || 0;
-  result.packageDownloads = requests.filter((url) => url === '/KanbanOS-3.19.1.AppImage').length;
+  result.packageDownloads = requests.filter((url) => url.endsWith('/KanbanOS-3.19.1.AppImage')).length;
   await writeFileSync(resolve(root, 'result-' + phase + '.json'), JSON.stringify(result, null, 2));
   console.log('UPDATE_ROLLBACK_RESULT=' + JSON.stringify(result));
   feed.server.close(); app.exit(0);

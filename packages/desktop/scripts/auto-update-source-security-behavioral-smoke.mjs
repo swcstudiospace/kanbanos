@@ -57,13 +57,13 @@ const packageSha512 = createHash('sha512').update(packageBytes).digest('base64')
 const wire = [];
 const server = createServer((req, res) => {
   wire.push({ url: req.url, headers: { ...req.headers } });
-  if (req.url === '/KanbanOS-3.19.1.AppImage') { res.end(packageBytes); return; }
+  if (req.url.endsWith('/KanbanOS-3.19.1.AppImage')) { res.end(packageBytes); return; }
   res.writeHead(200, { 'Content-Type': 'text/yaml' });
   res.end('version: 3.19.1\\nreleaseNotes: fixture\\nfiles:\\n  - url: KanbanOS-3.19.1.AppImage\\n    sha512: ' + packageSha512 + '\\n    size: ' + packageBytes.length + '\\n');
 });
 server.listen(0, '127.0.0.1');
 await once(server, 'listening');
-const feedUrl = 'http://127.0.0.1:' + server.address().port + '/manifest';
+const feedUrl = 'http://127.0.0.1:' + server.address().port + '/';
 setSmokeOrigin(feedUrl);
 const settings = { autoDownloadAndInstallUpdates: true };
 const settingsPath = resolve(root, 'settings.json');
@@ -102,7 +102,7 @@ for (const m of ['present', 'switch', 'logout', 'illegal', 'throw']) {
     try { await downloadAvailableUpdate('smoke-wire-check'); } catch {}
     await settle();
   }
-  scenarios.push({ mode: m, tokenCalls, checkError, state: getAutoUpdaterState().kind, wire: wire.map((w) => ({ ...w })), logs: [...globalThis.__smokeLogs], packageDownloads: wire.filter((w) => w.url === '/KanbanOS-3.19.1.AppImage').length });
+  scenarios.push({ mode: m, tokenCalls, checkError, state: getAutoUpdaterState().kind, wire: wire.map((w) => ({ ...w })), logs: [...globalThis.__smokeLogs], packageDownloads: wire.filter((w) => w.url.endsWith('/KanbanOS-3.19.1.AppImage')).length });
 }
 const result = {
   variant: process.env.KANBANOS_BEHAVIORAL_VARIANT,

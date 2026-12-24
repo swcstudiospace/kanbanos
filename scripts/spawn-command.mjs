@@ -285,6 +285,13 @@ export function resolveTrustedWindowsPnpmPath(
   if (!normalized) return null;
   const basename = normalized.split("\\").pop();
   if (!allowedBasenames.includes(basename)) return null;
+  // F-12: generic bare tools (git/node) resolve via where.exe into standard
+  // admin-installed Program Files layouts deeper than the pnpm/npm shape
+  // (C:\Program Files\Git\cmd\git.exe, PF\nodejs\...\node.exe). The strict
+  // PF child/depth rules below exist for unsigned pnpm/npm shims; generic
+  // tools under PF (admin-writable only) may sit deeper under any child.
+  const isPnpmNpmTool = allowedBasenames.every((b) => /^(?:pnpm|npm)\./i.test(b));
+  const programFilesMaxExtra = isPnpmNpmTool ? 2 : 6;
   const segmentCount = (p) => p.slice(3).split("\\").filter(Boolean).length;
   const segmentsOf = (p) => p.slice(3).split("\\").filter(Boolean);
   // Roots are {path, minExtra}: candidate must sit at least minExtra segments
@@ -437,8 +444,8 @@ export function resolveTrustedWindowsPnpmPath(
     return /^[a-zA-Z]:$/.test(sd) ? sd : null;
   })();
   if (systemDriveLetter) {
-    addRoot(`${systemDriveLetter}\\Program Files`, 2);
-    addRoot(`${systemDriveLetter}\\Program Files (x86)`, 2);
+    addRoot(`${systemDriveLetter}\\Program Files`, 2, programFilesMaxExtra);
+    addRoot(`${systemDriveLetter}\\Program Files (x86)`, 2, programFilesMaxExtra);
   }
   // F-57: env.ProgramW6432 is '<drive>:\Program Files' (64-bit PF for a 32-bit
   // process), so its first segment is 'program files', never 'programw6432'.
@@ -448,7 +455,8 @@ export function resolveTrustedWindowsPnpmPath(
     ["program files", env.ProgramW6432],
   ]) {
     const n = normalize(base);
-    if (n && segmentsOf(n).length === 1 && segmentsOf(n)[0] === name) addRoot(n, 2);
+    if (n && segmentsOf(n).length === 1 && segmentsOf(n)[0] === name)
+      addRoot(n, 2, programFilesMaxExtra);
   }
   // F-42: never trust the whole %SystemRoot%\Windows tree — Temp/Tasks etc.
   // are user-writable, so C:\Windows\Temp\<any>\pnpm.cmd must not pass.
@@ -538,7 +546,8 @@ export function resolveTrustedWindowsPnpmPath(
         nodeSegs[1] === "nodejs") ||
       (nodeSegs[0] === "hostedtoolcache" && nodeSegs[1] === "windows" && nodeSegs[2] === "node") ||
       isVersionManagerNodeDir;
-    if (isCanonicalNodeDir) roots.push({ path: nodeDir, minExtra: 1, maxExtra: 1 });
+    if (isCanonicalNodeDir)
+      roots.push({ path: nodeDir, minExtra: 1, maxExtra: isPnpmNpmTool ? 1 : 3 });
   }
   // F-4/F-14: an explicit null resolver fails closed; omitted defaults to
   // realpathSync above.
@@ -581,6 +590,7 @@ export function resolveTrustedWindowsPnpmPath(
     // subdir (Program Files\evil\pnpm.cmd); only known package child dirs.
     const rootSegs = segmentsOf(root);
     if (
+      isPnpmNpmTool &&
       rootSegs.length === 1 &&
       (rootSegs[0] === "program files" || rootSegs[0] === "program files (x86)")
     ) {
@@ -769,7 +779,7 @@ export function resolveWindowsShellSpawn(command, options = {}) {
       // F-15: bare generic .exe resolved via where.exe must pass the same
       // trusted-root containment as .cmd/.bat (trustedGenericCmdBat with
       // exe ext) — PATH presence alone (writable earlier PATH dir) is not
-      // provenance. An explicit absolute generic .exe is caller's named file.
+      // provenance.
       if (bareName) {
         const trustedExe = trustedGenericCmdBat(stem, "exe");
         if (!trustedExe) {
@@ -779,7 +789,24 @@ export function resolveWindowsShellSpawn(command, options = {}) {
         }
         return directExe(trustedExe);
       }
-      if (/^[a-zA-Z]:[\\/]/.test(command)) return directExe(command);
+      // F-11: absolute generic .exe gets no lexical pass either — it must
+      // pass the same realpath trusted-root check (e.g. C:\Temp\evil\node.exe
+      // must never direct-spawn unchecked).
+      if (/^[a-zA-Z]:[\\/]/.test(command)) {
+        const trustedAbsoluteExe = resolveTrustedWindowsPnpmPath(
+          command,
+          env,
+          process.execPath,
+          resolveReal,
+          [`${stem}.exe`],
+        );
+        if (!trustedAbsoluteExe) {
+          throw new Error(
+            `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
+          );
+        }
+        return directExe(trustedAbsoluteExe);
+      }
       throw new Error(
         `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
       );

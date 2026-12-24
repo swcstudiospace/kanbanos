@@ -18,7 +18,8 @@ const isTrustedWindowsPnpmPath = (
   env: Record<string, string>,
   execPath: string,
   resolveRealPath: ((p: string) => string) | null = (p: string) => p,
-) => isTrustedWindowsPnpmPathRaw(candidate, env, execPath, resolveRealPath);
+  allowedBasenames?: string[],
+) => isTrustedWindowsPnpmPathRaw(candidate, env, execPath, resolveRealPath, allowedBasenames);
 
 describe("spawn command runtime options", () => {
   it("Windows 下执行 pnpm 别名时也应显式走 shell，让 cmd 自己解析 shim", () => {
@@ -743,12 +744,21 @@ describe("F-9/F-10/F-11 regression", () => {
 });
 
 describe("F-15: generic bare commands keep their pre-trust spawn contract", () => {
-  it("bare generic .exe fails closed without trusted where/trusted root; absolute generic .exe spawns directly (F-15)", () => {
+  it("bare generic .exe fails closed without trusted where/trusted root; absolute generic .exe must pass trusted-root check (F-11/F-15)", () => {
     expect(() => resolveWindowsShellSpawn("node.exe", { env: {} })).toThrow(/refusing|where/);
-    expect(resolveWindowsShellSpawn("C:\\Tools\\node.exe")).toMatchObject({
-      command: "C:\\Tools\\node.exe",
-      direct: true,
-    });
+    expect(() => resolveWindowsShellSpawn("C:\\Tools\\node.exe", { env: {} })).toThrow(/untrusted|refusing/);
+    expect(() => resolveWindowsShellSpawn("C:\\Temp\\evil\\node.exe", { env: {} })).toThrow(/untrusted|refusing/);
+  });
+  it("F-12: generic Program Files layouts (Git/node deeper, any child) trusted; pnpm strictness unchanged", () => {
+    const e = { ProgramFiles: "C:\\Program Files", SystemDrive: "C:" };
+    const id = (p: string) => p;
+    const node = "C:\\Program Files\\nodejs\\node.exe";
+    expect(isTrustedWindowsPnpmPath("C:\\Program Files\\Git\\cmd\\git.exe", e, node, id, ["git.exe"])).toBe(true);
+    expect(isTrustedWindowsPnpmPath("C:\\Program Files\\Git\\mingw64\\bin\\git.exe", e, node, id, ["git.exe"])).toBe(true);
+    expect(isTrustedWindowsPnpmPath("C:\\Program Files\\nodejs\\sub\\node.exe", e, node, id, ["node.exe"])).toBe(true);
+    expect(isTrustedWindowsPnpmPath("C:\\Program Files\\git.exe", e, node, id, ["git.exe"])).toBe(false);
+    expect(isTrustedWindowsPnpmPath("C:\\Temp\\evil\\node.exe", e, node, id, ["node.exe"])).toBe(false);
+    expect(isTrustedWindowsPnpmPath("C:\\Program Files\\Git\\cmd\\pnpm.cmd", e, node, id)).toBe(false);
   });
   it("bare generic .cmd/.bat and bare names fail closed as untrusted shell commands", () => {
     expect(() => resolveWindowsShellSpawn("electron-rebuild.cmd", { env: {} })).toThrow(/untrusted|refusing/);

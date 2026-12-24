@@ -238,7 +238,7 @@ describe("process provider registry runtime", () => {
         builtin.revision = initialRevision + attempts;
         await writeAtomically();
       }
-      let expectedDiskRevision = builtin.revision as number;
+      const expectedDiskRevision = builtin.revision as number;
       const assertObservedMatchesDisk = async () => {
         // F-13: snapshot -> disk -> snapshot again; if the snapshot moved
         // during the async disk read the pair is not atomic, so retry the
@@ -259,15 +259,14 @@ describe("process provider registry runtime", () => {
         }
         lastDiskReadError = undefined;
         lastObservedDiskRevision = diskRevision;
-        // F-14: retarget the pinned expectation to the on-disk revision when
-        // an external/concurrent write moved the file after pinning, rather
-        // than failing every poll for 4s; snapshot==disk is still enforced.
-        if (diskRevision !== expectedDiskRevision) expectedDiskRevision = diskRevision;
+        // F-15: enforce the pinned target — a concurrently moved file
+        // (diskRevision != pin) must fail/retry, never silently retarget.
+        expect(diskRevision).toBe(expectedDiskRevision);
         const next = afterRead;
         lastPolledSnapshotRevision = next.config.kanbanosBuiltinRevision;
         const m = /^kanbanos-builtin:(\d+):/.exec(next.config.kanbanosBuiltinRevision);
         expect(m).toBeTruthy();
-        expect(Number(m![1])).toBe(diskRevision);
+        expect(Number(m![1])).toBe(expectedDiskRevision);
         expect(next.account.basedOnKanbanOSBuiltinRevision).toBe(next.config.kanbanosBuiltinRevision);
         // F-7/F-15: assert provider state against this same captured snapshot:
         // pin the snapshot identity (revision+account) around the getProvider()

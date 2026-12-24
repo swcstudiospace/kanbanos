@@ -46,18 +46,55 @@ assert.ok(providerStart >= 0, "applyGitHubUpdateProvider must exist");
 // the following function must not shrink/exclude this body's checks.
 const bodyOpen = src.indexOf("{", providerStart);
 assert.ok(bodyOpen > providerStart, "applyGitHubUpdateProvider body must open");
-let providerEnd = bodyOpen;
-let depth = 0;
-for (let i = bodyOpen; i < src.length; i++) {
-  if (src[i] === "{") depth += 1;
-  else if (src[i] === "}") {
-    depth -= 1;
-    if (depth === 0) {
-      providerEnd = i + 1;
-      break;
+// F-14: brace-match skipping strings/template literals (incl. ${} nesting),
+// regex literals and comments, so '{'/'}' inside them cannot truncate/extend the body.
+function findMatchingBrace(s, open) {
+  let depth = 0;
+  let lastSig = "";
+  let lastWord = "";
+  const regexAllowed = () =>
+    lastSig === "" || "(,=:[!&|?{};+-*%<>^~".includes(lastSig) ||
+    ["return", "typeof", "case", "delete", "void", "in", "of", "instanceof", "new", "yield", "await"].includes(lastWord);
+  for (let i = open; i < s.length; i++) {
+    const c = s[i];
+    const n = s[i + 1] ?? "";
+    if (c === "/" && n === "/") { const e = s.indexOf("\n", i); i = e < 0 ? s.length : e; continue; }
+    if (c === "/" && n === "*") { const e = s.indexOf("*/", i + 2); i = e < 0 ? s.length : e + 1; continue; }
+    if (c === "'" || c === '"') {
+      i++;
+      while (i < s.length && s[i] !== c && s[i] !== "\n") { if (s[i] === "\\") i++; i++; }
+      lastSig = c; lastWord = ""; continue;
     }
+    if (c === "`") {
+      i++;
+      while (i < s.length) {
+        if (s[i] === "\\") { i += 2; continue; }
+        if (s[i] === "`") break;
+        if (s[i] === "$" && s[i + 1] === "{") { i = findMatchingBrace(s, i + 1); continue; }
+        i++;
+      }
+      lastSig = "`"; lastWord = ""; continue;
+    }
+    if (c === "/" && regexAllowed()) {
+      i++; let inClass = false;
+      while (i < s.length) {
+        if (s[i] === "\\") { i += 2; continue; }
+        if (s[i] === "[") inClass = true;
+        else if (s[i] === "]") inClass = false;
+        else if (s[i] === "/" && !inClass) break;
+        else if (s[i] === "\n") break;
+        i++;
+      }
+      while (i < s.length && /[a-z]/i.test(s[i])) i++;
+      i--; lastSig = "/"; lastWord = ""; continue;
+    }
+    if (c === "{") depth++;
+    else if (c === "}") { depth--; if (depth === 0) return i + 1; }
+    if (!/\s/.test(c)) { lastSig = c; lastWord = /[A-Za-z0-9_$]/.test(c) ? lastWord + c : ""; }
   }
+  return -1;
 }
+let providerEnd = findMatchingBrace(src, bodyOpen);
 assert.ok(providerEnd > bodyOpen, "applyGitHubUpdateProvider body must be bounded");
 const providerBody = src.slice(providerStart, providerEnd);
 // F-18: GitHub owner/repo asserted inside the brace-bounded body (no fixed
