@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  isTrustedWindowsCscCandidate,
   isTrustedWindowsPnpmPath as isTrustedWindowsPnpmPathRaw,
   quoteArgsForWindowsShell,
   quoteWindowsShellCommand,
   resolveSpawnRuntimeOptions,
   resolveWindowsShellSpawn,
+  runCommand,
   runCommandAndReadStdout,
   spawnFailureExitCode,
   trustedWindowsComSpecPath,
@@ -1197,5 +1199,73 @@ describe("F-14/F-15 (this round): trailing dot/space spellings and POSIX caller 
     expect(runCommandAndReadStdout("printf shell-preserved", [], { shell: true })).toBe(
       "shell-preserved",
     );
+  });
+});
+
+describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", () => {
+  it("F-11: digit/plus/underscore-start bare names take the same trusted-resolution refusal as git/node without a trusted where.exe", () => {
+    for (const bare of ["7z", "7z.exe", "g++", "g++.exe", "_tool", "_tool.exe"]) {
+      expect(() => resolveWindowsShellSpawn(bare, { env: {} })).toThrow(/refusing untrusted/);
+    }
+    // A leading '-' still never reaches where.exe as a bare query.
+    expect(() => resolveWindowsShellSpawn("-tool", { env: {} })).toThrow(/refusing/);
+  });
+
+  it("F-12: legacy allowEnvExpansionChars/allowWindowsEnvExpansion opt-ins are rejected up front by runCommand/runCommandAndReadStdout/quoteWindowsShellCommand", () => {
+    for (const optIn of [{ allowEnvExpansionChars: true }, { allowWindowsEnvExpansion: true }]) {
+      expect(() => runCommand("printf", ["x"], optIn as never)).toThrow(/BREAKING CHANGE/);
+      expect(() => runCommandAndReadStdout("printf", ["x"], optIn as never)).toThrow(
+        /BREAKING CHANGE/,
+      );
+      expect(() => quoteWindowsShellCommand("pnpm", optIn as never)).toThrow(/BREAKING CHANGE/);
+    }
+    expect(quoteWindowsShellCommand("pnpm")).toBe("pnpm");
+  });
+
+  it("F-15: isTrustedWindowsCscCandidate pins canonical path, corroborated drive, %-spelling and realpath", () => {
+    const envC = { SystemRoot: "C:\\Windows", SystemDrive: "C:" };
+    const id = (p: string) => p;
+    const csc64 = "C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe";
+    const csc32 = "C:\\Windows\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe";
+    expect(isTrustedWindowsCscCandidate(csc64, envC, id)).toBe(csc64.toLowerCase());
+    expect(isTrustedWindowsCscCandidate(csc32, envC, id)).toBe(csc32.toLowerCase());
+    // Wrong version dir / non-canonical leaf.
+    expect(
+      isTrustedWindowsCscCandidate(
+        "C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30320\\csc.exe",
+        envC,
+        id,
+      ),
+    ).toBeNull();
+    expect(
+      isTrustedWindowsCscCandidate("C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\evil.exe", envC, id),
+    ).toBeNull();
+    // Drive pinning: D: candidate under a C:-corroborated root rejects,
+    // and passes only when D: itself is corroborated.
+    const cscD = "D:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe";
+    expect(isTrustedWindowsCscCandidate(cscD, envC, id)).toBeNull();
+    expect(
+      isTrustedWindowsCscCandidate(cscD, { SystemRoot: "D:\\Windows", SystemDrive: "D:" }, id),
+    ).toBe(cscD.toLowerCase());
+    // No corroboration (absent or drive-mismatched SystemRoot) trusts nothing.
+    expect(isTrustedWindowsCscCandidate(csc64, {}, id)).toBeNull();
+    expect(
+      isTrustedWindowsCscCandidate(csc64, { SystemRoot: "C:\\Windows", SystemDrive: "D:" }, id),
+    ).toBeNull();
+    // %-spelling rejects even though the resolver below would expand it.
+    expect(
+      isTrustedWindowsCscCandidate("%SystemRoot%\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe", envC, () => csc64),
+    ).toBeNull();
+    // Resolved path still containing %/! or a temp segment rejects.
+    expect(isTrustedWindowsCscCandidate(csc64, envC, () => "C:\\Windows\\t%mp\\csc.exe")).toBeNull();
+    expect(isTrustedWindowsCscCandidate(csc64, envC, () => "C:\\Windows\\Temp\\csc.exe")).toBeNull();
+    // Realpath junction out of the canonical tree rejects; an alias whose
+    // realpath is canonical passes and yields the resolved spelling.
+    expect(isTrustedWindowsCscCandidate(csc64, envC, () => "C:\\Temp\\evil\\csc.exe")).toBeNull();
+    expect(isTrustedWindowsCscCandidate("C:\\Tools\\csc.exe", envC, () => csc64)).toBe(
+      csc64.toLowerCase(),
+    );
+    expect(isTrustedWindowsCscCandidate(csc64, envC, null as never)).toBeNull();
+    expect(isTrustedWindowsCscCandidate(42 as never, envC, id)).toBeNull();
   });
 });

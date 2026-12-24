@@ -5,7 +5,11 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSyn
 import { arch, platform } from "node:os";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { resolveTrustedWindowsSystemRoot, runCommand } from "../../../scripts/spawn-command.mjs";
+import {
+  isTrustedWindowsCscCandidate,
+  resolveTrustedWindowsSystemRoot,
+  runCommand,
+} from "../../../scripts/spawn-command.mjs";
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const desktopRoot = resolve(scriptDir, "..");
@@ -45,48 +49,12 @@ const trustedWindowsRoot = resolveTrustedWindowsSystemRoot(process.env);
 // F-13: pin the exact v4.0.30319 segment AND require realpath equality
 // with the canonical Framework[64] location — any other version-like
 // subdir, or a junction out of the trusted tree, is not trusted.
+// F-15: the candidate gate itself lives in spawn-command.mjs
+// (isTrustedWindowsCscCandidate) so it is unit-tested there; this wrapper
+// keeps the envNamed signature (ignored, as before) and the real resolver.
 const isTrustedCscCandidate = (p, envNamed = false) => {
   void envNamed;
-  if (typeof p !== "string") return null;
-  // F-12: fail closed without a corroborated system root — never default
-  // to C:. Where the system drive is not C: (or SystemRoot is absent/
-  // mismatched) C: may be a writable data drive holding a planted
-  // Microsoft.NET tree that realpath verification alone would bless.
-  if (!trustedWindowsRoot) return null;
-  // F-17: do not reject %/! in the spelling before realpath — expand
-  // %VAR% spellings (e.g. %SystemRoot%\...csc.exe) first, then judge the
-  // RESOLVED path below (spawned path is always the resolved one). An
-  // 8.3 alias whose leaf contains %/! resolves to the canonical long
-  // form and passes; a resolved path still containing %/! cannot match
-  // the canonical regex and fails closed without a misleading error.
-  // F-18: never expand %VAR% from the (attacker-settable) process env —
-  // corroboration would be circular (spoofed SystemRoot+SystemDrive in the
-  // same env agree on a planted tree). Any % spelling fails closed; set
-  // KANBANOS_CSC_PATH to the absolute canonical path instead.
-  if (p.includes("%")) return null;
-  const spelled = p;
-  // F-14 (this round): judge the RESOLVED path, not lexical equality with
-  // the env-named spelling — an 8.3 short-name (…\WINDOW~1\…) or junction
-  // spelling whose realpath is the canonical long form must pass (the old
-  // equality rejected exactly the path the error message told users to
-  // set), and callers spawn the returned resolved path, never the alias.
-  let resolved;
-  try {
-    resolved = realpathSync(spelled).replace(/\//g, "\\").toLowerCase();
-  } catch {
-    return null;
-  }
-  if (/[%!]/.test(resolved)) return null;
-  if (/(?:^|\\)(?:temp|tmp)(?:\\|$)/.test(resolved)) return null;
-  const m = /^([a-z]:)\\windows\\microsoft\.net\\framework(64)?\\v4\.0\.30319\\csc\.exe$/.exec(resolved);
-  if (!m) return null;
-  // F-13/F-12: pin the RESOLVED drive to the corroborated system drive
-  // for env-named and derived candidates alike. Without a corroborated
-  // root no candidate is trusted (early return above) — never default
-  // to C:, which may be a writable non-system drive.
-  const allowedDrive = trustedWindowsRoot.slice(0, 3).toLowerCase();
-  if (`${m[1]}\\` !== allowedDrive) return null;
-  return resolved;
+  return isTrustedWindowsCscCandidate(p, process.env, realpathSync);
 };
 // F-16/F-13/F-14: derive the canonical candidates from the corroborated
 // system root/drive instead of hardcoding C:, so a D:\Windows system

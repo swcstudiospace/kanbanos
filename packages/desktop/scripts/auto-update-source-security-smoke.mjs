@@ -2,7 +2,8 @@
 // The behavioral gate is auto-update-source-security-behavioral-smoke.mjs
 // (package script test:auto-update-source-security-smoke runs the source
 // check + default generic leg + --platform-leg (AppImage on Linux, NSIS on
-// win32; SKIP-logged elsewhere), incl. its mocked-isPackaged setFeedURL
+// win32; FAIL-loud elsewhere — non-linux/non-win32 hosts exit 1, never a
+// SKIP+pass), incl. its mocked-isPackaged setFeedURL
 // packaged-feed-selection execution — so on Linux/win32 it does carry that
 // platform leg's evidence; the separate fail-loud :appimage (Linux) /
 // :nsis (win32) scripts remain, and the legacy --*-if-* flags SKIP+exit 0

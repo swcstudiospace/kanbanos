@@ -28,8 +28,8 @@ import { _electron } from "playwright-core";
 
 // F-11: --platform-leg (wired into the main package gate) selects the
 // packaged-format leg for this host: AppImage on Linux, NSIS on win32.
-// Other platforms have no AppImage/NSIS packaging and log an explicit
-// skip; standalone --appimage/--nsis stay fail-loud off-platform.
+// Other platforms have no AppImage/NSIS packaging and FAIL loud (exit 1,
+// never SKIP+pass); standalone --appimage/--nsis also stay fail-loud.
 if (process.argv.includes("--platform-leg")) {
   if (process.platform === "linux") process.argv.push("--appimage");
   else if (process.platform === "win32") process.argv.push("--nsis");
@@ -55,7 +55,8 @@ const variant =
 // F-13/F-16 (this round): the default package gate
 // (test:auto-update-source-security-smoke) runs the source check + this
 // default leg + --platform-leg — so it carries AppImage evidence on Linux
-// and NSIS evidence on win32 (SKIP-logged elsewhere). The standalone
+// and NSIS evidence on win32 (FAIL-loud elsewhere: non-linux/non-win32
+// hosts exit 1 with no platform evidence, never SKIP+pass). The standalone
 // legs remain separate fail-loud scripts (:appimage on Linux, :nsis on
 // win32). The legacy --*-if-* chained flags SKIP + exit 0 off their
 // platform (restored contract, below), so a chained SKIP+pass is never
@@ -292,6 +293,12 @@ try {
   // mock) — on init/verify throw the catch above must not leave later
   // same-process legs capturing instead of applying the feed.
   autoUpdater.setFeedURL = origSetFeedURL;
+  // F-13: also drop the packaged async () => null verify override installed
+  // by init on the shared instance (delete the own property so the native
+  // prototype verifier is visible again) — otherwise the later same-process
+  // nsisRuntime leg runs with the packaged null override still installed,
+  // and a throw during packaged init would leak it the same way.
+  try { delete autoUpdater.verifyUpdateCodeSignature; } catch {}
   try { Object.defineProperty(app, 'isPackaged', { value: false, configurable: true }); } catch {}
 }
 // F-13: runtime NSIS scenarios through the real IPC install entry

@@ -176,7 +176,10 @@ export function quoteArgsForWindowsShell(args, options = {}) {
 // 与参数同一规则处理命令本身：shell:true 的整条命令行字符串里，命令也必须先引用
 // （完整路径含空格时）。路径含双引号/换行或以反斜杠结尾（引用后收尾引号会被转义、
 // 或可借此注入）时拒绝执行，而不是拼出可被路径内容操纵的 cmd 行。
-export function quoteWindowsShellCommand(command) {
+export function quoteWindowsShellCommand(command, options = {}) {
+  // F-12: the legacy env-expansion opt-in is rejected explicitly here too,
+  // never silently ignored because this helper took no options before.
+  throwIfLegacyEnvExpansionOptIn(options);
   // F-13 (this round): fail closed on non-strings like quoteArgsForWindowsShell
   // — RegExp.test would otherwise coerce a number/object and return it raw.
   if (typeof command !== "string") {
@@ -288,6 +291,43 @@ export function resolveTrustedWindowsSystemRoot(env = process.env) {
   }
   if (fromRoot && fromWindir && fromRoot !== fromWindir) return null;
   return fromRoot ?? fromWindir;
+}
+
+// F-15: trusted csc.exe candidate gate for the Windows browser-import
+// helper build (build-windows-browser-import-helper.mjs), extracted here so
+// it is unit-testable. Only the canonical Framework v4.0.30319 csc.exe whose
+// realpath equals that canonical location, on the corroborated system
+// drive, with no %-spelling and no temp/tmp segment, is trusted. Returns
+// the verified resolved path or null. The resolver defaults to
+// fs.realpathSync; an explicit null fails closed.
+export function isTrustedWindowsCscCandidate(
+  candidate,
+  env = process.env,
+  resolveRealPath = realpathSync,
+) {
+  if (typeof candidate !== "string") return null;
+  if (!resolveRealPath) return null;
+  const trustedWindowsRoot = resolveTrustedWindowsSystemRoot(env);
+  if (!trustedWindowsRoot) return null;
+  // Never expand %VAR% from the (attacker-settable) process env — any %
+  // spelling fails closed; pass the absolute canonical path instead.
+  if (candidate.includes("%")) return null;
+  let raw;
+  try {
+    raw = resolveRealPath(candidate);
+  } catch {
+    return null;
+  }
+  if (typeof raw !== "string") return null;
+  const resolved = raw.replace(/\//g, "\\").toLowerCase();
+  if (/[%!]/.test(resolved)) return null;
+  if (/(?:^|\\)(?:temp|tmp)(?:\\|$)/.test(resolved)) return null;
+  const m =
+    /^([a-z]:)\\windows\\microsoft\.net\\framework(64)?\\v4\.0\.30319\\csc\.exe$/.exec(resolved);
+  if (!m) return null;
+  const allowedDrive = trustedWindowsRoot.slice(0, 3).toLowerCase();
+  if (`${m[1]}\\` !== allowedDrive) return null;
+  return resolved;
 }
 
 function resolveTrustedWindowsSystemTool(
@@ -872,15 +912,20 @@ export function resolveWindowsShellSpawn(command, options = {}) {
   // the working dir would run instead of the toolchain tool. Bare pnpm/npm
   // are where.exe-resolved + trust-checked; every other bare .cmd/.bat and
   // every relative/path .cmd/.bat without a trust check fails closed.
-  const bareName = /^([a-z][a-z0-9._-]*)$/i.exec(command)?.[1];
+  // F-11: digit/plus/underscore-start names (7z, g++, _tool) are legitimate
+  // bare tools and safe where.exe query args (array spawn, no shell,
+  // trust-checked afterwards); a leading '-' still never matches.
+  const bareName = /^([a-z0-9_+][a-z0-9._+-]*)$/i.exec(command)?.[1];
   const toolBasenames = (n) =>
     n === "pnpm" ? ["pnpm.cmd", "pnpm.exe"] : n === "npm" ? ["npm.cmd", "npm.exe"] : null;
   // F-19: strict bare-name shape for where.exe queries — a caller-supplied
   // name with extra dots ("pnpm.evil"), separators, or a leading '-' never
   // reaches spawnSync(whereExe, [bareName]) and yields no stem.
   const validBareName =
-    bareName && /^[a-z][a-z0-9_-]*(?:\.(?:cmd|bat|exe))?$/i.test(bareName) ? bareName : null;
-  const stemOf = validBareName ? /^[a-z][a-z0-9_-]*/i.exec(validBareName)[0].toLowerCase() : null;
+    bareName && /^[a-z0-9_+][a-z0-9_+-]*(?:\.(?:cmd|bat|exe))?$/i.test(bareName) ? bareName : null;
+  const stemOf = validBareName
+    ? /^[a-z0-9_+][a-z0-9_+-]*/i.exec(validBareName)[0].toLowerCase()
+    : null;
   // F-15: generic bare names (node.exe, electron-rebuild.cmd, git) were
   // previously spawned via PATH/shell search. Resolving through the trusted
   // where.exe (PATH-based, never cwd) restores that contract without the old
@@ -1251,12 +1296,20 @@ export function runCommand(command, args, options = {}) {
   // direct .exe) is authoritative, `shell: undefined` must never be emitted,
   // and the legacy env-expansion opt-in is rejected explicitly (BREAKING
   // CHANGE, see throwIfLegacyEnvExpansionOptIn) instead of threaded silently.
+  // F-12: allowEnvExpansionChars is likewise destructured (never forwarded
+  // in spawnOptions) and both legacy opt-ins are rejected up front on every
+  // path, not only the Windows shell path.
   const {
     shell: _callerShell,
     allowCallerNamedPath: _optIn,
     allowWindowsEnvExpansion: _allowWindowsEnvExpansion,
+    allowEnvExpansionChars: _allowEnvExpansionChars,
     ...spawnOptions
   } = options;
+  throwIfLegacyEnvExpansionOptIn({
+    allowWindowsEnvExpansion: _allowWindowsEnvExpansion,
+    allowEnvExpansionChars: _allowEnvExpansionChars,
+  });
   const runtimeOptions = resolveSpawnRuntimeOptions(command);
   // F-5 (round-2): Windows quoting rules (cmd.exe %/! expansion, trailing
   // backslash) must never apply on POSIX, where a shell is not in play and
@@ -1314,12 +1367,18 @@ export function runCommand(command, args, options = {}) {
 
 export function runCommandAndReadStdout(command, args, options = {}) {
   // F-11: see runCommand — caller shell/opt-ins stripped, no shell:undefined.
+  // F-12: allowEnvExpansionChars is likewise stripped/rejected up front.
   const {
     shell: _callerShell,
     allowCallerNamedPath: _optIn,
     allowWindowsEnvExpansion: _allowWindowsEnvExpansion,
+    allowEnvExpansionChars: _allowEnvExpansionChars,
     ...spawnOptions
   } = options;
+  throwIfLegacyEnvExpansionOptIn({
+    allowWindowsEnvExpansion: _allowWindowsEnvExpansion,
+    allowEnvExpansionChars: _allowEnvExpansionChars,
+  });
   const runtimeOptions = resolveSpawnRuntimeOptions(command);
   // F-31: see runCommand — all win32 commands go through the resolver.
   const windowsShell = process.platform === "win32";
