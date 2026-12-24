@@ -850,12 +850,16 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
       resolveRealmMode({ kanbanos_realm: "off", kanbanos_runtime_env: "development" }, failed).mode,
     ).toBe("off");
     expect(
-      resolveRealmMode({ kanbanos_realm: "read_only" }, active, { honourExplicitReadOnly: true }).mode,
+      resolveRealmMode({ kanbanos_realm: "read_only" }, active, { honourExplicitReadOnly: true })
+        .mode,
     ).toBe("read_only");
     // F-5/F-6: canonical-on + variant-off uses the shared safest claim
     // (off) and fails closed to read_only, matching the overlay.
     expect(
-      resolveRealmMode({ KANBANOS_REALM: "on", kanbanos_realm: "off", KANBANOS_RUNTIME_ENV: "development" }, active).mode,
+      resolveRealmMode(
+        { KANBANOS_REALM: "on", kanbanos_realm: "off", KANBANOS_RUNTIME_ENV: "development" },
+        active,
+      ).mode,
     ).toBe("read_only");
     // Safest-mode claim is read_only; by default it falls through to
     // provision-derived `on`, and only the explicit opt-in honours it.
