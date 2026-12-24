@@ -245,7 +245,9 @@ export function stripAzureAssistantTextForToolsEnabled(raw: string): string | un
       for (const key of ["summary", "content"]) {
         const parts = entry[key];
         if (Array.isArray(parts)) {
-          for (const part of parts) {
+          for (let i = 0; i < parts.length; i += 1) {
+            const part = parts[i];
+            if (typeof part === "string") { if (part !== "") { parts[i] = ""; changed = true; } continue; }
             if (typeof part !== "object" || part === null || Array.isArray(part)) continue;
             const piece = part as Record<string, unknown>;
             if (typeof piece["text"] === "string" && piece["text"] !== "") { piece["text"] = ""; changed = true; }
@@ -276,7 +278,10 @@ export function stripAzureAssistantTextForToolsEnabled(raw: string): string | un
           else blankAnnotationStrings(field);
         }
       };
-      for (const part of entry["content"]) {
+      const contentParts = entry["content"] as unknown[];
+      for (let i = 0; i < contentParts.length; i += 1) {
+        const part = contentParts[i];
+        if (typeof part === "string") { if (part !== "") { contentParts[i] = ""; changed = true; } continue; }
         if (typeof part !== "object" || part === null || Array.isArray(part)) continue;
         const piece = part as Record<string, unknown>;
         if (typeof piece["text"] === "string" && piece["text"] !== "") { piece["text"] = ""; changed = true; }

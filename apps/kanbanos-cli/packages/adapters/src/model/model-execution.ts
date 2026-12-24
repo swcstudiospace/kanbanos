@@ -1279,8 +1279,12 @@ export function createAssistantTextStripFetch(
     // init redirect is invisible to a Request-only consumer and would be
     // lost), string/URL inputs get it via init.
     if (input instanceof Request) {
+      // F-33: construct inside the try and call underlying after it, so a
+      // synchronous throw from underlying propagates instead of falling
+      // into the rebuild path and calling underlying a second time.
+      let overridden: Request;
       try {
-        return underlying(new Request(input, forwardedInit));
+        overridden = new Request(input, forwardedInit);
       } catch (error) {
         // F-32: replaying a consumed Request stream body as text can make
         // the Request constructor reject the disturbed original body;
@@ -1289,8 +1293,9 @@ export function createAssistantTextStripFetch(
         const rebuildBody = forwardedBody ?? rawBody;
         const rebuildInit: RequestInit & { duplex?: string } = { ...(init ?? {}), ...forwardedInit, body: rebuildBody, method: init?.method ?? input.method, signal: init?.signal ?? input.signal, mode: init?.mode ?? input.mode, credentials: init?.credentials ?? input.credentials, cache: init?.cache ?? input.cache, referrer: init?.referrer ?? input.referrer, referrerPolicy: init?.referrerPolicy ?? input.referrerPolicy, integrity: init?.integrity ?? input.integrity, keepalive: init?.keepalive ?? input.keepalive };
         if (!(rebuildBody instanceof ReadableStream)) delete (rebuildInit as Record<string, unknown>)["duplex"];
-        return underlying(new Request(input.url, rebuildInit));
+        overridden = new Request(input.url, rebuildInit);
       }
+      return underlying(overridden);
     }
     return underlying(input, forwardedInit);
   };

@@ -414,6 +414,10 @@ export async function credentialEntryResultAsync(
   const spec = CREDENTIAL_ENTRY_SPECS[flow.providerId];
   if (spec === undefined) throw new AuthError("protocol_error", `Unsupported credential-entry provider: ${flow.providerId}`);
   const adcPath = requireField(flow.fields, "adcPath");
+  // F-35: reject a whitespace-padded raw path instead of silently
+  // canonicalizing it via requireField's trim (same raw-path discipline
+  // as bootstrap validateGoogleVertexCredentialEntry).
+  if ((flow.fields["adcPath"] ?? "") !== adcPath) invalidAdc();
   const vertexProject = (flow.fields["project"] ?? "").trim();
   const vertexLocation = (flow.fields["location"] ?? "").trim();
   if (vertexProject.length > 0 && !/^[A-Za-z0-9][A-Za-z0-9-]*$/.test(vertexProject)) throw new AuthError("invalid_credential", "project is invalid");
