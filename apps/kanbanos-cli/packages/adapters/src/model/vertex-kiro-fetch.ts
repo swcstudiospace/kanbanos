@@ -671,16 +671,18 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
       // early-return below), so legitimate tool argument/result strings
       // inside functionCall/functionResponse/etc. still survive.
       for (let i = 0; i < node.length; i += 1) {
-        if (typeof node[i] === "string") {
-          if (node[i] !== "") { node[i] = ""; changed = true; blanked = true; }
-        } else if (blankTextIn(node[i])) blanked = true;
+        // F-37: bare strings in arrays under non-text keys are structured
+        // values (ids, names, metadata), not assistant text; only recurse
+        // into objects. Bare strings under text-carrier keys / parts are
+        // blanked by their parent handlers below.
+        if (typeof node[i] !== "string" && blankTextIn(node[i])) blanked = true;
       }
       return blanked;
     }
     if (!isRecord(node)) return false;
     if (TOOL_ITEM_TYPES.has(typeOf(node)) || keptPayloadNodes.has(node)) return false; // locally produced tool call/result: keep payload and its signature verbatim
     let blanked = false;
-    for (const key of ["text", "summary", "content"]) {
+    for (const key of ["text", "summary", "content", "thinking", "reasoning", "reasoning_content", "refusal", "thought"]) {
       if (typeof node[key] === "string" && node[key] !== "") { node[key] = ""; changed = true; blanked = true; }
       else if (Array.isArray(node[key])) {
         const parts = node[key] as unknown[];
@@ -695,12 +697,10 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
       // likewise unprovenanced assistant text — blank it, except structural
       // discriminators (type/role) and signatures (dropped below only when
       // sibling text was blanked, preserved on pure kept tool parts).
-      if (typeof value === "string") {
-        if (key !== "type" && key !== "role" && key !== "thoughtSignature" && key !== "signature" && key !== "thought_signature" && value !== "") {
-          node[key] = ""; changed = true; blanked = true;
-        }
-        continue;
-      }
+      // F-37: bare strings under non-text keys (id/name/call_id/metadata…)
+      // are structured fields Gemini requires verbatim for functionCall
+      // correlation; preserve them. Only text-carrier keys above blank.
+      if (typeof value === "string") continue;
       if (blankTextIn(value)) blanked = true;
     }
     // Drop the signature when this node's (non-kept-payload) text was blanked,
@@ -861,18 +861,20 @@ export function createGoogleVertexFetch(
       throw new Error(`Google Vertex action :${match[2]} is not allowed; only generateContent/streamGenerateContent are sent with the ADC bearer`);
     }
     assertNoVertexDotSegment(match[1]!);
+    // F-36: read/refuse the body before resolving the ADC credential or
+    // minting a token, so an invalid body type cannot trigger a token
+    // exchange (network call with the ADC secret) or ADC file read.
+    const rawBodyText = await readVertexRequestText(input, init);
+    const strippedBody = rawBodyText !== undefined ? stripVertexAssistantTextForToolsEnabled(rawBodyText) : undefined;
+    const requestStreamBody =
+      init?.body == null && input instanceof Request && input.body instanceof ReadableStream;
+    const forwardedBody =
+      strippedBody ?? (init?.body instanceof ReadableStream || requestStreamBody ? rawBodyText : undefined);
     const adcCredential = resolveAdcCredential(options.apiKey);
     if (options.tokenFetch === undefined) {
       throw new Error("Google Vertex ADC token exchange requires a dedicated tokenFetch transport; refusing to send the token form through the model-request transport");
     }
     const { project, location } = resolveVertexProjectLocation(adcCredential);
-    const rawBodyText = await readVertexRequestText(input, init);
-    const strippedBody = rawBodyText !== undefined ? stripVertexAssistantTextForToolsEnabled(rawBodyText) : undefined;
-    // F-32/F-33: replay a consumed ReadableStream body as text when unstripped.
-    const requestStreamBody =
-      init?.body == null && input instanceof Request && input.body instanceof ReadableStream;
-    const forwardedBody =
-      strippedBody ?? (init?.body instanceof ReadableStream || requestStreamBody ? rawBodyText : undefined);
     const accessToken = await accessTokenForAdc(options.tokenFetch, adcCredential);
     const headers = new Headers(input instanceof Request ? input.headers : undefined);
     if (init?.headers !== undefined) {
@@ -899,9 +901,6 @@ export function createGoogleVertexFetch(
     parsed.searchParams.delete("key");
     url = parsed.toString();
     if (input instanceof Request) {
-      // fetch(Request, init) 语义：init 中已定义的字段覆盖 Request，其余字段保留；
-      // headers 传已合并表（勿直传 init，否则整表覆盖丢失注入的 Authorization 等头）。
-      const cloned = new Request(url, input);
       const overrides: RequestInit & { duplex?: string } = { headers };
       const record = init as Record<string, unknown> | undefined;
       for (const key of ["method", "body", "signal", "mode", "credentials", "cache", "redirect", "referrer", "referrerPolicy", "integrity", "keepalive", "duplex"] as const) {
@@ -912,7 +911,16 @@ export function createGoogleVertexFetch(
         overrides.body = forwardedBody;
         delete (overrides as Record<string, unknown>)["duplex"];
       }
-      const request = new Request(cloned, overrides as RequestInit);
+      let request: Request;
+      try {
+        const cloned = new Request(url, input);
+        request = new Request(cloned, overrides as RequestInit);
+      } catch (error) {
+        // F-32: Request body consumed via clone().text()/stream replay can
+        // throw disturbed/locked; rebuild from URL with merged overrides.
+        if (forwardedBody === undefined && rawBodyText === undefined) throw error;
+        request = new Request(url, { ...overrides, body: forwardedBody ?? rawBodyText, method: init?.method ?? input.method, signal: init?.signal ?? input.signal, mode: init?.mode ?? input.mode, credentials: init?.credentials ?? input.credentials, cache: init?.cache ?? input.cache, referrer: init?.referrer ?? input.referrer, referrerPolicy: init?.referrerPolicy ?? input.referrerPolicy, integrity: init?.integrity ?? input.integrity, keepalive: init?.keepalive ?? input.keepalive } as RequestInit);
+      }
       request.headers.delete("x-goog-api-key");
       request.headers.delete(VERTEX_PROJECT_HEADER);
       request.headers.delete(VERTEX_LOCATION_HEADER);
@@ -1787,15 +1795,20 @@ export function createKiroFetch(
     delete (preserved as Record<string, unknown>)["duplex"];
     let response: Response;
     if (input instanceof Request) {
-      const baseRequest = new Request(runtimeUrl, input);
-      const request = new Request(baseRequest, {
-        ...preserved,
-        method: "POST",
-        headers,
-        body: JSON.stringify(payload),
-        redirect: "error",
-        ...(signal !== undefined ? { signal } : {}),
-      } as RequestInit);
+      let request: Request;
+      try {
+        const baseRequest = new Request(runtimeUrl, input);
+        request = new Request(baseRequest, {
+          ...preserved,
+          method: "POST",
+          headers,
+          body: JSON.stringify(payload),
+          redirect: "error",
+          ...(signal !== undefined ? { signal } : {}),
+        } as RequestInit);
+      } catch {
+        request = new Request(runtimeUrl, { ...preserved, method: "POST", headers, body: JSON.stringify(payload), redirect: "error", ...(signal !== undefined ? { signal } : {}), mode: preserved.mode ?? input.mode, credentials: preserved.credentials ?? input.credentials, cache: preserved.cache ?? input.cache, referrer: preserved.referrer ?? input.referrer, referrerPolicy: preserved.referrerPolicy ?? input.referrerPolicy, integrity: preserved.integrity ?? input.integrity, keepalive: preserved.keepalive ?? input.keepalive } as RequestInit);
+      }
       response = await underlying(request);
     } else {
       response = await underlying(runtimeUrl, {

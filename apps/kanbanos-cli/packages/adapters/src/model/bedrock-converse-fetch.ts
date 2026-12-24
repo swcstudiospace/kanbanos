@@ -1083,16 +1083,18 @@ function verifyBedrockCallerIdentity(
  * carried verbatim into the signed converse-stream URL). */
 function assertCanonicalBedrockBase(base: URL): void {
   const hostRegion = /^bedrock-runtime\.([a-z0-9-]+)\.amazonaws\.com(?:\.cn)?$/.exec(base.hostname)?.[1];
-  const strippedPath = base.pathname.replace(/\/+$/u, "");
+  // F-35: a gateway path prefix on the canonical bedrock-runtime host is
+  // preserved (createBedrockConverseFetch derives `prefix` from it); only
+  // dot-segment/encoded traversal in the prefix is refused.
   const hasDotSegment = base.pathname.split("/").some((segment) => {
     let decoded = segment;
     try { decoded = decodeURIComponent(segment); } catch { return true; }
-    return decoded.split(/[\\/]/u).some((part) => part === "." || part === "..") || /[\u0000-\u001f\u007f/\\]/u.test(decoded);
+    return decoded.split(/[\\/]/u).some((part) => part === "." || part === "..") || /[\u0000-\u001f\u007f]/u.test(decoded);
   });
   if (
     base.protocol !== "https:" || base.port !== "" || base.username !== "" || base.password !== "" ||
     base.search !== "" || base.hash !== "" || hostRegion === undefined || !KNOWN_AWS_REGIONS.has(hostRegion) ||
-    hasDotSegment || (strippedPath !== "" && strippedPath !== "/chat/completions")
+    hasDotSegment
   ) {
     throw new Error(`Amazon Bedrock credentials are only sent to https://bedrock-runtime.{region}.amazonaws.com hosts; refusing ${base.origin}`);
   }
@@ -1301,15 +1303,23 @@ export function createBedrockConverseFetch(
     delete (preserved as Record<string, unknown>)["duplex"];
     let response: Response;
     if (input instanceof Request) {
-      const baseRequest = new Request(url, input);
-      const request = new Request(baseRequest, {
-        ...preserved,
-        method: "POST",
-        headers,
-        body: payload,
-        redirect: "error",
-        ...(signal !== undefined ? { signal } : {}),
-      } as RequestInit);
+      let request: Request;
+      try {
+        const baseRequest = new Request(url, input);
+        request = new Request(baseRequest, {
+          ...preserved,
+          method: "POST",
+          headers,
+          body: payload,
+          redirect: "error",
+          ...(signal !== undefined ? { signal } : {}),
+        } as RequestInit);
+      } catch {
+        // F-32: Request body consumed via clone().text() can throw
+        // disturbed/locked on reconstruction; rebuild from URL (payload
+        // string body is already fully materialized above).
+        request = new Request(url, { ...preserved, method: "POST", headers, body: payload, redirect: "error", ...(signal !== undefined ? { signal } : {}), mode: preserved.mode ?? input.mode, credentials: preserved.credentials ?? input.credentials, cache: preserved.cache ?? input.cache, referrer: preserved.referrer ?? input.referrer, referrerPolicy: preserved.referrerPolicy ?? input.referrerPolicy, integrity: preserved.integrity ?? input.integrity, keepalive: preserved.keepalive ?? input.keepalive } as RequestInit);
+      }
       response = await underlying(request);
     } else {
       response = await underlying(url, {

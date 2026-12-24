@@ -571,8 +571,11 @@ function envOllamaBaseUrlPinOrigin(): string | undefined {
   } catch {
     throw new Error("Ollama pinned base URL (KANBANOS_OLLAMA_BASE_URL) is invalid; refusing to send the request");
   }
+  // Stock local Ollama serves plain http only (a self-signed https
+  // localhost cert is rejected by fetch), so an http pin is valid only
+  // for an exact loopback host; https pins remain valid for any host.
   if (
-    parsed.protocol !== "https:" ||
+    (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && isOllamaLoopbackHost(parsed.hostname))) ||
     parsed.username !== "" ||
     parsed.password !== "" ||
     parsed.search !== "" ||
@@ -972,7 +975,11 @@ export function createDestinationPinnedFetch(
         if (segment === "") continue;
         let decoded: string;
         try { decoded = decodeURIComponent(segment); } catch { return undefined; }
-        if (decoded === "." || decoded === ".." || /[\u0000-\u001f\u007f/\\]/.test(decoded)) return undefined;
+        // F-34: an encoded separator (%2F/%5C) inside a segment is legitimate
+        // (e.g. a model id containing "/"); re-encoding below keeps it one
+        // segment, so it cannot widen a pin prefix. Only decoded dot
+        // segments (or controls), which would collapse path structure, reject.
+        if (/[\u0000-\u001f\u007f]/.test(decoded) || decoded.split(/[\\/]/).some((part) => part === "." || part === "..")) return undefined;
         segments.push(encodeURIComponent(decoded));
       }
       return segments.length === 0 ? "" : `/${segments.join("/")}`;
@@ -1058,7 +1065,19 @@ export function createAssistantTextStripFetch(
     // init, other unsupported shapes) cannot carry stripper-domain JSON
     // assistant text; forward them unchanged instead of throwing.
     const initBody = init?.body;
-    if (initBody !== undefined && initBody !== null && typeof initBody !== "string" &&
+    // F-38: a Request-held binary/multipart body (no init body) must pass
+    // through byte-identical via the unsupported branch below, never be
+    // clone().text()-decoded (lossy UTF-8) and replayed as text.
+    const effectiveContentType = ((): string => {
+      const merged = new Headers(input instanceof Request ? input.headers : undefined);
+      if (init?.headers !== undefined) for (const [name, value] of new Headers(init.headers)) merged.set(name, value);
+      return merged.get("content-type")?.toLowerCase().split(";")[0]?.trim() ?? "";
+    })();
+    const requestBinaryBody =
+      (initBody === undefined || initBody === null) && input instanceof Request && input.body !== null &&
+      effectiveContentType !== "" && !effectiveContentType.includes("json") &&
+      !effectiveContentType.startsWith("text/") && effectiveContentType !== "application/x-www-form-urlencoded";
+    if (requestBinaryBody || (initBody !== undefined && initBody !== null && typeof initBody !== "string" &&
       !(initBody instanceof URLSearchParams) && !(initBody instanceof ArrayBuffer) &&
       !ArrayBuffer.isView(initBody) && !(typeof Blob !== "undefined" && initBody instanceof Blob) &&
       !(initBody instanceof ReadableStream)) {
@@ -1266,7 +1285,7 @@ export function createOllamaChatFetch(
     if (options.expectedBaseUrl !== undefined) {
       let expectedParsed: URL;
       try { expectedParsed = new URL(options.expectedBaseUrl); } catch { throw new Error("Ollama configured base URL is invalid; refusing to send the request"); }
-      if (expectedParsed.protocol !== "https:") throw new Error("Ollama configured base URL is invalid; refusing to send the request");
+      if (expectedParsed.protocol !== "https:" && !(expectedParsed.protocol === "http:" && isOllamaLoopbackHost(expectedParsed.hostname))) throw new Error("Ollama configured base URL is invalid; refusing to send the request");
       expectedOrigin = expectedParsed.origin;
     }
     const isLoopbackHost = isOllamaLoopbackHost(parsed.hostname);
@@ -1281,7 +1300,7 @@ export function createOllamaChatFetch(
     // body. An imported config pinned to https://ollama.com likewise must
     // not silently send the prompt to a rogue loopback server.
     const isKeylessLoopbackCandidate =
-      !options.apiKey && isLoopbackHost && parsed.port === "11434" && parsed.protocol === "https:" && parsed.username === "" && parsed.password === "";
+      !options.apiKey && isLoopbackHost && parsed.port === "11434" && (parsed.protocol === "https:" || parsed.protocol === "http:") && parsed.username === "" && parsed.password === "";
     // F-34: resolve the env pin for keyless loopback candidates even when a
     // trusted expectedBaseUrl is present (envOllamaBaseUrlPinOrigin throws
     // on a set-but-invalid pin). F-35: the env pin is EXCLUSIVE, same
@@ -1426,15 +1445,15 @@ function toAiSdkProviderConfig(
   };
   switch (config.api.type) {
     case "anthropic-messages":
-      return { kind: "anthropic", ...common };
+      return { kind: "anthropic", ...common, baseURL: common.baseURL ?? "https://api.anthropic.com/v1" };
     case "openai-codex-responses":
       // ChatGPT backend-api 的 Responses：账号头由 fetch 层从 access token JWT 注入（见 openai-codex-fetch）。
-      return { kind: "openai", ...common };
+      return { kind: "openai", ...common, baseURL: common.baseURL ?? "https://api.openai.com/v1" };
     case "gitlab-duo-agent":
       // 登录凭据即 GitLab OAuth token；fetch 层换 duo token 并改写到 anthropic proxy（见 gitlab-duo-fetch）。
-      return { kind: "anthropic", ...common };
+      return { kind: "anthropic", ...common, baseURL: common.baseURL ?? "https://api.anthropic.com/v1" };
     case "openai-responses":
-      return { kind: "openai", ...common };
+      return { kind: "openai", ...common, baseURL: common.baseURL ?? "https://api.openai.com/v1" };
     case "azure-openai-responses":
       // 与 openai-responses 共用 Responses payload；api-key 头与 api-version 查询由 fetch 层改写（见 azure-openai-fetch）。
       return { kind: "openai", ...common };
@@ -1452,10 +1471,10 @@ function toAiSdkProviderConfig(
       // ConverseStream 并 SigV4 签名、eventstream 译回 chat.completion（见 bedrock-converse-fetch）。
       return { kind: "openai-compatible", name: providerId, ...common };
     case "openai-chat-completions":
-      return { kind: "openai-compatible", name: providerId, ...common };
+      return { kind: "openai-compatible", name: providerId, ...common, baseURL: common.baseURL ?? "https://api.openai.com/v1" };
     case GOOGLE_INTERACTIONS_API_FORMAT:
     case GOOGLE_GENERATIVE_AI_API_FORMAT:
-      return { kind: "google", ...common };
+      return { kind: "google", ...common, baseURL: common.baseURL ?? "https://generativelanguage.googleapis.com/v1beta" };
   }
   throw new Error(`Unsupported Provider API type: ${String(config.api.type)}`);
 }

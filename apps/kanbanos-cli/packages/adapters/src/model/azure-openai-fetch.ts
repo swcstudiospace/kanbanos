@@ -381,7 +381,16 @@ export function createAzureOpenAIResponsesFetch(
         overrides.body = forwardedBody;
         delete (overrides as Record<string, unknown>)["duplex"];
       }
-      const overridden = new Request(request, overrides as RequestInit);
+      let overridden: Request;
+      try {
+        overridden = new Request(request, overrides as RequestInit);
+      } catch (error) {
+        // F-32: original Request body consumed via clone().text()/stream
+        // replay can make Request construction throw disturbed/locked;
+        // rebuild from URL with merged headers and replayed body.
+        if (forwardedBody === undefined && rawBodyText === undefined) throw error;
+        overridden = new Request(url, { ...overrides, body: forwardedBody ?? rawBodyText, method: init?.method ?? input.method, signal: init?.signal ?? input.signal, mode: init?.mode ?? input.mode, credentials: init?.credentials ?? input.credentials, cache: init?.cache ?? input.cache, referrer: init?.referrer ?? input.referrer, referrerPolicy: init?.referrerPolicy ?? input.referrerPolicy, integrity: init?.integrity ?? input.integrity, keepalive: init?.keepalive ?? input.keepalive } as RequestInit);
+      }
       overridden.headers.delete("authorization");
       return underlying(overridden);
     }
