@@ -298,7 +298,7 @@ describe("PhoenixSupervisor", () => {
     const supervisor = supervisorFor(stub, "good", { preferredPort: await freePort(), drainTimeoutMs: 5_000 });
     try {
       await supervisor.start();
-      const gate = Promise.withResolvers<void>();
+      const gate = (() => { let resolveGate!: () => void; const promise = new Promise<void>((res) => { resolveGate = res; }); return { promise, resolve: () => resolveGate() }; })();
       const inFlight = supervisor.dispatch(async () => {
         await gate.promise;
         return "done";

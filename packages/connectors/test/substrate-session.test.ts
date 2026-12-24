@@ -83,7 +83,7 @@ async function attachSession(registry: SubstrateSessionRegistry, scheduler: Manu
   await settle();
 }
 
-const steering = (overrides: Partial<{ requestId: string; targetSessionId: string; fromAgentId: string; message: string }> = {}) => ({
+const steering = (overrides: Partial<{ requestId: string; targetSessionId: string; fromAgentId: string; message: string; fromAgentToken: string }> = {}) => ({
   requestId: "r1",
   targetSessionId: "s1",
   fromAgentId: "agent:other",
