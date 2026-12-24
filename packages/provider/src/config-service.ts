@@ -471,8 +471,9 @@ export interface ProviderFetchOptions {
    * Per-hop destination check (e.g. DNS/public-egress) applied to the
    * initial URL and every redirect target, literal IPs included. Returning
    * addresses pins the connection to them (F-70); a void return is a
-   * legacy validate-only hook, honored only when no pinned dispatcher is
-   * supplied — with a dispatcher factory it fails closed.
+   * legacy validate-only hook, honored with or without a dispatcher
+   * factory (plain fetch, no addresses to pin). Omitting the hook
+   * entirely also keeps the legacy plain-fetch behavior (F-4).
    */
   readonly assertDestination?: (
     url: URL,
@@ -912,6 +913,27 @@ async function pinFetchTarget(
         });
         if (returned && returned.length > 0) pinnedAddresses = returned;
       }
+      // F-3: re-validate pinned addresses here too, as in the literal-IP
+      // and DNS-name branches — a hook returning e.g. 169.254.169.254 for
+      // localhost must fail closed instead of being dialed.
+      for (const entry of pinnedAddresses) {
+        if (!isIpLiteralHost(entry.address)) throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
+        const entryIsV6 = entry.address.includes(":");
+        const entryProbe = entryIsV6
+          ? parseIpv6Groups(stripHostDecorations(entry.address))
+          : parseIpv4Groups(entry.address);
+        if (!entryProbe) throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
+        const entryClassification = entryIsV6
+          ? classifyIpv6Groups(entryProbe)
+          : classifyIpv4Octets(entryProbe);
+        if (entryClassification === "blocked") throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
+        if (pinOptions.requirePublicAddresses && entryClassification !== "other") {
+          throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
+        }
+        if (pinOptions.requireLocalAddresses && entryClassification !== "local") {
+          throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
+        }
+      }
       const cacheKey = `${parsed.protocol}//${parsed.host}|${pinnedAddresses
         .map((entry) => `${entry.address}/${entry.family}`)
         .join(",")}`;
@@ -932,13 +954,19 @@ async function pinFetchTarget(
     return { url: rawUrl, init };
   }
   const hookPresent = typeof options.assertDestination === "function";
-  const addresses = hookPresent
-    ? await options.assertDestination!(new URL(rawUrl), { signal: init.signal ?? undefined })
-    : undefined;
+  if (!hookPresent) {
+    // F-4: assertDestination is optional — callers with no pinning options
+    // (fetchProviderUrl(undefined, url) with no fourth argument) keep the
+    // legacy plain-fetch behavior instead of failing closed.
+    return { url: rawUrl, init };
+  }
+  const addresses = await options.assertDestination!(new URL(rawUrl), {
+    signal: init.signal ?? undefined,
+  });
   if (addresses === undefined) {
-    // Legacy validate-only hook: honored only without a dispatcher factory.
-    if (hookPresent && !options.createPinnedDispatcher) return { url: rawUrl, init };
-    throw new Error(`供应商请求 DNS 未钉住校验地址: ${rawUrl}`);
+    // F-4: a validate-only void hook is honored consistently, with or
+    // without a dispatcher factory (no addresses to pin, so plain fetch).
+    return { url: rawUrl, init };
   }
   if (addresses.length === 0) {
     throw new Error(`供应商请求 DNS 未钉住校验地址: ${rawUrl}`);

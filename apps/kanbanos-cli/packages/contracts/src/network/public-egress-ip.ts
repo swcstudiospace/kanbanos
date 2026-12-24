@@ -155,7 +155,7 @@ function getEmbeddedIpv4BlockReason(value: string): string | undefined {
   // (e.g. 6to4 2002:a9fe:a9fe:0:0:5efe:808:808 carries both a blocked 6to4
   // relay in g1,g2 and a public ISATAP tail in g6,g7), so a blocked embedded
   // IPv4 in any form must block the address.
-  const candidates: readonly (readonly number[])[] = [];
+  const candidates: (readonly number[])[] = [];
   if (g0 === 0x0064 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) {
     candidates.push([g6 >> 8, g6 & 255, g7 >> 8, g7 & 255]);
   }
