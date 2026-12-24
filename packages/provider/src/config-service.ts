@@ -479,10 +479,14 @@ function assertNotBlockedBaseUrl(value: string | undefined): void {
   const isLocalName = hostname === "localhost" || hostname.endsWith(".localhost");
   // F-51: mDNS/single-label/internal suffixes are attacker-controllable via
   // DNS rebinding to loopback/link-local; public providers require an FQDN.
-  // F-14: a bare single-label host is not by itself DNS-controlled
-  // (legitimate intranet/public providers use bare hostnames; the exact
-  // metadata names above stay blocked). F-7: ".home"/".corp"/".localdomain"
-  // are private-LAN suffixes that must not fall through as public DNS.
+  // F-7: ".home"/".corp"/".localdomain" are private-LAN suffixes that must
+  // not fall through as public DNS.
+  // F-3: single-label (non-IP) hosts are rejected here so save-time matches
+  // the fetch-time public-egress hook, which blocks them before DNS
+  // resolution — a bare-hostname public provider could never be fetched.
+  // (Dotless numeric IPv4 forms parse as IPs above and are unaffected.)
+  const isSingleLabelName =
+    !hostname.includes(":") && !parseIpv4Groups(hostname) && !hostname.includes(".");
   const isDnsControlledName =
     !hostname.includes(":") &&
     !parseIpv4Groups(hostname) &&
@@ -499,6 +503,7 @@ function assertNotBlockedBaseUrl(value: string | undefined): void {
     hostname === "metadata" ||
     hostname === "instance-data" ||
     isLocalName ||
+    isSingleLabelName ||
     isDnsControlledName ||
     hostname.includes("%") ||
     (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
@@ -888,7 +893,30 @@ function deferPinnedDispatcherCloseUntilBodyDone(
   return response;
 }
 
+/** Host+path-only label for errors: never interpolates credentials/query (F-1). */
+function urlLabelForError(value: string): string {
+  try {
+    const parsed = new URL(value);
+    return `${parsed.protocol}//${parsed.host}${parsed.pathname}`;
+  } catch {
+    return "(invalid URL)";
+  }
+}
+
 async function pinFetchTarget(
+  ...args: Parameters<typeof pinFetchTargetUnchecked>
+): Promise<{ url: string; init: RequestInit; dispatcher?: unknown }> {
+  try {
+    return await pinFetchTargetUnchecked(...args);
+  } catch (error) {
+    if (error instanceof Error && args[0] && error.message.includes(args[0])) {
+      throw new Error(error.message.split(args[0]).join(urlLabelForError(args[0])));
+    }
+    throw error;
+  }
+}
+
+async function pinFetchTargetUnchecked(
   rawUrl: string,
   init: RequestInit,
   options: ProviderFetchOptions,
@@ -1319,7 +1347,7 @@ function hopDeadlineSignal(init: RequestInit): AbortSignal | undefined {
 export function assertValidLocalRedirectTarget(currentUrl: string, location: string, configuredBasePath?: string, configuredOrigin?: string): string {
   const resolved = new URL(location, currentUrl);
   if (resolved.username || resolved.password) {
-    throw new Error(`本地供应商重定向无效: ${resolved.toString()}`);
+    throw new Error("本地供应商重定向无效");
   }
   // F-84/F-3: pin redirects to the configured origin only (current hop
   // origin by default). Pathname may change (trailing-slash
@@ -1329,7 +1357,7 @@ export function assertValidLocalRedirectTarget(currentUrl: string, location: str
   const current = new URL(currentUrl);
   const pinnedOrigin = normalizeOriginForPin(configuredOrigin ?? current.origin);
   if (normalizeOriginForPin(resolved.origin) !== pinnedOrigin) {
-    throw new Error(`本地供应商重定向无效: ${resolved.toString()}`);
+    throw new Error("本地供应商重定向无效");
   }
   assertValidLocalHost(resolved.origin + resolved.pathname, {
     allowAnyPath: true,
@@ -1346,7 +1374,7 @@ export function assertValidLocalRedirectTarget(currentUrl: string, location: str
       ? resolveConfiguredBasePathPin(configuredBasePath, current.pathname)
       : firstSegmentBasePathPin(current.pathname);
   if (!isPathUnderConfiguredBasePin(resolved.pathname, pin)) {
-    throw new Error(`本地供应商重定向无效: ${resolved.toString()}`);
+    throw new Error("本地供应商重定向无效");
   }
   return resolved.toString();
 }
@@ -1359,7 +1387,7 @@ export async function fetchLocalProviderUrl(
   const url = input.toString();
   const parsed = new URL(url);
   if (parsed.username || parsed.password) {
-    throw new Error(`本地供应商 baseUrl 无效: ${url}`);
+    throw new Error("本地供应商 baseUrl 无效");
   }
   // Fetch-time: grandfather persisted local bases on any port/path (host
   // class and traversal still checked; origin + configured base path pin
@@ -1384,7 +1412,7 @@ export async function fetchLocalProviderUrl(
       ? resolveConfiguredBasePathPin(options.configuredBasePath, parsed.pathname)
       : firstSegmentBasePathPin(parsed.pathname);
   if (!isPathUnderConfiguredBasePin(parsed.pathname, localBasePathPin)) {
-    throw new Error(`本地供应商 baseUrl 无效: ${url}`);
+    throw new Error("本地供应商 baseUrl 无效");
   }
   const normalized = normalizeProviderInit(url, init);
   const dispatcherCache = new Map<string, unknown>();
@@ -1488,9 +1516,9 @@ export async function fetchProviderUrl(
   const url = input.toString();
   if (templateId === LOCAL_TEMPLATE_ID) return fetchLocalProviderUrl(url, init, options);
   const parsed = new URL(url);
-  if (parsed.username || parsed.password) throw new Error(`供应商 baseUrl 无效: ${url}`);
+  if (parsed.username || parsed.password) throw new Error("供应商 baseUrl 无效");
   assertNotBlockedBaseUrl(parsed.origin + parsed.pathname);
-  if (hasEncodedPathTraversal(parsed.pathname)) throw new Error(`供应商 baseUrl 无效: ${url}`);
+  if (hasEncodedPathTraversal(parsed.pathname)) throw new Error("供应商 baseUrl 无效");
   // F-2: an undecodable configured base path fails closed instead of
   // collapsing to an empty pin that skips initial/redirect path checks.
   const decodedConfiguredBasePath =
@@ -1558,8 +1586,8 @@ export async function fetchProviderUrl(
       await cancelRedirectResponseBody(response);
       if (hop === 5) throw new Error("供应商重定向过多");
       const resolved = new URL(location, current);
-      if (resolved.username || resolved.password) throw new Error(`供应商重定向无效: ${resolved}`);
-      if (hasEncodedPathTraversal(resolved.pathname)) throw new Error(`供应商重定向无效: ${resolved}`);
+      if (resolved.username || resolved.password) throw new Error("供应商重定向无效");
+      if (hasEncodedPathTraversal(resolved.pathname)) throw new Error("供应商重定向无效");
       assertNotBlockedBaseUrl(resolved.origin + resolved.pathname);
       // Bind every hop to the configured origin (initial request origin by
       // default; guardedFetch may pin explicitly). Cross-origin hops are
@@ -1569,14 +1597,14 @@ export async function fetchProviderUrl(
       // provider aim the backend at any public host.
       const pinnedOrigin = normalizeOriginForPin(options.configuredOrigin ?? parsed.origin);
       if (normalizeOriginForPin(resolved.origin) !== pinnedOrigin) {
-        throw new Error(`供应商重定向无效: ${resolved}`);
+        throw new Error("供应商重定向无效");
       }
       if (
         publicBasePathPin &&
         publicBasePathPin !== "/" &&
         !isPathUnderConfiguredBasePin(resolved.pathname, publicBasePathPin)
       ) {
-        throw new Error(`供应商重定向无效: ${resolved}`);
+        throw new Error("供应商重定向无效");
       }
       const crossOrigin =
         normalizeOriginForPin(resolved.origin) !== normalizeOriginForPin(new URL(current).origin);

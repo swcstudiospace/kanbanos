@@ -56,6 +56,44 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     expect(bodies).toEqual(["payload", "payload", "payload"]);
   });
 
+  it("does not leak credentials or query secrets in URL error messages (F-1)", async () => {
+    let caught = "";
+    try {
+      assertValidLocalRedirectTarget(
+        "http://127.0.0.1:11434/v1/chat",
+        "http://user:hunter2@127.0.0.1:11434/v1/models?key=SECRET",
+      );
+    } catch (error) {
+      caught = (error as Error).message;
+    }
+    expect(caught).not.toContain("hunter2");
+    expect(caught).not.toContain("SECRET");
+    await expect(
+      fetchProviderUrl(undefined, "https://user:hunter2@example.com/v1?key=SECRET", {
+        method: "GET",
+      }),
+    ).rejects.toThrow("供应商 baseUrl 无效");
+  });
+
+  it("scrubs query secrets from pin/DNS errors, keeping host+path (F-1)", async () => {
+    let caught = "";
+    try {
+      await fetchProviderUrl(undefined, "https://example.com/v1?key=SECRET", { method: "GET" });
+    } catch (error) {
+      caught = (error as Error).message;
+    }
+    expect(caught).not.toContain("SECRET");
+    expect(caught).toContain("example.com");
+  });
+
+  it("rejects single-label public hosts at validation time (F-3)", async () => {
+    expect(isPublicProviderBaseUrl("https://myprovider/v1")).toBe(false);
+    expect(isPublicProviderBaseUrl("https://example.com/v1")).toBe(true);
+    await expect(
+      fetchProviderUrl(undefined, "https://myprovider/v1", { method: "GET" }),
+    ).rejects.toThrow();
+  });
+
   it("cancels redirect response bodies before the next hop (F-5)", async () => {
     let cancelled = false;
     let hop = 0;
