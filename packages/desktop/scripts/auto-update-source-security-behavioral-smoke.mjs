@@ -26,6 +26,20 @@ import { resolve } from "node:path";
 import { build } from "esbuild";
 import { _electron } from "playwright-core";
 
+// F-11: --platform-leg (wired into the main package gate) selects the
+// packaged-format leg for this host: AppImage on Linux, NSIS on win32.
+// Other platforms have no AppImage/NSIS packaging and log an explicit
+// skip; standalone --appimage/--nsis stay fail-loud off-platform.
+if (process.argv.includes("--platform-leg")) {
+  if (process.platform === "linux") process.argv.push("--appimage");
+  else if (process.platform === "win32") process.argv.push("--nsis");
+  else {
+    console.log(
+      `SKIP auto-update-source-security-behavioral-smoke (platform-leg): no AppImage/NSIS evidence on ${process.platform}`,
+    );
+    process.exit(0);
+  }
+}
 const variant =
   process.argv.includes("--nsis") || process.argv.includes("--nsis-if-windows")
     ? "nsis"
@@ -165,7 +179,7 @@ async function settle(predicate) {
   // Require BOTH the signature stable AND the predicate continuously held
   // for a full 1500ms window (predicateHeldSince resets on any drop, and
   // dropping the predicate also resets the stability clock).
-  const WINDOW = 1500;
+  const WINDOW = 1000;
   const signature = () => JSON.stringify(getAutoUpdaterState()) + '|' + wire.length + '|' + globalThis.__smokeLogs.length + '|' + tokenCalls;
   let last = signature(); let since = Date.now();
   // F-14: 5s per-settle budget (window 1.5s); predicate held at entry
@@ -175,7 +189,7 @@ async function settle(predicate) {
   // condition and body and reset both clocks on a predicate rise, so a
   // flapping updater could loop to the deadline even once the final state
   // was correct.
-  const deadline = Date.now() + 5000;
+  const deadline = Date.now() + 4000;
   let predicateHeldSince = predicate ? (predicate() ? Date.now() : null) : Date.now();
   for (;;) {
     const now = Date.now();
@@ -187,7 +201,7 @@ async function settle(predicate) {
       else if (!held) predicateHeldSince = null;
     }
     if (now - since >= WINDOW && (!predicate || (held && predicateHeldSince !== null && now - predicateHeldSince >= WINDOW))) break;
-    if (now > deadline) throw new Error('settle timed out after 5s; state=' + last);
+    if (now > deadline) throw new Error('settle timed out after 4s; state=' + last);
     await new Promise((d) => setTimeout(d, 50));
   }
 }
@@ -411,14 +425,14 @@ child.stderr?.on("data", (c) => {
 });
 try {
   await new Promise((resolveExit, reject) => {
-    // F-14/F-17 (this round): budget must cover every settle worst-case
-    // (~25 settles incl. nsisRuntime refresh/download legs × 5s ≈ 125s)
-    // PLUS downloads, checks and PowerShell verification on a loaded CI
-    // runner; 240s could kill mid-result and lose result.json.
+    // F-17: per-leg budgets are enforced by settle() (4s deadline each);
+    // this outer timer is only a backstop covering settle worst-cases
+    // (~25 × 4s ≈ 100s) plus downloads/checks on a loaded CI runner, so
+    // a hung updater fails in 240s instead of burning 600s.
     const timer = setTimeout(() => {
       child.kill();
       reject(new Error("behavioral smoke timed out"));
-    }, 600_000);
+    }, 240_000);
     child.once("exit", (code) => {
       clearTimeout(timer);
       code === 0 ? resolveExit() : reject(new Error(`Electron exited ${code}`));

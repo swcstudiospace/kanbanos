@@ -1056,12 +1056,18 @@ describe("F-11/F-12 (this round): system-drive pinning and explicit caller-named
     // F-14: relative generic .cmd fails closed even under the opt-in
     // (cmd.exe cwd search); only absolute caller-named paths may opt in.
     // F-16: relative repo-local .cmd keeps legacy shell contract.
-    expect(
-      resolveWindowsShellSpawn("node_modules\\.bin\\tsc.cmd", {
+    // F-13: relative .cmd runs only under the pinned trusted ComSpec
+    // (never shell:true); where no real ComSpec resolves, it fails closed.
+    try {
+      const rel = resolveWindowsShellSpawn("node_modules\\.bin\\tsc.cmd", {
         env: { SystemRoot: "C:\\Windows", SystemDrive: "C:" },
         allowCallerNamedPath: true,
-      } as never).shell,
-    ).toBe(true);
+      } as never);
+      expect(rel.shell).not.toBe(true);
+      expect(String(rel.shell)).toMatch(/cmd\.exe$/i);
+    } catch (e) {
+      expect(String(e)).toMatch(/ComSpec/);
+    }
     expect(() =>
       resolveWindowsShellSpawn("C:\\Tools\\tsc.cmd", {
         env: {},
@@ -1136,6 +1142,20 @@ describe("F-14/F-15 (this round): trailing dot/space spellings and POSIX caller 
       expect(() =>
         resolveWindowsShellSpawn(bad, { env: {}, allowCallerNamedPath: true } as never),
       ).toThrow(/refusing/);
+    }
+  });
+  it("F-14: dotted non-.exe/.cmd/.bat spellings fail closed (no unchecked fallthrough)", () => {
+    for (const bad of [
+      "C:\\Tools\\tsc.foo",
+      ".\\tools\\tsc.foo",
+      "C:\\Tools\\pnpm.evil",
+      "C:\\Tools\\evil.sh",
+      "\\\\server\\share\\tsc.foo",
+    ]) {
+      expect(() => resolveWindowsShellSpawn(bad, { env: {} })).toThrow(/refusing untrusted/);
+      expect(() =>
+        resolveWindowsShellSpawn(bad, { env: {}, allowCallerNamedPath: true } as never),
+      ).toThrow(/refusing|ComSpec/);
     }
   });
   it("F-15: caller-provided shell is preserved on POSIX", () => {

@@ -70,28 +70,23 @@ const isTrustedCscCandidate = (p, envNamed = false) => {
   // non-system drive) proves nothing about the system drive, realpath
   // equality notwithstanding. Corroborate via SystemRoot/windir +
   // SystemDrive to trust a non-C: system drive.
-  const allowedDrive = trustedWindowsRoot ? trustedWindowsRoot.slice(0, 3).toLowerCase() : "c:\\";
+  // F-15: no corroborated root trusts NO candidate (incl. env-named) —
+  // never default to C: on a possibly non-C system drive.
+  if (!trustedWindowsRoot) return null;
+  const allowedDrive = trustedWindowsRoot.slice(0, 3).toLowerCase();
   if (`${m[1]}\\` !== allowedDrive) return null;
   return resolved;
 };
 // F-16/F-13/F-14: derive the canonical candidates from the corroborated
 // system root/drive instead of hardcoding C:, so a D:\Windows system
 // drive works — but only once that root corroborates the drive.
-const cscCandidates = [
-  [process.env.KANBANOS_CSC_PATH, true],
-  [
-    trustedWindowsRoot
-      ? `${trustedWindowsRoot}\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe`
-      : "C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe",
-    false,
-  ],
-  [
-    trustedWindowsRoot
-      ? `${trustedWindowsRoot}\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe`
-      : "C:\\Windows\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe",
-    false,
-  ],
-]
+const cscCandidates = trustedWindowsRoot
+  ? [
+      [process.env.KANBANOS_CSC_PATH, true],
+      [`${trustedWindowsRoot}\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe`, false],
+      [`${trustedWindowsRoot}\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe`, false],
+    ]
+  : [];
   .map(([candidate, envNamed]) => isTrustedCscCandidate(candidate, envNamed))
   .filter(Boolean);
 const cscPath = cscCandidates.find((candidate) => existsSync(candidate));
@@ -106,7 +101,7 @@ if (targetArch === "arm64" && !process.env.KANBANOS_CSC_PATH) {
 if (!cscPath) {
   throw new Error(
     trustedWindowsRoot === null
-      ? "Windows C# compiler not found and no corroborated SystemRoot is available (SystemRoot/windir unset or uncorroborated); set KANBANOS_CSC_PATH to the canonical C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe, or corroborate a non-C: system drive via SystemRoot/windir + SystemDrive (or install .NET Framework csc.exe there)"
+      ? "Windows C# compiler not found and no corroborated SystemRoot is available (SystemRoot/windir unset or uncorroborated); corroborate the system drive via a canonical SystemRoot/windir on SystemDrive, then set KANBANOS_CSC_PATH to the csc.exe under that root (no drive is trusted without corroboration)"
       : "Windows C# compiler not found; set KANBANOS_CSC_PATH to a trusted csc.exe under the corroborated system root",
   );
 }

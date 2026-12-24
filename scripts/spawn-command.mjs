@@ -957,16 +957,14 @@ export function resolveWindowsShellSpawn(command, options = {}) {
         // Only a trusted-root where/absolute resolution (or the explicit
         // absolute allowCallerNamedPath opt-in under the pinned ComSpec,
         // handled above) may run; every other spelling fails closed.
-        // F-16/F-12 (this round): concrete relative paths
-        // (node_modules\.bin\*.cmd) keep the pre-trust legacy contract
-        // (shell:true on the caller-named relative path); absolute
-        // untrusted paths, tool basenames, and bare generic .cmd/.bat
-        // stay fail-closed. In particular a bare name with NO trusted
-        // where.exe (no corroborated SystemRoot — minimal/CI envs) must
-        // not fall back to shell:true PATH/cwd resolution, where a
-        // planted binary in cwd or an earlier writable PATH entry wins.
+        // F-16/F-12: concrete relative paths (node_modules\.bin\*.cmd)
+        // keep the caller-named contract, but ONLY under the pinned
+        // trusted ComSpec below — never {shell:true} (default ComSpec,
+        // cwd/PATH search). Absolute untrusted paths, tool basenames,
+        // and bare generic .cmd/.bat stay fail-closed; a bare name with
+        // NO trusted where.exe must not fall back to shell:true either.
         else if (!bareName && /[\\/]/.test(command) && !/^[a-zA-Z]:/.test(command))
-          return { shell: true, command: quoteWindowsShellCommand(command) };
+          effective = command;
         else
           throw new Error(
             `refusing untrusted Windows shell command path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
@@ -1164,9 +1162,13 @@ export function resolveWindowsShellSpawn(command, options = {}) {
     // so a relative spelling would be cwd-searched by cmd.exe.
     effective = command;
   } else {
-    // F-11: remaining generic spellings keep the legacy direct contract
-    // (pnpm/npm basenames are gated in their branches above).
-    return { command };
+    // F-14: every other spelling (basename contains a dot but is not
+    // .exe/.cmd/.bat, UNC/device/drive-relative forms, extension tricks)
+    // fails closed — never direct-spawn unchecked via OS search. The
+    // absolute allowCallerNamedPath opt-in above is the only exception.
+    throw new Error(
+      `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
+    );
   }
   const shell = trustedWindowsComSpecPath(env, resolveReal);
   if (!shell) {
