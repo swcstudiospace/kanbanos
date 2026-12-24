@@ -199,7 +199,7 @@ async function settle(predicate) {
   // tuning and shrank the stability window the late-call race needs.
   const WINDOW = 1500;
   const signature = () => JSON.stringify(getAutoUpdaterState()) + '|' + wire.length + '|' + globalThis.__smokeLogs.length + '|' + tokenCalls + '|' + serverInFlight;
-  let last = signature(); let since = Date.now();
+  let last = null; let since = Date.now();
   // F-14: 5s per-settle budget (window 1.5s); predicate held at entry
   // starts its clock now. F-17 (this round): evaluate signature/predicate
   // ONCE per iteration and reset each clock only on an actual change/drop
@@ -210,8 +210,10 @@ async function settle(predicate) {
   const deadline = Date.now() + 5000;
   // F-19: held also requires no response in flight, so a predicate that
   // is already true at entry cannot snapshot over a slow late response.
-  let predicateHeldSince = ((!predicate || predicate()) && serverInFlight === 0) ? Date.now() : null;
-  if (!predicate && serverInFlight > 0) predicateHeldSince = null;
+  // F-17 (this round): predicate/signature evaluated ONCE per iteration
+  // (in the loop below) — no pre-loop double evaluation, and no dead
+  // predicateHeldSince clock in the no-predicate case.
+  let predicateHeldSince = null;
   for (;;) {
     const now = Date.now();
     const cur = signature();
@@ -394,6 +396,7 @@ if (process.env.KANBANOS_BEHAVIORAL_VARIANT === 'nsis' && process.platform === '
 }
 const result = {
   variant: process.env.KANBANOS_BEHAVIORAL_VARIANT,
+  mockExecFilePatchedSpecs: globalThis.__mockExecFilePatchedSpecs ?? [],
   isAppImageUpdater: pkg.AppImageUpdater ? autoUpdater instanceof pkg.AppImageUpdater : null,
   isNsisUpdater: pkg.NsisUpdater ? autoUpdater instanceof pkg.NsisUpdater : null,
   nsisUpdaterType: typeof pkg.NsisUpdater,
@@ -426,9 +429,18 @@ server.close(); app.exit(0);
 // fallback verdicts (status/subject, PS error) — never invoked unless a
 // scenario sets globalThis.__mockNativeVerdict/__mockPsVerdict.
 function mockNativeAndPowerShellVerify() {
-  const cp = require("node:child_process");
   const fs = require("node:fs");
   globalThis.__mockVerifyCalls = { native: [], ps: [] };
+  globalThis.__mockExecFilePatchedSpecs = [];
+  // F-18 (this round): patch BOTH specifiers ("node:child_process" and
+  // "child_process") — bundled product code may require either spelling,
+  // and a destructured-at-import reference must still hit the Proxy.
+  // Same cached module object is wrapped once (guard flag).
+  for (const spec of ["node:child_process", "child_process"]) {
+    const cp = require(spec);
+    if (cp.__kanbanosMockExecFile) continue;
+    cp.__kanbanosMockExecFile = true;
+    globalThis.__mockExecFilePatchedSpecs.push(spec);
   const orig = cp.execFile;
   cp.execFile = new Proxy(orig, {
     apply(target, receiver, invocation) {
@@ -464,6 +476,7 @@ function mockNativeAndPowerShellVerify() {
       return Reflect.apply(target, receiver, invocation);
     },
   });
+  }
 }
 await build({
   banner: { js: variant === "nsis" ? `(${mockNativeAndPowerShellVerify.toString()})();` : "" },

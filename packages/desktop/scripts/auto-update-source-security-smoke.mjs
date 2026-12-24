@@ -116,7 +116,13 @@ function findMatchingBrace(s, open) {
           // so i++ lands exactly past '}'. Record '}' as lastSig so a '/'
           // after the interpolation is division, not a regex start.
           i = findMatchingBrace(s, i + 1) - 1;
-          lastSig = "}";
+          // F-19 (this round): the interpolation's '}' is NOT an outer
+          // value-end — we are still inside a template literal, so record
+          // the template sig ('`'), never '}'. A '/' after the closing
+          // backtick is then classified by the token before the template
+          // (e.g. `(` in `.replace(/x/, '')` allows a regex), not
+          // desynced by the interpolation brace.
+          lastSig = "`";
           lastWord = "";
           continue;
         }
@@ -278,6 +284,10 @@ for (const synthetic of [
   "function f(){ let s = `${ {k:1} }`; return { resolveKanbanOSJwtToken: 1 }; }",
   "function f(){ let r = /}/; return { resolveKanbanOSJwtToken: 1 }; }",
   "function f(){ let q = `${a}` / 2; let r = /[/]/; return { resolveKanbanOSJwtToken: 1 }; }",
+  // F-19 (this round): regex argument after a template literal, and a
+  // regex statement after a template expression, must not desync.
+  "function f(){ let s = `${a}`.replace(/}/g, ''); return { resolveKanbanOSJwtToken: 1 }; }",
+  "function f(){ let s = `${a}`; /}/.test(s); return { resolveKanbanOSJwtToken: 1 }; }",
 ]) {
   const synEnd = findMatchingBrace(synthetic, synthetic.indexOf("{"));
   assert.equal(

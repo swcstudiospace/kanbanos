@@ -1284,4 +1284,29 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
     expect(isTrustedWindowsCscCandidate(csc64, envC, null as never)).toBeNull();
     expect(isTrustedWindowsCscCandidate(42 as never, envC, id)).toBeNull();
   });
+
+  it("F-11/F-12/F-21: legitimate percents pass, direct %VAR% command refuses, broad Program Files trees untrusted", () => {
+    expect(quoteArgsForWindowsShell(["100%%5", "a%20b%20c"])).toEqual(["100%%5", "a%20b%20c"]);
+    // Direct-.exe / allowCallerNamedPath branches must not bypass the
+    // paired-expansion check on the command spelling.
+    expect(() =>
+      resolveWindowsShellSpawn("C:\\Tools%PATH%\\csc.exe", {
+        env: {},
+        allowCallerNamedPath: true,
+      } as never),
+    ).toThrow(/refusing/);
+    const envC = { SystemRoot: "C:\\Windows", SystemDrive: "C:" };
+    const id = (p: string) => p;
+    const nodeExe = "C:\\Program Files\\nodejs\\node.exe";
+    expect(
+      isTrustedWindowsPnpmPath("C:\\Program Files\\Common Files\\git.exe", envC, nodeExe, id, [
+        "git.exe",
+      ]),
+    ).toBe(false);
+    expect(
+      isTrustedWindowsPnpmPath("C:\\Program Files\\Git\\cmd\\git.exe", envC, nodeExe, id, [
+        "git.exe",
+      ]),
+    ).toBe(true);
+  });
 });

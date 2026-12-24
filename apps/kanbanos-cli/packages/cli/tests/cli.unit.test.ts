@@ -1361,12 +1361,17 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
       if (Object.prototype.hasOwnProperty.call(target, prop)) return Reflect.get(target, prop);
       if (prop === "then") return undefined;
       if (typeof prop === "symbol") return undefined;
-      if (mutatingOptionalMembers.has(prop)) return recordingStub(prop);
+      // F-15 (this round): record on GET for mutating and unknown members,
+      // not only on call — a stored reference probed via
+      // `typeof app.setModel === 'function'` or a newly added member
+      // (`app.newFeature?.()`) must be recorded instead of silently
+      // believing the capability exists / passing vacuously. The dummy
+      // is only reachable when getApp was unexpectedly called pre-login,
+      // so any such access is itself the regression being caught.
+      if (mutatingOptionalMembers.has(prop)) { recordAccess(prop); return recordingStub(prop); }
       if (knownOptionalMembers.has(prop)) return undefined;
-      // F-22/F-23: a truly unknown member models the real app's absent
-      // member — reads undefined and records nothing on a mere capability
-      // probe (`app?.future?.()` is a legitimate no-op on the real app).
-      return undefined;
+      recordAccess(prop);
+      return recordingStub(prop);
     },
     has(target, prop) {
       if (Object.prototype.hasOwnProperty.call(target, prop)) return true;
@@ -1377,8 +1382,10 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
       // checks cannot believe the full optional surface exists; a direct
       // get of a mutating member still reaches its recording stub.
       if (knownOptionalMembers.has(prop)) return false;
-      // F-23: unknown members are absent on the real app too — `in` must
-      // be false (not true-while-get-stubs), and a probe records nothing.
+      // F-15 (this round): unknown members report absent on `in` (like
+      // the real app) BUT record the probe — a silent false let a
+      // newly-added-member capability check pass unrecorded.
+      recordAccess(prop as string);
       return false;
     },
     // F-18: enumeration must expose the known optional surface, not only
@@ -1498,9 +1505,14 @@ test("pre-login dummy records a mutating member once, on call (F-22)", () => {
   // get and return a recording stub so a stored reference called later
   // records at call time instead of throwing TypeError.
   void app.setModel;
+  // F-15 (this round): mutating/unknown GETs record immediately, so a
+  // typeof/capability probe cannot silently believe the member exists.
+  assert.deepEqual(unexpected, ["setModel"]);
+  unexpected.length = 0;
   // F-20: absent optionals are not present via `in`/keys/descriptor.
   assert.equal("setModel" in app, false);
   assert.equal(app.setModel, app.setModel);
+  unexpected.length = 0;
   assert.equal("getMode" in app, false);
   assert.equal(Object.keys(app).includes("setModel"), false);
   assert.equal(Object.keys(app).includes("getMode"), false);
@@ -1508,15 +1520,19 @@ test("pre-login dummy records a mutating member once, on call (F-22)", () => {
   assert.equal(Object.getOwnPropertyDescriptor(app, "getMode"), undefined);
   app.getMode?.();
   assert.deepEqual(unexpected, []);
-  // F-22/F-23: unknown members model genuine absence — undefined on get,
-  // false on `in`, no recording for capability probes or optional calls.
-  assert.equal(app.totallyUnknownMember, undefined);
+  // Unknown members: recording stub on get, recorded `in` probe, and a
+  // later call through a stored reference records at call time too.
+  assert.equal(typeof app.totallyUnknownMember, "function");
+  assert.deepEqual(unexpected, ["totallyUnknownMember"]);
+  unexpected.length = 0;
   assert.equal("totallyUnknownMember" in app, false);
+  assert.deepEqual(unexpected, ["totallyUnknownMember"]);
+  unexpected.length = 0;
   app.totallyUnknownMember?.();
-  assert.deepEqual(unexpected, []);
+  assert.deepEqual(unexpected, ["totallyUnknownMember", "totallyUnknownMember"]);
   unexpected.length = 0;
   app.setModel?.("openai/gpt-test");
-  assert.deepEqual(unexpected, ["setModel"]);
+  assert.deepEqual(unexpected, ["setModel", "setModel"]);
 });
 
 test("command center submits prompt via getApp when models are selectable (no resume fallback)", async () => {

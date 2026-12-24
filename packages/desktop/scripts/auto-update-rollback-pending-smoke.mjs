@@ -137,7 +137,7 @@ async function settleStartupCheck(predicate) {
   // the window; predicate must hold CONTINUOUSLY for the full window
   // (dropping it resets both clocks), not merely be true at exit.
   const signature = () => JSON.stringify(getAutoUpdaterState()) + '|' + requests.length + '|' + wireHeaders.length + '|' + (globalThis.__smokeTokenCalls || 0) + '|' + serverInFlight;
-  let last = signature();
+  let last = null;
   let stableSince = Date.now();
   const deadline = Date.now() + 15000;
   // F-17 (this round): evaluate signature/predicate ONCE per iteration and
@@ -145,8 +145,9 @@ async function settleStartupCheck(predicate) {
   // behavioral smoke settle()) — repeated predicate() calls plus resetting
   // stableSince on a predicate rise looped flapping states to the deadline
   // even once the final state was correct.
-  let predicateHeldSince = ((!predicate || predicate()) && serverInFlight === 0) ? Date.now() : null;
-  if (!predicate && serverInFlight > 0) predicateHeldSince = null;
+  // F-17 (this round): predicate evaluated once per iteration below;
+  // no pre-loop double evaluation and no dead no-predicate clock.
+  let predicateHeldSince = null;
   for (;;) {
     const now = Date.now();
     const current = signature();

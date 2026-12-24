@@ -105,7 +105,10 @@ const hasWindowsShellExpansion = (value) => {
       // inner starts with a digit/space (`a%20b%20c`, `100% 50%`) are
       // URL escapes / percentages, not variable expansions, and pass;
       // overlapping pairs are still seen (`%20%PATH%` -> `%PATH%`).
-      if (inner === "" || /^[A-Za-z_]/.test(inner)) return true;
+      // F-11 (this round): empty inner (%%, e.g. legit "100%%5") is not a
+      // cmd /c variable expansion — only letter/underscore-started paired
+      // names (%PATH%) reject, so legitimate percents are not broken.
+      if (/^[A-Za-z_]/.test(inner)) return true;
     }
   }
   return false;
@@ -821,7 +824,11 @@ export function resolveTrustedWindowsPnpmPath(
       const child = segmentsOf(resolvedCandidate)[1];
       const allowedChildren = isPnpmNpmTool
         ? ["nodejs", "pnpm"]
-        : ["nodejs", "pnpm", "git", "microsoft", "dotnet", "common files", "windows defender", "powershell", "github cli"];
+        // F-21 (this round): drop broad shared trees ("common files",
+        // "windows defender", "github cli") — multi-installer writable
+        // subtrees there are not provenance for a generic tool. Tighten
+        // to the same known-layout children the depth rule documents.
+        : ["nodejs", "pnpm", "git", "microsoft", "dotnet", "powershell"];
       if (!allowedChildren.includes(child)) return false;
     }
     return true;
@@ -867,6 +874,18 @@ export function resolveWindowsShellSpawn(command, options = {}) {
   const env = options.env ?? process.env;
   const resolveReal = (p) => realpathSync(p);
   let effective = command;
+  // F-11/F-12 (this round): validate the command on EVERY branch up front,
+  // including direct-.exe and allowCallerNamedPath fallbacks that never
+  // reach quoteWindowsShellCommand at the pinned-ComSpec return below.
+  // A paired %VAR% in the command spelling could be expanded by cmd.exe
+  // (shell branch) or smuggle a different target (direct branch); a
+  // where-resolved trusted path cannot contain one (normalizeWindows-
+  // AbsolutePath rejects %/!), so this only closes the bypass spellings.
+  if (typeof command !== "string" || hasWindowsShellExpansion(command)) {
+    throw new Error(
+      `refusing Windows executable path with paired %VAR% cmd expansion (all spawn branches, including direct .exe): ${JSON.stringify(command)}`,
+    );
+  }
   // F-11 (this round): Win32 strips trailing dots/spaces from EVERY path
   // segment, not only the final suffix, so an internal segment spelling
   // (C:\Program Files \nodejs\pnpm.exe, C:\Tools \tsc.exe) would spawn the

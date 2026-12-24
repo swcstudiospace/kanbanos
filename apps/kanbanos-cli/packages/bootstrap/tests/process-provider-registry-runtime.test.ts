@@ -162,13 +162,21 @@ describe("process provider registry runtime", () => {
       // F-5 (round-3): diagnostics recorded inside the poll, not re-read in catch.
       let polledSnapshotRevision: string | undefined;
       let polledAccountMismatch = false;
+      // F-13 (this round): strict full-string revision parse — anchored,
+      // no leading zeros, suffix required, and compared as digit strings
+      // (never Number(), which loses precision beyond MAX_SAFE_INTEGER
+      // and would let a tampered 'kanbanos-builtin:123:evil'-style or
+      // oversized revision pass/fail spuriously).
+      const parseBuiltinRevision = (value: string | undefined): string | null => {
+        if (typeof value !== "string") return null;
+        const m = /^kanbanos-builtin:(0|[1-9]\d*):(.+)$/.exec(value);
+        return m ? m[1] : null;
+      };
       const assertObservedExact = (expectedRevision: number) => {
         const next = runtime.runtime.registryService.getSnapshot()!;
         polledSnapshotRevision = next.config.kanbanosBuiltinRevision;
         polledAccountMismatch = next.account.basedOnKanbanOSBuiltinRevision !== next.config.kanbanosBuiltinRevision;
-        const m = /^kanbanos-builtin:(\d+):/.exec(next.config.kanbanosBuiltinRevision);
-        expect(m).toBeTruthy();
-        expect(Number(m![1])).toBe(expectedRevision);
+        expect(parseBuiltinRevision(next.config.kanbanosBuiltinRevision)).toBe(String(expectedRevision));
         expect(polledAccountMismatch).toBe(false);
       };
       for (let attempt = 0; attempt < 2 && !observed; attempt++) {
@@ -195,26 +203,29 @@ describe("process provider registry runtime", () => {
           // this attempt itself issued to disk — never a fresh getSnapshot()/
           // disk re-read here, which could describe a different snapshot
           // than the one that timed out and misattribute the failure.
-          const mm = polledSnapshotRevision
-            ? /^kanbanos-builtin:(\d+):/.exec(polledSnapshotRevision)
-            : null;
+          const mm = parseBuiltinRevision(polledSnapshotRevision);
           lastStaleSnapshotRevision = polledSnapshotRevision;
           lastStaleDiskRevision = lastIssuedRevision;
           const expectedRev = initialRevision + attempts;
-          // F-13 (this round): an unparseable/missing polled revision
-          // (mm === null, incl. mid-republish) is NEVER fatal in
-          // the loop — it is retried (next write) or decided by the bounded
-          // catch-up waitFor below; fatality in the loop is only a
-          // caught-up (rev==expected) account mismatch. A genuine shape
-          // regression still fails, in the catch-up window.
-          const snapRev = mm ? Number(mm[1]) : null;
+          // F-13/F-14 (this round): a present-but-unparseable polled
+          // revision is a genuine shape regression and FAILS HERE with
+          // the loop error as cause, instead of consuming the retry
+          // budget silently until the final window. Only a truly absent
+          // poll (polledSnapshotRevision undefined, mid-republish) is
+          // retried; a caught-up account mismatch also fails here.
+          const snapRev = mm;
           const snapMismatch = polledAccountMismatch;
-          if (mm && snapRev === expectedRev && !snapMismatch) {
+          if (!mm && polledSnapshotRevision !== undefined) {
+            throw new Error(
+              `builtin snapshot revision shape regression after ${attempts} attempts (snapshot=${String(polledSnapshotRevision)}, latest on disk=${String(lastStaleDiskRevision ?? "unknown")})`,
+              { cause: loopError instanceof Error ? loopError : undefined },
+            );
+          } else if (mm && snapRev === String(expectedRev) && !snapMismatch) {
             // F-15 (this round): the publish did arrive (just after waitFor
             // timed out) — count it observed instead of discarding it and
             // forcing another revision write + catch-up window.
             observed = true;
-          } else if (snapMismatch && snapRev === expectedRev) {
+          } else if (snapMismatch && snapRev === String(expectedRev)) {
             throw new Error(
               `builtin snapshot shape regression after ${attempts} attempts (latest on disk=${String(lastStaleDiskRevision ?? "unknown")}, snapshot=${String(lastStaleSnapshotRevision ?? polledSnapshotRevision ?? "none")})`,
               { cause: loopError instanceof Error ? loopError : undefined },
@@ -248,10 +259,8 @@ describe("process provider registry runtime", () => {
       let expectedDiskRevision = lastIssuedRevision;
       if (!observed) {
         const snapNow = runtime.runtime.registryService.getSnapshot();
-        const snapRevNow = snapNow
-          ? /^kanbanos-builtin:(\d+):/.exec(snapNow.config.kanbanosBuiltinRevision)
-          : null;
-        if (snapRevNow && Number(snapRevNow[1]) === lastIssuedRevision) {
+        const snapRevNow = snapNow ? parseBuiltinRevision(snapNow.config.kanbanosBuiltinRevision) : null;
+        if (snapRevNow && snapRevNow === String(lastIssuedRevision)) {
           observed = true;
         } else {
           attempts += 1;
@@ -292,9 +301,7 @@ describe("process provider registry runtime", () => {
         // write) fails this poll instead of masking the issued write.
         const next = afterRead;
         lastPolledSnapshotRevision = next.config.kanbanosBuiltinRevision;
-        const m = /^kanbanos-builtin:(\d+):/.exec(next.config.kanbanosBuiltinRevision);
-        expect(m).toBeTruthy();
-        expect(Number(m![1])).toBe(expectedDiskRevision);
+        expect(parseBuiltinRevision(next.config.kanbanosBuiltinRevision)).toBe(String(expectedDiskRevision));
         expect(next.account.basedOnKanbanOSBuiltinRevision).toBe(next.config.kanbanosBuiltinRevision);
         // F-7/F-15: assert provider state against this same captured snapshot:
         // pin the snapshot identity (revision+account) around the getProvider()
@@ -304,9 +311,7 @@ describe("process provider registry runtime", () => {
         // F-16 (continued): pin to the fixed expected revision, not merely
         // snapshot-before == snapshot-after; re-read disk after getProvider
         // so an external write before/after the provider read fails here.
-        const pinnedMatch = /^kanbanos-builtin:(\d+):/.exec(pinnedRevision);
-        expect(pinnedMatch).toBeTruthy();
-        expect(Number(pinnedMatch![1])).toBe(expectedDiskRevision);
+        expect(parseBuiltinRevision(pinnedRevision)).toBe(String(expectedDiskRevision));
         const provider = runtime.runtime.registryService.getProvider("account:bigmodel-individual-coding-plan");
         const after = runtime.runtime.registryService.getSnapshot()!;
         expect(after.config.kanbanosBuiltinRevision).toBe(pinnedRevision);

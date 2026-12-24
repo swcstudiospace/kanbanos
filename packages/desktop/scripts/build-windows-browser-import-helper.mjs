@@ -130,6 +130,16 @@ try {
     ],
     { allowCallerNamedPath: true },
   );
+} catch (error) {
+  // F-20 (this round): cscPath was already vetted by
+  // isTrustedWindowsCscCandidate above (canonical Framework location,
+  // realpath, corroborated drive); if runCommand's re-resolution still
+  // refuses it, say so instead of a bare "refusing untrusted" that
+  // hides the already-vetted candidate on legitimate installs.
+  throw new Error(
+    `browser-import helper: csc candidate ${cscPath} was vetted by isTrustedWindowsCscCandidate but runCommand re-check/spawn refused it: ${error?.message ?? error}`,
+    { cause: error },
+  );
 } finally {
   rmSync(generatedAssemblyInfoPath, { force: true });
 }
