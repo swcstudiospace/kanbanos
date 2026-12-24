@@ -121,7 +121,10 @@ function parseIpv4Groups(hostname: string): readonly number[] | null {
 
 function parseIpv6Groups(hostnameRaw: string): readonly number[] | null {
   let hostname = hostnameRaw;
-  const dottedTail = hostname.match(/([0-9a-fA-Fx]+(?:\.[0-9a-fA-Fx]+){3})$/);
+  // F-1: mirror contracts — dotted tails use the IPv4-shorthand grammar only.
+  const dottedTail = hostname.match(
+    /((?:0[xX][0-9a-fA-F]+|[0-9]+)(?:\.(?:0[xX][0-9a-fA-F]+|[0-9]+)){3})$/,
+  );
   if (dottedTail) {
     const octets = parseIpv4Groups(dottedTail[1]);
     if (!octets || dottedTail.index === 0 || hostname[dottedTail.index - 1] !== ":") return null;

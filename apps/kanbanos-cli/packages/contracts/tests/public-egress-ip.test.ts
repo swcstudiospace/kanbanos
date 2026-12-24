@@ -13,6 +13,11 @@ describe("public egress IP classifier", () => {
     ["::ffff:0177.0.0.1", "loopback IPv4 address"],
     ["::ffff:a9fe:a9fe", "link-local IPv4 address"],
     ["64:ff9b::a9fe:a9fe", "link-local IPv4 address"],
+    // F-1: expanded spellings must hit the same range/embedded verdicts
+    // without relying on BlockList accepting expanded text.
+    ["64:ff9b:0:0:0:0:a9fe:a9fe", "link-local IPv4 address"],
+    ["fe80:0:0:0:0:0:0:1", "link-local IPv6 address"],
+    ["2001:db8:0:0:0:0:0:1", "documentation IPv6 address"],
     ["64:ff9b:1:a9fe:a9fe::", "link-local IPv4 address"],
     ["::ffff:0:a9fe:a9fe", "link-local IPv4 address"],
     ["2002:a9fe:a9fe::", "link-local IPv4 address"],
@@ -49,6 +54,8 @@ describe("public egress IP classifier", () => {
     "2606:4700:4700::1111",
     "2606:4700:4700::AAAA",
     "::ffff:0808:0808",
+    "64:ff9b:0:0:0:0:808:808",
+    "2606:4700:4700:0:0:0:0:1111",
   ])(
     "allows public address %s",
     (address) => {
@@ -144,6 +151,10 @@ describe("public egress IP classifier", () => {
       reason: "unparseable IPv6 address",
     });
     expect(getPublicEgressIpBlockReason("::ffff:0177.0.0.256")).toMatchObject({
+      reason: "unparseable IPv6 address",
+    });
+    // F-1: bare hex words are not a dotted quad (shorthand grammar only).
+    expect(getPublicEgressIpBlockReason("::ffff:dead.beef.cafe.f00d")).toMatchObject({
       reason: "unparseable IPv6 address",
     });
   });

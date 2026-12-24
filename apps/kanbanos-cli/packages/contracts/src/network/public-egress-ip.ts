@@ -124,6 +124,17 @@ export function getIpAddressVersion(value: string): IpAddressVersion {
   return parseIpLiteral(value).version;
 }
 
+/** WHATWG-canonical compressed text for parsed groups (F-1): always a
+ * spelling BlockList range checks accept, regardless of the input form. */
+function canonicalIpv6Text(groups: readonly number[]): string {
+  const expanded = groups.map((group) => group.toString(16).padStart(4, "0")).join(":");
+  try {
+    return new URL(`http://[${expanded}]`).hostname.replace(/^\[|\]$/g, "");
+  } catch {
+    return expanded;
+  }
+}
+
 export function getPublicEgressIpBlockReason(value: string): PublicEgressIpBlockReason | undefined {
   const { bare: normalized, version: parsedVersion, ipv6Groups } = parseIpLiteral(value);
   // Block classification keys off the canonicalized bare literal, not the
@@ -143,10 +154,13 @@ export function getPublicEgressIpBlockReason(value: string): PublicEgressIpBlock
   // F-4: check BlockList against the canonical group form so dotted-tail
   // forms (`::ffff:0177.0.0.1`) parse identically in the range and embedded
   // branches instead of depending on BlockList accepting the raw string.
+  // F-1: do not hand BlockList the expanded, unpadded text
+  // (`64:ff9b:0:0:0:0:a9fe:a9fe`): acceptance of that spelling is not
+  // guaranteed across Node parsers, so feed it the WHATWG-canonical
+  // compressed serialized form instead (the spelling range checks were
+  // already proven against), derived only from the parsed groups.
   const blockListValue =
-    version === 6 && ipv6Groups
-      ? ipv6Groups.map((group) => group.toString(16)).join(":")
-      : normalized;
+    version === 6 && ipv6Groups ? canonicalIpv6Text(ipv6Groups) : normalized;
   for (const range of BLOCKED_PUBLIC_EGRESS_RANGES) {
     if (range.blockList.check(blockListValue, family)) {
       return { reason: range.reason, version };
@@ -185,7 +199,12 @@ function parseDottedTailOctets(tail: string): readonly number[] | null {
 /** Parse an IPv6 literal (incl. dotted tail) into 8 groups, or null. */
 function parseIpv6Groups(value: string): readonly number[] | null {
   let hostname = value;
-  const dottedTail = hostname.match(/([0-9a-fA-Fx]+(?:\.[0-9a-fA-Fx]+){3})$/);
+  // F-1: dotted tails use the IPv4-shorthand grammar only (decimal/octal
+  // digits or 0x-prefixed hex), so bare hex words (`dead.beef.…`) are not
+  // mistaken for a dotted quad; they then fail group parsing fail-closed.
+  const dottedTail = hostname.match(
+    /((?:0[xX][0-9a-fA-F]+|[0-9]+)(?:\.(?:0[xX][0-9a-fA-F]+|[0-9]+)){3})$/,
+  );
   if (dottedTail) {
     const octets = parseDottedTailOctets(dottedTail[1]);
     if (!octets) return null;
