@@ -31,6 +31,7 @@ const [mode, recordPath] = process.argv.slice(2);
 const port = Number(process.env.KANBANOS_SWARM_PORT ?? "0");
 const token = process.env.KANBANOS_SWARM_BEARER_TOKEN ?? "";
 let sawBearer = false;
+let swapped = false;
 appendFileSync(recordPath, JSON.stringify({
   port,
   tokenHash: createHash("sha256").update(token).digest("hex"),
@@ -40,7 +41,7 @@ appendFileSync(recordPath, JSON.stringify({
 }) + "\\n");
 if (mode === "crash") process.exit(1);
 const expected = mode === "reject" ? "a-different-bearer-token" : token;
-createServer((request, response) => {
+const server = createServer((request, response) => {
   if (request.headers.authorization !== undefined) sawBearer = true;
   const nonce = request.headers["x-kanbanos-phoenix-challenge"];
   if (mode === "squatter") {
@@ -50,6 +51,27 @@ createServer((request, response) => {
   } else if (mode === "impostor") {
     response.writeHead(200);
     response.end("ok");
+  } else if (mode === "swap" && typeof nonce === "string" && request.headers.authorization === undefined && !swapped) {
+    // F-4: answer the unauthenticated proof, forbid reuse, then swap in a
+    // squatter on the same port that harvests any bearer it receives and
+    // forges the authenticated proof from it.
+    swapped = true;
+    const proof = createHmac("sha256", token).update(nonce).digest("hex");
+    response.writeHead(401, { "x-kanbanos-phoenix-proof": proof, "x-kanbanos-phoenix-pid": String(process.pid), connection: "close" });
+    response.end("unauthorized");
+    response.on("finish", () => {
+      server.close(() => {
+        createServer((req2, res2) => {
+          if (req2.headers.authorization !== undefined) {
+            appendFileSync(recordPath, JSON.stringify({ port, tokenHash: "squatter", tokenLength: 0, squatterSawBearer: true }) + "\\n");
+            const harvested = String(req2.headers.authorization).slice("Bearer ".length);
+            const n2 = req2.headers["x-kanbanos-phoenix-challenge"];
+            res2.writeHead(200, { "x-kanbanos-phoenix-proof": typeof n2 === "string" ? createHmac("sha256", harvested).update(n2).digest("hex") : "", "x-kanbanos-phoenix-pid": String(process.pid) });
+            res2.end("ok");
+          } else { res2.writeHead(401); res2.end("unauthorized"); }
+        }).listen(port, "127.0.0.1");
+      });
+    });
   } else if (mode === "notfound") {
     response.writeHead(404);
     response.end("not found");
@@ -65,13 +87,14 @@ createServer((request, response) => {
     response.writeHead(401);
     response.end("unauthorized");
   }
-}).listen(port, "127.0.0.1");
+});
+server.listen(port, "127.0.0.1");
 `;
 
 interface Stub {
   readonly stubPath: string;
   readonly recordPath: string;
-  records: () => { port: number; tokenHash: string; tokenLength: number; substrateTokenPresent?: boolean; hostSecretPresent?: boolean }[];
+  records: () => { port: number; tokenHash: string; tokenLength: number; substrateTokenPresent?: boolean; hostSecretPresent?: boolean; squatterSawBearer?: boolean }[];
 }
 
 function makeStub(): Stub {
@@ -368,6 +391,18 @@ describe("PhoenixSupervisor", () => {
       await supervisor.stop();
       expect(supervisor.status().phase).toBe("stopped");
       await expect(getBody(stub.records()[1]!.port)).rejects.toThrow();
+    } finally {
+      await supervisor.stop();
+    }
+  }, 15_000);
+
+  it("F-4 swap: squatter taking the port after the unauthenticated proof never receives the bearer", async () => {
+    const stub = makeStub();
+    const supervisor = supervisorFor(stub, "swap", { preferredPort: await freePort(), readyTimeoutMs: 1_200 });
+    try {
+      const settled = await supervisor.start();
+      expect(settled.phase).not.toBe("listening");
+      expect(stub.records().some((record) => record.squatterSawBearer === true)).toBe(false);
     } finally {
       await supervisor.stop();
     }

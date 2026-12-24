@@ -1,7 +1,7 @@
 import { CONNECTOR_IDS, type ConnectorId, type ConnectorSnapshot, type ConnectorStatus } from "@kanbanos/connectors";
 import { kanbanosToolkitSnapshotSchema } from "@kanbanos/shared";
 import { describe, expect, it, vi } from "vitest";
-import { getToolkitSnapshot, receiveSubstrateSteering, toggleToolkitTool } from "../src/kanbanos-protocol/toolkit.js";
+import { getToolkitSnapshot, isLiveSubstrateMcpEntryStillPresent, receiveSubstrateSteering, toggleToolkitTool } from "../src/kanbanos-protocol/toolkit.js";
 import type {
   KanbanOSProtocolAgentServerContext,
   KanbanOSProtocolToolkitPort,
@@ -56,6 +56,17 @@ describe("toolkit/snapshot", () => {
 
   it("rejects unknown params", async () => {
     await expect(getToolkitSnapshot(contextWith(), { workspace: "x" })).rejects.toMatchObject({ code: -32602 });
+  });
+});
+
+describe("isLiveSubstrateMcpEntryStillPresent (F-3)", () => {
+  it("provably distinct parseable URL proves revocation; built-in/URL-less still fail closed", () => {
+    expect(isLiveSubstrateMcpEntryStillPresent({ type: "http", url: "http://127.0.0.1:9999/" })).toBe(false);
+    expect(isLiveSubstrateMcpEntryStillPresent({ type: "http", url: "http://127.0.0.1:7410/" })).toBe(true);
+    expect(isLiveSubstrateMcpEntryStillPresent({ type: "http" })).toBe(true);
+    expect(isLiveSubstrateMcpEntryStillPresent({ transport: "http", status: "connected" })).toBe(true);
+    expect(isLiveSubstrateMcpEntryStillPresent({ type: "stdio", command: "mine" })).toBe(false);
+    expect(isLiveSubstrateMcpEntryStillPresent(undefined)).toBe(false);
   });
 });
 

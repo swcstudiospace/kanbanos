@@ -6,6 +6,7 @@ import {
   mergeSubstrateMcpEntry,
   removeSubstrateMcpEntry,
   SUBSTRATE_DEFAULT_URL,
+  SUBSTRATE_REVERIFY_INTERVAL_MS,
   SubstrateCredentialRejectedError,
   SubstrateSessionRegistry,
   SubstrateUnknownSessionError,
@@ -123,7 +124,8 @@ describe("Substrate SessionStart hook (specs/phoenix-supervision.md U3b)", () =>
 
     expect(registry.handleSessionStart("s1")).toEqual(registry.getStatus("s1"));
     // F-66: only the periodic re-verification remains scheduled, no second register from the duplicate fire.
-    expect(scheduler.pendingDelays()).toEqual([30_000]);
+    expect(SUBSTRATE_REVERIFY_INTERVAL_MS).toBeLessThanOrEqual(1_000); // F-6: short squatter-trust bound
+    expect(scheduler.pendingDelays()).toEqual([SUBSTRATE_REVERIFY_INTERVAL_MS]);
     expect(probe).toHaveBeenCalledTimes(1);
     expect(register).toHaveBeenCalledTimes(1);
   });
@@ -458,7 +460,7 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     const { registry, scheduler } = setup({ probe });
     await attachSession(registry, scheduler);
     expect(registry.hasVerifiedAttach("s1")).toBe(true);
-    expect(scheduler.pendingDelays()).toEqual([30_000]);
+    expect(scheduler.pendingDelays()).toEqual([SUBSTRATE_REVERIFY_INTERVAL_MS]);
     scheduler.flushNext();
     await settle();
     expect(registry.getStatus("s1")?.state).toBe("offline");
@@ -626,7 +628,7 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     await settle();
     expect(probe.mock.calls.length).toBeGreaterThan(probesBefore); // fresh probe/register
     expect(registry.getStatus("s1")?.state).toBe("attached");
-    expect(scheduler.pendingDelays()).toContain(30_000); // re-verify timer re-armed
+    expect(scheduler.pendingDelays()).toContain(SUBSTRATE_REVERIFY_INTERVAL_MS); // re-verify timer re-armed
   });
 
   it("F-4: tokenless default register never verifies against a static-header squatter", async () => {

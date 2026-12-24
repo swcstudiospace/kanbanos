@@ -738,12 +738,14 @@ export class PhoenixSupervisor {
   }
 
   /**
-   * Spec readiness (§supervision step 2 + obligations): Phoenix requires
+   * Spec readiness (§supervision step 2 + obligations (1)–(4)): Phoenix requires
    * `Authorization: Bearer <token>` on every route. Each poll first probes
    * unauthenticated — a spec Phoenix answers 401, proving it enforces the bearer
    * (an impostor returning bare 200 never becomes ready) — then probes with the
    * bearer: an authenticated 2xx is ready, an authenticated 401 is the terminal
-   * `bearer_rejected`. No supervisor-invented challenge/proof/pid headers.
+   * `bearer_rejected`. Both probes carry the obligation-(4) challenge and must
+   * return proof+pid; they run on one pinned keep-alive socket (see below), so
+   * a squatter taking the port between them never receives the bearer.
    */
   async #probeUntilReady(
     port: number,
@@ -751,8 +753,8 @@ export class PhoenixSupervisor {
     isExited: () => boolean,
     expectedChild: ChildProcess,
   ): Promise<LaunchOutcome> {
-    // F-1: pin identity to the spawned child captured at launch (handle liveness
-    // only — no pid header is required of Phoenix).
+    // F-1: pin identity to the spawned child captured at launch — handle
+    // liveness plus the obligation-(4) proof/pid headers on the pinned socket.
     const childStillOurs = () =>
       this.#child === expectedChild && !isExited() && expectedChild.exitCode === null && expectedChild.signalCode === null;
     const deadline = Date.now() + this.#readyTimeoutMs;
@@ -767,11 +769,18 @@ export class PhoenixSupervisor {
         // F-1: bind the responder before any bearer is sent — fresh-nonce HMAC proof + spawned-child pid required on the unauthenticated 401, and again (fresh nonce) on the authenticated response. A port squatter answering 401/200 to any bearer fails proof/pid, is never marked ready, and never receives the bearer.
         const token = header !== null && header.startsWith("Bearer ") ? header.slice("Bearer ".length) : null;
         const nonce = randomBytes(32).toString("hex");
-        const unauthenticated = await this.#probeOnce(port, null, budget(), { [PHOENIX_CHALLENGE_HEADER]: nonce });
-        if (unauthenticated.status === 401 && header !== null && token !== null && this.#isBoundResponder(unauthenticated.headers, nonce, token, expectedChild)) {
+        // F-4: one pinned keep-alive agent/socket for both probes of this poll.
+        // The bearer is only written after the assigned socket is proven
+        // identical to the unauthenticated probe's socket, and a
+        // `Connection: close` first response fails the poll closed — a
+        // squatter binding the freed port between probes gets no bearer.
+        const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+        try {
+        const unauthenticated = await this.#probeOnce(port, null, budget(), { [PHOENIX_CHALLENGE_HEADER]: nonce }, agent);
+        if (unauthenticated.status === 401 && header !== null && token !== null && unauthenticated.socket !== undefined && !this.#forbidsReuse(unauthenticated.headers) && this.#isBoundResponder(unauthenticated.headers, nonce, token, expectedChild)) {
           if (!childStillOurs()) return { kind: "exited" };
           const authNonce = randomBytes(32).toString("hex");
-          const authenticated = await this.#probeOnce(port, header, budget(), { [PHOENIX_CHALLENGE_HEADER]: authNonce });
+          const authenticated = await this.#probeOnce(port, header, budget(), { [PHOENIX_CHALLENGE_HEADER]: authNonce }, agent, unauthenticated.socket);
           if (authenticated.status === 401) {
             if (!childStillOurs()) return { kind: "exited" };
             return { kind: "bearer_rejected" };
@@ -780,12 +789,22 @@ export class PhoenixSupervisor {
             return { kind: "ready" };
           }
         }
+        } finally {
+          agent.destroy();
+        }
       } catch {
         // Not listening yet / transient probe failure: keep polling to the deadline.
       }
       await sleep(this.#readyProbeIntervalMs);
     }
     return { kind: "timeout" };
+  }
+
+  /** F-4: a `Connection: close` response forbids socket reuse — never send the bearer on a fresh connection after it. */
+  #forbidsReuse(headers: Record<string, string | string[] | undefined>): boolean {
+    const value = headers["connection"];
+    const text = Array.isArray(value) ? value.join(",") : (value ?? "");
+    return /(?:^|,)\s*close\s*(?:,|$)/i.test(text);
   }
 
   /** F-1: HMAC(bearer, nonce) proof + pid of the spawned child. Without both, port responses prove nothing about responder identity. */
@@ -812,24 +831,71 @@ export class PhoenixSupervisor {
     authorization: string | null,
     timeoutMs: number,
     extraHeaders: Record<string, string> = {},
-  ): Promise<{ status: number; headers: Record<string, string | string[] | undefined> }> {
+    agent?: Agent,
+    expectedSocket?: Socket,
+  ): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; socket: Socket | undefined }> {
     return new Promise((resolve, reject) => {
-      const request = httpGet(
+      let settled = false;
+      let socket: Socket | undefined;
+      let sent = false;
+      const fail = (error: unknown) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(error);
+      };
+      const succeed = (value: { status: number; headers: Record<string, string | string[] | undefined>; socket: Socket | undefined }) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(value);
+      };
+      const timer = setTimeout(() => {
+        fail(new Error("phoenix readiness probe timed out"));
+        request.destroy();
+      }, timeoutMs);
+      timer.unref?.();
+      const request = httpRequest(
         {
+          agent,
           host: PHOENIX_LOOPBACK_HOST,
           port,
           path: "/",
+          method: "GET",
           headers: authorization === null ? { ...extraHeaders } : { ...extraHeaders, authorization },
         },
         (response) => {
-          response.resume();
-          resolve({ status: response.statusCode ?? 0, headers: response.headers });
+          socket = (response.socket as Socket | undefined) ?? socket;
+          const chunks: Buffer[] = [];
+          response.on("data", (chunk: Buffer) => chunks.push(chunk));
+          response.on("end", () =>
+            succeed({ status: response.statusCode ?? 0, headers: response.headers, socket }),
+          );
+          response.on("error", fail);
         },
       );
-      request.once("error", reject);
-      request.setTimeout(timeoutMs, () => {
-        request.destroy(new Error("phoenix readiness probe timed out"));
+      request.once("error", fail);
+      // F-4: end the request only once the assigned socket is proven identical
+      // to the pinned one, so no Authorization header leaves this process on a
+      // swapped socket.
+      const send = () => {
+        if (sent || settled) return;
+        sent = true;
+        if (expectedSocket !== undefined && socket !== expectedSocket) {
+          fail(new Error("phoenix readiness probe socket changed"));
+          request.destroy();
+          return;
+        }
+        request.end();
+      };
+      request.on("socket", (assigned: Socket) => {
+        socket = assigned;
+        send();
       });
+      if (request.socket) {
+        socket = request.socket as Socket;
+        queueMicrotask(send);
+      }
     });
   }
 

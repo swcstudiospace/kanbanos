@@ -40,11 +40,14 @@ export const SUBSTRATE_MAX_SEEN_REQUEST_IDS = 512;
  * carries no bearer and a prepared session is not rechecked per MCP call, so
  * the verified-trust window (also the `#isFreshlyVerified` expiry, since
  * prepare re-reads the live verified-attach getter on every snapshot read /
- * (re)connect) must stay short: 5s bounds how long an already-prepared
+ * (re)connect) must stay short: 1s bounds how long an already-prepared
  * session can reach a squatter that took 7410 after the genuine Substrate
- * exited, instead of the previous full 30s.
+ * exited, instead of the previous full 30s (then 5s). The auto-merged entry
+ * deliberately carries no bearer (F-31), so no per-call credential exists;
+ * this short re-verification bound is the mitigation, and prepare re-reads
+ * this freshness gate on every snapshot read/(re)connect.
  */
-export const SUBSTRATE_REVERIFY_INTERVAL_MS = 5_000;
+export const SUBSTRATE_REVERIFY_INTERVAL_MS = 1_000;
 const DEFAULT_RETRY_INITIAL_MS = 1_000;
 const DEFAULT_RETRY_MAX_MS = 30_000;
 

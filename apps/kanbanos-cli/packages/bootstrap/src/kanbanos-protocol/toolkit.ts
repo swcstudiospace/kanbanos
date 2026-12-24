@@ -119,11 +119,25 @@ export function isLiveSubstrateMcpEntryStillPresent(entry: unknown): boolean {
         ? entry["type"]
         : undefined;
   if (transport !== undefined && transport.toLowerCase() === "stdio") return false;
-  const hasUrl =
-    typeof entry["url"] === "string" || typeof entry["serverUrl"] === "string";
-  // URL-less (or non-stdio URL present but unparseable/distinctness unprovable
-  // in this projection): revocation cannot be proven — fail closed.
-  return !hasUrl || transport !== undefined;
+  const url =
+    typeof entry["url"] === "string"
+      ? entry["url"]
+      : typeof entry["serverUrl"] === "string"
+        ? entry["serverUrl"]
+        : undefined;
+  // F-3: a parseable URL that isBuiltInSubstrateMcpEntry already cleared is
+  // provably distinct from loopback 7410 (e.g. a user server on 9999) — that
+  // proves revocation of the built-in entry. Only URL-less projections and
+  // unparseable URLs cannot prove distinctness — fail closed for those.
+  if (url !== undefined) {
+    try {
+      new URL(url);
+      return false;
+    } catch {
+      return true;
+    }
+  }
+  return true;
 }
 
 export async function verifySubstrateMcpEntryRevoked(app: {
