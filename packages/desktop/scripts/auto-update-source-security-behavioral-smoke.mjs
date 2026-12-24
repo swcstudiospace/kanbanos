@@ -26,8 +26,8 @@ import { resolve } from "node:path";
 import { build } from "esbuild";
 import { _electron } from "playwright-core";
 
-// F-11: --platform-leg (separate :platform-leg script, NOT in the
-// headline :generic gate) selects the packaged-format leg for this host:
+// F-11: --platform-leg (separate :platform-leg script, chained in the
+// headline main command but NOT in the :generic alias) selects the packaged-format leg for this host:
 // AppImage on Linux, NSIS on win32.
 // Other platforms have no AppImage/NSIS packaging and SKIP+exit 0 (no
 // platform evidence); standalone --appimage/--nsis stay fail-loud.
@@ -55,13 +55,16 @@ const variant =
       ? "appimage"
       : "default";
 // F-11/F-12 (this round): the headline gate
-// (test:auto-update-source-security-smoke, alias :generic) now runs ONLY
-// the source check + this default generic leg — it is scoped to the
-// unpackaged generic feed and is NOT a packaged GitHub HTTP wire gate
-// (mocked-isPackaged setFeedURL capture does not exercise provider
-// construction outside applyGitHubUpdateProvider, download headers, or
-// logs on the real wire). It carries no AppImage/NSIS evidence on any
-// host. Platform evidence comes only from --platform-leg on Linux/win32
+// (test:auto-update-source-security-smoke) runs the source check +
+// this default generic leg + --platform-leg; only its :generic alias
+// runs ONLY the source check + default generic leg. The generic legs
+// are scoped to the unpackaged generic feed and are NOT a packaged
+// GitHub HTTP wire gate (mocked-isPackaged setFeedURL capture does not
+// exercise provider construction outside applyGitHubUpdateProvider,
+// download headers, or logs on the real wire); the :generic alias
+// carries no AppImage/NSIS evidence on any host. Platform evidence
+// comes only from --platform-leg on Linux/win32 (the headline leg or
+// the standalone :platform-leg script)
 // (SKIP+exit 0 elsewhere, e.g. macOS, never evidence) or the separate
 // fail-loud scripts (:appimage on Linux, :nsis on win32), which must be
 // wired/run on Linux/win32 runners respectively. The legacy --*-if-* chained flags SKIP + exit 0 off their

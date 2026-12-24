@@ -1,9 +1,11 @@
 // F-11/F-15/F-16 (this round): supplementary source-text invariants only.
 // The behavioral gate is auto-update-source-security-behavioral-smoke.mjs
-// (package script test:auto-update-source-security-smoke, alias :generic,
-// runs ONLY the source check + default generic leg — scoped to the
+// (package script test:auto-update-source-security-smoke runs the
+// source check + default generic leg + --platform-leg; its :generic
+// alias runs ONLY source + default generic leg — scoped to the
 // unpackaged generic feed, NOT a packaged GitHub HTTP wire gate, and
-// carrying no AppImage/NSIS evidence on any host (F-11/F-12). Platform
+// the :generic alias carries no AppImage/NSIS evidence on any host
+// (F-11/F-12). Platform
 // evidence requires --platform-leg on Linux/win32 (SKIP+exit 0 elsewhere,
 // e.g. macOS — never evidence) or the separate fail-loud :appimage
 // (Linux) / :nsis (win32) scripts run on their runners, incl. the
