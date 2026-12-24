@@ -98,6 +98,8 @@ function normalizeAzureExpectedBaseUrl(raw: string): string | undefined {
     parsed.password !== "" ||
     parsed.search !== "" ||
     parsed.hash !== "" ||
+    AZURE_PLACEHOLDER_HOSTS.has(parsed.hostname) ||
+    parsed.hostname.startsWith("your-resource.") ||
     !AZURE_ALLOWED_HOST.test(parsed.hostname) ||
     (parsed.pathname !== "/openai/v1" && parsed.pathname !== "/openai/v1/")
   ) {
@@ -300,7 +302,10 @@ export function createAzureOpenAIResponsesFetch(
         "Azure OpenAI placeholder tenant host your-resource is not a real resource; replace it with your own resource name before sending the api-key",
       );
     }
-    if (parsed.protocol !== "https:" || parsed.port !== "" || !AZURE_ALLOWED_HOST.test(parsed.hostname)) {
+    // F-37: reject userinfo too — a configured baseUrl carrying
+    // user:pass@tenant would otherwise pass the hostname pin and
+    // forward the userinfo to the transport with the real api-key.
+    if (parsed.protocol !== "https:" || parsed.port !== "" || parsed.username !== "" || parsed.password !== "" || !AZURE_ALLOWED_HOST.test(parsed.hostname)) {
       throw new Error(
         `Azure OpenAI api-key is only sent to https://*.openai.azure.com hosts; refusing ${parsed.origin}`,
       );

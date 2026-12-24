@@ -685,11 +685,17 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
     const parts = Array.isArray(content["parts"]) ? content["parts"] : [];
     let contentBlanked = false;
     if (Array.isArray(content["parts"])) {
-      for (const part of parts) {
-        if (blankTextIn(part)) contentBlanked = true;
+      // F-33: bare-string parts cannot be mutated through blankTextIn;
+      // blank them in place in the parts array (as the array branch does).
+      for (let i = 0; i < parts.length; i += 1) {
+        const part = parts[i];
+        if (typeof part === "string") {
+          if (part !== "") { parts[i] = ""; changed = true; contentBlanked = true; }
+        } else if (blankTextIn(part)) contentBlanked = true;
       }
     } else {
-      contentBlanked = blankTextIn(content);
+      if (typeof content["parts"] === "string" && content["parts"] !== "") { content["parts"] = ""; changed = true; contentBlanked = true; }
+      if (blankTextIn(content)) contentBlanked = true;
     }
     if (contentBlanked) dropUnitSignaturesExceptKept(content);
   }
@@ -1055,6 +1061,13 @@ function buildKiroRequest(body: {
   }
   if (body.stop !== undefined && typeof body.stop !== "string" && !(Array.isArray(body.stop) && body.stop.every((s) => typeof s === "string"))) {
     throw new Error("Malformed Kiro inference config: stop must be a string or string array");
+  }
+  // F-34: GenerateAssistantResponse has no inference-config field to
+  // forward these into (unlike Bedrock's inferenceConfig), so a present
+  // value must fail closed instead of silently sending an uncapped /
+  // unconstrained request the caller did not ask for.
+  if (body.max_tokens !== undefined || body.temperature !== undefined || body.top_p !== undefined || body.stop !== undefined) {
+    throw new Error("Kiro inference config (max_tokens/temperature/top_p/stop) is unsupported by GenerateAssistantResponse; refusing to silently ignore it and send an uncapped request");
   }
   if (body.tools !== undefined && !Array.isArray(body.tools)) throw new Error("Malformed Kiro tool spec: tools must be an array");
   const modelId = body.model ?? "";

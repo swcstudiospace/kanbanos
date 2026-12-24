@@ -999,7 +999,11 @@ export function createDestinationPinnedFetch(
           // on canonical builtin origins. The configured baseUrl may only
           // restrict: a different (even canonical) origin than the
           // configured one, or a path outside its prefix, fails closed.
-          : isCanonicalOrigin && (expectedOrigin === undefined || (parsedNormalizedOrigin === expectedOrigin && canonicalExpectedPath !== undefined && underPrefix(canonicalExpectedPath)));
+          // F-32: without an env pin, canonical membership alone never
+          // admits — a configured baseUrl (origin + path prefix) must be
+          // present and match exactly, so an omitted baseUrl (SDK default
+          // or imported config) cannot admit a canonical-looking origin.
+          : isCanonicalOrigin && expectedOrigin !== undefined && parsedNormalizedOrigin === expectedOrigin && canonicalExpectedPath !== undefined && underPrefix(canonicalExpectedPath);
     if (!destinationOk) {
       throw new Error(`${options.label} credential and request body are only sent to a canonical origin for this provider type or the exact origin pinned by the local ${options.envPinName} environment variable; refusing unpinned origin ${parsed.origin}`);
     }

@@ -220,9 +220,16 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     try {
       await expect(pinned("https://evil.example.com/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
       await expect(pinned("http://api.anthropic.com/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
-      // F-33: a canonical origin for the wire type at the configured
-      // baseUrl admits without the env pin (spec admission (a)).
-      await pinned("https://api.anthropic.com/v1/messages", { method: "POST", body: "{}" });
+      // F-32: canonical membership alone (no expectedBaseUrl, no env
+      // pin) no longer admits — an omitted baseUrl must fail closed.
+      await expect(pinned("https://api.anthropic.com/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
+      const canonicalPinned = createDestinationPinnedFetch(underlying as typeof fetch, () => undefined, {
+        label: "Anthropic Messages",
+        envPinName: "KANBANOS_ANTHROPIC_BASE_URL",
+        canonicalOrigins: ["https://api.anthropic.com"],
+        expectedBaseUrl: "https://api.anthropic.com/v1",
+      });
+      await canonicalPinned("https://api.anthropic.com/v1/messages", { method: "POST", body: "{}" });
       const bundlePinned = createDestinationPinnedFetch(underlying as typeof fetch, () => undefined, {
         label: "Anthropic Messages",
         envPinName: "KANBANOS_ANTHROPIC_BASE_URL",

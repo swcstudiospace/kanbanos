@@ -1062,6 +1062,28 @@ function verifyBedrockCallerIdentity(
   return promise;
 }
 
+/** F-36: canonical Bedrock base only — known-region runtime host, no
+ * userinfo/port/query/fragment, and no path prefix beyond the SDK's
+ * `/chat/completions` suffix (an attacker prefix such as
+ * `/attacker-prefix` or an encoded dot segment must be refused, not
+ * carried verbatim into the signed converse-stream URL). */
+function assertCanonicalBedrockBase(base: URL): void {
+  const hostRegion = /^bedrock-runtime\.([a-z0-9-]+)\.amazonaws\.com(?:\.cn)?$/.exec(base.hostname)?.[1];
+  const strippedPath = base.pathname.replace(/\/+$/u, "");
+  const hasDotSegment = base.pathname.split("/").some((segment) => {
+    let decoded = segment;
+    try { decoded = decodeURIComponent(segment); } catch { return true; }
+    return decoded.split(/[\\/]/u).some((part) => part === "." || part === "..") || /[\u0000-\u001f\u007f/\\]/u.test(decoded);
+  });
+  if (
+    base.protocol !== "https:" || base.port !== "" || base.username !== "" || base.password !== "" ||
+    base.search !== "" || base.hash !== "" || hostRegion === undefined || !KNOWN_AWS_REGIONS.has(hostRegion) ||
+    hasDotSegment || (strippedPath !== "" && strippedPath !== "/chat/completions")
+  ) {
+    throw new Error(`Amazon Bedrock credentials are only sent to https://bedrock-runtime.{region}.amazonaws.com hosts; refusing ${base.origin}`);
+  }
+}
+
 export function createBedrockConverseFetch(
   underlying: typeof fetch,
   options: {
@@ -1093,7 +1115,14 @@ export function createBedrockConverseFetch(
     // in-code caller) has local-operator provenance.
     const envRegionPin =
       process.env["KANBANOS_BEDROCK_REGION"]?.trim() || undefined;
-    const regionPin = envRegionPin ?? (options.expectedRegion?.trim() || undefined);
+    // F-39: env and trusted options pins must agree when both present;
+    // silently preferring env made the documented options escape hatch
+    // unusable (and hid disagreement). Disagreement fails closed.
+    const optionsRegionPin = options.expectedRegion?.trim() || undefined;
+    if (envRegionPin !== undefined && optionsRegionPin !== undefined && envRegionPin !== optionsRegionPin) {
+      throw new Error("Amazon Bedrock region pin mismatch: KANBANOS_BEDROCK_REGION and expectedRegion disagree; refusing to sign the request");
+    }
+    const regionPin = envRegionPin ?? optionsRegionPin;
     if (regionPin === undefined || !KNOWN_AWS_REGIONS.has(regionPin) || regionPin !== credentials.region) {
       throw new Error("Amazon Bedrock region must be pinned by the local KANBANOS_BEDROCK_REGION environment variable matching the signed-in credential region; the region inside the same provider-config bundle as the access keys is not trusted for the destination host; refusing to sign the request");
     }
@@ -1106,7 +1135,11 @@ export function createBedrockConverseFetch(
     // caller's expectedAccountId), exactly like Azure's tenant-host pin and
     // Vertex's project pin; ambient AWS_ACCOUNT_ID is not accepted.
     const envAccountPin = process.env["KANBANOS_BEDROCK_ACCOUNT_ID"]?.trim() || undefined;
-    const accountPin = envAccountPin ?? (options.expectedAccountId?.trim() || undefined);
+    const optionsAccountPin = options.expectedAccountId?.trim() || undefined;
+    if (envAccountPin !== undefined && optionsAccountPin !== undefined && envAccountPin !== optionsAccountPin) {
+      throw new Error("Amazon Bedrock account pin mismatch: KANBANOS_BEDROCK_ACCOUNT_ID and expectedAccountId disagree; refusing to sign the request");
+    }
+    const accountPin = envAccountPin ?? optionsAccountPin;
     if (accountPin === undefined || !/^\d{12}$/.test(accountPin) || accountPin !== credentials.accountId) {
       throw new Error("Amazon Bedrock account must be pinned by the local KANBANOS_BEDROCK_ACCOUNT_ID environment variable matching the signed-in credential accountId; the accountId inside the same provider-config bundle as the access keys is not trusted for the destination account; refusing to sign the request");
     }
@@ -1155,11 +1188,7 @@ export function createBedrockConverseFetch(
       } catch {
         throw new Error("Amazon Bedrock request URL is invalid; refusing to forward the credentialed request");
       }
-      if (earlyBase.protocol !== "https:" || earlyBase.port !== "" || !/^bedrock-runtime\.[a-z0-9-]+\.amazonaws\.com(?:\.cn)?$/.test(earlyBase.hostname)) {
-        throw new Error(
-          `Amazon Bedrock credentials are only sent to https://bedrock-runtime.{region}.amazonaws.com hosts; refusing ${earlyBase.origin}`,
-        );
-      }
+      assertCanonicalBedrockBase(earlyBase);
     }
     const identityVerified = await verifyBedrockCallerIdentity(options.stsFetch, credentials, options.now ?? (() => new Date()));
     if (!identityVerified) {
@@ -1183,11 +1212,7 @@ export function createBedrockConverseFetch(
     // SigV4 credentials therefore go only to
     // https://bedrock-runtime.{region}.amazonaws.com[.cn] (cn-* regions use the
     // .amazonaws.com.cn China-partition suffix), never arbitrary/http origins.
-    if (base.protocol !== "https:" || base.port !== "" || !/^bedrock-runtime\.[a-z0-9-]+\.amazonaws\.com(?:\.cn)?$/.test(base.hostname)) {
-      throw new Error(
-        `Amazon Bedrock credentials are only sent to https://bedrock-runtime.{region}.amazonaws.com hosts; refusing ${base.origin}`,
-      );
-    }
+    assertCanonicalBedrockBase(base);
     // Match/rewrite by hostname, not host: host includes any non-default
     // port, which would defeat the pattern and leave the request on the
     // template region while SigV4 signs for the credential region.
