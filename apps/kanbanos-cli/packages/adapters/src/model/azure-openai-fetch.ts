@@ -271,6 +271,13 @@ export function createAzureOpenAIResponsesFetch(
     // options pin counts. A credential tenantHost, when present, must
     // still AGREE with that pin, so a pin set for a different tenant
     // fails closed.
+    // F-33: env and trusted options pins must agree when both present,
+    // also for a bare credential (no tenantHost to compare against):
+    // silently preferring env hid disagreement (same fail-closed as
+    // Bedrock F-39 region/account pins).
+    if (envPin !== undefined && optionsPin !== undefined && envPin !== optionsPin) {
+      throw new Error("Azure OpenAI tenant pin mismatch: KANBANOS_AZURE_TENANT_HOST and expectedBaseUrl disagree; refusing to send the api-key");
+    }
     if (
       (envPin !== undefined && credential.tenantHost !== undefined && envPin !== credential.tenantHost) ||
       (optionsPin !== undefined && credential.tenantHost !== undefined && optionsPin !== credential.tenantHost)

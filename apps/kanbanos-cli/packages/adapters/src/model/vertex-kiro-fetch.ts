@@ -728,9 +728,15 @@ export function createGoogleVertexFetch(
     } catch {
       match = null;
     }
+    // F-32: reject userinfo too — a configured baseUrl carrying
+    // user:pass@aiplatform.googleapis.com would otherwise pass the hostname
+    // allowlist and forward the userinfo via parsed.toString() alongside
+    // the real ADC bearer (same discipline as Azure/Bedrock F-37).
     const isVertexHost =
       parsed !== undefined &&
       parsed.port === "" &&
+      parsed.username === "" &&
+      parsed.password === "" &&
       (parsed.hostname === "aiplatform.googleapis.com" ||
         /^[a-z0-9][a-z0-9-]*-aiplatform\.googleapis\.com$/.test(parsed.hostname));
     // 非 Vertex publisher 形状（含相对 URL）：不解析 ADC/project，但仍剥离配置/密钥头后再透传，

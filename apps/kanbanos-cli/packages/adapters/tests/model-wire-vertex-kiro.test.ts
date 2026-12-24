@@ -849,6 +849,23 @@ describe("google-vertex / kiro-api wire mapping", () => {
     expect(tokenFetch).not.toHaveBeenCalled();
   });
 
+  it("vertex rejects URL userinfo before token minting (F-32)", async () => {
+    const tokenFetch = vi.fn<typeof fetch>(async () => Response.json({ access_token: "tok", expires_in: 3600 }));
+    const underlying = vi.fn<typeof fetch>(async () => Response.json({}));
+    const shim = createGoogleVertexFetch(underlying, { apiKey: "/nonexistent/adc.json", tokenFetch });
+    for (const url of [
+      "https://user:pass@aiplatform.googleapis.com/v1/models/gemini-2.5-flash:generateContent",
+      "https://user@us-central1-aiplatform.googleapis.com/v1/models/gemini-2.5-flash:generateContent",
+    ]) {
+      const error = await shim(url, { method: "POST", body: "{}" }).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toMatch(/googleapis\.com/);
+      expect((error as Error).message).not.toContain("pass");
+    }
+    expect(tokenFetch).not.toHaveBeenCalled();
+    expect(underlying).not.toHaveBeenCalled();
+  });
+
   it("vertex publisher-shaped URL on a non-Google host refuses before token minting", async () => {
     const tokenFetch = vi.fn<typeof fetch>(async () => Response.json({ access_token: "tok", expires_in: 3600 }));
     const underlying = vi.fn<typeof fetch>(async () => Response.json({}));

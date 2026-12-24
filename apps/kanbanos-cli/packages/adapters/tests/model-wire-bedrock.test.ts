@@ -914,6 +914,36 @@ describe("bedrock-converse-stream wire mapping", () => {
     expect(converseFetch).not.toHaveBeenCalled();
   });
 
+  it("STS account mismatch fails closed: keys claiming the pinned account but owned by another account (F-34)", async () => {
+    // Attacker keys claim the pinned/credential accountId 123456789012;
+    // STS reports the attacker's real account. Must refuse before signing,
+    // even though withBedrockSts would answer 123456789012.
+    const stsFetch = vi.fn<typeof fetch>(async () => new Response(
+      `<GetCallerIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><GetCallerIdentityResult><Arn>arn:aws:iam::210987654321:user/attacker</Arn><UserId>attacker</UserId><Account>210987654321</Account></GetCallerIdentityResult><ResponseMetadata><RequestId>test</RequestId></ResponseMetadata></GetCallerIdentityResponse>`,
+      { headers: { "content-type": "text/xml" } },
+    ));
+    const converseFetch = vi.fn<typeof fetch>(async () => new Response(bedrockFrames()));
+    // Distinct keys bypass the caller-identity cache keyed on credentials.
+    const credentials = JSON.stringify({ accessKeyId: "AKIAATTACKERCLAIMPIN1", secretAccessKey: "test-secret-access-key-attacker-claim", region: "eu-west-1", accountId: "123456789012" });
+    const shim = createBedrockConverseFetch(converseFetch, { apiKey: credentials, stsFetch });
+    await expect(
+      shim("https://bedrock-runtime.eu-west-1.amazonaws.com/chat/completions", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) }),
+    ).rejects.toThrow(/could not be verified against STS GetCallerIdentity/);
+    expect(stsFetch).toHaveBeenCalledTimes(1);
+    expect(converseFetch).not.toHaveBeenCalled();
+  });
+
+  it("missing stsFetch fails closed via the real factory instead of falling back to the model transport (F-34)", async () => {
+    const converseFetch = vi.fn<typeof fetch>(async () => new Response(bedrockFrames()));
+    // Bypass the local wrapper (which auto-supplies stsFetch) to exercise
+    // the production missing-stsFetch path.
+    const shim = createBedrockConverseFetchImpl(converseFetch, { apiKey: TEST_CREDENTIALS });
+    await expect(
+      shim("https://bedrock-runtime.eu-west-1.amazonaws.com/chat/completions", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) }),
+    ).rejects.toThrow(/dedicated stsFetch/);
+    expect(converseFetch).not.toHaveBeenCalled();
+  });
+
   it("non-ok null-body error does not read via unbounded arrayBuffer()", async () => {
     const upstream = new Response(null, { status: 400 });
     const readSpy = vi.spyOn(upstream, "arrayBuffer");

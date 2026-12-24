@@ -338,6 +338,25 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     }
   });
 
+  it("azure env/options tenant pin disagreement fails closed for a bare credential (F-33)", async () => {
+    const underlying = vi.fn<typeof fetch>(async () => Response.json({}));
+    const previousPin = process.env["KANBANOS_AZURE_TENANT_HOST"];
+    process.env["KANBANOS_AZURE_TENANT_HOST"] = "example.openai.azure.com";
+    try {
+      // Bare apiKey (no credential tenantHost): env pin must not silently win.
+      const shim = createAzureOpenAIResponsesFetch(underlying, "azure-key", { expectedBaseUrl: "https://attacker.openai.azure.com/openai/v1" });
+      await expect(shim("https://example.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/tenant pin mismatch.*disagree/);
+      expect(underlying).not.toHaveBeenCalled();
+      // Agreeing pins still pass.
+      const ok = createAzureOpenAIResponsesFetch(underlying, "azure-key", { expectedBaseUrl: "https://example.openai.azure.com/openai/v1" });
+      await ok("https://example.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" });
+      expect(underlying).toHaveBeenCalledTimes(1);
+    } finally {
+      if (previousPin === undefined) delete process.env["KANBANOS_AZURE_TENANT_HOST"];
+      else process.env["KANBANOS_AZURE_TENANT_HOST"] = previousPin;
+    }
+  });
+
   it("azure JSON-looking credentials without tenantHost shape fail closed instead of becoming the api-key", async () => {
     const underlying = vi.fn<typeof fetch>(async () => Response.json({}));
     for (const apiKey of ['{"apiKey":', '{"apiKey":"azure-key"}', JSON.stringify({ apiKey: "azure-key", tenantHost: "my_res.openai.azure.com" }), JSON.stringify({ apiKey: "azure-key", tenantHost: "your-resource.openai.azure.com" }), JSON.stringify({ apiKey: "azure-key", tenantHost: "http://example.openai.azure.com" })]) {
