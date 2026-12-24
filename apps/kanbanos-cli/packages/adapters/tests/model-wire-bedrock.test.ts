@@ -2,7 +2,32 @@ import { createHash, createHmac } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { generateText, streamText } from "ai";
 import { AiSdkModelExecution } from "../src/model/model-execution.js";
-import { createBedrockConverseFetch, decodeBedrockCredentials } from "../src/model/bedrock-converse-fetch.js";
+import { createBedrockConverseFetch as createBedrockConverseFetchImpl, decodeBedrockCredentials } from "../src/model/bedrock-converse-fetch.js";
+
+// F-32: STS requests must be answered with GetCallerIdentity XML carrying
+// the pinned <Account>, never event-stream frames. This dispatching
+// wrapper fields sts.* hosts itself and delegates converse traffic to the
+// per-test mock, so every mock below only sees ConverseStream calls.
+function withBedrockSts(underlying: typeof fetch): typeof fetch {
+  return async (input, init) => {
+    const url = input instanceof Request ? input.url : typeof input === "string" ? input : input.href;
+    let host = "";
+    try { host = new URL(url).hostname; } catch { host = ""; }
+    if (host.startsWith("sts.")) {
+      return new Response(
+        `<GetCallerIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><GetCallerIdentityResult><Arn>arn:aws:iam::123456789012:user/test</Arn><UserId>test</UserId><Account>123456789012</Account></GetCallerIdentityResult><ResponseMetadata><RequestId>test</RequestId></ResponseMetadata></GetCallerIdentityResponse>`,
+        { headers: { "content-type": "text/xml" } },
+      );
+    }
+    return underlying(input, init);
+  };
+}
+
+type BedrockShimOptions = NonNullable<Parameters<typeof createBedrockConverseFetchImpl>[1]>;
+// Local shim factory: supplies the dedicated stsFetch (F-31) unless the
+// caller passes its own, keeping per-test converse mocks STS-free.
+const createBedrockConverseFetch = (underlying: typeof fetch, options: BedrockShimOptions): typeof fetch =>
+  createBedrockConverseFetchImpl(underlying, { ...options, stsFetch: options.stsFetch ?? withBedrockSts(underlying) });
 import type { ModelRequestSecurityState } from "../src/model/request-security.js";
 
 // F-12: the shim requires the local KANBANOS_BEDROCK_REGION env pin to
@@ -24,8 +49,11 @@ afterEach(() => {
 // 同 model-wire-vertex-kiro.test.ts：注入 requestSecurityState，用 mock fetch 截获 SDK 最终请求（无网络）；
 // Bedrock 的 ConverseStream 端点由同一 mock 返回手造 eventstream 帧。
 function createExecution(fetchFn: typeof fetch): AiSdkModelExecution {
+  // F-31/F-32: requestTransport (via protectTransport) serves STS too;
+  // dispatch sts.* to XML instead of the converse mock.
+  const dispatched = withBedrockSts(fetchFn);
   const state: ModelRequestSecurityState = {
-    createExecution: vi.fn(() => ({ protectTransport: vi.fn(() => fetchFn), take: vi.fn(() => []) })),
+    createExecution: vi.fn(() => ({ protectTransport: vi.fn(() => dispatched), take: vi.fn(() => []) })),
   };
   return new AiSdkModelExecution(
     { env: { ...process.env } },

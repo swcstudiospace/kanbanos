@@ -442,6 +442,8 @@ export class AiSdkModelExecution {
               : providerConfig.providerOptions?.apiFormat === "bedrock-converse-stream"
                 ? createBedrockConverseFetch(optionFetch, {
                     apiKey,
+                    // F-31: STS 表单须走 requestTransport（option-map 之下），不能经 optionFetch。
+                    stsFetch: requestTransport,
                   })
                 : createDestinationPinnedFetch(optionFetch, stripOllamaAssistantTextForToolsEnabled, {
                     label: "OpenAI-compatible",
@@ -948,6 +950,13 @@ export function createDestinationPinnedFetch(
       (prefix === "" || canonicalRequestPath === prefix || canonicalRequestPath.startsWith(`${prefix}/`));
     const multiTenant = MULTI_TENANT_GATEWAY_ORIGINS.has(parsedNormalizedOrigin);
     const pathTenanted = PATH_TENANTED_GATEWAY_ORIGINS.has(parsedNormalizedOrigin);
+    // F-33: consult the in-code canonical list (normalized like every other
+    // origin comparison) for the no-env-pin admission below.
+    const canonicalOriginSet = new Set<string>();
+    for (const origin of options.canonicalOrigins) {
+      try { canonicalOriginSet.add(normalizedOrigin(new URL(origin))); } catch { /* skip invalid canonical entry */ }
+    }
+    const isCanonicalOrigin = canonicalOriginSet.has(parsedNormalizedOrigin);
     // Plain http is refused outright (no TLS peer authentication); a
     // configured http loopback endpoint no longer admits by construction
     // (F-20) — operators pin such endpoints via the https env pin.
@@ -976,19 +985,13 @@ export function createDestinationPinnedFetch(
           // construction for an imported bundle); it may only restrict a
           // canonical origin to its configured path prefix below.
           // Non-canonical origins require the env pin above.
-          // F-27: canonical (wire-kind) membership never admits on its own,
-          // with or without a bundle-supplied expectedBaseUrl — the lists
-          // aggregate many distinct operators (api.anthropic.com,
-          // openrouter.ai, api.deepseek.com, …) and expectedBaseUrl comes
-          // from the same imported/shared providerConfig as the credential,
-          // so a bundle overriding a logged-in provider's baseUrl to a
-          // different canonical origin would send the victim credential and
-          // full body to that other operator by construction. Credentialed
-          // generic kinds therefore fail closed without the local env pin
-          // (same discipline as Azure/Bedrock/Ollama/Vertex above); the
-          // configured baseUrl may only further restrict an env-pinned
-          // destination to its path prefix.
-          : false);
+          // F-33: spec admission (a) — a canonical origin for this wire
+          // type at the configured baseUrl (origin + path prefix) passes
+          // without the env pin, restoring existing credentialed providers
+          // on canonical builtin origins. The configured baseUrl may only
+          // restrict: a different (even canonical) origin than the
+          // configured one, or a path outside its prefix, fails closed.
+          : isCanonicalOrigin && (expectedOrigin === undefined || (parsedNormalizedOrigin === expectedOrigin && canonicalExpectedPath !== undefined && underPrefix(canonicalExpectedPath)));
     if (!destinationOk) {
       throw new Error(`${options.label} credential and request body are only sent to a canonical origin for this provider type or the exact origin pinned by the local ${options.envPinName} environment variable; refusing unpinned origin ${parsed.origin}`);
     }

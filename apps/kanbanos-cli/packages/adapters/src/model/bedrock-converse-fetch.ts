@@ -982,6 +982,10 @@ export function createBedrockConverseFetch(
     headers?: Record<string, string>;
     expectedRegion?: string;
     expectedAccountId?: string;
+    /** STS GetCallerIdentity 专用 transport（option-map 之下）。必填：缺失时 fail-closed，绝不回落 underlying
+     * （underlying 在 model-execution 是 optionFetch，STS 表单 body 非 JSON，会被其当模型请求体解析而
+     * fail-closed 并污染 rawRequestBodyCapture，同 Vertex tokenFetch 的口径）。 */
+    stsFetch?: typeof fetch;
   },
 ): typeof fetch {
   return async (input, init) => {
@@ -1018,9 +1022,16 @@ export function createBedrockConverseFetch(
     if (accountPin === undefined || !/^\d{12}$/.test(accountPin) || accountPin !== credentials.accountId) {
       throw new Error("Amazon Bedrock account must be pinned by the local KANBANOS_BEDROCK_ACCOUNT_ID environment variable matching the signed-in credential accountId; the accountId inside the same provider-config bundle as the access keys is not trusted for the destination account; refusing to sign the request");
     }
+    // F-31: STS 的表单 body 不是 JSON；经 model-execution 的 optionFetch
+    // （underlying）会先被当作模型请求体解析而 fail-closed 并污染 capture，
+    // 故必须走专用 stsFetch（model-execution 传 requestTransport，同 Vertex
+    // tokenFetch），缺失时绝不回落 underlying。
+    if (options.stsFetch === undefined) {
+      throw new Error("Amazon Bedrock STS GetCallerIdentity requires a dedicated stsFetch transport; refusing to send the STS form through the model-request transport");
+    }
     // F-28: string-comparing the claimed accountId to the pin does not prove
     // the keys belong to that account; verify ownership via STS.
-    const identityVerified = await verifyBedrockCallerIdentity(underlying, credentials, options.now ?? (() => new Date()));
+    const identityVerified = await verifyBedrockCallerIdentity(options.stsFetch, credentials, options.now ?? (() => new Date()));
     if (!identityVerified) {
       throw new Error("Amazon Bedrock credentials could not be verified against STS GetCallerIdentity for the pinned account; the access keys do not prove ownership of the pinned accountId; refusing to sign the request");
     }
