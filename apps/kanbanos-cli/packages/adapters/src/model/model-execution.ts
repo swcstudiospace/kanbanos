@@ -15,14 +15,21 @@ import {
   type ModelOptionValues,
 } from "@kanbanos/model-option-map";
 import {
+  getIpAddressVersion,
+  getPublicEgressIpBlockReason,
   type Logger,
   type ModelId,
   type ModelProviderId,
   type ModelRequestAuth,
   type ProviderEndpointRoutingPort,
 } from "@kanbanos/contracts";
-import type { RegistryProviderConfig } from "@kanbanos/provider";
+import {
+  assertValidPersistedLocalBaseUrl,
+  fetchProviderUrl,
+  type RegistryProviderConfig,
+} from "@kanbanos/provider";
 import { withOpenRouterAttributionHeaders } from "@kanbanos/shared";
+import { getBlockedHostnameReason } from "../http/public-egress-policy.js";
 import { createAnthropicCompatFetch } from "./anthropic-stream-compat.js";
 import { createGitLabDuoFetch } from "./gitlab-duo-fetch.js";
 import { createOpenAICodexFetch } from "./openai-codex-fetch.js";
@@ -302,6 +309,30 @@ export class AiSdkModelExecution {
     apiKeyId?: string,
   ): LanguageModelFactory {
     const apiKey = this.resolveApiKey(providerConfig);
+    // F-2: the Duo rewrite exemption is bound to the actual Duo wrapper
+    // constructed below (anthropic kind + duo apiFormat + apiKey +
+    // gitlab.com base), not to a free-form providerOptions string a
+    // non-Duo provider config could set to bypass the origin pin.
+    // F-11: single normalized-origin source shared by wrapper construction
+    // and guardedFetch's Duo exchange/rewrite pins below.
+    const duoConfiguredOrigin = providerConfig.baseURL?.trim()
+      ? (() => {
+          try {
+            return normalizeProviderOrigin(new URL(providerConfig.baseURL.trim()).origin);
+          } catch {
+            return undefined;
+          }
+        })()
+      : undefined;
+    const isGitLabDuoWrapper =
+      providerConfig.kind === "anthropic" &&
+      providerConfig.providerOptions?.apiFormat === "gitlab-duo-agent" &&
+      !!apiKey &&
+      duoConfiguredOrigin === "https://gitlab.com";
+    const isGitLabDuoCandidate =
+      providerConfig.kind === "anthropic" &&
+      providerConfig.providerOptions?.apiFormat === "gitlab-duo-agent" &&
+      !!apiKey;
     // SDK 会合并 factory 默认 header；必须在这里去掉静态来源，才能保证缺失时真正省略。
     const headers = withoutContextOwnedModelHeaders(providerConfig.headers);
     const networkTransport = observeProviderFetch(
@@ -328,15 +359,409 @@ export class AiSdkModelExecution {
       providerKind: providerConfig.kind,
       streamTiming,
     });
+    // F-50: route every provider SDK fetch through fetchProviderUrl so the
+    // target is re-validated at fetch time and redirects are never followed
+    // unchecked (local endpoints use manual, re-validated hops).
+    const guardedFetch: ProviderFetch = async (input, init) => {
+      let url: string;
+      let effectiveInit: RequestInit | Request | undefined = init;
+      let signal: AbortSignal | undefined = init?.signal ?? undefined;
+      if (input instanceof Request) {
+        // F-75/F-1: never merge via `new Request(input, init)` — that tees a
+        // streaming body and the unread branch buffers unboundedly. The
+        // merged URL is always input.url; merge overrides onto a plain init
+        // copied from the Request's getters (body stream passed through
+        // directly, no tee) and let fetchProviderUrl spool/replay it.
+        if (input.bodyUsed) throw new Error("供应商请求 body 已被消费");
+        url = input.url;
+        signal = init?.signal ?? input.signal ?? undefined;
+        if (init) {
+          const hasBody = Object.prototype.hasOwnProperty.call(init, "body");
+          const mergedBody = hasBody ? init.body : (input.body ?? undefined);
+          const mergedInit: RequestInit & { [key: string]: unknown } = {
+            method: init.method ?? input.method,
+            headers: init.headers ?? input.headers,
+            body: mergedBody,
+            signal: init.signal ?? input.signal ?? undefined,
+            redirect: init.redirect ?? input.redirect,
+            credentials: init.credentials ?? input.credentials,
+            cache: init.cache ?? input.cache,
+            mode: init.mode ?? input.mode,
+            referrer: init.referrer ?? input.referrer,
+            referrerPolicy: init.referrerPolicy ?? input.referrerPolicy,
+            integrity: init.integrity ?? input.integrity,
+            keepalive: init.keepalive ?? input.keepalive,
+          };
+          for (const [key, value] of Object.entries(init)) {
+            if (!(key in mergedInit)) mergedInit[key] = value;
+          }
+          if (mergedBody instanceof ReadableStream) mergedInit.duplex = "half";
+          effectiveInit = mergedInit as RequestInit;
+        } else {
+          effectiveInit = input;
+        }
+      } else {
+        url = typeof input === "string" ? input : input instanceof URL ? input.href : String(input);
+      }
+      const parsed = new URL(url);
+      if (parsed.username || parsed.password) throw new Error("供应商请求 URL 无效");
+      // F-4: reject encoded traversal/control/`;`-param segments for every
+      // request (local and public alike) at this pin, mirroring
+      // fetchLocalProviderUrl/fetchProviderUrl instead of relying on a
+      // first-segment check that ignored `;` params and %00 controls.
+      if (hasEncodedTraversalForPin(parsed.pathname)) {
+        throw new Error(`供应商请求 path 无效: ${parsed.protocol}//${parsed.host}`);
+      }
+      let isLocal = false;
+      let configuredOrigin: string | undefined;
+      let configuredBasePathValue: string | undefined;
+      // F-2: save-time validation accepts a missing baseUrl, and the SDK
+      // factories previously fell back to their default endpoints when it
+      // was undefined. Pin an empty baseURL to that same SDK default origin
+      // (for kinds that have one) instead of failing every request at fetch
+      // time; kinds without an SDK default (openai-compatible) still fail
+      // closed because there is no default origin to pin to.
+      const sdkDefaultBaseUrl =
+        providerConfig.kind === "openai"
+          ? "https://api.openai.com/v1"
+          : providerConfig.kind === "anthropic"
+            ? "https://api.anthropic.com/v1"
+            : providerConfig.kind === "google"
+              ? "https://generativelanguage.googleapis.com/v1beta"
+              : undefined;
+      const trimmedBaseUrl = providerConfig.baseURL?.trim() || sdkDefaultBaseUrl || "";
+      if (!trimmedBaseUrl) throw new Error("供应商 baseURL 未配置");
+      if (trimmedBaseUrl) {
+        try {
+          // Fetch-time only: grandfather persisted local bases on any
+          // port/path (host class/traversal still checked, origin +
+          // configured base path pinned below). Strict port/path
+          // allowlists apply at config-save time, not here.
+          // F-4: pin from the validator-normalized (decoded-path) URL, not
+          // a second un-normalized parse of the raw persisted string.
+          const configured = assertValidPersistedLocalBaseUrl(trimmedBaseUrl);
+          isLocal = true;
+          // URL.origin normalizes explicit default ports, so :80 vs
+          // implicit compare equal here.
+          configuredOrigin = configured.origin;
+          // F-10: the fetch-time pin is the configured base family (SDK-built
+          // URLs append their operation path to the base, e.g. an exact
+          // `/api` base serves `/api/...`); save-time exactness for `/api`
+          // lives in assertValidLocalBaseUrl, redirects stay under this pin.
+          configuredBasePathValue = configured.pathname.replace(/\/+$/, "");
+          if (configuredBasePathValue === "") {
+            // Root base (F-4): there is no configured path to pin to, so
+            // the derived first segment is NOT a configured pin and gives
+            // no cross-family protection for the initial request (it
+            // tautologically matches it). It only constrains later
+            // same-origin redirects relative to that first hop
+            // (e.g. /v1 -> /api/admin); do not present it as configured.
+            // F-18: fully decode the first segment here and reject it
+            // outright when undecodable or a dot/separator segment, so an
+            // encoded segment cannot become a tautological pin that
+            // downstream half-decodes. The decoded value itself is never
+            // used as a pin (that would be tautological for the initial
+            // request); root passes through so fetchLocalProviderUrl
+            // confines it to the explicit inference-prefix allowlist.
+            let firstSegment =
+              parsed.pathname.split("/").find((segment) => segment !== "") ?? "";
+            try {
+              for (
+                let i = 0;
+                i < 8 && firstSegment !== "" && /%[0-9a-fA-F]{2}/.test(firstSegment);
+                i += 1
+              ) {
+                const decoded = decodeURIComponent(firstSegment);
+                if (decoded === firstSegment) break;
+                firstSegment = decoded;
+              }
+            } catch {
+              throw new Error(`供应商请求 path 无效: ${parsed.protocol}//${parsed.host}`);
+            }
+            const bareFirstSegment = firstSegment.split(";")[0] ?? firstSegment;
+            if (
+              bareFirstSegment === "." ||
+              bareFirstSegment === ".." ||
+              /[\u0000-\u001f\u007f]/.test(firstSegment) ||
+              firstSegment.includes("/") ||
+              firstSegment.includes("\\")
+            ) {
+              throw new Error(`供应商请求 path 无效: ${parsed.protocol}//${parsed.host}`);
+            }
+            // F-5: a root base has no configured path, so the initial
+            // request itself must stay under the explicit inference-prefix
+            // allowlist (mirroring fetchLocalProviderUrl's root pin);
+            // origin pinning alone would let a rewritten SDK URL reach
+            // any same-origin path (e.g. /api/admin). Root "/" passes.
+            const decodedPathname = decodePathFullyForPin(parsed.pathname);
+            const normalizedPathname =
+              decodedPathname?.replace(/\\/g, "/").replace(/\/+$/, "") ?? null;
+            const isInferencePath =
+              normalizedPathname !== null &&
+              (normalizedPathname === "" ||
+                ["/v1", "/v1beta", "/anthropic", "/openai"].some(
+                  (prefix) =>
+                    normalizedPathname === prefix ||
+                    normalizedPathname.startsWith(`${prefix}/`),
+                ));
+            if (!isInferencePath) {
+              throw new Error(`供应商请求 path 无效: ${parsed.protocol}//${parsed.host}`);
+            }
+            configuredBasePathValue = "";
+          }
+        } catch (error) {
+          // Root-base first-segment validation failures are not a
+          // non-local fallthrough: reject here instead of reclassifying.
+          if (error instanceof Error && error.message.startsWith("供应商请求 path 无效")) {
+            throw error;
+          }
+          // An unparseable baseURL fails closed here. A parseable
+          // non-local baseURL falls through to fetchProviderUrl, which
+          // re-validates by literal-IP classification and pinned public
+          // DNS — string-prefix heuristics must not pre-reject public
+          // DNS names that merely start with digit labels. A local-
+          // looking base that failed the local allowlist still fails
+          // closed downstream (literal local/blocked classification or
+          // blocked-hostname check in the public path).
+          let configured: URL;
+          try {
+            configured = new URL(trimmedBaseUrl);
+          } catch {
+            throw new Error("供应商 baseURL 无效");
+          }
+          // F-4: a base carrying query/fragment/credentials failed local
+          // validation for those parts; never fall through as a public base
+          // (downstream origin+pathname checks would silently strip them).
+          if (configured.search || configured.hash || configured.username || configured.password) {
+            throw new Error("供应商 baseURL 无效");
+          }
+          // F-7: fail closed for local-looking bases that failed the local
+          // allowlist — literal private/loopback IPs, localhost, metadata
+          // names, and private-LAN suffixes (.local/.lan/.internal/.home…)
+          // must not fall through as public DNS names.
+          {
+            const host = configured.hostname.toLowerCase().replace(/\.+$/, "");
+            const isIpv6 = host.includes(":");
+            // F-5: delegate IPv4 locality to the parse-based contracts
+            // classifier; normalize shorthand/expanded forms via URL first.
+            let ipHost = host;
+            if (!isIpv6) {
+              try {
+                ipHost = new URL(`http://${host}`).hostname.toLowerCase().replace(/\.+$/, "");
+              } catch {
+                ipHost = host;
+              }
+            }
+            // F-12: unified IP check for both families on the canonical host.
+            const isNonPublicIp =
+              getIpAddressVersion(ipHost) !== 0 &&
+              getPublicEgressIpBlockReason(ipHost) !== undefined;
+            // F-6: a zone-id suffix on a non-IPv6 host fails closed as
+            // local-looking instead of falling through as a DNS name.
+            // F-3: fail closed for any zone-id (%) in the base hostname,
+            // IPv6 included — a zoned literal's parsed form can diverge
+            // from the pinned origin, so it must never fall through as a
+            // public DNS name (cf. public-egress-policy).
+            // F-12: reuse the egress hostname policy instead of ad-hoc suffixes.
+            const looksLocal =
+              hasEncodedTraversalForPin(configured.pathname) ||
+              host.includes("%") ||
+              getBlockedHostnameReason(host) !== undefined ||
+              isNonPublicIp;
+            if (looksLocal) throw new Error("供应商 baseURL 无效");
+          }
+          configuredOrigin = configured.origin;
+          configuredBasePathValue = configured.pathname.replace(/\/+$/, "");
+        }
+      }
+      // F-11/F-1: Duo candidate check after baseURL validation above, so an
+      // unparseable/credential/query-bearing base surfaces its precise
+      // "供应商 baseURL 无效" error instead of being masked by this Duo
+      // error; a parseable non-gitlab.com origin still fails closed here
+      // instead of falling back to plain Anthropic fetch with the PAT.
+      if (isGitLabDuoCandidate && !isGitLabDuoWrapper) {
+        throw new Error("GitLab Duo baseURL 无效");
+      }
+      // F-17: compare origins after stripping any trailing FQDN dot from
+      // the host (`provider.example.com.`), which URL.origin preserves.
+      const parsedOrigin = normalizeProviderOrigin(parsed.origin);
+      const pinnedOrigin = configuredOrigin
+        ? normalizeProviderOrigin(configuredOrigin)
+        : undefined;
+      if (isLocal && parsedOrigin !== pinnedOrigin) {
+        // F-3: the configured origin (scheme included) binds local requests.
+        // No http->https scheme-upgrade acceptance: re-pinning
+        // configuredOrigin to the parsed origin would let a rewritten/
+        // redirected same-host https URL escape the configured http pin
+        // downstream, and the old sameHostPort check was tautological
+        // (`hostname.endsWith("")` is always true).
+        throw new Error(`本地供应商请求 origin 与配置不一致: ${parsed.origin}`);
+      }
+      // Non-local: the SDK-built request URL must stay on the configured
+      // origin; locality from baseURL alone must not let a rewritten URL
+      // reach an attacker-chosen public host. Sole exception: the GitLab
+      // Duo wrapper rewrites gitlab.com requests to the duo anthropic
+      // proxy on cloud.gitlab.com.
+      // F-2: pin the exemption to the duo proxy path
+      // (/ai/v1/proxy/anthropic/..., see gitlab-duo-fetch), not origin alone.
+      const duoDecodedPath = decodePathFullyForPin(parsed.pathname);
+      const isGitLabDuoRewrite =
+        isGitLabDuoWrapper &&
+        parsedOrigin === "https://cloud.gitlab.com" &&
+        duoDecodedPath !== null &&
+        !hasEncodedTraversalForPin(parsed.pathname) &&
+        duoDecodedPath.replace(/\\/g, "/").startsWith("/ai/v1/proxy/anthropic/") &&
+        // F-5: an empty segment (//) lets a downstream normalizer collapse
+        // the path past the pin; require no empty segment past the prefix.
+        !duoDecodedPath.replace(/\\/g, "/").split("/").slice(4).includes("") &&
+        duoDecodedPath.replace(/\\/g, "/").length > "/ai/v1/proxy/anthropic/".length &&
+        pinnedOrigin !== undefined &&
+        pinnedOrigin === duoConfiguredOrigin &&
+        duoConfiguredOrigin === "https://gitlab.com";
+      // F-2: the Duo token exchange (gitlab-duo-fetch) posts to the exact
+      // gitlab.com direct_access endpoint through this same guardedFetch.
+      // A root gitlab.com base would otherwise pin "" to "/" in
+      // fetchProviderUrl and reject the non-inference exchange path.
+      const isGitLabDuoExchange =
+        isGitLabDuoWrapper &&
+        pinnedOrigin !== undefined &&
+        pinnedOrigin === duoConfiguredOrigin &&
+        duoConfiguredOrigin === "https://gitlab.com" &&
+        parsedOrigin === "https://gitlab.com" &&
+        duoDecodedPath !== null &&
+        !hasEncodedTraversalForPin(parsed.pathname) &&
+        duoDecodedPath.replace(/\\/g, "/") === "/api/v4/ai/third_party_agents/direct_access";
+      if (!isLocal && pinnedOrigin && parsedOrigin !== pinnedOrigin && !isGitLabDuoRewrite) {
+        throw new Error(`供应商请求 origin 与配置不一致: ${parsed.origin}`);
+      }
+      const assertDestination = isLocal
+        ? async (target: URL, destinationOptions?: { signal?: AbortSignal }) => {
+            const dns = await import("node:dns/promises");
+            const hopSignal = destinationOptions?.signal ?? signal;
+            if (hopSignal?.aborted) throw hopSignal.reason instanceof Error ? hopSignal.reason : new Error("HTTP request was cancelled");
+            // F-4: bare localhost is OS loopback — return both families
+            // without a verbatim first-address rewrite to ::1, and let
+            // pinFetchTarget hand localhost to fetch as-is (incl. https).
+            // `*.localhost` is loopback-only too (RFC 6761 tree): never
+            // dns.lookup it — a spoofed DNS/mDNS answer could point it at
+            // a LAN address and dial off-machine with the request data.
+            const normalizedTargetHost = target.hostname.toLowerCase().replace(/\.+$/, "");
+            if (normalizedTargetHost === "localhost" || normalizedTargetHost.endsWith(".localhost")) {
+              return [
+                { address: "127.0.0.1", family: 4 },
+                { address: "::1", family: 6 },
+              ];
+            }
+            const lookupHost =
+              target.hostname.startsWith("[") && target.hostname.endsWith("]")
+                ? target.hostname.slice(1, -1)
+                : target.hostname;
+            return dns.lookup(lookupHost, {
+              all: true,
+              verbatim: true,
+              signal: hopSignal,
+            } as Parameters<typeof dns.lookup>[1]);
+          }
+        : async (target: URL, destinationOptions?: { signal?: AbortSignal }) => {
+            const { assertPublicEgressDestination, defaultPublicDnsLookup } =
+              await import("../http/public-egress-policy.js");
+            return assertPublicEgressDestination(target, defaultPublicDnsLookup(), {
+              signal: destinationOptions?.signal ?? signal ?? undefined,
+            });
+          };
+      // Single undici module object per request: dispatcher Agent and
+      // pinnedFetch must come from the same undici instance.
+      let undiciPromise: Promise<{
+        Agent: new (options: unknown) => unknown;
+        fetch: (input: string, init?: RequestInit) => Promise<Response>;
+      }> | undefined;
+      // Literal specifier so bundlers/static checks resolve undici at build
+      // time (declared dependency); a variable specifier would defer a
+      // missing-module failure to runtime.
+      const loadUndici = () =>
+        (undiciPromise ??= import("undici") as unknown as Promise<{
+          Agent: new (options: unknown) => unknown;
+          fetch: (input: string, init?: RequestInit) => Promise<Response>;
+        }>);
+      return fetchProviderUrl(isLocal ? "local" : undefined, url, effectiveInit, {
+        assertDestination,
+        ...(isLocal
+          ? { configuredBasePath: configuredBasePathValue ?? "" }
+          : {
+              configuredBasePath: isGitLabDuoRewrite
+                ? "/ai/v1/proxy/anthropic"
+                : isGitLabDuoExchange
+                  ? "/api/v4/ai/third_party_agents/direct_access"
+                  : (configuredBasePathValue ?? ""),
+            }),
+        ...(configuredOrigin
+          ? { configuredOrigin: isGitLabDuoRewrite ? parsedOrigin : configuredOrigin }
+          : { configuredOrigin: parsedOrigin }),
+        ...({
+              // F-79: pin via an undici dispatcher whose lookup returns only
+              // the validated addresses, keeping the original hostname for
+              // TLS SNI/certificate verification and virtual-host routing.
+              createPinnedDispatcher: async (_target: URL, addresses: readonly { address: string; family: number }[]) => {
+                const undici = await loadUndici();
+                const pinned = addresses.map((entry) => ({
+                  address: entry.address,
+                  family: entry.family,
+                }));
+                return new undici.Agent({
+                  connect: {
+                    // F-14: ask the connector for happy-eyeballs family
+                    // selection over the full pinned set so an unreachable
+                    // first (e.g. IPv6) candidate falls back to the next
+                    // pinned address instead of a single-address timeout.
+                    autoSelectFamily: true,
+                    lookup: (
+                      _hostname: string,
+                      lookupOptions: { all?: boolean; family?: number; hints?: number },
+                      callback: (...args: unknown[]) => void,
+                    ) => {
+                      // Round-2 F-3: honor the requested family — a
+                      // dual-stack pinned set must not hand an IPv4
+                      // address to an IPv6-constrained lookup (or vice
+                      // versa). `hints` alone is not a family constraint.
+                      const wantedFamily =
+                        lookupOptions?.family === 4 || lookupOptions?.family === 6
+                          ? lookupOptions.family
+                          : undefined;
+                      const candidates = wantedFamily
+                        ? pinned.filter((entry) => entry.family === wantedFamily)
+                        : pinned;
+                      const firstPinned = candidates[0];
+                      if (!firstPinned) {
+                        callback(new Error("供应商请求 DNS 未钉住校验地址"));
+                        return;
+                      }
+                      if (lookupOptions?.all) callback(null, candidates);
+                      else callback(null, firstPinned.address, firstPinned.family);
+                    },
+                  },
+                });
+              },
+              // F-5: undici fetch honors `dispatcher`; global spec fetch may drop it.
+              pinnedFetch: async (pinnedUrl: string, pinnedInit: RequestInit) => {
+                const undici = await loadUndici();
+                // dispatchFetch supplies a plain init carrying the pinned
+                // dispatcher (never a Request), so forward it as-is: a
+                // Request-flattening branch here could only restore a
+                // caller-forged dispatcher expando over the pinned one.
+                return undici.fetch(pinnedUrl, pinnedInit);
+              },
+            }),
+      });
+    };
     const optionFetch =
       optionMaps && optionValues
         ? createModelOptionMapFetch({
             capture: rawRequestBodyCapture,
-            fetch,
+            fetch: guardedFetch,
             maps: optionMaps,
             values: optionValues,
           })
-        : fetch;
+        : guardedFetch;
 
     switch (providerConfig.kind) {
       case "openai": {
@@ -355,11 +780,8 @@ export class AiSdkModelExecution {
       }
 
       case "anthropic": {
-        const anthropicFetch =
-          providerConfig.providerOptions?.apiFormat === "gitlab-duo-agent" &&
-          apiKey &&
-          isGitLabComBaseUrl(providerConfig.baseURL)
-            ? createGitLabDuoFetch(createAnthropicCompatFetch(optionFetch), optionFetch, apiKey)
+        const anthropicFetch = isGitLabDuoWrapper
+          ? createGitLabDuoFetch(createAnthropicCompatFetch(optionFetch), optionFetch, apiKey!)
             : createAnthropicCompatFetch(optionFetch);
         const provider = createAnthropic({
           apiKey,
@@ -553,21 +975,53 @@ function hasHeader(headers: Record<string, string> | undefined, name: string): b
   return Object.keys(headers).some((key) => key.toLowerCase() === normalizedName);
 }
 
+function decodePathFullyForPin(pathname: string): string | null {
+  let decoded = pathname;
+  for (let i = 0; i < 32; i += 1) {
+    try {
+      const next = decodeURIComponent(decoded);
+      if (next === decoded) return decoded;
+      decoded = next;
+    } catch {
+      return null;
+    }
+  }
+  try {
+    return decodeURIComponent(decoded) === decoded ? decoded : null;
+  } catch {
+    return null;
+  }
+}
+
+function hasEncodedTraversalForPin(pathname: string): boolean {
+  if (pathname.includes("\\")) return true;
+  const decoded = decodePathFullyForPin(pathname);
+  if (decoded === null || /[\u0000-\u001f\u007f]/.test(decoded)) return true;
+  return decoded
+    .replace(/\\/g, "/")
+    .split("/")
+    .some((segment) => {
+      const bare = segment.split(";")[0] ?? segment;
+      return bare === "." || bare === "..";
+    });
+}
+
+/** Strip trailing FQDN dots from an origin's host for pin comparison (F-17). */
+function normalizeProviderOrigin(value: string): string {
+  try {
+    const url = new URL(value);
+    url.hostname = url.hostname.replace(/\.+$/, "");
+    return url.origin;
+  } catch {
+    return value;
+  }
+}
+
 /** 仅当配置的 baseURL 指向 chatgpt.com 时才注入 codex 头（account id 是标识符非秘密，但避免误发第三方端点）。 */
 function isChatGptBaseUrl(baseURL: string | undefined): boolean {
   if (!baseURL) return false;
   try {
     return new URL(baseURL).hostname === "chatgpt.com";
-  } catch {
-    return false;
-  }
-}
-
-/** 仅当配置的 baseURL 指向 gitlab.com 时才启用 duo 换取（exchange 固定到 gitlab.com，防 PAT 外发）。 */
-function isGitLabComBaseUrl(baseURL: string | undefined): boolean {
-  if (!baseURL) return false;
-  try {
-    return new URL(baseURL).hostname === "gitlab.com";
   } catch {
     return false;
   }
