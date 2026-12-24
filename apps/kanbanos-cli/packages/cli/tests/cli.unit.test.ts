@@ -1474,10 +1474,14 @@ test("pre-login dummy records a mutating member once, on call (F-22)", () => {
   void app.totallyUnknownMember;
   assert.deepEqual(unexpected, ["totallyUnknownMember"]);
   unexpected.length = 0;
-  const storedUnknown = app.totallyUnknownMember;
-  assert.equal(storedUnknown, app.totallyUnknownMember);
-  storedUnknown?.();
-  assert.deepEqual(unexpected, ["totallyUnknownMember", "totallyUnknownMember"]);
+  const storedUnknown = app.totallyUnknownMember; // get: records (1)
+  assert.equal(storedUnknown, app.totallyUnknownMember); // get in assert: records (2)
+  storedUnknown?.(); // call of stored stub: records (3)
+  assert.deepEqual(unexpected, [
+    "totallyUnknownMember",
+    "totallyUnknownMember",
+    "totallyUnknownMember",
+  ]);
   unexpected.length = 0;
   app.setModel?.("openai/gpt-test");
   assert.deepEqual(unexpected, ["setModel"]);

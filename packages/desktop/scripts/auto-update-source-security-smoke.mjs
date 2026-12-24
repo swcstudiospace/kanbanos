@@ -1,10 +1,11 @@
 // F-11/F-15/F-16 (this round): supplementary source-text invariants only.
 // The behavioral gate is auto-update-source-security-behavioral-smoke.mjs
 // (package script test:auto-update-source-security-smoke runs the source
-// check + default generic leg only, incl. its mocked-isPackaged setFeedURL
-// packaged-feed-selection execution; it implies NO AppImage/NSIS evidence —
-// those are the separate fail-loud :appimage (Linux) / :nsis (win32)
-// scripts, and the legacy --*-if-* flags fail loud off-platform, never
+// check + default generic leg + --platform-leg (AppImage on Linux, NSIS on
+// win32; SKIP-logged elsewhere), incl. its mocked-isPackaged setFeedURL
+// packaged-feed-selection execution — so on Linux/win32 it does carry that
+// platform leg's evidence; the separate fail-loud :appimage (Linux) /
+// :nsis (win32) scripts remain, and the legacy --*-if-* flags fail loud off-platform, never
 // SKIP+pass. Real packaged GitHub HTTP wire coverage remains absent —
 // see docs/desktop/auto-update-service-manifest.md);
 // this file must not be cited in its place. F-13 (round-2):

@@ -898,6 +898,18 @@ describe("F-11/F-12: generic bare/absolute commands fail closed without a truste
       } as never),
     ).toThrow(/ComSpec/);
   });
+  it("F-12: UNC/root-relative generic paths fail closed in .exe/.cmd/extensionless branches", () => {
+    for (const bad of [
+      "\\\\server\\share\\node.exe",
+      "\\\\server\\share\\evil.cmd",
+      "\\Temp\\evil\\node.exe",
+      "\\Temp\\evil\\evil.cmd",
+      "\\\\server\\share\\node",
+      "\\Temp\\evil\\node",
+    ]) {
+      expect(() => resolveWindowsShellSpawn(bad, { env: {} })).toThrow(/refusing untrusted/);
+    }
+  });
   it("F-11: extensionless tool/generic paths fail closed (Windows appends .exe)", () => {
     for (const bad of [
       "C:\\Temp\\evil\\pnpm",

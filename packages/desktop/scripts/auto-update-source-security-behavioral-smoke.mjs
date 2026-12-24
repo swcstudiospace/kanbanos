@@ -48,8 +48,9 @@ const variant =
       : "default";
 // F-13/F-16 (this round): the default package gate
 // (test:auto-update-source-security-smoke) runs the source check + this
-// default leg ONLY — it implies no AppImage and no NSIS evidence. Those
-// legs are separate fail-loud scripts (:appimage on Linux, :nsis on
+// default leg + --platform-leg — so it carries AppImage evidence on Linux
+// and NSIS evidence on win32 (SKIP-logged elsewhere). The standalone
+// legs remain separate fail-loud scripts (:appimage on Linux, :nsis on
 // win32). The legacy --*-if-* chained flags now FAIL (exit 1) off their
 // platform instead of SKIP+exit 0, so no caller can report a full gate
 // passing with zero AppImage/NSIS evidence. Standalone --nsis/--appimage

@@ -814,6 +814,11 @@ export function resolveWindowsShellSpawn(command, options = {}) {
     return resolved;
   }
   const directExe = (p) => ({ shell: undefined, command: p, direct: true });
+  // F-12: UNC/device (`\\server\share\...`, `\\?\...`), root-relative
+  // (`\Temp\...`), forward-slash rooted, and drive (`C:...`) spellings are
+  // rooted/absolute, never caller-relative — they must fail the trusted-root
+  // check like `C:\...` absolute paths instead of taking the relative fallback.
+  const isRootedWindowsPath = (p) => /^[a-zA-Z]:/.test(p) || /^[\\/]/.test(p);
   // F-1 (round-3): cmd.exe searches cwd before PATH, so NO bare or relative
   // shell name may pass through unresolved — a planted npm.cmd/other .cmd in
   // the working dir would run instead of the toolchain tool. Bare pnpm/npm
@@ -963,7 +968,7 @@ export function resolveWindowsShellSpawn(command, options = {}) {
         // cwd/PATH search). Absolute untrusted paths, tool basenames,
         // and bare generic .cmd/.bat stay fail-closed; a bare name with
         // NO trusted where.exe must not fall back to shell:true either.
-        else if (!bareName && /[\\/]/.test(command) && !/^[a-zA-Z]:/.test(command))
+        else if (!bareName && /[\\/]/.test(command) && !isRootedWindowsPath(command))
           effective = command;
         else
           throw new Error(
@@ -1049,7 +1054,7 @@ export function resolveWindowsShellSpawn(command, options = {}) {
       // F-16: concrete relative generic .exe (node_modules\.bin\tsc.exe)
       // keeps the legacy direct-spawn contract (caller-named repo-local
       // tool in the caller's own cwd); absolute untrusted stays closed.
-      if (/[\\/]/.test(command) && !/^[a-zA-Z]:/.test(command)) return { command };
+      if (/[\\/]/.test(command) && !isRootedWindowsPath(command)) return { command };
       throw new Error(
         `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
       );
@@ -1119,7 +1124,7 @@ export function resolveWindowsShellSpawn(command, options = {}) {
       .replace(/^[a-zA-Z]:/, "")
       .toLowerCase();
     const basenames = toolBasenames(stem);
-    const isAbsolute = /^[a-zA-Z]:[\\/]/.test(command);
+    const isAbsolute = isRootedWindowsPath(command);
     const checkSuffixed = (ext, allowed) =>
       isAbsolute
         ? resolveTrustedWindowsPnpmPath(
