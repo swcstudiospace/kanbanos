@@ -387,12 +387,6 @@ assert.match(
   /autoUpdater instanceof AppImageUpdater/,
   "AppImageUpdater selection must guard on the updater instance",
 );
-if (variant === "appimage")
-  assert.match(
-    src,
-    /autoUpdater instanceof AppImageUpdater/,
-    "--appimage variant: AppImageUpdater selection",
-  );
 assert.doesNotMatch(
   src,
   /setFeedURL\(\{[^}]*[Aa]uthorization/,
@@ -419,35 +413,31 @@ assert.ok(
   applyIndex > verifyIndex,
   "NSIS verify gate must be installed before the GitHub provider is applied",
 );
-if (variant === "nsis")
-  assert.ok(nsisMatch, "--nsis variant: NsisUpdater signature-verification branch");
 // F-13: this source-text PASS is not runtime NSIS evidence. The runtime
 // scenarios (packaged signature checks + PowerShell fallback on the same
 // file + verify -> prepare -> install ordering through
 // quitAndInstallUpdate) live in the behavioral fixture's --nsis leg;
 // assert they still exist there so deleting them cannot pass silently.
-if (variant === "nsis" || variant === "appimage") {
-  // F-15 (review round): the executed scenarios live in the behavioral
-  // smoke, wired via package.json (:appimage/:nsis/:platform-leg and the
-  // headline chain) — assert both variants' executed legs still exist
-  // there so this text-only PASS can never be cited in their place.
-  const behavioralSrc = readFileSync(
-    resolve(desktopDir, "scripts/auto-update-source-security-behavioral-smoke.mjs"),
-    "utf8",
-  );
-  if (variant === "nsis")
-    assert.match(
-      behavioralSrc,
-      /nsisRuntime/,
-      "F-13: --nsis runtime scenarios must exist in auto-update-source-security-behavioral-smoke.mjs (this source PASS alone is not NSIS evidence)",
-    );
-  else
-    assert.match(
-      behavioralSrc,
-      /isAppImageUpdater/,
-      "F-15: --appimage executed AppImageUpdater binding check must exist in auto-update-source-security-behavioral-smoke.mjs (this source PASS alone is not AppImage evidence)",
-    );
-}
+// F-15 (review round): the executed scenarios live in the behavioral
+// smoke, wired via package.json (:appimage/:nsis/:platform-leg and the
+// headline chain) — assert both variants' executed legs still exist
+// there so this text-only PASS can never be cited in their place.
+// Unconditional (F-13): --appimage/--nsis fail loud above, so a
+// variant-gated check here would be unreachable dead code.
+const behavioralSrc = readFileSync(
+  resolve(desktopDir, "scripts/auto-update-source-security-behavioral-smoke.mjs"),
+  "utf8",
+);
+assert.match(
+  behavioralSrc,
+  /nsisRuntime/,
+  "F-13: --nsis runtime scenarios must exist in auto-update-source-security-behavioral-smoke.mjs (this source PASS alone is not NSIS evidence)",
+);
+assert.match(
+  behavioralSrc,
+  /isAppImageUpdater/,
+  "F-15: --appimage executed AppImageUpdater binding check must exist in auto-update-source-security-behavioral-smoke.mjs (this source PASS alone is not AppImage evidence)",
+);
 // F-35: brace-bounded startup-config resolver — packaged must return before
 // argv/env are read, the "--" break must live in readSwitchValue's own body,
 // and the isPackaged ternary must feed the generic setFeedURL in providerBody.

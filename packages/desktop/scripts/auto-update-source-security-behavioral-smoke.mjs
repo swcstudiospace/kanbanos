@@ -455,6 +455,7 @@ let nsisRuntime = null;
 // signature verification and the signed/unsigned order assertions would
 // be vacuous. nsisRuntime stays null and the outer gate fails loud.
 if (process.env.KANBANOS_BEHAVIORAL_VARIANT === 'nsis' && process.platform === 'win32' && !packagedVerifyRestoreError) {
+  const setPackaged = (v) => { try { Object.defineProperty(app, 'isPackaged', { value: v, configurable: true }); } catch {} };
   try {
   nsisRuntime = { invalid: null, valid: null };
   const runtimeOrder = [];
@@ -475,7 +476,6 @@ if (process.env.KANBANOS_BEHAVIORAL_VARIANT === 'nsis' && process.platform === '
   // single success flow is last: retryable-unavailable -> PS error
   // (unavailable, retryable state retained) -> retry click with NO
   // intervening refresh/download -> native valid -> prepare -> install.
-  const setPackaged = (v) => { try { Object.defineProperty(app, 'isPackaged', { value: v, configurable: true }); } catch {} };
   const runScenario = async (native, ps) => {
     await refreshDownloaded();
     setPackaged(true);
@@ -1108,5 +1108,7 @@ if (variant === "nsis" && result.platform === "win32") {
   assert.equal(d.retryFirstPsSawInstaller, true, "F-11: retry-flow PowerShell attempt must use the same installer path");
   assert.equal(d.retryNativeCalls >= 2, true, "F-11: retry click must re-run native verification without redownload");
   assert.equal(d.retryWireDelta, 0, "F-11: retry verification must not trigger any wire download");
+  assert.equal(d.retryInstallerSame, true, "F-12: retry setup must not swap installerPath between clicks");
+  assert.equal(d.retrySetupWireDelta, 0, "F-12: retry setup must not re-download between clicks");
 }
 console.log(`PASS auto-update-source-security-behavioral-smoke (${variant})`);
