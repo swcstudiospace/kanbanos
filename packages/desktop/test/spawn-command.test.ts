@@ -83,10 +83,11 @@ describe("Windows shell command quoting", () => {
     // F-15 (this round): benign digit/space-start pairs (two %20 URL
     // escapes) are not variable expansions and pass; overlapping pairs
     // forming a real %VAR% (%20%PATH% -> %PATH%) still throw below.
-    expect(quoteArgsForWindowsShell(["a%20b%20c"])).toEqual(["a%20b%20c"]);
-    expect(quoteArgsForWindowsShell(["https://x/%20a%20b%20c"])).toEqual([
-      "https://x/%20a%20b%20c",
-    ]);
+    // F-14 (round-2): paired digit-start forms (%20b% = %2 positional + tail) reject.
+    expect(() => quoteArgsForWindowsShell(["a%20b%20c"])).toThrow();
+    expect(() => quoteArgsForWindowsShell(["https://x/%20a%20b%20c"])).toThrow();
+    expect(() => quoteArgsForWindowsShell(["%1foo%"])).toThrow();
+    expect(() => quoteArgsForWindowsShell(["%12%"])).toThrow();
     expect(() => quoteArgsForWindowsShell(["%20%PATH%"])).toThrow();
     expect(() => quoteArgsForWindowsShell(["%a/b%"])).toThrow();
     // F-15: batch positionals reject even as the sole % on the line.
@@ -885,8 +886,8 @@ describe("F-9/F-10/F-11 regression", () => {
 
 describe("F-11/F-12: generic bare/absolute commands fail closed without a trusted candidate", () => {
   it("F-11 (review round): bare generic .exe fails closed without a trusted candidate; absolute generic .exe fails closed", () => {
-    // F-14 (review round): bare generic .exe keeps legacy PATH contract when no trusted candidate resolves.
-    expect(resolveWindowsShellSpawn("node.exe", { env: {} }).command).toBe("node.exe");
+    // F-13 (round-2): bare generic .exe throws when no trusted candidate resolves.
+    expect(() => resolveWindowsShellSpawn("node.exe", { env: {} })).toThrow(/refusing untrusted/);
     expect(() => resolveWindowsShellSpawn("C:\\Tools\\node.exe", { env: {} })).toThrow(
       /refusing untrusted/,
     );
@@ -1196,7 +1197,8 @@ describe("F-14/F-15 (this round): trailing dot/space spellings and POSIX caller 
       /refusing/,
     );
     // F-13/F-14 (review round): bare generic trailing-dot resolves like its normalized bare spelling.
-    expect(resolveWindowsShellSpawn("git.exe.", { env: {} }).command).toBe("git.exe");
+    // F-13 (round-2): trailing-dot bare .exe now throws without a trusted candidate.
+    expect(() => resolveWindowsShellSpawn("git.exe.", { env: {} })).toThrow(/refusing/);
     // F-11 (this round): trailing dot/space in an INTERNAL segment fails
     // closed — Win32 would strip it and spawn a path the caller never
     // literally named, even under allowCallerNamedPath or on relative paths.
@@ -1246,8 +1248,12 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
     }
   });
   it("F-11/F-14 (review round): digit/plus/underscore-start bare names keep legacy PATH contract without a trusted candidate", () => {
-    for (const bare of ["7z", "7z.exe", "g++", "g++.exe", "_tool", "_tool.exe"]) {
+    for (const bare of ["7z", "g++", "_tool"]) {
       expect(resolveWindowsShellSpawn(bare, { env: {} }).command).toBe(bare);
+    }
+    // F-13 (round-2): bare .exe spellings throw without a trusted candidate.
+    for (const bare of ["7z.exe", "g++.exe", "_tool.exe"]) {
+      expect(() => resolveWindowsShellSpawn(bare, { env: {} })).toThrow(/refusing/);
     }
     // A leading '-' still never reaches where.exe as a bare query.
     expect(() => resolveWindowsShellSpawn("-tool", { env: {} })).toThrow(/refusing/);
@@ -1319,7 +1325,8 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
   });
 
   it("F-11/F-12/F-21: legitimate percents pass, direct %VAR% command refuses, broad Program Files trees untrusted", () => {
-    expect(quoteArgsForWindowsShell(["100%%5", "a%20b%20c"])).toEqual(["100%%5", "a%20b%20c"]);
+    expect(quoteArgsForWindowsShell(["100%%5"])).toEqual(["100%%5"]);
+    expect(() => quoteArgsForWindowsShell(["a%20b%20c"])).toThrow();
     // F-13 (review round): direct-.exe branches spawn without cmd.exe, so a
     // paired-% literal dir name passes there; the shell (.cmd) branch still rejects it.
     const directPct = resolveWindowsShellSpawn("C:\\Tools%PATH%\\csc.exe", {

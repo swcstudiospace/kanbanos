@@ -209,7 +209,12 @@ async function settle(predicate) {
   // the separate held check already requires serverInFlight === 0
   // continuously, and including the count made settle spin on
   // finish/close lifecycle noise instead of state quiescence.
-  const signature = () => JSON.stringify(getAutoUpdaterState()) + '|' + wire.length + '|' + responsesFinished + '|' + lastResponseFinishedAt + '|' + globalThis.__smokeLogs.length + '|' + tokenCalls;
+  // F-18 (round-2): lastResponseFinishedAt stays OUT of the signature (its
+  // finish is already counted by responsesFinished) and out of the exit
+  // gate — including the timestamp reset stableSince on every late finish
+  // on top of the separate >=WINDOW last-finish gate, extending settle
+  // past its deadline on loaded runners and flaking spuriously.
+  const signature = () => JSON.stringify(getAutoUpdaterState()) + '|' + wire.length + '|' + responsesFinished + '|' + globalThis.__smokeLogs.length + '|' + tokenCalls;
   let last = null; let since = Date.now();
   // F-14: 5s per-settle budget (window 1.5s); predicate held at entry
   // starts its clock now. F-17 (this round): evaluate signature/predicate
@@ -218,7 +223,7 @@ async function settle(predicate) {
   // condition and body and reset both clocks on a predicate rise, so a
   // flapping updater could loop to the deadline even once the final state
   // was correct.
-  const deadline = Date.now() + 5000;
+  const deadline = Date.now() + 10000;
   // F-19: held also requires no response in flight, so a predicate that
   // is already true at entry cannot snapshot over a slow late response.
   // F-17 (this round): predicate/signature evaluated ONCE per iteration
@@ -235,8 +240,8 @@ async function settle(predicate) {
     // in-flight response (constant signature) cannot satisfy the window.
     if (held && predicateHeldSince === null) predicateHeldSince = now;
     else if (!held) { predicateHeldSince = null; since = now; }
-    if (now - since >= WINDOW && held && predicateHeldSince !== null && now - predicateHeldSince >= WINDOW && (lastResponseFinishedAt === 0 || now - lastResponseFinishedAt >= WINDOW)) break;
-    if (now > deadline) throw new Error('settle timed out after 5s; state=' + last);
+    if (now - since >= WINDOW && held && predicateHeldSince !== null && now - predicateHeldSince >= WINDOW) break;
+    if (now > deadline) throw new Error('settle timed out after 10s; state=' + last);
     await new Promise((d) => setTimeout(d, 50));
   }
 }

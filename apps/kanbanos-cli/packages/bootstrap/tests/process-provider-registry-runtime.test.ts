@@ -348,17 +348,24 @@ describe("process provider registry runtime", () => {
         expect(provider).toBeUndefined();
       };
       try {
-        await vi.waitFor(assertObservedMatchesDisk, { timeout: 4_000, interval: 50 });
+        // F-20 (round-2): interval must exceed one poll's two sequential
+        // disk reads on a loaded Windows runner, and the window must fit a
+        // full snapshot->disk->provider->disk sequence — 50ms/4s expired
+        // mid-poll and surfaced only the diagnostics error.
+        await vi.waitFor(assertObservedMatchesDisk, { timeout: 6_000, interval: 250 });
       } catch (error) {
         throw new Error(
-          `builtin snapshot did not catch up after ${attempts} attempts (issued floor=${expectedDiskRevision}, latest on disk=${String(lastObservedDiskRevision ?? lastStaleDiskRevision ?? "unknown")}${lastDiskReadError ? `, last disk read error=${lastDiskReadError}` : ""}, snapshot=${String(lastPolledSnapshotRevision ?? lastStaleSnapshotRevision ?? "none")})`,
+          // F-20 (round-2): derive issued writes from the pinned revision
+          // arithmetic, not the attempts counter — a snapNow catch-up sets
+          // observed without a third write, so attempts alone misreports.
+          `builtin snapshot did not catch up after ${attempts} attempts (issued writes=${expectedDiskRevision - initialRevision}, issued floor=${expectedDiskRevision}, latest on disk=${String(lastObservedDiskRevision ?? lastStaleDiskRevision ?? "unknown")}${lastDiskReadError ? `, last disk read error=${lastDiskReadError}` : ""}, snapshot=${String(lastPolledSnapshotRevision ?? lastStaleSnapshotRevision ?? "none")})`,
           { cause: error ?? undefined },
         );
       }
     } finally {
       runtime.dispose();
     }
-  }, 15_000);
+  }, 20_000);
   it("真实 Built-in 下完整状态跨协议往返；仅切 current 即更新 Worker 的有效选择", async () => {
     const root = await temporaryDirectory();
     const runtime = await startProcessProviderRegistryRuntime({

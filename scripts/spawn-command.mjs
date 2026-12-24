@@ -119,6 +119,12 @@ const hasWindowsShellExpansion = (value) => {
       // stay benign (URL escapes %20, percentages) except the batch
       // positionals %1..%9/%*/%~ rejected above; overlapping pairs are
       // still seen at every delimiter position.
+      // F-14 (round-2): a paired digit-start form is a batch positional
+      // expansion (%1foo%, %2x%, %12% = %1 + literal "2") on .cmd shims,
+      // so reject every paired inner starting with 1-9 — not only when the
+      // tail after the digit is non-numeric. A solitary %20 (no closing %)
+      // still passes via the positional regex above.
+      if (inner !== "" && /^[1-9]/.test(inner)) return true;
       if (inner !== "" && !/^[0-9]/.test(inner)) return true;
     }
   }
@@ -242,7 +248,11 @@ const windowsReservedDeviceNames = new Set([
 ]);
 function normalizeWindowsAbsolutePath(value) {
   if (typeof value !== "string") return null;
-  const v = value.trim().replace(/\//g, "\\").replace(/\\+$/, "");
+  // F-15 (round-2): never trim — a leading/trailing-whitespace spelling
+  // must fail closed here instead of being trust-checked as its trimmed
+  // form while the caller spawns the original untrimmed spelling.
+  if (value.trim() !== value) return null;
+  const v = value.replace(/\//g, "\\").replace(/\\+$/, "");
   // F-7 (round-3): paths are fail-closed on ANY % or ! — trust matching runs
   // on the unexpanded string while cmd.exe expands even inside quotes, so a
   // solitary-% path that slips the lexical check could expand to another
@@ -365,12 +375,17 @@ export function isTrustedWindowsCscCandidate(
   // see); a missing/unstat-able canonical entry fails closed there.
   // Residual: replacement of the canonical file itself needs admin write
   // to that tree, so the returned canonical spelling is the residual risk.
-  if (resolveRealPath === realpathSync) {
-    try {
-      if (lstatSync(resolved).isSymbolicLink()) return null;
-    } catch {
-      return null;
-    }
+  // F-16 (round-2): enforce the lstat reuse check for wrapped resolvers
+  // too — (p)=>realpathSync(p) is not === realpathSync, so the old gate
+  // skipped it and a junction at the canonical path passed. When the
+  // canonical entry exists on the real fs, a symlink fails closed; only
+  // the reference resolver fails closed on a missing entry (fake-path
+  // test resolvers cannot lstat their invented paths).
+  try {
+    if (lstatSync(resolved).isSymbolicLink()) return null;
+  } catch (e) {
+    if (resolveRealPath === realpathSync) return null;
+    if (!e || (e.code !== "ENOENT" && e.code !== "ENOTDIR")) return null;
   }
   return resolved;
 }
@@ -956,22 +971,19 @@ export function resolveWindowsShellSpawn(command, options = {}) {
       // the same gated/trusted branches on its own merits.
       { ...options, allowCallerNamedPath: false },
     );
-    // F-11 (this round): shell/direct results are not exempt — a trailing
-    // dot/space spelling passes only when the gated branch produced a
-    // spawn whose target is exactly the normalized spelling (unquoted,
-    // slash/case-insensitive). A where-resolved bare target, a realpath
-    // target the caller never named, an extension-suffixed target, or the
-    // legacy fallthrough all fail closed, so future gated branches cannot
-    // bypass this check by returning shell/direct.
+    // F-11 (round-2): a gated result (pinned-ComSpec shell or direct
+    // trusted-root resolution, with allowCallerNamedPath stripped above)
+    // is itself the trust proof — accept its where/realpath-resolved
+    // target instead of string-comparing it to the normalized spelling,
+    // which rejected legitimate trusted installs reached via a junction
+    // or where.exe. Only a legacy {command} fallthrough (no shell/direct)
+    // must still string-equal the normalized spelling to pass.
     const resolvedTarget =
       typeof resolved.command === "string" ? resolved.command.replace(/^"(.*)"$/, "$1") : "";
     const matchesNormalized =
       resolvedTarget.replace(/\//g, "\\").toLowerCase() ===
       normalizedCommand.replace(/\//g, "\\").toLowerCase();
-    // F-11 (this round): legacy bare/relative returns ({command} with no
-    // shell/direct) are preserved only on this exact normalized match;
-    // where/realpath-resolved targets differ and still fail closed.
-    if (!matchesNormalized)
+    if (!matchesNormalized && !resolved.shell && !resolved.direct)
       throw new Error(
         `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
       );
@@ -1193,10 +1205,14 @@ export function resolveWindowsShellSpawn(command, options = {}) {
         // F-15/F-12 (this round): trust is not advisory — never fall back to
         // PATH-spawning the bare spelling when no where candidate passes
         // the trusted-root check (a planted earlier-PATH .exe would run).
-        // F-14 (review round): no trusted candidate — keep the pre-trust
-        // legacy contract for bare generic .exe (direct PATH spawn);
-        // a trusted candidate is still preferred when one resolves.
-        if (!trustedExe) return { command };
+        // F-13 (round-2): no trusted candidate — throw instead of
+        // PATH-spawning the bare spelling (a planted earlier-PATH
+        // node.exe/git.exe would run unchecked, unlike absolute .exe
+        // below which already threw).
+        if (!trustedExe)
+          throw new Error(
+            `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
+          );
         return directExe(trustedExe);
       }
       // F-11: absolute generic .exe gets no lexical pass either — it must
@@ -1259,11 +1275,14 @@ export function resolveWindowsShellSpawn(command, options = {}) {
       trustedGenericHit = trustedGeneric;
       break;
     }
-    // F-14 (review round): where.exe ran but no candidate passed the
-    // trusted-root check — keep the legacy bare-name PATH contract for
-    // generic tools (existing git/node callers) instead of breaking them
-    // when corroboration fails; only .cmd/.bat hits reach the shell below.
-    if (!trustedGenericHit) return { command };
+    // F-12 (round-2): where.exe found candidates but none passed the
+    // trusted-root check — throw instead of PATH-spawning the bare
+    // spelling, which reintroduces the cwd/PATH search (planted earlier
+    // PATH/cwd tool, PATHEXT .cmd shim) this resolver exists to prevent.
+    if (!trustedGenericHit)
+      throw new Error(
+        `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
+      );
     effective = trustedGenericHit;
   } else if (
     (/^[a-zA-Z]:/.test(command) || /[\\/]/.test(command)) &&
@@ -1406,13 +1425,11 @@ export function runCommand(command, args, options = {}) {
     // F-16: legacy opt-in rejected explicitly; not threaded as a no-op.
     if (resolved.shell) throwIfLegacyEnvExpansionOptIn({ allowWindowsEnvExpansion: _allowWindowsEnvExpansion });
     spawnArgs = resolved.shell ? quoteArgsForWindowsShell(args) : args;
-    // F-15: a lone % in the command can pair with a % in the first arg on
-    // the joined cmd line — check command+args together, not args alone.
-    if (resolved.shell && hasWindowsShellExpansion(`${spawnCommand} ${spawnArgs.join(" ")}`)) {
-      throw new Error(
-        `refusing Windows shell spawn forming a paired %VAR% expansion on the joined command line: ${JSON.stringify([spawnCommand, ...spawnArgs])}`,
-      );
-    }
+    // F-17 (round-2): no joined command+args re-check — quoteWindowsShellCommand
+    // already vets the command alone and quoteArgsForWindowsShell vets the
+    // joined args alone; pairing a solitary % in the quoted command path
+    // with a % in an arg (separate spawnSync tokens) false-refused legit
+    // quoted paths such as C:\100%tools\pnpm.cmd.
   }
   const result = spawnSync(spawnCommand, spawnArgs, {
     stdio: "inherit",
@@ -1467,12 +1484,7 @@ export function runCommandAndReadStdout(command, args, options = {}) {
     // F-16: legacy opt-in rejected explicitly; not threaded as a no-op.
     if (resolved.shell) throwIfLegacyEnvExpansionOptIn({ allowWindowsEnvExpansion: _allowWindowsEnvExpansion });
     spawnArgs = resolved.shell ? quoteArgsForWindowsShell(args) : args;
-    // F-15: joined command+args pairing check (see runCommand).
-    if (resolved.shell && hasWindowsShellExpansion(`${spawnCommand} ${spawnArgs.join(" ")}`)) {
-      throw new Error(
-        `refusing Windows shell spawn forming a paired %VAR% expansion on the joined command line: ${JSON.stringify([spawnCommand, ...spawnArgs])}`,
-      );
-    }
+    // F-17 (round-2): no joined command+args re-check (see runCommand).
   }
   const result = spawnSync(spawnCommand, spawnArgs, {
     encoding: "utf8",

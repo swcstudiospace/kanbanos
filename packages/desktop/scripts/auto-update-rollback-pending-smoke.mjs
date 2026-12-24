@@ -218,6 +218,10 @@ async function clickInstall() {
     await waitForState((state) => state.kind === 'update-downloaded');
     // ready 状态先同步发布，pending 版本说明随后异步落盘；等它写完再让进程退出。
     await waitForState(() => settings.pendingPostUpdateReleaseNotes?.version === '3.19.1');
+    // F-19 (round-2): settle a full window before snapshotting tokenCalls —
+    // a lazy resolver call landing after the pending-notes wait (but before
+    // exit) must be counted, not missed by the phase-A snapshot.
+    await settleStartupCheck();
     installStubs();
     result = { phaseA: getAutoUpdaterState().kind, pendingPersisted: settings.pendingPostUpdateReleaseNotes?.version ?? null, tokenCalls: globalThis.__smokeTokenCalls || 0 };
   } else {
