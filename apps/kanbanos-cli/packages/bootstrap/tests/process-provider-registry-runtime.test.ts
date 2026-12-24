@@ -275,6 +275,12 @@ describe("process provider registry runtime", () => {
         const afterRead = runtime.runtime.registryService.getSnapshot()!;
         if (afterRead.config.kanbanosBuiltinRevision !== beforeRead.config.kanbanosBuiltinRevision) {
           lastPolledSnapshotRevision = afterRead.config.kanbanosBuiltinRevision;
+          // F-19: record the disk revision actually read and a distinct
+          // transient marker — do not leave a stale prior lastDiskReadError
+          // (or undefined) to mask this poll in the final diagnostic, and
+          // do not conflate it with a genuine disk read/parse error above.
+          lastObservedDiskRevision = diskRevision;
+          lastDiskReadError = "Error: snapshot changed during disk read; retrying poll";
           throw new Error("snapshot changed during disk read; retrying poll");
         }
         lastDiskReadError = undefined;

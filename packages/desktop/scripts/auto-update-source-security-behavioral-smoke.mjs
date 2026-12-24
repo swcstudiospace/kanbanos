@@ -256,9 +256,18 @@ try {
   // the stubbed setFeedURL wire) before reading tokenCalls/feed, so a
   // late resolver invocation cannot be missed by an immediate snapshot.
   await settle();
+  // F-16: snapshot, then settle a second full window with the capture stub
+  // still installed and require counts unchanged — a background check
+  // started after the first window (timer/retry) must not be missed.
+  const feedsAfterFirstSettle = capturedFeeds.length;
+  const tokenCallsAfterFirstSettle = tokenCalls;
+  await settle();
   packagedTokenCalls = tokenCalls - packagedBefore;
   packagedGitHubFeed = capturedFeeds[0] ?? null;
   packagedFeedCount = capturedFeeds.length;
+  if (packagedFeedCount !== feedsAfterFirstSettle || tokenCalls !== tokenCallsAfterFirstSettle) {
+    packagedGitHubFeed = { ...(packagedGitHubFeed ?? {}), error: 'late feed/token call after first settle window' };
+  }
   packagedAutoDownload = autoUpdater.autoDownload;
   packagedAutoInstallOnAppQuit = autoUpdater.autoInstallOnAppQuit;
   packagedVerifyIsOverride = String(autoUpdater.verifyUpdateCodeSignature ?? '').includes('async () => null');

@@ -65,23 +65,17 @@ assert.ok(bodyOpen > providerStart, "applyGitHubUpdateProvider body must open");
 function findMatchingBrace(s, open) {
   let depth = 0;
   let lastSig = "";
+  let prevSig = "";
+  let wordPrecededByDot = false;
   let lastWord = "";
-  const regexAllowed = () =>
-    lastSig === "" ||
-    "(,=:[!&|?{;*%<>^~".includes(lastSig) ||
-    [
-      "return",
-      "typeof",
-      "case",
-      "delete",
-      "void",
-      "in",
-      "of",
-      "instanceof",
-      "new",
-      "yield",
-      "await",
-    ].includes(lastWord);
+  const regexAllowed = () => {
+    // F-17: ')' ']' '}' '++' '--' end a value (division follows, not regex);
+    // otherwise operators/keywords (not member-accessed) allow a regex.
+    if (lastSig === ")" || lastSig === "]" || lastSig === "}") return false;
+    if ((lastSig === "+" || lastSig === "-") && prevSig === lastSig) return false;
+    if (lastSig === "" || "(,=:[!&|?{;*%<>^~+-".includes(lastSig)) return true;
+    return !wordPrecededByDot && ["return","typeof","case","delete","void","in","of","instanceof","new","yield","await"].includes(lastWord);
+  };
   for (let i = open; i < s.length; i++) {
     const c = s[i];
     const n = s[i + 1] ?? "";
@@ -157,6 +151,8 @@ function findMatchingBrace(s, open) {
       if (depth === 0) return i + 1;
     }
     if (!/\s/.test(c)) {
+      if (/[A-Za-z0-9_$]/.test(c) && lastWord === "") wordPrecededByDot = prevSig === ".";
+      prevSig = lastSig;
       lastSig = c;
       lastWord = /[A-Za-z0-9_$]/.test(c) ? lastWord + c : "";
     }
@@ -194,8 +190,14 @@ function skipQuoted(s, i) {
   return Math.min(i + 1, s.length);
 }
 function findMatchingParen(s, open) {
-  let depth = 0, lastSig = "", lastWord = "";
-  const regexAllowed = () => lastSig === "" || "(,=:[!&|?{;*%<>^~".includes(lastSig) || ["return", "typeof", "case", "delete", "void", "in", "of", "instanceof", "new", "yield", "await"].includes(lastWord);
+  let depth = 0, lastSig = "", prevSig = "", wordPrecededByDot = false, lastWord = "";
+  const regexAllowed = () => {
+    // F-17: same value-end/keyword classification as findMatchingBrace.
+    if (lastSig === ")" || lastSig === "]" || lastSig === "}") return false;
+    if ((lastSig === "+" || lastSig === "-") && prevSig === lastSig) return false;
+    if (lastSig === "" || "(,=:[!&|?{;*%<>^~+-".includes(lastSig)) return true;
+    return !wordPrecededByDot && ["return","typeof","case","delete","void","in","of","instanceof","new","yield","await"].includes(lastWord);
+  };
   for (let i = open; i < s.length; i++) {
     const c = s[i], n = s[i + 1] ?? "";
     if (c === "/" && (n === "/" || n === "*")) { i = skipWsComments(s, i) - 1; continue; }
@@ -214,7 +216,7 @@ function findMatchingParen(s, open) {
     }
     if (c === "(") depth++;
     else if (c === ")") { depth--; if (depth === 0) return i + 1; }
-    if (!/\s/.test(c)) { lastSig = c; lastWord = /[A-Za-z0-9_$]/.test(c) ? lastWord + c : ""; }
+    if (!/\s/.test(c)) { if (/[A-Za-z0-9_$]/.test(c) && lastWord === "") wordPrecededByDot = prevSig === "."; prevSig = lastSig; lastSig = c; lastWord = /[A-Za-z0-9_$]/.test(c) ? lastWord + c : ""; }
   }
   return -1;
 }
@@ -444,23 +446,17 @@ function stripComments(s, preserveTemplateRaw = false) {
   // unit (quotes/comment openers inside it must not start a fake string
   // or comment and desync stripping), while division stays division.
   let lastSig = "";
+  let prevSig = "";
+  let wordPrecededByDot = false;
   let lastWord = "";
-  const regexAllowed = () =>
-    lastSig === "" ||
-    "(,=:[!&|?{;*%<>^~".includes(lastSig) ||
-    [
-      "return",
-      "typeof",
-      "case",
-      "delete",
-      "void",
-      "in",
-      "of",
-      "instanceof",
-      "new",
-      "yield",
-      "await",
-    ].includes(lastWord);
+  const regexAllowed = () => {
+    // F-17: same value-end/keyword classification as findMatchingBrace —
+    // division after ) ] } ++ --; no keyword allowance after dot access.
+    if (lastSig === ")" || lastSig === "]" || lastSig === "}") return false;
+    if ((lastSig === "+" || lastSig === "-") && prevSig === lastSig) return false;
+    if (lastSig === "" || "(,=:[!&|?{;*%<>^~+-".includes(lastSig)) return true;
+    return !wordPrecededByDot && ["return","typeof","case","delete","void","in","of","instanceof","new","yield","await"].includes(lastWord);
+  };
   for (let i = 0; i < s.length; i++) {
     const c = s[i];
     const n = s[i + 1] ?? "";
@@ -548,6 +544,8 @@ function stripComments(s, preserveTemplateRaw = false) {
     }
     out += c;
     if (!/\s/.test(c)) {
+      if (/[A-Za-z0-9_$]/.test(c) && lastWord === "") wordPrecededByDot = prevSig === ".";
+      prevSig = lastSig;
       lastSig = c;
       lastWord = /[A-Za-z0-9_$]/.test(c) ? lastWord + c : "";
     }

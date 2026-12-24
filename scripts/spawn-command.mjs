@@ -95,7 +95,14 @@ const hasWindowsShellExpansion = (value) => {
       const close = value.indexOf(delimiter, i + 1);
       if (close < 0) continue;
       const inner = value.slice(i + 1, close);
-      if (inner === "" || /^[A-Za-z_]/.test(inner)) return true;
+      // F-12: cmd.exe pairs delimiters sequentially on the joined line and
+      // expands %...% regardless of the inner text's first character, so
+      // the nearest-pair scan must not whitelist digit/space/other-start
+      // inners (the actual cmd pairing may differ from any single pair
+      // examined here). Any paired non-empty inner fails closed; a single
+      // solitary delimiter (no closing pair) still passes.
+      if (inner !== "") return true;
+      if (inner === "") return true;
     }
   }
   return false;
@@ -212,7 +219,9 @@ function normalizeWindowsAbsolutePath(value) {
   if (!/^[a-zA-Z]:\\/.test(v) || /[%!]/.test(v)) return null;
   const segments = [];
   for (const rawSeg of v.slice(2).split("\\")) {
-    if (rawSeg === "" || rawSeg === ".") continue;
+    // F-15: empty (double-backslash) or "." segments are rejected, never
+    // silently collapsed — the lexical spelling must match what is spawned.
+    if (rawSeg === "" || rawSeg === ".") return null;
     // F-9 + F-3 (round-4): reject NTFS alternate data streams
     // (segment:stream), 8.3 short names (NAME~1), reserved device names, and
     // any segment with a trailing dot/space. Win32 strips those, so
@@ -389,7 +398,11 @@ export function resolveTrustedWindowsPnpmPath(
   // PF child/depth rules below exist for unsigned pnpm/npm shims; generic
   // tools under PF (admin-writable only) may sit deeper under any child.
   const isPnpmNpmTool = allowedBasenames.every((b) => /^(?:pnpm|npm)\./i.test(b));
-  const programFilesMaxExtra = isPnpmNpmTool ? 2 : 6;
+  // F-14: generic tools get only a tight depth under Program Files (known
+  // layouts: <child>\<file>, <child>\cmd\<file> at most), never an arbitrary
+  // planted subtree up to depth 6; the child allowlist below applies to
+  // generic tools too (expanded known set).
+  const programFilesMaxExtra = isPnpmNpmTool ? 2 : 3;
   const segmentCount = (p) => p.slice(3).split("\\").filter(Boolean).length;
   const segmentsOf = (p) => p.slice(3).split("\\").filter(Boolean);
   // Roots are {path, minExtra}: candidate must sit at least minExtra segments
@@ -587,7 +600,7 @@ export function resolveTrustedWindowsPnpmPath(
     // tools get the same deeper allowance as Program Files (max 6);
     // pnpm/npm shims stay at depth 1. The Temp/Tasks guards below and
     // the realpath re-checks still exclude user-writable subtrees.
-    const systemDirMaxExtra = isPnpmNpmTool ? 1 : 6;
+    const systemDirMaxExtra = isPnpmNpmTool ? 1 : 3;
     addRoot(`${windowsRoot}\\System32`, 1, systemDirMaxExtra);
     addRoot(`${windowsRoot}\\SysWOW64`, 1, systemDirMaxExtra);
     // Explicit fail-closed guard for user-writable subtrees under Windows.
@@ -722,12 +735,14 @@ export function resolveTrustedWindowsPnpmPath(
     // subdir (Program Files\evil\pnpm.cmd); only known package child dirs.
     const rootSegs = segmentsOf(root);
     if (
-      isPnpmNpmTool &&
       rootSegs.length === 1 &&
       (rootSegs[0] === "program files" || rootSegs[0] === "program files (x86)")
     ) {
       const child = segmentsOf(resolvedCandidate)[1];
-      if (!["nodejs", "pnpm"].includes(child)) return false;
+      const allowedChildren = isPnpmNpmTool
+        ? ["nodejs", "pnpm"]
+        : ["nodejs", "pnpm", "git", "microsoft", "dotnet", "common files", "windows defender", "powershell", "github cli"];
+      if (!allowedChildren.includes(child)) return false;
     }
     return true;
   });
@@ -809,7 +824,10 @@ export function resolveWindowsShellSpawn(command, options = {}) {
     const isToolStem = normalizedStem === "pnpm" || normalizedStem === "npm";
     const resolved = resolveWindowsShellSpawn(
       normalizedCommand,
-      isToolStem ? { ...options, allowCallerNamedPath: false } : options,
+      // F-13: never inherit allowCallerNamedPath through normalization for
+      // ANY stem (non-tool included) — the normalized spelling must pass
+      // the same gated/trusted branches on its own merits.
+      { ...options, allowCallerNamedPath: false },
     );
     // F-11 (this round): shell/direct results are not exempt — a trailing
     // dot/space spelling passes only when the gated branch produced a
@@ -987,7 +1005,12 @@ export function resolveWindowsShellSpawn(command, options = {}) {
         // cwd/PATH search). Absolute untrusted paths, tool basenames,
         // and bare generic .cmd/.bat stay fail-closed; a bare name with
         // NO trusted where.exe must not fall back to shell:true either.
-        else if (!bareName && /[\\/]/.test(command) && !isRootedWindowsPath(command))
+        else if (
+          !bareName &&
+          /[\\/]/.test(command) &&
+          !isRootedWindowsPath(command) &&
+          options.allowCallerNamedPath
+        )
           effective = command;
         else
           throw new Error(
@@ -1073,7 +1096,15 @@ export function resolveWindowsShellSpawn(command, options = {}) {
       // F-16: concrete relative generic .exe (node_modules\.bin\tsc.exe)
       // keeps the legacy direct-spawn contract (caller-named repo-local
       // tool in the caller's own cwd); absolute untrusted stays closed.
-      if (/[\\/]/.test(command) && !isRootedWindowsPath(command)) return { command };
+      // F-11: relative generic .exe keeps the legacy contract ONLY under
+      // the explicit allowCallerNamedPath opt-in (spawnSync cwd-resolves
+      // the relative spelling); without it, fail closed.
+      if (
+        /[\\/]/.test(command) &&
+        !isRootedWindowsPath(command) &&
+        options.allowCallerNamedPath
+      )
+        return { command };
       throw new Error(
         `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
       );
@@ -1174,7 +1205,7 @@ export function resolveWindowsShellSpawn(command, options = {}) {
         /^[a-zA-Z]:[\\/]/.test(command)
       )
         return directExe(command);
-      else if (!isAbsolute) return { command }; // F-16: relative concrete legacy contract
+      else if (!isAbsolute && options.allowCallerNamedPath) return { command }; // F-11: relative extensionless legacy only under explicit opt-in
       else
         throw new Error(
           `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,

@@ -78,8 +78,10 @@ describe("Windows shell command quoting", () => {
     for (const ok of ["100%", "a!b", "C:\\dir!tools\\x", "%PATH", "%20", "https://x/%20y"]) {
       expect(quoteArgsForWindowsShell([ok])).toEqual([ok]);
     }
-    // F-15: two %HH URL escapes are benign (inner starts with a digit).
-    expect(quoteArgsForWindowsShell(["a%20b%20c"])).toEqual(["a%20b%20c"]);
+    // F-12: ANY paired %...% (digit/space-start inner included) fails closed.
+    expect(() => quoteArgsForWindowsShell(["a%20b%20c"])).toThrow();
+    expect(() => quoteArgsForWindowsShell(["%20%PATH%"])).toThrow();
+    expect(() => quoteArgsForWindowsShell(["%a/b%"])).toThrow();
     // F-15: batch positionals reject even as the sole % on the line.
     for (const bad of ["%1", "%9", "%*", "x%2y", "%~1"]) {
       expect(() => quoteArgsForWindowsShell([bad])).toThrow();
@@ -149,8 +151,8 @@ describe("Windows shell command quoting", () => {
     // (`%foo "a % b" bar%` forms paired expansions) and must fail closed.
     expect(() => quoteArgsForWindowsShell(["%foo", "a % b", "bar%"])).toThrow();
     expect(() => quoteArgsForWindowsShell(["!foo", "a ! b", "bar!"])).toThrow();
-    // F-15: benign joined pairs (inner starts with space) pass.
-    expect(quoteArgsForWindowsShell(["100%", "50%"])).toEqual(["100%", "50%"]);
+    // F-12: joined pairs fail closed regardless of inner start char.
+    expect(() => quoteArgsForWindowsShell(["100%", "50%"])).toThrow();
     // F-13 (this round): non-string commands fail closed, never coerced raw.
     expect(() => quoteWindowsShellCommand(42 as never)).toThrow();
     expect(() => quoteWindowsShellCommand({} as never)).toThrow();
@@ -927,8 +929,8 @@ describe("F-11/F-12: generic bare/absolute commands fail closed without a truste
     ]) {
       expect(() => resolveWindowsShellSpawn(bad, { env: {} })).toThrow(/refusing untrusted/);
     }
-    // F-16: relative concrete generic extensionless path keeps legacy contract.
-    expect(resolveWindowsShellSpawn(".\\tools\\node", { env: {} }).command).toBe(".\\tools\\node");
+    // F-11: relative extensionless without opt-in fails closed.
+    expect(() => resolveWindowsShellSpawn(".\\tools\\node", { env: {} })).toThrow(/refusing/);
     // Tool basenames never bypass the trusted-root check via the opt-in.
     expect(() =>
       resolveWindowsShellSpawn("C:\\Temp\\evil\\pnpm", {
@@ -1100,10 +1102,8 @@ describe("F-11/F-12 (this round): system-drive pinning and explicit caller-named
         resolveWindowsShellSpawn(tool, { env: {}, allowCallerNamedPath: true } as never),
       ).toThrow(/refusing/);
     }
-    // F-16: relative generic .exe without the opt-in keeps legacy contract.
-    expect(resolveWindowsShellSpawn(".\\node_modules\\.bin\\tsc.exe", { env: {} }).command).toBe(
-      ".\\node_modules\\.bin\\tsc.exe",
-    );
+    // F-11: relative generic .exe without opt-in fails closed.
+    expect(() => resolveWindowsShellSpawn(".\\node_modules\\.bin\\tsc.exe", { env: {} })).toThrow(/refusing/);
   });
 });
 
@@ -1125,20 +1125,20 @@ describe("F-14/F-15 (this round): trailing dot/space spellings and POSIX caller 
         allowCallerNamedPath: true,
       } as never),
     ).toThrow(/refusing/);
-    // F-12: absolute opt-in keeps contract on normalized spelling; relative refused.
-    expect(
+    // F-13: opt-in never inherited through trailing-dot normalization.
+    expect(() =>
       resolveWindowsShellSpawn("C:\\Tools\\tsc.exe.", {
         env: {},
         allowCallerNamedPath: true,
-      } as never).command,
-    ).toBe("C:\\Tools\\tsc.exe");
-    // F-16: relative trailing-dot generic keeps legacy contract on normalized spelling.
-    expect(
+      } as never),
+    ).toThrow(/refusing/);
+    // F-13: relative trailing-dot generic fails closed even with opt-in.
+    expect(() =>
       resolveWindowsShellSpawn(".\\node_modules\\.bin\\tsc.exe.", {
         env: {},
         allowCallerNamedPath: true,
-      } as never).command,
-    ).toBe(".\\node_modules\\.bin\\tsc.exe");
+      } as never),
+    ).toThrow(/refusing/);
     // F-11 (this round): without the opt-in a trailing-dot absolute .exe
     // fails closed even though its normalized form is an absolute path;
     // a bare trailing-dot generic name likewise never inherits the

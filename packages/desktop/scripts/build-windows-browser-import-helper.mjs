@@ -59,13 +59,12 @@ const isTrustedCscCandidate = (p, envNamed = false) => {
   // 8.3 alias whose leaf contains %/! resolves to the canonical long
   // form and passes; a resolved path still containing %/! cannot match
   // the canonical regex and fails closed without a misleading error.
-  const spelled = p.includes("%")
-    ? p.replace(/%([^%]+)%/g, (_m, name) => {
-        const v = process.env[name];
-        return v === undefined ? "\0" : v;
-      })
-    : p;
-  if (spelled.includes("\0")) return null;
+  // F-18: never expand %VAR% from the (attacker-settable) process env —
+  // corroboration would be circular (spoofed SystemRoot+SystemDrive in the
+  // same env agree on a planted tree). Any % spelling fails closed; set
+  // KANBANOS_CSC_PATH to the absolute canonical path instead.
+  if (p.includes("%")) return null;
+  const spelled = p;
   // F-14 (this round): judge the RESOLVED path, not lexical equality with
   // the env-named spelling — an 8.3 short-name (…\WINDOW~1\…) or junction
   // spelling whose realpath is the canonical long form must pass (the old
