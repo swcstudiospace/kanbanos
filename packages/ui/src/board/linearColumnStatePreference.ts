@@ -95,13 +95,12 @@ function readRawAll(): Record<string, unknown> {
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return empty();
     const result = empty();
-    // F-4: preserve every other scope verbatim — sanitizing all scopes here
-    // dropped invalid-but-intended seeds (and empty-normalized scopes) in
-    // unrelated workspaces, silently removing their invalid-seed warnings.
-    // Only the scope being written is normalized/replaced by the caller;
-    // parseAllDetailed re-normalizes on read.
+    // Every scope is sanitized on write (see doc comment above): invalid
+    // entries are dropped by normalization and a scope left with no valid
+    // entries is omitted, so invalid seeds do not survive unrelated writes.
     for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
-      result[key] = value;
+      const normalized = normalizeLinearColumnStateOverrides(value);
+      if (Object.keys(normalized).length > 0) result[key] = normalized;
     }
     return result;
   } catch {

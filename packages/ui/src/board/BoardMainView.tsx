@@ -131,6 +131,7 @@ export const BoardMainView = memo(function BoardMainView({
           const isCurrentGeneration = generation === moveGenerationRef.current;
           const ownsPhantom = movePhantomGenerationRef.current === generation;
           const ownsSlot = moveInFlightRef.current === generation;
+          const isSettled = moveSettledRef.current === generation;
           if (ownsSlot) {
             moveInFlightRef.current = null;
             if (moveSettledRef.current === generation) moveSettledRef.current = null;
@@ -140,7 +141,7 @@ export const BoardMainView = memo(function BoardMainView({
           // phantom. A stale settle (a newer move bumped the generation)
           // must not clear/strand the newer move's feedback; a phantom
           // owned by a newer generation is likewise untouched here.
-          if (ownsSlot && isCurrentGeneration && ownsPhantom && moveSettledRef.current !== generation) {
+          if (ownsSlot && isCurrentGeneration && ownsPhantom && !isSettled) {
             setMoveFeedback((prev) =>
               prev?.messageId === "board.move.inFlight" ? null : prev,
             );

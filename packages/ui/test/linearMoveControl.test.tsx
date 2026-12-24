@@ -380,10 +380,14 @@ describe("LinearMoveControl wiring (F-8)", () => {
     await render();
     // F-27/F-23: persisted conflict is not execution-trusted until the column
     // is edited and re-saved here (a no-edit Save no longer adopts the seed).
+    // The trailing space makes this a real value change (setting the already
+    // displayed "Canceled" would be suppressed by React value tracking, so
+    // no edit/trust would be established); it is trimmed back to "Canceled"
+    // on save, which still conflicts with the failed column's default.
     await act(async () =>
       setInputValue(
         container.querySelector<HTMLInputElement>('[data-testid="board-linear-mapping-done"]')!,
-        "Canceled",
+        "Canceled ",
       ),
     );
     await act(async () =>
@@ -394,6 +398,9 @@ describe("LinearMoveControl wiring (F-8)", () => {
     expect(
       container.querySelector('[data-testid="board-linear-move-target"]')?.textContent,
     ).toContain("conflicts with another column");
+    // The Save above legitimately called onSave; clear it so the invalid-save
+    // assertion below only observes the second half.
+    onSave.mockClear();
     overrides = { done: "Shipped" };
     await render();
     const doneInput = container.querySelector<HTMLInputElement>(
