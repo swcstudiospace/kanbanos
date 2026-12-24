@@ -665,15 +665,26 @@ export class AiSdkModelExecution {
                   connect: {
                     lookup: (
                       _hostname: string,
-                      lookupOptions: { all?: boolean },
+                      lookupOptions: { all?: boolean; family?: number; hints?: number },
                       callback: (...args: unknown[]) => void,
                     ) => {
-                      const firstPinned = pinned[0];
+                      // Round-2 F-3: honor the requested family — a
+                      // dual-stack pinned set must not hand an IPv4
+                      // address to an IPv6-constrained lookup (or vice
+                      // versa). `hints` alone is not a family constraint.
+                      const wantedFamily =
+                        lookupOptions?.family === 4 || lookupOptions?.family === 6
+                          ? lookupOptions.family
+                          : undefined;
+                      const candidates = wantedFamily
+                        ? pinned.filter((entry) => entry.family === wantedFamily)
+                        : pinned;
+                      const firstPinned = candidates[0];
                       if (!firstPinned) {
                         callback(new Error("供应商请求 DNS 未钉住校验地址"));
                         return;
                       }
-                      if (lookupOptions.all) callback(null, pinned);
+                      if (lookupOptions?.all) callback(null, candidates);
                       else callback(null, firstPinned.address, firstPinned.family);
                     },
                   },
@@ -682,7 +693,39 @@ export class AiSdkModelExecution {
               // F-5: undici fetch honors `dispatcher`; global spec fetch may drop it.
               pinnedFetch: async (pinnedUrl: string, pinnedInit: RequestInit) => {
                 const undici = await loadUndici();
-                return undici.fetch(pinnedUrl, pinnedInit);
+                // Round-2 F-4: never forward a Request as init — undici
+                // treats it as a RequestInit dictionary and copies/tees
+                // the body. Flatten to a plain init (spool body +
+                // dispatcher + extension expandos) first.
+                const plainInit: RequestInit & Record<string, unknown> =
+                  pinnedInit instanceof Request
+                    ? (() => {
+                        const src = pinnedInit as Request & Record<string, unknown>;
+                        const plain: RequestInit & Record<string, unknown> = {
+                          method: src.method,
+                          headers: src.headers,
+                          signal: src.signal ?? undefined,
+                          redirect: src.redirect,
+                          credentials: src.credentials,
+                          cache: src.cache,
+                          mode: src.mode,
+                          referrer: src.referrer,
+                          referrerPolicy: src.referrerPolicy,
+                          integrity: src.integrity,
+                          keepalive: src.keepalive,
+                        };
+                        const bodyValue = src.body ?? undefined;
+                        if (bodyValue != null) plain.body = bodyValue;
+                        for (const key of Object.keys(src)) {
+                          if (!(key in plain)) plain[key] = src[key];
+                        }
+                        if (bodyValue instanceof ReadableStream && plain.duplex === undefined) {
+                          plain.duplex = "half";
+                        }
+                        return plain;
+                      })()
+                    : (pinnedInit as RequestInit & Record<string, unknown>);
+                return undici.fetch(pinnedUrl, plainInit);
               },
             }),
       });

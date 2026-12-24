@@ -649,14 +649,44 @@ async function dispatchFetch(
       } catch {
         // Read-only accessor; withInitOverrides already attached it.
       }
-      // F-4: fail closed unless the expando verifiably stuck — otherwise
-      // pinnedFetch would run without the dispatcher and re-resolve DNS unpinned.
-      if ((init as RequestInit & { dispatcher?: unknown }).dispatcher !== dispatcher) {
-        throw new Error(`供应商请求 dispatcher 无法兑现 DNS 钉住: ${urlLabelForError(url)}`);
-      }
+      // F-4 (round 2): hand pinnedFetch a plain init carrying the
+      // spool-wrapped body and dispatcher — never the Request itself:
+      // undici fetch treats a Request passed as init as a RequestInit
+      // dictionary, copying/teeing its body stream instead of consuming
+      // it through internal state, and the dispatcher expando can be lost.
       if (!options.pinnedFetch)
         throw new Error(`供应商请求 dispatcher 无法兑现 DNS 钉住: ${urlLabelForError(url)}`);
-      return options.pinnedFetch(url, init as unknown as RequestInit);
+      const source = init as Request & Record<string, unknown>;
+      const plainInit: RequestInit & Record<string, unknown> = {
+        method: source.method,
+        headers: source.headers,
+        signal: source.signal ?? undefined,
+        redirect: source.redirect,
+        credentials: source.credentials,
+        cache: source.cache,
+        mode: source.mode,
+        referrer: source.referrer,
+        referrerPolicy: source.referrerPolicy,
+        integrity: source.integrity,
+        keepalive: source.keepalive,
+        dispatcher,
+      };
+      const bodyValue = source.body ?? undefined;
+      if (bodyValue != null) plainInit.body = bodyValue;
+      for (const key of ["scheduler", "priority", "window", "proxy", "duplex"] as const) {
+        const value = source[key];
+        if (value !== undefined && plainInit[key] === undefined) plainInit[key] = value;
+      }
+      for (const key of Object.keys(source)) {
+        if (!(key in plainInit)) plainInit[key] = source[key];
+      }
+      if (bodyValue instanceof ReadableStream && plainInit.duplex === undefined) {
+        plainInit.duplex = "half";
+      }
+      if ((plainInit as { dispatcher?: unknown }).dispatcher !== dispatcher) {
+        throw new Error(`供应商请求 dispatcher 无法兑现 DNS 钉住: ${urlLabelForError(url)}`);
+      }
+      return options.pinnedFetch(url, plainInit as RequestInit);
     }
     if (options.pinnedFetch) return options.pinnedFetch(url, init);
     throw new Error(`供应商请求 dispatcher 无法兑现 DNS 钉住: ${urlLabelForError(url)}`);
@@ -1537,6 +1567,27 @@ function hopDeadlineSignal(init: RequestInit): AbortSignal | undefined {
   return caller ?? deadline;
 }
 
+/**
+ * Round-2 F-2: a pin derived from the initial request (undefined
+ * configuredBasePath -> first segment) or from the broad inference
+ * allowlist (root/empty base) is not a configured service boundary:
+ * a same-origin sibling service on a shared/multi-tenant origin can
+ * sit under it. Such pins still bound redirects, but a path-changing
+ * hop under them is a credential crossing (strip sensitive headers,
+ * do not replay the body) — only a defined non-root configured base
+ * (e.g. /tenantA/v1) establishes the deeper boundary that retains them.
+ */
+function isDerivedBasePathPin(configuredBasePath: string | undefined): boolean {
+  if (configuredBasePath === undefined) return true;
+  const decoded = decodePathFully(configuredBasePath);
+  return decoded === null || decoded.replace(/\/+$/, "") === "";
+}
+
+function normalizedPathnameForPin(pathname: string): string {
+  const decoded = decodePathFully(pathname);
+  return (decoded ?? pathname).replace(/\\/g, "/").replace(/\/+$/, "");
+}
+
 export function assertValidLocalRedirectTarget(currentUrl: string, location: string, configuredBasePath?: string, configuredOrigin?: string): string {
   const resolved = new URL(location, currentUrl);
   if (resolved.username || resolved.password) {
@@ -1674,7 +1725,10 @@ export async function fetchLocalProviderUrl(
       void normalizedPath;
       const credentialCrossing =
         normalizeOriginForPin(new URL(current).origin) !==
-        normalizeOriginForPin(new URL(previousUrl).origin);
+          normalizeOriginForPin(new URL(previousUrl).origin) ||
+        (isDerivedBasePathPin(options.configuredBasePath) &&
+          normalizedPathnameForPin(new URL(current).pathname) !==
+            normalizedPathnameForPin(new URL(previousUrl).pathname));
       const replay = await initAfterRedirectWithReplay(currentInit, response.status, credentialCrossing, reusableBody);
       currentInit = replay.init;
       reusableBody = replay.reusableBody;
@@ -1814,8 +1868,18 @@ export async function fetchProviderUrl(
       }
       const crossOrigin =
         normalizeOriginForPin(resolved.origin) !== normalizeOriginForPin(new URL(current).origin);
+      // Round-2 F-2: under a derived/root pin (undefined configuredBasePath
+      // or a root base resolved to the inference allowlist), a
+      // path-changing same-origin hop may be a sibling service on a
+      // shared origin — treat it as a credential crossing so sensitive
+      // headers are stripped and the spooled body is not replayed.
+      const credentialCrossing =
+        crossOrigin ||
+        (isDerivedBasePathPin(options.configuredBasePath) &&
+          normalizedPathnameForPin(resolved.pathname) !==
+            normalizedPathnameForPin(new URL(current).pathname));
       current = resolved.toString();
-      const replay = await initAfterRedirectWithReplay(currentInit, response.status, crossOrigin, reusableBody);
+      const replay = await initAfterRedirectWithReplay(currentInit, response.status, credentialCrossing, reusableBody);
       currentInit = replay.init;
       reusableBody = replay.reusableBody;
     }

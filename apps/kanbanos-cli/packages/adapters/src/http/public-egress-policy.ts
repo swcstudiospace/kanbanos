@@ -48,13 +48,32 @@ export function createPublicEgressLookup(
 
     resolvePublicEgressAddresses(new URL(url), hostname, dnsLookup, egressOptions).then(
       (addresses) => {
+        // Round-2 F-3 (same class as the undici Agent lookup): honor a
+        // family-constrained lookup instead of returning the first
+        // pinned address regardless of the requested family.
+        const wantedFamily =
+          typeof lookupOptions === "object" &&
+          lookupOptions !== null &&
+          ((lookupOptions as { family?: unknown }).family === 4 ||
+            (lookupOptions as { family?: unknown }).family === 6)
+            ? (lookupOptions as { family: number }).family
+            : undefined;
+        const filtered = wantedFamily
+          ? addresses.filter((entry) => entry.family === wantedFamily)
+          : addresses;
+        if (filtered.length === 0) {
+          (done as (error: NodeJS.ErrnoException) => void)(
+            createEgressBlockedError(url, "HTTP public egress DNS lookup returned no addresses"),
+          );
+          return;
+        }
         if (wantsAll) {
           (
             done as (error: NodeJS.ErrnoException | null, addresses: DnsLookupAddress[]) => void
-          )(null, addresses);
+          )(null, filtered);
           return;
         }
-        const first = addresses[0];
+        const first = filtered[0];
         if (!first) {
           (done as (error: NodeJS.ErrnoException) => void)(
             createEgressBlockedError(url, "HTTP public egress DNS lookup returned no addresses"),

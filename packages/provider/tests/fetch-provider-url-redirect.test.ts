@@ -53,7 +53,9 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     }) as typeof fetch;
     const response = await fetchProviderUrl(undefined, "https://8.8.8.8/v1", streamingInit());
     expect(response.status).toBe(200);
-    expect(bodies).toEqual(["payload", "payload", "payload"]);
+    // Round-2 F-2: no configuredBasePath, so the pin is derived and
+    // path-changing hops are credential crossings — body not replayed.
+    expect(bodies).toEqual(["payload", "", ""]);
   });
 
   it("does not leak credentials or query secrets in URL error messages (F-1)", async () => {
@@ -945,7 +947,7 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     ).rejects.toThrow();
   });
 
-  it("retains credentials/body when a redirect only drops the trailing FQDN dot (F-2)", async () => {
+  it("strips credentials/body on a path-changing redirect under a derived pin, incl. multi-tenant sibling (round-2 F-2)", async () => {
     const seen: { auth: (string | null)[]; bodies: string[] } = { auth: [], bodies: [] };
     let hop = 0;
     globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
@@ -955,19 +957,19 @@ describe("fetchProviderUrl streaming redirect replay", () => {
       if (hop === 1) {
         return new Response(null, {
           status: 307,
-          headers: { location: "https://8.8.8.8/v1/next" },
+          headers: { location: "https://8.8.8.8/tenantA/sibling" },
         });
       }
       return new Response("ok", { status: 200 });
     }) as typeof fetch;
     const response = await fetchProviderUrl(
       undefined,
-      "https://8.8.8.8./v1",
+      "https://8.8.8.8./tenantA/v1/chat/completions",
       { method: "POST", headers: { Authorization: "Bearer [REDACTED]" }, body: "payload" },
     );
     expect(response.status).toBe(200);
-    expect(seen.auth).toEqual(["Bearer [REDACTED]", "Bearer [REDACTED]"]);
-    expect(seen.bodies).toEqual(["payload", "payload"]);
+    expect(seen.auth).toEqual(["Bearer [REDACTED]", null]);
+    expect(seen.bodies).toEqual(["payload", ""]);
   });
 
   it("preserves scheduler/priority/window through pinned dispatch (F-3)", async () => {
@@ -1027,7 +1029,7 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     expect(sourceCancelled).toBe(true);
   });
 
-  it("passes the pinned streaming Request itself to pinnedFetch so its body survives (F-4)", async () => {
+  it("passes a plain spool-wrapped init (not a Request) to pinnedFetch so its body/dispatcher survive (round-2 F-4)", async () => {
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
         controller.enqueue(new TextEncoder().encode("payload"));
@@ -1057,7 +1059,7 @@ describe("fetchProviderUrl streaming redirect replay", () => {
         pinnedFetch,
       },
     );
-    expect(seenIsRequest).toBe(true);
+    expect(seenIsRequest).toBe(false);
     expect(seenDispatcher).toBe(dispatcher);
     await expect(response.text()).resolves.toBe("payload");
   });
