@@ -107,6 +107,24 @@ describe("collectConnectorDisableAttempts (F-8 case variants)", () => {
       expect(collectConnectorDisableAttempts({ env }).filter((a) => a.id === "realm")).toHaveLength(1);
     }
   });
+
+  it("round-1 F-3: case-variant bulk and per-connector env keys audit as realm", () => {
+    expect(
+      collectConnectorDisableAttempts({ env: { kanbanos_disable_connectors: "realm" } }).filter(
+        (a) => a.id === "realm",
+      ),
+    ).toHaveLength(1);
+    expect(
+      collectConnectorDisableAttempts({
+        env: { Kanbanos_Disable_Connectors: "swarm", kanbanos_disable_connectors: "REALM" },
+      }).map((a) => a.id),
+    ).toEqual(["swarm", "realm"]);
+    expect(
+      collectConnectorDisableAttempts({ env: { kanbanos_disable_realm: "1" } }).filter(
+        (a) => a.id === "realm",
+      ),
+    ).toHaveLength(1);
+  });
 });
 
 describe("recordProtocolRealmDisableAttempts (entrypoint sink selection)", () => {
@@ -160,6 +178,20 @@ describe("recordProtocolRealmDisableAttemptsOnFailure (F-3 catch path)", () => {
     expect(recorded).toEqual(["env:KANBANOS_DISABLE_REALM"]);
     expect(warned).toEqual([["env:KANBANOS_DISABLE_REALM", false]]);
     expect(failures).toEqual([]);
+  });
+
+  it("round-1 F-4: undefined attempts (collector threw) fall back to collectAttempts", () => {
+    const warned: string[] = [];
+    expect(
+      recordProtocolRealmDisableAttemptsOnFailure({
+        attempts: undefined,
+        collectAttempts: () => attempts,
+        offHonoured: false,
+        warn: (source) => warned.push(source),
+        onFailure: () => undefined,
+      }),
+    ).toEqual(["env:KANBANOS_DISABLE_REALM"]);
+    expect(warned).toEqual(["env:KANBANOS_DISABLE_REALM"]);
   });
 
   it("swallows and reports a collection/recording failure instead of escaping the catch block", () => {

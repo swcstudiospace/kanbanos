@@ -1414,10 +1414,12 @@ export async function runKanbanOSProtocolAgent(
         // startup) so the catch retry can reference it even when
         // collectConnectorDisableAttempts itself throws (then undefined).
         let perSessionDisableAttempts: ReturnType<typeof collectConnectorDisableAttempts> | undefined;
-        try {
-          perSessionDisableAttempts = collectConnectorDisableAttempts({
+        const collectPerSessionDisableAttempts = () =>
+          collectConnectorDisableAttempts({
             env: appOptions.env as NodeJS.ProcessEnv | undefined,
           });
+        try {
+          perSessionDisableAttempts = collectPerSessionDisableAttempts();
           if (perSessionDisableAttempts.some((attempt) => attempt.id.toLowerCase() === "realm")) {
             recordProtocolRealmDisableAttempts({
               attempts: perSessionDisableAttempts,
@@ -1444,6 +1446,7 @@ export async function runKanbanOSProtocolAgent(
           // `onRecorded`, so the audit trail is neither lost nor duplicated.
           recordProtocolRealmDisableAttemptsOnFailure({
             attempts: perSessionDisableAttempts,
+            collectAttempts: collectPerSessionDisableAttempts,
             alreadyRecorded: recordedPerSessionRealmDisableAttempts,
             offHonoured: appRealmEnvPlan?.offHonoured ?? false,
             warn: warnPerSessionRealmDisableAttempt,

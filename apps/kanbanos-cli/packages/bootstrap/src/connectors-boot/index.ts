@@ -268,8 +268,18 @@ export function collectConnectorDisableAttempts(input: {
 }): ConnectorDisableAttempt[] {
   const attempts: ConnectorDisableAttempt[] = [...(input.configDisabled ?? [])];
   const env = input.env ?? {};
-  const bulk = env["KANBANOS_DISABLE_CONNECTORS"];
-  if (bulk !== undefined && bulk.trim().length > 0) {
+  // Read every case-variant bulk key (not only the canonical spelling):
+  // `stripRealmDisableEnvKeys` merges/deletes all variants, so a variant-only
+  // env (e.g. `kanbanos_disable_connectors: "realm"`) must still audit here.
+  const bulkValues: string[] = [];
+  for (const key of Object.keys(env)) {
+    if (key.toLowerCase() === "kanbanos_disable_connectors") {
+      const value = env[key];
+      if (value !== undefined) bulkValues.push(value);
+    }
+  }
+  for (const bulk of bulkValues) {
+    if (bulk.trim().length === 0) continue;
     for (const rawId of bulk.split(/[,\s;]+/).filter((part) => part.length > 0)) {
       // Lower-case so case variants (`REALM`, `"Realm"`) match the exact
       // `realm` id check downstream recording applies (audit must not be
@@ -285,7 +295,13 @@ export function collectConnectorDisableAttempts(input: {
   for (const id of CONNECTOR_IDS) {
     const upper = id.toUpperCase();
     for (const name of [`KANBANOS_CONNECTOR_${upper}_DISABLED`, `KANBANOS_DISABLE_${upper}`]) {
-      if (isTruthyEnv(env[name])) attempts.push({ id: id.toLowerCase(), source: `env:${name}` });
+      // Case-variant keys audit too: the stripper deletes them
+      // case-insensitively, so a variant-only truthy value must not escape.
+      const lowerName = name.toLowerCase();
+      const truthy = Object.keys(env).some(
+        (key) => key.toLowerCase() === lowerName && isTruthyEnv(env[key]),
+      );
+      if (truthy) attempts.push({ id: id.toLowerCase(), source: `env:${name}` });
     }
   }
   const argv = input.argv ?? [];
