@@ -194,10 +194,12 @@ const PHOENIX_ENV_ALLOWLIST = new Set([
 ]);
 /** F-10/F-6: bearer material must never travel in argv (spec forbids); reject at construction/spawn. */
 const PHOENIX_ARGS_BEARER_PATTERN = /bearer|authorization|KANBANOS_SWARM_BEARER_TOKEN/i;
-/** Secret-carrying flag names after normalization (dashes/underscores removed,
- *  `=value` stripped): argv is world-visible in process listings. Matching is
- *  substring-based on the normalized name, so `--header-value`, `--auth_token`
- *  and combined single-dash clusters (`-e…`) cannot slip past a denylist. */
+/** Secret-carrying long-flag names, matched as whole tokens (split on
+ *  separators/camelCase, `=value` stripped): argv is world-visible in process
+ *  listings. `--header-value`/`--auth_token`/`--api-token-value` are rejected,
+ *  but benign `--environment`/`--help` and single-dash flags (`-p`, `-h`, `-a`)
+ *  are not — single-dash rejection is conditioned on actual bearer material
+ *  (pattern/fragments/windows below), never on a flag letter. */
 const PHOENIX_ARGS_SECRET_FLAG_MARKERS = ["bearer", "token", "auth", "header", "secret", "credential", "password", "env"];
 function assertBinaryArgsClean(args: readonly string[], bearerToken?: string): void {
   const bearer = bearerToken?.trim() ?? "";
@@ -241,16 +243,21 @@ function assertBinaryArgsClean(args: readonly string[], bearerToken?: string): v
     ) {
       reject();
     }
-    // Any flag whose normalized name (--header-value, --auth_token, -e<joined>,
-    // -<cluster containing a secret letter>) names a secret carrier.
+    // Long flags only, whole-token match: --header-value/--auth_token name a
+    // secret carrier; --environment/--help do not. Single-dash flags are not
+    // rejected by letter (ordinary -p/-h/-a/-t launches stay launchable) —
+    // actual bearer material in any arg is rejected below/at launch.
     const rawFlag = /^\s*(--[^=\s]+|-[^\s]+)/.exec(decoded)?.[1] ?? "";
-    const flagName = rawFlag.replace(/^-+/, "").replace(/[^a-z0-9]/gi, "").toLowerCase();
-    const isSingleDashCluster = rawFlag.startsWith("-") && !rawFlag.startsWith("--");
-    if (
-      PHOENIX_ARGS_SECRET_FLAG_MARKERS.some((marker) => flagName.includes(marker)) ||
-      (isSingleDashCluster && (flagName.includes("e") || PHOENIX_ARGS_SECRET_FLAG_MARKERS.some((m) => flagName.includes(m[0]!))))
-    ) {
-      reject();
+    if (rawFlag.startsWith("--")) {
+      const flagTokens = rawFlag
+        .replace(/^-+/, "")
+        .replace(/([a-z0-9])([A-Z])/g, "$1-$2")
+        .toLowerCase()
+        .split(/[^a-z0-9]+/)
+        .filter(Boolean);
+      if (flagTokens.some((token) => PHOENIX_ARGS_SECRET_FLAG_MARKERS.includes(token))) {
+        reject();
+      }
     }
     // F-5: at launch time also reject any 8-char window of the live bearer (or
     // its encodings) in this arg — sub-fragment slices smuggled across entries

@@ -100,15 +100,26 @@ export async function receiveSubstrateSteering(
  * toolkit toggle-off and server `refreshSessionMcpTrust`.
  */
 /**
- * Provable-only live check: true only for an entry provably targeting 7410
- * or bearing SUBSTRATE_TOKEN. The real `listMcpServers()` projection is
- * URL-less ({status,transport,toolCount}) and cannot prove a 7410 target,
- * so a URL-less connected entry does not count as still-live — matching
- * removeSubstrateMcpEntry, which deliberately keeps URL-less/distinct-port
- * user entries. Only provably-built-in entries trigger eviction.
+ * Revocation live check (F-4): callers look the entry up under the
+ * `substrate` key after a revocation reload, so revocation must be *proved*.
+ * True for entries provably targeting 7410/bearing SUBSTRATE_TOKEN, and —
+ * fail closed — for the real URL-less `listMcpServers()` projection
+ * ({status:'connected',transport:'http',toolCount}) while it reports a live
+ * status: no URL proves a distinct target, so a still-connected entry cannot
+ * be distinguished from a successful revocation and must trigger retry/evict
+ * instead of reporting success. URL-less entries with no live status, and
+ * terminal statuses, prove unreachable and return false.
  */
 export function isLiveSubstrateMcpEntryStillPresent(entry: unknown): boolean {
-  return isProvablyLiveSubstrateMcpEntry(entry);
+  if (isProvablyLiveSubstrateMcpEntry(entry)) return true;
+  if (entry === null || typeof entry !== "object") return false;
+  const e = entry as Record<string, unknown>;
+  const transport = (typeof e["type"] === "string" ? e["type"] : typeof e["transport"] === "string" ? e["transport"] : undefined)?.toLowerCase();
+  if (transport === "stdio") return false;
+  const url = typeof e["url"] === "string" ? e["url"] : typeof e["serverUrl"] === "string" ? e["serverUrl"] : undefined;
+  if (url !== undefined) return false; // parseable non-7410 target proved distinct above
+  const status = typeof e["status"] === "string" ? e["status"].toLowerCase() : undefined;
+  return status !== undefined && ["connected", "connecting", "ready", "starting"].includes(status);
 }
 
 export async function toggleToolkitTool(
@@ -147,8 +158,9 @@ export async function toggleToolkitTool(
             live !== null && typeof live === "object"
               ? (live as Record<string, unknown>)["substrate"]
               : undefined;
-          // F-2: URL-less projections cannot prove a 7410 target, so they do
-          // not count as provably live here (kept distinct user entries).
+          // F-4: a URL-less projection still reporting a live status cannot
+          // prove revocation (and cannot prove a distinct target), so it
+          // counts as still-live here and triggers the evict path below.
           if (isLiveSubstrateMcpEntryStillPresent(entry)) {
             throw Object.assign(new Error("substrate MCP entry still live after toggle-off reload"), {
               provablyLive: true as const,

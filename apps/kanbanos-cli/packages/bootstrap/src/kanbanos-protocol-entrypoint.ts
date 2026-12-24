@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { createNodePluginAdapter } from "@kanbanos/adapters/plugins";
 import {
   REALM_ENV_KEY,
@@ -1448,6 +1447,27 @@ export async function runKanbanOSProtocolAgent(
   // F-9: globally monotonic epochs — a reused sessionId never reissues an old
   // epoch value, so stale endSession/evict calls are always detectable.
   let substrateEpochCounter = 0;
+  // F-1: a hung MCP-trust refresh must become a failure (retry/backoff/evict
+  // path), not wedge the session forever behind an await with no timer.
+  const SUBSTRATE_MCP_TRUST_TIMEOUT_MS = 30_000;
+  const withSubstrateTimeout = async (op: Promise<void> | undefined): Promise<void> => {
+    if (op === undefined) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        op,
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(
+            () => reject(new Error("substrate MCP trust refresh timed out")),
+            SUBSTRATE_MCP_TRUST_TIMEOUT_MS,
+          );
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  };
   const substrateRegistry = new SubstrateSessionRegistry({
     enabled: () => substrateEnabledFlag,
     // F-43: host-supplied env (same channel as KANBANOS_SUBSTRATE_ENABLED / connector boot) wins over process.env.
@@ -1489,7 +1509,7 @@ export async function runKanbanOSProtocolAgent(
       // logging alone kept the stale token-bearing entry reachable indefinitely.
       void (async () => {
         try {
-          await serverForCleanup?.refreshSessionMcpTrust(status.sessionId);
+          await withSubstrateTimeout(serverForCleanup?.refreshSessionMcpTrust(status.sessionId));
         } catch (error) {
           logger.warn("Substrate session MCP trust refresh failed; retrying once", {
             event: "kanbanos_protocol.substrate.mcp_trust_refresh_failed",
@@ -1498,7 +1518,7 @@ export async function runKanbanOSProtocolAgent(
           });
           if (!isCurrent()) return;
           try {
-            await serverForCleanup?.refreshSessionMcpTrust(status.sessionId);
+            await withSubstrateTimeout(serverForCleanup?.refreshSessionMcpTrust(status.sessionId));
           } catch (retryError) {
             if (!isCurrent()) return;
             logger.warn("Substrate session MCP trust refresh retry failed", {
@@ -1511,7 +1531,7 @@ export async function runKanbanOSProtocolAgent(
               // flip it back so the next publish retries; on success keep `false`
               // so publishes for the evicted session do not refresh a deleted session.
               try {
-                await serverForCleanup?.evictSessionForFailedMcpRevocation(status.sessionId, epoch);
+                await withSubstrateTimeout(serverForCleanup?.evictSessionForFailedMcpRevocation(status.sessionId, epoch));
                 // Only clean markers still owned by this closure: a reused
                 // sessionId may have registered (new epoch/trusted=true) during
                 // the eviction await; deleting then would erase its markers.
@@ -1550,7 +1570,7 @@ export async function runKanbanOSProtocolAgent(
                   if (substrateMcpEpochBySession.get(status.sessionId) !== epoch) return;
                   void (async () => {
                     try {
-                      await serverForCleanup?.refreshSessionMcpTrust(status.sessionId);
+                      await withSubstrateTimeout(serverForCleanup?.refreshSessionMcpTrust(status.sessionId));
                     } catch (retryError) {
                       if (substrateMcpEpochBySession.get(status.sessionId) !== epoch) return;
                       const failureKey = `${retryError instanceof Error ? retryError.name : typeof retryError}:${retryError instanceof Error ? retryError.message : String(retryError)}`;
@@ -2172,11 +2192,14 @@ export async function runKanbanOSProtocolAgent(
             shadowedBuiltins: [...aggregate.shadowedBuiltins],
           });
         }
-        // F-5: resolve the session id here, once, so the env getter below never
-        // depends on appOptions.sessionId being assigned (or mutable) after creation.
-        const resolvedSessionId = appOptions.sessionId ?? randomUUID();
-        return createKanbanOSApp({
-          sessionId: resolvedSessionId,
+        // F-2: never fabricate a session id for the env getter below. The
+        // holder starts at any caller-supplied id and is filled from the
+        // created app's own sessionId once creation resolves, so the getter
+        // reads the app's eventual (real SessionStart) id live. Until then it
+        // fails closed ("0") — explicitly, not deferred to a synthetic UUID
+        // that no registry session will ever match.
+        let liveSessionId: string | undefined = appOptions.sessionId;
+        const createdApp = await createKanbanOSApp({
           ...applyProtocolProviderRegistry(
             applyProtocolPresentationSurface(appOptionsWithPerSessionRealmPlugin, presentationSurface),
             activeProviderRegistryRuntime.runtime.registryService,
@@ -2220,11 +2243,14 @@ export async function runKanbanOSProtocolAgent(
               // bare toggle — otherwise a squatter on 7410 becomes a trusted MCP server.
               // F-62/F-75: without this session's own verified attach, fail closed —
               // never inherit another session's verified attach (hasVerifiedAttach()
-              // with no argument). An app created before its sessionId is known
-              // (F-69) likewise gets no entry until its own session verifies.
+              // with no argument). An app whose sessionId is not yet resolved
+              // (F-69/F-2) fails closed until the created app supplies its real
+              // id via liveSessionId, then gates on its own verification.
               get: () => {
                 if (!substrateEnabledFlag) return "0";
-                const sid = resolvedSessionId;
+                // Live read of the created app's eventual sessionId (F-2);
+                // unresolved yet => fail closed.
+                const sid = liveSessionId ?? appOptions.sessionId;
                 if (sid === undefined || substrateRegistry.getStatus(sid) === undefined) return "0";
                 return substrateRegistry.hasVerifiedAttach(sid) ? "1" : "0";
               },
@@ -2252,42 +2278,8 @@ export async function runKanbanOSProtocolAgent(
           sourceTitle: "electron",
           onToolExecResource: (params) =>
             connection.send({ method: kanbanosProtocolNotifications.toolExecResource, params }),
-          });
-        } catch (error) {
-          // F-3: session creation failed — release its per-session plugin now
-          // instead of leaking it until process shutdown.
-          if (perSessionRealmPlugin !== undefined) {
-            // Bounded close (like the cleared-plugin and shutdown-sweep
-            // paths): a close that never settles must not hang session
-            // creation or mask the original error; on timeout the pending
-            // close stays registered for the startup `finally` sweep.
-            await disposePerSessionRealmPlugin(sessionRealmPlugins, perSessionRealmPlugin, (failure) => {
-              logger.warn("Per-session Realm plugin close after failed session creation failed", {
-                event: "kanbanos_protocol.realm_env.per_session_plugin_close_failed",
-                module: "bootstrap.kanbanos_protocol",
-                errorType: failure instanceof Error ? failure.name : typeof failure,
-              });
-            }, { closeTimeoutMs: 1000 });
-          }
-          throw error;
-        }
-        // F-3: release the per-session plugin when this session ends, not only
-        // in the startup `finally` (which remains the backstop for sessions
-        // closed by process shutdown without an app close).
-        if (perSessionRealmPlugin !== undefined) {
-          bindPerSessionRealmPluginToAppClose({
-            app: createdApp,
-            sessionRealmPlugins,
-            plugin: perSessionRealmPlugin,
-            onError: (failure) => {
-              logger.warn("Per-session Realm plugin close failed", {
-                event: "kanbanos_protocol.realm_env.per_session_plugin_close_failed",
-                module: "bootstrap.kanbanos_protocol",
-                errorType: failure instanceof Error ? failure.name : typeof failure,
-              });
-            },
-          });
-        }
+        });
+        liveSessionId = createdApp.sessionId;
         return createdApp;
       },
       pluginPreparation,

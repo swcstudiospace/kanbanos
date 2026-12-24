@@ -49,10 +49,16 @@ export const SUBSTRATE_MAX_SEEN_REQUEST_IDS = 512;
  * prepare re-reads the live verified-attach getter on every snapshot read /
  * (re)connect) must stay short: 1s bounds how long an already-prepared
  * session can reach a squatter that took 7410 after the genuine Substrate
- * exited, instead of the previous full 30s (then 5s). The auto-merged entry
- * deliberately carries no bearer (F-31), so no per-call credential exists;
- * this short re-verification bound is the mitigation, and prepare re-reads
- * this freshness gate on every snapshot read/(re)connect.
+ * exited, instead of the previous full 30s (then 5s). Note the enforced
+ * worst case is wider than the 1s schedule: `#isFreshlyVerified` deliberately
+ * retains the last proof while a re-verification is genuinely in flight, up
+ * to `interval + SUBSTRATE_PROBE_TIMEOUT_MS + 3*SUBSTRATE_REGISTER_TIMEOUT_MS`
+ * (19s at defaults) — a responder that accepts the probe and stalls keeps
+ * trust for that long, not 1s; with no re-verification in flight the bound
+ * is exactly the 1s interval. The auto-merged entry deliberately carries no
+ * bearer (F-31), so no per-call credential exists; this re-verification
+ * bound is the mitigation, and prepare re-reads this freshness gate on every
+ * snapshot read/(re)connect.
  */
 export const SUBSTRATE_REVERIFY_INTERVAL_MS = 1_000;
 const DEFAULT_RETRY_INITIAL_MS = 1_000;

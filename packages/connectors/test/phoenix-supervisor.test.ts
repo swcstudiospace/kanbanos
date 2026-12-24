@@ -360,9 +360,15 @@ describe("PhoenixSupervisor", () => {
     }
   });
 
-  it("F-5: underscore/combined/header-value flag forms are rejected at construction", () => {
-    for (const binaryArgs of [["--header-value=abc"], ["--auth_token=abc"], ["--api-token-value"], ["-eFOO=bar"], ["-xetoken"]]) {
+  it("F-5: underscore/combined/header-value long-flag forms are rejected at construction", () => {
+    for (const binaryArgs of [["--header-value=abc"], ["--auth_token=abc"], ["--api-token-value"], ["-eKANBANOS_SWARM_BEARER_TOKEN=x"]]) {
       expect(() => new PhoenixSupervisor({ binaryPath: process.execPath, binaryArgs }), JSON.stringify(binaryArgs)).toThrow(/binaryArgs/);
+    }
+  });
+
+  it("F-3: benign single-dash and long flags are launchable (no letter-based rejection)", () => {
+    for (const binaryArgs of [["-p", "4041"], ["-h"], ["-a"], ["-t"], ["-eFOO=bar"], ["-xetoken"], ["--environment=prod"], ["--help"]]) {
+      expect(() => new PhoenixSupervisor({ binaryPath: process.execPath, binaryArgs }), JSON.stringify(binaryArgs)).not.toThrow();
     }
   });
 
