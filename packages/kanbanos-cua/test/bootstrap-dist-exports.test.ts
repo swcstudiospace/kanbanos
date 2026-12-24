@@ -8,10 +8,11 @@
 // validation matrix (endpoint/token/no-store-on-failure, toolkit toggle)
 // against the built dist code consumers resolve — src-only coverage in
 // phase8-scenarios.test.ts cannot catch a divergent dist build. A missing
-// or partial dist fails everywhere (in CI @kanbanos/bootstrap is built
-// before this project); KANBANOS_SKIP_BOOTSTRAP_DIST_CHECK=1 is the
-// explicit local opt-out and is never honored in CI. The exports-shape
-// test always runs.
+// or partial dist fails the assertions below in any run that reaches them;
+// local runs may opt out explicitly via KANBANOS_SKIP_BOOTSTRAP_DIST_CHECK=1
+// (the exports-shape test always runs). Note: the cua-placeholder project
+// is not part of the CI test job (ci.yml test runs architecture+engineering
+// projects), so this guards local/aggregate runs rather than PR CI.
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
