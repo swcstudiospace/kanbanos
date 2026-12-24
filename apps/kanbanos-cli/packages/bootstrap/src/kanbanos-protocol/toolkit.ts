@@ -108,10 +108,19 @@ export async function receiveSubstrateSteering(
  * provably targeting loopback 7410 — `isBuiltInSubstrateMcpEntry` — evicts.
  */
 export function isLiveSubstrateMcpEntryStillPresent(entry: unknown): boolean {
-  // Provable-only (F-4): URL-less listMcpServers projections carry no port, so
-  // a distinct-port user entry is indistinguishable from the built-in one and
-  // must never evict the whole session. Only a URL provably targeting 7410 counts.
-  return isProvablyLiveSubstrateMcpEntry(entry);
+  if (isProvablyLiveSubstrateMcpEntry(entry)) return true;
+  if (entry === null || typeof entry !== "object") return false;
+  const e = entry as Record<string, unknown>;
+  const transport = (typeof e["type"] === "string" ? e["type"] : typeof e["transport"] === "string" ? e["transport"] : undefined)?.toLowerCase();
+  if (transport === "stdio") return false;
+  if (typeof e["url"] === "string" || typeof e["serverUrl"] === "string") return false;
+  // Real listMcpServers() projection is URL-less ({status,transport,toolCount}):
+  // a still-connected http entry after a revocation reload cannot prove
+  // revocation, so fail closed (retry/evict, applied=false) instead of the
+  // vacuous provable-only false. Terminal statuses prove it is not live.
+  const status = typeof e["status"] === "string" ? e["status"] : undefined;
+  if (status === "disconnected" || status === "failed" || status === "disabled" || status === "untrusted") return false;
+  return transport === "http" || status === "connected" || status === "connecting";
 }
 
 export async function toggleToolkitTool(
@@ -169,7 +178,7 @@ export async function toggleToolkitTool(
             void (async () => {
               for (const delayMs of [25, 50, 100]) {
                 await new Promise((r) => setTimeout(r, delayMs));
-                if (!context.sessions.has(sessionId)) return;
+                if (context.sessions.get(sessionId) !== record) return;
                 try {
                   if (record.app.reloadWorkspaceMcpTrust === undefined || typeof record.app.listMcpServers !== "function") continue;
                   await record.app.reloadWorkspaceMcpTrust();
@@ -178,7 +187,7 @@ export async function toggleToolkitTool(
                   if (!isLiveSubstrateMcpEntryStillPresent(e2)) return; // revocation proved
                 } catch { /* keep retrying */ }
               }
-              if (!context.sessions.has(sessionId)) return;
+              if (context.sessions.get(sessionId) !== record) return;
               try { context.substrate?.endSession?.(sessionId); } catch { /* eviction continues */ }
               context.sessions.delete(sessionId);
               try { abortMcpUiToolCallsForSession(sessionId); clearMcpUiAppToolsForSession(context, sessionId); } catch { /* eviction continues */ }

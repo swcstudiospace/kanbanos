@@ -32,7 +32,7 @@ export function isBuiltInSubstrateMcpEntry(value: unknown): boolean {
   const url = entryUrl(entry);
   if (url !== undefined) return urlTargets7410(url);
   if (entry["bearerTokenEnvVar"] === SUBSTRATE_TOKEN_ENV_VAR_NAME) return true;
-  return entryTransport(entry) === "http"; // URL-less http config cannot prove a distinct port
+  return false; // URL-less http config cannot prove a 7410 target (provable-only): kept
 }
 
 /** Live-projection predicate: provable-only. URL-less projections (the real

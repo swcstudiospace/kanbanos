@@ -1015,33 +1015,6 @@ export function mergeSubstrateMcpEntry<T extends { readonly type: string }>(
  * entries (stdio, or http to a non-7410 address) are kept. For live-status projections
  * without a URL, non-stdio transport cannot prove distinctness, so it is evictable.
  */
-function isLoopback7410Hostname(rawHostname: string): boolean {
-  const hostname = rawHostname.toLowerCase().replace(/\]+$/, "").replace(/\[[^\]]*\]$/, (m) => m).replace(/^\[/, "").replace(/\]$/, "").replace(/\.+$/, "");
-  // F-7: RFC 6761 — any *.localhost name (e.g. foo.localhost) also resolves to loopback.
-  if (hostname === "127.0.0.1" || hostname === "localhost" || hostname.endsWith(".localhost") || hostname === "::1" || hostname === "0:0:0:0:0:0:0:1" || hostname === "0.0.0.0") return true;
-  // F-6: IPv4-mapped IPv6 spellings (::ffff:127.0.0.1, ::ffff:7f00:1, expanded forms) are loopback too.
-  if (hostname.includes(":")) {
-    const lastColon = hostname.lastIndexOf(":");
-    const tail = hostname.slice(lastColon + 1);
-    const mappedDotted = /^0:0:0:0:0:ffff:(.+)$/.test(hostname) ? hostname.slice("0:0:0:0:0:ffff:".length) : hostname.startsWith("::ffff:") ? hostname.slice("::ffff:".length) : undefined;
-    if (mappedDotted !== undefined) {
-      if (mappedDotted === "127.0.0.1" || mappedDotted === "7f00:1" || mappedDotted === "7f00:0001") return true;
-    }
-    if (tail.includes(".")) {
-      // Embedded dotted quad at the end (e.g. ::ffff:127.0.0.1 after URL normalization splits differ).
-      const dotted = hostname.slice(hostname.lastIndexOf(":") + 1);
-      if (dotted === "127.0.0.1" && /(^|:)ffff:$/i.test(hostname.slice(0, hostname.lastIndexOf(":")))) return true;
-    }
-    // Fully expanded mapped form: 0:0:0:0:0:ffff:7f00:1
-    if (/^0:0:0:0:0:ffff:7f00:0*1$/.test(hostname)) return true;
-  }
-  if (/^\d+$/.test(hostname)) return Number.parseInt(hostname, 10) === 2130706433; // 127.0.0.1 as uint32
-  if (/^0x[0-9a-f]+$/.test(hostname)) return Number.parseInt(hostname, 16) === 0x7f000001;
-  const parts = hostname.split(".");
-  // Shortened dotted-quad spellings the resolver/client may accept (127.1, 127.0.1).
-  return parts.length >= 2 && parts.length <= 4 && parts[0] === "127" && parts.every((p) => /^\d+$/.test(p));
-}
-
 export function isBuiltInSubstrateMcpEntry(value: unknown): boolean {
   if (value === null || typeof value !== "object") return false;
   const entry = value as Record<string, unknown>;
@@ -1062,17 +1035,17 @@ export function isBuiltInSubstrateMcpEntry(value: unknown): boolean {
       // entry on the substrate port itself (any host, e.g. a DNS/hosts name
       // resolving to 127.0.0.1:7410), which must not present the token to a
       // 7410 squatter after toggle-off.
-      void bearer; void isLoopback7410Hostname;
+      void bearer;
       return parsed.port === "7410"; // F-5: any host on 7410 may resolve to loopback
     } catch {
       // F-3: mirror adapters config-source fallback exactly, incl. IPv4-mapped forms.
       // Unparseable + bearer on a 7410-looking string cannot prove distinctness.
-      return /(127\.0\.0\.1\.?|127\.\d+|localhost\.+|0\.0\.0\.0|\[?::1\]?|0:0:0:0:0:0:0:1|::ffff:(127\.0\.0\.1|7f00:0*1)|0:0:0:0:0:ffff:7f00:0*1|2130706433|0x7f000001)[:/][^\s]*7410/.test(url) || (/7410/.test(url) && /(127\.|localhost|::1|::ffff:7f00:|2130706433|0x7f000001)/i.test(url)) || (bearer && /7410/.test(url));
+      return url.includes("7410") || /(127\.0\.0\.1\.?|127\.\d+|localhost\.+|0\.0\.0\.0|\[?::1\]?|0:0:0:0:0:0:0:1|::ffff:(127\.0\.0\.1|7f00:0*1)|0:0:0:0:0:ffff:7f00:0*1|2130706433|0x7f000001)[:/][^\s]*7410/.test(url) || (/7410/.test(url) && /(127\.|localhost|::1|::ffff:7f00:|2130706433|0x7f000001)/i.test(url)) || (bearer && /7410/.test(url));
     }
   }
   // URL-less config (F-5): bearer or http transport cannot prove a distinct port, so evictable at config level.
   if (bearer) return true;
-  if (transport !== undefined && transport.toLowerCase() === "http") return true;
+  if (transport !== undefined && transport.toLowerCase() === "http") return false; // URL-less http cannot prove 7410 (provable-only, matches shared canonical)
   // F-3: URL-less entries (the real listMcpServers() McpServerStatus projection
   // {status,transport,toolCount} and {type:'http'} without url) prove nothing: a
   // user-defined substrate entry on a distinct non-7410 port is indistinguishable

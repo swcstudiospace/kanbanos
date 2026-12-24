@@ -110,32 +110,6 @@ export function createMcpConfigSourceRegistry(
  * entry provably targeting loopback 7410 or bearing `SUBSTRATE_TOKEN` is
  * stripped on prepare failure. Distinct-port (e.g. 9999) and URL-less
  * user-defined entries are kept, matching the provable-only removal policy. */
-/** Mirror of connectors `isLoopback7410Hostname` (no connectors dependency here):
- * WHATWG serializes IPv4-mapped IPv6 as ::ffff:7f00:1 (never ::ffff:127.0.0.1),
- * expanded forms occur, and any number of trailing dots (localhost../foo.localhost..)
- * must be stripped before the *.localhost check. */
-function isLoopback7410Hostname(rawHostname: string): boolean {
-  const hostname = rawHostname.toLowerCase().replace(/\]+$/, "").replace(/\[[^\]]*\]$/, (m) => m).replace(/^\[/, "").replace(/\]$/, "").replace(/\.+$/, "");
-  if (hostname === "127.0.0.1" || hostname === "localhost" || hostname.endsWith(".localhost") || hostname === "::1" || hostname === "0:0:0:0:0:0:0:1" || hostname === "0.0.0.0") return true;
-  if (hostname.includes(":")) {
-    const lastColon = hostname.lastIndexOf(":");
-    const tail = hostname.slice(lastColon + 1);
-    const mappedDotted = /^0:0:0:0:0:ffff:(.+)$/.test(hostname) ? hostname.slice("0:0:0:0:0:ffff:".length) : hostname.startsWith("::ffff:") ? hostname.slice("::ffff:".length) : undefined;
-    if (mappedDotted !== undefined) {
-      if (mappedDotted === "127.0.0.1" || mappedDotted === "7f00:1" || mappedDotted === "7f00:0001") return true;
-    }
-    if (tail.includes(".")) {
-      const dotted = hostname.slice(hostname.lastIndexOf(":") + 1);
-      if (dotted === "127.0.0.1" && /(^|:)ffff:$/i.test(hostname.slice(0, hostname.lastIndexOf(":")))) return true;
-    }
-    if (/^0:0:0:0:0:ffff:7f00:0*1$/.test(hostname)) return true;
-  }
-  if (/^\d+$/.test(hostname)) return Number.parseInt(hostname, 10) === 2130706433;
-  if (/^0x[0-9a-f]+$/.test(hostname)) return Number.parseInt(hostname, 16) === 0x7f000001;
-  const parts = hostname.split(".");
-  return parts.length >= 2 && parts.length <= 4 && parts[0] === "127" && parts.every((p) => /^\d+$/.test(p));
-}
-
 function isProvablyBuiltInSubstrateEntry(entry: Record<string, unknown> | undefined): boolean {
   if (entry === undefined) return false;
   const transport =
@@ -155,14 +129,14 @@ function isProvablyBuiltInSubstrateEntry(entry: Record<string, unknown> | undefi
   // Canonical mirror of connectors isBuiltInSubstrateMcpEntry: parseable
   // distinct-port URLs are kept even with a SUBSTRATE_TOKEN bearer (user
   // entry wins); loopback:7410, or bearer on port 7410 (any host), strips.
-  if (url === undefined) return bearer || transport?.toLowerCase() === "http";
+  if (url === undefined) return bearer;
   try {
     const parsed = new URL(url);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
-    void bearer; void isLoopback7410Hostname;
+    void bearer;
     return parsed.port === "7410";
   } catch {
-    return /(127\.0\.0\.1\.?|127\.\d+|localhost\.+|0\.0\.0\.0|\[?::1\]?|0:0:0:0:0:0:0:1|::ffff:(127\.0\.0\.1|7f00:0*1)|0:0:0:0:0:ffff:7f00:0*1|2130706433|0x7f000001)[:/][^\s]*7410/.test(url) || (/7410/.test(url) && /(127\.|localhost|::1|::ffff:7f00:|2130706433|0x7f000001)/i.test(url)) || (bearer && /7410/.test(url));
+    return url.includes("7410") || /(127\.0\.0\.1\.?|127\.\d+|localhost\.+|0\.0\.0\.0|\[?::1\]?|0:0:0:0:0:0:0:1|::ffff:(127\.0\.0\.1|7f00:0*1)|0:0:0:0:0:ffff:7f00:0*1|2130706433|0x7f000001)[:/][^\s]*7410/.test(url) || (/7410/.test(url) && /(127\.|localhost|::1|::ffff:7f00:|2130706433|0x7f000001)/i.test(url)) || (bearer && /7410/.test(url));
   }
 }
 
