@@ -612,13 +612,12 @@ export async function disposePerSessionRealmPlugin(
       if (successfullyDisposedPerSessionPlugins.has(plugin)) return;
       attempts++;
       if (retryRemoveAfterClose()) return;
-      if (attempts < 5) {
-        const timer = setTimeout(retry, 10);
-        timer.unref?.();
-      }
+      // F-8 round-3: retry timers stay ref'd (like `awaitBounded`) so
+      // Node cannot exit before a frozen-registry removal retry runs;
+      // the retry is bounded (5 attempts), so it cannot hang shutdown.
+      if (attempts < 5) setTimeout(retry, 10);
     };
-    const timer = setTimeout(retry, 10);
-    timer.unref?.();
+    setTimeout(retry, 10);
   };
   // WeakMap/WeakSet keys must be objects: a primitive/null plugin would
   // throw TypeError on the tracking calls below. Fail closed (report,
@@ -923,6 +922,20 @@ export function bindPerSessionRealmPluginToAppClose(input: {
   } catch {
     originalDescriptor = undefined;
   }
+  // F-9 round-3: capture the bind-time close getter wherever it lives on
+  // the chain (own or prototype), so retries never re-invoke a prototype
+  // getter that was already invoked once at bind time.
+  let bindTimeCloseGetter: (() => unknown) | undefined;
+  try {
+    let level: object | null = input.app;
+    while (level !== null && bindTimeCloseGetter === undefined) {
+      const desc = Object.getOwnPropertyDescriptor(level, "close");
+      if (desc?.get !== undefined) bindTimeCloseGetter = desc.get as () => unknown;
+      level = Object.getPrototypeOf(level);
+    }
+  } catch {
+    bindTimeCloseGetter = undefined;
+  }
   // F-6: on a bounded-timeout disposal the app close still returns, but
   // disposal must not be abandoned to a possible startup sweep/second
   // app.close: keep awaiting the already-pending close in the
@@ -951,6 +964,11 @@ export function bindPerSessionRealmPluginToAppClose(input: {
       const desc = Object.getOwnPropertyDescriptor(level, "close");
       if (desc !== undefined) {
         if (desc.get !== undefined) {
+          // F-9 round-3: the bind-time getter (incl. prototype getters)
+          // is never re-invoked on retry — return the bind-time capture.
+          if (bindTimeCloseGetter !== undefined && desc.get === bindTimeCloseGetter) {
+            return originalClose;
+          }
           const resolved = desc.get.call(input.app) as unknown;
           return resolved === (boundHolder.fn as unknown) ? originalClose : (resolved as (() => Promise<void>) | undefined);
         }

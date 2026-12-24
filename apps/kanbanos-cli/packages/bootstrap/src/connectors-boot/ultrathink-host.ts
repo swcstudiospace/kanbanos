@@ -76,10 +76,14 @@ export function resolveUltrathinkHostEnv(
     // `production`, which would keep the unknown verbatim value alive for
     // downstream readers that do not normalise the same way).
     const runtimeValue = result[key]?.trim().toLowerCase();
+    // F-7 round-3: this helper re-derives without a startup plan, so it
+    // may honour only a `read_only` pin — never `off` (a raw caller env
+    // `{off, development}` must not be legitimised verbatim for
+    // downstream env-only readers) and never `on`.
     const honoured =
       lower === "kanbanos_realm"
-        ? parseRealmModeEnv(result[key]) !== undefined &&
-          parseRealmModeEnv(result[key]) === parseRealmModeEnv(overlay["KANBANOS_REALM"])
+        ? parseRealmModeEnv(result[key]) === "read_only" &&
+          parseRealmModeEnv(overlay["KANBANOS_REALM"]) === "read_only"
         : (runtimeValue === "development" ||
             runtimeValue === "production" ||
             runtimeValue === "test") &&

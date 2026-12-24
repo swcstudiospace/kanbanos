@@ -1321,6 +1321,16 @@ describe("resolveUltrathinkHostEnv (F-3)", () => {
     expect("KANBANOS_RUNTIME_ENV" in mixed).toBe(false);
   });
 
+  it("F-7 round-3: raw off+development is never legitimised; only read_only pins survive", () => {
+    const raw = resolveUltrathinkHostEnv({ KANBANOS_REALM: "off", KANBANOS_RUNTIME_ENV: "development" }, false);
+    expect("KANBANOS_REALM" in raw).toBe(false);
+    expect(
+      resolveUltrathinkHostEnv({ KANBANOS_REALM: "read_only", KANBANOS_RUNTIME_ENV: "production" }, false)
+        .KANBANOS_REALM,
+    ).toBe("read_only");
+    expect("KANBANOS_REALM" in resolveUltrathinkHostEnv({ KANBANOS_REALM: "on" }, false)).toBe(false);
+  });
+
   it("removes case-variant host keys so they cannot resurrect on Windows", () => {
     const result = resolveUltrathinkHostEnv({ ultrathink_host: "victim-host", OTHER: "kept" }, false);
     expect("ultrathink_host" in result).toBe(false);
@@ -1541,6 +1551,29 @@ describe("per-session Realm plugin env/options binding (F-4/F-5)", () => {
     await app.close?.();
     expect(appCloses).toBe(1);
     expect(closes).toBe(1);
+    expect(plugins).toEqual([]);
+  });
+
+  it("F-9 round-3: prototype close getter is invoked only at bind time, never re-invoked on close", async () => {
+    let getterCalls = 0;
+    let appCloses = 0;
+    const proto: Record<string, unknown> = {};
+    Object.defineProperty(proto, "close", {
+      configurable: true,
+      enumerable: true,
+      get: () => {
+        getterCalls++;
+        return async () => { appCloses++; };
+      },
+    });
+    const app = Object.create(proto) as { close?: () => Promise<void> };
+    const plugin = { close: async () => undefined };
+    const plugins: { close(): Promise<void> }[] = [plugin];
+    bindPerSessionRealmPluginToAppClose({ app, sessionRealmPlugins: plugins, plugin });
+    expect(getterCalls).toBe(1);
+    await app.close?.();
+    expect(getterCalls).toBe(1);
+    expect(appCloses).toBe(1);
     expect(plugins).toEqual([]);
   });
 

@@ -202,10 +202,14 @@ export function stripRealmDisableEnvKeys(result: Record<string, string | undefin
           // with `,` regardless of the next key's leading separator, so the
           // next token never merges into the previous cluster; otherwise
           // prefer the next key's leading separator, then the trailing one.
-          const joinSeparator = bulkValue.endsWith(";")
-            ? ","
-            : keptClusters[0]!.leadingSeparator ||
-              (bulkTrailingSeparator && bulkTrailingSeparator !== ";" ? bulkTrailingSeparator : ",");
+          // F-5 round-3: a `;`-leading next key (e.g. variant `;core`) also
+          // forces "," so its cluster is never merged/promoted standalone
+          // regardless of any leading separator that key carried.
+          const joinSeparator =
+            bulkValue.endsWith(";") || rebuilt.startsWith(";")
+              ? ","
+              : keptClusters[0]!.leadingSeparator ||
+                (bulkTrailingSeparator && bulkTrailingSeparator !== ";" ? bulkTrailingSeparator : ",");
           bulkValue += joinSeparator + rebuilt;
         } else {
           bulkValue = rebuilt;
@@ -669,7 +673,12 @@ export function applyRealmEnvOverlay(
   const routed = parseRealmModeEnv(plan.envOverlay[REALM_ENV_KEY]);
   let effective: RealmMode | undefined;
   if (routed === "read_only") effective = "read_only";
-  else if (plan.offHonoured || routed === "off") effective = "off";
+  else if (plan.offHonoured || routed === "off")
+    // F-4 round-3: an unknown non-empty realm variant coexisting with a
+    // caller `off` claim pins read_only here too, not only in
+    // `resolveRealmMode`/`resolveRealmEnvOverlay`, so the dev-only off
+    // never leaks through this overlay unpinned.
+    effective = callerClaim === "off" && hasUnknownRealmClaim(env) ? "read_only" : "off";
   else if (routed === "on")
     // F-5 round-2: a caller `off` synthesises a `read_only` claim here only
     // when the caller explicitly has no startup plugin (`=== false`, which

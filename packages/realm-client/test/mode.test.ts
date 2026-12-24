@@ -160,6 +160,27 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
     ).toBe("off");
   });
 
+  it("F-4 round-3: pure off+unknown variant in development pins read_only in mode, overlay, and apply", () => {
+    const env = { KANBANOS_REALM: "off", kanbanos_realm: "bogus", KANBANOS_RUNTIME_ENV: "development" };
+    for (const provision of [active, failed]) {
+      expect(resolveRealmMode(env, provision).mode).toBe("read_only");
+      expect(resolveRealmMode(env, provision).offHonoured).toBe(false);
+    }
+    const plan = resolveRealmEnvOverlay(env);
+    expect(plan.offHonoured).toBe(false);
+    expect(plan.envOverlay[REALM_ENV_KEY]).toBe("read_only");
+    const devOffPlan = resolveRealmEnvOverlay({ KANBANOS_REALM: "off", KANBANOS_RUNTIME_ENV: "development" });
+    expect(applyRealmEnvOverlay({ ...env }, devOffPlan)[REALM_ENV_KEY]).toBe("read_only");
+    // F-5 round-3: `;`-leading next bulk key joins with "," (never promoted).
+    const unsetPlan = resolveRealmEnvOverlay({});
+    expect(
+      applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "swarm", kanbanos_disable_connectors: ";core" }, unsetPlan)[REALM_DISABLE_CONNECTORS_ENV_KEY],
+    ).toBe("swarm,;core");
+    expect(
+      applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "swarm", kanbanos_disable_connectors: " ;core" }, unsetPlan)[REALM_DISABLE_CONNECTORS_ENV_KEY],
+    ).toBe("swarm,;core");
+  });
+
   it("routes the env overlay through the same owner: off only in development, read_only/on canonical, the rest stripped", () => {
     const devOff = resolveRealmEnvOverlay({
       KANBANOS_REALM: "off",

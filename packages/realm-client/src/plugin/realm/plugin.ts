@@ -127,10 +127,12 @@ export class RealmPlugin {
         ...(options.realmCliPath === undefined ? {} : { realmCliPath: options.realmCliPath }),
         ...(options.realmCommand === undefined ? {} : { realmCommand: options.realmCommand }),
         ...(options.nodeCommand === undefined ? {} : { nodeCommand: options.nodeCommand }),
-        // F-9: single source of truth — spawns use the same creation-time
-        // snapshot as mode(), so a later caller-env mutation cannot split
-        // plugin mode from child env.
-        env: this.#realmEnv as NodeJS.ProcessEnv,
+        // F-10 round-3: pass the caller's LIVE env record to the
+        // transport (omitting `env` lets it default to live
+        // `process.env` at spawn time, as before), while `mode()` above
+        // uses only the creation snapshot. Post-creation mutations by
+        // the embedder are thus seen by spawns but never change mode().
+        ...(options.env === undefined ? {} : { env: options.env }),
         ...(options.settleTimeoutMs === undefined
           ? {}
           : { settleTimeoutMs: options.settleTimeoutMs }),
