@@ -124,6 +124,27 @@ export function LinearMoveControl({
   // when a scope change and a prop change land together.
   const committedScopeKeyRef = useRef(scopeKey);
   const committedSerializedPropRef = useRef(serializedProp);
+  // F-22: committed snapshot of every input the displayed plan depends on
+  // (scope, column, linked issues, executed trust). move() snapshots these
+  // at start and isCancelled compares against this ref, so a mid-flight
+  // external prop/save change to trust (or a same-scope linkedIssues
+  // replacement) cancels before further writes instead of landing writes
+  // for a target the current render no longer shows.
+  const taskLinkKey = JSON.stringify(
+    (task.linkedIssues ?? []).map((ref) => [ref.source, ref.id, ref.identifier ?? ""]),
+  );
+  const trustedSerialized = serializeLinearColumnStateOverrides(trustedOverrides);
+  type MoveInputsSnapshot = {
+    scopeKey: string;
+    column: BoardColumnId;
+    taskLinkKey: string;
+    trustedSerialized: string;
+  };
+  const committedMoveInputsRef = useRef<MoveInputsSnapshot | null>(null);
+  const activeMoveInputsRef = useRef<MoveInputsSnapshot | null>(null);
+  useIsomorphicLayoutEffect(() => {
+    committedMoveInputsRef.current = { scopeKey, column, taskLinkKey, trustedSerialized };
+  }, [scopeKey, column, taskLinkKey, trustedSerialized]);
   // F-25: ALL ref invalidation lives here in the committed layout effect.
   // The render-phase branches below must not write refs: a discarded render
   // rolls back state but not ref mutations, so render-phase writes would
@@ -134,7 +155,10 @@ export function LinearMoveControl({
       committedSerializedPropRef.current = serializedProp;
       // F-26: only bump when the in-flight move (if any) belongs to the OLD
       // scope; a move already started under the new scope stays valid.
-      if (activeMoveScopeRef.current !== scopeKey) moveGenerationRef.current += 1;
+      if (activeMoveScopeRef.current !== scopeKey) {
+        moveGenerationRef.current += 1;
+        activeMoveInputsRef.current = null;
+      }
       ownSavedSerializedRef.current = null;
       return;
     }
@@ -194,6 +218,9 @@ export function LinearMoveControl({
   }
 
   const saveMapping = () => {
+    // F-22: never change executed trust under an in-flight move (the Save
+    // button/inputs are also disabled while busy; this guards Enter paths).
+    if (activeMoveScopeRef.current !== null) return;
     if (!onSaveColumnStateOverrides) return;
     // 落盘写「编辑列取草稿值、未编辑列保留已持久化种子/先前可信基底」：
     // 无编辑保存原样保留已存映射、不再误删 workspace 键，保存无关列也不
@@ -249,8 +276,14 @@ export function LinearMoveControl({
   };
 
   const move = async () => {
+    // F-22: an unsaved mapping edit is pending — Move stays disabled until
+    // the edit is saved (or the scope/external reseed clears dirty), so the
+    // executed target can never diverge behind a draft the user is editing.
+    if (busy || dirty) return;
     const generation = ++moveGenerationRef.current;
     activeMoveScopeRef.current = scopeKey;
+    const moveInputs: MoveInputsSnapshot = { scopeKey, column, taskLinkKey, trustedSerialized };
+    activeMoveInputsRef.current = moveInputs;
     setBusy(true);
     setFeedback(null);
     let result: Awaited<ReturnType<typeof attemptLinearColumnMove>> | null = null;
@@ -267,7 +300,18 @@ export function LinearMoveControl({
         // F-21: cancellation reaches the mutation itself — once the
         // generation is stale (scope switch/newer move), no further
         // issueUpdate is issued, instead of merely discarding feedback.
-        isCancelled: () => generation !== moveGenerationRef.current,
+        isCancelled: () => {
+          if (generation !== moveGenerationRef.current) return true;
+          const committed = committedMoveInputsRef.current;
+          const active = activeMoveInputsRef.current;
+          if (!committed || !active) return false;
+          return (
+            committed.scopeKey !== active.scopeKey ||
+            committed.column !== active.column ||
+            committed.taskLinkKey !== active.taskLinkKey ||
+            committed.trustedSerialized !== active.trustedSerialized
+          );
+        },
         getToken: () => load(TRACKER_CREDENTIALS.linear),
       });
       // Stale move: no feedback/busy touch on the new scope — but do NOT
@@ -294,6 +338,7 @@ export function LinearMoveControl({
     } finally {
       if (activeMoveScopeRef.current === scopeKey && generation === moveGenerationRef.current) {
         activeMoveScopeRef.current = null;
+        if (activeMoveInputsRef.current === moveInputs) activeMoveInputsRef.current = null;
       }
       if (generation === moveGenerationRef.current) setBusy(false);
     }
@@ -343,7 +388,7 @@ export function LinearMoveControl({
           ))}
         </select>
       </label>
-      <Button type="submit" variant="outline" size="sm" disabled={busy}>
+      <Button type="submit" variant="outline" size="sm" disabled={busy || dirty}>
         {intl.formatMessage({ id: "board.move.button" })}
       </Button>
       {(() => {
@@ -443,6 +488,7 @@ export function LinearMoveControl({
                 {intl.formatMessage({ id: COLUMN_LABEL_ID[option] })}
                 <input
                   type="text"
+                  disabled={busy}
                   value={mappingDraft[option] ?? ""}
                   placeholder={LINEAR_COLUMN_STATE[option]}
                   onKeyDown={(event) => {
@@ -492,6 +538,7 @@ export function LinearMoveControl({
               type="button"
               variant="outline"
               size="sm"
+              disabled={busy}
               onClick={saveMapping}
               data-testid="board-linear-mapping-save"
             >

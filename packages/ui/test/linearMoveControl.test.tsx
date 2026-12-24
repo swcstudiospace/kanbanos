@@ -569,4 +569,91 @@ describe("LinearMoveControl wiring (F-8)", () => {
       container.querySelector<HTMLInputElement>('[data-testid="board-linear-mapping-done"]')?.value,
     ).toBe("Duplicate");
   });
+
+  it("F-22: dirty edit disables Move; mid-flight external trust change cancels before any write", async () => {
+    const originalFetch = globalThis.fetch;
+    let resolveState: (() => void) | undefined;
+    globalThis.fetch = (async (_url: string, init?: { body?: string }) => {
+      const body = JSON.parse(init?.body ?? "{}") as { query?: string; variables?: { stateId?: string } };
+      const isMutation = body.query?.includes("issueUpdate");
+      if (isMutation) mutations.push(body.variables?.stateId ?? "");
+      if (!isMutation) {
+        return new Promise<Response>((resolve) => {
+          resolveState = () =>
+            resolve({
+              ok: true,
+              json: async () => ({
+                data: {
+                  issue: {
+                    id: "issue-1",
+                    team: {
+                      states: {
+                        nodes: [
+                          { id: "s-done", name: "Done" },
+                          { id: "s-shipped", name: "Shipped" },
+                        ],
+                      },
+                    },
+                  },
+                },
+              }),
+            } as Response);
+        });
+      }
+      return { ok: true, json: async () => ({ data: { issueUpdate: { success: true } } }) } as Response;
+    }) as typeof fetch;
+    try {
+      const container = document.createElement("div");
+      document.body.appendChild(container);
+      root = createRoot(container);
+      const onMoved = vi.fn();
+      const render = (overrides: { done?: string }) =>
+        act(() => {
+          root?.render(
+            <KanbanOSIntlProvider initialLocale="en-US">
+              <ServiceProvider services={{ credentialService: { load: async () => "tok" } } as never}>
+                <LinearMoveControl
+                  task={task("t1")}
+                  onMoved={onMoved}
+                  columnStateOverrides={overrides}
+                  onSaveColumnStateOverrides={() => true}
+                />
+              </ServiceProvider>
+            </KanbanOSIntlProvider>,
+          );
+        });
+      await render({});
+      const moveButton = () =>
+        container.querySelector<HTMLButtonElement>('[data-testid="board-linear-move"] button[type="submit"]');
+      await act(async () =>
+        setInputValue(
+          container.querySelector<HTMLInputElement>('[data-testid="board-linear-mapping-done"]')!,
+          "Shipped",
+        ),
+      );
+      expect(moveButton()?.disabled).toBe(true); // dirty draft pending: Move disabled
+      await act(async () =>
+        container.querySelector<HTMLButtonElement>('[data-testid="board-linear-mapping-save"]')?.click(),
+      );
+      expect(moveButton()?.disabled).toBe(false);
+      await act(async () => moveButton()?.click());
+      // In-flight: mapping controls and column select are disabled too.
+      expect(moveButton()?.disabled).toBe(true);
+      expect(
+        container.querySelector<HTMLInputElement>('[data-testid="board-linear-mapping-done"]')?.disabled,
+      ).toBe(true);
+      expect(
+        container.querySelector<HTMLButtonElement>('[data-testid="board-linear-mapping-save"]')?.disabled,
+      ).toBe(true);
+      expect(
+        container.querySelector<HTMLSelectElement>('[data-testid="board-linear-move-column"]')?.disabled,
+      ).toBe(true);
+      await render({}); // external clean change drops trusted Shipped mid-flight
+      await act(async () => resolveState?.());
+      expect(mutations).toEqual([]);
+      expect(onMoved).not.toHaveBeenCalled();
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
 });
