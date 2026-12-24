@@ -187,19 +187,29 @@ export function resolveTrustedWindowsSystemRoot(env = process.env) {
   // repo .npmrc or CI shell exporting them). Only the canonical fixed shape
   // `<drive>:\Windows` is accepted as an anchor — a planted writable dir
   // (C:\Temp\evil, C:\evil\planted) can never become the system root.
-  const candidates = [
-    env.SystemRoot,
-    env.windir,
-    typeof env.SystemDrive === "string" && /^[a-zA-Z]:$/.test(env.SystemDrive.trim())
-      ? `${env.SystemDrive.trim()}\\Windows`
-      : "",
-  ];
-  for (const raw of candidates) {
+  // F-11 (this round): pin the root to the system drive. A spoofed
+  // SystemRoot=D:\Windows (writable data drive) with SystemDrive=C: must
+  // not make D:\Windows\System32\cmd.exe or D:\Program Files trusted roots,
+  // so a canonical SystemRoot/windir on a drive != SystemDrive rejects the
+  // whole root (null), and without SystemDrive two disagreeing canonical
+  // roots reject as well.
+  const systemDriveRaw = typeof env.SystemDrive === "string" ? env.SystemDrive.trim() : "";
+  const systemDrive = /^[a-zA-Z]:$/.test(systemDriveRaw) ? systemDriveRaw.toLowerCase() : null;
+  const canonical = (raw) => {
     const n = normalizeWindowsAbsolutePath(raw);
-    if (n && n.slice(3).split("\\").filter(Boolean).length === 1 && n.endsWith("\\windows"))
-      return n;
+    return n && n.slice(3).split("\\").filter(Boolean).length === 1 && n.endsWith("\\windows")
+      ? n
+      : null;
+  };
+  const fromRoot = canonical(env.SystemRoot);
+  const fromWindir = canonical(env.windir);
+  if (systemDrive) {
+    if (fromRoot && fromRoot.slice(0, 2) !== systemDrive) return null;
+    if (fromWindir && fromWindir.slice(0, 2) !== systemDrive) return null;
+    return fromRoot ?? fromWindir ?? `${systemDrive}\\windows`;
   }
-  return null;
+  if (fromRoot && fromWindir && fromRoot !== fromWindir) return null;
+  return fromRoot ?? fromWindir;
 }
 
 function resolveTrustedWindowsSystemTool(
@@ -703,12 +713,23 @@ export function resolveWindowsShellSpawn(command, options = {}) {
       .split(/\r?\n/)
       .map((s) => s.trim())
       .filter(Boolean);
-    return (
-      candidates.find((c) => {
+    // F-13 (this round): return every matching candidate, .exe preferred
+    // over .cmd/.bat (stable within an extension), so callers can try each
+    // until one passes the trusted-root check instead of depending solely
+    // on where.exe ordering for both trust and exe-vs-cmd selection.
+    const extRank = { exe: 0, cmd: 1, bat: 2 };
+    return candidates
+      .filter((c) => {
         const m = /^(.+?)\.(exe|cmd|bat)$/i.exec(c.split(/[\\/]/).pop() ?? "");
         return m && m[1].toLowerCase() === wantStem && (!wantExt || m[2].toLowerCase() === wantExt);
-      }) ?? null
-    );
+      })
+      .map((c, i) => ({
+        c,
+        i,
+        ext: /[.]([^.\\\/]+)$/.exec(c.split(/[\\/]/).pop() ?? "")?.[1].toLowerCase(),
+      }))
+      .sort((a, b) => (extRank[a.ext] ?? 9) - (extRank[b.ext] ?? 9) || a.i - b.i)
+      .map(({ c }) => c);
   };
   // F-14: a where-resolved generic .cmd/.bat is shell code — PATH presence
   // alone proves nothing, so it must pass the same trusted-root containment
@@ -764,17 +785,24 @@ export function resolveWindowsShellSpawn(command, options = {}) {
         ? resolveTrustedWindowsPnpmPath(command, env, process.execPath, resolveReal, basenames)
         : null;
     if (!resolvedPath) {
-      // F-11/F-13: tool basenames (pnpm/npm .cmd/.bat, any path spelling)
-      // fail closed when untrusted — never fall through to the absolute
-      // fallback. Bare generic .cmd/.bat restores only via a trusted-root
-      // where resolution (F-14). An explicit absolute NON-tool .cmd/.bat is
-      // the caller's named file and runs through the pinned ComSpec below
-      // (quoted; tested). Relative spellings stay fail-closed.
-      if (basenames) {
+      // F-12 (this round): explicit-path contract — a caller that names a
+      // concrete path (relative project-local shim such as
+      // node_modules\.bin\*.cmd, or an absolute tool outside the trusted
+      // roots such as a repo-local csc.exe) opts in with
+      // allowCallerNamedPath:true and keeps the pre-trust spawn contract:
+      // the named file runs through the pinned ComSpec below (quoted).
+      // Without the opt-in every spelling below stays fail-closed.
+      if (options.allowCallerNamedPath && /[\\/]/.test(command)) {
+        effective = command;
+      } else if (basenames) {
+        // F-11/F-13: tool basenames (pnpm/npm .cmd/.bat, any path spelling)
+        // fail closed when untrusted — never fall through to the absolute
+        // fallback. Bare generic .cmd/.bat restores only via a trusted-root
+        // where resolution (F-14).
         throw new Error(
           `refusing untrusted Windows shell command path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
         );
-      }
+      } else {
       const ext = /\.(cmd|bat)$/i.exec(command)[1].toLowerCase();
       const generic = bareName ? trustedGenericCmdBat(stem, ext) : null;
       // F-14: an absolute non-tool .cmd/.bat gets no lexical pass — it must
@@ -793,6 +821,7 @@ export function resolveWindowsShellSpawn(command, options = {}) {
         throw new Error(
           `refusing untrusted Windows shell command path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
         );
+      }
     } else effective = resolvedPath;
   } else if (/\.exe$/i.test(command)) {
     // F-13/F-17 (round-2): absolute .exe tools are trust-resolved and spawned
@@ -808,6 +837,12 @@ export function resolveWindowsShellSpawn(command, options = {}) {
         ? resolveTrustedWindowsPnpmPath(command, env, process.execPath, resolveReal, basenames)
         : null;
     if (!resolvedPath) {
+      // F-12 (this round): the running node's own binary is caller-named
+      // by definition, and any other concrete path opts in explicitly via
+      // allowCallerNamedPath (see the .cmd/.bat branch) — both keep the
+      // pre-trust direct-spawn contract instead of throwing.
+      if (command === process.execPath || (options.allowCallerNamedPath && /[\\/]/.test(command)))
+        return directExe(command);
       // F-11: tool .exe (pnpm.exe/npm.exe, any path spelling) fails closed
       // when untrusted — never direct-spawn the lexical path. Generic
       // bare/absolute .exe (node.exe) keeps the direct contract. Relative
@@ -856,31 +891,39 @@ export function resolveWindowsShellSpawn(command, options = {}) {
   } else if (bareName) {
     // F-15: generic bare names (git, node) resolve via trusted where.exe;
     // .exe spawns directly, .cmd/.bat fall through to the pinned ComSpec.
-    const generic = matchGenericBare(bareName.toLowerCase(), null);
-    if (!generic)
+    const genericCandidates = matchGenericBare(bareName.toLowerCase(), null) ?? [];
+    if (!genericCandidates.length)
       throw new Error(
         `refusing bare Windows shell command without a trusted where.exe resolution: ${command}`,
       );
-    // F-13: trust-check the exact candidate matchGenericBare already vetted
-    // (single where.exe run) instead of re-running where.exe via
-    // trustedGenericCmdBat, which doubled subprocess/realpath work and could
-    // return a different candidate than the vetted one.
-    const genericBasename = generic.split(/[\\/]/).pop().toLowerCase();
-    const trustedGeneric = resolveTrustedWindowsPnpmPath(
-      generic,
-      env,
-      process.execPath,
-      resolveReal,
-      [genericBasename],
-    );
-    if (!trustedGeneric)
-      throw new Error(
-        `refusing untrusted Windows ${
-          /\.exe$/i.test(generic) ? "executable" : "shell command"
-        } path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
+    // F-13 (this round): trust-check every where candidate in order (exe
+    // preferred, see matchGenericBare) — an untrusted first shim/alias must
+    // not shadow a later trusted install, unlike the pnpm/npm and
+    // trustedGenericCmdBat branches which already tried every candidate.
+    let trustedGenericHit = null;
+    for (const generic of genericCandidates) {
+      const genericBasename = generic.split(/[\\/]/).pop().toLowerCase();
+      const trustedGeneric = resolveTrustedWindowsPnpmPath(
+        generic,
+        env,
+        process.execPath,
+        resolveReal,
+        [genericBasename],
       );
-    if (/\.exe$/i.test(genericBasename)) return directExe(trustedGeneric);
-    effective = trustedGeneric;
+      if (!trustedGeneric) continue;
+      if (/\.exe$/i.test(genericBasename)) return directExe(trustedGeneric);
+      trustedGenericHit = trustedGeneric;
+      break;
+    }
+    if (!trustedGenericHit)
+      throw new Error(
+        `refusing untrusted Windows shell command path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
+      );
+    effective = trustedGenericHit;
+  } else if (options.allowCallerNamedPath && /[\\/]/.test(command)) {
+    // F-12 (this round): explicit-path contract for other caller-named
+    // relative/absolute paths (see the .cmd/.bat branch).
+    effective = command;
   } else {
     // F-13 (round-2): any remaining path-bearing command (relative .exe/.cmd
     // spellings, device paths) must never fall through to the pinned shell.

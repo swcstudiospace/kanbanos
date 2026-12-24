@@ -902,3 +902,56 @@ describe("spawn failure exit code", () => {
     expect(spawnFailureExitCode({ status: 0, signal: "SIGTERM", error: undefined })).toBe(1);
   });
 });
+
+describe("F-11/F-12 (this round): system-drive pinning and explicit caller-named paths", () => {
+  const identity = (p: string) => p;
+  it("F-11: SystemRoot/windir on a non-system drive is rejected; D: root trusted only with SystemDrive D:", () => {
+    expect(
+      trustedWindowsComSpecPath({ SystemRoot: "D:\\Windows", SystemDrive: "C:" }, identity),
+    ).toBeNull();
+    expect(
+      trustedWindowsComSpecPath({ windir: "D:\\Windows", SystemDrive: "C:" }, identity),
+    ).toBeNull();
+    expect(
+      trustedWindowsComSpecPath({ SystemRoot: "D:\\Windows", SystemDrive: "D:" }, identity),
+    ).toBe("d:\\windows\\system32\\cmd.exe");
+    expect(
+      trustedWindowsComSpecPath({ SystemRoot: "D:\\Windows", windir: "C:\\Windows" }, identity),
+    ).toBeNull();
+    const spoofEnv = {
+      LOCALAPPDATA: "C:\\Users\\dev\\AppData\\Local",
+      APPDATA: "C:\\Users\\dev\\AppData\\Roaming",
+      ProgramFiles: "C:\\Program Files",
+      SystemDrive: "C:",
+      SystemRoot: "D:\\Windows",
+      USERPROFILE: "C:\\Users\\dev",
+    };
+    const nodeExe = "C:\\Program Files\\nodejs\\node.exe";
+    expect(isTrustedWindowsPnpmPath("D:\\Program Files\\nodejs\\pnpm.cmd", spoofEnv, nodeExe)).toBe(
+      false,
+    );
+    expect(isTrustedWindowsPnpmPath("D:\\Windows\\System32\\pnpm.cmd", spoofEnv, nodeExe)).toBe(
+      false,
+    );
+  });
+  it("F-12: allowCallerNamedPath preserves the explicit relative/absolute path contract; default stays fail-closed", () => {
+    const exe = resolveWindowsShellSpawn(".\\node_modules\\.bin\\tsc.exe", {
+      env: {},
+      allowCallerNamedPath: true,
+    } as never);
+    expect(exe.command).toBe(".\\node_modules\\.bin\\tsc.exe");
+    expect(exe.direct).toBe(true);
+    // .cmd passes the trust gate under the opt-in and fails only later on
+    // the missing trusted ComSpec in this non-Windows test host (the real
+    // C:\Windows\System32\cmd.exe realpath is unavailable here).
+    expect(() =>
+      resolveWindowsShellSpawn("node_modules\\.bin\\tsc.cmd", {
+        env: { SystemRoot: "C:\\Windows", SystemDrive: "C:" },
+        allowCallerNamedPath: true,
+      } as never),
+    ).toThrow(/ComSpec/);
+    expect(() => resolveWindowsShellSpawn(".\\node_modules\\.bin\\tsc.exe", { env: {} })).toThrow(
+      /refusing/,
+    );
+  });
+});

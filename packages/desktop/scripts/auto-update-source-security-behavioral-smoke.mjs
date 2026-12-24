@@ -417,8 +417,11 @@ if (variant === "nsis") {
       "--nsis on win32 (unpackaged): must not claim the packaged async () => null override was installed",
     );
   } else
-    console.log(
-      `SKIP nsis runtime signature verification on ${result.platform} packaged-win32 acceptance`,
+    // F-15 (this round): a green --nsis run on a non-win32 host proves
+    // nothing about the signature surface, so fail loudly instead of
+    // SKIP+PASS. The --nsis gate must run on a Windows runner.
+    assert.fail(
+      `--nsis requires a win32 host for NSIS signature verification evidence (platform=${result.platform}); run this variant on Windows`,
     );
 }
 console.log(`PASS auto-update-source-security-behavioral-smoke (${variant})`);

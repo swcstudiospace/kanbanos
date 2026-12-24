@@ -283,30 +283,77 @@ assert.match(
 // F-34: brace-bounded install-time verification (not only the override line):
 // native valid/invalid, retryable-unavailable-only PowerShell fallback on the
 // same path, empty-signer invalid, and verify -> prepare -> install ordering.
-const verifyBody = boundedBody("async function verifyWindowsUpdateInstaller");
-for (const needle of [
-  'result?.result === "valid"',
-  'result?.result === "invalid"',
-  'result?.result === "unavailable"',
-  "RETRYABLE_NATIVE_TRUST_CODES.has(result.code)",
-  "readWindowsAuthenticodeSignature(installerPath)",
-  "INVALID_POWERSHELL_SIGNATURE_STATUSES.has(status)",
-])
-  assert.ok(
-    verifyBody.includes(needle),
-    `F-34: verifyWindowsUpdateInstaller must contain ${needle}`,
-  );
+// F-14 (this round): checks run on comment-stripped bodies and require the
+// executable control-flow shapes (if/return/ternary), not includes() over
+// raw text — needle strings left in comments or dead code no longer pass.
+function stripComments(s) {
+  let out = "";
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    const n = s[i + 1] ?? "";
+    if (c === "/" && n === "/") {
+      const e = s.indexOf("\n", i);
+      i = e < 0 ? s.length : e - 1;
+      out += " ";
+      continue;
+    }
+    if (c === "/" && n === "*") {
+      const e = s.indexOf("*/", i + 2);
+      i = e < 0 ? s.length : e + 1;
+      out += " ";
+      continue;
+    }
+    if (c === "'" || c === '"' || c === "`") {
+      out += c;
+      i++;
+      while (i < s.length && s[i] !== c) {
+        if (s[i] === "\\") out += s[i++];
+        if (i < s.length) out += s[i++];
+      }
+      if (i < s.length) out += s[i];
+      continue;
+    }
+    out += c;
+  }
+  return out;
+}
+const verifyBody = stripComments(boundedBody("async function verifyWindowsUpdateInstaller"));
+assert.match(
+  verifyBody,
+  /if\s*\(\s*result\?\.\.result === "valid"\) return checkedSigner\(result\.subject\);/,
+  "F-34/F-14: native valid must return checkedSigner(subject)",
+);
+assert.match(
+  verifyBody,
+  /if\s*\(\s*result\?\.\.result === "invalid"\) \{[^}]*return "invalid";/,
+  "F-34/F-14: native invalid must return invalid",
+);
+assert.match(
+  verifyBody,
+  /if\s*\(\s*result\?\.\.result === "unavailable"[^)]*\) \{[\s\S]*?if\s*\(\s*!RETRYABLE_NATIVE_TRUST_CODES\.has\(result\.code\)\) return "unavailable";/,
+  "F-34/F-14: only retryable unavailable may fall through to PowerShell",
+);
+assert.match(
+  verifyBody,
+  /await readWindowsAuthenticodeSignature\(installerPath\)/,
+  "F-34/F-14: PowerShell fallback must verify the same installerPath",
+);
+assert.match(
+  verifyBody,
+  /INVALID_POWERSHELL_SIGNATURE_STATUSES\.has\(status\) \? "invalid" : "unavailable"/,
+  "F-34/F-14: PowerShell status mapping must be executable, not a mention",
+);
 assert.ok(
   verifyBody.indexOf("RETRYABLE_NATIVE_TRUST_CODES.has(result.code)") <
     verifyBody.indexOf("trying Windows PowerShell signature verification once"),
   "F-34: PowerShell fallback only after native retryable-unavailable",
 );
 assert.match(
-  boundedBody("function checkedSigner"),
+  stripComments(boundedBody("function checkedSigner")),
   /subject\.trim\(\) \? null : "invalid"/,
   "F-34: empty signer must be invalid",
 );
-const installBody = boundedBody("async function quitAndInstallUpdate");
+const installBody = stripComments(boundedBody("async function quitAndInstallUpdate"));
 const vIdx = installBody.indexOf("await verifyWindowsUpdateInstaller(installerPath)");
 const prepIdx = installBody.indexOf("await onBeforeQuitAndInstall?.()");
 const installIdx = installBody.indexOf("autoUpdater.quitAndInstall(");
@@ -314,8 +361,9 @@ assert.ok(
   vIdx >= 0 && prepIdx > vIdx && installIdx > prepIdx,
   "F-34: ordering must be verify -> prepare (onBeforeQuitAndInstall) -> quitAndInstall",
 );
-assert.ok(
-  installBody.includes('reportInstallVerificationFailure(failure ?? "unavailable"'),
-  "F-34: verification failure must block install",
+assert.match(
+  installBody,
+  /if\s*\(failure[^)]*\) \{\s*reportInstallVerificationFailure\(failure \?\? "unavailable", rejectUnavailable\);\s*return;/,
+  "F-34/F-14: verification failure must block install before prepare",
 );
 console.log(`PASS auto-update-source-security-smoke (${variant})`);

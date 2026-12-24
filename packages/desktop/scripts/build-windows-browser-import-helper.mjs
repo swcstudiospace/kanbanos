@@ -81,7 +81,7 @@ try {
     `/out:${outputPath}`,
     resolve(sourceRoot, "Program.cs"),
     generatedAssemblyInfoPath,
-  ]);
+  ], { allowCallerNamedPath: true });
 } finally {
   rmSync(generatedAssemblyInfoPath, { force: true });
 }
