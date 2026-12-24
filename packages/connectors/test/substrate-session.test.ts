@@ -506,6 +506,18 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     expect(removeSubstrateMcpEntry({ substrate: stdio } as never)).toEqual({ substrate: stdio });
   });
 
+  it("F-94/95/96/97: whitespace command, alternate 7410 URL, terminal status, renamed entries", () => {
+    expect(isProvablyLiveSubstrateMcpEntry({ type: "http", url: "http://127.0.0.1:7410/", command: " " })).toBe(true);
+    expect(removeSubstrateMcpEntry({ substrate: { type: "http", url: "http://127.0.0.1:7410/", command: " " } } as never)).toEqual({});
+    expect(isProvablyLiveSubstrateMcpEntry({ type: "http", url: "http://127.0.0.1:9999/", endpoint: "http://127.0.0.1:7410/" })).toBe(true);
+    expect(removeSubstrateMcpEntry({ custom: { type: "http", url: "http://127.0.0.1:7410/" } } as never)).toEqual({});
+    const distinct = { type: "http", url: "http://127.0.0.1:9999/" };
+    expect(removeSubstrateMcpEntry({ custom: distinct } as never)).toEqual({ custom: distinct });
+    expect(isProvablyLiveSubstrateMcpEntry({ type: "http", url: "http://127.0.0.1:7410/", status: "disconnected" })).toBe(false);
+    expect(isProvablyLiveSubstrateMcpEntry({ type: "http", url: "http://127.0.0.1:7410/", status: "disabled" })).toBe(false);
+    expect(isProvablyLiveSubstrateMcpEntry({ type: "http", url: "http://127.0.0.1:7410/", status: "connected" })).toBe(true);
+  });
+
   it("F-74: verified proof expires at the re-verify deadline (not sticky)", async () => {
     const { registry, scheduler } = setup({ reverifyIntervalMs: 1_000 });
     await attachSession(registry, scheduler);

@@ -394,11 +394,20 @@ export class KanbanOSProtocolAgentServer {
     }
     // F-37: bound the reload at this layer so a hung reload cannot wedge the
     // dedup map entry forever (caller timeout races keep stacking otherwise).
-    const reloadBounded = () =>
-      Promise.race([
-        record.app.reloadWorkspaceMcpTrust(),
-        new Promise<never>((_resolve, reject) => setTimeout(() => reject(new Error(`refreshSessionMcpTrust: reloadWorkspaceMcpTrust timed out for session ${sessionId}`)), 25_000)),
-      ]);
+    const reloadBounded = async () => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([
+          record.app.reloadWorkspaceMcpTrust(),
+          new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(() => reject(new Error(`refreshSessionMcpTrust: reloadWorkspaceMcpTrust timed out for session ${sessionId}`)), 25_000);
+            timer.unref?.();
+          }),
+        ]);
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+    };
     await reloadBounded();
     if (substrate === undefined) return;
     // F-46: trust flipped back to attached during that reload (the attached-

@@ -227,7 +227,7 @@ function createConfigView(
       // defaulted 7410 target, so strip URL-less non-stdio entries here too.
       const staleUrl = [staleSubstrate?.["url"], staleSubstrate?.["serverUrl"], staleSubstrate?.["endpoint"], staleSubstrate?.["urlPath"]].find((v): v is string => typeof v === "string" && v.trim() !== "");
       const staleTransport = (typeof staleSubstrate?.["type"] === "string" ? staleSubstrate["type"] : typeof staleSubstrate?.["transport"] === "string" ? staleSubstrate["transport"] : undefined)?.toLowerCase();
-      const staleHasCommand = typeof staleSubstrate?.["command"] === "string" && staleSubstrate["command"] !== "";
+      const staleHasCommand = typeof staleSubstrate?.["command"] === "string" && staleSubstrate["command"].trim() !== "";
       // F-29: also strip transport-undefined URL-less survivors ({}) — on
       // prepare failure a stale URL-less entry defaults to 7410.
       const stripStale = isBuiltInSubstrateMcpEntry(staleSubstrate) || (staleSubstrate !== undefined && staleUrl === undefined && staleTransport !== "stdio" && !staleHasCommand);

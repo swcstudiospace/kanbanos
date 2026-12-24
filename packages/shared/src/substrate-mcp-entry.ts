@@ -16,27 +16,28 @@
  * URL-less rule (explicit remote transport ⇒ live at defaulted 7410) so direct
  * callers cannot diverge from the removal path; the toolkit wrapper adds its
  * status-based fail-closed layer on top. A stdio command, a command-based
- * local proxy, or a first non-empty URL under any alternate field name
- * (url/serverUrl/endpoint/urlPath — blank fields are skipped, so `url:''`
- * with `endpoint` on a distinct port is distinct) proves a distinct target.
+ * local proxy, or a non-7410 URL under any alternate field name proves a
+ * distinct target only when NO alternate URL field (url/serverUrl/endpoint/
+ * urlPath — blank fields skipped) targets 7410.
  */
 export const SUBSTRATE_TOKEN_ENV_VAR_NAME = "SUBSTRATE_TOKEN";
 
 const URL_FIELDS = ["url", "serverUrl", "endpoint", "urlPath"] as const;
 
-function entryUrl(entry: Record<string, unknown>): string | undefined {
+function entryUrls(entry: Record<string, unknown>): string[] {
+  const urls: string[] = [];
   for (const field of URL_FIELDS) {
     const url = entry[field];
-    if (typeof url === "string" && url.trim() !== "") return url;
+    if (typeof url === "string" && url.trim() !== "") urls.push(url.trim());
   }
-  return undefined;
+  return urls;
 }
 function entryTransport(entry: Record<string, unknown>): string | undefined {
   const t = typeof entry["type"] === "string" ? entry["type"] : typeof entry["transport"] === "string" ? entry["transport"] : undefined;
   return t?.toLowerCase();
 }
 function hasCommand(entry: Record<string, unknown>): boolean {
-  return typeof entry["command"] === "string" && entry["command"] !== "";
+  return typeof entry["command"] === "string" && entry["command"].trim() !== "";
 }
 const REMOTE_TRANSPORTS = new Set(["http", "https", "sse", "ws", "wss", "websocket", "streamable-http", "streamable_http", "streamablehttp"]);
 function hasExplicitRemoteTransport(entry: Record<string, unknown>): boolean {
@@ -92,8 +93,8 @@ export function isBuiltInSubstrateMcpEntry(value: unknown): boolean {
   const transport = entryTransport(entry);
   if (transport === "stdio") return false;
   if (hasCommand(entry)) return false;
-  const url = entryUrl(entry);
-  if (url !== undefined) return urlTargets7410(url);
+  const urls = entryUrls(entry);
+  if (urls.length > 0) return urls.some((url) => urlTargets7410(url));
   if (hasExplicitRemoteTransport(entry)) return true;
   return isSubstrateBearer(entry);
 }
@@ -107,11 +108,13 @@ export function isBuiltInSubstrateMcpEntry(value: unknown): boolean {
 export function isProvablyLiveSubstrateMcpEntry(value: unknown): boolean {
   if (value === null || typeof value !== "object") return false;
   const entry = value as Record<string, unknown>;
+  const status = typeof entry["status"] === "string" ? entry["status"].trim().toLowerCase() : undefined;
+  if (status !== undefined && status !== "connected" && status !== "connecting") return false;
   const transport = entryTransport(entry);
   if (transport === "stdio") return false;
   if (hasCommand(entry)) return false;
-  const url = entryUrl(entry);
-  if (url !== undefined) return urlTargets7410(url);
+  const urls = entryUrls(entry);
+  if (urls.length > 0) return urls.some((url) => urlTargets7410(url));
   // F-87: same URL-less rule as the config predicate — an explicit remote
   // transport with no URL/command reaches the defaulted 7410 target, so
   // direct callers must not report it not-live while removal evicts it.

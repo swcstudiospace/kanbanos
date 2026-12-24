@@ -294,7 +294,7 @@ export function resolveEffectiveMcpConfiguration(input: {
     const existingSubstrate = configured["substrate"] as Record<string, unknown> | undefined;
     const existingUrl = [existingSubstrate?.["url"], existingSubstrate?.["serverUrl"], existingSubstrate?.["endpoint"], existingSubstrate?.["urlPath"]].find((v): v is string => typeof v === "string" && v.trim() !== "");
     const existingTransport = (typeof existingSubstrate?.["type"] === "string" ? existingSubstrate["type"] : typeof existingSubstrate?.["transport"] === "string" ? existingSubstrate["transport"] : undefined)?.toLowerCase();
-    if (existingSubstrate !== undefined && existingUrl === undefined && existingTransport !== "stdio" && !(typeof existingSubstrate["command"] === "string" && existingSubstrate["command"] !== "")) {
+    if (existingSubstrate !== undefined && existingUrl === undefined && existingTransport !== "stdio" && !(typeof existingSubstrate["command"] === "string" && existingSubstrate["command"].trim() !== "")) {
       delete configured["substrate"];
     }
     const merged = mergeSubstrateMcpEntry(configured);
@@ -372,24 +372,25 @@ export function resolveEffectiveMcpConfiguration(input: {
       return { keep: true, value: changed ? out : value, changed, lost };
     } finally { seen.delete(value); }
   };
-  let substrateHadToken = false;
+  const tokenStrippedNames: string[] = [];
   for (const name of Object.keys(configured)) {
     const r = scrubValue(configured[name], new Set());
     if (r.keep && r.changed) {
       configured[name] = r.value as typeof configured[name];
-      if (name === "substrate") substrateHadToken = true;
+      tokenStrippedNames.push(name);
     }
   }
-  if (substrateHadToken) {
+  // F-97: survivor eviction applies to ANY entry name, not only `substrate`.
+  for (const name of tokenStrippedNames) {
     // Stripping the bearer from a URL-less explicit-remote entry leaves a
     // {type:'http'} survivor that defaults to 7410; unless substrate is
     // verified-enabled (which merged an explicit 7410 URL above), evict it.
-    const stripped = configured["substrate"] as Record<string, unknown> | undefined;
+    const stripped = configured[name] as Record<string, unknown> | undefined;
     const strippedUrl = [stripped?.["url"], stripped?.["serverUrl"], stripped?.["endpoint"], stripped?.["urlPath"]].find((v): v is string => typeof v === "string" && v.trim() !== "");
     const strippedTransport = (typeof stripped?.["type"] === "string" ? stripped["type"] : typeof stripped?.["transport"] === "string" ? stripped["transport"] : undefined)?.toLowerCase();
     const remote = strippedTransport !== undefined && ["http", "https", "sse", "ws", "wss", "websocket", "streamable-http", "streamable_http", "streamablehttp"].includes(strippedTransport);
-    if (input.substrateEnabled !== true && stripped !== undefined && strippedUrl === undefined && remote && !(typeof stripped["command"] === "string" && stripped["command"] !== "")) {
-      delete configured["substrate"];
+    if (input.substrateEnabled !== true && stripped !== undefined && strippedUrl === undefined && remote && !(typeof stripped["command"] === "string" && stripped["command"].trim() !== "")) {
+      delete configured[name];
     }
   }
   const trusted = resolveTrustedOfficialCuaServerNames(configured, pluginServers ?? {});

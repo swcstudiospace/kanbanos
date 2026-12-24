@@ -1,0 +1,444 @@
+{
+  "briefHash": "123ca1b8b9dcad6b39c637e0b40890d741c61a9349c0d775fca7dc811e30536a",
+  "verdict": {
+    "briefHash": "123ca1b8b9dcad6b39c637e0b40890d741c61a9349c0d775fca7dc811e30536a",
+    "repo": "swcstudiospace/kanbanos",
+    "pr": 107,
+    "headSha": "b32253a025409c770f8259485449cbb97eae224e",
+    "round": 11,
+    "score": {
+      "score": 0,
+      "rubricVersion": "v2",
+      "openBlockers": 0,
+      "openMajors": 6,
+      "openMinors": 3,
+      "openNits": 0,
+      "minorDeduction": 1.5,
+      "caps": [],
+      "missingStages": [
+        "incumbent"
+      ],
+      "stagesComplete": false
+    },
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 107,
+        "headSha": "b32253a025409c770f8259485449cbb97eae224e",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "packages/shared/src/substrate-mcp-entry.ts hasCommand() treats any non-empty command string (including whitespace-only) as proof of a distinct target and is checked before URL/bearer in isBuiltInSubst",
+        "body": "packages/shared/src/substrate-mcp-entry.ts hasCommand() treats any non-empty command string (including whitespace-only) as proof of a distinct target and is checked before URL/bearer in isBuiltInSubstrateMcpEntry/isProvablyLiveSubstrateMcpEntry; the same check is repeated in toolkit.ts isLiveSubstrateMcpEntryStillPresent and config-source.ts staleHasCommand. An http entry such as {type:'http',url:'http://127.0.0.1:7410/',command:' '} therefore survives removeSubstrateMcpEntry toggle-off eviction, prepare-failure stripping, and the live-entry check.",
+        "disposition": {
+          "status": "open",
+          "round": 11
+        },
+        "roundRaised": 11,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 107,
+        "headSha": "b32253a025409c770f8259485449cbb97eae224e",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "packages/shared/src/substrate-mcp-entry.ts isProvablyLiveSubstrateMcpEntry ignores status, and toolkit.ts isLiveSubstrateMcpEntryStillPresent returns true from that predicate before its terminal-statu",
+        "body": "packages/shared/src/substrate-mcp-entry.ts isProvablyLiveSubstrateMcpEntry ignores status, and toolkit.ts isLiveSubstrateMcpEntryStillPresent returns true from that predicate before its terminal-status check. A disconnected/disabled 7410 or SUBSTRATE_TOKEN-bearing entry is thus counted still-live, causing spurious retry/eviction in refreshSessionMcpTrust and toolkit toggle-off, contradicting the stated terminal-status contract.",
+        "disposition": {
+          "status": "open",
+          "round": 11
+        },
+        "roundRaised": 11,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-3",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 107,
+        "headSha": "b32253a025409c770f8259485449cbb97eae224e",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol/server.ts reloadBounded creates a 25s setTimeout that is never cleared or unref'd when reloadWorkspaceMcpTrust wins the race, leaving a ref'd",
+        "body": "apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol/server.ts reloadBounded creates a 25s setTimeout that is never cleared or unref'd when reloadWorkspaceMcpTrust wins the race, leaving a ref'd timer per reload that keeps the process alive for 25s after refresh completes (contrast entrypoint withSubstrateTimeout which clears and unrefs).",
+        "disposition": {
+          "status": "open",
+          "round": 11
+        },
+        "roundRaised": 11,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-4",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 107,
+        "headSha": "b32253a025409c770f8259485449cbb97eae224e",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": ".muse-review-artifacts/: shadow-1.json is emptied rather than deleted and shadow-2.json through shadow-8.json are added as empty invalid-JSON files, while shadow-9.json and shadow-10.json commit stale",
+        "body": ".muse-review-artifacts/: shadow-1.json is emptied rather than deleted and shadow-2.json through shadow-8.json are added as empty invalid-JSON files, while shadow-9.json and shadow-10.json commit stale generated verdicts for heads 3b6893b439b76007ed7413623491526476c008de and 8ebe654a513a4fc24e74295b419ec979864fd7ea instead of the reviewed head; generated review artifacts should not be committed.",
+        "disposition": {
+          "status": "open",
+          "round": 11
+        },
+        "roundRaised": 11,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-5",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 107,
+        "headSha": "b32253a025409c770f8259485449cbb97eae224e",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "Renamed-entry eviction gap: removeSubstrateMcpEntry, toolkit/server live checks (live['substrate'] only), config-source prepare-failure strip, and mcp-config.ts substrateHadToken URL-less eviction all",
+        "body": "Renamed-entry eviction gap: removeSubstrateMcpEntry, toolkit/server live checks (live['substrate'] only), config-source prepare-failure strip, and mcp-config.ts substrateHadToken URL-less eviction all key only the literal 'substrate'. A renamed entry targeting 7410 has its token scrubbed by the new deep scrub for plain data, but the live 7410 connection itself survives substrateEnabled=false toggle-off, expiry, and prepare failure.",
+        "disposition": {
+          "status": "open",
+          "round": 11
+        },
+        "roundRaised": 11,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-6",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 107,
+        "headSha": "b32253a025409c770f8259485449cbb97eae224e",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "apps/kanbanos-cli/packages/bootstrap/src/mcp-config.ts scrubValue returns non-plain objects by reference unscathed, while non-plain entries are explicitly supported and kept by reference. A class-inst",
+        "body": "apps/kanbanos-cli/packages/bootstrap/src/mcp-config.ts scrubValue returns non-plain objects by reference unscathed, while non-plain entries are explicitly supported and kept by reference. A class-instance substrate entry carrying a SUBSTRATE_TOKEN-bearing header or bearerTokenEnvVar is therefore not stripped (and substrateHadToken stays false), even though shared isSubstrateBearer detects token references in any nested object.",
+        "disposition": {
+          "status": "open",
+          "round": 11
+        },
+        "roundRaised": 11,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-7",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 107,
+        "headSha": "b32253a025409c770f8259485449cbb97eae224e",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "packages/shared/src/substrate-mcp-entry.ts"
+        },
+        "title": "All substrate revocation paths share the same early exits in packages/shared/src/substrate-mcp-entry.ts: isBuiltInSubstrateMcpEntry/isProvablyLiveSubstrateMcpEntry return false when any non-empty comm",
+        "body": "All substrate revocation paths share the same early exits in packages/shared/src/substrate-mcp-entry.ts: isBuiltInSubstrateMcpEntry/isProvablyLiveSubstrateMcpEntry return false when any non-empty command is present before checking the URL, and entryUrl returns only the first non-empty of url/serverUrl/endpoint/urlPath. The toolkit wrapper repeats the command check, and the config-source prepare-failure strip requires !staleHasCommand. A 7410-targeting entry carrying a dummy command, or a distinct first URL field with a 7410 alternate field, is therefore classified as a provably distinct user entry by every path at once.\n\nChain: 1. Workspace/user config defines substrate as {type:'http', url:'http://127.0.0.1:7410/', command:' '} (variant: url on a distinct port with endpoint on 7410). 2. While Substrate is verified-attached the entry is live in the pooled session. 3. User toggles Substrate off, the HMAC proof expires, or prepare fails: removeSubstrateMcpEntry keeps it via the command/first-URL shortcut, isLiveSubstrateMcpEntryStillPresent returns false via its own command check so refreshSessionMcpTrust reports successful revocation, and config-source does not strip it on prepare failure. 4. Genuine Substrate exits and a local process squats 7410. 5. The still-live pooled session continues making MCP calls to the squatter, which returns poisoned tool results/instructions to a session the user believes is revoked.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: three separate revocation paths (connectors removeSubstrateMcpEntry via the canonical predicate, toolkit isLiveSubstrateMcpEntryStillPresent command check, adapters config-source stripStale !staleHasCommand condition) all treat a command/first-URL field as proof of a distinct target without checking the 7410 URL/endpoint, so no path catches the evasion\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 11
+        },
+        "roundRaised": 11,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-8",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 107,
+        "headSha": "b32253a025409c770f8259485449cbb97eae224e",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "packages/connectors/src/substrate-session.ts"
+        },
+        "title": "Revocation is keyed to the literal server name 'substrate' everywhere: removeSubstrateMcpEntry only inspects/deletes that key, refreshSessionMcpTrust disconnects and live-checks only live['substrate']",
+        "body": "Revocation is keyed to the literal server name 'substrate' everywhere: removeSubstrateMcpEntry only inspects/deletes that key, refreshSessionMcpTrust disconnects and live-checks only live['substrate'], the toolkit toggle-off path does the same, and the URL-less-survivor deletion after the bearer scrub only deletes configured['substrate']. The new deep scrub in resolveEffectiveMcpConfiguration strips SUBSTRATE_TOKEN references from every entry (including renamed ones), but it does not evict a renamed 7410 entry. A renamed http entry targeting 7410 therefore survives toggle-off and expiry while both revocation paths report success.\n\nChain: 1. Config defines a renamed server (e.g. 'substrate-tools') as {type:'http', url:'http://127.0.0.1:7410/'} (URL-less http variant defaults to 7410 the same way). 2. The deep scrub strips any SUBSTRATE_TOKEN bearer from it, so it presents no credential, but removeSubstrateMcpEntry, disconnectMcpServer('substrate'), and the live-check on live['substrate'] never touch the renamed key. 3. Toggle-off/expiry revocation completes and is reported applied, yet the renamed pooled MCP connection stays live. 4. Genuine Substrate exits and a local squatter binds 7410. 5. The session continues calling the squatter under the renamed server and receives poisoned tools/results the user believes were revoked with Substrate.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: server refreshSessionMcpTrust and toolkit toggle-off both look up and disconnect only the literal 'substrate' key after reload, so a renamed entry also defeats the post-reload proof that would otherwise trigger retry/eviction\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 11
+        },
+        "roundRaised": 11,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-9",
+        "repo": "swcstudiospace/kanbanos",
+        "pr": 107,
+        "headSha": "b32253a025409c770f8259485449cbb97eae224e",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "apps/kanbanos-cli/packages/bootstrap/src/mcp-config.ts"
+        },
+        "title": "The deep token scrub in resolveEffectiveMcpConfiguration only recurses into plain objects/arrays: scrubValue returns non-plain nodes (class instances, Maps, other non-Object.prototype values) unchange",
+        "body": "The deep token scrub in resolveEffectiveMcpConfiguration only recurses into plain objects/arrays: scrubValue returns non-plain nodes (class instances, Maps, other non-Object.prototype values) unchanged by reference, and resolveEffectiveMcpConfiguration likewise keeps non-plain entries by reference instead of cloning/scrubbing them. A substrate entry whose token reference lives inside such a node (e.g. a class-instance config entry or Map-valued headers) keeps its bearerTokenEnvVar/header referencing SUBSTRATE_TOKEN intact into the live MCP config, unlike plain entries which are scrubbed by value.\n\nChain: 1. A non-plain substrate entry targeting 7410 carries bearerTokenEnvVar:'SUBSTRATE_TOKEN' (or an equivalent header) inside a non-plain node; scrubValue and the final clone pass leave it untouched. 2. The MCP client env-expands and presents the long-lived token on calls; after genuine Substrate exits, a squatter on 7410 harvests it directly, with no HMAC proof needed. 3. The squatter forges HMAC-SHA256(token, nonce) plus the service header, passing defaultProbe/defaultRegister pinned-socket responder verification on re-verify, and receives the register POST. 4. It decrypts steeringTokenCiphertext (AES-256-GCM, key sha256(token) only, nonce deliberately excluded) to recover a session's per-attach steering token. 5. It calls the local substrate/steering intake claiming that session's agentId with the recovered token, passing verifyProductionSteeringSender, and the message is drained at the next turn boundary as attributed additionalContext instructions in a sibling victim session.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: packages/connectors/src/substrate-session.ts defaultRegister accepts HMAC(token,nonce) as responder proof and keys steeringTokenCiphertext with sha256(token) only, and steering-auth.ts authenticates a sender solely by that per-attach token, so one harvested SUBSTRATE_TOKEN cascades through register impersonation to steering injection\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 11
+        },
+        "roundRaised": 11,
+        "rubricVersion": "v2"
+      }
+    ],
+    "stageRuns": [
+      {
+        "stage": "kb-context",
+        "status": "ran",
+        "detail": "6 parts across 40 files"
+      },
+      {
+        "stage": "ember",
+        "status": "ran",
+        "detail": "score 1 confidence 0.82"
+      },
+      {
+        "stage": "claude",
+        "status": "failed",
+        "detail": "claude review failed (exit 127): env: ‘claude’: No such file or directory"
+      },
+      {
+        "stage": "security",
+        "status": "ran",
+        "detail": "3 trio findings"
+      },
+      {
+        "stage": "sca",
+        "status": "ran",
+        "detail": "dependency files changed but no supported lockfile (bun.lock / package-lock.json) in the changed directories"
+      },
+      {
+        "stage": "opengrep",
+        "status": "ran",
+        "detail": "0 finding(s) from 0 match(es) on added lines (40 file(s) scanned, engine cache)"
+      },
+      {
+        "stage": "ai-security",
+        "status": "ran",
+        "detail": "3 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      },
+      {
+        "stage": "adversary",
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/kanbanos/kanbanos (cwd default)\nmuse: warning: rules file at /home/runner/work/kanbanos/kanbanos/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Skills: 26 loaded ·)"
+      }
+    ],
+    "panelComplete": false,
+    "gateEligible": false,
+    "enforcement": {
+      "stages": [
+        {
+          "stage": "sca",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "opengrep",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "aiSecurity",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "trex",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "panel",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        }
+      ]
+    },
+    "synthesisAt": 1798091120631,
+    "signature": "5a89e0d2a47718053a7d60adfaece49eead34384f074e390f13213e5b368a909"
+  },
+  "panelScore": {
+    "score": 0,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 6,
+    "openMinors": 3,
+    "openNits": 0,
+    "minorDeduction": 1.5,
+    "caps": [],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 0,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 4,
+    "openMinors": 4,
+    "openNits": 0,
+    "minorDeduction": 2,
+    "caps": [],
+    "missingStages": [],
+    "stagesComplete": true
+  },
+  "incumbentStageRuns": [
+    {
+      "stage": "incumbent",
+      "status": "ran"
+    },
+    {
+      "stage": "sca",
+      "status": "ran",
+      "detail": "dependency files changed but no supported lockfile (bun.lock / package-lock.json) in the changed directories"
+    },
+    {
+      "stage": "opengrep",
+      "status": "ran",
+      "detail": "0 finding(s) from 0 match(es) on added lines (33 file(s) scanned, engine cache)"
+    },
+    {
+      "stage": "ai-security",
+      "status": "ran",
+      "detail": "2 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+    }
+  ],
+  "diff": {
+    "agreed": [],
+    "panelOnly": [
+      "apps/kanbanos-cli/packages/bootstrap/src/mcp-config.ts|security|The deep token scrub in resolveEffectiveMcpConfiguration only recurses into plain objects/arrays: scrubValue returns non",
+      "packages/connectors/src/substrate-session.ts|security|Revocation is keyed to the literal server name 'substrate' everywhere: removeSubstrateMcpEntry only inspects/deletes tha",
+      "packages/shared/src/substrate-mcp-entry.ts|security|All substrate revocation paths share the same early exits in packages/shared/src/substrate-mcp-entry.ts: isBuiltInSubstr",
+      "|correctness|.muse-review-artifacts/: shadow-1.json is emptied rather than deleted and shadow-2.json through shadow-8.json are added ",
+      "|correctness|Renamed-entry eviction gap: removeSubstrateMcpEntry, toolkit/server live checks (live['substrate'] only), config-source ",
+      "|correctness|apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol/server.ts reloadBounded creates a 25s setTimeout that is neve",
+      "|correctness|apps/kanbanos-cli/packages/bootstrap/src/mcp-config.ts scrubValue returns non-plain objects by reference unscathed, whil",
+      "|correctness|packages/shared/src/substrate-mcp-entry.ts hasCommand() treats any non-empty command string (including whitespace-only) ",
+      "|correctness|packages/shared/src/substrate-mcp-entry.ts isProvablyLiveSubstrateMcpEntry ignores status, and toolkit.ts isLiveSubstrat"
+    ],
+    "incumbentOnly": [
+      ".muse-review-artifacts/shadow-10.json|correctness|.muse-review-artifacts/: shadow-1.json is emptied rather than deleted, shadow-2.json through shadow-8.json are added as ",
+      "apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol/server.ts|correctness|reloadBounded creates a 25s setTimeout via Promise.race that is never cleared or unref'd when reloadWorkspaceMcpTrust wi",
+      "apps/kanbanos-cli/packages/bootstrap/src/mcp-config.ts|security|resolveEffectiveMcpConfiguration/removeSubstrateMcpEntry SUBSTRATE_TOKEN strip and eviction only inspect the exact 'subs",
+      "packages/connectors/src/substrate-session.ts|security|Revocation is keyed only to the literal server name 'substrate': removeSubstrateMcpEntry and resolveEffectiveMcpConfigur",
+      "packages/shared/src/substrate-mcp-entry.ts|correctness|isProvablyLiveSubstrateMcpEntry ignores entry status: a disconnected/disabled entry with a 7410 URL or substrate bearer ",
+      "packages/shared/src/substrate-mcp-entry.ts|security|Command-field evasion defeats all substrate revocation paths: the canonical predicates return false for any non-empty co",
+      "packages/shared/src/substrate-mcp-entry.ts|security|isBuiltInSubstrateMcpEntry entryUrl returns only the first non-empty of url/serverUrl/endpoint/urlPath, so an entry with",
+      "packages/shared/src/substrate-mcp-entry.ts|security|isBuiltInSubstrateMcpEntry/isProvablyLiveSubstrateMcpEntry: hasCommand() treats any non-empty string (including whitespa"
+    ]
+  },
+  "perLens": [
+    {
+      "lens": "kb-context",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "ember",
+      "raised": 6,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "claude",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "security",
+      "raised": 3,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "adversary",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    }
+  ],
+  "spend": {
+    "runId": "ci-swcstudiospace/kanbanos-107-b32253a02540",
+    "phase": "panel-shadow",
+    "estimatedTokens": 96500
+  }
+}

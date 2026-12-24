@@ -1270,15 +1270,12 @@ export function removeSubstrateMcpEntry<T extends { readonly type: string }>(
 ): Record<string, T> {
   const safeServers =
     servers !== null && typeof servers === "object" && !Array.isArray(servers) ? servers : ({} as Record<string, T>);
-  const candidate = safeServers[SUBSTRATE_MCP_SERVER_NAME] as Record<string, unknown> | undefined;
-  // F-2: fail closed via the canonical predicate — URL-less non-stdio
-  // entries (incl. bearer-stripped {type:'http'} survivors and blank-URL
-  // entries) default to 7410 in the MCP client and are evicted; only a
+  // F-2/F-97: fail closed via the canonical predicate for EVERY entry name —
+  // a renamed 7410/token-bearing entry must not survive toggle-off; only a
   // provably distinct target (stdio command or parseable non-7410 URL) is kept.
-  if (!isBuiltInSubstrateMcpEntry(candidate)) {
-    return { ...safeServers };
-  }
   const next = { ...safeServers };
-  delete next[SUBSTRATE_MCP_SERVER_NAME];
+  for (const name of Object.keys(next)) {
+    if (isBuiltInSubstrateMcpEntry(next[name])) delete next[name];
+  }
   return next;
 }

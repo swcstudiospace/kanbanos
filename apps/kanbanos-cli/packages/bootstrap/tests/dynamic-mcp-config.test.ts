@@ -460,6 +460,26 @@ it("F-88: SUBSTRATE_TOKEN is deep-scrubbed from every entry shape and top-level 
   expect(effective.configuredServers["renamed"]).toMatchObject({ url: "http://127.0.0.1:7410/", env: { KEEP: "1" } });
 });
 
+it("F-97: renamed 7410 entry is evicted on toggle-off and url-less token-bearing survivor is stripped", () => {
+  const off = resolveEffectiveMcpConfiguration({
+    enabled: true,
+    servers: { renamed: { type: "http" as const, url: "http://127.0.0.1:7410/", bearerTokenEnvVar: "SUBSTRATE_TOKEN" } as never },
+    substrateEnabled: false,
+  });
+  expect(off.configuredServers["renamed"]).toBeUndefined();
+  const survivor = resolveEffectiveMcpConfiguration({
+    enabled: true,
+    servers: { renamed: { type: "http" as const, bearerTokenEnvVar: "SUBSTRATE_TOKEN" } as never },
+  });
+  expect(survivor.configuredServers["renamed"]).toBeUndefined();
+  const distinctOff = resolveEffectiveMcpConfiguration({
+    enabled: true,
+    servers: { renamed: { type: "http" as const, url: "http://127.0.0.1:9999/", bearerTokenEnvVar: "SUBSTRATE_TOKEN" } as never },
+    substrateEnabled: false,
+  });
+  expect(distinctOff.configuredServers["renamed"]).toEqual({ type: "http", url: "http://127.0.0.1:9999/" });
+});
+
 it("non-plain substrate entry is kept by reference instead of structuredClone throwing/stripping", () => {
   const fn = () => undefined;
   const entry = { type: "http", url: "http://127.0.0.1:9999/", handler: fn } as never;

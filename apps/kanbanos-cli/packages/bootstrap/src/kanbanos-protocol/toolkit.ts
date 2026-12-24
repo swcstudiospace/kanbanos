@@ -125,7 +125,7 @@ export function isLiveSubstrateMcpEntryStillPresent(entry: unknown): boolean {
   if (status !== undefined && status !== "connected" && status !== "connecting") return false;
   const transport = (typeof rec["type"] === "string" ? rec["type"] : typeof rec["transport"] === "string" ? rec["transport"] : undefined)?.toLowerCase();
   if (transport === "stdio") return false;
-  if (typeof rec["command"] === "string" && rec["command"] !== "") return false;
+  if (typeof rec["command"] === "string" && rec["command"].trim() !== "") return false;
   const hasDistinctUrl = ["url", "serverUrl", "endpoint", "urlPath"].some(
     (field) => typeof rec[field] === "string" && (rec[field] as string).trim() !== "",
   );
