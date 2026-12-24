@@ -481,6 +481,16 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
       unsetPlan,
     );
     expect(crossKey[REALM_DISABLE_CONNECTORS_ENV_KEY]).toBe("swarm,SWARM,core");
+    // F-4: a trailing intra-cluster ";" from the canonical key must not be
+    // reused as the cross-key join (downstream `[,\s]+` parsing would read
+    // `swarm;core` as one token and lose the variant's `core`); it falls
+    // back to ",".
+    expect(
+      applyRealmEnvOverlay(
+        { KANBANOS_DISABLE_CONNECTORS: "swarm;realm", kanbanos_disable_connectors: "core" },
+        unsetPlan,
+      )[REALM_DISABLE_CONNECTORS_ENV_KEY],
+    ).toBe("swarm,core");
     // F-4: strip-before-lowercase (collector order) — U+0130 lowercases to
     // `i` + combining dot, so lower-casing first would keep these tokens.
     expect(

@@ -199,14 +199,21 @@ export function stripRealmDisableEnvKeys(result: Record<string, string | undefin
           // F-6 round-2: join with an original separator (the one leading
           // this key's first kept token, else the separator that followed
           // the accumulated value's last kept token), never a hardcoded
-          // "," regardless of the originals.
+          // "," regardless of the originals. A trailing intra-cluster ";"
+          // is not a cross-key separator (downstream splits only on
+          // `[,\s]+`): it is dropped from `bulkTrailingSeparator` below, so
+          // this join falls back to "," instead of merging the next key's
+          // first token into the previous token (`swarm;core`).
           const joinSeparator =
-            kept[0]!.leadingSeparator || bulkTrailingSeparator || ",";
+            kept[0]!.leadingSeparator ||
+            (bulkTrailingSeparator && bulkTrailingSeparator !== ";"
+              ? bulkTrailingSeparator
+              : ",");
           bulkValue += joinSeparator + rebuilt;
         } else {
           bulkValue = rebuilt;
         }
-        bulkTrailingSeparator = lastKept.clusterSeparator || lastKept.intraSeparator || "";
+        bulkTrailingSeparator = lastKept.clusterSeparator || "";
       }
       delete result[key];
     }
