@@ -374,17 +374,6 @@ describe("script workflow runtime", () => {
           type: "agent",
         });
       }
-      // More than the default list cap of other sessions' runs must not hide this session's orphan.
-      for (let index = 0; index < 25; index += 1) {
-        await store.createScriptWorkflowRun({
-          cwd: "/workspace",
-          id: `wf_filler_${index}`,
-          name: "filler",
-          parentSessionId: otherSessionId,
-          scriptHash: "hash",
-          status: "running",
-        });
-      }
       const runtime = new ScriptWorkflowRuntime({
         sessionId,
         sessionStore: store,

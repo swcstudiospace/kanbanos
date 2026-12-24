@@ -333,7 +333,6 @@ export interface ScriptWorkflowStorePort {
   listScriptWorkflowRuns(input?: {
     cwd?: string;
     limit?: number;
-    parentSessionId?: string;
     statuses?: readonly ScriptWorkflowRunStatus[];
   }): Promise<ScriptWorkflowRunRecord[]>;
   upsertScriptWorkflowDefinition(

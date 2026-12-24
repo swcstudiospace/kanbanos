@@ -44,15 +44,8 @@ export function createScriptWorkflowToolPort(
   const shutdown = new AbortController();
   const launches = new Set<Promise<unknown>>();
   const readTaskSnapshot = async (taskId: string) => {
-    // Only await reconciliation for runs this port launched: their runtime was constructed
-    // at launch (before the run existed). Lazily constructing a runtime here for an
-    // unrelated task could reconcile while another instance drives a live run.
-    if (
-      isScriptWorkflowStore(deps.sessionStore) &&
-      (completionSnapshots.has(taskId) || launchSnapshots.has(taskId))
-    ) {
-      await deps.getRuntime().ready;
-    }
+    // Hold runs orphaned by an exited process before reporting their status.
+    if (isScriptWorkflowStore(deps.sessionStore)) await deps.getRuntime().ready;
     return getWorkflowTaskSnapshot(deps, taskId);
   };
   const port: WorkflowPort = {

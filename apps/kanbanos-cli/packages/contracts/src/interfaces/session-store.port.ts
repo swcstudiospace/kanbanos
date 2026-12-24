@@ -1396,12 +1396,8 @@ export interface SessionStorePort {
   updateTargetStatus(input: {
     sessionID: SessionId;
     status: GoalStatus;
-    /** Persisted with a paused status; omitted preserves an existing reason, any other status clears it. */
+    /** Persisted with the status; omitted clears any earlier reason. */
     pauseReason?: GoalPauseReason;
-    /** Conditional-write guard: the write only lands while the row still matches. */
-    expectedStatus?: GoalStatus;
-    expectedTargetID?: string;
-    expectedUpdatedAt?: number;
   }): Promise<SessionGoal | null>;
   startTargetRun?(input: {
     sessionID: SessionId;
