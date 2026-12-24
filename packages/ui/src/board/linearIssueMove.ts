@@ -12,6 +12,7 @@ import { logger } from "@/logger.js";
 
 export type LinearMoveResult =
   | { readonly status: "moved" }
+  | { readonly status: "cancelled" }
   | {
       readonly status: "illegal";
       readonly reason:
@@ -55,6 +56,9 @@ export async function moveLinkedLinearIssues(
     readonly columnStateOverrides?: LinearColumnStateOverrides;
     /** Only the TaskWindow path (target displayed, saved in-window) may set this (F-15). */
     readonly allowColumnStateOverrides?: boolean;
+    /** F-21: checked before every request and again before every issueUpdate;
+     * when true, no further mutation is issued and the move reports cancelled. */
+    readonly isCancelled?: () => boolean;
   } & TrackerSourceDeps,
 ): Promise<LinearMoveResult> {
   const plan = planLinearColumnMove(
@@ -65,6 +69,7 @@ export async function moveLinkedLinearIssues(
       allowColumnStateOverrides: params.allowColumnStateOverrides ?? false,
     },
   );
+  if (params.isCancelled?.()) return { status: "cancelled" };
   if (!plan.ok) return { status: "illegal", reason: plan.reason };
   const token = (await params.getToken())?.trim();
   if (!token) throw new TrackerNotConfiguredError("linear");
@@ -72,6 +77,7 @@ export async function moveLinkedLinearIssues(
   const headers = { "Content-Type": "application/json", Authorization: token };
   const targets: { id: string; stateId: string }[] = [];
   for (const ref of plan.issueRefs) {
+    if (params.isCancelled?.()) return { status: "cancelled" };
     const response = await fetchImpl(LINEAR_API_URL, {
       method: "POST",
       headers,
@@ -85,6 +91,9 @@ export async function moveLinkedLinearIssues(
     targets.push({ id: parsed.id, stateId });
   }
   for (const target of targets) {
+    // F-21: re-check immediately before each write — a scope switch/newer
+    // move during state resolution must not let this stale move race it.
+    if (params.isCancelled?.()) return { status: "cancelled" };
     const response = await fetchImpl(LINEAR_API_URL, {
       method: "POST",
       headers,
@@ -114,12 +123,14 @@ export async function attemptLinearColumnMove(params: {
   readonly column: BoardColumnId;
   readonly columnStateOverrides?: LinearColumnStateOverrides;
   readonly allowColumnStateOverrides?: boolean;
+  readonly isCancelled?: () => boolean;
   readonly getToken: () => Promise<string | null>;
   readonly fetchImpl?: typeof fetch;
 }): Promise<LinearMoveFeedback> {
   try {
     const { task, ...rest } = params;
     const result = await moveLinkedLinearIssues({ ...rest, linkedIssues: task.linkedIssues });
+    if (result.status === "cancelled") return { ok: false, messageId: "board.move.failed" };
     return result.status === "moved"
       ? { ok: true, messageId: "board.move.moved" }
       : { ok: false, messageId: `board.move.illegal.${result.reason}` };

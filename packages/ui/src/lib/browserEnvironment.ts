@@ -85,13 +85,11 @@ export function writeSafeLocalStorage(key: string, value: string): boolean {
       return false;
     }
     if (!hasStorageGlobal) return true;
-    try {
-      const candidate =
-        typeof window !== "undefined" ? window.localStorage : localStorage;
-      if (!candidate) return true;
-    } catch {
-      return false;
-    }
+    // F-24: a window/storage global exists but no usable storage (undefined
+    // localStorage in a browser-like env, or the accessor threw above and
+    // was swallowed into `undefined`): nothing was written, so this is a
+    // failure — never report success. Only the no-window/no-storage SSR
+    // case above keeps the legacy fire-and-forget no-op success.
     return false;
   }
   try {

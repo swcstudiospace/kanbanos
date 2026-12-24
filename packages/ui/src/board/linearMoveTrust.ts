@@ -41,6 +41,42 @@ export function hasInvalidEditedDraftOverrides(
   return false;
 }
 
+/**
+ * F-22: true when ANY draft column holds an invalid-but-intended name,
+ * edited or not. An invalid value seeded into the draft by a clean
+ * external reseed (never edited) must fail Save visibly instead of being
+ * silently dropped by trusted-base normalization while reporting success.
+ */
+export function hasInvalidDraftOverrides(
+  draft: Readonly<Record<string, unknown>>,
+): boolean {
+  for (const column of MOVABLE_LINEAR_COLUMNS) {
+    if (isInvalidOverrideValue(draft[column])) return true;
+  }
+  return false;
+}
+
+/**
+ * F-22: true when an externally seeded (prop) value for an UNEDITED column
+ * is invalid. Such a seed is normalized away from the draft/trusted base,
+ * so it is invisible there; a later no-edit/unrelated Save must surface
+ * the failure rather than claim success while silently dropping it.
+ * Editing that column to a valid value exempts it (its draft value is
+ * what gets validated/saved).
+ */
+export function hasInvalidUneditedSeedOverrides(
+  seed: LinearColumnStateOverrides | undefined,
+  editedColumns: Iterable<string> | undefined,
+): boolean {
+  if (!seed) return false;
+  const edited = new Set(editedColumns ?? []);
+  for (const column of MOVABLE_LINEAR_COLUMNS) {
+    if (edited.has(column)) continue;
+    if (isInvalidOverrideValue((seed as Record<string, unknown>)[column])) return true;
+  }
+  return false;
+}
+
 /** Draft → overrides: empty trimmed values and default-name case variants are unmapped (F-25). */
 export function overridesFromDraft(
   draft: Readonly<Record<string, string>>,

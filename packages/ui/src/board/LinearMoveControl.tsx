@@ -13,7 +13,9 @@ import { useKanbanOSIntl } from "@/i18n/IntlProvider.js";
 import { COLUMN_LABEL_ID } from "@/board/columnLabels.js";
 import { attemptLinearColumnMove } from "@/board/linearIssueMove.js";
 import {
+  hasInvalidDraftOverrides,
   hasInvalidEditedDraftOverrides,
+  hasInvalidUneditedSeedOverrides,
   initialTrustedOverrides,
   persistedOverridesAfterSave,
   serializeLinearColumnStateOverrides,
@@ -102,18 +104,30 @@ export function LinearMoveControl({
   // state reset in the same commit, so ref/state invalidation cannot diverge
   // when a scope change and a prop change land together.
   const committedScopeKeyRef = useRef(scopeKey);
+  const committedSerializedPropRef = useRef(serializedProp);
+  // F-25: ALL ref invalidation lives here in the committed layout effect.
+  // The render-phase branches below must not write refs: a discarded render
+  // rolls back state but not ref mutations, so render-phase writes would
+  // diverge ref/state. Layout effects run only for committed renders.
   useLayoutEffect(() => {
     if (committedScopeKeyRef.current !== scopeKey) {
       committedScopeKeyRef.current = scopeKey;
+      committedSerializedPropRef.current = serializedProp;
       moveGenerationRef.current += 1;
       ownSavedSerializedRef.current = null;
+      return;
     }
-  }, [scopeKey]);
+    if (committedSerializedPropRef.current !== serializedProp) {
+      committedSerializedPropRef.current = serializedProp;
+      if (serializedProp !== ownSavedSerializedRef.current) {
+        ownSavedSerializedRef.current = null;
+      }
+    }
+  }, [scopeKey, serializedProp]);
   if (prevScopeKey !== scopeKey) {
     setPrevScopeKey(scopeKey);
     setPrevSerializedProp(serializedProp);
     setOwnSavedSerialized(null);
-    ownSavedSerializedRef.current = null;
     setTrustedOverrides(initialTrustedOverrides(columnStateOverrides));
     setEditedColumns(new Set());
     setDirty(false);
@@ -135,10 +149,8 @@ export function LinearMoveControl({
         }),
       );
       setOwnSavedSerialized(null);
-      // F-22: clear the ref mirror too, otherwise the stale own-save marker
-      // survives (the next comparison prefers the ref) and a later external
-      // change back to that exact value is misclassified as an own-save echo.
-      ownSavedSerializedRef.current = null;
+      // F-25: the ref mirror is cleared in the committed layout effect
+      // above, not here in render — a discarded render must not clear it.
       if (!dirty) {
         setEditedColumns(new Set());
         setMappingDraft({ ...normalizeLinearColumnStateOverrides(columnStateOverrides ?? {}) });
@@ -158,7 +170,14 @@ export function LinearMoveControl({
     // 丢弃其他已持久化列（F-6）。
     // F-22: an invalid-but-intended name is a validation failure, not a
     // clear — do not persist/delete the prior override or claim success.
-    if (hasInvalidEditedDraftOverrides(mappingDraft, editedColumns)) {
+    // F-22: validate every draft value (not only edited ones — a clean
+    // external reseed can seed an invalid name) and any invalid externally
+    // seeded value for an unedited column (normalized out of the draft).
+    if (
+      hasInvalidEditedDraftOverrides(mappingDraft, editedColumns) ||
+      hasInvalidDraftOverrides(mappingDraft) ||
+      hasInvalidUneditedSeedOverrides(columnStateOverrides, editedColumns)
+    ) {
       setMappingSaved(false);
       setMappingSaveFailed(true);
       return;
@@ -201,6 +220,10 @@ export function LinearMoveControl({
         column,
         columnStateOverrides: trustedOverrides,
         allowColumnStateOverrides: true,
+        // F-21: cancellation reaches the mutation itself — once the
+        // generation is stale (scope switch/newer move), no further
+        // issueUpdate is issued, instead of merely discarding feedback.
+        isCancelled: () => generation !== moveGenerationRef.current,
         getToken: () => load(TRACKER_CREDENTIALS.linear),
       });
       // Stale move (scope changed, a newer move started, or unmounted while

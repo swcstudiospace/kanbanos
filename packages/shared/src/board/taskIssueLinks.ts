@@ -287,11 +287,14 @@ const MOVABLE_LINEAR_COLUMNS: readonly Exclude<BoardColumnId, "unclassified">[] 
  * 与本列默认名仅大小写不同的值视同未覆盖，不落冗余覆盖（F-5/F-25）：生效名即列默认名，
  * 大小写变体不会成为目标状态名，避免存下的映射与默认大小写不一致。
  */
-/** Canonical comparison key for Linear state names (F-14): NFC-normalized,
- * trimmed, whitespace-collapsed, lowercased — so "In  Progress" / NFD ==
- * "in progress" NFC for equivalence checks. Display values stay untouched. */
+/** Canonical comparison key for Linear state names (F-14/F-23): NFC-normalized,
+ * trimmed, lowercased — internal whitespace is preserved exactly, so states
+ * differing only by whitespace runs ("In Progress" vs "In  Progress") stay
+ * distinct everywhere this key is used (normalization, conflict detection,
+ * and pickLinearStateId) instead of being silently conflated. Display
+ * values stay untouched. */
 const linearStateNameKey = (value: string): string =>
-  value.normalize("NFC").trim().replace(/\s+/g, " ").toLowerCase();
+  value.normalize("NFC").trim().toLowerCase();
 
 export function normalizeLinearColumnStateOverrides(input: unknown): LinearColumnStateOverrides {
   if (typeof input !== "object" || input === null || Array.isArray(input)) return {};
