@@ -794,7 +794,8 @@ export class SubstrateSessionRegistry {
     // clear the set, never silent eviction.
     if (record.seenRequestIds.size >= SUBSTRATE_MAX_SEEN_REQUEST_IDS) return dropped("capacity");
     if (record.pending.length >= SUBSTRATE_MAX_PENDING_STEERING_REQUESTS) {
-      record.seenRequestIds.add(request.requestId);
+      // F-31: not accepted/applied — do not mark seen (like the seen-cap
+      // path above), so a redelivery after the queue drains can succeed.
       return dropped("capacity");
     }
 

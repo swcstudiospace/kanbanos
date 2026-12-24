@@ -527,10 +527,10 @@ export class KanbanOSProtocolAgentServer {
       }
       throw new Error(`refreshSessionMcpTrust: substrate MCP entry still live after revocation reload for session ${sessionId}`);
     }
-    // F-63: surface the disconnect failure instead of reporting success.
-    if (disconnectError !== undefined && !isTrustedNow()) {
-      throw disconnectError instanceof Error ? disconnectError : new Error(`refreshSessionMcpTrust: disconnectMcpServer failed for session ${sessionId}`);
-    }
+    // F-30: revocation is proved above (reload done, no live substrate
+    // entry remains), so a stored pre-reload disconnectError — including
+    // the fallback `substrate` disconnect failing on an already-gone
+    // entry — must not drive the caller retry/evict path here.
     // F-46: trust flipped back during the live check — reload trusted snapshot.
     if (!trustedAtEntry && isTrustedNow()) await reloadBounded();
   }

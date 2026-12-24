@@ -227,15 +227,28 @@ function createConfigView(
             if (fresh !== next) {
               const freshKey = mcpConfigKey(fresh);
               lastRawSnapshot = fresh;
-              handled = true;
-              if (freshKey !== currentKey) {
-                current = fresh; currentKey = freshKey; notifyGen += 1;
-                if (!notifyQueued) { notifyQueued = true; queueMicrotask(() => { notifyQueued = false; if (closed) return; notifyListeners(); }); }
-              } else current = fresh;
-              // F-18: a fresh snapshot whose content equals the mutated
-              // content was derived from the caller-mutated object by
-              // prepare — never legitimize it as the pristine restore point.
-              if (freshKey !== mutatedKey) refreshPristineClone();
+              // F-18/F-28: content equal to the mutated content was derived
+              // from the caller-mutated object by prepare — never adopt it
+              // as trusted current/currentKey nor refresh the pristine
+              // clone from it. Restore the pristine clone instead
+              // (currentKey stays the pristine key; lastRawSnapshot=fresh
+              // keeps later reads on the pristine clone).
+              if (freshKey === mutatedKey) {
+                let restored: typeof current | undefined;
+                try { restored = pristineClone !== undefined ? structuredClone(pristineClone) : undefined; } catch { restored = undefined; }
+                if (restored !== undefined) {
+                  handled = true;
+                  current = restored; notifyGen += 1;
+                  if (!notifyQueued) { notifyQueued = true; queueMicrotask(() => { notifyQueued = false; if (closed) return; notifyListeners(); }); }
+                }
+              } else {
+                handled = true;
+                if (freshKey !== currentKey) {
+                  current = fresh; currentKey = freshKey; notifyGen += 1;
+                  if (!notifyQueued) { notifyQueued = true; queueMicrotask(() => { notifyQueued = false; if (closed) return; notifyListeners(); }); }
+                } else current = fresh;
+                refreshPristineClone();
+              }
             } else if (mutatedKey !== null && pristineClone !== undefined) {
               // F-6: fresh snapshot is the same caller-mutated object — do
               // NOT legitimize it as trusted current. Restore a fresh clone

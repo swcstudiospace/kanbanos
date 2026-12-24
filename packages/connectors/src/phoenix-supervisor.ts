@@ -997,7 +997,12 @@ export class PhoenixSupervisor {
               childSendable()
             ) {
               const freshReusable = freshUnauthenticated.socket !== undefined && !freshUnauthenticated.socket.destroyed && !this.#forbidsReuse(freshUnauthenticated.headers);
-              authenticated = await this.#probeOnce(port, header, budget(), { [PHOENIX_CHALLENGE_HEADER]: authNonce }, agent, freshReusable ? freshUnauthenticated.socket : undefined, childSendable);
+              // F-29: the proof authenticated that socket/listener only. If
+              // it forbids reuse, never send the bearer on a new socket
+              // gated only by childSendable() pid-liveness — a swapped-in
+              // listener (genuine listener closed, child still alive)
+              // would harvest it. Skip the authenticated probe this poll.
+              if (freshReusable) authenticated = await this.#probeOnce(port, header, budget(), { [PHOENIX_CHALLENGE_HEADER]: authNonce }, agent, freshUnauthenticated.socket, childSendable);
             }
           }
           if (authenticated !== undefined && authenticated.status === 401) {

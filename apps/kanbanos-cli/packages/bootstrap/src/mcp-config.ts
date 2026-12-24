@@ -519,12 +519,10 @@ export function resolveEffectiveMcpConfiguration(input: {
     const strippedUrl = [stripped?.["url"], stripped?.["serverUrl"], stripped?.["endpoint"], stripped?.["urlPath"], stripped?.["href"], conn !== null && typeof conn === "object" ? (conn as Record<string, unknown>)["url"] : undefined, conn !== null && typeof conn === "object" ? (conn as Record<string, unknown>)["href"] : undefined, conn !== null && typeof conn === "object" ? (conn as Record<string, unknown>)["serverUrl"] : undefined, conn !== null && typeof conn === "object" ? (conn as Record<string, unknown>)["endpoint"] : undefined, conn !== null && typeof conn === "object" ? (conn as Record<string, unknown>)["urlPath"] : undefined].find((v): v is string => typeof v === "string" && v.trim() !== "");
     const strippedTransport = [stripped?.["type"], stripped?.["transport"], conn !== null && typeof conn === "object" ? (conn as Record<string, unknown>)["type"] : undefined, conn !== null && typeof conn === "object" ? (conn as Record<string, unknown>)["transport"] : undefined].find((v): v is string => typeof v === "string" && v.trim() !== "")?.trim().toLowerCase();
     const remote = strippedTransport !== undefined && ["http", "https", "sse", "ws", "wss", "websocket", "streamable-http", "streamable_http", "streamablehttp"].includes(strippedTransport);
-    // F-20: only evict URL-less remote survivors when substrate policy is
-    // engaged (substrateEnabled defined) or the entry bore/stripped the
-    // substrate token — for non-entrypoint callers (undefined, no token
-    // linkage) a user http entry without url is kept for the client to
-    // surface as its own config error, not silently dropped here.
-    if (stripped !== undefined && strippedUrl === undefined && remote && (input.substrateEnabled !== undefined || tokenStrippedNames.includes(name)) && !(typeof stripped["command"] === "string" && stripped["command"].trim() !== "")) {
+    // F-27: fail closed unconditionally — every URL-less remote survivor
+    // defaults to the 7410 target, including when substrateEnabled is
+    // undefined and no bearer was stripped from the entry.
+    if (stripped !== undefined && strippedUrl === undefined && remote && !(typeof stripped["command"] === "string" && stripped["command"].trim() !== "")) {
       delete configured[name];
     }
   }
