@@ -630,12 +630,16 @@ export function resolveTrustedWindowsPnpmPath(
     // accepted only when it derives the canonical <drive>:\Users\<name>
     // profile (minimal CI envs legitimately set only LOCALAPPDATA);
     // non-Users single-source prefixes still fail closed below.
+    // F-11: when both sources are present but disagree and only one is
+    // canonical, return only the canonical source — returning
+    // `fromLocal ?? fromRoaming` unconditionally would anchor trust under
+    // the non-canonical (e.g. D:\Profiles\evil) profile.
     if (
       !up &&
       ((fromLocal && isCanonicalUsersProfile(fromLocal)) ||
         (fromRoaming && isCanonicalUsersProfile(fromRoaming)))
     )
-      return fromLocal ?? fromRoaming;
+      return fromLocal && isCanonicalUsersProfile(fromLocal) ? fromLocal : fromRoaming;
     // F-9 (round-3): a single present source (only LOCALAPPDATA or only
     // APPDATA set) is NOT trusted on its own — without USERPROFILE or the
     // other AppData variable corroborating the same profile, an

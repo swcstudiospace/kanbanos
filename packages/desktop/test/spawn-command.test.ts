@@ -891,6 +891,46 @@ describe("F-9/F-10/F-11 regression", () => {
         nodeExe,
       ),
     ).toBe(true);
+    // F-11: no USERPROFILE, LOCALAPPDATA/APPDATA disagree and only the
+    // APPDATA-derived profile is canonical — trust anchors only under the
+    // canonical profile, never under the non-canonical LOCALAPPDATA one.
+    const disagreeLocalEvilEnv = {
+      LOCALAPPDATA: "D:\\Profiles\\evil\\AppData\\Local",
+      APPDATA: "C:\\Users\\dev\\AppData\\Roaming",
+    };
+    expect(
+      isTrustedWindowsPnpmPath(
+        "D:\\Profiles\\evil\\AppData\\Local\\pnpm\\pnpm.cmd",
+        disagreeLocalEvilEnv,
+        nodeExe,
+      ),
+    ).toBe(false);
+    expect(
+      isTrustedWindowsPnpmPath(
+        "C:\\Users\\dev\\AppData\\Roaming\\npm\\pnpm.cmd",
+        disagreeLocalEvilEnv,
+        nodeExe,
+      ),
+    ).toBe(true);
+    // Mirror order: canonical LOCALAPPDATA, non-canonical APPDATA.
+    const disagreeRoamingEvilEnv = {
+      LOCALAPPDATA: "C:\\Users\\dev\\AppData\\Local",
+      APPDATA: "D:\\Profiles\\evil\\AppData\\Roaming",
+    };
+    expect(
+      isTrustedWindowsPnpmPath(
+        "D:\\Profiles\\evil\\AppData\\Roaming\\npm\\pnpm.cmd",
+        disagreeRoamingEvilEnv,
+        nodeExe,
+      ),
+    ).toBe(false);
+    expect(
+      isTrustedWindowsPnpmPath(
+        "C:\\Users\\dev\\AppData\\Local\\pnpm\\pnpm.cmd",
+        disagreeRoamingEvilEnv,
+        nodeExe,
+      ),
+    ).toBe(true);
     // F-12 (round-2): both AppData vars agreeing under a world-writable
     // Temp base is not corroboration — rejected with USERPROFILE unset
     // and when USERPROFILE points at the real profile.
