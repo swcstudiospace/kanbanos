@@ -463,6 +463,22 @@ describe("bedrock-converse-stream wire mapping", () => {
     expect(underlying).not.toHaveBeenCalled();
   });
 
+  it("malformed messages/tool_calls shapes fail closed instead of fabricating Converse content (F-34)", async () => {
+    const underlying = vi.fn<typeof fetch>(async () => new Response("never"));
+    const shim = createBedrockConverseFetch(underlying, { apiKey: TEST_CREDENTIALS });
+    const url = "https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions";
+    for (const body of [
+      JSON.stringify({ model: "m", messages: "hi" }),
+      JSON.stringify({ model: "m", messages: [] }),
+      JSON.stringify({ model: "m", messages: ["hi"] }),
+      JSON.stringify({ model: "m", messages: [{ role: "assistant", content: "", tool_calls: "x" }] }),
+      JSON.stringify({ model: "m", messages: [{ role: "assistant", content: "", tool_calls: ["x"] }] }),
+    ]) {
+      await expect(shim(url, { method: "POST", body })).rejects.toThrow(/Malformed Amazon Bedrock request/);
+    }
+    expect(underlying).not.toHaveBeenCalled();
+  });
+
   it("malformed URL fails closed instead of forwarding credentialed init", async () => {
     const underlying = vi.fn<typeof fetch>(async () => new Response("never"));
     const shim = createBedrockConverseFetch(underlying, { apiKey: TEST_CREDENTIALS });

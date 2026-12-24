@@ -369,6 +369,27 @@ function buildConverseRequest(body: {
   top_p?: number;
   stop?: string | string[];
 }): Record<string, unknown> {
+  // F-34: fail closed on malformed messages/tool_calls shapes (like tools/
+  // tool_choice/inferenceConfig below) instead of iterating a string
+  // char-by-char or fabricating toolUse blocks from a non-array.
+  if (!Array.isArray(body.messages) || body.messages.length === 0) {
+    throw new Error("Malformed Amazon Bedrock request: messages must be a non-empty array");
+  }
+  for (const message of body.messages) {
+    if (typeof message !== "object" || message === null || Array.isArray(message)) {
+      throw new Error("Malformed Amazon Bedrock request: messages entries must be message objects");
+    }
+    if (message.tool_calls !== undefined && !Array.isArray(message.tool_calls)) {
+      throw new Error("Malformed Amazon Bedrock request: tool_calls must be an array");
+    }
+    if (Array.isArray(message.tool_calls)) {
+      for (const call of message.tool_calls) {
+        if (typeof call !== "object" || call === null || Array.isArray(call)) {
+          throw new Error("Malformed Amazon Bedrock request: tool_calls entries must be objects");
+        }
+      }
+    }
+  }
   const system: Array<{ text: string }> = [];
   const messages: Array<Record<string, unknown>> = [];
   // Bedrock Converse requires alternating user/assistant roles; OpenAI

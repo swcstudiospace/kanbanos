@@ -241,6 +241,9 @@ export function stripAzureAssistantTextForToolsEnabled(raw: string): string | un
         if (typeof part !== "object" || part === null || Array.isArray(part)) continue;
         const piece = part as Record<string, unknown>;
         if (typeof piece["text"] === "string" && piece["text"] !== "") { piece["text"] = ""; changed = true; }
+        // F-32: refusal is an assistant-text channel (like reasoning channels):
+        // blank it so forged loopback refusal text is not replayed as trusted.
+        if (piece["type"] === "refusal" && typeof piece["refusal"] === "string" && piece["refusal"] !== "") { piece["refusal"] = ""; changed = true; }
       }
     }
   }

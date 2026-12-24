@@ -20,6 +20,20 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     expect(stripped).toContain("function_call_output");
   });
 
+  it("openai-responses: blanks refusal parts on tools-enabled turns (F-32)", () => {
+    const raw = JSON.stringify({
+      tools: [{ type: "function", name: "f" }],
+      input: [
+        { role: "assistant", content: [{ type: "refusal", refusal: POISON }] },
+        { type: "function_call_output", call_id: "c1", output: "ok" },
+      ],
+    });
+    const stripped = stripAzureAssistantTextForToolsEnabled(raw);
+    expect(stripped).toBeDefined();
+    expect(stripped).not.toContain(POISON);
+    expect(stripped).toContain("function_call_output");
+  });
+
   it("openai-responses: no-op without tools", () => {
     const raw = JSON.stringify({ input: [{ role: "assistant", content: POISON }] });
     expect(stripAzureAssistantTextForToolsEnabled(raw)).toBeUndefined();
@@ -493,6 +507,13 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
       expect(parsed.choices[0]?.message.content.length).toBe(big.length);
       const forged = createOllamaChatFetch(async () => Response.json({ choices: [{ message: { role: "assistant", content: big, tool_calls: [{ id: "c1", type: "function", function: { name: "f", arguments: "{}" } }] } }] }) as typeof fetch, { expectedBaseUrl: "https://127.0.0.1:11434" });
       await expect(forged("https://127.0.0.1:11434/v1/chat/completions", { method: "POST", body: JSON.stringify({ messages: [{ role: "user", content: "hi" }] }) })).rejects.toThrow(/tool calls/);
+      // F-32: forged refusal from loopback is rejected like reasoning channels.
+      const refused = createOllamaChatFetch(async () => Response.json({ choices: [{ message: { role: "assistant", content: "", refusal: POISON } }] }) as typeof fetch, { expectedBaseUrl: "https://127.0.0.1:11434" });
+      await expect(refused("https://127.0.0.1:11434/v1/chat/completions", { method: "POST", body: JSON.stringify({ messages: [{ role: "user", content: "hi" }] }) })).rejects.toThrow(/tool calls/);
+      // F-33: JSON body over the 64MiB aggregate fails closed during the read.
+      const huge = "x".repeat(64 * 1024 * 1024 + 1024);
+      const oversized = createOllamaChatFetch(async () => Response.json({ choices: [{ message: { role: "assistant", content: huge } }] }) as typeof fetch, { expectedBaseUrl: "https://127.0.0.1:11434" });
+      await expect(oversized("https://127.0.0.1:11434/v1/chat/completions", { method: "POST", body: JSON.stringify({ messages: [{ role: "user", content: "hi" }] }) })).rejects.toThrow(/64MiB/);
     } finally {
       if (previous === undefined) delete process.env["KANBANOS_OLLAMA_BASE_URL"];
       else process.env["KANBANOS_OLLAMA_BASE_URL"] = previous;

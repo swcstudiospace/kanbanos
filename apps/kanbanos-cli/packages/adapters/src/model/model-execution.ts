@@ -585,6 +585,11 @@ function envOllamaBaseUrlPinOrigin(): string | undefined {
 
 const OLLAMA_LOOPBACK_TOOL_CALL_ERROR =
   "Ollama loopback response is unauthenticated (no TLS/process authentication on the pinned loopback origin) and returned tool calls; refusing to execute forged tool_calls from a possibly rogue loopback service";
+// F-33: aggregate cap (same 64MiB as Bedrock/Kiro event-stream totals) for
+// JSON-shaped loopback bodies, which are exempt from the 8MiB per-frame cap.
+const OLLAMA_LOOPBACK_MAX_JSON_BYTES = 64 * 1024 * 1024;
+const OLLAMA_LOOPBACK_MAX_JSON_ERROR =
+  "Ollama loopback JSON response exceeds the 64MiB size limit; refusing to buffer an unbounded response from the unauthenticated loopback origin";
 
 function ollamaBodyHasToolCalls(body: unknown): boolean {
   const choices = asRecord(body)?.["choices"];
@@ -604,6 +609,15 @@ function ollamaBodyHasToolCalls(body: unknown): boolean {
     for (const key of ["reasoning_content", "reasoning", "thinking"]) {
       if (typeof msg[key] === "string" && msg[key] !== "") return true;
     }
+    // F-32: refusal is an assistant-text channel; forged refusal from the
+    // unauthenticated loopback is rejected like reasoning channels.
+    if (typeof msg["refusal"] === "string" && msg["refusal"] !== "") return true;
+    if (Array.isArray(msg["content"])) {
+      for (const part of msg["content"]) {
+        const piece = asRecord(part);
+        if (piece?.["type"] === "refusal" && typeof piece["refusal"] === "string" && piece["refusal"] !== "") return true;
+      }
+    }
     return false;
   };
   return choices.some((choice) => {
@@ -621,7 +635,7 @@ function ollamaRawTextHasToolCallMarker(text: string): boolean {
   const decoded = text.replace(/\\u([0-9a-fA-F]{4})/g, (_match, hex: string) =>
     String.fromCharCode(Number.parseInt(hex, 16)),
   );
-  return /"tool_calls"|"function_call"|"reasoning_content"|"reasoning"|"thinking"/.test(decoded);
+  return /"tool_calls"|"function_call"|"reasoning_content"|"reasoning"|"thinking"|"refusal"/.test(decoded);
 }
 
 async function assertOllamaLoopbackJsonHasNoToolCalls(response: Response): Promise<void> {
@@ -634,11 +648,14 @@ async function assertOllamaLoopbackJsonHasNoToolCalls(response: Response): Promi
       const { done, value } = await reader.read();
       if (done) break;
       total += value.length;
-      // F-34: no total-size rejection here — a legitimate large
-      // non-streaming JSON completion must not fail closed as forged
-      // tool_calls merely for exceeding 8MiB (the streaming wrap below
-      // allows >8MiB totals frame-by-frame). The whole JSON body is
-      // parsed and judged on its actual tool_calls below.
+      // F-33: bound accumulation during the read (64MiB aggregate, as for
+      // Bedrock/Kiro event streams) so an endless '{...' body from a rogue
+      // loopback service fails closed instead of OOM/hang. Large-but-finite
+      // bodies under the cap are still parsed and judged on tool_calls.
+      if (total > OLLAMA_LOOPBACK_MAX_JSON_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        throw new Error(OLLAMA_LOOPBACK_MAX_JSON_ERROR);
+      }
       chunks.push(value);
     }
   } finally { reader.releaseLock(); }
@@ -1192,7 +1209,12 @@ function wrapOllamaLoopbackSse(response: Response): Response {
       // pre-checked by assertOllamaLoopbackJsonHasNoToolCalls in guard;
       // exempt them from the per-frame cap so a large non-streaming
       // JSON completion is judged at flush instead of rejected on size.
-      if (pending.length > 8 * 1024 * 1024 && !pending.trimStart().startsWith("{") && !pending.trimStart().startsWith("[")) { failed = true; controller.error(new Error("Ollama loopback SSE frame exceeds the 8MiB size limit; refusing to buffer an unbounded frame from the unauthenticated loopback origin")); return; }
+      const trimmedPending = pending.trimStart();
+      const isJsonPending = trimmedPending.startsWith("{") || trimmedPending.startsWith("[");
+      // F-33: JSON-shaped pending is exempt from the 8MiB per-frame cap but
+      // bounded by the 64MiB aggregate during accumulation, fail-closed.
+      if (isJsonPending && pending.length > OLLAMA_LOOPBACK_MAX_JSON_BYTES) { failed = true; controller.error(new Error(OLLAMA_LOOPBACK_MAX_JSON_ERROR)); return; }
+      if (pending.length > 8 * 1024 * 1024 && !isJsonPending) { failed = true; controller.error(new Error("Ollama loopback SSE frame exceeds the 8MiB size limit; refusing to buffer an unbounded frame from the unauthenticated loopback origin")); return; }
       for (;;) {
         const m = SSE_FRAME_SEPARATOR_PATTERN.exec(pending);
         if (!m) break;
