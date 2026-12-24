@@ -142,16 +142,17 @@ export function collectConnectorDisableAttempts(input: {
       continue;
     }
     if (arg.startsWith("--disable-connector=")) {
-      // F-8/F-15: verbatim (no trim); audit normalisation is downstream, and
-      // trimming would widen a whitespace-padded id into a real toggle.
-      const id = arg.slice("--disable-connector=".length);
+      // F-6: flag ids are trimmed (pre-existing parser contract: ` realm`
+      // disabled realm); bulk/env tokens keep verbatim toggle semantics.
+      const id = arg.slice("--disable-connector=".length).trim();
       if (id.length > 0) attempts.push({ id, source: "flag:--disable-connector" });
       continue;
     }
     if (arg === "--disable-connector") {
       const rawId = argv[index + 1];
       if (rawId !== undefined && !rawId.startsWith("--")) {
-        if (rawId.length > 0) attempts.push({ id: rawId, source: "flag:--disable-connector" });
+        const id = rawId.trim();
+        if (id.length > 0) attempts.push({ id, source: "flag:--disable-connector" });
         index++;
       }
     }

@@ -620,6 +620,11 @@ export async function disposePerSessionRealmPlugin(
       notifyPerSessionPluginDisposed(plugin);
       return true;
     }
+    // F-7: a single-shot caller hitting this closed-but-not-removed branch
+    // must not leak the registry entry until a later dispose that may
+    // never come — schedule the silent removal retry like the settlement
+    // handler does.
+    scheduleRemoveRetry();
     return false;
   }
   // F-5: a concurrent disposal shares the in-flight close instead of seeing
@@ -915,8 +920,11 @@ export function bindPerSessionRealmPluginToAppClose(input: {
   // capture when no descriptor survives installation.
   const resolveCurrentOriginalClose = (): (() => Promise<void>) | undefined => {
     if (originalDescriptor?.get !== undefined) {
-      const resolved = originalDescriptor.get.call(input.app) as unknown;
-      return resolved === (boundHolder.fn as unknown) ? originalClose : (resolved as (() => Promise<void>) | undefined);
+      // F-8: never re-invoke the bind-time getter — a getter returning a
+      // fresh wrapper per access would hand back a different function
+      // than the captured original (double/no call depending on side
+      // effects). The bind-time capture already invoked it exactly once.
+      return originalClose;
     }
     let level: object | null = input.app;
     while (level !== null) {
@@ -1222,9 +1230,12 @@ export function collectMergedPerSessionDisableAttempts(
   telemetryEnv: Readonly<Record<string, string | undefined>>,
   appEnv: Readonly<Record<string, string | undefined>> | undefined,
 ): ReturnType<typeof collectConnectorDisableAttempts> {
-  return collectConnectorDisableAttempts({
-    env: { ...telemetryEnv, ...appEnv } as NodeJS.ProcessEnv,
-  });
+  // F-9: strip prototype-mutator keys from the merged copy itself — the
+  // overlay only sanitises its own result, and this raw-env collector path
+  // must not retain hostile keys for any downstream reader of the merge.
+  const merged: Record<string, string | undefined> = { ...telemetryEnv, ...appEnv };
+  stripPrototypeMutatorEnvKeys(merged);
+  return collectConnectorDisableAttempts({ env: merged as NodeJS.ProcessEnv });
 }
 
 /** F-5: returns a new options object carrying `plugin` (or a copy with no added plugin); never mutates the caller's object, so a reused object cannot leak an earlier session's plugin into a later no-plugin session. */

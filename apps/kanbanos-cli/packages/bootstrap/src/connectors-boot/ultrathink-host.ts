@@ -1,4 +1,11 @@
-import { stripPrototypeMutatorEnvKeys, stripRealmDisableEnvKeys } from "@kanbanos/realm-client";
+import {
+  applyRealmEnvOverlay,
+  normalizeRuntimeEnv,
+  parseRealmModeEnv,
+  resolveRealmEnvOverlay,
+  stripPrototypeMutatorEnvKeys,
+  stripRealmDisableEnvKeys,
+} from "@kanbanos/realm-client";
 
 /**
  * Ultrathink host identity for KanbanOS sessions (U3c). `kanbanos` is the stable
@@ -49,18 +56,26 @@ export function resolveUltrathinkHostEnv(
     }
   }
   stripRealmDisableEnvKeys(result);
-  // F-7: realm-owning keys are not passed through verbatim. Non-canonical
-  // case variants (`kanbanos_realm=off` + `kanbanos_runtime_env=development`)
-  // are deleted here so a direct caller reusing this helper as a generic
-  // sanitiser cannot resurrect `off` on case-insensitive envs. The
-  // canonical spellings are left untouched: in the entrypoint pipeline
-  // they only ever arrive already rewritten by `applyRealmEnvOverlay`.
+  // F-5: realm-owning keys are re-derived value-based, not spelling-based:
+  // delete every case variant, then restore only the canonical values the
+  // overlay honours for this env (`resolveRealmEnvOverlay` over the raw
+  // env). A canonical `KANBANOS_REALM=off` beside a variant
+  // `kanbanos_runtime_env=development` therefore survives only when the
+  // overlay itself honours that off, and a raw env reaching this helper
+  // without the overlay (mis-ordered/bypassed pipeline) cannot resurrect
+  // an unhonoured off. Already-overlaid envs are idempotent here.
+  const overlay = applyRealmEnvOverlay(env, resolveRealmEnvOverlay(env));
   for (const key of Object.keys(result)) {
     const lower = key.toLowerCase();
-    if (
-      (lower === "kanbanos_realm" && key !== "KANBANOS_REALM") ||
-      (lower === "kanbanos_runtime_env" && key !== "KANBANOS_RUNTIME_ENV")
-    ) {
+    if (lower !== "kanbanos_realm" && lower !== "kanbanos_runtime_env") continue;
+    // Keep a canonical spelling only when its (normalised) value is exactly
+    // the value the overlay honours for this env; never invent new keys.
+    const honoured =
+      lower === "kanbanos_realm"
+        ? parseRealmModeEnv(result[key]) !== undefined &&
+          parseRealmModeEnv(result[key]) === parseRealmModeEnv(overlay["KANBANOS_REALM"])
+        : normalizeRuntimeEnv(result[key]) === overlay["KANBANOS_RUNTIME_ENV"];
+    if (!(key === (lower === "kanbanos_realm" ? "KANBANOS_REALM" : "KANBANOS_RUNTIME_ENV") && honoured)) {
       delete result[key];
     }
   }

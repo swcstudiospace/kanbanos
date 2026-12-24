@@ -79,15 +79,21 @@ function isRealmLikeBulkToken(token: string): boolean {
  * (case-insensitively, like the neighbouring Realm/ULTRATHINK_HOST keys)
  * instead of passing every non-owned key through.
  */
-// F-13: only keys whose assignment via `Object.assign`/spread-merge can
-// actually mutate a prototype. `constructor`/`prototype` as own env keys
-// merely shadow on the target object and never pollute it, so deleting
-// them was overbroad (it silently dropped legitimate env vars of those
-// names from unrelated passthrough envs).
+// F-4: `constructor`/`prototype` (any case) are stripped too: on
+// case-insensitive envs a `Constructor`/`Prototype` variant survives a
+// case-sensitive check and can shadow/pollute via downstream merges that
+// lower-case keys into a prototype chain, even though a plain own
+// assignment would only shadow.
 const PROTOTYPE_MUTATOR_ENV_KEYS = new Set(
-  ["__proto__", "__defineGetter__", "__defineSetter__", "__lookupGetter__", "__lookupSetter__"].map(
-    (key) => key.toLowerCase(),
-  ),
+  [
+    "__proto__",
+    "__defineGetter__",
+    "__defineSetter__",
+    "__lookupGetter__",
+    "__lookupSetter__",
+    "constructor",
+    "prototype",
+  ].map((key) => key.toLowerCase()),
 );
 
 export function stripPrototypeMutatorEnvKeys(result: Record<string, string | undefined>): void {
@@ -190,9 +196,14 @@ export function stripRealmDisableEnvKeys(result: Record<string, string | undefin
           // first token into the previous token (`swarm;core`). The next
           // key's rebuilt cluster keeps its own leading/trailing `;`
           // (F-6 above), so `swarm;` + `core` joins as `swarm;,core`.
-          const joinSeparator =
-            keptClusters[0]!.leadingSeparator ||
-            (bulkTrailingSeparator && bulkTrailingSeparator !== ";" ? bulkTrailingSeparator : ",");
+          // F-10: a rebuilt value ending in an intra-cluster `;` must join
+          // with `,` regardless of the next key's leading separator, so the
+          // next token never merges into the previous cluster; otherwise
+          // prefer the next key's leading separator, then the trailing one.
+          const joinSeparator = bulkValue.endsWith(";")
+            ? ","
+            : keptClusters[0]!.leadingSeparator ||
+              (bulkTrailingSeparator && bulkTrailingSeparator !== ";" ? bulkTrailingSeparator : ",");
           bulkValue += joinSeparator + rebuilt;
         } else {
           bulkValue = rebuilt;

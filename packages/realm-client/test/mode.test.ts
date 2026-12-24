@@ -746,14 +746,12 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
       // hasOwn 而非 in：__proto__ 经原型链恒为 true，须断言自有 hostile 键已被剥离。
       expect(Object.hasOwn(merged, key)).toBe(false);
     }
-    // F-13: constructor/prototype own keys merely shadow on a plain env
-    // record and cannot pollute via assignment, so they are kept (same
-    // posture as the bootstrap ultrathink-host sanitiser suite) — only
-    // keys whose assignment can actually mutate a prototype are stripped.
-    expect(merged.constructor).toBe("x");
-    expect(merged.prototype).toBe("y");
-    expect(merged.Constructor).toBe("x");
-    expect(merged.PROTOTYPE).toBe("y");
+    // F-4: constructor/prototype variants (any case) are stripped too, so a
+    // hostile `Constructor` cannot resurrect via a downstream lower-casing
+    // merge into a prototype chain.
+    for (const key of ["constructor", "prototype", "Constructor", "PROTOTYPE"]) {
+      expect(Object.hasOwn(merged, key)).toBe(false);
+    }
     expect(merged.KEEP).toBe("1");
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
     expect(Object.prototype.hasOwnProperty.call(Object.prototype, "polluted")).toBe(false);
