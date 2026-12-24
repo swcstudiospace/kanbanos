@@ -987,10 +987,16 @@ export function resolveWindowsShellSpawn(command, options = {}) {
 }
 
 export function runCommand(command, args, options = {}) {
-  // F-11: strip caller `shell`/`allowCallerNamedPath` before spreading into
-  // spawnSync — the resolved shell (or its absence for a direct .exe) is
-  // authoritative, and `shell: undefined` must never be emitted.
-  const { shell: _callerShell, allowCallerNamedPath: _optIn, ...spawnOptions } = options;
+  // F-11: strip caller `shell`/`allowCallerNamedPath`/`allowWindowsEnvExpansion`
+  // before spreading into spawnSync — the resolved shell (or its absence for a
+  // direct .exe) is authoritative, `shell: undefined` must never be emitted,
+  // and the env-expansion opt-in is consumed only by quoteArgsForWindowsShell.
+  const {
+    shell: _callerShell,
+    allowCallerNamedPath: _optIn,
+    allowWindowsEnvExpansion: _allowWindowsEnvExpansion,
+    ...spawnOptions
+  } = options;
   const runtimeOptions = resolveSpawnRuntimeOptions(command);
   // F-5 (round-2): Windows quoting rules (cmd.exe %/! expansion, trailing
   // backslash) must never apply on POSIX, where a shell is not in play and
@@ -1009,7 +1015,9 @@ export function runCommand(command, args, options = {}) {
     const resolved = resolveWindowsShellSpawn(command, options);
     spawnCommand = resolved.command;
     shellOptions = resolved.shell ? { shell: resolved.shell } : {};
-    spawnArgs = resolved.shell ? quoteArgsForWindowsShell(args) : args;
+    spawnArgs = resolved.shell
+      ? quoteArgsForWindowsShell(args, { allowWindowsEnvExpansion: _allowWindowsEnvExpansion })
+      : args;
   }
   const result = spawnSync(spawnCommand, spawnArgs, {
     stdio: "inherit",
@@ -1032,8 +1040,13 @@ export function runCommand(command, args, options = {}) {
 }
 
 export function runCommandAndReadStdout(command, args, options = {}) {
-  // F-11: see runCommand — caller shell/opt-in stripped, no shell:undefined.
-  const { shell: _callerShell, allowCallerNamedPath: _optIn, ...spawnOptions } = options;
+  // F-11: see runCommand — caller shell/opt-ins stripped, no shell:undefined.
+  const {
+    shell: _callerShell,
+    allowCallerNamedPath: _optIn,
+    allowWindowsEnvExpansion: _allowWindowsEnvExpansion,
+    ...spawnOptions
+  } = options;
   const runtimeOptions = resolveSpawnRuntimeOptions(command);
   // F-31: see runCommand — all win32 commands go through the resolver.
   const windowsShell = process.platform === "win32";
@@ -1045,7 +1058,9 @@ export function runCommandAndReadStdout(command, args, options = {}) {
     const resolved = resolveWindowsShellSpawn(command, options);
     spawnCommand = resolved.command;
     shellOptions = resolved.shell ? { shell: resolved.shell } : {};
-    spawnArgs = resolved.shell ? quoteArgsForWindowsShell(args) : args;
+    spawnArgs = resolved.shell
+      ? quoteArgsForWindowsShell(args, { allowWindowsEnvExpansion: _allowWindowsEnvExpansion })
+      : args;
   }
   const result = spawnSync(spawnCommand, spawnArgs, {
     encoding: "utf8",

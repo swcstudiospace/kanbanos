@@ -979,7 +979,10 @@ describe("F-11/F-12 (this round): system-drive pinning and explicit caller-named
     expect(exe.direct).toBe(true);
     // F-11: a relative .cmd under the opt-in is refused (cmd.exe would
     // cwd-search it); an absolute non-tool .cmd passes the trust gate and
-    // fails only later on the missing trusted ComSpec in this host.
+    // fails only later on the missing trusted ComSpec.
+    // F-13: env:{} derives no trusted SystemRoot on any host, so the ComSpec
+    // throw is deterministic even where the real C:\Windows\System32\cmd.exe
+    // exists and realpath-resolves (a SystemRoot env would succeed there).
     expect(() =>
       resolveWindowsShellSpawn("node_modules\\.bin\\tsc.cmd", {
         env: { SystemRoot: "C:\\Windows", SystemDrive: "C:" },
@@ -988,7 +991,7 @@ describe("F-11/F-12 (this round): system-drive pinning and explicit caller-named
     ).toThrow(/refusing/);
     expect(() =>
       resolveWindowsShellSpawn("C:\\Tools\\tsc.cmd", {
-        env: { SystemRoot: "C:\\Windows", SystemDrive: "C:" },
+        env: {},
         allowCallerNamedPath: true,
       } as never),
     ).toThrow(/ComSpec/);

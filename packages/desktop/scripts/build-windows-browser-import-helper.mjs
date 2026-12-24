@@ -31,7 +31,7 @@ const buildCommit = (
 // let an attacker-chosen compiler path bypass the trusted-root check.
 const isTrustedCscCandidate = (p) =>
   typeof p === "string" &&
-  /^[a-zA-Z]:[\\/]windows[\\/]microsoft\.net[\\/]framework64?[\\/][^\\/]+[\\/]csc\.exe$/i.test(p) &&
+  /^[a-zA-Z]:[\\/]windows[\\/]microsoft\.net[\\/]framework(?:64)?[\\/][^\\/]+[\\/]csc\.exe$/i.test(p) &&
   !/(?:^|[\\/])(?:temp|tmp)(?:[\\/]|$)/i.test(p) &&
   !/[%!]/.test(p);
 const cscCandidates = [
