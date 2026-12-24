@@ -38,7 +38,7 @@ const trustedWindowsRoot = resolveTrustedWindowsSystemRoot(process.env);
 // F-13: pin the exact v4.0.30319 segment AND require realpath equality
 // with the canonical Framework[64] location — any other version-like
 // subdir, or a junction out of the trusted tree, is not trusted.
-const isTrustedCscCandidate = (p) => {
+const isTrustedCscCandidate = (p, envNamed = false) => {
   if (typeof p !== "string") return false;
   const norm = p.replace(/\//g, "\\").toLowerCase();
   const m = /^([a-z]:)\\windows\\microsoft\.net\\framework(64)?\\v4\.0\.30319\\csc\.exe$/.exec(norm);
@@ -46,10 +46,18 @@ const isTrustedCscCandidate = (p) => {
   // (the previous hardcoded fallback) may trust a candidate — never an
   // arbitrary drive's planted Windows tree — and realpath equality below
   // still applies. With a root, the drive must match it.
-  const trustedDrive = trustedWindowsRoot
-    ? trustedWindowsRoot.slice(0, 3).toLowerCase()
-    : "c:\\";
-  if (!m || `${m[1]}\\` !== trustedDrive) return false;
+  if (!m) return false;
+  // F-17 (this round): without a corroborated root only derived default
+  // candidates stay pinned to C:; an explicitly env-named canonical
+  // KANBANOS_CSC_PATH on the actual system drive (e.g. D:) is accepted
+  // (shape + realpath equality below still apply), matching the error
+  // remediation below instead of rejecting the path it tells users to set.
+  if (
+    trustedWindowsRoot
+      ? `${m[1]}\\` !== trustedWindowsRoot.slice(0, 3).toLowerCase()
+      : !envNamed && `${m[1]}\\` !== "c:\\"
+  )
+    return false;
   if (/[%!]/.test(p) || /(?:^|\\)(?:temp|tmp)(?:\\|$)/.test(norm)) return false;
   try {
     return realpathSync(p).replace(/\//g, "\\").toLowerCase() === norm;
@@ -60,14 +68,22 @@ const isTrustedCscCandidate = (p) => {
 // F-16: derive the canonical candidates from the corroborated system
 // root/drive instead of hardcoding C:, so a D:\Windows system drive works.
 const cscCandidates = [
-  process.env.KANBANOS_CSC_PATH,
-  trustedWindowsRoot
-    ? `${trustedWindowsRoot}\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe`
-    : "C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe",
-  trustedWindowsRoot
-    ? `${trustedWindowsRoot}\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe`
-    : "C:\\Windows\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe",
-].filter(isTrustedCscCandidate);
+  [process.env.KANBANOS_CSC_PATH, true],
+  [
+    trustedWindowsRoot
+      ? `${trustedWindowsRoot}\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe`
+      : "C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe",
+    false,
+  ],
+  [
+    trustedWindowsRoot
+      ? `${trustedWindowsRoot}\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe`
+      : "C:\\Windows\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe",
+    false,
+  ],
+]
+  .filter(([candidate, envNamed]) => isTrustedCscCandidate(candidate, envNamed))
+  .map(([candidate]) => candidate);
 const cscPath = cscCandidates.find((candidate) => existsSync(candidate));
 
 if (platform() !== "win32") {
@@ -85,7 +101,7 @@ if (targetArch === "arm64" && !process.env.KANBANOS_CSC_PATH) {
 if (!cscPath) {
   throw new Error(
     trustedWindowsRoot === null
-      ? "Windows C# compiler not found and no corroborated SystemRoot is available (SystemRoot/windir unset or uncorroborated); set KANBANOS_CSC_PATH to the canonical C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe (or install .NET Framework csc.exe there)"
+      ? "Windows C# compiler not found and no corroborated SystemRoot is available (SystemRoot/windir unset or uncorroborated); set KANBANOS_CSC_PATH to the canonical <system-drive>:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe (or install .NET Framework csc.exe there)"
       : "Windows C# compiler not found; set KANBANOS_CSC_PATH to a trusted csc.exe under the corroborated system root",
   );
 }

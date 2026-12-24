@@ -1,7 +1,7 @@
 // F-11: supplementary source-text invariants only. The behavioral gate is
 // auto-update-source-security-behavioral-smoke.mjs (package script
 // test:auto-update-source-security-smoke runs the default leg,
-// --appimage, and --nsis-if-windows (F-16: chained so the named gate
+// --appimage-if-linux, and --nsis-if-windows (F-16: chained so the named gate
 // covers NSIS on win32; --nsis-if-windows SKIPs on non-win32 hosts
 // with no NSIS evidence, and standalone --nsis is the separate :nsis
 // script, win32 only);
@@ -612,15 +612,22 @@ assert.match(
 // not a backstop for template-built headers on that path.
 const strippedSrc = stripComments(src, true);
 const templateJoinedSrc = (() => {
+  // F-16 (this round): deleting ${...} bodies hid names built solely inside
+  // interpolations (e.g. ${"resolveKanbanOSJwt" + "Token"}). Keep the raw-text
+  // join (bodies deleted, catching raw-split spellings) AND append each
+  // interpolation body with quote/plus/brace scaffolding stripped, so
+  // fragment-built names become contiguous and countable/contradictable.
   let out = "", i = 0;
+  const interpBodies = [];
   for (;;) {
     const t = strippedSrc.indexOf("${", i);
     if (t < 0) { out += strippedSrc.slice(i); break; }
     out += strippedSrc.slice(i, t);
     const e = findMatchingBrace(strippedSrc, t + 1);
+    if (e > t + 2) interpBodies.push(strippedSrc.slice(t + 2, e - 1).replace(/["'`+${}\s]/g, ""));
     i = e > 0 ? e : strippedSrc.length;
   }
-  return out;
+  return out + interpBodies.join("");
 })();
 assert.doesNotMatch(
   templateJoinedSrc,

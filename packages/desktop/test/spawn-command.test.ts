@@ -137,6 +137,13 @@ describe("Windows shell command quoting", () => {
     // F-13: paired !VAR! still throws (opt-in ignored); solitary %/! pass.
     expect(() => quoteArgsForWindowsShell(["!PATH!\\x"], { allowEnvExpansionChars: true })).toThrow();
     expect(quoteArgsForWindowsShell(["100%", "a!b"])).toEqual(["100%", "a!b"]);
+    // F-12 (this round): solitary %/! fragments that pair on the joined cmd
+    // line must fail closed even though each arg alone passes.
+    expect(() => quoteArgsForWindowsShell(["%PATH", "x%"])).toThrow();
+    expect(() => quoteArgsForWindowsShell(["!PATH", "x!"])).toThrow();
+    // F-13 (this round): non-string commands fail closed, never coerced raw.
+    expect(() => quoteWindowsShellCommand(42 as never)).toThrow();
+    expect(() => quoteWindowsShellCommand({} as never)).toThrow();
   });
 
   it("参数含双引号或换行时必须拒绝，含空格参数应加引号且结尾反斜杠拒绝而非翻倍", () => {

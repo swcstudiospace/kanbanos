@@ -92,7 +92,7 @@ export function quoteArgsForWindowsShell(args, options = {}) {
   // caller opt-in silently reintroduces executable substitution.
   void options;
   const allowEnvExpansion = false;
-  return args.map((arg) => {
+  const quotedArgs = args.map((arg) => {
     // F-15: the declared contract is string args; a numeric/boolean (or any
     // non-string) arg must fail closed here instead of reaching spawnSync
     // unquoted / unvalidated.
@@ -120,12 +120,28 @@ export function quoteArgsForWindowsShell(args, options = {}) {
     }
     return arg;
   });
+  // F-12 (this round): cmd.exe expands on the joined command line, so a
+  // solitary %/! in one arg can pair with a later arg (" %PATH" + "x%" ->
+  // "%PATH x%"). Re-check the joined quoted line, not only each arg.
+  if (hasWindowsShellExpansion(quotedArgs.join(" "))) {
+    throw new Error(
+      `refusing to quote arguments forming a paired %VAR% cmd expansion on the joined command line for cmd.exe: ${JSON.stringify(quotedArgs)}`,
+    );
+  }
+  return quotedArgs;
 }
 
 // 与参数同一规则处理命令本身：shell:true 的整条命令行字符串里，命令也必须先引用
 // （完整路径含空格时）。路径含双引号/换行或以反斜杠结尾（引用后收尾引号会被转义、
 // 或可借此注入）时拒绝执行，而不是拼出可被路径内容操纵的 cmd 行。
 export function quoteWindowsShellCommand(command) {
+  // F-13 (this round): fail closed on non-strings like quoteArgsForWindowsShell
+  // — RegExp.test would otherwise coerce a number/object and return it raw.
+  if (typeof command !== "string") {
+    throw new TypeError(
+      `refusing non-string Windows shell command of type ${typeof command}: ${String(command)}`,
+    );
+  }
   if (!command || hasUnsafeWindowsShellChars(command)) {
     throw new Error(
       `refusing to run unsafe Windows shell command path: ${JSON.stringify(command)}`,
@@ -764,7 +780,10 @@ export function resolveWindowsShellSpawn(command, options = {}) {
     const matchesNormalized =
       resolvedTarget.replace(/\//g, "\\").toLowerCase() ===
       normalizedCommand.replace(/\//g, "\\").toLowerCase();
-    if (!(resolved.shell || resolved.direct) || !matchesNormalized)
+    // F-11 (this round): legacy bare/relative returns ({command} with no
+    // shell/direct) are preserved only on this exact normalized match;
+    // where/realpath-resolved targets differ and still fail closed.
+    if (!matchesNormalized)
       throw new Error(
         `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
       );

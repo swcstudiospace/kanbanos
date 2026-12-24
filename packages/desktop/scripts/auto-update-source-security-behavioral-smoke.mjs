@@ -29,11 +29,11 @@ import { _electron } from "playwright-core";
 const variant =
   process.argv.includes("--nsis") || process.argv.includes("--nsis-if-windows")
     ? "nsis"
-    : process.argv.includes("--appimage")
+    : process.argv.includes("--appimage") || process.argv.includes("--appimage-if-linux")
       ? "appimage"
       : "default";
 // F-13 (this round): the default package gate (test:auto-update-source-
-// security-smoke) chains this default leg + --appimage + --nsis-if-windows
+// security-smoke) chains this default leg + --appimage-if-linux + --nsis-if-windows
 // (F-16: NSIS leg chained so the named gate covers NSIS on win32; the
 // separate :nsis script remains for standalone --nsis, win32 only).
 // With --nsis-if-windows on a
@@ -42,6 +42,15 @@ const variant =
 if (process.argv.includes("--nsis-if-windows") && process.platform !== "win32") {
   console.log(
     "SKIP auto-update-source-security-behavioral-smoke (nsis): requires win32 host; no NSIS evidence on this platform",
+  );
+  process.exit(0);
+}
+// F-14/F-15 (this round): electron-updater exports AppImageUpdater only on
+// Linux, so the chained gate's AppImage leg must SKIP off-Linux instead of
+// crashing before the win32 NSIS leg; standalone --appimage stays fail-loud.
+if (process.argv.includes("--appimage-if-linux") && process.platform !== "linux") {
+  console.log(
+    "SKIP auto-update-source-security-behavioral-smoke (appimage): requires linux host; no AppImage evidence on this platform",
   );
   process.exit(0);
 }
@@ -332,14 +341,20 @@ await build({
       // otherwise its win32 verifyUpdateCodeSignature surface is never run.
       name: "isolated-platform-updater",
       setup(api) {
-        const updaterName = variant === "nsis" ? "NsisUpdater" : "AppImageUpdater";
+        // F-14 (this round): only --appimage forces AppImageUpdater and only
+        // --nsis forces NsisUpdater; default binds the platform updater
+        // (upstream autoUpdater singleton) so win32/macOS hosts do not crash.
+        const updaterName =
+          variant === "nsis" ? "NsisUpdater" : variant === "appimage" ? "AppImageUpdater" : null;
         api.onResolve({ filter: /^electron-updater$/ }, (args) =>
           args.namespace === "appimage"
             ? { path: args.path, external: true }
             : { path: args.path, namespace: "appimage" },
         );
         api.onLoad({ filter: /.*/, namespace: "appimage" }, () => ({
-          contents: `const upstream = require("electron-updater"); module.exports = { ...upstream, autoUpdater: new upstream.${updaterName}() };`,
+          contents: updaterName
+            ? `const upstream = require("electron-updater"); module.exports = { ...upstream, autoUpdater: new upstream.${updaterName}() };`
+            : `const upstream = require("electron-updater"); module.exports = upstream;`,
         }));
       },
     },
