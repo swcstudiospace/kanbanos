@@ -1013,8 +1013,27 @@ async function pinFetchTarget(
   try {
     return await pinFetchTargetUnchecked(...args);
   } catch (error) {
-    if (error instanceof Error && args[0] && error.message.includes(args[0])) {
-      throw new Error(error.message.split(args[0]).join(urlLabelForError(args[0])));
+    if (error instanceof Error && args[0]) {
+      // Hooks receive `new URL(rawUrl)`, so their errors embed the
+      // normalized href (lowercased host, default port dropped,
+      // encoding normalized), which may not contain the raw string
+      // verbatim. Scrub both forms via the host+path-only label.
+      const label = urlLabelForError(args[0]);
+      const candidates = new Set<string>([args[0]]);
+      try {
+        const parsed = new URL(args[0]);
+        candidates.add(parsed.href);
+        candidates.add(
+          `${parsed.protocol}//${parsed.host}${parsed.pathname}${parsed.search}${parsed.hash}`,
+        );
+      } catch {
+        // Unparseable target: only the raw candidate above applies.
+      }
+      let message = error.message;
+      for (const candidate of candidates) {
+        if (candidate) message = message.split(candidate).join(label);
+      }
+      if (message !== error.message) throw new Error(message);
     }
     throw error;
   }
@@ -1309,7 +1328,12 @@ function nextInitAfterRedirect(
   // status (307/308 preserve method natively; 301/302 preserve non-POST
   // methods such as PUT/PATCH/DELETE) — replaying it discloses request data.
   if (crossOrigin && [301, 302, 303, 307, 308].includes(status)) overrides.body = undefined;
-  if (status === 303 || ((status === 301 || status === 302) && method === "POST")) {
+  if (status === 303) {
+    overrides.body = undefined;
+    // Fetch redirect semantics preserve HEAD on 303 (only the body is
+    // dropped); every other method becomes GET.
+    if (method !== "HEAD") overrides.method = "GET";
+  } else if ((status === 301 || status === 302) && method === "POST") {
     overrides.method = "GET";
     overrides.body = undefined;
   }
@@ -1387,8 +1411,8 @@ function streamFromSpoolChunks(chunks: readonly Uint8Array[]): ReadableStream<Ui
 /**
  * F-80: on a method-preserving redirect (307/308, or 301/302 non-POST)
  * replay swaps in a fresh spool-wrapped stream built from the bounded
- * spool; on a downgrade to GET (303, or POST 301/302) the body is dropped
- * and must never be re-added to the GET request. A body that overflowed
+ * spool; on a downgrade to GET (303, or POST 301/302; HEAD stays HEAD on
+ * 303) the body is dropped and must never be re-added. A body that overflowed
  * the spool bound (or was cancelled mid-stream) fails closed here rather
  * than replaying a truncated copy.
  */
@@ -1400,9 +1424,11 @@ async function initAfterRedirectWithReplay(
 ): Promise<{ init: RequestInit; reusableBody: StreamBodyReplaySpool | undefined }> {
   const next = nextInitAfterRedirect(currentInit, status, crossOrigin);
   const method = currentInit.method?.toUpperCase();
-  const downgradedToGet =
+  // 303 drops the body for every method (HEAD stays HEAD, others become
+  // GET in nextInitAfterRedirect); POST 301/302 likewise downgrades to GET.
+  const dropsBody =
     status === 303 || ((status === 301 || status === 302) && method === "POST");
-  if (downgradedToGet) {
+  if (dropsBody) {
     discardReusableBody(reusableBody);
     return { init: next, reusableBody: undefined };
   }

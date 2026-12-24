@@ -90,6 +90,23 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     expect(caught).toContain("example.com");
   });
 
+  it("scrubs query secrets when the hook error embeds the normalized href, not the raw URL (F-3)", async () => {
+    let caught = "";
+    try {
+      // Uppercase host + explicit default port: new URL(rawUrl).href drops
+      // both, so the hook error never contains the raw string verbatim.
+      await fetchProviderUrl(undefined, "https://EXAMPLE.COM:443/v1?key=SECRET", { method: "GET" }, {
+        assertDestination: async (url) => {
+          throw new Error(`dns failed for ${url}`);
+        },
+      });
+    } catch (error) {
+      caught = (error as Error).message;
+    }
+    expect(caught).not.toContain("SECRET");
+    expect(caught).toContain("example.com");
+  });
+
   it("rejects single-label public hosts at validation time (F-3)", async () => {
     expect(isPublicProviderBaseUrl("https://myprovider/v1")).toBe(false);
     expect(isPublicProviderBaseUrl("https://example.com/v1")).toBe(true);
@@ -406,6 +423,22 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     expect(seen[0]).toContain("POST:Bearer secret:payload");
     expect(seen[1]).toContain("GET:Bearer secret:");
     expect(seen[1]).not.toContain("payload");
+  });
+
+  it("preserves HEAD (dropping only the body) on a 303 redirect (F-4)", async () => {
+    const seen: { methods: string[]; bodies: string[] } = { methods: [], bodies: [] };
+    let hop = 0;
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      seen.methods.push(init?.method ?? "GET");
+      seen.bodies.push(await readStreamBody(init?.body));
+      hop += 1;
+      if (hop === 1) return new Response(null, { status: 303, headers: { location: "/next" } });
+      return new Response("ok", { status: 200 });
+    }) as typeof fetch;
+    const response = await fetchProviderUrl(undefined, "https://8.8.8.8/v1", { method: "HEAD" });
+    expect(response.status).toBe(200);
+    expect(seen.methods).toEqual(["HEAD", "HEAD"]);
+    expect(seen.bodies).toEqual(["", ""]);
   });
 
   it("pins https localhost via assertDestination+dispatcher (F-4/F-11), rejects fec0::/10 (F-5) and 6x-encoded traversal (F-6)", async () => {
