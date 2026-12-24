@@ -483,7 +483,7 @@ function resolveVertexProjectLocation(
   const project = envProject;
   if (project === undefined) {
     throw new Error(
-      "Google Vertex project is required: sign in with a project or set KANBANOS_VERTEX_PROJECT; refusing to send the request without a destination project",
+      "Google Vertex project is required: set the KANBANOS_VERTEX_PROJECT environment pin (a credential project, if present, must additionally match it); refusing to send the request without a destination project",
     );
   }
   if (envProject !== undefined && credential?.project !== undefined && credential.project !== envProject) {
@@ -514,10 +514,10 @@ function resolveVertexProjectLocation(
     );
   }
   if (!/^[A-Za-z0-9][A-Za-z0-9-]*$/.test(project)) {
-    throw new Error("Google Vertex project is invalid; sign in with a valid project id or set a valid KANBANOS_VERTEX_PROJECT");
+    throw new Error("Google Vertex project is invalid; set a valid KANBANOS_VERTEX_PROJECT environment pin (a credential project, if present, must additionally match it)");
   }
   if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(location)) {
-    throw new Error("Google Vertex location is invalid; sign in with a valid location or set a valid KANBANOS_VERTEX_LOCATION");
+    throw new Error("Google Vertex location is invalid; set a valid KANBANOS_VERTEX_LOCATION environment pin (a credential location, if present, must additionally match it)");
   }
   return { project, location };
 }
