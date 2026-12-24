@@ -595,7 +595,7 @@ describe("LinearMoveControl wiring (F-8)", () => {
     ).toBe("Duplicate");
   });
 
-  it("F-22: dirty edit disables Move; mid-flight external change does not alter in-session trust", async () => {
+  it("F-22: dirty edit disables Move; mid-flight external change drops trust and cancels before mutation", async () => {
     const originalFetch = globalThis.fetch;
     let resolveState: (() => void) | undefined;
     globalThis.fetch = (async (_url: string, init?: { body?: string }) => {
@@ -673,6 +673,7 @@ describe("LinearMoveControl wiring (F-8)", () => {
           ?.click(),
       );
       expect(moveButton()?.disabled).toBe(false);
+      await render({ done: "Shipped" }); // own-save echo (mock onSave does not echo the prop)
       await act(async () => moveButton()?.click());
       // In-flight: mapping controls and column select are disabled too.
       expect(moveButton()?.disabled).toBe(true);
@@ -688,10 +689,15 @@ describe("LinearMoveControl wiring (F-8)", () => {
         container.querySelector<HTMLSelectElement>('[data-testid="board-linear-move-column"]')
           ?.disabled,
       ).toBe(true);
-      await render({}); // external clean change must not hijack/drop in-session trust mid-flight
+      // Genuine external change mid-flight: serialized prop changes
+      // Shipped -> Duplicate, trust drops via
+      // trustedOverridesAfterExternalChange, and committedMoveInputs
+      // cancels the move before any mutation is issued.
+      await render({ done: "Duplicate" });
       await act(async () => resolveState?.());
-      expect(mutations).toEqual(["s-shipped"]);
-      expect(onMoved).toHaveBeenCalled();
+      expect(mutations).toEqual([]);
+      expect(onMoved).not.toHaveBeenCalled();
+      expect(moveButton()?.disabled).toBe(false);
     } finally {
       globalThis.fetch = originalFetch;
     }

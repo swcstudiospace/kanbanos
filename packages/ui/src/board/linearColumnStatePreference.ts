@@ -225,6 +225,10 @@ function detachStorageListener(): void {
   }
 }
 export function subscribeLinearColumnStateOverrides(onStoreChange: () => void): () => void {
+  // F-1: refresh outside render before attaching the storage listener — a
+  // write that landed while detached (last subscriber unmounted) would
+  // otherwise leave the cached snapshot stale for the remounting hook.
+  refreshSnapshotFromStorage();
   listeners.set(onStoreChange, (listeners.get(onStoreChange) ?? 0) + 1);
   attachStorageListener();
   return () => {
