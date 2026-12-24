@@ -470,8 +470,9 @@ describe("planLinearColumnMove / pickLinearStateId / groupTaskIssuesByState", ()
       ok: true,
       targetState: "Closed",
     });
-    // F-2: failed's case-variant raw value is dropped by normalization as
-    // unmapped, so it does not occupy "Canceled" against done's "Canceled".
+    // A dropped case/NFC-variant raw value still resolves to its own column
+    // default (failed → "Canceled"), so it occupies that name: done→"Canceled"
+    // conflicts instead of two columns resolving to the same Linear state.
     expect(
       planLinearColumnMove(
         "done",
@@ -479,10 +480,17 @@ describe("planLinearColumnMove / pickLinearStateId / groupTaskIssuesByState", ()
         { failed: "canceled", done: "Canceled" },
         { allowColumnStateOverrides: true },
       ),
-    ).toMatchObject({
-      ok: true,
-      targetState: "Canceled",
-    });
+    ).toEqual({ ok: false, reason: "state-conflict" });
+    // Same when the variant-bearing column is the one effectively at its
+    // default and the target names that default via its own case variant.
+    expect(
+      planLinearColumnMove(
+        "done",
+        [linear],
+        { failed: "CANCELED", done: "canceled" },
+        { allowColumnStateOverrides: true },
+      ),
+    ).toEqual({ ok: false, reason: "state-conflict" });
     // F-24: a conflict between two non-target columns does not block an
     // unrelated move; only conflicts involving the target column do.
     expect(

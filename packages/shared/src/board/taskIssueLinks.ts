@@ -368,15 +368,9 @@ export function planLinearColumnMove(
       for (const movable of MOVABLE_LINEAR_COLUMNS) {
         if (movable === column) continue;
         const otherRaw = raw[movable];
-        // F-2: a raw other-column value normalization drops as a case/NFC
-        // variant of its own default is unmapped and does not occupy that
-        // default name; only a kept/remapped raw value can clash here.
-        if (
-          typeof otherRaw === "string" &&
-          otherRaw.trim() !== "" &&
-          linearStateNameKey(otherRaw) === linearStateNameKey(LINEAR_COLUMN_STATE[movable])
-        )
-          continue;
+        // A raw other-column case/NFC variant of its own default is dropped
+        // by normalization precisely because it resolves to that default, so
+        // it still occupies the default name here (see effective check below).
         const otherKey =
           typeof otherRaw === "string" && otherRaw.trim() !== ""
             ? linearStateNameKey(otherRaw)
@@ -402,17 +396,9 @@ export function planLinearColumnMove(
   const targetEffective = linearStateNameKey(targetState);
   for (const movable of MOVABLE_LINEAR_COLUMNS) {
     if (movable === column) continue;
-    // F-2: mirror the raw check — a dropped case/NFC-variant raw value for
-    // another column is unmapped and frees its default name (see above).
-    if (options?.allowColumnStateOverrides === true && columnStateOverrides) {
-      const otherRawValue = (columnStateOverrides as Record<string, unknown>)[movable];
-      if (
-        typeof otherRawValue === "string" &&
-        otherRawValue.trim() !== "" &&
-        linearStateNameKey(otherRawValue) === linearStateNameKey(LINEAR_COLUMN_STATE[movable])
-      )
-        continue;
-    }
+    // No variant skip: a dropped case/NFC-variant raw value resolves to its
+    // column default via `normalized[movable] ?? LINEAR_COLUMN_STATE[movable]`
+    // below, so it still occupies that default name against the target.
     const effective = linearStateNameKey(normalized[movable] ?? LINEAR_COLUMN_STATE[movable]);
     if (effective === targetEffective) return { ok: false, reason: "state-conflict" };
   }

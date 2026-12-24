@@ -195,11 +195,12 @@ export function LinearMoveControl({
     setTrustedOverrides(initialTrustedOverrides(columnStateOverrides));
     setPersistedSeedOverrides(seededPersistedOverrides(columnStateOverrides));
     setEditedColumns(new Set());
-    // Sync the dirty mirror in the scope branch itself: the layout-effect
-    // re-sync only runs after commit, so a same-batch external change in
-    // the next render would otherwise read stale dirty=true and wrongly
-    // preserve old trust / skip draft reseeding.
-    dirtyRef.current = false;
+    // No render-phase dirtyRef write (F-25 above): a discarded render rolls
+    // back setDirty but not ref writes, desyncing the mirror. The committed
+    // layout-effect re-sync (dirtyRef.current = dirty) runs after this
+    // commit before any later external render can read the mirror, and the
+    // render-phase re-render queued by setDirty(false) takes this scope
+    // branch (prevScopeKey already updated), not the external branch.
     setDirty(false);
     setMappingDraft({ ...normalizeLinearColumnStateOverrides(columnStateOverrides ?? {}) });
     setMappingSaved(false);

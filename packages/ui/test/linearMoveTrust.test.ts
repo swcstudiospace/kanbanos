@@ -20,6 +20,7 @@ import {
 } from "@/board/linearColumnStatePreference.js";
 import { serializeLinearColumnStateOverrides } from "@/board/linearMoveTrust.js";
 import { pickLinearStateId, planLinearColumnMove } from "@kanbanos/shared";
+import { moveLinkedLinearIssues } from "@/board/linearIssueMove.js";
 import { writeSafeLocalStorage } from "@/lib/browserEnvironment.js";
 
 function installStorage(initial: Record<string, string> = {}) {
@@ -350,17 +351,103 @@ describe("linearMoveTrust", () => {
     expect(writeLinearColumnStateOverrides("/a", undefined, { done: "x".repeat(101) })).toBe(false);
     expect(readLinearColumnStateOverrides("/a")).toEqual({});
   });
-  it("pickLinearStateId does not widen NFC/NFD variants into a match", () => {
+  it("pickLinearStateId matches NFC/NFD variants via the canonical key", () => {
     const nfd = "Cafe\u0301";
     const states = [{ id: "s-nfd", name: nfd }];
-    expect(pickLinearStateId(states, "Café")).toBeNull();
+    // linearStateNameKey NFC-normalizes both sides (same key as normalization /
+    // conflict detection), so an NFC target matches an NFD state name instead
+    // of failing closed as state-not-available.
+    expect(pickLinearStateId(states, "Café")).toBe("s-nfd");
     expect(pickLinearStateId(states, nfd)).toBe("s-nfd");
+    expect(pickLinearStateId([{ id: "s-nfc", name: "Café" }], nfd)).toBe("s-nfc");
     expect(pickLinearStateId([{ id: "s1", name: "Done" }], " done ")).toBe("s1");
     // Cross-column case-variant intent fails closed in the planner.
     const linear = [{ source: "linear" as const, id: "SPE-1", identifier: "SPE-1" }];
     expect(
       planLinearColumnMove("done", linear, { done: "canceled" }, { allowColumnStateOverrides: true }),
     ).toEqual({ ok: false, reason: "state-conflict" });
+  });
+  it("moveLinkedLinearIssues counts only confirmed writes for partial/cancelled (F-4)", async () => {
+    const linked = [
+      { source: "linear" as const, id: "SPE-1", identifier: "SPE-1" },
+      { source: "linear" as const, id: "SPE-2", identifier: "SPE-2" },
+    ];
+    const setup = (onMutationJson: (n: number) => unknown) => {
+      let mutations = 0;
+      let cancelled = false;
+      const fetchImpl = (async (_url: string, init?: { body?: string }) => {
+        const body = JSON.parse(init?.body ?? "{}") as {
+          query?: string;
+          variables?: { id?: string };
+        };
+        if (body.query?.includes("issueUpdate")) {
+          mutations += 1;
+          const n = mutations;
+          return {
+            ok: true,
+            json: async () => {
+              const value = onMutationJson(n);
+              return value;
+            },
+          };
+        }
+        return {
+          ok: true,
+          json: async () => ({
+            data: {
+              issue: {
+                id: `issue-${body.variables?.id ?? ""}`,
+                team: { states: { nodes: [{ id: "s-done", name: "Done" }] } },
+              },
+            },
+          }),
+        };
+      }) as typeof fetch;
+      return {
+        fetchImpl,
+        mutations: () => mutations,
+        setCancelled: () => {
+          cancelled = true;
+        },
+        isCancelled: () => cancelled,
+      };
+    };
+    const run = (s: ReturnType<typeof setup>) =>
+      moveLinkedLinearIssues({
+        column: "done",
+        linkedIssues: linked,
+        getToken: async () => "tok",
+        fetchImpl: s.fetchImpl,
+        isCancelled: s.isCancelled,
+      });
+    // Body-parse throw on a non-final target: not counted as written, so this
+    // rejects (not partial) and the second target is never attempted.
+    {
+      const s = setup(() => {
+        throw new Error("bad json");
+      });
+      await expect(run(s)).rejects.toThrow("bad json");
+      expect(s.mutations()).toBe(1);
+    }
+    // success !== true with cancellation landing during the body read: zero
+    // confirmed writes, so this rejects rather than reporting partial.
+    {
+      const s = setup(() => {
+        s.setCancelled();
+        return { data: { issueUpdate: { success: false } } };
+      });
+      await expect(run(s)).rejects.toThrow("did not succeed");
+      expect(s.mutations()).toBe(1);
+    }
+    // One confirmed write, then cancellation: partial, no further mutation.
+    {
+      const s = setup(() => {
+        s.setCancelled();
+        return { data: { issueUpdate: { success: true } } };
+      });
+      await expect(run(s)).resolves.toEqual({ status: "partial" });
+      expect(s.mutations()).toBe(1);
+    }
   });
   it("Enter saves mapping, other keys do not; IME composing Enter does not (F-7)", () => {
     expect(shouldSaveMappingOnKey("Enter")).toBe(true);
