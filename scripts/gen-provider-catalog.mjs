@@ -1086,11 +1086,7 @@ function fragmentOrderOf(fragment) {
   for (const rule of Array.isArray(fragment.templateModelRules)
     ? fragment.templateModelRules
     : []) {
-    if (
-      isRecord(rule) &&
-      typeof rule.templateId === "string" &&
-      typeof rule.modelId === "string"
-    ) {
+    if (isRecord(rule) && typeof rule.templateId === "string" && typeof rule.modelId === "string") {
       templateModelRuleKeys.push(`${rule.templateId}/${rule.modelId}`);
     }
   }
@@ -1105,8 +1101,7 @@ function fragmentOrderOf(fragment) {
  * --check non-reproducible depending on checkout state.
  */
 function loadPreviousFragmentOrder(baseRelease) {
-  const config =
-    isRecord(baseRelease) && isRecord(baseRelease.config) ? baseRelease.config : {};
+  const config = isRecord(baseRelease) && isRecord(baseRelease.config) ? baseRelease.config : {};
   const providerConfigRules = isRecord(config.providerConfigRules)
     ? config.providerConfigRules
     : {};
@@ -1119,7 +1114,8 @@ function loadPreviousFragmentOrder(baseRelease) {
   // (which would make reorderStably fall back to generator order and --check
   // depend on generator ordering rather than the committed catalog).
   const templateModelRules =
-    Array.isArray(modelConfigRules.templateModelRules) && modelConfigRules.templateModelRules.length > 0
+    Array.isArray(modelConfigRules.templateModelRules) &&
+    modelConfigRules.templateModelRules.length > 0
       ? modelConfigRules.templateModelRules
       : providerConfigRules.templateModelRules;
   return fragmentOrderOf({
@@ -1178,7 +1174,9 @@ function generate(source, baseRelease, previousOrder = null) {
   // an independent previous-order rank): a newly added template's model rules
   // stay contiguous with / adjacent to its template rule's block instead of
   // being appended at the end of a separately reordered array.
-  const templateRankById = new Map(orderedTemplateRules.map((rule, index) => [rule.templateId, index]));
+  const templateRankById = new Map(
+    orderedTemplateRules.map((rule, index) => [rule.templateId, index]),
+  );
   const previousModelRankByKey = new Map(
     (previousOrder?.templateModelRuleKeys ?? []).map((key, index) => [key, index]),
   );

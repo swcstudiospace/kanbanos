@@ -61,7 +61,7 @@ const CREDENTIAL_ENTRY_SPECS: Readonly<Record<string, CredentialEntrySpec>> = {
   // Azure OpenAI：录入 apiKey + tenantHost，序列化为凭据库的 {apiKey, tenantHost}
   // 登录绑定凭据（见 azure-openai-fetch resolveAzureCredential），使 shim 的
   // tenant pin 来自登录 provenance 而不依赖本机环境变量或导入配置。
-  "azure": {
+  azure: {
     required: ["apiKey", "tenantHost"],
     idFields: [],
   },
@@ -71,7 +71,10 @@ const CREDENTIAL_ENTRY_SPECS: Readonly<Record<string, CredentialEntrySpec>> = {
  * not-found / invalid-JSON / wrong-type, so login validation cannot be used
  * as a local file existence/content oracle. */
 function invalidAdc(): never {
-  throw new AuthError("invalid_credential", "ADC credentials file is invalid; enter a readable ADC file under your home or temp directory");
+  throw new AuthError(
+    "invalid_credential",
+    "ADC credentials file is invalid; enter a readable ADC file under your home or temp directory",
+  );
 }
 
 function isUnderRoot(filePath: string, root: string): boolean {
@@ -103,13 +106,22 @@ async function validateGoogleVertexAdcPath(
   let text: string;
   let realPath: string;
   try {
-    const expanded = adcPath === "~" ? homedir() : /^~[\\/]/.test(adcPath) ? join(homedir(), adcPath.slice(2)) : adcPath;
+    const expanded =
+      adcPath === "~"
+        ? homedir()
+        : /^~[\\/]/.test(adcPath)
+          ? join(homedir(), adcPath.slice(2))
+          : adcPath;
     const resolved = resolve(expanded);
     const real = await realpath(resolved);
     realPath = real;
     const roots = await Promise.all(
       [homedir(), tmpdir()].map(async (root) => {
-        try { return await realpath(root); } catch { return resolve(root); }
+        try {
+          return await realpath(root);
+        } catch {
+          return resolve(root);
+        }
       }),
     );
     if (!roots.some((root) => isUnderRoot(real, root))) invalidAdc();
@@ -162,7 +174,12 @@ async function validateGoogleVertexAdcPath(
     (name) => typeof record?.[name] !== "string" || (record[name] as string).length === 0,
   );
   if (missing.length > 0) invalidAdc();
-  if (type === "service_account" && record["private_key_id"] !== undefined && typeof record["private_key_id"] !== "string") invalidAdc();
+  if (
+    type === "service_account" &&
+    record["private_key_id"] !== undefined &&
+    typeof record["private_key_id"] !== "string"
+  )
+    invalidAdc();
   return { realPath: realPath!, sha256: createHash("sha256").update(text!).digest("hex") };
 }
 
@@ -243,13 +260,42 @@ export async function credentialEntryResult(
   }
   if (flow.providerId === "amazon-bedrock") {
     const knownAwsRegions: ReadonlySet<string> = new Set([
-      "af-south-1", "ap-east-1", "ap-northeast-1", "ap-northeast-2", "ap-northeast-3",
-      "ap-south-1", "ap-south-2", "ap-southeast-1", "ap-southeast-2", "ap-southeast-3",
-      "ap-southeast-4", "ap-southeast-5", "ca-central-1", "ca-west-1", "cn-north-1",
-      "cn-northwest-1", "eu-central-1", "eu-central-2", "eu-north-1", "eu-south-1", "eu-south-2",
-      "eu-west-1", "eu-west-2", "eu-west-3", "il-central-1", "me-central-1", "me-south-1",
-      "mex-central-1", "mx-central-1", "sa-east-1", "us-east-1", "us-east-2", "us-gov-east-1",
-      "us-gov-west-1", "us-west-1", "us-west-2",
+      "af-south-1",
+      "ap-east-1",
+      "ap-northeast-1",
+      "ap-northeast-2",
+      "ap-northeast-3",
+      "ap-south-1",
+      "ap-south-2",
+      "ap-southeast-1",
+      "ap-southeast-2",
+      "ap-southeast-3",
+      "ap-southeast-4",
+      "ap-southeast-5",
+      "ca-central-1",
+      "ca-west-1",
+      "cn-north-1",
+      "cn-northwest-1",
+      "eu-central-1",
+      "eu-central-2",
+      "eu-north-1",
+      "eu-south-1",
+      "eu-south-2",
+      "eu-west-1",
+      "eu-west-2",
+      "eu-west-3",
+      "il-central-1",
+      "me-central-1",
+      "me-south-1",
+      "mex-central-1",
+      "mx-central-1",
+      "sa-east-1",
+      "us-east-1",
+      "us-east-2",
+      "us-gov-east-1",
+      "us-gov-west-1",
+      "us-west-1",
+      "us-west-2",
     ]);
     // Same raw-whitespace canonicalization as access keys/sessionToken and
     // the runtime decoder: reject surrounding whitespace in region instead
@@ -271,7 +317,8 @@ export async function credentialEntryResult(
     const bedrockSessionToken = rawBedrockSessionToken.trim();
     if (
       bedrockSessionToken.length > 0 &&
-      (rawBedrockSessionToken !== bedrockSessionToken || embeddedWhitespaceOrControl.test(bedrockSessionToken))
+      (rawBedrockSessionToken !== bedrockSessionToken ||
+        embeddedWhitespaceOrControl.test(bedrockSessionToken))
     ) {
       throw new AuthError("invalid_credential", "sessionToken is invalid");
     }
@@ -313,7 +360,9 @@ export async function credentialEntryResult(
     const rawTenantHost = values["tenantHost"]!;
     let tenantUrl: URL;
     try {
-      tenantUrl = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(rawTenantHost) ? rawTenantHost : `https://${rawTenantHost}`);
+      tenantUrl = new URL(
+        /^[a-z][a-z0-9+.-]*:\/\//i.test(rawTenantHost) ? rawTenantHost : `https://${rawTenantHost}`,
+      );
     } catch {
       throw new AuthError("invalid_credential", "tenantHost is invalid");
     }
@@ -334,7 +383,10 @@ export async function credentialEntryResult(
       !/^[a-z0-9][a-z0-9-]*\.(?:openai|cognitiveservices)\.azure\.(?:com|cn)$/.test(tenantHost) ||
       tenantHost.startsWith("your-resource.")
     ) {
-      throw new AuthError("invalid_credential", "tenantHost must be a *.openai.azure.com resource host and not the your-resource placeholder");
+      throw new AuthError(
+        "invalid_credential",
+        "tenantHost must be a *.openai.azure.com resource host and not the your-resource placeholder",
+      );
     }
     const serializedAzure = JSON.stringify({ apiKey: azureApiKey, tenantHost });
     return {

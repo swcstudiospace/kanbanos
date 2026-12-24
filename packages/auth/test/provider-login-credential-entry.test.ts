@@ -93,13 +93,18 @@ describe("credentialEntryResult — google-vertex ADC validation", () => {
     );
   });
 
-  it.runIf(process.platform !== "win32")("rejects a FIFO ADC path instead of hanging on open", async () => {
-    const fifoPath = join(roots.tmp, "adc.fifo");
-    execFileSync("mkfifo", [fifoPath]);
-    await expect(credentialEntryResult(vertexFlow({ adcPath: fifoPath }), NOW_MS)).rejects.toMatchObject({
-      code: "invalid_credential",
-    });
-  });
+  it.runIf(process.platform !== "win32")(
+    "rejects a FIFO ADC path instead of hanging on open",
+    async () => {
+      const fifoPath = join(roots.tmp, "adc.fifo");
+      execFileSync("mkfifo", [fifoPath]);
+      await expect(
+        credentialEntryResult(vertexFlow({ adcPath: fifoPath }), NOW_MS),
+      ).rejects.toMatchObject({
+        code: "invalid_credential",
+      });
+    },
+  );
 
   it("rejects oversized, malformed-JSON and wrong-type ADC files", async () => {
     const cases: Array<[string, string]> = [
@@ -110,10 +115,7 @@ describe("credentialEntryResult — google-vertex ADC validation", () => {
         "missing-field.json",
         JSON.stringify({ type: "authorized_user", client_id: "cid", client_secret: "cs" }),
       ],
-      [
-        "wrong-sa.json",
-        JSON.stringify({ type: "service_account", client_email: "a@b.c" }),
-      ],
+      ["wrong-sa.json", JSON.stringify({ type: "service_account", client_email: "a@b.c" })],
     ];
     for (const [name, contents] of cases) {
       const adcPath = await writeAdc(roots.tmp, name, contents);
@@ -153,7 +155,10 @@ describe("credentialEntryResult — amazon-bedrock validation", () => {
       sessionToken: "sessionToken123",
     });
     expect(result.credential.accessToken.reveal()).toBe(result.apiKey.reveal());
-    expect(JSON.parse(result.credential.endpoint)).toEqual({ region: "us-east-1", accountId: "123456789012" });
+    expect(JSON.parse(result.credential.endpoint)).toEqual({
+      region: "us-east-1",
+      accountId: "123456789012",
+    });
   });
 
   it("accepts launched eu-central-2 and mex-central-1 regions", async () => {
@@ -198,7 +203,10 @@ describe("credentialEntryResult — amazon-bedrock validation", () => {
       credentialEntryResult(bedrockFlow({ ...validFields, accessKeyId: " AKIAEXAMPLE" }), NOW_MS),
     ).rejects.toThrow(/accessKeyId is invalid/);
     await expect(
-      credentialEntryResult(bedrockFlow({ ...validFields, secretAccessKey: "secretExample123 " }), NOW_MS),
+      credentialEntryResult(
+        bedrockFlow({ ...validFields, secretAccessKey: "secretExample123 " }),
+        NOW_MS,
+      ),
     ).rejects.toThrow(/secretAccessKey is invalid/);
     // Region shares the raw-whitespace canonicalization of key material and
     // the runtime decoder: surrounding whitespace is rejected, not trimmed.
