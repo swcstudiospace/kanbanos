@@ -334,7 +334,8 @@ export function createAzureOpenAIResponsesFetch(
     } catch {
       throw new Error("Azure OpenAI request URL is invalid; refusing to send the api-key");
     }
-    if (AZURE_PLACEHOLDER_HOSTS.has(parsed.hostname)) {
+    const requestHostname = parsed.hostname.endsWith(".") ? parsed.hostname.slice(0, -1) : parsed.hostname;
+    if (AZURE_PLACEHOLDER_HOSTS.has(requestHostname)) {
       throw new Error(
         "Azure OpenAI placeholder tenant host your-resource is not a real resource; replace it with your own resource name before sending the api-key",
       );
@@ -342,7 +343,7 @@ export function createAzureOpenAIResponsesFetch(
     // F-37: reject userinfo too — a configured baseUrl carrying
     // user:pass@tenant would otherwise pass the hostname pin and
     // forward the userinfo to the transport with the real api-key.
-    if (parsed.protocol !== "https:" || parsed.port !== "" || parsed.username !== "" || parsed.password !== "" || !AZURE_ALLOWED_HOST.test(parsed.hostname)) {
+    if (parsed.protocol !== "https:" || parsed.port !== "" || parsed.username !== "" || parsed.password !== "" || !AZURE_ALLOWED_HOST.test(requestHostname)) {
       throw new Error(
         `Azure OpenAI api-key is only sent to https://*.openai.azure.com hosts; refusing ${parsed.origin}`,
       );
@@ -362,7 +363,7 @@ export function createAzureOpenAIResponsesFetch(
         expected.port !== "" ||
         AZURE_PLACEHOLDER_HOSTS.has(expected.hostname) ||
         !AZURE_ALLOWED_HOST.test(expected.hostname) ||
-        parsed.hostname !== expected.hostname
+        requestHostname !== expected.hostname
       ) {
         throw new Error(
           `Azure OpenAI api-key is only sent to the pinned tenant host ${expected.hostname}; refusing ${parsed.origin}`,

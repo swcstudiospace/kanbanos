@@ -144,7 +144,7 @@ export const KNOWN_AWS_REGIONS: ReadonlySet<string> = new Set([
   "il-central-1",
   "me-central-1",
   "me-south-1",
-  "mex-central-1",
+  "mx-central-1",
   "sa-east-1",
   "us-east-1",
   "us-east-2",

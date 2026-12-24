@@ -375,15 +375,15 @@ describe("bedrock-converse-stream wire mapping", () => {
     expect(text).toBe("bedrock-ok");
   });
 
-  it("decodeBedrockCredentials accepts launched eu-central-2 and mex-central-1 regions", () => {
-    for (const region of ["eu-central-2", "mex-central-1"]) {
+  it("decodeBedrockCredentials accepts launched eu-central-2 and mx-central-1 regions", () => {
+    for (const region of ["eu-central-2", "mx-central-1"]) {
       expect(
         decodeBedrockCredentials(JSON.stringify({ accessKeyId: "AKIA", secretAccessKey: "s", region, accountId: "123456789012" })).region,
       ).toBe(region);
     }
-    // mx-central-1 is not an AWS region code (Mexico (Central) is mex-central-1).
+    // mex-central-1 is not an AWS region code (Mexico (Central) is mx-central-1).
     expect(() =>
-      decodeBedrockCredentials(JSON.stringify({ accessKeyId: "AKIA", secretAccessKey: "s", region: "mx-central-1", accountId: "123456789012" })),
+      decodeBedrockCredentials(JSON.stringify({ accessKeyId: "AKIA", secretAccessKey: "s", region: "mex-central-1", accountId: "123456789012" })),
     ).toThrow(/region is invalid/);
   });
 

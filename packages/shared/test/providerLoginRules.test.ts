@@ -76,9 +76,9 @@ describe("provider login rules (generated)", () => {
     // bedrock-mantle 移出 keyless（凭据录入登录），见上方 declarative 断言。
   });
 
-  it("KNOWN_AWS_REGIONS contains mex-central-1 but not the non-region mx-central-1", () => {
-    expect(KNOWN_AWS_REGIONS.has("mex-central-1")).toBe(true);
-    expect(KNOWN_AWS_REGIONS.has("mx-central-1")).toBe(false);
+  it("KNOWN_AWS_REGIONS contains mx-central-1 but not the non-region mex-central-1", () => {
+    expect(KNOWN_AWS_REGIONS.has("mx-central-1")).toBe(true);
+    expect(KNOWN_AWS_REGIONS.has("mex-central-1")).toBe(false);
   });
 
   it("collectLoginRuleHooks ignores empty strings and non-object endpoint blocks", () => {

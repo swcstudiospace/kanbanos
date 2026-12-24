@@ -379,7 +379,7 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     expect(stripped).toContain("KEEP-INPUT-ARGS");
   });
 
-  it("google: non-text model payload data/output/code preserved on tools turns (F-36)", () => {
+  it("google: model payload data/output/code blanked on tools turns (F-34)", () => {
     const raw = JSON.stringify({
       tools: [{ functionDeclarations: [{ name: "f" }] }],
       contents: [{ role: "model", parts: [{ text: POISON }, { inlineData: { mimeType: "image/png", data: "BASE64DATA" } }, { executableCode: { code: "print(1)", language: "PYTHON" } }, { codeExecutionResult: { output: "CODEOUT" } }] }],
@@ -387,9 +387,9 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     const stripped = stripVertexAssistantTextForToolsEnabled(raw);
     expect(stripped).toBeDefined();
     expect(stripped).not.toContain(POISON);
-    expect(stripped).toContain("BASE64DATA");
-    expect(stripped).toContain("print(1)");
-    expect(stripped).toContain("CODEOUT");
+    expect(stripped).not.toContain("BASE64DATA");
+    expect(stripped).not.toContain("print(1)");
+    expect(stripped).not.toContain("CODEOUT");
   });
 
   it("destination pin (F-9): refuses attacker/http origins, admits canonical and env-pinned origins", async () => {

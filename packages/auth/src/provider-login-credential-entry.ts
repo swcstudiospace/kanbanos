@@ -416,9 +416,11 @@ export async function credentialEntryResultAsync(
  * synchronously via credentialEntryResultSync and also return a thenable
  * so existing `await` callers keep working; google-vertex (async fs)
  * returns the credentialEntryResultAsync promise and must be awaited.
- * Validation failures are returned as rejected promises (never thrown
- * synchronously here) so `await`/`.rejects` callers observe them the same
- * way; new code should call credentialEntryResultAsync explicitly. */
+ * Validation failures for non-vertex providers throw synchronously (the
+ * pre-PR sync contract) rather than returning a rejected Promise cast as a
+ * result: a non-awaiting caller must get a catchable throw, not a Promise
+ * whose credential/apiKey are undefined plus an unhandled rejection;
+ * new code should call credentialEntryResultAsync explicitly. */
 export function credentialEntryResult(
   flow: ProviderCredentialEntryFlow,
   nowMs: number,
@@ -426,12 +428,7 @@ export function credentialEntryResult(
   if (flow.providerId === "google-vertex") {
     return credentialEntryResultAsync(flow, nowMs) as CredentialEntryResult & Promise<CredentialEntryResult>;
   }
-  let result: CredentialEntryResult;
-  try {
-    result = credentialEntryResultSync(flow, nowMs);
-  } catch (error) {
-    return Promise.reject(error) as CredentialEntryResult & Promise<CredentialEntryResult>;
-  }
+  const result = credentialEntryResultSync(flow, nowMs);
   const plain: CredentialEntryResult = { credential: result.credential, apiKey: result.apiKey };
   const hybrid = {
     ...plain,

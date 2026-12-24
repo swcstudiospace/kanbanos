@@ -1105,7 +1105,7 @@ function verifyBedrockCallerIdentity(
  * `/attacker-prefix` or an encoded dot segment must be refused, not
  * carried verbatim into the signed converse-stream URL). */
 function assertCanonicalBedrockBase(base: URL): void {
-  const hostRegion = /^bedrock-runtime\.([a-z0-9-]+)\.amazonaws\.com(?:\.cn)?$/.exec(base.hostname)?.[1];
+  const hostRegion = /^bedrock-runtime\.([a-z0-9-]+)\.amazonaws\.com(?:\.cn)?\.?$/.exec(base.hostname)?.[1];
   // F-35: a gateway path prefix on the canonical bedrock-runtime host is
   // preserved (createBedrockConverseFetch derives `prefix` from it); only
   // dot-segment/encoded traversal in the prefix is refused.
@@ -1276,7 +1276,7 @@ export function createBedrockConverseFetch(
     // Match/rewrite by hostname, not host: host includes any non-default
     // port, which would defeat the pattern and leave the request on the
     // template region while SigV4 signs for the credential region.
-    const hostRegion = /^bedrock-runtime\.([a-z0-9-]+)\.amazonaws\.com(?:\.cn)?$/.exec(base.hostname)?.[1];
+    const hostRegion = /^bedrock-runtime\.([a-z0-9-]+)\.amazonaws\.com(?:\.cn)?\.?$/.exec(base.hostname)?.[1];
     const region = regionPin;
     if (!KNOWN_AWS_REGIONS.has(region)) {
       throw new Error("Amazon Bedrock region is not a known AWS region; refusing to sign a request for it");

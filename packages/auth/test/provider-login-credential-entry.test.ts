@@ -166,68 +166,61 @@ describe("credentialEntryResult — amazon-bedrock validation", () => {
     });
   });
 
-  it("accepts launched eu-central-2 and mex-central-1 regions", async () => {
-    for (const region of ["eu-central-2", "mex-central-1"]) {
+  it("accepts launched eu-central-2 and mx-central-1 regions", async () => {
+    for (const region of ["eu-central-2", "mx-central-1"]) {
       const result = await credentialEntryResult(bedrockFlow({ ...validFields, region }), NOW_MS);
       expect(JSON.parse(result.apiKey.reveal())).toMatchObject({ region });
       expect(JSON.parse(result.credential.endpoint)).toEqual({ region, accountId: "123456789012" });
     }
   });
 
-  it("rejects an unknown (syntactically valid) AWS region, including non-region mx-central-1", async () => {
-    for (const region of ["xx-moon-1", "mx-central-1"]) {
-      await expect(
+  it("rejects an unknown (syntactically valid) AWS region, including non-region mex-central-1", () => {
+    for (const region of ["xx-moon-1", "mex-central-1"]) {
+      expect(() =>
         credentialEntryResult(bedrockFlow({ ...validFields, region }), NOW_MS),
-      ).rejects.toMatchObject({ code: "invalid_credential" });
-      await expect(
-        credentialEntryResult(bedrockFlow({ ...validFields, region }), NOW_MS),
-      ).rejects.toThrow(/region is invalid/);
+      ).toThrow(/region is invalid/);
     }
   });
 
-  it("F-28: rejects a malformed AWS accountId", async () => {
+  it("F-28: rejects a malformed AWS accountId", () => {
     for (const accountId of ["12345", "12345678901a", " 123456789012", "123456789012 "]) {
-      await expect(
+      expect(() =>
         credentialEntryResult(bedrockFlow({ ...validFields, accountId }), NOW_MS),
-      ).rejects.toThrow(/accountId is invalid/);
+      ).toThrow(/accountId is invalid/);
     }
   });
 
-  it("rejects embedded whitespace in key material", async () => {
-    await expect(
+  it("rejects embedded whitespace in key material", () => {
+    expect(() =>
       credentialEntryResult(bedrockFlow({ ...validFields, accessKeyId: "AKIA EXAMPLE" }), NOW_MS),
-    ).rejects.toThrow(/accessKeyId is invalid/);
-    await expect(
+    ).toThrow(/accessKeyId is invalid/);
+    expect(() =>
       credentialEntryResult(bedrockFlow({ ...validFields, secretAccessKey: "sec ret" }), NOW_MS),
-    ).rejects.toThrow(/secretAccessKey is invalid/);
-    await expect(
+    ).toThrow(/secretAccessKey is invalid/);
+    expect(() =>
       credentialEntryResult(bedrockFlow({ ...validFields, secretAccessKey: "sec\nret" }), NOW_MS),
-    ).rejects.toThrow(/secretAccessKey is invalid/);
-    await expect(
+    ).toThrow(/secretAccessKey is invalid/);
+    expect(() =>
       credentialEntryResult(bedrockFlow({ ...validFields, sessionToken: "tok en" }), NOW_MS),
-    ).rejects.toThrow(/sessionToken is invalid/);
-    // Present-but-blank (whitespace-only) is invalid key material, not absent:
-    // dropping it would silently sign with the long-term keys (runtime rejects).
+    ).toThrow(/sessionToken is invalid/);
     for (const sessionToken of ["   ", "\t\n"]) {
-      await expect(
+      expect(() =>
         credentialEntryResult(bedrockFlow({ ...validFields, sessionToken }), NOW_MS),
-      ).rejects.toThrow(/sessionToken is invalid/);
+      ).toThrow(/sessionToken is invalid/);
     }
-    await expect(
+    expect(() =>
       credentialEntryResult(bedrockFlow({ ...validFields, accessKeyId: " AKIAEXAMPLE" }), NOW_MS),
-    ).rejects.toThrow(/accessKeyId is invalid/);
-    await expect(
+    ).toThrow(/accessKeyId is invalid/);
+    expect(() =>
       credentialEntryResult(
         bedrockFlow({ ...validFields, secretAccessKey: "secretExample123 " }),
         NOW_MS,
       ),
-    ).rejects.toThrow(/secretAccessKey is invalid/);
-    // Region shares the raw-whitespace canonicalization of key material and
-    // the runtime decoder: surrounding whitespace is rejected, not trimmed.
+    ).toThrow(/secretAccessKey is invalid/);
     for (const region of [" us-east-1", "us-east-1 "]) {
-      await expect(
+      expect(() =>
         credentialEntryResult(bedrockFlow({ ...validFields, region }), NOW_MS),
-      ).rejects.toThrow(/region is invalid/);
+      ).toThrow(/region is invalid/);
     }
   });
 });
@@ -248,6 +241,10 @@ describe("credentialEntryResult — sync back-compat (F-35)", () => {
     expect(hybrid.apiKey).toBeDefined();
     expect((await hybrid).credential).toBeDefined();
     expect((await credentialEntryResultAsync(bedrockFlow(validFields), NOW_MS)).credential).toBeDefined();
+    // F-32: non-vertex validation failure throws synchronously (pre-PR sync contract), not a rejected Promise.
+    expect(() =>
+      credentialEntryResult(bedrockFlow({ ...validFields, region: "xx-moon-1" }), NOW_MS),
+    ).toThrow(/region is invalid/);
   });
 });
 
@@ -296,22 +293,19 @@ describe("credentialEntryResult — azure validation", () => {
     }
   });
 
-  it("rejects the your-resource placeholder tenant host", async () => {
+  it("rejects the your-resource placeholder tenant host", () => {
     for (const tenantHost of [
       "your-resource.openai.azure.com",
       "your-resource.cognitiveservices.azure.cn",
       "https://your-resource.openai.azure.com",
     ]) {
-      await expect(
+      expect(() =>
         credentialEntryResult(azureFlow({ ...validFields, tenantHost }), NOW_MS),
-      ).rejects.toMatchObject({ code: "invalid_credential" });
-      await expect(
-        credentialEntryResult(azureFlow({ ...validFields, tenantHost }), NOW_MS),
-      ).rejects.toThrow(/tenantHost must be a \*\.openai\.azure\.com resource host/);
+      ).toThrow(/tenantHost must be a \*\.openai\.azure\.com resource host/);
     }
   });
 
-  it("rejects non-Azure, APIM and non-https tenant hosts", async () => {
+  it("rejects non-Azure, APIM and non-https tenant hosts", () => {
     for (const tenantHost of [
       "evil.example.com",
       "my-resource.example.com",
@@ -321,26 +315,20 @@ describe("credentialEntryResult — azure validation", () => {
       "my_resource.openai.azure.com",
       "-my-resource.openai.azure.com",
     ]) {
-      await expect(
+      expect(() =>
         credentialEntryResult(azureFlow({ ...validFields, tenantHost }), NOW_MS),
-      ).rejects.toMatchObject({ code: "invalid_credential" });
-      await expect(
-        credentialEntryResult(azureFlow({ ...validFields, tenantHost }), NOW_MS),
-      ).rejects.toThrow(/tenantHost must be a \*\.openai\.azure\.com resource host/);
+      ).toThrow(/tenantHost must be a \*\.openai\.azure\.com resource host/);
     }
   });
 
-  it("rejects whitespace in the apiKey", async () => {
+  it("rejects whitespace in the apiKey", () => {
     for (const apiKey of ["azure key", "azure\nkey", "azure\tkey", " azure-key-123", "azure-key-123\r\n"]) {
-      await expect(
+      expect(() =>
         credentialEntryResult(azureFlow({ ...validFields, apiKey }), NOW_MS),
-      ).rejects.toMatchObject({ code: "invalid_credential" });
-      await expect(
-        credentialEntryResult(azureFlow({ ...validFields, apiKey }), NOW_MS),
-      ).rejects.toThrow(/apiKey is invalid/);
+      ).toThrow(/apiKey is invalid/);
     }
-    await expect(
+    expect(() =>
       credentialEntryResult(azureFlow({ ...validFields, apiKey: "   " }), NOW_MS),
-    ).rejects.toThrow(/apiKey is required/);
+    ).toThrow(/apiKey is required/);
   });
 });

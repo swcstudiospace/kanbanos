@@ -695,7 +695,7 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
       // under KEEP_PAYLOAD_KEYS are still skipped; structural/result keys kept.
       let blanked = false;
       const TEXT_KEYS = ["text", "summary", "content", "thinking", "reasoning", "reasoning_content", "refusal", "thought"];
-      const PRESERVE_TOOL_KEYS = new Set(["type", "role", "id", "call_id", "tool_call_id", "name", "language", "mimeType", "mime_type", "result", "output", "data", "code", "thoughtSignature", "signature", "thought_signature"]);
+      const PRESERVE_TOOL_KEYS = new Set(["type", "role", "id", "call_id", "tool_call_id", "name", "language", "mimeType", "mime_type", "result", "thoughtSignature", "signature", "thought_signature"]);
       const walkNonPayload = (value: unknown): boolean => {
         if (Array.isArray(value)) { let b = false; for (const v of value) if (walkNonPayload(v)) b = true; return b; }
         if (!isRecord(value)) return false;
@@ -768,7 +768,7 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
       // correlation fields live inside kept tool payloads (skipped above /
       // early-returned), so they are not affected.
       if (typeof value === "string") {
-        const PRESERVE_BARE_KEYS = new Set(["type", "role", "id", "call_id", "tool_call_id", "name", "language", "mimeType", "mime_type", "thoughtSignature", "signature", "thought_signature", "data", "output", "code"]);
+        const PRESERVE_BARE_KEYS = new Set(["type", "role", "id", "call_id", "tool_call_id", "name", "language", "mimeType", "mime_type", "thoughtSignature", "signature", "thought_signature"]);
         if (!PRESERVE_BARE_KEYS.has(key) && value !== "") { node[key] = ""; changed = true; blanked = true; }
         continue;
       }
@@ -872,8 +872,8 @@ export function createGoogleVertexFetch(
       parsed.port === "" &&
       parsed.username === "" &&
       parsed.password === "" &&
-      (parsed.hostname === "aiplatform.googleapis.com" ||
-        /^[a-z0-9][a-z0-9-]*-aiplatform\.googleapis\.com$/.test(parsed.hostname));
+      (parsed.hostname === "aiplatform.googleapis.com" || parsed.hostname === "aiplatform.googleapis.com." ||
+        /^[a-z0-9][a-z0-9-]*-aiplatform\.googleapis\.com\.?$/.test(parsed.hostname));
     // 非 Vertex publisher 形状（含相对 URL）：不解析 ADC/project，但仍剥离配置/密钥头后再透传，
     // 否则 SDK 的 x-goog-api-key 与 x-kanbanos-vertex-* 会被发往底层 transport（同 publisher 路径口径）。
     // 透传同样 fail-closed：仅 https + aiplatform allowlist host 可达，任何其它 origin/scheme
@@ -1869,7 +1869,7 @@ export function createKiroFetch(
     const hasDotSegment =
       pathHasDotSegment(rawPathForCheck) || pathHasDotSegment(parsedUrl.pathname) ||
       parsedUrl.search !== "" || parsedUrl.hash !== "";
-    if (parsedUrl.protocol !== "https:" || parsedUrl.port !== "" || parsedUrl.username !== "" || parsedUrl.password !== "" || hasDotSegment || !/^runtime\.[a-z0-9-]+\.kiro\.dev$/.test(parsedUrl.hostname)) {
+    if (parsedUrl.protocol !== "https:" || parsedUrl.port !== "" || parsedUrl.username !== "" || parsedUrl.password !== "" || hasDotSegment || !/^runtime\.[a-z0-9-]+\.kiro\.dev\.?$/.test(parsedUrl.hostname)) {
       throw new Error(
         `Kiro bearer token is only sent to https://runtime.{region}.kiro.dev hosts; refusing ${parsedUrl.origin}`,
       );
