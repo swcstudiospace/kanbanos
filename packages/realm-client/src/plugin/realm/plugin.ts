@@ -7,6 +7,7 @@ import {
   type RealmToolOutcome,
 } from "../../client.js";
 import { isRealmRefusal } from "../../errors.js";
+import { resolveRealmMode, type ProvisionOutcome, type RealmMode } from "../../mode.js";
 import { defaultExec } from "../../exec.js";
 import { PluginBus } from "../contract/bus.js";
 import { computeCatalogueFingerprint, diffCatalogues } from "../contract/fingerprint.js";
@@ -65,6 +66,9 @@ export class RealmPlugin {
   #lastBootFailure: { readonly code: string; readonly detail: string } | null = null;
   #rounds: RealmPluginRefreshRound[] = [];
   #disableAttempts: { readonly source: string; readonly at: string }[] = [];
+  readonly #realmEnv: Readonly<Record<string, string | undefined>>;
+  readonly #honourExplicitReadOnly: boolean;
+  #mode: RealmMode | undefined = undefined;
   #started = false;
   #closed = false;
   #refreshInflight: Promise<void> | undefined;
@@ -87,6 +91,17 @@ export class RealmPlugin {
       supportedMajors: [1],
     };
     this.#now = options.now ?? (() => new Date());
+    // F-5: mode() resolves from an env snapshot taken at creation.
+    // Mutating the caller's env (or process.env when env is omitted)
+    // afterwards must not change mode() on refresh/close; the transport
+    // below still receives the caller's live record for spawns.
+    this.#realmEnv = { ...(options.env ?? process.env) };
+    // Honour explicit `read_only` only on the explicit opt-in; the
+    // default (undefined) falls through to the provision-derived mode,
+    // preserving the pre-existing contract for direct embedders with a
+    // raw env (mirrors `resolveRealmMode`). The protocol entrypoint
+    // passes `true` for overlay-produced envs.
+    this.#honourExplicitReadOnly = options.honourExplicitReadOnly === true;
     this.#ttlMs = (options.ttlSeconds ?? this.#manifest.capabilities.ttl_seconds) * 1000;
     this.#blocked = new Set(this.#manifest.blocked_surfaces.map((entry) => entry.tool));
     this.#blockedReasons = new Map(
@@ -112,7 +127,11 @@ export class RealmPlugin {
         ...(options.realmCliPath === undefined ? {} : { realmCliPath: options.realmCliPath }),
         ...(options.realmCommand === undefined ? {} : { realmCommand: options.realmCommand }),
         ...(options.nodeCommand === undefined ? {} : { nodeCommand: options.nodeCommand }),
-        ...(options.env === undefined ? {} : { env: options.env }),
+        // F-6 round-4: `mode()` keeps its creation snapshot, but the
+        // transport receives the caller's live record (or live
+        // `process.env`), so env populated after creation but before
+        // first refresh/spawn still reaches the spawned child.
+        env: options.env ?? process.env,
         ...(options.settleTimeoutMs === undefined
           ? {}
           : { settleTimeoutMs: options.settleTimeoutMs }),
@@ -153,6 +172,14 @@ export class RealmPlugin {
     );
     if (!negotiated.ok) {
       this.#lifecycle = "DISABLED";
+      // F-6/F-8: a DISABLED plugin will never probe, so resolve mode() from
+      // the env snapshot exactly like close()/#runRefresh do, instead of
+      // hardcoding read_only (a honoured dev-off env must report off).
+      this.#mode = resolveRealmMode(
+        this.#realmEnv,
+        { kind: "creation_failed", reason: negotiated.reason },
+        { honourExplicitReadOnly: this.#honourExplicitReadOnly },
+      ).mode;
       this.#health = "DISABLED";
       this.#healthReason = negotiated.reason;
       this.#disabledReason = negotiated.reason;
@@ -200,6 +227,17 @@ export class RealmPlugin {
     };
   }
 
+  /**
+   * Mode resolved from this plugin's env + latest probe (see
+   * `resolveRealmMode`); `undefined` until the first refresh round settles.
+   * With `honourExplicitReadOnly: true` an overlay `read_only` pin resolves
+   * to `read_only` even over an active provision, matching the env the
+   * session advertises instead of falling through to `on`.
+   */
+  mode(): RealmMode | undefined {
+    return this.#mode;
+  }
+
   state(): {
     readonly lifecycle: PluginLifecycleState;
     readonly health: PluginHealth;
@@ -233,6 +271,13 @@ export class RealmPlugin {
 
   async close(): Promise<void> {
     this.#closed = true;
+    // F-6: closing before the first probe settles must still leave a
+    // defined (fail-closed, env-aware) mode, not `undefined` forever.
+    this.#mode ??= resolveRealmMode(
+      this.#realmEnv,
+      { kind: "creation_failed", reason: "plugin closed before first probe" },
+      { honourExplicitReadOnly: this.#honourExplicitReadOnly },
+    ).mode;
     if (this.#ownsTransport && this.#transport.close !== undefined) await this.#transport.close();
   }
 
@@ -298,6 +343,23 @@ export class RealmPlugin {
   async #runRefresh(trigger: "registration" | "refresh"): Promise<void> {
     if (this.#closed || this.#lifecycle === "DISABLED") return;
     const probe = await this.#statusProbe();
+    const provision: ProvisionOutcome =
+      probe.kind === "active"
+        ? { kind: "active" }
+        : {
+            kind: "creation_failed",
+            reason: `${probe.kind}: ${probe.detail ?? "daemon status unavailable"}`,
+          };
+    // F-7: guard before assigning #mode so a close() that stamped the
+    // fail-closed mode while the probe was in flight is not overwritten.
+    if (this.#closed || this.#lifecycle === "DISABLED") return;
+    // F-5: resolve from the creation-time env snapshot (see constructor).
+    this.#mode = resolveRealmMode(this.#realmEnv, provision, {
+      honourExplicitReadOnly: this.#honourExplicitReadOnly,
+    }).mode;
+    // F-6: closed/disabled while the probe was in flight — mode above is
+    // the defined outcome; do not discover into a terminal lifecycle.
+    if (this.#closed || this.#lifecycle === "DISABLED") return;
     if (probe.kind === "absent" || probe.kind === "unreachable") {
       const detail = `${probe.kind}: ${probe.detail ?? "daemon status unavailable"}`;
       this.#lastBootFailure = { code: probe.kind.toUpperCase(), detail };

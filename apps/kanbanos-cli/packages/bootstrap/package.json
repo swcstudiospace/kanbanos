@@ -13,6 +13,18 @@
     "./v4-replay": {
       "types": "./dist/kanbanos-protocol-v4/replay.d.ts",
       "import": "./dist/kanbanos-protocol-v4/replay.js"
+    },
+    "./muse-bridge-port": {
+      "types": "./dist/muse-bridge-port.d.ts",
+      "import": "./dist/muse-bridge-port.js"
+    },
+    "./kanbanos-protocol/toolkit": {
+      "types": "./dist/kanbanos-protocol/toolkit.d.ts",
+      "import": "./dist/kanbanos-protocol/toolkit.js"
+    },
+    "./kanbanos-protocol/server-types": {
+      "types": "./dist/kanbanos-protocol/server-types.d.ts",
+      "import": "./dist/kanbanos-protocol/server-types.js"
     }
   },
   "scripts": {

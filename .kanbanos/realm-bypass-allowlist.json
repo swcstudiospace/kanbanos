@@ -47,6 +47,13 @@
       ]
     },
     {
+      "id": "core-prompt-router",
+      "class": "spawn",
+      "reason": "Host infrastructure, not a model tool: the UserPromptSubmit hook runs the pinned Core connector's deterministic router script with a fixed argv (the prompt is a single argument, no shell) and a timeout.",
+      "owner": "Lane E: Realm isolation (guard)",
+      "paths": ["apps/kanbanos-cli/packages/bootstrap/src/core-prompt-router.ts"]
+    },
+    {
       "id": "workflow-script-runtimes",
       "class": "spawn",
       "reason": "Workflow script runtimes spawn child processes for user/model workflow scripts. Workflow script runners are UNREGISTERED in Realm mode (operator ruling, 2026-12-16) until re-homed into the Realm.",

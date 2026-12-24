@@ -46,6 +46,15 @@ export interface RealmPluginOptions {
   readonly realmCommand?: string;
   readonly nodeCommand?: string;
   readonly env?: NodeJS.ProcessEnv;
+  /**
+   * Honour an explicit `KANBANOS_REALM=read_only` in `env` over a proven-active
+   * provision when resolving this plugin's mode (see `resolveRealmMode`).
+   * The protocol entrypoint sets this for envs produced by
+   * `applyRealmEnvOverlay`/`buildPerSessionRealmEnv`, whose `read_only` pins
+   * (caller narrowing, missing-plan and unset-failure) must not fall through
+   * to a provision-derived `on` while the session env advertises `read_only`.
+   */
+  readonly honourExplicitReadOnly?: boolean;
   readonly transport?: RealmPluginTransport;
   readonly client?: RealmCliClient;
   readonly exec?: Exec;
