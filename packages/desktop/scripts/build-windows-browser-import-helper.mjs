@@ -36,15 +36,22 @@ const buildCommit = (
 // (e.g. D:/Windows/...) can never take the opt-in below.
 const trustedWindowsRoot = resolveTrustedWindowsSystemRoot(process.env);
 const trustedSystemDrive = trustedWindowsRoot ? trustedWindowsRoot.slice(0, 2).toLowerCase() : null;
-const isTrustedCscCandidate = (p) =>
-  typeof p === "string" &&
-  trustedSystemDrive !== null &&
-  p.slice(0, 2).toLowerCase() === trustedSystemDrive &&
-  /^[a-zA-Z]:[\\/]windows[\\/]microsoft\.net[\\/]framework(?:64)?[\\/][^\\/]+[\\/]csc\.exe$/i.test(
-    p,
-  ) &&
-  !/(?:^|[\\/])(?:temp|tmp)(?:[\\/]|$)/i.test(p) &&
-  !/[%!]/.test(p);
+import { realpathSync } from "node:fs";
+// F-13: pin the exact v4.0.30319 segment AND require realpath equality
+// with the canonical Framework[64] location — any other version-like
+// subdir, or a junction out of the trusted tree, is not trusted.
+const isTrustedCscCandidate = (p) => {
+  if (typeof p !== "string" || trustedWindowsRoot === null) return false;
+  const norm = p.replace(/\//g, "\\").toLowerCase();
+  const m = /^([a-z]:)\\windows\\microsoft\.net\\framework(64)?\\v4\.0\.30319\\csc\.exe$/.exec(norm);
+  if (!m || `${m[1]}\\` !== trustedWindowsRoot.slice(0, 3).toLowerCase()) return false;
+  if (/[%!]/.test(p) || /(?:^|\\)(?:temp|tmp)(?:\\|$)/.test(norm)) return false;
+  try {
+    return realpathSync(p).replace(/\//g, "\\").toLowerCase() === norm;
+  } catch {
+    return false;
+  }
+};
 const cscCandidates = [
   process.env.KANBANOS_CSC_PATH,
   "C:/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe",

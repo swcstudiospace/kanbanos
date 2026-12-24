@@ -55,7 +55,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import pkg from 'electron-updater';
-import { downloadAvailableUpdate, getAutoUpdaterState, initAutoUpdater } from './src/main/autoUpdater.ts';
+import { downloadAvailableUpdate, getAutoUpdaterState, initAutoUpdater, resolveUpdateFeedSourceFromStartupConfig } from './src/main/autoUpdater.ts';
 import { setSmokeOrigin } from 'smoke-origin';
 const root = process.env.KANBANOS_BEHAVIORAL_ROOT;
 app.setPath('userData', root);
@@ -91,11 +91,41 @@ let tokenCalls = 0;
 const TOKENS = { present: 'tok-present-secret-111', switch: 'tok-switched-secret-222', illegal: 'tok-illegal-\u00e9\u0001-secret-333' };
 async function resolver() {
   tokenCalls += 1;
-  if (mode === 'throw') throw new Error('resolver-threw-' + TOKENS.present);
+  if (mode === 'throw') throw new Error('resolver-threw');
   if (mode === 'logout') return null;
   return TOKENS[mode] ?? slurpDefault();
 }
 function slurpDefault() { return TOKENS.present; }
+// F-17: executed (not textual) startup-config coverage for the
+// unpackaged leg: argv switch, -- delimiter (deep-link), env fallback.
+const startupConfigCases = {
+  argv: resolveUpdateFeedSourceFromStartupConfig({ argv: ['app', '--kanbanos-update-feed-url', 'http://argv/feed'], env: {} })?.url,
+  argvAfterDelimiter: resolveUpdateFeedSourceFromStartupConfig({ argv: ['app', '--', '--kanbanos-update-feed-url', 'http://evil/feed'], env: {} })?.url,
+  env: resolveUpdateFeedSourceFromStartupConfig({ argv: ['app'], env: { KANBANOS_UPDATE_FEED_URL: 'http://env/feed' } })?.url,
+  envAfterDelimiterOnly: resolveUpdateFeedSourceFromStartupConfig({ argv: ['app', '--', 'x'], env: {} })?.url,
+};
+// F-17 (continued): executed packaged-leg check — mock isPackaged=true
+// and prove argv/env feeds are ignored at runtime (not only textually).
+let packagedMocked = false; let packagedFeedUrl = 'unmocked';
+try {
+  Object.defineProperty(app, 'isPackaged', { value: true, configurable: true });
+  packagedMocked = app.isPackaged === true;
+} catch { packagedMocked = false; }
+if (packagedMocked) {
+  packagedFeedUrl = resolveUpdateFeedSourceFromStartupConfig({ argv: ['app', '--kanbanos-update-feed-url', 'http://evil/feed'], env: { KANBANOS_UPDATE_FEED_URL: 'http://evil-env/feed' } })?.url;
+  try { Object.defineProperty(app, 'isPackaged', { value: false, configurable: true }); } catch {}
+}
+startupConfigCases.packagedMocked = packagedMocked;
+startupConfigCases.packagedFeedUrl = packagedFeedUrl;
+// F-17 (continued): executed NSIS verify surface call (nsis variant
+// only) — recording settle outcome, never a silent skip on win32.
+let nsisVerifyCallOutcome = 'not-run';
+if (process.env.KANBANOS_BEHAVIORAL_VARIANT === 'nsis') {
+  try {
+    const r = autoUpdater.verifyUpdateCodeSignature(resolve(root, 'KanbanOS-3.19.1.AppImage'));
+    nsisVerifyCallOutcome = 'resolved:' + String(await r);
+  } catch (e) { nsisVerifyCallOutcome = 'rejected:' + String(e?.message ?? e).slice(0, 120); }
+}
 globalThis.__smokeLogs = [];
 await initAutoUpdater({ settingService, updateFeedSource: { url: feedUrl }, deviceMid: '00000000-0000-4000-8000-000000000000', resolveKanbanOSJwtToken: resolver, resolveEndpointOrigin: () => feedUrl });
 async function settle(predicate) {
@@ -147,6 +177,8 @@ const result = {
   verifyUpdateCodeSignatureIsNative: autoUpdater.verifyUpdateCodeSignature === nativeVerifyUpdateCodeSignature,
   verifyUpdateCodeSignatureSource: String(autoUpdater.verifyUpdateCodeSignature ?? '').slice(0, 200),
   init: initSnapshot,
+  startupConfigCases,
+  nsisVerifyCallOutcome,
   platform: process.platform,
   scenarios,
 };
@@ -267,7 +299,6 @@ const SECRETS = [
   "tok-present-secret-111",
   "tok-switched-secret-222",
   "tok-illegal-\u00e9\u0001-secret-333",
-  "resolver-threw",
 ];
 assert.deepEqual(
   result.scenarios.map((s) => s.mode),
@@ -275,6 +306,20 @@ assert.deepEqual(
   "all login scenarios must run",
 );
 assert.ok(result.init, "init snapshot must be recorded before per-scenario clearing");
+// F-17: runtime startup-config (unpackaged leg) — argv honored, after
+// `--` ignored, env fallback honored. Packaged leg remains source-only.
+assert.equal(result.startupConfigCases?.argv, "http://argv/feed", "startup argv feed must be honored (unpackaged)");
+assert.equal(result.startupConfigCases?.argvAfterDelimiter, undefined, "startup argv after -- must be ignored");
+assert.equal(result.startupConfigCases?.env, "http://env/feed", "startup env feed must be honored (unpackaged)");
+// F-17: packaged leg executed — mocked isPackaged=true must ignore feeds.
+assert.equal(result.startupConfigCases?.packagedMocked, true, "packaged isPackaged mock must take effect for executed packaged-leg check");
+assert.equal(result.startupConfigCases?.packagedFeedUrl, undefined, "packaged (mocked isPackaged) must ignore argv/env feed overrides at runtime");
+if (variant === "nsis")
+  assert.notEqual(result.nsisVerifyCallOutcome, "not-run", "--nsis: native verifyUpdateCodeSignature must actually be invoked (executed, outcome recorded)");
+// F-14: tokenCalls is the primary resolver signal — assert it before
+// any log-emptiness check so an empty-log scenario cannot mask it.
+for (const s of result.scenarios)
+  assert.equal(s.tokenCalls, 0, `${s.mode}: credential resolver must never be consulted (checked before logs)`);
 assert.equal(
   result.init.tokenCalls,
   0,

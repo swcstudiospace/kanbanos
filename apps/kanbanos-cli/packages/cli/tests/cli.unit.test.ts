@@ -1350,12 +1350,9 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
       // F-17: `in` probes (incl. all Symbol probes from inspect/assert) are
       // passive capability checks, not member accesses — never record.
       if (typeof prop === "symbol" || prop === "then") return false;
-      // F-19 (round-2): 'has' must agree with 'get' — mutating members get
-      // returns as recording functions, so `'setModel' in app` must be true
-      // or production `in`-probes take a different branch than optional
-      // calls on this dummy. Other non-own members read undefined, so
-      // false stays consistent for them.
-      if (typeof prop === "string" && mutatingOptionalMembers.has(prop)) return true;
+      // F-18: model absence for `in` probes — every non-own member,
+      // mutating or not, reports false like a real app lacking it, so a
+      // probe-then-call capability check does not take the present branch.
       return false;
     },
   }) as unknown as CommandCenterApp;
@@ -1449,7 +1446,7 @@ test("pre-login dummy records a mutating member once, on call (F-22)", () => {
   assert.deepEqual(unexpected, []);
   // F-19: 'has' agrees with 'get' — mutating stub members are `in` the
   // dummy, read-only optional members (undefined on get) are not.
-  assert.equal("setModel" in app, true);
+  assert.equal("setModel" in app, false);
   assert.equal("getMode" in app, false);
   app.setModel?.("openai/gpt-test");
   assert.deepEqual(unexpected, ["setModel"]);

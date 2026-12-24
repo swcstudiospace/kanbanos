@@ -241,7 +241,7 @@ describe("process provider registry runtime", () => {
       // F-20 (round-2): let (not const) so a newer external/concurrent write
       // during the poll retargets the pin to the newest disk revision
       // instead of failing until timeout even though the snapshot tracked it.
-      let expectedDiskRevision = builtin.revision as number;
+      const expectedDiskRevision = builtin.revision as number;
       const assertObservedMatchesDisk = async () => {
         // F-13: snapshot -> disk -> snapshot again; if the snapshot moved
         // during the async disk read the pair is not atomic, so retry the
@@ -266,10 +266,9 @@ describe("process provider registry runtime", () => {
         // the file forward) retargets the pin — the snapshot must match
         // the newest disk write, not fail until timeout; a stale/older
         // disk revision still fails/retries against the pin.
-        if (diskRevision !== expectedDiskRevision) {
-          if (diskRevision > expectedDiskRevision) expectedDiskRevision = diskRevision;
-          else expect(diskRevision).toBe(expectedDiskRevision);
-        }
+        // F-16: pin is fixed — an external writer moving disk forward
+        // must fail/retry against this revision, not retarget the pin.
+        expect(diskRevision).toBe(expectedDiskRevision);
         const next = afterRead;
         lastPolledSnapshotRevision = next.config.kanbanosBuiltinRevision;
         const m = /^kanbanos-builtin:(\d+):/.exec(next.config.kanbanosBuiltinRevision);
@@ -281,10 +280,18 @@ describe("process provider registry runtime", () => {
         // read inside this poll, and fail/retry the poll if a newer snapshot
         // replaced `next` in between, so pass/fail never mixes snapshots.
         const pinnedRevision = next.config.kanbanosBuiltinRevision;
+        // F-16 (continued): pin to the fixed expected revision, not merely
+        // snapshot-before == snapshot-after; re-read disk after getProvider
+        // so an external write before/after the provider read fails here.
+        const pinnedMatch = /^kanbanos-builtin:(\d+):/.exec(pinnedRevision);
+        expect(pinnedMatch).toBeTruthy();
+        expect(Number(pinnedMatch![1])).toBe(expectedDiskRevision);
         const provider = runtime.runtime.registryService.getProvider("account:bigmodel-individual-coding-plan");
         const after = runtime.runtime.registryService.getSnapshot()!;
         expect(after.config.kanbanosBuiltinRevision).toBe(pinnedRevision);
         expect(after.account.basedOnKanbanOSBuiltinRevision).toBe(pinnedRevision);
+        const diskAfterProvider = (JSON.parse(await readFile(filePath, "utf8")) as { revision: number }).revision;
+        expect(diskAfterProvider).toBe(expectedDiskRevision);
         expect(provider).toBeUndefined();
       };
       try {

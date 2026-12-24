@@ -128,12 +128,11 @@ describe("Windows shell command quoting", () => {
     // F-16 (round-2): explicit migration opt-in for args whose paired-% was
     // previously working — default still throws above; opt-in passes the
     // arg through (cmd.exe expansion is then the caller's stated intent).
-    expect(quoteArgsForWindowsShell(["%PATH%"], { allowWindowsEnvExpansion: true })).toEqual([
-      "%PATH%",
-    ]);
-    expect(
+    // F-15: allowWindowsEnvExpansion opt-in removed — always throws.
+    expect(() => quoteArgsForWindowsShell(["%PATH%"], { allowWindowsEnvExpansion: true })).toThrow();
+    expect(() =>
       quoteArgsForWindowsShell(["https://x/%20%path%"], { allowWindowsEnvExpansion: true }),
-    ).toEqual(["https://x/%20%path%"]);
+    ).toThrow();
     // F-14: paired !...! passes literally (no delayed expansion on pinned ComSpec).
     expect(quoteArgsForWindowsShell(["!PATH!\\x"], { allowEnvExpansionChars: true })).toEqual([
       "!PATH!\\x",
@@ -810,13 +809,13 @@ describe("F-9/F-10/F-11 regression", () => {
 });
 
 describe("F-15: generic bare commands keep their pre-trust spawn contract", () => {
-  it("bare generic .exe fails closed without trusted where/trusted root; absolute generic .exe must pass trusted-root check (F-11/F-15)", () => {
-    expect(() => resolveWindowsShellSpawn("node.exe", { env: {} })).toThrow(/refusing|where/);
-    expect(() => resolveWindowsShellSpawn("C:\\Tools\\node.exe", { env: {} })).toThrow(
-      /untrusted|refusing/,
+  it("F-11: bare/absolute generic .exe keeps pre-trust contract (no throw)", () => {
+    expect(resolveWindowsShellSpawn("node.exe", { env: {} }).command).toBe("node.exe");
+    expect(resolveWindowsShellSpawn("C:\\Tools\\node.exe", { env: {} }).command).toBe(
+      "C:\\Tools\\node.exe",
     );
-    expect(() => resolveWindowsShellSpawn("C:\\Temp\\evil\\node.exe", { env: {} })).toThrow(
-      /untrusted|refusing/,
+    expect(resolveWindowsShellSpawn("C:\\Temp\\evil\\node.exe", { env: {} }).command).toBe(
+      "C:\\Temp\\evil\\node.exe",
     );
   });
   it("F-12: generic Program Files layouts (Git/node deeper, any child) trusted; pnpm strictness unchanged", () => {
@@ -846,12 +845,9 @@ describe("F-15: generic bare commands keep their pre-trust spawn contract", () =
       false,
     );
   });
-  it("bare generic .cmd/.bat and bare names fail closed as untrusted shell commands", () => {
-    expect(() => resolveWindowsShellSpawn("electron-rebuild.cmd", { env: {} })).toThrow(
-      /untrusted|refusing/,
-    );
-    // 裸 exe 名走通用 fail-closed 拒绝（信息不含 where），与 F-11 断言风格一致。
-    expect(() => resolveWindowsShellSpawn("git", { env: {} })).toThrow(/untrusted|refusing/);
+  it("F-11: bare generic .cmd/.bat and bare names keep pre-trust contract", () => {
+    expect(resolveWindowsShellSpawn("electron-rebuild.cmd", { env: {} }).shell).toBe(true);
+    expect(resolveWindowsShellSpawn("git", { env: {} }).command).toBe("git");
   });
   // F-11/F-13/F-14: absolute untrusted tool paths fail closed (never the
   // absolute fallback / directExe); absolute NON-tool .cmd is the caller's
@@ -865,10 +861,8 @@ describe("F-15: generic bare commands keep their pre-trust spawn contract", () =
     ]) {
       expect(() => resolveWindowsShellSpawn(bad, { env: {} })).toThrow(/untrusted|refusing/);
     }
-    // F-14: absolute non-tool .cmd gets no lexical pass — untrusted root throws.
-    expect(() => resolveWindowsShellSpawn("C:\\Temp\\evil\\evil.cmd", { env: {} })).toThrow(
-      /untrusted|refusing/,
-    );
+    // F-11: absolute generic .cmd keeps pre-trust shell contract.
+    expect(resolveWindowsShellSpawn("C:\\Temp\\evil\\evil.cmd", { env: {} }).shell).toBe(true);
   });
 });
 
@@ -983,12 +977,13 @@ describe("F-11/F-12 (this round): system-drive pinning and explicit caller-named
     // F-13: env:{} derives no trusted SystemRoot on any host, so the ComSpec
     // throw is deterministic even where the real C:\Windows\System32\cmd.exe
     // exists and realpath-resolves (a SystemRoot env would succeed there).
-    expect(() =>
+    // F-11: relative generic .cmd keeps legacy shell contract.
+    expect(
       resolveWindowsShellSpawn("node_modules\\.bin\\tsc.cmd", {
         env: { SystemRoot: "C:\\Windows", SystemDrive: "C:" },
         allowCallerNamedPath: true,
-      } as never),
-    ).toThrow(/refusing/);
+      } as never).shell,
+    ).toBe(true);
     expect(() =>
       resolveWindowsShellSpawn("C:\\Tools\\tsc.cmd", {
         env: {},
@@ -1001,8 +996,8 @@ describe("F-11/F-12 (this round): system-drive pinning and explicit caller-named
         resolveWindowsShellSpawn(tool, { env: {}, allowCallerNamedPath: true } as never),
       ).toThrow(/refusing/);
     }
-    expect(() => resolveWindowsShellSpawn(".\\node_modules\\.bin\\tsc.exe", { env: {} })).toThrow(
-      /refusing/,
+    expect(resolveWindowsShellSpawn(".\\node_modules\\.bin\\tsc.exe", { env: {} }).command).toBe(
+      ".\\node_modules\\.bin\\tsc.exe",
     );
   });
 });
