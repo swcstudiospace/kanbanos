@@ -59,6 +59,7 @@
     "lint": "oxlint",
     "lint:fix": "oxlint --fix",
     "test:agent-crash-diagnostic": "tsx --test test/agent-crash-diagnostic.node.test.ts",
+    "test:off-peak-dispatch-retry": "tsx --test test/off-peak-dispatch-retry.node.test.ts",
     "test:e2e:retention": "tsx --test test/e2e/conversation-session/runtime/manual-review/pending/conversation-session-snapshot-retention.test.ts"
   },
   "dependencies": {

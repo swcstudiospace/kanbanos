@@ -1,0 +1,261 @@
+// 闲时任务 transient 派发失败退避回归（spec「派发失败分类」验收场景 1–3）。
+// App 业务单测已退役（docs/testing/unit-test-quality.md）；这里是经评审同意的例外：
+// 退避/挂起逻辑全在 OffPeakTaskRepo 的 SQL 里，只能对真实临时库取样，进程内 mock 覆盖不到。
+// 使用 node:test，不进入工程 Vitest 清单；相关文件改动的 MR 上由 CI/手动执行：
+// pnpm --filter @kanbanos/desktop test:off-peak-dispatch-retry
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import { OffPeakTaskRepo } from "../../services/src/session/offPeakTaskRepo.js";
+
+const MODEL_SELECTION = { providerId: "account:zai-offpeak-idle-plan", modelId: "glm-test" };
+const T0 = 1_700_000_000_000;
+// spec 固定值：30s 起、15min 封顶退避，连续失败第 12 次转 paused。
+const BASE_MS = 30_000;
+const CAP_MS = 15 * 60_000;
+const MAX_ATTEMPTS = 12;
+
+interface RetryRow {
+  status: string;
+  attempt_count: number;
+  retry_at: number | null;
+  last_error: string | null;
+}
+
+/** attempt_count/retry_at/last_error 不在领域类型上（rowToTask 未投影），只能按库行断言。 */
+function readRetryRow(dbPath: string, offPeakTaskId: string): RetryRow {
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    const row = db
+      .prepare(
+        "SELECT status, attempt_count, retry_at, last_error FROM off_peak_tasks WHERE off_peak_task_id = ?",
+      )
+      .get(offPeakTaskId) as RetryRow | undefined;
+    assert.ok(row, `off_peak_tasks row missing: ${offPeakTaskId}`);
+    return row;
+  } finally {
+    db.close();
+  }
+}
+
+async function createSchedulableTask(
+  repo: OffPeakTaskRepo,
+  offPeakTaskId: string,
+  now: number,
+): Promise<void> {
+  await repo.create(
+    {
+      title: "retry probe",
+      prompt: "do the thing",
+      permissionMode: "build",
+      modelSelection: MODEL_SELECTION,
+      workspacePath: "/tmp/off-peak-retry-probe",
+    },
+    { now, offPeakTaskId, schedulable: true },
+  );
+}
+
+function withTempRepo(run: (repo: OffPeakTaskRepo, dbPath: string) => Promise<void>) {
+  return async () => {
+    const dir = mkdtempSync(join(tmpdir(), "kanbanos-offpeak-retry-"));
+    const dbPath = join(dir, "tasks-index.sqlite");
+    const repo = new OffPeakTaskRepo(dbPath);
+    try {
+      await run(repo, dbPath);
+    } finally {
+      repo.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+}
+
+/** 认领一次并记录一次 transient 失败；断言本次认领确实命中目标任务（退避到期前会返回空）。 */
+async function claimAndFail(
+  repo: OffPeakTaskRepo,
+  offPeakTaskId: string,
+  now: number,
+  error: string,
+): Promise<{ attempts: number; retryAt: number | null }> {
+  const claimed = await repo.claimDue(now);
+  assert.deepEqual(
+    claimed.map((task) => task.offPeakTaskId),
+    [offPeakTaskId],
+    `task must be claimable at now=${now}`,
+  );
+  const failure = await repo.recordDispatchFailure(offPeakTaskId, { error, now });
+  assert.ok(failure, "recordDispatchFailure must settle a claimed queued task");
+  return failure;
+}
+
+test(
+  "claimDue filters out tasks whose retry_at has not arrived, and backoff grows exponentially",
+  withTempRepo(async (repo, dbPath) => {
+    await createSchedulableTask(repo, "offpeak-retry-filter", T0);
+
+    const first = await claimAndFail(repo, "offpeak-retry-filter", T0, "boom-1");
+    assert.equal(first.attempts, 1);
+    assert.equal(first.retryAt, T0 + BASE_MS);
+
+    // 退避到期前（含到期前 1ms）：不认领，且失败计数已落库。
+    assert.deepEqual(await repo.claimDue(T0 + BASE_MS - 1), []);
+    assert.deepEqual(readRetryRow(dbPath, "offpeak-retry-filter"), {
+      status: "queued",
+      attempt_count: 1,
+      retry_at: T0 + BASE_MS,
+      last_error: "boom-1",
+    });
+
+    // 到期当刻可认领；第二次失败退避翻倍（30s << 1）。
+    const second = await claimAndFail(repo, "offpeak-retry-filter", T0 + BASE_MS, "boom-2");
+    assert.equal(second.attempts, 2);
+    assert.equal(second.retryAt, T0 + BASE_MS + BASE_MS * 2);
+  }),
+);
+
+test(
+  "the 12th consecutive transient failure transitions the task to paused instead of rescheduling",
+  withTempRepo(async (repo, dbPath) => {
+    await createSchedulableTask(repo, "offpeak-twelve", T0);
+
+    let now = T0;
+    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+      const failure = await claimAndFail(repo, "offpeak-twelve", now, `boom-${attempt}`);
+      assert.equal(failure.attempts, attempt);
+      if (attempt < MAX_ATTEMPTS) {
+        const delay = Math.min(BASE_MS << (attempt - 1), CAP_MS);
+        assert.equal(failure.retryAt, now + delay, `backoff after failure ${attempt}`);
+        now = failure.retryAt!;
+      } else {
+        // 第 12 次：不再排退避，挂起为 paused 并保留最后错误，等用户 Continue。
+        assert.equal(failure.retryAt, null);
+      }
+    }
+
+    const task = await repo.get("offpeak-twelve");
+    assert.equal(task?.status, "paused");
+    assert.deepEqual(readRetryRow(dbPath, "offpeak-twelve"), {
+      status: "paused",
+      attempt_count: MAX_ATTEMPTS,
+      retry_at: null,
+      last_error: `boom-${MAX_ATTEMPTS}`,
+    });
+    // paused 不再被自动认领，即使退避上限早已过去。
+    assert.deepEqual(await repo.claimDue(now + CAP_MS * 24), []);
+  }),
+);
+
+test(
+  "manual Pause and Continue (setPaused) reset attempt_count and retry_at",
+  withTempRepo(async (repo, dbPath) => {
+    await createSchedulableTask(repo, "offpeak-manual-reset", T0);
+    await claimAndFail(repo, "offpeak-manual-reset", T0, "boom-1");
+    await claimAndFail(repo, "offpeak-manual-reset", T0 + BASE_MS, "boom-2");
+    assert.equal(readRetryRow(dbPath, "offpeak-manual-reset").attempt_count, 2);
+
+    // 手动 Pause 清零（spec：计数在 Continue / 成功进入 running / 手动 Pause 时清零）。
+    const paused = await repo.setPaused("offpeak-manual-reset", true, { now: T0 + BASE_MS });
+    assert.equal(paused?.status, "paused");
+    assert.deepEqual(readRetryRow(dbPath, "offpeak-manual-reset"), {
+      status: "paused",
+      attempt_count: 0,
+      retry_at: null,
+      last_error: "boom-2",
+    });
+
+    // 再攒一次失败计数后 Continue：立即可认领，且计数从 0 重新开始（不是在旧值上累加）。
+    await repo.setPaused("offpeak-manual-reset", false, { now: T0 + BASE_MS });
+    const afterContinue = await claimAndFail(
+      repo,
+      "offpeak-manual-reset",
+      T0 + BASE_MS,
+      "boom-3",
+    );
+    assert.equal(afterContinue.attempts, 1);
+    assert.equal(afterContinue.retryAt, T0 + BASE_MS + BASE_MS);
+  }),
+);
+
+test(
+  "Continue after the 12-failure pause makes the task immediately claimable with a fresh count",
+  withTempRepo(async (repo) => {
+    await createSchedulableTask(repo, "offpeak-continue", T0);
+
+    let now = T0;
+    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+      const failure = await claimAndFail(repo, "offpeak-continue", now, `boom-${attempt}`);
+      now = failure.retryAt ?? now;
+    }
+    assert.equal((await repo.get("offpeak-continue"))?.status, "paused");
+
+    const continued = await repo.setPaused("offpeak-continue", false, { now });
+    assert.equal(continued?.status, "queued");
+
+    // 验收场景 3：Continue 后立即可认领，计数从 0 开始。
+    const failure = await claimAndFail(repo, "offpeak-continue", now, "boom-after-continue");
+    assert.equal(failure.attempts, 1);
+    assert.equal(failure.retryAt, now + BASE_MS);
+  }),
+);
+
+test(
+  "markRunning resets attempt_count, retry_at and last_error",
+  withTempRepo(async (repo, dbPath) => {
+    await createSchedulableTask(repo, "offpeak-running-reset", T0);
+    const failure = await claimAndFail(repo, "offpeak-running-reset", T0, "boom-1");
+    assert.equal(failure.attempts, 1);
+
+    const claimed = await repo.claimDue(T0 + BASE_MS);
+    assert.deepEqual(
+      claimed.map((task) => task.offPeakTaskId),
+      ["offpeak-running-reset"],
+    );
+    const running = await repo.markRunning("offpeak-running-reset", {
+      startedAt: T0 + BASE_MS,
+      conversationId: "conv-1",
+      sessionId: "sess-1",
+    });
+    assert.equal(running?.status, "running");
+    assert.deepEqual(readRetryRow(dbPath, "offpeak-running-reset"), {
+      status: "running",
+      attempt_count: 0,
+      retry_at: null,
+      last_error: null,
+    });
+  }),
+);
+
+test(
+  "retry state persists across a scheduler restart and is still honored after recoverInterrupted",
+  withTempRepo(async (repo, dbPath) => {
+    await createSchedulableTask(repo, "offpeak-restart", T0);
+    const failure = await claimAndFail(repo, "offpeak-restart", T0, "boom-1");
+    assert.equal(failure.retryAt, T0 + BASE_MS);
+
+    // 模拟 scheduler 进程重启：关掉旧 repo 连接，用同一 dbPath 新开一个 repo，
+    // 并走启动路径的 recoverInterrupted（scheduler main 启动时先于任何派发调用）。
+    repo.close();
+    const restarted = new OffPeakTaskRepo(dbPath);
+    try {
+      await restarted.recoverInterrupted(T0 + 1_000);
+
+      // 退避未到期：重启后仍不可认领，计数/错误原样保留在库里。
+      assert.deepEqual(await restarted.claimDue(T0 + BASE_MS - 1), []);
+      assert.deepEqual(readRetryRow(dbPath, "offpeak-restart"), {
+        status: "queued",
+        attempt_count: 1,
+        retry_at: T0 + BASE_MS,
+        last_error: "boom-1",
+      });
+
+      // 到期后可认领，下一次失败在持久化计数上累加（不是从 0 重数）。
+      const next = await claimAndFail(restarted, "offpeak-restart", T0 + BASE_MS, "boom-2");
+      assert.equal(next.attempts, 2);
+      assert.equal(next.retryAt, T0 + BASE_MS + BASE_MS * 2);
+    } finally {
+      restarted.close();
+    }
+  }),
+);
