@@ -189,7 +189,7 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     // Shipped placeholder tenant must never receive a real key.
     await expect(shim("https://your-resource.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/placeholder/);
     const placeholderBound = createAzureOpenAIResponsesFetch(underlying, "azure-key", { expectedBaseUrl: "https://your-resource.openai.azure.com/openai/v1" });
-    await expect(placeholderBound("https://your-resource.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/placeholder|login-pinned tenant/);
+    await expect(placeholderBound("https://your-resource.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/pinned tenant host is invalid/);
     expect(underlying).toHaveBeenCalledTimes(1);
   });
 

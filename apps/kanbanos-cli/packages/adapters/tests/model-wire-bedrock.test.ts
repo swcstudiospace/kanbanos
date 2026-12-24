@@ -501,7 +501,7 @@ describe("bedrock-converse-stream wire mapping", () => {
       shim("not-a-url", {
         method: "POST",
         headers: { Authorization: `Bearer ${TEST_CREDENTIALS}` },
-        body: JSON.stringify({ model: "m", messages: [] }),
+        body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }),
       }),
     ).rejects.toThrow(/request URL is invalid/);
     expect(underlying).not.toHaveBeenCalled();
@@ -952,7 +952,7 @@ describe("bedrock-converse-stream wire mapping", () => {
     const shim = createBedrockConverseFetch(converseFetch, { apiKey: credentials, stsFetch });
     await expect(
       shim("https://bedrock-runtime.eu-west-1.amazonaws.com/chat/completions", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) }),
-    ).rejects.toThrow(/could not be verified against STS GetCallerIdentity/);
+    ).rejects.toThrow(/inconsistent with STS GetCallerIdentity/);
     expect(cancelled).toBe(true);
     expect(converseFetch).not.toHaveBeenCalled();
   });
@@ -971,7 +971,7 @@ describe("bedrock-converse-stream wire mapping", () => {
     const shim = createBedrockConverseFetch(converseFetch, { apiKey: credentials, stsFetch });
     await expect(
       shim("https://bedrock-runtime.eu-west-1.amazonaws.com/chat/completions", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) }),
-    ).rejects.toThrow(/could not be verified against STS GetCallerIdentity/);
+    ).rejects.toThrow(/inconsistent with STS GetCallerIdentity/);
     expect(stsFetch).toHaveBeenCalledTimes(1);
     expect(converseFetch).not.toHaveBeenCalled();
   });
