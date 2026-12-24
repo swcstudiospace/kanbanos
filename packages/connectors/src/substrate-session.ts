@@ -1031,7 +1031,7 @@ export function isBuiltInSubstrateMcpEntry(value: unknown): boolean {
   return canonicalIsBuiltInSubstrateMcpEntry(value);
 }
 
-/** F-4: provable-only live check — URL-less projections are never provably live. */
+/** F-4: fail-closed live check — URL-less connected projections count as still live. */
 export function isProvablyLiveSubstrateMcpEntry(value: unknown): boolean {
   return canonicalIsProvablyLiveSubstrateMcpEntry(value);
 }

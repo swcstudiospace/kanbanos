@@ -246,7 +246,23 @@ export function resolveEffectiveMcpConfiguration(input: {
     return value as Record<string, McpServerConfig>;
   };
   const pluginServers = asRecord(input.pluginServers);
-  const explicitServers = asRecord(input.explicit?.servers ?? input.servers);
+  // F-3 (review): an explicitly supplied `explicit` governs even when its
+  // `servers` is null/non-object (JS callers) — `?? input.servers` would
+  // silently substitute the wrong map. Only an absent `explicit`, or an
+  // object `explicit` with no `servers` key at all, falls back.
+  const explicitRecord =
+    input.explicit !== null && typeof input.explicit === "object"
+      ? (input.explicit as Record<string, unknown>)
+      : undefined;
+  const explicitServers = asRecord(
+    input.explicit === undefined
+      ? input.servers
+      : explicitRecord !== undefined
+        ? "servers" in explicitRecord
+          ? explicitRecord["servers"]
+          : input.servers
+        : null,
+  );
   const builtInServers = asRecord(input.builtInServers);
   const configured: Record<string, McpServerConfig> = {
     // 内置 substrate 条目在最底层：用户或插件已定义同名服务器时胜出，重复装配不产生第二份。

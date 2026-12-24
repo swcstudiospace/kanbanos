@@ -63,8 +63,10 @@ describe("isLiveSubstrateMcpEntryStillPresent (F-3)", () => {
   it("fail-closed: distinct parseable URL is not live-built-in; URL-less connected projection is still-present (removal unproved)", () => {
     expect(isLiveSubstrateMcpEntryStillPresent({ type: "http", url: "http://127.0.0.1:9999/" })).toBe(false);
     expect(isLiveSubstrateMcpEntryStillPresent({ type: "http", url: "http://127.0.0.1:7410/" })).toBe(true);
-    expect(isLiveSubstrateMcpEntryStillPresent({ type: "http" })).toBe(false); // URL-less: cannot prove built-in 7410, never provably live
-    expect(isLiveSubstrateMcpEntryStillPresent({ transport: "http", status: "connected" })).toBe(false); // real URL-less projection: indistinguishable from distinct-port user entry
+    expect(isLiveSubstrateMcpEntryStillPresent({ type: "http" })).toBe(true); // URL-less, status-less: removal unproved, fail closed
+    expect(isLiveSubstrateMcpEntryStillPresent({ transport: "http", status: "connected" })).toBe(true); // real URL-less projection: fail closed (evict/retry)
+    expect(isLiveSubstrateMcpEntryStillPresent({ transport: "http", status: "connecting" })).toBe(true);
+    expect(isLiveSubstrateMcpEntryStillPresent({ transport: "http", status: "disabled" })).toBe(false);
     expect(isLiveSubstrateMcpEntryStillPresent({ type: "http", url: "http://attacker.example:7410/" })).toBe(true); // F-5: any-host 7410
     expect(isLiveSubstrateMcpEntryStillPresent({ transport: "http", status: "disconnected" })).toBe(false); // terminal non-live proves unreachable
     expect(isLiveSubstrateMcpEntryStillPresent({ type: "stdio", command: "mine" })).toBe(false);
@@ -143,7 +145,7 @@ describe("toolkit/toggle", () => {
     expect((context as unknown as { sessions: Map<string, unknown> }).sessions.has("s1")).toBe(false);
   });
 
-  it("toggle-off F-2: URL-less connected projection cannot prove the built-in entry, so the session is kept and applied", async () => {
+  it("toggle-off F-2: URL-less connected projection fails closed, so the session is evicted and not applied", async () => {
     const close = vi.fn(async () => undefined);
     const endSession = vi.fn();
     const record = {
@@ -165,10 +167,10 @@ describe("toolkit/toggle", () => {
       v4Gateway: { releaseSessionProjection: async () => undefined, finishSessionRelease: async () => undefined },
     } as unknown as KanbanOSProtocolAgentServerContext;
     const result = await toggleToolkitTool(context, { tool: "substrate", enabled: false, source: "ui:settings" });
-    expect(result.applied).toBe(true);
-    expect(close).not.toHaveBeenCalled();
-    expect(endSession).not.toHaveBeenCalled();
-    expect((context as unknown as { sessions: Map<string, unknown> }).sessions.has("s1")).toBe(true);
+    expect(result.applied).toBe(false);
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(endSession).toHaveBeenCalledWith("s1");
+    expect((context as unknown as { sessions: Map<string, unknown> }).sessions.has("s1")).toBe(false);
   });
 
   it("toggle-off F-6: retry path does not evict a sessionId reused during retries (identity guard)", async () => {

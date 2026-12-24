@@ -279,3 +279,24 @@ it("sessions in one process share the injected configuration source registry", a
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it("F-3: explicit null/non-object servers do not fall back to input.servers", () => {
+  const fallback = { leaked: { type: "stdio" as const, command: "leaked" } };
+  for (const explicit of [{ servers: null }, { servers: 42 }, null, "nope"] as unknown[]) {
+    const effective = resolveEffectiveMcpConfiguration({
+      enabled: true,
+      servers: fallback,
+      explicit: explicit as never,
+    });
+    expect(effective.configuredServers).toEqual({});
+    expect(effective.mcp.servers).toEqual({});
+  }
+  // Absent explicit (or explicit without a servers key) still falls back.
+  expect(
+    resolveEffectiveMcpConfiguration({ enabled: true, servers: fallback }).configuredServers,
+  ).toEqual(fallback);
+  expect(
+    resolveEffectiveMcpConfiguration({ enabled: true, servers: fallback, explicit: { enabled: true } })
+      .configuredServers,
+  ).toEqual(fallback);
+});
