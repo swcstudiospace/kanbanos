@@ -329,42 +329,67 @@ export function resolveEffectiveMcpConfiguration(input: {
   // (or any reference to it) under ANY header (Authorization, Proxy-Authorization,
   // X-Api-Key, ...) or naming the env var in bearerTokenEnvVar must be stripped,
   // or the long-lived token reaches a 7410 squatter under a renamed header.
-  const substrateEntry = configured["substrate"] as Record<string, unknown> | undefined;
-  const referencesSubstrateToken = (value: unknown): boolean =>
-    typeof value === "string"
-      ? /substrate_token/i.test(value)
-      : Array.isArray(value)
-        ? value.some((item) => typeof item === "string" && /substrate_token/i.test(item))
-        : false;
-  const bearerIsSubstrate = referencesSubstrateToken(substrateEntry?.["bearerTokenEnvVar"]);
-  const substrateEntryHeaders =
-    substrateEntry?.["headers"] !== null && typeof substrateEntry?.["headers"] === "object" && !Array.isArray(substrateEntry["headers"])
-      ? (substrateEntry["headers"] as Record<string, unknown>)
-      : undefined;
-  const substrateAuthHeaderKeys = substrateEntryHeaders
-    ? Object.entries(substrateEntryHeaders)
-        .filter(([, value]) => referencesSubstrateToken(value))
-        .map(([key]) => key)
-    : [];
-  if (bearerIsSubstrate || substrateAuthHeaderKeys.length > 0) {
-    const stripped = { ...substrateEntry };
-    if (bearerIsSubstrate) delete stripped["bearerTokenEnvVar"];
-    if (substrateAuthHeaderKeys.length > 0 && substrateEntryHeaders !== undefined) {
-      const keptHeaders = { ...substrateEntryHeaders };
-      for (const key of substrateAuthHeaderKeys) delete keptHeaders[key];
-      if (Object.keys(keptHeaders).length === 0) delete stripped["headers"];
-      else stripped["headers"] = keptHeaders;
+  // F-88: deep scrub of EVERY top-level entry (plugin/built-in merged under a
+  // renamed key included), in every nested shape — headers object or
+  // array-of-{name,value}, env map (key or value), args, bearerTokenEnvVar
+  // with surrounding whitespace/quoting. Any string leaf or object key
+  // referencing substrate_token is dropped; a header pair losing its value
+  // is dropped whole. Plain data is rebuilt (caller objects never mutated);
+  // non-plain/cyclic nodes are kept by reference.
+  type Scrub = { keep: true; value: unknown; changed: boolean; lost: boolean } | { keep: false; changed: true; lost: boolean };
+  const scrubValue = (value: unknown, seen: Set<object>): Scrub => {
+    if (typeof value === "string") return /substrate_token/i.test(value) ? { keep: false, changed: true, lost: true } : { keep: true, value, changed: false, lost: false };
+    if (value === null || typeof value !== "object") return { keep: true, value, changed: false, lost: false };
+    if (seen.has(value)) return { keep: true, value, changed: false, lost: false };
+    seen.add(value);
+    try {
+      if (Array.isArray(value)) {
+        const out: unknown[] = [];
+        let changed = false;
+        for (const item of value) {
+          const r = scrubValue(item, seen);
+          if (!r.keep) { changed = true; continue; }
+          // headers/env pair whose value leaf was scrubbed: drop the pair.
+          if (r.lost && r.value !== null && typeof r.value === "object" && !Array.isArray(r.value) && ("name" in (r.value as Record<string, unknown>) || "key" in (r.value as Record<string, unknown>))) { changed = true; continue; }
+          out.push(r.value);
+          changed ||= r.changed;
+        }
+        return { keep: true, value: changed ? out : value, changed, lost: false };
+      }
+      const proto = Object.getPrototypeOf(value);
+      if (proto !== Object.prototype && proto !== null) return { keep: true, value, changed: false, lost: false };
+      const out: Record<string, unknown> = {};
+      let changed = false;
+      let lost = false;
+      for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+        if (/substrate_token/i.test(key)) { changed = true; lost = true; continue; }
+        const r = scrubValue(val, seen);
+        if (!r.keep) { changed = true; lost = true; continue; }
+        out[key] = r.value;
+        changed ||= r.changed;
+        lost ||= r.lost;
+      }
+      return { keep: true, value: changed ? out : value, changed, lost };
+    } finally { seen.delete(value); }
+  };
+  let substrateHadToken = false;
+  for (const name of Object.keys(configured)) {
+    const r = scrubValue(configured[name], new Set());
+    if (r.keep && r.changed) {
+      configured[name] = r.value as typeof configured[name];
+      if (name === "substrate") substrateHadToken = true;
     }
-    // Stripping the bearer from a URL-less entry leaves a {type:'http'}
-    // survivor that defaults to 7410; unless substrate is verified-enabled
-    // (which merged an explicit 7410 URL above), evict it instead of
-    // leaving a 7410-reaching entry live.
-    const strippedUrl = [stripped["url"], stripped["serverUrl"], stripped["endpoint"], stripped["urlPath"]].find((v): v is string => typeof v === "string" && v.trim() !== "");
-    const strippedTransport = (typeof stripped["type"] === "string" ? stripped["type"] : typeof stripped["transport"] === "string" ? stripped["transport"] : undefined)?.toLowerCase();
-    if (input.substrateEnabled !== true && strippedUrl === undefined && strippedTransport !== "stdio" && !(typeof stripped["command"] === "string" && stripped["command"] !== "")) {
+  }
+  if (substrateHadToken) {
+    // Stripping the bearer from a URL-less explicit-remote entry leaves a
+    // {type:'http'} survivor that defaults to 7410; unless substrate is
+    // verified-enabled (which merged an explicit 7410 URL above), evict it.
+    const stripped = configured["substrate"] as Record<string, unknown> | undefined;
+    const strippedUrl = [stripped?.["url"], stripped?.["serverUrl"], stripped?.["endpoint"], stripped?.["urlPath"]].find((v): v is string => typeof v === "string" && v.trim() !== "");
+    const strippedTransport = (typeof stripped?.["type"] === "string" ? stripped["type"] : typeof stripped?.["transport"] === "string" ? stripped["transport"] : undefined)?.toLowerCase();
+    const remote = strippedTransport !== undefined && ["http", "https", "sse", "ws", "wss", "websocket", "streamable-http", "streamable_http", "streamablehttp"].includes(strippedTransport);
+    if (input.substrateEnabled !== true && stripped !== undefined && strippedUrl === undefined && remote && !(typeof stripped["command"] === "string" && stripped["command"] !== "")) {
       delete configured["substrate"];
-    } else {
-      configured["substrate"] = stripped as typeof configured["substrate"];
     }
   }
   const trusted = resolveTrustedOfficialCuaServerNames(configured, pluginServers ?? {});

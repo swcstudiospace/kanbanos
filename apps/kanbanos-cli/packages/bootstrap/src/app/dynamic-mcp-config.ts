@@ -61,19 +61,59 @@ function identityMemoKey(value: unknown): string | null {
   // keys); only non-plain/cyclic nodes fall back to reference identity —
   // circular plain data then throws in mcpConfigKey below and the caller
   // bypasses the memo via safeKey() returning null.
+  // F-89: per-call memo for completed (non-ancestral) nodes so shared/cyclic
+  // sub-objects are not recomputed exponentially; `seen` holds only the
+  // current ancestor path, so a back-edge falls back to reference identity
+  // while the ancestor frame still serializes that node's fields.
+  const completed = new Map<object, string>();
   const fingerprint = (v: unknown, seen: Set<object>): string => {
-    if (typeof v === "function") return `#${memoRefId(v as object)}`;
+    if (typeof v === "function") {
+      const hitFn = completed.get(v as object);
+      if (hitFn !== undefined) return hitFn;
+      if (seen.has(v as object)) return `#${memoRefId(v as object)}`;
+      seen.add(v as object);
+      try {
+        const props = Object.entries(v as Record<string, unknown>)
+          .toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+          .map(([k, val]) => `${JSON.stringify(k)}=${fingerprint(val, seen)}`)
+          .join(",");
+        const fp = `#fn${memoRefId(v as object)}{${props}}`;
+        completed.set(v as object, fp);
+        return fp;
+      } finally { seen.delete(v as object); }
+    }
     if (v === null || typeof v !== "object") return JSON.stringify(v) ?? "undefined";
+    const hit = completed.get(v);
+    if (hit !== undefined && !seen.has(v)) return hit;
     if (seen.has(v)) return `#${memoRefId(v)}`;
     seen.add(v);
     try {
-      if (Array.isArray(v)) return `[${v.map((item) => fingerprint(item, seen)).join(",")}]`;
-      const proto = Object.getPrototypeOf(v);
-      if (proto !== Object.prototype && proto !== null) return `#${memoRefId(v)}`;
-      return `{${Object.entries(v as Record<string, unknown>)
-        .toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-        .map(([k, val]) => `${JSON.stringify(k)}=${fingerprint(val, seen)}`)
-        .join(",")}}`;
+      let fp: string;
+      if (Array.isArray(v)) {
+        fp = `[${v.map((item) => fingerprint(item, seen)).join(",")}]`;
+      } else if (v instanceof Date) {
+        fp = `#date(${v.getTime()})`;
+      } else if (v instanceof RegExp) {
+        fp = `#regexp(${v.source}/${v.flags})`;
+      } else if (v instanceof Map) {
+        fp = `#map{${[...v.entries()].map(([k, val]) => `${fingerprint(k, seen)}=${fingerprint(val, seen)}`).join(",")}}`;
+      } else if (v instanceof Set) {
+        fp = `#set[${[...v.values()].map((item) => fingerprint(item, seen)).join(",")}]`;
+      } else {
+        // F-89: non-plain objects fingerprint by reference identity PLUS their
+        // own enumerable fields — in-place mutation of a class instance's
+        // fields (same reference) must change the fingerprint, not serve a
+        // stale prepared snapshot from the #id alone.
+        const proto = Object.getPrototypeOf(v);
+        const prefix = proto === Object.prototype || proto === null ? "" : `#${memoRefId(v)}`;
+        const props = Object.entries(v as Record<string, unknown>)
+          .toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+          .map(([k, val]) => `${JSON.stringify(k)}=${fingerprint(val, seen)}`)
+          .join(",");
+        fp = `${prefix}{${props}}`;
+      }
+      completed.set(v, fp);
+      return fp;
     } finally {
       seen.delete(v);
     }

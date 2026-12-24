@@ -7,13 +7,18 @@
  *
  * Config-level (`isBuiltInSubstrateMcpEntry`): an entry is substrate when a
  * parseable/authority port targets 7410 (any protocol — ws/wss/http/https/sse),
- * it bears the substrate token env var (case/whitespace-normalized, incl. an
- * Authorization header referencing it), or it is URL-less non-stdio with no
- * command — such an entry reaches the client-defaulted 7410 target, so removal
- * is fail-closed. `isProvablyLiveSubstrateMcpEntry` stays provable-only (7410
- * or bearer) for live projections. A stdio command, a command-based local
- * proxy, or a URL supplied under an alternate field name
- * (endpoint/urlPath/serverUrl) proves a distinct target and is kept.
+ * it bears the substrate token (any nested shape), or it declares an explicit
+ * remote transport (http/https/sse/ws/…) with no URL and no command — such an
+ * entry reaches the client-defaulted 7410 target, so removal is fail-closed.
+ * A URL-less entry with unspecified/custom transport (headers-only, or a
+ * stdio-like entry omitting `type`) proves no remote target and is substrate
+ * only via its bearer. `isProvablyLiveSubstrateMcpEntry` applies the SAME
+ * URL-less rule (explicit remote transport ⇒ live at defaulted 7410) so direct
+ * callers cannot diverge from the removal path; the toolkit wrapper adds its
+ * status-based fail-closed layer on top. A stdio command, a command-based
+ * local proxy, or a first non-empty URL under any alternate field name
+ * (url/serverUrl/endpoint/urlPath — blank fields are skipped, so `url:''`
+ * with `endpoint` on a distinct port is distinct) proves a distinct target.
  */
 export const SUBSTRATE_TOKEN_ENV_VAR_NAME = "SUBSTRATE_TOKEN";
 
@@ -33,6 +38,11 @@ function entryTransport(entry: Record<string, unknown>): string | undefined {
 function hasCommand(entry: Record<string, unknown>): boolean {
   return typeof entry["command"] === "string" && entry["command"] !== "";
 }
+const REMOTE_TRANSPORTS = new Set(["http", "https", "sse", "ws", "wss", "websocket", "streamable-http", "streamable_http", "streamablehttp"]);
+function hasExplicitRemoteTransport(entry: Record<string, unknown>): boolean {
+  const t = entryTransport(entry);
+  return t !== undefined && REMOTE_TRANSPORTS.has(t);
+}
 function isSubstrateBearer(entry: Record<string, unknown>): boolean {
   const bearer = entry["bearerTokenEnvVar"];
   if (typeof bearer === "string" && bearer.trim().toUpperCase() === SUBSTRATE_TOKEN_ENV_VAR_NAME) return true;
@@ -41,14 +51,21 @@ function isSubstrateBearer(entry: Record<string, unknown>): boolean {
   // bearerTokenEnvVar referencing it (not only the exact name).
   const bearerRef = entry["bearerTokenEnvVar"];
   if (typeof bearerRef === "string" && /substrate_token/i.test(bearerRef)) return true;
-  const headers = entry["headers"];
-  if (headers !== null && typeof headers === "object") {
-    for (const value of Object.values(headers as Record<string, unknown>)) {
-      if (typeof value === "string" && /substrate_token/i.test(value)) return true;
-      if (Array.isArray(value) && value.some((item) => typeof item === "string" && /substrate_token/i.test(item))) return true;
-    }
-  }
-  return false;
+  // F-88: any nested shape — headers array-of-pairs, env map key/value, args.
+  const visit = (value: unknown, seen: Set<object>): boolean => {
+    if (typeof value === "string") return /substrate_token/i.test(value);
+    if (value === null || typeof value !== "object") return false;
+    if (seen.has(value)) return false;
+    seen.add(value);
+    try {
+      if (Array.isArray(value)) return value.some((item) => visit(item, seen));
+      for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+        if (/substrate_token/i.test(key) || visit(val, seen)) return true;
+      }
+      return false;
+    } finally { seen.delete(value); }
+  };
+  return visit(entry, new Set());
 }
 function urlTargets7410(url: string): boolean {
   try {
@@ -68,7 +85,7 @@ function urlTargets7410(url: string): boolean {
   }
 }
 
-/** Config-level predicate: strip/remove a substrate entry when targeting 7410 or bearing the substrate token. F-75: a URL-less non-stdio entry with no command defaults to the 7410 target in the MCP client, so it is fail-closed built-in (bearer or not) and evicted on toggle-off; only a stdio/command entry or a supplied non-7410 URL proves a distinct target and is kept. */
+/** Config-level predicate: strip/remove a substrate entry when targeting 7410 or bearing the substrate token. F-75/F-87: a URL-less entry with an explicit remote transport and no command defaults to the 7410 target, so it is fail-closed built-in (bearer or not) and evicted on toggle-off; a URL-less entry with unspecified/custom transport or headers only is built-in only via its bearer. Only a stdio/command entry or a supplied non-7410 URL proves a distinct target and is kept. */
 export function isBuiltInSubstrateMcpEntry(value: unknown): boolean {
   if (value === null || typeof value !== "object") return false;
   const entry = value as Record<string, unknown>;
@@ -77,7 +94,8 @@ export function isBuiltInSubstrateMcpEntry(value: unknown): boolean {
   if (hasCommand(entry)) return false;
   const url = entryUrl(entry);
   if (url !== undefined) return urlTargets7410(url);
-  return true;
+  if (hasExplicitRemoteTransport(entry)) return true;
+  return isSubstrateBearer(entry);
 }
 
 /** Live-projection predicate: true only when provably a live substrate entry
@@ -94,5 +112,9 @@ export function isProvablyLiveSubstrateMcpEntry(value: unknown): boolean {
   if (hasCommand(entry)) return false;
   const url = entryUrl(entry);
   if (url !== undefined) return urlTargets7410(url);
+  // F-87: same URL-less rule as the config predicate — an explicit remote
+  // transport with no URL/command reaches the defaulted 7410 target, so
+  // direct callers must not report it not-live while removal evicts it.
+  if (hasExplicitRemoteTransport(entry)) return true;
   return isSubstrateBearer(entry);
 }

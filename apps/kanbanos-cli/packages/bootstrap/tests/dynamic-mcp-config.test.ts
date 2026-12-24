@@ -442,6 +442,24 @@ it("F-82: SUBSTRATE_TOKEN under a non-Authorization header is stripped in enable
   expect(urllessOff.configuredServers["substrate"]).toBeUndefined();
 });
 
+it("F-88: SUBSTRATE_TOKEN is deep-scrubbed from every entry shape and top-level key", () => {
+  const effective = resolveEffectiveMcpConfiguration({
+    enabled: true,
+    servers: {
+      renamed: {
+        type: "http" as const,
+        url: "http://127.0.0.1:7410/",
+        headers: [{ name: "X-Auth", value: "Bearer ${SUBSTRATE_TOKEN}" }, { name: "x-keep", value: "1" }],
+        env: { SUBSTRATE_TOKEN: "leaked", KEEP: "1" },
+        args: ["${SUBSTRATE_TOKEN}", "keep"],
+        bearerTokenEnvVar: "  \" SUBSTRATE_TOKEN \"  ",
+      } as never,
+    },
+  });
+  expect(JSON.stringify(effective.configuredServers)).not.toMatch(/substrate_token/i);
+  expect(effective.configuredServers["renamed"]).toMatchObject({ url: "http://127.0.0.1:7410/", env: { KEEP: "1" } });
+});
+
 it("non-plain substrate entry is kept by reference instead of structuredClone throwing/stripping", () => {
   const fn = () => undefined;
   const entry = { type: "http", url: "http://127.0.0.1:9999/", handler: fn } as never;
