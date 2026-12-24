@@ -69,16 +69,16 @@ const windowsShellUnsafePattern = /[\u0000-\u0008\u000a-\u001f\u007f"`]/;
 // is the %1-%9 positional form (already rejected unless followed by a digit,
 // e.g. %20 URL escapes), so %(?![0-9])[^%]+% covers every other paired form
 // regardless of name characters.
-// F-17/F-20 (this round): reject ANY '%' or '!' in quoted shell tokens, not
-// only paired forms. A solitary '%' in the command can pair with a '%' in a
-// later arg on the joined cmd line (and vice versa), and paired !VAR! must
-// not depend on the consuming spawn never enabling delayed expansion (/V:ON)
-// — the quoting API itself must be safe under any cmd.exe invocation. This
-// matches normalizeWindowsAbsolutePath's any-%/! trust rejection.
-// Any '%' or '!' fails closed (see F-17/F-20 note above): cross-token
-// pairing on the joined cmd line and /V:ON delayed expansion make even
-// solitary/paired-! forms unsafe to quote through.
-const windowsShellExpansionPattern = /[%!]/;
+// F-13 (this round): reject only expansion forms cmd.exe actually performs
+// in a token — paired %VAR%/%VAR:~n,m% (name may include (), -, ., / and a
+// ':' tail with spaces), paired !VAR! (delayed expansion), %% , %* / %~
+// forms, and %1-%9 not followed by a digit (%20 URL escapes stay literal).
+// A solitary '%' or '!' ("100%", "https://x/%20y", "a!b", "C:\dir!tools\x")
+// is not an expansion sequence; rejecting it broke previously-working
+// win32 callers passing URLs/encoded args. Trust-path matching
+// (normalizeWindowsAbsolutePath) remains stricter (any %/!).
+const windowsShellExpansionPattern =
+  /%%|%[*~]|%[1-9](?![0-9])|%(?![0-9])[^%\s][^%]*%|![^\s!][^!]*!/;
 const hasWindowsShellExpansion = (value) => windowsShellExpansionPattern.test(value);
 // Quote (don't reject) only what cmd.exe tokenizes/interprets bare:
 // whitespace and & | < > ^. ';' ',' '(' ')' and a leading '-' need no quoting
@@ -935,7 +935,7 @@ export function resolveWindowsShellSpawn(command, options = {}) {
       // opt-in (they fall through to the refusing branch below).
       if (
         command === process.execPath ||
-        (options.allowCallerNamedPath && /[\\/]/.test(command) && !basenames)
+        (options.allowCallerNamedPath && /^[a-zA-Z]:[\\/]/.test(command) && !basenames)
       )
         return directExe(command);
       // F-11: tool .exe (pnpm.exe/npm.exe, any path spelling) fails closed
@@ -1074,7 +1074,11 @@ export function resolveWindowsShellSpawn(command, options = {}) {
       const trustedCmd =
         checkSuffixed("cmd", [`${stem}.cmd`]) ?? checkSuffixed("bat", [`${stem}.bat`]);
       if (trustedCmd) effective = trustedCmd;
-      else if (options.allowCallerNamedPath && /[\\/]/.test(command)) return { command };
+      else if (
+        options.allowCallerNamedPath &&
+        /^[a-zA-Z]:[\\/]/.test(command)
+      )
+        return { command };
       else
         throw new Error(
           `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,

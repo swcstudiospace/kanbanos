@@ -204,7 +204,9 @@ describe("process provider registry runtime", () => {
             !!snap &&
             snap.account.basedOnKanbanOSBuiltinRevision !== snap.config.kanbanosBuiltinRevision;
           if (mm && snapRev === expectedRev && !snapMismatch) {
-            observed = true;
+            // F-17: arrived only after waitFor timed out — do not mark
+            // observed here; retry / final catch-up window must re-observe
+            // it through assertObservedExact so flakiness is not masked.
           } else if (!mm || (snapMismatch && snapRev === expectedRev)) {
             throw new Error(
               `builtin snapshot shape regression after ${attempts} attempts (latest on disk=${String(lastStaleDiskRevision ?? "unknown")}, snapshot=${String(lastStaleSnapshotRevision ?? polledSnapshotRevision ?? "none")})`,

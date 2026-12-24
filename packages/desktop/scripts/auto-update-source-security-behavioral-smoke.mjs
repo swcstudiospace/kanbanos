@@ -154,10 +154,13 @@ async function settle(predicate) {
   const WINDOW = 1500;
   const signature = () => JSON.stringify(getAutoUpdaterState()) + '|' + wire.length + '|' + globalThis.__smokeLogs.length + '|' + tokenCalls;
   let last = signature(); let since = Date.now();
-  const deadline = Date.now() + 15000;
-  let predicateHeldSince = predicate ? null : Date.now();
+  // F-14: 5s per-settle budget (window 1.5s) so ~18 settles worst-case
+  // (~90s) stay inside the parent Electron timeout below; predicate held
+  // at entry starts its clock now instead of after the first 50ms sleep.
+  const deadline = Date.now() + 5000;
+  let predicateHeldSince = !predicate || predicate() ? Date.now() : null;
   while (Date.now() - since < WINDOW || (predicate && !predicate()) || (predicate && (predicateHeldSince === null || Date.now() - predicateHeldSince < WINDOW))) {
-    if (Date.now() > deadline) throw new Error('settle timed out after 15s; state=' + last);
+    if (Date.now() > deadline) throw new Error('settle timed out after 5s; state=' + last);
     await new Promise((d) => setTimeout(d, 50));
     const cur = signature();
     if (cur !== last) { last = cur; since = Date.now(); }
@@ -378,10 +381,12 @@ child.stderr?.on("data", (c) => {
 });
 try {
   await new Promise((resolveExit, reject) => {
+    // F-14: budget aligned with per-settle 5s cap (~18 settles worst-case
+    // plus downloads/checks); 60s could kill mid-result and lose result.json.
     const timer = setTimeout(() => {
       child.kill();
       reject(new Error("behavioral smoke timed out"));
-    }, 60_000);
+    }, 240_000);
     child.once("exit", (code) => {
       clearTimeout(timer);
       code === 0 ? resolveExit() : reject(new Error(`Electron exited ${code}`));

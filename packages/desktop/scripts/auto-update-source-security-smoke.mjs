@@ -376,7 +376,9 @@ function stripComments(s) {
         if (s[i] === "$" && s[i + 1] === "{") {
           const end = findMatchingBrace(s, i + 1);
           out += s.slice(i, end);
-          i = end;
+          // F-15: step back so the loop lands past '}' without skipping
+          // the following char (mirrors findMatchingBrace's -1 step-back).
+          i = end > i ? end - 1 : i + 1;
           continue;
         }
         out += s[i] === "\n" ? "\n" : " ";

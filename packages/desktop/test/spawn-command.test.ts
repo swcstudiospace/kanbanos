@@ -73,13 +73,11 @@ describe("Windows shell command quoting", () => {
     // F-17/F-20: ANY '%' or '!' fails closed in shell quoting — a solitary
     // '%' can pair with a later token on the joined cmd line, and paired
     // !VAR! must not assume delayed expansion is never enabled.
+    // F-13: solitary %/! are not expansions and pass (URLs, %20, ! paths).
+    for (const ok of ["100%", "a!b", "https://x/%20y", "C:\\dir!tools\\x", "a%20b%20c", "%PATH"]) {
+      expect(quoteArgsForWindowsShell([ok])).toEqual([ok]);
+    }
     for (const bad of [
-      "100%",
-      "a!b",
-      "https://x/%20y",
-      "C:\\dir!tools\\x",
-      "a%20b%20c",
-      "%PATH",
       "C:\\%PATHx\\pnpm.cmd",
       "!PATH!\\x",
       "!my-var!\\x",
@@ -132,9 +130,9 @@ describe("Windows shell command quoting", () => {
     expect(() =>
       quoteArgsForWindowsShell(["https://x/%20%path%"], { allowWindowsEnvExpansion: true }),
     ).toThrow();
-    // F-17/F-20: paired !VAR! and solitary %/! both throw, opt-in or not.
+    // F-13: paired !VAR! still throws (opt-in ignored); solitary %/! pass.
     expect(() => quoteArgsForWindowsShell(["!PATH!\\x"], { allowEnvExpansionChars: true })).toThrow();
-    expect(() => quoteArgsForWindowsShell(["100%", "a!b"], { allowEnvExpansionChars: true })).toThrow();
+    expect(quoteArgsForWindowsShell(["100%", "a!b"])).toEqual(["100%", "a!b"]);
   });
 
   it("参数含双引号或换行时必须拒绝，含空格参数应加引号且结尾反斜杠拒绝而非翻倍", () => {
@@ -885,13 +883,19 @@ describe("F-11/F-12: generic bare/absolute commands fail closed without a truste
         allowCallerNamedPath: true,
       } as never),
     ).toThrow(/refusing/);
-    // Generic extensionless paths keep only the explicit opt-in contract.
-    expect(
+    // F-12: relative opt-in refused (cwd/PATH search); absolute keeps it.
+    expect(() =>
       resolveWindowsShellSpawn(".\\tools\\node", {
         env: {},
         allowCallerNamedPath: true,
+      } as never),
+    ).toThrow(/refusing untrusted/);
+    expect(
+      resolveWindowsShellSpawn("C:\\Tools\\node", {
+        env: {},
+        allowCallerNamedPath: true,
       } as never).command,
-    ).toBe(".\\tools\\node");
+    ).toBe("C:\\Tools\\node");
   });
 });
 
@@ -993,12 +997,20 @@ describe("F-11/F-12 (this round): system-drive pinning and explicit caller-named
       false,
     );
   });
-  it("F-12: allowCallerNamedPath preserves the explicit relative/absolute path contract; default stays fail-closed", () => {
-    const exe = resolveWindowsShellSpawn(".\\node_modules\\.bin\\tsc.exe", {
+  it("F-12: allowCallerNamedPath preserves the explicit absolute path contract; relative/default fail closed", () => {
+    // F-12: relative .exe opt-in refused — spawnSync cwd/PATH search would
+    // run a planted binary, same risk as relative .cmd.
+    expect(() =>
+      resolveWindowsShellSpawn(".\\node_modules\\.bin\\tsc.exe", {
+        env: {},
+        allowCallerNamedPath: true,
+      } as never),
+    ).toThrow(/refusing untrusted/);
+    const exe = resolveWindowsShellSpawn("C:\\Tools\\tsc.exe", {
       env: {},
       allowCallerNamedPath: true,
     } as never);
-    expect(exe.command).toBe(".\\node_modules\\.bin\\tsc.exe");
+    expect(exe.command).toBe("C:\\Tools\\tsc.exe");
     expect(exe.direct).toBe(true);
     // F-11: a relative .cmd under the opt-in is refused (cmd.exe would
     // cwd-search it); an absolute non-tool .cmd passes the trust gate and
@@ -1051,13 +1063,19 @@ describe("F-14/F-15 (this round): trailing dot/space spellings and POSIX caller 
         allowCallerNamedPath: true,
       } as never),
     ).toThrow(/refusing/);
-    // Explicit opt-in keeps the caller-named contract on the normalized spelling.
+    // F-12: absolute opt-in keeps contract on normalized spelling; relative refused.
     expect(
-      resolveWindowsShellSpawn(".\\node_modules\\.bin\\tsc.exe.", {
+      resolveWindowsShellSpawn("C:\\Tools\\tsc.exe.", {
         env: {},
         allowCallerNamedPath: true,
       } as never).command,
-    ).toBe(".\\node_modules\\.bin\\tsc.exe");
+    ).toBe("C:\\Tools\\tsc.exe");
+    expect(() =>
+      resolveWindowsShellSpawn(".\\node_modules\\.bin\\tsc.exe.", {
+        env: {},
+        allowCallerNamedPath: true,
+      } as never),
+    ).toThrow(/refusing/);
   });
   it("F-15: caller-provided shell is preserved on POSIX", () => {
     if (process.platform === "win32") return;
