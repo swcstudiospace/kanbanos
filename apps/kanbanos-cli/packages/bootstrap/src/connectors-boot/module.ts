@@ -4,7 +4,7 @@
  */
 export const cliConnectorsBootModule = {
   id: "cli-connectors-boot",
-  requires: ["connectors", "kanbanos-cli"],
+  requires: ["connectors", "kanbanos-cli", "realm-client"],
   provides: ["cli-connectors-boot"],
   publicEntrypoints: ["index.ts", "contract.ts"],
 } as const;
