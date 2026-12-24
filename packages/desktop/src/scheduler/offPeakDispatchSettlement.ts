@@ -5,7 +5,11 @@ type OffPeakDispatchResult = Extract<MainToSchedulerMessage, { type: "offpeak-di
 
 type OffPeakDispatchSettlementRepo = Pick<
   OffPeakTaskRepo,
-  "markRunning" | "markTerminal" | "releaseClaim" | "recordDispatchFailure" | "resetDispatchRetryState"
+  | "markRunning"
+  | "markTerminal"
+  | "releaseClaim"
+  | "recordDispatchFailure"
+  | "resetDispatchRetryState"
 >;
 
 export interface OffPeakDispatchSettlementDeps {
