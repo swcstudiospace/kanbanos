@@ -46,7 +46,10 @@ function workspaceKey(workspacePath: string, workspaceIdentity?: string): string
 }
 
 /** 作用域键与 storage key 同源（trim 后 identity 与 path 的配对），避免 ' ws-1 ' 与 'ws-1' 误判为不同 scope。 */
-export function linearColumnStateScopeKey(workspacePath: string, workspaceIdentity?: string): string {
+export function linearColumnStateScopeKey(
+  workspacePath: string,
+  workspaceIdentity?: string,
+): string {
   return workspaceKey(workspacePath, workspaceIdentity);
 }
 
@@ -107,7 +110,9 @@ function attachStorageListener(): void {
       window.addEventListener("storage", onStorageEvent);
       storageListenerAttached = true;
     }
-  } catch { /* storage-less env: same-tab notify still works */ }
+  } catch {
+    /* storage-less env: same-tab notify still works */
+  }
 }
 function detachStorageListener(): void {
   if (!storageListenerAttached) return;
@@ -116,7 +121,9 @@ function detachStorageListener(): void {
     if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
       window.removeEventListener("storage", onStorageEvent);
     }
-  } catch { /* ignore */ }
+  } catch {
+    /* ignore */
+  }
 }
 export function subscribeLinearColumnStateOverrides(onStoreChange: () => void): () => void {
   listeners.add(onStoreChange);
@@ -126,7 +133,10 @@ export function subscribeLinearColumnStateOverrides(onStoreChange: () => void): 
     if (listeners.size === 0) detachStorageListener();
   };
 }
-function snapshotFor(workspacePath: string, workspaceIdentity?: string): LinearColumnStateOverrides {
+function snapshotFor(
+  workspacePath: string,
+  workspaceIdentity?: string,
+): LinearColumnStateOverrides {
   // F-22: parse the exact raw string used as the cache key (single storage
   // read). Re-reading via readAll() could cache a newer write's data under
   // this older raw, returning a stale snapshot reference afterwards.

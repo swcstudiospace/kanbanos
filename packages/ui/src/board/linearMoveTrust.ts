@@ -47,9 +47,7 @@ export function hasInvalidEditedDraftOverrides(
  * external reseed (never edited) must fail Save visibly instead of being
  * silently dropped by trusted-base normalization while reporting success.
  */
-export function hasInvalidDraftOverrides(
-  draft: Readonly<Record<string, unknown>>,
-): boolean {
+export function hasInvalidDraftOverrides(draft: Readonly<Record<string, unknown>>): boolean {
   for (const column of MOVABLE_LINEAR_COLUMNS) {
     if (isInvalidOverrideValue(draft[column])) return true;
   }
@@ -167,7 +165,8 @@ export function persistedOverridesAfterSave(
   // F-22: overridesFromDraft normalizes invalid names away, which would look
   // like a clear; exclude invalid edited columns so their prior trusted
   // override is preserved (the UI rejects such saves outright).
-  if (!editedColumns) return trustedOverridesAfterSave(overridesFromDraft(draft), editedColumns, currentTrusted);
+  if (!editedColumns)
+    return trustedOverridesAfterSave(overridesFromDraft(draft), editedColumns, currentTrusted);
   const validEdited = [...new Set(editedColumns)].filter(
     (column) => !isInvalidOverrideValue(draft[column]),
   );

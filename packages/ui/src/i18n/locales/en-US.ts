@@ -3225,7 +3225,8 @@ const enUS: Record<string, string> = {
   "board.move.label": "Move linked Linear issue to",
   "board.move.button": "Move",
   "board.move.targetState": "Linear state: {state}",
-  "board.move.targetStateSaved": "Linear state: {state} (saved mapping; column default: {defaultState})",
+  "board.move.targetStateSaved":
+    "Linear state: {state} (saved mapping; column default: {defaultState})",
   "board.move.moved": "Linked Linear issue moved.",
   "board.move.illegal.no-linear-link":
     "This task has no linked Linear issue, so nothing was moved.",

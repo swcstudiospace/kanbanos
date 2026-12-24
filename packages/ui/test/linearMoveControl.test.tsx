@@ -34,7 +34,10 @@ const mutations: string[] = [];
 vi.stubGlobal(
   "fetch",
   vi.fn(async (_url: string, init?: { body?: string }) => {
-    const body = JSON.parse(init?.body ?? "{}") as { query?: string; variables?: { stateId?: string } };
+    const body = JSON.parse(init?.body ?? "{}") as {
+      query?: string;
+      variables?: { stateId?: string };
+    };
     const isMutation = body.query?.includes("issueUpdate");
     if (isMutation) mutations.push(body.variables?.stateId ?? "");
     return {
@@ -86,11 +89,7 @@ describe("LinearMoveControl wiring (F-8)", () => {
       act(() => {
         root?.render(
           <KanbanOSIntlProvider initialLocale="en-US">
-            <ServiceProvider
-              services={
-                { credentialService: { load: async () => "tok" } } as never
-              }
-            >
+            <ServiceProvider services={{ credentialService: { load: async () => "tok" } } as never}>
               {/* No key on purpose: scope reset must hold even when React reuses the instance. */}
               <LinearMoveControl
                 task={t}
@@ -110,12 +109,18 @@ describe("LinearMoveControl wiring (F-8)", () => {
     await act(async () => setInputValue(doneInput!, "Shipped"));
     // Enter in the mapping input confirms/saves the mapping but must not submit a move.
     await act(async () => {
-      doneInput!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      doneInput!.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      );
     });
     expect(onSave).toHaveBeenCalledWith({ done: "Shipped" });
     expect(mutations).toEqual([]);
-    expect(container.querySelector('[data-testid="board-linear-move-target"]')?.textContent).toContain("Shipped");
-    const moveButton = container.querySelector<HTMLButtonElement>('[data-testid="board-linear-move"] button[type="submit"]');
+    expect(
+      container.querySelector('[data-testid="board-linear-move-target"]')?.textContent,
+    ).toContain("Shipped");
+    const moveButton = container.querySelector<HTMLButtonElement>(
+      '[data-testid="board-linear-move"] button[type="submit"]',
+    );
     await act(async () => moveButton?.click());
     expect(mutations).toEqual(["s-shipped"]);
     expect(onMoved).toHaveBeenCalled();
@@ -128,7 +133,9 @@ describe("LinearMoveControl wiring (F-8)", () => {
       '[data-testid="board-linear-mapping-done"]',
     );
     expect(doneInput2?.value).toBe("");
-    expect(container.querySelector('[data-testid="board-linear-move-target"]')?.textContent).toContain("Done");
+    expect(
+      container.querySelector('[data-testid="board-linear-move-target"]')?.textContent,
+    ).toContain("Done");
     await act(async () => moveButton?.click());
     expect(mutations).toEqual(["s-done"]);
   });
@@ -142,9 +149,7 @@ describe("LinearMoveControl wiring (F-8)", () => {
     await act(() => {
       root?.render(
         <KanbanOSIntlProvider initialLocale="en-US">
-          <ServiceProvider
-            services={{ credentialService: { load: async () => "tok" } } as never}
-          >
+          <ServiceProvider services={{ credentialService: { load: async () => "tok" } } as never}>
             <LinearMoveControl
               task={task("t1")}
               onMoved={onMoved}
@@ -204,9 +209,7 @@ describe("LinearMoveControl wiring (F-8)", () => {
     await act(() => {
       root?.render(
         <KanbanOSIntlProvider initialLocale="en-US">
-          <ServiceProvider
-            services={{ credentialService: { load: async () => "tok" } } as never}
-          >
+          <ServiceProvider services={{ credentialService: { load: async () => "tok" } } as never}>
             <LinearMoveControl
               task={task("t1")}
               onMoved={onMoved}
@@ -219,9 +222,15 @@ describe("LinearMoveControl wiring (F-8)", () => {
     });
     // F-6: persisted mapping is trusted on mount, so target display and the
     // executed move both use the saved 'Shipped' state after reopening.
-    expect(container.querySelector<HTMLInputElement>('[data-testid="board-linear-mapping-done"]')?.value).toBe("Shipped");
-    expect(container.querySelector('[data-testid="board-linear-move-target"]')?.textContent).toContain("Shipped");
-    const moveButton = container.querySelector<HTMLButtonElement>('[data-testid="board-linear-move"] button[type="submit"]');
+    expect(
+      container.querySelector<HTMLInputElement>('[data-testid="board-linear-mapping-done"]')?.value,
+    ).toBe("Shipped");
+    expect(
+      container.querySelector('[data-testid="board-linear-move-target"]')?.textContent,
+    ).toContain("Shipped");
+    const moveButton = container.querySelector<HTMLButtonElement>(
+      '[data-testid="board-linear-move"] button[type="submit"]',
+    );
     await act(async () => moveButton?.click());
     expect(mutations).toEqual(["s-shipped"]);
 
@@ -232,10 +241,14 @@ describe("LinearMoveControl wiring (F-8)", () => {
     );
     expect(runningInput).toBeTruthy();
     await act(async () => setInputValue(runningInput!, "Shipping"));
-    const saveButton = container.querySelector<HTMLButtonElement>('[data-testid="board-linear-mapping-save"]');
+    const saveButton = container.querySelector<HTMLButtonElement>(
+      '[data-testid="board-linear-mapping-save"]',
+    );
     await act(async () => saveButton?.click());
     expect(onSave).toHaveBeenCalledWith({ done: "Shipped", running: "Shipping" });
-    expect(container.querySelector<HTMLInputElement>('[data-testid="board-linear-mapping-done"]')?.value).toBe("Shipped");
+    expect(
+      container.querySelector<HTMLInputElement>('[data-testid="board-linear-mapping-done"]')?.value,
+    ).toBe("Shipped");
     await act(async () => moveButton?.click());
     expect(mutations).toEqual(["s-shipped"]);
   });
@@ -263,9 +276,15 @@ describe("LinearMoveControl wiring (F-8)", () => {
       });
     await render({});
     await render({ done: "Shipped" });
-    expect(container.querySelector<HTMLInputElement>('[data-testid="board-linear-mapping-done"]')?.value).toBe("Shipped");
-    expect(container.querySelector('[data-testid="board-linear-move-target"]')?.textContent).toContain("Shipped");
-    const saveButton = container.querySelector<HTMLButtonElement>('[data-testid="board-linear-mapping-save"]');
+    expect(
+      container.querySelector<HTMLInputElement>('[data-testid="board-linear-mapping-done"]')?.value,
+    ).toBe("Shipped");
+    expect(
+      container.querySelector('[data-testid="board-linear-move-target"]')?.textContent,
+    ).toContain("Shipped");
+    const saveButton = container.querySelector<HTMLButtonElement>(
+      '[data-testid="board-linear-mapping-save"]',
+    );
     await act(async () => saveButton?.click());
     expect(onSave).toHaveBeenCalledWith({ done: "Shipped" });
   });
@@ -281,21 +300,36 @@ describe("LinearMoveControl wiring (F-8)", () => {
         root?.render(
           <KanbanOSIntlProvider initialLocale="en-US">
             <ServiceProvider services={{ credentialService: { load: async () => "tok" } } as never}>
-              <LinearMoveControl task={task("t1")} onMoved={vi.fn()} columnStateOverrides={overrides} onSaveColumnStateOverrides={onSave} />
+              <LinearMoveControl
+                task={task("t1")}
+                onMoved={vi.fn()}
+                columnStateOverrides={overrides}
+                onSaveColumnStateOverrides={onSave}
+              />
             </ServiceProvider>
           </KanbanOSIntlProvider>,
         );
       });
     await render();
-    expect(container.querySelector('[data-testid="board-linear-move-target"]')?.textContent).toContain("conflicts with another column");
+    expect(
+      container.querySelector('[data-testid="board-linear-move-target"]')?.textContent,
+    ).toContain("conflicts with another column");
     overrides = { done: "Shipped" };
     await render();
-    const doneInput = container.querySelector<HTMLInputElement>('[data-testid="board-linear-mapping-done"]');
+    const doneInput = container.querySelector<HTMLInputElement>(
+      '[data-testid="board-linear-mapping-done"]',
+    );
     await act(async () => setInputValue(doneInput!, "x".repeat(101)));
-    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="board-linear-mapping-save"]')?.click());
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="board-linear-mapping-save"]')
+        ?.click(),
+    );
     expect(onSave).not.toHaveBeenCalled();
     expect(container.textContent).toContain("Could not save the mapping");
-    expect(container.querySelector<HTMLInputElement>('[data-testid="board-linear-mapping-done"]')?.value).toBe("x".repeat(101));
+    expect(
+      container.querySelector<HTMLInputElement>('[data-testid="board-linear-mapping-done"]')?.value,
+    ).toBe("x".repeat(101));
   });
 
   it("F-10: no token configured shows notConfigured feedback and moves nothing", async () => {
@@ -317,7 +351,9 @@ describe("LinearMoveControl wiring (F-8)", () => {
         </KanbanOSIntlProvider>,
       );
     });
-    const moveButton = container.querySelector<HTMLButtonElement>('[data-testid="board-linear-move"] button[type="submit"]');
+    const moveButton = container.querySelector<HTMLButtonElement>(
+      '[data-testid="board-linear-move"] button[type="submit"]',
+    );
     await act(async () => moveButton?.click());
     expect(mutations).toEqual([]);
     expect(onMoved).not.toHaveBeenCalled();
@@ -335,7 +371,12 @@ describe("LinearMoveControl wiring (F-8)", () => {
       root?.render(
         <KanbanOSIntlProvider initialLocale="en-US">
           <ServiceProvider services={{ credentialService: { load: async () => "tok" } } as never}>
-            <BoardPage workspacePath="/repo" workspaceIdentity="ws-1" activeTaskId={null} onOpenTask={() => {}} />
+            <BoardPage
+              workspacePath="/repo"
+              workspaceIdentity="ws-1"
+              activeTaskId={null}
+              onOpenTask={() => {}}
+            />
           </ServiceProvider>
         </KanbanOSIntlProvider>,
       );
@@ -343,7 +384,14 @@ describe("LinearMoveControl wiring (F-8)", () => {
     const card = container.querySelector<HTMLButtonElement>('[data-testid="board-card"]');
     expect(card).toBeTruthy();
     await act(async () => {
-      card!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", altKey: true, bubbles: true, cancelable: true }));
+      card!.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "ArrowRight",
+          altKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
     });
     // Running -> Done via Alt+ArrowRight must use the column default (s-done),
     // not the persisted Shipped override: the drag path has no target-state
@@ -365,7 +413,9 @@ describe("LinearMoveControl wiring (F-8)", () => {
             <ServiceProvider services={{ credentialService: { load: async () => "tok" } } as never}>
               <LinearMoveControl
                 task={task("t1")}
-                onMoved={() => { throw new Error("retry failed"); }}
+                onMoved={() => {
+                  throw new Error("retry failed");
+                }}
                 columnStateOverrides={{}}
                 onSaveColumnStateOverrides={() => true}
               />
@@ -373,7 +423,9 @@ describe("LinearMoveControl wiring (F-8)", () => {
           </KanbanOSIntlProvider>,
         );
       });
-      const moveButton = container.querySelector<HTMLButtonElement>('[data-testid="board-linear-move"] button[type="submit"]');
+      const moveButton = container.querySelector<HTMLButtonElement>(
+        '[data-testid="board-linear-move"] button[type="submit"]',
+      );
       await act(async () => moveButton?.click());
       expect(mutations).toEqual(["s-done"]);
       expect(errSpy).toHaveBeenCalled();
@@ -393,24 +445,41 @@ describe("LinearMoveControl wiring (F-8)", () => {
         root?.render(
           <KanbanOSIntlProvider initialLocale="en-US">
             <ServiceProvider services={{ credentialService: { load: async () => "tok" } } as never}>
-              <LinearMoveControl task={t} onMoved={vi.fn()} columnStateOverrides={overrides} onSaveColumnStateOverrides={onSave} />
+              <LinearMoveControl
+                task={t}
+                onMoved={vi.fn()}
+                columnStateOverrides={overrides}
+                onSaveColumnStateOverrides={onSave}
+              />
             </ServiceProvider>
           </KanbanOSIntlProvider>,
         );
       });
     await render(task("t1"), {});
-    const doneInput = container.querySelector<HTMLInputElement>('[data-testid="board-linear-mapping-done"]');
+    const doneInput = container.querySelector<HTMLInputElement>(
+      '[data-testid="board-linear-mapping-done"]',
+    );
     await act(async () => setInputValue(doneInput!, "Shipped"));
-    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="board-linear-mapping-save"]')?.click());
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="board-linear-mapping-save"]')
+        ?.click(),
+    );
     await render(task("t1"), { done: "Shipped" }); // own-save echo
     await render(task("t1"), { done: "Duplicate" }); // genuine external change
-    expect(container.querySelector<HTMLInputElement>('[data-testid="board-linear-mapping-done"]')?.value).toBe("Duplicate");
+    expect(
+      container.querySelector<HTMLInputElement>('[data-testid="board-linear-mapping-done"]')?.value,
+    ).toBe("Duplicate");
     // External change back to the previously own-saved value must be adopted,
     // not misclassified as an own-save echo via the stale ref (F-22).
     await render(task("t1"), { done: "Shipped" });
-    expect(container.querySelector<HTMLInputElement>('[data-testid="board-linear-mapping-done"]')?.value).toBe("Shipped");
+    expect(
+      container.querySelector<HTMLInputElement>('[data-testid="board-linear-mapping-done"]')?.value,
+    ).toBe("Shipped");
     // Scope change and prop change in the same commit reseed from the new prop (F-23).
     await render(task("t2"), { done: "Duplicate" });
-    expect(container.querySelector<HTMLInputElement>('[data-testid="board-linear-mapping-done"]')?.value).toBe("Duplicate");
+    expect(
+      container.querySelector<HTMLInputElement>('[data-testid="board-linear-mapping-done"]')?.value,
+    ).toBe("Duplicate");
   });
 });

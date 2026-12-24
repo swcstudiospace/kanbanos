@@ -86,9 +86,12 @@ export function LinearMoveControl({
   // change/unmount bumps this; a move settling with a stale generation must
   // not touch feedback/busy or fire onMoved on the reused instance.
   const moveGenerationRef = useRef(0);
-  useEffect(() => () => {
-    moveGenerationRef.current += 1;
-  }, []);
+  useEffect(
+    () => () => {
+      moveGenerationRef.current += 1;
+    },
+    [],
+  );
   // F-21: scope-change invalidation must be synchronous with the commit —
   // a layout effect runs during commit, before paint and before any user
   // event can start a move on the new scope, and only for committed renders
@@ -310,12 +313,17 @@ export function LinearMoveControl({
         // Provenance (F-7): a saved-mapping target must say so (and name the
         // column default it replaces), not just show the state name.
         const savedState =
-          column in LINEAR_COLUMN_STATE ? trustedOverrides[column as keyof typeof LINEAR_COLUMN_STATE] : undefined;
+          column in LINEAR_COLUMN_STATE
+            ? trustedOverrides[column as keyof typeof LINEAR_COLUMN_STATE]
+            : undefined;
         return savedState !== undefined ? (
           <span className="text-xs text-muted-foreground" data-testid="board-linear-move-target">
             {intl.formatMessage(
               { id: "board.move.targetStateSaved" },
-              { state: plan.targetState, defaultState: LINEAR_COLUMN_STATE[column as keyof typeof LINEAR_COLUMN_STATE] },
+              {
+                state: plan.targetState,
+                defaultState: LINEAR_COLUMN_STATE[column as keyof typeof LINEAR_COLUMN_STATE],
+              },
             )}
           </span>
         ) : (

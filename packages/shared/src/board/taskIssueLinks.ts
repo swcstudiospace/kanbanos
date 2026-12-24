@@ -293,8 +293,7 @@ const MOVABLE_LINEAR_COLUMNS: readonly Exclude<BoardColumnId, "unclassified">[] 
  * distinct everywhere this key is used (normalization, conflict detection,
  * and pickLinearStateId) instead of being silently conflated. Display
  * values stay untouched. */
-const linearStateNameKey = (value: string): string =>
-  value.normalize("NFC").trim().toLowerCase();
+const linearStateNameKey = (value: string): string => value.normalize("NFC").trim().toLowerCase();
 
 export function normalizeLinearColumnStateOverrides(input: unknown): LinearColumnStateOverrides {
   if (typeof input !== "object" || input === null || Array.isArray(input)) return {};

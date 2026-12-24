@@ -48,13 +48,15 @@ describe("linearMoveTrust", () => {
       running: "Shipping",
     });
     // Mount/scope seed retained via the trusted base (initialTrustedOverrides).
-    expect(
-      trustedOverridesAfterSave(saved, new Set(["running"]), { done: "Duplicate" }),
-    ).toEqual({ done: "Duplicate", running: "Shipping" });
+    expect(trustedOverridesAfterSave(saved, new Set(["running"]), { done: "Duplicate" })).toEqual({
+      done: "Duplicate",
+      running: "Shipping",
+    });
     // Unedited columns keep only the prior trusted base, not the draft seed.
-    expect(
-      trustedOverridesAfterSave(saved, ["done"], { running: "Shipping" }),
-    ).toEqual({ done: "Duplicate", running: "Shipping" });
+    expect(trustedOverridesAfterSave(saved, ["done"], { running: "Shipping" })).toEqual({
+      done: "Duplicate",
+      running: "Shipping",
+    });
     // Clearing an edited column removes it; no edited-set info fails closed to the trusted base.
     expect(trustedOverridesAfterSave({}, new Set(["done"]), { done: "Shipped" })).toEqual({});
     // No edited-columns set: fail closed to only the prior trusted base (F-2),
@@ -74,17 +76,25 @@ describe("linearMoveTrust", () => {
       running: "Shipping",
     });
     // Trusted base (mount seed) retained for unedited columns only.
-    expect(persistedOverridesAfterSave(draft, new Set(["backlog"]), { running: "Shipping" })).toEqual({
+    expect(
+      persistedOverridesAfterSave(draft, new Set(["backlog"]), { running: "Shipping" }),
+    ).toEqual({
       running: "Shipping",
       backlog: "Todo+",
     });
-    expect(persistedOverridesAfterSave({ running: " " }, new Set(["running"]), { running: "Shipping" })).toEqual({});
+    expect(
+      persistedOverridesAfterSave({ running: " " }, new Set(["running"]), { running: "Shipping" }),
+    ).toEqual({});
     // No-edit save retains the trusted base (seeded from persisted on mount) instead of deleting the workspace key (F-6).
-    expect(persistedOverridesAfterSave({ done: "Shipped" }, new Set(), { done: "Shipped" })).toEqual({ done: "Shipped" });
+    expect(
+      persistedOverridesAfterSave({ done: "Shipped" }, new Set(), { done: "Shipped" }),
+    ).toEqual({ done: "Shipped" });
     // Empty edited set fails closed to the trusted base like the undefined-set
     // path: a stale/externally-changed draft seed is never re-trusted wholesale (F-9).
     expect(trustedOverridesAfterSave({ done: "Duplicate" }, new Set(), {})).toEqual({});
-    expect(trustedOverridesAfterSave({ done: "Duplicate" }, new Set(), { running: "Shipping" })).toEqual({ running: "Shipping" });
+    expect(
+      trustedOverridesAfterSave({ done: "Duplicate" }, new Set(), { running: "Shipping" }),
+    ).toEqual({ running: "Shipping" });
     expect(persistedOverridesAfterSave({ done: "Shipped" }, new Set(), {})).toEqual({});
     // No edited-columns set: fail closed to the (empty) trusted base, not the whole draft (F-2).
     expect(persistedOverridesAfterSave(draft, undefined, {})).toEqual({});
@@ -97,23 +107,61 @@ describe("linearMoveTrust", () => {
     // reseeded from, so a no-edit Save retains it instead of persisting only
     // the old trusted base and discarding the shown mapping (F-3).
     expect(
-      trustedOverridesAfterExternalChange({ scopeChanged: false, dirty: false, persisted: { done: "Duplicate" }, currentTrusted: {} }),
+      trustedOverridesAfterExternalChange({
+        scopeChanged: false,
+        dirty: false,
+        persisted: { done: "Duplicate" },
+        currentTrusted: {},
+      }),
     ).toEqual({ done: "Duplicate" });
     expect(
-      trustedOverridesAfterExternalChange({ scopeChanged: false, dirty: false, persisted: { done: "Other" }, currentTrusted: { done: "Shipped" } }),
+      trustedOverridesAfterExternalChange({
+        scopeChanged: false,
+        dirty: false,
+        persisted: { done: "Other" },
+        currentTrusted: { done: "Shipped" },
+      }),
     ).toEqual({ done: "Other" });
-    const adopted = trustedOverridesAfterExternalChange({ scopeChanged: false, dirty: false, persisted: { done: "Duplicate" }, currentTrusted: {} });
-    expect(persistedOverridesAfterSave({ done: "Duplicate" }, new Set(), adopted)).toEqual({ done: "Duplicate" });
+    const adopted = trustedOverridesAfterExternalChange({
+      scopeChanged: false,
+      dirty: false,
+      persisted: { done: "Duplicate" },
+      currentTrusted: {},
+    });
+    expect(persistedOverridesAfterSave({ done: "Duplicate" }, new Set(), adopted)).toEqual({
+      done: "Duplicate",
+    });
     expect(
-      trustedOverridesAfterExternalChange({ scopeChanged: false, dirty: true, persisted: { done: "Other" }, currentTrusted: { done: "Shipped" } }),
+      trustedOverridesAfterExternalChange({
+        scopeChanged: false,
+        dirty: true,
+        persisted: { done: "Other" },
+        currentTrusted: { done: "Shipped" },
+      }),
     ).toEqual({ done: "Shipped" });
     expect(
-      trustedOverridesAfterExternalChange({ scopeChanged: true, dirty: true, persisted: { done: "Other" }, currentTrusted: { done: "Shipped" } }),
+      trustedOverridesAfterExternalChange({
+        scopeChanged: true,
+        dirty: true,
+        persisted: { done: "Other" },
+        currentTrusted: { done: "Shipped" },
+      }),
     ).toEqual({ done: "Other" });
     // Preserved trust is the next save's base while dirty: an external change
     // must not silently drop in-session-saved columns the user did not edit (F-17).
-    const preserved = trustedOverridesAfterExternalChange({ scopeChanged: false, dirty: true, persisted: { done: "Other" }, currentTrusted: { done: "Shipped", running: "Shipping" } });
-    expect(persistedOverridesAfterSave({ done: "Other", running: "Edited" }, new Set(["running"]), preserved)).toEqual({
+    const preserved = trustedOverridesAfterExternalChange({
+      scopeChanged: false,
+      dirty: true,
+      persisted: { done: "Other" },
+      currentTrusted: { done: "Shipped", running: "Shipping" },
+    });
+    expect(
+      persistedOverridesAfterSave(
+        { done: "Other", running: "Edited" },
+        new Set(["running"]),
+        preserved,
+      ),
+    ).toEqual({
       done: "Shipped",
       running: "Edited",
     });
@@ -123,7 +171,11 @@ describe("linearMoveTrust", () => {
     const edited = new Set(["running"]);
     // Dirty draft preserved across external prop change: edits made before it
     // must still persist on the later save, not silently drop to trusted base.
-    const retained = editedColumnsAfterExternalChange({ scopeChanged: false, dirty: true, editedColumns: edited });
+    const retained = editedColumnsAfterExternalChange({
+      scopeChanged: false,
+      dirty: true,
+      editedColumns: edited,
+    });
     expect(retained).toEqual(new Set(["running"]));
     expect(retained).not.toBe(edited);
     expect(persistedOverridesAfterSave(draft, retained, { done: "Shipped" })).toEqual({
@@ -131,8 +183,16 @@ describe("linearMoveTrust", () => {
       running: "Shipping",
     });
     // Draft actually reset (scope change or not dirty): edited set cleared.
-    expect(editedColumnsAfterExternalChange({ scopeChanged: true, dirty: true, editedColumns: edited })).toEqual(new Set());
-    expect(editedColumnsAfterExternalChange({ scopeChanged: false, dirty: false, editedColumns: edited })).toEqual(new Set());
+    expect(
+      editedColumnsAfterExternalChange({ scopeChanged: true, dirty: true, editedColumns: edited }),
+    ).toEqual(new Set());
+    expect(
+      editedColumnsAfterExternalChange({
+        scopeChanged: false,
+        dirty: false,
+        editedColumns: edited,
+      }),
+    ).toEqual(new Set());
   });
   it("F-5/F-6 wiring invariants: canonical serialization is key-order independent; trim-equivalent identities share scope", () => {
     expect(serializeLinearColumnStateOverrides({ done: "Shipped", running: "Shipping" })).toBe(
@@ -146,26 +206,47 @@ describe("linearMoveTrust", () => {
       linearColumnStateScopeKey("/other", "ws-1"),
     );
     expect(linearColumnStateScopeKey("/repo", "  ")).toBe(linearColumnStateScopeKey("/repo", ""));
-    expect(linearColumnStateScopeKey("/repo", "  ")).not.toBe(linearColumnStateScopeKey("/repo", "ws-1"));
+    expect(linearColumnStateScopeKey("/repo", "  ")).not.toBe(
+      linearColumnStateScopeKey("/repo", "ws-1"),
+    );
     // Namespaced pair: a blank-identity path never collides with an identity text.
-    expect(linearColumnStateScopeKey("/repo", " /repo ")).not.toBe(linearColumnStateScopeKey("/repo", "  "));
+    expect(linearColumnStateScopeKey("/repo", " /repo ")).not.toBe(
+      linearColumnStateScopeKey("/repo", "  "),
+    );
   });
   it("F-1 wiring sequence: only in-window edit+save is trusted; reload/scope change never adopts persisted map", () => {
     const linear = [{ source: "linear" as const, id: "SPE-1", identifier: "SPE-1" }];
     const saved = persistedOverridesAfterSave({ done: "Shipped" }, new Set(["done"]), {});
     const trusted = trustedOverridesAfterSave(saved, new Set(["done"]), {});
     // Display plan and execution plan derive from the same trusted snapshot.
-    expect(planLinearColumnMove("done", linear, trusted, { allowColumnStateOverrides: true })).toMatchObject({ targetState: "Shipped" });
+    expect(
+      planLinearColumnMove("done", linear, trusted, { allowColumnStateOverrides: true }),
+    ).toMatchObject({ targetState: "Shipped" });
     // F-23: without the explicit opt-in the shared planner ignores overrides.
     expect(planLinearColumnMove("done", linear, trusted)).toMatchObject({ targetState: "Done" });
     // Reload: a fresh mount trusts the persisted map (F-6), and a no-edit
     // save retains it instead of deleting the workspace key.
-    expect(planLinearColumnMove("done", linear, initialTrustedOverrides(saved), { allowColumnStateOverrides: true })).toMatchObject({
+    expect(
+      planLinearColumnMove("done", linear, initialTrustedOverrides(saved), {
+        allowColumnStateOverrides: true,
+      }),
+    ).toMatchObject({
       targetState: "Shipped",
     });
-    const reconfirmed = persistedOverridesAfterSave({ done: "Shipped" }, new Set(), initialTrustedOverrides(saved));
+    const reconfirmed = persistedOverridesAfterSave(
+      { done: "Shipped" },
+      new Set(),
+      initialTrustedOverrides(saved),
+    );
     expect(reconfirmed).toEqual({ done: "Shipped" });
-    expect(planLinearColumnMove("done", linear, trustedOverridesAfterSave(reconfirmed, new Set(), initialTrustedOverrides(saved)), { allowColumnStateOverrides: true })).toMatchObject({
+    expect(
+      planLinearColumnMove(
+        "done",
+        linear,
+        trustedOverridesAfterSave(reconfirmed, new Set(), initialTrustedOverrides(saved)),
+        { allowColumnStateOverrides: true },
+      ),
+    ).toMatchObject({
       targetState: "Shipped",
     });
     const afterSwitch = trustedOverridesAfterExternalChange({
@@ -174,7 +255,9 @@ describe("linearMoveTrust", () => {
       persisted: { done: "Shipped" },
       currentTrusted: trusted,
     });
-    expect(planLinearColumnMove("done", linear, afterSwitch, { allowColumnStateOverrides: true })).toMatchObject({ targetState: "Shipped" });
+    expect(
+      planLinearColumnMove("done", linear, afterSwitch, { allowColumnStateOverrides: true }),
+    ).toMatchObject({ targetState: "Shipped" });
     // Switching to a scope with no saved mapping falls back to the column default.
     const afterSwitchToUnmapped = trustedOverridesAfterExternalChange({
       scopeChanged: true,
@@ -190,7 +273,12 @@ describe("linearMoveTrust", () => {
     installStorage();
     expect(writeSafeLocalStorage("k", "v")).toBe(true);
     vi.stubGlobal("window", {
-      localStorage: { getItem: () => null, setItem: () => { throw new Error("quota"); } },
+      localStorage: {
+        getItem: () => null,
+        setItem: () => {
+          throw new Error("quota");
+        },
+      },
     });
     expect(writeSafeLocalStorage("k", "v")).toBe(false);
     // Blocked/denied storage: merely accessing window.localStorage throws,
@@ -214,12 +302,22 @@ describe("linearMoveTrust", () => {
   });
   it("F-22: invalid edited name (>100/control) is not a clear — prior trusted override preserved", () => {
     const long = "x".repeat(101);
-    expect(persistedOverridesAfterSave({ done: long }, new Set(["done"]), { done: "Shipped" })).toEqual({ done: "Shipped" });
-    expect(persistedOverridesAfterSave({ done: "Ship\nped" }, new Set(["done"]), { done: "Shipped" })).toEqual({ done: "Shipped" });
-    expect(trustedOverridesAfterSave({ done: long }, new Set(["done"]), { done: "Shipped" })).toEqual({ done: "Shipped" });
+    expect(
+      persistedOverridesAfterSave({ done: long }, new Set(["done"]), { done: "Shipped" }),
+    ).toEqual({ done: "Shipped" });
+    expect(
+      persistedOverridesAfterSave({ done: "Ship\nped" }, new Set(["done"]), { done: "Shipped" }),
+    ).toEqual({ done: "Shipped" });
+    expect(
+      trustedOverridesAfterSave({ done: long }, new Set(["done"]), { done: "Shipped" }),
+    ).toEqual({ done: "Shipped" });
     // Intentional clear (blank) and default-name variant still remove it.
-    expect(persistedOverridesAfterSave({ done: " " }, new Set(["done"]), { done: "Shipped" })).toEqual({});
-    expect(persistedOverridesAfterSave({ done: "done" }, new Set(["done"]), { done: "Shipped" })).toEqual({});
+    expect(
+      persistedOverridesAfterSave({ done: " " }, new Set(["done"]), { done: "Shipped" }),
+    ).toEqual({});
+    expect(
+      persistedOverridesAfterSave({ done: "done" }, new Set(["done"]), { done: "Shipped" }),
+    ).toEqual({});
   });
   it("F-23/F-26: EMPTY_OVERRIDES snapshot is frozen; boolean writer is void-compatible", () => {
     installStorage();
@@ -236,7 +334,9 @@ describe("linearMoveTrust", () => {
     expect(Object.isFrozen(frozen)).toBe(true);
     try {
       (frozen as Record<string, string>).done = "Hacked";
-    } catch { /* strict-mode frozen assignment may throw */ }
+    } catch {
+      /* strict-mode frozen assignment may throw */
+    }
     expect(readLinearColumnStateOverrides("/frozen")).toEqual({ done: "Shipped" });
   });
   it("Enter saves mapping, other keys do not; IME composing Enter does not (F-7)", () => {
@@ -273,13 +373,19 @@ describe("linearColumnStatePreference (F-9)", () => {
     });
   });
   it("normalizes on write and tolerates polluted/corrupt stored payloads on read", () => {
-    installStorage({ [KEY]: JSON.stringify({ [linearColumnStateScopeKey("/a")]: { done: " Done ", bogus: "X", running: 42 } }) });
+    installStorage({
+      [KEY]: JSON.stringify({
+        [linearColumnStateScopeKey("/a")]: { done: " Done ", bogus: "X", running: 42 },
+      }),
+    });
     expect(readLinearColumnStateOverrides("/a")).toEqual({});
     installStorage({ [KEY]: "not-json{" });
     expect(readLinearColumnStateOverrides("/a")).toEqual({});
     installStorage({ [KEY]: JSON.stringify(["x"]) });
     expect(readLinearColumnStateOverrides("/a")).toEqual({});
-    installStorage({ [KEY]: JSON.stringify({ [linearColumnStateScopeKey("/a")]: { done: "  Shipped " } }) });
+    installStorage({
+      [KEY]: JSON.stringify({ [linearColumnStateScopeKey("/a")]: { done: "  Shipped " } }),
+    });
     expect(readLinearColumnStateOverrides("/a")).toEqual({ done: "Shipped" });
   });
   it("__proto__ workspace key round-trips as own property (null-prototype record)", () => {
@@ -287,7 +393,9 @@ describe("linearColumnStatePreference (F-9)", () => {
     expect(writeLinearColumnStateOverrides("/repo", "__proto__", { done: "Shipped" })).toBe(true);
     expect(readLinearColumnStateOverrides("/repo", "__proto__")).toEqual({ done: "Shipped" });
     const stored = JSON.parse(store.get(KEY) ?? "{}") as Record<string, unknown>;
-    expect(Object.prototype.hasOwnProperty.call(stored, linearColumnStateScopeKey("/repo", "__proto__"))).toBe(true);
+    expect(
+      Object.prototype.hasOwnProperty.call(stored, linearColumnStateScopeKey("/repo", "__proto__")),
+    ).toBe(true);
     // A bare "__proto__" top-level key no longer matches any (identity,path)
     // pair scope (F-7), and must not pollute prototypes either.
     installStorage({ [KEY]: '{"__proto__":{"done":"Shipped"}}' });
@@ -329,7 +437,12 @@ describe("linearColumnStatePreference (F-9)", () => {
   });
   it("save failure: throwing/unavailable storage returns false (no fake saved state)", () => {
     vi.stubGlobal("window", {
-      localStorage: { getItem: () => null, setItem: () => { throw new Error("quota"); } },
+      localStorage: {
+        getItem: () => null,
+        setItem: () => {
+          throw new Error("quota");
+        },
+      },
     });
     expect(writeLinearColumnStateOverrides("/a", undefined, { done: "Shipped" })).toBe(false);
     // Blocked access (window.localStorage getter throws) must also report
