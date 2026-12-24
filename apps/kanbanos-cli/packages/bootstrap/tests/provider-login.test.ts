@@ -444,6 +444,23 @@ describe("provider login port", () => {
     expect(created).toEqual([]);
   });
 
+  it("refuses bare your-resource Azure template host at materialization instead of keeping placeholder", async () => {
+    const created: { templateId?: string }[] = [];
+    const configService = {
+      read: async () => ({
+        kanbanosBuiltinProviderTemplates: new Map([
+          ["omp-azure", { templateId: "omp-azure", api: { type: "azure-openai-responses", baseUrl: "https://your-resource/openai/v1" } }],
+        ]),
+      }),
+      createPersonalProvider: async (input: { templateId?: string }) => { created.push(input); return { providerId: "omp-azure-personal" }; },
+    };
+    await expect(materializeLoginProvider(configService as never, {
+      providerId: "azure", providerName: "Azure OpenAI", accessToken: "az-tok", templateIds: ["omp-azure"],
+      endpoint: JSON.stringify({ tenantHost: "myres.openai.azure.com" }),
+    })).rejects.toThrow(/Login endpoint metadata is invalid/);
+    expect(created).toEqual([]);
+  });
+
   it("writes provider credentials into the shared credential store namespace", async () => {
     const changes: Record<string, string | null>[] = [];
     const sink = createSharedCredentialSink({

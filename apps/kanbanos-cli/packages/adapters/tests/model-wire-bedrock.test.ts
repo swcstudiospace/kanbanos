@@ -859,7 +859,7 @@ describe("bedrock-converse-stream wire mapping", () => {
     expect(controlType).toContain("((unknown))");
   });
 
-  it("toolUse block with no input delta defaults arguments to {} in both paths (stream concatenates to valid JSON)", async () => {
+  it("toolUse block with no input delta rejects as unauthenticated in both paths instead of defaulting arguments to {}", async () => {
     const frames = [
       encodeBedrockFrame("messageStart", { role: "assistant" }),
       encodeBedrockFrame("contentBlockStart", { contentBlockIndex: 0, start: { toolUse: { toolUseId: "t-empty", name: "noop" } } }),

@@ -549,6 +549,15 @@ describe("google-vertex / kiro-api wire mapping", () => {
     expect(underlying).not.toHaveBeenCalled();
   });
 
+  it("kiro rejects non-array messages with malformed-request error instead of raw TypeError", async () => {
+    const underlying = vi.fn<typeof fetch>(async () => new Response("never"));
+    const shim = createKiroFetch(underlying, { apiKey: "ksk_test-token" });
+    for (const messages of ["hi", { role: "user", content: "hi" }, [], undefined]) {
+      await expect(shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages }) })).rejects.toThrow(/Malformed Kiro request: messages must be a non-empty array/);
+    }
+    expect(underlying).not.toHaveBeenCalled();
+  });
+
   it("kiro throws on image parts instead of silently sending empty text", async () => {
     const underlying = vi.fn<typeof fetch>(async () => new Response("never"));
     const shim = createKiroFetch(underlying, { apiKey: "ksk_test-token" });
@@ -1230,7 +1239,7 @@ describe("google-vertex / kiro-api wire mapping", () => {
     expect(new URL(seenUrl).pathname).toBe("/v1beta1/projects/kanbanos-proj/locations/us-central1/publishers/google/models/foo%2Fbar%27baz:generateContent");
   });
 
-  it("kiro streaming emits announcement chunk before the arguments delta chunk", async () => {
+  it("kiro streaming toolUseEvent rejects as unauthenticated with chunks withheld until validation", async () => {
     const frames = [
       encodeKiroFrame("toolUseEvent", { id: "call_1", name: "f", input: "{\"x\":1}" }),
       encodeKiroFrame("metadataEvent", { tokenUsage: { uncachedInputTokens: 1, outputTokens: 1 } }),

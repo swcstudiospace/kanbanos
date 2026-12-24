@@ -1139,8 +1139,8 @@ function buildKiroRequest(body: {
   stop?: unknown;
   profileArn?: string;
 }): Record<string, unknown> {
-  if (!body.messages || body.messages.length === 0) {
-    throw new Error("Kiro request messages are empty; refusing to fabricate a prompt");
+  if (!Array.isArray(body.messages) || body.messages.length === 0) {
+    throw new Error("Malformed Kiro request: messages must be a non-empty array");
   }
   assertKiroToolChoiceSupported(body.tool_choice);
   // Fail closed on malformed inference parameters instead of silently
