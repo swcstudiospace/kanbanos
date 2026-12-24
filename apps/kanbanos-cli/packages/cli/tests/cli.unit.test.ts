@@ -1275,7 +1275,7 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
   // F-16: runtime (not just compile-time) exhaustiveness — Vitest strips types,
   // so _providedExhaustive/_optionalMembersExhaustive are vacuously true at
   // runtime. Fail loudly here if the hand lists drift from dummyTarget/required.
-  const requiredMemberList = ["sessionId", "traceId", "resume", "submitPrompt"];
+  const requiredMemberList = ["sessionId", "traceId", "resume", "submitPrompt", "runtime"];
   assert.deepEqual(
     Object.keys(dummyTarget).sort(),
     [...providedOptionalList, ...requiredMemberList].sort(),

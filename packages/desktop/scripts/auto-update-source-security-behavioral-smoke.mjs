@@ -266,15 +266,29 @@ if (variant === "appimage")
   assert.equal(result.isAppImageUpdater, true, "--appimage: real AppImageUpdater must be bound");
 for (const mode of ["present", "switch"]) {
   const scenario = result.scenarios.find((s) => s.mode === mode);
+  // The fixture pushes `state` after downloadAvailableUpdate() + settle(),
+  // so a successful download leaves "update-downloaded", not the
+  // pre-download "update-available" precondition it guards on.
   assert.equal(
     scenario.state,
-    "update-available",
-    `${mode}: update must be available so download is attempted`,
+    "update-downloaded",
+    `${mode}: download must complete (post-download state)`,
   );
-  assert.ok(
-    scenario.packageDownloads >= 1,
-    `${mode}: download request must be exercised (packageDownloads=${scenario.packageDownloads})`,
-  );
+  if (mode === "present") {
+    assert.ok(
+      scenario.packageDownloads >= 1,
+      `${mode}: download request must be exercised (packageDownloads=${scenario.packageDownloads})`,
+    );
+  } else {
+    // Switch reuses the package cached by the present download (same
+    // cache-reuse expectation as the rollback fixture), so it must not
+    // re-request the package on the wire.
+    assert.equal(
+      scenario.packageDownloads,
+      0,
+      `${mode}: cached package must be reused without a new wire download (packageDownloads=${scenario.packageDownloads})`,
+    );
+  }
 }
 if (variant === "nsis") {
   assert.equal(
