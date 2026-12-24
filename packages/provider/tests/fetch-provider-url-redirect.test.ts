@@ -847,6 +847,41 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     ).rejects.toThrow();
   });
 
+  it("pins a root/empty public configured base instead of skipping the path check (F-2)", async () => {
+    globalThis.fetch = (async () =>
+      new Response(null, { status: 307, headers: { location: "/api/admin" } })) as typeof fetch;
+    await expect(
+      fetchProviderUrl(
+        undefined,
+        "https://8.8.8.8/v1/chat/completions",
+        { method: "POST", headers: { Authorization: "Bearer [REDACTED]" }, body: "payload" },
+        { configuredBasePath: "" },
+      ),
+    ).rejects.toThrow();
+    await expect(
+      fetchProviderUrl(
+        undefined,
+        "https://8.8.8.8/v1/chat/completions",
+        { method: "POST", body: "payload" },
+        { configuredBasePath: "/" },
+      ),
+    ).rejects.toThrow();
+    let hop = 0;
+    globalThis.fetch = (async () => {
+      hop += 1;
+      return hop === 1
+        ? new Response(null, { status: 307, headers: { location: "/v1/models" } })
+        : new Response("ok", { status: 200 });
+    }) as typeof fetch;
+    const response = await fetchProviderUrl(
+      undefined,
+      "https://8.8.8.8/v1/chat/completions",
+      { method: "POST", body: "payload" },
+      { configuredBasePath: "" },
+    );
+    expect(response.status).toBe(200);
+  });
+
   it("honours undefined configuredBasePath as legacy for local custom paths (F-5)", async () => {
     globalThis.fetch = (async () => new Response("ok", { status: 200 })) as typeof fetch;
     const response = await fetchLocalProviderUrl("http://127.0.0.1:9000/custom", { method: "GET" });

@@ -1702,10 +1702,17 @@ export async function fetchProviderUrl(
   if (options.configuredBasePath !== undefined && decodedConfiguredBasePath === null) {
     throw new Error(`供应商 configuredBasePath 无效: ${options.configuredBasePath}`);
   }
-  const publicBasePathPin = decodedConfiguredBasePath?.replace(/\/+$/, "");
+  // F-2: a defined root/empty public base must not skip the path pin.
+  // Mirror the local path: resolveConfiguredBasePathPin substitutes the
+  // inference-prefix pin (or fail-closed "/") for an empty base, so the
+  // initial request and every same-origin redirect hop stay under it
+  // instead of replaying Authorization/body to any path on the origin.
+  const publicBasePathPin =
+    options.configuredBasePath === undefined
+      ? undefined
+      : resolveConfiguredBasePathPin(options.configuredBasePath, parsed.pathname);
   if (
-    publicBasePathPin &&
-    publicBasePathPin !== "/" &&
+    publicBasePathPin !== undefined &&
     !isPathUnderConfiguredBasePin(parsed.pathname, publicBasePathPin)
   ) {
     throw new Error(`供应商请求 path 与配置不一致: ${parsed.pathname}`);
@@ -1778,8 +1785,7 @@ export async function fetchProviderUrl(
         throw new Error("供应商重定向无效");
       }
       if (
-        publicBasePathPin &&
-        publicBasePathPin !== "/" &&
+        publicBasePathPin !== undefined &&
         !isPathUnderConfiguredBasePin(resolved.pathname, publicBasePathPin)
       ) {
         throw new Error("供应商重定向无效");
