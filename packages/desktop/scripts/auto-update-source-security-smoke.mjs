@@ -1,11 +1,14 @@
 // Runtime Electron fixture for packaged update-source trust (F-5/F-6, F-1/F-2/F-3 round-2).
 // Bundles the real autoUpdater.ts and drives it in a packaged Electron process.
-// LIMITATION (F-3 round-3): electron-updater, the native helper, and the
-// PowerShell Authenticode reader are all FAKED at their boundaries — this makes
-// no real HTTP request and verifies no real signature, so it cannot detect a
-// JWT leaking via real provider request construction or a real-reader parsing
-// regression. It is a MANUAL regression aid, not a CI gate (no workflow wires
-// it), and does not replace the real HTTP fixture / signed-package acceptance.
+// LIMITATION (F-3 round-3): electron-updater and the native helper are FAKED
+// at their boundaries, and the real PowerShell Authenticode reader runs
+// against a fake execFile process boundary (its script construction, the
+// same-file argument, and output parsing are exercised; no real PowerShell
+// or signature is involved) — this makes no real HTTP request and verifies
+// no real signature, so it cannot detect a JWT leaking via real provider
+// request construction. It is a MANUAL regression aid, not a CI gate (no
+// workflow wires it), and does not replace the real HTTP fixture /
+// signed-package acceptance.
 // The fake records every check/download request (feed + requestHeaders + call
 // args) and scenario-controlled outcomes flow through the real branching.
 // --appimage selects the fake AppImageUpdater (asserted by class); --nsis
@@ -190,6 +193,9 @@ const headerLeaks = (reqs) => reqs.flatMap((r) => Object.entries(r.headers || {}
       globalThis.__smokeNativeMode = "enoent"; globalThis.__smokePsMode = "valid-empty";
       noInstall(await attempt());
     } else { throw new Error("unknown sig scenario " + scenario); }
+    // F-10: the real PowerShell reader must have been pointed at the same
+    // installer file the native helper / NSIS would launch.
+    for (const p of globalThis.__smokePsAttempts) assert.equal(p, fake.installerPath, "PowerShell reader verified the installer file");
   }
   console.log("SMOKE_RESULT=" + JSON.stringify({
     mode: ${JSON.stringify(mode)}, feeds, requests, logs: globalThis.__smokeLogs, order,
@@ -239,18 +245,31 @@ async function buildFor(m) {
       {
         name: "fake-updater",
         setup(api) {
-          api.onResolve({ filter: /^electron-updater$/ }, (a) => a.importer.endsWith("/src/main/autoUpdater.ts") ? { path: "fake-updater", namespace: "smoke" } : undefined);
+          // F-9: intercept for every importer, including this fixture's own
+          // `pkg` import — otherwise the fixture resolves the real package
+          // and `fake instanceof pkg.AppImageUpdater/NsisUpdater` can never
+          // hold for the fake singleton production code also receives.
+          api.onResolve({ filter: /^electron-updater$/ }, () => ({ path: "fake-updater", namespace: "smoke" }));
           api.onLoad({ filter: /.*/, namespace: "smoke" }, () => ({ contents: updaterPluginContents(), resolveDir: desktopDir }));
         },
       },
       {
         name: "scenario-signature-boundaries",
         setup(api) {
-          // Native helper boundary: scenario-controlled at the execFile process
-          // boundary only; all branching under test stays in production code.
-          api.onResolve({ filter: /^node:child_process$/ }, (a) => a.importer.endsWith("/src/main/autoUpdater.ts") ? { path: "fake-cp", namespace: "smoke-cp" } : undefined);
+          // F-10: fake only the execFile process boundary, for both the
+          // native helper (autoUpdater.ts) and the real PowerShell reader
+          // (powershell-command.mjs, via its default childProcess import).
+          // The real reader's script construction, $-literal decoding, and
+          // signature.json parsing therefore stay under test.
+          api.onResolve({ filter: /^node:child_process$/ }, (a) => {
+            const imp = a.importer.replaceAll("\\", "/");
+            return imp.endsWith("/src/main/autoUpdater.ts") || imp.endsWith("/scripts/powershell-command.mjs") ? { path: "fake-cp", namespace: "smoke-cp" } : undefined;
+          });
           api.onLoad({ filter: /.*/, namespace: "smoke-cp" }, () => ({
             contents: [
+              "import { writeFileSync } from 'node:fs';",
+              "function unquotePsLiteral(raw) { return String(raw).replace(/(['\\u2018\\u2019\\u201A\\u201B])\\1/g, '$1'); }",
+              "function psLiteral(script, varName) { const m = new RegExp('\\\\$' + varName + \"='((?:[^'\\\\u2018\\\\u2019\\\\u201A\\\\u201B]|(['\\\\u2018\\\\u2019\\\\u201A\\\\u201B])\\\\2)*)';\").exec(script); return m ? unquotePsLiteral(m[1]) : null; }",
               "export function execFile(file, args, opts, cb) {",
               "  if (typeof opts === 'function') { cb = opts; opts = {}; }",
               "  const name = String(file);",
@@ -265,24 +284,24 @@ async function buildFor(m) {
               "    if (m === 'garbage') return reply(null, 'not-json');",
               "    const e = new Error('spawn ENOENT'); e.code = 'ENOENT'; return reply(e);",
               "  }",
+              "  if (name === 'powershell.exe') {",
+              "    const argv = Array.isArray(args) ? args : [];",
+              "    const encIdx = argv.indexOf('-EncodedCommand');",
+              "    const script = encIdx >= 0 && argv[encIdx + 1] ? Buffer.from(String(argv[encIdx + 1]), 'base64').toString('utf16le') : '';",
+              "    const arg0 = psLiteral(script, 'kanbanosArg0');",
+              "    const outPath = psLiteral(script, 'kanbanosSignatureOutput');",
+              "    globalThis.__smokePsAttempts.push(arg0); globalThis.__smokeEvents.push('ps');",
+              "    const m = globalThis.__smokePsMode;",
+              "    if (m === 'throw') return reply(new Error('powershell unavailable'));",
+              "    const payload = m === 'valid' ? { status: 0, subject: 'CN=Smoke' } : m === 'valid-empty' ? { status: 0, subject: '  ' } : m === 'status3' ? { status: 3, subject: 'CN=Smoke' } : m === 'status1' ? { status: 1, subject: 'CN=Smoke' } : null;",
+              "    if (!payload) return reply(new Error('unknown ps scenario'));",
+              "    if (!outPath) return reply(new Error('powershell signature output path missing'));",
+              "    try { writeFileSync(outPath, '\\uFEFF' + JSON.stringify(payload), 'utf8'); } catch (e) { return reply(e); }",
+              "    return reply(null, '', '');",
+              "  }",
               "  const e = new Error('fake execFile: ' + name); e.code = 'ENOENT'; return reply(e);",
               "}",
               "export default { execFile };",
-            ].join("\n"),
-          }));
-          api.onResolve({ filter: /powershell-command/ }, (a) => a.importer.endsWith("/src/main/autoUpdater.ts") ? { path: "fake-ps", namespace: "smoke-ps" } : undefined);
-          api.onLoad({ filter: /.*/, namespace: "smoke-ps" }, () => ({
-            contents: [
-              "export async function readWindowsAuthenticodeSignature(filePath) {",
-              "  globalThis.__smokePsAttempts.push(filePath); globalThis.__smokeEvents.push('ps');",
-              "  const m = globalThis.__smokePsMode;",
-              "  if (m === 'throw') throw new Error('powershell unavailable');",
-              "  if (m === 'valid') return { status: 0, subject: 'CN=Smoke' };",
-              "  if (m === 'valid-empty') return { status: 0, subject: '  ' };",
-              "  if (m === 'status3') return { status: 3, subject: 'CN=Smoke' };",
-              "  if (m === 'status1') return { status: 1, subject: 'CN=Smoke' };",
-              "  throw new Error('unknown ps scenario');",
-              "}",
             ].join("\n"),
           }));
         },
@@ -313,10 +332,11 @@ async function runOne(entryPath, extraEnv, label) {
   let output = "";
   child.stdout?.on("data", (c) => { output += c; });
   child.stderr?.on("data", (c) => { output += c; });
+  let timer;
   try {
     const [code] = await Promise.race([
       once(child, "exit"),
-      new Promise((_, rej) => setTimeout(() => rej(new Error(label + " timed out")), 30_000)),
+      new Promise((_, rej) => { timer = setTimeout(() => rej(new Error(label + " timed out")), 30_000); timer.unref?.(); }),
     ]);
     assert.equal(code, 0, label + "\n" + output);
     const line = output.split("\n").find((l) => l.startsWith("SMOKE_RESULT="));
@@ -351,6 +371,7 @@ async function runOne(entryPath, extraEnv, label) {
     console.log("PASS auto-update-source-security", label);
     return result;
   } finally {
+    if (timer) clearTimeout(timer);
     await writeFile(resolve(artifactDir, label.replaceAll(/[^a-z0-9-]/gi, "_") + ".log"), output);
     await electronApp.close().catch(() => {});
   }
