@@ -241,6 +241,36 @@ describe("recordProtocolRealmDisableAttempts (entrypoint sink selection)", () =>
     expect(recorded).toEqual(["env:KANBANOS_DISABLE_REALM"]);
     expect(warned).toEqual([["env:KANBANOS_DISABLE_REALM", true]]);
   });
+
+  it("F-4: audit-only (case-variant key) Realm attempts record via both the plugin seam and the warn sink", () => {
+    const variantOnly = [
+      { id: "realm", source: "env:kanbanos_disable_realm", auditOnly: true },
+      { id: "realm", source: "env:kanbanos_disable_connectors", auditOnly: true },
+    ];
+    const pluginRecorded: string[] = [];
+    expect(
+      recordProtocolRealmDisableAttempts({
+        attempts: variantOnly,
+        realmPlugin: { recordDisableAttempt: (source) => pluginRecorded.push(source) },
+        offHonoured: false,
+        warn: () => {
+          throw new Error("warn must not be used when a plugin exists");
+        },
+      }),
+    ).toEqual(["env:kanbanos_disable_realm", "env:kanbanos_disable_connectors"]);
+    expect(pluginRecorded).toEqual(["env:kanbanos_disable_realm", "env:kanbanos_disable_connectors"]);
+
+    const warned: string[] = [];
+    expect(
+      recordProtocolRealmDisableAttempts({
+        attempts: variantOnly,
+        realmPlugin: undefined,
+        offHonoured: false,
+        warn: (source) => warned.push(source),
+      }),
+    ).toEqual(["env:kanbanos_disable_realm", "env:kanbanos_disable_connectors"]);
+    expect(warned).toEqual(["env:kanbanos_disable_realm", "env:kanbanos_disable_connectors"]);
+  });
 });
 
 describe("recordProtocolRealmDisableAttemptsOnFailure (F-3 catch path)", () => {
@@ -261,6 +291,22 @@ describe("recordProtocolRealmDisableAttemptsOnFailure (F-3 catch path)", () => {
     expect(recorded).toEqual(["env:KANBANOS_DISABLE_REALM"]);
     expect(warned).toEqual([["env:KANBANOS_DISABLE_REALM", false]]);
     expect(failures).toEqual([]);
+  });
+
+  it("F-4: audit-only (case-variant key) Realm attempts record through the warn sink on the failure path", () => {
+    const warned: string[] = [];
+    expect(
+      recordProtocolRealmDisableAttemptsOnFailure({
+        collectAttempts: () => [
+          { id: "realm", source: "env:kanbanos_disable_realm", auditOnly: true },
+          { id: "realm", source: "env:kanbanos_disable_connectors", auditOnly: true },
+        ],
+        offHonoured: false,
+        warn: (source) => warned.push(source),
+        onFailure: () => undefined,
+      }),
+    ).toEqual(["env:kanbanos_disable_realm", "env:kanbanos_disable_connectors"]);
+    expect(warned).toEqual(["env:kanbanos_disable_realm", "env:kanbanos_disable_connectors"]);
   });
 
   it("round-1 F-4: undefined attempts (collector threw) fall back to collectAttempts", () => {

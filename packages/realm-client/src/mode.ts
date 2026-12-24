@@ -718,7 +718,8 @@ export function recordRealmDisableAttempts(
   for (const attempt of attempts) {
     // F-8: audit normalisation (edge-strip + lower-case) lives here, not
     // in the collector, so verbatim toggle ids cannot escape the audit.
-    if (attempt.auditOnly === true) continue;
+    // Audit-only (case-variant-key) attempts still record: `auditOnly`
+    // only bars toggle application (in `startConnectorBoot`), never audit.
     if (normalizeConnectorDisableAttemptId(attempt.id) !== "realm") continue;
     sink.record(attempt.source);
     recorded.push(attempt.source);

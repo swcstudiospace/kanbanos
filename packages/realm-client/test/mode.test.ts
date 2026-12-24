@@ -788,11 +788,15 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
       "flag:--disable-connector",
       "flag:--disable-connector",
       "env:KANBANOS_DISABLE_REALM",
+      // F-4: audit-only (case-variant key) attempts audit too; auditOnly
+      // bars toggle application only, never recording.
+      "env:kanbanos_disable_realm",
     ]);
     expect(recorded).toEqual([
       "flag:--disable-connector",
       "flag:--disable-connector",
       "env:KANBANOS_DISABLE_REALM",
+      "env:kanbanos_disable_realm",
     ]);
     expect(
       resolveRealmMode({ kanbanos_realm: "off", kanbanos_runtime_env: "development" }, failed).mode,

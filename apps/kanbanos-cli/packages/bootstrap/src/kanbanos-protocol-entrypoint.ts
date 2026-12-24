@@ -256,7 +256,8 @@ export function recordProtocolRealmDisableAttemptsOnFailure(input: {
       }
     }
     const attempts = (input.attempts ?? input.collectAttempts?.() ?? []).filter((attempt) => {
-      if (attempt.auditOnly === true) return false;
+      // Audit-only (case-variant-key) attempts still audit here; `auditOnly`
+      // only bars toggle application, never recording (see mode.ts).
       const normalisedId = normalizeConnectorDisableAttemptId(attempt.id);
       if (normalisedId !== "realm") return true;
       const pairKey = `${attempt.source}\0${normalisedId}`;
