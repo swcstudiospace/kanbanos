@@ -387,8 +387,10 @@ export function credentialEntryResultSync(
 /** Async entry point (Google Vertex ADC validation is async fs); all other
  * providers delegate to the synchronous credentialEntryResultSync shim.
  * F-38: google-vertex is NOT supported by the Sync export (it throws) —
- * synchronous callers must await this async entry point instead. */
-export async function credentialEntryResult(
+ * synchronous callers must await this async entry point instead.
+ * F-35: this is the async name; `credentialEntryResult` below restores the
+ * pre-PR synchronous contract for existing non-awaiting callers. */
+export async function credentialEntryResultAsync(
   flow: ProviderCredentialEntryFlow,
   nowMs: number,
 ): Promise<CredentialEntryResult> {
@@ -406,6 +408,43 @@ export async function credentialEntryResult(
     credential: { kind: "oauth", accessToken: new Secret(serialized), expiresAt: nowMs + 3650 * 24 * 60 * 60 * 1000, scopes: [], tokenType: "Bearer", endpoint: JSON.stringify({}) },
     apiKey: new Secret(serialized),
   };
+}
+
+/** F-35 back-compat entry point: existing callers compiled against the
+ * pre-PR synchronous `credentialEntryResult` must keep receiving a
+ * CredentialEntryResult, not a bare Promise. Non-vertex providers resolve
+ * synchronously via credentialEntryResultSync and also return a thenable
+ * so existing `await` callers keep working; google-vertex (async fs)
+ * returns the credentialEntryResultAsync promise and must be awaited.
+ * Validation failures are returned as rejected promises (never thrown
+ * synchronously here) so `await`/`.rejects` callers observe them the same
+ * way; new code should call credentialEntryResultAsync explicitly. */
+export function credentialEntryResult(
+  flow: ProviderCredentialEntryFlow,
+  nowMs: number,
+): CredentialEntryResult & Promise<CredentialEntryResult> {
+  if (flow.providerId === "google-vertex") {
+    return credentialEntryResultAsync(flow, nowMs) as CredentialEntryResult & Promise<CredentialEntryResult>;
+  }
+  let result: CredentialEntryResult;
+  try {
+    result = credentialEntryResultSync(flow, nowMs);
+  } catch (error) {
+    return Promise.reject(error) as CredentialEntryResult & Promise<CredentialEntryResult>;
+  }
+  const plain: CredentialEntryResult = { credential: result.credential, apiKey: result.apiKey };
+  const hybrid = {
+    ...plain,
+    then: (
+      onFulfilled?: ((value: CredentialEntryResult) => unknown) | null,
+      onRejected?: ((reason: unknown) => unknown) | null,
+    ) => Promise.resolve(plain).then(onFulfilled ?? undefined, onRejected ?? undefined),
+    catch: (onRejected?: ((reason: unknown) => unknown) | null) =>
+      Promise.resolve(plain).catch(onRejected ?? undefined),
+    finally: (onFinally?: (() => void) | null) => Promise.resolve(plain).finally(onFinally ?? undefined),
+    [Symbol.toStringTag]: "Promise",
+  };
+  return hybrid as CredentialEntryResult & Promise<CredentialEntryResult>;
 }
 
 /** Engine session record for a credential-entry login (structural SessionBase fields + flow). */

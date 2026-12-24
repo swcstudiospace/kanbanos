@@ -305,6 +305,19 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     expect(seenLength).toBeNull();
   });
 
+  it("strip fetch: no-op branch forces redirect:error for string and Request inputs (F-32/F-33)", async () => {
+    const redirects: string[] = [];
+    const underlying = async (input: RequestInfo | URL, init?: RequestInit) => {
+      redirects.push(init?.redirect ?? new Request(input, init).redirect);
+      return Response.json({});
+    };
+    const shim = createAssistantTextStripFetch(underlying as typeof fetch, () => undefined);
+    const raw = '{"messages":[{"role":"user","content":"hi"}]}';
+    await shim("https://api.anthropic.com/v1/messages", { method: "POST", body: raw });
+    await shim(new Request("https://api.anthropic.com/v1/messages", { method: "POST", body: raw }));
+    expect(redirects).toEqual(["error", "error"]);
+  });
+
   it("strip fetch: replayed body merges Request headers instead of replacing them (F-32)", async () => {
     let seenAuth: string | null = null;
     let seenInitHeader: string | null = null;
@@ -495,6 +508,25 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
       process.env["KANBANOS_ANTHROPIC_BASE_URL"] = "https://litellm.internal.example/v1/my-tenant";
       await expect(selfHosted("http://litellm.internal.example/v1/my-tenant/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
       expect(calls).toBe(6);
+    } finally {
+      if (previous === undefined) delete process.env["KANBANOS_ANTHROPIC_BASE_URL"];
+      else process.env["KANBANOS_ANTHROPIC_BASE_URL"] = previous;
+    }
+  });
+
+  it("destination pin: env-pin origin differing from configured origin still obeys configured path prefix (F-34)", async () => {
+    const underlying = async () => Response.json({ ok: true });
+    const previous = process.env["KANBANOS_ANTHROPIC_BASE_URL"];
+    const pinned = createDestinationPinnedFetch(underlying as typeof fetch, () => undefined, {
+      label: "Anthropic Messages",
+      envPinName: "KANBANOS_ANTHROPIC_BASE_URL",
+      canonicalOrigins: ["https://api.anthropic.com"],
+      expectedBaseUrl: "https://api.anthropic.com/v1",
+    });
+    try {
+      process.env["KANBANOS_ANTHROPIC_BASE_URL"] = "https://gateway.example.test";
+      await pinned("https://gateway.example.test/v1/messages", { method: "POST", body: "{}" });
+      await expect(pinned("https://gateway.example.test/other/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
     } finally {
       if (previous === undefined) delete process.env["KANBANOS_ANTHROPIC_BASE_URL"];
       else process.env["KANBANOS_ANTHROPIC_BASE_URL"] = previous;

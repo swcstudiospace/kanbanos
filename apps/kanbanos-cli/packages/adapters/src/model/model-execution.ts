@@ -1093,6 +1093,10 @@ export function createDestinationPinnedFetch(
     // canonical non-multi-tenant origins pass (tenant is
     // credential-selected there), multi-tenant origins fail closed, and
     // non-canonical origins always fail closed (F-20).
+    // F-34: the configured path prefix restricts every env-pinned branch,
+    // even when the env-pin origin differs from the configured origin.
+    const expectedRestrictionOk =
+      expectedOrigin === undefined || (expectedPathAdmissible && underPrefix(canonicalExpectedPath!));
     const destinationOk =
       schemeOk &&
       parsed.username === "" &&
@@ -1100,11 +1104,11 @@ export function createDestinationPinnedFetch(
       canonicalRequestPath !== undefined &&
       !pathnameHasEncodedDotSegment(parsed.pathname) &&
       (pathTenanted
-        ? (envPinOrigin !== undefined && parsedNormalizedOrigin === envPinOrigin && canonicalEnvPinPath !== undefined && canonicalEnvPinPath !== "" && underPrefix(canonicalEnvPinPath))
+        ? (envPinOrigin !== undefined && parsedNormalizedOrigin === envPinOrigin && canonicalEnvPinPath !== undefined && canonicalEnvPinPath !== "" && underPrefix(canonicalEnvPinPath) && expectedRestrictionOk)
         : multiTenant
-          ? (envPinOrigin !== undefined && parsedNormalizedOrigin === envPinOrigin && envPinPathAdmissible && underPrefix(canonicalEnvPinPath!))
+          ? (envPinOrigin !== undefined && parsedNormalizedOrigin === envPinOrigin && envPinPathAdmissible && underPrefix(canonicalEnvPinPath!) && expectedRestrictionOk)
         : envPinOrigin !== undefined
-          ? parsedNormalizedOrigin === envPinOrigin && envPinPathAdmissible && underPrefix(canonicalEnvPinPath!) && (expectedOrigin === undefined || envPinOrigin !== expectedOrigin || (parsedNormalizedOrigin === expectedOrigin && expectedPathAdmissible && underPrefix(canonicalExpectedPath!)))
+          ? parsedNormalizedOrigin === envPinOrigin && envPinPathAdmissible && underPrefix(canonicalEnvPinPath!) && expectedRestrictionOk
           // F-10: the configured baseUrl never admits by itself (the SDK
           // builds the request URL from it, so equality holds by
           // construction for an imported bundle); it may only restrict a
@@ -1204,14 +1208,13 @@ export function createAssistantTextStripFetch(
     // replayed body (stripped or consumed stream) still gets redirect:error.
     const mergedHeadersForCheck = new Headers(input instanceof Request ? input.headers : undefined);
     if (init?.headers !== undefined) for (const [name, value] of new Headers(init.headers)) mergedHeadersForCheck.set(name, value);
-    const hasStaleContentLength = mergedHeadersForCheck.has("content-length");
-    if (forwardedBody === undefined && !hasStaleContentLength) {
-      return underlying(input, init);
-    }
+    // F-32/F-33: no passthrough — every branch below forces
+    // redirect:"error" and drops stale content-length, including the
+    // no-op/no-stale-content-length path.
     const forwardedInit: RequestInit & { duplex?: string } = (() => {
       const headers = mergedHeadersForCheck;
       headers.delete("content-length");
-      if (forwardedBody === undefined) return { ...init, headers, ...(init?.redirect !== undefined ? { redirect: init.redirect } : input instanceof Request ? { redirect: input.redirect } : {}) };
+      if (forwardedBody === undefined) return { ...init, headers, redirect: "error" };
       const next: RequestInit & { duplex?: string } = { ...init, headers, body: forwardedBody, redirect: "error" };
       delete (next as Record<string, unknown>)["duplex"];
       return next;

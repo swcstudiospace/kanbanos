@@ -1215,6 +1215,17 @@ export function createBedrockConverseFetch(
       throw new Error("Amazon Bedrock model id is missing or empty; refusing to sign the request");
     }
     const model = openAiBody.model;
+    // F-36: reject dot-segment model ids before any credential-bearing
+    // network call (STS below) or signing.
+    let decodedModel = model;
+    try {
+      decodedModel = decodeURIComponent(model);
+    } catch {
+      decodedModel = model;
+    }
+    if (decodedModel.split(/[\\/]/).some((seg) => seg === "." || seg === "..")) {
+      throw new Error(`Amazon Bedrock model id is invalid: refusing dot-segment model id ${JSON.stringify(model)}`);
+    }
     const toolsDisabled = toolChoiceIsNone(openAiBody.tool_choice);
     // Text deltas are accepted: the endpoint is the TLS-authenticated
     // https://bedrock-runtime.{region}.amazonaws.com host and the request is
@@ -1272,22 +1283,6 @@ export function createBedrockConverseFetch(
     }
     const partitionSuffix = region.startsWith("cn-") ? "amazonaws.com.cn" : "amazonaws.com";
     if (hostRegion !== undefined) base.hostname = `bedrock-runtime.${region}.${partitionSuffix}`;
-    // "." / ".." survive encodeURIComponent but URL parsing normalizes them
-    // away on the wire, so the signed path would differ from the request
-    // path. Reject dot segments — raw or after percent-decoding (e.g. "/..",
-    // "a/../../b", "..%2F..%2Fb") — so the model id stays a single path
-    // segment in the signed URL. Separators per se are fine: legitimate
-    // custom-model / provisioned-throughput ARNs contain "/", and
-    // encodeRfc3986(model) below keeps them one %2F segment. Fail closed.
-    let decodedModel = model;
-    try {
-      decodedModel = decodeURIComponent(model);
-    } catch {
-      decodedModel = model;
-    }
-    if (decodedModel.split(/[\\/]/).some((seg) => seg === "." || seg === "..")) {
-      throw new Error(`Amazon Bedrock model id is invalid: refusing dot-segment model id ${JSON.stringify(model)}`);
-    }
     const prefix = base.pathname.replace(/\/+$/, "").replace(/\/chat\/completions$/, "");
     const urlPath = `${prefix}/model/${encodeRfc3986(model)}/converse-stream`;
     const url = `${base.origin}${urlPath}`;

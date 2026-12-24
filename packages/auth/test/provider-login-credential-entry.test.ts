@@ -18,7 +18,7 @@ vi.mock("node:os", async (importOriginal) => {
   return { ...orig, homedir: () => roots.home, tmpdir: () => roots.tmp };
 });
 
-import { credentialEntryResult } from "#auth/provider-login-credential-entry";
+import { credentialEntryResult, credentialEntryResultAsync, credentialEntryResultSync } from "#auth/provider-login-credential-entry";
 
 const NOW_MS = 1_700_000_000_000;
 const outsideDirs: string[] = [];
@@ -229,6 +229,25 @@ describe("credentialEntryResult — amazon-bedrock validation", () => {
         credentialEntryResult(bedrockFlow({ ...validFields, region }), NOW_MS),
       ).rejects.toThrow(/region is invalid/);
     }
+  });
+});
+
+describe("credentialEntryResult — sync back-compat (F-35)", () => {
+  const validFields = {
+    accessKeyId: "AKIAEXAMPLE",
+    secretAccessKey: "secretExample123",
+    region: "us-east-1",
+    accountId: "123456789012",
+  };
+
+  it("non-awaiting callers receive a CredentialEntryResult synchronously, awaiting callers still work", async () => {
+    const syncResult = credentialEntryResultSync(bedrockFlow(validFields), NOW_MS);
+    expect(syncResult.credential.kind).toBe("oauth");
+    const hybrid = credentialEntryResult(bedrockFlow(validFields), NOW_MS);
+    expect(hybrid.credential).toBeDefined();
+    expect(hybrid.apiKey).toBeDefined();
+    expect((await hybrid).credential).toBeDefined();
+    expect((await credentialEntryResultAsync(bedrockFlow(validFields), NOW_MS)).credential).toBeDefined();
   });
 });
 

@@ -1851,7 +1851,25 @@ export function createKiroFetch(
     // never arbitrary/http gateway origins.
     // A path prefix on that trusted host is still preserved below. (No opt-in:
     // toolUseEvent frames are refused unconditionally.)
-    if (parsedUrl.protocol !== "https:" || parsedUrl.port !== "" || parsedUrl.username !== "" || parsedUrl.password !== "" || !/^runtime\.[a-z0-9-]+\.kiro\.dev$/.test(parsedUrl.hostname)) {
+    // F-37: reject decoded dot-segments/encoded separators (and controls,
+    // query/fragment) in the preserved path prefix, checked on the raw
+    // URL as well as the parsed pathname (URL parsing already collapses
+    // e.g. %2e%2e%2f, so a parsed-only check would miss it), matching the
+    // Bedrock canonical-base check.
+    const rawPathForCheck = ((): string => {
+      const m = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i.exec(rawUrl);
+      return m ? (rawUrl.slice(m[0].length).split(/[?#]/)[0] ?? "") : parsedUrl.pathname;
+    })();
+    const pathHasDotSegment = (p: string): boolean =>
+      p.split("/").some((segment) => {
+        let decoded = segment;
+        try { decoded = decodeURIComponent(segment); } catch { return true; }
+        return decoded.split(/[\\/]/).some((part) => part === "." || part === "..") || /[\u0000-\u001f\u007f]/.test(decoded);
+      });
+    const hasDotSegment =
+      pathHasDotSegment(rawPathForCheck) || pathHasDotSegment(parsedUrl.pathname) ||
+      parsedUrl.search !== "" || parsedUrl.hash !== "";
+    if (parsedUrl.protocol !== "https:" || parsedUrl.port !== "" || parsedUrl.username !== "" || parsedUrl.password !== "" || hasDotSegment || !/^runtime\.[a-z0-9-]+\.kiro\.dev$/.test(parsedUrl.hostname)) {
       throw new Error(
         `Kiro bearer token is only sent to https://runtime.{region}.kiro.dev hosts; refusing ${parsedUrl.origin}`,
       );
