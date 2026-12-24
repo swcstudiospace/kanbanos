@@ -1279,17 +1279,18 @@ export function mergeSubstrateMcpEntry<T extends { readonly type: string }>(
  * entries (stdio, or http to a non-7410 address) are kept. For live-status projections
  * without a URL, non-stdio transport cannot prove distinctness, so it is evictable.
  */
-export function isBuiltInSubstrateMcpEntry(value: unknown): boolean {
-  return canonicalIsBuiltInSubstrateMcpEntry(value);
+export function isBuiltInSubstrateMcpEntry(value: unknown, opts?: Parameters<typeof canonicalIsBuiltInSubstrateMcpEntry>[1]): boolean {
+  return canonicalIsBuiltInSubstrateMcpEntry(value, opts);
 }
 
 /** F-4: fail-closed live check — URL-less connected projections count as still live. */
-export function isProvablyLiveSubstrateMcpEntry(value: unknown): boolean {
-  return canonicalIsProvablyLiveSubstrateMcpEntry(value);
+export function isProvablyLiveSubstrateMcpEntry(value: unknown, opts?: Parameters<typeof canonicalIsProvablyLiveSubstrateMcpEntry>[1]): boolean {
+  return canonicalIsProvablyLiveSubstrateMcpEntry(value, opts);
 }
 
 export function removeSubstrateMcpEntry<T extends { readonly type: string }>(
   servers: Record<string, T>,
+  opts?: Parameters<typeof canonicalIsBuiltInSubstrateMcpEntry>[1],
 ): Record<string, T> {
   const safeServers =
     servers !== null && typeof servers === "object" && !Array.isArray(servers) ? servers : ({} as Record<string, T>);
@@ -1298,7 +1299,7 @@ export function removeSubstrateMcpEntry<T extends { readonly type: string }>(
   // provably distinct target (stdio command or parseable non-7410 URL) is kept.
   const next = { ...safeServers };
   for (const name of Object.keys(next)) {
-    if (isBuiltInSubstrateMcpEntry(next[name])) delete next[name];
+    if (isBuiltInSubstrateMcpEntry(next[name], opts)) delete next[name];
   }
   return next;
 }

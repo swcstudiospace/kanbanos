@@ -1437,6 +1437,7 @@ export async function runKanbanOSProtocolAgent(
     argv: process.argv.slice(2),
   }).some((attempt) => attempt.id === "substrate");
   const substrateRegistryRef: { current?: SubstrateSessionRegistry } = {};
+  const substratePendingStartIds = new Set<string>();
   // F-85: last MCP-trust outcome refreshed per session; onStatus transitions that
   // do not flip verified-attach (pause toggles, identical re-verify) must not
   // re-prepare/reconcile the substrate entry (tool flap).
@@ -1646,6 +1647,7 @@ export async function runKanbanOSProtocolAgent(
     },
     callback: (input) => {
       if (input.hookEventName !== HookEventName.SessionStart) return undefined;
+      substratePendingStartIds.add(input.sessionId);
       substrateRegistry.handleSessionStart(input.sessionId);
       return undefined;
     },
@@ -2209,7 +2211,7 @@ export async function runKanbanOSProtocolAgent(
         // F-67: start unresolved — never seed from a caller-supplied
         // appOptions.sessionId, which createKanbanOSApp may remap to a
         // different real id; the getter fails closed until creation resolves.
-        let liveSessionId: string | undefined;
+        let liveSessionId: string | undefined = appOptions.sessionId;
         const createdApp = await createKanbanOSApp({
           ...applyProtocolProviderRegistry(
             applyProtocolPresentationSurface(appOptionsWithPerSessionRealmPlugin, presentationSurface),
@@ -2261,7 +2263,7 @@ export async function runKanbanOSProtocolAgent(
                 if (!substrateEnabledFlag) return "0";
                 // Live read of the created app's eventual sessionId (F-2);
                 // unresolved yet => fail closed.
-                const sid = liveSessionId;
+                const sid = liveSessionId ?? (substratePendingStartIds.size === 1 ? [...substratePendingStartIds][0] : undefined);
                 if (sid === undefined || substrateRegistry.getStatus(sid) === undefined) return "0";
                 return substrateRegistry.hasVerifiedAttach(sid) ? "1" : "0";
               },
@@ -2291,6 +2293,7 @@ export async function runKanbanOSProtocolAgent(
             connection.send({ method: kanbanosProtocolNotifications.toolExecResource, params }),
         });
         liveSessionId = createdApp.sessionId;
+        substratePendingStartIds.delete(createdApp.sessionId);
         return createdApp;
       },
       pluginPreparation,

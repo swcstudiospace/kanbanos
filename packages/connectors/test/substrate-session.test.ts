@@ -530,9 +530,9 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
 
   it("F-78/F-2/F-57: URL-less non-stdio entries fail closed (evicted, default to 7410); stdio kept even with substrate bearer var", () => {
     const urlless = { type: "http" };
-    expect(removeSubstrateMcpEntry({ substrate: urlless } as never)).toEqual({ substrate: urlless }); // F-4: URL-less no-bearer user entry kept
+    expect(removeSubstrateMcpEntry({ substrate: urlless } as never)).toEqual({}); // URL-less explicit remote defaults to 7410: fail-closed evicted
     const projection = { status: "connected", transport: "http", toolCount: 3 };
-    expect(removeSubstrateMcpEntry({ substrate: projection } as never)).toEqual({ substrate: projection }); // F-4/F-9: URL-less projection kept
+    expect(removeSubstrateMcpEntry({ substrate: projection } as never)).toEqual({}); // config-level: explicit remote transport is built-in; live-check (isProvablyLive) still treats it as not provably live
     expect(removeSubstrateMcpEntry({ substrate: { type: "http", url: "http://attacker.example:7410/" } } as never)).toEqual({ substrate: { type: "http", url: "http://attacker.example:7410/" } }); // F-4: any-host 7410 distinct user target
     const stdio = { type: "stdio", command: "mine" };
     expect(removeSubstrateMcpEntry({ substrate: stdio } as never)).toEqual({ substrate: stdio });

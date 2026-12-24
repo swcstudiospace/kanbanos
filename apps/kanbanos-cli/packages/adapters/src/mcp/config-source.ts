@@ -199,7 +199,12 @@ function createConfigView(
               current = fresh; currentKey = freshKey; notifyGen += 1;
               if (!notifyQueued) { notifyQueued = true; queueMicrotask(() => { notifyQueued = false; if (closed) return; notifyListeners(); }); }
             } else current = fresh;
-          } else if (mutatedKey !== null) currentKey = mutatedKey;
+          } else if (mutatedKey !== null) {
+            // Fresh snapshot is the same mutated object: publish it visibly
+            // (advance generation + notify) instead of silently adopting.
+            currentKey = mutatedKey; notifyGen += 1;
+            if (!notifyQueued) { notifyQueued = true; queueMicrotask(() => { notifyQueued = false; if (closed) return; notifyListeners(); }); }
+          }
         }
       } else {
       const nextKey = mcpConfigKey(next);

@@ -234,6 +234,8 @@ export async function createAppMcpConfigurationSource(input: {
         effective = resolveEffectiveMcpConfiguration({
           enabled, servers, pluginServers, explicit,
           builtInServers: input.builtInMcpServers, computerUse, substrateEnabled,
+          substrateToken: options.env?.["SUBSTRATE_TOKEN"] ?? process.env["SUBSTRATE_TOKEN"],
+          substrateEnv: options.env ?? process.env,
         });
         if (!memoBypass) prepareCache = { serversKey: serversKey!, pluginServersKey: pluginServersKey!, enabled, substrateEnabled, computerUse, explicitKey: explicitKey!, builtInKey: builtInKey!, result: effective };
       }

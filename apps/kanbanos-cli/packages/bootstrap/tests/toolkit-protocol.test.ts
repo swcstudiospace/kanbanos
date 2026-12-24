@@ -64,10 +64,10 @@ describe("isLiveSubstrateMcpEntryStillPresent (F-3)", () => {
     expect(isLiveSubstrateMcpEntryStillPresent({ type: "http", url: "http://127.0.0.1:9999/" })).toBe(false);
     expect(isLiveSubstrateMcpEntryStillPresent({ type: "http", url: "http://127.0.0.1:7410/" })).toBe(true);
     expect(isLiveSubstrateMcpEntryStillPresent({ type: "http" })).toBe(false); // F-9/F-4: URL-less no-bearer/no-live-status is not provably live
-    expect(isLiveSubstrateMcpEntryStillPresent({ transport: "http", status: "connected" })).toBe(true); // F-6: URL-less connected projection counts still-live
-    expect(isLiveSubstrateMcpEntryStillPresent({ transport: "http", status: "connected", url: "" })).toBe(true); // F-6
+    expect(isLiveSubstrateMcpEntryStillPresent({ transport: "http", status: "connected" })).toBe(false); // URL-less connected projection is transient reconcile lag, not provably live
+    expect(isLiveSubstrateMcpEntryStillPresent({ transport: "http", status: "connected", url: "" })).toBe(false);
     expect(isLiveSubstrateMcpEntryStillPresent({ status: "connected" })).toBe(false); // F-9: no remote transport proves nothing
-    expect(isLiveSubstrateMcpEntryStillPresent({ transport: "http", status: "connecting" })).toBe(true); // F-6
+    expect(isLiveSubstrateMcpEntryStillPresent({ transport: "http", status: "connecting" })).toBe(false); // URL-less connecting is transient lag
     expect(isLiveSubstrateMcpEntryStillPresent({ type: "http", url: "http://127.0.0.1:7410/", command: "x", bearerTokenEnvVar: "SUBSTRATE_TOKEN" })).toBe(true); // F-3: http+command+bearer still live
     expect(isLiveSubstrateMcpEntryStillPresent({ transport: "http", status: "connected", url: "http://127.0.0.1:9999/" })).toBe(false); // parseable distinct URL proves a distinct target
     expect(isLiveSubstrateMcpEntryStillPresent({ bearerTokenEnvVar: "SUBSTRATE_TOKEN" })).toBe(true); // token-bearing proves built-in

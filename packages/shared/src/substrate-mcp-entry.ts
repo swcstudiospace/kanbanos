@@ -12,10 +12,10 @@
  * entry reaches the client-defaulted 7410 target, so removal is fail-closed.
  * A URL-less entry with unspecified/custom transport (headers-only, or a
  * stdio-like entry omitting `type`) proves no remote target and is substrate
- * only via its bearer. `isProvablyLiveSubstrateMcpEntry` applies the SAME
- * URL-less rule (explicit remote transport ⇒ live at defaulted 7410) so direct
- * callers cannot diverge from the removal path; the toolkit wrapper adds its
- * status-based fail-closed layer on top. A stdio command, a command-based
+ * only via its bearer. `isProvablyLiveSubstrateMcpEntry` deliberately does NOT
+ * apply the URL-less rule: a URL-less connected projection may be transient
+ * reconcile lag after a successful revocation reload, so it is not provably
+ * live and must not trigger eviction (callers treat it as safe). A stdio command, a command-based
  * local proxy, or a non-7410 URL under any alternate field name proves a
  * distinct target only when NO alternate URL field (url/serverUrl/endpoint/
  * urlPath — blank fields skipped) targets 7410.
@@ -44,24 +44,41 @@ function hasExplicitRemoteTransport(entry: Record<string, unknown>): boolean {
   const t = entryTransport(entry);
   return t !== undefined && REMOTE_TRANSPORTS.has(t);
 }
-function isSubstrateBearer(entry: Record<string, unknown>): boolean {
+export interface SubstrateTokenMatchOptions {
+  /** Actual SUBSTRATE_TOKEN value(s); a bearer carrying the literal value counts. */
+  readonly tokenValues?: Iterable<string>;
+  /** Env map the MCP client expands; a var alias whose value is the token counts. */
+  readonly envVarValues?: Record<string, string | undefined>;
+}
+function tokenValueMatches(value: string, opts?: SubstrateTokenMatchOptions): boolean {
+  if (opts?.tokenValues) for (const t of opts.tokenValues) if (t && value.includes(t)) return true;
+  if (opts?.envVarValues) {
+    for (const [name, v] of Object.entries(opts.envVarValues)) {
+      if (!v || !(opts.tokenValues && [...opts.tokenValues].includes(v))) continue;
+      if (value.includes(name) || value.includes(`\${${name}}`) || value.includes(`$${name}`)) return true;
+    }
+    if (opts.tokenValues) for (const t of opts.tokenValues) if (t) for (const v of Object.values(opts.envVarValues)) if (v === t && value.includes(v)) return true;
+  }
+  return false;
+}
+function isSubstrateBearer(entry: Record<string, unknown>, opts?: SubstrateTokenMatchOptions): boolean {
   const bearer = entry["bearerTokenEnvVar"];
   if (typeof bearer === "string" && bearer.trim().toUpperCase() === SUBSTRATE_TOKEN_ENV_VAR_NAME) return true;
   // F-82: by value, not header name — any header referencing SUBSTRATE_TOKEN
   // (Authorization/Proxy-Authorization/X-Api-Key/...) counts, as does any
   // bearerTokenEnvVar referencing it (not only the exact name).
   const bearerRef = entry["bearerTokenEnvVar"];
-  if (typeof bearerRef === "string" && /substrate_token/i.test(bearerRef)) return true;
+  if (typeof bearerRef === "string" && (/substrate_token/i.test(bearerRef) || tokenValueMatches(bearerRef, opts))) return true;
   // F-88: any nested shape — headers array-of-pairs, env map key/value, args.
   const visit = (value: unknown, seen: Set<object>): boolean => {
-    if (typeof value === "string") return /substrate_token/i.test(value);
+    if (typeof value === "string") return /substrate_token/i.test(value) || tokenValueMatches(value, opts);
     if (value === null || typeof value !== "object") return false;
     if (seen.has(value)) return false;
     seen.add(value);
     try {
       if (Array.isArray(value)) return value.some((item) => visit(item, seen));
       for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
-        if (/substrate_token/i.test(key) || visit(val, seen)) return true;
+        if (/substrate_token/i.test(key) || tokenValueMatches(key, opts) || visit(val, seen)) return true;
       }
       return false;
     } finally { seen.delete(value); }
@@ -102,7 +119,7 @@ function urlTargetsBuiltIn7410(url: string): boolean {
   return urlTargets7410(url) && urlHostIsLoopback(url);
 }
 
-export function isBuiltInSubstrateMcpEntry(value: unknown): boolean {
+export function isBuiltInSubstrateMcpEntry(value: unknown, opts?: SubstrateTokenMatchOptions): boolean {
   if (value === null || typeof value !== "object") return false;
   const entry = value as Record<string, unknown>;
   const transport = entryTransport(entry);
@@ -114,11 +131,11 @@ export function isBuiltInSubstrateMcpEntry(value: unknown): boolean {
     return false; // F-4/F-7: any other (incl. any-host :7410 / non-7410) URL is a distinct user target
   }
   if (transport === "stdio") return false;
-  if (isSubstrateBearer(entry)) return true;
+  if (isSubstrateBearer(entry, opts)) return true;
   if (hasCommand(entry)) return false;
-  // F-4: URL-less remote entries without a substrate bearer are NOT built-in
-  // (a user server relying on client defaulting must survive toggle-off).
-  return false;
+  // Fail-closed per contract: URL-less explicit remote transport reaches the
+  // client-defaulted 7410 target, so it is built-in even without a bearer.
+  return hasExplicitRemoteTransport(entry);
 }
 
 /** Live-projection predicate: true only when provably a live substrate entry
@@ -127,7 +144,7 @@ export function isBuiltInSubstrateMcpEntry(value: unknown): boolean {
  * reload — the pooled connection may still report connected transiently
  * during reconcile after the config entry was removed — so it must not
  * trigger session eviction/destruction. */
-export function isProvablyLiveSubstrateMcpEntry(value: unknown): boolean {
+export function isProvablyLiveSubstrateMcpEntry(value: unknown, opts?: SubstrateTokenMatchOptions): boolean {
   if (value === null || typeof value !== "object") return false;
   const entry = value as Record<string, unknown>;
   const status = typeof entry["status"] === "string" ? entry["status"].trim().toLowerCase() : undefined;
@@ -136,7 +153,7 @@ export function isProvablyLiveSubstrateMcpEntry(value: unknown): boolean {
   const urls = entryUrls(entry);
   if (urls.length > 0) return urls.some(urlTargetsBuiltIn7410);
   if (transport === "stdio") return false;
-  if (isSubstrateBearer(entry)) return true;
+  if (isSubstrateBearer(entry, opts)) return true;
   if (hasCommand(entry)) return false;
   // F-9: URL-less connected/connecting projections may be transient reconcile
   // lag after a successful revocation reload — not provably live.

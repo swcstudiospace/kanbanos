@@ -377,6 +377,19 @@ export class KanbanOSProtocolAgentServer {
       substrate !== undefined &&
       (substrate.attachStatus(sessionId) ?? []).some((status) => status.state === "attached") &&
       substrate.hasVerifiedAttach?.(sessionId) === true;
+    // Attached but proof expired: wait (bounded) for the in-flight/scheduled
+    // re-verify to land fresh instead of judging untrusted at an expired
+    // moment, reloading the untrusted snapshot, and reporting success while
+    // the entry is absent with no further publish scheduled.
+    if (substrate !== undefined && !isTrustedNow() && (substrate.attachStatus(sessionId) ?? []).some((s) => s.state === "attached")) {
+      const deadline = Date.now() + 10_000;
+      while (!isTrustedNow() && (substrate.attachStatus(sessionId) ?? []).some((s) => s.state === "attached") && Date.now() < deadline) {
+        await new Promise((resolve) => { const t = setTimeout(resolve, 25); t.unref?.(); });
+      }
+      if ((substrate.attachStatus(sessionId) ?? []).some((s) => s.state === "attached") && !isTrustedNow()) {
+        throw new Error(`refreshSessionMcpTrust: verified attach expired for session ${sessionId}; retry`);
+      }
+    }
     const trustedAtEntry = isTrustedNow();
     // F-63: await the disconnect before the reload and surface its failure —
     // fire-and-forget could leave the pooled connection usable through the
@@ -441,6 +454,9 @@ export class KanbanOSProtocolAgentServer {
         await new Promise((resolve) => { const t = setTimeout(resolve, 25); t.unref?.(); });
       }
       if (isTrustedNow()) { await reloadBounded(); return; } // F-38: re-trust needs a fresh reload so the entry is re-prepared, not absent/stale
+    }
+    if ((substrate.attachStatus(sessionId) ?? []).some((s) => s.state === "attached") && !isTrustedNow()) {
+      throw new Error(`refreshSessionMcpTrust: verified attach expired for session ${sessionId}; retry`);
     }
     if (typeof record.app.listMcpServers !== "function") {
       throw new Error(`refreshSessionMcpTrust: listMcpServers unavailable; cannot verify substrate revocation for session ${sessionId}`);

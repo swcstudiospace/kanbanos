@@ -241,6 +241,8 @@ export function resolveEffectiveMcpConfiguration(input: {
   computerUse?: boolean;
   /** Spec §7: `true` (entrypoint reports it only on a fresh HMAC-verified attach) merges the bearer-less 7410 entry at lowest precedence; `false` removes 7410 entries; absent merges/removes nothing. */
   substrateEnabled?: boolean;
+  substrateToken?: string;
+  substrateEnv?: Record<string, string | undefined>;
 }): { configuredServers: Record<string, McpServerConfig>; mcp: McpConfigurationSnapshot } {
   // F-51: JS callers may pass null/non-object server maps; `"substrate" in null` and
   // spreading nullish values throw. Normalize every map to a plain object (or absent) once.
@@ -319,7 +321,7 @@ export function resolveEffectiveMcpConfiguration(input: {
   // entry the bearer is the only eviction signal, so stripping first would
   // make isBuiltInSubstrateMcpEntry return false and keep the entry.
   if (input.substrateEnabled === false) {
-    const cleaned = removeSubstrateMcpEntry(configured);
+    const cleaned = removeSubstrateMcpEntry(configured, { tokenValues: [input.substrateToken ?? (input.substrateEnv ?? process.env)["SUBSTRATE_TOKEN"] ?? process.env["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""), envVarValues: input.substrateEnv ?? process.env });
     for (const key of Object.keys(configured)) {
       if (!(key in cleaned)) delete configured[key];
     }
@@ -344,9 +346,13 @@ export function resolveEffectiveMcpConfiguration(input: {
   // referencing substrate_token is dropped; a header pair losing its value
   // is dropped whole. Plain data is rebuilt (caller objects never mutated);
   // non-plain/cyclic nodes are kept by reference.
+  const substrateEnvMap = input.substrateEnv ?? process.env;
+  const substrateTokenValues = [input.substrateToken ?? substrateEnvMap["SUBSTRATE_TOKEN"] ?? process.env["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== "");
+  const substrateAliasNames = Object.entries(substrateEnvMap).filter(([, v]) => v !== undefined && substrateTokenValues.includes(v)).map(([k]) => k);
+  const referencesSubstrateToken = (s: string): boolean => /substrate_token/i.test(s) || substrateTokenValues.some((t) => s.includes(t)) || substrateAliasNames.some((n) => s.includes(n));
   type Scrub = { keep: true; value: unknown; changed: boolean; lost: boolean } | { keep: false; changed: true; lost: boolean };
   const scrubValue = (value: unknown, seen: Set<object>): Scrub => {
-    if (typeof value === "string") return /substrate_token/i.test(value) ? { keep: false, changed: true, lost: true } : { keep: true, value, changed: false, lost: false };
+    if (typeof value === "string") return referencesSubstrateToken(value) ? { keep: false, changed: true, lost: true } : { keep: true, value, changed: false, lost: false };
     if (value === null || typeof value !== "object") return { keep: true, value, changed: false, lost: false };
     if (seen.has(value)) return { keep: true, value, changed: false, lost: false };
     seen.add(value);
@@ -370,7 +376,7 @@ export function resolveEffectiveMcpConfiguration(input: {
       let changed = false;
       let lost = false;
       for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
-        if (/substrate_token/i.test(key)) { changed = true; lost = true; continue; }
+        if (referencesSubstrateToken(key)) { changed = true; lost = true; continue; }
         const r = scrubValue(val, seen);
         if (!r.keep) { changed = true; lost = true; continue; }
         out[key] = r.value;

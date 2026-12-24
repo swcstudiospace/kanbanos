@@ -187,11 +187,15 @@ function sleep(ms: number): Promise<void> {
  *  URLs with embedded credentials, POSTGRES_URL/REDIS_URL, *_CONNECTION_URI /
  *  *_URI), so only known-benign runtime keys (paths, locale, temp) pass. */
 const PHOENIX_ENV_ALLOWLIST = new Set([
-  "PATH", "HOME", "USER", "LOGNAME", "LANG", "LANGUAGE", "TZ", "TERM", "COLORTERM",
-  "TMPDIR", "TEMP", "TMP", "SHELL", "HOSTNAME", "NODE_ENV",
-  "SYSTEMROOT", "WINDIR", "PATHEXT", "COMSPEC", "USERPROFILE", "HOMEDRIVE", "HOMEPATH",
-  "APPDATA", "LOCALAPPDATA", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE",
-  "PROCESSOR_IDENTIFIER", "OS", "SSL_CERT_FILE", "SSL_CERT_DIR",
+  "PATH", "HOME", "LANG", "LANGUAGE", "TZ", "TERM", "COLORTERM",
+  "TMPDIR", "TEMP", "TMP", "NODE_ENV",
+  "SYSTEMROOT", "WINDIR", "PATHEXT", "COMSPEC",
+  "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "OS",
+]);
+const PHOENIX_LC_ALLOWLIST = new Set([
+  "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "LC_TIME", "LC_NUMERIC", "LC_MONETARY",
+  "LC_COLLATE", "LC_PAPER", "LC_NAME", "LC_ADDRESS", "LC_TELEPHONE",
+  "LC_MEASUREMENT", "LC_IDENTIFICATION",
 ]);
 /** F-10/F-6: bearer material must never travel in argv (spec forbids); reject at construction/spawn. */
 const PHOENIX_ARGS_BEARER_PATTERN = /bearer|authorization|KANBANOS_SWARM_BEARER_TOKEN|substrate[\s_-]*token/i;
@@ -313,7 +317,12 @@ function scrubbedBaseEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(base)) {
     const upper = key.toUpperCase();
-    if (PHOENIX_ENV_ALLOWLIST.has(upper) || upper.startsWith("LC_")) env[key] = value;
+    const isLc = PHOENIX_LC_ALLOWLIST.has(upper);
+    if (!PHOENIX_ENV_ALLOWLIST.has(upper) && !isLc) continue;
+    if (value === undefined || value.length > 4096 || /[\u0000-\u001F\u007F]/.test(value)) continue;
+    if (isLc && !/^[A-Za-z0-9@._-]+$/.test(value)) continue;
+    if (/^[a-z][a-z0-9+.-]*:\/\/[^/\s@]+@/i.test(value)) continue;
+    env[key] = value;
   }
   return env;
 }
