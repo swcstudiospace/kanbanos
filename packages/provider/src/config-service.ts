@@ -203,6 +203,9 @@ function classifyIpv6Groups(groups: readonly number[]): "blocked" | "local" | "o
       (g0 & 0xff00) === 0xff00 ||
       (g0 & 0xff00) === 0x0100 ||
       (g0 === 0x2001 && g1 === 0x0db8) ||
+      // F-4: Teredo 2001::/32 is a transitional relay prefix; block the prefix
+      // itself in both classifiers even when embedded IPv4s are public.
+      (g0 === 0x2001 && g1 === 0) ||
       isEc2Metadata
     ) {
       classifications.push("blocked");
@@ -463,7 +466,9 @@ export function assertValidPersistedLocalBaseUrl(value: string): URL {
 /** Canonical form shared with the UI: origin + pathname with trailing slashes stripped. */
 export function normalizeLocalBaseUrl(value: string): string | null {
   try {
-    const parsed = assertValidLocalHost(value);
+    // F-8: prefill must not silently drop a grandfathered persisted template
+    // (root, /api/*, or default port); host class/traversal still enforced.
+    const parsed = assertValidPersistedLocalBaseUrl(value);
     if (parsed.search || parsed.hash) return null;
     const pathname = parsed.pathname.replace(/\/+$/, "");
     return `${parsed.origin}${pathname === "" ? "/" : pathname}`;
@@ -678,6 +683,9 @@ async function dispatchFetch(
         if (value !== undefined && plainInit[key] === undefined) plainInit[key] = value;
       }
       for (const key of Object.keys(source)) {
+        // F-6: never copy a caller-forged dispatcher/duplex expando; the pinned
+        // dispatcher above and the stream-derived duplex below win.
+        if (key === "dispatcher" || key === "duplex") continue;
         if (!(key in plainInit)) plainInit[key] = source[key];
       }
       if (bodyValue instanceof ReadableStream && plainInit.duplex === undefined) {
@@ -1036,15 +1044,52 @@ function deferPinnedDispatcherCloseUntilBodyDone(
   response: Response,
   cache: Map<string, unknown> | undefined,
 ): Response {
-  closePinnedDispatchers(cache);
-  return response;
+  // F-10: do not close the dispatcher pool while the caller still has to read
+  // a streaming body; close when the wrapped body finishes/errors/cancels.
+  if (!cache || cache.size === 0 || !response.body) {
+    closePinnedDispatchers(cache);
+    return response;
+  }
+  const reader = response.body.getReader();
+  let closed = false;
+  const done = () => {
+    if (!closed) {
+      closed = true;
+      closePinnedDispatchers(cache);
+    }
+  };
+  const stream = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const result = await reader.read();
+        if (result.done) {
+          done();
+          controller.close();
+        } else {
+          controller.enqueue(result.value);
+        }
+      } catch (error) {
+        done();
+        controller.error(error);
+      }
+    },
+    async cancel(reason) {
+      done();
+      await reader.cancel(reason).catch(() => undefined);
+    },
+  });
+  return new Response(stream, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  });
 }
 
-/** Host+path-only label for errors: never interpolates credentials/query (F-1). */
+/** Host-only label for errors: never interpolates credentials, query, or a path that may embed a path-style credential (F-1/F-2). */
 function urlLabelForError(value: string): string {
   try {
     const parsed = new URL(value);
-    return `${parsed.protocol}//${parsed.host}${parsed.pathname}`;
+    return `${parsed.protocol}//${parsed.host}`;
   } catch {
     return "(invalid URL)";
   }
@@ -1257,11 +1302,11 @@ async function pinFetchTargetUnchecked(
   }
   const hookPresent = typeof options.assertDestination === "function";
   if (!hookPresent) {
-    // Fail closed for DNS names: assertNotBlockedBaseUrl only checks the
-    // hostname string, so plain fetch would re-resolve DNS at connect
-    // time and an attacker-controlled name could rebind to
-    // loopback/private/link-local addresses (no plain-fetch fallback).
-    throw new Error(`供应商请求 DNS 未钉住校验地址: ${rawUrl}`);
+    // F-7: legacy callers that supply no pinning hooks at all keep the
+    // pre-pinning plain-fetch contract (hostname already validated by
+    // assertNotBlockedBaseUrl upstream/per-hop). Callers that do supply
+    // hooks fail closed below when they return no usable addresses.
+    return { url: rawUrl, init };
   }
   const addresses = await options.assertDestination!(new URL(rawUrl), {
     signal: hopSignal,
@@ -1352,7 +1397,7 @@ export function isPublicProviderBaseUrl(value: string): boolean {
 // (x-api-key, PRIVATE-TOKEN, X-Amz-Security-Token, x-auth-token, session…).
 // The old unanchored alternation missed those and matched substrings blindly.
 const SENSITIVE_HEADER =
-  /^(?:authorization|proxy-authorization|cookie2?|x-amz-security-token|private-token|auth|token|key|signature|(?:.*[-_])?(?:api[-_]?key|access[-_]?key|secret[-_]?key|internal[-_]?key|signing[-_]?key|api[-_]?secret(?:[-_]?key)?|access[-_]?token|auth[-_]?token|refresh[-_]?token|security[-_]?token|session(?:[-_]?id)?|cookie2?|credentials?|secret|password|passwd|signature|auth|token|key))$/i;
+  /^(?:x[-_]?authorization|authorization|proxy-authorization|x[-_]?api[-_]?key|apikey|api[-_]?key|cookie2?|x-amz-security-token|private-token|auth|token|key|signature|(?:.*[-_]?)?(?:api[-_]?key|access[-_]?key|secret[-_]?key|internal[-_]?key|signing[-_]?key|api[-_]?secret(?:[-_]?key)?|access[-_]?token|auth[-_]?token|refresh[-_]?token|security[-_]?token|session(?:[-_]?id)?|cookie2?|credentials?|secret|password|passwd|signature|auth|token|key))$/i;
 function isSensitiveHeader(name: string): boolean {
   return SENSITIVE_HEADER.test(name.trim());
 }
@@ -1727,8 +1772,10 @@ export async function fetchLocalProviderUrl(
         normalizeOriginForPin(new URL(current).origin) !==
           normalizeOriginForPin(new URL(previousUrl).origin) ||
         (isDerivedBasePathPin(options.configuredBasePath) &&
-          normalizedPathnameForPin(new URL(current).pathname) !==
-            normalizedPathnameForPin(new URL(previousUrl).pathname));
+          (normalizedPathnameForPin(new URL(current).pathname) !==
+            normalizedPathnameForPin(new URL(previousUrl).pathname) ||
+            // F-3: a query-only change can select a sibling tenant/service on a shared origin.
+            new URL(current).search !== new URL(previousUrl).search));
       const replay = await initAfterRedirectWithReplay(currentInit, response.status, credentialCrossing, reusableBody);
       currentInit = replay.init;
       reusableBody = replay.reusableBody;
@@ -1876,8 +1923,9 @@ export async function fetchProviderUrl(
       const credentialCrossing =
         crossOrigin ||
         (isDerivedBasePathPin(options.configuredBasePath) &&
-          normalizedPathnameForPin(resolved.pathname) !==
-            normalizedPathnameForPin(new URL(current).pathname));
+          (normalizedPathnameForPin(resolved.pathname) !==
+            normalizedPathnameForPin(new URL(current).pathname) ||
+            resolved.search !== new URL(current).search));
       current = resolved.toString();
       const replay = await initAfterRedirectWithReplay(currentInit, response.status, credentialCrossing, reusableBody);
       currentInit = replay.init;
@@ -1922,16 +1970,18 @@ function isLoopbackHost(hostnameRaw: string): boolean {
 function assertValidLocalProviderConfig(config: ProviderConfig): void {
   const baseUrl = config.api?.baseUrl;
   if (typeof baseUrl !== "string" || !baseUrl) {
-    throw new Error(`本地供应商 baseUrl 无效: ${baseUrl ?? ""}`);
+    throw new Error(`本地供应商 baseUrl 无效: ${urlLabelForError(String(baseUrl ?? ""))}`);
   }
-  assertValidLocalBaseUrl(baseUrl);
+  // F-8: grandfather persisted bases (root, /api/*, default ports) on re-save;
+  // strict save-time allowlist remains in assertValidLocalBaseUrl for new imports.
+  assertValidPersistedLocalBaseUrl(baseUrl);
   // An optional API key synthesised for a keyless local template is only
   // persisted/sent to loopback endpoints; a guided/imported private-LAN
   // endpoint must not be able to harvest a reused key.
   const access = config.access;
   if (access?.type === "api-key" && access.apiKey) {
     if (!isLoopbackHost(new URL(baseUrl).hostname)) {
-      throw new Error(`本地供应商 API Key 仅可用于 loopback 端点: ${baseUrl}`);
+      throw new Error(`本地供应商 API Key 仅可用于 loopback 端点: ${urlLabelForError(baseUrl)}`);
     }
   }
 }

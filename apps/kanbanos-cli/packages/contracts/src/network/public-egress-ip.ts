@@ -49,6 +49,9 @@ const BLOCKED_IP_RANGES: BlockedIpRange[] = [
   // already blocks it — keep both classifiers in agreement (F-6).
   { address: "0100::", family: "ipv6", prefix: 8, reason: "discard-only IPv6 address" },
   { address: "2001:db8::", family: "ipv6", prefix: 32, reason: "documentation IPv6 address" },
+  // F-4: Teredo 2001:0000::/32 transitional relay prefix — block in both
+  // classifiers even when embedded server/client IPv4s are public.
+  { address: "2001::", family: "ipv6", prefix: 32, reason: "Teredo transitional IPv6 address" },
 ];
 
 const BLOCKED_PUBLIC_EGRESS_RANGES = BLOCKED_IP_RANGES.map((range) => {

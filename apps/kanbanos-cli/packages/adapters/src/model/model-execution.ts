@@ -518,6 +518,10 @@ export class AiSdkModelExecution {
             // from the pinned origin, so it must never fall through as a
             // public DNS name (cf. public-egress-policy).
             const looksLocal =
+              // F-5: fail closed (never reclassify as public) for single-label
+              // names and encoded-traversal bases that failed local validation.
+              (!isIpv6 && !host.includes(".") && getIpAddressVersion(ipHost) === 0) ||
+              hasEncodedTraversalForPin(configured.pathname) ||
               host.includes("%") ||
               host === "localhost" ||
               host.endsWith(".localhost") ||
@@ -717,8 +721,11 @@ export class AiSdkModelExecution {
                         const bodyValue = src.body ?? undefined;
                         if (bodyValue != null) plain.body = bodyValue;
                         for (const key of Object.keys(src)) {
+                          // F-6: never preserve a caller-forged dispatcher/duplex expando.
+                          if (key === "dispatcher" || key === "duplex") continue;
                           if (!(key in plain)) plain[key] = src[key];
                         }
+                        if (src.dispatcher !== undefined) plain.dispatcher = src.dispatcher;
                         if (bodyValue instanceof ReadableStream && plain.duplex === undefined) {
                           plain.duplex = "half";
                         }

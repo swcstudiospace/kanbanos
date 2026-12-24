@@ -96,6 +96,8 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
   useEffect(() => {
     if (clickHandledSelectionRef.current === selectedTemplateId) return;
     setBaseUrlValue("");
+    // F-9: a key typed for provider A must never be sent with provider B.
+    setApiKeyValue("");
   }, [selectedTemplateId]);
 
   const providerSettingsState = providerSettingsRead.state;
@@ -435,6 +437,8 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
                 onClick={() => {
                   clickHandledSelectionRef.current = template.templateId;
                   setSelectedTemplateId(template.templateId);
+                  // F-9: clear any key typed for the previously selected provider.
+                  setApiKeyValue("");
                   // 预填模板的已配置端点：本地模板仅在模板值通过本地校验时预填，
                   // 模板没有 baseUrl 时留空让用户填写，不再静默回退到 11434 默认端口；
                   // 非本地模板预填其模板默认 baseUrl（字段不展示时不发送）。

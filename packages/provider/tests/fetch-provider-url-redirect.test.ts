@@ -209,7 +209,8 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     );
     expect(createPinnedDispatcher).toHaveBeenCalledTimes(1);
     expect(pinnedFetch.mock.calls[0]?.[0]).toBe("https://provider.example.com/v1");
-    expect(close).toHaveBeenCalledTimes(1);
+    // F-10: dispatcher is not closed until the streaming body is read.
+    expect(close).toHaveBeenCalledTimes(0);
     await expect(response.text()).resolves.toBe("ok");
     expect(response.bodyUsed).toBe(true);
     expect(close).toHaveBeenCalledTimes(1);
