@@ -405,6 +405,13 @@ export class AiSdkModelExecution {
       }
       const parsed = new URL(url);
       if (parsed.username || parsed.password) throw new Error("供应商请求 URL 无效");
+      // F-4: reject encoded traversal/control/`;`-param segments for every
+      // request (local and public alike) at this pin, mirroring
+      // fetchLocalProviderUrl/fetchProviderUrl instead of relying on a
+      // first-segment check that ignored `;` params and %00 controls.
+      if (hasEncodedTraversalForPin(parsed.pathname)) {
+        throw new Error(`供应商请求 path 无效: ${parsed.protocol}//${parsed.host}`);
+      }
       // F-11: a Duo candidate whose origin is not https://gitlab.com fails
       // closed instead of falling back to plain Anthropic fetch with the PAT.
       if (isGitLabDuoCandidate && !isGitLabDuoWrapper) {
@@ -476,9 +483,11 @@ export class AiSdkModelExecution {
             } catch {
               throw new Error(`供应商请求 path 无效: ${parsed.protocol}//${parsed.host}`);
             }
+            const bareFirstSegment = firstSegment.split(";")[0] ?? firstSegment;
             if (
-              firstSegment === "." ||
-              firstSegment === ".." ||
+              bareFirstSegment === "." ||
+              bareFirstSegment === ".." ||
+              /[\u0000-\u001f\u007f]/.test(firstSegment) ||
               firstSegment.includes("/") ||
               firstSegment.includes("\\")
             ) {
@@ -577,7 +586,32 @@ export class AiSdkModelExecution {
         ? normalizeProviderOrigin(configuredOrigin)
         : undefined;
       if (isLocal && parsedOrigin !== pinnedOrigin) {
-        throw new Error(`本地供应商请求 origin 与配置不一致: ${parsed.origin}`);
+        // F-3: an SDK-built https URL for a persisted http local base is a
+        // scheme *upgrade* on the same host/port — accept it and re-pin to
+        // the parsed origin so downstream validation agrees. A downgrade
+        // (https configured -> http requested) or any host/port change
+        // still fails closed, distinguished from the plain-fetch past.
+        let upgraded = false;
+        if (configuredOrigin) {
+          try {
+            const configuredParsed = new URL(configuredOrigin);
+            const sameHostPort =
+              normalizeProviderOrigin(configuredParsed.origin).replace(/^[^:]+:/, "") ===
+                parsedOrigin.replace(/^[^:]+:/, "") &&
+              configuredParsed.hostname.endsWith("") &&
+              configuredParsed.port === parsed.port;
+            upgraded =
+              sameHostPort &&
+              configuredParsed.protocol === "http:" &&
+              parsed.protocol === "https:";
+          } catch {
+            upgraded = false;
+          }
+        }
+        if (!upgraded) {
+          throw new Error(`本地供应商请求 origin 与配置不一致: ${parsed.origin}`);
+        }
+        configuredOrigin = parsedOrigin;
       }
       // Non-local: the SDK-built request URL must stay on the configured
       // origin; locality from baseURL alone must not let a rewritten URL
@@ -691,6 +725,11 @@ export class AiSdkModelExecution {
                 }));
                 return new undici.Agent({
                   connect: {
+                    // F-14: ask the connector for happy-eyeballs family
+                    // selection over the full pinned set so an unreachable
+                    // first (e.g. IPv6) candidate falls back to the next
+                    // pinned address instead of a single-address timeout.
+                    autoSelectFamily: true,
                     lookup: (
                       _hostname: string,
                       lookupOptions: { all?: boolean; family?: number; hints?: number },

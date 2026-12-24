@@ -141,10 +141,27 @@ function normalizeHostname(hostname: string): string {
   // F-12: normalizeIpAddressLiteral lowercases and strips trailing FQDN
   // dots (so METADATA.GOOGLE.INTERNAL. hits the exact-name block); also
   // fold %25 to % so zone-id detection is encoding-independent.
-  return normalizeIpAddressLiteral(hostname).replace(/%25/gi, "%");
+  // F-2: fold repeatedly until stable and fully percent-decode, so
+  // double-encoded forms (`evil%2525.local` -> `evil%.local`,
+  // `evil%2elocal` -> `evil.local`) cannot diverge from the suffix/zone
+  // checks below while a downstream decoder expands them further.
+  let normalized = normalizeIpAddressLiteral(hostname);
+  for (let i = 0; i < 8; i += 1) {
+    const folded = normalized.replace(/%25/gi, "%");
+    try {
+      const decoded = decodeURIComponent(folded);
+      if (decoded === normalized) break;
+      normalized = decoded;
+    } catch {
+      if (folded === normalized) break;
+      normalized = folded;
+    }
+  }
+  return normalizeIpAddressLiteral(normalized);
 }
 
-export function getBlockedHostnameReason(hostname: string): string | undefined {
+export function getBlockedHostnameReason(rawHostname: string): string | undefined {
+  const hostname = normalizeHostname(rawHostname);
   // F-6/F-17: any zone-id suffix (IPv6 included) fails closed — a zoned
   // literal dials via the zone interface, outside the pinned address set,
   // even when the bare address classifies as public in contracts.
@@ -155,7 +172,14 @@ export function getBlockedHostnameReason(hostname: string): string | undefined {
   // domains / the local resolver and are not public FQDNs. Dotless
   // numeric labels report IP version 4 in contracts (F-16), so key on
   // the label shape (no dot, no colon), not on version===0.
-  if (!hostname.includes(".") && !hostname.includes(":")) {
+  // F-5: a dotless numeric IPv4 (e.g. `134744072` = 8.8.8.8) parses as an
+  // IP in contracts, so it is not a single-label DNS name; its block
+  // reason is decided by the IP classifier, not this hostname policy.
+  if (
+    !hostname.includes(".") &&
+    !hostname.includes(":") &&
+    getIpAddressVersion(hostname) === 0
+  ) {
     return `HTTP public egress blocked single-label hostname ${hostname}`;
   }
   // Exact metadata names and private-LAN suffixes (incl. ".home", F-7) are blocked.

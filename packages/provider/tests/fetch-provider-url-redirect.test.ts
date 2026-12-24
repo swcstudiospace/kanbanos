@@ -534,7 +534,7 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     ).rejects.toThrow("已被消费");
   });
 
-  it("preserves credentials/body on same-origin local path/query redirects (F-10)", async () => {
+  it("strips credentials/body on same-origin local path/query redirects under a bare /v1 base (F-11)", async () => {
     const seen: { auth: (string | null)[]; bodies: string[] } = { auth: [], bodies: [] };
     let hop = 0;
     globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
@@ -555,8 +555,11 @@ describe("fetchProviderUrl streaming redirect replay", () => {
       { configuredBasePath: "/v1" },
     );
     expect(response.status).toBe(200);
-    expect(seen.auth).toEqual(["Bearer secret", "Bearer secret"]);
-    expect(seen.bodies).toEqual(["payload", "payload"]);
+    // F-11: a bare single-segment `/v1` base is a shared family, not a
+    // service boundary, so a path/query-changing hop is a credential
+    // crossing even under the configured base.
+    expect(seen.auth).toEqual(["Bearer secret", null]);
+    expect(seen.bodies).toEqual(["payload", ""]);
   });
 
   it("fails closed for a non-local DNS name with no assertDestination hook, and with a dispatcher factory and no assertDestination (F-1/F-2)", async () => {

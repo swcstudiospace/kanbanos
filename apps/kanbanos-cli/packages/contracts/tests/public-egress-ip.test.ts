@@ -98,6 +98,39 @@ describe("public egress IP classifier", () => {
     });
   });
 
+  it("keeps trailing dots on IPv6 literals and shorthand grammar strict (F-1/F-5)", () => {
+    // F-1: `fe80::1.` must not canonicalize to fe80::1.
+    expect(getPublicEgressIpBlockReason("fe80::1.")).toMatchObject({
+      reason: "unparseable IPv6 address",
+    });
+    expect(getIpAddressVersion("fe80::1.")).toBe(6);
+    // F-5: plain hex words are DNS labels, not IPv4 shorthand candidates.
+    expect(getIpAddressVersion("deadbeef")).toBe(0);
+    expect(getIpAddressVersion("1e2")).toBe(0);
+    expect(getIpAddressVersion("134744072")).toBe(4);
+  });
+
+  it("keeps embedded/unspecified and special-purpose ranges in agreement (F-6/F-7)", () => {
+    expect(getPublicEgressIpBlockReason("::ffff:0:0")).toMatchObject({
+      reason: expect.any(String),
+    });
+    expect(getPublicEgressIpBlockReason("::a9fe:a9fe")).toMatchObject({
+      reason: "link-local IPv4 address",
+    });
+    expect(getPublicEgressIpBlockReason("192.0.0.170")).toMatchObject({
+      reason: "IETF protocol assignment IPv4 address",
+    });
+    expect(getPublicEgressIpBlockReason("198.19.0.1")).toMatchObject({
+      reason: "benchmark IPv4 address",
+    });
+    expect(getPublicEgressIpBlockReason("224.0.0.1")).toMatchObject({
+      reason: "multicast IPv4 address",
+    });
+    expect(getPublicEgressIpBlockReason("239.0.0.1")).toMatchObject({
+      reason: "multicast IPv4 address",
+    });
+  });
+
   it("rejects dotted-tail misparses (F-4)", () => {
     expect(getPublicEgressIpBlockReason("1:2:3:4:5:6:1.2.3.4.5")).toMatchObject({
       reason: "unparseable IPv6 address",

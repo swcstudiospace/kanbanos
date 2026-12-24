@@ -100,7 +100,12 @@ function parseIpv4Groups(hostname: string): readonly number[] | null {
   // Canonicalize IPv4 shorthand (octal/hex/integer/short forms) via the
   // WHATWG URL parser before decimal parsing (F-3 anticipated this class):
   // `0177.0.0.1` must classify as 127.0.0.1, not decimal 177.0.0.1.
-  if (/^[0-9a-fx.]+$/i.test(candidate)) {
+  // F-5: mirror contracts' shorthand grammar so hex words (`deadbeef`,
+  // `1e2`) stay DNS labels in both classifiers, never IP candidates.
+  if (
+    candidate !== "" &&
+    candidate.split(".").every((part) => /^(?:0x[0-9a-f]+|[0-9]+)$/i.test(part))
+  ) {
     try {
       const canonical = new URL(`http://${candidate}`).hostname.toLowerCase().replace(/\.+$/, "");
       if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(canonical)) candidate = canonical;
@@ -692,7 +697,9 @@ async function dispatchFetch(
       const source = init as Request & Record<string, unknown>;
       const plainInit: RequestInit & Record<string, unknown> = {
         method: source.method,
-        headers: source.headers,
+        // F-10: copy headers so pinnedFetch cannot mutate the caller's
+        // shared Headers instance through the flattened init.
+        headers: new Headers(source.headers),
         signal: source.signal ?? undefined,
         redirect: source.redirect,
         credentials: source.credentials,
@@ -829,7 +836,14 @@ function normalizeProviderInit(
     // force `manual` before dispatch (or pass through), and pin/rebuild
     // hops may rebuild the init, so every streaming body is spool-wrapped
     // here instead of trusting the caller-supplied redirect value.
-    if (plain.body instanceof ReadableStream && method !== "GET" && method !== "HEAD") {
+    // F-9: an undefined method with a stream body is a body-bearing
+    // request by intent (fetch would default it to GET and error), so
+    // spool it too instead of keying only on an explicit method.
+    if (
+      plain.body instanceof ReadableStream &&
+      method !== "GET" &&
+      method !== "HEAD"
+    ) {
       const wrapped = wrapStreamBodyForReplay(plain.body as ReadableStream<Uint8Array>);
       return {
         init: { ...plain, body: wrapped.body, duplex: "half" } as RequestInit & { duplex: "half" },
@@ -1238,6 +1252,11 @@ async function pinFetchTargetUnchecked(
       !options.createPinnedDispatcher
     ) {
       const returned = await options.assertDestination(new URL(rawUrl), { signal: hopSignal });
+      // F-8: an explicit empty address set fails closed like the
+      // dispatcher/localhost branch; only a void validate-only hook passes.
+      if (returned !== undefined && returned.length === 0) {
+        throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
+      }
       // Validate-only void passes (bare localhost is OS loopback), but any
       // addresses the hook did return must be loopback only — a hook
       // returning a LAN address must not be silently ignored here.
@@ -1641,7 +1660,14 @@ function hopDeadlineSignal(init: RequestInit): AbortSignal | undefined {
 function isDerivedBasePathPin(configuredBasePath: string | undefined): boolean {
   if (configuredBasePath === undefined) return true;
   const decoded = decodePathFully(configuredBasePath);
-  return decoded === null || decoded.replace(/\/+$/, "") === "";
+  if (decoded === null) return true;
+  const base = decoded.replace(/\/+$/, "");
+  // F-11: a bare single-segment base (`/v1`, `/api`, `/anthropic`) is a
+  // shared inference family, not a tenant/service boundary — a sibling
+  // admin operation under it (`/v1/chat` -> `/v1/admin-action`) must be a
+  // credential crossing like a derived pin. Only a multi-segment base
+  // (e.g. `/tenant/v1`) establishes the deeper boundary.
+  return base === "" || /^\/[^/]+$/.test(base);
 }
 
 function normalizedPathnameForPin(pathname: string): string {

@@ -91,9 +91,19 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
   // clear a stale baseUrlValue instead of silently reusing it.
   // F-11: key the guard by selection id, not a consumed-once boolean, so a
   // StrictMode double-effect second run still skips clearing the prefill.
-  const clickHandledSelectionRef = useRef<string | null>(null);
+  const clickHandledSelectionRef = useRef<string | null | undefined>(undefined);
+  const previousSelectionRef = useRef<string | null>(null);
   useEffect(() => {
-    if (clickHandledSelectionRef.current === selectedTemplateId) return;
+    // F-12: consume the click-handled marker once and reset it; track the
+    // previous selection so a StrictMode double-effect rerun (prev ===
+    // current) cannot clear the click prefill, while a later
+    // keyboard/programmatic (re)selection of the same id does clear.
+    if (previousSelectionRef.current === selectedTemplateId) return;
+    previousSelectionRef.current = selectedTemplateId;
+    if (clickHandledSelectionRef.current === selectedTemplateId) {
+      clickHandledSelectionRef.current = undefined;
+      return;
+    }
     setBaseUrlValue("");
     // F-9: a key typed for provider A must never be sent with provider B.
     setApiKeyValue("");

@@ -61,7 +61,21 @@ const BLOCKED_PUBLIC_EGRESS_RANGES = BLOCKED_IP_RANGES.map((range) => {
 });
 
 export function normalizeIpAddressLiteral(value: string): string {
-  return value.toLowerCase().replace(/\.+$/, "").replace(/^\[|\]$/g, "");
+  // F-1: trailing-dot stripping is an FQDN rule for names/IPv4 only. A
+  // colon-bearing (IPv6) value keeps its dots: `fe80::1.` is not the same
+  // host identity as `fe80::1` (URL hostnames preserve the dot, and the
+  // dotted group must fail IPv6 parsing instead of canonicalizing away).
+  const lowered = value.toLowerCase();
+  const undotted = lowered.includes(":") ? lowered : lowered.replace(/\.+$/, "");
+  return undotted.replace(/^\[|\]$/g, "");
+}
+
+/** F-5: IPv4-shorthand candidate grammar — each dot part is decimal/octal digits or a 0x-prefixed hex number. Plain hex words (`deadbeef`, `1e2`) are DNS labels, never IP candidates. */
+function isIpv4ShorthandCandidate(value: string): boolean {
+  return (
+    value !== "" &&
+    value.split(".").every((part) => /^(?:0x[0-9a-f]+|[0-9]+)$/i.test(part))
+  );
 }
 
 /** Shared zone-stripping parse used by both helpers so they agree on zone-id literals. */
@@ -87,7 +101,7 @@ function parseIpLiteral(value: string): {
   // serializes them to a dotted quad (F-3). Restrict to the shorthand
   // alphabet so ordinary DNS names are never rewritten.
   let bare = zoneless;
-  if (/^[0-9a-fx.]+$/i.test(bare)) {
+  if (isIpv4ShorthandCandidate(bare)) {
     try {
       const canonical = new URL(`http://${bare}`).hostname.toLowerCase().replace(/\.+$/, "");
       if (isIP(canonical) === 4) {
@@ -147,7 +161,7 @@ export function getPublicEgressIpBlockReason(value: string): PublicEgressIpBlock
  */
 function parseDottedTailOctets(tail: string): readonly number[] | null {
   let candidate = tail;
-  if (/^[0-9a-fx.]+$/i.test(candidate)) {
+  if (isIpv4ShorthandCandidate(candidate)) {
     try {
       const canonical = new URL(`http://${candidate}`).hostname.toLowerCase().replace(/\.+$/, "");
       if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(canonical)) candidate = canonical;
