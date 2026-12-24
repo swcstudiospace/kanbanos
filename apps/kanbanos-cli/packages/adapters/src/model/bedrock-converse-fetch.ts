@@ -585,6 +585,10 @@ function parseEventStreamFrame(frame: Uint8Array): BedrockFrame | undefined {
   verifyBedrockFrameCrc(frame);
   const headersLen = frame[4]! * 2 ** 24 + frame[5]! * 2 ** 16 + frame[6]! * 2 ** 8 + frame[7]!;
   const headersEnd = 12 + headersLen;
+  // F-35: reject a CRC-valid frame whose headers area overruns the frame.
+  if (headersEnd < 12 || headersEnd > frame.length - 4) {
+    throw new Error("Malformed Amazon Bedrock event-stream frame: headers length overruns frame");
+  }
   let offset = 12;
   let eventType = "";
   let messageType = "";
@@ -592,14 +596,18 @@ function parseEventStreamFrame(frame: Uint8Array): BedrockFrame | undefined {
   const fixedSizes: Record<number, number> = { 0: 0, 1: 0, 2: 1, 3: 2, 4: 4, 5: 8, 8: 8, 9: 16 };
   while (offset < headersEnd) {
     const nameLen = frame[offset]!;
+    if (offset + 1 + nameLen > headersEnd) throw new Error("Malformed Amazon Bedrock event-stream frame: header name overruns headers area");
     offset += 1;
     const name = new TextDecoder().decode(frame.subarray(offset, offset + nameLen));
     offset += nameLen;
+    if (offset >= headersEnd) throw new Error("Malformed Amazon Bedrock event-stream frame: header value type missing");
     const valueType = frame[offset]!;
     offset += 1;
     if (valueType === 7 || valueType === 6) {
+      if (offset + 2 > headersEnd) throw new Error("Malformed Amazon Bedrock event-stream frame: header value length overruns headers area");
       const valueLen = frame[offset]! * 256 + frame[offset + 1]!;
       offset += 2;
+      if (offset + valueLen > headersEnd) throw new Error("Malformed Amazon Bedrock event-stream frame: header value overruns headers area");
       const value = valueType === 7 ? new TextDecoder().decode(frame.subarray(offset, offset + valueLen)) : "";
       offset += valueLen;
       if (name === ":event-type") eventType = value;
@@ -610,9 +618,11 @@ function parseEventStreamFrame(frame: Uint8Array): BedrockFrame | undefined {
       if (fixedSize === undefined) {
         throw new Error(`Malformed Amazon Bedrock event-stream frame: unknown header value type ${valueType}`);
       }
+      if (offset + fixedSize > headersEnd) throw new Error("Malformed Amazon Bedrock event-stream frame: header value overruns headers area");
       offset += fixedSize;
     }
   }
+  if (offset !== headersEnd) throw new Error("Malformed Amazon Bedrock event-stream frame: headers length overruns frame");
   const isException = messageType === "exception" || messageType === "error" || exceptionType.length > 0;
   const effectiveEventType = isException ? "exception" : eventType;
   if (effectiveEventType.length === 0) {

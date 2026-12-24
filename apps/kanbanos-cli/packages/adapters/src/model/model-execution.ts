@@ -592,6 +592,11 @@ const OLLAMA_LOOPBACK_TOOL_CALL_ERROR =
 const OLLAMA_LOOPBACK_MAX_JSON_BYTES = 64 * 1024 * 1024;
 const OLLAMA_LOOPBACK_MAX_JSON_ERROR =
   "Ollama loopback JSON response exceeds the 64MiB size limit; refusing to buffer an unbounded response from the unauthenticated loopback origin";
+// F-32: aggregate cap for held SSE frames (same 64MiB as the JSON/event-stream
+// totals) so an endless stream of clean frames cannot grow memory without limit.
+const OLLAMA_LOOPBACK_MAX_SSE_BYTES = 64 * 1024 * 1024;
+const OLLAMA_LOOPBACK_MAX_SSE_ERROR =
+  "Ollama loopback SSE response exceeds the 64MiB size limit; refusing to buffer an unbounded response from the unauthenticated loopback origin";
 
 function ollamaBodyHasToolCalls(body: unknown): boolean {
   const choices = asRecord(body)?.["choices"];
@@ -723,9 +728,11 @@ async function guardOllamaLoopbackResponse(response: Response): Promise<Response
   // fully pre-checked so forged tool_calls fail at fetch time. Everything
   // else (SSE/data: streaming, plain text) is NOT pre-read: it goes through
   // wrapOllamaLoopbackSse, which frame-checks incrementally as chunks
-  // arrive, so a legitimate streaming completion over 8MiB total is neither
-  // buffered whole nor rejected by the pre-check's total-size cap, and
-  // early frames reach the caller without waiting for the full body.
+  // arrive. Checked frames are held (aggregate-capped at 64MiB) until flush
+  // so a later forged frame cannot leak earlier frames to the SDK first;
+  // a legitimate streaming completion over 8MiB total is therefore not
+  // rejected by the pre-check's cap, but its frames reach the caller only
+  // at end-of-stream.
   const trimmedPrefix = prefix.trimStart();
   if (trimmedPrefix.startsWith("{") || trimmedPrefix.startsWith("[")) {
     await assertOllamaLoopbackJsonHasNoToolCalls(response);
@@ -1230,7 +1237,11 @@ function wrapOllamaLoopbackSse(response: Response): Response {
   let failed = false;
   // F-35: hold every checked frame until flush succeeds, so a later forged
   // tool_calls frame cannot leak earlier SSE frames to the SDK first.
+  // F-32: held bytes are aggregate-capped (64MiB) so an endless stream of
+  // clean frames from a rogue loopback service fails closed instead of
+  // growing memory without limit while held.
   const heldFrames: Uint8Array[] = [];
+  let heldBytes = 0;
   const check = (frame: string): boolean => {
     const data = readSseFrame(frame).data?.trim();
     if (!data || data === "[DONE]") {
@@ -1266,7 +1277,10 @@ function wrapOllamaLoopbackSse(response: Response): Response {
         const sep = m[0] ?? "";
         pending = pending.slice(m.index + sep.length);
         if (!check(frame)) { failed = true; controller.error(new Error(OLLAMA_LOOPBACK_TOOL_CALL_ERROR)); return; }
-        heldFrames.push(encoder.encode(`${frame}${sep}`));
+        const encoded = encoder.encode(`${frame}${sep}`);
+        heldBytes += encoded.length;
+        if (heldBytes > OLLAMA_LOOPBACK_MAX_SSE_BYTES) { failed = true; controller.error(new Error(OLLAMA_LOOPBACK_MAX_SSE_ERROR)); return; }
+        heldFrames.push(encoded);
       }
     },
     flush(controller) {
@@ -1274,7 +1288,10 @@ function wrapOllamaLoopbackSse(response: Response): Response {
       pending += decoder.decode();
       if (pending.length > 0) {
         if (!check(pending)) { controller.error(new Error(OLLAMA_LOOPBACK_TOOL_CALL_ERROR)); return; }
-        heldFrames.push(encoder.encode(pending));
+        const encoded = encoder.encode(pending);
+        heldBytes += encoded.length;
+        if (heldBytes > OLLAMA_LOOPBACK_MAX_SSE_BYTES) { controller.error(new Error(OLLAMA_LOOPBACK_MAX_SSE_ERROR)); return; }
+        heldFrames.push(encoded);
       }
       for (const held of heldFrames) controller.enqueue(held);
       heldFrames.length = 0;

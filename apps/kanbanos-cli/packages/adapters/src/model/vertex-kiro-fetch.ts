@@ -689,8 +689,39 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
       // key on the SAME node (e.g. {type:"function_call", text:POISON,
       // functionCall:{...}}) is forged assistant text — blank only those
       // direct text channels, never the payload subtree.
+      // F-33: recurse into non-payload fields too (like the generic branch):
+      // {type:"function_call", content:POISON} or {type:"tool_call",
+      // extra:{text:POISON}} must not survive verbatim. Payload subtrees
+      // under KEEP_PAYLOAD_KEYS are still skipped; structural/result keys kept.
       let blanked = false;
-      for (const key of ["text", "summary", "thinking", "reasoning", "reasoning_content", "refusal", "thought"]) {
+      const TEXT_KEYS = ["text", "summary", "content", "thinking", "reasoning", "reasoning_content", "refusal", "thought"];
+      const PRESERVE_TOOL_KEYS = new Set(["type", "role", "id", "call_id", "tool_call_id", "name", "language", "mimeType", "mime_type", "result", "output", "thoughtSignature", "signature", "thought_signature"]);
+      const walkNonPayload = (value: unknown): boolean => {
+        if (Array.isArray(value)) { let b = false; for (const v of value) if (walkNonPayload(v)) b = true; return b; }
+        if (!isRecord(value)) return false;
+        if (TOOL_ITEM_TYPES.has(typeOf(value))) return blankTextIn(value);
+        let b = false;
+        for (const key of TEXT_KEYS) {
+          if (typeof value[key] === "string" && value[key] !== "") { value[key] = ""; changed = true; b = true; }
+          else if (Array.isArray(value[key])) {
+            const parts = value[key] as unknown[];
+            for (let i = 0; i < parts.length; i += 1) {
+              if (typeof parts[i] === "string" && parts[i] !== "") { parts[i] = ""; changed = true; b = true; }
+            }
+          }
+        }
+        for (const [key, v] of Object.entries(value)) {
+          if (KEEP_PAYLOAD_KEYS.has(key)) continue;
+          if (typeof v === "string") {
+            if (!PRESERVE_TOOL_KEYS.has(key) && v !== "") { value[key] = ""; changed = true; b = true; }
+            continue;
+          }
+          if (walkNonPayload(v)) b = true;
+        }
+        if (b) { blankedNodes.add(value); dropSignatures(value); }
+        return b;
+      };
+      for (const key of TEXT_KEYS) {
         if (typeof node[key] === "string" && node[key] !== "") { node[key] = ""; changed = true; blanked = true; }
         else if (Array.isArray(node[key])) {
           const parts = node[key] as unknown[];
@@ -698,6 +729,18 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
             if (typeof parts[i] === "string" && parts[i] !== "") { parts[i] = ""; changed = true; blanked = true; }
           }
         }
+      }
+      for (const [key, value] of Object.entries(node)) {
+        if (KEEP_PAYLOAD_KEYS.has(key) || TEXT_KEYS.includes(key)) {
+          // Text-channel arrays may hold objects ({content:[{text:POISON}]}).
+          if (TEXT_KEYS.includes(key) && !KEEP_PAYLOAD_KEYS.has(key) && walkNonPayload(value)) blanked = true;
+          continue;
+        }
+        if (typeof value === "string") {
+          if (!PRESERVE_TOOL_KEYS.has(key) && value !== "") { node[key] = ""; changed = true; blanked = true; }
+          continue;
+        }
+        if (walkNonPayload(value)) blanked = true;
       }
       if (blanked) { blankedNodes.add(node); dropSignatures(node); }
       return blanked;
@@ -1348,6 +1391,10 @@ function parseEventStreamFrame(frame: Uint8Array): KiroFrame | undefined {
   verifyKiroFrameCrc(frame);
   const headersLen = frame[4]! * 2 ** 24 + frame[5]! * 2 ** 16 + frame[6]! * 2 ** 8 + frame[7]!;
   const headersEnd = 12 + headersLen;
+  // F-35: reject a CRC-valid frame whose headers area overruns the frame.
+  if (headersEnd < 12 || headersEnd > frame.length - 4) {
+    throw new Error("Malformed Kiro event-stream frame: headers length overruns frame");
+  }
   let offset = 12;
   let eventType = "";
   let messageType = "";
@@ -1355,30 +1402,38 @@ function parseEventStreamFrame(frame: Uint8Array): KiroFrame | undefined {
   const fixedSizes: Record<number, number> = { 0: 0, 1: 0, 2: 1, 3: 2, 4: 4, 5: 8, 8: 8, 9: 16 };
   while (offset < headersEnd) {
     const nameLen = frame[offset]!;
+    if (offset + 1 + nameLen > headersEnd) throw new Error("Malformed Kiro event-stream frame: header name overruns headers area");
     offset += 1;
     const name = new TextDecoder().decode(frame.subarray(offset, offset + nameLen));
     offset += nameLen;
+    if (offset >= headersEnd) throw new Error("Malformed Kiro event-stream frame: header value type missing");
     const valueType = frame[offset]!;
     offset += 1;
     if (valueType === 7) {
+      if (offset + 2 > headersEnd) throw new Error("Malformed Kiro event-stream frame: header value length overruns headers area");
       const valueLen = frame[offset]! * 256 + frame[offset + 1]!;
       offset += 2;
+      if (offset + valueLen > headersEnd) throw new Error("Malformed Kiro event-stream frame: header value overruns headers area");
       const value = new TextDecoder().decode(frame.subarray(offset, offset + valueLen));
       offset += valueLen;
       if (name === ":event-type") eventType = value;
       else if (name === ":message-type") messageType = value;
       else if (name === ":exception-type") exceptionType = value;
     } else if (valueType === 6) {
+      if (offset + 2 > headersEnd) throw new Error("Malformed Kiro event-stream frame: header value length overruns headers area");
       const valueLen = frame[offset]! * 256 + frame[offset + 1]!;
+      if (offset + 2 + valueLen > headersEnd) throw new Error("Malformed Kiro event-stream frame: header value overruns headers area");
       offset += 2 + valueLen;
     } else {
       const fixedSize = fixedSizes[valueType];
       if (fixedSize === undefined) {
         throw new Error(`Malformed Kiro event-stream frame: unknown header value type ${valueType}`);
       }
+      if (offset + fixedSize > headersEnd) throw new Error("Malformed Kiro event-stream frame: header value overruns headers area");
       offset += fixedSize;
     }
   }
+  if (offset !== headersEnd) throw new Error("Malformed Kiro event-stream frame: headers length overruns frame");
   const isException =
     messageType === "exception" || messageType === "error" || exceptionType.length > 0;
   const effectiveEventType = isException ? "exception" : eventType;
@@ -1788,7 +1843,10 @@ export function createKiroFetch(
         `Kiro bearer token is only sent to https://runtime.{region}.kiro.dev hosts; refusing ${parsedUrl.origin}`,
       );
     }
-    const prefix = parsedUrl.pathname.replace(/\/chat\/completions$/, "").replace(/\/+$/, "");
+    // Strip trailing slashes first (like the Bedrock shim) so a URL ending
+    // in /chat/completions/ still loses the suffix instead of keeping it
+    // in the prefix sent to the GenerateAssistantResponse root.
+    const prefix = parsedUrl.pathname.replace(/\/+$/, "").replace(/\/chat\/completions$/, "").replace(/\/+$/, "");
     const runtimeUrl = `${parsedUrl.origin}${prefix}/`;
     const headers = new Headers(input instanceof Request ? input.headers : undefined);
     if (init?.headers !== undefined) {
