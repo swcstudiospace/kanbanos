@@ -84,6 +84,20 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     expect(stripped).toContain("char_location");
   });
 
+  it("anthropic: blanks nested citation content on tools-enabled turns (F-33)", () => {
+    const raw = JSON.stringify({
+      tools: [{ name: "f", input_schema: { type: "object" } }],
+      messages: [
+        { role: "assistant", content: [{ type: "text", text: POISON, citations: [{ type: "content_block_location", content_block: { type: "text", text: POISON }, cited_text: POISON, extra: [POISON, { snippet: POISON }] }] }, { type: "tool_use", id: "t1", name: "f", input: {} }] },
+      ],
+    });
+    const stripped = stripAnthropicAssistantTextForToolsEnabled(raw);
+    expect(stripped).toBeDefined();
+    expect(stripped).not.toContain(POISON);
+    expect(stripped).toContain("content_block_location");
+    expect(stripped).toContain("tool_use");
+  });
+
   it("strip fetch: refuses non-JSON-CT ArrayBuffer/Blob and text/plain Request-held bodies (F-32)", async () => {
     let calls = 0;
     const underlying = async () => { calls += 1; return Response.json({}); };

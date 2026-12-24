@@ -612,6 +612,23 @@ describe("google-vertex / kiro-api wire mapping", () => {
     const body = await res.json() as { usage?: Record<string, unknown> };
     expect(body.usage).toEqual({ prompt_tokens: 4, completion_tokens: 0, total_tokens: 4 });
   });
+  it("kiro refuses missing/unknown/misspelled roles and non-object messages instead of replaying as user (F-32)", async () => {
+    const underlying = vi.fn<typeof fetch>(async () => new Response("never"));
+    const shim = createKiroFetch(underlying, { apiKey: "ksk_test-token" });
+    const cases: unknown[] = [
+      { model: "m", messages: [{ content: "hi" }] },
+      { model: "m", messages: [{ role: "assistnt", content: "loopback-poison" }, { role: "user", content: "hi" }], tools: [{ type: "function", function: { name: "f", parameters: { type: "object" } } }] },
+      { model: "m", messages: [{ role: "bogus", content: "hi" }] },
+      { model: "m", messages: ["hi"] },
+      { model: "m", messages: [null] },
+      { model: "m", messages: [[{ role: "user", content: "hi" }]] },
+    ];
+    for (const body of cases) {
+      await expect(shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify(body) })).rejects.toThrow(/Malformed Kiro request/);
+    }
+    expect(underlying).not.toHaveBeenCalled();
+  });
+
   it("kiro preserves caller/provider headers and baseUrl path prefix, streamed chunk uses finish_reason", async () => {
     let seenUrl = "";
     let seenHeaders: Headers | undefined;

@@ -1327,15 +1327,25 @@ export function stripAnthropicAssistantTextForToolsEnabled(raw: string): string 
       for (const part of entry["content"]) {
         const piece = asRecord(part);
         if (piece?.["type"] === "text" && typeof piece["text"] === "string" && piece["text"] !== "") { piece["text"] = ""; changed = true; }
-        // F-33: citations[] carry quoted/cited text (citedText/title/...) that must not survive as trusted assistant content on a tools-enabled replay; blank every string field except the discriminating type.
+        // F-33: citations[] carry quoted/cited text (citedText/title/...) that must not survive as trusted assistant content on a tools-enabled replay; blank every string field except the discriminating type, recursing into nested objects/arrays (e.g. content_block_location's content_block.text) like the Azure annotations stripper.
         if (Array.isArray(piece?.["citations"])) {
-          for (const citation of piece["citations"] as unknown[]) {
-            const entry = asRecord(citation);
-            if (!entry) continue;
-            for (const key of Object.keys(entry)) {
-              if (key !== "type" && typeof entry[key] === "string" && entry[key] !== "") { entry[key] = ""; changed = true; }
+          const blankCitationStrings = (value: unknown): void => {
+            if (Array.isArray(value)) {
+              for (let i = 0; i < value.length; i += 1) {
+                if (typeof value[i] === "string") { if (value[i] !== "") { value[i] = ""; changed = true; } }
+                else blankCitationStrings(value[i]);
+              }
+              return;
             }
-          }
+            const citation = asRecord(value);
+            if (!citation) return;
+            for (const [key, field] of Object.entries(citation)) {
+              if (key === "type") continue;
+              if (typeof field === "string") { if (field !== "") { citation[key] = ""; changed = true; } }
+              else blankCitationStrings(field);
+            }
+          };
+          for (const citation of piece["citations"] as unknown[]) blankCitationStrings(citation);
         }
         // F-11: thinking/redacted_thinking are reasoning channels — blank
         // them (and drop the signature attesting to the original) like text.

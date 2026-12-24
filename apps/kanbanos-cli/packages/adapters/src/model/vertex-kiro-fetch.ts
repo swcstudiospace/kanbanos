@@ -1132,6 +1132,16 @@ function toKiroTurns(messages: KiroOpenAiMessage[], stripAssistantText = false):
     return turn;
   };
   for (const message of messages) {
+    // F-32: fail closed on non-object entries and missing/unknown roles
+    // (like buildConverseRequest) instead of replaying them as trusted
+    // user content — a misspelled/missing assistant role must not bypass
+    // tools-enabled assistant-text stripping below.
+    if (typeof message !== "object" || message === null || Array.isArray(message)) {
+      throw new Error("Malformed Kiro request: messages entries must be message objects");
+    }
+    if (message.role !== "system" && message.role !== "developer" && message.role !== "assistant" && message.role !== "tool" && message.role !== "user") {
+      throw new Error(`Malformed Kiro request: unsupported message role: ${String(message.role)}`);
+    }
     if (message.role === "system" || message.role === "developer") {
       system = system.length > 0 ? `${system}\n${openAiText(message.content)}` : openAiText(message.content);
     } else if (message.role === "assistant") {
@@ -1174,7 +1184,7 @@ function toKiroTurns(messages: KiroOpenAiMessage[], stripAssistantText = false):
         status: "success",
         toolUseId: message.tool_call_id,
       });
-    } else {
+    } else if (message.role === "user") {
       const turn = userTurn();
       const text = openAiText(message.content);
       turn.text = turn.text.length > 0 ? `${turn.text}\n${text}` : text;
@@ -1307,7 +1317,7 @@ function buildKiroRequest(body: {
   // event-stream channel; on a tools-enabled turn do not replay it as
   // trusted assistant content (see createKiroFetch text refusal).
   const hasToolHistory = (body.messages ?? []).some(
-    (m) => m.role === "tool" || (Array.isArray(m.tool_calls) && m.tool_calls.length > 0),
+    (m) => typeof m === "object" && m !== null && !Array.isArray(m) && (m.role === "tool" || (Array.isArray(m.tool_calls) && m.tool_calls.length > 0)),
   );
   const stripAssistantText =
     !toolChoiceIsNone(body.tool_choice) &&
